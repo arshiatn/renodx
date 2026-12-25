@@ -199,6 +199,8 @@ void TestGame(const Card& card, const Game& game, const std::filesystem::path& r
   auto& bridge = twattila::dlaa_bridge::bridge;
   bridge.width = WIDTH;
   bridge.height = HEIGHT;
+  bridge.input_width = WIDTH;
+  bridge.input_height = HEIGHT;
   bridge.motion.texture = card.Texture(DXGI_FORMAT_R32G32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, nullptr, 0);
   Check(card.device->CreateUnorderedAccessView(bridge.motion.texture.Get(), nullptr, bridge.motion.uav.ReleaseAndGetAddressOf()));
 

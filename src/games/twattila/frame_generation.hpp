@@ -163,7 +163,6 @@ struct State {
   bool hudless = false;     // and drew the HUD-less image
   std::optional<bool> presented_sdr;  // Settings::sdr_output of the last kept frame the helper presented
   bool presenting = false;  // the helper's window shows (an off request hides it)
-  bool hidden_for_opening = false;  // the helper's window hidden here while it opens (dlaa_bridge::Opening)
   bool overlay_open = false;  // ReShade's menu: only the frame has it, so no generated frames while it is open
   bool (*menu_open)() noexcept = nullptr;  // whether the game's pause menu is open (null: not known in this game)
   bool menu_shown = false;                 // its last answer (the log's)
@@ -431,15 +430,12 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   if (state.presenting && request.inputs) {
     state.presented_sdr = request.sdr_output;
   }
-  // While the helper opens, no request reaches it to hide its window, which would stay over the game on its last frame.
-  // It shows again after its next present (fg_d3d12.hpp / fg_proxy_d3d12.hpp, the same window class).
-  if (!dlaa_bridge::Opening()) {
-    state.hidden_for_opening = false;
-  } else if (!presented && was_presenting && !state.hidden_for_opening) {
+  // No request reached the helper to hide its window (it opens, or the set is gone), which would stay over the game on its last
+  // frame. It shows again after its next present (fg_d3d12.hpp / fg_proxy_d3d12.hpp, the same window class).
+  if (!presented && was_presenting) {
     if (HWND window = FindWindowExW(request.window, nullptr, L"RenoDX_TW_FG", nullptr); window != nullptr) {
       ShowWindowAsync(window, SW_HIDE);
     }
-    state.hidden_for_opening = true;
   }
 }
 

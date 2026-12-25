@@ -162,6 +162,8 @@ int main() {
   bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   bridge.width = WIDTH;
   bridge.height = HEIGHT;
+  bridge.input_width = WIDTH;
+  bridge.input_height = HEIGHT;
   bridge.ray_tracing = true;
   std::thread helper([&] {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {

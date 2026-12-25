@@ -188,6 +188,8 @@ int main(int argc, char** argv) {
   auto& bridge = twattila::dlaa_bridge::bridge;
   bridge.width = WIDTH;
   bridge.height = HEIGHT;
+  bridge.input_width = WIDTH;
+  bridge.input_height = HEIGHT;
   std::vector<uint8_t> sun(PIXELS);
   std::vector<uint8_t> ambient(PIXELS);
   std::vector<std::array<uint8_t, 4>> sun_mask(PIXELS);

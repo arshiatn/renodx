@@ -419,8 +419,10 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // None at Rays: Maximum, whose fog takes the rays too.
   aa->fog_smoke = settings.fog_shadows && ((settings.smoke_shadows && settings.smoke_quality < SMOKE_QUALITY_MAXIMUM) || settings.stream_particles)
                   && internal::fog_smoke != nullptr;
-  // Torch light for smoke, in cells of the last trace's render size: another size makes the set again.
+  // Torch light for smoke, in cells of the last trace's render size: another size makes the set again. With the inputs at the render
+  // size, in cells of the frame to come (anti_aliasing PrepareBridge).
   aa->volume_cells = {};
+  aa->volume_quality = (internal::StoresSmokeLight(settings) ? settings.smoke_light : 0u);
   if (internal::StoresSmokeLight(settings)) {
     const std::shared_lock lock(internal::runtime.mutex);
     if (const auto [across, down] = internal::runtime.traced_size; across != 0) {
@@ -1231,8 +1233,8 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
       const std::array<float, 4> constants = {
           static_cast<float>(post_runtime.traced_size[0]) / viewports[0].Width,
           static_cast<float>(post_runtime.traced_size[1]) / viewports[0].Height,
-          1.f / static_cast<float>(dlaa_bridge::bridge.width),
-          1.f / static_cast<float>(dlaa_bridge::bridge.height),
+          1.f / static_cast<float>(dlaa_bridge::bridge.input_width),
+          1.f / static_cast<float>(dlaa_bridge::bridge.input_height),
       };
       std::array<uint8_t, 96> padded = {};
       std::memcpy(padded.data(), constants.data(), sizeof(constants));
@@ -1393,6 +1395,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
         }
       }
       ID3D11ShaderResourceView* const drawn_ao = (game_ao ? game_ao.Get() : objects.open_ao.Get());
+      // The display's size, not the inputs': the game's own sun shaders read it with the display's coordinates.
       const std::array<UINT, 2> combined_size = (internal::host.sun_ao_whole_view
                                                      ? runtime.traced_size
                                                      : std::array<UINT, 2>{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height});

@@ -27,17 +27,20 @@ if ($BuildOnly) { return }
 if ($Rows.Count -eq 0) {
   # The last eight are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, one with the
   # bed's motion, two whose frames have other numbers than the truth's, a pause too short for its memory to go, and one that loses its history.
-  $Rows = @('case=hard route=rr', 'case=hard route=rr view=2560', 'case=hard route=rr far=1', 'case=hard route=builtin', 'case=hard route=nrd',
+  $Rows = @('case=hard route=rr', 'case=hard route=rr view=2560', 'case=hard route=rr view=2560 inputs=start', 'case=hard route=rr view=2560 inputs=exchange', 'case=hard route=rr far=1', 'case=hard route=builtin', 'case=hard route=nrd',
     'case=soft route=rr', 'case=soft route=builtin', 'case=soft route=nrd', 'case=soft route=builtin bed=1', 'case=soft route=nrd bed=1',
     'case=soft route=nrd bed=1 move=1', 'case=soft route=nrd start=apart', 'case=soft route=nrd idle=1',
     'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
 $failed = @()
+$bytes = @{}  # inputs=start's and inputs=exchange's
 $record = Enter-CardTicket 'tw_late_sun' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
   foreach ($row in $Rows) {
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 }
+    $lines = @()
+    try { Invoke-OnCard $exe ($row -split ' ') -Minutes 3 -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
+    if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
     # A fault's run must fail.
     if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }
     $log = Join-Path $folder 'renodx-tw-dlaa64.log'
@@ -49,6 +52,7 @@ try {
     }
   }
 } finally { if ($record) { Exit-GpuLock -Record $record } }
+if ($bytes.Count -eq 2 -and ($bytes['start'] -eq '' -or $bytes['start'] -ne $bytes['exchange'])) { $failed += 'the bytes behind the exchanges are not those of a run at this size from the start' }
 if ($failed.Count) { throw "FAILED: $($failed -join '; ')" }
 "tw_late_sun: $($Rows.Count) row(s) as they must be"
 exit 0  # the last planted fault ended its program with an error, as it must

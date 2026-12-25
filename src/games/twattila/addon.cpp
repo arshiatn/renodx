@@ -2604,6 +2604,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // The AO, reflections, Light Bounce and particle histories start again on a camera cut under every method (a fix).
   aa_settings.camera_cut = true;
   aa_settings.warm_ahead = ATTILA64;
+  aa_settings.render_size_inputs = ATTILA64;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   // t00 writes linear in every mode, SDR too (rrbi_ G0): every hdr_to_screen (t01-t08) encodes after it.
   aa_settings.linear_frame = true;
@@ -2624,6 +2625,11 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   }
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
+  if (twattila::anti_aliasing::SetWillChange(swapchain)) {
+    // Before all that ask for the next frame's AO and casters.
+    twattila::rt_scene::DropTrace();
+    shader_injection.rt_ambient_alone = twattila::rt_scene::AmbientReplaced() ? 1.f : 0.f;
+  }
   shader_injection.ssao_scale = twattila::ao_pass::ResolutionScale(shader_injection.ssao_resolution);
   shader_injection.ssao_frame =
       twattila::ao_pass::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f,
@@ -5488,6 +5494,9 @@ bool AttachAddon() {
                                       sizeof(shader_injection), __fg_hdr10, twattila::frame_generation::internal::INJECTION_SLOT, __fg_sdr,
                                       &shader_injection.sdr_linear_output);
   twattila::frame_generation::InstallHaze({.code = __fg_haze, .strength = &shader_injection.uvdistort});
+  if constexpr (ATTILA64) {
+    reshade::register_event<reshade::addon_event::reshade_present>(twattila::anti_aliasing::OnReshadePresent);
+  }
   // Ray tracing's sun draw hooks first: the screen-space shadows read its trace.
   // Their lighting buffer's ambient cube at c2 (lighting_VS_PS): the paths' sky; its sun_colour at c1 (B6DA03C5, C64DB947,
   // 9ECED7F8: N.L x the G-buffer's albedo^2 x (1 - its reflectivity) x c1 x 0.004 with c11.x, the shadow): their sun.
@@ -5889,6 +5898,9 @@ void DetachAddon() {
   twattila::scene_exposure::Release();
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
+  if constexpr (ATTILA64) {
+    reshade::unregister_event<reshade::addon_event::reshade_present>(twattila::anti_aliasing::OnReshadePresent);
+  }
   twattila::frame_generation::Uninstall();
   twattila::screen_space_shadows::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);

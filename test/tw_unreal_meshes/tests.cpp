@@ -708,6 +708,8 @@ class Game {
     bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     bridge.width = WIDTH;
     bridge.height = HEIGHT;
+    bridge.input_width = WIDTH;
+    bridge.input_height = HEIGHT;
     bridge.ray_tracing = true;
     D3D11_TEXTURE2D_DESC desc = {.Width = twattila::dlaa_bridge::RT_TRANSFER_WIDTH, .Height = TEXTURE_HEIGHT, .MipLevels = 1, .ArraySize = 1,
                                  .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,

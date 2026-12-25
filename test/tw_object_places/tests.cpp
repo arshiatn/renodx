@@ -405,6 +405,8 @@ class Game {
     bridge.ray_tracing = true;
     bridge.width = TARGET_SIZE;
     bridge.height = TARGET_SIZE;
+    bridge.input_width = TARGET_SIZE;
+    bridge.input_height = TARGET_SIZE;
     bridge.rt_vertices.texture = Texture(twattila::dlaa_bridge::RT_TRANSFER_WIDTH, 1024, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE);
     device_.native->CreateShaderResourceView(bridge.rt_vertices.texture.Get(), nullptr, bridge.rt_vertices.srv.GetAddressOf());
     device_.native->CreateUnorderedAccessView(bridge.rt_vertices.texture.Get(), nullptr, bridge.rt_vertices.uav.GetAddressOf());

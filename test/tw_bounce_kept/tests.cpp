@@ -217,6 +217,8 @@ int main() {
   bridge.shared = &shared;
   bridge.width = RENDER_WIDTH;
   bridge.height = RENDER_HEIGHT;
+  bridge.input_width = RENDER_WIDTH;
+  bridge.input_height = RENDER_HEIGHT;
   bridge.ray_tracing = true;
   bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);

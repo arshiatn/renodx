@@ -3,8 +3,8 @@
 # The run holds a shared ticket of tools\tw's GPU lock; -NoLock:
 # the caller already holds it. Its CONTROLS (parts 10 to 12): this tree's headers with texts of rt_core.hpp changed ($Controls: From,
 # To, ...), unoptimised, three compiled at once; Cases: the cases of part 11 that must fail. -NoControls: without them; -Small: part 11
-# and its controls alone; -Only: those controls (by name) of them; -CompileOnly, then -NoCompile: the exes, then their run (the GPU never waited for in a build slot).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$NoLock, [switch]$NoControls, [switch]$Small, [switch]$CompileOnly, [switch]$NoCompile, [string[]]$Only = @())
+# and its controls alone; -Exchange: part 13 and its controls alone; -Only: those controls (by name) of them; -CompileOnly, then -NoCompile: the exes, then their run (the GPU never waited for in a build slot).
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$NoLock, [switch]$NoControls, [switch]$Small, [switch]$CompileOnly, [switch]$NoCompile, [string[]]$Only = @(), [switch]$Exchange)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -31,6 +31,13 @@ $Controls = @(
   @{ Name = 'uv_entry_first'; Part = 'uv_copy'; Texts = @(
     "  if (uv_scaled) {`n    const size_t block =", "  if (uv_scaled) {`n    if (!world_uv) runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);`n    const size_t block =",
     "  } else if (uv_scaled) {`n    runtime.uv_scales.emplace_back(*shader.mask_transform, next_vertex, texels);`n  }", "  }") },
+  # Part 13.
+  @{ Name = 'drop_left_out'; Part = 'exchange'; Texts = @("  runtime.traced_frame = UINT64_MAX;`n  runtime.occlusion_frame = UINT64_MAX;`n  objects.traced_ambient.Reset();", '') },
+  @{ Name = 'drop_untold'; Part = 'exchange'; Texts = @("  objects.occlusion_uav.Reset();`n  internal::PublishAmbientReplaced();", '  objects.occlusion_uav.Reset();') },
+  @{ Name = 'ended_wait_kept'; Part = 'exchange'; Texts = @('  if (runtime.uncounted_frame + 1 < runtime.traced_frame + 1) {', '  if (false) {') },
+  @{ Name = 'running_wait_lost'; Part = 'exchange'; Texts = @('  if (runtime.uncounted_frame + 1 < runtime.traced_frame + 1) {', '  if (true) {') },
+  @{ Name = 'blurs_left_out'; Part = 'exchange'; Texts = @("in that frame.`n  dlaa_bridge::bridge.nrd_ambient = false;", 'in that frame.') },
+  @{ Name = 'combined_at_inputs'; Part = 'exchange'; File = 'rt_scene.hpp'; Texts = @(': std::array<UINT, 2>{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height});', ': std::array<UINT, 2>{dlaa_bridge::bridge.input_width, dlaa_bridge::bridge.input_height});') },
   # Part 11. A build may hold several faults where each reaches cases of its own.
   # d, a: today's order (R-2512), no set for a draw left out; k: a draw's numbers counted twice.
   @{ Name = 'set_after_share_twice'; Cases = 'adk'; Texts = @(
@@ -103,6 +110,7 @@ $Controls = @(
   @{ Name = 'trunks_take_all'; Cases = 'lA'; Texts = @('MAX_TRUNK_VERTICES = 2u << 20;', 'MAX_TRUNK_VERTICES = 30u << 20;') }
 )
 if ($Small) { $Controls = @($Controls | Where-Object { $_.Cases }) }
+if ($Exchange) { $Controls = @($Controls | Where-Object { $_.Part -eq 'exchange' }) }
 if ($Only) { $Controls = @($Controls | Where-Object { $_.Name -in $Only }) }
 if ($NoControls) { $Controls = @() }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
@@ -153,7 +161,13 @@ if (-not $NoLock) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_state (GPU)' -Kind 'shared' -NeedVramGb 3 -NeedRamGb 1 -SettleS 0
 }
 try {
-  if ($Small) { & (Join-Path $testBuild 'rt_state.exe') small } else { & (Join-Path $testBuild 'rt_state.exe') }
+  if (-not $Small) {
+    & (Join-Path $testBuild 'rt_state.exe') exchange
+    if ($LASTEXITCODE -ne 0) { throw 'Ray tracing state test failed (part 13)' }
+    & (Join-Path $testBuild 'rt_state.exe') exchange held
+    if ($LASTEXITCODE -ne 0) { throw 'Ray tracing state control failed (the locks in the wrong order)' }
+  }
+  if ($Small) { & (Join-Path $testBuild 'rt_state.exe') small } elseif (-not $Exchange) { & (Join-Path $testBuild 'rt_state.exe') }
   if ($LASTEXITCODE -ne 0) { throw 'Ray tracing state test failed' }
   foreach ($control in $Controls) {
     if ($control.Cases) {

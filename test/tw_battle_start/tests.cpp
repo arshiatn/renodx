@@ -6,6 +6,9 @@
 #define main LifetimeMain
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
+#include <DirectXPackedVector.h>
+#include <d3dcompiler.h>
+#pragma comment(lib, "d3dcompiler.lib")
 
 namespace {
 
@@ -16,6 +19,8 @@ double MsSince(Clock::time_point start) {
 
 const bridge_api::RayReconstruction RECONSTRUCTION = {.world_to_view = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
                                                       .view_to_clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+// A camera from 0.1 to 1000 (row vectors), 59 degrees high: FSR and XeSS read it.
+const std::array<float, 16> PROJECTION = {1, 0, 0, 0, 0, 16.f / 9.f, 0, 0, 0, 0, 1.0001f, 1, 0, 0, -0.10001f, 0};
 
 void MakeGame(Game* game) {
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -71,6 +76,7 @@ constexpr std::string_view RAYS_MADE = "Ray tracing's device and pipelines made 
 constexpr std::string_view RAYS_MADE_WAITED = " ms on its own thread";
 constexpr std::string_view RAYS_OPENED = "Ray tracing opened in";
 constexpr std::string_view HISTORY_RESTARTED = "the upscaler's history starts again";
+constexpr std::string_view NEW_HISTORY = "FSR / XeSS: a new history";
 constexpr std::string_view RAYS_RELEASED = "[TW ray tracing] Off for 10 s: its memory released";
 constexpr std::string_view RECONSTRUCTION_RELEASED = "NVIDIA's runtime shut down";
 
@@ -98,13 +104,17 @@ struct Menus {
   bool guides = false;
   bool rays = false;
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
+  std::array<UINT, 2> input = {};  // the shared inputs' size and the frame's; {0, 0}: the display's, half of it drawn
+  uint32_t preset = 12;  // DLSS's
+  uint32_t upscaler = bridge_api::UPSCALER_DLSS;
+  const bridge_api::RayReconstruction* reconstruction = &RECONSTRUCTION;
   double longest_present = 0.0;
   double longest_request = 0.0;
   unsigned evaluated = 0;
 
   void Present() {
     const auto started = Clock::now();
-    bridge_api::WarmAhead(game.device.Get(), features, bridge_api::UPSCALER_DLSS, width, height);
+    bridge_api::WarmAhead(game.device.Get(), features, upscaler, width, height);
     longest_present = std::max(longest_present, MsSince(started));
     Sleep(16);
   }
@@ -133,7 +143,8 @@ struct Menus {
     std::printf("  %s: %.0f ms after it was told\n", what, MsSince(started));
   }
   bool Prepare() {
-    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false);
+    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, upscaler, bridge_api::FG_BACKEND_DLSS, 0u, false,
+                               {.input_size = input});
   }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
   template <typename Ask>
@@ -149,7 +160,8 @@ struct Menus {
   }
   bool Evaluate(bool reconstruct) {
     return Frame([&] {
-      return bridge_api::Evaluate(game.context.Get(), width / 2, height / 2, 0.f, 0.f, evaluated++ == 0, 12, reconstruct ? &RECONSTRUCTION : nullptr);
+      return bridge_api::Evaluate(game.context.Get(), (input[0] != 0 ? input[0] : width / 2), (input[1] != 0 ? input[1] : height / 2), 0.f, 0.f, evaluated++ == 0, preset, reconstruct ? reconstruction : nullptr,
+                                  upscaler == bridge_api::UPSCALER_DLSS ? nullptr : &PROJECTION);
     });
   }
   bool EvaluateSoon(bool reconstruct, const char* what) {
@@ -162,10 +174,58 @@ struct Menus {
   // An empty scene's trace: its answer (traced or not) is what counts, the log says the rest.
   void Trace() {
     Frame([&] {
-      return bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = width / 2, .height = height / 2});
+      return bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = (input[0] != 0 ? input[0] : width / 2),
+                                                                .height = (input[1] != 0 ? input[1] : height / 2)});
     });
   }
 };
+
+// The dedicated video memory `process` holds on the test's card, in bytes (Windows' own count, by gdi32's kernel thunk: IDXGIAdapter3 answers
+// for its own process alone; nullptr: this one); 0: not known.
+uint64_t VideoMemory(ID3D11Device* device, HANDLE process) {
+  struct OpenAdapter {
+    LUID luid;
+    UINT adapter;
+  };
+  struct QueryMemory {
+    HANDLE process;
+    UINT adapter;
+    UINT segment_group;  // 0: the card's own
+    UINT64 budget;
+    UINT64 usage;
+    UINT64 reservation;
+    UINT64 available;
+    UINT physical_adapter;
+  };
+  static const HMODULE gdi = LoadLibraryW(L"gdi32.dll");
+  static const auto open = reinterpret_cast<LONG(WINAPI*)(OpenAdapter*)>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"));
+  static const auto query = reinterpret_cast<LONG(WINAPI*)(QueryMemory*)>(GetProcAddress(gdi, "D3DKMTQueryVideoMemoryInfo"));
+  static const UINT adapter = [&] {
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> dxgi_adapter;
+    DXGI_ADAPTER_DESC desc = {};
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(dxgi_device.GetAddressOf()))) || FAILED(dxgi_device->GetAdapter(dxgi_adapter.GetAddressOf()))
+        || FAILED(dxgi_adapter->GetDesc(&desc))) {
+      return 0u;
+    }
+    OpenAdapter asked = {.luid = desc.AdapterLuid};
+    return (open != nullptr && open(&asked) == 0) ? asked.adapter : 0u;
+  }();
+  QueryMemory asked = {.process = process, .adapter = adapter};
+  return (adapter != 0 && query != nullptr && query(&asked) == 0) ? asked.usage : 0u;
+}
+
+// The bytes of the set's textures (dlaa_bridge.hpp SetTextures), as their formats and sizes say.
+uint64_t SetBytes() {
+  uint64_t bytes = 0;
+  for (const auto* texture : bridge_api::SetTextures()) {
+    if (!texture->texture) continue;
+    D3D11_TEXTURE2D_DESC desc = {};
+    texture->texture->GetDesc(&desc);
+    bytes += uint64_t{reshade::api::format_row_pitch(static_cast<reshade::api::format>(desc.Format), desc.Width)} * desc.Height * desc.ArraySize;
+  }
+  return bytes;
+}
 
 // The helper under a name of its own: the driver keeps a shader cache for each program's name, so it starts with none.
 void CopyHelper() {
@@ -203,9 +263,9 @@ int RunCase(std::string_view name) {
     Check(Lines(RAYS_RELEASED) == 0 && Lines(RECONSTRUCTION_RELEASED) == 0, "what was made ahead waits for its first use");
     menus.guides = true;
     menus.rays = true;
-    const auto known = menus.Prepare() ? NgxRenderSizes(RENDER_SIZES_RR) : std::nullopt;
+    const auto known = menus.Prepare() ? NgxRenderSizes(RENDER_SIZES_RR, {bridge.width, bridge.height}) : std::nullopt;
     Check(known.has_value() && (*known)[RENDER_SIZES_PERFORMANCE].width == 960 && (*known)[RENDER_SIZES_PERFORMANCE].height == 540
-              && !NgxRenderSizes(RENDER_SIZES_DLSS).has_value(),
+              && !NgxRenderSizes(RENDER_SIZES_DLSS, {bridge.width, bridge.height}).has_value(),
           "Ray Reconstruction's render sizes known from the warm-up");
     menus.EvaluateSoon(true, "the battle's first picture");
     for (unsigned frame = 0; frame < 60; ++frame) menus.Evaluate(true);
@@ -434,6 +494,332 @@ int RunCase(std::string_view name) {
     Check(HeldByRays() >= 0 && HeldByRays() <= 500, "no request held up by the rays it asks for");
     return end();
   }
+  if (name == "exchange" || name == "exchange_generation") {
+    // R-2535, 3840 x 2160: the inputs' size changes in a battle. Bars, written before its data (12-25): every frame evaluated and traced, the
+    // helper's process the same, NGX never shut down; the game's video memory moves by the textures' calculated bytes +- 16 MiB; from an
+    // exchange's first step to its first answer both programs together hold at most the larger one's steady amount + 32 MiB, with the
+    // game's card busy for some 50 ms with an old texture. With frame generation: its window's set opened once.
+    const bool generation = name == "exchange_generation";
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.rays = true;
+    menus.guides = true;
+    menus.generated = (generation ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_UNKNOWN);
+    menus.input = {3840, 2160};
+    menus.EvaluateSoon(false, "the battle's first picture");
+    const DWORD helper_id = GetProcessId(bridge.process);
+    const auto frames = [&](unsigned count) {
+      bool all = true;
+      for (unsigned frame = 0; frame < count; ++frame) {
+        all = menus.Evaluate(false) && all;
+        menus.Trace();
+      }
+      return all;
+    };
+    const auto both = [&] { return VideoMemory(menus.game.device.Get(), nullptr) + VideoMemory(menus.game.device.Get(), bridge.process); };
+    // The game's card kept busy: reads of an old input.
+    constexpr std::string_view BUSY =
+        "Texture2D<float4> t0 : register(t0); RWTexture2D<unorm float4> u0 : register(u0);"
+        "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { float4 sum = 0; [loop] for (uint i = 0; i < 256; ++i) sum += t0.Load(int3((id.xy + i * 7) & 1023, 0)); u0[id.xy] = sum / 256; }";
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3D11ComputeShader> busy;
+    ComPtr<ID3D11Texture2D> busy_target;
+    ComPtr<ID3D11UnorderedAccessView> busy_uav;
+    const D3D11_TEXTURE2D_DESC busy_desc = {.Width = 1024, .Height = 1024, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1},
+                                            .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    Check(SUCCEEDED(D3DCompile(BUSY.data(), BUSY.size(), nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0, code.GetAddressOf(), nullptr))
+              && SUCCEEDED(menus.game.device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, busy.GetAddressOf()))
+              && SUCCEEDED(menus.game.device->CreateTexture2D(&busy_desc, nullptr, busy_target.GetAddressOf()))
+              && SUCCEEDED(menus.game.device->CreateUnorderedAccessView(busy_target.Get(), nullptr, busy_uav.GetAddressOf())),
+          "the busy shader");
+    const auto load = [&](unsigned times) {
+      menus.game.context->CSSetShader(busy.Get(), nullptr, 0);
+      menus.game.context->CSSetShaderResources(0, 1, bridge.color.srv.GetAddressOf());
+      menus.game.context->CSSetUnorderedAccessViews(0, 1, busy_uav.GetAddressOf(), nullptr);
+      for (unsigned index = 0; index < times; ++index) menus.game.context->Dispatch(128, 128, 1);
+      ID3D11UnorderedAccessView* const none = nullptr;
+      menus.game.context->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
+      menus.game.context->Flush();
+    };
+    load(20);
+    menus.game.QueueTail();
+    menus.game.TailReached();
+    const auto measured = Clock::now();
+    load(200);
+    menus.game.QueueTail();
+    menus.game.TailReached();
+    const unsigned times = std::clamp(static_cast<unsigned>(200.0 * 50.0 / std::max(MsSince(measured), 0.1)), 1u, 20000u);
+    Check(frames(120), "the battle at the display's size");
+    const unsigned sets_before = bridge.sets;
+    for (const std::array<UINT, 2>& size : {std::array<UINT, 2>{1920, 1080}, std::array<UINT, 2>{3840, 2160}, std::array<UINT, 2>{2560, 1440}, std::array<UINT, 2>{2227, 1253}}) {
+      const uint64_t steady = both();
+      const uint64_t game_before = VideoMemory(menus.game.device.Get(), nullptr);
+      const uint64_t set_before = SetBytes();
+      Check(steady != 0, "both programs' video memory is known");
+      std::atomic<bool> stop = false;
+      std::atomic<uint64_t> peak = 0;
+      std::thread watcher([&] {
+        while (!stop.load()) {
+          peak = std::max(peak.load(), both());
+          Sleep(1);
+        }
+      });
+      load(times);
+      menus.input = size;
+      const auto started = Clock::now();
+      const bool ran = menus.Evaluate(false);
+      const double exchanged = MsSince(started);
+      stop = true;
+      watcher.join();
+      Check(ran && bridge.input_width == size[0] && bridge.input_height == size[1], "the first frame of the new size");
+      Check(frames(120), "the battle goes on");
+      const uint64_t after = both();
+      const double game_moved = (double(VideoMemory(menus.game.device.Get(), nullptr)) - double(game_before)) / 1048576.0;
+      const double calculated = (double(SetBytes()) - double(set_before)) / 1048576.0;
+      std::printf("  inputs %u x %u: %.1f ms to the first answer; MiB: both programs %llu before, %llu after, peak %llu; the game's moved %.1f, calculated %.1f\n", size[0], size[1],
+                  exchanged, steady >> 20, after >> 20, peak.load() >> 20, game_moved, calculated);
+      Check(std::abs(game_moved - calculated) <= 16.0, "the video memory moves by the textures alone");
+      Check(peak.load() <= std::max(steady, after) + (32ull << 20), "the old textures are gone before the new ones are made");
+    }
+    menus.input = {3840, 2160};
+    Check(menus.Evaluate(false), "a change");
+    menus.input = {1920, 1080};
+    Check(menus.Evaluate(false) && frames(60), "another one a frame later");
+    Check(bridge.sets == sets_before + 6 && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "one set a change, the same helper");
+    Check(Lines("another anti-aliasing") == 0 && Lines("another set follows") == 6, "DLSS stays over an exchange");
+    std::printf("  DLSS's feature made again %u times\n", Lines("its feature made again"));
+    Check(!generation || Lines("Frame generation (DLSS) opened in") == 1, "frame generation's own things stay");
+    return end();
+  }
+  constexpr uint32_t PRESET_K = 11;
+  const RayReconstruction reconstruction_f = {.preset = 6, .world_to_view = RECONSTRUCTION.world_to_view, .view_to_clip = RECONSTRUCTION.view_to_clip};
+  if (name == "exchange_feature") {
+    // R-2535, T11 (bars of 12-25 01:1x, before any run): preset K, 3840 x 2160. A scale beside another inside one mode keeps DLSS's
+    // feature and its history, another mode makes it once; Ray Reconstruction (preset F) has one feature a size [NV: DLSS-RR Integration
+    // Guide 3.3: no dynamic resolution]. NVIDIA's runtime starts once.
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.guides = true;
+    menus.preset = PRESET_K;
+    menus.reconstruction = &reconstruction_f;
+    menus.input = {2528, 1422};  // Custom, 66 %
+    menus.EvaluateSoon(false, "the battle's first picture");
+    const auto play = [&](std::array<UINT, 2> size, bool reconstruct) {
+      const unsigned made = Lines("its feature made again");
+      const std::string created_line = std::format("active input {}x{} -> 3840x2160", size[0], size[1]);
+      const unsigned created = Lines("Ray Reconstruction created:");
+      const unsigned created_so = Lines(created_line);
+      menus.input = size;
+      bool all = true;
+      bool asked = false;
+      for (unsigned frame = 0; frame < 40; ++frame) {
+        all = menus.Evaluate(reconstruct) && all;
+        asked = asked || bridge.shared->reset != 0;
+      }
+      Check(!asked, "no history restart asked for");
+      const bool one_created = Lines("Ray Reconstruction created:") == created + 1 && Lines(created_line) == created_so + 1;
+      std::printf("  %u x %u%s: %u feature(s) made again; %s\n", size[0], size[1], reconstruct ? ", Ray Reconstruction" : "", Lines("its feature made again") - made, bridge.status.c_str());
+      Check(all, "every frame evaluated");
+      return std::pair{Lines("its feature made again") - made, one_created};
+    };
+    play({2528, 1422}, false);
+    Check(play({2608, 1467}, false).first == 0, "66 to 68 %: the same feature");
+    Check(play({2560, 1440}, false).first == 0 && play({1920, 1080}, false).first == 1, "Quality to Performance: one new feature");
+    Check(Lines(HISTORY_RESTARTED) == 0 && Lines("another anti-aliasing") == 0 && Lines("another set follows") == 3 && Lines("DLSS's runtime in") <= 1,
+          "no history lost by the helper, NVIDIA's runtime stays");
+    for (const std::array<UINT, 2>& size : {std::array<UINT, 2>{2560, 1440}, std::array<UINT, 2>{1920, 1080}, std::array<UINT, 2>{2227, 1253}}) {
+      Check(play(size, true).second, "Ray Reconstruction: one new feature, at the new size");
+    }
+    Check(Lines(RECONSTRUCTION_RELEASED) == 0 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("another anti-aliasing") == 0, "Ray Reconstruction's runtime stays");
+    Check(Lines("preset F") >= 3, "as preset F");
+    return end();
+  }
+  if (name == "exchange_upscaler") {
+    // R-2535 (bars of 12-25 04:3x, before any run), 3840 x 2160, 40 frames a size: FSR and XeSS keep their history over an exchange [AMD:
+    // super-resolution-upscaler.md, "Camera jump cuts"; Intel: xess_sr_developer_guide_english.md:360-362], a new one only where XeSS itself
+    // starts again for another quality setting (its status names it); behind another upscaler's set they start a new one.
+    menus.width = 3840;
+    menus.height = 2160;
+    for (const uint32_t upscaler : {UPSCALER_FSR, UPSCALER_XESS}) {
+      const unsigned before = Lines(NEW_HISTORY);
+      menus.upscaler = upscaler;
+      menus.input = {2528, 1422};
+      menus.EvaluateSoon(false, "the upscaler's first picture");
+      const auto play = [&] {
+        bool all = true;
+        for (unsigned frame = 0; frame < 40; ++frame) all = menus.Evaluate(false) && bridge.shared->reset == 0 && all;
+        return all;
+      };
+      Check(play() && Lines(NEW_HISTORY) != before, "the battle");
+      for (const std::array<UINT, 2>& size : {std::array<UINT, 2>{2608, 1467}, std::array<UINT, 2>{2227, 1253}, std::array<UINT, 2>{1920, 1080}, std::array<UINT, 2>{3840, 2160}}) {
+        const unsigned histories = Lines(NEW_HISTORY);
+        const unsigned sets = bridge.sets;
+        const std::string status = bridge.status;
+        menus.input = size;
+        Check(play() && bridge.sets == sets + 1, "every frame evaluated on the new set, no restart asked for");
+        const unsigned own = (bridge.status != status) ? 1 : 0;
+        std::printf("  %u x %u: %u new histories; %s\n", size[0], size[1], Lines(NEW_HISTORY) - histories, bridge.status.c_str());
+        Check(own == 0 || upscaler == UPSCALER_XESS, "FSR goes on as it is");
+        Check(Lines(NEW_HISTORY) == histories + own, "the history stays over an exchange");
+      }
+      // Another device of the game's: a set without an empty one before it, so not an exchange's.
+      const unsigned exchanged = Lines(NEW_HISTORY);
+      menus.game = {};
+      MakeGame(&menus.game);
+      menus.EvaluateSoon(false, "another device");
+      Check(play() && Lines(NEW_HISTORY) == exchanged + 1, "a new history on another device's set");
+      const unsigned histories = Lines(NEW_HISTORY);
+      menus.upscaler = UPSCALER_DLSS;
+      menus.EvaluateSoon(false, "DLSS in between");
+      menus.upscaler = upscaler;
+      menus.EvaluateSoon(false, "the upscaler again");
+      Check(play() && Lines(NEW_HISTORY) == histories + 1, "a new history behind another upscaler's set");
+    }
+    return end();
+  }
+  if (name == "exchange_pictures" || name == "exchange_pictures_fsr" || name == "exchange_pictures_xess") {
+    // R-2535, T2 (INSF's bar, before any run): the same picture drawn into inputs of the render size and into the top left corner of the
+    // display's: DLSS (preset K) and Ray Reconstruction (preset F), 2227 x 1253 to 3840 x 2160: at least 99.9 % of the pixels within 2 / 255
+    // in every channel, no 16 x 16 block with more than 5 % outside; the same arm played twice inside the same bar. CONTROL: the picture one
+    // pixel to the left in its texture is outside it. FSR and XeSS as DLSS (bars of 12-25 05:0x, before any run), a row each: FSR's exposure
+    // follows the real time between its frames, so its same arm twice may miss the bar, which then says nothing about the sizes.
+    constexpr UINT DRAWN_WIDTH = 2227;
+    constexpr UINT DRAWN_HEIGHT = 1253;
+    constexpr unsigned PHASES = 16;
+    constexpr unsigned FRAMES = 32;
+    menus.width = 3840;
+    menus.height = 2160;
+    if (name != "exchange_pictures") {
+      menus.upscaler = (name == "exchange_pictures_fsr" ? UPSCALER_FSR : UPSCALER_XESS);
+    }
+    const bool nvidia = menus.upscaler == UPSCALER_DLSS;
+    menus.guides = nvidia;
+    menus.reconstruction = &reconstruction_f;
+    const size_t texels = size_t{DRAWN_WIDTH} * DRAWN_HEIGHT;
+    const auto halton = [](unsigned index, unsigned base) {
+      float result = 0.f;
+      for (float fraction = 1.f / static_cast<float>(base); index > 0; index /= base, fraction /= static_cast<float>(base)) result += fraction * static_cast<float>(index % base);
+      return result;
+    };
+    // The scene by the display's pixels: slanted bars, a ramp behind them, a coloured checker; the guides and the depth follow the checker.
+    const auto checker = [](float x, float y) { return ((static_cast<int>(x / 61.f) + static_cast<int>(y / 47.f)) & 1) != 0; };
+    using Half4 = std::array<uint16_t, 4>;
+    using DirectX::PackedVector::XMConvertFloatToHalf;
+    std::vector<std::vector<Half4>> colours(PHASES, std::vector<Half4>(texels));
+    std::vector<std::vector<uint8_t>> checks(PHASES, std::vector<uint8_t>(texels));
+    std::array<std::array<float, 2>, PHASES> jitters;
+    for (unsigned phase = 0; phase < PHASES; ++phase) {
+      jitters[phase] = {halton(phase + 1, 2) - 0.5f, halton(phase + 1, 3) - 0.5f};
+      for (size_t index = 0; index < texels; ++index) {
+        const float x = (static_cast<float>(index % DRAWN_WIDTH) + 0.5f - jitters[phase][0]) * 3840.f / DRAWN_WIDTH;
+        const float y = (static_cast<float>(index / DRAWN_WIDTH) + 0.5f - jitters[phase][1]) * 2160.f / DRAWN_HEIGHT;
+        const float along = (x * 0.8f + y * 0.6f) / 23.f;
+        const float bar = (along - std::floor(along)) < 0.3f ? 0.45f : 0.f;
+        const float ramp = 0.02f + 0.4f * x / 3840.f;
+        const bool odd = checker(x, y);
+        checks[phase][index] = odd ? 1 : 0;
+        colours[phase][index] = {XMConvertFloatToHalf(ramp + bar), XMConvertFloatToHalf(ramp + (odd ? 0.3f : 0.05f)), XMConvertFloatToHalf(bar + (odd ? 0.05f : 0.25f)),
+                                 XMConvertFloatToHalf(1.f)};
+      }
+    }
+    std::vector<float> depth(texels);
+    std::vector<uint32_t> albedo(texels);
+    std::vector<uint32_t> specular(texels);
+    std::vector<Half4> normals(texels);
+    std::vector<uint8_t> roughness(texels);
+    std::vector<uint16_t> shown(size_t{3840} * 2160 * 4);
+    ComPtr<ID3D11Texture2D> staging;
+    const auto play = [&](std::array<UINT, 2> input, bool reconstruct, size_t shift) {
+      menus.input = input;
+      bool all = true;
+      for (unsigned frame = 0; frame < FRAMES; ++frame) {
+        const unsigned phase = frame % PHASES;
+        all = menus.Frame([&] {
+          auto* const context = menus.game.context.Get();
+          for (size_t index = 0; index < texels; ++index) {
+            const bool odd = checks[phase][index] != 0;
+            depth[index] = odd ? 0.4f : 0.7f;
+            albedo[index] = odd ? 0xFF4080C0u : 0xFFA09060u;
+            specular[index] = odd ? 0xFF0A0A0Au : 0xFF303030u;
+            normals[index] = odd ? Half4{XMConvertFloatToHalf(0.6f), 0, XMConvertFloatToHalf(-0.8f), 0} : Half4{0, 0, XMConvertFloatToHalf(-1.f), 0};
+            roughness[index] = odd ? 200 : 90;
+          }
+          BeforeSharedWrites(context);
+          // `shift` columns to the left; the last ones then hold what is right of them in memory: the next row's first.
+          const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = DRAWN_WIDTH, .bottom = DRAWN_HEIGHT - 1, .back = 1};
+          context->UpdateSubresource(bridge.color.texture.Get(), 0, &box, colours[phase].data() + shift, DRAWN_WIDTH * 8, 0);
+          context->UpdateSubresource(bridge.depth.texture.Get(), 0, &box, depth.data() + shift, DRAWN_WIDTH * 4, 0);
+          if (nvidia) {
+            context->UpdateSubresource(bridge.diffuse_albedo.texture.Get(), 0, &box, albedo.data() + shift, DRAWN_WIDTH * 4, 0);
+            context->UpdateSubresource(bridge.specular_albedo.texture.Get(), 0, &box, specular.data() + shift, DRAWN_WIDTH * 4, 0);
+            context->UpdateSubresource(bridge.normals.texture.Get(), 0, &box, normals.data() + shift, DRAWN_WIDTH * 8, 0);
+            context->UpdateSubresource(bridge.roughness.texture.Get(), 0, &box, roughness.data() + shift, DRAWN_WIDTH, 0);
+          }
+          return bridge_api::Evaluate(context, DRAWN_WIDTH, DRAWN_HEIGHT, jitters[phase][0], jitters[phase][1], frame == 0, PRESET_K, reconstruct ? &reconstruction_f : nullptr,
+                                      nvidia ? nullptr : &PROJECTION);
+        }) && all;
+      }
+      Check(all && bridge.input_width == input[0] && (!reconstruct || bridge.reconstructing), "every frame evaluated");
+      D3D11_TEXTURE2D_DESC desc = {};
+      bridge.output.texture->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.MiscFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      Check(desc.Width == 3840 && desc.Height == 2160 && desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT, "the output's size and format");
+      Check(staging || SUCCEEDED(menus.game.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())), "a texture to read");
+      menus.game.context->CopyResource(staging.Get(), bridge.output.texture.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      Check(SUCCEEDED(menus.game.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "the output read");
+      std::vector<float> picture(size_t{3840} * 2160 * 3);
+      for (size_t row = 0; row < 2160; ++row) {
+        const auto* const halves = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(mapped.pData) + row * mapped.RowPitch);
+        for (size_t column = 0; column < 3840; ++column) {
+          for (size_t channel = 0; channel < 3; ++channel) picture[(row * 3840 + column) * 3 + channel] = DirectX::PackedVector::XMConvertHalfToFloat(halves[column * 4 + channel]);
+        }
+      }
+      menus.game.context->Unmap(staging.Get(), 0);
+      return picture;
+    };
+    // The share of pixels outside 2 / 255, and the largest share in a 16 x 16 block.
+    const auto outside = [](const std::vector<float>& one, const std::vector<float>& other) {
+      std::vector<unsigned> blocks(size_t{240} * 135);
+      size_t count = 0;
+      for (size_t index = 0; index < size_t{3840} * 2160; ++index) {
+        bool far_off = false;
+        for (size_t channel = 0; channel < 3; ++channel) far_off = far_off || !(std::abs(one[index * 3 + channel] - other[index * 3 + channel]) <= 2.f / 255.f);
+        if (!far_off) continue;
+        ++count;
+        ++blocks[index / 3840 / 16 * 240 + index % 3840 / 16];
+      }
+      return std::array<double, 2>{double(count) / (3840.0 * 2160.0), double(std::ranges::max(blocks)) / 256.0};
+    };
+    const auto inside_bar = [](const std::array<double, 2>& found) { return found[0] <= 0.001 && found[1] <= 0.05; };
+    constexpr std::array<UINT, 2> WHOLE = {3840, 2160};
+    constexpr std::array<UINT, 2> DRAWN = {DRAWN_WIDTH, DRAWN_HEIGHT};
+    menus.input = WHOLE;
+    menus.EvaluateSoon(nvidia, "the first picture");
+    for (const bool reconstruct : {false, true}) {
+      if (reconstruct && !nvidia) break;
+      const auto in_corner = play(WHOLE, reconstruct, 0);
+      const auto corner_again = play(WHOLE, reconstruct, 0);
+      const auto sized = play(DRAWN, reconstruct, 0);
+      const auto sized_again = play(DRAWN, reconstruct, 0);
+      const auto shifted = play(DRAWN, reconstruct, 1);
+      double mean = 0.0;
+      for (const float value : in_corner) mean += value;
+      mean /= static_cast<double>(in_corner.size());
+      const std::array found = {outside(in_corner, sized), outside(in_corner, corner_again), outside(sized, sized_again), outside(in_corner, shifted)};
+      std::printf("RESULT exchange_pictures %s: outside 2 / 255 (all, worst block): %.5f %% %.1f %%; the display's twice %.5f %% %.1f %%, the render size's twice %.5f %% %.1f %%; one pixel off %.3f %% %.1f %%; mean %.3f\n",
+                  reconstruct ? "Ray Reconstruction F" : (nvidia ? "DLSS K" : bridge.status.c_str()), found[0][0] * 100.0, found[0][1] * 100.0, found[1][0] * 100.0, found[1][1] * 100.0, found[2][0] * 100.0, found[2][1] * 100.0,
+                  found[3][0] * 100.0, found[3][1] * 100.0, mean);
+      Check(mean > 0.1 && mean < 1.0, "a picture");
+      Check(inside_bar(found[1]) && inside_bar(found[2]), "the same arm twice");
+      Check(inside_bar(found[0]), "the same picture from inputs of the render size");
+      Check(!inside_bar(found[3]), "CONTROL one pixel off is found");
+    }
+    return end();
+  }
   if (name == "generation" || name == "generation_loss") {
     // Frame generation told with the others: Streamline first, the set's open finds it made. `generation_loss`: a removed
     // device beside it (RENODX_TW_TEST_DEVICE_REMOVAL=20, Ray Reconstruction's 20th): the helper ends for a fresh one.
@@ -638,7 +1024,7 @@ int RunCase(std::string_view name) {
     Check(bridge.shared->ready == READY_WARMING && bridge.shared->warm_serial == 2, "told while it warms");
     Check(menus.PresentUntil([&] { return Lines(RECONSTRUCTION_MADE) == 1 && bridge.shared->ready == READY_WARMED; }, 30000), "the second change made at the next idle wake");
     menus.guides = true;
-    Check(menus.Prepare() && NgxRenderSizes(RENDER_SIZES_RR).has_value() && NgxRenderSizes(RENDER_SIZES_DLSS).has_value(), "both features' sizes at the new display's size");
+    Check(menus.Prepare() && NgxRenderSizes(RENDER_SIZES_RR, {bridge.width, bridge.height}).has_value() && NgxRenderSizes(RENDER_SIZES_DLSS, {bridge.width, bridge.height}).has_value(), "both features' sizes at the new display's size");
     return end();
   }
   if (name == "low_memory_ends") {
@@ -753,7 +1139,7 @@ int main(int argc, char** argv) {
     bool evaluated = false;
     double trace_ms = 0.0;
     if (prepare()) {
-      const auto known = bridge_api::NgxRenderSizes(feature);
+      const auto known = bridge_api::NgxRenderSizes(feature, {bridge.width, bridge.height});
       const uint32_t ready = std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire);
       if (ready == 0 || ready == bridge_api::READY_WARMING) {
         what = "the helper not ready";

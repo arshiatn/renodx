@@ -216,6 +216,8 @@ int main(int argc, char** argv) {
   rt_bridge::bridge.failed = true;
   rt_bridge::bridge.width = 64;
   rt_bridge::bridge.height = 32;
+  rt_bridge::bridge.input_width = 64;
+  rt_bridge::bridge.input_height = 32;
   core::internal::host = {.render_size = [] { return std::array<UINT, 2>{64, 32}; }};
   const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 96, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC lights_desc = {.ByteWidth = sizeof(core::internal::LightConstants), .Usage = D3D11_USAGE_DEFAULT,

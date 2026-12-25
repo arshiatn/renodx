@@ -575,6 +575,8 @@ void GuidesTests(const fs::path& parents_guides) {
   auto& bridge = bridge_ns::bridge;
   bridge.width = W;
   bridge.height = H;
+  bridge.input_width = W;
+  bridge.input_height = H;
   bridge.guides = true;
   bridge.diffuse_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
   bridge.specular_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);

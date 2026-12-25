@@ -11,7 +11,8 @@
 //    process's video memory falls by the arrays), made again; the same for the torches; a graphics card reset (the fence at all ones)
 //    and another device make them anew, or none if it is Real then. Windows counts a texture from its first use by the card on: new
 //    arrays that nothing cleared are not in the count (run.ps1's mutant not_cleared).
-// The helper is this program under the helper's name: it holds the bridge's handles and ends with the session.
+// The helper is this program under the helper's name: it holds the bridge's handles, answers the empty set before each new one
+// (dlaa_bridge.h set_exchange) and ends with the session.
 // smoke_light_set.exe [rules]: part 1 alone. run.ps1's mutants of the rule must fail there.
 #include <windows.h>
 
@@ -250,12 +251,20 @@ void Switches() {
 
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "rules") != 0) {
-    // The helper: alive until the session's first request (its end) or the game's.
+    // The helper: ended by the session's end or with the game.
     const auto game_process = static_cast<DWORD>(std::strtoul(argv[1], nullptr, 10));
-    const std::array<HANDLE, 2> ends = {OpenProcess(SYNCHRONIZE, FALSE, game_process),
-                                        OpenEventW(SYNCHRONIZE, FALSE, std::format(L"Local\\RenoDX_TW_DLAA_{}_request", game_process).c_str())};
-    if (ends[0] == nullptr || ends[1] == nullptr) return 1;
-    WaitForMultipleObjects(2, ends.data(), FALSE, INFINITE);
+    const std::wstring name = std::format(L"Local\\RenoDX_TW_DLAA_{}", game_process);
+    const std::array<HANDLE, 2> request_or_end = {OpenEventW(SYNCHRONIZE, FALSE, (name + L"_request").c_str()), OpenProcess(SYNCHRONIZE, FALSE, game_process)};
+    const HANDLE done = OpenEventW(EVENT_MODIFY_STATE, FALSE, (name + L"_done").c_str());
+    const HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name.c_str());
+    if (request_or_end[0] == nullptr || request_or_end[1] == nullptr || done == nullptr || mapping == nullptr) return 1;
+    auto* const shared = static_cast<bridge_api::Shared*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(bridge_api::Shared)));
+    if (shared == nullptr) return 1;
+    while (WaitForMultipleObjects(2, request_or_end.data(), FALSE, INFINITE) == WAIT_OBJECT_0) {
+      shared->evaluated = 0;
+      shared->done_value = shared->value;
+      SetEvent(done);
+    }
     return 0;
   }
   std::setvbuf(stdout, nullptr, _IONBF, 0);

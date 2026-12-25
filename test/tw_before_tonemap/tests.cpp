@@ -31,6 +31,21 @@
 // B15c (R-2647) the sizes asked for are those of the feature in use alone: Ray Reconstruction's once, when it is picked; none on the way
 //     back. B15d 120 answers without its sizes, then Ray Reconstruction refused in the same set: DLSS's are asked for all the same.
 // B15e (R-2647) what the menus tell the helper to make is what the settings' set opens, told once; B15f no object motion before a set.
+// S (R-2535, 12-25, set before its data; alone: the argument SIZES): the shared inputs at the render size.
+//  S1 at 2227 x 1253 every texture of the set has its size: the inputs that, the fog a quarter of it rounded up, the torch mask that and
+//     its tiles' rows below, the output and late light's drawn two the display's; at DLAA and with the switch off all the display's.
+//  S2 one set for a change of the mode, none for a menu, a cut or a still battle; a cold start at that size: two, at half: one.
+//  S3 an exchange of the size alone: the output and late light's drawn two are the same textures under new handles, the others new and
+//     zero; the helper's empty set says that another follows; frame generation's next frame is a reset, the upscaler's none.
+//  S4 what Ray Reconstruction answered outlasts it; another option's change does not keep it.
+//  S5 our view leaves the game's slot, the game's own stays.
+//  S6 a menu, then the battle: one frame at the display's size without an evaluation, the set stays; the helper silent in a battle: the
+//     size before for 120 frames, stretched, then the display's.
+//  S7 a set made in the middle of a frame whose guides were written: before the tone mapper no evaluation and a whole picture, after it one.
+//  S8 the inputs at the display's size refused for lack of memory: half of it is made in the next frame.
+//     The same with a card that refuses for real (its shared textures' bytes limited to between the two sets' own): the refusal in the
+//     battle's exchange, the page's status names the size and says to pick a lower mode; Performance's set in the next frame.
+//  S9 a frame larger than the inputs: not sent, said once.
 // The review pair's bars (ruling_s04 E2-E12, 12-19, set before their data):
 // B1b a pixel shader view_share patches is found by the game's hash: one draw callback on its pipeline.
 // B2  the engine draws into the scene after its first reader (SCENE_LATE_DRAWS) in frame n: from n + 1 one evaluation a frame,
@@ -356,6 +371,21 @@ struct Evaluation {
   auto Feature() const { return std::tuple(width, height, preset, ray_reconstruction, exposure_written); }
 };
 std::vector<Evaluation> evaluations;
+// S8's card: CreateTexture2D refuses a shared texture past `shared_bytes_most` (0: no limit) in all since `shared_bytes` was last 0.
+using CreateTexture2DFunction = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+CreateTexture2DFunction create_texture_2d = nullptr;
+uint64_t shared_bytes = 0;
+uint64_t shared_bytes_most = 0;
+HRESULT STDMETHODCALLTYPE CreateTexture2DOrRefuse(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) {
+  if ((desc->MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) != 0) {
+    const uint64_t bytes = uint64_t{reshade::api::format_row_pitch(static_cast<reshade::api::format>(desc->Format), desc->Width)} * desc->Height * desc->ArraySize;
+    if (shared_bytes_most != 0 && shared_bytes + bytes > shared_bytes_most) return E_OUTOFMEMORY;
+    shared_bytes += bytes;
+  }
+  return create_texture_2d(self, desc, data, texture);
+}
+
+std::vector<uint32_t> empty_sets;  // each empty set's `set_exchange`
 uint32_t size_requests = 0;
 Result answer = Result::VALUE;
 
@@ -389,6 +419,10 @@ void AnswerRequest(bridge_ns::Shared* shared) {
     opened_generation = shared->generation;
   }
   shared->evaluated = 1;
+  if (shared->color == 0) {
+    empty_sets.push_back(shared->set_exchange);
+    return;
+  }
   if (shared->render_sizes_request != 0) {
     ++size_requests;
     const auto& sizes = (shared->output_width == SMALL_W) ? SMALL_NGX_SIZES : (odd_sizes ? ODD_NGX_SIZES : NGX_SIZES);
@@ -524,6 +558,7 @@ struct Draw {
 
 int main(int count, char** arguments) {
   const bool masks_alone = count > 1 && std::string_view(arguments[1]) == "F";
+  const bool sizes_alone = count > 1 && std::string_view(arguments[1]) == "SIZES";
   const bool before_alone = masks_alone || (count > 1 && std::string_view(arguments[1]) == "W");
   const bool limit_alone = count > 1 && std::string_view(arguments[1]) == "L";
   [[maybe_unused]] const bool other_games_alone = count > 2 && std::string_view(arguments[1]) == "S";
@@ -1453,6 +1488,289 @@ RWTexture2D<float4> t_rw_output : register(u0);
   if (limit_alone) {
     limit_bars();
     return finish();
+  }
+
+  // S.
+  if (!before_alone) {
+    aa::Settings balanced = half;
+    balanced.render_size_inputs = true;
+    balanced.render_scale = 0.58f;
+    balanced.dlss_mode = bridge_ns::RENDER_SIZES_BALANCED;
+    balanced.ray_tracing = true;
+    balanced.ray_traced_guides = true;
+    balanced.late_light = true;
+    aa::Settings performance = balanced;
+    performance.render_scale = 0.5f;
+    performance.dlss_mode = bridge_ns::RENDER_SIZES_PERFORMANCE;
+    aa::Settings whole = balanced;
+    whole.render_scale = 1.f;
+    whole.dlss_mode = bridge_ns::RENDER_SIZES_DLAA;
+    odd_sizes = true;
+    using Size = std::array<UINT, 2>;
+    constexpr Size DISPLAY = {W, H};
+    constexpr Size ODD = {2227, 1253};
+    constexpr Size HALF = {1920, 1080};
+    // A frame as the addon drives it: the set's exchange announced behind Update and made at the present's end.
+    const auto present_sized = [&](const aa::Settings& settings) {
+      context->Flush();
+      aa::Update(&swapchain, settings);
+      aa::SetWillChange(&swapchain);
+      aa::OnReshadePresent(nullptr);
+      const std::unique_lock lock(runtime.mutex);
+      runtime.uploads.clear();
+      runtime.uploads.push_back({.buffer = camera.Get(), .camera = main_camera});
+    };
+    const auto battle = [&](const aa::Settings& settings, int frames = 1) {
+      Draw tone;
+      for (int index = 0; index < frames; ++index) {
+        present_sized(settings);
+        sun_draw();
+        game_viewport(FULL);
+        read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+        tone = read(T00, scene.srv.Get(), output.rtv.Get());
+        aa::OnTonemapDrawn(&commands);
+      }
+      return tone;
+    };
+    const auto sets_since = [&](size_t from) { return logged_since(from, "DLAA: a new shared set for"); };
+    const auto drawn_size = [&] { return Size{runtime.render_width, runtime.render_height}; };
+    const auto input_size = [&] { return Size{bridge.input_width, bridge.input_height}; };
+    const auto size_of = [](ID3D11Texture2D* texture) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      if (texture != nullptr) texture->GetDesc(&desc);
+      return Size{desc.Width, desc.Height};
+    };
+    const auto sized_as = [&](const Size& input) {
+      const Size fog = {(input[0] + 3) / 4, (input[1] + 3) / 4};
+      const Size mask = {input[0], input[1] + bridge_ns::LightTileRows(input[1])};
+      bool right = input_size() == input && bridge.rt_light_tile_row == input[1] && shared.rt_light_tile_row == input[1];
+      for (const auto& [texture, size] : std::initializer_list<std::pair<ID3D11Texture2D*, Size>>{
+               {bridge.color.texture.Get(), input}, {bridge.depth.texture.Get(), input}, {bridge.motion.texture.Get(), input},
+               {bridge.diffuse_albedo.texture.Get(), input}, {bridge.normals.texture.Get(), input}, {bridge.roughness.texture.Get(), input},
+               {bridge.rt_positions.texture.Get(), input}, {bridge.rt_geo_normal.texture.Get(), input}, {bridge.rt_visibility.texture.Get(), input},
+               {bridge.rt_ambient.texture.Get(), input}, {bridge.rt_light.texture.Get(), input}, {bridge.rt_bounce.texture.Get(), input},
+               {bridge.rt_tint.texture.Get(), input}, {bridge.rt_light_mask.texture.Get(), mask}, {bridge.rt_fog.texture.Get(), fog},
+               {bridge.rt_fog_lights.texture.Get(), fog}, {bridge.rt_late_visibility.texture.Get(), input}, {bridge.rt_late_tint.texture.Get(), input},
+               {bridge.rt_late_depth.texture.Get(), DISPLAY}, {bridge.rt_late_surface.texture.Get(), DISPLAY}, {bridge.output.texture.Get(), DISPLAY}}) {
+        right = right && size_of(texture) == size;
+      }
+      return right;
+    };
+
+    // S1, S2: a cold start with the sizes unknown (the share first, then NGX's), then from mode to mode.
+    cold();
+    size_t logged = log_lines.size();
+    battle(balanced, 8);
+    CHECK("S1", sized_as(ODD) && drawn_size() == ODD && !evaluations.empty() && evaluations.back().width == ODD[0]);
+    std::printf("  S: %u x %u from a cold start, %td sets, %zu evaluations\n", bridge.input_width, bridge.input_height, sets_since(logged), evaluations.size());
+    CHECK("S2", sets_since(logged) == 2);
+    logged = log_lines.size();
+    battle(balanced, 4);
+    for (int index = 0; index < 4; ++index) present_sized(balanced);
+    battle(balanced, 4);
+    main_camera.position = {500.f, 0.f, -5.f};
+    battle(balanced, 2);
+    main_camera.position = {0.f, 0.f, -5.f};
+    battle(balanced, 2);
+    CHECK("S2", sets_since(logged) == 0);
+    battle(performance, 3);
+    CHECK("S1", sized_as(HALF) && drawn_size() == HALF);
+    CHECK("S2", sets_since(logged) == 1);
+    battle(whole, 3);
+    CHECK("S1", sized_as(DISPLAY) && drawn_size() == DISPLAY);
+    CHECK("S2", sets_since(logged) == 2);
+    // Two changes in two frames.
+    battle(performance);
+    battle(balanced, 3);
+    CHECK("S1", sized_as(ODD) && drawn_size() == ODD);
+    CHECK("S2", sets_since(logged) == 4);
+    aa::Settings off = performance;
+    off.render_size_inputs = false;
+    battle(off, 3);
+    CHECK("S1", sized_as(DISPLAY) && drawn_size() == HALF);
+    cold();
+    logged = log_lines.size();
+    battle(performance, 8);
+    CHECK("S2", sets_since(logged) == 1 && sized_as(HALF));
+
+    // S3 to S5.
+    {
+      const auto zero = [](ID3D11Texture2D* texture, UINT texel_bytes) {
+        const auto texels = Read(texture, texel_bytes);
+        return !texels.empty() && std::ranges::all_of(texels, [](auto byte) { return byte == 0; });
+      };
+      battle(performance, 2);
+      const ComPtr<ID3D11Texture2D> last_output = bridge.output.texture;
+      const ComPtr<ID3D11Texture2D> last_late_depth = bridge.rt_late_depth.texture;
+      const ComPtr<ID3D11Texture2D> last_color = bridge.color.texture;
+      const uint64_t last_handle = shared.output;
+      bridge.reconstructing = true;
+      bridge.reconstruction_answered = true;
+      bridge.reset_next = {};
+      context->PSSetShaderResources(50, 1, bridge.rt_ambient.srv.GetAddressOf());
+      context->PSSetShaderResources(51, 1, other.srv.GetAddressOf());
+      empty_sets.clear();
+      present_sized(balanced);
+      CHECK("S3", bridge.output.texture == last_output && bridge.rt_late_depth.texture == last_late_depth && bridge.color.texture != last_color && sized_as(ODD));
+      CHECK("S3", shared.output != 0 && shared.output != last_handle && empty_sets == std::vector<uint32_t>{1} && shared.set_exchange == 0);
+      CHECK("S3", bridge.reset_next[bridge_ns::PRESENT_FRAME] && !bridge.reset_next[bridge_ns::EVALUATE]);
+      CHECK("S3", zero(bridge.color.texture.Get(), 8) && zero(bridge.rt_bounce.texture.Get(), 8) && zero(bridge.rt_light_mask.texture.Get(), 4));
+      CHECK("S4", bridge.reconstructing && bridge.reconstruction_answered);
+      std::array<ComPtr<ID3D11ShaderResourceView>, 2> bound;
+      context->PSGetShaderResources(50, 1, bound[0].GetAddressOf());
+      context->PSGetShaderResources(51, 1, bound[1].GetAddressOf());
+      CHECK("S5", bound[0] == nullptr && bound[1] == other.srv);
+      battle(balanced, 2);
+      bridge.reconstructing = true;
+      bridge.reconstruction_answered = true;
+      aa::Settings without_late = balanced;
+      without_late.late_light = false;
+      present_sized(without_late);
+      CHECK("S4", !bridge.reconstructing && !bridge.reconstruction_answered && bridge.output.texture != last_output && !bridge.rt_late_depth.texture);
+      battle(performance, 3);
+    }
+
+    // S6.
+    {
+      logged = log_lines.size();
+      for (int index = 0; index < 3; ++index) present_sized(performance);
+      size_t before = evaluations.size();
+      battle(performance);
+      CHECK("S6", drawn_size() == DISPLAY && evaluations.size() == before && input_size() == HALF);
+      battle(performance);
+      CHECK("S6", drawn_size() == HALF && evaluations.size() == before + 1);
+      shared.ready = 0;
+      before = evaluations.size();
+      uint32_t held = 0;
+      bool stretched = true;
+      while (held < 200) {
+        const Draw tone = battle(performance);
+        if (drawn_size() != HALF) break;
+        stretched = stretched && is_result(tone);
+        ++held;
+      }
+      std::printf("  S6: the helper silent: %u frames at the size before\n", held);
+      CHECK("S6", held == 120 && stretched && drawn_size() == DISPLAY && evaluations.size() == before && sets_since(logged) == 0);
+      shared.ready = bridge_ns::READY_UP;
+      battle(performance, 4);
+      CHECK("S6", drawn_size() == HALF && evaluations.size() > before && sets_since(logged) == 0);
+    }
+
+    // S7: late light goes off between the guides and the first reader.
+    for (const bool before_tone_map : {true, false}) {
+      aa::Settings settings = performance;
+      settings.before_tone_map = before_tone_map;
+      battle(settings, 5);
+      const size_t before = evaluations.size();
+      const uint32_t sets = bridge.sets;
+      present_sized(settings);
+      sun_draw();
+      game_viewport(FULL);
+      runtime.settings.late_light = false;
+      runtime.objects.guides_frame = runtime.frame;
+      const Draw tone = read(T00, scene.srv.Get(), output.rtv.Get());
+      context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+      aa::OnTonemapDrawn(&commands);
+      CHECK("S7", bridge.sets == sets + 1 && runtime.objects.guides_frame != runtime.frame);
+      CHECK("S7", before_tone_map ? (evaluations.size() == before && is_result(tone)) : evaluations.size() == before + 1);
+    }
+
+    // S8, S9.
+    {
+      renodx::utils::vtable::Slot<CreateTexture2DFunction> refusing = {
+          .object = device.Get(), .index = 5, .original = &create_texture_2d, .replacement = &CreateTexture2DOrRefuse};
+      renodx::utils::vtable::Install(&refusing);
+      cold();
+      battle(whole, 8);
+      shared_bytes = 0;
+      battle(performance, 2);
+      const uint64_t half_bytes = shared_bytes;
+      shared_bytes = 0;
+      battle(whole, 2);
+      const uint64_t whole_bytes = shared_bytes;
+      battle(performance, 2);
+      CHECK("S8", sized_as(HALF) && half_bytes != 0 && whole_bytes > 2 * half_bytes);
+      // Room for a whole set of half the size and half of what the display's needs more. An exchange keeps some textures; after a refusal
+      // they are made anew too.
+      cold();
+      shared_bytes = 0;
+      battle(performance, 8);
+      CHECK("S8", sets_since(logged) != 0 && sized_as(HALF));
+      const uint64_t cold_bytes = shared_bytes;
+      shared_bytes_most = cold_bytes + (whole_bytes - half_bytes) / 2;
+      shared_bytes = cold_bytes - half_bytes;
+      const size_t refused = log_lines.size();
+      present_sized(whole);
+      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160: pick a lower Upscaling Mode. Tried again at the next resize or in 30 s") != std::string::npos);
+      CHECK("S8", logged_since(refused, "pick a lower Upscaling Mode") == 1);
+      battle(whole, 2);
+      CHECK("S8", bridge.width == 0);
+      shared_bytes = 0;
+      battle(performance);
+      CHECK("S8", sized_as(HALF));
+      battle(performance, 3);
+      CHECK("S8", drawn_size() == HALF && evaluations.back().width == HALF[0]);
+      std::printf("  S8: %llu MiB an exchange to the display's size, %llu to half of it\n", whole_bytes >> 20, half_bytes >> 20);
+      // After the tone mapper the inputs have the display's size in every mode: no mode is named.
+      aa::Settings after = performance;
+      after.before_tone_map = false;
+      shared_bytes_most = 1;
+      bridge.texture_failures = 0;
+      bridge.texture_retry_ms = 0;
+      bridge.texture_failed_size = {};
+      present_sized(after);
+      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160. Tried again") != std::string::npos);
+      shared_bytes_most = 0;
+      bridge.texture_failures = 0;
+      bridge.texture_retry_ms = 0;
+      bridge.texture_failed_size = {};
+      renodx::utils::vtable::Uninstall(&refusing);
+    }
+    cold();
+    battle(whole, 3);
+    bridge_ns::Release();
+    bridge.device = nullptr;
+    device.As(&bridge.device);
+    bridge.texture_failures = 1;
+    bridge.texture_retry_ms = GetTickCount64() + 30000;
+    bridge.texture_failed_size = {W, H, W, H};
+    battle(whole, 2);
+    CHECK("S8", bridge.width == 0);
+    battle(performance, 2);
+    CHECK("S8", sized_as(HALF));
+    bridge.texture_failures = 0;
+    battle(performance, 3);
+    logged = log_lines.size();
+    const size_t before = evaluations.size();
+    CHECK("S9", !bridge_ns::Evaluate(context.Get(), 1921, 1080, 0.f, 0.f, false, 12) && !bridge_ns::Evaluate(context.Get(), 1920, 1081, 0.f, 0.f, false, 12)
+                    && evaluations.size() == before && logged_since(logged, "does not fit the inputs") == 1);
+    // S9b: NGX's sizes gone with the set's fence (a GPU reset ended the helper's device), or with another device of the game: a new set
+    // in that very frame, no request through the old one.
+    ComPtr<ID3D11Device> another;
+    D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, another.GetAddressOf(), nullptr, nullptr);
+    for (const bool fence_gone : {true, false}) {
+      battle(performance, 4);
+      const uint32_t sets = bridge.sets;
+      const size_t evaluated = evaluations.size();
+      if (fence_gone) {
+        ComPtr<ID3D11DeviceContext4> context4;
+        context.As(&context4);
+        context4->Signal(bridge.fence.Get(), UINT64_MAX);
+        context->Flush();
+        for (int wait = 0; wait < 2000 && bridge.fence->GetCompletedValue() != UINT64_MAX; ++wait) Sleep(1);
+        CHECK("S9b", bridge.fence->GetCompletedValue() == UINT64_MAX);
+      } else {
+        another.As(&bridge.device);
+      }
+      shared.render_sizes_known = 0;
+      battle(performance);
+      CHECK("S9b", bridge.sets == sets + 1 && bridge.fence && bridge.fence->GetCompletedValue() != UINT64_MAX && drawn_size() == HALF);
+      battle(performance, 5);
+      CHECK("S9b", bridge.sets == sets + 1 && !bridge.failed && sized_as(HALF) && drawn_size() == HALF && evaluations.size() > evaluated);
+    }
+    cold();
+    odd_sizes = false;
+    if (sizes_alone) return finish();
   }
 
   // W1-W14: the picture before what is see-through, drawn as the game draws a battle's lit scene.

@@ -284,6 +284,8 @@ int main(int argc, char** argv) {
   REQUIRE(SUCCEEDED(bridge.device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.ReleaseAndGetAddressOf()))));
   bridge.width = WIDTH;
   bridge.height = HEIGHT;
+  bridge.input_width = WIDTH;
+  bridge.input_height = HEIGHT;
   bridge.ray_tracing = true;
   bridge.upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;
   bridge.fg_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;

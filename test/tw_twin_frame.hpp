@@ -247,6 +247,8 @@ struct StandInHelper {
     };
     bridge.width = WIDTH;
     bridge.height = HEIGHT;
+    bridge.input_width = WIDTH;
+    bridge.input_height = HEIGHT;
     bridge.fg_format = twattila::frame_generation::Format();
     bridge.color = bridged(HALF_FORMAT, WIDTH, HEIGHT);
     bridge.depth = bridged(DXGI_FORMAT_R32_FLOAT, WIDTH, HEIGHT);

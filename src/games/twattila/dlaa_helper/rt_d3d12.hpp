@@ -4203,6 +4203,13 @@ class RtScene12 {
         resources.erase(name);
       }
     }
+    // As a new set starts (RENODX_TW_PLAY_INPUTS_AT_RENDER): no per-pixel history, no reservoir and no output of the take's.
+    if (playback_.inputs_at_render.has_value()) {
+      for (const RecordedResource& resource : RecordedResources()) {
+        if (resource.made_by == MADE_BY_HISTORY || resource.made_by == MADE_BY_SUN_RAYS || resource.output) resources.erase(resource.name);
+      }
+      std::erase_if(resources, [](const auto& entry) { return entry.first.starts_with("nrd"); });
+    }
     // The histories the recording has, made as their first use makes them (then their fields as recorded).
     for (const RecordedResource& resource : RecordedResources()) {
       if (!resources.contains(resource.name) || *resource.member) continue;
@@ -4238,6 +4245,14 @@ class RtScene12 {
     }
     std::string layout_report;  // the fields that start at their first value
     for (const auto& [name, value] : FieldSpans()) {
+      // Those of the histories left out above.
+      constexpr std::array<std::string_view, 34> PER_PIXEL = {
+          "ambient_view_projection", "ambient_frame", "ambient_parity", "lights_frame", "lights_mode_traced", "copied_slice", "previous_positions_slice",
+          "trace_positions_slice", "water_frame", "path_ambient_frame", "kept_copy_wanted", "kept_copy_frame", "reuse_frame", "reuse_lights_mode",
+          "reuse_parity", "reuse_size", "sky_frame", "sky_parity", "sky_size", "ratio_parity", "ratio_frame", "ratio_size", "reflect_frame", "reflect_parity",
+          "reflect_size", "paths_frame", "copied_frame", "paths_copied_frame", "light_frame", "specular_frame", "sun_traced_frame", "history_valid",
+          "specular_history_valid", "history_used"};
+      if (playback_.inputs_at_render.has_value() && std::ranges::find(PER_PIXEL, std::string_view(name)) != PER_PIXEL.end()) continue;
       const auto found = fields.find(std::string(name));
       const size_t recorded_bytes = ((found != fields.end()) ? std::min(found->second.size(), value.size()) : 0u);
       if (recorded_bytes != 0) {
@@ -4320,7 +4335,7 @@ class RtScene12 {
     for (size_t signal = 0; signal < recorded_nrd_.size(); ++signal) {
       recorded_nrd_[signal].reset();
       const auto found = fields.find(std::format("nrd{}", signal));
-      if (found == fields.end()) continue;
+      if (found == fields.end() || playback_.inputs_at_render.has_value()) continue;
       if (constexpr size_t NRD_BYTES = sizeof(RecordedNrd::size) + sizeof(Nrd12::Kept); found->second.size() != NRD_BYTES) {
         layout_report += std::format("; nrd{} has {} bytes recorded, {} here: that denoiser starts cold", signal, found->second.size(), NRD_BYTES);
         continue;
@@ -4380,7 +4395,33 @@ class RtScene12 {
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         if (recorded.format != static_cast<uint32_t>((*resource.member)->GetDesc().Format)) continue;
       }
-      resource_jobs.push_back({.name = resource.name, .target = resource.member->Get(), .bytes = found->second});
+      std::span<const uint8_t> contents = found->second;
+      // A history recorded at another size: its top left part, zero where it has none.
+      if (const D3D12_RESOURCE_DESC desc = (*resource.member)->GetDesc();
+          resource.made_by == MADE_BY_HISTORY && desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && contents.size() >= sizeof(recording::TextureHeader)) {
+        recording::TextureHeader recorded = {};
+        std::memcpy(&recorded, contents.data(), sizeof(recorded));
+        const uint32_t texel_bytes = (recorded.width != 0) ? recorded.row_bytes / recorded.width : 0u;
+        recording::TextureHeader made = recorded;
+        made.width = static_cast<uint32_t>(desc.Width);
+        made.height = desc.Height;
+        made.rows = desc.Height;
+        made.row_bytes = made.width * texel_bytes;
+        if ((recorded.width != made.width || recorded.height != made.height) && recorded.rows == recorded.height && recorded.slices == desc.DepthOrArraySize
+            && desc.MipLevels == 1 && contents.size() >= sizeof(recorded) + (size_t{recorded.slices} * recorded.rows * recorded.row_bytes)) {
+          std::vector<uint8_t>& part = widened.emplace_back(sizeof(made) + (size_t{made.slices} * made.rows * made.row_bytes));
+          std::memcpy(part.data(), &made, sizeof(made));
+          for (size_t slice = 0; slice < made.slices; ++slice) {
+            for (size_t row = 0; row < std::min(made.rows, recorded.rows); ++row) {
+              std::memcpy(part.data() + sizeof(made) + (((slice * made.rows) + row) * made.row_bytes),
+                          contents.data() + sizeof(recorded) + (((slice * recorded.rows) + row) * recorded.row_bytes), std::min(made.row_bytes, recorded.row_bytes));
+            }
+          }
+          layout_report += std::format("; {} recorded at {} x {}, here {} x {}: its top left part", resource.name, recorded.width, recorded.height, made.width, made.height);
+          contents = part;
+        }
+      }
+      resource_jobs.push_back({.name = resource.name, .target = resource.member->Get(), .bytes = contents});
       resource_states.push_back(resource.state);
     }
     // Each list's ~512 MB (as before) staged at once (StageAll), then copied in their order: the uploads held never past one
@@ -5091,6 +5132,10 @@ class RtScene12 {
       return false;
     }
     std::memcpy(&playback_.version, first.block.data(), sizeof(playback_.version));
+    playback_.requests.resize(requests.size());
+    playback_.requests.front() = {.path = std::get<2>(requests.front()), .header = first.header, .data = {first.block.begin(), first.block.end()},
+                                  .block_bytes = first.block.size()};
+    if (!PlayAtScale(*PlaybackBlock(playback_.requests.front(), 0), first.resources, report)) return false;
     std::vector<HANDLE> opened;
     // The player's shared texture `name` as `texture` describes it, its handle into `handle`; false: every made handle closed.
     const auto make = [&](const std::string& name, const recording::TextureHeader& texture, uint64_t* handle) {
@@ -5124,6 +5169,21 @@ class RtScene12 {
         recording::TextureHeader texture = {};
         if (handle == nullptr || buffer || playback_.textures.contains(name) || bytes.size() < sizeof(texture)) continue;
         std::memcpy(&texture, bytes.data(), sizeof(texture));
+        // The add-on's set below the display's size (dlaa_bridge.hpp PrepareOptions::input_size): all but what the game's own water draws write.
+        if (playback_.inputs_at_render == 1 && playback_.render_size[0] != 0 && name != "late_depth" && name != "late_surface" && name != "water_lobe") {
+          const auto [width, height] = playback_.recorded_size;
+          const auto [render_width, render_height] = playback_.render_size;
+          if (texture.width == width && texture.height == height) {
+            texture.width = render_width;
+            texture.height = render_height;
+          } else if (texture.width == (width + 3) / 4 && texture.height == (height + 3) / 4) {
+            texture.width = (render_width + 3) / 4;
+            texture.height = (render_height + 3) / 4;
+          } else if (texture.width == width && texture.height == height + dlaa_bridge::LightTileRows(height)) {
+            texture.width = render_width;
+            texture.height = render_height + dlaa_bridge::LightTileRows(render_height);
+          }
+        }
         if (!make(name, texture, handle)) return false;
       }
     }
@@ -5158,9 +5218,6 @@ class RtScene12 {
       }
     }
     PlayStamp("textures");
-    playback_.requests.resize(requests.size());
-    playback_.requests.front() = {.path = std::get<2>(requests.front()), .header = first.header, .data = {first.block.begin(), first.block.end()},
-                                  .block_bytes = first.block.size()};
     const std::unique_ptr<dlaa_bridge::Shared> first_block = PlaybackBlock(playback_.requests.front(), 0);
     const bool opened_scene = Open(*first_block, (smoke_light ? std::max(playback_.version, dlaa_bridge::RT_VOLUME_VERSION) : playback_.version), true);
     // Held by the opened ones alone from here: Windows' count of this process's video memory takes a texture made and opened in it twice.
@@ -5195,7 +5252,7 @@ class RtScene12 {
       }
     }
     // state.bin read once (LoadRecordingState read its 2.35 GB again at 4K before).
-    const bool loaded = opened_scene && PlayAtScale(*first_block, report) && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
+    const bool loaded = opened_scene && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
     state = {};
     for (const HANDLE handle : opened) CloseHandle(handle);
     if (!loaded) {
@@ -5477,7 +5534,9 @@ class RtScene12 {
     const auto color = playback_.textures.find("color");
     if (color == playback_.textures.end() || playback_.requests.empty()) return {};
     const std::unique_ptr<dlaa_bridge::Shared> block = PlaybackBlock(playback_.requests.back(), 0);
-    return {static_cast<uint32_t>(color->second->GetDesc().Width), color->second->GetDesc().Height, block->rt_width, block->rt_height};
+    // The display's: a set below it has a `color` of the render size.
+    return {std::max(block->output_width, static_cast<uint32_t>(color->second->GetDesc().Width)), std::max(block->output_height, color->second->GetDesc().Height),
+            block->rt_width, block->rt_height};
   }
   // The made outputs' sizes (ResourceRows' outputs).
   [[nodiscard]] std::map<std::string, std::array<uint32_t, 2>> OutputSizes() {
@@ -24541,6 +24600,8 @@ class RtScene12 {
     std::array<uint32_t, 2> render_size = {};
     bool clear_ambient_quarter = false;
     std::string scale_line;
+    std::array<uint32_t, 2> recorded_size = {};  // the per-pixel inputs' (PlayAtScale)
+    std::optional<int> inputs_at_render;         // RENODX_TW_PLAY_INPUTS_AT_RENDER's (PlayAtScale)
     size_t report_bytes = 0;
     uint32_t remapped_inputs = 0;
     uint32_t remapped_requests = 0;
@@ -24604,6 +24665,9 @@ class RtScene12 {
       }
       if (request.header.request == 1 && playback_.clear_ambient_quarter) {
         block->rt_flags &= ~dlaa_bridge::RT_AMBIENT_QUARTER;
+      }
+      if (playback_.inputs_at_render == 1 && block->rt_light_tile_row != 0) {
+        block->rt_light_tile_row = playback_.render_size[1];
       }
     }
     return block;
@@ -24763,14 +24827,22 @@ class RtScene12 {
   }
 
   // RENODX_TW_PLAY_RENDER_SCALE=<s> (tests: the lab's `render_scale`, a U0c row's {render_scale}): the recording played as
-  // at that DLSS render scale, read once a load (LoadPlayback, before any staging; `first_block` as recorded). The shared
+  // at that DLSS render scale, read once a load (LoadPlayback, before its textures are made; `first_block` as recorded). The shared
   // textures stay at the recorded size with the picture top-left, as in game (DLSS PG InRenderSubrectDimensions); each
   // request's per-pixel inputs are point-sampled into that render size (ScaleRequestInput) and its block says it
   // (PlaybackBlock). Unset or from 0.9989469 (anti_aliasing.hpp: DLAA): as recorded, nothing checked. False: `report` says
   // why (the value not a number from 0.01 to 1, the addon's bounds; the recording already scaled; a Light Bounce light at
   // more than one render pixel a texel). A member here, not inline in LoadPlayback: no release line-constant site may move
   // (lab_render_scale.md section 3).
-  bool PlayAtScale(const dlaa_bridge::Shared& first_block, std::string* report) {
+  // RENODX_TW_PLAY_INPUTS_AT_RENDER=<0, 1> (tests, R-2535): 1, the shared textures at that render size, as the add-on's set below the
+  // display's; 0, at the recorded one, as above. Both start as a new set does, without a per-pixel history or a reservoir
+  // (LoadRecordingState): the one arm's could not be the other's.
+  bool PlayAtScale(const dlaa_bridge::Shared& first_block, const std::vector<PlaybackResource>& first_inputs, std::string* report) {
+    std::optional<uint32_t> inputs_asked;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_INPUTS_AT_RENDER", &inputs_asked, report)) return false;
+    if (inputs_asked.has_value()) {
+      playback_.inputs_at_render = static_cast<int>(std::min(*inputs_asked, 1u));
+    }
     std::array<char, 16> text = {};
     SetLastError(ERROR_SUCCESS);
     const DWORD length = GetEnvironmentVariableA("RENODX_TW_PLAY_RENDER_SCALE", text.data(), static_cast<DWORD>(text.size()));
@@ -24792,19 +24864,23 @@ class RtScene12 {
       playback_.scale_line = std::format("Render scale {}: as recorded (DLAA from 0.9989469)", value);
       return true;
     }
-    const auto positions = playback_.textures.find("positions");
-    if (positions == playback_.textures.end()) {
+    const auto positions = std::ranges::find(first_inputs, "positions", &PlaybackResource::name);
+    recording::TextureHeader recorded = {};
+    if (positions == first_inputs.end() || positions->bytes.size() < sizeof(recorded)) {
       *report = std::format("render scale {}: the recording has no positions (the render size's source)", value);
       return false;
     }
-    const auto width = static_cast<uint32_t>(positions->second->GetDesc().Width);
-    const uint32_t height = positions->second->GetDesc().Height;
-    if (first_block.rt_width != width || first_block.rt_height != height) {
-      *report = std::format("render scale {}: the recording is already scaled (its first block's {} x {} of {} x {} textures), never scaled again", value,
-                            first_block.rt_width, first_block.rt_height, width, height);
+    std::memcpy(&recorded, positions->bytes.data(), sizeof(recorded));
+    const uint32_t width = recorded.width;
+    const uint32_t height = recorded.height;
+    playback_.recorded_size = {width, height};
+    // A set below the display's size has textures of the render size: the upscaler's output says the display's (0: it never ran).
+    if (first_block.rt_width != width || first_block.rt_height != height || first_block.output_width > width || first_block.output_height > height) {
+      *report = std::format("render scale {}: the recording is already scaled (its first block's {} x {} of {} x {} textures, output {} x {}), never scaled again",
+                            value, first_block.rt_width, first_block.rt_height, width, height, first_block.output_width, first_block.output_height);
       return false;
     }
-    if (first_block.rt_bounce_scale > 1 && playback_.textures.contains("light")) {
+    if (first_block.rt_bounce_scale > 1 && std::ranges::find(first_inputs, "light", &PlaybackResource::name) != first_inputs.end()) {
       *report = std::format("render scale {}: the recorded Light Bounce light has a texel for {} x {} render pixels (only 1 is scaled)", value,
                             first_block.rt_bounce_scale, first_block.rt_bounce_scale);
       return false;
@@ -24832,6 +24908,9 @@ class RtScene12 {
     playback_.scale_line = std::format("Render scale {}: {} x {} of {} x {}, Light Bounce {} x {} at scale 1, RT_AMBIENT_QUARTER {}", value, playback_.render_size[0],
                                        playback_.render_size[1], width, height, playback_.render_size[0], playback_.render_size[1],
                                        playback_.clear_ambient_quarter ? "cleared" : "as recorded");
+    if (playback_.inputs_at_render.has_value()) {
+      playback_.scale_line += (*playback_.inputs_at_render == 1) ? ", the inputs at the render size" : ", the inputs at the recorded size";
+    }
     return true;
   }
 
@@ -24974,7 +25053,9 @@ class RtScene12 {
   // roughness and colour are one recorded texel (a coherent G-buffer; never min / max or a filter): the harness's
   // HARNESS_RR_INPUT rule with jitter 0 (tw_rt_harness.cpp, "point, not bilinear"). Refused: such an input at another size
   // or not whole (rows left out, more than one subresource), another input at that size. The load's report gets the log
-  // line. Snapshot and reset restores (UploadRecorded) stay StageRecorded's: their state is at the recorded size by design.
+  // line. Late light's stay at the recorded size, the others' textures may have the render size (`inputs_at_render`). The motion's
+  // values stay the recorded size's: a play at a scale is held against another one, never against the game.
+  // Snapshot and reset restores (UploadRecorded) stay StageRecorded's: their state is at the recorded size by design.
   // A crop (`columns`, format 3) is already at its render size: staged as recorded, never scaled again (a take whose
   // render size changed after its first block would reach here).
   // A member here, not inline in LoadPlayback: no release line-constant site may move (lab_render_scale.md section 3).
@@ -24988,16 +25069,17 @@ class RtScene12 {
       return false;
     }
     if (playback_.render_size[0] != 0) {
-      constexpr std::array<std::string_view, 12> PER_PIXEL = {"positions", "geo_normal", "normals", "albedo", "roughness", "specular_albedo", "specular_f0",
-                                                              "color", "light", "light_surface", "di_light_0", "di_light_1"};
-      const D3D12_RESOURCE_DESC positions = playback_.textures.at("positions")->GetDesc();
+      constexpr std::array<std::string_view, 18> PER_PIXEL = {"positions", "geo_normal", "normals", "albedo", "roughness", "specular_albedo", "specular_f0",
+                                                              "color", "light", "light_surface", "di_light_0", "di_light_1", "motion", "late_depth",
+                                                              "late_surface", "late_visibility", "late_tint", "water_lobe"};
+      const auto [recorded_width, recorded_height] = playback_.recorded_size;
       recording::TextureHeader texture = {};
       if (bytes.size() >= sizeof(texture)) std::memcpy(&texture, bytes.data(), sizeof(texture));
       const bool listed = std::ranges::find(PER_PIXEL, name) != PER_PIXEL.end();
-      const bool full_size = texture.width == positions.Width && texture.height == positions.Height;
+      const bool full_size = texture.width == recorded_width && texture.height == recorded_height;
       if (listed != full_size) {
-        *why = std::format("render scale: the input {} is {} x {}, the positions {} x {}: {}", name, texture.width, texture.height, positions.Width,
-                           positions.Height, listed ? "a per-pixel input at another size" : "not a per-pixel input the player scales");
+        *why = std::format("render scale: the input {} is {} x {}, the positions {} x {}: {}", name, texture.width, texture.height, recorded_width,
+                           recorded_height, listed ? "a per-pixel input at another size" : "not a per-pixel input the player scales");
         return false;
       }
       if (listed) {
@@ -25014,13 +25096,19 @@ class RtScene12 {
         const auto source = [](uint32_t pixel, uint32_t render, uint32_t size) {
           return std::min(static_cast<uint32_t>((((uint64_t{pixel} * 2) + 1) * size) / (uint64_t{render} * 2)), size - 1);
         };
+        const D3D12_RESOURCE_DESC target = job->target->GetDesc();
+        recording::TextureHeader played = texture;
+        played.width = static_cast<uint32_t>(target.Width);
+        played.height = target.Height;
+        played.rows = target.Height;
+        played.row_bytes = played.width * texel_bytes;
         std::vector<uint8_t>& remapped = job->remapped;
-        remapped.assign(bytes.begin(), bytes.begin() + sizeof(texture));
-        remapped.resize(sizeof(texture) + packed);
+        remapped.resize(sizeof(played) + (size_t{played.rows} * played.row_bytes));
+        std::memcpy(remapped.data(), &played, sizeof(played));
         const uint8_t* rows = bytes.data() + sizeof(texture);
         for (uint32_t y = 0; y < render_height; ++y) {
           const uint8_t* from = rows + (size_t{source(y, render_height, texture.height)} * texture.row_bytes);
-          uint8_t* to = remapped.data() + sizeof(texture) + (size_t{y} * texture.row_bytes);
+          uint8_t* to = remapped.data() + sizeof(played) + (size_t{y} * played.row_bytes);
           for (uint32_t x = 0; x < render_width; ++x) {
             std::memcpy(to + (size_t{x} * texel_bytes), from + (size_t{source(x, render_width, texture.width)} * texel_bytes), texel_bytes);
           }
@@ -25697,8 +25785,10 @@ class RtScene12 {
     // of names, so a new display-size plane is cropped too.
     const auto crop = [&](ID3D12Resource* texture) -> std::array<uint32_t, 2> {
       if (!recording_.crop || !positions_ || shared.rt_width == 0 || shared.rt_height == 0) return {};
-      const D3D12_RESOURCE_DESC display = positions_->GetDesc();
       const D3D12_RESOURCE_DESC desc = texture->GetDesc();
+      // The game's own water draws' (dlaa_bridge.hpp make_drawn) keep the display's size where the inputs have the render size.
+      const bool drawn = texture == late_depth_.Get() || texture == late_surface_.Get() || texture == water_lobe_.Get();
+      const D3D12_RESOURCE_DESC display = (drawn ? desc : positions_->GetDesc());
       const bool display_size = desc.Width == display.Width && desc.Height == display.Height;
       const bool fog = desc.Width == (display.Width + 3) / 4 && desc.Height == (display.Height + 3) / 4;
       const bool light_mask = desc.Width == display.Width && desc.Height == display.Height + dlaa_bridge::LightTileRows(display.Height);

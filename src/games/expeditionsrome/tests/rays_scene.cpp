@@ -243,6 +243,8 @@ Output main(float4 position : ATTRIBUTE0, uint number : ATTRIBUTE13) {
   twattila::dlaa_bridge::bridge.ray_tracing = true;
   twattila::dlaa_bridge::bridge.width = WIDTH;
   twattila::dlaa_bridge::bridge.height = HEIGHT;
+  twattila::dlaa_bridge::bridge.input_width = WIDTH;
+  twattila::dlaa_bridge::bridge.input_height = HEIGHT;
   const auto depth = Texture(DXGI_FORMAT_D32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_DEPTH_STENCIL);
   ComPtr<ID3D11DepthStencilView> depth_view;
   Check(Native()->CreateDepthStencilView(depth.Get(), nullptr, depth_view.GetAddressOf()));

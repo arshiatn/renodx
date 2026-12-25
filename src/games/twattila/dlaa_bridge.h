@@ -52,7 +52,9 @@ namespace twattila::dlaa_bridge {
 // v80 (no bytes): the two albedo guides are R11G11B10_FLOAT, NVIDIA's RTXPT's format, where they were R8G8B8A8_UNORM. An older helper
 // would read them through views of the old format.
 // v81 (R-3078): Ray Reconstruction's own diffuse albedo guide where surfaces glow, at the block's end (rr_diffuse_albedo).
-constexpr uint32_t VERSION = 81;
+// v82 (R-2535): an empty set that another one follows, at the block's end (set_exchange).
+constexpr uint32_t VERSION = 82;
+constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
@@ -1271,6 +1273,11 @@ struct Shared {
   // v81. The addon's: Ray Reconstruction's diffuse albedo guide with what glows in it (rr_specular.hlsli RrGlowAlbedo;
   // R11G11B10_FLOAT, written with the other guides), or 0: it takes `diffuse_albedo`, which stays the rays' base colour.
   uint64_t rr_diffuse_albedo = 0;
+  // v82. The addon's, with an empty set: 1, another set follows at once (the inputs' size or another option changed). The helper lets
+  // the old textures go, its upscaler, Ray Reconstruction, frame generation's window and the scene stay [NV: RTXPT v1.9.0
+  // Sample.cpp:2738-2757: only the render targets go]. 0: the anti-aliasing left, its NGX feature goes too.
+  uint32_t set_exchange = 0;
+  uint32_t set_exchange_end = 0;  // padding, the same end in both builds
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1283,7 +1290,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 81) return sizeof(Shared);
+  if (version >= 82) return sizeof(Shared);
+  if (version >= 81) return offsetof(Shared, set_exchange);
   if (version >= 79) return offsetof(Shared, rr_diffuse_albedo);
   if (version >= 77) return offsetof(Shared, rt_water_lobe);  // v78: no bytes
   if (version >= 76) return offsetof(Shared, rt_vertex_values);
@@ -1375,7 +1383,9 @@ static_assert(SharedBytes(78) == offsetof(Shared, rt_capture_values) + sizeof(Sh
               "v79 starts right after v77's block in both builds");
 static_assert(SharedBytes(79) == offsetof(Shared, rt_water_lobe) + sizeof(uint64_t),
               "v81 starts right after v79's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rr_diffuse_albedo) + sizeof(uint64_t),
+static_assert(SharedBytes(81) == offsetof(Shared, rr_diffuse_albedo) + sizeof(uint64_t),
+              "v82 starts right after v81's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, set_exchange_end) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

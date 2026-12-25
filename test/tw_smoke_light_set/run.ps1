@@ -46,9 +46,9 @@ if ($Step -ne 'run') {
   [IO.File]::WriteAllText($core, $text)
   $bridge = Join-Path $mutantRoot 'src\games\twattila\dlaa_bridge.hpp'
   $text = [IO.File]::ReadAllText($bridge)
-  $clear = 'context->ClearUnorderedAccessViewFloat(bridge.rt_volume_'
-  if (([regex]::Matches($text, [regex]::Escape($clear))).Count -ne 2) { throw 'The clear is not in dlaa_bridge.hpp exactly twice' }
-  [IO.File]::WriteAllText($bridge, $text.Replace($clear, "// $clear"))
+  $clear = 'if (initial_data == nullptr && texture != &bridge.rt_vertices) {'
+  if (([regex]::Matches($text, [regex]::Escape($clear))).Count -ne 1) { throw 'The clear is not in dlaa_bridge.hpp exactly once' }
+  [IO.File]::WriteAllText($bridge, $text.Replace($clear, 'if (initial_data == nullptr && texture != &bridge.rt_vertices && slices == 1) {'))
   Build-Test $mutantRoot 'mutant_not_cleared.exe'
   [IO.File]::WriteAllText($bridge, $text)
   $page = Join-Path $mutantRoot 'src\games\twattila\rt_scene.hpp'

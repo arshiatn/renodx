@@ -561,7 +561,7 @@ inline bool HitsAsked() {
 }
 
 // After it: the game's view back in the pyramid's place (which is written again next frame); with the hit target, the
-// game's targets back, the resolve, and Ray Reconstruction's hit distance into `hit_distance_target` (R16F, the display's
+// game's targets back, the resolve, and Ray Reconstruction's hit distance into `hit_distance_target` (R16F, the inputs'
 // size, its top-left render size; `keep_rays`: it holds the ray-traced reflections' distances of this frame, kept where
 // the march drew nothing; else those get a distance by Ray Reconstruction's `roughness` guide, null: smooth). True: it was written.
 inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11UnorderedAccessView* hit_distance_target = nullptr,

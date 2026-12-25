@@ -60,6 +60,9 @@
 // S3 the marks themselves (12-25, R-2900; bars before their data): bits 0x30 of the stencil. For the rays 0x10 on grass and leaves, 0x20
 //    on units, both on branches and on a ship's skinned sail, whichever of the sail's two rows comes first. For the Light Bounce's
 //    Back-Face Rejection alone 0x10 on grass and leaves, none on a branch, a sail or a unit.
+// X1 (R-2535, 12-25; bars before its data) the shared set exchanged between two frames for one of half the size: the next frame's
+//    guides, at the trace point and at Ray Reconstruction's sun light draw, are the G-buffer's in every texel of it (each guide = the
+//    top left quarter of the reference's, none of them empty). CONTROL: the set exchanged behind the frame's writes leaves them empty.
 // R1 (R-1994 H1 read MUST-1): a TraceScene request leaves rt_guides as it was (0 and 1: Coloured Shadows read the last
 //    bounce / reflections request's value) and carries RT_SCENE_AO_HALF | RT_SCENE_AO_GUIDES in rt_scene_flags as sent
 //    (run.ps1's static bar: rt_core sets RT_SCENE_AO_GUIDES only with Half and this frame's guides).
@@ -337,6 +340,10 @@ int main(int argc, char** argv) {
   const Guides bridge_guides = MakeGuides();
   bridge.width = W;
   bridge.height = H;
+#ifdef TW_TRACE_GUIDES_NEW
+  bridge.input_width = W;
+  bridge.input_height = H;
+#endif
   bridge.guides = true;
   bridge.diffuse_albedo = {.texture = bridge_guides.textures[0], .uav = bridge_guides.uavs[0]};
   bridge.specular_albedo = {.texture = bridge_guides.textures[1], .uav = bridge_guides.uavs[1]};
@@ -536,6 +543,56 @@ int main(int argc, char** argv) {
   sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
   aa::TraceGuides(context.Get(), gbuffer.depth.srv.Get());
   CHECK("T3b", BridgeDigests() == reference() && runtime.objects.sun_guides_frame == runtime.frame);
+  // X1.
+  {
+    const std::array sized = {&bridge.diffuse_albedo, &bridge.specular_albedo, &bridge.normals, &bridge.roughness};
+    const std::array whole = {bridge.diffuse_albedo, bridge.specular_albedo, bridge.normals, bridge.roughness};
+    const auto exchange = [&](UINT width, UINT height) {
+      for (size_t index = 0; index < sized.size(); ++index) {
+        *sized[index] = {};
+        sized[index]->texture = Texture(width, height, GUIDE_FORMATS[index], D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE);
+        device->CreateUnorderedAccessView(sized[index]->texture.Get(), nullptr, sized[index]->uav.GetAddressOf());
+      }
+      ClearBridge();
+      bridge.input_width = width;
+      bridge.input_height = height;
+    };
+    // How many guides hold the reference's top left part, and how many hold nothing.
+    const auto held = [&] {
+      reference();
+      std::array<int, 2> counts = {};
+      for (size_t index = 0; index < sized.size(); ++index) {
+        const std::vector<uint8_t> all = Texels(scratch.textures[index].Get(), GUIDE_BYTES[index]);
+        const std::vector<uint8_t> part = Texels(sized[index]->texture.Get(), GUIDE_BYTES[index]);
+        const size_t row_bytes = size_t{bridge.input_width} * GUIDE_BYTES[index];
+        bool same = part.size() == row_bytes * bridge.input_height;
+        for (UINT y = 0; same && y < bridge.input_height; ++y) {
+          same = std::memcmp(&part[y * row_bytes], &all[size_t{y} * W * GUIDE_BYTES[index]], row_bytes) == 0;
+        }
+        counts[0] += same ? 1 : 0;
+        counts[1] += std::ranges::all_of(part, [](uint8_t byte) { return byte == 0; }) ? 1 : 0;
+      }
+      return counts;
+    };
+    constexpr std::array<int, 2> ALL_RIGHT = {4, 0};
+    present(half_rr);
+    exchange(W / 2, H / 2);
+    Fill(gbuffer, 21);
+    copy_depth(gbuffer.depth.texture.Get(), copy.texture.Get());
+    aa::TraceGuides(context.Get(), copy.srv.Get());
+    CHECK("X1", runtime.objects.guides_frame == runtime.frame && held() == ALL_RIGHT);
+    Invert(gbuffer, 100, 50);
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+    CHECK("X1", runtime.objects.sun_guides_frame == runtime.frame && held() == ALL_RIGHT);
+    exchange(W / 4, H / 4);
+    CHECK("X1", runtime.objects.guides_frame == runtime.frame && held() == (std::array<int, 2>{0, 4}));
+    for (size_t index = 0; index < sized.size(); ++index) *sized[index] = whole[index];
+    bridge.input_width = W;
+    bridge.input_height = H;
+    present(half);
+    Fill(gbuffer, 9);
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+  }
   // T3c: a trace on channel 4 before this frame's keep (T3b's frame kept), under Ray Reconstruction; then two frames on.
   present(half_rr);
   Fill(gbuffer, 14);

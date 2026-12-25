@@ -1639,6 +1639,8 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   Must(device.As(&bridge.device), "ID3D11Device5");
   bridge.width = W;
   bridge.height = H;
+  bridge.input_width = W;
+  bridge.input_height = H;
   bridge.guides = true;
   bridge.fg_format = twattila::frame_generation::Format();
   bridge.upscaler = aa::UpscalerOf(settings.method);

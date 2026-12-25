@@ -17,6 +17,7 @@
 #include <bit>
 #include <cassert>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -32,6 +33,7 @@
 #include <thread>
 #include <string_view>
 #include <span>
+#include <tuple>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -233,6 +235,11 @@ struct FrameRequest {
 
 // A set's optional textures (Prepare; each made only when asked for).
 struct PrepareOptions {
+  // The size of the upscaler's and the rays' inputs, the frame drawn into their top-left corner; {0, 0}: the display's [NV: RTXPT v1.9.0
+  // SampleCommon/RenderTargets.cpp:51-52 and :224-225: every input at the render size, what the upscaler writes at the display's].
+  std::array<UINT, 2> input_size = {};
+  // Nothing is made or let go: whether a set stands that is not the one asked for (never part of the set's own options).
+  bool ask_only = false;
   // The upscalers' motion format: R16G16_FLOAT or R32G32_FLOAT [NV: DLSS Programming Guide 310.9.16 3.3 and 3.6.1,
   // "RG32_FLOAT or RG16_FLOAT"; DLSS-RR Integration Guide 3.4.6]; `bridge.motion` and `bridge.fg_motion` R32G32B32A32_FLOAT
   // for R32G32_FLOAT where D3D11 does not share that (Prepare), the helper taking each from the resource.
@@ -387,10 +394,15 @@ struct Bridge {
   // The helper's DLAA, frame generation and ray tracing lines as last logged (each change goes to the log).
   std::array<std::string, 3> logged;
   uint64_t logged_time = 0;  // the ray tracing line's (GetTickCount64)
-  // The game's device and its shared objects (the textures at `width` x `height`).
+  // The game's device and its shared objects: the output and what the game's own full-size draws write at `width` x `height`, the
+  // inputs at `input_width` x `input_height` (PrepareOptions::input_size).
   ComPtr<ID3D11Device5> device;
   UINT width = 0;
   UINT height = 0;
+  UINT input_width = 0;
+  UINT input_height = 0;
+  bool input_refusal_logged = false;  // this set's (Evaluate)
+  uint32_t sets = 0;                  // those published so far (a set made in the middle of a frame is told by it)
   Texture color;
   Texture depth;
   Texture motion;
@@ -525,7 +537,7 @@ struct Bridge {
   // once `texture_retry_ms` (GetTickCount64) passed: the failures since the last set that was made and the size that failed.
   uint32_t texture_failures = 0;
   uint64_t texture_retry_ms = 0;
-  std::array<UINT, 2> texture_failed_size = {};
+  std::array<UINT, 4> texture_failed_size = {};  // the display's and the inputs'
   // The upscaler's inputs as last logged (Prepare): UPSCALER_*, the motion's (the upscaler's, the share's) and the depth's
   // DXGI_FORMAT, the size.
   std::array<uint32_t, 6> logged_inputs = {};
@@ -1266,13 +1278,15 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
 // too, the rest with its idle release). Nothing when the last set was empty or the helper is gone. While the helper
 // starts or warms ahead, the game's goes unanswered: no request of the game's came yet (Request; after one, Release waits for the
 // warm-up's end), so the helper opened nothing of any set, and its answer would wait for the warm (an AA switch, a failed
-// Prepare: 20 s, then off, on a cold driver).
-inline void PublishEmptySet() {
-  if (bridge.shared == nullptr || bridge.shared->color == 0 || bridge.watchdog.failed.load()
+// Prepare: 20 s, then off, on a cold driver). `another_follows` (Shared::set_exchange): the helper keeps all that does not
+// depend on the textures; where that other one never came, a second empty set tells it.
+inline void PublishEmptySet(bool another_follows = false) {
+  if (bridge.shared == nullptr || (bridge.shared->color == 0 && bridge.shared->set_exchange == 0) || bridge.watchdog.failed.load()
       || WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
     return;
   }
   auto& shared = *bridge.shared;
+  shared.set_exchange = (another_follows ? 1u : 0u);
   shared.rt_request = 0;
   shared.fg_request = 0;
   shared.ray_reconstruction = 0;
@@ -1355,6 +1369,21 @@ inline bool PollOpening(bool set_follows = false) {
   return true;
 }
 
+// Every texture of the set but frame generation's two frames (which have no reader's view).
+inline auto SetTextures() {
+  return std::to_array<const Texture*>({&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.rr_diffuse_albedo, &bridge.specular_albedo,
+                                        &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
+                                        &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
+                                        &bridge.rt_smoke_map, &bridge.rt_smoke_views,
+                                        &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
+                                        &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
+                                        &bridge.rt_light_surface, &bridge.rt_di_light[0], &bridge.rt_di_light[1], &bridge.rr_extra_textures[0],
+                                        &bridge.rr_extra_textures[1], &bridge.rr_extra_textures[2], &bridge.fsr_masks[0], &bridge.fsr_masks[1],
+                                        &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
+                                        &bridge.rt_late_depth, &bridge.rt_late_surface,
+                                        &bridge.rt_late_visibility, &bridge.rt_late_tint, &bridge.rt_water_lobe});
+}
+
 // The bridge's device is going away (OnDestroyDevice checks that it is): the shared objects with it (the helper reopens the
 // next ones). `tell_helper`: another anti-aliasing took over: an empty set for the helper (its handles and DLSS's feature go
 // at once, the rest with its idle release); the device and the leaves' atlas stay for a quick return, its meshes still point
@@ -1424,6 +1453,8 @@ inline void Release(bool tell_helper = false) {
   bridge.fg_format = DXGI_FORMAT_UNKNOWN;
   bridge.fence.Reset();
   bridge.width = 0;
+  bridge.input_width = 0;
+  bridge.input_height = 0;
   bridge.reconstructing = false;
   bridge.reconstruction_answered = false;
   bridge.rr_refused = false;
@@ -1497,6 +1528,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     DXGI_FORMAT fg_format = DXGI_FORMAT_UNKNOWN, bool reflections = false, uint32_t upscaler = UPSCALER_DLSS,
                     uint32_t fg_backend = FG_BACKEND_DLSS, uint32_t rr_extra = 0u, bool hit_distance_fill = false,
                     PrepareOptions options = {}) {
+  const bool ask_only = std::exchange(options.ask_only, false);
+  if (ask_only && bridge.width == 0) return false;
   // A helper that ended for a fresh one (HELPER_EXIT_RESTART: a GPU reset removed Streamline's devices) is started again
   // as on the first start, once its watcher is done (no wait here; frames go on without the helper until then) and freed
   // what the game's GPU waited for from it (else Shutdown would drop the recovery handles a stuck wait still needs). Any
@@ -1515,6 +1548,20 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   if (internal::HelperLost()) return false;
   // No textures for rays on a card that can not trace them: the next set is without them.
   ray_tracing = ray_tracing && !bridge.rays_refused.load(std::memory_order_relaxed);
+  // Inputs that follow the upscaling mode, for the memory message below.
+  const bool follows_mode = options.input_size != std::array<UINT, 2>{};
+  if (!follows_mode) {
+    options.input_size = {width, height};
+  } else if (options.input_size[0] > width || options.input_size[1] > height) {
+    static std::array<UINT, 2> logged = {};
+    if (std::exchange(logged, options.input_size) != options.input_size) {
+      renodx::utils::log::w(std::format("[Total War] DLAA: inputs of {} x {} for a display of {} x {}: the display's size is taken.",
+                                        options.input_size[0], options.input_size[1], width, height));
+    }
+    options.input_size = {std::min(options.input_size[0], width), std::min(options.input_size[1], height)};
+  }
+  // Compared as the set's own size, as `width` and `height` are.
+  const auto [input_width, input_height] = std::exchange(options.input_size, {});
   reflections = reflections && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
@@ -1575,20 +1622,32 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // A GPU reset that removed one of the helper's devices leaves the shared fence at all ones: every wait on it passes at
   // once and nothing is in order (ATN 2026-10-29: Ray Reconstruction and frame generation broken after a freeze), so all
   // are made again with a new fence.
-  if (bridge.device == device && bridge.width == width && bridge.height == height && bridge.guides == guides
+  if (bridge.device == device && bridge.width == width && bridge.height == height && bridge.input_width == input_width
+      && bridge.input_height == input_height && bridge.guides == guides
       && bridge.ray_tracing == ray_tracing && bridge.fg_format == fg_format && bridge.reflections == reflections && bridge.upscaler == upscaler
       && bridge.fg_backend == fg_backend && bridge.rr_extra == rr_extra && bridge.hit_distance_fill == hit_distance_fill
       && bridge.options == options && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX)) {
-    return true;
+    return !ask_only;
   }
-  if (bridge.texture_failures != 0 && bridge.device == device && bridge.texture_failed_size == std::array{width, height}
-      && GetTickCount64() < bridge.texture_retry_ms) {
+  if (bridge.texture_failures != 0 && bridge.device == device
+      && bridge.texture_failed_size == std::array{width, height, input_width, input_height} && GetTickCount64() < bridge.texture_retry_ms) {
     return false;
   }
+  if (ask_only) return true;
   // The helper done with the last request before `shared` changes (a steady one can have opened a lost scene again: the
   // opening's time; a request's opening: tried again each frame); the new objects' first requests wait for answers.
   if (!PollOpening(true)) return false;
   if (bridge.pending && internal::Answer(20000, false) != internal::Answered::ANSWERED) return false;
+  // The set that stands goes before the new textures are made, on the device it lives on: with both, part of the new one lands in
+  // system memory and stays there [NV: RTX Remix a437ee8 rtx_resources.cpp:758-833; RTXPT v1.9.0 Sample.cpp:2738-2757].
+  const bool exchange = bridge.width != 0 && bridge.device == device && bridge.fence && bridge.fence->GetCompletedValue() != UINT64_MAX;
+  PrepareOptions standing = bridge.options;
+  standing.volume_cells = options.volume_cells;
+  // Nothing but the inputs' size differs: what does not depend on it stays (`lasting`) [NV: RTX Remix, ibid.: the groups of its images].
+  bool keeps = exchange && bridge.width == width && bridge.height == height && bridge.guides == guides && bridge.ray_tracing == ray_tracing
+               && bridge.fg_format == fg_format && bridge.reflections == reflections && bridge.upscaler == upscaler
+               && bridge.fg_backend == fg_backend && bridge.rr_extra == rr_extra && bridge.hit_distance_fill == hit_distance_fill
+               && standing == options;
   internal::RetireFence(false);
   const auto release_prepared = [&] {
     bridge.steady = {};
@@ -1646,9 +1705,6 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.reconstructing = false;
     bridge.reconstruction_answered = false;
   };
-  release_prepared();
-  bridge.device = device;
-  bridge.width = 0;
   // Staged until all are made: the helper never sees part of a set, and what it got of a failed one is closed there.
   internal::SharedSet shared;
   std::array<uint64_t, 64> transferred = {};
@@ -1660,6 +1716,107 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     release_prepared();
   };
   const std::unique_ptr<void, decltype(rollback)> rollback_guard(&bridge, rollback);
+  ComPtr<ID3D11DeviceContext> context;
+  device->GetImmediateContext(context.GetAddressOf());
+  auto milliseconds = [last = std::chrono::steady_clock::now()]() mutable {
+    const auto before = std::exchange(last, std::chrono::steady_clock::now());
+    return std::chrono::duration<double, std::milli>(last - before).count();
+  };
+  double released_ms = 0.0;
+  double game_ms = 0.0;
+  double helper_ms = 0.0;
+  if (exchange) {
+    // The new set takes the kept textures by handles of its own, duplicated inside the helper: a texture gives one by
+    // CreateSharedHandle once [Microsoft: IDXGIResource1::CreateSharedHandle, Remarks].
+    if (keeps) {
+      const auto& last = *bridge.shared;
+      for (const auto& [handle, kept] : std::initializer_list<std::pair<uint64_t, uint64_t*>>{
+               {last.output, &shared.output},
+               {last.rt_vertices, &shared.rt_vertices},
+               {last.rt_sun, &shared.rt_sun},
+               {last.rt_environment, &shared.rt_environment},
+               {last.rt_smoke_map, &shared.rt_smoke_map},
+               {last.rt_smoke_views, &shared.rt_smoke_views},
+               {last.dlss_exposure_texture, &shared.dlss_exposure_texture},
+               {last.rt_late_depth, &shared.rt_late_depth},
+               {last.rt_late_surface, &shared.rt_late_surface},
+               {last.rt_water_lobe, &shared.rt_water_lobe},
+               {last.fg_frame, &shared.fg_frame},
+               {last.fg_hudless, &shared.fg_hudless},
+               {last.fg_haze, &shared.fg_haze},
+           }) {
+        HANDLE copy = nullptr;
+        if (handle == 0) continue;
+        if (!DuplicateHandle(bridge.process, reinterpret_cast<HANDLE>(static_cast<uintptr_t>(handle)), bridge.process, &copy, 0, FALSE,
+                             DUPLICATE_SAME_ACCESS)) {
+          renodx::utils::log::w("[Total War] DLAA: a kept texture's handle could not be copied (error ", GetLastError(), "): the whole set is made again.");
+          internal::CloseInHelper(std::span(transferred.data(), transferred_count));
+          transferred_count = 0;
+          shared = {};
+          keeps = false;
+          break;
+        }
+        *kept = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(copy));
+        transferred[transferred_count++] = *kept;
+      }
+    }
+    // Our views off the game's slots, or the context would hold their textures: those alone, whatever stage they are bound at.
+    const auto textures = SetTextures();
+    const auto let_go = [&](auto get, auto set) {
+      std::array<ID3D11ShaderResourceView*, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> views = {};
+      (context.Get()->*get)(0, static_cast<UINT>(views.size()), views.data());
+      for (UINT slot = 0; slot < views.size(); ++slot) {
+        if (views[slot] == nullptr) continue;
+        if (std::ranges::any_of(textures, [&](const Texture* texture) { return texture->srv.Get() == views[slot]; })) {
+          ID3D11ShaderResourceView* const none = nullptr;
+          (context.Get()->*set)(slot, 1, &none);
+        }
+        views[slot]->Release();
+      }
+    };
+    let_go(&ID3D11DeviceContext::PSGetShaderResources, &ID3D11DeviceContext::PSSetShaderResources);
+    let_go(&ID3D11DeviceContext::CSGetShaderResources, &ID3D11DeviceContext::CSSetShaderResources);
+    let_go(&ID3D11DeviceContext::VSGetShaderResources, &ID3D11DeviceContext::VSSetShaderResources);
+    let_go(&ID3D11DeviceContext::GSGetShaderResources, &ID3D11DeviceContext::GSSetShaderResources);
+    // What an exchange of the size alone keeps, the last evaluation's answers among it: without them the next trace would light the
+    // torches and the sun as without Ray Reconstruction for one frame.
+    auto lasting = std::tie(bridge.output, bridge.rt_vertices, bridge.rt_sun, bridge.rt_environment, bridge.rt_smoke_map, bridge.rt_smoke_views,
+                            bridge.dlss_exposure_texture, bridge.rt_late_depth, bridge.rt_late_surface, bridge.rt_water_lobe, bridge.fg_haze,
+                            bridge.fg_frame, bridge.fg_frame_rtv, bridge.fg_hudless, bridge.fg_hudless_rtv, bridge.reconstructing, bridge.reconstruction_answered);
+    {
+      const auto kept = std::apply([](const auto&... each) { return std::make_tuple(each...); }, lasting);
+      release_prepared();
+      if (keeps) {
+        lasting = kept;
+      }
+    }
+    released_ms = milliseconds();
+    // The game's card done with them [NV: RTXPT v1.9.0 Sample.cpp:2738 waitForIdle]: Flush alone returns at once.
+    ComPtr<ID3D11Query> done;
+    if (const D3D11_QUERY_DESC desc = {.Query = D3D11_QUERY_EVENT}; SUCCEEDED(device->CreateQuery(&desc, done.GetAddressOf()))) {
+      context->End(done.Get());
+      context->Flush();
+      constexpr uint64_t GAME_WAIT_MS = 1000;
+      const uint64_t until = GetTickCount64() + GAME_WAIT_MS;
+      HRESULT answered = S_FALSE;
+      while ((answered = context->GetData(done.Get(), nullptr, 0, 0)) == S_FALSE && GetTickCount64() < until) SwitchToThread();
+      if (answered == S_FALSE) {
+        renodx::utils::log::w("[Total War] DLAA: the game's card still works on the last textures after 1 s: the new ones are made beside them.");
+      }
+      done.Reset();
+    }
+    context->Flush();
+    game_ms = milliseconds();
+    internal::PublishEmptySet(true);
+    helper_ms = milliseconds();
+  } else {
+    release_prepared();
+  }
+  bridge.device = device;
+  bridge.width = 0;
+  bridge.input_width = 0;
+  bridge.input_height = 0;
+  if (bridge.watchdog.failed.load()) return false;
   // The last failed transfer's error (0: none), for the failure's line.
   DWORD transfer_error = 0;
   const auto transfer = [&](HANDLE handle) {
@@ -1677,12 +1834,17 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     }
     return remote;
   };
+  uint64_t made_bytes = 0;
+  // At the inputs' size unless another is named, and nothing where the texture was kept. New ones are cleared, or the first frames show what the memory held [NV: RTX Remix
+  // a437ee8 rtx_resources.cpp:125-126 "Initialize to zero, or we get corruption on resolution change"]: not the vertices, whose
+  // places are written before they are read.
   const auto make = [&](DXGI_FORMAT format, Texture* texture, uint64_t* shared_handle, UINT texture_width = 0,
                         UINT texture_height = 0, const D3D11_SUBRESOURCE_DATA* initial_data = nullptr, UINT slices = 1,
                         UINT more_bind_flags = 0) {
+    if (*shared_handle != 0) return true;
     const D3D11_TEXTURE2D_DESC desc = {
-        .Width = (texture_width != 0 ? texture_width : width),
-        .Height = (texture_height != 0 ? texture_height : height),
+        .Width = (texture_width != 0 ? texture_width : input_width),
+        .Height = (texture_height != 0 ? texture_height : input_height),
         .MipLevels = 1,
         .ArraySize = slices,
         .Format = format,
@@ -1700,11 +1862,17 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                       && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
                                                                 nullptr, &handle));
     if (!made) return false;
+    if (initial_data == nullptr && texture != &bridge.rt_vertices) {
+      constexpr std::array<UINT, 4> ZERO = {};
+      context->ClearUnorderedAccessViewUint(texture->uav.Get(), ZERO.data());
+    }
+    made_bytes += uint64_t{reshade::api::format_row_pitch(static_cast<reshade::api::format>(format), desc.Width)} * desc.Height * slices;
     *shared_handle = transfer(handle);
     return *shared_handle != 0;
   };
   // Frame generation's: copied into and drawn into (render targets), read by the helper.
-  const auto make_frame = [&](ComPtr<ID3D11Texture2D>* texture, uint64_t* shared_handle) {
+  const auto make_frame = [&](ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11RenderTargetView>* target, uint64_t* shared_handle) {
+    if (*shared_handle != 0) return true;
     const D3D11_TEXTURE2D_DESC desc = {
         .Width = width,
         .Height = height,
@@ -1718,10 +1886,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     };
     ComPtr<IDXGIResource1> resource;
     HANDLE handle = nullptr;
-    const bool made = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture->GetAddressOf())) && SUCCEEDED(texture->As(&resource))
+    const bool made = SUCCEEDED(device->CreateTexture2D(&desc, nullptr, texture->GetAddressOf()))
+                      && SUCCEEDED(device->CreateRenderTargetView(texture->Get(), nullptr, target->GetAddressOf())) && SUCCEEDED(texture->As(&resource))
                       && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
                                                                 nullptr, &handle));
     if (!made) return false;
+    constexpr std::array<float, 4> DARK = {};
+    context->ClearRenderTargetView(target->Get(), DARK.data());
+    made_bytes += uint64_t{reshade::api::format_row_pitch(static_cast<reshade::api::format>(fg_format), width)} * height;
     *shared_handle = transfer(handle);
     return *shared_handle != 0;
   };
@@ -1764,7 +1936,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   }
   const bool made = motion_made && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
                     && make(options.depth_format, &bridge.depth, &shared.depth)
-                    && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.output, &shared.output)
+                    && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.output, &shared.output, width, height)
                     && (!guides
                         || (make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.diffuse_albedo, &shared.diffuse_albedo)
                             && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.specular_albedo, &shared.specular_albedo)
@@ -1781,9 +1953,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                                 || (make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_light, &shared.rt_light)
                                     && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_bounce, &shared.rt_bounce)))
                             && (!options.light_mask
-                                || make(DXGI_FORMAT_R32_UINT, &bridge.rt_light_mask, &shared.rt_light_mask, width, height + LightTileRows(height)))
-                            && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_fog, &shared.rt_fog, (width + 3) / 4, (height + 3) / 4)
-                            && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_fog_lights, &shared.rt_fog_lights, (width + 3) / 4, (height + 3) / 4)
+                                || make(DXGI_FORMAT_R32_UINT, &bridge.rt_light_mask, &shared.rt_light_mask, input_width,
+                                        input_height + LightTileRows(input_height)))
+                            && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_fog, &shared.rt_fog, (input_width + 3) / 4, (input_height + 3) / 4)
+                            && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_fog_lights, &shared.rt_fog_lights, (input_width + 3) / 4, (input_height + 3) / 4)
                             && (!options.tint || make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_tint, &shared.rt_tint))))
                     && (!reflections
                         || (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_reflection, &shared.rt_reflection)
@@ -1807,16 +1980,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && (!options.fg_haze
                         || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.fg_haze, &shared.fg_haze, (width + 1) / 2, (height + 1) / 2))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
-                        || (make_frame(&bridge.fg_frame, &shared.fg_frame) && make_frame(&bridge.fg_hudless, &shared.fg_hudless)
-                            && SUCCEEDED(device->CreateRenderTargetView(bridge.fg_frame.Get(), nullptr, bridge.fg_frame_rtv.GetAddressOf()))
-                            && SUCCEEDED(device->CreateRenderTargetView(bridge.fg_hudless.Get(), nullptr,
-                                                                        bridge.fg_hudless_rtv.GetAddressOf()))))
+                        || (make_frame(&bridge.fg_frame, &bridge.fg_frame_rtv, &shared.fg_frame)
+                            && make_frame(&bridge.fg_hudless, &bridge.fg_hudless_rtv, &shared.fg_hudless)))
                     && SUCCEEDED(device->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(bridge.fence.GetAddressOf())))
                     && SUCCEEDED(bridge.fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &fence_handle));
   // The smoke's maps for the helper's fog and, first, their places; without either the fog has no smoke over it, so a failure
   // costs no set. Two 16-bit slices a texel; smoke_map_carry writes both at once as R32_UINT, so typeless [Microsoft: Unpacking
   // and Packing DXGI_FORMAT for In-Place Image Editing].
-  if (made && options.fog_smoke) {
+  if (made && options.fog_smoke && shared.rt_smoke_map == 0) {
     const D3D11_TEXTURE2D_DESC desc = {
         .Width = RT_SMOKE_MAP_SIZE,
         .Height = RT_SMOKE_MAP_SIZE,
@@ -1860,15 +2031,6 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       transferred_count = transferred_before;
       renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down,
                                         RT_VOLUME_SLICES));
-    } else {
-      // New ones are cleared [NV: dxvk-remix rtx_resources.cpp:125-126]: a frame the helper leaves out must not show what the memory held.
-      ComPtr<ID3D11DeviceContext> context;
-      device->GetImmediateContext(context.GetAddressOf());
-      constexpr std::array<float, 4> DARK = {};
-      for (size_t set = 0; set < 2; ++set) {
-        context->ClearUnorderedAccessViewFloat(bridge.rt_volume_light[set].uav.Get(), DARK.data());
-        context->ClearUnorderedAccessViewFloat(bridge.rt_volume_age[set].uav.Get(), DARK.data());
-      }
     }
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
@@ -1890,8 +2052,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     if (!retryable || bridge.texture_failures == TEXTURE_RETRIES) return internal::Fail(reason);
     ++bridge.texture_failures;
     bridge.texture_retry_ms = GetTickCount64() + TEXTURE_RETRY_MS;
-    bridge.texture_failed_size = {width, height};
-    bridge.status = std::format("{} Tried again at the next resize or in 30 s ({} of {}).", reason,
+    bridge.texture_failed_size = {width, height, input_width, input_height};
+    // [NV: RTX Remix a437ee8 rtx_resources.cpp:758-833 "NOT ENOUGH VIDEO MEMORY ... Lower resolution or DLSS quality"]
+    bridge.status = std::format("{} Not enough video memory for the inputs at {} x {}{}. Tried again at the next resize or in 30 s ({} of {}).",
+                                reason, input_width, input_height, (follows_mode ? ": pick a lower Upscaling Mode" : ""),
                                 bridge.texture_failures, TEXTURE_RETRIES);
     renodx::utils::log::w("[Total War] ", bridge.status);
     return false;
@@ -1904,11 +2068,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   }
   // Late light's, after all a set needs: without them the water keeps the game's light.
   const auto make_drawn = [&](DXGI_FORMAT format, Bridge::DrawnTexture* texture, uint64_t* shared_handle) {
-    return make(format, texture, shared_handle, 0, 0, nullptr, 1, D3D11_BIND_RENDER_TARGET)
-           && SUCCEEDED(device->CreateRenderTargetView(texture->texture.Get(), nullptr, texture->rtv.GetAddressOf()));
+    // The game's own draws write them beside its depth buffer, which has the display's size.
+    return make(format, texture, shared_handle, width, height, nullptr, 1, D3D11_BIND_RENDER_TARGET)
+           && (texture->rtv || SUCCEEDED(device->CreateRenderTargetView(texture->texture.Get(), nullptr, texture->rtv.GetAddressOf())));
   };
   if (options.late_light) {
-    const size_t transferred_before = transferred_count;
     if (!make_drawn(DXGI_FORMAT_R32_FLOAT, &bridge.rt_late_depth, &shared.rt_late_depth)
         || !make_drawn(DXGI_FORMAT_R16G16B16A16_SNORM, &bridge.rt_late_surface, &shared.rt_late_surface)
         || !make(DXGI_FORMAT_R8_UNORM, &bridge.rt_late_visibility, &shared.rt_late_visibility)
@@ -1918,13 +2082,13 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       bridge.rt_late_visibility = {};
       bridge.rt_late_tint = {};
       // The helper closes only what the block names.
-      internal::CloseInHelper(std::span(transferred.data(), transferred_count).subspan(transferred_before));
-      transferred_count = transferred_before;
+      for (uint64_t* const handle : {&shared.rt_late_depth, &shared.rt_late_surface, &shared.rt_late_visibility, &shared.rt_late_tint}) {
+        if (*handle == 0) continue;
+        internal::CloseInHelper(std::span(handle, 1));
+        transferred_count = std::remove(transferred.begin(), transferred.begin() + transferred_count, *handle) - transferred.begin();
+        *handle = 0;
+      }
       transfer_error = 0;
-      shared.rt_late_depth = 0;
-      shared.rt_late_surface = 0;
-      shared.rt_late_visibility = 0;
-      shared.rt_late_tint = 0;
       renodx::utils::log::w("[Total War] DLAA: no memory for late light's textures: the water keeps the game's sun light.");
     }
   }
@@ -1939,7 +2103,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       renodx::utils::log::w("[Total War] DLAA: no memory for the rivers' waves: far rivers keep today's look.");
     }
   }
-  bridge.rt_light_tile_row = (ray_tracing ? height : 0u);
+  bridge.rt_light_tile_row = (ray_tracing ? input_height : 0u);
   shared.rt_light_tile_row = bridge.rt_light_tile_row;
   shared.fence = transfer(fence_handle);
   if (shared.fence == 0) return fail("DLAA: could not transfer the shared fence.", false);
@@ -1959,11 +2123,22 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.shared->rt_flags = (bridge.details ? RT_DETAILS : 0u);
   bridge.shared->upscaler = upscaler;
   bridge.shared->fg_backend = fg_backend;
+  bridge.shared->set_exchange = 0;
   internal::Publish(shared, std::span(transferred.data(), transferred_count));
   published = true;
   bridge.texture_failures = 0;
+  ++bridge.sets;
+  if (keeps) {
+    // The first present with new inputs [NV: RTXPT v1.9.0 Sample.cpp:2755 -> :3691]. Not the upscaler's: a new mode is a new feature, and
+    // inside a mode the input's size may change from frame to frame, a reset is for a new scene alone [NV: DLSS Programming Guide
+    // 310.9.16 3.2.2 and 3.13].
+    bridge.reset_next[PRESENT_FRAME] = true;
+  }
   bridge.width = width;
   bridge.height = height;
+  bridge.input_width = input_width;
+  bridge.input_height = input_height;
+  bridge.input_refusal_logged = false;
   bridge.guides = guides;
   bridge.ray_tracing = ray_tracing;
   bridge.fg_format = fg_format;
@@ -1973,6 +2148,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.rr_extra = rr_extra;
   bridge.options = options;
   bridge.fg_backend = fg_backend;
+  renodx::utils::log::i(std::format("[Total War] DLAA: a new shared set for {} x {}, its inputs {} x {}: {} MiB made, {}; ms: release {:.1f}, the "
+                                    "game's card {:.1f}, the helper {:.1f}, making {:.1f}.",
+                                    width, height, input_width, input_height, made_bytes >> 20, (keeps ? "the rest kept" : "none kept"), released_ms,
+                                    game_ms, helper_ms, milliseconds()));
   // The upscaler's inputs as it gets them (the motion's share named when the helper copies it), once a change (R-2396: a
   // run's log says its arm; the batch reads "motion format X, depth format Y").
   D3D11_TEXTURE2D_DESC motion_desc = {};
@@ -1980,14 +2159,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.motion.texture->GetDesc(&motion_desc);
   bridge.depth.texture->GetDesc(&depth_desc);
   if (const std::array<uint32_t, 6> inputs = {upscaler, static_cast<uint32_t>(options.motion_format), static_cast<uint32_t>(motion_desc.Format),
-                                              static_cast<uint32_t>(depth_desc.Format), width, height};
+                                              static_cast<uint32_t>(depth_desc.Format), input_width, input_height};
       std::exchange(bridge.logged_inputs, inputs) != inputs) {
     // FG_BACKEND_NAMES: the same names in UPSCALER_*'s order.
     renodx::utils::log::i(std::format(
         "[Total War] {} inputs: motion format {}{}, depth format {}, {} x {}.", FG_BACKEND_NAMES[std::min<uint32_t>(upscaler, 2u)],
         format_name(options.motion_format),
         (motion_desc.Format == options.motion_format ? std::string() : std::format(" (shared as {})", format_name(motion_desc.Format))),
-        format_name(depth_desc.Format), width, height));
+        format_name(depth_desc.Format), input_width, input_height));
   }
   return true;
 }
@@ -2573,6 +2752,13 @@ inline std::pair<uint32_t, uint64_t> RayTracingLeftOut() {
 inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_height, float jitter_x, float jitter_y,
                      bool reset, uint32_t preset, const RayReconstruction* ray_reconstruction = nullptr,
                      const std::array<float, 16>* view_to_clip = nullptr, const EvaluateOptions& options = {}) {
+  if (input_width > bridge.input_width || input_height > bridge.input_height) {
+    if (bridge.width != 0 && !std::exchange(bridge.input_refusal_logged, true)) {
+      renodx::utils::log::w(std::format("[Total War] DLAA: a frame of {} x {} does not fit the inputs of {} x {}: not evaluated.", input_width,
+                                        input_height, bridge.input_width, bridge.input_height));
+    }
+    return false;
+  }
   // D-17 F1: Ray Reconstruction without this frame's reflections gets "infinitely far" (the RT path's own value where
   // no ray met anything), cleared on the game's context after the helper's last reads, before the request's signal
   // (the helper's RR waits for it), only when the texture does not already hold it.
@@ -2662,13 +2848,13 @@ inline bool AskRenderSizes(ID3D11DeviceContext* context, uint32_t features) {
   });
 }
 
-// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (none: not known yet, AskRenderSizes or the
+// NGX's render sizes of `feature` for `output_size` (the warm-up's answer comes before the first set), by RenderSizesMode (none: not known yet, AskRenderSizes or the
 // helper's warm-up, WarmAhead; a mode's width 0: NGX gives none for it).
-inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes(RenderSizesFeature feature) {
+inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes(RenderSizesFeature feature, const std::array<uint32_t, 2>& output_size) {
   Shared* shared = bridge.shared;
-  if (shared == nullptr || bridge.width == 0
+  if (shared == nullptr || output_size[0] == 0
       || (std::atomic_ref(shared->render_sizes_known).load(std::memory_order_acquire) & (1u << feature)) == 0
-      || shared->render_sizes_output_width != bridge.width || shared->render_sizes_output_height != bridge.height) {
+      || shared->render_sizes_output_width != output_size[0] || shared->render_sizes_output_height != output_size[1]) {
     return std::nullopt;
   }
   std::array<RenderSizes, RENDER_SIZES_MODES> sizes = {};

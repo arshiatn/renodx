@@ -6003,9 +6003,16 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
   }
   const auto render_size = host.render_size();
-  if (render_size[0] == 0 || render_size[0] > dlaa_bridge::bridge.width || render_size[1] > dlaa_bridge::bridge.height) {
-    NotTraced(std::format("render size {} x {}, the bridge's {} x {}", render_size[0], render_size[1], dlaa_bridge::bridge.width,
-                          dlaa_bridge::bridge.height));
+  // [OURS OP-400: the first 3D frame after a menu has the display's size and gets no rays: at a frame's start nobody knows whether a 3D
+  // scene comes, and a menu has no pass that stretches a small picture.] The game's own light, AO and shadows show in it [NV: RTX Remix
+  // a437ee8 rtx_context.cpp:634-637: a frame that can not be traced is the game's own]. Not logged: there is one after each menu.
+  if (dlaa_bridge::bridge.width != 0 && dlaa_bridge::bridge.input_width < dlaa_bridge::bridge.width
+      && render_size == std::array{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height}) {
+    return false;
+  }
+  if (render_size[0] == 0 || render_size[0] > dlaa_bridge::bridge.input_width || render_size[1] > dlaa_bridge::bridge.input_height) {
+    NotTraced(std::format("render size {} x {}, the bridge's {} x {}", render_size[0], render_size[1], dlaa_bridge::bridge.input_width,
+                          dlaa_bridge::bridge.input_height));
     return false;
   }
   // The tessellated draws' triangles: their counts wait for the GPU to pass those draws, which it mostly has by now (they
@@ -6936,7 +6943,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
     return true;
   };
   if (!runtime.settings.light_bounce || runtime.traced_frame != runtime.frame || !bridge.ray_tracing || !bridge.rt_light.texture
-      || width > bridge.width || height > bridge.height) {
+      || width > bridge.input_width || height > bridge.input_height) {
     return keep_last();
   }
   const D3D11_BOX region = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
@@ -7046,8 +7053,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
     frame_history::Target& target = runtime.objects.resolved_bounce;
     D3D11_TEXTURE2D_DESC made = {};
     if (target.texture) target.texture->GetDesc(&made);
-    if ((made.Width != bridge.width || made.Height != bridge.height)
-        && !frame_history::MakeTarget(runtime.objects.device.Get(), bridge.width, bridge.height, DXGI_FORMAT_R16G16B16A16_FLOAT, &target)) {
+    if ((made.Width != bridge.input_width || made.Height != bridge.input_height)
+        && !frame_history::MakeTarget(runtime.objects.device.Get(), bridge.input_width, bridge.input_height, DXGI_FORMAT_R16G16B16A16_FLOAT, &target)) {
       target = {};
       return false;
     }
@@ -7374,16 +7381,7 @@ inline std::string GameMemory() {
     captured_bytes += desc.ByteWidth;
   }
   uint64_t shared_bytes = 0;
-  const auto& bridge = dlaa_bridge::bridge;
-  for (const auto* shared : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.rr_diffuse_albedo, &bridge.specular_albedo,
-                             &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
-                             &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
-                             &bridge.rt_smoke_map, &bridge.rt_smoke_views,
-                             &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
-                             &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
-                             &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
-                             &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_depth), &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_surface),
-                             &bridge.rt_late_visibility, &bridge.rt_late_tint, &static_cast<const dlaa_bridge::Texture&>(bridge.rt_water_lobe)}) {
+  for (const auto* shared : dlaa_bridge::SetTextures()) {
     if (!shared->texture) continue;
     D3D11_TEXTURE2D_DESC desc = {};
     shared->texture->GetDesc(&desc);
@@ -7729,6 +7727,39 @@ inline bool CampaignFarShadowsHeld(UINT smallest_map, UINT largest_map) {
          && runtime.ground_map_width <= largest_map;
 }
 
+// The shared set goes before the next frame draws (anti_aliasing SetWillChange): no trace stands any more, so that frame is drawn as a
+// battle's first one, with the game's AO and shadow casters, which its own trace then replaces. On the game's thread, at present.
+// `paths_replace` stays: Path-Traced Ambient takes the game's ambient and AO out before that trace, both would light the frame twice
+// (its first trace failed: one frame without either, as after every new set).
+inline void DropTrace() {
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  auto& objects = runtime.objects;
+  // A wait for the cut-outs' masks that ended before the last trace stays ended (Trace asks which came later; never is 0 there): else
+  // the first trace after each exchange starts the upscaler's history again.
+  if (runtime.uncounted_frame + 1 < runtime.traced_frame + 1) {
+    runtime.uncounted_frame = UINT64_MAX;
+  }
+  runtime.traced_frame = UINT64_MAX;
+  runtime.occlusion_frame = UINT64_MAX;
+  objects.traced_ambient.Reset();
+  // The game's AO keeps its own blurs in that frame.
+  dlaa_bridge::bridge.nrd_ambient = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  dlaa_bridge::bridge.ambient_half = false;
+#endif
+  if (objects.occlusion) {
+    ComPtr<ID3D11DeviceContext> native;
+    objects.device->GetImmediateContext(native.GetAddressOf());
+    ID3D11ShaderResourceView* const none = nullptr;
+    native->PSSetShaderResources(49, 1, &none);
+  }
+  objects.occlusion.Reset();
+  objects.occlusion_srv.Reset();
+  objects.occlusion_uav.Reset();
+  internal::PublishAmbientReplaced();
+}
+
 // The sun light's occlusion for the patched sun shaders this frame (the screen-space shadows' `screen_space` mask, or
 // null without it, and the traced sun's, the darker); null: no traced sun this frame (the screen-space mask alone).
 inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11ShaderResourceView* screen_space) {
@@ -7742,13 +7773,13 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   if (runtime.occlusion_frame == runtime.frame) return objects.occlusion_srv.Get();
   D3D11_TEXTURE2D_DESC current = {};
   if (objects.occlusion) objects.occlusion->GetDesc(&current);
-  if (current.Width != dlaa_bridge::bridge.width || current.Height != dlaa_bridge::bridge.height) {
+  if (current.Width != dlaa_bridge::bridge.input_width || current.Height != dlaa_bridge::bridge.input_height) {
     objects.occlusion.Reset();
     objects.occlusion_srv.Reset();
     objects.occlusion_uav.Reset();
     const D3D11_TEXTURE2D_DESC desc = {
-        .Width = dlaa_bridge::bridge.width,
-        .Height = dlaa_bridge::bridge.height,
+        .Width = dlaa_bridge::bridge.input_width,
+        .Height = dlaa_bridge::bridge.input_height,
         .MipLevels = 1,
         .ArraySize = 1,
         .Format = DXGI_FORMAT_R8_UNORM,
@@ -7772,8 +7803,8 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     const internal::ComputeState kept(native);
     const std::array<uint32_t, 4> size = {runtime.traced_size[0], runtime.traced_size[1], 0, 0};
     internal::Dispatch(native, objects.occlusion_shader.Get(), {dlaa_bridge::bridge.rt_visibility.srv.Get(), screen_space},
-                       {objects.occlusion_uav.Get(), nullptr}, size.data(), sizeof(size), (dlaa_bridge::bridge.width + 7) / 8,
-                       (dlaa_bridge::bridge.height + 7) / 8);
+                       {objects.occlusion_uav.Get(), nullptr}, size.data(), sizeof(size), (dlaa_bridge::bridge.input_width + 7) / 8,
+                       (dlaa_bridge::bridge.input_height + 7) / 8);
   }
   runtime.occlusion_frame = runtime.frame;
   return objects.occlusion_srv.Get();

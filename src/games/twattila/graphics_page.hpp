@@ -644,7 +644,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                          .is_visible = [b] { return (b.upscaler_status != nullptr) ? feature_settings::Upscaling(*b.aa) : b.aa->method >= 5.f; }});
     page.Add(Note("DLSS can't start: it needs GeForce RTX, a current driver and nvngx_dlss.dll. FSR runs instead.", section, WARNING_TINT,
                   [dlss] { return dlss() && dlaa_bridge::DlssRefused(); }));
-    // Custom's size. Its key's value changes only when the slider is let go: every new size makes the upscaler start again.
+    // Custom's size. Its key's value changes only when the slider is let go: a new size can make the upscaler start again.
     page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
     const auto custom_scale = [&](std::function<bool()> shown) {
       return new Setting{

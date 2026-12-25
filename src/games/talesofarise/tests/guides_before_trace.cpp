@@ -131,6 +131,8 @@ int main() {
     bridge.started = true;
     bridge.width = WIDTH;
     bridge.height = HEIGHT;
+    bridge.input_width = WIDTH;
+    bridge.input_height = HEIGHT;
     bridge.guides = true;
     bridge.ray_tracing = true;
     bridge.upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;

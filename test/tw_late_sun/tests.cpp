@@ -5,6 +5,10 @@
 //   case=hard  the late surface over a part of the ground. The bars (A1's H1, H12): >= 99.5 % of its shadowed pixels 0, >= 99.5 %
 //              of its lit ones 1; the ground's own answer there wrong on >= 20 % of the shadowed; tint's alpha 1 on it and 0
 //              elsewhere; another frame or another size: alpha 0 everywhere, and the fence answers.
+//   inputs=start | exchange (case=hard with view=2560; R-2535): the shared inputs at the render size from the first frame, or by two
+//              exchanges in two frames (3840 x 2160, 2880 x 1620, 2560 x 1440). Behind an exchange the places alone are written again: the
+//              vertices, the sun and the late surface must have stayed. The bars of case=hard for both, and the same bytes in both (INPUTS;
+//              run.ps1 compares them): from the third frame at a size on, the picture of a run at this size from the start.
 //   case=soft  the same surface as the ground's own (its places) and as the late one, the sun 1 degree wide, 32 still frames. The bar
 //              (H8): the two pictures within 4/255 on >= 99 % of the penumbra (NRD's SIGMA, with its history or, at Built-in, without one:
 //              OP-066); under Ray Reconstruction, one ray and no filter, the same answer on >= 99.9 % of the surface.
@@ -75,6 +79,7 @@ std::string_view ValueOf(int argc, char** argv, std::string_view name) {
   return (found == argv + argc) ? std::string_view() : std::string_view(*found).substr(name.size());
 }
 
+// Rows of TEXTURE_WIDTH, TEXTURE_HEIGHT of them, whatever the texture's size: 0 beyond it.
 std::vector<uint8_t> ReadBack(const Game& game, ID3D11Texture2D* texture, UINT pixel_bytes) {
   D3D11_TEXTURE2D_DESC desc = {};
   texture->GetDesc(&desc);
@@ -87,9 +92,9 @@ std::vector<uint8_t> ReadBack(const Game& game, ID3D11Texture2D* texture, UINT p
   game.context->CopyResource(staging.Get(), texture);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   Check(SUCCEEDED(game.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "read back");
-  std::vector<uint8_t> bytes(size_t{desc.Width} * desc.Height * pixel_bytes);
+  std::vector<uint8_t> bytes(size_t{TEXTURE_WIDTH} * TEXTURE_HEIGHT * pixel_bytes);
   for (UINT row = 0; row < desc.Height; ++row) {
-    std::memcpy(bytes.data() + (size_t{row} * desc.Width * pixel_bytes), static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch),
+    std::memcpy(bytes.data() + (size_t{row} * TEXTURE_WIDTH * pixel_bytes), static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch),
                 size_t{desc.Width} * pixel_bytes);
   }
   game.context->Unmap(staging.Get(), 0);
@@ -132,10 +137,16 @@ int main(int argc, char** argv) {
             && SUCCEEDED(game.device.As(&game.device5)) && SUCCEEDED(game.context.As(&game.context4))
             && SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&game.tail))),
         "the game's D3D11 device on the GPU");
+  // The shared inputs' size, as the add-on hands it over.
+  const std::string_view inputs_word = ValueOf(argc, argv, "inputs=");
+  std::array<UINT, 2> inputs = {TEXTURE_WIDTH, TEXTURE_HEIGHT};
+  if (inputs_word == "start") {
+    inputs = {width, height};
+  }
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
     return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, false, UPSCALER_DLSS, FG_BACKEND_DLSS,
-                   0u, false, {.late_light = true});
+                   0u, false, {.input_size = inputs, .late_light = true});
   };
   Check(Reached([&] {
           return prepare() && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) != 0
@@ -330,7 +341,11 @@ int main(int argc, char** argv) {
   float softness = (soft ? 1.f : 0.f);
   std::array<float, 2> jitter = {};
   const auto trace = [&] {
+    const uint32_t sets = bridge.sets;
     Check(prepare(), "the set");
+    if (bridge.sets != sets) {
+      fill(bridge.rt_positions.texture.Get(), positions.data(), TEXTURE_WIDTH * sizeof(positions[0]));
+    }
     ++frame;
     write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
     return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | route, .sun_softness = softness, .frame = frame, .width = width, .height = height, .captures = captures,
@@ -353,10 +368,30 @@ int main(int argc, char** argv) {
   const auto settle = [&](double ground_y, bool with_late, uint32_t first_step = 0) {
     for (uint32_t step = first_step; step <= settling; ++step) {
       if (moving || step == first_step) look(step, ground_y);
+      if (inputs_word == "exchange" && step == 1) {
+        inputs = {2880, 1620};
+      } else if (inputs_word == "exchange" && step == 2) {
+        inputs = {width, height};
+      }
       Check(step == first_step ? Reached(trace) : trace(), "a frame traced");
       const bool left_out = (apart_start && step == 0) || (losing && step % 2 != 0);
       if (with_late && !left_out) Check(late(frame, width), "the late request answered");
+      // The first trace is asked for until it answers: the two rows' frame numbers start together behind it.
+      if (!inputs_word.empty() && step == first_step) {
+        frame = 1023;
+      }
     }
+  };
+  // FNV-1a over 8 bytes at a time.
+  const auto hash_of = [](const std::vector<uint8_t>& bytes) {
+    uint64_t hash = 14695981039346656037ull;
+    for (size_t at = 0; at < bytes.size(); at += sizeof(uint64_t)) {
+      uint64_t word = 0;
+      std::memcpy(&word, bytes.data() + at, sizeof(word));
+      hash = (hash ^ word) * 1099511628211ull;
+      hash ^= hash >> 32;
+    }
+    return static_cast<unsigned long long>(hash);
   };
   if (!steps.empty()) {
     look(0, 0.0);
@@ -422,7 +457,7 @@ int main(int argc, char** argv) {
         }
         game.QueueTail();
         Check(game.TailReached(), "the game's GPU gets past the late requests");
-        // A line a frame: of each surface its two textures' hashes (FNV-1a over 8 bytes at a time), its pixels, those without light, those partly lit.
+        // A line a frame: of each surface its two textures' hashes, its pixels, those without light, those partly lit.
         std::printf("FRAME %u %c", frame, step[0]);
         for (size_t surface = 0; surface < copies.size(); ++surface) {
           std::array<std::vector<uint8_t>, 2> texels;
@@ -435,14 +470,7 @@ int main(int argc, char** argv) {
               std::memcpy(texels[kind].data() + (row * row_bytes), static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), row_bytes);
             }
             game.context->Unmap(copies[surface][kind].Get(), 0);
-            uint64_t hash = 14695981039346656037ull;
-            for (size_t at = 0; at < texels[kind].size(); at += sizeof(uint64_t)) {
-              uint64_t word = 0;
-              std::memcpy(&word, texels[kind].data() + at, sizeof(word));
-              hash = (hash ^ word) * 1099511628211ull;
-              hash ^= hash >> 32;
-            }
-            std::printf(" %016llx", static_cast<unsigned long long>(hash));
+            std::printf(" %016llx", hash_of(texels[kind]));
           }
           std::array<size_t, 3> counts = {};
           for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
@@ -497,6 +525,10 @@ int main(int argc, char** argv) {
   }
   const std::vector<uint8_t> tint = ReadBack(game, bridge.rt_late_tint.texture.Get(), 4);
   std::printf("  %s\n", TraceStatus().c_str());
+  if (!inputs_word.empty()) {
+    Check(bridge.input_width == width && bridge.input_height == height && bridge.sets == (inputs_word == "exchange" ? 3u : 1u), "the inputs at the render size, one set a size");
+    std::printf("INPUTS %016llx %016llx %016llx\n", hash_of(traced_ground), hash_of(visibility), hash_of(tint));
+  }
 
   size_t alpha_wrong = 0;
   for (size_t pixel = 0; pixel < PIXELS; ++pixel) alpha_wrong += static_cast<size_t>((tint[(pixel * 4) + 3] == 255) != (expected[pixel] != 2));

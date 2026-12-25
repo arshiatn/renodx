@@ -463,6 +463,8 @@ int main() {
   });
   bridge.width = WIDTH;
   bridge.height = HEIGHT;
+  bridge.input_width = WIDTH;
+  bridge.input_height = HEIGHT;
   bridge.fg_format = twattila::frame_generation::Format();
   bridge.color = Bridged(DXGI_FORMAT_R16G16B16A16_FLOAT);
   bridge.depth = Bridged(DXGI_FORMAT_R32_FLOAT);

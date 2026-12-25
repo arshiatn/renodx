@@ -30,6 +30,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -185,6 +186,10 @@ struct Settings {
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
   std::array<uint32_t, 2> volume_cells = {};
+  uint32_t volume_quality = 0;  // its quality (RT_VOLUME_*; 0: none), for the cells of `render_size_inputs`
+  // The shared inputs at the size the game draws at, below 100 % before the tone mapper (dlaa_bridge PrepareOptions::input_size;
+  // Update, SetWillChange, OnReshadePresent). Off: the display's size.
+  bool render_size_inputs = false;
   // The ray tracing textures one effect alone fills (dlaa_bridge PrepareOptions::bounce, light_mask, tint).
   bool bounce_textures = true;
   bool light_mask = true;
@@ -560,7 +565,16 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> reader_view;
   uint64_t scene_seen_frame = UINT64_MAX;
   bool scene_waits = false;
-  // By feature: the requests of this set the helper answered without NGX's render sizes for it (NGX_SIZE_ASKS).
+  // The shared inputs' size (Update). Below the display's the set is exchanged between two frames: `exchange_frame`, the present that
+  // announced it (SetWillChange), is the one that makes it (OnReshadePresent). `held_frames`: frames in a row drawn at the size
+  // before while something is not ready. `sizes_known`: NGX's for the mode, or none is needed.
+  std::array<UINT, 2> input_size = {};
+  uint64_t exchange_frame = UINT64_MAX;
+  uint32_t held_frames = 0;
+  bool sizes_known = true;
+  // The display, the device and the helper `size_asks` counts for.
+  std::tuple<UINT, UINT, ID3D11Device5*, uint32_t> sizes_asked_of = {};
+  // By feature: the requests of this display the helper answered without NGX's render sizes for it (NGX_SIZE_ASKS).
   std::array<uint32_t, dlaa_bridge::RENDER_SIZES_FEATURES> size_asks = {};
   std::array<uint32_t, 3> no_size_logged = {};  // the mode and the display NGX last had no size for
   // The exposure's points: the last noted and those before; the tone mapper drew and none were noted (AutoExposure then).
@@ -1989,8 +2003,14 @@ inline MotionFormats MotionFormatsFor(const Settings& settings) {
   return {.drawn = drawn, .upscaler = settings.motion_format};
 }
 
-// The set shared with the helper for the frame's settings; false: not available (yet).
-inline bool PrepareBridge(ID3D11Device* device) {
+// Whether an upscaler with `settings` runs before the tone mapper.
+inline bool BeforeToneMap(const Settings& settings) {
+  return settings.before_tone_map && !scene_readers.readers.empty() && Upscales(settings.method);
+}
+
+// The set shared with the helper for the frame's settings; false: not available (yet). `ask_only`: nothing is made, true: a set
+// stands that is not the one asked for.
+inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
   const auto& settings = runtime.settings;
   assert(!settings.glow_guide || (!settings.late_guides && surface_guides_shader.empty()));
   const MotionFormats formats = MotionFormatsFor(settings);
@@ -2000,7 +2020,9 @@ inline bool PrepareBridge(ID3D11Device* device) {
       frame_generation::Format(), settings.ray_traced_reflections, UpscalerOf(settings.method), settings.frame_backend,
       (runtime.color_before_asked ? (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u),
       settings.ray_reconstruction && settings.reflection_distance_hint,
-      {.motion_format = formats.upscaler,
+      {.input_size = ((settings.render_size_inputs && BeforeToneMap(settings)) ? runtime.input_size : std::array<UINT, 2>{}),
+       .ask_only = ask_only,
+       .motion_format = formats.upscaler,
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
        .fg_haze = frame_generation::HazeInstalled(),
@@ -2012,19 +2034,24 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty(),
        .late_light = settings.late_light,
        .water_lobe = settings.water_lobe,
-       .volume_cells = settings.volume_cells,
+       // Of the frame that will be traced, where its size is known before the set is made.
+       .volume_cells = (settings.render_size_inputs && settings.volume_quality != 0 && BeforeToneMap(settings))
+                           ? dlaa_bridge::VolumeCells(settings.volume_quality, runtime.input_size[0], runtime.input_size[1])
+                           : settings.volume_cells,
        .bounce = settings.bounce_textures,
        .light_mask = settings.light_mask,
        .tint = settings.tint});
-  // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
-  if (prepared && dlaa_bridge::bridge.value == 0) {
+  // Another display, device or helper: NGX's sizes may be asked for again.
+  const auto& bridge = dlaa_bridge::bridge;
+  if (const std::tuple asked_of = {bridge.width, bridge.height, bridge.device.Get(), bridge.restarts};
+      prepared && !ask_only && std::exchange(runtime.sizes_asked_of, asked_of) != asked_of) {
     runtime.size_asks = {};
   }
   return prepared;
 }
 
 // The Debug View's Warp Error: the frame's input for the next frame's, in a copy made and kept while that view is on (its
-// first frame compares with nothing). `source`: RGBA16, the display's size.
+// first frame compares with nothing). `source`: RGBA16, the frame in its top-left corner; the copy has the display's size.
 inline void KeepWarpHistory(ID3D11DeviceContext* native, ID3D11Texture2D* source) {
   auto& objects = runtime.objects;
   if (runtime.settings.debug_view != 4u) {
@@ -2044,7 +2071,8 @@ inline void KeepWarpHistory(ID3D11DeviceContext* native, ID3D11Texture2D* source
       return;
     }
   }
-  native->CopyResource(objects.warp_history.Get(), source);
+  const D3D11_BOX drawn = {.left = 0, .top = 0, .front = 0, .right = runtime.render_width, .bottom = runtime.render_height, .back = 1};
+  native->CopySubresourceRegion(objects.warp_history.Get(), 0, 0, 0, 0, source, 0, &drawn);
 }
 
 // FSR's masks: this frame's cover target (DeviceObjects::particle_cover), white at the frame's first use; null: it could not be
@@ -2101,7 +2129,16 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     if (runtime.camera_frame != runtime.frame || !runtime.scene_depth || runtime.applied_frame == runtime.frame) return;
     depth_view = CopyDepth(device.Get(), native, runtime.scene_depth.Get());
     if (depth_view == nullptr) return;
+    const uint32_t sets = dlaa_bridge::bridge.sets;
     if (Upscales(method) && !PrepareBridge(device.Get())) return;
+    // A set made just now has none of the guides this frame wrote (an option changed after the present). Before the tone mapper the
+    // frame is shown without an evaluation [NV: RTX Remix a437ee8 rtx_dlss.cpp:258-262 writeFallbackOutput]: DLSS in Ray
+    // Reconstruction's place would let that go for one frame. After it nothing stretches a frame: evaluated without them.
+    if (Upscales(method) && dlaa_bridge::bridge.sets != sets && (objects.guides_frame == runtime.frame || objects.sun_guides_frame == runtime.frame)) {
+      objects.guides_frame = UINT64_MAX;
+      objects.sun_guides_frame = UINT64_MAX;
+      if (scene_linear) return;
+    }
     const bool joined = (objects.history_valid || Upscales(method)) && runtime.applied_frame + 1 == runtime.frame
                         && runtime.previous_camera.valid;
     // A joined frame whose camera jumped (OnSunDraw's camera_cut::frame_cut) starts the history again as a gap does:
@@ -2701,11 +2738,6 @@ constexpr auto OnInterfaceDraw = []<typename Context>(Context& command) -> renod
   return {};
 };
 
-// Whether an upscaler with `settings` runs before the tone mapper.
-inline bool BeforeToneMap(const Settings& settings) {
-  return settings.before_tone_map && !scene_readers.readers.empty() && Upscales(settings.method);
-}
-
 // The feature whose render sizes DLSS's modes take, and how many answers without its sizes a set gets before the picked share
 // is drawn instead [OURS: a helper that never gives them would else keep the upscaler off].
 inline dlaa_bridge::RenderSizesFeature NgxSizesFeature(const Settings& settings) {
@@ -2779,13 +2811,22 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
     runtime.scene_seen_frame = runtime.frame;
   }
   if (seen && runtime.scene_waits) {
-    if (PrepareBridge(device.Get()) && HelperAnswers() && runtime.settings.dlss_mode && method == Method::DLAA
-        && runtime.size_asks[NgxSizesFeature(runtime.settings)] < NGX_SIZE_ASKS && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))) {
+    // The set that stands answers as it is; it is exchanged between two frames, once the sizes are known (SetWillChange).
+    const auto& bridge = dlaa_bridge::bridge;
+    const std::array<uint32_t, 2> display = {runtime.display_width, runtime.display_height};
+    // As Prepare asks of a set: on this device, its fence not at all ones (a GPU reset). The sizes' request goes through both.
+    ComPtr<ID3D11Device5> device5;
+    const bool stands = runtime.settings.render_size_inputs && std::array<uint32_t, 2>{bridge.width, bridge.height} == display
+                        && !bridge.watchdog.failed.load() && SUCCEEDED(device.As(&device5)) && bridge.device == device5
+                        && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX);
+    if ((stands || PrepareBridge(device.Get())) && HelperAnswers() && runtime.settings.dlss_mode && method == Method::DLAA
+        && runtime.size_asks[NgxSizesFeature(runtime.settings)] < NGX_SIZE_ASKS
+        && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings), display)) {
       // Of the feature in use alone: for Ray Reconstruction's the helper starts its D3D12 device and NVIDIA's runtime on it,
       // 0.7 s more of this thread's wait at a session's first battle with it off (R-2647). Turned on later: asked for then.
       dlaa_bridge::AskRenderSizes(native, 1u << NgxSizesFeature(runtime.settings));
       // Not while the helper still opens (no answer: seconds to minutes after a driver update; the sizes come with it).
-      if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))
+      if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings), display)
           && ++runtime.size_asks[NgxSizesFeature(runtime.settings)] == NGX_SIZE_ASKS) {
         renodx::utils::log::w("[Total War] Anti-aliasing: NGX gave no render sizes: the picked share of the display is drawn.");
       }
@@ -3371,6 +3412,36 @@ inline std::array<uint32_t, 2> DisplaySize() {
   return {static_cast<uint32_t>(size >> 32), static_cast<uint32_t>(size)};
 }
 
+// At present, after Update: whether the set goes before the next frame draws, for one of another size or with other textures [NV: RTXPT
+// v1.9.0 Sample.cpp:2710-2757: at the frame's start]; OnReshadePresent then makes that one, behind frame generation's present, which
+// still reads this frame's. Never the first set, nor while the helper starts, opens or has not said NGX's sizes: those as in EvaluateScene.
+inline bool SetWillChange(reshade::api::swapchain* swapchain) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  auto& runtime = internal::runtime;
+  auto& objects = runtime.objects;
+  auto& bridge = dlaa_bridge::bridge;
+  auto* device = reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&device);
+  ComPtr<ID3D11Device5> device5;
+  if (!runtime.settings.render_size_inputs || !Upscales(runtime.settings.method) || !runtime.sizes_known || objects.device.Get() != device
+      || device == nullptr || FAILED(device->QueryInterface(IID_PPV_ARGS(device5.GetAddressOf()))) || bridge.device != device5
+      || objects.width != runtime.display_width || objects.height != runtime.display_height || bridge.width != objects.width
+      || bridge.height != objects.height || !internal::HelperAnswers() || dlaa_bridge::Opening() || !internal::PrepareBridge(device, true)) {
+    return false;
+  }
+  runtime.exchange_frame = runtime.frame;
+  objects.water_motion = {};
+  return true;
+}
+
+// The present's end: the set SetWillChange announced in it. Registered after frame generation's (ReShade calls in that order).
+inline void OnReshadePresent(reshade::api::effect_runtime*) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  auto& runtime = internal::runtime;
+  if (std::exchange(runtime.exchange_frame, UINT64_MAX) != runtime.frame || !runtime.objects.device) return;
+  internal::PrepareBridge(runtime.objects.device.Get());
+}
+
 // Every present: the settings, the display's size, a new frame and its jitter (TAA: Halton (2, 3) over 8 frames, centred;
 // SMAA T2x: its two sub-samples) while they run (none after a frame without).
 inline void Update(reshade::api::swapchain* swapchain, const Settings& settings) {
@@ -3465,7 +3536,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   const bool ran = ((Upscales(settings.method) ? runtime.upscaled_frame : runtime.applied_frame) + 1 == runtime.frame);
   runtime.scene.Reset();
   runtime.scene_replaced = false;
-  runtime.scene_scaled = false;
+  const bool scene_was_scaled = std::exchange(runtime.scene_scaled, false);
   const bool before_tone_map = internal::BeforeToneMap(settings);
   internal::before_tone_map.store(before_tone_map, std::memory_order_relaxed);
   const bool wants_exposure = before_tone_map && internal::WantsExposure(settings);
@@ -3522,7 +3593,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   }
   bool sizes_known = true;
   if (below_display && before_tone_map && settings.method == Method::DLAA && settings.dlss_mode) {
-    const auto sizes = dlaa_bridge::NgxRenderSizes(internal::NgxSizesFeature(settings));
+    const auto sizes = dlaa_bridge::NgxRenderSizes(internal::NgxSizesFeature(settings), display_size);
     sizes_known = sizes || runtime.size_asks[internal::NgxSizesFeature(settings)] >= internal::NGX_SIZE_ASKS;
     if (sizes && (*sizes)[*settings.dlss_mode].width != 0) {
       wanted = {(*sizes)[*settings.dlss_mode].width, (*sizes)[*settings.dlss_mode].height};
@@ -3539,13 +3610,35 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   // nothing would stretch the 3D image to the display, also where it cannot start). Before it, where a frame without a
   // result is stretched (EvaluateScene): once the helper answers, its set is this display's, the exposure and the size
   // are known and last frame's scene was seen; until then, and where the helper is gone, 100% without an evaluation.
+  const bool set_stands = dlaa_bridge::bridge.width == display_size[0] && dlaa_bridge::bridge.height == display_size[1];
   const bool ready = !before_tone_map
-                     || (internal::HelperAnswers() && dlaa_bridge::bridge.width == display_size[0] && dlaa_bridge::bridge.height == display_size[1]
+                     || (internal::HelperAnswers() && set_stands
                          && (!wants_exposure || runtime.no_points || internal::FramePoints().Known())
                          && (!below_display || (sizes_known && runtime.scene_seen_frame + 1 == runtime.frame)));
-  const bool scaled = below_display && (before_tone_map ? ready : ran);
+  const std::array<uint32_t, 2> input_size = {dlaa_bridge::bridge.input_width, dlaa_bridge::bridge.input_height};
+  // Not ready behind a scaled 3D frame: the size before stays, stretched, "without temporarily choosing a fallback resolution"
+  // [NV: RTX Remix a437ee8 rtx_context.cpp:297-307], NGX_SIZE_ASKS frames at most.
+  const bool held = settings.render_size_inputs && below_display && !ready && set_stands && input_size != display_size && scene_was_scaled
+                    && runtime.scene_seen_frame + 1 == runtime.frame && !dlaa_bridge::bridge.failed && !dlaa_bridge::bridge.watchdog.failed.load()
+                    && runtime.held_frames < internal::NGX_SIZE_ASKS;
+  if (ready) {
+    runtime.held_frames = 0;
+  } else if (held) {
+    ++runtime.held_frames;
+  }
+  const bool scaled = held || (below_display && (before_tone_map ? ready : ran));
   runtime.scene_waits = before_tone_map && !ready;
-  const auto render = (scaled ? wanted : display_size);
+  runtime.sizes_known = sizes_known;
+  // The inputs' size: the one wanted for the mode, never this frame's own; while something is not ready, the one that stands. After the
+  // tone mapper the display's: there a scene's first frame has it, so each would exchange the set.
+  if (!settings.render_size_inputs || !below_display || !before_tone_map) {
+    runtime.input_size = {display_size[0], display_size[1]};
+  } else if (set_stands && !ready) {
+    runtime.input_size = {input_size[0], input_size[1]};
+  } else {
+    runtime.input_size = {wanted[0], wanted[1]};
+  }
+  const auto render = (held ? std::array<uint32_t, 2>{runtime.render_width, runtime.render_height} : (scaled ? wanted : display_size));
   runtime.render_width = render[0];
   runtime.render_height = render[1];
   internal::scaling.store(scaled);
@@ -4031,7 +4124,7 @@ inline void RewriteGuidesFrom(ID3D11DeviceContext* native, const std::array<ID3D
       D3D11_TEXTURE2D_DESC desc = {};
       if (target.texture) target.texture->GetDesc(&desc);
       const DXGI_FORMAT format = internal::MotionFormatsFor(runtime.settings).upscaler;
-      const std::array<uint32_t, 3> size = {bridge.width, bridge.height, static_cast<uint32_t>(format)};
+      const std::array<uint32_t, 3> size = {bridge.input_width, bridge.input_height, static_cast<uint32_t>(format)};
       if (desc.Width != size[0] || desc.Height != size[1] || desc.Format != format) {
         target = {};
         if (objects.water_motion_refused != size) {

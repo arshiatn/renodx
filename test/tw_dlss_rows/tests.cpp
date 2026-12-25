@@ -136,6 +136,8 @@ int main() {
   bridge.shared = block.get();
   bridge.width = 3840;
   bridge.height = 2160;
+  bridge.input_width = 3840;
+  bridge.input_height = 2160;
   block->render_sizes_output_width = 3840;
   block->render_sizes_output_height = 2160;
   block->render_sizes_known = 1u << bridge_api::RENDER_SIZES_DLSS;
@@ -147,6 +149,8 @@ int main() {
   bridge.shared = nullptr;
   bridge.width = 0;
   bridge.height = 0;
+  bridge.input_width = 0;
+  bridge.input_height = 0;
   Check(modes == "1110111", "D3 Balanced without a size: not offered (" + modes + "), Ultra Quality without one still is");
   Check(other == "1111111" && reconstructing == "1111111", "D3 FSR, and Ray Reconstruction before its own answer: every mode offered");
   // D4.

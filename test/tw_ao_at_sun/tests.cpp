@@ -811,6 +811,8 @@ void TestRays(const Recorded& recorded) {
   Require(static_cast<bool>(runtime.objects.combine_shader), "rt_scene's device objects");
   twattila::dlaa_bridge::bridge.width = WIDTH;
   twattila::dlaa_bridge::bridge.height = HEIGHT;
+  twattila::dlaa_bridge::bridge.input_width = WIDTH;
+  twattila::dlaa_bridge::bridge.input_height = HEIGHT;
   std::vector<uint16_t> pattern(size_t{WIDTH} * HEIGHT);
   for (size_t index = 0; index < pattern.size(); ++index) pattern[index] = static_cast<uint16_t>(0x3000u + ((index * 2654435761u) >> 20) % 0x0C00u);  // 0.125 to 1
   const Texture traced = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, pattern.data(), 2);
