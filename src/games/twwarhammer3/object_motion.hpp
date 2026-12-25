@@ -18,6 +18,7 @@
 // And all of the game's own motion, its velocity pixel shaders' and its fill's (the camera's, ps D409F9B5), is mirrored where the surface was
 // behind last frame's camera: the same shaders with a test on last frame's w, 0 there (dxbc.hpp AddLastCameraTest) [NV: Donut
 // motion_vectors.hlsli:31, motion_vectors_ps.hlsl:60; DLSS guide 3.6.1.1].
+// With an upscaler the leaves are cut the same every frame, not by the noise the game means for its own TAA (LEAF_PIXEL_SHADERS).
 //
 // Not here: 63D8D532, DB3589E3, 033108E7, 3689A926, 22B5CCC7 (pushes too, but no model of the game's data uses them), A46C0E71
 // (scrolling props), 310E6079, 8C6AE72B (sea elemental effects, pushed too: their pixel shaders write no velocity, no material names them),
@@ -106,6 +107,10 @@ constexpr std::array<uint32_t, 94> GAP_PS = {
 };
 
 constexpr uint32_t MOTION_FILL_PS = 0xD409F9B5;
+
+// The leaves' pixel shaders, the only ones of the game that read g_taa_is_enabled: under the game's TAA their edges are cut by another noise
+// every frame, which an upscaler takes for detail that moves (dxbc.hpp SteadyCutOut). 33AE3C62, the G-buffer's, is a velocity shader too.
+constexpr std::array<uint32_t, 4> LEAF_PIXEL_SHADERS = {0x33AE3C62, 0x2C1183C7, 0xD25194AE, 0x1D67A22B};
 // OnInstanceLog's capture flags, by their pixel shader, the frames read and the draws read in a frame.
 constexpr uint32_t FLAG_PS = 0x989BED69;
 constexpr uint32_t INSTANCE_LOG_FRAMES = 6;
@@ -126,9 +131,15 @@ struct Patched {
 inline std::shared_mutex mutex;
 inline std::unordered_map<uint64_t, Patched> vertex_shaders;
 inline std::unordered_map<uint64_t, Patched> pixel_shaders;
-// The game's velocity shaders and its fill with the test on last frame's w, by the game's own; one that isn't here stays the game's.
-inline std::unordered_map<uint64_t, ComPtr<ID3D11PixelShader>> tested_shaders;
-inline bool (*active)() = nullptr;
+// A game's pixel shader with our edits, made while the game loads; a null one: the game's own.
+struct EditedPixelShader {
+  ComPtr<ID3D11PixelShader> with_motion;     // Object Motion Vectors on: the test on last frame's w, and a leaf's steady cut
+  ComPtr<ID3D11PixelShader> without_motion;  // off: a leaf's steady cut alone
+};
+// The game's velocity shaders, its fill and its leaves, by the game's own.
+inline std::unordered_map<uint64_t, EditedPixelShader> edited_shaders;
+inline bool (*upscaling)() = nullptr;
+inline bool (*active)() = nullptr;  // upscaling, and Object Motion Vectors on
 inline bool (*water_active)() = nullptr;
 inline bool (*log_details)() = nullptr;
 // OnInstanceLog: the frames read so far (the early return's test), and on the immediate context alone the last read draw's time and its
@@ -142,11 +153,12 @@ inline InstanceLog instance_log;
 inline std::atomic_bool fill_logged = false;
 inline std::atomic_bool fill_refused = false;
 inline std::atomic_bool test_logged = false;
+inline std::atomic_bool leaf_logged = false;
 
 struct Swapped {
   ComPtr<ID3D11VertexShader> vertex;
   ComPtr<ID3D11PixelShader> pixel;
-  ComPtr<ID3D11PixelShader> tested;
+  ComPtr<ID3D11PixelShader> edited;
   ComPtr<ID3D11RenderTargetView> fill_target;
   ComPtr<ID3D11DepthStencilView> fill_depth;
   ComPtr<ID3D11ShaderResourceView> fill_copy;
@@ -159,17 +171,33 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
   if (info->device->get_api() != reshade::api::device_api::d3d11) return;
   for (const auto& identity : info->shader_details) {
     const auto listed = [&](const auto& list) { return std::ranges::find(list, identity.shader_hash) != list.end(); };
-    if (listed(VELOCITY_PIXEL_SHADERS) || identity.shader_hash == MOTION_FILL_PS) {
+    const bool own_motion = listed(VELOCITY_PIXEL_SHADERS) || identity.shader_hash == MOTION_FILL_PS;
+    const bool leaf = listed(LEAF_PIXEL_SHADERS);
+    if (own_motion || leaf) {
       // Made here, while the game loads: no draw waits for it.
       const auto* desc = static_cast<const reshade::api::shader_desc*>(subobjects[identity.subobject_index].data);
-      const std::vector<uint8_t> code = twattila::dxbc::AddLastCameraTest({static_cast<const uint8_t*>(desc->code), desc->code_size});
-      auto* device = reinterpret_cast<ID3D11Device*>(info->device->get_native());
-      ComPtr<ID3D11PixelShader> created;
-      if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, created.GetAddressOf()))) {
-        renodx::utils::log::w(std::format("[Warhammer III] Object motion: ps {:08X} has no test on last frame's camera (it stays the game's).", identity.shader_hash));
-      } else {
+      std::span<const uint8_t> code = {static_cast<const uint8_t*>(desc->code), desc->code_size};
+      const auto make = [&](std::span<const uint8_t> edited, const char* missing) {
+        ComPtr<ID3D11PixelShader> created;
+        if (edited.empty() || FAILED(reinterpret_cast<ID3D11Device*>(info->device->get_native())->CreatePixelShader(edited.data(), edited.size(), nullptr, created.GetAddressOf()))) {
+          renodx::utils::log::w(std::format("[Warhammer III] Object motion: ps {:08X} has no {} (it stays the game's).", identity.shader_hash, missing));
+        }
+        return created;
+      };
+      EditedPixelShader edited;
+      std::vector<uint8_t> steady;
+      if (leaf) {
+        steady = twattila::dxbc::SteadyCutOut(code);
+        edited.without_motion = make(steady, "steady cut-out");
+        edited.with_motion = edited.without_motion;
+        if (edited.without_motion) code = steady;
+      }
+      if (own_motion) {
+        if (const auto tested = make(twattila::dxbc::AddLastCameraTest(code), "test on last frame's camera"); tested) edited.with_motion = tested;
+      }
+      if (edited.with_motion) {
         const std::unique_lock lock(mutex);
-        tested_shaders.insert_or_assign(info->pipeline.handle, std::move(created));
+        edited_shaders.insert_or_assign(info->pipeline.handle, std::move(edited));
       }
     }
     const bool record = listed(PUSHED_VS) || identity.shader_hash == BANNER_VS;
@@ -206,7 +234,7 @@ inline void OnDestroyPipeline(const renodx::utils::pipeline::PipelineInfo& info)
   const std::unique_lock lock(mutex);
   vertex_shaders.erase(info.pipeline.handle);
   pixel_shaders.erase(info.pipeline.handle);
-  tested_shaders.erase(info.pipeline.handle);
+  edited_shaders.erase(info.pipeline.handle);
 }
 
 // Keys only: the swap happens where rt3 is the velocity (water's pass has colour there, and these shaders may run in other passes).
@@ -320,34 +348,41 @@ constexpr auto OnPixelDraw = []<typename Context>(Context& command) -> renodx::u
   }};
 };
 
-// The game's own motion with the test on last frame's w. In every pass: where rt3 isn't the velocity, nothing of the shader's changes but
-// what it writes there already.
-constexpr auto OnGameMotion = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (!active()) return {};
+// The game's own motion with the test on last frame's w, and the leaves' steady cut. In every pass: where rt3 isn't the velocity, nothing of
+// the shader's changes but what it writes there already, and a leaf's cut is the same in all of them.
+constexpr auto OnEditedShader = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  const bool motion = active();
+  if (!motion && !upscaling()) return {};
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return {};
   ComPtr<ID3D11PixelShader> game_pixel;
   native->PSGetShader(game_pixel.GetAddressOf(), nullptr, nullptr);
-  ComPtr<ID3D11PixelShader> tested;
+  ComPtr<ID3D11PixelShader> edited;
+  bool leaf = false;
   {
     const std::shared_lock lock(mutex);
-    const auto found = tested_shaders.find(reinterpret_cast<uint64_t>(game_pixel.Get()));
-    if (found == tested_shaders.end()) return {};
-    tested = found->second;
+    const auto found = edited_shaders.find(reinterpret_cast<uint64_t>(game_pixel.Get()));
+    if (found == edited_shaders.end()) return {};
+    edited = (motion ? found->second.with_motion : found->second.without_motion);
+    leaf = found->second.without_motion != nullptr;
   }
-  swapped.tested = game_pixel;
-  native->PSSetShader(tested.Get(), nullptr, 0);
-  if (!test_logged.exchange(true, std::memory_order_relaxed)) {
+  if (!edited) return {};
+  swapped.edited = game_pixel;
+  native->PSSetShader(edited.Get(), nullptr, 0);
+  if (leaf && !leaf_logged.exchange(true, std::memory_order_relaxed)) {
+    renodx::utils::log::i("[Warhammer III] First run: leaves cut the same every frame.");
+  }
+  if (motion && !test_logged.exchange(true, std::memory_order_relaxed)) {
     renodx::utils::log::i("[Warhammer III] First run: the game's own motion, none behind last frame's camera.");
   }
   // Also when a later callback skips the draw.
   return {.finalize_callback = [](Context& post, const void*) {
     auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&post_native);
-    if (post_native != nullptr) post_native->PSSetShader(swapped.tested.Get(), nullptr, 0);
-    swapped.tested.Reset();
+    if (post_native != nullptr) post_native->PSSetShader(swapped.edited.Get(), nullptr, 0);
+    swapped.edited.Reset();
   }};
 };
 
@@ -448,7 +483,8 @@ constexpr auto OnInstanceLog = []<typename Context>(Context& command) -> renodx:
   return {};
 };
 
-inline void Install(bool (*is_active)(), bool (*is_water_active)(), bool (*is_log_details)()) {
+inline void Install(bool (*is_upscaling)(), bool (*is_active)(), bool (*is_water_active)(), bool (*is_log_details)()) {
+  upscaling = is_upscaling;
   active = is_active;
   water_active = is_water_active;
   log_details = is_log_details;
@@ -465,9 +501,13 @@ inline void Install(bool (*is_active)(), bool (*is_water_active)(), bool (*is_lo
   renodx::utils::command_action::Register(OnMotionFill, {.shader_hash = MOTION_FILL_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   // After OnPixelDraw: it finds a pushed shader's draw by the game's pixel shader.
   for (const uint32_t& hash : VELOCITY_PIXEL_SHADERS) {
-    renodx::utils::command_action::Register(OnGameMotion, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    renodx::utils::command_action::Register(OnEditedShader, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
-  renodx::utils::command_action::Register(OnGameMotion, {.shader_hash = MOTION_FILL_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t& hash : LEAF_PIXEL_SHADERS) {
+    if (std::ranges::find(VELOCITY_PIXEL_SHADERS, hash) != VELOCITY_PIXEL_SHADERS.end()) continue;
+    renodx::utils::command_action::Register(OnEditedShader, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  renodx::utils::command_action::Register(OnEditedShader, {.shader_hash = MOTION_FILL_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
 }
 
 // Addon detach: the callbacks live in storage shared by the addons, which outlives this module.
@@ -477,7 +517,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnPixelDraw);
   renodx::utils::command_action::Unregister(OnInstanceLog);
   renodx::utils::command_action::Unregister(OnMotionFill);
-  renodx::utils::command_action::Unregister(OnGameMotion);
+  renodx::utils::command_action::Unregister(OnEditedShader);
 }
 
 inline void OnDestroyDevice(reshade::api::device* device) {
@@ -488,9 +528,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     for (auto& [handle, entry] : *shaders) entry.shader.Reset();
   }
   // Made while the game loads, never again at a draw: another device's end (the lost one's after a GPU reset) leaves them.
-  std::erase_if(tested_shaders, [native](const auto& entry) {
+  std::erase_if(edited_shaders, [native](const auto& entry) {
     ComPtr<ID3D11Device> owner;
-    entry.second->GetDevice(owner.GetAddressOf());
+    entry.second.with_motion->GetDevice(owner.GetAddressOf());
     return owner.Get() == native;
   });
   depth_view.Reset();

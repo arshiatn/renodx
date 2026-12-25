@@ -1,7 +1,7 @@
 // Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (src/games/twwarhammer3; R-618, R-631).
 // tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)> <repo>
 //   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone; =reflections: parts 6, 7 and 13 alone;
-//   =motion: parts 14 and 15 alone.
+//   =motion: parts 14 to 16 alone.
 // 1. Casters the rays take as dynamic (rt_scene streams the game's vertex shader out and makes world positions of its
 //    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 03298FD5 (campaign
 //    rigid texture blend), 1C3500F0 (siege vertex-push tentacles, against its own world output TEXCOORD1) and 70F4C9F9
@@ -41,6 +41,7 @@
 //     (dxbc.hpp), against the game's own draw of last frame. And the game's own motion with the test on last frame's w.
 // 15. The end of a device takes its own shaders with the test on last frame's w (object_motion.hpp), not another device's: they are made
 //     while the game loads, never again at a draw.
+// 16. The leaves are cut the same every frame, where the game cuts them without its TAA.
 // Parts 8 to 11 compare on the GPU (their bars leave the driver's rounding its room).
 #include <windows.h>
 #include <d3d11.h>
@@ -58,6 +59,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -2899,6 +2901,53 @@ static void TestLastPlaces(const std::string& pack, const std::string& repo) {
   }
 }
 
+// A vertex shader of our own that feeds `pixel_shader`: every register whole, `value` its expression of the corner `p`, then the pixel shader's
+// own input signature as its outputs. Empty: it does not compile.
+static std::vector<uint8_t> FeedingVertexShader(const std::vector<uint8_t>& pixel_shader, const std::function<std::string(uint32_t reg)>& value) {
+  namespace dxbc = twattila::dxbc;
+  const dxbc::Program pixel_program = dxbc::Read(pixel_shader);
+  std::vector<dxbc::internal::Element> pixel_inputs;
+  dxbc::internal::ReadElements(pixel_shader, pixel_program, dxbc::internal::FindChunk(pixel_shader, pixel_program, "ISGN"), &pixel_inputs);
+  std::erase_if(pixel_inputs, [](const auto& input) { return input.system_value > D3D_NAME_POSITION; });  // the runtime's own (the face)
+  uint32_t registers = 0;
+  for (const auto& input : pixel_inputs) registers = std::max(registers, input.reg + 1);
+  std::string outputs = "struct O { float4 r0 : SV_Position;";
+  std::string body = "O main(float4 p : POSITION) { O o; o.r0 = p;";
+  for (uint32_t reg = 1; reg < registers; ++reg) {
+    outputs += std::format(" float4 r{0} : A{0};", reg);
+    body += std::format(" o.r{} = {};", reg, value(reg));
+  }
+  for (const auto& input : pixel_inputs) {
+    if (input.component_type != 1) continue;  // whole numbers
+    for (size_t part = 0; part < 4; ++part) {
+      if (((input.mask >> part) & 1) != 0) body += std::format(" o.r{}.{} = asfloat(1u);", input.reg, "xyzw"[part]);
+    }
+  }
+  const std::string source = outputs + " }; " + body + " return o; }";
+  ComPtr<ID3DBlob> blob;
+  D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &blob, nullptr);
+  if (blob == nullptr) return {};
+  const std::span<const uint8_t> compiled(static_cast<const uint8_t*>(blob->GetBufferPointer()), blob->GetBufferSize());
+  const dxbc::Program vertex_program = dxbc::Read(compiled);
+  const size_t input_chunk = dxbc::internal::FindChunk(compiled, vertex_program, "ISGN");
+  const size_t output_chunk = dxbc::internal::FindChunk(compiled, vertex_program, "OSGN");
+  std::vector<dxbc::internal::Element> vertex_inputs;
+  std::vector<dxbc::internal::Element> own_outputs;
+  dxbc::internal::ReadElements(compiled, vertex_program, input_chunk, &vertex_inputs);
+  dxbc::internal::ReadElements(compiled, vertex_program, output_chunk, &own_outputs);
+  std::vector<dxbc::internal::Element> vertex_outputs;
+  for (const auto& own : own_outputs) {
+    const size_t before = vertex_outputs.size();
+    for (auto input : pixel_inputs) {
+      if (input.reg != own.reg) continue;
+      input.rw_mask = static_cast<uint8_t>(0xF & ~input.mask);
+      vertex_outputs.push_back(input);
+    }
+    if (vertex_outputs.size() == before) vertex_outputs.push_back(own);
+  }
+  return dxbc::internal::ReplaceChunks(compiled, vertex_program, input_chunk, output_chunk, vertex_inputs, vertex_outputs);
+}
+
 // 14 E.
 static void TestGameMotion(const std::string& pack) {
   namespace dxbc = twattila::dxbc;
@@ -2967,54 +3016,15 @@ static void TestGameMotion(const std::string& pack) {
     CHECK(!ours.empty(), "ps %08X: not patched", drawing.hash);
     if (ours.empty()) continue;
 
-    // A vertex shader of our own that feeds it: every register whole, then the pixel shader's own input signature as its outputs.
-    dxbc::Program pixel_program = dxbc::Read(game);
-    std::vector<dxbc::internal::Element> pixel_inputs;
-    dxbc::internal::ReadElements(game, pixel_program, dxbc::internal::FindChunk(game, pixel_program, "ISGN"), &pixel_inputs);
-    std::erase_if(pixel_inputs, [](const auto& input) { return input.system_value > D3D_NAME_POSITION; });  // the runtime's own (the face)
-    uint32_t registers = 0;
-    for (const auto& input : pixel_inputs) registers = std::max(registers, input.reg + 1);
-    std::string outputs = "struct O { float4 r0 : SV_Position;";
-    std::string body = "O main(float4 p : POSITION) { O o; o.r0 = p;";
-    for (uint32_t reg = 1; reg < registers; ++reg) {
-      outputs += std::format(" float4 r{0} : A{0};", reg);
-      std::string value = "0.5 + 0.1 * float4(p.x, p.y, p.x - p.y, 1)";
-      if (reg == drawing.now_register) value = std::format("float4(p.x * {}, p.y * {}, 10, 1)", 10.0 * half_width, 10.0 * half_height);
+    const std::vector<uint8_t> vertex = FeedingVertexShader(game, [&](uint32_t reg) -> std::string {
+      if (reg == drawing.now_register) return std::format("float4(p.x * {}, p.y * {}, 10, 1)", 10.0 * half_width, 10.0 * half_height);
       if (reg == drawing.last_register) {
-        value = std::format("float4((p.x * {}) + {}, (p.y * {}) + {}, {}, 1)", 10.0 * half_width, STEP[0], 10.0 * half_height, STEP[1], 10.0 + STEP[2]);
+        return std::format("float4((p.x * {}) + {}, (p.y * {}) + {}, {}, 1)", 10.0 * half_width, STEP[0], 10.0 * half_height, STEP[1], 10.0 + STEP[2]);
       }
-      body += std::format(" o.r{} = {};", reg, value);
-    }
-    for (const auto& input : pixel_inputs) {
-      if (input.component_type != 1) continue;  // whole numbers
-      for (size_t part = 0; part < 4; ++part) {
-        if (((input.mask >> part) & 1) != 0) body += std::format(" o.r{}.{} = asfloat(1u);", input.reg, "xyzw"[part]);
-      }
-    }
-    const std::string source = outputs + " }; " + body + " return o; }";
-    ComPtr<ID3DBlob> blob;
-    D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &blob, nullptr);
-    CHECK(blob != nullptr, "ps %08X: its vertex shader does not compile", drawing.hash);
-    if (blob == nullptr) continue;
-    const std::span<const uint8_t> compiled(static_cast<const uint8_t*>(blob->GetBufferPointer()), blob->GetBufferSize());
-    const dxbc::Program vertex_program = dxbc::Read(compiled);
-    const size_t input_chunk = dxbc::internal::FindChunk(compiled, vertex_program, "ISGN");
-    const size_t output_chunk = dxbc::internal::FindChunk(compiled, vertex_program, "OSGN");
-    std::vector<dxbc::internal::Element> vertex_inputs;
-    std::vector<dxbc::internal::Element> own_outputs;
-    dxbc::internal::ReadElements(compiled, vertex_program, input_chunk, &vertex_inputs);
-    dxbc::internal::ReadElements(compiled, vertex_program, output_chunk, &own_outputs);
-    std::vector<dxbc::internal::Element> vertex_outputs;
-    for (const auto& own : own_outputs) {
-      const size_t before = vertex_outputs.size();
-      for (auto input : pixel_inputs) {
-        if (input.reg != own.reg) continue;
-        input.rw_mask = static_cast<uint8_t>(0xF & ~input.mask);
-        vertex_outputs.push_back(input);
-      }
-      if (vertex_outputs.size() == before) vertex_outputs.push_back(own);
-    }
-    const std::vector<uint8_t> vertex = dxbc::internal::ReplaceChunks(compiled, vertex_program, input_chunk, output_chunk, vertex_inputs, vertex_outputs);
+      return "0.5 + 0.1 * float4(p.x, p.y, p.x - p.y, 1)";
+    });
+    CHECK(!vertex.empty(), "ps %08X: its vertex shader does not compile", drawing.hash);
+    if (vertex.empty()) continue;
     if (fill) {
       const auto surface_view = PassTexture(surfaces);
       scene.pixel_views = {surface_view, surface_view};
@@ -3161,7 +3171,7 @@ static void TestDeviceEnd(const std::string& pack) {
     ID3D11DeviceContext* native = game->commands.native.Get();
     native->PSSetShader(game->fill.Get(), nullptr, 0);
     action::CommandContext<action::DrawArguments> command = {.cmd_list = &game->commands};
-    const auto result = motion::OnGameMotion(command);
+    const auto result = motion::OnEditedShader(command);
     ComPtr<ID3D11PixelShader> drawing;
     native->PSGetShader(&drawing, nullptr, nullptr);
     if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
@@ -3180,6 +3190,173 @@ static void TestDeviceEnd(const std::string& pack) {
   CHECK(made_for[0] && made_for[1], "not made");
   CHECK(other_ended[0], "another device's end takes the game's device's shaders");
   CHECK(!other_ended[1] && !both_ended, "a device's end leaves its shaders");
+}
+
+// 16. The leaves' steady cut-out (dxbc.hpp SteadyCutOut, object_motion.hpp LEAF_PIXEL_SHADERS): the game's four shaders over the whole screen, a
+//     leaf whose alpha runs from 0 to 1 across it and is thinned by the game's noise texture.
+//     A: g_taa_is_enabled 1, ours: the same pixels cut under all 8 jitters; under two of them every target the bits of the same shader with
+//     g_taa_is_enabled 0. For 33AE3C62 also with the test on last frame's w on top (Object Motion Vectors on), against that test alone.
+//     PLANTED: the shader without the edit (other pixels under another jitter); the noisy side written over the steady one.
+//     B: which shader draws, through the add-on's own hook: an upscaler with Object Motion Vectors on and off: ours; without an upscaler: the game's.
+static void TestSteadyLeaves(const std::string& pack) {
+  namespace dxbc = twattila::dxbc;
+  namespace motion = twwarhammer3::object_motion;
+  constexpr size_t PIXELS = size_t{PASS_WIDTH} * PASS_HEIGHT;
+  constexpr uint32_t NOTHING_DRAWN = std::bit_cast<uint32_t>(77.f);  // DrawPlaces' clear
+  constexpr uint32_t G_BUFFER_LEAF = 0x33AE3C62;
+  constexpr size_t TAA_IS_ENABLED = (65 * 4) + 3;
+  constexpr std::array<std::array<float, 2>, 8> JITTERS = {{{0.f, -0.167f}, {-0.25f, 0.167f}, {0.25f, -0.389f}, {-0.375f, -0.056f}, {0.125f, 0.278f}, {-0.125f, -0.278f}, {0.375f, 0.056f}, {-0.4375f, 0.389f}}};
+  constexpr PlaceShader OWN = {.hash = "", .what = "", .last = "", .now = "", .time = false, .material_slot = 0, .material_stride = 0};
+  const double half_height = std::tan(PLACE_FOV / 2.0);
+  const double half_width = half_height * PASS_WIDTH / PASS_HEIGHT;
+
+  constexpr UINT TEXELS = 256;
+  std::mt19937 random(3074);
+  std::uniform_real_distribution<float> share(0.f, 1.f);
+  std::vector<float> leaf(size_t{TEXELS} * TEXELS * 4);
+  std::vector<float> thinning(leaf.size());
+  for (float& value : leaf) value = share(random);
+  for (float& value : thinning) value = 0.6f + (0.4f * share(random));
+  for (size_t texel = 0; texel < size_t{TEXELS} * TEXELS; ++texel) leaf[(texel * 4) + 3] = static_cast<float>(texel % TEXELS) / (TEXELS - 1);
+  const auto leaf_view = ColourTexture(TEXELS, TEXELS, false, leaf);
+  const auto thinning_view = ColourTexture(TEXELS, TEXELS, false, thinning);
+
+  // Its movc's two sides are the operands at tokens 6 and 8 (a destination, cb0[65].w, one-component temporaries).
+  const auto noisy_side_for_both = [](std::vector<uint32_t>* tokens, size_t) {
+    size_t temps_at = 0;
+    size_t changed = 0;
+    for (size_t at = dxbc::internal::FirstInstruction(*tokens, &temps_at); at < tokens->size(); at += dxbc::Length(*tokens, at)) {
+      if (((*tokens)[at] & 0x7FF) != dxbc::OP_MOVC || dxbc::Length(*tokens, at) != 10 || (*tokens)[at + 4] != 0 || (*tokens)[at + 5] != 65) continue;
+      std::copy_n(tokens->begin() + static_cast<std::ptrdiff_t>(at + 6), 2, tokens->begin() + static_cast<std::ptrdiff_t>(at + 8));
+      ++changed;
+    }
+    return changed == 1;
+  };
+
+  struct Leaf {
+    uint32_t hash;
+    size_t thinning_slot;
+    bool tested;
+  };
+  constexpr std::array LEAVES = {Leaf{G_BUFFER_LEAF, 4, false}, Leaf{G_BUFFER_LEAF, 4, true}, Leaf{0x2C1183C7, 4, false}, Leaf{0xD25194AE, 2, false}, Leaf{0x1D67A22B, 2, false}};
+  for (const Leaf& drawing : LEAVES) {
+    const std::vector<uint8_t> shipped = ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", pack, drawing.hash));
+    const std::vector<uint8_t> game = (drawing.tested ? dxbc::AddLastCameraTest(shipped) : shipped);
+    const std::vector<uint8_t> steady = dxbc::SteadyCutOut(shipped);
+    const std::vector<uint8_t> ours = (drawing.tested ? dxbc::AddLastCameraTest(steady) : steady);
+    CHECK(!game.empty() && !ours.empty() && ours.size() == game.size(), "ps %08X: not patched", drawing.hash);
+    if (game.empty() || ours.empty()) continue;
+    const std::vector<uint8_t> vertex = FeedingVertexShader(game, [&](uint32_t reg) -> std::string {
+      if (reg == 1) return std::format("float4(p.x * {}, p.y * {}, 10, 1)", 10.0 * half_width, 10.0 * half_height);
+      if (reg == 2) return std::format("float4((p.x * {}) + 0.1, p.y * {}, 10.1, 1)", 10.0 * half_width, 10.0 * half_height);
+      if (reg == 3) return "float4(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y, 0.5, 0.3)";
+      if (reg == 4) return "float4(0, 0, 1, 0.2)";
+      return "0.5 + 0.1 * float4(p.x, p.y, p.x - p.y, 1)";
+    });
+    CHECK(!vertex.empty(), "ps %08X: its vertex shader does not compile", drawing.hash);
+    if (vertex.empty()) continue;
+    PlaceScene scene = {.records = std::vector<uint8_t>(size_t{PLACE_INSTANCES} * RECORD_BYTES), .camera = PlaceCamera(12.7f, 11.9f, 0.02, 0.0),
+                        .positions = {{-1.f, -1.f, 0.f, 1.f}, {3.f, -1.f, 0.f, 1.f}, {-1.f, 3.f, 0.f, 1.f}}, .pixel_views = std::vector(8, leaf_view)};
+    scene.pixel_views[drawing.thinning_slot] = thinning_view;
+    const auto draw = [&](const std::vector<uint8_t>& ps, size_t jitter, bool taa) {
+      scene.camera[(64 * 4) + 1] = JITTERS[jitter][0] * 2.f / PASS_WIDTH;
+      scene.camera[(64 * 4) + 2] = JITTERS[jitter][1] * 2.f / PASS_HEIGHT;
+      scene.camera[TAA_IS_ENABLED] = AsFloat(taa ? 1u : 0u);
+      return DrawPlaces(vertex, vertex, ps, OWN, scene);
+    };
+    const auto cut = [&](const std::optional<Drawn>& drawn) {
+      std::vector<bool> pixels(PIXELS, true);
+      if (drawn) {
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) pixels[pixel] = drawn->targets[0][pixel * 4] == NOTHING_DRAWN;
+      }
+      return pixels;
+    };
+    const auto apart = [](const std::vector<bool>& a, const std::vector<bool>& b) {
+      size_t pixels = 0;
+      for (size_t pixel = 0; pixel < a.size(); ++pixel) pixels += (a[pixel] != b[pixel] ? 1 : 0);
+      return pixels;
+    };
+
+    std::vector<bool> first_cut;
+    size_t moving = 0;
+    size_t other_words = 0;
+    bool drawn = true;
+    for (size_t jitter = 0; jitter < JITTERS.size(); ++jitter) {
+      const auto ours_drawn = draw(ours, jitter, true);
+      drawn = drawn && ours_drawn.has_value();
+      if (!drawn) break;
+      if (jitter == 0) first_cut = cut(ours_drawn);
+      moving += apart(cut(ours_drawn), first_cut);
+      if (jitter != 0 && jitter != 5) continue;
+      const auto reference = draw(game, jitter, false);
+      drawn = drawn && reference.has_value();
+      if (!drawn) break;
+      for (size_t target = 0; target < reference->targets.size(); ++target) {
+        for (size_t word = 0; word < reference->targets[target].size(); ++word) other_words += (reference->targets[target][word] != ours_drawn->targets[target][word] ? 1 : 0);
+      }
+    }
+    CHECK(drawn, "ps %08X: refused", drawing.hash);
+    if (!drawn) continue;
+    const auto share_cut = static_cast<double>(std::ranges::count(first_cut, true)) / PIXELS;
+    const size_t game_moving = apart(cut(draw(game, 0, true)), cut(draw(game, 5, true)));
+    const std::vector<uint8_t> noisy = EditProgram(shipped, noisy_side_for_both);
+    const size_t noisy_apart = apart(cut(draw((drawing.tested && !noisy.empty() ? dxbc::AddLastCameraTest(noisy) : noisy), 0, true)), first_cut);
+    std::printf("leaf, ps %08X%s: %.1f %% of the pixels cut, %zu change under 8 jitters, %zu words not those without the TAA\n", drawing.hash, (drawing.tested ? " with the test on last frame's w" : ""), 100.0 * share_cut,
+                moving, other_words);
+    std::printf("  PLANTED no edit: %zu pixels change; the noisy side for both: %zu pixels other\n", game_moving, noisy_apart);
+    CHECK(share_cut > 0.3 && share_cut < 0.8, "ps %08X: %.3f of the pixels cut", drawing.hash, share_cut);
+    CHECK(moving == 0, "ps %08X: %zu pixels change with the jitter", drawing.hash, moving);
+    CHECK(other_words == 0, "ps %08X: %zu words", drawing.hash, other_words);
+    CHECK(game_moving > PIXELS / 50, "ps %08X: PLANTED no edit: %zu pixels only", drawing.hash, game_moving);
+    CHECK(!noisy.empty() && noisy_apart > PIXELS / 50, "ps %08X: PLANTED the noisy side: %zu pixels only", drawing.hash, noisy_apart);
+  }
+  CHECK(dxbc::SteadyCutOut(ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", pack, motion::MOTION_FILL_PS))).empty(), "a shader without the choice is patched");
+
+  // B.
+  static bool upscaling;
+  static bool with_motion;
+  motion::upscaling = [] { return upscaling; };
+  motion::active = [] { return upscaling && with_motion; };
+  mock::Device owner;
+  owner.native = device;
+  mock::CommandList commands;
+  commands.native = context;
+  commands.owner = &owner;
+  for (const uint32_t hash : motion::LEAF_PIXEL_SHADERS) {
+    const std::vector<uint8_t> code = ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", pack, hash));
+    ComPtr<ID3D11PixelShader> game;
+    CHECK(SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, &game)), "the game's leaf");
+    const reshade::api::shader_desc desc = {.code = code.data(), .code_size = code.size()};
+    const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = const_cast<reshade::api::shader_desc*>(&desc)};
+    renodx::utils::pipeline::PipelineInfo info = {.pipeline = {reinterpret_cast<uint64_t>(game.Get())}, .device = &owner};
+    info.shader_details.push_back({.subobject_index = 0, .shader_hash = hash, .stage = reshade::api::pipeline_stage::pixel_shader});
+    motion::OnInitPipeline(&info, 1, &subobject);
+    const auto drawing = [&](bool upscaler, bool motion_row) {
+      upscaling = upscaler;
+      with_motion = motion_row;
+      context->PSSetShader(game.Get(), nullptr, 0);
+      renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {.cmd_list = &commands};
+      const auto result = motion::OnEditedShader(command);
+      ComPtr<ID3D11PixelShader> bound;
+      context->PSGetShader(&bound, nullptr, nullptr);
+      if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
+      ComPtr<ID3D11PixelShader> after;
+      context->PSGetShader(&after, nullptr, nullptr);
+      CHECK(after == game, "ps %08X: the game's is not back after its draw", hash);
+      return bound;
+    };
+    const auto both = drawing(true, true);
+    const auto row_off = drawing(true, false);
+    const auto none = drawing(false, true);
+    const auto edited = motion::edited_shaders.find(info.pipeline.handle);
+    const bool made = edited != motion::edited_shaders.end();
+    CHECK(made, "ps %08X: not made", hash);
+    if (!made) continue;
+    std::printf("leaf, ps %08X draws with ours: motion row on %d, off %d, no upscaler %d (want 1 1 0)\n", hash, both != game, row_off != game, none != game);
+    CHECK(both == edited->second.with_motion && row_off == edited->second.without_motion && both != game && row_off != game && none == game, "ps %08X: another shader draws", hash);
+    CHECK((both == row_off) == (hash != G_BUFFER_LEAF), "ps %08X: the velocity's test goes with the row", hash);
+    motion::OnDestroyPipeline(info);
+  }
 }
 
 int main(int argc, char** argv) {
@@ -3203,6 +3380,7 @@ int main(int argc, char** argv) {
     TestLastPlaces(argv[1], argv[3]);
     TestGameMotion(argv[1]);
     TestDeviceEnd(argv[1]);
+    TestSteadyLeaves(argv[1]);
     std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
   }
@@ -3210,6 +3388,7 @@ int main(int argc, char** argv) {
     TestLastPlaces(argv[1], argv[3]);
     TestGameMotion(argv[1]);
     TestDeviceEnd(argv[1]);
+    TestSteadyLeaves(argv[1]);
     for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
     TestMarch(argv[1], argv[2]);
     TestAutoExposure(argv[1], argv[2]);

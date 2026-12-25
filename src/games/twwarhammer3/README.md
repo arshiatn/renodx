@@ -1,5 +1,12 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Leaves without noise (2026-12-25; built only, not run in game)
+
+- Fixed: **the edges of leaves no longer flicker with DLSS, FSR and XeSS.** The game cuts its leaves with another noise every frame, meant
+  for its own TAA to smooth; an upscaler takes that noise for detail that moves. With an upscaler they are now cut at half their
+  opacity, as the game does without its TAA (NVIDIA's plain test, Donut's G-buffer pass). Leaves look a little fuller. To see it: a
+  tree in front of the sky, the camera standing still. `test/tw_warhammer3_shaders -Part motion`, part 16.
+
 ### Fix round (2026-12-24; built only, not run in game)
 
 - Fixed: **Shadow Maps Under Rays and Shadow Map Size** count only at a start where their own kind of shadow runs. A small size saved

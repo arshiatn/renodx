@@ -1871,6 +1871,49 @@ inline std::vector<uint8_t> AddLastCameraTest(std::span<const uint8_t> code) {
   return Write(code, program);
 }
 
+// WH3's leaves (twwarhammer3/object_motion.hpp LEAF_PIXEL_SHADERS) without their noise. Under the game's TAA they are cut by a noise from the
+// pixel and the camera's jitter, another one every frame; without it at half their alpha. All end alike: `movc r#.#, cb0[65].w
+// (g_taa_is_enabled), noisy, steady`, then the discard. The copy takes the steady side for both [NV: Donut gbuffer_ps.hlsl:70, a plain test
+// against the material's cutoff]; every other instruction stays the game's. Empty: not patched (not exactly one such choice).
+inline std::vector<uint8_t> SteadyCutOut(std::span<const uint8_t> code) {
+  constexpr uint32_t TEMP = 0;
+  constexpr uint32_t CONSTANT_BUFFER = 8;
+  constexpr uint32_t ONE_COMPONENT = 2;
+  constexpr uint32_t W = 3;
+  constexpr std::array<uint32_t, 2> TAA_IS_ENABLED = {0, 65};
+  Program program = Read(code);
+  std::vector<uint32_t>& tokens = program.tokens;
+  if (tokens.empty() || (tokens[0] >> 16) != 0) return {};
+  size_t temps_at = 0;
+  const size_t first_instruction = internal::FirstInstruction(tokens, &temps_at);
+  if (first_instruction == 0) return {};
+
+  Operand noisy;
+  Operand steady;
+  for (size_t at = first_instruction; at < tokens.size(); at += Length(tokens, at)) {
+    const size_t length = Length(tokens, at);
+    if (length == 0) return {};
+    if ((tokens[at] & 0x7FF) != OP_MOVC) continue;
+    std::array<Operand, 4> operands;  // the destination, the condition, its two sides
+    size_t next = internal::FirstOperand(tokens, at);
+    for (Operand& operand : operands) {
+      if (ParseOperand(tokens, next, at + length, &operand) == 0) return {};
+      next += operand.length;
+    }
+    const auto& [destination, condition, if_enabled, if_not] = operands;
+    if (condition.type != CONSTANT_BUFFER || condition.relative || condition.index != TAA_IS_ENABLED || condition.mode != ONE_COMPONENT || condition.select != W) continue;
+    if (noisy.length != 0) return {};
+    for (const Operand* side : {&if_enabled, &if_not}) {
+      if (side->type != TEMP || side->mode != ONE_COMPONENT || side->modified || side->length != 2) return {};
+    }
+    noisy = if_enabled;
+    steady = if_not;
+  }
+  if (noisy.length == 0) return {};
+  std::copy_n(tokens.begin() + static_cast<std::ptrdiff_t>(steady.at), steady.length, tokens.begin() + static_cast<std::ptrdiff_t>(noisy.at));
+  return Write(code, program);
+}
+
 // Where AddPreviousPosition's copy of the program finds last frame's rows and pose.
 enum class PastPlacement : uint8_t {
   NONE,             // this frame's: the shader moves by the time alone
