@@ -133,6 +133,10 @@ struct SceneReaders {
 // surface (surface_export.hpp), set before the device's objects are made; empty: none do.
 static std::span<const uint8_t> surface_guides_shader = {};
 
+// Settings::shine_marks, aa_rr_guides' g_shine_marks: which surfaces get NO_SHINE_MARK (material_id.hlsli).
+constexpr uint32_t SHINE_MARKS_NONE = 0;
+constexpr uint32_t SHINE_MARKS_NVIDIA = 1;  // no F0
+constexpr uint32_t SHINE_MARKS_GAME = 2;    // the game's own factor is 0
 // Settings::water_guide's values, aa_rr_guides' g_water_guide (its comment says what each writes).
 constexpr uint32_t WATER_GUIDE_NVIDIA = 0;
 constexpr uint32_t WATER_GUIDE_CONSTANT = 1;
@@ -201,6 +205,7 @@ struct Settings {
   // The whole reflections' textures in the set: the game's cube and the surfaces' F0 (dlaa_bridge PrepareOptions::environment,
   // specular_f0; rt_scene.hpp Configure).
   bool whole_reflections = false;
+  uint32_t shine_marks = SHINE_MARKS_NONE;  // the guides' marks for those reflections
   float water_roughness = 0.f;  // the guides' least roughness on water (rt_scene's Softer Water Reflections; 0: their own)
   // The guides' roughness by the traced reflections' Squared Lobe (rt_scene Configure; the helper's PATH_SQUARED_LOBE).
   bool reflection_squared_lobe = false;
@@ -281,12 +286,15 @@ struct GuidesCamera {
   float water_fade_motion = 1.f;  // WATER_GUIDE_FADED's motion to the constant: one display pixel in render pixels
   uint32_t water_census = 0;      // 1: a traced frame's water motion census (u4)
   uint32_t late_layers = 0;       // aa_rr_late_guides: LATE_*
+  uint32_t shine_marks = SHINE_MARKS_NONE;  // aa_rr_guides_models: Settings::shine_marks
+  std::array<uint32_t, 3> padding_end = {};
 };
 constexpr uint32_t LATE_BED = 1;         // t6-t10 and b1 are this frame's (WaterBed)
 constexpr uint32_t LATE_SEA = 2;         // b2 too
 constexpr uint32_t LATE_PASS_DEPTH = 4;  // t5 is (Runtime::pass_depth)
 constexpr uint32_t LATE_FILLED = 8;      // no reflection wrote the hit distances: they are the sun light draws' (WriteGuides)
-static_assert(sizeof(GuidesCamera) == 112 && offsetof(GuidesCamera, water_guide) == 96
+constexpr uint32_t LATE_BENT = 16;       // the helper wrote its lobes' normals into the guides: they stay
+static_assert(sizeof(GuidesCamera) == 128 && offsetof(GuidesCamera, shine_marks) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
 
 // aa.hlsli's aa_taa: the cameras in the game's register layout, for places from this frame's eye (CamerasFromEye).
@@ -1027,7 +1035,8 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     late_layers = (runtime.pass_depth ? LATE_PASS_DEPTH : 0u)
                   | ((water_bed.frame == runtime.frame && runtime.settings.water_guide != WATER_GUIDE_WATER_ONLY) ? LATE_BED : 0u)
                   | (water_bed.sea_frame == runtime.frame ? LATE_SEA : 0u)
-                  | ((bridge.hit_distance_filled && !bridge.hit_distance_written) ? LATE_FILLED : 0u);
+                  | ((bridge.hit_distance_filled && !bridge.hit_distance_written) ? LATE_FILLED : 0u)
+                  | (bridge.normals_bent ? LATE_BENT : 0u);
   }
   const GuidesCamera guides_camera = {
       .inverse_view_projection = runtime.camera.inverse_view_projection,
@@ -1040,6 +1049,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
       .water_fade_motion = static_cast<float>(runtime.render_width) / static_cast<float>(runtime.display_width),
       .water_census = census ? 1u : 0u,
       .late_layers = late_layers,
+      .shine_marks = runtime.settings.shine_marks,
   };
   native->UpdateSubresource(runtime.objects.guides_camera.Get(), 0, nullptr, &guides_camera, 0, 0);
   std::array<ID3D11UnorderedAccessView*, STORAGE> guides = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),

@@ -397,6 +397,7 @@ struct Bridge {
   Texture rt_environment;  // v37: the game's environment cube, RT_ENVIRONMENT_SIZE square slices (PrepareOptions::environment)
   Texture rr_hit_distance;
   bool hit_distance_written = false;
+  bool normals_bent = false;  // this frame's whole reflections put their lobes' normals into `normals`
   // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds what a pixel without a traced reflection gets: all
   // RR_SKY_HIT_DISTANCE (cleared by Evaluate) or, 64-bit Attila, by its roughness (anti_aliasing WriteGuides), until a reflections
   // request may have written it.
@@ -1343,6 +1344,7 @@ inline void Release(bool tell_helper = false) {
   bridge.ray_tracing = false;
   bridge.reflections = false;
   bridge.hit_distance_written = false;
+  bridge.normals_bent = false;
   bridge.hit_distance_fill = false;
   bridge.hit_distance_filled = false;
   if (bridge.opening.active) {
@@ -1537,6 +1539,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.fg_motion = {};
     bridge.fg_haze = {};
     bridge.hit_distance_written = false;
+    bridge.normals_bent = false;
     bridge.hit_distance_filled = false;
     bridge.fg_frame.Reset();
     bridge.fg_hudless.Reset();
@@ -2346,6 +2349,7 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
   });
   constexpr uint32_t RAW_REFLECTIONS = RT_REFLECTIONS | RT_REFLECTIONS_RAW;
+  bridge.normals_bent = traced && (request.reflection_flags & RT_REFLECTION_WHOLE) != 0u;
   bridge.hit_distance_written = traced && (request.flags & RAW_REFLECTIONS) == RAW_REFLECTIONS && bridge.rr_hit_distance.texture;
   // The helper writes the hit distance on every RAW request, Specular Occlusion alone included (rt_d3d12.hpp PATH_RAW),
   // also one whose answer did not come (`traced` false after the request went): the fill is gone then (D-17 G3; P1's
@@ -2458,6 +2462,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     shared->fsr_masks_written = (options.fsr_masks_written && bridge.options.fsr_masks) ? 1u : 0u;
   });
   bridge.hit_distance_written = false;
+  bridge.normals_bent = false;
   // Asked for and refused (Pharaoh's folder had no nvngx_dlssd.dll; a size, preset or evaluation NVIDIA does not take): the
   // rays denoise and shadow as without it (raw into plain DLSS otherwise). A helper's answer comes with the request or,
   // steady, before the next; its status begins with the reason.

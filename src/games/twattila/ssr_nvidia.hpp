@@ -119,6 +119,7 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> rays_view;
   ComPtr<ID3D11ShaderResourceView> material_view;
   ComPtr<ID3D11ShaderResourceView> stencil_view;
+  ComPtr<ID3D11Buffer> rays_flags;  // the pass's flags with whole ray-traced reflections (HoldRays; null without)
   // The game's bindings a blur draw changed, put back after it.
   struct {
     ComPtr<ID3D11PixelShader> shader;
@@ -140,6 +141,7 @@ inline void ReleaseFrame() {
   runtime.game_targets = {};
   runtime.game_depth.Reset();
   runtime.rays_view.Reset();
+  runtime.rays_flags.Reset();
   runtime.material_view.Reset();
   runtime.stencil_view.Reset();
   runtime.chain_view.Reset();
@@ -180,6 +182,18 @@ inline bool PrepareDevice(ID3D11Device* device) {
                                                           objects.game_blurs[index].GetAddressOf()));
   }
   return objects.made;
+}
+
+// The textures' memory back; the shaders stay (the whole ray-traced reflections' blurs too).
+inline void ReleaseTextures() {
+  auto& objects = runtime.objects;
+  ssr_amd::Release();
+  objects.pyramid = {};
+  objects.chain = {};
+  objects.lengths = {};
+  objects.mark_size = {};
+  objects.mark_rtv.Reset();
+  objects.mark_view.Reset();
 }
 
 // The full-size draw's third target; false: not available.
@@ -272,10 +286,11 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
   }
 }
 
-// One of the game's reflection blurs in a frame with the chain: our build of it, with the chain, the mark and the flags.
+// One of the game's reflection blurs in a frame with the chain or whole ray-traced reflections: our build of it, with the rays' light,
+// the chain, the mark and the flags.
 constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   const std::unique_lock lock(runtime.mutex);
-  if (!runtime.built) return {};
+  if (!runtime.built && !runtime.rays_flags) return {};
   auto* native = ssr_hiz::internal::ImmediateContext(command.cmd_list);
   if (native == nullptr) return {};
   auto& objects = runtime.objects;
@@ -293,7 +308,8 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
   native->PSSetShader(objects.game_blurs[shader].Get(), nullptr, 0);
   native->PSSetShaderResources(FIRST_BLUR_SLOT, static_cast<UINT>(views.size()), views.data());
   native->PSSetSamplers(CHAIN_SAMPLER_SLOT, 1, objects.trilinear_clamp.GetAddressOf());
-  native->PSSetConstantBuffers(FLAGS_SLOT, 1, objects.flags.GetAddressOf());
+  const auto& flags = (runtime.built ? objects.flags : runtime.rays_flags);
+  native->PSSetConstantBuffers(FLAGS_SLOT, 1, flags.GetAddressOf());
   // In finalize: a later callback's bypass skips post callbacks.
   return {.finalize_callback = [](Context& drawn, const void*) {
     const std::unique_lock drawn_lock(runtime.mutex);
@@ -313,11 +329,31 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
 
 }  // namespace internal
 
+// Whether the blurs' shaders stand on the game's device: the whole ray-traced reflections need all three (rt_core.hpp Host::whole_blurs).
+inline bool PrepareBlurs(ID3D11DeviceContext* native) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  return internal::PrepareDevice(device.Get());
+}
+
+// The game's reflection draw with whole ray-traced reflections bound: their light, their flags and the draw's material, for this
+// frame's blurs.
+inline void HoldRays(reshade::api::command_list* cmd_list) {
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
+  if (native == nullptr) return;
+  native->PSGetShaderResources(internal::FIRST_BLUR_SLOT, 1, runtime.rays_view.ReleaseAndGetAddressOf());
+  native->PSGetShaderResources(2, 1, runtime.material_view.ReleaseAndGetAddressOf());
+  native->PSGetConstantBuffers(internal::FLAGS_SLOT, 1, runtime.rays_flags.ReleaseAndGetAddressOf());
+}
+
 // The game's reflection draw (ssr00, ssr01: the Shader Model 5 builds), after the rays' bindings (rt_scene.hpp
 // BindReflections) and where something is left to march: this frame's chain (once), and the draw's flags and third target.
-// `measure`: with the lengths Ray Reconstruction's hit distance is made from. False: the row is off or something is not
+// `measure`: with the lengths Ray Reconstruction's hit distance is made from. `form`: the rays' (rt_core.hpp ReflectionForm). False: the row is off or something is not
 // available, nothing is bound and the draw marches as it did.
-inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure) {
+inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure, uint32_t form = 0u) {
   auto& runtime = internal::runtime;
   auto& objects = runtime.objects;
   const std::unique_lock lock(runtime.mutex);
@@ -392,8 +428,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
     }
     if (!made) {
       runtime.failed = true;
-      objects = {};
-      ssr_amd::Release();
+      internal::ReleaseTextures();
       renodx::utils::log::w("[Total War] Reflections: ", (amd ? "AMD's" : "NVIDIA's"), " could not be made (", view_size[0], " x ",
                             view_size[1], "): the game's march.");
       return false;
@@ -414,8 +449,8 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
       runtime.chain_view = objects.chain.view;
       runtime.lengths_view = objects.lengths.view;
     }
-    // x and y stay 0: the rays traced neither the water (then nothing is left to march) nor whole reflections.
-    const std::array<uint32_t, 4> flags = {0u, 0u, 1u, runtime.last_level};
+    // x stays 0: with the water traced nothing is left to march.
+    const std::array<uint32_t, 4> flags = {0u, form, 1u, runtime.last_level};
     native->UpdateSubresource(objects.flags.Get(), 0, nullptr, flags.data(), 0, 0);
     if (!runtime.half_size) {
       constexpr FLOAT NOT_DRAWN[4] = {};
@@ -505,14 +540,8 @@ inline void Update(Method method, float quality, const ssr_amd::Settings& amd = 
   runtime.amd = amd;
   runtime.steps = static_cast<uint32_t>(std::max((method == Method::AMD ? ssr_amd::MOST_STEPS : internal::MOST_STEPS) * quality, 1.f));
   runtime.idle_frames = runtime.built ? 0u : (runtime.idle_frames + 1u);
-  if (auto& objects = runtime.objects; runtime.idle_frames == internal::IDLE_FRAMES) {
-    ssr_amd::Release();
-    objects.pyramid = {};
-    objects.chain = {};
-    objects.lengths = {};
-    objects.mark_size = {};
-    objects.mark_rtv.Reset();
-    objects.mark_view.Reset();
+  if (runtime.idle_frames == internal::IDLE_FRAMES) {
+    internal::ReleaseTextures();
   }
   internal::ReleaseFrame();
   ++runtime.frame;

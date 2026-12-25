@@ -70,11 +70,15 @@ static const float WATER_F0 = 0.02f;
 static const float WATER_CONSTANT = 5.f / 255.f;
 static const uint WATER_GUIDE_CONSTANT = 1u;  // anti_aliasing.hpp WATER_GUIDE_*
 static const uint WATER_GUIDE_FADED = 2u;
+#if defined(TW_RR_MODELS)
+static const uint SHINE_MARKS_NVIDIA = 1u;  // anti_aliasing.hpp SHINE_MARKS_*
+#endif
 #ifdef TW_RR_LATE
 static const uint LATE_BED = 1u;         // anti_aliasing.hpp LATE_*
 static const uint LATE_SEA = 2u;
 static const uint LATE_PASS_DEPTH = 4u;
 static const uint LATE_FILLED = 8u;
+static const uint LATE_BENT = 16u;
 static const float RIVER_REFLECTANCE = 0.125f;  // over it a river's or plane's (0.15), else a sea's or lake's (0.02)
 #endif
 static const float CENSUS_EDGES[6] = {0.1f, 0.25f, 0.5f, 1.f, 2.f, 4.f};
@@ -130,8 +134,11 @@ cbuffer guides_camera : register(b0) {
   uint g_water_guide;              // GuidesCamera::water_guide
   float g_water_fade_motion;       // GuidesCamera::water_fade_motion: one display pixel in render pixels
   uint g_water_census;             // GuidesCamera::water_census (1: u4 bound)
-#ifdef TW_RR_LATE
+#if defined(TW_RR_LATE) || defined(TW_RR_MODELS)
   uint g_late_layers;              // GuidesCamera::late_layers
+#endif
+#if defined(TW_RR_MODELS)
+  uint g_shine_marks;              // GuidesCamera::shine_marks
 #endif
 };
 
@@ -277,7 +284,8 @@ void main(uint3 id : SV_DispatchThreadID)
   }
   diffuse_albedo[id.xy] = float4(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, 1.f);
   specular_albedo[id.xy] = float4(lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight), 1.f);
-  normals[id.xy] = float4(world_normal, 0.f);
+  // The -1 the main build left on water under whole reflections stays with it.
+  if ((g_late_layers & LATE_BENT) == 0u) normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
   if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(water_roughness);
   specular_f0[id.xy] = float4(pow(max(colour.a * material.rgb, 0.f), 1.f / 2.2f), 1.f);
@@ -289,7 +297,13 @@ void main(uint3 id : SV_DispatchThreadID)
   // TraceOpaque.cs.hlsl:491, `Luminance( Ldirect ) != 0`].
   const TwPointLightSurface skin_surface = {normal, colour, material, on_ray.xyz / on_ray.w, TW_POINT_LIGHT_SKIN};
   const bool sun_lit_skin = skin && SunLightWeight(skin_surface, -rt_sun[uint2(0, 0)].xyz, 1.f, g_camera_position, 1.f) > 0.f;
-  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_SKIN : 0.f));
+  // For the whole reflections: water, whose rays keep its own normal, and what does not shine, in any channel: without F0 for NVIDIA's
+  // material, without the factor of the game's second blur for its look. That factor (reflectance + a share of at least 0 of the way up
+  // to saturate(60 x reflectance), x the specular colour, on skin too) is 0 only where one of the two is.
+  const bool shines = any(((g_shine_marks == SHINE_MARKS_NVIDIA) ? f0 : colour.a * material.rgb) > 0.f);
+  const float marks = MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_SKIN : 0.f)
+                      + ((g_shine_marks != 0u && !sky && !shines) ? NO_SHINE_MARK : 0.f);
+  normals[id.xy] = float4(world_normal, (g_shine_marks != 0u && water) ? -1.f : marks);
 #else
   normals[id.xy] = float4(world_normal, 0.f);
 #endif

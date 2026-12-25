@@ -90,7 +90,9 @@ inline const Values RAYS_PRESET = {
     {"RayTracedWaterReflections", 1.f},
     {"RayTracedWaterSteady", 1.f},
     {"RayTracedWaterSoft", 1.f},
+#if !defined(RENODX_TW_TRACED_GI_FORM)  // the whole reflections' rays bring what it stands for
     {"RayTracedSpecularOcclusion", 1.f},
+#endif
     {"WaterClarity", 1.f},
     {"WaterCaustics", 0.5f},
     {"RayTracedFogShadows", 1.f},

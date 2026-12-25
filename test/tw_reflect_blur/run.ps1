@@ -59,7 +59,7 @@ $read = { param($path) [System.IO.File]::ReadAllText($path).Replace("`r`n", "`n"
 $blurInclude = & $read (Join-Path $twattila 'rt_reflection_blur.hlsli')
 $includeLine = '#include "../rt_reflection_blur.hlsli"'
 $inPass = @{
-  unwhole = @('rt_reflection_flags.y == 0u || ', '')
+  unwhole = @('(rt_reflection_flags.y & 1u) == 0u || ', '')
   flags = @(' || RtWholeBarred(pass_flags)', '')
   water = @(' && !RtWaterReflections()', ' && false')
   mark = @('RtTracedHere(render_pixel, 0.f) ? RT_BLUR_NONE : RT_BLUR_GAME', 'RT_BLUR_NONE')

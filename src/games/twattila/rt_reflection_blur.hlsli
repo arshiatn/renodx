@@ -23,9 +23,9 @@ static const uint RT_BLUR_MATERIAL = 4u;  // no tap and no factor: the rays' lig
 // while it was traced from its own surface); `pass_flags`: g_flags.
 uint RtBlur(float2 render_pixel, float material, int pass_flags) {
   // The pixel's own mark first: the game's factor is over it already.
-  if (rt_reflection_flags.y != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection.Load(int3(render_pixel, 0)).a > 1.5f) return RT_BLUR_MATERIAL;
+  if ((rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection.Load(int3(render_pixel, 0)).a > 1.5f) return RT_BLUR_MATERIAL;
   if (rt_reflection_flags.z == 2u) return RT_BLUR_CENTRE;
-  if (rt_reflection_flags.y == 0u || RtWholeBarred(pass_flags)) return RT_BLUR_GAME;
+  if ((rt_reflection_flags.y & 1u) == 0u || RtWholeBarred(pass_flags)) return RT_BLUR_GAME;
   if (((uint)floor(material * 255.f + 0.5f) & 4u) != 0u && !RtWaterReflections()) return RT_BLUR_LIT;
   // No roughness to give: with flags.y set the mark alone decides.
   return RtTracedHere(render_pixel, 0.f) ? RT_BLUR_NONE : RT_BLUR_GAME;

@@ -14,12 +14,16 @@
 #ifndef SRC_GAMES_TWATTILA_RT_REFLECTION_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_REFLECTION_HLSLI_
 
+#ifdef RENODX_ATTILA_REFLECT
+#include "./rr_specular.hlsli"
+#endif
+
 Texture2D<float4> t_rt_reflection : register(t47);
 Texture2D<float> t_rt_specular_occlusion : register(t46);
 cbuffer rt_reflection_flags : register(b10) {
-  // x 1: traced from the water's own depth and normal; y 1: whole reflections, t47's a the mark (rt_core.hpp
-  // BindReflections; unbound 0). Attila's (ssr_nvidia.hpp): z 1: NVIDIA's screen-space reflections stand in the game's
-  // second blur, 2: that blur and the first take their centre alone; w: the full-size chain's last level.
+  // x 1: traced from the water's own depth and normal; y bit 1: whole reflections, t47's a the mark, bit 2: the rays' lobe is
+  // GlossRoughness's, Squared Lobe (rt_core.hpp BindReflections; unbound 0). Attila's (ssr_nvidia.hpp): z 1: NVIDIA's
+  // screen-space reflections stand in the game's second blur, 2: that blur and the first take their centre alone; w: the full-size chain's last level.
   uint4 rt_reflection_flags;
 };
 
@@ -39,7 +43,9 @@ bool RtReflectionsBound() {
 // Whether the rays' own light stands at a render pixel of this roughness: no occlusion and no blur over it.
 bool RtTracedHere(float2 render_pixel, float roughness) {
 #ifdef RENODX_ATTILA_REFLECT
-  if (rt_reflection_flags.y != 0u) return t_rt_reflection.Load(int3(render_pixel, 0)).a > 0.5f;
+  if ((rt_reflection_flags.y & 1u) != 0u) return t_rt_reflection.Load(int3(render_pixel, 0)).a > 0.5f;
+  // `roughness` is 1 - the gloss: the helper holds its own reading of it against the limit.
+  if ((rt_reflection_flags.y & 2u) != 0u) roughness = GlossRoughness(1.f - roughness);
 #endif
   return roughness <= RT_REFLECTION_ROUGH_LIMIT;
 }
@@ -49,7 +55,7 @@ bool RtTracedHere(float2 render_pixel, float roughness) {
 // hold, as the weight behind it was worked out without them.
 bool RtWholeBarred(int pass_flags) {
 #ifdef RENODX_ATTILA_REFLECT
-  return rt_reflection_flags.y != 0u && (pass_flags & 28) != 0;
+  return (rt_reflection_flags.y & 1u) != 0u && (pass_flags & 28) != 0;
 #else
   return false;
 #endif
