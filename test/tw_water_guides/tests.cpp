@@ -1732,6 +1732,10 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
         .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &SUN};
     aa::internal::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(command);
     context->ClearState();
+    if (!bridge.diffuse_albedo.texture) {
+      std::printf("FAIL setup: Prepare let the planted set go to make another: bridge.options is not what it asks for\n");
+      std::exit(1);
+    }
     sun_guides = read_guides();
     if (options.water) {
       options.water();
@@ -2503,6 +2507,9 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   // B13: the rays' reflections in the reflection pass, the water left to the march; B15: the write into the shared target.
   {
     auto& rays = twattila::rt_scene::internal::runtime;
+    // The pass's b10, which BindReflections fills where the water was traced: the rays' PrepareDevice makes it, and no row here runs that.
+    constexpr std::array<uint32_t, 4> NO_FLAGS = {};
+    rays.objects.reflection_flags = Constants(NO_FLAGS.data(), sizeof(NO_FLAGS));
     const auto plant = [&](bool water_traced) {
       const std::unique_lock lock(rays.mutex);
       rays.settings.reflections = true;
@@ -2573,6 +2580,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     rays.settings.water_reflections = false;
     rays.reflected = false;
     rays.water_traced = false;
+    rays.objects.reflection_flags.Reset();
     twattila::rt_scene::internal::active.store(false);
     bridge.deferred = 0;
   }
