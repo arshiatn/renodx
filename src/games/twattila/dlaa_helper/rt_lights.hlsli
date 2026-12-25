@@ -71,14 +71,17 @@ groupshared uint tile_near[4];  // the lights near it (128 bits)
 int3 InOrder(int3 bits) { return bits ^ ((bits >> 31) & 0x7FFFFFFF); }
 
 void TileBoxClear(uint index) {
-  if (index < 3u) tile_low[index] = 0x7F800000;               // InOrder(infinity)
-  if (index < 3u) tile_high[index] = asint(0x807FFFFFu);      // InOrder(-infinity)
+  if (index < 3u) {
+    tile_low[index] = 0x7F800000;           // InOrder(infinity)
+    tile_high[index] = asint(0x807FFFFFu);  // InOrder(-infinity)
+  }
   if (index < 4u) tile_near[index] = 0u;
 }
 
-// A surface pixel's place (StartPlace's) into the box: the wave's own first, then one lane's into the group's [NV: RTXPT 303b408a
-// Rtxpt/Shaders/Libraries/LightsBaker/LightsBaker.hlsl:387-392; RTXMG 5895f73 rtxmg/hiz/shaders/zbuffer_minmax.hlsl:43-55, a tile's
-// depths]. As InOrder's numbers in the wave too: a float min could take the other lanes' places away with a NaN.
+// A surface pixel's place (StartPlace's) into the box: the wave's own first, then its first lane's into the group's [NV: RTXPT 303b408a
+// Rtxpt/Shaders/Libraries/LightsBaker/LightsBaker.hlsl:387-392; floats as whole numbers: RTXMG 5895f73
+// rtxmg/hiz/shaders/zbuffer_minmax.hlsl:16, :53-54, where the group's first thread alone writes, one wave of its eight: not taken].
+// As InOrder's numbers in the wave too: a float min could take the other lanes' places away with a NaN.
 void TileBoxHold(float4 start_place) {
   const float growth = 4.f * SurfaceOffset(StartDistance(start_place)) + (((path_flags & PATH_START_PAST) != 0u) ? START_PAST_REACH : 0.f);
   const int3 low = WaveActiveMin(InOrder(asint(start_place.xyz - growth)));

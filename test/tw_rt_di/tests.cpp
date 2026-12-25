@@ -3825,8 +3825,10 @@ int main(int argc, char** argv) {
       fill(last_positions_texture.Get(), places.data(), 16);
       CHECK(execute());
       staging.clear();
-      // The mask with the tiles' lists, both histories and the torch light after TRACES traces, each with the last one's history.
-      using Written = std::array<std::vector<uint8_t>, 4>;
+      // The mask with the tiles' lists, both histories, the torch light and the lists as sets after TRACES traces, each with the last one's history.
+      using Written = std::array<std::vector<uint8_t>, 5>;
+      const std::vector<std::array<uint32_t, 4>> no_members(size_t{TILES_X} * TILES_Y);
+      uint32_t bounce_flags = BOUNCE_RATIO;  // a TORCHES_IN_BOUNCE build's
       const auto run = [&](const Shader& shader, uint32_t path_flags, Written* written) {
         Pass pass;
         if (!make_pass(shader, &pass)) return false;
@@ -3839,12 +3841,13 @@ int main(int argc, char** argv) {
         fill(history_textures[0].Get(), zero_history.data(), 4);
         fill(history_textures[1].Get(), zero_history.data(), 4);
         fill(irradiance_texture.Get(), dark.data(), 8);
+        fill(members_texture.Get(), no_members.data(), 16);
         light_total = TORCHES;
         light_size = 0.1f;
         const bool bounce = std::ranges::find(shader.defines, std::wstring(L"TORCHES_IN_BOUNCE")) != shader.defines.end();
         bool ran = execute();
         for (uint32_t trace = 0; ran && trace < TRACES; ++trace) {
-          set_constants(&pass, trace + 1, 0, RECONSTRUCTED | (bounce ? BOUNCE_RATIO : 0u));
+          set_constants(&pass, trace + 1, 0, RECONSTRUCTED | (bounce ? bounce_flags : 0u));
           set_view(&pass, path_flags | ((trace > 0) ? LIGHT_HISTORY | AMBIENT_HISTORY : 0u) | (((trace & 1) != 0) ? PARITY : 0u), 0.f);
           set_uint(&pass, "Paths", "bounce_width", WIDTH / 2);
           set_uint(&pass, "Paths", "bounce_height", HEIGHT / 2);
@@ -3858,7 +3861,7 @@ int main(int argc, char** argv) {
         staging.clear();
         if (!ran) return false;
         *written = {read_texture(mask_texture.Get(), 4), read_texture(history_textures[0].Get(), 4), read_texture(history_textures[1].Get(), 4),
-                    read_texture(irradiance_texture.Get(), 8)};
+                    read_texture(irradiance_texture.Get(), 8), read_texture(members_texture.Get(), 16)};
         return true;
       };
       const auto others = [](const Written& now, const Written& then) {
@@ -3933,8 +3936,38 @@ int main(int argc, char** argv) {
             CHECK(run(earlier, path_flags, &then));
             lines += std::format("; {} other than the shader before", others(now, then));
           }
+          if (std::ranges::find(defines, std::wstring(L"TORCHES_IN_BOUNCE")) != defines.end()) {
+            size_t ratio_pixels = 0;  // 0.4 to 0.75: the texels' ratio
+            size_t bits_pixels = 0;   // the top bit: the pixel's own rays
+            for (size_t pixel = 0; pixel < size_t{WIDTH} * HEIGHT; ++pixel) {
+              uint32_t word = 0;
+              std::memcpy(&word, now[0].data() + (pixel * 4), 4);
+              ratio_pixels += (word >= 0x3ECCCCCDu && word < 0x3F400000u) ? 1 : 0;
+              bits_pixels += ((word & 0x80000000u) != 0) ? 1 : 0;
+            }
+            part36 = part36 && ratio_pixels > 1000 && bits_pixels > 1000;
+            lines += std::format("; {} pixels with the bounce's ratio, {} with their own bits (over 1000 each)", ratio_pixels, bits_pixels);
+          }
           if (defines.empty()) shipped_words[(path_flags != 0) ? 1 : 0] = std::move(now);
         }
+      }
+      // Torch and Fire Light in the Light Bounce without its shadows: the bounce builds' other way through (the first 32 torches dark, the
+      // others' rays, turns and torch light). Not with LIGHTS_DI: the helper takes those builds for the ratio alone.
+      bounce_flags = 536870912u;  // LIGHTS_IN_BOUNCE
+      for (const size_t build : {3, 5}) {
+        const Shader shader = {.file = TORCH_BITS, .defines = BUILDS[build]};
+        Written now;
+        Written every;
+        Written short_reach;
+        CHECK(run(shader, START_PAST, &now));
+        CHECK(run(with_mutant(shader, LIGHTS_FILE, NEAR_TEST, "InterlockedOr("), START_PAST, &every));
+        CHECK(run(with_mutant(shader, LIGHTS_FILE, "place.w * 1.001f", "place.w * 0.9f"), START_PAST, &short_reach));
+        const size_t other = others(now, every);
+        const size_t caught = others(now, short_reach);
+        const size_t own_way = others(now, shipped_words[1]);
+        part36 = part36 && other == 0 && caught > 0 && own_way > 1000;
+        lines += std::format("\n   the light in the bounce without its shadows, build {}: {} words other than with every torch asked (0); {} with nine tenths of the reach (over 0); {} other than without the bounce (over 1000)",
+                             build, other, caught, own_way);
       }
       const size_t moved = others(shipped_words[0], shipped_words[1]);
       part36 = part36 && moved > 1000;
