@@ -29,6 +29,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -193,8 +194,9 @@ class TreeCards {
   }
 
   // Every request, after the pictures' own work in `list` and before its first ray. `value`: what the GPU signals behind this list;
-  // `completed`: what it has signalled. True: something was recorded (heaps, signature and root arguments are this class's now).
-  bool Advance(ID3D12GraphicsCommandList4* list, uint64_t value, uint64_t completed) {
+  // `completed`: what it has signalled. `new_bakes`: a tree that waits may start. True: something was recorded (heaps, signature and root
+  // arguments are this class's now).
+  bool Advance(ID3D12GraphicsCommandList4* list, uint64_t value, uint64_t completed, bool new_bakes = true) {
     if (block_ == nullptr || completed == UINT64_MAX) return false;
     std::erase_if(retired_, [&](const auto& retired) { return retired.first <= completed; });
 #if !defined(TEST_TREE_CARDS_WHOLE_ONCE)  // tw_tree_cards' planted fault
@@ -221,7 +223,7 @@ class TreeCards {
     }
     Take();
     // Its three places in the heap serve one bake at a time: none starts while a forgotten one may still run.
-    if (bake_ || !retired_.empty()) return false;
+    if (!new_bakes || bake_ || !retired_.empty()) return false;
     // Never a guess from a coarser mip: a tree waits for its leaves' finest one.
     const auto ready = std::ranges::find_if(waiting_, [&](const std::shared_ptr<const Tree>& tree) { return LeavesWhole(*tree); });
     if (ready == waiting_.end()) return false;
@@ -249,6 +251,9 @@ class TreeCards {
   // are gone. `value`: the last request the GPU may still run. The cards that stand are the owner's to let go.
   void Forget(uint64_t value) {
     waiting_.clear();
+#if __has_include("rt_recorder_build.h")  // as rt_d3d12.hpp's RENODX_RECORDER
+    standing_.clear();
+#endif
     if (bake_) {
       if (bake_->placed != 0) {
         host_.unplace(bake_->tree->head.species);
@@ -279,6 +284,14 @@ class TreeCards {
     }
     Change(list, rows_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
   }
+#if __has_include("rt_recorder_build.h")  // as rt_d3d12.hpp's RENODX_RECORDER
+  [[nodiscard]] bool Baking() const { return bake_ != nullptr; }
+  // The tree whose cards stand under this number, as the add-on sent it.
+  [[nodiscard]] std::pair<const tree_species::Head*, std::span<const uint8_t>> Standing(uint32_t species) const {
+    const Tree& tree = *standing_.at(species);
+    return {&tree.head, tree.data};
+  }
+#endif
   // Both in D3D12_RESOURCE_STATE_COMMON between lists.
   [[nodiscard]] ID3D12Resource* Rows() const { return rows_.Get(); }
   [[nodiscard]] ID3D12Resource* Store() const { return store_.Get(); }  // blocks and records
@@ -839,6 +852,9 @@ class TreeCards {
       GiveUp("no room for its corners");
       return;
     }
+#if __has_include("rt_recorder_build.h")  // as rt_d3d12.hpp's RENODX_RECORDER
+    standing_[head.species] = bake.tree;
+#endif
     if (!bake.replaced) {
       SetState(head.species, tree_species::STATE_BAKED);
     }
@@ -895,6 +911,9 @@ class TreeCards {
   tree_species::Block* block_ = nullptr;
   std::deque<std::shared_ptr<const Tree>> waiting_;
   std::unique_ptr<Bake> bake_;
+#if __has_include("rt_recorder_build.h")  // as rt_d3d12.hpp's RENODX_RECORDER
+  std::unordered_map<uint32_t, std::shared_ptr<const Tree>> standing_;  // for a recording's snapshot
+#endif
   bool head_set_ = false;  // not none
   std::vector<std::pair<uint64_t, std::unique_ptr<Bake>>> retired_;  // forgotten while the GPU may still run them
 };

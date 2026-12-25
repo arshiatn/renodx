@@ -66,6 +66,7 @@ static const uint TABLE_ENTRIES = 1u << 20u;  // rt_d3d12.hpp SceneDrop::CLEARED
 static const uint BOXES = TABLE + TABLE_ENTRIES * 4u;
 static const uint SOLID_INSTANCE = 0x01u;      // rt_place's instance masks
 static const uint LEAF_INSTANCE = 0x04u;
+static const uint CARD_INSTANCE = 0x80u;       // a far tree's cards
 static const uint GRASS_INSTANCES = 0x38u;     // shown, swaying, still copies
 static const uint HIDDEN_KIND = 8u;
 static const uint INSTANCE_SOLIDS = 4u | 8u;  // rt_place's: solids are forced opaque, cloth forced not opaque
@@ -131,7 +132,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint record = tail.x & 0xFFFFFFu;
     const float4 origin = float4(build_rows[record * 3u].w, build_rows[record * 3u + 1u].w, build_rows[record * 3u + 2u].w, 1.f);
     const float4 place = float4(dot(asfloat(row0), origin), dot(asfloat(row1), origin), dot(asfloat(row2), origin), 1.f);
-    const bool leaves = (mask & LEAF_INSTANCE) != 0u || (mask == 0u && ((tail.y >> 24) & INSTANCE_SOLIDS) == 0u);
+    const bool leaves = (mask & (LEAF_INSTANCE | CARD_INSTANCE)) != 0u || (mask == 0u && ((tail.y >> 24) & INSTANCE_SOLIDS) == 0u);
     if ((mode & DROP_BOX) != 0u) dropped = dropped || (all(place.xyz >= box_low.xyz) && all(place.xyz <= box_high.xyz));
     if ((mode & DROP_OUTSIDE) != 0u) {
       // By its box, not its place: a wall whose place lies beside the view may still be seen.

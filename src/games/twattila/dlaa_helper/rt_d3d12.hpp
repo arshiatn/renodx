@@ -3754,7 +3754,7 @@ class RtScene12 {
     }
     *refused = true;
     for (const auto& [key, mesh] : meshes_) {
-      if (mesh.card != 0) continue;  // not in a recording: its trees' block is not either
+      if (mesh.card != 0) continue;  // its tree goes in, not its corners (below)
       const auto kept = journal_.find(key);
       if (kept == journal_.end() || kept->second.vertices.size() != uint64_t{mesh.triangles} * 3) {
         *why = std::format("mesh {:016X} has no journal (captured before RENODX_TW_RECORD was set?)", key);
@@ -3801,7 +3801,13 @@ class RtScene12 {
     for (const PendingSetFree& pending : pending_set_frees_) set_frees.push_back({pending.offset, pending.units, pending.template_first, pending.templates});
     AddChunk(&chunks, recording::CHUNK_FIELD, "pending_set_frees", std::as_bytes(std::span(set_frees)));
     for (const auto& [key, mesh] : meshes_) {
-      if (mesh.card != 0) continue;
+      if (mesh.card != 0) {
+        const TreeRecord record = {.record = mesh.record, .normal_offset = mesh.normal_offset, .drawn_frame = mesh.drawn_frame};
+        const auto [head, data] = tree_cards_.Standing(mesh.card);
+        AddChunk(&chunks, recording::CHUNK_FIELD, std::format("{}{}", RECORDED_TREE, mesh.card),
+                 JoinBytes({std::as_bytes(std::span(&record, 1)), std::as_bytes(std::span(head, 1)), std::as_bytes(data)}, nullptr));
+        continue;
+      }
       const Journal& kept = journal_.at(key);
       const auto baked = micromap_journal_.find(key);
       const Journal* micromaps = (baked != micromap_journal_.end() && baked->second.build == mesh.build) ? &baked->second : nullptr;
@@ -4179,6 +4185,11 @@ class RtScene12 {
       }
     }
 #endif
+    for (const auto& [name, bytes] : fields) {
+      if (name.starts_with(RECORDED_TREE) && bytes.size() >= sizeof(TreeRecord) + sizeof(tree_species::Head)) {
+        playback_.trees.emplace_back(bytes.begin(), bytes.end());
+      }
+    }
     why->clear();
     ID3D12GraphicsCommandList4* list = RecorderList();
     if (list == nullptr) {
@@ -5015,7 +5026,7 @@ class RtScene12 {
       return false;
     }
     // The bakes made again read the first request's masks.
-    if (opened_scene && rebake.block != nullptr) {
+    const auto put_first_masks = [&] {
       ID3D12GraphicsCommandList4* list = RecorderList();
       std::vector<ComPtr<ID3D12Resource>> uploads;
       std::vector<HitTextures::Played> masks;
@@ -5031,7 +5042,9 @@ class RtScene12 {
         *report = "the first request's masks could not be uploaded";
         return false;
       }
-    }
+      return true;
+    };
+    if (opened_scene && rebake.block != nullptr && !put_first_masks()) return false;
     // state.bin read once (LoadRecordingState read its 2.35 GB again at 4K before).
     const bool loaded = opened_scene && PlayAtScale(*first_block, report) && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
     state = {};
@@ -5041,6 +5054,57 @@ class RtScene12 {
       return false;
     }
     PlayStamp("state loaded");
+    // The far trees come as the add-on sends them, through a block of this process's own, one after the other.
+    if (!playback_.trees.empty()) {
+      if (rebake.block == nullptr && !put_first_masks()) return false;
+      const uint32_t process = GetCurrentProcessId();
+      const HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(tree_species::Block), tree_species::BlockName(process).c_str());
+      auto* const block = (mapping != nullptr ? static_cast<tree_species::Block*>(MapViewOfFile(mapping, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(tree_species::Block))) : nullptr);
+      if (block != nullptr) {
+        block->version = tree_species::BLOCK_VERSION;  // the rest is 0, as Windows hands it out
+      }
+      const bool open = block != nullptr && tree_cards_.Open(process);  // it keeps the block, whatever is let go of here
+      const auto waits = [&](uint32_t species) {
+        const uint32_t state = std::atomic_ref(block->states[species - 1]).load(std::memory_order_acquire);
+        return state != tree_species::STATE_BAKED && state != tree_species::STATE_REFUSED;
+      };
+      std::string missing;
+      for (const std::vector<uint8_t>& tree : playback_.trees) {
+        if (!open) break;
+        TreeRecord record;
+        std::memcpy(&record, tree.data(), sizeof(record));
+        std::memcpy(&block->head, tree.data() + sizeof(record), sizeof(block->head));
+        const uint32_t species = block->head.species;
+        const std::span data = std::span(tree).subspan(sizeof(record) + sizeof(block->head));
+        if (species == 0 || species > tree_species::MAX_SPECIES || data.size() > block->data.size()) continue;
+        std::ranges::copy(data, block->data.begin());
+        std::atomic_ref(block->sent).fetch_add(1, std::memory_order_release);
+        // Its record and its triangles' place are the recording's: the kept instances name them.
+        free_triangles_.Give(record.normal_offset, TreeCards::CARDS);
+        free_records_.push_back(record.record);
+        constexpr uint32_t ROUNDS = 16;  // the pipeline's, then four a tree
+        for (uint32_t round = 0; round < ROUNDS && waits(species); ++round) {
+          ID3D12GraphicsCommandList4* list = RecorderList();
+          if (list == nullptr) break;
+          AdvanceTreeCards(list);
+          if (!RunRecorderList(list)) break;
+          if (tree_cards_making_.valid()) {
+            tree_cards_making_.wait();
+          }
+        }
+        if (const auto card = meshes_.find(tree_species::CardMeshKey(species)); card != meshes_.end()) {
+          card->second.drawn_frame = record.drawn_frame;
+        } else {
+          missing += std::format("{}{}", missing.empty() ? "" : ", ", species);
+        }
+      }
+      if (block != nullptr) UnmapViewOfFile(block);
+      if (mapping != nullptr) CloseHandle(mapping);
+      if (!open || !missing.empty()) {
+        *report = std::format("the recording's far trees could not be baked again ({})", open ? "species " + missing : "no block for them");
+        return false;
+      }
+    }
     playback_.last_frame = std::get<0>(requests.back());
     std::vector<uint8_t> recorded_sun;  // a lifted play's (LiftRequestInput): the last one, for the requests recorded without it
     std::array<wchar_t, 32> lift_step = {};
@@ -6105,9 +6169,9 @@ class RtScene12 {
 #else
     const bool growing = placed_growing_.valid();
 #endif
-    if (bakes != 0 || growing) {
-      *why = std::format("waiting for {} micromap bakes{} (no new bakes meanwhile)", bakes,
-                         growing ? ", a room growing" : "");
+    if (bakes != 0 || growing || tree_cards_.Baking()) {
+      *why = std::format("waiting for {} micromap bakes{}{} (no new bakes meanwhile)", bakes, growing ? ", a room growing" : "",
+                         tree_cards_.Baking() ? ", a far tree's cards" : "");
       return false;
     }
     return true;
@@ -16591,49 +16655,8 @@ class RtScene12 {
     list->ResourceBarrier(1, &to_read);
   }
 #endif
-  // The request's commands into the slot's list (closed); false: nothing usable recorded.
-  bool Record(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data,
-              size_t slot_index, Slot* slot) {
-    auto* list = slot->list.Get();
-    // A request that cannot be recorded: its list closed, a new scene next (Lost; unlike Fail: ATN's debug32, one bad request
-    // then left ray tracing off once the textures were made again).
-    need_ = {};
-    const auto skip = [&](std::string why) {
-      list->Close();
-      request_failed_ = true;
-      slot->sizes_asked.clear();  // never submitted: the read-back still holds older answers
-      need_.missing = need_.asked;
-      need_.why = {};
-      need_.standing = {};
-      for (const NeedSum& sum : need_.asked) {
-        need_.why[NEED_NOT_TRACED] += sum;
-      }
-      slow_report_ += std::format("{}{}", slow_report_.empty() ? "" : "\n", NeedLine(std::format("a request not traced ({})", why)));
-      status_ = std::move(why);
-      return false;
-    };
-    if (eye_[3] != 0.f && ptlas_ != nullptr) return skip("Ray tracing: the partitioned TLAS (RENODX_TW_PTLAS) takes no places from the eye");
-    StampSlot(list, slot_index);
-#if defined(RENODX_RECORDER)
-    ServeStamp(list, SERVE_START);
-#endif
-    Stamp(list, slot_index * STAMPS);
-    const uint32_t frame = shared.rt_frame;
-    // The frame the scene's keep decisions see (the meshes' drawn frames and ages, rt_place's stamps and expiry ages):
-    // RENODX_TW_PLAY_HOLD's held frames keep the held frame's (no kept instance ages while it is held, and no stamp is
-    // past it); everything else advances with `frame`.
-#if defined(RENODX_RECORDER)
-    const uint32_t scene_frame = frame - playback_.held_frames;
-#else
-    const uint32_t scene_frame = frame;
-#endif
-    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
-    ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
-    list->SetDescriptorHeaps(1, heaps);
-    list->SetComputeRootSignature(root_signature_.Get());
-    BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
-    ReadHitTextures(list, shared.value);
-    // The far trees' cards: one tree's bake goes a step on, after the pictures' work and before this list's first root view.
+  // The far trees' cards: one tree's bake goes a step on, after the pictures' work in `list` and before its first root view.
+  void AdvanceTreeCards(ID3D12GraphicsCommandList4* list) {
     if (tree_cards_.Open(game_process_)) {
       if (!std::exchange(tree_cards_asked_, true)) {
         if (const std::string refusal = TreeCards::Refusal(device_.Get(), dxr12_ && bake_micromaps_); !refusal.empty()) {
@@ -16761,12 +16784,63 @@ class RtScene12 {
 #else
       constexpr bool still = false;
 #endif
-      if (tree_cards_ready_ && !still && tree_cards_.Advance(list, own_value_ + 1, own_fence_->GetCompletedValue())) {
+#if defined(RENODX_RECORDER)
+      const bool new_bakes = !recording_.on && !SnapshotWaiting();  // a snapshot holds whole cards, and a play has none that came after it
+#else
+      constexpr bool new_bakes = true;
+#endif
+      if (tree_cards_ready_ && !still && tree_cards_.Advance(list, own_value_ + 1, own_fence_->GetCompletedValue(), new_bakes)) {
+        ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
         list->SetDescriptorHeaps(1, heaps);
         list->SetComputeRootSignature(root_signature_.Get());
         BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
       }
     }
+  }
+
+  // The request's commands into the slot's list (closed); false: nothing usable recorded.
+  bool Record(const dlaa_bridge::Shared& shared, uint32_t version, std::span<const uint8_t> cluster_data,
+              size_t slot_index, Slot* slot) {
+    auto* list = slot->list.Get();
+    // A request that cannot be recorded: its list closed, a new scene next (Lost; unlike Fail: ATN's debug32, one bad request
+    // then left ray tracing off once the textures were made again).
+    need_ = {};
+    const auto skip = [&](std::string why) {
+      list->Close();
+      request_failed_ = true;
+      slot->sizes_asked.clear();  // never submitted: the read-back still holds older answers
+      need_.missing = need_.asked;
+      need_.why = {};
+      need_.standing = {};
+      for (const NeedSum& sum : need_.asked) {
+        need_.why[NEED_NOT_TRACED] += sum;
+      }
+      slow_report_ += std::format("{}{}", slow_report_.empty() ? "" : "\n", NeedLine(std::format("a request not traced ({})", why)));
+      status_ = std::move(why);
+      return false;
+    };
+    if (eye_[3] != 0.f && ptlas_ != nullptr) return skip("Ray tracing: the partitioned TLAS (RENODX_TW_PTLAS) takes no places from the eye");
+    StampSlot(list, slot_index);
+#if defined(RENODX_RECORDER)
+    ServeStamp(list, SERVE_START);
+#endif
+    Stamp(list, slot_index * STAMPS);
+    const uint32_t frame = shared.rt_frame;
+    // The frame the scene's keep decisions see (the meshes' drawn frames and ages, rt_place's stamps and expiry ages):
+    // RENODX_TW_PLAY_HOLD's held frames keep the held frame's (no kept instance ages while it is held, and no stamp is
+    // past it); everything else advances with `frame`.
+#if defined(RENODX_RECORDER)
+    const uint32_t scene_frame = frame - playback_.held_frames;
+#else
+    const uint32_t scene_frame = frame;
+#endif
+    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(root_signature_.Get());
+    BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
+    ReadHitTextures(list, shared.value);
+    AdvanceTreeCards(list);
     // The placed instances past 3/4 of their room: twice it or more, up to the GPU's limit, made on a worker and put in at
     // the first request after, with the old room's descs (all of them: the last trace may still run, R-948, so no count
     // read here says how many it wrote; this list's copy runs after it) and the counters (paths requests on their way hold
@@ -22847,6 +22921,14 @@ class RtScene12 {
     uint32_t flags = 0;
     uint32_t transforms = 0;
   };
+  // A far tree's cards: a CHUNK_FIELD RECORDED_TREE + its species, this, then its tree as the add-on sent it (tree_species.h Head, its data).
+  // The player bakes it again (PlayRecording); an older recording has none.
+  struct TreeRecord {
+    uint32_t record = 0;
+    uint32_t normal_offset = 0;
+    uint32_t drawn_frame = 0;
+  };
+  static constexpr std::string_view RECORDED_TREE = "tree_";
   static constexpr uint32_t MESH_TERRAIN = 1;
   static constexpr uint32_t MESH_FOLIAGE = 2;
   static constexpr uint32_t MESH_GRASS = 4;
@@ -23630,6 +23712,7 @@ class RtScene12 {
   struct Playback {
     std::unordered_map<std::string, ComPtr<ID3D12Resource>> textures;
     std::vector<ComPtr<ID3D12Resource>> slices;  // PlaySlices'
+    std::vector<std::vector<uint8_t>> trees;     // the far trees whose cards the recorded scene holds (TreeRecord), baked before the first request
     std::array<uint64_t, PLAYER_HANDLES.size()> handles = {};
     std::array<uint64_t, DI_LIGHT_NAMES.size()> di_light_handles = {};
     std::array<uint64_t, 4> volume_handles = {};  // RENODX_TW_PLAY_SMOKE_LIGHT's: the two sets' light, then their age
@@ -26468,9 +26551,10 @@ class RtScene12 {
     }
     ForgetDynamicBlases();
     for (const auto& [key, drawn_frame, moved] : objects.meshes) {
-      Mesh& mesh = meshes_.at(key);
-      mesh.drawn_frame = shifted(drawn_frame);
-      mesh.moved = moved;
+      const auto found = meshes_.find(key);
+      if (found == meshes_.end()) continue;  // a far tree's cards, let go of since (Structure leaves them out)
+      found->second.drawn_frame = shifted(drawn_frame);
+      found->second.moved = moved;
     }
     // R-1867: a reset goes back in frames (the resident's seed 0 replays the same frame numbers), so the versions' last
     // block's stamps would rank them wrong (least recently used) until the frames pass them.
