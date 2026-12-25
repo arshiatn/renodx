@@ -35,25 +35,38 @@ class LastSceneLight {
  public:
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
 
-  // T-1. `spheres`: with the lamps as real torches, whose light comes from the path's own point of them. `cells`: picked as with torch cells.
-  bool StoredLight(bool spheres = false, bool cells = false) {
-    const View view = {.name = cells ? "last_still_cells" : (spheres ? "last_still_torch" : "last_still"), .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES, .spheres = spheres, .cells = cells};
-    const std::vector<std::string> builds = spheres ? std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "CONTROL_POINT_FRONT", "MUTANT_POINT_SURFACE", "MUTANT_POINT_DRAW_LOST"}
-                                                    : std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "MUTANT_REPLAY_PLACE"};
+  // T-1. `sized`: which light has a size, so that its light comes from the path's own point of it: none, the lamps as real torches, the
+  // same picked as with torch cells, or a sun of 5 degrees.
+  enum class Sized : uint8_t { NONE,
+                               LAMPS,
+                               LAMPS_BY_CELLS,
+                               SUN };
+  bool StoredLight(Sized sized = Sized::NONE) {
+    const bool cells = sized == Sized::LAMPS_BY_CELLS;
+    const bool spheres = cells || sized == Sized::LAMPS;
+    const View view = {.name = (sized == Sized::SUN) ? "last_still_sun" : cells ? "last_still_cells" : (spheres ? "last_still_torch" : "last_still"), .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES, .spheres = spheres, .cells = cells, .sun_degrees = (sized == Sized::SUN) ? 5.f : 0.f};
+    const std::vector<std::string> builds = (sized != Sized::NONE) ? std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "CONTROL_POINT_FRONT", "MUTANT_POINT_SURFACE", "MUTANT_POINT_DRAW_LOST"}
+                                                                   : std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "MUTANT_REPLAY_PLACE"};
     for (const std::string& fault : builds) {
       Tally first;  // paths of last frame, by class
       Tally older;
       constexpr std::array<const char*, 4> NAMES = {"a lamp", "the sun", "the sky", "through a leaf"};
       Tally head_on;
-      uint64_t gone = 0;  // a lamp's paths whose light traced anew is 0
-      for (uint32_t start = 0; start < (fault.starts_with("LAB") ? 12u : 4u); ++start) {
+      const uint32_t judged_light = (sized == Sized::SUN) ? 1 : 0;
+      uint64_t gone = 0;  // the judged light's paths whose light traced anew is 0
+      // A path takes one light a surface: a class that is short of its 1,000 paths gets three times the starts, never another bar.
+      const uint32_t least = fault.starts_with("LAB") ? 12 : 4;
+      const auto is_short = [&] {
+        return (sized != Sized::NONE && first[NAMES[judged_light]].count < 1'000) || (fault.starts_with("LAB") && std::ranges::any_of(first, [](const auto& entry) { return entry.second.count < 1'000; }));
+      };
+      for (uint32_t start = 0; start < least || (start < 3 * least && is_short()); ++start) {
         const bool ran = Each(view, fault, start, 10, [&](uint32_t, const Rows& rows) {
           const Kept kept(rows);
           if (!kept.anew || !(rows[2][1] > 0.f)) return;
           if (kept.age > 1) return older["age 2 and more"].Add(rows[1][0] <= 1e-6f, rows[1][0]);
           const bool good = rows[1][0] <= rows[1][1];
           first[(kept.past == 0) ? NAMES[kept.light] : (kept.past == 1) ? "one surface on" : "two and more on"].Add(good, rows[1][0]);
-          gone += (kept.past == 0 && kept.light == 0 && rows[1][0] == 1.f) ? 1 : 0;
+          gone += (kept.past == 0 && kept.light == judged_light && rows[1][0] == 1.f) ? 1 : 0;
           if (kept.past > 0) {
             head_on["further on, as if every hit were met head on"].Add(rows[1][0] <= rows[3][2], rows[1][0]);
           }
@@ -68,13 +81,13 @@ class LastSceneLight {
       if (good) {
         Check(Whole(older, 1), std::format("T-1: paths traced anew before, 1e-6:{}", Told(older)));
       }
-      if (spheres) {
-        // Any other point is another light for nearly every path; a lost draw only for those of the second of two equal picks, or of the
-        // second of a cell's two candidates, which are as like each other.
-        const Count lamp = first[NAMES[0]];
-        const double share = static_cast<double>(lamp.off) / static_cast<double>(std::max<uint64_t>(lamp.count, 1));
-        const bool as_forecast = good ? share <= 0.001 : (fault == "MUTANT_POINT_DRAW_LOST") ? (share >= 0.3 && share <= 0.7) : share >= 0.9;
-        Check(lamp.count >= 1'000 && as_forecast, std::format("T-1 spheres{} {}: {:.2f} % of {} paths at a lamp have other light, {} of them none", cells ? ", torch cells' picks," : "", fault, 100. * share, lamp.count, gone));
+      if (sized != Sized::NONE) {
+        // Any other point is another light for nearly every path. A lost draw is the first try's point: the sun's is none of the tries',
+        // and of a lamp's four tries, as like each other, one in four keeps its own (forecast 75 %).
+        const Count light = first[NAMES[judged_light]];
+        const double share = static_cast<double>(light.off) / static_cast<double>(std::max<uint64_t>(light.count, 1));
+        const bool as_forecast = good ? share <= 0.001 : (fault == "MUTANT_POINT_DRAW_LOST" && spheres) ? (share >= 0.6 && share <= 0.9) : share >= 0.9;
+        Check(light.count >= 1'000 && as_forecast, std::format("T-1 {}{} {}: {:.2f} % of {} paths at {} have other light, {} of them none", spheres ? "spheres" : "a disk", cells ? ", torch cells' picks," : "", fault, 100. * share, light.count, NAMES[judged_light], gone));
       }
     }
     return true;

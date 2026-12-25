@@ -225,6 +225,7 @@ class Picture {
   std::optional<Row4> scene_eye;
   bool lamps_lit = true;
   bool sun_up = true;
+  std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
   std::optional<std::array<float, 6>> sky_cube;
@@ -239,6 +240,9 @@ class Picture {
     lamp_kind_ = real ? twattila::dlaa_bridge::RT_LIGHT_REAL : 0;
     lamp_radius_ = real ? 1.5f : 0.f;
   }
+  // The lamps' radius alone, metres; and the sun as a disk of this angular radius (0: a direction).
+  void SizeLamps(float radius) { lamp_radius_ = radius; }
+  void LightWithSoftSun(float degrees) { sun_cone_ = std::tan(degrees * 3.14159265f / 180.f); }
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
@@ -292,6 +296,17 @@ class Picture {
     return Fill();
   }
 
+  // A plate of 0.1 m at the map's origin, facing up, and beside it a wall that sees it (z 0.15, 0.3 m wide and high), clear of light from
+  // within 9 degrees of straight up. `edge`: a half plane 5 m up, from x -20 to there.
+  bool CreatePlate(std::optional<float> edge) {
+    Quad({-0.05f, 0.f, -0.05f}, {0.f, 0.f, 0.1f}, {0.1f, 0.f, 0.f});
+    Quad({-0.15f, 0.f, 0.15f}, {0.f, 0.3f, 0.f}, {0.3f, 0.f, 0.f});
+    if (edge) {
+      Quad({-20.f, 5.f, -20.f}, {0.f, 0.f, 40.f}, {20.f + *edge, 0.f, 0.f});
+    }
+    return Fill();
+  }
+
   bool CreateUnderSky(SkyScene scene) {
     constexpr float FAR_AWAY = 3000.f;
     if (scene == SkyScene::RIDGE) {
@@ -337,7 +352,7 @@ class Picture {
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
-    sun[0] = {0.36f, 0.8f, 0.48f, sun_up ? 1.f : 0.f};
+    sun[0] = {sun_direction[0], sun_direction[1], sun_direction[2], sun_up ? 1.f : 0.f};
     sun[1] = scene_eye ? Row4{} : now.eye;
     if (game_sun_given) sun[2] = {3.f, 2.8f, 2.4f, 1.f};
     if (sky_cube) {
@@ -422,7 +437,7 @@ class Picture {
       maps_written_[LISTED_ROOM + lights.light_previous[lamp]] = lamp;
     }
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
-    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, 0, 0, std::bit_cast<uint32_t>(lamp_radius_), 0, 0, proof_gain};
+    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, std::bit_cast<uint32_t>(sun_cone_), 0, std::bit_cast<uint32_t>(lamp_radius_), 0, 0, proof_gain};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
     std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},
@@ -791,6 +806,7 @@ class Picture {
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
   uint8_t lamp_kind_ = 0;
   float lamp_radius_ = 0.f;
+  float sun_cone_ = 0.f;
   ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_, mask_table_, torch_list_, torch_maps_;
   ListedTorch* listed_written_ = nullptr;
   uint32_t* maps_written_ = nullptr;
