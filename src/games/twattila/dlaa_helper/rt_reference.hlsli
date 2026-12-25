@@ -61,9 +61,9 @@ RWTexture2D<float4> ref_candidate_previous : register(u65);
 RWTexture2D<float4> ref_candidate_last : register(u66);
 // The reference's: the current group's sum, Welford's mean and M2 over the group means, each group's mean (grids up to
 // 1920 x 1080), the aux counts (x the primary surfaces met, twice those off their pixel (RefPrimary), y the rays past a cap or an
-// overflow, z the paths cut at the
-// vertex cap (the variant `sun`, which has no paths: 1/512ths of the sun's visible share), w REF_REFLECT's samples above the horizon, REF_PATHS's and REF_REFLECT_LIGHT's inside hits: RefNearest's
-// `inside`, counted always, each ending its path only with REF_INSIDE_DARK).
+// overflow, z the paths cut at the vertex cap (the variant `sun`, which has no paths: 1/512ths of the sun's visible share), w
+// REF_REFLECT's samples above the horizon, REF_PATHS's and REF_REFLECT_LIGHT's inside hits: RefNearest's `inside`, counted always, each
+// ending its path only with REF_INSIDE_DARK).
 RWTexture2D<float4> ref_group_sum : register(u67);
 RWTexture2D<float4> ref_mean : register(u68);
 RWTexture2D<float4> ref_m2 : register(u69);
@@ -133,7 +133,8 @@ static const uint REF_BATCH = 16u;
 // a surface the screen or the cache knows sends their light, an unseen one its sun (one ray to a point of its disk) and its first
 // 32 lights and goes on path_bounces surfaces; the last surface's own sun and lights, then one more ray (RTXPT; R-1815,
 // rt_path.hlsli PATH_SEGMENT; CONTROL_PATH_TAIL_KEPT: ending as its base colour x KeptShade); past the first vertex the sky
-// is SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone,
+// is SkyLight's x SkyCalibration at the surface left; the design's 1.2: the candidate against it is the estimator alone, with the
+// player's firefly filter off (RENODX_TW_TEST_MIDDLE_GREY=0; this picture has none),
 // `full` against it the routes' model), `contact_sky` (`full` with the helper's sky past the first vertex,
 // PathRadiance's SkyLight x SkyCalibration: the sky model alone, Kept Cube's or the learned scale's).
 static const uint REF_FULL = 0u;
@@ -817,8 +818,9 @@ float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, out fl
 #endif
 
 // Whether a light in `direction` stands on the far side of the triangle `face` (its normal on the start's side; 0: one start): its ray then
-// leaves from behind it, as the player's (rt_camera.hlsli PixelSunStart, R-2609). A leaf whose triangle faces away while its drawn normal is
-// lit would block itself from the near side; a solid is blocked by its own far side.
+// leaves from behind it. [NV: Falcor MinimalPathTracer.rt.slang:277, the side of the triangle's own normal; RTXPT takes the shading normal's
+// side (PathTracerNEE.hlsli:173-190).] The player's sun ray does the same (rt_camera.hlsli PixelSunStart, R-2609). A leaf whose triangle
+// faces away while its drawn normal is lit would block itself from the near side; a solid is blocked by its own far side.
 bool RefFromBehind(float3 face, float3 direction) {
 #if MUTANT_REF_SURFACE_LIGHT == 2  // tests only: every ray from the camera's side
   return false;

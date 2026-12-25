@@ -1290,7 +1290,7 @@ int main(int argc, char** argv) {
     const double leaf_light = 0.6 * (1.0 - sun_radius * sun_radius / 4.0);
     const CellMean leaf_lit = mean_of(light_sums(leaf_build.Get(), CELL_SURFACE, sun_past_leaf.Get(), leaf_alone.Get()));
     expect("a leaf turned away: the sun's visible share", leaf_lit.share, 1.0, 1.0 / 512.0);
-    expect("a leaf turned away: its light", leaf_lit.light, leaf_light, 1e-3 * leaf_light);
+    expect("a leaf turned away: its light", leaf_lit.light, leaf_light, 1e-4 * leaf_light);
     const CellMean leaf_dark = mean_of(light_sums(leaf_build.Get(), CELL_SURFACE, sun_past_leaf.Get(), leaf_walled.Get()));
     expect("the same behind a wall: the share", leaf_dark.share, 0.0, 0.0);
     expect("the same behind a wall: the light", leaf_dark.light, 0.0, 0.0);

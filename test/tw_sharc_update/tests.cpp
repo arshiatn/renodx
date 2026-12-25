@@ -1200,7 +1200,8 @@ int main(int argc, char** argv) {
       std::string fault;
     };
     const std::string host = text_of(helper + "\\rt_d3d12.hpp") + text_of(helper + "\\rt_path.hlsli") + text_of(helper + "\\..\\rt_core.hpp") + text_of(helper + "\\..\\rt_scene.hpp")
-                             + text_of(helper + "\\..\\anti_aliasing.hpp") + text_of(helper + "\\build.ps1");
+                             + text_of(helper + "\\..\\anti_aliasing.hpp") + text_of(helper + "\\build.ps1")
+                             + text_of(helper + "\\rt_gi_temporal.hlsl");
     const std::vector<Rule> rules = {
         {"100 frames kept", "uint32_t sharc_frames = 100;", "uint32_t sharc_frames = 10;"},
         {"a voxel goes after 64 frames", "uint32_t sharc_stale_frames = 64;", "uint32_t sharc_stale_frames = 32;"},
@@ -1286,6 +1287,11 @@ int main(int argc, char** argv) {
         {"the scene's grey is asked for wherever rays bring light", "  aa->middle_grey = settings.path_tracing || settings.reflections || aa->torch_di;\n", "  aa->middle_grey = aa->torch_di;\n"},
         {"and noted then", "                          && (settings.middle_grey || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));\n",
          "                          && (settings.torch_di || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));\n"},
+        {"the game's environment in rough shine is cut too, a mirror's not",
+         "        if (!mirror) environment_light *= FireflyShare(environment_light, path_start.firefly_k);\n",
+         "        environment_light *= FireflyShare(environment_light, path_start.firefly_k);\n"},
+        {"no fade of a near hit in the samples the reflections read", "    shown.light = GiLightAt(surface, filtered.radiance, sample_distance);\n",
+         "    shown.light = GiLightAt(surface, filtered.radiance, sample_distance) * saturate(sample_distance / 0.3f);\n"},
         {"the update without torches is built with the filter", "$own = if ($file -eq 'rt_sharc_update' -and $compile -eq 'Dxc') { $firefly } else { @() }\n", "$own = @()\n"},
         {"every build that lights a hit too", "function DxcHits {\n  Dxc @firefly @args\n", "function DxcHits {\n  Dxc @args\n"},
         {"a new scene gives the buffers back", "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",

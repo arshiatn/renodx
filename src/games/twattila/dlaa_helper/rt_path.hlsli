@@ -4792,7 +4792,12 @@ void ReflectPixel(uint2 id) {
 #elif defined(MUTANT_REFLECT_MIRROR_ENVIRONMENT)
         gathered += weight * EnvironmentLight(reflect(-view, normal));
 #else
-        gathered += weight * EnvironmentLight(direction);
+        float3 environment_light = EnvironmentLight(direction);
+#if defined(PATH_FIREFLY)
+        // A mirror shows it whole [NV: PathTracer.hlsli:312-316, not in the pass that builds the mirrors' layers].
+        if (!mirror) environment_light *= FireflyShare(environment_light, path_start.firefly_k);
+#endif
+        gathered += weight * environment_light;
 #endif
       }
     } else if (nrd_occlusion) {
