@@ -74,7 +74,7 @@ try {
     $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },
                   @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' })
     foreach ($control in $controls) {
-      if ($control.Folder -eq '') { continue }
+      if ($control.Folder -eq '') { "CONTROL $($control.Define): NOT RUN (no helper given)"; continue }
       $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
       $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'old') 10)

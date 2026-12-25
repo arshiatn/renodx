@@ -57,7 +57,7 @@ try {
   }
   if ($Replay.Count -gt 0) {
     & (Join-Path $testBuild "map_replay_$Architecture.exe") @Replay
-    if ($LASTEXITCODE -eq 2) { throw 'Map replay stopped (STOP line above)' }
+    if ($LASTEXITCODE -ne 0) { throw "Map replay: exit $LASTEXITCODE (1 = a draw differs, 2 = stopped, the STOP line above)" }
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

@@ -1537,7 +1537,10 @@ void main(float4 position : SV_Position, float2 uv : TEXCOORD0, out float4 colou
                 "%d left out, %d at another register\n",
                 masks, scaled_found, scaled_table, unscaled_kept, left_out, wrong);
     CHECK(masks > 0 && scaled_found > 0 && wrong == 0);
+  } else {
+    std::printf("part 6: NOT RUN (-DumpFolder and -Table)\n");
   }
+  std::printf("part 7: NOT RUN (alone, with -Cards)\n");
   std::printf("PASS\n");
   return 0;
 }

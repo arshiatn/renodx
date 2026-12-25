@@ -55,6 +55,7 @@ $taaBaseRoot = Join-Path $testBuild 'taa_base_src'
 $dumps = @(Get-ChildItem -LiteralPath 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16' -Directory -Filter 'dump_shader_*_pack' | Where-Object { $_.Name -notmatch 'divinity' } | ForEach-Object { $_.FullName })
 # Attila's blood pack and The Dawnless Days: shaders the main dump lacks.
 $dumps += @('twattila', 'twattila_tdd' | ForEach-Object { "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\$_\cso" })
+if ($dumps.Count -ne 13 -or @($dumps | Where-Object { -not (Test-Path -LiteralPath $_) }).Count) { throw "not the 13 shader folders the gate reads: $($dumps -join ', ')" }
 $builtStamp = Join-Path $testBuild 'gates_passed.txt'  # written when byte gate H and the past hosts passed on this build
 $rows = if ($env:RENODX_TW_TEST_PARTS) { "the rows of parts $env:RENODX_TW_TEST_PARTS ALONE (RENODX_TW_TEST_PARTS)" } else { 'every row' }
 
@@ -68,6 +69,9 @@ function Invoke-Rows {
 
 if ($Step -eq 'run') {
   if (-not (Test-Path -LiteralPath $builtStamp)) { throw "no build in $testBuild that passed byte gate H and the past hosts: -Step build first" }
+  $builtFrom = ((Get-Content -Raw -LiteralPath $builtStamp) -split ', ')[1]
+  $since = @(& git -C $repairRoot diff --name-only $builtFrom -- src test/tw_motion_guard)
+  if ($LASTEXITCODE -ne 0 -or $since.Count) { throw "the build in $testBuild is of $builtFrom, not of this tree: $($since -join ', ')" }
   Invoke-Rows
   if ($LASTEXITCODE -ne 0) { throw "motion guard test failed (exe exit $LASTEXITCODE)" }
   "MOTION GUARD: $rows PASS (byte gate H and the past hosts passed with the build of $(Get-Content -Raw -LiteralPath $builtStamp))"
