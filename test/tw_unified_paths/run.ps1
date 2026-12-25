@@ -70,9 +70,10 @@ $mutants = @(
      Edit = 'if (runtime.unified_no_room && tw_unified_mutant != 55) return' },
   @{ N = 56; Gate = 5; File = 'rt_core.hpp'; What = 'the pause after a GPU reset not said'; Anchor = 'if (runtime.unified_paused) return'
      Edit = 'if (runtime.unified_paused && tw_unified_mutant != 56) return' },
-  @{ N = 22; Gate = 6; File = 'graphics_page.hpp'; What = 'ReSTIR PT taken for leaving the paths'; Anchor = '== AO_PATHS && method < GI_FIRST_PATHS;'
+  # Gate 23: lines Attila 64 has not.
+  @{ N = 22; Gate = 23; File = 'graphics_page.hpp'; What = 'ReSTIR PT taken for leaving the paths'; Anchor = '== AO_PATHS && method < GI_FIRST_PATHS;'
      Edit = '== AO_PATHS && (tw_unified_mutant == 22 ? method != GI_PATHS : method < GI_FIRST_PATHS);' },
-  @{ N = 23; Gate = 6; File = 'graphics_page.hpp'; What = 'another ambient occlusion method keeps ReSTIR PT'; Anchor = 'if (b.unified && method != AO_PATHS)'
+  @{ N = 23; Gate = 23; File = 'graphics_page.hpp'; What = 'another ambient occlusion method keeps ReSTIR PT'; Anchor = 'if (b.unified && method != AO_PATHS)'
      Edit = 'if (b.unified && method != AO_PATHS && tw_unified_mutant != 23)' },
   @{ N = 24; Gate = 6; File = 'graphics_page.hpp'; What = 'a tracer value past the paths'; Anchor = 'std::min<int>(method, GI_PATHS) - GI_GTVBGI'
      Edit = 'std::min<int>(method, tw_unified_mutant == 24 ? GI_UNIFIED : GI_PATHS) - GI_GTVBGI' },
@@ -203,7 +204,11 @@ $mutants = @(
   @{ N = 93; Gate = 22; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'Path Tracing''s Bounces sent for the one ray'; Anchor = '(one_ray ? 0u : '
      Edit = '((one_ray && tw_unified_mutant != 93) ? 0u : ' },
   @{ N = 94; Gate = 22; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'no lamp at the one ray''s hit'; Anchor = '.path_torch_light = sliders.path_torch_light != 0.f || one_ray,'
-     Edit = '.path_torch_light = sliders.path_torch_light != 0.f || (one_ray && tw_unified_mutant != 94),' }
+     Edit = '.path_torch_light = sliders.path_torch_light != 0.f || (one_ray && tw_unified_mutant != 94),' },
+  @{ N = 95; Gate = 6; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'an ambient occlusion method ends the saved ReSTIR PT'; Anchor = "  Values values;`n#else"
+     Edit = "  Values values;`n  if (tw_unified_mutant == 95 && b.unified && method != AO_PATHS) values.emplace_back(`"PathTracedUnified`", 0.f);`n#else" },
+  @{ N = 96; Gate = 20; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Own Sky Rays shown under Rays'; Anchor = 'AoMethodOf(b) == AO_PATHS && path_gi();'
+     Edit = 'AoMethodOf(b) == AO_PATHS && (path_gi() || tw_unified_mutant == 96);' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

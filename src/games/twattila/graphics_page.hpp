@@ -305,17 +305,18 @@ inline int ReflectionMethodOf(const Bindings& b) {
 // The choices write what the method needs. Path-traced AO is Global Illumination's paths bringing the sky's light: it
 // turns them on, and leaving them falls back to ray-traced AO (the game's ambient would come back with no AO on it).
 // ReSTIR PT brings the sky's light itself: it sets path-traced AO, and another AO method ends it (ReSTIR GI then).
-// Attila 64 has no row for it: every traced Global Illumination brings the sky, and the AO slider is greyed meanwhile.
+// Attila 64 has no row for it: every traced Global Illumination brings the sky, the AO slider is greyed meanwhile, and an AO method
+// picked while no ray runs leaves the saved ReSTIR PT alone.
 inline void ChooseAo(const Bindings& b, int method) {
 #if defined(RENODX_TW_TRACED_GI_FORM)
   Values values;
 #else
   Values values = {{"RayTracedPathAmbient", (method == AO_PATHS) ? 1.f : 0.f}};
+  if (b.unified && method != AO_PATHS) values.emplace_back("PathTracedUnified", 0.f);
 #endif
   // Without the add-on's GT-VBAO gate the rays' methods turn GT-VBAO off.
   if (method == AO_GAME || method == AO_GTVBAO || (method >= AO_RAYS && !b.rays_replace_ao)) values.emplace_back("ssao_mode", (method == AO_GTVBAO) ? 1.f : 0.f);
   values.emplace_back("RayTracedAmbientOcclusion", (method == AO_RAYS) ? 1.f : 0.f);
-  if (b.unified && method != AO_PATHS) values.emplace_back("PathTracedUnified", 0.f);
   if (method == AO_PATHS) {
     if (GiMethodOf(b) < GI_FIRST_PATHS) values.emplace_back("RayTracedLightBounce", 2.f);
     values.emplace_back("light_bounce_strength", std::max(*b.light_bounce_strength, 1.f));
@@ -1543,7 +1544,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate"});
     page.Take({.match = "RayTracedAOForm", .section = section, .shown = rays, .label = "Darkens", .only_some_games = true});
-    page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_unified(ao_is(AO_PATHS)), .label = "Own Sky Rays"});
+    page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_unified([b, path_gi] { return AoMethodOf(b) == AO_PATHS && path_gi(); }), .label = "Own Sky Rays"});
 #if !defined(RENODX_TW_TRACED_GI_FORM)
     Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",
                      .more_tooltip = part_of_unified};

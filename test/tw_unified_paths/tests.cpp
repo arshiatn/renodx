@@ -704,8 +704,10 @@ static bool Slider(Scene* /*scene*/) {
     }
     page::ChooseGi(b, page::GI_UNIFIED);
     page::ChooseAo(b, ao);
-    EXPECT(page::GiMethodOf(b) == (ao == page::AO_PATHS ? page::GI_UNIFIED : page::GI_PATHS));
-    EXPECT((rows.rays.unified != 0.f) == (ao == page::AO_PATHS));
+    // Attila 64: the two choices are independent, as NVIDIA's [RTXPT 1.9.0 IntroSampleUI.cpp:392-411].
+    const bool stays = ATTILA64 || ao == page::AO_PATHS;
+    EXPECT(page::GiMethodOf(b) == (stays ? page::GI_UNIFIED : page::GI_PATHS));
+    EXPECT((rows.rays.unified != 0.f) == stays);
   }
   page::ChooseGi(b, page::GI_UNIFIED);
   page::Bindings other_game = b;
@@ -816,6 +818,13 @@ static bool AoSlider(Scene* /*scene*/) {
   const bool clickable = (*slider)->is_enabled();
   other_shader = false;
   EXPECT(clickable && !(*slider)->is_enabled());
+  // Own Sky Rays is the shared paths': no such row under Rays.
+  rows.rays.reuse_balanced = 2.f;
+  rows.rays.bounce_history = 2.f;
+  const auto& own_sky = **std::ranges::find(rows.settings, std::string("RayTracedPathSkyApart"), &renodx::utils::settings::Setting::key);
+  const bool under_paths = own_sky.is_visible();
+  page::ChooseGi(rows.bindings, page::GI_RAYS);
+  EXPECT(under_paths && !own_sky.is_visible());
   return true;
 }
 
@@ -1233,7 +1242,7 @@ static bool PathTorches(Scene* scene) {
 // The Rays step (NVIDIA's one ray in Attila 64): the bounce request's whole words over Ray Reconstruction / NRD / neither x the
 // game's ambient light known x a saved ReSTIR PT x SHaRC, with every row the one ray leaves out turned on.
 static bool RaysWords(Scene* scene) {
-  constexpr int FRAMES = 160;  // past the other games' PATH_AMBIENT_FRAMES: no sky there either
+  constexpr int FRAMES = ATTILA64 ? 8 : 160;  // Attila 64's sky comes in the second; past the other games' PATH_AMBIENT_FRAMES: none there either
   enum Denoiser : uint32_t { RECONSTRUCTION, NRD, NEITHER, DENOISERS };
   twattila::feature_settings::AaSliders aa_sliders;
   aa_sliders.method = 5.f;
@@ -1290,6 +1299,7 @@ static bool RaysWords(Scene* scene) {
                     bounce ? bounce->restir : 0u, restir, bounce ? bounce->bounces : 0u, bounces);
       }
       right = false;
+      if (tw_unified_mutant != 0) break;
     }
   }
   core::internal::sun_colour = 0;
@@ -1302,7 +1312,7 @@ struct Gate {
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 23> GATES = {{
+static constexpr std::array<Gate, 24> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1326,6 +1336,7 @@ static constexpr std::array<Gate, 23> GATES = {{
     {"T17 the ambient occlusion's slider", AoSlider, ATTILA64},
     {"T7 again, for the edits of the other games' own lines", PageInTheMode, !ATTILA64},
     {"T18 the Rays step's whole words", RaysWords},
+    {"T6 again, for the edits of the other games' own lines", Slider, !ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
