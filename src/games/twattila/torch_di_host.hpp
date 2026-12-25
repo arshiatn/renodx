@@ -303,9 +303,9 @@ inline void Install(std::span<const light_bounce::SunDraw> sun_draws) {
     renodx::utils::command_action::Register(
         OnLightDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
-  for (const auto& light : rt_scene::POINT_SHADOW_LIGHT_SHADERS) {
+  for (const uint32_t shader_hash : rt_scene::POINT_SHADOW_LIGHT_SHADERS) {
     renodx::utils::command_action::Register(
-        OnLightDraw, {.shader_hash = light.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+        OnLightDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
   for (const light_bounce::SunDraw& draw : sun_draws) {
     renodx::utils::command_action::Register(

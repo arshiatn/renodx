@@ -40,6 +40,10 @@
 // 8. NRD_FINISH_BOUNCE, rows BOUNCE_FINISH.*: at every pixel the denoised light with the paths' own distance kept; from a checkerboard's
 //    half wide paths (light_packed 1) the same picture bit for bit: every surface pixel lit, w equal to the full paths', the sky 0; where
 //    REBLUR refused such a frame (light_packed 2, the front's own packed light) every surface pixel its row pair's traced light.
+// 9. The late surfaces' sun (NRD_FRONT_SUN with LATE_SURFACE, water and the solid layer; R-2935), rows LATE_SUN.* and LATE_SUN_SOLID.*: the
+//    sun rows' own bars, with Coloured Shadows' filter too; none behind the far plane, as none in the add-on's own draw. Then
+//    NRD_FINISH_SUN, rows SUN_FINISH.*: the visibility x (1 - the filter) is SIGMA's colour squared within 1.5 of 255, the filter's
+//    alpha 255 on a surface (late_combine.ps_5_0.hlsl asks it), the sky lit and its filter untouched.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values | pair]: part 6 (and 7) alone, part 7 alone.
@@ -168,7 +172,9 @@ int main(int argc, char** argv) {
     const std::string runs = (argc > 5) ? argv[5] : "";
     if (runs != "pair") {
       asked.insert(asked.end(), {{FRONT, {L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_SUN"}}, {FRONT, {L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}}, {FRONT, {L"NRD_FRONT_BOUNCE"}},
-                                 {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {FRONT, {L"NRD_FRONT_REFLECT"}}, {L"rt_nrd_finish_sh.hlsl", {}}, {FINISH, {L"NRD_FINISH_BOUNCE"}}});
+                                 {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_SH"}}, {FRONT, {L"NRD_FRONT_REFLECT"}}, {L"rt_nrd_finish_sh.hlsl", {}}, {FINISH, {L"NRD_FINISH_BOUNCE"}},
+                                 {FRONT, {L"NRD_FRONT_SUN", L"LATE_SURFACE"}}, {FRONT, {L"NRD_FRONT_SUN", L"LATE_SURFACE", L"LATE_SOLID_VIEWS"}},
+                                 {FINISH, {L"NRD_FINISH_SUN", L"NRD_FINISH_VIEW_Z"}}});
     }
     if (runs.empty()) {
       asked.insert(asked.end(), {{FRONT, {L"NRD_FRONT_AMBIENT", L"NRD_FRONT_DISTANCE_Z"}}, {FRONT, {L"NRD_FRONT_BOUNCE", L"NRD_FRONT_DISTANCE_Z"}}, {FRONT, {L"NRD_FRONT_REFLECT_OCCLUSION"}},
@@ -293,6 +299,17 @@ int main(int argc, char** argv) {
       distance[index] = t;
     }
   }
+  // The way back from the picture (rt_late_surface.hlsli LatePlace): (x, y, depth, 1) to the place / z and 1 / z.
+  std::array<float, 16> unproject = {};
+  for (size_t axis = 0; axis < 3; ++axis) {
+    const auto of = [axis](const Vec3& vector) { return std::array{vector.x, vector.y, vector.z}[axis]; };
+    unproject[axis * 4] = of(right) * tan_x;
+    unproject[axis * 4 + 1] = of(up) * tan_y;
+    unproject[axis * 4 + 2] = -of(camera) / (depth_scale * near_z);
+    unproject[axis * 4 + 3] = of(forward) + (of(camera) / near_z);
+  }
+  unproject[14] = -1.f / (depth_scale * near_z);
+  unproject[15] = 1.f / near_z;
   const size_t corner = (HEIGHT - 1) * WIDTH;  // bottom left
   std::printf("bottom-left texel: distance %.4f, view z %.4f (x%.3f)\n", distance[corner], view_z[corner], distance[corner] / view_z[corner]);
   CHECK(view_z[corner] > 0.f && distance[corner] >= 1.2f * view_z[corner]);
@@ -325,6 +342,7 @@ int main(int argc, char** argv) {
   uint32_t bounce_bits = 0;  // bounce_guides' beside the guides' 1
   uint32_t light_packed = 0;  // part 8's
   uint32_t trace_flags = 0;  // `flags`
+  uint32_t late_layer = 0;   // part 9's
   std::array<uint32_t, 2> pair_rect = {WIDTH, HEIGHT};
   float pair_strength = 1.f;
   const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
@@ -432,6 +450,8 @@ int main(int argc, char** argv) {
         set("sun_cone", &SUN_CONE, 4);
         set("grass_shadow_range", &reblur_a, 4);  // ReblurHitDistanceParameters' A (0: none sent)
         set("flags", &trace_flags, 4);
+        set("late_layer", &late_layer, 4);
+        set("late_unproject", unproject.data(), sizeof(unproject));
         const uint32_t bounce_guides = (((path_flags & PATH_GUIDES) != 0u) ? 1u : 0u) | bounce_bits;
         set("bounce_guides", &bounce_guides, 4);
         set("grid", &resolve[0], 8);
@@ -664,11 +684,12 @@ int main(int argc, char** argv) {
       return !(std::abs(result.signal[index][3] - expected) <= 1e-4f);
     });
   };
-  const auto expect_sun = [&](const std::string& row, bool tinted) {
+  const auto expect_sun = [&](const std::string& row, bool tinted, bool late = false) {
+    const auto none = [&](size_t index) { return positions[index][3] <= 0.f || (late && view_z[index] > far_z); };
     std::vector<uint16_t> penumbras(WIDTH * HEIGHT);
     std::vector<uint32_t> through(WIDTH * HEIGHT);
     if (!copy(penumbra_texture.Get(), penumbras.data(), 2, false) || !copy(translucency_texture.Get(), through.data(), 4, false)) return false;
-    const auto open = [&](size_t index) { return positions[index][3] <= 0.f || lane_rays[index][0] >= 0.999f; };
+    const auto open = [&](size_t index) { return none(index) || lane_rays[index][0] >= 0.999f; };
     const auto lit = [&](size_t index) { return open(index) || (lane_rays[index][0] > 0.f && lane_rays[index][1] == 0.f); };
     expect(row + ".penumbra", [&](size_t index) {
       const float expected = lit(index) ? 65504.f : std::min(lane_rays[index][1] * SUN_CONE * 0.5f, 32768.f);
@@ -677,8 +698,8 @@ int main(int argc, char** argv) {
     expect(row + ".translucency", [&](size_t index) {
       // The colour the light came through with, where Coloured Shadows (PATH_TINT) wrote one: also on a pixel that is lit.
       const auto share = [&](size_t channel) {
-        const float through_it = positions[index][3] <= 0.f ? 1.f : (open(index) && !tinted ? 1.f : lane_rays[index][0]);
-        const float colour = (tinted && positions[index][3] > 0.f) ? 1.f - static_cast<float>(SUN_TINT[channel]) / 255.f : 1.f;
+        const float through_it = none(index) ? 1.f : (open(index) && !tinted ? 1.f : lane_rays[index][0]);
+        const float colour = (tinted && !none(index)) ? 1.f - static_cast<float>(SUN_TINT[channel]) / 255.f : 1.f;
         return static_cast<uint32_t>(std::lround(through_it * colour * 255.f));
       };
       const uint32_t expected = (lit(index) ? 255u : 0u) | (share(0) << 8) | (share(1) << 16) | (share(2) << 24);
@@ -717,6 +738,63 @@ int main(int argc, char** argv) {
                                                         {"ambient_view_z", ambient_view_z_texture.Get()},
                                                         {"ambient_normal_roughness", ambient_normal_texture.Get()}};
   const bool pair_alone = argc > 4 && std::strcmp(argv[4], "pair") == 0;
+  if (!pair_alone) {
+    // 9: the same view as a late surface. Its place comes back from the depth, so the rows here look at the light alone.
+    std::vector<float> late_depths(WIDTH * HEIGHT);
+    std::vector<std::array<float, 4>> late_normals(WIDTH * HEIGHT);
+    for (size_t index = 0; index < late_depths.size(); ++index) {
+      if (positions[index][3] <= 0.f || view_z[index] > far_z) continue;
+      late_depths[index] = depth_scale * (1.f - (near_z / view_z[index]));
+      late_normals[index] = {plane_normal.x, plane_normal.y, plane_normal.z, 1.f};
+    }
+    const ComPtr<ID3D12Resource> late_depth_texture = filled(DXGI_FORMAT_R32_FLOAT, late_depths.data(), 4);
+    const ComPtr<ID3D12Resource> late_surface_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, late_normals.data(), 16);
+    CHECK(execute());
+    std::map<std::string, ID3D12Resource*> inputs = lane_inputs;
+    inputs["late_depth"] = late_depth_texture.Get();
+    inputs["late_surface"] = late_surface_texture.Get();
+    for (const bool solid : {false, true}) {
+      std::vector<std::wstring> defines = {L"NRD_FRONT_SUN", L"LATE_SURFACE"};
+      if (solid) defines.push_back(L"LATE_SOLID_VIEWS");
+      const std::string row = solid ? "LATE_SUN_SOLID" : "LATE_SUN";
+      late_layer = solid ? 1u : 0u;
+      CHECK(run(defines, inputs, Signal::COLOUR, true, PATH_GUIDES).ran && expect_sun(row, false, true));
+      CHECK(run(defines, inputs, Signal::COLOUR, true, PATH_GUIDES | PATH_TINT).ran && expect_sun(row + ".tinted", true, true));
+    }
+    late_layer = 0;
+    // The finish: SIGMA's output of its own a texel, every value of a channel in it.
+    std::vector<std::array<uint8_t, 4>> denoised(WIDTH * HEIGHT);
+    std::vector<float> depths(WIDTH * HEIGHT);
+    for (size_t index = 0; index < denoised.size(); ++index) {
+      denoised[index] = {static_cast<uint8_t>(index), static_cast<uint8_t>(index * 7u), static_cast<uint8_t>(index >> 8), static_cast<uint8_t>((index * 104729u) >> 16)};
+      if (index % 13 == 0) denoised[index] = {};
+      depths[index] = (positions[index][3] > 0.f) ? view_z[index] : SKY_VIEW_Z;
+    }
+    constexpr std::array<uint8_t, 4> BEFORE = {9, 8, 7, 6};
+    std::vector<std::array<uint8_t, 4>> filter(WIDTH * HEIGHT, BEFORE);
+    std::vector<uint8_t> visibility(WIDTH * HEIGHT, 5);
+    const ComPtr<ID3D12Resource> denoised_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, denoised.data(), 4);
+    const ComPtr<ID3D12Resource> depths_texture = filled(DXGI_FORMAT_R32_FLOAT, depths.data(), 4);
+    const ComPtr<ID3D12Resource> filter_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, filter.data(), 4);
+    const ComPtr<ID3D12Resource> visibility_texture = filled(DXGI_FORMAT_R8_UNORM, visibility.data(), 1);
+    CHECK(execute());
+    CHECK(run({L"NRD_FINISH_SUN", L"NRD_FINISH_VIEW_Z"},
+              {{"denoised", denoised_texture.Get()}, {"view_z", depths_texture.Get()}, {"written", visibility_texture.Get()}, {"tint", filter_texture.Get()}}, Signal::COLOUR, true, 0u,
+              L"rt_nrd_finish.hlsl")
+              .ran);
+    CHECK(copy(filter_texture.Get(), filter.data(), 4, false) && copy(visibility_texture.Get(), visibility.data(), 1, false));
+    expect("SUN_FINISH.light", [&](size_t index) {
+      if (positions[index][3] <= 0.f) return visibility[index] != 255;
+      bool same = true;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const float shadow = static_cast<float>(denoised[index][channel + 1]) / 255.f;
+        const float shown = static_cast<float>(visibility[index]) * (255.f - static_cast<float>(filter[index][channel])) / 255.f;
+        same = same && std::abs(shown - (shadow * shadow * 255.f)) <= 1.5f;
+      }
+      return !same;
+    });
+    expect("SUN_FINISH.alpha", [&](size_t index) { return (positions[index][3] > 0.f) ? filter[index][3] != 255 : filter[index] != BEFORE; });
+  }
   for (const uint32_t path_flags : {PATH_GUIDES | PATH_AO_SIGNAL, PATH_GUIDES | PATH_AO_OPEN_SHARE, 0u}) {
     if (pair_alone) break;
     const bool guides = (path_flags & PATH_GUIDES) != 0u;

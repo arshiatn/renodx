@@ -205,6 +205,9 @@ struct Settings {
   uint32_t light_count = dlaa_bridge::RT_MAX_LIGHTS;
   float light_range = 0.f;
   bool all_lights = false;  // Torch and Fire Lights "All": light_count is 128, the helper gets the whole list too
+  // The light draws' torches are read: with `local_lights`, and for the paths alone where the rays trace no torch shadows (the light
+  // draws then keep the look they have, and the helper gets the whole list).
+  bool lights_collected = false;
   // Coloured Shadows (bridge v19): a share of the sun's light passes cloth and sails, in their colour (the sun light draws'
   // t50: Occlusion).
   bool coloured_shadows = false;
@@ -289,7 +292,7 @@ struct Settings {
   bool light_ratio = false;
   // With light_ratio (bridge RT_PATH_RATIO_FOLLOW): the ratio's history shorter while the camera moves. Experimental, off.
   bool light_ratio_follow = false;
-  // Torch Light in Path-Traced GI (bridge RT_PATH_TORCH_LIGHT, with the lights traced): the torches' and fires' light on
+  // Torch Light in Path-Traced GI (bridge RT_PATH_TORCH_LIGHT, with lights_collected): the torches' and fires' light on
   // the screen's surfaces a path meets too, not only on those nobody saw. 64-bit Attila: on by default.
   bool path_torch_light = false;
   // Short Ray Light Fix (bridge RT_PATH_SHORT_RANGE, with Path Tracing): a path's first surface nearer than 0.3 m lit by the
@@ -1964,6 +1967,12 @@ inline bool StoresSmokeLight(const Settings& settings) {
   return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;
 }
 
+// The torches' whole list is there for every pick (bridge RT_LIST_WHOLE): Torch and Fire Lights "All", or where the rays trace no
+// torch shadows and the paths alone ask the torches. Else it is the smoke's alone (RT_LIST_SMOKE), or none is kept.
+inline bool ListedWhole(const Settings& settings) {
+  return (settings.local_lights ? settings.all_lights : settings.lights_collected);
+}
+
 // b9 for a real torch's draw without lit bits. Under the lock.
 inline ID3D11Buffer* RealLightConstants(ID3D11DeviceContext* native) {
   auto& objects = runtime.objects;
@@ -1977,8 +1986,9 @@ inline ID3D11Buffer* RealLightConstants(ID3D11DeviceContext* native) {
   }
   return objects.real_light_constants.Get();
 }
-// The light draws' view of the frame, one value set by Update: (runtime.frame << 1) | whether the rays trace the local
-// lights (settings.local_lights; `active` with it). 0 before the first Update.
+// The light draws' view of the frame, one value set by Update: (runtime.frame << 2) | whether the rays trace the local
+// lights (settings.local_lights) << 1 | whether their torches are read (settings.lights_collected; `active` with both). 0 before
+// the first Update.
 static std::atomic_uint64_t light_frame = 0;
 // A cluster mesh holds one of the game's index buffers (runtime.index_buffer_sets not empty): else OnIndexWrite returns.
 static std::atomic_bool index_buffers_held = false;
@@ -6388,7 +6398,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // this request and b9 take this one form, whatever became of the ask.
   const bool torch_real = TorchReal();
   const float torch_brightness = (torch_real ? runtime.settings.torch_brightness : 1.f);
-  const bool listed = runtime.settings.all_lights && !runtime.light_history.Lights().empty() && dlaa_bridge::bridge.light_data != nullptr;
+  const bool listed = ListedWhole(runtime.settings) && !runtime.light_history.Lights().empty() && dlaa_bridge::bridge.light_data != nullptr;
   // The local lights: last frame's nearest and brightest (their reach over their distance, squared, by their colour's
   // brightest channel) within Torch and Fire Shadow Range.
   runtime.lights.clear();
@@ -6687,7 +6697,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
       .all_lights = listed_lights,
-      .lights_for_smoke = !runtime.settings.all_lights,
+      .lights_for_smoke = !ListedWhole(runtime.settings),
       .middle_grey = middle_grey::latest.load(std::memory_order_relaxed),
       .volume_quality = runtime.settings.smoke_light,
 #ifdef TWATTILA_HIT_MATERIALS
@@ -7956,9 +7966,10 @@ inline void Update(const Settings& settings) {
   const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || keep_seen)
                            && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
   runtime.keep_seen = keep_placed && keep_seen;
-  // Torch and Fire Lights "All", or Smoke Light: with the rays tracing the torches; else the list is forgotten here, not at a light
-  // draw.
-  const bool all_lights = (settings.all_lights && settings.local_lights) || internal::StoresSmokeLight(settings);
+  // Torch and Fire Lights "All" with the rays tracing the torches, or the paths' torches alone [NV: RTXDI FullSample
+  // SceneRenderer.cpp:1472-1480 PrepareLights: every light, every frame], or Smoke Light; else the list is forgotten here, not at a
+  // light draw.
+  const bool all_lights = internal::ListedWhole(settings) || internal::StoresSmokeLight(settings);
   internal::all_lights_wanted.store(all_lights, std::memory_order_relaxed);
   if (!all_lights) {
     runtime.light_history.Clear();
@@ -8024,7 +8035,7 @@ inline void Update(const Settings& settings) {
   runtime.game_ao.Reset();
   runtime.ambient_off_source.Reset();
   runtime.indirect_arguments_buffer.Reset();
-  internal::light_frame.store((runtime.frame << 1) | uint64_t{settings.local_lights}, std::memory_order_relaxed);
+  internal::light_frame.store((runtime.frame << 2) | (uint64_t{settings.local_lights} << 1) | uint64_t{settings.local_lights || settings.lights_collected}, std::memory_order_relaxed);
   // The helper started its ray tracing again (a GPU fault or hang removed its device, or a request failed), released its
   // scene after 10 s without a trace (the rays off, a menu) or resumed it after a stall (dlaa_helper main.cpp: the stalled
   // resume's ++rt_device): every mesh captured again. Only the first is a warning.

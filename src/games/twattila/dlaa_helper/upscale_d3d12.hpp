@@ -65,8 +65,14 @@ class Upscaler12 {
     if (device_) return true;
     backend_ = backend;
     // Not for good: tried again while it is asked for (MakeOwnDevice).
+    // RENODX_TW_TEST_UPSCALER_REFUSED=<k> (tests): the process's first k are refused.
+    static std::atomic_long test_refusals = TestRemovalAt(L"RENODX_TW_TEST_UPSCALER_REFUSED");
     ComPtr<ID3D12Device> device;
-    if (const HRESULT made = MakeOwnDevice(adapter, &device); FAILED(made)) {
+    HRESULT made = DXGI_ERROR_DEVICE_REMOVED;
+    if (test_refusals.fetch_sub(1, std::memory_order_relaxed) <= 0) {
+      made = MakeOwnDevice(adapter, &device);
+    }
+    if (FAILED(made)) {
       status_ = std::format("Upscaling: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }

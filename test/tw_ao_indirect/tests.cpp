@@ -106,7 +106,7 @@ int main(int argc, char** argv) {
   REQUIRE(std::ranges::equal(core::TORCH_AO_SHADERS, WITH_AO));
 #endif
   std::vector<uint32_t> lights(core::POINT_LIGHT_SHADERS.begin(), core::POINT_LIGHT_SHADERS.end());
-  for (const auto& light : core::POINT_SHADOW_LIGHT_SHADERS) lights.push_back(light.hash);
+  lights.insert(lights.end(), core::POINT_SHADOW_LIGHT_SHADERS.begin(), core::POINT_SHADOW_LIGHT_SHADERS.end());
   for (const auto& entry : std::filesystem::directory_iterator(argv[1])) {
     const std::string name = entry.path().filename().string();
     const auto light = std::ranges::find_if(lights, [&](uint32_t hash) { return name.find(std::format("{:08X}", hash)) != std::string::npos; });

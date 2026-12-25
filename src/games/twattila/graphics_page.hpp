@@ -1147,6 +1147,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
       const auto more_path_lights = [more_lights, path_gi] { return more_lights() && path_gi(); };
+      const auto more_path_torches = [more_path_lights, more_paths = more(&more_shadows, path_gi)] {
+        return more_path_lights() || (rt_scene::PATH_TORCHES_ALONE && more_paths());
+      };
       page.Add(new Setting{
           .key = "RayTracedLightsInBounce",
           .binding = b.lights_in_bounce,
@@ -1205,7 +1208,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Off", "On"},
           // Real torches light what a path meets whatever it says (rt_core.hpp RT_PATH_TORCH_LIGHT).
           .is_enabled = [not_unified] { return not_unified() && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed); },
-          .is_visible = more_path_lights,
+          .is_visible = more_path_torches,
       });
       if (b.torch_di) {
         page.Add(new Setting{
@@ -1667,7 +1670,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);
       status("ReSTIR PT is getting ready.", rt_scene::UnifiedState::GETTING_READY);
       status("ReSTIR PT is off until the game restarts: the graphics card was reset. ReSTIR GI runs.", rt_scene::UnifiedState::PAUSED);
-      status("ReSTIR PT needs more free video memory. ReSTIR GI runs: lower the render scale or free some, then choose it again.",
+      status("ReSTIR PT needs more free video memory: lower the render scale or free some. It starts by itself once there is room.",
              rt_scene::UnifiedState::NO_ROOM);
       status("ReSTIR PT does not run (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);
       settings->push_back(new Setting{

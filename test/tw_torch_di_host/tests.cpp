@@ -605,7 +605,7 @@ static bool Registered(Scene*) {
   const void* const ours = &action::internal::CALLBACK_IDENTITY<std::remove_cvref_t<decltype(host::OnLightDraw)>>;
   const void* const masks = &action::internal::CALLBACK_IDENTITY<std::remove_cvref_t<decltype(core::OnPointLightDraw)>>;
   std::vector<uint32_t> hashes(core::POINT_LIGHT_SHADERS.begin(), core::POINT_LIGHT_SHADERS.end());
-  for (const auto& light : core::POINT_SHADOW_LIGHT_SHADERS) hashes.push_back(light.hash);
+  hashes.insert(hashes.end(), core::POINT_SHADOW_LIGHT_SHADERS.begin(), core::POINT_SHADOW_LIGHT_SHADERS.end());
   size_t in_order = 0;
   for (const uint32_t hash : hashes) {
     action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(hash, [&](const auto& entry) {
@@ -1217,7 +1217,7 @@ int main() {
     const auto left = [&] {
       const void* const ours = &action::internal::CALLBACK_IDENTITY<std::remove_cvref_t<decltype(host::OnLightDraw)>>;
       size_t callbacks = 0;
-      for (const uint32_t hash : {SLM, SKIN, LOWDEF, core::POINT_SHADOW_LIGHT_SHADERS.back().hash}) {
+      for (const uint32_t hash : {SLM, SKIN, LOWDEF, core::POINT_SHADOW_LIGHT_SHADERS.back()}) {
         action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(hash, [&](const auto& entry) {
           callbacks += static_cast<size_t>(std::ranges::count(entry.second, ours, &action::internal::CallbackRegistration::callback));
         });

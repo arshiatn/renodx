@@ -130,9 +130,9 @@ bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
   const int2 tile = render_pixel >> 3;
 #if defined(RT_LIGHT_LIST)
   if ((rt_light_count.w & RT_LIGHT_WORDS_ALL) != 0u && tile_row != 0u && t_rt_light_mask.Load(int3(0, tile_row, 0)) == RT_LIGHT_LIST_MARKER) {
-    // The word 0: the picker lights this pixel, with every torch of its list. A torch the list does not hold yet (the records
-    // are 3 to 4 frames old) keeps the game's own light until it does.
-    if (t_rt_light_mask.Load(int3(render_pixel, 0)) != 0u) return true;
+    // The word 0: the picker lights this pixel, with every torch of its list. Elsewhere, and for a torch the list does not hold yet
+    // (the records are 3 to 4 frames old), the game's own light and shadow stay.
+    if (t_rt_light_mask.Load(int3(render_pixel, 0)) != 0u) return false;
     const int3 cell = int3(floor(light.xyz));
     const uint bucket = t_rt_light_table.Load(RT_LIGHT_TABLE_HEADER_BYTES + (RtLightTableBucket(cell.x, cell.y, cell.z) * 4u));
     const uint first_entry = RT_LIGHT_TABLE_HEADER_BYTES + ((RT_LIGHT_TABLE_BUCKETS + (bucket & RT_LIGHT_TABLE_FIRST_MASK)) * 4u);

@@ -1,7 +1,7 @@
 param(
   # A folder with build.ps1's renodx-tw-dlaa64.exe and its runtime DLLs (frame generation's too): the test runs there.
   [Parameter(Mandatory)][string]$RealHelper,
-  # One line a run: the program's words, then optionally '|NAME=value' for its environment. None: every case.
+  # One line a run: the program's words, then optionally '|NAME=value;NAME=value' for its environment. None: every case.
   [string[]]$Rows = @(),
   # The program's folder (the built one, or an own copy of it: two trees' runs must not share one).
   [string]$Build = '',
@@ -37,7 +37,10 @@ if ($Rows.Count -eq 0) {
     'case=unload', 'case=low_memory|RENODX_TW_TEST_FREE_COMMIT_GB=3', 'case=low_memory_ends|RENODX_TW_TEST_FREE_COMMIT_GB=3 15', 'case=untold',
     'case=changed_while_warming|RENODX_TW_TEST_WARM_DELAY_MS=3000', 'case=making_taken|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000',
     'case=rays_late|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000', 'case=generation_beside_rays|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000',
-    'case=cold_battle', 'case=all_in_battle',
+    'case=cold_battle', 'case=all_in_battle', 'case=refused_battle|RENODX_TW_TEST_SCENE_REFUSED=3;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=300', 'case=refused_battle|RENODX_TW_TEST_SCENE_REFUSED=1',
+    'case=refused_upscaler|RENODX_TW_TEST_UPSCALER_REFUSED=1;RENODX_TW_TEST_SCENE_REFUSED=1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
+    'case=other_card|RENODX_TW_FAKE_VENDOR=1002;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
+    'case=other_card|RENODX_TW_TEST_SCENE_REFUSED=-1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
 }
 $folder = (Resolve-Path -LiteralPath $RealHelper).Path
@@ -49,13 +52,13 @@ try {
   foreach ($row in $Rows) {
     # A case counts its own helper's lines: not the last row's.
     if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
-    $words, $variable = $row -split '\|', 2
-    $name, $value = "$variable" -split '=', 2
+    $words, $variables = $row -split '\|', 2
+    $variables = @("$variables" -split ';' | Where-Object { $_ })
     # Enough commit left, whatever else this PC runs: low memory is `low_memory`'s own case.
     $env:RENODX_TW_TEST_FREE_COMMIT_GB = '64'
-    if ($name) { Set-Item "Env:$name" $value }
+    foreach ($variable in $variables) { $name, $value = $variable -split '=', 2; Set-Item "Env:$name" $value }
     try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -match 'cold_|all_in_battle|exchange_pictures|exchange_upscaler') { 17 } else { 3 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
-      if ($name) { Remove-Item "Env:$name" }
+      foreach ($variable in $variables) { Remove-Item "Env:$(($variable -split '=', 2)[0])" }
       $env:RENODX_TW_TEST_FREE_COMMIT_GB = $null
     }
     if ($LASTEXITCODE -ne 0) { $failed += $row }
