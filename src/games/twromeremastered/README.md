@@ -2,12 +2,12 @@
 
 ## Next release: notes draft
 
-- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
-  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
-  Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
 - Changed: settings saved at an old standard value move to the new one once: Texture LOD Bias on All Textures and
   NVIDIA Reflex on, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS does nothing here (our DLSS
+  runs in its own program, renodx-tw-dlaa64.exe). With one that repaints the finished picture, turn our Frame Generation off.
+  Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastered.addon64`.
 

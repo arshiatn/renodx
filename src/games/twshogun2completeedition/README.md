@@ -2,9 +2,6 @@
 
 ## Next release: notes draft
 
-- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS can only work with Upscaler
-  on Game's DLSS or FSR and our Frame Generation off. With one that repaints the finished picture, turn our Frame Generation
-  off. Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
@@ -14,6 +11,9 @@
   **Denoiser** are on by default, without the fixed blur it always had. Both off: its plain result, with its noise. Under Ray
   Reconstruction at Full resolution neither runs, as NVIDIA asks. Temporal Edge Fix is gone: it belonged to the old smoothing.
   (Tested on an RTX 5090, not run in game.)
+- **DLSS 5 add-ons** are not part of this mod and not tested with it. One that hooks the game's DLSS can only work with Upscaler
+  on Game's DLSS or FSR and our Frame Generation off. With one that repaints the finished picture, turn our Frame Generation
+  off. Never let it replace the nvngx_*.dll or sl.*.dll files of this mod.
 
 ### Fault round (2026-12-22; built, shaders tested on an RTX 5090, not run in game)
 
