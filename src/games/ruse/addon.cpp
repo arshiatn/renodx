@@ -140,11 +140,12 @@ void OnBridgeBindViewports(reshade::api::command_list* cmd_list, uint32_t first,
 void OnBridgePushDescriptors(reshade::api::command_list*, reshade::api::shader_stage stages, reshade::api::pipeline_layout,
                              uint32_t layout_param, const reshade::api::descriptor_table_update& update) {
   // ReShade's D3D9 layout: parameter 1 the pixel samplers with their textures.
-  if (layout_param != 1 || update.binding != 0 || update.count == 0
+  if (layout_param != 1 || update.binding > 1 || update.count == 0
       || update.type != reshade::api::descriptor_type::sampler_with_resource_view) {
     return;
   }
-  ruse::bridge::state.pixel_texture_0 = static_cast<const reshade::api::sampler_with_resource_view*>(update.descriptors)[0].view.handle;
+  uint64_t& texture = (update.binding == 0 ? ruse::bridge::state.pixel_texture_0 : ruse::bridge::state.pixel_texture_1);
+  texture = static_cast<const reshade::api::sampler_with_resource_view*>(update.descriptors)[0].view.handle;
 }
 
 void OnBridgePushConstants(reshade::api::command_list*, reshade::api::shader_stage, reshade::api::pipeline_layout,
@@ -179,7 +180,10 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
   ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0);
   ruse::ray_tracing::OnSpriteDraw(cmd_list);
   if (ruse::replay::state.enabled && scene_draw) {
-    ruse::replay::Record(shader, index_count, first_index, vertex_offset);
+    // Its pixel shader names the cut-outs (the rays').
+    const uint32_t pixel_shader =
+        (ruse::replay::state.rays ? renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader) : 0u);
+    ruse::replay::Record(shader, pixel_shader, index_count, first_index, vertex_offset);
   }
   return false;
 }
@@ -458,8 +462,13 @@ HRESULT STDMETHODCALLTYPE SetNativeSamplerState(IDirect3DDevice9* native, DWORD 
   if (native == hooked_device && presenting_host == nullptr) {
     if (type == D3DSAMP_MIPMAPLODBIAS) {
       value = ruse::bridge::SamplerBias(sampler, value);
-    } else if (sampler == 0) {
-      ruse::bridge::NoteSampler0(type, value);
+    } else {
+      if (sampler == 0) {
+        ruse::bridge::NoteSampler0(type, value);
+      }
+      if (sampler < ruse::bridge::state.sampler_address.size() && (type == D3DSAMP_ADDRESSU || type == D3DSAMP_ADDRESSV)) {
+        ruse::bridge::state.sampler_address[sampler][type - D3DSAMP_ADDRESSU] = value;
+      }
     }
   }
   return original_set_sampler_state(native, sampler, type, value);
@@ -543,12 +552,13 @@ void OnDestroyGameSwapchain(reshade::api::swapchain* swapchain, bool) {
   if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d9
       && !renodx::utils::device_proxy::IsProxyDevice(swapchain->get_device())) return;
   // A D3D9 Reset (a resolution change, a lost device) ends the game's swap chain, not its device: the bridge's and the
-  // rays' objects at the old size go (made again at the new one). The replay's buffer mirrors stay (managed buffers
-  // survive a Reset).
+  // rays' objects at the old size go (made again at the new one), the cut-outs' masks with them. The replay's buffer mirrors
+  // stay (managed buffers survive a Reset).
   const bool game_ends = swapchain->get_device() == ruse::bridge::state.host_device;
   if (game_ends) {
     ruse::ray_tracing::ReleaseHost();
     ruse::bridge::Release();
+    ruse::replay::ReleaseMasks();
     ruse::bridge::state.game_samples = 0;  // its depths are made again after the Reset
   }
   UninstallPresentHooks();
@@ -563,6 +573,7 @@ void OnDestroyGameSwapchain(reshade::api::swapchain* swapchain, bool) {
     ruse::bridge::state.game_samplers_set = 0;
     ruse::bridge::state.sampler_0 = decltype(ruse::bridge::state){}.sampler_0;
     ruse::bridge::state.sampler_0_set = 0;
+    ruse::bridge::state.sampler_address = decltype(ruse::bridge::state){}.sampler_address;
   }
   frame_latched = false;
 }
@@ -2309,6 +2320,8 @@ bool AttachAddon() {
   }
   if (ruse::ray_tracing::state.ground) {
     twattila::rt_scene::InstallReplayedScene(ruse::ray_tracing::HOST);
+    reshade::register_event<reshade::addon_event::copy_resource>(ruse::replay::OnCopyResource);
+    reshade::register_event<reshade::addon_event::copy_texture_region>(ruse::replay::OnCopyTextureRegion);
   }
   if (ruse::ray_tracing::Shading()) {
     reshade::register_event<reshade::addon_event::copy_texture_region>(ruse::ray_tracing::OnCopyTextureRegion);
@@ -2372,6 +2385,8 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::bind_index_buffer>(ruse::replay::OnBindIndexBuffer);
   reshade::unregister_event<reshade::addon_event::bind_pipeline_states>(ruse::replay::OnBindPipelineStates);
   reshade::unregister_event<reshade::addon_event::destroy_device>(ruse::replay::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::copy_resource>(ruse::replay::OnCopyResource);
+  reshade::unregister_event<reshade::addon_event::copy_texture_region>(ruse::replay::OnCopyTextureRegion);
   reshade::unregister_event<reshade::addon_event::copy_texture_region>(ruse::ray_tracing::OnCopyTextureRegion);
   reshade::unregister_event<reshade::addon_event::clear_depth_stencil_view>(ruse::ray_tracing::OnClearDepthStencilView);
   reshade::unregister_event<reshade::addon_event::destroy_device>(ruse::ray_tracing::OnDestroyDevice);

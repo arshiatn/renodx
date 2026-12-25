@@ -687,10 +687,16 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   // The scene covers the pooled depth's top left alone.
   const std::array<float, 4> depth_part = {static_cast<float>(bridge.width) / static_cast<float>(depth_size.Width),
                                            static_cast<float>(bridge.height) / static_cast<float>(depth_size.Height), 0.f, 0.f};
+  if (rays) {
+    replay::CopyMasks(host, proxy);
+  }
   bridge::DrawQuad(host, depth_target, state.depth_copy.Get(), depth_source, depth_part);
   {
     const CpuTime waited(Timed(&state.steps.host_wait));
     bridge::HandToProxy(host, context.Get());
+  }
+  if (rays) {
+    replay::UnpackMasks(proxy, context.Get());
   }
 
   // The camera: the camera pass's inverse view-projection (rows acting on column vectors) and its inverse. The helper's
@@ -1548,6 +1554,9 @@ inline void OnPresent() {
       // Remix's default checks with rays too, rtx_restir_gi_rayquery.h:113]. rt_core's own Basic counts a neighbour that does not
       // see the light: dark right beside objects.
       .reuse_balanced = 2,
+      // [NV: OMM SDK docs/integration_guide.md: alpha-tested geometry gets opacity micromaps; without them each ray tests the mask.]
+      .micromaps = true,
+      .gpu_micromaps = true,
       .nrd = state.denoiser != 0.f,
   });
   // The profile's steps: present to present while it records; at its end one line, each step's milliseconds a frame.

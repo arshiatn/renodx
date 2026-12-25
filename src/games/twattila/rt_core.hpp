@@ -485,6 +485,9 @@ struct SceneShader {
   // cut out by that mask and `uv_semantic`, the others stay solid (a pixel shader's clip nobody read).
   bool clip_cut_outs = false;
   const float* cut_out_row = nullptr;  // clip_cut_outs only with this row on (null: always)
+  // The host knows itself that this draw is cut out: by what it bound at `mask_slot`, `mask_limit` and `uv_semantic` (a replayed D3D9 draw
+  // has no pixel shader of its own here: R.U.S.E.). Its solid part lets no light through, as every rigid cut-out's.
+  bool cut_out = false;
   // Placed, and the game draws it moving (last rows in its vertex shader: a soldier's weapons and armour): its rows every frame, none kept.
   bool moving = false;
   bool terrain = false;
@@ -3327,7 +3330,10 @@ void Capture(Context& command, const SceneShader& shader) {
   // looked up in the scene's lock below, not a lock of its own (its writer, OnCutOutShadowDraw, is a draw callback on this
   // thread's context too: the same answer); the key takes the mask there, the mask dropped after it when not a cut-out.
   bool cut_out_texture_asked = false;
-  if (shader.clip_cut_outs && (shader.cut_out_row == nullptr || *shader.cut_out_row != 0.f)) {
+  if (shader.cut_out) {
+    native->PSGetShaderResources(mask_slot, 1, mask.ReleaseAndGetAddressOf());
+    cut_out = static_cast<bool>(mask);
+  } else if (shader.clip_cut_outs && (shader.cut_out_row == nullptr || *shader.cut_out_row != 0.f)) {
     const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache);
     const auto found = std::ranges::lower_bound(cut_out_masks, pixel_shader, {}, &PixelMask::pixel_shader);
     if (found != cut_out_masks.end() && found->pixel_shader == pixel_shader && found->uv_semantic_index == shader.uv_semantic_index
