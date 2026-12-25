@@ -68,6 +68,7 @@
 #include "../../talesofarise_dlss/ngx_backend.hpp"
 #include "../../../utils/path.hpp"
 #include "../dlaa_bridge.h"
+#include "./driver_profile.hpp"
 #include "./fg_d3d12.hpp"
 #include "./fg_proxy_d3d12.hpp"
 #include "./motion_xy.hpp"
@@ -757,6 +758,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LogWithTime(std::format("[TW DLAA helper] GPU {} (vendor 0x{:04X}, device 0x{:04X}), driver {}.", gpu_name.data(),
                             adapter_description.VendorId, adapter_description.DeviceId, driver)
                     .c_str());
+  }
+  // R-3196: NVIDIA's driver settings for the game, one line, read beside the start (0.3 s). It only reads: the process may end
+  // under it.
+  if (adapter_description.VendorId == 0x10DE) {
+    std::wstring path(2048, L'\0');
+    DWORD length = 2048;
+    path.resize(QueryFullProcessImageNameW(game, 0, path.data(), &length) != FALSE ? length : 0);
+    try {
+      std::thread([path] {
+        try {
+          if (const std::string line = twattila::dlaa_helper::DriverProfileLine(path); !line.empty()) LogWithTime(line.c_str());
+        } catch (...) {
+          // A log line less, not a crash.
+        }
+      }).detach();
+    } catch (...) {
+      // No thread to be had: as above.
+    }
   }
   // This process's video memory (the release lines) and PKG-F F0's memory lines at its events (rt_d3d12.hpp MemoryLine:
   // the helper's start, the opens, the first answer, the idle releases; the scene's own in its reports). `open`: an open's
