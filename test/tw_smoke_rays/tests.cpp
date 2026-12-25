@@ -8,18 +8,18 @@
 // boxes (mask 4), then 64 x 64 rays, against a loop on the processor over every card, built by the game's own rule
 // (vfx 0x6B5F2587, 0xACE33D5D; tw_smoke_cards holds that rule against the game's shader itself).
 // words: every card's words read back: its cell and the next one to 1 / 1024, their mix to 1 / 31, opacity to 0.002, radius to 0.2 %,
-//   the picture's id, the kind, the pivot; a behaviour without a picture is SMOKE_WHOLE; no picture at hand: id 0.
+//   the picture's id, the kind, the pivot, the light of its own; a behaviour without a picture is SMOKE_WHOLE; no picture at hand: id 0.
 // sun: SmokeTransmittance toward the sun within 1 / 255 + 0.0015 of the loop.
 // torch: SmokeAlong toward a torch, the torch the viewer, within 1 / 255 + 0.002. A card with an axis turns round it across the ray, as
 //   RTX Remix's beams do; how far that is from the game's own turn toward the card's place is said, not judged.
 // chance: rt_di_shade.hlsl's own TorchSmokeLeft: the mean of 1,024 frames within 0.5 % of the ray without chance; without DI_SMOKE
 //   exactly 1.
 // wires: the host's lines that no ray here runs through.
-// fires: what two of the game's fires leave of their own light by the loop's rule (sizes, numbers and curves of its effect files), said,
-//   not judged.
+// fires: the game's big fire at 256 moments (sizes, numbers and curves of its effect file): its own light is all there behind its flames
+//   alone, at least 0.8 of it 2, 5 and 10 m away with its smoke, there within 1 / 255 + 0.002 of the loop without the flames.
 // Planted, each caught by the part it is meant for: a mirrored card; the two triangles' places swapped; the squares drawn in as a
 //   disc's; the next picture's id; a particle met twice; boxes of half the size; a leaning card taken as square; another record's
-//   words; cards that do not turn; no switch.
+//   words; cards that do not turn; no switch; flames in the torches' rays; the wrong one of a card's two lights; the smoke left out too.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder>
 #include "../tw_rt_neeat/gpu.hpp"
 
@@ -38,7 +38,6 @@ using Vector = std::array<double, 3>;
 
 constexpr uint32_t CARDS = 200;
 constexpr uint32_t GRID = 64;
-constexpr uint32_t ROOM = CARDS + 1;       // one empty quad more, which the planted record reads
 constexpr uint32_t TEXELS = 64;            // a picture's side, 4 x 4 cells
 constexpr uint32_t FIRST_PICTURE = 10;     // rt_smoke_picture
 constexpr uint32_t RECORD_SMOKE = 4;       // rt_scene.hlsli
@@ -84,7 +83,8 @@ struct Particle {
   float mix;
   float opacity;
   float stretch;
-  float oval = 0.f;  // not 0: in its picture's place a soft oval, this opaque in the middle (Fires)
+  float scale;
+  float own_light;
   [[nodiscard]] uint32_t Emitter() const { return (((way * PICTURES) + picture) * 3) + pivot; }
 };
 constexpr uint32_t EMITTERS = uint32_t{WAYS} * PICTURES * 3;
@@ -111,6 +111,8 @@ std::vector<Particle> MakeParticles() {
     particle.mix = static_cast<float>(whole(32)) / 31.f;
     particle.opacity = range(0.1f, (index % 8 == 0) ? 1.2f : 0.5f);
     particle.stretch = 0.3f + (0.1f * static_cast<float>(particle.pivot));  // an emitter's
+    particle.scale = particle.size[0];
+    particle.own_light = std::array<float, 3>{0.f, 0.5f, 2.f}[particle.pivot];  // smoke's, dust's, a sand storm's: none is a flame
   }
   return particles;
 }
@@ -147,6 +149,15 @@ double Alpha(uint32_t which, double u, double v) {
   return std::lerp(std::lerp(texel(left, top), texel(left + 1., top), x - left), std::lerp(texel(left, top + 1.), texel(left + 1., top + 1.), x - left), y - top);
 }
 
+// What one list of rays meets: its cards, the torch (`fires` of them, FirePlace apart, the rays shared out in turn).
+struct Scene {
+  std::vector<Particle> particles;
+  Vector torch;
+  std::vector<Vector> origins;
+  uint32_t fires = 1;
+};
+Vector FirePlace(uint32_t fire) { return Vector{static_cast<double>(fire % 16), 0., static_cast<double>(fire / 16)} * 100.; }  // probe.hlsl's
+
 struct Card {
   Vector middle;
   Vector side;  // halves
@@ -161,7 +172,7 @@ Card Build(const Particle& particle, const Vector& toward, const Vector* ray) {
   Vector x = right;
   Vector y = Cross(right, toward);
   const Vector across = (ray == nullptr) ? toward : (Dot(*ray, toward) > 0. ? *ray : *ray * -1.);
-  const double longer = 1. + (Length(particle.velocity) * particle.stretch / particle.size[0]);
+  const double longer = 1. + (Length(particle.velocity) * particle.stretch / particle.scale);
   if (particle.way == UPRIGHT) {
     y = {0., 1., 0.};
     x = Unit(Cross(across, y));
@@ -205,9 +216,7 @@ double Takes(const Particle& particle, const Card& card, const Vector& origin, c
   if (!(std::abs(a) < 1. && std::abs(b) < 1.) || along <= -radius || (end != 0. && along >= end)) return 0.;
   const double far_off = std::hypot(a, b);
   double alpha = 1.;
-  if (particle.oval != 0.f) {
-    alpha = particle.oval * std::cos(a * 1.5707963) * std::cos(b * 1.5707963);
-  } else if (particle.picture == FIRST || particle.picture == SECOND) {
+  if (particle.picture == FIRST || particle.picture == SECOND) {
     const double column = CELL * (a + 1.) * 0.5;
     const double row = CELL * (1. - ((b + 1.) * 0.5));
     alpha = std::lerp(Alpha(particle.picture, particle.cell[0] + column, particle.cell[1] + row), Alpha(particle.picture, particle.next[0] + column, particle.next[1] + row), double{particle.mix});
@@ -301,67 +310,80 @@ class Bench {
  public:
   Bench(const std::string& repository, const std::string& dxc, std::string rtxdi)
       : device_(dxc, D3D12_TEXTURE_ADDRESS_MODE_CLAMP), probe_(repository + "\\test\\tw_smoke_rays\\probe.hlsl"), rtxdi_(std::move(rtxdi)) {
-    // Attila's two streamed buffers and its emitters' tables.
+    sun_ = device_.Texture(2, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const std::array<std::array<float, 4>, 2> sun = {{{static_cast<float>(to_sun[0]), static_cast<float>(to_sun[1]), static_cast<float>(to_sun[2]), 1.f}, {}}};
+    device_.WriteTexture(sun_.Get(), sun.data(), 16);
+    // The hit textures' table: the two pictures at their ids, everything else not there yet.
+    std::array<std::array<uint32_t, 4>, 32> table = {};
+    for (uint32_t which = 0; which < 2; ++which) table[FIRST_PICTURE + SLICES[which]] = {which, 0u, 1u, TEXELS | (TEXELS << 16)};
+    table_ = Filled(table.data(), sizeof(table));
+    device_.Finish();
+  }
+
+  // The scene of the next traces: Attila's two streamed buffers, its emitters' tables, the pictures.
+  void Show(const Scene& scene) {
+    cards_shown_ = static_cast<uint32_t>(scene.particles.size());
+    torch_ = scene.torch;
     std::vector<std::array<float, 4>> stream;
     std::vector<std::array<float, 4>> cards;
-    for (const Particle& particle : particles) {
+    for (const Particle& particle : scene.particles) {
       const auto single = [](double value) { return static_cast<float>(value); };
       stream.push_back({single(particle.place[0]), single(particle.place[1]), single(particle.place[2]), 0.5f});
       stream.push_back({1.f, 1.f, 1.f, particle.opacity});
-      stream.push_back({particle.size[0], particle.size[1], particle.size[0], static_cast<float>(particle.Emitter())});
+      stream.push_back({particle.size[0], particle.size[1], particle.scale, static_cast<float>(particle.Emitter())});
       cards.push_back({particle.cell[0], particle.cell[1], CELL, CELL});
       cards.push_back({particle.turn[0], particle.turn[1], particle.next[0], particle.next[1]});
       cards.push_back({particle.mix, single(particle.velocity[0]), single(particle.velocity[1]), single(particle.velocity[2])});
       auto& behaviour = behaviours_[particle.Emitter()];
       constexpr std::array<uint32_t, WAYS> BITS = {256, 256, 256, 512, 512};
       constexpr std::array<float, WAYS> MODES = {0.f, 1.f, 2.f, 2.f, 3.f};
-      behaviour = {BITS[particle.way] | (particle.picture == NONE ? 0u : 0x20000u), SLICES[particle.picture], 0u, 0u};
+      behaviour = {BITS[particle.way] | 0x200000u | (particle.picture == NONE ? 0u : 0x20000u), SLICES[particle.picture], 0u, 0u};
+      legacy_[particle.Emitter()] = {0.f, 0.f, particle.own_light, 0.4f};
       translation_[particle.Emitter()] = {PIVOTS[particle.pivot][0], PIVOTS[particle.pivot][1], MODES[particle.way], particle.stretch};
     }
     stream_ = Filled(stream.data(), stream.size() * 16);
     cards_ = Filled(cards.data(), cards.size() * 16);
-    sun_ = device_.Texture(2, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    const std::array<std::array<float, 4>, 2> sun = {{{static_cast<float>(to_sun[0]), static_cast<float>(to_sun[1]), static_cast<float>(to_sun[2]), 1.f}, {}}};
-    device_.WriteTexture(sun_.Get(), sun.data(), 16);
     for (uint32_t which = 0; which < 2; ++which) {
       pictures_[which] = device_.Texture(TEXELS, TEXELS, DXGI_FORMAT_R32G32B32A32_FLOAT);
       device_.WriteTexture(pictures_[which].Get(), pictures[which].data(), 16);
     }
-    // The hit textures' table: the two pictures at their ids, everything else not there yet.
-    std::array<std::array<uint32_t, 4>, 32> table = {};
-    for (uint32_t which = 0; which < 2; ++which) table[FIRST_PICTURE + SLICES[which]] = {which, 0u, 1u, TEXELS | (TEXELS << 16)};
-    table_ = Filled(table.data(), sizeof(table));
     std::vector<std::array<float, 4>> origins;
-    for (const Vector& origin : ray_origins) origins.push_back({static_cast<float>(origin[0]), static_cast<float>(origin[1]), static_cast<float>(origin[2]), 0.f});
+    for (const Vector& origin : scene.origins) {
+      const size_t fire = origins.size() * scene.fires / scene.origins.size();
+      origins.push_back({static_cast<float>(origin[0]), static_cast<float>(origin[1]), static_cast<float>(origin[2]), static_cast<float>(fire)});
+    }
     origins_ = Filled(origins.data(), origins.size() * 16);
     device_.Finish();
   }
 
   Lights Trace(const Run& run) {
+    const uint32_t room = cards_shown_ + 1;  // one empty quad more, which the planted record reads
     Lights lights;
     // The quads, as the add-on writes them.
     gpu::Pass make = Compile("main", {"-D", "PROBE_MAKE"}, run.make);
     constexpr uint32_t WIDTH = 1024;
-    const auto vertices = device_.Texture(WIDTH, 4, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const auto vertices = device_.Texture(WIDTH, ((room * 6) + WIDTH - 1) / WIDTH, DXGI_FORMAT_R32G32B32A32_FLOAT);
     const auto taken = device_.Buffer(4);
     const uint32_t zero = 0;
     device_.Write(taken.Get(), &zero, 4);
     device_.Finish();
-    device_.Bind(&make, {{"particles", {stream_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, CARDS * 3}},
-                         {"cards", {cards_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, CARDS * 3}},
+    device_.Bind(&make, {{"particles", {stream_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, cards_shown_ * 3}},
+                         {"cards", {cards_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, cards_shown_ * 3}},
                          {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
                          {"vertices", {vertices.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
                          {"quads_taken", {taken.Get(), DXGI_FORMAT_R32_UINT, 1}}});
     // A constant buffer of one array is found by its own name.
     std::memcpy(make.constants.at("cb_vfx_emitter_constants_common").data(), behaviours_.data(), sizeof(behaviours_));
     std::memcpy(make.constants.at("cb_vfx_gs_translation").data(), translation_.data(), sizeof(translation_));
-    const std::array<uint32_t, 6> settings = {0u, CARDS, WIDTH, ROOM, std::bit_cast<uint32_t>(LEAST), run.picture};
+    std::memcpy(make.constants.at("cb_vfx_ps_legacy").data(), legacy_.data(), sizeof(legacy_));
+    std::memcpy(make.constants.at("cb_vfx_ps_lighting").data(), lighting_.data(), sizeof(lighting_));
+    const std::array<uint32_t, 6> settings = {0u, cards_shown_, WIDTH, room, std::bit_cast<uint32_t>(LEAST), run.picture};
     std::memcpy(make.constants.at("rt_smoke").data(), settings.data(), sizeof(settings));
-    device_.Dispatch(&make, (CARDS + 63) / 64, 1, 1);
+    device_.Dispatch(&make, (cards_shown_ + 63) / 64, 1, 1);
     device_.Finish();
     lights.quads = device_.Read<uint32_t>(taken.Get(), 1)[0];
     lights.corners = device_.ReadTexture<std::array<float, 4>>(vertices.Get());
-    lights.corners.resize(size_t{ROOM} * 6, {NAN, NAN, NAN, 0.f});
+    lights.corners.resize(size_t{room} * 6, {NAN, NAN, NAN, 0.f});
     for (size_t corner = size_t{lights.quads} * 6; corner < lights.corners.size(); ++corner) lights.corners[corner] = {NAN, NAN, NAN, 0.f};
 
     // The helper's pools: places with the triangles, the words in the UVs' pool, both behind room for another record's.
@@ -402,23 +424,23 @@ class Bench {
 
     // The boxes.
     gpu::Pass boxes = Compile("main", {"-D", "PROBE_BOXES"}, run.boxes);
-    const auto box_buffer = device_.Buffer(size_t{ROOM} * 24);
+    const auto box_buffer = device_.Buffer(size_t{room} * 24);
     gpu::Views box_views = pools;
-    box_views["boxes_written"] = {box_buffer.Get(), DXGI_FORMAT_R32_TYPELESS, ROOM * 6};
+    box_views["boxes_written"] = {box_buffer.Get(), DXGI_FORMAT_R32_TYPELESS, room * 6};
     device_.Bind(&boxes, box_views);
-    const std::array<uint32_t, 2> dispatch = {SMOKE_RECORD, ROOM};
+    const std::array<uint32_t, 2> dispatch = {SMOKE_RECORD, room};
     std::memcpy(boxes.constants.at("Dispatch").data(), dispatch.data(), sizeof(dispatch));
-    device_.Dispatch(&boxes, (ROOM + 63) / 64, 1, 1);
+    device_.Dispatch(&boxes, (room + 63) / 64, 1, 1);
     device_.Finish();
 
     // The smoke's own scene: its triangles and its boxes, one record.
     const D3D12_RAYTRACING_GEOMETRY_DESC triangles = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
-        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = ROOM * 6,
+        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = room * 6,
                       .VertexBuffer = {.StartAddress = place_buffer->GetGPUVirtualAddress() + (uint64_t{BEFORE} * 12), .StrideInBytes = 12}}};
     const D3D12_RAYTRACING_GEOMETRY_DESC aabbs = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS, .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION,
-        .AABBs = {.AABBCount = ROOM, .AABBs = {.StartAddress = box_buffer->GetGPUVirtualAddress(), .StrideInBytes = 24}}};
+        .AABBs = {.AABBCount = room, .AABBs = {.StartAddress = box_buffer->GetGPUVirtualAddress(), .StrideInBytes = 24}}};
     std::vector<ComPtr<ID3D12Resource>> kept;
     const auto build = [&](const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs) {
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
@@ -457,16 +479,16 @@ class Bench {
     std::vector<std::string> flags = {"-D", "PATH_DI", "-D", "PATH_REGIR", "-I", rtxdi_};
     for (const std::string& define : run.defines) flags.insert(flags.end(), {"-D", define});
     const auto left = device_.Buffer(size_t{GRID} * GRID * 4);
-    const auto read = device_.Buffer(size_t{CARDS} * sizeof(Words));
+    const auto read = device_.Buffer(size_t{cards_shown_} * sizeof(Words));
     pools["light_left"] = {left.Get(), DXGI_FORMAT_UNKNOWN, GRID * GRID, 4};
-    pools["words_read"] = {read.Get(), DXGI_FORMAT_UNKNOWN, CARDS, sizeof(Words)};
+    pools["words_read"] = {read.Get(), DXGI_FORMAT_UNKNOWN, cards_shown_, sizeof(Words)};
     gpu::Pass words_pass = Compile("Words", flags, changes);
     device_.Bind(&words_pass, pools);
-    gpu::Device::Set(&words_pass, "Probe", "probe_quads", CARDS);
+    gpu::Device::Set(&words_pass, "Probe", "probe_quads", cards_shown_);
     gpu::Device::Set(&words_pass, "Probe", "probe_first", BEFORE);
-    device_.Dispatch(&words_pass, (CARDS + 63) / 64, 1, 1);
+    device_.Dispatch(&words_pass, (cards_shown_ + 63) / 64, 1, 1);
     device_.Finish();
-    lights.words = device_.Read<Words>(read.Get(), CARDS);
+    lights.words = device_.Read<Words>(read.Get(), cards_shown_);
     gpu::Pass rays = Compile("Rays", flags, changes);
     device_.Bind(&rays, pools, scene);
     const auto ask = [&](uint32_t mode, const Vector& place, uint32_t di_flags) {
@@ -480,37 +502,33 @@ class Bench {
       return device_.Read<float>(left.Get(), size_t{GRID} * GRID);
     };
     lights.sun = ask(0, to_sun, 0);
-    lights.torch = ask(1, torch, 0);
-    lights.chance = ask(2, torch, DI_SMOKE);
-    lights.off = ask(2, torch, 0);
+    lights.torch = ask(1, torch_, 0);
+    lights.chance = ask(2, torch_, DI_SMOKE);
+    lights.off = ask(2, torch_, 0);
     return lights;
   }
 
-  std::vector<Particle> particles = MakeParticles();
   Vector to_sun = Unit({0.48, 0.6, 0.64});
-  Vector torch = {1., 10.5, 0.5};
-  // The ground, every fourth row 4 m up: rays that start inside the smoke.
-  std::vector<Vector> ray_origins = [] {
-    std::vector<Vector> origins;
-    for (uint32_t y = 0; y < GRID; ++y) {
-      for (uint32_t x = 0; x < GRID; ++x) origins.push_back({-11.03 + (0.3 * x), (y % 4 == 3) ? 4. : 0., -11.07 + (0.3 * y)});
-    }
-    return origins;
-  }();
 
  private:
   ComPtr<ID3D12Resource> Filled(const void* data, size_t size) {
     const auto buffer = device_.Buffer(size);
     device_.Write(buffer.Get(), data, size);
+    device_.Finish();  // a list's upload memory holds one of them
     return buffer;
   }
 
   gpu::Pass Compile(const std::string& entry, const std::vector<std::string>& flags, std::span<const Planted> changes) {
+    std::string key = entry;
+    for (const std::string& flag : flags) key += "|" + flag;
+    for (const Planted& change : changes) key += "|" + change.file + "|" + change.from + "|" + change.to;
+    if (const auto made = passes_.find(key); made != passes_.end()) return made->second;
     Includes includes(changes);
     gpu::Pass pass = device_.Compile(probe_, entry, flags, &includes);
     for (size_t index = 0; index < changes.size(); ++index) {
       if (!includes.Applied(index)) gpu::Fail(entry + " never read " + changes[index].file);
     }
+    passes_.emplace(key, pass);
     return pass;
   }
 
@@ -519,6 +537,15 @@ class Bench {
   std::string rtxdi_;
   std::array<std::array<uint32_t, 4>, 512> behaviours_ = {};
   std::array<std::array<float, 4>, 512> translation_ = {};
+  std::array<std::array<float, 4>, 512> legacy_ = {};
+  std::array<std::array<float, 4>, 512> lighting_ = [] {
+    std::array<std::array<float, 4>, 512> table = {};
+    table.fill({0.6f, 1.f, 0.1f, 0.5f});  // as most of the game's: smoke's and flames' alike
+    return table;
+  }();
+  std::map<std::string, gpu::Pass> passes_;
+  uint32_t cards_shown_ = 0;
+  Vector torch_ = {};
   ComPtr<ID3D12Resource> stream_;
   ComPtr<ID3D12Resource> cards_;
   ComPtr<ID3D12Resource> sun_;
@@ -541,7 +568,7 @@ double Worst(const std::vector<float>& have, const std::vector<double>& want) {
 }
 
 // Every card's words against the particle whose quad it is (found by its middle).
-bool JudgeWords(const Bench& bench, const Lights& lights, uint32_t picture) {
+bool JudgeWords(const Bench& bench, const Scene& scene, const Lights& lights, uint32_t picture) {
   int wrong = 0;
   std::vector<bool> found(CARDS);
   for (uint32_t quad = 0; quad < std::min(lights.quads, CARDS); ++quad) {
@@ -550,14 +577,14 @@ bool JudgeWords(const Bench& bench, const Lights& lights, uint32_t picture) {
     uint32_t nearest = 0;
     double off = 1e30;
     for (uint32_t index = 0; index < CARDS; ++index) {
-      const Card card = Build(bench.particles[index], bench.to_sun, nullptr);
+      const Card card = Build(scene.particles[index], bench.to_sun, nullptr);
       const double away = Length(middle - (card.middle + (bench.to_sun * Radius(card))));
       if (away < off) {
         off = away;
         nearest = index;
       }
     }
-    const Particle& particle = bench.particles[nearest];
+    const Particle& particle = scene.particles[nearest];
     const Card card = Build(particle, bench.to_sun, nullptr);
     const Vector place = card.middle + (bench.to_sun * Radius(card));
     const std::array<Vector, 6> want = {place - card.side - card.up, place + card.side - card.up, place + card.side + card.up,
@@ -572,7 +599,7 @@ bool JudgeWords(const Bench& bench, const Lights& lights, uint32_t picture) {
     right = right && std::abs(words.next_mix_opacity[0] - particle.next[0]) <= 1.f / 1024.f && std::abs(words.next_mix_opacity[1] - particle.next[1]) <= 1.f / 1024.f
             && std::abs(words.next_mix_opacity[2] - particle.mix) <= 1.f / 31.f && std::abs(words.next_mix_opacity[3] - Opacity(particle)) <= 0.002
             && std::abs((words.radius_pivot[0] / Radius(card)) - 1.) <= 0.002 && std::abs(words.radius_pivot[1] - PIVOTS[particle.pivot][0]) < 1e-4f
-            && std::abs(words.radius_pivot[2] - PIVOTS[particle.pivot][1]) < 1e-4f && words.picture_kind[0] == id && words.picture_kind[1] == KINDS[particle.way];
+            && std::abs(words.radius_pivot[2] - PIVOTS[particle.pivot][1]) < 1e-4f && std::abs(words.radius_pivot[3] - particle.own_light) < 1e-3f && words.picture_kind[0] == id && words.picture_kind[1] == KINDS[particle.way];
     wrong += right ? 0 : 1;
   }
   std::printf("  words: %u quads of %u, %d wrong\n", lights.quads, CARDS, wrong);
@@ -585,16 +612,16 @@ struct Truth {
   std::vector<double> game;  // the torch's with the game's own turn for cards with an axis
 };
 
-Truth Loop(const Bench& bench) {
+Truth Loop(const Bench& bench, const Scene& scene) {
   Truth truth;
-  for (const Vector& origin : bench.ray_origins) {
-    const Vector to_torch = bench.torch - origin;
+  for (const Vector& origin : scene.origins) {
+    const Vector to_torch = scene.torch - origin;
     const double end = Length(to_torch) - 0.02;  // rt_scene.hlsli VisibilityReach at SHADE_RAY_OFFSET
     const Vector direction = Unit(to_torch);
     std::array<double, 3> left = {1., 1., 1.};
-    for (const Particle& particle : bench.particles) {
+    for (const Particle& particle : scene.particles) {
       left[0] *= 1. - Takes(particle, Build(particle, bench.to_sun, nullptr), origin, bench.to_sun, 0.);
-      const Vector toward = Unit(bench.torch - particle.place);
+      const Vector toward = Unit(scene.torch - particle.place);
       left[1] *= 1. - Takes(particle, Build(particle, toward, &direction), origin, direction, end);
       left[2] *= 1. - Takes(particle, Build(particle, toward, nullptr), origin, direction, end);
     }
@@ -605,75 +632,92 @@ Truth Loop(const Bench& bench) {
   return truth;
 }
 
-// A torch and nothing but its own fire's cards, 64 ways to it, up to 45 degrees from below and 20 from above, at 48 moments: the light
-// left 2, 5 and 10 m away. The fires: flames that rise ever faster (a street torch's, 0.15 of the size; a big fire's), and the big
-// one's smoke. An oval's middle: the game's pictures' mean opacity (flame 0.042, smoke 0.103) by the oval's own mean, 4 / pi^2.
-void Fires() {
-  struct Fire {
-    const char* name;
-    float scale;
-    double light;  // metres over the fire's foot
-    uint32_t smoke;
-  };
-  constexpr std::array<Fire, 3> FIRES = {{{"a street torch's flame", 0.15f, 0.78, 0}, {"a big fire's flames", 1.f, 2., 0}, {"a big fire's flames and smoke", 1.f, 2., 95}}};
+// The game's big fire (enviro_vfx_fire_smoke_heavy_loop at scale 1: sizes, numbers and curves of its effect file) at 256 moments, each 100 m
+// from the next, its own light 2 m up; 16 rays to each light, from 45 degrees below it to 20 above, `metres` long. `smoke`: with its
+// smoke, else its flames alone.
+constexpr uint32_t FIRES = 256;
+Scene BigFires(double metres, bool smoke) {
   constexpr uint32_t FLAMES = 57;  // 27.5 a second for 2.1 seconds
-  constexpr uint32_t MOMENTS = 48;
-  constexpr uint32_t DIRECTIONS = 64;
-  constexpr float OVAL_MEAN = 0.405285f;
+  constexpr uint32_t SMOKES = 95;  // 10 a second for 9.5 seconds
   std::mt19937 rng(28251);
   const auto range = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(rng); };
-  for (const Fire& fire : FIRES) {
-    const Vector light = {0., fire.light, 0.};
-    std::string line;
-    for (const double metres : {2., 5., 10.}) {
-      double sum = 0.;
-      double darkest = 0.;
-      for (uint32_t moment = 0; moment < MOMENTS; ++moment) {
-        std::vector<Particle> cards(FLAMES + fire.smoke);
-        for (uint32_t index = 0; index < cards.size(); ++index) {
-          Particle& card = cards[index];
-          const bool flame = index < FLAMES;
-          const float share = range(0.f, 1.f);  // of its life
-          const float age = share * (flame ? range(1.7f, 2.5f) : range(8.f, 11.f));
-          const float faster = flame ? range(1.f, 2.f) : 0.f;
-          const float speed = flame ? 0.1f + (faster * age) : range(3.f, 4.f);
-          const float around = range(0.f, 6.2831f);
-          const float ring = flame ? range(0.2f, 1.2f) : range(0.1f, 0.5f);
-          const float risen = flame ? (0.1f * age) + (faster * age * age * 0.5f) + range(-0.1f, 0.15f) : speed * age;
-          const float size = fire.scale * (flame ? std::lerp(1.3f, 1.8f, share) * range(0.6f, 1.4f) : std::lerp(4.f, 12.f, share) * range(0.8f, 1.2f));
-          const float turned = flame ? 0.f : range(0.f, 6.2831f);
-          card.way = flame ? ALONG : FACING;
-          card.picture = NONE;
-          card.pivot = flame ? 1 : 0;
-          card.place = Vector{ring * std::cos(around), risen, ring * std::sin(around)} * fire.scale;
-          card.velocity = {0., speed * fire.scale, 0.};
-          card.size = {size, size};
-          card.turn = {std::cos(turned), std::sin(turned)};
-          card.stretch = 2.5f * size / fire.scale;  // Build divides by the size, the game by the fire's scale
-          card.oval = (flame ? 0.042f : 0.103f) / OVAL_MEAN;
-          if (flame) {
-            card.opacity = range(0.8f, 1.2f) * std::min(share / 0.3f, (1.f - share) / 0.7f);
-          } else {
-            card.opacity = range(0.63f, 0.77f) * std::min({share / 0.15f, 1.f, (1.f - share) / 0.64f});
-          }
-        }
-        double lowest = 1.;
-        for (uint32_t way = 0; way < DIRECTIONS; ++way) {
-          const double around = range(0.f, 6.2831f);
-          const double up = range(-0.3491f, 0.7854f);
-          const Vector direction = {std::cos(up) * std::cos(around), std::sin(up), std::cos(up) * std::sin(around)};  // toward the light
-          const Vector origin = light - (direction * metres);
-          double left = 1.;
-          for (const Particle& card : cards) left *= 1. - Takes(card, Build(card, Unit(light - card.place), &direction), origin, direction, metres - 0.02);
-          sum += left;
-          lowest = std::min(lowest, left);
-        }
-        darkest += lowest;
-      }
-      line += std::format("  {:.0f} m {:.2f} (its darkest way {:.2f})", metres, sum / (MOMENTS * DIRECTIONS), darkest / MOMENTS);
+  Scene scene = {.torch = {0., 2., 0.}, .fires = FIRES};
+  for (uint32_t fire = 0; fire < FIRES; ++fire) {
+    const Vector foot = FirePlace(fire);
+    for (uint32_t index = 0; index < FLAMES + (smoke ? SMOKES : 0u); ++index) {
+      const bool flame = index < FLAMES;
+      const float share = range(0.f, 1.f);  // of its life
+      const float age = share * (flame ? range(1.7f, 2.5f) : range(8.f, 11.f));
+      const float faster = flame ? range(1.f, 2.f) : 0.f;
+      const float speed = flame ? 0.1f + (faster * age) : range(3.f, 4.f);
+      const float around = range(0.f, 6.2831f);
+      const float ring = flame ? range(0.2f, 1.2f) : range(0.1f, 0.5f);
+      const float risen = flame ? (0.1f * age) + (faster * age * age * 0.5f) + range(-0.1f, 0.15f) : speed * age;
+      const float size = flame ? std::lerp(1.3f, 1.8f, share) * range(0.6f, 1.4f) : std::lerp(4.f, 12.f, share) * range(0.8f, 1.2f);
+      const float turned = flame ? 0.f : range(0.f, 6.2831f);
+      const float opacity = flame ? range(0.8f, 1.2f) * std::min(share / 0.3f, (1.f - share) / 0.7f)
+                                  : range(0.63f, 0.77f) * std::min({share / 0.15f, 1.f, (1.f - share) / 0.64f});
+      scene.particles.push_back({
+          .place = foot + Vector{ring * std::cos(around), risen, ring * std::sin(around)},
+          .velocity = {0., speed, 0.},
+          .way = flame ? ALONG : FACING,
+          .picture = flame ? FIRST : SECOND,
+          .pivot = flame ? 1u : 0u,
+          .size = {size, size},
+          .turn = {std::cos(turned), std::sin(turned)},
+          .opacity = opacity,
+          .stretch = 2.5f,
+          .scale = 1.f,
+          .own_light = flame ? 40.f : 0.5f,
+      });
     }
-    std::printf("  told: %s leave of their own light at%s\n", fire.name, line.c_str());
+    for (uint32_t way = 0; way < GRID * GRID / FIRES; ++way) {
+      const double around = range(0.f, 6.2831f);
+      const double up = range(-0.3491f, 0.7854f);
+      const Vector direction = {std::cos(up) * std::cos(around), std::sin(up), std::cos(up) * std::sin(around)};  // toward the light
+      scene.origins.push_back(foot + scene.torch - (direction * metres));
+    }
   }
+  return scene;
+}
+
+// The game's flame and smoke as eight rings from a cell's middle to its rim: the mean over the 64 cells of fire_single_6_pm and
+// smoke_dense_a_anim, every cell the same.
+std::array<std::vector<std::array<float, 4>>, 2> FirePictures() {
+  constexpr std::array<std::array<double, 8>, 2> RINGS = {{{0.106, 0.106, 0.099, 0.086, 0.069, 0.055, 0.037, 0.009}, {0.963, 0.863, 0.516, 0.196, 0.065, 0.019, 0.004, 0.}}};
+  std::array<std::vector<std::array<float, 4>>, 2> made;
+  constexpr uint32_t SIDE = TEXELS / 4;
+  for (uint32_t which = 0; which < 2; ++which) {
+    for (uint32_t texel = 0; texel < TEXELS * TEXELS; ++texel) {
+      const double u = (((texel % SIDE) + 0.5) * 2. / SIDE) - 1.;
+      const double v = ((((texel / TEXELS) % SIDE) + 0.5) * 2. / SIDE) - 1.;
+      const double off = std::hypot(u, v);
+      const double at = std::clamp((off * 8.) - 0.5, 0., 7.);
+      const auto ring = static_cast<size_t>(std::min(at, 6.));
+      const double alpha = (off < 1.) ? std::lerp(RINGS[which][ring], RINGS[which][ring + 1], at - static_cast<double>(ring)) : 0.;
+      made[which].push_back({0.5f, 0.5f, 0.5f, static_cast<float>(alpha)});
+    }
+  }
+  return made;
+}
+
+// The torches' light by the loop over each fire's own cards; the flames are not in it.
+std::vector<double> FireLoop(const Scene& scene) {
+  std::vector<double> light;
+  const size_t cards = scene.particles.size() / FIRES;
+  for (size_t ray = 0; ray < scene.origins.size(); ++ray) {
+    const size_t fire = ray * FIRES / scene.origins.size();
+    const Vector torch = scene.torch + FirePlace(static_cast<uint32_t>(fire));
+    const Vector to_torch = torch - scene.origins[ray];
+    const Vector direction = Unit(to_torch);
+    double left = 1.;
+    for (const Particle& card : std::span(scene.particles).subspan(fire * cards, cards)) {
+      if (card.picture == FIRST) continue;
+      left *= 1. - Takes(card, Build(card, Unit(torch - card.place), &direction), scene.origins[ray], direction, Length(to_torch) - 0.02);
+    }
+    light.push_back(left > DARK ? left : 0.);
+  }
+  return light;
 }
 
 double Mean(const auto& values) {
@@ -682,9 +726,9 @@ double Mean(const auto& values) {
   return sum / static_cast<double>(values.size());
 }
 
-Verdict Judge(const Bench& bench, const Lights& lights, const Truth& truth, uint32_t picture) {
+Verdict Judge(const Bench& bench, const Scene& scene, const Lights& lights, const Truth& truth, uint32_t picture) {
   Verdict verdict;
-  verdict.words = JudgeWords(bench, lights, picture);
+  verdict.words = JudgeWords(bench, scene, lights, picture);
   const double sun = Worst(lights.sun, truth.sun);
   const double torch = Worst(lights.torch, truth.torch);
   const double chance = Worst(lights.chance, std::vector<double>(lights.torch.begin(), lights.torch.end()));
@@ -707,25 +751,30 @@ int main(int argc, char** argv) {
   const std::string repository = argv[1];
   pictures = MakePictures();
   Bench bench(repository, argv[2], argv[3]);
-  const Truth truth = Loop(bench);
+  Scene cards = {.particles = MakeParticles(), .torch = {1., 10.5, 0.5}};
+  // The ground, every fourth row 4 m up: rays that start inside the smoke.
+  for (uint32_t y = 0; y < GRID; ++y) {
+    for (uint32_t x = 0; x < GRID; ++x) cards.origins.push_back({-11.03 + (0.3 * x), (y % 4 == 3) ? 4. : 0., -11.07 + (0.3 * y)});
+  }
+  bench.Show(cards);
+  const Truth truth = Loop(bench, cards);
   const auto shaded = [](const std::vector<double>& light) { return std::ranges::count_if(light, [](double left) { return left < 0.95 && left > 0.05; }); };
   Check(shaded(truth.sun) > 1000 && shaded(truth.torch) > 1000, std::format("the loop: {} and {} of {} rays through smoke, their mean light {:.3f} and {:.3f}", shaded(truth.sun),
                                                                               shaded(truth.torch), truth.sun.size(), Mean(truth.sun), Mean(truth.torch)));
   double turn = 0.;
   for (size_t index = 0; index < truth.torch.size(); ++index) turn += std::abs(truth.torch[index] - truth.game[index]) / static_cast<double>(truth.torch.size());
   std::printf("  told: a card with an axis turned across the ray (RTX Remix), not toward its own place (the game): %.4f of the light on average\n", turn);
-  Fires();
 
-  const Verdict shipped = Judge(bench, bench.Trace({}), truth, FIRST_PICTURE);
+  const Verdict shipped = Judge(bench, cards, bench.Trace({}), truth, FIRST_PICTURE);
   Check(shipped.words, "the words: every card's own");
   Check(shipped.sun, "the sun's rays: the loop's light");
   Check(shipped.torch, "a torch's rays: the loop's light");
   Check(shipped.chance, "a torch's rays by chance: the same light on average, 1 without DI_SMOKE");
-  Check(JudgeWords(bench, bench.Trace({.picture = 0}), 0), "no picture at hand: id 0, and SMOKE_WHOLE where the game draws none");
+  Check(JudgeWords(bench, cards, bench.Trace({.picture = 0}), 0), "no picture at hand: id 0, and SMOKE_WHOLE where the game draws none");
 
   const auto caught = [&](const char* what, const Run& run, bool Verdict::*by) {
     std::printf("planted: %s\n", what);
-    Check(!(Judge(bench, bench.Trace(run), truth, FIRST_PICTURE).*by), std::format("CAUGHT {}", what));
+    Check(!(Judge(bench, cards, bench.Trace(run), truth, FIRST_PICTURE).*by), std::format("CAUGHT {}", what));
   };
   caught("a mirrored card", {.make = {{"smoke_card.hlsli", "const float3 height = (y * turn.x - x * turn.y) * size.y;", "const float3 height = -(y * turn.x - x * turn.y) * size.y;"}}}, &Verdict::sun);
   caught("the two triangles' places swapped",
@@ -739,6 +788,38 @@ int main(int argc, char** argv) {
   caught("another record's words", {.record = SMOKE_RECORD - 1}, &Verdict::torch);
   caught("cards that do not turn to the torch", {.rays = {{"rt_smoke_rays.hlsli", "if (smoke.kind == 0u) {", "if (false) {"}}}, &Verdict::torch);
   caught("no switch", {.rays = {{"rt_di_shade.hlsl", "(di_flags & DI_SMOKE) == 0u || !(ray_length", "!(ray_length"}}}, &Verdict::chance);
+
+  // A big fire's own light: past its flames, dimmed by its smoke alone.
+  pictures = FirePictures();
+  const auto keeps = [&](const Run& run, const Scene& scene) {
+    const Lights lights = bench.Trace(run);
+    const double mean = Mean(lights.torch);
+    const double worst = Worst(lights.torch, FireLoop(scene));
+    std::printf("  its light left: %.3f, by chance %.3f, the worst ray %.5f from the loop's\n", mean, Mean(lights.chance), worst);
+    return mean >= 0.8 && Mean(lights.chance) >= 0.8 && worst <= DARK + 0.002;
+  };
+  const auto all_left = [](const Lights& lights) {
+    return std::ranges::all_of(lights.torch, [](float left) { return left == 1.f; }) && std::ranges::all_of(lights.chance, [](float left) { return left == 1.f; });
+  };
+  const Scene flames = BigFires(5., false);
+  bench.Show(flames);
+  Check(all_left(bench.Trace({})), "a big fire's flames alone: all of its own light left at 5 m");
+  Check(std::ranges::any_of(bench.Trace({}).sun, [](float left) { return left < 0.9f; }), "the sun's rays still meet them");
+  for (const double metres : {2., 10., 5.}) {
+    const Scene fire = BigFires(metres, true);
+    bench.Show(fire);
+    Check(keeps({}, fire), std::format("a big fire with its smoke: at least 0.8 of its own light left at {:.0f} m", metres));
+  }
+  // The last scene shown.
+  const Scene fire = BigFires(5., true);
+  const std::string shipped_line = "if (smoke.own_light > SMOKE_FLAME) continue;";
+  const auto fire_caught = [&](const char* what, const std::string& to) {
+    std::printf("planted: %s\n", what);
+    Check(!keeps({.rays = {{"rt_smoke_rays.hlsli", shipped_line, to}}}, fire), std::format("CAUGHT {}", what));
+  };
+  fire_caught("flames in the torches' rays", "");
+  fire_caught("a card's other light asked (the same for smoke and flames)", "if (smoke.glow > SMOKE_FLAME) continue;");
+  fire_caught("the smoke left out with the flames", "if (smoke.own_light > 0.f) continue;");
 
   // The host's lines.
   const auto once = [&](const std::string& file, const std::string& line) {
