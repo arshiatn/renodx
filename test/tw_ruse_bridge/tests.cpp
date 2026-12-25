@@ -11,10 +11,10 @@
 // 3. 10-bit round trip: every code of the resolved scene (A2R10G10B10 and A2B10G10R10, those that render) through
 //    prepare (pow(code x HDRParam, 2.2) in RGBA16F, relative 2e-3) and writeback (output = colour) back exactly, HDRParam
 //    1 / 2 / 4.
-// 4. Motion: prepare's camera motion from that depth (the inverse view-projection and a previous one with the camera
+// 4. Motion: prepare's camera motion from that depth (the drawn rows and a previous view-projection with the camera
 //    moved, composed into c0-c3 by the add-on's ClipToPreviousClip) against the CPU's reprojection of the same depth
-//    through both matrices in doubles (worst 0.05 px, or 0.3%); with the game's velocity
-//    (s2 .yz, c9.w 1): an object's patch takes its own, the rest the camera's.
+//    through both matrices in doubles (worst 0.02 px and one step of the half it is stored as). motion.cpp has the camera
+//    that stands and the units' own motion.
 // 5. Jitter: OnDraw on a scene draw (its INTZ depth registered as ReShade's init_resource_view reports it: the bound
 //    level-0 surface, not the texture) writes rows 0 / 1 of c0-c3 + offset x row 3 (read back from the device), the census
 //    VS drawn with them moves clip.xy by offset x clip.w (worst 1% of the offset: 256 x 144's offset in parts of the frame,
@@ -106,18 +106,33 @@
 //    recorded as the replay records them and traced each frame with object shadows, rt_core's profile on (ray_tracing.hpp's
 //    steps time with it); 60 frames after 40 to settle (the still ones kept after 16). Printed, every frame traced checked.
 //    No game GPU work here: the D3D9 wait is the harness's own pre-pass, the rest the add-on's and the helper's.
+// 12d. The ground's traced bounce into s14 (ShadeGround with Ground Light Bounce at Ray-Traced, then Path-Traced; bounce_sum.cpp
+//    runs the texel pass alone), on 99% of the open ground, in the first frame with a bounce and at the end: Ray-Traced (the
+//    control, 200 frames) x 1 and the bounce's own light; Path-Traced x 0 and the bounce's light with the game's ambient as light
+//    beside it until rt_core takes that out (its PATH_AMBIENT_FRAMES of paths), the bounce's alone from then on. Then the light
+//    itself, against the ambient x the sky seen (light_holds): on the open ground, before a wall the last picture holds no light of (the
+//    paths light it themselves), and before it while the last picture is nearly black.
+//    Faults (run.ps1 -Fault): replaced (the add-on never tells its pass so; the last light alone fails), sky (no ambient cube: no sky),
+//    twice (the helper not told that the picture holds the sky: the wall's foot alone fails), basic (rt_core's own Balanced ReSTIR
+//    Light in place of Ray Traced: the asked flags and the helper's own line fail).
+// 12e. A sprite under the paths with the real helper: the atlas's second layer and one card of it before the ground. Once the
+//    paths have the ambient's place, on 99% of the card's pixels: its s14 texel x 0, the helper's albedo and normal guides its own.
+//    Fault (run.ps1 -Fault bare): the atlas without its second layer; the guides alone fail.
 // 13. Time Each Pass (bridge.hpp, no helper): a requested frame stamped at its start, the camera pass, the bloom, the
 //    final post and its present, the bounds it didn't reach (the trace point, the anti-aliasing) -1, in order, answered
 //    a few presents on, nothing stamped after.
 #include "test/tw_ruse_bridge/scene.hpp"
 #include "test/tw_ruse_bridge/vbao_reference.hpp"
 
+#include <numbers>
+#include <optional>
+
 int main(int argc, char** argv) {
   // Unbuffered: a crash keeps every line printed before it (run.ps1 pipes the output: fully buffered otherwise).
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string census = (argc > 1) ? argv[1] : R"(C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso)";
   const std::string upscaler = (argc > 2) ? argv[2] : "dlss";
-  // Tests 1 to 5 (the set-up H2 needs) and 7 alone: a short run on a shared GPU ticket (run.ps1 -AntiAliasing).
+  // Tests 1 to 5 (the set-up H2 needs), 7 and 12 alone: nothing paced, a short run on a shared GPU ticket (run.ps1 -AntiAliasing).
   const bool anti_aliasing_alone = argc > 3 && std::string(argv[3]) == "aa";
   // The DLSS Preset of 7: K, M or N (NVIDIA's); else the row's default, L.
   const char preset = (argc > 4) ? argv[4][0] : 'L';
@@ -195,16 +210,6 @@ int main(int argc, char** argv) {
   DrawGround(host, ground_draw, flat_ps.Get(), ground, &VIEW_PROJECTION, VIEW_PROJECTION);
   host->SetDepthStencilSurface(nullptr);
 
-  const ComPtr<IDirect3DTexture9> velocity = MakeTarget(host, D3DFMT_A8R8G8B8);
-  {
-    // The far plane's value everywhere (still: 128 = 0.502), an object's own velocity (+40, -24 codes) in a patch.
-    std::vector<uint32_t> pixels(static_cast<size_t>(WIDTH) * HEIGHT, 0xFF808080u);
-    for (UINT y = 40 * SCENE_SCALE; y < 60 * SCENE_SCALE; ++y) {
-      for (UINT x = 100 * SCENE_SCALE; x < 140 * SCENE_SCALE; ++x) pixels[(y * WIDTH) + x] = 0xFF00A868u;  // G 168, B 104
-    }
-    Fill(host, velocity.Get(), D3DFMT_A8R8G8B8, pixels);
-  }
-
   // The camera moved 60 units along x and 20 along y since the last frame: the previous view-projection of a translated world.
   const Matrix moved = Multiply(view_projection, {1, 0, 0, 60, 0, 1, 0, 20, 0, 0, 1, 0, 0, 0, 0, 1});
   const std::array<float, 16> previous_float = ToFloat(moved);
@@ -214,6 +219,8 @@ int main(int argc, char** argv) {
   std::ranges::copy(previous_float, camera_registers.begin());
   std::ranges::copy(inverse_float, camera_registers.begin() + 16);
   camera_registers[32] = RENDER_DT;
+  state.scene_rows = VIEW_PROJECTION;
+  state.scene_rows_frame = state.frame;
 
   for (const D3DFORMAT format : {D3DFMT_A2R10G10B10, D3DFMT_A2B10G10R10}) {
     const ComPtr<IDirect3DTexture9> scene = MakeTarget(host, format);
@@ -229,11 +236,10 @@ int main(int argc, char** argv) {
     }
     for (const float hdr_param : {1.f, 2.f, 4.f}) {
       Fill(host, scene.Get(), format, pattern);
-      const bool game_velocity = (hdr_param == 2.f);
       const std::array<float, 44> constants =
-          bridge::PrepareConstants(camera_registers, WIDTH, HEIGHT, hdr_param, game_velocity, {.Width = WIDTH, .Height = HEIGHT});
+          bridge::PrepareConstants(camera_registers, WIDTH, HEIGHT, hdr_param, {.Width = WIDTH, .Height = HEIGHT});
       const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
-      const std::array<IDirect3DBaseTexture9*, 3> sources = {scene.Get(), depth_texture.Get(), velocity.Get()};
+      const std::array<IDirect3DBaseTexture9*, 2> sources = {scene.Get(), depth_texture.Get()};
       host->BeginScene();
       bridge::DrawQuad(host, inputs, state.prepare.Get(), sources, constants);
       host->EndScene();
@@ -278,44 +284,28 @@ int main(int argc, char** argv) {
         CHECK(off_wrong == 0);
       }
 
-      if (format == D3DFMT_A2R10G10B10 && hdr_param <= 2.f) {
+      if (format == D3DFMT_A2R10G10B10 && hdr_param == 1.f) {
         // 4. The motion against the CPU's reprojection of the same depth (pixel centres as the shader's uv).
         const std::vector<uint8_t> depth = ReadProxy(devices, state.depth.proxy.Get(), 4);
         const std::vector<uint8_t> motion = ReadProxy(devices, state.motion.proxy.Get(), 4);
+        const Matrix drawn_inverse = Inverse(view_projection);
         double worst_camera = 0;
-        double worst_object = 0;
-        double worst_camera_pixels = 0;
         for (UINT y = 0; y < HEIGHT; ++y) {
           for (UINT x = 0; x < WIDTH; ++x) {
             const size_t index = (y * WIDTH) + x;
             const double ndc_x = (2.0 * (x + 0.5) / WIDTH) - 1.0;
             const double ndc_y = 1.0 - (2.0 * (y + 0.5) / HEIGHT);
-            const Vector world = Unproject(inverse, ndc_x, ndc_y, Float(depth, index));
-            const Vector last = Transform(previous, world);
-            std::array<double, 2> expected = {-(ndc_x - (last[0] / last[3])) * 0.5 * WIDTH, (ndc_y - (last[1] / last[3])) * 0.5 * HEIGHT};
-            const bool object = game_velocity && x >= 100 * SCENE_SCALE && x < 140 * SCENE_SCALE && y >= 40 * SCENE_SCALE
-                                && y < 60 * SCENE_SCALE;
-            if (object) {
-              const double to_velocity = 0.05 / RENDER_DT;
-              expected = {-((168 / 255.0) - 0.5019608) / to_velocity * 0.5 * WIDTH, ((104 / 255.0) - 0.5019608) / to_velocity * 0.5 * HEIGHT};
-            }
+            const Vector last = Transform(previous, Unproject(drawn_inverse, ndc_x, ndc_y, Float(depth, index)));
+            const std::array<double, 2> expected = {-(ndc_x - (last[0] / last[3])) * 0.5 * WIDTH, (ndc_y - (last[1] / last[3])) * 0.5 * HEIGHT};
             for (int axis = 0; axis < 2; ++axis) {
-              const double error = std::abs(Half(motion, (index * 2) + axis) - expected[axis]);
-              // 0.05 px: the add-on composes clip to last frame's clip in doubles (ClipToPreviousClip), so the shader's
-              // float math never holds a world position (2e6 units here: that round trip was ~0.16 px off at 3840).
-              const double allowed = std::max(0.05, 1e-3 * std::abs(expected[axis]));
-              double& worst = object ? worst_object : worst_camera;
-              worst = std::max(worst, error / allowed);
-              if (!object) {
-                worst_camera_pixels = std::max(worst_camera_pixels, error);
-              }
+              // A half's step at that length: 2^-10 of its power of two.
+              const double step = std::exp2(std::floor(std::log2(std::max(std::abs(expected[axis]), 6.2e-5))) - 10.0);
+              worst_camera = std::max(worst_camera, std::abs(Half(motion, (index * 2) + axis) - expected[axis]) - step);
             }
           }
         }
-        std::printf("motion (game velocity %d): camera worst %.2f of allowed (%.4f px), object %.2f\n",
-                    game_velocity ? 1 : 0, worst_camera, worst_camera_pixels, worst_object);
-        CHECK(worst_camera <= 1.0);
-        CHECK(worst_object <= 1.0);
+        std::printf("motion: camera worst %.4f px beyond a half's step\n", worst_camera);
+        CHECK(worst_camera <= 0.02);
       }
 
       // 1 + 3. Output = colour on D3D11, written back into the scene by D3D9: every code as it was.
@@ -432,11 +422,17 @@ int main(int argc, char** argv) {
                           {POST_DEPTH});
   bridge::OnDraw(&command_list, 0);
   state.depth_stencil = POST_DEPTH;
-  bridge::OnFinalPost(&command_list, true);
+  bridge::OnFinalPost(&command_list, true, state.frame);
   CHECK(!bridge::IsSceneDraw());
   state.depth_stencil = scene_depth_handle;
-  bridge::OnFinalPost(&command_list, true);
+  bridge::OnFinalPost(&command_list, true, state.frame);
   CHECK(state.post_depth == POST_DEPTH && bridge::IsSceneDraw());
+  // Final posts without a camera pass (the game's lowest shader quality): the red line from the 60th on, gone with the next one.
+  CHECK(state.frames_without_camera == 0);
+  for (int post = 0; post < 60; ++post) bridge::OnFinalPost(&command_list, true, state.frame - 1);
+  CHECK(state.frames_without_camera == 60);
+  bridge::OnFinalPost(&command_list, true, state.frame);
+  CHECK(state.frames_without_camera == 0);
   bridge::OnDestroyDepthView(&host_device, {POST_DEPTH});
   CHECK(state.post_depth == 0);
   state.viewport_is_frame_sized = false;
@@ -1816,7 +1812,7 @@ int main(int argc, char** argv) {
     };
     stamp_after(bridge::CAMERA_PASS);
     stamp_after(bridge::BLOOM);
-    bridge::OnFinalPost(&command_list, true);
+    bridge::OnFinalPost(&command_list, true, state.frame);
     int presents = 0;
     while (!state.pass_timing.answered && presents < 200) {
       bridge::WaitHost(host);  // the frame's work submitted, as a present would
@@ -2065,7 +2061,7 @@ int main(int argc, char** argv) {
         host->Clear(0, nullptr, D3DCLEAR_TARGET, D3DCOLOR_COLORVALUE(0.5f, 0.5f, 0.5f, 1.f), 1.f, 0);
         // In the game both run inside its scene (the UI draw's event): StretchRect there.
         host->BeginScene();
-        bridge::OnFinalPost(&command_list, true);
+        bridge::OnFinalPost(&command_list, true, state.frame);
         bridge::KeepHudless(host);
         host->EndScene();
         bridge::OnPresent(host);
@@ -2209,9 +2205,12 @@ int main(int argc, char** argv) {
         ruse::replay::OnMapBuffer(&game_device, {handle}, 0, UINT64_MAX, reshade::api::map_access::write_only, &pointer);
         ruse::replay::OnUnmapBuffer(&game_device, {handle});
       };
-      constexpr std::array<int16_t, 16> QUAD = {0, 0, 0, 1, 32767, 0, 0, 1, 0, 32767, 0, 1, 32767, 32767, 0, 1};
+      constexpr uint64_t WALL_CORNERS = 0xB0F6;  // 12d's wall
       constexpr std::array<uint16_t, 6> QUAD_INDICES = {0, 1, 2, 2, 1, 3};
-      mirror(CORNERS, {reinterpret_cast<const uint8_t*>(QUAD.data()), reinterpret_cast<const uint8_t*>(QUAD.data()) + sizeof(QUAD)});
+      for (const auto& [buffer, quad] : {std::pair{CORNERS, GROUND_QUAD}, std::pair{WALL_CORNERS, WALL_QUAD}}) {
+        const auto* quad_bytes = reinterpret_cast<const uint8_t*>(quad.data());
+        mirror(buffer, {quad_bytes, quad_bytes + sizeof(quad)});
+      }
       mirror(INDICES, {reinterpret_cast<const uint8_t*>(QUAD_INDICES.data()), reinterpret_cast<const uint8_t*>(QUAD_INDICES.data()) + sizeof(QUAD_INDICES)});
       // 12b's tiles: a 17 x 17 grid over the box (512 triangles).
       constexpr uint64_t GRID = 0xB0F3;
@@ -2321,11 +2320,14 @@ int main(int argc, char** argv) {
       // mask's copy (the game's shadow-map term: 0.5 everywhere), the trace point at the main pass's clear, the bloom's
       // anti-aliasing (the bridge ready, the rays' inputs then); true when the rays traced it.
       std::vector<Ground> tiles;
+      std::optional<Ground> wall;      // 12d's, in the plateau's place
       double depth_scale_error = 0;    // the traces' requests: | |clip w's row| - 1 |, their jitter against the drawn one
       double jitter_error = 0;         // (pixels), and the same without the request's words
       double jitter_error_without = 1;
       double ahead_error = 0;  // the view depth of a point 50 m ahead, metres
       std::array<float, 16> drawn = VIEW_PROJECTION;  // the pre-pass's camera as drawn (OnDraw's jitter)
+      std::function<void()> frame_start;  // 12e's draws: the frame's first, and the main pass's after the trace point
+      std::function<void()> main_pass;
       const auto play_frame = [&] {
         bridge::OnPresent(host);
         state.scene_depth = prepass_depth;  // as the scene draws set it (OnDraw): Evaluate makes the helper's set with the rays' textures
@@ -2337,6 +2339,7 @@ int main(int argc, char** argv) {
         }
         replay.recording = ruse::ray_tracing::SceneWanted();
         rays.sun_frame = state.frame;
+        if (frame_start) frame_start();
         // The pre-pass: the ground and the plateau into its target and depth (recorded as scene draws; jittered as
         // OnDraw jitters them: rows 0 and 1 += the offset x row 3), the camera pass, the mask's copy (the game's
         // shadow-map term: 0.5 everywhere).
@@ -2348,16 +2351,25 @@ int main(int argc, char** argv) {
           }
           state.jittered_frame = state.frame;
         }
+        ruse::ray_tracing::CloseSpriteLayers(host);  // as addon.cpp OnBridgeBindTargets: else the clear below empties 12e's layers too
         host->SetRenderTarget(0, scratch_surface.Get());
         host->SetDepthStencilSurface(depth_surface.Get());
         host->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0, far_depth, 0);
         host->SetRenderState(D3DRS_ZENABLE, TRUE);
         host->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
         DrawGround(host, ground_draw, flat_ps.Get(), ground, &drawn, VIEW_PROJECTION);
-        DrawGround(host, ground_draw, flat_ps.Get(), plateau, &drawn, VIEW_PROJECTION);
+        if (wall.has_value()) {
+          DrawGround(host, ground_draw, flat_ps.Get(), *wall, &drawn, VIEW_PROJECTION, WALL_QUAD);
+        } else {
+          DrawGround(host, ground_draw, flat_ps.Get(), plateau, &drawn, VIEW_PROJECTION);
+        }
         if (replay.recording) {
           record(ground);
-          record(plateau);
+          if (wall.has_value()) {
+            record(*wall, WALL_CORNERS);
+          } else {
+            record(plateau);
+          }
           for (const Ground& tile : tiles) record(tile, GRID, GRID_INDICES, GRID_INDEX_COUNT);
         }
         host->ColorFill(mask_surface.Get(), nullptr, D3DCOLOR_ARGB(255, 128, 128, 128));
@@ -2387,6 +2399,10 @@ int main(int argc, char** argv) {
           jitter_error = std::max({jitter_error, std::abs(held[0] + request->jitter_x - jitter[0]), std::abs(held[1] + request->jitter_y - jitter[1])});
           jitter_error_without = std::min({jitter_error_without, std::abs(held[0] - jitter[0]), std::abs(held[1] - jitter[1])});
         }
+        if (main_pass) {
+          main_pass();
+          ruse::ray_tracing::OnBloomStart(&command_list);
+        }
         host->SetDepthStencilSurface(nullptr);
         host->BeginScene();
         {
@@ -2394,11 +2410,13 @@ int main(int argc, char** argv) {
           bridge::Evaluate(&command_list, __bridge_quad, __bridge_prepare, __bridge_writeback);
         }
         host->EndScene();
+        if (main_pass) ruse::ray_tracing::OnBloom(&command_list);
         return rays.visibility_frame == state.frame;
       };
       std::vector<Count> traced;
       const ULONGLONG started = GetTickCount64();
-      for (int frame = 0; frame < 600 && traced.size() < 24 && GetTickCount64() - started < 30000; ++frame) {
+      // Two minutes: the helper's first start on a driver without its pipelines, with other jobs beside it, took over 18 s.
+      while (traced.size() < 24 && GetTickCount64() - started < 120000) {
         // The last eight traced frames with Rays Replace Shadow Maps (the first ones keep the game's term: the darker).
         rays.replace_maps = (traced.size() >= 16) ? 1.f : 0.f;
         if (play_frame()) {
@@ -2496,6 +2514,30 @@ int main(int argc, char** argv) {
         CHECK(count.object_alpha_wrong == 0 && count.object_shadowed * 10 >= expected_shadowed * 9);
       }
 
+      // Rays Replace Shadow Maps without the object shadows, whose shaders leave the maps' casters out: it does nothing, the ground
+      // keeps the darker of the two, never both multiplied (they part in the sun's soft edge).
+      rays.replace_maps = 1.f;
+      rays.objects = false;
+      size_t edge = 0;
+      size_t unlike_darker = 0;
+      bool played = false;
+      for (const ULONGLONG began = GetTickCount64(); !played && GetTickCount64() - began < 60000;) {
+        played = play_frame();
+        if (!played) Sleep(1);
+      }
+      if (played) {
+        const std::vector<uint8_t> shaded = ReadHost(host, mask_surface.Get(), 4);
+        const std::vector<uint8_t> sun = ReadHost(host, rays.visibility.host_surface.Get(), 4);
+        for (size_t index = 0; index < expected.size(); ++index) {
+          const float seen = 255.f * Float(sun, index);
+          edge += (seen > 25.f && seen < 230.f) ? 1 : 0;
+          unlike_darker += (std::abs(static_cast<float>(shaded[(index * 4) + 2]) - std::min(seen, 128.f)) <= 1.f) ? 0 : 1;
+        }
+      }
+      std::printf("Rays Replace Shadow Maps without the object shadows: %zu pixels in the soft edge, %zu not the darker of the two\n", edge, unlike_darker);
+      CHECK(edge > 100 && unlike_darker == 0);
+      rays.objects = true;
+
       // 12b. The CPU's steps a frame at the game's scene draw count.
       rays.replace_maps = 0.f;
       constexpr int TILE_ROWS = 43;
@@ -2542,6 +2584,443 @@ int main(int argc, char** argv) {
       CHECK(bench_traced == BENCH_FRAMES && steps.frames >= BENCH_FRAMES - 1);
       CHECK(twattila::rt_scene::Status().find("NRD SIGMA") != std::string::npos);
       tiles.clear();
+
+      // 12d. The s14 texel of the ground's traced bounce, the add-on's own side of it (ShadeGround). The last picture is nearly black: a
+      // surface on the screen sends next to nothing back (0 would say that the picture did not show it: rt_path.hlsli LightKnown).
+      // The guides as addon.cpp sets them with this row: without them the helper learns nothing.
+      constexpr int NEARLY_BLACK = 2;
+      int picture_level = NEARLY_BLACK;
+      state.guides = true;
+      main_pass = [&] {
+        CHECK(SUCCEEDED(host->ColorFill(Level(scene.Get()).Get(), nullptr, D3DCOLOR_ARGB(255, picture_level, picture_level, picture_level))));
+      };
+      for (const uint32_t mode : {1u, 2u}) {
+        rays = ruse::ray_tracing::State{};
+        rays.ground = true;
+        rays.bounce = true;
+        rays.traced_bounce = mode;
+        rays.guides = true;
+        rays.proxy_queue = &proxy_queue;
+        rays.toward_sun = {static_cast<float>(toward_sun[0]), static_cast<float>(toward_sun[1]), static_cast<float>(toward_sun[2])};
+        rays.ambient_colour = {0.2f, 0.17f, 0.14f};  // the recorded battle's
+        rays.ambient_frame = state.frame;
+        // The open ground's pixels: all; those a bounce texel answered for; x as it should be; the light as it should be (one of
+        // the four texels the pass picks from, with the ambient beside it where that stays); light from the bounce there.
+        struct TexelCount {
+          size_t ground = 0;
+          size_t answered = 0;
+          size_t kept_right = 0;
+          size_t light_right = 0;
+          size_t lit = 0;
+        };
+        const auto count_texels = [&](bool replaced) {
+          const std::vector<uint8_t> texels = ReadHost(host, rays.ground_light.host_surface.Get(), 8);
+          const std::vector<uint8_t> bounce = ReadProxy(devices, rays.traced_light.Get(), 8);
+          TexelCount count;
+          for (UINT y = 0; y < HEIGHT; ++y) {
+            for (UINT x = 0; x < WIDTH; ++x) {
+              const size_t index = (static_cast<size_t>(y) * WIDTH) + x;
+              if (expected[index] != 1) continue;
+              const auto light_is = [&](const std::array<float, 3>& bounced, bool ambient_beside) {
+                for (size_t channel = 0; channel < 3; ++channel) {
+                  const float wanted = (ruse::ray_tracing::BOUNCE_STRENGTH * std::max(bounced[channel], 0.f))
+                                       + (ambient_beside ? std::pow(rays.ambient_colour[channel], 2.2f) : 0.f);
+                  if (!(std::abs(Half(texels, (index * 4) + 1 + channel) - wanted) <= 2e-4f + (0.002f * wanted))) return false;
+                }
+                return true;
+              };
+              bool answered = false;
+              bool right = false;
+              bool lit = false;
+              for (UINT row = y; row < std::min(y + 2, HEIGHT); ++row) {
+                for (UINT column = x; column < std::min(x + 2, WIDTH); ++column) {
+                  const size_t texel = ((static_cast<size_t>(row) * WIDTH) + column) * 4;
+                  if (!(Half(bounce, texel + 3) > 0.f)) continue;
+                  const std::array<float, 3> bounced = {Half(bounce, texel), Half(bounce, texel + 1), Half(bounce, texel + 2)};
+                  answered = true;
+                  right = right || light_is(bounced, mode == 2 && !replaced);
+                  lit = lit || bounced[1] > 0.f;
+                }
+              }
+              if (!answered) right = light_is({}, mode == 2);
+              ++count.ground;
+              count.answered += answered ? 1 : 0;
+              count.kept_right += (Half(texels, index * 4) == (mode == 2 ? 0.f : 1.f)) ? 1 : 0;
+              count.light_right += right ? 1 : 0;
+              count.lit += lit ? 1 : 0;
+            }
+          }
+          return count;
+        };
+        TexelCount first;
+        TexelCount last;
+        bool replaced = false;
+        int bounced_frames = 0;
+        const ULONGLONG began = GetTickCount64();
+        while (last.ground == 0 && GetTickCount64() - began < 90000) {
+          if (!play_frame() || rays.bounce_frame != state.frame) {
+            Sleep(1);
+            continue;
+          }
+          ++bounced_frames;
+          replaced = ruse::ray_tracing::PathsReplaceAmbient();
+          if (bounced_frames == 1) first = count_texels(replaced);
+          if (replaced || (mode == 1 && bounced_frames == 200)) last = count_texels(replaced);
+        }
+        for (const auto& [name, count] : {std::pair{"first", first}, std::pair{"last", last}}) {
+          std::printf("Traced bounce %u, %s of %d frames (the ambient taken out in the end %d): open ground %zu pixels, answered %zu, x right %zu, "
+                      "light right %zu, lit by the bounce %zu\n",
+                      mode, name, bounced_frames, replaced ? 1 : 0, count.ground, count.answered, count.kept_right, count.light_right, count.lit);
+        }
+        CHECK(first.ground > 1000 * SCENE_AREA && first.kept_right * 100 >= first.ground * 99);
+        CHECK(first.light_right * 100 >= first.ground * 99);
+        if (mode == 2) {
+          // What the helper is asked for: RTXDI's passes with the ray-traced bias correction, the sky in their reservoirs.
+          namespace asked = twattila::dlaa_bridge;
+          const uint32_t flags = asked::bridge.shared->rt_path_flags;
+          constexpr uint32_t REUSE = asked::RT_PATH_REUSE | asked::RT_PATH_REUSE_LEAN | asked::RT_PATH_REUSE_NEAR | asked::RT_PATH_REUSE_BALANCED
+                                     | asked::RT_PATH_REUSE_BALANCED_RAYTRACED;
+          const bool ray_traced_reuse = (flags & (REUSE | asked::RT_PATH_SKY_APART)) == REUSE;
+          std::printf("Path-Traced's reuse asked for: 0x%08X\n", flags);
+          CHECK(ray_traced_reuse);
+          // And what it runs, in its own log beside this exe: an older helper leaves the request's flag out.
+          const std::vector<uint8_t> helper_log = ReadFile("renodx-tw-dlaa64.log");
+          CHECK(std::string_view(reinterpret_cast<const char*>(helper_log.data()), helper_log.size())
+                    .find("ReSTIR GI in RTXDI's passes: on, ray-traced bias correction.")
+                != std::string_view::npos);
+        }
+        CHECK(replaced == (mode == 2) && last.ground > 1000 * SCENE_AREA && last.kept_right * 100 >= last.ground * 99);
+        CHECK(last.answered * 100 >= last.ground * 99 && (mode == 1 || last.lit * 100 >= last.ground * 99));
+        CHECK(last.light_right * 100 >= last.ground * 99);
+      }
+
+      // 12d's light itself, Path-Traced, against the closed form: the game's ambient, linear, x the share of the sky the ground sees.
+      // `hidden` hides Lambert's form factor of its corners [Lambert 1760: 1 / (2 pi) x the sum over the edges of the angle each
+      // subtends x its plane's normal . the ground's]; what lies there sends back between `sent[0]` and `sent[1]` of the ambient (a
+      // surface the screen doesn't show, the plateau's underside: 0 to 1), so there the light has two ends. The bar, written before the run: 4 %, NRD's half
+      // floats cut over 40 frames of history (40 x 2^-10); the median over the pixels, after 200 frames (0.6 % of an older history). One picture's
+      // median is noisy (the wall's foot, three programs with the same light: 0.956 to 0.965), so it is the mean of eight pictures, a history apart, within
+      // the bar + 3 of its standard errors; those stay below 0.25 %.
+      const auto light_holds = [&](const char* name, const std::array<std::array<double, 3>, 4>& hidden, const std::array<double, 2>& sent, const auto& judged) {
+        constexpr int SETTLED_FRAMES = 200;
+        constexpr int HISTORY_FRAMES = 40;
+        constexpr size_t PICTURES = 8;
+        constexpr double BAR = 0.04;
+        constexpr double MOST_ERROR = 0.0025;
+        const ULONGLONG began = GetTickCount64();
+        int settled = 0;
+        std::vector<std::vector<uint8_t>> bounces;
+        while (bounces.size() < PICTURES && GetTickCount64() - began < 150000) {
+          if (play_frame() && rays.bounce_frame == state.frame && ruse::ray_tracing::PathsReplaceAmbient()) {
+            ++settled;
+            if (settled == SETTLED_FRAMES + (static_cast<int>(bounces.size()) * HISTORY_FRAMES)) bounces.push_back(ReadProxy(devices, rays.traced_light.Get(), 8));
+          } else {
+            Sleep(1);
+          }
+        }
+        std::array<std::array<std::vector<double>, PICTURES>, 3> least;
+        std::array<std::array<std::vector<double>, PICTURES>, 3> most;
+        double hidden_sum = 0;
+        for (UINT y = 0; y < HEIGHT; ++y) {
+          for (UINT x = 0; x < WIDTH; ++x) {
+            const size_t index = (static_cast<size_t>(y) * WIDTH) + x;
+            const Vector point = HitGround(inverse, ground, x, y).point;
+            if (!judged(index, point)) continue;
+            double share = 0;
+            for (size_t corner = 0; corner < 4; ++corner) {
+              std::array<std::array<double, 3>, 2> ends = {hidden[corner], hidden[(corner + 1) % 4]};
+              for (std::array<double, 3>& end : ends) {
+                for (size_t axis = 0; axis < 3; ++axis) end[axis] -= point[axis];
+              }
+              const auto& [a, b] = ends;
+              const double along = (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+              const double up = (a[0] * b[1]) - (a[1] * b[0]);
+              const double across = std::hypot((a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), up);
+              if (across > 0) share += std::atan2(across, along) * up / across;
+            }
+            share = std::abs(share) / (2 * std::numbers::pi);
+            hidden_sum += share;
+            for (size_t picture = 0; picture < bounces.size(); ++picture) {
+              for (size_t channel = 0; channel < 3; ++channel) {
+                const double arrived = Half(bounces[picture], (index * 4) + channel) / std::pow(rays.ambient_colour[channel], 2.2f);
+                least[channel][picture].push_back(arrived / (1 - share + (share * sent[0])));
+                most[channel][picture].push_back(arrived / (1 - share + (share * sent[1])));
+              }
+            }
+          }
+        }
+        const size_t pixels = least[0][0].size();
+        const bool whole = bounces.size() == PICTURES && pixels > SCENE_AREA;
+        bool right = whole;
+        std::printf("Path-Traced's light, %s: %zu pixels after %d frames, %.3f of the sky hidden on average; median arrived / wanted, the mean of %zu pictures", name,
+                    pixels, settled, hidden_sum / static_cast<double>(std::max<size_t>(pixels, 1)), bounces.size());
+        for (size_t channel = 0; channel < 3 && whole; ++channel) {
+          // The pictures' medians: their mean and its standard error.
+          const auto middle = [](std::array<std::vector<double>, PICTURES>* pictures) {
+            double sum = 0;
+            double squares = 0;
+            for (std::vector<double>& values : *pictures) {
+              const auto median = values.begin() + static_cast<ptrdiff_t>(values.size() / 2);
+              std::ranges::nth_element(values, median);
+              sum += *median;
+              squares += *median * *median;
+            }
+            const double mean = sum / PICTURES;
+            return std::pair{mean, std::sqrt(std::max((squares / PICTURES) - (mean * mean), 0.0) / (PICTURES - 1))};
+          };
+          const auto [low, low_error] = middle(&least[channel]);
+          const auto [high, high_error] = middle(&most[channel]);
+          std::printf(" %.4f (at most %.4f, standard error %.4f)", high, low, low_error);
+          right = right && low + (3 * low_error) >= 1 - BAR && high - (3 * high_error) <= 1 + BAR && low_error <= MOST_ERROR && high_error <= MOST_ERROR;  // a NaN is wrong
+        }
+        std::printf("\n");
+        return right;
+      };
+      // The open ground beside the plateau.
+      const double plateau_z = plateau.height;
+      const bool open_ground_right = light_holds("open ground",
+                                                 {{{plateau.box_min[0], plateau.box_min[1], plateau_z},
+                                                   {plateau.box_max[0], plateau.box_min[1], plateau_z},
+                                                   {plateau.box_max[0], plateau.box_max[1], plateau_z},
+                                                   {plateau.box_min[0], plateau.box_max[1], plateau_z}}},
+                                                 {0.0, 1.0}, [&](size_t index, const Vector&) { return expected[index] == 1; });
+      CHECK(open_ground_right);
+      // The ambient counted once: a wall 30 m high and 40 m wide in the plateau's place, its lit side on the screen; the ground 5 to
+      // 12 m before its middle (no part of the wall further than the paths' 50 m). The wall's albedo is rt_guides' UNKNOWN_ALBEDO, .35: with
+      // the ambient added at it once more (run.ps1 -Fault twice) 12 to 22 % brighter.
+      const double wall_x = 0.5 * (ground.box_min[0] + ground.box_max[0]);
+      const double wall_y = 0.5 * (ground.box_min[1] + ground.box_max[1]);
+      const double wall_top = ground.height + 3000.0;
+      wall = Ground{
+          .box_min = {static_cast<float>(wall_x), static_cast<float>(wall_y - 2000.0), ground.box_min[2], 1.f},
+          .box_max = {static_cast<float>(wall_x), static_cast<float>(wall_y + 2000.0), static_cast<float>(wall_top), 1.f},
+          .height = ground.height,
+      };
+      const std::array<std::array<double, 3>, 4> wall_corners = {{{wall_x, wall_y - 2000.0, ground.height},
+                                                                  {wall_x, wall_y + 2000.0, ground.height},
+                                                                  {wall_x, wall_y + 2000.0, wall_top},
+                                                                  {wall_x, wall_y - 2000.0, wall_top}}};
+      const auto wall_foot = [&](size_t, const Vector& point) {
+        return point[0] > wall_x - 1200.0 && point[0] < wall_x - 500.0 && std::abs(point[1] - wall_y) < 800.0;
+      };
+      // First a wall the last picture holds no light of (black: as where the camera has just turned to). Its light is not known: the paths
+      // light it by the half of the sky it faces at least, by the whole at most, x its albedo. Taken as known, 0, the foot is 6 to 10 %
+      // under the least. Before the other letter: the helper's cache has no light of this wall yet.
+      picture_level = 0;
+      const bool unlit_wall_right = light_holds("before a wall without a last picture", wall_corners, {0.5 * 0.35, 0.35}, wall_foot);
+      CHECK(unlit_wall_right);
+      picture_level = NEARLY_BLACK;
+      const bool wall_foot_right = light_holds("a wall's foot", wall_corners, {0.0, 0.0}, wall_foot);
+      CHECK(wall_foot_right);
+      wall.reset();
+      main_pass = {};
+      state.guides = false;
+
+      // 12e. A sprite under the paths (OnSpriteDraw with the real helper; sprites.cpp has its picture): the atlas's second
+      // layer drawn as each frame starts (one copy over the whole of it, one colour, one normal), a card of it before any
+      // terrain draw. Once the paths have taken the ambient's place, on 99 % of the card's pixels: the s14 texel's x 0, the
+      // helper's albedo and normal guides the card's (one 8-bit step; asin(sqrt(3) / 255) and the half float's).
+      {
+        rays = ruse::ray_tracing::State{};
+        rays.ground = true;
+        rays.bounce = true;
+        rays.traced_bounce = 2;
+        rays.guides = true;
+        state.guides = true;
+        rays.proxy_queue = &proxy_queue;
+        rays.toward_sun = {static_cast<float>(toward_sun[0]), static_cast<float>(toward_sun[1]), static_cast<float>(toward_sun[2])};
+        rays.ambient_colour = {0.2f, 0.17f, 0.14f};
+        rays.ambient_frame = state.frame;
+        GameList sprite_list;
+        sprite_list.owner = &host_device;
+        constexpr float ATLAS = 2048.f;
+        constexpr std::array<uint8_t, 3> ALBEDO = {102, 140, 64};
+        constexpr std::array<float, 3> NORMAL = {0.6f, 0.f, 0.8f};
+        const auto listed = [](std::span<const ruse::ray_tracing::PatchedShader> table, uint32_t hash) {
+          const auto found = std::ranges::find(table, hash, &ruse::ray_tracing::PatchedShader::hash);
+          REQUIRE(found != table.end());
+          return reinterpret_cast<const DWORD*>(found->code.data());
+        };
+        ComPtr<IDirect3DVertexShader9> copy_vs;
+        ComPtr<IDirect3DPixelShader9> copy_ps;
+        ComPtr<IDirect3DVertexShader9> card_vs;
+        ComPtr<IDirect3DPixelShader9> card_ps;
+        const std::vector<uint8_t> card_code = ReadFile(std::string(argv[1]) + R"(\0x3232ADF9.vs_3_0.cso)");
+        REQUIRE(!card_code.empty() && SUCCEEDED(host->CreateVertexShader(reinterpret_cast<const DWORD*>(card_code.data()), card_vs.GetAddressOf()))
+                && SUCCEEDED(host->CreateVertexShader(listed(ruse::ray_tracing::UNIT_NORMAL_SHADERS, 0xCFCD91F6), copy_vs.GetAddressOf()))
+                && SUCCEEDED(host->CreatePixelShader(listed(ruse::ray_tracing::SPRITE_ATLAS_SHADERS, 0xA5F4F8C5), copy_ps.GetAddressOf()))
+                && SUCCEEDED(host->CreatePixelShader(listed(ruse::ray_tracing::SPRITE_LIGHT_SHADERS, 0x160B4220), card_ps.GetAddressOf())));
+        // One vertex for both: position, normal (the card: its corner), the tile (the card: the atlas's place and size), the texel.
+        struct SpriteVertex {
+          std::array<float, 3> position;
+          std::array<float, 4> normal;
+          std::array<float, 4> tile;
+          std::array<float, 2> texel;
+        };
+        constexpr std::array<D3DVERTEXELEMENT9, 7> SPRITE_LAYOUT = {{
+            {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+            {0, 12, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0},
+            {0, 12, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 1},
+            {0, 28, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 1},
+            {0, 28, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0},
+            {0, 44, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
+            D3DDECL_END(),
+        }};
+        ComPtr<IDirect3DVertexDeclaration9> sprite_layout;
+        REQUIRE(SUCCEEDED(host->CreateVertexDeclaration(SPRITE_LAYOUT.data(), sprite_layout.GetAddressOf())));
+        ComPtr<IDirect3DSurface9> atlas_surface;
+        REQUIRE(SUCCEEDED(host->CreateRenderTarget(3840, 2160, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE, 0, FALSE, atlas_surface.GetAddressOf(), nullptr)));
+        const ComPtr<IDirect3DTexture9> leaf = MakeTarget(host, D3DFMT_A8R8G8B8, D3DUSAGE_RENDERTARGET, 1, 1);
+        const ComPtr<IDirect3DTexture9> sprites = MakeTarget(host, D3DFMT_A8R8G8B8, D3DUSAGE_RENDERTARGET, static_cast<UINT>(ATLAS), static_cast<UINT>(ATLAS));
+        // The game's lit atlas: opaque, a bit over its ambient (its alpha 1 - coverage).
+        REQUIRE(leaf != nullptr && sprites != nullptr
+                && SUCCEEDED(host->ColorFill(Level(leaf.Get()).Get(), nullptr, D3DCOLOR_ARGB(255, ALBEDO[0], ALBEDO[1], ALBEDO[2])))
+                && SUCCEEDED(host->ColorFill(Level(sprites.Get()).Get(), nullptr, D3DCOLOR_ARGB(0, 40, 45, 20))));
+        const auto bind_target = [&](IDirect3DSurface9* target, float width, float height) {
+          if (const auto handle = reinterpret_cast<uint64_t>(target); handle != state.render_target) {
+            ruse::ray_tracing::CloseSpriteLayers(host);
+            bridge::NoteTargets(handle, state.depth_stencil);
+          }
+          host->SetRenderTarget(0, target);
+          const D3DVIEWPORT9 viewport = {.X = 0, .Y = 0, .Width = static_cast<DWORD>(width), .Height = static_cast<DWORD>(height), .MinZ = 0.f, .MaxZ = 1.f};
+          host->SetViewport(&viewport);
+          bridge::NoteViewport(0.f, 0.f, width, height);
+        };
+        const auto draw_sprite = [&](std::span<const float> vertex_constants, const std::array<SpriteVertex, 4>& corners) {
+          host->SetVertexShaderConstantF(0, vertex_constants.data(), static_cast<UINT>(vertex_constants.size() / 4));
+          bridge::OnPushConstants(2, 0, static_cast<uint32_t>(vertex_constants.size()), vertex_constants.data());
+          constexpr std::array<float, 8> PIXEL_CONSTANTS = {1.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+          host->SetPixelShaderConstantF(0, PIXEL_CONSTANTS.data(), 2);
+          const std::array<float, 4> texel_size = {1.f / WIDTH, 1.f / HEIGHT, 0.5f / WIDTH, 0.5f / HEIGHT};
+          host->SetPixelShaderConstantF(210, texel_size.data(), 1);
+          host->SetVertexDeclaration(sprite_layout.Get());
+          host->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+          host->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+          host->BeginScene();
+          ruse::ray_tracing::BindUntraced(host);
+          ruse::ray_tracing::OnGuideDraw(&sprite_list);
+          ruse::ray_tracing::OnSpriteDraw(&sprite_list);
+          host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners.data(), sizeof(SpriteVertex));
+          host->EndScene();
+        };
+        frame_start = [&] {
+          host->SetDepthStencilSurface(nullptr);
+          bind_target(atlas_surface.Get(), ATLAS, ATLAS);
+          host->SetVertexShader(copy_vs.Get());
+          host->SetPixelShader(copy_ps.Get());
+          sprite_list.Bind(0xCFCD91F6, 0xA5F4F8C5);
+          for (DWORD index = 0; index < 3; ++index) host->SetTexture(index, leaf.Get());
+          // The atlas's camera: the world's x right, y up, z toward the viewer; no turn, no sun view; the recorded ambient.
+          constexpr std::array<float, 19 * 4> CONSTANTS = {
+              2.f / ATLAS, 0, 0, -1.f, 0, 2.f / ATLAS, 0, -1.f, 0, 0, -0.1f, 0.5f, 0, 0, 0, 1,
+              1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+              1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+              1, 1, 1, 1, 0.8365f, 0.2241f, -0.5f, 0, 0.1105f, -0.0349f, -0.9933f, 0,
+              0.2f, 0.17f, 0.14f, 1, 0.25f, 0.1975f, 0.1451f, 1, 0, 0.0667f, 0.1f, 1,
+          };
+          std::array<SpriteVertex, 4> corners = {};
+          for (size_t corner = 0; corner < 4; ++corner) {
+            corners[corner] = {
+                .position = {static_cast<float>(corner & 1) * ATLAS, static_cast<float>(corner >> 1) * ATLAS, 0.f},
+                .normal = {(0.5f * NORMAL[0]) + 0.5f, (0.5f * NORMAL[1]) + 0.5f, (0.5f * NORMAL[2]) + 0.5f, 0.f},
+                .tile = {0.f, 0.f, 1.f, 1.f},
+                .texel = {0.5f, 0.5f},
+            };
+          }
+          draw_sprite(CONSTANTS, corners);
+        };
+        // The card lies flat, 3 m over the ground's rim.
+        const float side_x = ground.box_max[0] - ground.box_min[0];
+        const float side_y = ground.box_max[1] - ground.box_min[1];
+        const Ground card = {
+            .box_min = {ground.box_min[0] + (0.04f * side_x), ground.box_min[1] + (0.3f * side_y), ground.box_min[2] + 300.f, 1.f},
+            .box_max = {ground.box_min[0] + (0.21f * side_x), ground.box_min[1] + (0.7f * side_y), ground.box_min[2] + 300.f, 1.f},
+            .height = ground.height + 300.0,
+        };
+        main_pass = [&] {
+          bind_target(Level(scene.Get()).Get(), static_cast<float>(WIDTH), static_cast<float>(HEIGHT));
+          host->SetDepthStencilSurface(depth_surface.Get());
+          host->SetRenderState(D3DRS_ZENABLE, TRUE);
+          host->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+          host->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+          host->SetVertexShader(card_vs.Get());
+          host->SetPixelShader(card_ps.Get());
+          sprite_list.Bind(0x3232ADF9, 0x160B4220);
+          state.pixel_texture_0 = reinterpret_cast<uint64_t>(sprites.Get());
+          for (DWORD index = 0; index < 3; ++index) {
+            host->SetTexture(index, sprites.Get());
+            host->SetSamplerState(index, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+            host->SetSamplerState(index, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+          }
+          std::array<float, 12 * 4> constants = {};
+          std::ranges::copy(drawn, constants.begin());
+          constants[(7 * 4) + 3] = 1.f;
+          std::fill_n(constants.begin() + (8 * 4), 3, 1.f);
+          const Vector eye = Unproject(inverse, 0, 0, 0);
+          for (size_t axis = 0; axis < 3; ++axis) constants[(10 * 4) + axis] = static_cast<float>(eye[axis]);
+          constants[11 * 4] = 1.f;  // no haze
+          std::array<SpriteVertex, 4> corners = {};
+          for (size_t corner = 0; corner < 4; ++corner) {
+            const bool right = (corner & 1) != 0;
+            const bool down = corner > 1;
+            corners[corner] = {
+                .position = {(right ? card.box_max : card.box_min)[0], (down ? card.box_max : card.box_min)[1], card.box_min[2]},
+                .normal = {0.f, 0.f, (right ? 1.f : 0.f), (down ? 1.f : 0.f)},
+                .tile = {1.f / 512.f, 1.f / 512.f, 1.f, 1.f},
+            };
+          }
+          draw_sprite(constants, corners);
+          state.pixel_texture_0 = reinterpret_cast<uint64_t>(scene.Get());
+        };
+        const ULONGLONG began = GetTickCount64();
+        int after = 0;
+        while (after < 10 && GetTickCount64() - began < 120000) {
+          if (!play_frame() || rays.bounce_frame != state.frame) {
+            Sleep(1);
+          } else if (ruse::ray_tracing::PathsReplaceAmbient() && rays.gathered_frame == state.frame) {
+            ++after;
+          }
+        }
+        REQUIRE(after == 10);
+        const auto& helper = twattila::dlaa_bridge::bridge;
+        const std::vector<uint8_t> texels = ReadHost(host, rays.ground_light.host_surface.Get(), 8);
+        const std::vector<uint8_t> albedo = ReadProxy(devices, helper.diffuse_albedo.texture.Get(), 4);
+        const std::vector<uint8_t> normals = ReadProxy(devices, helper.normals.texture.Get(), 8);
+        D3D11_TEXTURE2D_DESC guide_desc = {};
+        helper.normals.texture->GetDesc(&guide_desc);
+        size_t pixels = 0;
+        size_t taken_out = 0;
+        size_t albedo_right = 0;
+        size_t normal_right = 0;
+        for (UINT y = 0; y < HEIGHT; ++y) {
+          for (UINT x = 0; x < WIDTH; ++x) {
+            if (HitGround(inverse, card, x, y).inside < 0.05 || HitGround(inverse, plateau, x, y).inside > -0.02) continue;
+            ++pixels;
+            taken_out += (Half(texels, ((static_cast<size_t>(y) * WIDTH) + x) * 4) == 0.f) ? 1 : 0;
+            const size_t texel = ((static_cast<size_t>(y) * guide_desc.Width) + x) * 4;
+            bool right = true;
+            double along = 0;
+            double squared = 0;
+            for (size_t channel = 0; channel < 3; ++channel) {
+              right = right && std::abs(albedo[texel + channel] - (255.0 * std::pow(ALBEDO[channel] / 255.0, 2.2))) <= 1.0;
+              const auto read = static_cast<double>(Half(normals, texel + channel));
+              along += read * NORMAL[channel];
+              squared += read * read;
+            }
+            albedo_right += right ? 1 : 0;
+            normal_right += (std::acos(std::clamp(along / std::sqrt(squared), -1.0, 1.0)) <= std::asin(std::sqrt(3.0) / 255.0) + 1e-3) ? 1 : 0;  // unit: a half's step is length too, and acos takes it for a turn
+          }
+        }
+        std::printf("A sprite under the paths: %zu pixels, the ambient out of %zu, albedo right %zu, normal right %zu\n", pixels, taken_out, albedo_right, normal_right);
+        CHECK(pixels > 100 * SCENE_AREA && taken_out * 100 >= pixels * 99);
+        CHECK(albedo_right * 100 >= pixels * 99 && normal_right * 100 >= pixels * 99);
+        frame_start = {};
+        main_pass = {};
+        state.guides = false;
+        ruse::ray_tracing::CloseSpriteLayers(host);
+        ruse::ray_tracing::BindGuides(host, false);
+      }
       rays = ruse::ray_tracing::State{};
       replay.enabled = false;
       replay.rays = false;

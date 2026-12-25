@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
         };
         const auto post = [&](bool taken_there) {
           pass("post", post_target, post_depth, on_back_buffer ? display_width : width, on_back_buffer ? display_height : height, taken_there);
-          bridge::OnFinalPost(&command_list, on_back_buffer);
+          bridge::OnFinalPost(&command_list, on_back_buffer, bridge::state.frame);
         };
         if (menu) {
           post(false);
@@ -390,7 +390,7 @@ int main(int argc, char** argv) {
     std::ranges::copy(ToFloat(previous), camera.begin());
     D3DSURFACE_DESC depth_size = {};
     depth->GetLevelDesc(0, &depth_size);
-    const std::array<float, 44> constants = bridge::PrepareConstants(camera, width, height, 1.f, false, depth_size);
+    const std::array<float, 44> constants = bridge::PrepareConstants(camera, width, height, 1.f, depth_size);
     const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
     const std::array<IDirect3DBaseTexture9*, 2> sources = {scene.Get(), depth.Get()};
     host->BeginScene();
@@ -649,7 +649,7 @@ int main(int argc, char** argv) {
       CHECK(flat_count > flat.size() / 2 && tone_count[1] > 1000000 && worst_mean <= 1.0);
       CHECK(!keeps_tones || flat_kept >= flat_count * 99 / 100);
       if (upscales && keeps_tones) {
-        const std::array<float, 44> constants = bridge::PrepareConstants(state.camera, width, height, 1.f, false, {.Width = POOL, .Height = POOL});
+        const std::array<float, 44> constants = bridge::PrepareConstants(state.camera, width, height, 1.f, {.Width = POOL, .Height = POOL});
         const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(), state.motion.host_surface.Get()};
         const std::array<IDirect3DBaseTexture9*, 2> sources = {scene.Get(), depth.Get()};
         cost("prepare 1920x1080", [&] { bridge::DrawQuad(host, inputs, state.prepare.Get(), sources, constants); });

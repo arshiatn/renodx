@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <span>
 #include <string>
@@ -369,6 +370,10 @@ static void Fill(IDirect3DDevice9Ex* host, IDirect3DTexture9* texture, D3DFORMAT
   REQUIRE(SUCCEEDED(host->UpdateTexture(upload.Get(), texture)));
 }
 
+// The box's corners as the game's SHORT4 (32767: its far side): the ground's, and a wall's on the box's near x, standing.
+constexpr std::array<int16_t, 16> GROUND_QUAD = {0, 0, 0, 1, 32767, 0, 0, 1, 0, 32767, 0, 1, 32767, 32767, 0, 1};
+constexpr std::array<int16_t, 16> WALL_QUAD = {0, 0, 0, 1, 0, 32767, 0, 1, 0, 0, 32767, 1, 0, 32767, 32767, 1};
+
 // The game's ground draw: the census VS with `vertex_camera` in c0-c3 (or what OnDraw left there when null), c8-c10 rows
 // 0, 1 and 3 of `unjittered` (the jitter test's PS reads texcoord1 - texcoord2 over texcoord2.z = clip.w), the box in
 // c11-c12; depth tested and written when a depth is bound.
@@ -378,7 +383,8 @@ struct GroundDraw {
 };
 
 static void DrawGround(IDirect3DDevice9Ex* host, const GroundDraw& draw, IDirect3DPixelShader9* pixel_shader, const Ground& ground,
-                       const std::array<float, 16>* vertex_camera, const std::array<float, 16>& unjittered) {
+                       const std::array<float, 16>* vertex_camera, const std::array<float, 16>& unjittered,
+                       const std::array<int16_t, 16>& corners = GROUND_QUAD) {
   host->SetVertexShader(draw.shader.Get());
   host->SetPixelShader(pixel_shader);
   host->SetVertexDeclaration(draw.layout.Get());
@@ -392,10 +398,9 @@ static void DrawGround(IDirect3DDevice9Ex* host, const GroundDraw& draw, IDirect
   host->SetVertexShaderConstantF(12, ground.box_max.data(), 1);
   host->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
   host->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-  constexpr std::array<int16_t, 16> CORNERS = {0, 0, 0, 1, 32767, 0, 0, 1, 0, 32767, 0, 1, 32767, 32767, 0, 1};
   // D3D9 draws only inside a scene (D3DERR_INVALIDCALL outside): in the game the bridge's passes are in the game's.
   host->BeginScene();
-  host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, CORNERS.data(), 4 * sizeof(int16_t));
+  host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, corners.data(), 4 * sizeof(int16_t));
   host->EndScene();
 }
 

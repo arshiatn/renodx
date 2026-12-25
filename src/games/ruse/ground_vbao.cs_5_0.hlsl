@@ -8,9 +8,9 @@
 // frame's objects over it) into the shared occlusion texture. No normals here: each pixel's from its nearer neighbours.
 // With GROUND_LIGHT_BOUNCE (ground_bounce.cs_5_0): GT-VBGI from the same march, each sample's light (last frame's scene
 // where that point was, linear) x the share of the sectors it is the first to cover, into the terrain shaders' s14 texel
-// with the occlusion they multiply their ambient by (bounce_texel.hlsli).
+// with the occlusion they multiply their ambient by; they add the light to their lit colour as light (ground_texel.hlsli).
 #include "../twattila/bitmask.hlsli"
-#include "./bounce_texel.hlsli"
+#include "./ground_texel.hlsli"
 
 Texture2D<float> t_depth : register(t0);
 #ifdef GROUND_LIGHT_BOUNCE
@@ -27,7 +27,7 @@ cbuffer vbao_settings : register(b0) {
   float4 range;       // radius (world units), thickness (world units), noise frame, the bounced light's strength
   row_major float4x4 to_previous;  // this frame's clip to last frame's (the bounce's light)
   float4 options;     // x: the occlusion beside the light: 0 none (1), 1 this march's (GT-VBAO), 2 the rays' (t2);
-                      // y: 1 Exact Depth Samples
+                      // y: 1 Exact Depth Samples; z: the bounce's texel's form (ground_texel.hlsli)
   float4 ambient;     // rgb: the game's ambient light, gamma 2.2 (the bounce's texel)
 };
 
@@ -140,7 +140,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
 #ifdef GROUND_LIGHT_BOUNCE
   const float occlusion = (options.x == 2.f) ? t_occlusion.Load(int3(pixel, 0)) : ((options.x == 1.f) ? value : 1.f);
-  u_ground_light[pixel] = BounceTexel(occlusion, light, ambient.rgb);
+  u_ground_light[pixel] = GroundTexel(occlusion, light, ambient.rgb, (uint)options.z);
 #else
   u_occlusion[pixel] = value;
 #endif
