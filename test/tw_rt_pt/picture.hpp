@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+#include <Rtxdi/ReGIR/ReGIRParameters.h>
 #include <Rtxdi/RtxdiUtils.h>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
@@ -118,6 +119,9 @@ struct LightConstants {
   std::array<Row4, 128> light_colours = {};
   std::array<uint8_t, 128> light_previous = {};
   std::array<uint8_t, 128> light_kinds = {};
+  // The torch cells' first words, zeros behind them: an onion without layers, which every surface lies outside of. RTXDI's pick for a
+  // surface there is one of the whole list, each as likely.
+  ReGIR_CommonParameters regir = {.cellSize = 1.f};
 };
 
 // A torch of the whole list (rt_scene.hlsli ListedLight) and the room of a trace's half of it.
@@ -200,6 +204,8 @@ class Picture {
   // the lamps out of the paths unless Torch Light in Path-Traced GI (the row, off by default) is on.
   bool game_sun_given = false;
   bool torch_light_in_paths = false;
+  bool torch_cells = false;  // the paths pick their lamps as with Torch Light's cells (rt_path.hlsli PickTorchLight), not by their own picks
+  uint32_t proof_gain = 0;   // what PT_POINT_PROOF multiplies the light of a wrong point by
   // This frame's lamps in the order opposite to the last frame's, and b4's map from one list to the other.
   bool lamps_turned = false;
   bool lamps_mapped = true;
@@ -346,10 +352,11 @@ class Picture {
     constexpr uint32_t PATH_KEEP_LIGHT = 524288;
     constexpr uint32_t PATH_SUN_LIGHT = 2097152;
     constexpr uint32_t LIGHTS_IN_PATHS = 128;
+    constexpr uint32_t LIGHTS_REGIR = 512;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
                                  .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
-                                 .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u,
+                                 .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
                                  .probe_mode = probe_mode};
     std::vector<uint8_t> path_bytes(1024);
     std::array<float, 3> stands = {};
@@ -415,7 +422,7 @@ class Picture {
       maps_written_[LISTED_ROOM + lights.light_previous[lamp]] = lamp;
     }
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
-    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, 0, 0, std::bit_cast<uint32_t>(lamp_radius_)};
+    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, 0, 0, std::bit_cast<uint32_t>(lamp_radius_), 0, 0, proof_gain};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
     std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},

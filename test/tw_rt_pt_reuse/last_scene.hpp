@@ -35,9 +35,9 @@ class LastSceneLight {
  public:
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
 
-  // T-1. `spheres`: with the lamps as real torches, whose light comes from the path's own point of them.
-  bool StoredLight(bool spheres = false) {
-    const View view = {.name = spheres ? "last_still_torch" : "last_still", .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES, .spheres = spheres};
+  // T-1. `spheres`: with the lamps as real torches, whose light comes from the path's own point of them. `cells`: picked as with torch cells.
+  bool StoredLight(bool spheres = false, bool cells = false) {
+    const View view = {.name = cells ? "last_still_cells" : (spheres ? "last_still_torch" : "last_still"), .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES, .spheres = spheres, .cells = cells};
     const std::vector<std::string> builds = spheres ? std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "CONTROL_POINT_FRONT", "MUTANT_POINT_SURFACE", "MUTANT_POINT_DRAW_LOST"}
                                                     : std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "MUTANT_REPLAY_PLACE"};
     for (const std::string& fault : builds) {
@@ -69,11 +69,12 @@ class LastSceneLight {
         Check(Whole(older, 1), std::format("T-1: paths traced anew before, 1e-6:{}", Told(older)));
       }
       if (spheres) {
-        // Any other point is another light for nearly every path; a lost draw only for those of the second of two equal picks.
+        // Any other point is another light for nearly every path; a lost draw only for those of the second of two equal picks, or of the
+        // second of a cell's two candidates, which are as like each other.
         const Count lamp = first[NAMES[0]];
         const double share = static_cast<double>(lamp.off) / static_cast<double>(std::max<uint64_t>(lamp.count, 1));
         const bool as_forecast = good ? share <= 0.001 : (fault == "MUTANT_POINT_DRAW_LOST") ? (share >= 0.3 && share <= 0.7) : share >= 0.9;
-        Check(lamp.count >= 1'000 && as_forecast, std::format("T-1 spheres {}: {:.2f} % of {} paths at a lamp have other light, {} of them none", fault, 100. * share, lamp.count, gone));
+        Check(lamp.count >= 1'000 && as_forecast, std::format("T-1 spheres{} {}: {:.2f} % of {} paths at a lamp have other light, {} of them none", cells ? ", torch cells' picks," : "", fault, 100. * share, lamp.count, gone));
       }
     }
     return true;
@@ -103,11 +104,12 @@ class LastSceneLight {
     if (part == "body_last_way_eye") return Ways("T-2c an eye that moves", Walk(true), "");
     if (part == "body_last_way_step") return Ways("T-2c an eye that moves", Walk(true), "MUTANT_LAST_STEP_0");
     if (part == "body_last_way") return Ways("T-2 a walking box", Walk(false), "");
-    if (part == "body_last_way_torch") {
+    if (part == "body_last_way_torch" || part == "body_last_way_cells") {
       View walk = Walk(false);
-      walk.name = "last_torch";
       walk.spheres = true;
-      return Ways("T-2 a walking box, lamps as spheres", walk, "");
+      walk.cells = part == "body_last_way_cells";
+      walk.name = walk.cells ? "last_cells" : "last_torch";
+      return Ways(walk.cells ? "T-2 a walking box, lamps as spheres, torch cells' picks" : "T-2 a walking box, lamps as spheres", walk, "");
     }
     const auto fault = wrong.find(part);
     return fault != wrong.end() && Ways("T-2 a walking box", Walk(false), fault->second);

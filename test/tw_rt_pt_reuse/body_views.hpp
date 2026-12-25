@@ -39,6 +39,7 @@ class BodyPlays {
   bool Run() {
     if (part_ == "body_last_light") return LastSceneLight(stage_).StoredLight();
     if (part_ == "body_last_light_torch") return LastSceneLight(stage_).StoredLight(true);
+    if (part_ == "body_last_light_cells") return LastSceneLight(stage_).StoredLight(true, true);
     if (part_ == "body_last_torch") return LastSceneTorches();
     if (part_ == "body_last_proof") return LastSceneProof();
     if (part_.starts_with("body_last_way")) return LastSceneLight(stage_).WayBack(part_);
@@ -358,30 +359,34 @@ class BodyPlays {
     return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5 body=5", 4 * STARTS, 2 * STARTS)
            && Judged(walk, front, {36}, "bar=BODY report=1", 4 * STARTS, 2 * STARTS);
   }
-  // Every pick's point asked again from the number that is stored for it (PT_POINT_PROOF=0: another point makes the light a thousandfold):
-  // the pictures' sums keep their bytes. From the next draw's number (2) they can not. The lamps' own picks: no picture here has torch cells.
+  // Every pick's point asked again from the number that is stored for it, by the own picks and by the torch cells': where another point
+  // comes out, the light is Picture::proof_gain times as strong. One shader with the gains 1 and 1000, so no rounding of its own: from the
+  // stored number (PT_POINT_PROOF=0) the pictures' sums keep their bytes; from the next draw's (2) at least 90 % of the lit ones can not,
+  // as all light here is the lamps'.
   bool LastSceneProof() {
-    std::vector<Row4> plain;
-    for (const std::string proof : {"", "PT_POINT_PROOF=0", "PT_POINT_PROOF=2"}) {
-      Form form = Anew();
-      if (!proof.empty()) {
+    for (const bool cells : {false, true}) {
+      View walk = WalkingTorches();
+      walk.cells = cells;
+      for (const std::string proof : {"PT_POINT_PROOF=0", "PT_POINT_PROOF=2"}) {
+        Form form = Anew();
         form.module_defines.push_back(proof);
+        std::array<std::vector<Row4>, 2> sums;
+        for (size_t strong = 0; strong < 2; ++strong) {
+          stage_->Shown()->proof_gain = (strong != 0) ? 1000 : 1;
+          stage_->ClearSum();
+          if (!stage_->Play(walk, form, 0, 4, [this](uint32_t, Chain* chain) { return stage_->AddToSum(*chain); })) return false;
+          sums[strong] = stage_->Sum();
+        }
+        size_t lit = 0;
+        size_t other = 0;
+        for (size_t entry = 0; entry < sums[0].size(); ++entry) {
+          const Row4& plain = sums[0][entry];
+          lit += (plain[0] + plain[1] + plain[2] > 0.f) ? 1 : 0;
+          other += (std::memcmp(&plain, &sums[1][entry], sizeof(Row4)) != 0) ? 1 : 0;
+        }
+        Check(lit != 0 && ((proof == "PT_POINT_PROOF=0") ? other == 0 : other * 10 >= lit * 9),
+              std::format("the lamps' points from their stored numbers, {} picks, {}: {} sums have other bytes, {} of {} are lit", cells ? "the torch cells'" : "the own", proof, other, lit, sums[0].size()));
       }
-      stage_->ClearSum();
-      if (!stage_->Play(WalkingTorches(), form, 0, 4, [this](uint32_t, Chain* chain) { return stage_->AddToSum(*chain); })) return false;
-      const std::vector<Row4> sum = stage_->Sum();
-      if (proof.empty()) {
-        plain = sum;
-        continue;
-      }
-      size_t other = 0;
-      double most = 0.;  // how far from the plain sum's light
-      for (size_t entry = 0; entry < sum.size(); ++entry) {
-        if (std::memcmp(&sum[entry], &plain[entry], sizeof(Row4)) == 0) continue;
-        ++other;
-        for (size_t channel = 0; channel < 3; ++channel) most = std::max(most, std::abs(double{sum[entry][channel]} - plain[entry][channel]) / std::max(double{plain[entry][channel]}, 1e-6));
-      }
-      Check((other == 0) == (proof == "PT_POINT_PROOF=0"), std::format("the lamps' points from their stored numbers, {}: {} of {} sums have other bytes, at most {:.1e} of the light", proof, other, sum.size(), most));
     }
     return true;
   }

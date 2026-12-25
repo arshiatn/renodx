@@ -114,6 +114,7 @@ RTXDI_RandomSamplerState PtPointNumbers(RTXDI_RandomSamplerState path_numbers, u
 // Which of its surface's points the light sample asked now has (0 to 15), and the new path's kept sample.
 static uint pt_point_draw = 0u;
 static uint pt_named_draw = 0u;
+_Static_assert(LOCAL_LIGHT_PICKS <= 14u && TORCH_CANDIDATES <= 14u, "a point's number has 4 bits in a kept path, 14 and 15 are the sun's and the sky's");
 static const uint PT_BODY_GEOMETRIES = 256u;  // body.w's bits 8 to 15: the triangle's geometry in its instance
 // The chance of the ray that left the point, where the path went on from there (PtSampleLight, the sky).
 float PtOddsPast(float factor) { return (pt_main_share > 0.f) ? factor / pt_main_share : 0.f; }
@@ -1180,10 +1181,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if PT_BODY_POINTS == 3
           pt_point_draw = pick.draw;
 #if defined(PT_POINT_PROOF)
-          // Tests only (0; its own planted fault 2): the kept try's point is the one its number gives again, or the light is a thousandfold.
+          // Tests only (0; its own planted fault 2): the kept try's point is the one its number gives again, or the light is b0's last word
+          // times as strong (the test's 1 or 1000, so that one shader draws both pictures; no build with NOISE_SEED_TERM). The kind is the
+          // whole list's: the cells' picks have no number in b4.
           RTXDI_RandomSamplerState again = PtPointNumbers(path_numbers, (uint)ctx.GetBounceDepth());
           again.index = 2u * pick.draw + PT_POINT_PROOF;
-          if (factor > 0.f && LightReal(pick.index) && TorchPointWord(again) != pick.uv) factor *= 1000.f;
+          if (factor > 0.f && (ListedLightOf(pick.index, false).kind & TORCH_REAL) != 0u && TorchPointWord(again) != pick.uv) factor *= (float)settings_padding;
 #endif
 #endif
           if (factor > 0.f) PtSampleLight(ctx, surface, pick.index, pick.uv, factor, random.initialRandomSamplerState);
