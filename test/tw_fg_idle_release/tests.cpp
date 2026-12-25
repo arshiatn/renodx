@@ -26,6 +26,9 @@
 // W6 the first release's second step after that limit takes under 500 ms (its five presents, paced, take 1000).
 // W7 W3's switches let XeSS's chain, then FSR's go beside the requests, not in the one that starts the next (R-866): a line each.
 //    Must fail it: a helper of before.
+// W8 the next maker starts only once the FSR or XeSS chain before it has ended [Intel: xess_fg_developer_guide_english.md, Compatibility
+//    with Third-Party Frame Generation Software]: XeSS to FSR, FSR to XeSS and XeSS to DLSS, each end held 1.5 s
+//    (RENODX_TW_TEST_FG_END_MS). Must fail it: CONTROL_FG_SWITCH_WAITS_FOR_NONE.
 // Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE;
 // must fail W3, W4 and W6: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too); must fail W5: CONTROL_FG_REFLEX_STAYS_OFF.
 // tests.exe [child] [idle | switch] (none: both parts): 0 passed, 1 failed, 2 not run (no frame generation here).
@@ -47,6 +50,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include "../no_dialogs.hpp"
@@ -317,6 +321,7 @@ int Child(bool switch_part) {
       check(beside.size() == beside_before + 2,
             std::format("W7 XeSS's, then FSR's chain let go beside the requests ({} ms; XeSS's start took its request {} ms)", (beside.empty() ? -1 : beside.back()),
                         (starts.empty() ? -1 : starts.back())));
+      check(stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "FSR started after XeSS");
     }
     const std::optional<Stretch> before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
     const size_t lines_before = Numbers(ReadLog(), LET_GO, "memory now ").size();
@@ -342,6 +347,30 @@ int Child(bool switch_part) {
     if (!firsts.empty() && !seconds.empty()) {
       std::printf("REFLEX steps %ld and %ld ms after a limit of 5 frames a second\n", firsts.front(), seconds.front());
       check(seconds.front() < 500, std::format("W6 the release's second step after that limit: {} ms (under 500)", seconds.front()));
+    }
+    // W8: the log's order. A switch away from FSR or XeSS: whether the other one started before that chain's end.
+    std::map<std::string, bool> early;
+    std::string running;
+    bool ended = false;
+    std::ifstream lines(LOG, std::ios::binary);
+    for (std::string line; std::getline(lines, line);) {
+      if (line.find("frame generation let go beside the requests") != std::string::npos) {
+        ended = true;
+      }
+      constexpr std::string_view START = "Frame generation (";
+      const size_t start = line.find(START);
+      const size_t name_end = (start == std::string::npos ? start : line.find(')', start));
+      if (name_end == std::string::npos || !(line.find(") started in ", name_end) == name_end || line.find(") opened in ", name_end) == name_end)) continue;
+      const std::string name = line.substr(start + START.size(), name_end - start - START.size());
+      if (name == running) continue;
+      if (running == "FSR" || running == "XeSS") {
+        early[running + " to " + name] |= !ended;
+      }
+      running = name;
+      ended = false;
+    }
+    for (const char* const change : {"XeSS to FSR", "FSR to XeSS", "XeSS to DLSS"}) {
+      check(early.contains(change) && !early[change], std::format("W8 {}: started only once the one before had ended", change));
     }
     for (size_t at = log_after.find(LET_GO); at != std::string::npos; at = log_after.find(LET_GO, at + 1)) {
       std::printf("  %s\n", log_after.substr(at, log_after.find_first_of("\r\n", at) - at).c_str());
@@ -384,6 +413,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   SetEnvironmentVariableW(L"RENODX_TW_TEST_IDLE_RELEASE_S", L"2");
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_END_MS", L"1500");
   std::wstring path(MAX_PATH, L'\0');
   path.resize(GetModuleFileNameW(nullptr, path.data(), MAX_PATH));
   // The helper's log is its folder's: this one's.

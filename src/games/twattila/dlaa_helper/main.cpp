@@ -987,32 +987,38 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Their end (their queue's wait, AMD's or Intel's own threads, the window's) on a thread of its own, so that no request the game
   // waits for holds it. The object is that thread's alone from here on [AMD: FidelityFX 2.4.0 frame-interpolation-api.md, Thread
   // safety: a context's calls "must be externally synchronized"]. The process's end does not wait for it.
-  const auto end_beside = [](const char* what, auto owner) {
-    std::thread([what, owner = std::move(owner)]() mutable {
+  // Counted while it runs: the next frame generation starts once none does (open_generation).
+  const auto generations_ending = std::make_shared<std::atomic<uint32_t>>(0u);
+  // RENODX_TW_TEST_FG_END_MS=<ms> (tests only) holds each end that long first.
+  std::array<wchar_t, 16> end_delay = {};
+  GetEnvironmentVariableW(L"RENODX_TW_TEST_FG_END_MS", end_delay.data(), static_cast<DWORD>(end_delay.size()));
+  const auto end_beside = [generations_ending, delay_ms = std::wcstoul(end_delay.data(), nullptr, 10)](
+                              std::unique_ptr<twattila::dlaa_helper::ProxyFrameGeneration12> owner) {
+    generations_ending->fetch_add(1, std::memory_order_relaxed);
+    std::thread([generations_ending, delay_ms, owner = std::move(owner)]() mutable {
+      Sleep(delay_ms);
       const auto started = std::chrono::steady_clock::now();
       owner.reset();
-      LogWithTime(std::format("[TW DLAA helper] {} let go beside the requests in {} ms.", what,
+      LogWithTime(std::format("[TW DLAA helper] FSR's / XeSS's frame generation let go beside the requests in {} ms.",
                               std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count())
                       .c_str());
+      generations_ending->fetch_sub(1, std::memory_order_release);
     }).detach();
   };
-  constexpr const char* PROXY_GENERATION = "FSR's / XeSS's frame generation";
   const auto free_parked = [&] {
-    const auto free = [&](const char* what, auto* parked) {
-      for (auto object = parked->begin(); object != parked->end();) {
-        const bool lost = (*object)->Lost();
-        if (!lost && (*object)->Making()) {
-          ++object;
-          continue;
-        }
-        if (!lost) {
-          end_beside(what, std::move(*object));
-        }
-        object = parked->erase(object);
+    // Here, not beside the requests: "XeSS-SR is not thread safe" [Intel: xess_sr_developer_guide_english.md, Thread safety].
+    std::erase_if(parked_upscalers, [](const auto& parked) { return !parked->Making() || parked->Lost(); });
+    for (auto object = parked_generations.begin(); object != parked_generations.end();) {
+      const bool lost = (*object)->Lost();
+      if (!lost && (*object)->Making()) {
+        ++object;
+        continue;
       }
-    };
-    free("FSR / XeSS upscaling", &parked_upscalers);
-    free(PROXY_GENERATION, &parked_generations);
+      if (!lost) {
+        end_beside(std::move(*object));
+      }
+      object = parked_generations.erase(object);
+    }
   };
   const auto new_upscaler = [&] {
     if (upscaler->Making() && !upscaler->Lost()) {
@@ -1031,6 +1037,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     adapter_description.VendorId = std::wcstoul(fake.data(), nullptr, 16);
   }
   bool generation_open = false;
+  bool generation_waits = false;  // for the end of the one before (generations_ending)
   uint32_t opened_generation = 0;
   // A lost scene's replacement: the addon is told to capture its scene again (one rt_device step) when the new scene opens,
   // at once or, a removed device's, on the next set (R-1539). Told at the replacement, what it captured and the cluster
@@ -1708,6 +1715,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       order = {FG_BACKEND_XESS, FG_BACKEND_FSR, FG_BACKEND_FSR};
     }
     generation_open = false;
+    generation_waits = false;
     for (size_t index = 0; index < count && !generation_open; ++index) {
       const uint32_t backend = order[index];
       if (generation_refused[backend]) continue;
@@ -1733,10 +1741,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         } else if (proxy_generation->Making() || proxy_generation->Lost()) {
           new_proxy_generation();
         } else {
-          end_beside(PROXY_GENERATION, std::exchange(proxy_generation, std::make_unique<twattila::dlaa_helper::ProxyFrameGeneration12>()));
+          end_beside(std::exchange(proxy_generation, std::make_unique<twattila::dlaa_helper::ProxyFrameGeneration12>()));
         }
       }
       generation_backend = backend;
+      // One at a time [Intel: xess_fg_developer_guide_english.md, Compatibility with Third-Party Frame Generation Software: the application
+      // "must fully shut down XeSS-FG" before another one and "shut down any other" before XeSS-FG]: asked again by the first request after
+      // the end; until then they pass without it, the game's own image shown.
+      // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_SWITCH_WAITS_FOR_NONE starts it beside the end.
+#if !defined(CONTROL_FG_SWITCH_WAITS_FOR_NONE)
+      if (generations_ending->load(std::memory_order_acquire) != 0) {
+        generation_waits = true;
+        break;
+      }
+#endif
       if (backend == FG_BACKEND_DLSS) {
         if (!generation->Settled()) {
           wait_scene_device();
@@ -1787,7 +1805,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     strncpy_s(shared->fg_status, generation_status(), _TRUNCATE);
     if (version >= 13) shared->fg_presented = generation_presented();
-    shared->fg_failed = (generation_open ? 0u : 1u);
+    shared->fg_failed = ((generation_open || generation_waits) ? 0u : 1u);
     if (version >= 23) shared->fg_running = generation_backend;
     if (streamline_lost && reconstruction_open) open_reconstruction();
   };
@@ -2546,6 +2564,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
       }
       generation_open = false;
+      generation_waits = false;
       if (version >= 5 && shared->fg_frame != 0) {
         open_generation();
       } else {
@@ -2578,6 +2597,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     publish_fence();
     // A GPU reset removed frame generation's device: a new one on this set (until then requests pass without it).
     if (generation_open && generation_lost()) open_generation();
+    if (generation_waits && generations_ending->load(std::memory_order_acquire) == 0) open_generation();
     const auto now = std::chrono::steady_clock::now();
     // A device refused while another's removed one is held (MakeOwnDevice): asked again each second, a next set may not
     // come (until then requests pass without them). Frame generation's unless its backend gave up on this GPU or
@@ -3015,7 +3035,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Ray tracing's programs still being made: the process ends without them. The future's own end would hold it until the last one
   // is made (20 s on a cold driver, minutes on 4 cores), and the addon's watcher, which frees the game's GPU once it sees the exit
   // [NV: RTX Remix a437ee8 dxvk_state_cache.cpp:400-424 ends its compiler threads after the program in hand].
-  if (scene_making.valid()) {
+  // Nor for a frame generation that still ends beside: its thread would be stopped inside AMD's or Intel's code.
+  if (scene_making.valid() || generations_ending->load(std::memory_order_acquire) != 0) {
     TerminateProcess(GetCurrentProcess(), exit_code);
   }
   return static_cast<int>(exit_code);
