@@ -478,6 +478,7 @@ static int SmallScene(const std::string& source) {
   };
   const auto tested = state_with([](auto* changed) { changed->DepthEnable = TRUE; });
   const auto stencil_written = state_with([](auto* changed) { changed->BackFace.StencilPassOp = D3D11_STENCIL_OP_REPLACE; });
+  const auto stencil_written_failing = state_with([](auto* changed) { changed->FrontFace.StencilFailOp = D3D11_STENCIL_OP_ZERO; });
   const auto other = draw_arms::Kept(stage.depth.Get());
   ComPtr<ID3D11DepthStencilView> other_view;
   constexpr D3D11_DEPTH_STENCIL_VIEW_DESC OTHER = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
@@ -488,6 +489,7 @@ static int SmallScene(const std::string& source) {
   refused("the default rasterizer state", Refusal::RASTERIZER, [] { context->RSSetState(nullptr); });
   refused("a depth test of the game's own", Refusal::DEPTH_STATE, [&] { context->OMSetDepthStencilState(tested.Get(), 1); });
   refused("a stencil that is written", Refusal::DEPTH_STATE, [&] { context->OMSetDepthStencilState(stencil_written.Get(), 1); });
+  refused("a stencil that is written where it fails", Refusal::DEPTH_STATE, [&] { context->OMSetDepthStencilState(stencil_written_failing.Get(), 1); });
   refused("no depth-stencil state", Refusal::DEPTH_STATE, [] { context->OMSetDepthStencilState(nullptr, 0); });
   refused("another depth", Refusal::OTHER_DEPTH, [&] { context->OMSetRenderTargets(1, stage.target_view.GetAddressOf(), other_view.Get()); });
   refused("no depth", Refusal::OTHER_DEPTH, [&] { context->OMSetRenderTargets(1, stage.target_view.GetAddressOf(), nullptr); });
