@@ -3107,6 +3107,9 @@ void ConfigureAddon() {
   renodx::utils::pipeline::use_bind_cache = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  // No Flush between the output pass and Present: D3D11's Present submits what is recorded, and whoever waits on a fence
+  // flushes itself (dlaa_bridge.hpp). The 32-bit add-on is frozen.
+  renodx::mods::swapchain::swapchain_proxy_auto_device_flush = !ATTILA64;
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {

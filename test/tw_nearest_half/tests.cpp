@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The helper's nearest half (dlaa_helper/rt_scene.hlsli NearestHalf, StoredHalf; R-2408 step W0a) on the graphics card:
+// The nearest half (stored_float.hlsli NearestHalf; the helper's StoredHalf, dlaa_helper/rt_scene.hlsli; R-2408 step W0a) on the graphics card:
 // IEEE 754 roundTiesToEven, and a store into a 16-bit float texture loses nothing. Every half, the two floats beside it on
 // each side, every tie and the floats beside it, and the edges (denormals, 65504, infinity, NaN), both signs.
 // Passes when, for every value, NearestHalf's float, the half f32tof16 packs from it and the half read back from an

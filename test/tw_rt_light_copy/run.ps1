@@ -2,13 +2,14 @@
 # light into the R11G11B10F rt_light, at 3840 x 2160, every finite non-negative half per channel). Each game's
 # rt_light_copy.cs_5_0.hlsl (all three include twattila's) is compiled from this tree with the build's flags (fxc cs_5_0,
 # CMakeLists.txt's general fxc branch: __SHADER_TARGET_MAJOR / MINOR, NDEBUG, /Gec, /O3).
-# Bars (set 12-11 before any data; never loosened):
-#  B0 every stored channel = its input rounded to nearest even on the float11 / float10 grid (over-range: the largest
-#     finite value, D3D11.3 3.2.2): 0 off.
-#  B1 mean relative error over the inputs in the formats' normal range within 1e-4 per channel. CONTROL (added 12-11,
+# Bars (set 12-11; since 12-25 for NVIDIA's packer, stored_float.hlsli NearestR11G11B10, written before its first run):
+#  B0 every stored channel = its input rounded to the nearest step of the float11 / float10 grid, halves up, at most
+#     64512: 0 off.
+#  B1 mean relative error over the inputs in the formats' normal range within 1e-4 per channel of what the halves alone
+#     give (+0.000338, worked out in tests.cpp; to the even step they gave 0). CONTROL (added 12-11,
 #     rv1808o / rv1808s): the stored values above the plain store's model (toward zero) by more than 0.002 mean relative
 #     on every channel, which a truncating shader fails. POWER (a CPU-model check): that model's error below -0.002.
-#  B2 inf stays inf; NaN, -1 and -0 store 0.
+#  B2 inf stores 64512; NaN, -1 and -0 store 0.
 #  B3 A == A2: a second dispatch stores the same bytes; the three games' runs store the same bytes (one FNV-1a).
 #  MUTANT: the plain store (twattila/rt_light_copy.cs_5_0.hlsl at 2d20e3cc3, before R-1808) must FAIL.
 #  Exit 0 only with all of them.

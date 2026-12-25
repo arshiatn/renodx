@@ -23,6 +23,7 @@
 // centre [UE's TAA]. NVIDIA's Donut and NRD-Sample have resolves of their own.
 #include "./aa.hlsli"
 #include "./motion.hlsli"
+#include "./stored_float.hlsli"
 
 Texture2D<float4> t_current : register(t0);
 Texture2D<float4> t_history : register(t1);
@@ -174,5 +175,5 @@ void main(uint2 pixel : SV_DispatchThreadID)
   // volumetric_fog_process.glsl:830-838, the finite one of the two alone, else 0; Falcor 2 accumulator_common.slang:8-11, 0].
   const float3 result = FromYCoCg(lerp(ToYCoCg(centred / centred_weight), clipped, weight));
   const float3 own = all(isfinite(current.rgb)) ? current.rgb : 0.f;
-  t_rw_result[pixel] = float4(all(isfinite(result)) ? result : own, current.a);
+  t_rw_result[pixel] = NearestHalf(float4(all(isfinite(result)) ? result : own, current.a));
 }

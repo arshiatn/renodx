@@ -11,6 +11,8 @@
 // :605-608, Reblur.cpp:302, :357, InstanceImpl.cpp:466-468]: the tap's depth in last frame's view within about 1 % of the view's
 // smaller side there, more on a surface seen flat while the camera hardly moves past it, and its normal not turned away. Each pixel's
 // normal is the plane its neighbours show (depth_normal.hlsli), kept for the next frame beside its place.
+#include "./stored_float.hlsli"
+
 Texture2D<float4> traced : register(t0);              // this frame's arriving light, the distance from the camera
 Texture2D<float4> positions : register(t1);           // the render pixels' world positions (w: distance, 0 the sky)
 Texture2D<float4> history : register(t2);             // last frame's resolve (a: its frames, 0: no light yet)
@@ -127,5 +129,5 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float averaged = (weights > 1.0003477e-3f) ? kept.a / weights : 0.f;
   const float frames = arrived ? min(averaged + 1.f, settings.x) : averaged;
   const float3 previous = (weights > 1e-3f) ? kept.rgb / weights : current;
-  resolved[id.xy] = float4(arrived ? lerp(previous, current, 1.f / frames) : previous, frames);
+  resolved[id.xy] = NearestHalf(float4(arrived ? lerp(previous, current, 1.f / frames) : previous, frames));
 }

@@ -52,6 +52,7 @@
 #include "./light_bounce.h"
 #include "./light_bounce_geometry.hlsli"
 #include "./light_bounce_history.hlsli"
+#include "./stored_float.hlsli"
 #if defined(LIGHT_BOUNCE_NRD)
 #include "./noise.hlsli"
 #include "NRD.hlsli"
@@ -118,9 +119,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
     const float4 history = BounceHistory(center.position, directional, history_sh, history_zonal);
     [branch]
     if (history.a > 0.5f) {
-      o0 = float4(history.rgb, -distance);
-      o1 = history_sh;
-      o2 = history_zonal;
+      o0 = float4(NearestHalf(float4(history.rgb, 0.f)).rgb, -distance);
+      o1 = NearestHalf(history_sh);
+      o2 = NearestHalf(float4(history_zonal, 0.f, 0.f, 0.f)).x;
       return;
     }
   }

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's probe: the helper's NearestHalf and StoredHalf (dlaa_helper/rt_scene.hlsli), four values a texel: their bits,
+// tests.cpp's probe: NearestHalf and the helper's StoredHalf (dlaa_helper/rt_scene.hlsli), four values a texel: their bits,
 // the half f32tof16 packs from them, and a typed R16G16B16A16_FLOAT store.
 #include "../../src/games/twattila/dlaa_helper/rt_scene.hlsli"
 

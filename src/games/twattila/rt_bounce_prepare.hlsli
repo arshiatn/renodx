@@ -6,6 +6,8 @@
 // A host's own ray tracing shader (its ray_tracing.hpp; Expeditions: Rome's 0x7A1E0D48, Divinity 2's rt_bounce_prepare
 // include this), not a game replacement registration: the ray-traced light bounce's prepared light, the light leaving what the camera sees (the scene colour right after the sun's deferred light draw),
 // one texel per scale x scale render pixels (the average of their finite ones; past the picture's edge its last pixel).
+#include "./stored_float.hlsli"
+
 Texture2D<float4> scene : register(t0);
 
 cbuffer prepare : register(b0) {
@@ -28,5 +30,5 @@ float4 main(float4 position : SV_Position) : SV_Target {
       }
     }
   }
-  return float4(light / max(counted, 1.f), 1.f);
+  return float4(NearestR11G11B10(light / max(counted, 1.f)), 1.f);
 }

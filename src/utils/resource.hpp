@@ -46,6 +46,11 @@ static bool use_view_filter = false;
 // keeps every entry in the process (the A/B base); no switch turns erase on in a process where no module asked.
 static bool use_resource_erase = false;
 
+// memory_heap::gpu_upload of ReShade 6.8 and newer (API 20), which older headers have no name for: D3D11's default memory
+// with a CPU access flag, `custom` before, and D3D12's GPU upload heap, `unknown` before. A newer ReShade hands it to an
+// add-on built on the older headers too.
+constexpr auto MEMORY_HEAP_GPU_UPLOAD = static_cast<reshade::api::memory_heap>(6);
+
 #define ViewUpgrade(usage, source, destination) \
   {{reshade::api::resource_usage::usage, reshade::api::format::source}, reshade::api::format::destination}
 

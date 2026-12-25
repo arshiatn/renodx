@@ -23,6 +23,7 @@
 #include "./light_bounce.h"
 #include "./light_bounce_geometry.hlsli"
 #include "./light_bounce_history.hlsli"
+#include "./stored_float.hlsli"
 
 Texture2D<float4> t_traced : register(t40);  // the trace's output (alpha: its distance; negative: its history already)
 Texture2D<float> t_history_frames : register(t48);  // the last history's frame count per texel
@@ -62,7 +63,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     [branch]
     if (directional) {
       const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, geometry.normal);
-      o2 = float4(pinned.g, pinned.w);
+      o2 = NearestHalf(float4(pinned.g, pinned.w));
       o3 = pinned.zonal;
     }
     return;
@@ -104,7 +105,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     // [OURS: partly the same surface, fewer frames trusted: SVGF's test is per tap too, but it keeps the whole count.]
     const float trusted = frames * saturate(2.f * history.a);
     const float kept = min(trusted / (trusted + 1.f), LB.history);
-    o0.rgb = lerp(traced.rgb, held, kept);
+    o0.rgb = NearestHalf(float4(lerp(traced.rgb, held, kept), 0.f)).rgb;
     o1 = min(trusted + 1.f, 32.f);
     // Directional: the history's direction and zonal amplitude as its light was clipped (at most 4 x), its g then held
     // within the 3 x 3's: per component mean +- 1.5 x spread, at least 10% of the mean light's luminance. [OURS: no paper
@@ -124,7 +125,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
   [branch]
   if (directional) {
     const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, geometry.normal);
-    o2 = float4(pinned.g, pinned.w);
+    o2 = NearestHalf(float4(pinned.g, pinned.w));
     o3 = pinned.zonal;
   }
 }

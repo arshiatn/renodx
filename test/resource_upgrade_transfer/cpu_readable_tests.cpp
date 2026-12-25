@@ -49,9 +49,20 @@ using reshade::api::resource_flags;
 using reshade::api::resource_type;
 using reshade::api::resource_usage;
 
+// memory_heap::gpu_upload: what ReShade 6.8 and newer (reshade_api_resource.hpp) tells an add-on built on older headers.
+constexpr auto GPU_UPLOAD = static_cast<memory_heap>(6);
+
 struct Device : mock::Device {
   device_api api = device_api::d3d11;
+  memory_heap created_heap = memory_heap::unknown;  // of the last clone
   device_api get_api() const override { return api; }
+  bool create_resource(
+      const reshade::api::resource_desc& desc, const reshade::api::subresource_data*, resource_usage,
+      reshade::api::resource* out_resource, void**) override {
+    created_heap = desc.heap;
+    *out_resource = {0x9000u + static_cast<uint64_t>(desc.heap)};
+    return true;
+  }
 };
 
 Device device;
@@ -117,6 +128,10 @@ void Descriptions() {
                 resource_usage::shader_resource, resource_flags::none, 0u);
   CheckReadable("D3D11 3D, default memory with a CPU access flag, at creation", true, resource_type::texture_3d, memory_heap::custom,
                 resource_usage::shader_resource, resource_flags::none, 0u);
+  for (const auto type : {resource_type::texture_2d, resource_type::texture_3d}) {
+    CheckReadable("D3D11 default memory with a CPU access flag, at creation, on ReShade 6.8 and newer", true, type, GPU_UPLOAD,
+                  resource_usage::shader_resource, resource_flags::none, 0u);
+  }
   CheckReadable("D3D11 staging, read, at creation", true, resource_type::texture_2d, memory_heap::gpu_to_cpu, resource_usage::copy_source,
                 resource_flags::none, 0u);
   CheckReadable("D3D11 default memory, at creation", false, resource_type::texture_2d, memory_heap::gpu_only, TARGET, resource_flags::none, 0u);
@@ -129,6 +144,8 @@ void Descriptions() {
                 resource_flags::none, 0u);
   CheckReadable("D3D12 GPU upload heap or reserved texture, at creation", true, resource_type::texture_2d, memory_heap::unknown,
                 resource_usage::copy_dest, resource_flags::sparse_binding, 0u);
+  CheckReadable("D3D12 GPU upload heap, at creation, on ReShade 6.8 and newer", true, resource_type::texture_2d, GPU_UPLOAD,
+                resource_usage::copy_dest, resource_flags::none, 0u);
   CheckReadable("D3D12 default heap, at creation", false, resource_type::texture_2d, memory_heap::gpu_only, TARGET, resource_flags::none, 0u);
   device.api = device_api::d3d9;
   CheckReadable("D3D9 managed texture, at creation", false, resource_type::texture_2d, memory_heap::custom, resource_usage::shader_resource,
@@ -170,8 +187,10 @@ void Direct3D11DefaultMemory() {
     };
     ComPtr<ID3D11Texture2D> flat;
     Require(native->CreateTexture2D(&flat_desc, nullptr, &flat), "D3D11 mappable 2D texture");
-    CheckReadable((name + "2D").c_str(), reads, resource_type::texture_2d, memory_heap::custom, resource_usage::shader_resource,
-                  resource_flags::none, reinterpret_cast<uintptr_t>(flat.Get()));
+    for (const auto heap : {memory_heap::custom, GPU_UPLOAD}) {
+      CheckReadable((name + "2D").c_str(), reads, resource_type::texture_2d, heap, resource_usage::shader_resource,
+                    resource_flags::none, reinterpret_cast<uintptr_t>(flat.Get()));
+    }
     const D3D11_TEXTURE3D_DESC volume_desc = {
         .Width = 64u,
         .Height = 48u,
@@ -184,8 +203,10 @@ void Direct3D11DefaultMemory() {
     };
     ComPtr<ID3D11Texture3D> volume;
     Require(native->CreateTexture3D(&volume_desc, nullptr, &volume), "D3D11 mappable 3D texture");
-    CheckReadable((name + "3D").c_str(), reads, resource_type::texture_3d, memory_heap::custom, resource_usage::shader_resource,
-                  resource_flags::none, reinterpret_cast<uintptr_t>(volume.Get()));
+    for (const auto heap : {memory_heap::custom, GPU_UPLOAD}) {
+      CheckReadable((name + "3D").c_str(), reads, resource_type::texture_3d, heap, resource_usage::shader_resource,
+                    resource_flags::none, reinterpret_cast<uintptr_t>(volume.Get()));
+    }
   }
 }
 
@@ -225,7 +246,7 @@ void Direct3D12CustomHeaps() {
     CheckReadable(label, expected, resource_type::texture_2d, memory_heap::custom, resource_usage::copy_dest, resource_flags::none,
                   reinterpret_cast<uintptr_t>(texture.Get()));
   }
-  // D3D12's named GPU upload heap: ReShade's answer for it is memory_heap::unknown.
+  // D3D12's named GPU upload heap: ReShade's answer for it is memory_heap::unknown up to 6.7, then gpu_upload.
   D3D12_FEATURE_DATA_D3D12_OPTIONS16 options = {};
   if (FAILED(native->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options, sizeof(options))) || options.GPUUploadHeapSupported == FALSE) {
     std::printf("SKIP D3D12 GPU upload heap: not supported here\n");
@@ -235,8 +256,31 @@ void Direct3D12CustomHeaps() {
   ComPtr<ID3D12Resource> texture;
   Require(native->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture)),
           "texture in the GPU upload heap");
-  CheckReadable("D3D12 GPU upload heap", true, resource_type::texture_2d, memory_heap::unknown, resource_usage::copy_dest, resource_flags::none,
-                reinterpret_cast<uintptr_t>(texture.Get()));
+  for (const auto answer : {memory_heap::unknown, GPU_UPLOAD}) {
+    CheckReadable("D3D12 GPU upload heap", true, resource_type::texture_2d, answer, resource_usage::copy_dest, resource_flags::none,
+                  reinterpret_cast<uintptr_t>(texture.Get()));
+  }
+}
+
+// A clone lies in the GPU's own memory, also of a texture the CPU only writes.
+void CloneHeaps() {
+  device.api = device_api::d3d10;
+  resource::ResourceUpgradeInfo target = {.new_format = reshade::api::format::r16g16b16a16_float};
+  for (const auto heap : {memory_heap::custom, GPU_UPLOAD}) {
+    const reshade::api::resource original = {0x2000u + static_cast<uint64_t>(heap)};
+    resource::UpsertResourceInfo(original, [&](resource::ResourceInfo* info, bool) {
+      *info = {
+          .device = &device,
+          .desc = {64u, 48u, 1u, 1u, reshade::api::format::r8g8b8a8_unorm, 1u, heap, resource_usage::shader_resource},
+          .resource = original,
+          .clone_target = &target,
+      };
+    });
+    device.created_heap = memory_heap::unknown;
+    const bool cloned = resource::upgrade::CloneResource(original).handle != 0u;
+    Check(cloned && device.created_heap == memory_heap::gpu_only,
+          "a clone's heap, the original's " + std::to_string(static_cast<uint32_t>(heap)) + ": the GPU's own memory");
+  }
 }
 
 // An upgraded texture copied into a CPU-readable one, or one without an upgrade into it, where nothing converts: one
@@ -301,6 +345,7 @@ int main() {
     Descriptions();
     Direct3D11DefaultMemory();
     Direct3D12CustomHeaps();
+    CloneHeaps();
     UnconvertedCopies();
     std::printf("%s (%d failed)\n", failures == 0 ? "All passed" : "FAILED", failures);
     return failures == 0 ? 0 : 1;

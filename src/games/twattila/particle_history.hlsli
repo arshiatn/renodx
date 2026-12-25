@@ -13,6 +13,7 @@
 // and frames (SV_Target1), the 3 x 3 mean's luminance and coverage (SV_Target2). Game-neutral: the includer's
 // light_bounce.hlsli first (its camera at b11, the last frame's at b10).
 #include "./particle_layer.hlsli"
+#include "./stored_float.hlsli"
 
 Texture2D<float4> t_layer : register(t50);
 Texture2D<float> t_layer_optical_depth : register(t51);
@@ -119,6 +120,6 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float2 o1 : 
   // share at 0.9 first)].
   const float change = max(ParticleChange(means.x, previous_means.x, 1e-4f), ParticleChange(means.y, previous_means.y, 1e-3f));
   const float kept = min(frames / (frames + 1.f), PL.history_most) * saturate(1.f - 2.f * change);
-  o0 = lerp(layer, history, kept);
+  o0 = NearestHalf(lerp(layer, history, kept));
   o1 = float2(lerp(optical_depth, history_optical_depth, kept), (change > 0.5f) ? 1.f : min(frames + 1.f, 16.f));
 }

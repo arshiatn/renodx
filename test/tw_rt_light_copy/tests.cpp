@@ -7,13 +7,14 @@
  * flags), dispatched as rt_core.hpp Reflections does (t0 the light, u0 the copy, b0 traced_size, 8 x 8 groups), on one
  * 3840 x 2160 light whose channels walk every finite non-negative half (0x0000 - 0x7BFF; G and B offset by 7 and 13),
  * a few pixels replaced by inf, NaN, -1 and -0. The bars are run.ps1's header (set before any data):
- *  B0 every stored channel = the input rounded to nearest even on the float11 / float10 grid (an over-range value: the
- *     largest finite one, D3D11.3 3.2.2), 0 off;
- *  B1 the mean relative error over the inputs in the formats' normal range is within 1e-4 per channel. CONTROL (12-11,
+ *  B0 every stored channel = the input rounded to the nearest step of the float11 / float10 grid, halves up, at most
+ *     64512 (NVIDIA's packer, stored_float.hlsli NearestR11G11B10), 0 off;
+ *  B1 the mean relative error over the inputs in the formats' normal range is within 1e-4 per channel of what the halves
+ *     alone give (TIES_UP). CONTROL (12-11,
  *     review rv1808o / rv1808s): the stored values lie above the plain store's (toward zero's) model by more than 0.002
  *     mean relative on every channel, so a truncating shader fails it. POWER (a CPU-model check, not a control): that
  *     model's own mean relative error is below -0.002 on every channel, so B1's bar would catch it;
- *  B2 inf stays inf, NaN / -1 / -0 store 0;
+ *  B2 inf stores 64512, NaN / -1 / -0 store 0;
  *  B3 A == A2: a second dispatch stores the same bytes.
  * Argument: the cso. Exit 0 only with all of them; run.ps1 runs the mutant (the plain store) and needs it to fail.
  * On the GPU (tw_device.hpp).
@@ -47,6 +48,10 @@ constexpr UINT HEIGHT = 2160;
 constexpr uint32_t FINITE_HALVES = 0x7C00;  // 0x0000 - 0x7BFF
 constexpr std::array<uint32_t, 3> OFFSETS = {0, 7, 13};
 constexpr std::array<int, 3> FRACTION_BITS = {6, 6, 5};  // D3D11.3 3.1.6
+constexpr double LARGEST = 64512.0;
+// 1 input in 2^(10 - fraction bits) lies in the middle of a step and goes up by half of one; a step over its value is
+// 2^-(fraction bits) x ln 2 on the mean: the same product for both formats.
+const double TIES_UP = std::ldexp(std::log(2.0), -11);
 // inf, NaN, -1, -0 (the last row's last 4 pixels)
 constexpr std::array<uint16_t, 4> SPECIALS = {0x7C00, 0x7E00, 0xBC00, 0x8000};
 
@@ -60,13 +65,12 @@ double Decode(uint32_t bits, int fraction_bits) {
   return std::ldexp(1.0 + fraction, static_cast<int>(exponent) - 15);
 }
 
-// A non-negative finite value on the float11 / float10 grid: to nearest even or toward zero, over-range to the largest
-// finite value (D3D11.3 3.2.2).
+// A non-negative finite value on the float11 / float10 grid: to the nearest step, halves up, or toward zero.
 double Grid(double value, int fraction_bits, bool nearest) {
   if (value == 0.0) return 0.0;
   const double step = std::ldexp(1.0, std::max(static_cast<int>(std::floor(std::log2(value))), -14) - fraction_bits);
-  const double on_grid = (nearest ? std::nearbyint(value / step) : std::floor(value / step)) * step;
-  return std::min(on_grid, (2.0 - std::ldexp(1.0, -fraction_bits)) * 32768.0);
+  const double on_grid = std::floor(value / step + (nearest ? 0.5 : 0.0)) * step;
+  return std::min(on_grid, LARGEST);
 }
 
 int failures = 0;
@@ -195,7 +199,7 @@ int main(int argc, char** argv) {
           }
           ++off[channel];
         }
-        if (value >= std::ldexp(1.0, -14) && value <= (2.0 - std::ldexp(1.0, -bits)) * 32768.0) {
+        if (value >= std::ldexp(1.0, -14) && value <= LARGEST) {
           error_sum[channel] += (got - value) / value;
           const double truncated = Grid(value, bits, false);
           truncated_sum[channel] += (truncated - value) / value;
@@ -208,11 +212,11 @@ int main(int argc, char** argv) {
       const double bias = error_sum[channel] / static_cast<double>(judged[channel]);
       const double truncated_bias = truncated_sum[channel] / static_cast<double>(judged[channel]);
       const double above_truncated = above_truncated_sum[channel] / static_cast<double>(judged[channel]);
-      std::printf("%c: %lld of %zu stored off nearest even; mean relative error %+.6f, above toward zero's model %+.6f "
+      std::printf("%c: %lld of %zu stored off the nearest step; mean relative error %+.6f, above toward zero's model %+.6f "
                   "(the model's own error %+.6f) over %lld\n",
                   "RGB"[channel], off[channel], finite_pixels, bias, above_truncated, truncated_bias, judged[channel]);
-      CHECK(off[channel] == 0, "B0 %c: %lld values off nearest even", "RGB"[channel], off[channel]);
-      CHECK(std::abs(bias) <= 1e-4, "B1 %c: mean relative error %+.6f", "RGB"[channel], bias);
+      CHECK(off[channel] == 0, "B0 %c: %lld values off the nearest step", "RGB"[channel], off[channel]);
+      CHECK(std::abs(bias - TIES_UP) <= 1e-4, "B1 %c: mean relative error %+.6f, the halves' %+.6f", "RGB"[channel], bias, TIES_UP);
       CHECK(above_truncated > 0.002, "B1 CONTROL %c: stored only %+.6f above toward zero's model", "RGB"[channel],
             above_truncated);
       CHECK(truncated_bias < -0.002, "B1 POWER %c: toward zero's model %+.6f would pass the bar", "RGB"[channel],
@@ -223,7 +227,7 @@ int main(int argc, char** argv) {
       for (size_t channel = 0; channel < 3; ++channel) {
         const int bits = FRACTION_BITS[channel];
         const double got = Decode((word >> (11 * channel)) & ((1u << (bits + 5)) - 1u), bits);
-        const bool expected = (special == 0) ? std::isinf(got) : (got == 0.0);
+        const bool expected = (got == ((special == 0) ? LARGEST : 0.0));
         CHECK(expected, "B2 %c: half 0x%04X stored %.9g", "RGB"[channel], SPECIALS[special], got);
       }
     }

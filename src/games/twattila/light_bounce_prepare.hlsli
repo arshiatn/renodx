@@ -32,6 +32,7 @@
 #endif
 #include "./light_bounce.h"
 #include "./light_bounce_history.hlsli"
+#include "./stored_float.hlsli"
 
 Texture2D<float4> t_light : register(t40);  // a copy of the light buffer as the game's sun light left it
 
@@ -85,7 +86,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
     [flatten]
     if (history.a > 0.010001455f) light += BounceDiffuseAlbedo(texel) * history.rgb * (LB.bounces * saturate(2.f * history.a));
   }
-  o0 = float4(light, 0.f);
+  o0 = float4(NearestR11G11B10(light), 0.f);
 
   // The normal octahedron-encoded, 16 bits per axis.
   float3 normal = BounceViewNormal(texel);

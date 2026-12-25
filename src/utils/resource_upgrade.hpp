@@ -390,14 +390,16 @@ inline bool IsCpuReadableTexture(
                          reshade::api::resource_usage::render_target | reshade::api::resource_usage::depth_stencil)));
     case reshade::api::memory_heap::custom:
     case reshade::api::memory_heap::unknown:
+    case utils::resource::MEMORY_HEAP_GPU_UPLOAD:
       break;
     default:
       return false;
   }
-  // Custom: default memory with a CPU access flag (D3D11) or a custom heap (D3D12), where only the object says who reads
-  // it. The others' custom is D3D9's D3DPOOL_MANAGED, which the GPU never writes. Unknown: the heap ReShade has no name
-  // for, D3D12's GPU upload heap (video memory the CPU sees); no other API's answer depends on it.
-  // At creation such a texture counts as CPU-readable. On D3D11 that is exact: ReShade's custom heap is default memory with
+  // Custom: default memory with a CPU access flag (D3D11, ReShade up to 6.7) or a custom heap (D3D12), where only the object
+  // says who reads it. The others' custom is D3D9's D3DPOOL_MANAGED, which the GPU never writes. Unknown: the heap ReShade
+  // up to 6.7 has no name for, D3D12's GPU upload heap (video memory the CPU sees); no other API's answer depends on it.
+  // MEMORY_HEAP_GPU_UPLOAD: newer ReShade's one answer for D3D11's default memory with a CPU access flag and that heap.
+  // At creation such a texture counts as CPU-readable. On D3D11 that is exact: either answer there is default memory with
   // a CPU access flag (d3d11_impl_type_convert.cpp convert_d3d_usage_to_memory_heap), and a map of either kind sees the
   // texture's own format (5.6.1).
   // [OURS: on D3D12 a custom heap and "unknown" count as CPU-readable at creation. The description does not say the custom
@@ -487,6 +489,7 @@ inline reshade::api::resource CloneResource(
         | (resource_info->clone_target->usage_set & ~resource_info->clone_target->usage_unset));
   }
   if (new_desc.heap == reshade::api::memory_heap::custom
+      || new_desc.heap == utils::resource::MEMORY_HEAP_GPU_UPLOAD
       || (is_vulkan && new_desc.heap == reshade::api::memory_heap::unknown)) {
     new_desc.heap = reshade::api::memory_heap::gpu_only;
   }

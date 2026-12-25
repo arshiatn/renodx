@@ -11,6 +11,9 @@
   very darkest tones, as in HDR. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
+- Faster (64-bit): one needless call to the graphics driver less a frame, about 0.1 ms of processor time. (Not run in game.)
+- Fixed: averages over many frames no longer lose a little light to rounding: Light Bounce was up to 0.7 % too dark, ambient
+  occlusion up to 0.35 %, TAA and half-size smoke by the same rule. (Not run in game.)
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: with Ray Tracing Denoiser at Built-in, soft sun shadows are cleaned by NVIDIA's SIGMA, without its memory of older
   frames (`maxStabilizedFrameNum` 0; `rt_soft` is gone): as wide as the sun makes them, at 4K too. Grass Shadow Fix works there
