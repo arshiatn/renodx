@@ -218,6 +218,8 @@ $mutants = @(
      Edit = '&& (!bounce_pt || tw_unified_mutant == 99) && (own_sky_rays' },
   @{ N = 100; Gate = 24; File = 'rt_scene.hpp'; What = 'the row runs under Ray Reconstruction'; Anchor = 'sliders.bounce_pt == 1.f && sliders.denoiser != 0.f && !ray_reconstruction)'
      Edit = 'sliders.bounce_pt == 1.f && sliders.denoiser != 0.f && (!ray_reconstruction || tw_unified_mutant == 100))' },
+  @{ N = 151; Gate = 24; File = 'rt_core.hpp'; What = 'ReSTIR PT announced only behind its first bounce'; Anchor = '(runtime.settings.bounce_pt ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u)'
+     Edit = '((runtime.settings.bounce_pt && (tw_unified_mutant != 151 || runtime.bounce_pt_ask_frame != UINT64_MAX)) ? dlaa_bridge::RT_DI_UNIFIED_EXPECTED : 0u)' },
   @{ N = 101; Gate = 25; File = 'rt_scene.hpp'; What = 'no way back'; Anchor = 'bounce_pt && internal::bounce_pt_full.load(std::memory_order_relaxed);'
      Edit = 'bounce_pt && (internal::bounce_pt_full.load(std::memory_order_relaxed) || tw_unified_mutant == 101);' },
   @{ N = 102; Gate = 25; File = 'rt_core.hpp'; What = 'room again, and nobody asks'; Anchor = '} else if (runtime.bounce_pt_short && !runtime.unified_no_room) {'

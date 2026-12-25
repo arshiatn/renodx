@@ -41,7 +41,8 @@
 // T18 The Rays step's whole words: NVIDIA's one ray in Attila 64 (0 surfaces past the first, nothing shared, torches at the hit), the
 //    other games' as before.
 // T19 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
-//    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words.
+//    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words;
+//    the first trace of a battle says that ReSTIR PT comes.
 // T20 (Attila 64) It is refused (no room, by time, after a GPU reset): the player's rows and resolution are back, stay, and it is asked again
 //    where it may run now: a new scene, another quality, room again, running after all.
 // T21 (Attila 64) The denoiser and the row changed in a running battle: 12 frames later each state's words are those of a battle that began
@@ -1476,6 +1477,8 @@ static bool BouncePtWords(Scene* scene) {
         bounce->list = static_cast<uint32_t>(TORCHES.size());
         bounce->list_flags = bridge_api::RT_LIST_WHOLE;
         // The trace's request stands in the block beside the last bounce's words.
+        trace->di |= bridge_api::RT_DI_UNIFIED_EXPECTED;
+        bounce->di |= bridge_api::RT_DI_UNIFIED_EXPECTED;
         trace->restir = bounce->restir;
         trace->paths = bounce->paths;
         trace->flags = bounce->flags;
@@ -1499,6 +1502,11 @@ static bool BouncePtWords(Scene* scene) {
   const Bounced no_helper = player.Steady(scene, 2.f);
   core::internal::unified_installed = true;
   EXPECT(no_helper.trace == rows.trace && no_helper.bounce == rows.bounce);
+  // A battle that begins with the row on: its first trace says so, before any bounce asked.
+  player.sliders.bounce_pt = 2.f;
+  Restart(scene);
+  const Bounced first = player.Frame(scene);
+  EXPECT(first.trace.has_value() && (first.trace->di & bridge_api::RT_DI_UNIFIED_EXPECTED) != 0u);
   // While it runs, SHaRC's cache is filled for the reflections alone.
   for (const bool reflections : {true, false}) {
     player.sliders.reflections = reflections ? 1.f : 0.f;
@@ -1522,6 +1530,7 @@ static bool BouncePtRefused(Scene* scene) {
   uint32_t quality = 2u;
   const auto as_rows = [&](const Bounced& frame) {
     const auto asking = [&](std::optional<Words> words) {
+      words->di |= bridge_api::RT_DI_UNIFIED_EXPECTED;
       words->restir |= bridge_api::RT_RESTIR_PT_BOUNCE | (quality << bridge_api::RT_RESTIR_UNIFIED_QUALITY_SHIFT) | (1u << bridge_api::RT_RESTIR_UNIFIED_RANGE_SHIFT);
       return words;
     };
