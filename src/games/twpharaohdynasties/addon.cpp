@@ -2205,7 +2205,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 1> CAMPAIGN_TREE_MASKS = {{{
 // of its diffuse map's alpha (t2.w at (TEXCOORD0.w, TEXCOORD1.w)), Troy's 74B2E609's test; its MSAA G-buffer 191C5CCD stays
 // out (no rays under the game's MSAA), and so does its z-prefill B39D02A5 (the same draw again).
 constexpr std::array<twattila::rt_scene::PixelMask, 1> VEGETATION_MASKS = {{{.pixel_shader = 0xEB0089B4, .slot = 2}}};
-constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SceneShader, 60> SCENE_SHADERS = {{
     {.hash = 0x377DE0D5, .capture_shader = __rt_capture_terrain_geom_new, .terrain = true},
     {.hash = 0xDCC840AF, .capture_shader = __rt_capture_terrain_custom_material, .terrain = true},
     {.hash = 0xFAB7BA95, .capture_shader = __rt_capture_terrain_custom, .terrain = true},
@@ -2329,6 +2329,10 @@ constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
     // C7350ED5 = its 5906CF6E): TEXCOORD0 the world, TEXCOORD1 the UV of the t0 test (alpha below 0.5). WARP on its own bytes:
     // tools\tw\warp_tests\outside_view_pharaoh_veg.
     {.hash = 0x3368E9E7, .dynamic = true, .foliage = true, .cascade_keep = __rt_outside_view_world_uv},
+    // The campaign's palms and trees again (1C4B8681, its main pass's row above): the shadow pass draws them with the same vertex and pixel
+    // shader, so this second row is for its draws alone (the first asks for a colour target, this one for the shadow atlas). TEXCOORD0 the
+    // world with the sway, TEXCOORD1 the UV of B97AD7BC's t0. In 4 of 14 campaign traces, up to 90 trees a cascade. WARP: test\tw_pharaoh.
+    {.hash = 0x1C4B8681, .dynamic = true, .foliage = true, .cascade_keep = __rt_outside_view_world_uv},
     // The campaign's trees in the shadow pass (rigidcampaigntrees vs40_shadow 81696642; in no trace, level B): Troy's 5192C0BA
     // line for line, COLOR0 first, then TEXCOORD0 the world, TEXCOORD1 the UV of E924C902's t0 test: Troy's RT_WORLD_UV + RT_COLOUR.
     {.hash = 0x81696642, .dynamic = true, .foliage = true, .cascade_keep = __rt_outside_view_colour_world_uv},

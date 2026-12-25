@@ -38,7 +38,7 @@
 - Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
   their ray-traced shadow moves with them.
 - Fixed: **campaign rivers and sea under Ray Reconstruction** are cleaned with the water's own surface, not the ground's under it.
-- Fixed: **campaign characters just outside the view** keep their shadow (Shadow Casters Out of View).
+- Fixed: **campaign characters, palms and trees just outside the view** keep their shadow (Shadow Casters Out of View).
 - Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
 - New: **feathered helmets, horse armour and chariots** cast ray-traced shadows, their feathers cut out; so do the **campaign's
   mountains** and the **dynamic standards** on poles.
