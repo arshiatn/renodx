@@ -1458,8 +1458,8 @@ void Twin() {
   };
   // A present: `seen` the game's own light buffer the frame's sun draws went to.
   const auto present = [&](ID3D11Texture2D* seen) {
-    runtime.light_seen = seen;
-    runtime.light_device = device;
+    module::seen_light.light = seen;
+    module::seen_light.device = device;
     bounce::Update(nullptr, {});
   };
   constexpr Float4 LATER = {2.5f, 0.375f, 6.f, 1.f};
@@ -1564,12 +1564,12 @@ void Twin() {
     const bool asked = form == module::FORM_COMPOSITE;
     ComPtr<ID3D11RenderTargetView> bound;
     context->OMGetRenderTargets(1, &bound, nullptr);
-    Bar(8, (runtime.twin.texture == clone.texture) == asked && !runtime.twin.refused && !runtime.objects.device && !runtime.light_device
+    Bar(8, (runtime.twin.texture == clone.texture) == asked && !runtime.twin.refused && !runtime.objects.device && !module::seen_light.device
                && bound == (asked ? clone.rtv : light.rtv) && all(read_again(asked ? clone : light), LATER),
         asked ? "the Light Bounce off, the torches' light: the twin on, with the light" : "per draw: the torches ask for no twin");
     context->OMSetRenderTargets(1, clone.rtv.GetAddressOf(), nullptr);
     bounce::TorchesJoinLight(context.Get());
-    Bar(8, runtime.light_seen == nullptr, "torches into the twin: nothing new asked");
+    Bar(8, module::seen_light.light == nullptr, "torches into the twin: nothing new asked");
     module::composite_form.store(before_form);
   }
   context->ClearState();
