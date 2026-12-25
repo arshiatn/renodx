@@ -1797,7 +1797,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .is_visible = [more_rt_rows, reconstructing] { return more_rt_rows() && !reconstructing() && !ray_regeneration::Offered(); },
     });
     // The same row on an AMD card that can run AMD's denoiser, its default there: a second one, for a row has one default and the
-    // other cards keep theirs. Its key: ray_regeneration.hpp.
+    // other cards keep theirs. Its key: ray_regeneration.hpp; it has none yet when Defaults reads the page, so no preset
+    // button brings AMD's back after its code stopped the helper.
     ray_regeneration::row = new Setting{
         .binding = &b.rt->denoiser_fsr,
         .value_type = SettingValueType::INTEGER,
@@ -1895,8 +1896,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   }
   // A look of its own in that section: every preset puts it back too (a game without the row skips it).
   page_defaults.emplace_back("SharperGround", 0.f);
-  // Without its key at this point (ray_regeneration.hpp), so not among Defaults; the other cards skip it.
-  page_defaults.emplace_back(ray_regeneration::KEY, static_cast<float>(ray_regeneration::DENOISER_RAY_REGENERATION));
   for (const std::string& section : Sections()) renodx::utils::settings::section_tints.emplace_back(section, TITLE_TINT);
 }
 

@@ -7,8 +7,8 @@
 // G2 Another card (NVIDIA's, Intel's, not read yet): the row never gets a key, ReShade.ini not one line, also when presets are saved.
 // G3 An AMD card: AMD's by default, a saved choice read back.
 // G4 SettingsOf over the vendor x the helper's answer x both rows: AMD's asked for on an AMD card at the third place whatever the
-//    helper answers, NRD beside it; every other card as the old row says.
-// G5 Reset, RT/PT and No RT/PT put the AMD card's row back to AMD's; the other cards' row as before.
+//    helper answers, NRD beside it; every other card as the old row says. A saved Grass Shadow Fix acts under NRD alone.
+// G5 Reset, RT/PT and No RT/PT leave the AMD card's row where it is, also at the NRD of a stop; the other cards' row as before.
 // G6 The helper ended inside AMD's code, or says that an earlier one did: NRD, saved in all three presets, one line, once each time
 //    it is said; nothing while the helper lives, at another choice, or for a helper that ends for a fresh one.
 // G7 The G-buffer guides before the trace: also for the rays' Light Bounce alone with AMD's, as before without it.
@@ -208,6 +208,7 @@ static bool SentSettings() {
   for (const uint32_t vendor : {0u, NVIDIA, INTEL, AMD}) {
     Game game(vendor);
     game.rays.light_bounce = 1.f;
+    game.rays.grass_shadow_fix = 1.f;
     for (const bool offered : {false, true}) {
       game.block->rt_di_ok = (offered ? bridge_api::RT_DI_OK_RAY_REGENERATION : 0u);
       for (int old = 0; old < 2; ++old) {
@@ -216,10 +217,18 @@ static bool SentSettings() {
           game.rays.denoiser_fsr = static_cast<float>(own);
           const core::Settings sent = core::SettingsOf(game.rays, game.aa, 1.f);
           EXPECT(sent.ray_regeneration == (vendor == AMD && own == regeneration::DENOISER_RAY_REGENERATION));
-          EXPECT(sent.nrd == ((offered ? own : old) != regeneration::DENOISER_BUILT_IN));
+          const int runs = (offered ? own : old);
+          EXPECT(sent.nrd == (runs != regeneration::DENOISER_BUILT_IN));
+          EXPECT(sent.grass_shadow_fix == (runs == regeneration::DENOISER_NRD));
         }
       }
     }
+  }
+  // The grass row at Off stays off.
+  {
+    Game off(AMD);
+    off.rays.denoiser = 1.f;
+    EXPECT(!core::SettingsOf(off.rays, off.aa, 1.f).grass_shadow_fix);
   }
   // A game without the page's row (its own menu): never asked for.
   Game game(AMD);
@@ -234,15 +243,35 @@ static bool Buttons() {
   for (const uint32_t vendor : {NVIDIA, AMD}) {
     Game game(vendor);
     regeneration::Update();
+    int buttons = 0;
     for (const Setting* button : game.settings) {
       if (button->group != "page-presets") continue;
-      regeneration::row->Set(0.f)->Write();
-      game.Row("RayTracingDenoiser")->Set(0.f)->Write();
-      button->on_change();
-      EXPECT(game.rays.denoiser == 1.f);
-      EXPECT(game.rays.denoiser_fsr == (vendor == AMD ? 2.f : 0.f));
+      ++buttons;
+      for (const float kept : {0.f, 1.f, 2.f}) {
+        regeneration::row->Set(kept)->Write();
+        game.Row("RayTracingDenoiser")->Set(0.f)->Write();
+        button->on_change();
+        EXPECT(game.rays.denoiser == 1.f);
+        EXPECT(game.rays.denoiser_fsr == kept);
+      }
     }
+    EXPECT(buttons == 3);
   }
+  // AMD's code stopped the helper: no button brings it back, on the page or in ReShade.ini.
+  Game game(AMD);
+  game.block->rt_di_ok = bridge_api::RT_DI_OK_RAY_REGENERATION;
+  regeneration::Update();
+  regeneration::row->Set(2.f)->Write();
+  game.block->rt_di_ok = bridge_api::RT_DI_OK_RAY_REGENERATION | bridge_api::RT_DI_OK_RAY_REGENERATION_STOPPED;
+  regeneration::Update();
+  EXPECT(game.rays.denoiser_fsr == 1.f);
+  for (const Setting* button : game.settings) {
+    if (button->group == "page-presets") button->on_change();
+    regeneration::Update();
+    EXPECT(game.rays.denoiser_fsr == 1.f);
+  }
+  renodx::utils::settings::SaveSettings("renodx-preset1");
+  EXPECT(Saved("renodx-preset1", regeneration::KEY) == "1");
   return true;
 }
 
