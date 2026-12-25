@@ -56,6 +56,7 @@
 #include "../twattila/water_effects.hpp"
 #include "../twrome2/engine_tweaks.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./shared.h"
 #include "../twattila/frame_gamma.hlsli"
 
@@ -2493,6 +2494,7 @@ bool AttachAddon() {
 
   // Preset "Off": the game's own look (Rendering Mode SDR, every look slider at the game's value).
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, &ApplySdrPreset);
+  twattila::reshade_addons::TurnOffOnce();
 
   // The at-start tests (audio memory): written as the game sets its own values (twattila/engine_tests.hpp).
   SyncEarlyLoad();

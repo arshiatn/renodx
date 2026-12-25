@@ -3,6 +3,12 @@
 HDR for the D3D11 game (`EoCApp.exe`, 64-bit). Build target `divinityoriginalsinenhanced` (amd64): rebuild the add-on
 and every shader together, the shader-data layout (`shared.h`) is shared by all of them.
 
+## Next release: notes draft
+
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
+
 ## Rendering modes
 
 | Value | Menu name | What it does |

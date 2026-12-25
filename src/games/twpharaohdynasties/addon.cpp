@@ -65,6 +65,7 @@
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "../twwarhammer2/modded_auto_exposure.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "../twtroy/rt_particle_lights_gs.h"
 #include "./rt_cut_outs.hpp"
 #include "./rt_outside_view_branch_uv_gs.h"
@@ -3350,6 +3351,7 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(6, {"filmgrain", "auto_exposure_meter_fix", "RayTracedUntracedCasters"});
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
   SyncEarlyLoad();

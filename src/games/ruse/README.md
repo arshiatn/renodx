@@ -8,6 +8,11 @@ tone maps. The game has no tone mapper of its own; its 8-bit back buffer clips a
 If a GPU reset removes the proxy's DX11 device, the proxy stays off for the rest of the session: one error line in
 ReShade.log, and the game presents through its own D3D9 swap chain in SDR. Restart the game for HDR.
 
+## Next release: notes draft
+
+- Changed: at the first start RenoDX turns off ReShade's own add-on **Effect Runtime Sync**, once, from the next game start on:
+  RenoDX does not use it. Turned on again on ReShade's Add-ons page, it stays on. Generic Depth is left as it is. (Not run in game.)
+
 ## Rendering modes
 
 | Mode | Behaviour |

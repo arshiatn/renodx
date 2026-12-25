@@ -59,6 +59,7 @@
 #include "../twwarhammer2/shadow_cascades.hpp"
 #include "../twwarhammer2/sun_ambient.hpp"
 #include "../twattila/psycho35_settings.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "./shared.h"
 #include "../twattila/frame_gamma.hlsli"
 #include "./trace_reads.hpp"
@@ -2682,6 +2683,7 @@ bool AttachAddon() {
   // Exposure Meter Fix was saved at its old Experimental 0; now on by default.
   twattila::graphics_page::ClearSavedRows(5, {"auto_exposure_meter_fix"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
   SyncEarlyLoad();

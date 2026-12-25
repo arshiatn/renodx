@@ -49,6 +49,7 @@
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "../twattila/settings_pages.hpp"
 #include "./bridge.hpp"
 #include "./bridge_replay.hpp"
@@ -2223,6 +2224,8 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::reshade_present>(OnReShadePresent);
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  // Generic Depth stays on here: on D3D9 it makes the game's depth surfaces readable, as Readable Scene Depth does.
+  twattila::reshade_addons::TurnOffOnce({twattila::reshade_addons::EFFECT_RUNTIME_SYNC});
   // Scripted runs (RENODX_TW_SET / SHOT / PROFILE or renodx_test_hooks.txt next to the exe; the proxy's runtime answers):
   // nothing without them. Their "trace" key writes the renodx_trace_now file Frame Trace polls for.
   twattila::test_hooks::Install(&settings, true, "[R.U.S.E.]");

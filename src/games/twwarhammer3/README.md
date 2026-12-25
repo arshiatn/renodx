@@ -68,6 +68,9 @@
 
 ## Next release: notes draft
 
+- Changed: at the first start RenoDX turns off ReShade's own add-ons **Generic Depth** and **Effect Runtime Sync**, once, from the
+  next game start on. RenoDX uses neither, and Generic Depth costs a little speed. ReShade effects that need depth (MXAO, ray-traced
+  GI) need Generic Depth: turn it on again on ReShade's Add-ons page and restart; it then stays on. (Not run in game.)
 - Fixed: the ray-traced reflections on rough surfaces are no longer darkened by the ambient occlusion as well; the rays see what
   stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,

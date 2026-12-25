@@ -42,6 +42,7 @@
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "../twattila/reshade_addons.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "../twattila/test_hooks.hpp"
@@ -1103,6 +1104,7 @@ bool AttachAddon() {
   }
   peak_follows_display = (peak_owner == "display");
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
   if (const float mode = NormalizeTonemapMode(shader_injection.tonemap_type); mode != shader_injection.tonemap_type) {
     renodx::utils::settings::UpdateSetting("tonemap_type", mode);
   }

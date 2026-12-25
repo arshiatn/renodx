@@ -111,6 +111,7 @@
 #include "./soldier_host.hpp"
 #include "./frame_gamma.hlsli"
 #include "./nis_sharpen.hpp"
+#include "./reshade_addons.hpp"
 
 constexpr char BUILD_DATE[] = __DATE__;
 constexpr char BUILD_TIME[] = __TIME__;
@@ -5353,6 +5354,7 @@ bool AttachAddon() {
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::reshade_addons::TurnOffOnce();
 
   if (!exit_job_drain_on) {
     renodx::utils::log::i("[Total War] Exit Job Drain: off (RENODX_TW_EXIT_DRAIN=0)");
