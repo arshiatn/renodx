@@ -32,6 +32,12 @@
 //    those frames: not without a composite, nor for a version that takes no mask (both copies given back), nor with DLSS. The
 //    composite's and the depth of field's state is as before our hooks. Three planted shaders miss: without the 0.8, without the tone
 //    mapper's scale, both masks swapped.
+//    Solid surfaces whose texture moves, in every frame: water (the material's flags 64, written behind the sun light,
+//    where the hook takes the material) in the picture's third eighth, a draw of lava over its second to fourth eighth with something
+//    solid before all but the fourth: composition 1 on both, whatever smoke is over them, the reactive mask as without them (0.3 under
+//    the smoke). Flags 96 and 32 elsewhere are no water. With the lava all behind the solid, without its draw, and without the sun
+//    light's hook, none of it is marked. The lava draw's state is as before our hook. Two planted shaders miss: the class left out, the
+//    reactive mask 1 too.
 
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -558,6 +564,28 @@ static void Masks() {
   const Made interface_target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
   const Made flags = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, SRV_UAV);
   const Made resolved_depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, SRV_UAV);
+  // The G-buffer's material, and the lava's draw: a sloped triangle over the viewport, its depth tested and written.
+  const Made material = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+  const auto slope_code = Compile("float4 main(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, id == 1 ? .9f : .3f, 1); }", "vs_5_0");
+  const auto lava_code = Compile("float4 main() : SV_Target { return float4(.6f, .6f, .6f, 1); }", "ps_5_0");
+  ComPtr<ID3D11VertexShader> slope_shader;
+  ComPtr<ID3D11PixelShader> lava_shader;
+  REQUIRE(SUCCEEDED(device->CreateVertexShader(slope_code->GetBufferPointer(), slope_code->GetBufferSize(), nullptr, slope_shader.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreatePixelShader(lava_code->GetBufferPointer(), lava_code->GetBufferSize(), nullptr, lava_shader.GetAddressOf())));
+  const D3D11_TEXTURE2D_DESC depth_buffer_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D32_FLOAT,
+                                                  .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
+  ComPtr<ID3D11Texture2D> depth_buffer;
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  REQUIRE(SUCCEEDED(device->CreateTexture2D(&depth_buffer_desc, nullptr, depth_buffer.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreateDepthStencilView(depth_buffer.Get(), nullptr, depth_view.GetAddressOf())));
+  const D3D11_DEPTH_STENCIL_DESC depth_test_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL};
+  ComPtr<ID3D11DepthStencilState> depth_test;
+  REQUIRE(SUCCEEDED(device->CreateDepthStencilState(&depth_test_desc, depth_test.GetAddressOf())));
+  constexpr std::array<uint32_t, 3> TRIANGLE = {0, 1, 2};
+  const D3D11_BUFFER_DESC indices_desc = {.ByteWidth = sizeof(TRIANGLE), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_INDEX_BUFFER};
+  const D3D11_SUBRESOURCE_DATA indices_data = {.pSysMem = TRIANGLE.data()};
+  ComPtr<ID3D11Buffer> indices;
+  REQUIRE(SUCCEEDED(device->CreateBuffer(&indices_desc, &indices_data, indices.GetAddressOf())));
   // Its brightness (squared: the scale of 2), no automatic exposure.
   const auto tone_mapping = constants({std::sqrt(2.f), 0.f, 0.f, 0.f});
   const auto camera = constants({});
@@ -566,12 +594,15 @@ static void Masks() {
 
   ComPtr<ID3D11DeviceContext1> context1;
   REQUIRE(SUCCEEDED(context.As(&context1)));
+  enum class Lava : uint8_t { SEEN, HIDDEN, NONE };
   struct Passes {
     bool composite = true;
     bool extinction_last = false;
     bool depth_of_field = true;
+    bool sun = true;
+    Lava lava = Lava::SEEN;
   };
-  // One frame, each pass with our hook: the fog, the composite with a see-through thing before and behind it, the depth of field, the
+  // One frame, each pass with our hook: the sun light, the water and the lava behind it, the fog, the composite with a see-through thing before and behind it, the depth of field, the
   // TAA's place, the tone mapper's end.
   const auto play = [&](twattila::anti_aliasing::Method method, bool half, const Passes& passes = {}) {
     const UINT width = half ? WIDTH / 2 : WIDTH;
@@ -609,6 +640,62 @@ static void Masks() {
       Fill(scene.colour.uav, (shader_hash == dlss::internal::FOG_EXTINCTION ? .05f : .1f));
       if (followed.post_callback != nullptr) followed.post_callback(draw, nullptr);
     };
+    // Every surface's flags 32, then the sun light's hook, then the water's 64 and other surfaces' 96.
+    const auto flag = [&](UINT top, UINT bottom, float flags) {
+      const std::array<float, 4> value = {0.f, 0.f, 0.f, flags / 255.f};
+      const D3D11_RECT rows = {.left = 0, .top = static_cast<LONG>(top), .right = static_cast<LONG>(width), .bottom = static_cast<LONG>(bottom)};
+      context1->ClearView(material.rtv.Get(), value.data(), &rows, 1);
+    };
+    flag(0, height, 32.f);
+    if (passes.sun) {
+      const std::array<ID3D11ShaderResourceView*, 3> gbuffer = {scene.colour.srv.Get(), scene.colour.srv.Get(), material.srv.Get()};
+      context->PSSetShaderResources(7, static_cast<UINT>(gbuffer.size()), gbuffer.data());
+      dlss::WriteGuides(context.Get(), 7, 1, 1.f);
+      context->ClearState();
+    }
+    flag(height / 4, height * 3 / 8, 64.f);
+    flag(height / 2, height, 96.f);
+    context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+    const auto over = [&](UINT top, UINT bottom, float far_depth) {
+      const D3D11_VIEWPORT viewport = {.TopLeftY = static_cast<float>(top), .Width = static_cast<float>(width), .Height = static_cast<float>(bottom - top), .MaxDepth = far_depth};
+      context->RSSetViewports(1, &viewport);
+    };
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(slope_shader.Get(), nullptr, 0);
+    context->OMSetRenderTargets(0, nullptr, depth_view.Get());
+    context->OMSetDepthStencilState(depth_test.Get(), 0);
+    over(0, (passes.lava == Lava::HIDDEN ? height / 2 : height * 3 / 8), .1f);
+    context->Draw(3, 0);
+    if (passes.lava != Lava::NONE) {
+      constexpr std::array<float, 4> FACTOR = {.5f, .25f, 1.f, .75f};
+      over(height / 8, height / 2, 1.f);
+      context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R32_UINT, 0);
+      context->PSSetShader(lava_shader.Get(), nullptr, 0);
+      context->OMSetRenderTargets(1, scene.colour.rtv.GetAddressOf(), depth_view.Get());
+      context->OMSetDepthStencilState(depth_test.Get(), 5);
+      context->OMSetBlendState(blend.Get(), FACTOR.data(), 0x3FFFFFFFu);
+      actions::CommandContext<actions::DrawIndexedArguments> draw = {.cmd_list = &mock_list, .arguments = {.index_count = 3, .instance_count = 1},
+                                                                     .matched_shader_hash = dlss::internal::LAVA_SHADERS[0]};
+      const auto followed = dlss::internal::OnMovingSurface(draw);
+      CHECK("L8", method == twattila::anti_aliasing::Method::FSR || followed.post_callback == nullptr);
+      context->DrawIndexedInstanced(3, 1, 0, 0, 0);
+      if (followed.post_callback != nullptr) followed.post_callback(draw, nullptr);
+      ComPtr<ID3D11RenderTargetView> bound;
+      ComPtr<ID3D11DepthStencilView> bound_depth;
+      ComPtr<ID3D11DepthStencilState> bound_test;
+      ComPtr<ID3D11BlendState> bound_blend;
+      ComPtr<ID3D11PixelShader> bound_shader;
+      std::array<float, 4> bound_factor = {};
+      UINT bound_mask = 0;
+      UINT bound_reference = 0;
+      context->OMGetRenderTargets(1, bound.GetAddressOf(), bound_depth.GetAddressOf());
+      context->OMGetDepthStencilState(bound_test.GetAddressOf(), &bound_reference);
+      context->OMGetBlendState(bound_blend.GetAddressOf(), bound_factor.data(), &bound_mask);
+      context->PSGetShader(bound_shader.GetAddressOf(), nullptr, nullptr);
+      CHECK("L8", bound == scene.colour.rtv && bound_depth == depth_view && bound_test == depth_test && bound_reference == 5);
+      CHECK("L8", bound_shader == lava_shader && bound_blend == blend && bound_factor == FACTOR && bound_mask == 0x3FFFFFFFu);
+    }
+    context->ClearState();
     context->OMSetRenderTargets(1, scene.colour.rtv.GetAddressOf(), nullptr);
     Fill(scene.colour.uav, .7f);
     if (!passes.extinction_last) fog(dlss::internal::FOG_EXTINCTION);
@@ -677,9 +764,14 @@ static void Masks() {
   };
   // Composition by the rows (upper half, third quarter, last quarter) and the thirds of the width; the reactive mask is half of it.
   using Want = std::array<std::array<float, 3>, 3>;
+  // Over it 1 in the composition alone: on the water, on the lava.
+  struct Moving {
+    bool water = true;
+    bool lava = true;
+  };
   // Values further off than one step of 255 from `want`, and any written beside the render size: not looked at in a size's first frame,
   // whose masks were first made for the size before (FSR reads none there).
-  const auto wrong = [&](bool half, const Want& want, bool first_frame = false) {
+  const auto wrong = [&](bool half, const Want& want, const Moving& moving = {}, bool first_frame = false) {
     const UINT width = half ? WIDTH / 2 : WIDTH;
     const UINT height = half ? HEIGHT / 2 : HEIGHT;
     size_t count = 0;
@@ -688,9 +780,12 @@ static void Masks() {
       const float share = (mask == FSR_MASK_COMPOSITION ? 1.f : .5f);
       for (UINT y = 0; y < HEIGHT; ++y) {
         const size_t rows = (y < height / 2 ? 0 : (y < height * 3 / 4 ? 1 : 2));
+        const bool marked = mask == FSR_MASK_COMPOSITION
+                            && ((moving.water && y >= height / 4 && y < height * 3 / 8) || (moving.lava && y >= height * 3 / 8 && y < height / 2));
         for (UINT x = 0; x < WIDTH; ++x) {
           if (first_frame && (x >= width || y >= height)) continue;
-          const float expected = (x < width && y < height) ? share * want[rows][static_cast<UINT>((static_cast<float>(x) + .5f) * 3.f / static_cast<float>(width))] : .5f;
+          const float cover = marked ? 1.f : (share * want[rows][static_cast<UINT>((static_cast<float>(x) + .5f) * 3.f / static_cast<float>(width))]);
+          const float expected = (x < width && y < height) ? cover : .5f;
           if (std::abs(static_cast<float>(values[(static_cast<size_t>(y) * WIDTH) + x]) - (expected * 255.f)) > 1.01f) ++count;
         }
       }
@@ -713,7 +808,7 @@ static void Masks() {
     state.objects.rr_before_particles = {};
     shared.fsr_inputs = TAKES;
     const bool first = play(Method::FSR, half);
-    const size_t first_wrong = wrong(half, COVER, true);
+    const size_t first_wrong = wrong(half, COVER, {}, true);
     const bool second = play(Method::FSR, half);
     const size_t second_wrong = wrong(half, WANT);
     std::printf("L8 %s: the first frame's masks written %d, %zu values off; the second's %d, %zu off (want 1 0 1 0)\n", scale, first ? 1 : 0, first_wrong, second ? 1 : 0, second_wrong);
@@ -726,11 +821,19 @@ static void Masks() {
     std::printf("L8 %s: without the depth of field's pass written %d, %zu off; with the extinction last %d, %zu off (want 1 0 1 0)\n", scale, no_field ? 1 : 0, no_field_wrong, late ? 1 : 0, late_wrong);
     CHECK("L8", no_field && no_field_wrong == 0);
     CHECK("L8", late && late_wrong == 0);
+    play(Method::FSR, half, {.lava = Lava::HIDDEN});
+    const size_t hidden_wrong = wrong(half, WANT, {.lava = false});
+    play(Method::FSR, half, {.lava = Lava::NONE});
+    const size_t no_lava_wrong = wrong(half, WANT, {.lava = false});
+    play(Method::FSR, half, {.sun = false});
+    const size_t no_material_wrong = wrong(half, WANT, {.water = false});
+    std::printf("L8 %s: water and lava: the lava hidden %zu off, not drawn %zu off, no material %zu off (want 0 0 0)\n", scale, hidden_wrong, no_lava_wrong, no_material_wrong);
+    CHECK("L8", hidden_wrong == 0 && no_lava_wrong == 0 && no_material_wrong == 0);
     const bool without = play(Method::FSR, half, {.composite = false});
     const bool kept = state.objects.rr_particles.texture && state.objects.rr_before_particles.texture;
     shared.fsr_inputs = 0;
     const bool refused = play(Method::FSR, half);
-    const bool given_back = !state.objects.rr_particles.texture && !state.objects.rr_before_particles.texture;
+    const bool given_back = !state.objects.rr_particles.texture && !state.objects.rr_before_particles.texture && !state.objects.moving_surface.texture && !state.objects.gbuffer_material;
     shared.fsr_inputs = TAKES;
     const bool dlss_frame = play(Method::DLAA, half);
     std::printf("L8 %s: written without a composite %d, for a version that takes none %d, with DLSS %d (want 0 0 0); the copies kept %d, given back %d (want 1 1)\n", scale,
@@ -745,16 +848,20 @@ static void Masks() {
     const char* name;
     std::string_view from;
     std::string_view to;
+    size_t least = size_t{WIDTH} * HEIGHT / 4;
   };
-  constexpr std::array<Planted, 4> PLANTED = {{
-      {"nothing", "", ""},
-      {"without the 0.8", "0.8f * saturate", "1.f * saturate"},
-      {"without the tone mapper's scale", "exposure = t_exposure[uint2(0, 0)]", "exposure = 1.f"},
-      {"both masks swapped", "register(u0);\nRWTexture2D<float> u_reactive : register(u1)", "register(u1);\nRWTexture2D<float> u_reactive : register(u0)"},
+  // The last two reach the water's eighth of the picture and the water's and the lava's.
+  constexpr std::array<Planted, 6> PLANTED = {{
+      {"shader, nothing", "", ""},
+      {"shader, without the 0.8", "0.8f * saturate", "1.f * saturate"},
+      {"shader, without the tone mapper's scale", "exposure = t_exposure[uint2(0, 0)]", "exposure = 1.f"},
+      {"shader, both masks swapped", "register(u0);\nRWTexture2D<float> u_reactive : register(u1)", "register(u1);\nRWTexture2D<float> u_reactive : register(u0)"},
+      {"mark, the class left out", "& 96u) == 64u", "& 96u) == 1u", size_t{WIDTH} * HEIGHT / 9},
+      {"mark, the reactive mask 1 too", "u_reactive[id.xy] = 0.5f * (1.f - left)", "u_reactive[id.xy] = moving ? 1.f : (0.5f * (1.f - left))", size_t{WIDTH} * HEIGHT / 5},
   }};
   play(Method::FSR, false);  // the scale is known again
   const auto ours = state.objects.fsr_masks;
-  for (const auto& [name, from, to] : PLANTED) {
+  for (const auto& [name, from, to, least] : PLANTED) {
     std::string changed = source;
     const size_t place = changed.find(from);
     REQUIRE(place != std::string::npos);
@@ -763,8 +870,8 @@ static void Masks() {
     REQUIRE(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, state.objects.fsr_masks.ReleaseAndGetAddressOf())));
     play(Method::FSR, false);
     const size_t off = wrong(false, WANT);
-    std::printf("L8 planted shader, %s: %zu values off (want %s)\n", name, off, from.empty() ? "0" : "many");
-    CHECK("L8", from.empty() ? off == 0 : off > size_t{WIDTH} * HEIGHT / 4);
+    std::printf("L8 planted %s: %zu values off (want %s)\n", name, off, from.empty() ? "0" : "many");
+    CHECK("L8", from.empty() ? off == 0 : off > least);
   }
   state.objects.fsr_masks = ours;
   bridge.options.fsr_masks = false;

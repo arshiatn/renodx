@@ -108,7 +108,7 @@ constexpr size_t SUPERSAMPLING = 47 * 4;
 constexpr size_t CAMERA_JITTER = 257;
 constexpr UINT OVERSCAN_BYTE = (6 * 16) + 4;  // the tone mapper's hdr_to_screen_PS (b4), overscan at c6.y
 
-// A copy of the game's colour for Ray Reconstruction's inputs (made while its row is on) or FSR's masks.
+// A copy of the game's colour for Ray Reconstruction's inputs (made while its row is on) or FSR's masks, or the latter's mark on lava.
 struct RrColorCopy {
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> srv;
@@ -154,6 +154,11 @@ struct Objects {
   RrColorCopy rr_particles;
   RrColorCopy rr_before_particles;
   RrColorCopy rr_before_dof;
+  // FSR's masks: the G-buffer's material this frame's sun light reads, and the mark on lava (OnMovingSurface).
+  ComPtr<ID3D11ShaderResourceView> gbuffer_material;
+  RrColorCopy moving_surface;
+  ComPtr<ID3D11PixelShader> moving_surface_shader;
+  ComPtr<ID3D11DepthStencilState> same_depth;
   ComPtr<ID3D11ComputeShader> scaled_inputs;
   ComPtr<ID3D11ComputeShader> scaled_prepare;
   ComPtr<ID3D11ComputeShader> scaled_finish;
@@ -272,10 +277,13 @@ struct State {
   uint64_t rr_before_dof_frame = UINT64_MAX;
   uint64_t fsr_masks_frame = UINT64_MAX;  // FSR's masks written, at the depth of field, for this render size
   std::array<UINT, 2> fsr_masks_size = {};
+  uint64_t gbuffer_material_frame = UINT64_MAX;
+  uint64_t moving_surface_frame = UINT64_MAX;
   uint32_t rr_extra_logged = 0;
   bool rr_composite_logged = false;
   bool rr_dof_logged = false;
   bool fsr_masks_logged = false;
+  bool moving_surface_logged = false;
   std::array<ComPtr<ID3D11RenderTargetView>, 2> composite_targets;
   ComPtr<ID3D11DepthStencilView> composite_depth;
   ComPtr<ID3D11BlendState> composite_blend;
@@ -312,6 +320,7 @@ inline bool Create(ID3D11Device* device) {
   const D3D11_BUFFER_DESC settings_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC scaled_settings_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_ALWAYS};
+  const D3D11_DEPTH_STENCIL_DESC same_depth_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_EQUAL};
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   const D3D11_TEXTURE2D_DESC exposure_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16_FLOAT,
                                               .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
@@ -330,6 +339,8 @@ inline bool Create(ID3D11Device* device) {
                    || FAILED(device->CreateComputeShader(__rr_extra_inputs.data(), __rr_extra_inputs.size(), nullptr, objects.rr_extra_inputs.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__rr_extra_scaled.data(), __rr_extra_scaled.size(), nullptr, objects.rr_extra_scaled.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__fsr_masks.data(), __fsr_masks.size(), nullptr, objects.fsr_masks.GetAddressOf()))
+                   || FAILED(device->CreatePixelShader(__moving_surface.data(), __moving_surface.size(), nullptr, objects.moving_surface_shader.GetAddressOf()))
+                   || FAILED(device->CreateDepthStencilState(&same_depth_desc, objects.same_depth.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__dlss_scaled_inputs.data(), __dlss_scaled_inputs.size(), nullptr, objects.scaled_inputs.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__dlss_scaled_prepare.data(), __dlss_scaled_prepare.size(), nullptr, objects.scaled_prepare.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__dlss_scaled_finish.data(), __dlss_scaled_finish.size(), nullptr, objects.scaled_finish.GetAddressOf()))
@@ -524,14 +535,16 @@ inline bool KeepColorBefore(ID3D11DeviceContext* native, ID3D11Texture2D* color,
 
 // FSR's masks from this frame's two copies, on the addon's context state behind BeforeSharedWrites (state.mutex held). `scene`: the
 // picture with everything see-through; null: the particles over the picture before them. The exposure is the last tone mapper's,
-// none before the first: then from the particles' cover alone.
+// none before the first: then from the particles' cover alone. Water and lava by their marks of this frame.
 inline void DispatchFsrMasks(ID3D11DeviceContext1* context1, ID3D11ShaderResourceView* scene, UINT width, UINT height) {
   using namespace twattila::dlaa_bridge;
   const std::array<float, 4> shader_settings = {0.f, (scene != nullptr ? 1.f : 0.f), static_cast<float>(width), static_cast<float>(height)};
   context1->UpdateSubresource(state.objects.shader_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
-  const std::array<ID3D11ShaderResourceView*, 4> sources = {
+  const std::array<ID3D11ShaderResourceView*, 6> sources = {
       state.objects.rr_particles.srv.Get(), state.objects.rr_before_particles.srv.Get(),
-      (state.exposure_frame != UINT64_MAX ? state.objects.exposure_srv.Get() : nullptr), scene};
+      (state.exposure_frame != UINT64_MAX ? state.objects.exposure_srv.Get() : nullptr), scene,
+      (state.gbuffer_material_frame == state.frame ? state.objects.gbuffer_material.Get() : nullptr),
+      (state.moving_surface_frame == state.frame ? state.objects.moving_surface.srv.Get() : nullptr)};
   const std::array<ID3D11UnorderedAccessView*, FSR_MASKS> masks = {bridge.fsr_masks[FSR_MASK_COMPOSITION].uav.Get(),
                                                                    bridge.fsr_masks[FSR_MASK_REACTIVE].uav.Get()};
   context1->CSSetShader(state.objects.fsr_masks.Get(), nullptr, 0);
@@ -794,6 +807,10 @@ inline bool Resolve(ID3D11DeviceContext* native) {
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER)) == 0u && !both_copies) state.objects.rr_particles = {};
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE)) == 0u && !both_copies) state.objects.rr_before_particles = {};
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_DOF_GUIDE)) == 0u) state.objects.rr_before_dof = {};
+  if (!masks_asked) {
+    state.objects.gbuffer_material.Reset();
+    state.objects.moving_surface = {};
+  }
   const bool scene_exposure = !after && ReadsSceneExposure(scaled ? state.learned_share : 1.f);
   // Kept over Prepare: masks made at the depth of field are gone with a new set.
   const auto masks_made = twattila::dlaa_bridge::bridge.fsr_masks[twattila::dlaa_bridge::FSR_MASK_COMPOSITION].texture;
@@ -1031,7 +1048,7 @@ inline ComPtr<ID3D11Texture2D> PictureTarget(ID3D11DeviceContext* native) {
 
 // At the frame's first sun light draw of the main view (its G-buffer bound: channels 1-3 from `gbuffer_slot`, the camera
 // at `camera_slot`, `diffuse_rule` how this sun shader reads it): the guides (Ray Reconstruction's, also ray tracing's paths') into
-// the bridge's textures (rr_guides), once a frame.
+// the bridge's textures (rr_guides), once a frame. For FSR's masks the material is kept here: the water, drawn later, marks itself in it.
 inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot, UINT camera_slot, float diffuse_rule) {
   using internal::state;
   ComPtr<ID3D11DeviceContext1> context1;
@@ -1040,6 +1057,17 @@ inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot, UINT cam
   // The frame's first pass with a history comes after this draw's hooks.
   internal::NoteCamera();
   auto& bridge = twattila::dlaa_bridge::bridge;
+  // Rule 0's material has no flags.
+  if (diffuse_rule != 0.f && internal::FsrMasks() && state.gbuffer_material_frame != state.frame) {
+    ComPtr<ID3D11ShaderResourceView> material;
+    native->PSGetShaderResources(gbuffer_slot + 2, 1, material.GetAddressOf());
+    D3D11_TEXTURE2D_DESC material_desc = {};
+    if (const auto texture = internal::TextureOf(material.Get())) texture->GetDesc(&material_desc);
+    if (material_desc.Width == bridge.width && material_desc.Height == bridge.height && material_desc.SampleDesc.Count == 1) {
+      state.objects.gbuffer_material = material;
+      state.gbuffer_material_frame = state.frame;
+    }
+  }
   if (!twattila::anti_aliasing::Upscales(state.settings.method) || !(state.settings.ray_reconstruction || state.settings.ray_traced_guides)
       || state.guides_frame == state.frame || !bridge.guides
       || state.objects.failed || !state.objects.guides) {
@@ -1381,6 +1409,84 @@ inline void KeepOutput(reshade::api::command_list* cmd_list) {
 }
 
 namespace internal {
+
+// Lava, on battle maps and the campaign's rivers of it (A8366561 with a break-up): solid, its texture moved by a flow map in two phases
+// that no motion vector describes. It writes the light alone, so nothing in the G-buffer tells it from the ground under it. AMD's
+// sample writes such a surface's mark for FSR's masks in the surface's own draw [REF: FidelityFX SDK 2.4.0, AnimatedTexture.hlsl:124-128];
+// here the draw comes once more right behind the game's, at the depth that one just wrote, into a texture of the addon's.
+constexpr std::array<uint32_t, 4> LAVA_SHADERS = {0x3769E51Au, 0xFBDB9706u, 0x37209652u, 0xA8366561u};
+constexpr auto OnMovingSurface = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                || std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+    {
+      const std::unique_lock lock(state.mutex);
+      if (!FsrMasks()) return {};
+    }
+    return {.post_callback = [](Context& command, const void*) {
+      auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+      renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+      if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+      std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
+      std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> bound = {};
+      ComPtr<ID3D11DepthStencilView> depth;
+      native->OMGetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), depth.GetAddressOf());
+      for (size_t i = 0; i < bound.size(); ++i) targets[i].Attach(bound[i]);
+      const auto color = TextureOf(targets[0].Get());
+      if (!color || !depth) return;
+      D3D11_TEXTURE2D_DESC desc = {};
+      color->GetDesc(&desc);
+      const std::unique_lock lock(state.mutex);
+      if (!IsRrColor(desc, false)) return;
+      auto& mark = state.objects.moving_surface;
+      D3D11_TEXTURE2D_DESC made = {};
+      if (mark.texture) mark.texture->GetDesc(&made);
+      if (made.Width != desc.Width || made.Height != desc.Height) {
+        mark = {};
+        state.moving_surface_frame = UINT64_MAX;
+        desc.Format = DXGI_FORMAT_R8_UNORM;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        desc.MiscFlags = 0;
+        auto* device = state.objects.device.Get();
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, mark.texture.GetAddressOf()))
+            || FAILED(device->CreateShaderResourceView(mark.texture.Get(), nullptr, mark.srv.GetAddressOf()))
+            || FAILED(device->CreateRenderTargetView(mark.texture.Get(), nullptr, mark.rtv.GetAddressOf()))) {
+          mark = {};
+          return;
+        }
+      }
+      if (state.moving_surface_frame != state.frame) {
+        constexpr std::array<float, 4> NOTHING = {};
+        native->ClearRenderTargetView(mark.rtv.Get(), NOTHING.data());
+        state.moving_surface_frame = state.frame;
+      }
+      ComPtr<ID3D11PixelShader> shader;
+      native->PSGetShader(shader.GetAddressOf(), nullptr, nullptr);
+      ComPtr<ID3D11DepthStencilState> depth_state;
+      UINT stencil_reference = 0;
+      native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
+      ComPtr<ID3D11BlendState> blend;
+      std::array<float, 4> blend_factor = {};
+      UINT blend_mask = 0;
+      native->OMGetBlendState(blend.GetAddressOf(), blend_factor.data(), &blend_mask);
+      native->OMSetRenderTargets(1, mark.rtv.GetAddressOf(), depth.Get());
+      native->OMSetDepthStencilState(state.objects.same_depth.Get(), 0);
+      native->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+      native->PSSetShader(state.objects.moving_surface_shader.Get(), nullptr, 0);
+      twattila::frame_history::DrawAgain(native, command.arguments);
+      native->PSSetShader(shader.Get(), nullptr, 0);
+      native->OMSetBlendState(blend.Get(), blend_factor.data(), blend_mask);
+      native->OMSetDepthStencilState(depth_state.Get(), stencil_reference);
+      native->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), depth.Get());
+      if (!std::exchange(state.moving_surface_logged, true)) {
+        renodx::utils::log::i(std::format("[Warhammer III] First run: lava marked for FSR, ps {:08X}.", command.matched_shader_hash));
+      }
+    }};
+  } else {
+    return {};
+  }
+};
 
 // The fog is the last of what is solid in the scene's colour: its extinction, then its light (78E4CBF2 in 95 of 95 traces; the other
 // four, on the same target, in none). Everything see-through comes behind it: the campaign map's vortex, waterfalls, moving effects and
@@ -1907,6 +2013,8 @@ inline void Update(reshade::api::swapchain* swapchain, const twattila::anti_alia
     internal::state.objects.rr_particles = {};
     internal::state.objects.rr_before_particles = {};
     internal::state.objects.rr_before_dof = {};
+    internal::state.objects.gbuffer_material.Reset();
+    internal::state.objects.moving_surface = {};
   }
   // Off, frame generation's window hidden: the shared set and the helper's upscaler back (their VRAM).
   if (auto& bridge = twattila::dlaa_bridge::bridge; !twattila::anti_aliasing::Upscales(settings.method) && bridge.width != 0
@@ -2069,6 +2177,9 @@ inline void Install() {
                                                                  .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH,
                                                              });
   }
+  for (const uint32_t shader_hash : internal::LAVA_SHADERS) {
+    renodx::utils::command_action::Register(internal::OnMovingSurface, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   renodx::utils::command_action::Register(internal::OnFog, {.shader_hash = internal::FOG_EXTINCTION, .command_types = renodx::utils::command_action::COMMAND_TYPE_DRAW});
   for (const uint32_t shader_hash : internal::FOG_LIGHTS) {
     renodx::utils::command_action::Register(internal::OnFog, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DRAW});
@@ -2101,6 +2212,7 @@ inline void Install() {
 inline void Uninstall() {
   twattila::reflex::Uninstall();
   renodx::utils::command_action::Unregister(internal::OnTaa);
+  renodx::utils::command_action::Unregister(internal::OnMovingSurface);
   renodx::utils::command_action::Unregister(internal::OnFog);
   renodx::utils::command_action::Unregister(internal::OnParticleComposite);
   renodx::utils::command_action::Unregister(internal::OnSeeThroughDone);
