@@ -217,6 +217,9 @@ MaterialPoint MaterialUnpack(uint form, MaterialWords words, float3 weights, flo
 }
 
 // ---- The layers
+// A layer whose factor is 0 is not read: a test of the factor before the reads it multiplies [NV: Stephenson and Rangan, PGZ, CC
+// 2021, sections 3 and 4.3; theirs votes over the wave as its other side is a second copy of the code, here it is empty]. The picture
+// is the same to the bit, but for a snow normal's second normalize.
 
 float MaterialCutOff(uint form);
 
@@ -237,6 +240,7 @@ float4 MaterialColour(MATERIAL_INPUTS inputs, uint form, uint map, float2 uv, fl
 
 // The game's fire over a colour and its alpha, in FireWeight's words. `fire_form`: which of its UVs.
 float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float2 uv, float level, float burn, float time, inout FireInputs fire) {
+  [branch] if (burn == 0.f) return colour;  // FireWeight reads none of `fire` then
   const float2 fire_uv = FireUv(fire_form, uv);
   const float fire_level = MaterialScaledLevel(level, FireUv(fire_form, 1.f));
   fire.still = inputs.Sample(MATERIAL_MAP_FIRE, float3(fire_uv, 0.f), fire_level).zw;
@@ -405,7 +409,10 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     decoded.fire.burn = burn;
     tangent = normalize(tangent + MaterialWindNormal(inputs, uv, hit.level, frame.time));
   } else if ((form & MATERIAL_BLOOD) != 0u) {
-    const float wet = saturate(0.9f * blood - (1.f - inputs.Sample(MATERIAL_MAP_BLOOD, float3(dirt_offset + 0.75f * tiled, 0.f), MaterialScaledLevel(tiled_level, 0.75f)).w));
+    float wet = 0.f;
+    [branch] if (blood > 0.f) {
+      wet = saturate(0.9f * blood - (1.f - inputs.Sample(MATERIAL_MAP_BLOOD, float3(dirt_offset + 0.75f * tiled, 0.f), MaterialScaledLevel(tiled_level, 0.75f)).w));
+    }
     if (wet > 0.f) {
       const float dry = (1.f - wet) * (1.f - wet);
       const bool dark = saturate(dot(colour, MATERIAL_LUMINANCE)) < 0.225f;
@@ -447,12 +454,14 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
   }
   if ((form & MATERIAL_SNOW) != 0u && hit.instance[1].w > 0.f && frame.snow > 0.f) {
     const float cover = MaterialSnowCover(inputs, form, frame, hit, world, tangent.y, untextured ? 0.f : saturate(4.f * normal.y));
-    const float3 detail = MaterialSnowDetail(inputs, frame, hit);
-    gloss = lerp(gloss, 0.f, cover);
-    reflectance = lerp(reflectance, 0.2f, cover);
-    colour = lerp(colour, 0.4f, cover);
-    specular = lerp(specular, 1.f, cover);
-    world = normalize(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min(cover, 1.f - world.y)));
+    [branch] if (cover > 0.f) {
+      const float3 detail = MaterialSnowDetail(inputs, frame, hit);
+      gloss = lerp(gloss, 0.f, cover);
+      reflectance = lerp(reflectance, 0.2f, cover);
+      colour = lerp(colour, 0.4f, cover);
+      specular = lerp(specular, 1.f, cover);
+      world = normalize(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min(cover, 1.f - world.y)));
+    }
   }
 
   if ((form & MATERIAL_BODY) != 0u && (form & MATERIAL_FACTION) != 0u) colour = lerp(colour, draw.faction[3], hit.instance[1].w);
@@ -483,7 +492,8 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   const float2 uv = hit.uv.xy;
   const float burn = hit.instance[0].z;
   const float4 diffuse = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, uv, hit.level);
-  const float4 burnt = MaterialColour(inputs, form, MATERIAL_MAP_BURNT, uv, hit.level);
+  float4 burnt = diffuse;
+  [branch] if (burn != 0.f) burnt = MaterialColour(inputs, form, MATERIAL_MAP_BURNT, uv, hit.level);
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.fire_form = leaf ? FIRE_LEAF : FIRE_BRANCH;
@@ -530,12 +540,14 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   if (tdd) colour.rgb *= open;
   if (frame.snow > 0.f) {
     const float cover = MaterialSnowCover(inputs, form, frame, hit, world, tangent.y, leaf ? 1.f : saturate(4.f * normal.y));
-    const float3 detail = MaterialSnowDetail(inputs, frame, hit);
-    decoded.gloss = lerp(decoded.gloss, 0.f, cover);
-    decoded.reflectance = lerp(decoded.reflectance, 0.2f, cover);
-    colour.rgb = lerp(colour.rgb, 0.4f, cover);
-    decoded.specular = lerp(decoded.specular, 1.f, cover);
-    world = normalize(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min((leaf ? 0.7f : 1.f) * cover, 1.f - world.y)));
+    [branch] if (cover > 0.f) {
+      const float3 detail = MaterialSnowDetail(inputs, frame, hit);
+      decoded.gloss = lerp(decoded.gloss, 0.f, cover);
+      decoded.reflectance = lerp(decoded.reflectance, 0.2f, cover);
+      colour.rgb = lerp(colour.rgb, 0.4f, cover);
+      decoded.specular = lerp(decoded.specular, 1.f, cover);
+      world = normalize(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min((leaf ? 0.7f : 1.f) * cover, 1.f - world.y)));
+    }
   }
   if (!tdd) colour.rgb *= open;
   decoded.colour = colour.rgb;
@@ -552,7 +564,8 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
   const float2 uv = hit.uv.xy;
   const float burn = saturate(hit.instance[0].x);
   const float4 diffuse = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, uv, hit.level);
-  const float4 burnt = MaterialColour(inputs, form, MATERIAL_MAP_BURNT, uv, hit.level);
+  float4 burnt = diffuse;
+  [branch] if (burn != 0.f) burnt = MaterialColour(inputs, form, MATERIAL_MAP_BURNT, uv, hit.level);
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
@@ -572,8 +585,10 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
   const float middle_level = MaterialScaledLevel(hit.world_level, 1.f / draw.grass_middle.y);
   const float3 near_place = float3(hit.place.xz / draw.grass_near.y, 0.f);
   colour = lerp(colour, colour * inputs.Sample(MATERIAL_MAP_MIDDLE_COLOUR, middle_place, middle_level).x, middle * draw.grass_middle.w);
-  colour = lerp(colour, colour * inputs.Sample(MATERIAL_MAP_NEAR_COLOUR, near_place, MaterialScaledLevel(hit.world_level, 1.f / draw.grass_near.y)).x,
-                (1.f - saturate(distance_to_camera / draw.grass_near.x)) * draw.grass_near.z);
+  const float near_share = (1.f - saturate(distance_to_camera / draw.grass_near.x)) * draw.grass_near.z;
+  [branch] if (near_share != 0.f) {
+    colour = lerp(colour, colour * inputs.Sample(MATERIAL_MAP_NEAR_COLOUR, near_place, MaterialScaledLevel(hit.world_level, 1.f / draw.grass_near.y)).x, near_share);
+  }
   const float3 far_place = float3(0.5f + float2(hit.place.x, -hit.place.z) / draw.grass_far_scale, 0.f);
   const float3 ground = inputs.Sample(MATERIAL_MAP_FAR_DIFFUSE, far_place, MaterialScaledLevel(hit.world_level, 1.f / draw.grass_far_scale)).rgb;
   colour = lerp(colour, ground * ground, saturate(1.f - hit.uv.z + draw.grass_far_addition));
@@ -583,8 +598,10 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
   world.xz += MaterialMapNormal(inputs.Sample(MATERIAL_MAP_MIDDLE_NORMAL, middle_place, middle_level)).xy * draw.grass_middle_normal.y * middle * (1.f - slope);
   if (frame.snow > 0.f) {
     const float cover = MaterialSnowCover(inputs, form, frame, hit, world, world.y, 1.f);
-    colour = lerp(colour, 0.4f, cover);
-    world = lerp(world, MaterialSnowDetail(inputs, frame, hit).xzy, min(0.7f * cover, 1.f - world.y));
+    [branch] if (cover > 0.f) {
+      colour = lerp(colour, 0.4f, cover);
+      world = lerp(world, MaterialSnowDetail(inputs, frame, hit).xzy, min(0.7f * cover, 1.f - world.y));
+    }
   }
   decoded.colour = colour;
   decoded.normal = normalize(world);
@@ -599,7 +616,8 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
   float2 at = hit.uv.xy + float2(view, 0.f);
   if (pattern < hit.uv.w) at.x = hit.uv.x + (tdd ? frac(view + 0.255f) : view + 0.25f);
   const float burn = tdd ? ((pattern < hit.instance[0].w) ? 1.f : 0.f) : hit.instance[0].w;
-  const float4 colour = lerp(MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, at, hit.level), MaterialColour(inputs, form, MATERIAL_MAP_BURNT, at, hit.level), burn);
+  float4 colour = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, at, hit.level);
+  [branch] if (burn != 0.f) colour = lerp(colour, MaterialColour(inputs, form, MATERIAL_MAP_BURNT, at, hit.level), burn);
   const float3 bent = 2.f * inputs.Sample(MATERIAL_MAP_TREE_NORMALS, float3(at, 0.f), hit.level).xyz - 1.f;
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;

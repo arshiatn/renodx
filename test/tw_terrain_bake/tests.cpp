@@ -22,7 +22,7 @@
 //        that a place is read from: exactly Remix's by the distance, nothing outside the last one's square (written before their first run).
 // Every planted fault must fail the bar it names.
 //
-// tests.exe <repository> <vanilla .cso folder> <TDD .cso folder> <level size> <folder of the test's own .cso> <all | bars | debug>
+// tests.exe <repository> <vanilla .cso folder> <TDD .cso folder> <level size> <folder of the test's own .cso> <all | bars | debug> [pair: run.ps1 -Old]
 
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -47,6 +47,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1632,6 +1633,41 @@ int main(int count, char** arguments) {
     std::map<std::pair<uint32_t, bool>, Share> grounds;
     const auto old_join = planted("join_probe_planted.cso");
     const auto old_points = planted("join_probe_points_planted.cso");
+    // The join of another commit and this one's, at every pixel and at every place without a layer: the same numbers.
+    const bool has_pair = count > 7;
+    std::array<std::array<ComPtr<ID3D11ComputeShader>, 2>, 3> pair;
+    if (has_pair) pair = {{{planted("pair_old.cso"), planted("pair_old_points.cso")}, {planted("pair_new.cso"), planted("pair_new_points.cso")},
+                           {planted("pair_empty.cso"), planted("pair_empty_points.cso")}}};
+    size_t compared = 0;
+    size_t other = 0;
+    size_t caught = 0;
+    std::array<size_t, 3> ranges = {};  // pixels nearer than the far maps' fade, in it, past it
+    const auto compare_pair = [&](uint32_t join) {
+      std::array<std::vector<uint8_t>, 3> pictures;
+      std::array<Empty, 3> places;
+      for (size_t arm = 0; arm < pair.size(); ++arm) {
+        const auto kept = std::pair{std::exchange(probe, pair[arm][0]), std::exchange(points_probe, pair[arm][1])};
+        Hits(bake, HitConstants(bake, join), join);
+        pictures[arm] = ReadTexture(probe_outputs[0].texture.Get());
+        places[arm] = EmptyPlaces(bake, HitConstants(bake, join), view_a, join);
+        std::tie(probe, points_probe) = kept;
+      }
+      const std::span old_picture(reinterpret_cast<const Float4*>(pictures[0].data()), size_t{WIDTH} * HEIGHT);
+      const std::span new_picture(reinterpret_cast<const Float4*>(pictures[1].data()), size_t{WIDTH} * HEIGHT);
+      for (size_t index = 0; index < old_picture.size(); ++index) {
+        if (old_picture[index][0] == 0.f && old_picture[index][1] == 0.f) continue;
+        ++compared;
+        other += (old_picture[index][0] == new_picture[index][0] && old_picture[index][1] == new_picture[index][1] ? 0 : 1);
+      }
+      for (size_t index = 0; index < places[0].weights.size(); ++index) {
+        const auto& [place, hash] = places[0].weights[index];
+        const float distance = std::hypot(place[0] - view_a.eye[0], place[1] - view_a.eye[1], place[2] - view_a.eye[2]);
+        ++ranges[distance < 45.f ? 0 : distance < 85.f ? 1 : 2];
+        ++compared;
+        other += (hash == places[1].weights[index].second ? 0 : 1);
+        caught += (hash == places[2].weights[index].second ? 0 : 1);
+      }
+    };
     for (const uint32_t join : {0x4EF8E3EAu, 0x03D1BE47u, 0xC219B2B6u, 0xF300474Du, 0x9F311B72u, 0x0E413749u, 0x3C8F0186u, 0xDB48F972u, 0x7A90748Au, 0xC4631712u}) {
       for (const bool weather : {false, true}) {
         std::array<char, 64> name;
@@ -1646,6 +1682,7 @@ int main(int count, char** arguments) {
         const Empty empty = EmptyPlaces(bake, HitConstants(bake, join), view_a, join);
         std::printf("  %-34s where nothing was drawn: %zu places, not whole %zu, the darkest %.3f\n", name.data(), empty.count, empty.not_whole, empty.darkest);
         Bar("  each of its materials is whole where nothing was drawn", empty.count > 0 && empty.not_whole == 0 && empty.darkest > 0.05f);
+        if (has_pair) compare_pair(join);
         grounds[{join, weather}] = result.all_ground;
         const auto twin = twins.find(join);
         // The first form: the far maps by the distance, a smooth edge of the snow, no form for the pages' empty places.
@@ -1667,6 +1704,12 @@ int main(int count, char** arguments) {
         Say("  the first form of it", "ground", fault);
         Control("a TDD join with vanilla's fade and snow edge: its twin", !fault.IsTwinOf(vanilla));
       }
+    }
+    if (has_pair) {
+      std::printf("  empty places before, in and past the far maps' fade: %zu, %zu, %zu\n", ranges[0], ranges[1], ranges[2]);
+      std::printf("  %zu materials against the other tree's: %zu differ\n", compared, other);
+      Bar("the join of the other tree, to the bit", compared > 0 && other == 0 && std::ranges::all_of(ranges, [](size_t number) { return number > 0; }));
+      Control("no far maps at an empty place near the camera: the other tree's join", caught > 0);
     }
     {
       // No layer box in the frame: the infield's join has the game's form for it.

@@ -18,7 +18,12 @@
 // L3 the address modes: a texture through the sampler that the four bits beside its number name (address.hlsl), and through the
 //    game's own, from UV -2 to 3, within 1/255. CONTROLS: a clamped texture read with wrap; U and V the other way round. A decal
 //    array's layer by MaterialTexture is the one D3D reads, slices from -2 to 14 of 5. CONTROL: not held to the last.
+// B1 (only with a folder of pair_*.cso, run.ps1 -Old) the decode of the tree given there and this one's, both without rearranged
+//    sums: the same numbers, the normal within 1e-6 a component. CONTROLS (pair_formula, pair_turned): a layer left out under a
+//    burn of 0.02, not at 0 alone; the trees' burnt map read at no burn alone.
+// B3 (with B1) a layer whose factor is 0 is not read: the reads of a decode, before and now.
 // decode_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders> <decode.cso> <address.cso>
+//    [one writer's hash, 0: all] [the folder of B1]
 #include "../tw_device.hpp"
 
 #include "../tw_hit_materials/truth.hpp"
@@ -28,6 +33,7 @@
 #include <fstream>
 #include <iterator>
 #include <numbers>
+#include <optional>
 
 #include "../../src/games/twattila/rt_material_form_table.hpp"
 
@@ -75,6 +81,7 @@ struct Run {
   float highlight = 0;
   float grey = 0;
   uint32_t tinted = 0;  // 1 to 3: the layer that the instance's own colour takes; 0: none, the faction's stay
+  float burn = -1;      // from 0 on: the instance's, with no blood on it
 };
 constexpr float EARLY = 12.34f;
 constexpr float LATE = 41.7f;
@@ -91,6 +98,8 @@ constexpr auto RUNS = std::to_array<Run>({
     {.rain = true, .snow = 1.f, .time = EARLY, .snows_on_it = false},
     {.rain = false, .other_weather = true, .snow = 0.f, .time = LATE, .fade = 0.48f},
     {.rain = true, .snow = 0.6f, .time = LATE},
+    {.rain = false, .snow = 0.f, .time = EARLY, .burn = 0.f},
+    {.rain = false, .snow = 0.05f, .time = EARLY},  // the snow's cover 0 on part of a picture
 });
 
 enum class Fault : uint8_t {
@@ -257,6 +266,21 @@ static std::array<double, 12> SkewedRows(std::mt19937* rng) {
   return rows;
 }
 
+// The instance's word that says how much it burns.
+static std::optional<size_t> BurnWord(material::Layout layout) {
+  switch (layout) {
+    case material::Layout::RIGID:     return 8;
+    case material::Layout::UNIT:      return 6;
+    case material::Layout::CLOTH:     return 10;
+    case material::Layout::BRANCH:
+    case material::Layout::LEAF:      return 2;
+    case material::Layout::GRASS:
+    case material::Layout::ROPE:      return 0;
+    case material::Layout::BILLBOARD: return 3;
+    default:                          return std::nullopt;
+  }
+}
+
 static Case MakeCase(material::Layout layout, const Run& run, std::mt19937* rng) {
   Case made;
   const auto random = [&](float low, float high) { return Random(rng, low, high); };
@@ -368,6 +392,11 @@ static Case MakeCase(material::Layout layout, const Run& run, std::mt19937* rng)
   if (layout == material::Layout::BLEND || layout == material::Layout::BRANCH || layout == material::Layout::LEAF || tree) {
     const auto rows = SkewedRows(rng);
     for (size_t i = 0; i < rows.size(); ++i) set((tree ? 0 : material::OWN_ROWS) + i, rows[i]);
+  }
+  if (run.burn >= 0) {
+    if (const auto word = BurnWord(layout)) set(*word, run.burn);
+    if (layout == material::Layout::RIGID) set(11, 0);
+    if (layout == material::Layout::UNIT) set(7, 0);
   }
   // Three places, the camera over their middle: no surface is seen at a grazing angle (the game cuts by it; a hit has none).
   // A campaign tree's small, its distances one: the game interpolates them.
@@ -853,7 +882,9 @@ class Bench {
     return texels;
   }
 
-  std::vector<Result> Decode(const Parameters& parameters) {
+  // `kernel`: another build of decode.hlsl than this program's.
+  std::vector<Result> Decode(const Parameters& parameters, ID3D11ComputeShader* kernel = nullptr) {
+    context_->CSSetShader(kernel != nullptr ? kernel : kernel_.Get(), nullptr, 0);
     context_->UpdateSubresource(parameters_.Get(), 0, nullptr, &parameters, 0, 0);
     context_->Dispatch(truth::SIDE / 8, truth::SIDE / 8, 1);
     context_->CopyResource(results_staging_.Get(), results_.Get());
@@ -1141,6 +1172,24 @@ static float Apart(const std::vector<Result>& a, const std::vector<Result>& b) {
   return largest;
 }
 
+// B1. The texels where two decodes differ in a number, the normal by more than 1e-6 a component.
+static size_t OtherTexels(const std::vector<Result>& a, const std::vector<Result>& b) {
+  using Numbers = std::array<float, sizeof(Result) / sizeof(float)>;
+  constexpr size_t NORMAL = offsetof(Result, normal) / sizeof(float);
+  size_t other = 0;
+  for (size_t i = 0; i < a.size(); ++i) {
+    const auto left = std::bit_cast<Numbers>(a[i]);
+    const auto right = std::bit_cast<Numbers>(b[i]);
+    bool same = true;
+    for (size_t k = 0; k < left.size(); ++k) {
+      const bool is_normal = k >= NORMAL && k < NORMAL + 3;
+      same = same && (left[k] == right[k] || (std::isnan(left[k]) && std::isnan(right[k])) || (is_normal && std::abs(left[k] - right[k]) <= 1e-6f));
+    }
+    other += (same ? 0 : 1);
+  }
+  return other;
+}
+
 // L3. The game's sampler as a capture finds it at a draw: its description.
 static void CheckAddresses(ID3D11Device* device, ID3D11DeviceContext* context, const std::vector<uint8_t>& code) {
   constexpr UINT SIDE = 8;
@@ -1275,6 +1324,24 @@ int main(int argc, char** argv) {
   }
   // (One writer alone, by its hash: for a look at its differences.)
   const uint32_t only = (argc > 5 ? static_cast<uint32_t>(std::strtoul(argv[5], nullptr, 16)) : 0);
+  // B1 and B3: the other tree's decode, this one's, and this one's with a fault each.
+  constexpr std::array<const char*, 4> PAIR = {"pair_old.cso", "pair_new.cso", "pair_formula.cso", "pair_turned.cso"};
+  std::array<ComPtr<ID3D11ComputeShader>, PAIR.size()> pair;
+  const bool has_pair = argc > 6;
+  for (size_t i = 0; i < pair.size() && has_pair; ++i) {
+    const auto code = Load(std::filesystem::path(argv[6]) / PAIR[i]);
+    if (FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, pair[i].GetAddressOf()))) {
+      std::printf("FAIL no %s\n", PAIR[i]);
+      return 1;
+    }
+  }
+  size_t pair_decodes = 0;
+  size_t other_texels = 0;
+  size_t formula_writers = 0;
+  size_t turned_writers = 0;
+  size_t trees = 0;
+  size_t leaves = 0;
+  size_t wrong_reads = 0;
   const ULONGLONG start = GetTickCount64();
   size_t compared = 0;
   size_t floor = 0;
@@ -1329,6 +1396,8 @@ int main(int argc, char** argv) {
     std::array<bool, static_cast<size_t>(Fault::COUNT)> applied = {};
     std::array<bool, static_cast<size_t>(Fault::COUNT)> caught = {};
     std::string line;
+    bool formula_caught = false;
+    bool turned_caught = false;
     for (size_t r = 0; r < RUNS.size(); ++r) {
       Run run = RUNS[r];
       run.tinted = static_cast<uint32_t>(r % 4);
@@ -1367,6 +1436,40 @@ int main(int argc, char** argv) {
                       r, i, a.written ? 1 : 0, a.colour[0], a.colour[1], a.colour[2], a.specular[0], a.specular[1], a.specular[2], a.reflectance, a.gloss, a.normal[0],
                       a.normal[1], a.normal[2], b.colour[0], b.colour[1], b.colour[2], b.specular[0], b.specular[1], b.specular[2], b.reflectance, b.gloss, b.normal[0],
                       b.normal[1], b.normal[2], b.alpha);
+        }
+      }
+      if (has_pair) {
+        const auto old = bench.Decode(parameters, pair[0].Get());
+        const size_t other = OtherTexels(old, bench.Decode(parameters, pair[1].Get()));
+        ++pair_decodes;
+        other_texels += other;
+        if (other != 0 && printed[form]++ < 2) std::printf("  0x%08X run %zu: %zu texels are not the other tree's\n", hash, r, other);
+        turned_caught |= OtherTexels(old, bench.Decode(parameters, pair[3].Get())) != 0;
+        const auto word = BurnWord(shader.layout);
+        if (run.burn == 0.f && word) {
+          Parameters burning = parameters;
+          burning.instance[*word] = Bits(0.019);
+          const auto old_burning = bench.Decode(burning, pair[0].Get());
+          ++pair_decodes;
+          other_texels += OtherTexels(old_burning, bench.Decode(burning, pair[1].Get()));
+          formula_caught |= OtherTexels(old_burning, bench.Decode(burning, pair[2].Get())) != 0;
+        }
+        // The reads of the building most seen and of the leaves, dry.
+        const bool leaf = (form & MATERIAL_KIND) == MATERIAL_KIND_LEAF;
+        if (r == 0 && (hash == 0x066ED02C || leaf)) {
+          const auto reads = [&](double burn, size_t kernel) {
+            Parameters counted = parameters;
+            counted.mutant = MUTANT_LEVELS;
+            counted.instance[*word] = Bits(burn);
+            const auto results = bench.Decode(counted, pair[kernel].Get());
+            const auto [least, most] = std::ranges::minmax(results, {}, [](const Result& result) { return result.normal[0]; });
+            return least.normal[0] == most.normal[0] ? static_cast<int>(least.normal[0]) : -1;
+          };
+          const std::array<int, 4> counts = {reads(0, 0), reads(0, 1), reads(0.3, 0), reads(0.3, 1)};
+          const std::array<int, 4> expected = (leaf ? std::array{8, 5, 8, 8} : std::array{7, 5, 7, 7});
+          leaves += (leaf ? 1 : 0);
+          wrong_reads += (counts == expected ? 0 : 1);
+          std::printf("  0x%08X reads: %d -> %d at burn 0, %d -> %d at 0.3 (-1: not one number for all points)\n", hash, counts[0], counts[1], counts[2], counts[3]);
         }
       }
       const Hidden shown = CompareHidden(shader, parameters, bench.Decode(HiddenParameters(shader, parameters, MUTANT_FIRE)));
@@ -1437,6 +1540,12 @@ int main(int argc, char** argv) {
       tried[f] += (applied[f] ? 1 : 0);
       if (applied[f] && !caught[f]) missed[f].push_back(hash);
     }
+    formula_writers += (formula_caught ? 1 : 0);
+    const uint32_t tree_kind = form & MATERIAL_KIND;
+    if (tree_kind == MATERIAL_KIND_BRANCH || tree_kind == MATERIAL_KIND_LEAF) {
+      ++trees;
+      turned_writers += (turned_caught ? 1 : 0);
+    }
     kinds[form & MATERIAL_KIND].Add(all);
     const double left_out = double(all.left_out) / double(RUNS.size() * truth::TEXELS);
     most_left_out = std::max(most_left_out, left_out);
@@ -1496,6 +1605,12 @@ int main(int argc, char** argv) {
     std::string which;
     for (size_t i = 0; i < std::min<size_t>(missed[f].size(), 12); ++i) which += std::format(" {:08X}", missed[f][i]);
     Check(missed[f].empty() && (tried[f] != 0 || only != 0), std::format("D5 control, {}: fails on {} of {} writers{}", FAULT_NAMES[f], tried[f] - missed[f].size(), tried[f], which));
+  }
+  if (has_pair) {
+    Check(pair_decodes > 0 && other_texels == 0, std::format("B1 {} decodes against the other tree's: {} texels differ", pair_decodes, other_texels));
+    Check(formula_writers > 0 || only != 0, std::format("B1 control, no fire under a burn of 0.02: differs in {} writers", formula_writers));
+    Check((trees > 0 && turned_writers == trees) || only != 0, std::format("B1 control, the trees' burnt map read at no burn alone: differs in {} of {} writers", turned_writers, trees));
+    Check((leaves > 0 || only != 0) && wrong_reads == 0, std::format("B3 the reads of 0x066ED02C (7 -> 5) and of {} leaves (8 -> 5) without fire: otherwise in {}", leaves, wrong_reads));
   }
   CheckAddresses(device.Get(), context.Get(), Load(argv[4]));
   std::printf("%s: %d failed; %.1f s, peak %.2f GB\n", failures == 0 ? "ALL PASS" : "FAILED", failures, double(GetTickCount64() - start) / 1000.0, tw_test::PrivateGb(true));

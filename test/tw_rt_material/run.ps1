@@ -8,9 +8,12 @@
 # -Step build: the exes alone (the build queue's part: build_lock.py run -- ... -Step build); -Step run: what -Step build made;
 # default both. -Parts: D the decode, N the NVIDIA forms. -Only: one writer's hash, with its differences.
 # -LimitS: a part that runs longer on the card is stopped and fails.
+# -Old: a tree of another commit (its src\games\twattila): the decode of its rt_material.hlsli and this tree's must be the same
+# picture (B1), and the reads of both are counted (B3): the reads of layers whose factor is 0 went with one commit.
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Census = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [string]$Bin = '', [string]$Rtxpt = '', [string]$Donut = '',
-      [string]$Parts = 'DN', [string]$Only = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 240)
+      [string]$Parts = 'DN', [string]$Only = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 240,
+      [string]$Old = '')
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_rt_material'
@@ -37,6 +40,28 @@ if ($Step -ne 'run') {
       & (Join-Path $Bin 'fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fo "$kernel.cso" (Join-Path $testRoot "$kernel.hlsl")
       if ($LASTEXITCODE -ne 0) { throw "Hit material test shader failed: $kernel.hlsl" }
     }
+    # B1's four builds of this decode.hlsl, each in a tree of its own: the other commit's shaders, this one's, and this one's with a
+    # fault. /Gis: with rearranged sums equal ones could end a last bit apart where one of them stands behind a test.
+    $faults = @{
+      pair_formula = @('if (burn == 0.f) return colour;', 'if (burn < 0.02f) return colour;')
+      pair_turned = @("if (burn != 0.f) burnt = MaterialColour(inputs, form, MATERIAL_MAP_BURNT, uv, hit.level);`n  MaterialDecoded decoded = (MaterialDecoded)0;`n  decoded.fade = 1.f;`n  decoded.fire_form",
+                      "if (burn == 0.f) burnt = MaterialColour(inputs, form, MATERIAL_MAP_BURNT, uv, hit.level);`n  MaterialDecoded decoded = (MaterialDecoded)0;`n  decoded.fade = 1.f;`n  decoded.fire_form")
+    }
+    foreach ($tree in $(if ($Old -ne '') { 'pair_old', 'pair_new', 'pair_formula', 'pair_turned' })) {
+      $from = Join-Path $(if ($tree -eq 'pair_old') { $Old } else { $repoRoot }) 'src\games\twattila'
+      $to = Join-Path $OutDir "$tree\src\games\twattila"
+      New-Item -ItemType Directory -Force -Path "$to\dlaa_helper", (Join-Path $OutDir "$tree\test\tw_rt_material") | Out-Null
+      foreach ($file in 'material_shine.hlsli', 'rt_material_forms.h', 'dlaa_helper\rt_fire_weight.hlsli') { Copy-Item -LiteralPath "$from\$file" -Destination "$to\$file" }
+      $text = [IO.File]::ReadAllText("$from\dlaa_helper\rt_material.hlsli").Replace("`r`n", "`n")
+      if ($faults[$tree]) {
+        if (($text.Split(@($faults[$tree][0]), [StringSplitOptions]::None)).Count -ne 2) { throw "Planted fault $tree`: its text is not there once" }
+        $text = $text.Replace($faults[$tree][0], $faults[$tree][1])
+      }
+      [IO.File]::WriteAllText("$to\dlaa_helper\rt_material.hlsli", $text)
+      Copy-Item -LiteralPath (Join-Path $testRoot 'decode.hlsl') -Destination (Join-Path $OutDir "$tree\test\tw_rt_material\decode.hlsl")
+      & (Join-Path $Bin 'fxc.exe') /nologo /T cs_5_0 /E main /O3 /Gis /Fo "$tree.cso" (Join-Path $OutDir "$tree\test\tw_rt_material\decode.hlsl")
+      if ($LASTEXITCODE -ne 0) { throw "Hit material test shader failed: $tree" }
+    }
   }
   if ($Step -eq 'build') { exit 0 }
 }
@@ -56,7 +81,8 @@ try {
   $failed = @()
   if ($Parts -match 'D') {
     $arguments = @((Join-Path $Census 'packs'), $GameShaders, (Join-Path $OutDir 'decode.cso'), (Join-Path $OutDir 'address.cso'))
-    if ($Only -ne '') { $arguments += $Only }
+    if ($Only -ne '' -or $Old -ne '') { $arguments += $(if ($Only -ne '') { $Only } else { '0' }) }
+    if ($Old -ne '') { $arguments += $OutDir }
     if (-not (Invoke-Part 'rt_material_decode.exe' $arguments 'last_run_decode.txt')) { $failed += 'the decode' }
   }
   if ($Parts -match 'N') {

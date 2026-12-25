@@ -6,12 +6,13 @@
 # -Mode: all, bars (the bars and faults without the other joins), debug (the first frame under D3D11's debug layer), glue (with its
 # planted twin after it), glue_in_flight (memory let go while the card may still read it).
 # -Step build / run: the build queue's part (build_lock.py run -- ... -Step build) and the run of what it made.
+# -Old: a tree of another commit (its src\games\twattila): with -Mode all its join and this tree's must give the same numbers.
 # The run holds a shared ticket of tools/tw's GPU lock; -NoLock: the caller holds it.
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$ModShaders = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso'),
       [string]$Include = '',
       [ValidateSet(1024, 2048, 4096)][int]$Size = 2048, [ValidateSet('all', 'bars', 'debug', 'glue', 'glue_in_flight')][string]$Mode = 'all',
-      [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$NoLock)
+      [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$NoLock, [string]$Old = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $game = Join-Path $repairRoot 'src\games\twattila'
@@ -52,6 +53,20 @@ if ($Step -ne 'run') {
     $defines = $shader[2]
     & fxc.exe /nologo /T cs_5_0 /E main /O3 @defines /Fo $shader[0] $shader[1]
     if ($LASTEXITCODE -ne 0) { throw "$($shader[0]) did not compile" }
+  }
+  # The other commit's join, this one's, and this one's with the far maps of an empty place left out by its distance. /Gis: with
+  # rearranged sums equal ones could end a last bit apart where one of them stands behind a test.
+  foreach ($tree in $(if ($Old -ne '') { 'pair_old', 'pair_new', 'pair_empty' })) {
+    $changes = @()
+    if ($tree -eq 'pair_empty') { $changes = @(, @('if (amount != 0.f || is_empty) {', 'if (amount != 0.f) {')) }
+    $from = $(if ($tree -eq 'pair_old') { $Old } else { $repairRoot })
+    Copy-Planted (Join-Path $repairRoot $probe) (Join-Path $OutDir "$tree\$probe") @()
+    Copy-Planted (Join-Path $from 'src\games\twattila\dlaa_helper\rt_terrain_join.hlsli') (Join-Path $OutDir "$tree\src\games\twattila\dlaa_helper\rt_terrain_join.hlsli") $changes
+    foreach ($points in $false, $true) {
+      $defines = @('/DWHOLE_MATERIAL=1') + $(if ($points) { @('/DPOINTS=1') } else { @() })
+      & fxc.exe /nologo /T cs_5_0 /E main /O3 /Gis @defines /Fo "$tree$(if ($points) { '_points' }).cso" (Join-Path $OutDir "$tree\$probe")
+      if ($LASTEXITCODE -ne 0) { throw "$tree did not compile" }
+    }
   }
   $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
   $options = '--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O2', '/MT', '/DNOMINMAX', '/DWIN32=1'
@@ -101,7 +116,7 @@ $programs = @(switch ($Mode) {
 try {
   $failed = $false
   foreach ($program in $programs) {
-    & (Join-Path $OutDir $program[0]) $repairRoot $GameShaders $ModShaders $Size $OutDir $program[1] | Tee-Object -FilePath (Join-Path $OutDir "last_run_${Size}_$($program[1]).txt")
+    & (Join-Path $OutDir $program[0]) $repairRoot $GameShaders $ModShaders $Size $OutDir $program[1] $(if ($Old -ne '') { 'pair' }) | Tee-Object -FilePath (Join-Path $OutDir "last_run_${Size}_$($program[1]).txt")
     $failed = $failed -or $LASTEXITCODE -ne 0
   }
   if ($failed) { throw 'The terrain bake test failed' }

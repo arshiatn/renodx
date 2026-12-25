@@ -101,6 +101,23 @@ struct Inputs {
 #define TERRAIN_INPUTS Inputs
 #include "../../src/games/twattila/dlaa_helper/rt_terrain_join.hlsli"
 
+#ifdef WHOLE_MATERIAL
+// Every number of the material, for a comparison of two builds: 48 bits of a hash of them (0 and -0 the same), gloss, brightness.
+float4 MaterialHash(TerrainMaterial material) {
+  float parts[14] = {material.colour.x, material.colour.y, material.colour.z, material.base_colour.x, material.base_colour.y, material.base_colour.z, material.normal.x,
+                     material.normal.y, material.normal.z, material.gloss, material.reflectance, material.specular.x, material.specular.y, material.specular.z};
+  uint2 hash = uint2(2166136261u, 5381u);
+  [unroll] for (uint part = 0u; part < 14u; ++part) {
+    uint bits = asuint(parts[part]);
+    bits = ((bits << 1u) == 0u ? 0u : bits);
+    hash = uint2((hash.x ^ bits) * 16777619u, (hash.y * 33u) + bits);
+    hash.x ^= hash.x >> 15u;
+    hash.y ^= hash.y >> 13u;
+  }
+  return float4(hash.x >> 8u, hash.y >> 8u, material.gloss, dot(material.base_colour, 1.f / 3.f));
+}
+#endif
+
 #ifndef POINTS
 float LevelDepth(uint level, int2 texel) {
   float depth = 0.f;
@@ -153,6 +170,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   float cosine = dot(normalize((game_normal.xyz * 2.f) - 1.f), material.normal);
   differences[id.xy] = float4(dot(abs(game_colour.rgb - material.base_colour), 1.f / 3.f), degrees(acos(clamp(cosine, -1.f, 1.f))),
                               abs(game_normal.w - material.gloss), abs(game_colour.w - material.reflectance));
+#ifdef WHOLE_MATERIAL
+  differences[id.xy] = MaterialHash(material);
+#endif
 
   // The level's own height at its texel, moved along the surface to the pixel's place.
   float height_error = 1e6f;
@@ -198,5 +218,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   is_whole = is_whole && abs(dot(material.normal, material.normal) - 1.f) < 1e-3f;
   point_differences[id.x] = float4(max(difference.x, max(difference.y, difference.z)), sums.colour.w, is_whole ? 1.f : 0.f, dot(material.base_colour, 1.f / 3.f));
+#ifdef WHOLE_MATERIAL
+  point_differences[id.x] = MaterialHash(material);
+#endif
 }
 #endif
