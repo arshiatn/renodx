@@ -38,7 +38,7 @@ RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided path
                          8192: "fog volume array", 1 << 31: "control"},
             "rt_di_flags": {256: "smoke fallback", 2048: "before the bounce",
                             4096: "NRD torches", 8192: "fog volume"},
-            "rt_nrd_off": {16: "reflections whole", 32: "pair"}}
+            "rt_nrd_off": {32: "pair"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
                 "TRACE_TEST_GRASS_BLOCKER_CAP": "rt_flags", "TRACE_GRASS_BLOCKER_FIRST": "rt_flags",
