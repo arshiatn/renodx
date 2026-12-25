@@ -30,6 +30,20 @@ static void TestValueOwners() {
   }
   CHECK(sliders.size() > 40 && rows.size() > 300, "%zu sliders' names, %zu rows' names read", sliders.size(), rows.size());
   std::printf("8 %zu engine values of the Graphics sliders, %zu of the More Tests rows, %d in both\n", sliders.size(), rows.size(), shared);
+  for (const char* game : {"twpharaohdynasties", "twwarhammer", "twwarhammer2"}) {
+    const std::vector<char> bytes = ReadFile(folder + "..\\" + game + "\\more_tests.h");
+    const std::string text(bytes.begin(), bytes.end());
+    CHECK(text.find("\"GraphicsTest_UNIT_AURA_COLOUR\"") != std::string::npos, "%s: more_tests.h's rows not read", game);
+    for (const char* name : {"ALL_UNITS_VISIBLE", "enable_battle_visibility_view_fog_of_war", "CAMPAIGN_DISPLAY_SHROUD_ENABLED",
+                             "campaign_shroud_display_suppress", "campaign_agent_locomotion_speed", "combat_witness_kill_without_animation",
+                             "MIN_TRAVEL_DISTANCE_FOR_UNIT_APPROACHING", "SOFT_COLLISION_OBJECT_DEAD_MASS_MODIFIER", "RELEASE_ANIMALS_ON",
+                             "RELEASE_ANIMALS_RANGE", "tower_reveal_units_range_mod", "BUILDING_FIRE_PROPAGATION",
+                             "building_fire_propagation_obb_additional_distance", "START_EVERY_BUILDING_ON_FIRE", "ESCALATION_BUILDINGS_ON_FIRE",
+                             "can_pillagers_manually_target_buildings_with_fire_torch", "can_raiders_manually_target_buildings_with_fire_torch",
+                             "grass_burnt_colour", "campaign_name_province_outline_colour", "campaign_name_realm_outline_colour"}) {
+      CHECK(text.find("\"GraphicsTest_" + std::string(name) + "\"") == std::string::npos, "%s: a More Tests row for %s", game, name);
+    }
+  }
 }
 
 // A game's pixel shader with everything it reads random, drawn as 64 quads into two float targets.
