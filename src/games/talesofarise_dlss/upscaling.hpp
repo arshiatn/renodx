@@ -38,6 +38,7 @@ struct BridgeUse {
   uint32_t frame_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;
   UINT width = 0;
   UINT height = 0;
+  bool motion_target = false;  // dlaa_bridge::PrepareOptions::motion_target
 };
 
 namespace internal {
@@ -90,7 +91,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
   if (use.upscaler == 0 || use.width == 0 || use.height == 0 || !twattila::dlaa_bridge::HelperInstalled()) return false;
   const bool prepared = twattila::dlaa_bridge::Prepare(device, use.width, use.height, Guides(), use.ray_tracing, use.frame_format,
                                                        use.reflections, use.upscaler - 1, use.frame_backend, 0u,
-                                                       use.ray_reconstruction != 0 && use.reflection_distance_hint);
+                                                       use.ray_reconstruction != 0 && use.reflection_distance_hint,
+                                                       {.motion_target = use.motion_target});
   // A new set (its fence not used yet; another output size or device makes one too): NGX may be asked again, as Attila's
   // (anti_aliasing.hpp PrepareBridge). Not the kept frames' count: with the sizes known already they send no request, the
   // fence stays unused, and a game that draws its own size would be kept from the upscaler for good.

@@ -17,6 +17,11 @@
 // 8. IsFastGeometryShader: the generator's one-vertex form taken; three or two vertices, a changed, missing or doubled part, a shared
 //    register 13: refused. Bytes only, nothing is drawn (such a shader behind NVIDIA's function stops the card).
 // 9. Those functions on malformed shaders: every 4 bytes of a good one replaced in turn, against the same page.
+// 10. MotionProgram (a thing's place now and in the last frame in one vertex shader): on small shaders of fxc's and on every
+//    vertex shader of the folders given as arguments (but the Xbox's) that places its vertices with PerView's global_ViewProjection: made; the input
+//    signature the game's in bytes; the first half of the program reads each constant buffer at its own slot alone, the second
+//    half at the free one alone, as often; every buffer declared twice with the same size; SV_Position, TEXCOORD0 and TEXCOORD1 the
+//    only outputs; Microsoft's disassembler reads it. Refused: a clip distance, a second ret, eight buffers.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -29,10 +34,15 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <deps/d3d12/include/directx/D3D12TokenizedProgramFormat.hpp>
@@ -544,7 +554,160 @@ static int CompareReflection(const std::vector<uint8_t>& code, const std::vector
   return (next == reflection->variables.size() ? different : -1);
 }
 
-int main() {
+// What is wrong with `code`'s MotionProgram (none: nothing).
+static std::string CheckMotionProgram(std::span<const uint8_t> code) {
+  std::vector<dxbc::PastSlot> slots;
+  const std::vector<uint8_t> made = dxbc::MotionProgram(code, &slots);
+  if (made.empty()) return "refused";
+  dxbc::internal::OpenShader game;
+  dxbc::internal::OpenShader motion;
+  if (!dxbc::internal::Open(code, 1, &game) || !dxbc::internal::Open(made, 1, &motion)) return "not readable";
+  const auto chunk = [](std::span<const uint8_t> container, size_t offset) {
+    uint32_t size = 0;
+    std::memcpy(&size, container.data() + offset + 4, 4);
+    return container.subspan(offset, size_t{8} + size);
+  };
+  if (!std::ranges::equal(chunk(code, game.program.offsets[game.input_chunk]), chunk(made, motion.program.offsets[motion.input_chunk]))) {
+    return "another input signature";
+  }
+  if (motion.outputs.size() != 3 || motion.outputs[0].system_value != 1 || motion.outputs[1].name != "TEXCOORD" || motion.outputs[2].index != 1) {
+    return "other outputs";
+  }
+  const std::vector<uint32_t>& tokens = motion.program.tokens;
+  std::vector<std::array<uint32_t, 2>> declared;
+  for (size_t at = 2; at < motion.first_instruction; at += dxbc::Length(tokens, at)) {
+    if ((tokens[at] & 0x7FF) == dxbc::OP_DCL_CONSTANT_BUFFER) {
+      declared.push_back({tokens[at + 2], tokens[at + 3]});
+    }
+  }
+  if (declared.size() != 2 * slots.size()) return "other constant buffers";
+  for (const dxbc::PastSlot& slot : slots) {
+    for (const uint32_t place : {slot.now, slot.before}) {
+      if (std::ranges::count(declared, std::array<uint32_t, 2>{place, slot.registers}) != 1) return "a constant buffer's declaration";
+    }
+  }
+  // The body is the game's twice, then three movs of 5 tokens and the ret.
+  const size_t body = tokens.size() - motion.first_instruction - 16;
+  if (body != 2 * (game.program.tokens.size() - game.first_instruction - 1)) return "another length";
+  std::array<size_t, 2> reads = {};
+  std::string wrong;
+  for (size_t at = motion.first_instruction; at < motion.first_instruction + body; at += dxbc::Length(tokens, at)) {
+    if ((tokens[at] & 0x7FF) == dxbc::OP_CUSTOMDATA) continue;
+    const size_t half = (at < motion.first_instruction + (body / 2) ? 0 : 1);
+    const size_t end = at + dxbc::Length(tokens, at);
+    for (size_t next = dxbc::internal::FirstOperand(tokens, at); next < end;) {
+      dxbc::Operand operand;
+      if (dxbc::ParseOperand(tokens, next, end, &operand) == 0) return "malformed";
+      next += operand.length;
+      if (operand.type == 2) return "an output inside the body";
+      if (operand.type != 8) continue;
+      ++reads[half];
+      const bool own = std::ranges::any_of(slots, [&](const dxbc::PastSlot& slot) { return operand.index[0] == (half == 0 ? slot.now : slot.before); });
+      if (!own) return "a constant read at the other frame's slot";
+    }
+  }
+  if (reads[0] != reads[1] || reads[0] == 0) return "constants read another number of times";
+  Microsoft::WRL::ComPtr<ID3DBlob> text;
+  if (FAILED(D3DDisassemble(made.data(), made.size(), 0, nullptr, text.GetAddressOf()))) return "the disassembler refuses it";
+  return {};
+}
+
+static int CheckMotionPrograms(std::span<char*> folders) {
+  const auto compile = [](std::string_view source, const char* target) {
+    Microsoft::WRL::ComPtr<ID3DBlob> blob;
+    std::vector<uint8_t> code;
+    if (SUCCEEDED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, 0, 0, blob.GetAddressOf(), nullptr))) {
+      const auto* bytes = static_cast<const uint8_t*>(blob->GetBufferPointer());
+      code.assign(bytes, bytes + blob->GetBufferSize());
+    }
+    return code;
+  };
+  constexpr std::string_view SKINNED = R"(
+cbuffer PerView : register(b12) { row_major float4x4 global_View, global_Projection, global_ViewProjection; };
+cbuffer PerFrame : register(b13) { float4 global_Data; };
+cbuffer bones : register(b0) { row_major float3x4 BoneMatrices[128]; };
+cbuffer place : register(b1) { row_major float4x4 WorldMatrix; };
+Texture2D<float4> noise : register(t0);
+SamplerState wrap : register(s0);
+static const float2 TABLE[4] = { {0, 1}, {1, 0}, {.5, .2}, {.3, .9} };
+void main(float4 position : POSITION, uint4 indices : BLENDINDICES, float4 weights : BLENDWEIGHT, uint instance : SV_InstanceID,
+          out float2 uv : TEXCOORD0, out float4 clip : SV_Position) {
+  float3 posed = 0;
+  for (uint bone = 0; bone < indices.w; ++bone) posed += weights[bone % 4] * mul(BoneMatrices[indices[bone % 4]], position);
+  float phase, turn;
+  sincos(global_Data.x + instance, phase, turn);
+  posed += noise.SampleLevel(wrap, position.xy, 0).xyz * phase + turn;
+  uv = TABLE[indices.x & 3] + position.xy;
+  clip = mul(global_ViewProjection, mul(WorldMatrix, float4(posed, 1)));
+}
+)";
+  int failures = 0;
+  size_t made = 0;
+  for (const char* target : {"vs_4_0", "vs_4_1", "vs_5_0"}) {
+    const std::string wrong = CheckMotionProgram(compile(SKINNED, target));
+    if (!wrong.empty()) {
+      std::printf("FAIL 10. %s: %s\n", target, wrong.c_str());
+      ++failures;
+    }
+    ++made;
+  }
+  std::string eight = "float4 main(float4 p : POSITION) : SV_Position { return p";
+  for (int buffer = 7; buffer >= 0; --buffer) {
+    eight = std::format("cbuffer c{0} : register(b{0}) {{ float4 v{0}; }};\n", buffer) + eight + std::format(" + v{}", buffer);
+  }
+  eight += "; }";
+  const std::array<std::pair<const char*, std::string>, 3> refused = {{
+      {"a clip distance", "cbuffer c : register(b0) { float4 v; }; void main(float4 p : POSITION, out float4 o : SV_Position, out float d : SV_ClipDistance) { o = p + v; d = p.x; }"},
+      {"a second ret", "cbuffer c : register(b0) { float4 v; }; float4 main(float4 p : POSITION) : SV_Position { [branch] if (p.x > v.x) { return v; } return p; }"},
+      {"eight buffers", eight},
+  }};
+  for (const auto& [name, source] : refused) {
+    const std::vector<uint8_t> code = compile(source, "vs_4_0");
+    std::vector<dxbc::PastSlot> slots;
+    // fxc may write the second one without another ret.
+    const auto opened = dxbc::Read(code);
+    size_t temps_at = 0;
+    size_t returns = 0;
+    for (size_t at = dxbc::internal::FirstInstruction(opened.tokens, &temps_at); at != 0 && at < opened.tokens.size(); at += dxbc::Length(opened.tokens, at)) {
+      returns += ((opened.tokens[at] & 0x7FF) == dxbc::OP_RET ? 1 : 0);
+    }
+    const bool wanted = std::string_view(name) != "a second ret" || returns > 1;
+    if (code.empty() || (wanted && !dxbc::MotionProgram(code, &slots).empty())) {
+      std::printf("FAIL 10. %s: not refused\n", name);
+      ++failures;
+    }
+  }
+  for (const char* folder : folders) {
+    size_t programs = 0;
+    size_t wrong_ones = 0;
+    size_t most_buffers = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+      if (entry.path().extension() != ".cso" || entry.path().string().find(".vs_") == std::string::npos) continue;
+      std::ifstream file(entry.path(), std::ios::binary);
+      const std::vector<uint8_t> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      // Divinity: Original Sin 2's package holds the Xbox's programs too: its compiler's own chunk names them.
+      constexpr std::string_view XBOX_HASH = "XHSH";
+      if (!std::ranges::search(code, XBOX_HASH).empty()) continue;
+      const auto reflection = dxbc::ReadReflection(code);
+      const auto uses = [&](std::string_view name) {
+        return reflection && std::ranges::any_of(reflection->variables, [&](const auto& variable) { return variable.used && variable.name == name; });
+      };
+      // As divinityoriginalsinenhanced/object_motion.hpp takes them.
+      if (!uses("global_ViewProjection") || !(uses("WorldMatrix") || uses("BoneMatrices") || uses("global_Data"))) continue;
+      ++programs;
+      most_buffers = std::max(most_buffers, reflection->buffers.size());
+      if (const std::string wrong = CheckMotionProgram(code); !wrong.empty() && ++wrong_ones <= 10) {
+        std::printf("FAIL 10. %s: %s\n", entry.path().filename().string().c_str(), wrong.c_str());
+      }
+    }
+    std::printf("10. %s: %zu programs, %zu wrong, at most %zu constant buffers\n", folder, programs, wrong_ones, most_buffers);
+    failures += (programs == 0 || wrong_ones != 0 ? 1 : 0);
+  }
+  std::printf("10. %zu small shaders, 3 refused ones: %d failures\n", made, failures);
+  return failures;
+}
+
+int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   constexpr std::string_view SOURCE = R"(
 cbuffer constants : register(b5) { float4 values[3]; };
@@ -719,6 +882,7 @@ cbuffer run : register(b0) { uint first; uint count; };
 
   // 7 to 9.
   failures += CheckNumbers();
+  failures += CheckMotionPrograms(std::span(argv, static_cast<size_t>(argc)).subspan(1));
   CHECK(failures == 0);
   std::printf("PASS\n");
   return 0;
