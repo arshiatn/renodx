@@ -11,7 +11,8 @@
 // bridge v38 kind word (kind_decode.hlsli) and its controls' mutants.
 // PROBE_REAL (tests.cpp RealLights): the same surface under a real torch instead, written out here from what it must be: the light's
 // numbers literal, its window, each lobe's limit; its faults by REAL_FAULT. With probe_shine its shine is RTXPT's specular reflection
-// [NV: BxDF.hlsli:245-309, Microfacet.hlsli:33-38, :232-238], written out here in world space.
+// [NV: BxDF.hlsli:245-309, Microfacet.hlsli:33-38, :232-238], written out here in world space, as wide as the lamp [NV: Donut
+// lighting.hlsli:123-128, brdf.hlsli:100-134]: the direction turned round the mirror's.
 #if defined(PROBE_REAL)
 #define TW_POINT_LIGHT_PARTS 1
 #endif
@@ -39,6 +40,7 @@ cbuffer probe : register(b4) {
   float probe_brightness;     // PROBE_REAL: Torch Brightness
   uint probe_no_occlusion;    // PROBE_REAL: the frame asked Path-Traced Torch Light
   uint probe_shine;           // PROBE_REAL: the torches shine by NVIDIA's lobe
+  float probe_radius;         // PROBE_REAL: the lamp's, for that lobe
 }
 
 SamplerState s_ssao : register(s0);
@@ -89,9 +91,19 @@ void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, float4 v2 : POSITION1
       matte = max(dot(normal, toward), 0.f) * light * TwPointLightMatteColour(surface);
     }
     normal = normalize(normal + (max(-0.05f, -dot(view, normal) + 1e-4f) + 0.05f) / 1.05f * view);  // [NV: ShadingData.hlsli:225-229]
-    const float3 facet = normalize(view + toward);
+#if REAL_FAULT == 7
+    const float half_angle = 0.f;
+#else
+    const float half_angle = atan(min(probe_radius / light_distance, 1.f));
+#endif
+    const float3 mirrored = 2.f * dot(normal, view) * normal - view;
+    const float along = clamp(dot(mirrored, toward), -1.f, 1.f);
+    const float3 aside = toward - along * mirrored;
+    const float left = max(acos(along) - half_angle, 0.f);
+    const float3 aimed = (left > 0.f) ? (cos(left) * mirrored + sin(left) * normalize(aside)) : mirrored;
+    const float3 facet = normalize(view + aimed);
     const float n_v = dot(normal, view);
-    const float n_l = dot(normal, toward);
+    const float n_l = dot(normal, aimed);
     const float n_h = dot(normal, facet);
 #if REAL_FAULT == 6
     const float roughness = 1.f - surface.channel_1.w;
@@ -99,6 +111,7 @@ void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, float4 v2 : POSITION1
     const float roughness = (surface.channel_1.w <= 0.0031308f) ? (1.f - 12.92f * surface.channel_1.w) : (1.055f - 1.055f * pow(surface.channel_1.w, 1.f / 2.4f));
 #endif
     const float alpha = max(roughness * roughness, 0.0016f);
+    const float spread = alpha / min(alpha + 0.5f * tan(half_angle), 1.f);
     const float square = alpha * alpha;
     const float base = (n_h * square - n_h) * n_h + 1.f;
     const float2 cosines = max(float2(n_v, n_l), 1e-6f);
@@ -108,7 +121,7 @@ void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, float4 v2 : POSITION1
     shine = 0.f;
     if (min(n_v, n_l) >= 1e-6f) {
       shine = light * (1.f + f0 * lerp(0.2f * alpha, 0.32f * alpha + 1.94f * square, n_v)) * fresnel
-              * (square / (base * base) / (1.f + masking.x + masking.y) * 0.25f / n_v);  // the lobe's 1 / pi and the falloff's cancel
+              * (square / (base * base) / (1.f + masking.x + masking.y) * 0.25f / n_v) * spread * spread;  // the lobe's 1 / pi and the falloff's cancel
 #if REAL_FAULT == 5
       shine /= 3.14159265f;
 #endif

@@ -117,7 +117,8 @@
   like a real flame, very bright close by and fading naturally, also from outside the picture and in reflections. NVIDIA's
   way (RTX Remix). Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT, and Ray Reconstruction.
 - New: with Torch Light at Real, metal, wet stone and skin shine in torch light NVIDIA's way (RTXPT's GGX, with the roughness the
-  reflections use): a softer, wider spot than the game's small bright one. Game's Look keeps the game's. (Not run in game.)
+  reflections use): a softer, wider spot than the game's small bright one, on smooth things as wide as the torch looks from there
+  (Torch and Fire Shadow Softness is its size). Game's Look keeps the game's. (Not run in game.)
 - New: **Torch Brightness**, 25 to 400% (100%: NVIDIA's own), shown with Torch Light at Real.
 - Changed: **Torch and Fire Shadow Softness** starts at 0.04 m, a flame's size (was 0.25 m). A saved 0.25 moves to it once.
 - Fixed: a wall right behind a torch no longer loses the torch's light with ray-traced or path-traced torch and fire shadows.

@@ -1029,10 +1029,10 @@ struct DeviceObjects {
   // their lit bits: dark at every pixel (a Load outside a texture is 0). BindLocalLights.
   ComPtr<ID3D11Buffer> kept_light_constants;
   uint64_t kept_lights_frame = UINT64_MAX;
-  // No light, only the real form's mark and `real_light_brightness` (0: not written yet): what the game's light shaders read of
+  // No light, only the real form's mark and `real_light_row` (zeros: not written yet): what the game's light shaders read of
   // a real frame's torch that has no lit bits. RealLightConstants.
   ComPtr<ID3D11Buffer> real_light_constants;
-  float real_light_brightness = 0.f;
+  std::array<float, 4> real_light_row = {};
   ComPtr<ID3D11ShaderResourceView> no_lit_bits;
   // Torch and Fire Lights "All": the place table (rt_light_table.h), its maker with it: a new buffer is filled whole.
   ComPtr<ID3D11Buffer> light_table_buffer;
@@ -1864,13 +1864,23 @@ inline bool StoresSmokeLight(const Settings& settings) {
   return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;
 }
 
+inline float RangeScale() {
+  return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
+}
+
+// b9's last row in a real frame (rt_local_lights.hlsli rt_light_real). Under the lock.
+inline std::array<float, 4> RealLightRow() {
+  return {runtime.settings.torch_brightness, runtime.settings.light_size * RangeScale(), 0.f, 0.f};
+}
+
 // b9 for a real torch's draw without lit bits. Under the lock.
 inline ID3D11Buffer* RealLightConstants(ID3D11DeviceContext* native) {
   auto& objects = runtime.objects;
-  if (std::exchange(objects.real_light_brightness, runtime.settings.torch_brightness) != runtime.settings.torch_brightness) {
+  const std::array<float, 4> row = RealLightRow();
+  if (std::exchange(objects.real_light_row, row) != row) {
     LightConstants constants = {};
     constants[dlaa_bridge::RT_ALL_LIGHTS][3] = std::bit_cast<float>(LIGHT_WORDS_REAL | (TorchShines() ? LIGHT_WORDS_SHINE : 0u));
-    constants.back()[0] = runtime.settings.torch_brightness;
+    constants.back() = row;
     // At a light draw the game's predicate can be on, and it skips an update too: this one is not asked for again.
     const PredicateOff predicate_off(native);
     native->UpdateSubresource(objects.real_light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
@@ -1963,10 +1973,6 @@ inline void OnCensusPushDescriptors(reshade::api::command_list*, reshade::api::s
       Count(CENSUS_PUSH_OTHER);
       break;
   }
-}
-
-inline float RangeScale() {
-  return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
 }
 
 inline bool Enabled() {
@@ -5778,9 +5784,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }();
     // b9 (rt_local_lights.hlsli): positions and reach, the count, the glow (torch and fire light in fog and smoke), the
     // lit mask's first tile row (bridge v31) and what its words are (RT_LIGHT_WORDS_*), the colours with the falloff in w, the
-    // real torches' brightness (the game's light shaders take their colour from the game).
+    // real torches' brightness (the game's light shaders take their colour from the game) and radius.
     LightConstants constants = {};
-    constants.back()[0] = (torch_real ? torch_brightness : 0.f);
+    constants.back() = (torch_real ? RealLightRow() : std::array<float, 4>{});
     for (size_t index = 0; index < picked.size(); ++index) {
       const LocalLight& light = candidates[picked[index]];
       std::array<float, 4> colour = (light.shadows_only ? std::array<float, 4>{} : light.colour);

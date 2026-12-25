@@ -22,7 +22,13 @@
 //    Every 16th lamp stands 0.002 to 0.004 rad beside the mirror's direction of a surface of gloss byte 233 and up, where alpha is
 //    the least one, 0.0016: 25 % there, also written before the first run (the lobe's base is about 1e-5, a float's rounding of it
 //    gives up to 17 %; without the least alpha four of five are off by more).
-// Each planted fault must fail part 3, the three of the rays' end part 4, the shine's part 5.
+//    Half of these are the game's slm model at a grazing angle with little reflectance, where the game's own shine is over the
+//    reflectance, so that its matte part would show.
+// 6. the highlight of a lamp of 4 cm that a light draw aims at by its middle, Donut's rule for lights with a size (brdf.hlsli:100-134),
+//    against the mean over 65,536 points of its sphere, at alpha 0.0016, 0.02 and 0.07 and 1, 3 and 10 m. Bars, written before the
+//    first run: the light in all within 12 %, the peak between 0.45 and 1.2 of the mean's (on paper 0.89 to 0.99 and 0.50 to 0.95;
+//    from the middle alone the peak is up to 162 times too bright).
+// Each planted fault must fail part 3, the three of the rays' end part 4, the shine's part 5, the lamp's part 6.
 #include <DirectXPackedVector.h>
 
 #include <algorithm>
@@ -293,6 +299,7 @@ class Test {
         const Vector place = {between(-20., 20.), between(-2., 6.), between(-20., 20.)};
         Vector way = direction();
         const bool least_alpha = index % 16 == 9;
+        const bool grazing = least_alpha && round % 2 == 0;
         std::array<uint32_t, 3> bytes = {};
         const auto store = [&] {
           for (int axis = 0; axis < 3; ++axis) bytes[axis] = static_cast<uint32_t>(std::lround((normal[axis] * 0.5 + 0.5) * 255.));
@@ -310,7 +317,7 @@ class Test {
             const double size = std::sqrt(Dot(stored, stored));
             for (double& axis : stored) axis /= size;
             cosine = Dot(stored, view);
-            if (cosine > 0.2) break;
+            if (cosine > 0.2 && (!grazing || cosine < 0.35)) break;
           }
           const Vector mirror = {(2. * cosine * stored[0]) - view[0], (2. * cosine * stored[1]) - view[1], (2. * cosine * stored[2]) - view[2]};
           const double along = Dot(way, mirror);
@@ -332,11 +339,14 @@ class Test {
           gloss = 233u + static_cast<uint32_t>(random() % 23);
         }
         const auto byte = [&] { return static_cast<uint32_t>(random() % 256); };
-        const uint32_t reflectance = ((index % 11 == 5) ? 0u : byte());
+        uint32_t reflectance = ((index % 11 == 5) ? 0u : byte());
+        if (grazing) {
+          reflectance = 1u + (reflectance % 32u);
+        }
         inputs.push_back({static_cast<float>(place[0]), static_cast<float>(place[1]), static_cast<float>(place[2]), static_cast<float>(index)});
         inputs.push_back({});
         texels.push_back({bytes[0] | (bytes[1] << 8) | (bytes[2] << 16) | (gloss << 24), byte() | (byte() << 8) | (byte() << 16) | (reflectance << 24),
-                          byte() | (byte() << 8) | (byte() << 16), (index % 2 == 0) ? 1u : 3u});
+                          byte() | (byte() << 8) | (byte() << 16), (index % 2 == 0 || grazing) ? 1u : 3u});
       }
       const gpu::ComPtr<ID3D12Resource> input_buffer = gpu_->Upload(inputs.data(), inputs.size() * 16);
       const gpu::ComPtr<ID3D12Resource> texel_buffer = gpu_->Upload(texels.data(), texels.size() * 16);
@@ -434,6 +444,48 @@ class Test {
     Report(wrong[3] == 0, std::format("5 the whole is matte x its colour + shine: {} values wrong", wrong[3]));
     Report(wrong[4] == 0 && not_real > 100, std::format("5 {} lamps that are not real shine as the game's ({} wrong)", not_real, wrong[4]));
     return static_cast<int>(all_wrong);
+  }
+
+  // Part 6; how many of the nine lamps are outside the bars. `fault`: only that number is said.
+  int Lamp(const std::vector<std::string>& flags = {}, const std::string& fault = "") {
+    constexpr size_t ANGLES = 128;
+    gpu::Pass pass = Compile("Lamp", flags);
+    int wrong = 0;
+    double brightest = 0.;
+    for (const double alpha : {0.0016, 0.02, 0.07}) {
+      const double encoded = 1. - std::sqrt(alpha);  // GlossRoughness: 1 - the gloss as sRGB stores it
+      for (const double light_distance : {1., 3., 10.}) {
+        std::vector<std::array<float, 4>> inputs;
+        for (size_t index = 0; index < ANGLES; ++index) {
+          inputs.push_back({static_cast<float>(1e-5 * std::pow(0.8 / 1e-5, index / (ANGLES - 1.))), static_cast<float>(light_distance),
+                            static_cast<float>(std::pow((encoded + 0.055) / 1.055, 2.4)), 0.f});
+        }
+        const gpu::ComPtr<ID3D12Resource> input_buffer = gpu_->Upload(inputs.data(), inputs.size() * 16);
+        gpu_->Bind(&pass, {{"cases", {input_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), 16}},
+                           {"results", {results_.Get(), DXGI_FORMAT_UNKNOWN, 128 * 3, 16}}});
+        SetLights(&pass, {}, {}, {}, 0.04f);
+        gpu_->Dispatch(&pass, static_cast<uint32_t>(ANGLES), 1, 1);
+        gpu_->Execute();
+        const auto got = gpu_->Read<std::array<float, 4>>(results_.Get(), ANGLES);
+        double drawn = 0., mean = 0.;
+        for (size_t index = 0; index < ANGLES; ++index) {
+          // The angles stand at even steps of their logarithm: a ring's share is its angle x sine.
+          const double ring = double{inputs[index][0]} * std::sin(double{inputs[index][0]});
+          drawn += got[index][0] * ring;
+          mean += got[index][1] * ring;
+        }
+        const double peak = double{got[0][0]} / got[0][1];
+        const double light = drawn / mean;
+        const bool right = peak >= 0.45 && peak <= 1.2 && std::abs(light - 1.) <= 0.12;  // not a number: wrong
+        wrong += right ? 0 : 1;
+        brightest = std::max(brightest, peak);
+        if (fault.empty()) {
+          Report(right, std::format("6 alpha {} at {} m: the highlight's peak is {:.3f} of the lamp's mean (bar 0.45 to 1.2), its light in all {:.3f} (bar 12 %)", alpha, light_distance, peak, light));
+        }
+      }
+    }
+    if (!fault.empty()) Report(wrong != 0, std::format("fault {}: {} of 9 lamps outside the bars, a peak of {:.2f} at most", fault, wrong, brightest));
+    return wrong;
   }
 
   void Kinds() {
@@ -591,6 +643,7 @@ int main(int argc, char** argv) {
   test.Wall();
   test.Wall({"-D", "DI_CONSERVATIVE"});
   test.Shine();
+  test.Lamp();
 
   const std::string smooth_line = "static const float TORCH_FIT_SMOOTH = 0.0131040977f;";
   const std::string linear_line = "static const float TORCH_FIT_LINEAR = 0.0256234743f;";
@@ -622,8 +675,8 @@ int main(int argc, char** argv) {
     test.Shine({"-D", macro + "=" + test.Faulty(file, name, {{from, to}})}, name);
   };
   const auto lobe_fault = [&](const std::string& name, const std::string& from, const std::string& to) { shine_fault(name, "tw_point_light.hlsli", "LIGHT_FILE", from, to); };
-  lobe_fault("shine_without_pi", "return 3.14159265f * MaterialShine(", "return MaterialShine(");
-  lobe_fault("shine_from_the_wrong_side", "mul(basis, -light_to_pixel)", "mul(basis, light_to_pixel)");
+  lobe_fault("shine_without_pi", "return 3.14159265f * lowered", "return lowered");
+  lobe_fault("shine_from_the_wrong_side", "float3 to_light = -light_to_pixel;", "float3 to_light = light_to_pixel;");
   lobe_fault("shine_with_the_decoded_gloss", "GlossRoughness(surface.channel_1.w)", "(1.f - surface.channel_1.w)");
   lobe_fault("skin_with_the_specular_colour", "(float3)1.f : surface.channel_3.rgb", "surface.channel_3.rgb : surface.channel_3.rgb");
   lobe_fault("a_mirror_without_the_least_alpha", "max(roughness * roughness, 0.0016f)", "(roughness * roughness)");
@@ -631,6 +684,16 @@ int main(int argc, char** argv) {
   lobe_fault("the_games_shine_still_taken_from_the_matte_part", "if (slm) matte_light = lit_n_dot_l * whole;", "");
   shine_fault("the_games_lamps_too", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "light.real && (di_flags & DI_NVIDIA_SHINE) != 0u", "(di_flags & DI_NVIDIA_SHINE) != 0u");
   shine_fault("the_shine_not_asked_for", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "light.real && (di_flags & DI_NVIDIA_SHINE) != 0u", "false");
+
+  // The wiring: a point of the sphere has no size of its own.
+  shine_fault("the_helpers_samples_as_wide_as_the_lamp", "dlaa_helper\\rt_di_surface.hlsli", "SURFACE_FILE", "DI_NVIDIA_SHINE) != 0u, 0.f", "DI_NVIDIA_SHINE) != 0u, atan(light_size / distance(position, light.place.xyz))");
+
+  const auto lamp_fault = [&](const std::string& name, const std::string& from, const std::string& to) {
+    test.Lamp({"-D", "LIGHT_FILE=" + test.Faulty("tw_point_light.hlsli", name, {{from, to}})}, name);
+  };
+  lamp_fault("the_lamp_a_point", "if (lamp_half_angle > 0.f) {", "if (false) {");
+  lamp_fault("the_direction_not_turned", "const float turned = min(lamp_half_angle, angle);", "const float turned = 0.f;");
+  lamp_fault("the_lobe_not_lowered", "lowered = alpha / saturate(alpha + (0.5f * tan(lamp_half_angle)));", "lowered = 1.f;");
 
   std::printf("%s\n", (failures == 0) ? "ALL OK" : std::format("FAILED: {}", failures).c_str());
   return (failures == 0) ? 0 : 1;

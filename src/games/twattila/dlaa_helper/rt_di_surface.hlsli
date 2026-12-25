@@ -146,7 +146,7 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
     light_to_pixel = normalize(position - light_point);
     falloff = RealLightFalloff(light.place, colour * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f), light.linear_falloff, position, light_point);
   }
-  return TwPointLightAlong(surface, light_to_pixel, falloff, colour, sun[uint2(1, 0)].xyz, diffuse_scale, 1.f, false, light.real && (di_flags & DI_NVIDIA_SHINE) != 0u
+  return TwPointLightAlong(surface, light_to_pixel, falloff, colour, sun[uint2(1, 0)].xyz, diffuse_scale, 1.f, false, light.real && (di_flags & DI_NVIDIA_SHINE) != 0u, 0.f
 #if defined(TW_POINT_LIGHT_PARTS)
                            , matte, shine
 #endif

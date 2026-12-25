@@ -147,7 +147,12 @@ $mutants = @(
      Edit = '|| (settings.torch_real && tw_host_mutant != 60 && (settings.local_lights || tw_host_mutant == 62) && !settings.reflections' },
   @{ N = 61; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides'' pass not told'; Anchor = 'settings.screen_chain || settings.torch_real);'
      Edit = 'settings.screen_chain || (settings.torch_real && tw_host_mutant != 61));' },
-  @{ N = 62; Gate = 19; What = 'rule 6: the guides at NVIDIA''s lobe where the game lights its torches' }
+  @{ N = 62; Gate = 19; What = 'rule 6: the guides at NVIDIA''s lobe where the game lights its torches' },
+  @{ N = 63; Gate = 19; File = 'rt_core.hpp'; What = 'rule 2: real torches without their radius'; Anchor = 'runtime.settings.light_size * RangeScale(), 0.f, 0.f};'
+     Edit = 'tw_host_mutant == 63 ? 0.f : (runtime.settings.light_size * (tw_host_mutant == 65 ? 1.f : RangeScale())), 0.f, 0.f};' },
+  @{ N = 64; Gate = 19; File = 'rt_core.hpp'; What = 'rule 2: a radius alone changed not written'; Anchor = 'if (std::exchange(objects.real_light_row, row) != row) {'
+     Edit = 'if (const auto before = std::exchange(objects.real_light_row, row); (tw_host_mutant == 64) ? (before[0] != row[0]) : (before != row)) {' },
+  @{ N = 65; Gate = 19; What = 'rule 2: the radius in metres on the campaign map' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

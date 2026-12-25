@@ -101,6 +101,35 @@ void Shine(uint3 id : SV_DispatchThreadID) {
   results[id.x * 3u + 2u] = float4(DiLight(texels[id.x], surface, light, light.place.xyz), 0.f);
 }
 
+// A lamp's shine on a smooth thing seen straight on, `cases` x the angle between the lamp's middle and the mirror's direction, y its
+// distance, z the gloss, F0 1: as a light draw makes it, from the middle with the lamp's half angle; and the mean over the points of
+// its sphere, as the helper's samples come to.
+[numthreads(1, 1, 1)]
+void Lamp(uint3 id : SV_DispatchThreadID) {
+  const float4 lamp_case = cases[id.x];
+  TwPointLightSurface surface;
+  surface.channel_1 = float4(0.5f, 0.5f, 1.f, lamp_case.z);
+  surface.channel_2 = float4(0.f, 0.f, 0.f, 1.f);
+  surface.channel_3 = 1.f;
+  surface.position = 0.f;
+  surface.model = TW_POINT_LIGHT_SLM;
+  const float3 camera = float3(0.f, 0.f, 5.f);
+  const float3 toward = float3(sin(lamp_case.x), 0.f, cos(lamp_case.x));
+  float mean = 0.f;
+  [loop]
+  for (uint row = 0u; row < SIDE; ++row) {
+    float sum = 0.f;
+    [loop]
+    for (uint column = 0u; column < SIDE; ++column) {
+      float chance;
+      const float3 light_point = LightPoint(0.f, toward * lamp_case.y, light_size, (float2(column, row) + 0.5f) / SIDE, true, chance);
+      sum += TwPointLightNvidiaShine(surface, -normalize(light_point), camera, 0.f).r;
+    }
+    mean += sum / (SIDE * SIDE);
+  }
+  results[id.x] = float4(TwPointLightNvidiaShine(surface, -toward, camera, atan(min(light_size / lamp_case.y, 1.f))).r, mean, 0.f, 0.f);
+}
+
 // The kinds 0 to 15 as this trace's list and the last one's say them: linear, real, each.
 [numthreads(1, 1, 1)]
 void Kinds(uint3 id : SV_DispatchThreadID) {

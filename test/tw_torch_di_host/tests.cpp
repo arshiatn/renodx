@@ -128,6 +128,7 @@ struct Seen {
   bool table_after = false;
   uint32_t words = 0;       // the bound b9's w and its last row's x (0: nothing bound)
   float brightness = 0.f;
+  float radius = 0.f;       // that row's y
 };
 static Seen RunLightDraw(Scene* scene, const LightDraw& light) {
   auto* context = scene->context.Get();
@@ -169,6 +170,7 @@ static Seen RunLightDraw(Scene* scene, const LightDraw& light) {
       context->Unmap(scene->constants_read.Get(), 0);
       seen.words = std::bit_cast<uint32_t>(rows[bridge_api::RT_ALL_LIGHTS][3]);
       seen.brightness = rows.back()[0];
+      seen.radius = rows.back()[1];
     }
   }
   for (const auto& [result, data] : posts) {
@@ -194,6 +196,7 @@ struct FrameIn {
   bool all_mapped = true;         // its mapping is there
   bool real = false;              // Torch Light "Real", at this Torch Brightness
   float brightness = 1.f;
+  float radius = 0.f;             // Torch and Fire Shadow Softness
   bool reconstructing = true;     // Ray Reconstruction this frame
   bool none_drawn = false;        // `lights` all stand outside the view: the whole list's alone
   bool traced = true;             // a frame without a trace: false
@@ -240,6 +243,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   scene->settings.all_lights = in.all;
   scene->settings.torch_real = in.real;
   scene->settings.torch_brightness = in.brightness;
+  scene->settings.light_size = in.radius;
   if (!in.reconstructing) bridge.reconstructing = false;
   static std::vector<bridge_api::RtLight> mapping(bridge_api::RT_LISTED_LIGHTS);
   bridge.light_data = ((in.all || in.store) && in.all_mapped) ? mapping.data() : nullptr;
@@ -889,6 +893,7 @@ static bool RealTorches(Scene* scene) {
     const uint32_t refuse = refusals[choice(3)];
     in.traced = choice(2) != 0;
     in.brightness = in.real ? 2.f : 1.f;
+    in.radius = 0.25f;
     Restart(scene);
     if (lowdef) in.draws.push_back({.hash = LOWDEF});
     FrameIn warm = in;
@@ -918,11 +923,11 @@ static bool RealTorches(Scene* scene) {
     }
     if (in.traced && listed) forms = forms && frame.all.size() == LIGHTS;
     wrong[1] += forms ? 0 : 1;
-    // Rule 2: no draw of a real frame without b9 and its brightness; the mask only from a trace whose light came.
+    // Rule 2: no draw of a real frame without b9, its brightness and the lamps' radius; the mask only from a trace whose light came.
     const bool di_answered = answered && refuse != 4u;
     const bool masked = real ? (di_answered && (listed || !in.none_drawn)) : std::ranges::any_of(frame.seen, &Seen::mask);
     const bool bound = std::ranges::all_of(frame.seen, [&](const Seen& seen) {
-      return !real || (seen.words != 0u && seen.brightness == 2.f && seen.mask == masked && !seen.mask_after);
+      return !real || (seen.words != 0u && seen.brightness == 2.f && seen.radius == 0.25f && seen.mask == masked && !seen.mask_after);
     });
     wrong[2] += (bound && !frame.seen.empty()) ? 0 : 1;
     // Rule 5: with the list a real frame asks and is lit without a torch in the view, and with a low-detail one.
@@ -936,6 +941,27 @@ static bool RealTorches(Scene* scene) {
                   in.real, in.reconstructing, in.none_drawn, in.all_mapped, lowdef, refuse, in.traced, forms, bound, lit, frame.kinds.size(), frame.all.size(),
                   frame.seen.empty() ? 0u : frame.seen[0].words, !frame.seen.empty() && frame.seen[0].mask, frame.bindings_back);
     }
+  }
+  // The radius alone changed: b9 follows in a frame without a trace too; on the campaign map it is in the map's units.
+  Restart(scene);
+  FrameIn untraced = {.lights = torches, .all = true, .real = true, .radius = 0.04f, .sun_draws = 1};
+  RunFrame(scene, untraced);
+  RunFrame(scene, untraced);
+  untraced.traced = false;
+  for (const float radius : {0.04f, 0.5f, 0.f}) {
+    untraced.radius = radius;
+    const FrameOut frame = RunFrame(scene, untraced);
+    wrong[2] += (!frame.seen.empty() && std::ranges::all_of(frame.seen, [radius](const Seen& seen) { return (seen.words & SHINE) != 0u && seen.radius == radius; })) ? 0 : 1;
+  }
+  {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    const float before = std::exchange(core::internal::host.campaign_metre, 0.04f);
+    const float radius = std::exchange(core::internal::runtime.settings.light_size, 0.5f);
+    const uint32_t frames = twattila::frame_history::campaign_frames.exchange(1u);
+    wrong[2] += (core::internal::RealLightRow()[1] == 0.5f * 0.04f) ? 0 : 1;
+    twattila::frame_history::campaign_frames.store(frames);
+    core::internal::runtime.settings.light_size = radius;
+    core::internal::host.campaign_metre = before;
   }
   // The sun draws' end is after the game's unlit model's; nothing is run twice.
   Restart(scene);
