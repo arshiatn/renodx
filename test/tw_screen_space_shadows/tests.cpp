@@ -933,8 +933,8 @@ static void TestBanner(const std::string& before_folder) {
   settings.thin_light = 0.35f;
   settings.coloured = true;
   const auto occlusion = ReadView<uint8_t>(RunFrame(frame, settings, true));
-  REQUIRE(sss::internal::runtime.objects.tint_srv);
-  const auto tint = ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get());
+  REQUIRE(sss::internal::runtime.objects.tint.srv);
+  const auto tint = ReadView<uint32_t>(sss::internal::runtime.objects.tint.srv.Get());
   settings.thin_light = 0.f;
   settings.coloured = false;
   const auto solid = ReadView<uint8_t>(RunFrame(frame, settings));
@@ -1037,9 +1037,9 @@ static void TestBanner(const std::string& before_folder) {
   settings.thin_light = 0.35f;
   settings.coloured = true;
   const auto pharaoh_occlusion = ReadView<uint8_t>(RunFrame(pharaoh, settings, true));
-  const Means pharaoh_means = measure(frame, w, pharaoh_occlusion, solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
+  const Means pharaoh_means = measure(frame, w, pharaoh_occlusion, solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint.srv.Get()));
   pharaoh.sun_direction = 1;
-  const Means decoy_means = measure(frame, w, ReadView<uint8_t>(RunFrame(pharaoh, settings, true)), solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint_srv.Get()));
+  const Means decoy_means = measure(frame, w, ReadView<uint8_t>(RunFrame(pharaoh, settings, true)), solid, ReadView<uint32_t>(sss::internal::runtime.objects.tint.srv.Get()));
   sss::internal::runtime.albedo_power = 2.f;
   std::printf("   Pharaoh (sun at float 4, sRGB colour): occlusion %.3f, filter %.3f %.3f %.3f, in the sun %06X; CONTROL the decoy at float 1: occlusion %.3f\n",
               pharaoh_means.occlusion, pharaoh_means.filter[0], pharaoh_means.filter[1], pharaoh_means.filter[2], pharaoh_means.sunlit_tint,
@@ -1066,11 +1066,11 @@ static void TestBanner(const std::string& before_folder) {
     settings.thin_light = 0.35f;
     settings.coloured = true;
     const auto scaled_occlusion = ReadView<uint8_t>(RunFrame(scaled, settings, true));
-    const auto scaled_tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    const auto scaled_tint = ReadView<uint32_t>(objects.tint.srv.Get());
     const std::array<ComPtr<ID3D11ComputeShader>, 2> module_find = {objects.bend_extended_steps[2], objects.bend_extended_steps_short[2]};
     objects.bend_extended_steps[2] = objects.bend_extended_steps_short[2] = render_find;
     const auto control_occlusion = ReadView<uint8_t>(RunFrame(scaled, settings, true));
-    const auto control_tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    const auto control_tint = ReadView<uint32_t>(objects.tint.srv.Get());
     objects.bend_extended_steps[2] = module_find[0];
     objects.bend_extended_steps_short[2] = module_find[1];
     settings.thin_light = 0.f;
@@ -1126,7 +1126,7 @@ static void TestSofter() {
   sss::Settings settings = Defaults();
   settings.sun_disk = 2.f;
   const auto soft = ReadView<uint8_t>(RunFrame(frame, settings));
-  const auto penumbra = ReadView<uint16_t>(sss::internal::runtime.objects.penumbra_srv.Get());
+  const auto penumbra = ReadView<uint16_t>(sss::internal::runtime.objects.penumbra.srv.Get());
   const Vector to_sun = {-frame.sun[0], -frame.sun[1], -frame.sun[2]};
   const float tangent = std::tan(1.f * 3.14159265f / 180.f);
   std::vector<float> ratios;
@@ -1178,8 +1178,8 @@ static void TestSofter() {
   // of the frame before.
   auto& objects = sss::internal::runtime.objects;
   CHECK(sss::internal::runtime.soft_frame == sss::internal::runtime.frame);
-  objects.penumbra_uav.Reset();
-  objects.penumbra_srv.Reset();
+  objects.penumbra.uav.Reset();
+  objects.penumbra.srv.Reset();
   constexpr size_t CREATE_TEXTURE_2D = 5;  // ID3D11Device's vtable: IUnknown's 3, CreateBuffer, CreateTexture1D
   void** vtable = *reinterpret_cast<void***>(device.Get());
   const auto patch = [&](void* function) {
@@ -1193,7 +1193,7 @@ static void TestSofter() {
   const auto* read = RunFrame(frame, settings);
   patch(reinterpret_cast<void*>(create_texture_2d));
   std::printf("   no penumbra texture, Softness 0: the sun draws read the %s occlusion\n", (read == objects.soft_srv.Get()) ? "SOFTENED" : "plain");
-  CHECK(!objects.penumbra_uav && objects.uploaded_extended.sun_tangent == 0.f && read == objects.occlusion_srv.Get());
+  CHECK(!objects.penumbra.uav && objects.uploaded_extended.sun_tangent == 0.f && read == objects.occlusion_srv.Get());
 }
 
 // A light draw's instance: its colour (POSITION1) and position and reach (POSITION2), 48 bytes apart.
@@ -1735,7 +1735,7 @@ static void TestRowsTurnedOff() {
     }
   };
   run_all();
-  REQUIRE(objects.tint_srv && objects.penumbra_srv && objects.lights.shader && objects.lights.mask_srv && runtime.tint_frame == runtime.frame);
+  REQUIRE(objects.tint.srv && objects.penumbra.srv && objects.lights.shader && objects.lights.mask_srv && runtime.tint_frame == runtime.frame);
   // Their resources held here too: this the one reference left once the module lets them go.
   const auto resource = [](ID3D11View* view) {
     ComPtr<ID3D11Resource> held;
@@ -1746,13 +1746,13 @@ static void TestRowsTurnedOff() {
     object->AddRef();
     return object->Release() == 1;
   };
-  const ComPtr<ID3D11Resource> tint = resource(objects.tint_srv.Get());
-  const ComPtr<ID3D11Resource> penumbra = resource(objects.penumbra_srv.Get());
+  const ComPtr<ID3D11Resource> tint = resource(objects.tint.srv.Get());
+  const ComPtr<ID3D11Resource> penumbra = resource(objects.penumbra.srv.Get());
   const ComPtr<ID3D11Resource> mask = resource(objects.lights.mask_srv.Get());
   const ComPtr<ID3D11Buffer> instances = objects.lights.instances[0];
   // The filter a sun draw left at t50.
-  context->PSSetShaderResources(sss::internal::TINT_SLOT, 1, objects.tint_srv.GetAddressOf());
-  runtime.bound_tint = objects.tint_srv;
+  context->PSSetShaderResources(sss::internal::TINT_SLOT, 1, objects.tint.srv.GetAddressOf());
+  runtime.bound_tint = objects.tint.srv;
 
   mock::Device mock_device;
   mock_device.native = device;
@@ -1767,7 +1767,7 @@ static void TestRowsTurnedOff() {
   sss::Settings settings = all;
   settings.coloured = false;
   sss::Update(&swapchain, settings);
-  CHECK(!objects.tint_srv && !objects.tint_uav && objects.thin_srv && objects.penumbra_srv && objects.lights.shader);
+  CHECK(!objects.tint.srv && !objects.tint.uav && objects.thin_srv && objects.penumbra.srv && objects.lights.shader);
   // The next sun draw (of a shader not patched: no occlusion) takes the filter off.
   static const twattila::light_bounce::SunDraw SUN = {.shader_hash = 0x87654321u};
   DrawContext command;
@@ -1779,7 +1779,7 @@ static void TestRowsTurnedOff() {
   const bool tint_freed = !bound && !runtime.bound_tint && only_here(tint.Get());
   settings.sun_disk = 0.f;
   sss::Update(&swapchain, settings);
-  const bool penumbra_freed = !objects.penumbra_uav && !objects.penumbra_srv && only_here(penumbra.Get());
+  const bool penumbra_freed = !objects.penumbra.uav && !objects.penumbra.srv && only_here(penumbra.Get());
   CHECK(objects.thin_srv && objects.lights.shader);
   settings.lights = 0;
   sss::Update(&swapchain, settings);
@@ -1795,7 +1795,7 @@ static void TestRowsTurnedOff() {
   CHECK(tint_freed && penumbra_freed && lights_freed && banners_freed);
   // On again: made again.
   run_all();
-  CHECK(objects.tint_srv && objects.penumbra_srv && objects.lights.shader && objects.lights.mask_srv && runtime.tint_frame == runtime.frame
+  CHECK(objects.tint.srv && objects.penumbra.srv && objects.lights.shader && objects.lights.mask_srv && runtime.tint_frame == runtime.frame
         && runtime.soft_frame == runtime.frame);
 }
 
@@ -2150,8 +2150,8 @@ static SkipOutputs RunSkipCase(const SkipCase& skip_case, const BendPasses& pass
     for (uint32_t& bits : outputs.shadowed) bits = ~bits;
   }
   outputs.occlusion = ReadView<uint8_t>(objects.occlusion_srv.Get());
-  if (skip_case.settings.sun_disk > 0.f) outputs.penumbra = ReadView<uint16_t>(objects.penumbra_srv.Get());
-  if (runtime.tint_frame == runtime.frame) outputs.tint = ReadView<uint32_t>(objects.tint_srv.Get());
+  if (skip_case.settings.sun_disk > 0.f) outputs.penumbra = ReadView<uint16_t>(objects.penumbra.srv.Get());
+  if (runtime.tint_frame == runtime.frame) outputs.tint = ReadView<uint32_t>(objects.tint.srv.Get());
   twattila::frame_history::render_width = 0;
   twattila::frame_history::render_height = 0;
   return outputs;
@@ -2195,7 +2195,7 @@ static std::vector<uint8_t> SoftReach(const Frame& frame, std::span<const uint8_
   constexpr std::array<UINT, 4> ZERO = {};
   context->ClearUnorderedAccessViewUint(found_view.Get(), ZERO.data());
   sss::internal::ComputeState::Bind(context.Get(), soft_reach.Get(),
-                                    {objects.depth_srv.Get(), objects.occlusion_srv.Get(), objects.penumbra_srv.Get(), objects.parameters_srv.Get(),
+                                    {objects.depth_srv.Get(), objects.occlusion_srv.Get(), objects.penumbra.srv.Get(), objects.parameters_srv.Get(),
                                      nullptr, marked_view.Get()},
                                     {nullptr, found_view.Get()},
                                     {frame.camera_constants.Get(), frame.lighting.Get(), objects.settings.Get(), nullptr, objects.extended_settings.Get()});
@@ -3058,8 +3058,8 @@ static std::vector<std::vector<uint8_t>> FullOutputs(const std::string& before_f
     keep(ReadView<uint8_t>(RunFrame(box, softness)));
     keep(ReadView<uint8_t>(RunFrame(banner, extended, true)));
     keep(ReadView<uint8_t>(objects.occlusion_srv.Get()));
-    keep(bytes(ReadView<uint16_t>(objects.penumbra_srv.Get())));
-    keep(bytes(ReadView<uint32_t>(objects.tint_srv.Get())));
+    keep(bytes(ReadView<uint16_t>(objects.penumbra.srv.Get())));
+    keep(bytes(ReadView<uint32_t>(objects.tint.srv.Get())));
     REQUIRE(LightFrames(box, std::span(&torch, 1), 4));
     keep(bytes(ReadView<uint32_t>(objects.lights.mask_uav.Get())));
     REQUIRE(output == FULL_OUTPUTS.size());
@@ -3199,7 +3199,7 @@ static void TestResolution(const std::string& before_folder) {
   double full_occlusion = 0.0;
   for (size_t index = 0; index < RESOLUTIONS.size(); ++index) {
     banners[index] = ReadView<uint8_t>(RunFrame(banner, at(coloured, RESOLUTIONS[index]), true));
-    const auto tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    const auto tint = ReadView<uint32_t>(objects.tint.srv.Get());
     double occlusion = 0.0;
     double green = 0.0;
     uint32_t red = 0;
@@ -3230,7 +3230,7 @@ static void TestResolution(const std::string& before_folder) {
   std::vector<uint16_t> full_penumbra;
   for (size_t index = 0; index < RESOLUTIONS.size(); ++index) {
     soft[index] = ReadView<uint8_t>(RunFrame(pole, at(softer, RESOLUTIONS[index])));
-    const auto penumbra = ReadView<uint16_t>(objects.penumbra_srv.Get());
+    const auto penumbra = ReadView<uint16_t>(objects.penumbra.srv.Get());
     if (index == 0) {
       full_penumbra = penumbra;
       continue;
@@ -3394,8 +3394,8 @@ static void TestOneWriter(const std::string& before_folder) {
     twattila::frame_history::render_height = scaled ? share.height : 0u;
     RunFrame(frame, settings, thin);
     SkipOutputs outputs = {.occlusion = ReadView<uint8_t>(objects.occlusion_srv.Get())};
-    if (settings.sun_disk > 0.f) outputs.penumbra = ReadView<uint16_t>(objects.penumbra_srv.Get());
-    if (runtime.tint_frame == runtime.frame) outputs.tint = ReadView<uint32_t>(objects.tint_srv.Get());
+    if (settings.sun_disk > 0.f) outputs.penumbra = ReadView<uint16_t>(objects.penumbra.srv.Get());
+    if (runtime.tint_frame == runtime.frame) outputs.tint = ReadView<uint32_t>(objects.tint.srv.Get());
     twattila::frame_history::render_width = 0u;
     twattila::frame_history::render_height = 0u;
     return outputs;
@@ -5209,7 +5209,7 @@ static StepResult MarchAt(const Frame& render, const sss::Settings& settings, co
   StepResult result;
   const auto occlusion = ReadView<uint8_t>(objects.occlusion_srv.Get());
   std::vector<uint16_t> penumbra;
-  if (settings.sun_disk > 0.f) penumbra = ReadView<uint16_t>(objects.penumbra_srv.Get());
+  if (settings.sun_disk > 0.f) penumbra = ReadView<uint16_t>(objects.penumbra.srv.Get());
   if (full_steps) {
     result.occlusion = AtRenderPixels(occlusion, w, h);
     return result;

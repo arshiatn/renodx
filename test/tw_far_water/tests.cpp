@@ -844,7 +844,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   };
   const auto pass = [&] {
     NextFrame();
-    nv::Update(false, 1.f);
+    nv::Update(nv::Method::GAME, 1.f);
     ClearTargets();
     DrawRiver(PLANE);
     constexpr std::array<float, 4> NONE = {};

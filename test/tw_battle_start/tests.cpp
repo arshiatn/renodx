@@ -24,9 +24,6 @@ const bridge_api::RayReconstruction RECONSTRUCTION = {.world_to_view = {1, 0, 0,
 // A camera from 0.1 to 1000 (row vectors), 59 degrees high: FSR and XeSS read it.
 const std::array<float, 16> PROJECTION = {1, 0, 0, 0, 0, 16.f / 9.f, 0, 0, 0, 0, 1.0001f, 1, 0, 0, -0.10001f, 0};
 
-// A camera's, near .1, far 1000: FSR reads its planes and field of view.
-constexpr std::array<float, 16> PROJECTION = {1, 0, 0, 0, 0, 1.7778f, 0, 0, 0, 0, 1.0001f, 1, 0, 0, -.10001f, 0};
-
 void MakeGame(Game* game) {
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                     game->device.GetAddressOf(), nullptr, game->context.GetAddressOf()))

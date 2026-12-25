@@ -915,7 +915,7 @@ int main(int argc, char** argv) {
   }
   const Judged healed = Judge(store.Run({.batches = BROKEN_BATCHES, .broken_step = BROKEN_STEP}).real, untouched);
   Report(healed.Right(), std::format("9 infinite torches in frame {} alone, against the store without them: ", BROKEN_STEP) + healed.Words());
-  const std::string unguarded = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "unguarded", "  if (!all(isfinite(light))) light = 0.f;\n", "");
+  const std::string unguarded = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "unguarded", {{"  if (!all(isfinite(light))) light = 0.f;\n", ""}});
   const std::vector<Vector> broken = store.Run({.pass_file = unguarded, .batches = 1, .broken_step = BROKEN_STEP}).real[0];
   const auto lost = std::ranges::count_if(broken, [](const Vector& puff) { return !std::ranges::all_of(puff, [](double value) { return std::isfinite(value); }); });
   Report(lost > 0, std::format("fault, the store takes them as they are: {} of 64 puffs not a number", lost));

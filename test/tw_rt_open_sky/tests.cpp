@@ -616,7 +616,7 @@ int main(int argc, char** argv) {
     const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
     ComPtr<IDxcBlobEncoding> source;
     if (FAILED(utils->LoadFile(path.c_str(), nullptr, &source))) return false;
-    MutatedIncludes mutated(utils.Get(), includes.Get(), mutation);
+    MutatedIncludes mutated(utils.Get(), include_files.Get(), mutation);
     if (mutation != nullptr && std::wstring_view(path).ends_with(mutation->file)) mutated.Replace(std::addressof(source));
     std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3"};
     for (const std::wstring& define : defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});

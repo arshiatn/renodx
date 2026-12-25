@@ -245,7 +245,7 @@ int main() {
       const std::array<ID3D11RenderTargetView*, 4> targets = {nullptr, nullptr, nullptr, light.rtv.Get()};
       context->OMSetRenderTargets(4, targets.data(), depth_target.Get());
       refused_format = (refused ? format : DXGI_FORMAT_UNKNOWN);
-      late::BeforeDraw(context.Get(), late::WATER_PIXEL_SHADERS[0], late::VERTEX_SHADERS[0].hash);
+      late::BeforeDraw(context.Get(), late::WATER_PIXEL_SHADERS[0], late::VERTEX_SHADERS[0].hash, renodx::utils::command_action::DrawArguments{});
       refused_format = DXGI_FORMAT_UNKNOWN;
       return late::objects.width == width && late::objects.made && late::objects.layers[0].light_copy.srv;
     };

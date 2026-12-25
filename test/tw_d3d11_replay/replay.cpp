@@ -1349,15 +1349,15 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
              depth_read(Find(frame, event, "before", "sss.after_foliage")));
   OwnTexture(frame, event, "sss.thin", &objects.thin_texture, &objects.thin_srv, DXGI_FORMAT_UNKNOWN);
   // Its outputs as they were before the event (Bend leaves the pixels it skips as they were).
-  if (runtime.settings.sun_disk > 0.f && !objects.penumbra_uav) {
-    sss::internal::MakeTexture(device.Get(), width, height, DXGI_FORMAT_R16_FLOAT, &objects.penumbra_uav, &objects.penumbra_srv);
+  if (runtime.settings.sun_disk > 0.f && !objects.penumbra.uav) {
+    sss::internal::MakeTexture(device.Get(), width, height, DXGI_FORMAT_R16_FLOAT, &objects.penumbra.uav, &objects.penumbra.srv);
   }
-  if (runtime.settings.coloured && !objects.tint_uav) {
-    sss::internal::MakeTexture(device.Get(), width, height, DXGI_FORMAT_R8G8B8A8_UNORM, &objects.tint_uav, &objects.tint_srv);
+  if (runtime.settings.coloured && !objects.tint.uav) {
+    sss::internal::MakeTexture(device.Get(), width, height, DXGI_FORMAT_R8G8B8A8_UNORM, &objects.tint.uav, &objects.tint.srv);
   }
   out.outputs = {{"sss.depth", Of(objects.depth_srv.Get())},         {"sss.arguments", objects.arguments.Get()},
                  {"sss.parameters", objects.parameters.Get()},       {"sss.occlusion", Of(objects.occlusion_srv.Get())},
-                 {"sss.penumbra", Of(objects.penumbra_srv.Get())},   {"sss.tint", Of(objects.tint_srv.Get())},
+                 {"sss.penumbra", Of(objects.penumbra.srv.Get())},   {"sss.tint", Of(objects.tint.srv.Get())},
                  {"sss.soft", Of(objects.soft_srv.Get())},           {"sss.lights_camera", objects.lights.camera.Get()}};
   for (const auto& [name, resource] : out.outputs) Fill(frame, resource, Find(frame, event, "before", name));
 
@@ -1396,12 +1396,12 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
 #endif
   }
   // A texture made by this Compute (none before) is an output too.
-  out.outputs[4].second = Of(objects.penumbra_srv.Get());
-  out.outputs[5].second = Of(objects.tint_srv.Get());
+  out.outputs[4].second = Of(objects.penumbra.srv.Get());
+  out.outputs[5].second = Of(objects.tint.srv.Get());
   out.outputs[7].second = objects.lights.camera.Get();
   // Injection (downstream of Bend's race pixels): the smoothing pass again from the dump's occlusion and penumbra, so its
   // output compares byte for byte; Bend's own outputs compare from snapshots taken first.
-  const bool soft = runtime.settings.sun_disk > 0.f && objects.penumbra_srv;
+  const bool soft = runtime.settings.sun_disk > 0.f && objects.penumbra.srv;
   if (soft || runtime.settings.softness > 0.f) {
     bool penumbra_injected = false;
     for (const size_t index : {size_t{3}, size_t{4}}) {
@@ -1423,7 +1423,7 @@ static Replayed ReplaySss(const Frame& frame, const json& event, Kept* kept, boo
     const bool reads_sun = soft && sss::SOFT_READS_SUN;
     out.soft_read_sun = reads_sun;
     sss::internal::ComputeState::Bind(context.Get(), smooth.Get(),
-                                      {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr,
+                                      {objects.depth_srv.Get(), objects.occlusion_srv.Get(), soft ? objects.penumbra.srv.Get() : nullptr,
                                        objects.parameters_srv.Get()},
                                       {objects.soft_uav.Get()},
                                       {(reads_sun && soft_unbound_slot != 0) ? camera : nullptr, (reads_sun && soft_unbound_slot != 1) ? lighting : nullptr,
@@ -2606,7 +2606,7 @@ static RaceResult SoftReach(const RaceResult& race, const Copy& soft, const Repl
     constexpr std::array<UINT, 4> ZERO = {};
     context->ClearUnorderedAccessViewUint(found_view.Get(), ZERO.data());
     sss::internal::ComputeState::Bind(context.Get(), race_map.soft_reach.Get(),
-                                      {objects.depth_srv.Get(), objects.occlusion_srv.Get(), objects.penumbra_srv.Get(), objects.parameters_srv.Get(),
+                                      {objects.depth_srv.Get(), objects.occlusion_srv.Get(), objects.penumbra.srv.Get(), objects.parameters_srv.Get(),
                                        nullptr, marked_view.Get()},
                                       {nullptr, found_view.Get()},
                                       {replayed.soft_camera.Get(), replayed.soft_lighting.Get(), objects.settings.Get(), nullptr,

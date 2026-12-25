@@ -713,7 +713,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
   std::array<std::vector<double>, 2> remade_scene;
   std::vector<long> quiet_reconstruction;
   std::vector<long> quiet_scene;
-  constexpr ULONGLONG LATE_ANSWER_LIMIT = bridge_api::OPEN_BUDGET_MS + 10000;
+  const ULONGLONG LATE_ANSWER_LIMIT = bridge_api::OPEN_BUDGET_MS + 10000;
   const auto run = [&](const Start& start) {
     Sleep(start.quiet_ms);
     SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", start.replayable ? L"1" : nullptr);
