@@ -134,8 +134,9 @@ struct DeviceObjects {
   std::vector<OwnShader> shaders;
   ComPtr<ID3D11Buffer> settings;
   ComPtr<ID3D11Buffer> history_motion;  // HistoryConstants
-  UINT width = 0;  // the targets'
+  UINT width = 0;  // the targets': the main view's, or a larger other view's
   UINT height = 0;
+  std::array<UINT, 2> main_size = {};  // the main view's share of them
   frame_history::Target raw;
   std::array<frame_history::Target, 2> history;
   frame_history::Target denoised;
@@ -512,9 +513,19 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
       || (own_targets && filtered && !denoise)) {
     return false;
   }
-  const auto ao_width = static_cast<UINT>(std::ceil(target_desc.Width / runtime.scale));
-  const auto ao_height = static_cast<UINT>(std::ceil(target_desc.Height / runtime.scale));
+  const auto render_size = frame_history::RenderSize(target_desc.Width, target_desc.Height);
   if (own_targets) {
+    // The 3D image's size, not the game's texture's: below 100% it lies in its corner alone [NV: RTXPT AORenderer.cpp
+    // OnRenderTargetsRecreated, the render size's]. The shaders read them inside ao_view_texels. Another view's larger one
+    // stays until the main view's size changes: no new textures at each of the frame's draws.
+    const auto ao_size = [&](UINT pixels) { return static_cast<UINT>(std::ceil(pixels / runtime.scale)); };
+    if (const std::array<UINT, 2> main_size = {ao_size(render_size[0]), ao_size(render_size[1])}; objects.main_size != main_size) {
+      objects.main_size = main_size;
+      objects.width = 0;
+      objects.height = 0;
+    }
+    const UINT ao_width = std::max({objects.width, objects.main_size[0], ao_size(view_pixels[0])});
+    const UINT ao_height = std::max({objects.height, objects.main_size[1], ao_size(view_pixels[1])});
     if (objects.width != ao_width || objects.height != ao_height) {
       objects.raw = {};
       objects.history = {};
@@ -539,6 +550,7 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
     if (!made) {
       note_failure(std::format("its targets at {} x {}", ao_width, ao_height));
       objects.width = 0;
+      objects.height = 0;
       return false;
     }
   }
@@ -573,7 +585,6 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
   // R-2357 b), cameras known in both frames (else, without jitter, the game's own camera and the kept one; under jitter
   // none). Else this frame's AO alone (d_ao_noise.md 3.6).
   // Another draw of the main view in the same frame (none seen): this frame's AO alone.
-  const auto render_size = frame_history::RenderSize(target_desc.Width, target_desc.Height);
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> motion_views;
   internal::HistoryConstants history_constants = {
       .view_pixels = view_pixels,
@@ -1029,6 +1040,8 @@ inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool
   if (!bitmask && !rays_alone) {
     internal::TakeBackLightViews(true);
   }
+  const bool had_targets = runtime.own_targets;
+  const bool had_history = runtime.temporal;
   runtime.bitmask = bitmask;
   runtime.scale = std::max(scale, 1.f);
   const bool white = bitmask && reconstructing && runtime.scale == 1.f;
@@ -1037,6 +1050,17 @@ inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool
   runtime.temporal_row = temporal;
   runtime.denoise_row = denoise;
   runtime.own_targets = bitmask && !white && (runtime.scale > 1.f || temporal || denoise);
+  // Not drawn into from now on (Ray Reconstruction started at Full resolution, or the rows went off): their memory back (another
+  // view's draw makes its own again).
+  if (had_targets && !runtime.own_targets) {
+    runtime.objects.raw = {};
+    runtime.objects.denoised = {};
+    runtime.objects.width = 0;
+    runtime.objects.height = 0;
+  }
+  if (had_history && !runtime.temporal) {
+    runtime.objects.history = {};
+  }
   runtime.sky = bitmask && sky;
   // Off: no copy kept.
   if (!runtime.sky) {
