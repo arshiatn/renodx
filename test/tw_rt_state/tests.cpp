@@ -2280,6 +2280,8 @@ int main(int argc, char** argv) {
   core::internal::active.store(true);
   bridge.width = SIDE;
   bridge.height = SIDE;
+  bridge.input_width = SIDE;
+  bridge.input_height = SIDE;
 
   if (cpu_alone) {
     bridge.ray_tracing = true;

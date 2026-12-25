@@ -2475,6 +2475,8 @@ int main(int argc, char** argv) {
     const auto aa = twattila::feature_settings::AaSettings(dlaa::sliders);
     bridge.width = WIDTH;
     bridge.height = HEIGHT;
+    bridge.input_width = WIDTH;
+    bridge.input_height = HEIGHT;
     bridge.guides = false;
     bridge.ray_tracing = false;
     bridge.reflections = false;
@@ -2707,6 +2709,8 @@ int main(int argc, char** argv) {
     bridge.started = false;
     bridge.width = 0;
     bridge.height = 0;
+    bridge.input_width = 0;
+    bridge.input_height = 0;
     bridge.nrd_bounce = false;
     bridge.ray_tracing = false;
     for (auto* texture : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_positions}) {
@@ -3029,6 +3033,8 @@ int main(int argc, char** argv) {
     state.depth_size = {WIDTH, HEIGHT};
     bridge.width = WIDTH;
     bridge.height = HEIGHT;
+    bridge.input_width = WIDTH;
+    bridge.input_height = HEIGHT;
     REQUIRE(rays::internal::MakeObjects(device.Get()));
     std::vector<uint8_t> sun(pixels);
     std::vector<uint8_t> open(pixels);

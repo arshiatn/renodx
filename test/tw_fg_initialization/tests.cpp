@@ -229,6 +229,8 @@ int main() {
   auto& bridge = twattila::dlaa_bridge::bridge;
   bridge.width = WIDTH;
   bridge.height = HEIGHT;
+  bridge.input_width = WIDTH;
+  bridge.input_height = HEIGHT;
   CHECK(SUCCEEDED(device->CreateRenderTargetView(output.Get(), nullptr, &bridge.fg_hudless_rtv)));
   const auto valid_vertex = fg::state.vertex_code;
   const auto valid_pixel = fg::state.pixel_code;

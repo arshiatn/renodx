@@ -200,6 +200,8 @@ int main(int argc, char** argv) {
   auto& bridge = twattila::dlaa_bridge::bridge;
   bridge.width = WIDTH;
   bridge.height = HEIGHT;
+  bridge.input_width = WIDTH;
+  bridge.input_height = HEIGHT;
   bridge.ray_tracing = true;
   twattila::frame_history::render_width = WIDTH;
   twattila::frame_history::render_height = HEIGHT;

@@ -327,6 +327,8 @@ void TestScene() {
   device.As(&bridge.device);
   bridge.width = WIDTH;
   bridge.height = HEIGHT;
+  bridge.input_width = WIDTH;
+  bridge.input_height = HEIGHT;
   bridge.ray_tracing = true;
   twshogun2::upscaling::SetUse({.ray_tracing = true});
   if (!twshogun2::upscaling::PrepareBridge(device.Get(), WIDTH, HEIGHT)) {

@@ -318,6 +318,8 @@ int main() {
   bridge.shared = shared.get();
   bridge.width = WIDTH;
   bridge.height = HEIGHT;
+  bridge.input_width = WIDTH;
+  bridge.input_height = HEIGHT;
   bridge.ray_tracing = true;
   bridge.open_latch = true;  // a loaded PC: the stand-in's answer waited for
   bridge.rt_positions = MakeTexture(device, DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH, HEIGHT);

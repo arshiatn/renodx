@@ -557,6 +557,8 @@ int main(int argc, char** argv) {
   core::internal::active.store(true);
   bridge_api::bridge.width = SIDE;
   bridge_api::bridge.height = SIDE;
+  bridge_api::bridge.input_width = SIDE;
+  bridge_api::bridge.input_height = SIDE;
   const std::string dumps = argv[3];
   std::string rome2 = Load(argv[1]);
   std::string thrones = Load(argv[2]);

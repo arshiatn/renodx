@@ -891,6 +891,8 @@ int main() {
     const auto kept_size = std::pair{bridge.width, bridge.height};
     bridge.width = 64;
     bridge.height = 32;
+    bridge.input_width = 64;
+    bridge.input_height = 32;
     core::internal::host.camera = [](ID3D11Buffer*, core::Camera*) { return true; };
     {
       const std::unique_lock lock(runtime.mutex);
@@ -947,9 +949,13 @@ int main() {
     CHECK(runtime.depth_seen.view == depth);
     bridge.width = 32;
     bridge.height = 16;
+    bridge.input_width = 32;
+    bridge.input_height = 16;
     const bool resized_rejected = !main_passed(fresh);
     bridge.width = 64;
     bridge.height = 32;
+    bridge.input_width = 64;
+    bridge.input_height = 32;
     const bool size_back_passed = main_passed(fresh);
     const auto second_depth = depth_of(64, 32, 1);
     CHECK(second_depth);
@@ -1158,6 +1164,8 @@ int main() {
     CHECK(captured_kept && marked_kept && undrawn_kept_29 && undrawn_let_go);
     bridge.width = kept_size.first;
     bridge.height = kept_size.second;
+    bridge.input_width = kept_size.first;
+    bridge.input_height = kept_size.second;
     bridge.ray_tracing = false;
     immediate->ClearState();
   }
@@ -1171,6 +1179,8 @@ int main() {
     bridge.failed = true;  // the request stops at once: the trace not taken, so tried again in the same frame
     bridge.width = 64;
     bridge.height = 32;
+    bridge.input_width = 64;
+    bridge.input_height = 32;
     bridge.rt_light_tile_row = 32;
     core::internal::host = {.render_size = [] { return std::array<UINT, 2>{64, 32}; }};
     constexpr UINT CONSTANT_BYTES = sizeof(core::internal::LightConstants);
@@ -1459,6 +1469,8 @@ int main() {
     }
     bridge.width = kept_size.first;
     bridge.height = kept_size.second;
+    bridge.input_width = kept_size.first;
+    bridge.input_height = kept_size.second;
     bridge.ray_tracing = false;
     bridge.failed = false;
     bridge.rt_light_tile_row = 0;
@@ -1482,6 +1494,8 @@ int main() {
     bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     bridge.width = 64;
     bridge.height = 32;
+    bridge.input_width = 64;
+    bridge.input_height = 32;
     bridge.ray_tracing = true;
     static std::atomic<bool> helper_stop;  // static: the joining deleter below captures nothing
     helper_stop = false;
@@ -1637,6 +1651,8 @@ int main() {
     bridge.shared = nullptr;
     bridge.width = 0;
     bridge.height = 0;
+    bridge.input_width = 0;
+    bridge.input_height = 0;
     bridge.value = 0;
     bridge.ray_tracing = false;
     bridge.failed = false;

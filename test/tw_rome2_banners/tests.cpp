@@ -345,6 +345,8 @@ int main(int argc, char** argv) {
   bridge.ray_tracing = true;
   bridge.width = VIEW;
   bridge.height = VIEW;
+  bridge.input_width = VIEW;
+  bridge.input_height = VIEW;
   core::internal::active.store(true);
   UINT ring_place = 0;
   uint32_t state_lost = 0;

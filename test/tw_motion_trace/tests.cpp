@@ -174,6 +174,8 @@ int main() {
   shared.ready = 1;
   bridge.width = W;
   bridge.height = H;
+  bridge.input_width = W;
+  bridge.input_height = H;
   bridge.ray_tracing = true;
   bridge.rt_bounce.texture = traced;
   bridge.rt_reflection.texture = traced;

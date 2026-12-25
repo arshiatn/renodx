@@ -198,6 +198,8 @@ int main(int argc, char** argv) {
   bridge.ray_tracing = true;
   bridge.width = TARGET_SIZE;
   bridge.height = TARGET_SIZE;
+  bridge.input_width = TARGET_SIZE;
+  bridge.input_height = TARGET_SIZE;
   bridge.rt_vertices.texture = make_texture(twattila::dlaa_bridge::RT_TRANSFER_WIDTH, 4, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
   device.native->CreateUnorderedAccessView(bridge.rt_vertices.texture.Get(), nullptr, bridge.rt_vertices.uav.GetAddressOf());
 

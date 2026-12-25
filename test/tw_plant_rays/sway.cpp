@@ -225,6 +225,8 @@ int main(int argc, char** argv) {
   bridge.ray_tracing = true;
   bridge.width = TARGET_SIZE;
   bridge.height = TARGET_SIZE;
+  bridge.input_width = TARGET_SIZE;
+  bridge.input_height = TARGET_SIZE;
   core::internal::host = {.camera = [](ID3D11Buffer*, core::Camera*) { return true; }};
   {
     const std::unique_lock lock(runtime.mutex);

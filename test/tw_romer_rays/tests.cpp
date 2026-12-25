@@ -1107,6 +1107,8 @@ Output main(uint id : SV_VertexID) {
     const auto kept_bridge = std::tuple{bridge.width, bridge.height, bridge.ray_tracing};
     bridge.width = BRIDGE_WIDTH;
     bridge.height = BRIDGE_HEIGHT;
+    bridge.input_width = BRIDGE_WIDTH;
+    bridge.input_height = BRIDGE_HEIGHT;
     bridge.ray_tracing = true;
     {
       // Full (the frame's dynamic room): Capture returns right after the main view's mark.
@@ -1185,6 +1187,8 @@ Output main(uint id : SV_VertexID) {
     // The bridge at the render size (100%): today's rule takes it too.
     bridge.width = RENDER_WIDTH;
     bridge.height = RENDER_HEIGHT;
+    bridge.input_width = RENDER_WIDTH;
+    bridge.input_height = RENDER_HEIGHT;
     const bool today_full = main_view(today, render_dsv.Get());
     {
       const std::unique_lock lock(runtime.mutex);
