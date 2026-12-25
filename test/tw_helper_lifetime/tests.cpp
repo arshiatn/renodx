@@ -2245,7 +2245,7 @@ int main(int argc, char** argv) {
   CheckClosed();
   std::puts("PASS: a cold opening goes on without the helper, its late answer, Release while opening, its deadline and the latch switch");
 
-  // Textures that could not be made: tried again at another size or after 30 s, three times a session, a line each. Last:
+  // Textures that could not be made: tried again at another size or after 30 s, three times in a row, a line each. Last:
   // a 32-bit process may find no room afterwards for a later case's 512 MB ray tracing texture.
   StartReady(game, "start texture retry test");
   {
@@ -2262,15 +2262,16 @@ int main(int argc, char** argv) {
     bridge.texture_retry_ms = GetTickCount64();
     Check(bridge_api::Prepare(device, 16, 16) && bridge.width == 16, "the same size again after the wait");
     Check(bridge_api::Prepare(device, 32, 32), "a set the next failure frees in the helper");
-    Check(!fail_texture(48) && bridge.texture_failures == 2 && bridge.shared->color == 0, "the next size tried, the helper's set freed");
-    Check(!fail_texture(64) && bridge.texture_failures == 3 && !bridge.failed, "the third try");
-    Check(!fail_texture(80) && bridge.texture_failures == 3 && bridge.failed, "then off for the session");
-    Check(warnings.load() == warnings_before_retry + 4, "one line for each failure");
+    Check(!fail_texture(48) && bridge.texture_failures == 1 && bridge.shared->color == 0, "the next size tried, the helper's set freed: counted anew after a set");
+    Check(!fail_texture(64) && bridge.texture_failures == 2 && !bridge.failed, "the second try in a row");
+    Check(!fail_texture(80) && bridge.texture_failures == 3 && !bridge.failed, "the third");
+    Check(!fail_texture(96) && bridge.texture_failures == 3 && bridge.failed, "then off for the session");
+    Check(warnings.load() == warnings_before_retry + 5, "one line for each failure");
   }
   bridge_api::Shutdown();
   CheckClosed();
   Check(bridge.texture_failures == 0, "a new session tries again");
-  std::puts("PASS: textures that could not be made are tried again three times a session, the helper's last set freed each time");
+  std::puts("PASS: textures that could not be made are tried again three times in a row, the helper's last set freed each time");
   stop_held = true;
   held_thread.join();
   Check(held_calls.empty() && game.device->GetDeviceRemovedReason() == S_OK, "no call left held, the game's device alive");
