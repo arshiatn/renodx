@@ -1941,8 +1941,9 @@ inline float RangeScale() {
   return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
 }
 
+// Nothing is captured or asked for on a card that can not trace rays, whatever a game's own Settings ask (Shogun 2, Ryse, R.U.S.E.).
 inline bool Enabled() {
-  return RaysBesideSpecularOcclusion(runtime.settings) || runtime.settings.specular_occlusion;
+  return !dlaa_bridge::RaysRefused() && (RaysBesideSpecularOcclusion(runtime.settings) || runtime.settings.specular_occlusion);
 }
 
 // The rays' Light Bounce this frame or the last, traced or kept (applied_bounce_frame): Path-Traced Ambient's window

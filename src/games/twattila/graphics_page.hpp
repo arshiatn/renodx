@@ -561,10 +561,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Why chosen rays do not run: no upscaler, or a graphics card without them.
   const auto add_rays_notes = [&page, b](const std::string& section, const std::function<bool()>& chosen) {
     page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
-                  [b, chosen] { return chosen() && !feature_settings::Upscaling(*b.aa); }));
-    page.Add(Note("This graphics card or its driver can't trace rays: it needs GeForce RTX, Radeon RX 6000, Intel Arc or newer.\n"
-                  "The effects without rays run instead.", section, WARNING_TINT,
-                  [chosen] { return chosen() && dlaa_bridge::RaysRefused(); }));
+                  [b, chosen] { return chosen() && !feature_settings::Upscaling(*b.aa) && !dlaa_bridge::RaysRefused(); }));
+    page.Add(Note(NO_RAYS_NOTE, section, WARNING_TINT, [chosen] { return chosen() && dlaa_bridge::RaysRefused(); }));
   };
   for (const auto& key : {"ssao_mode", "RayTracedAmbientOcclusion", "RayTracedPathAmbient", "ScreenSpaceShadows", "RayTracedSunShadows",
                           "RayTracedLightBounce", "ssr_hierarchical", "RayTracedReflections"}) {
@@ -1468,7 +1466,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .only_some_games = true});
     page.Take({.match = "RayTracedSmokeTorchLevel", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
                .only_some_games = true});
-    // Swaying copies need Mega Geometry's clusters (NVAPI): elsewhere trees and grass stand still in the rays.
+    // Swaying copies need Mega Geometry's clusters (NVAPI): elsewhere trees and grass stand still in the rays. By the card's
+    // maker alone: an NVIDIA driver without clusters shows the rows too.
     const auto sway_rows = [more_rays, nvidia] { return more_rays() && nvidia(); };
     page.Take({.match = "RayTracedGrassSway", .section = section, .shown = sway_rows});
     page.Take({.match = "RayTracedSwayRange", .section = section, .shown = sway_rows, .label = "Swaying Shadows Range"});

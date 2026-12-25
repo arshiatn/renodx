@@ -381,7 +381,8 @@ bool ray_tracing_installed = false;
 // Output follows the render scale).
 twattila::rt_scene::Settings RaySettings() {
   const auto& rows = rt_sliders;
-  const auto on = [](float value) { return value != 0.f; };
+  // None on a card that can not trace them: the game's and the screen-space effects in their place.
+  const auto on = [](float value) { return value != 0.f && !twattila::dlaa_bridge::RaysRefused(); };
   const auto count = [](float value, int min, int max) { return static_cast<uint32_t>(std::clamp(static_cast<int>(value), min, max)); };
   twattila::rt_scene::Settings rays;
   rays.sun_shadows = on(rows.sun_shadows);
@@ -2231,6 +2232,8 @@ void BuildRuntimeData() {
   settings.insert(settings.end(), {
       twattila::graphics_page::Note(twattila::graphics_page::FULL_DOWNLOAD_NOTE, RAYS_SECTION, twattila::graphics_page::WARNING_TINT,
                                     [] { return !twattila::dlaa_bridge::HelperInstalled(); }),
+      twattila::graphics_page::Note(twattila::graphics_page::NO_RAYS_NOTE, RAYS_SECTION, twattila::graphics_page::WARNING_TINT,
+                                    [any_rays] { return any_rays() && twattila::dlaa_bridge::RaysRefused(); }),
       new Setting{
           .value_type = SettingValueType::TEXT,
           .label = "Needs an RTX GPU and renodx-tw-dlaa64.exe next to the add-on.",

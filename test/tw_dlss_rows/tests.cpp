@@ -11,7 +11,8 @@
 // D5 a game without the DLSS Input row keeps the square root after the tone mapper.
 // D6 (12-24) Sharper Ground, which Attila 64 alone has: under Anti-Aliasing and Upscaling, always shown, above More Options.
 // D7 (12-25) other cards. Without DXR 1.1 (the helper's NO_RAY_TRACING): no ray-traced effect asked for, one line under each of
-//    the four methods and no other reason beside it; with it no such line. DLSS refused: Ray Reconstruction counts as off,
+//    the four methods and no other reason beside it (without an upscaler either), no scene for a game's own Settings; with it no such
+//    line. DLSS refused: Ray Reconstruction counts as off,
 //    the page says why FSR runs. The rows of swaying copies (Mega Geometry's) under More Options on NVIDIA alone.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -210,7 +211,14 @@ int main() {
   Check(asked_before && refusals_before == 0 && reasons_before == 1, "D7 a card with rays: they are asked for, no line of a refusal");
   Check(!asked() && lines("can't trace rays") == 4 && lines("ReSTIR PT needs") == 0,
         "D7 a card without rays: none asked for, one line under each of the four methods and no other reason beside it");
+  // Without an upscaler too: the card's reason alone. And the games that build their Settings themselves (Shogun 2, Ryse, R.U.S.E.).
+  sliders.method = 4.f;
+  Check(lines("can't trace rays") == 4 && lines("need an upscaler") == 0, "D7 a card without rays, no upscaler: the card's reason alone");
+  twattila::rt_scene::internal::runtime.settings = {.sun_shadows = true, .specular_occlusion = true};
+  const bool scene_refused = twattila::rt_scene::internal::Enabled();
   bridge.rays_refused = false;
+  Check(lines("need an upscaler") == 4 && lines("can't trace rays") == 0, "D7 a card with rays, no upscaler: the upscaler's reason alone");
+  Check(!scene_refused && twattila::rt_scene::internal::Enabled(), "D7 rays asked for by a game's own Settings: no scene for a card without them");
   sliders.method = 5.f;
   sliders.ray_reconstruction = 1.f;
   const bool reconstructs = feature::Reconstructing(sliders);
@@ -222,6 +230,11 @@ int main() {
             && denoiser != nullptr && !denoiser_before && denoiser->is_visible(),
         "D7 DLSS refused: Ray Reconstruction is off, the denoiser's row and one line on the page");
   bridge.dlss_refused = false;
+  // The rows' own conditions (rt_scene.hpp sway_in_scene, grass_placed, grass_in_scene): swaying trees and placed grass in the scene.
+  static constexpr std::array<uint8_t, 1> ROWS_VERSION = {};
+  static const std::array<twattila::rt_scene::SceneShader, 2> PLANTS = {
+      {{.rows_shader = ROWS_VERSION, .foliage = true}, {.rows_shader = ROWS_VERSION, .grass = true}}};
+  twattila::rt_scene::internal::scene_shaders = PLANTS;
   for (const auto& [vendor, name, shown] : {std::tuple{0x10DEu, "NVIDIA", true}, std::tuple{0x1002u, "AMD", false}, std::tuple{0x8086u, "Intel", false}}) {
     bridge_api::gpu_vendor = vendor;
     bool as_expected = true;

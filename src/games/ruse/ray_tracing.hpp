@@ -367,7 +367,7 @@ inline void SetTracing(bool tracing, const std::string& why_not) {
 // Whether this frame's scene draws are recorded (addon.cpp sets the replay's row at the game's present): for a try this
 // frame or the next, the one that takes them.
 inline bool SceneWanted() {
-  return state.ground && !state.above_ceiling && bridge::state.frame + 1 >= state.rays_frame;
+  return state.ground && !twattila::dlaa_bridge::RaysRefused() && !state.above_ceiling && bridge::state.frame + 1 >= state.rays_frame;
 }
 
 // Rays Replace Shadow Maps: whether a D3D9 draw goes into the game's sun shadow map (its target and viewport learned from
@@ -427,7 +427,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   }
   // The rays tried each frame while they trace, else every RAYS_RETRY_FRAMES; between tries without another ground row
   // nothing below runs (the depth's copy and its wait included).
-  const bool rays = state.ground && !state.above_ceiling && bridge.frame >= state.rays_frame;
+  const bool rays = state.ground && !twattila::dlaa_bridge::RaysRefused() && !state.above_ceiling && bridge.frame >= state.rays_frame;
   if (!rays && !state.bend && !state.vbao && !state.bounce && !state.reflections) return false;
   using twattila::rt_scene::internal::CpuTime;
   const CpuTime ground_timed(Timed(&state.steps.ground));

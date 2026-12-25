@@ -2037,6 +2037,13 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   return Queued(context4->Wait(bridge.fence.Get(), bridge.value));
 }
 
+// The helper's NO_RAY_TRACING latched (RaysRefused), said once: the word goes with the rays' requests, which end here.
+inline void LatchRaysRefused() {
+  if (bridge.shared != nullptr && std::string_view(bridge.shared->rt_status).starts_with(NO_RAY_TRACING) && !bridge.rays_refused.exchange(true)) {
+    renodx::utils::log::w("[Total War] ", NO_RAY_TRACING, ": the effects without rays run in their place until the game restarts.");
+  }
+}
+
 }  // namespace internal
 
 // Before the game's GPU writes the shared textures (the DLAA inputs, the frame generation frames) on `context`: the
@@ -2059,7 +2066,7 @@ inline void BeforeSharedWrites(ID3D11DeviceContext* context) {
 // traced this frame.
 inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request) {
   if (!bridge.ray_tracing) return false;
-  return internal::Request(context, TRACE_SCENE, [&](Shared* shared) {
+  const bool traced = internal::Request(context, TRACE_SCENE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 1;
     shared->rt_flags = request.flags;
@@ -2125,6 +2132,9 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       offset += static_cast<uint32_t>((data.size() + 15) / 16 * 16);
     }
   });
+  // Here too: a game that traces without an upscaler (Shogun 2) never asks for an evaluation.
+  internal::LatchRaysRefused();
+  return traced;
 }
 
 // The helper's compact draw state (v16, rt_compact_ok): 0 none taken, else it changes each time its sets were dropped
@@ -2466,10 +2476,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0 && !bridge.dlss_refused.exchange(true)) {
     renodx::utils::log::w("[Total War] DLSS could not start (", bridge.status, "): FSR runs in its place until the game restarts.");
   }
-  // Latched too: the word goes with the rays' requests, which end here.
-  if (bridge.shared != nullptr && std::string_view(bridge.shared->rt_status).starts_with(NO_RAY_TRACING) && !bridge.rays_refused.exchange(true)) {
-    renodx::utils::log::w("[Total War] ", NO_RAY_TRACING, ": the effects without rays run in their place until the game restarts.");
-  }
+  internal::LatchRaysRefused();
   if (bridge.shared != nullptr) {
     // Ray tracing's counts change every frame: its line is logged when the part before ": " changes, else with Log Details
     // each minute.
