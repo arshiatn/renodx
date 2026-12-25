@@ -1,33 +1,15 @@
 {
- "commit": "0f27144e9e6e83297d8a6ab4f034c911ada6ac97",
- "epoch": 1798171464,
- "asked": 1798171553,
+ "commit": "5648ae592f1af8a31cd4acefddc40849fbb20cc0",
+ "epoch": 1798171633,
+ "asked": 1798171663,
  "jobs": [
   {
-   "target": "twwarhammer",
-   "arch": "x64"
-  },
-  {
-   "target": "twtroy",
-   "arch": "x64"
-  },
-  {
-   "target": "twpharaohdynasties",
-   "arch": "x64"
-  },
-  {
-   "target": "twthronesofbritannia",
-   "arch": "x64"
-  },
-  {
-   "target": "twrome2",
-   "arch": "x64"
-  },
-  {
-   "target": "talesofarise",
+   "target": "tests",
    "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "cluster_places"
+ ],
  "plants": []
 }
