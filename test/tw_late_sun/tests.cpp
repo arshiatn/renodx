@@ -337,7 +337,7 @@ int main(int argc, char** argv) {
     };
     const auto bounce = [&] {
       return TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2, .bounce_height = height / 2, .scale = 2,
-                                              .view_projection = view.view_projection, .eye = eye_now()});
+                                              .view_projection = view.view_projection, .eye = eye_now(), .path_flags = RT_PATH_CACHE_FILL});
     };
     const auto reflect = [&] {
       return TraceReflections(game.context.Get(), {.frame = frame, .width = width, .height = height,
