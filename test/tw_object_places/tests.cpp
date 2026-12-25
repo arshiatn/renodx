@@ -2247,6 +2247,25 @@ void NoRoom(Game* game) {
              came != 0 && came <= late + (lost != 0 ? 5u : 3u) && room.refused.size() == 1 && game->Holds(thing) && game->last.missing == 0);
       }
     }
+    // 1b: the second request taken by nobody, and the thing out of view until the told room is full: it still waits, nothing is sent past the list.
+    if (late < twattila::kept_casters::UNSEEN_FRAMES) {
+      begin(UE_421, late);
+      refuse(1);
+      const size_t thing = game->Add({.name = "a new thing", .mesh = 3, .place = {8.f, 0.f, 0.f}});
+      Stand(game, late);
+      test_scene.refuse = true;  // the frame of the grant
+      game->Frame();
+      test_scene.refuse = false;
+      room.records = 0;
+      game->objects[thing].drawn = false;
+      Stand(game, late);
+      game->objects[thing].drawn = true;
+      Stand(game, 4);
+      const bool waits = room.refused.size() == 1 && !game->Holds(thing);
+      room.records = 1000;
+      Stand(game, late + 3);
+      tell("1b a request taken by nobody, then out of view while the room fills" + told, waits && room.refused.size() == 1 && game->Holds(thing));
+    }
     // 2: a rewritten mesh refused three times.
     begin(UE_421, late);
     refuse(3);
@@ -2306,6 +2325,24 @@ void NoRoom(Game* game) {
         tell(std::string("4 ") + (fresh ? "a new one " : "") + "captured again with room before the first answer" + told + ": " + std::to_string(without) + " frames without it, " + std::to_string(still) + " captures",
              refused == 1 && without == 0 && still == 1);
       }
+    }
+    // 4b: written again instead: the second capture stands over the same mesh's old shape, as the refused one did.
+    if (late >= 3) {
+      begin(UE_421, late);
+      refuse(1);
+      game->Rewritten(MESH);
+      game->Frame();
+      const size_t refused = room.refused.size();
+      game->Rewritten(MESH);
+      uint32_t without = 0;
+      uint32_t still = 0;
+      for (uint32_t frame = 0; frame < late + 8; ++frame) {
+        game->Frame();
+        without += game->Holds(MESH) ? 0 : 1;
+        still += game->last.still;
+      }
+      tell("4b written again with room before the first answer" + told + ": " + std::to_string(without) + " frames without it, " + std::to_string(still) + " captures",
+           refused == 1 && without == 0 && still == 1);
     }
     // 10: one refused, then a new level.
     begin(UE_421, late);
