@@ -3371,10 +3371,33 @@ static void TestSteadyLeaves(const std::string& pack) {
 //     PLANTED, each must miss the bar on more than 1 % of the lava's pixels: no second draw; the depth not tested (the nearer unit lost); the last jitter
 //     left out; this frame's camera for last frame's; the aspect ratio left out; the full size for the render size (at 50 %); no test on last frame's w
 //     (turned away). And no second draw into a depth that is not the fill's, after a present, or with the row off.
+//     Which shaders: each of LATE_SURFACE_PS is the game's, writes one target and no depth of its own, is a building's or prop's material
+//     (rigid_config_PS) and has the camera at b0, where our shader reads it. PLANTED: a leaf's shader for the G-buffer and the motion fill must be refused.
 static void TestLateSurface(const std::string& pack, const std::string& repo) {
   namespace dxbc = twattila::dxbc;
   namespace motion = twwarhammer3::object_motion;
   namespace action = renodx::utils::command_action;
+  const auto is_late_surface = [&](uint32_t hash) {
+    const std::vector<uint8_t> code = ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", pack, hash));
+    ComPtr<ID3D11ShaderReflection> reflection;
+    D3D11_SHADER_DESC shader = {};
+    D3D11_SIGNATURE_PARAMETER_DESC output = {};
+    D3D11_SHADER_INPUT_BIND_DESC camera = {};
+    D3D11_SHADER_INPUT_BIND_DESC rigid = {};
+    return !code.empty() && SUCCEEDED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection))) && SUCCEEDED(reflection->GetDesc(&shader))
+           && shader.OutputParameters == 1 && SUCCEEDED(reflection->GetOutputParameterDesc(0, &output)) && output.SystemValueType == D3D_NAME_TARGET
+           && SUCCEEDED(reflection->GetResourceBindingDescByName("camera", &camera)) && camera.Type == D3D_SIT_CBUFFER && camera.BindPoint == 0
+           && SUCCEEDED(reflection->GetResourceBindingDescByName("rigid_config_PS", &rigid));
+  };
+  for (const uint32_t hash : motion::LATE_SURFACE_PS) {
+    const bool right = is_late_surface(hash);
+    std::printf("lava's shader %08X: one target, the camera at b0: %d\n", hash, right);
+    CHECK(right, "lava's shader %08X: not a surface with one target and the camera at b0", hash);
+  }
+  const bool leaf_passes = is_late_surface(motion::LEAF_PIXEL_SHADERS[0]);
+  const bool fill_passes = is_late_surface(motion::MOTION_FILL_PS);
+  std::printf("lava's shaders, PLANTED a G-buffer's leaf %d, the motion fill %d (want 0 0)\n", leaf_passes, fill_passes);
+  CHECK(!leaf_passes && !fill_passes, "PLANTED: another shader passes for lava's");
   constexpr size_t PIXELS = size_t{PASS_WIDTH} * PASS_HEIGHT;
   constexpr double MOTION_BAR = 0.01;  // px of the render size
   constexpr double SHARE_BAR = 1e-3;   // of the motion's length

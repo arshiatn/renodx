@@ -114,9 +114,9 @@ constexpr uint32_t MOTION_FILL_PS = 0xD409F9B5;
 // The leaves' pixel shaders, the only ones of the game that read g_taa_is_enabled: under the game's TAA their edges are cut by another noise
 // every frame, which an upscaler takes for detail that moves (dxbc.hpp SteadyCutOut). 33AE3C62, the G-buffer's, is a velocity shader too.
 constexpr std::array<uint32_t, 4> LEAF_PIXEL_SHADERS = {0x33AE3C62, 0x2C1183C7, 0xD25194AE, 0x1D67A22B};
-// What the game draws into its depth after the fill, by pixel shader (their vertex shaders draw other things too): lava, two kinds. The sky
-// dome too, too far for the difference to show.
-constexpr std::array<uint32_t, 2> LATE_SURFACE_PS = {0x3769E51A, 0xFBDB9706};
+// What the game draws into its depth after the fill, by pixel shader (their vertex shaders draw other things too): lava, four kinds (the
+// campaign map's river and the broken crust: in no trace). The sky dome too, too far for the difference to show.
+constexpr std::array<uint32_t, 4> LATE_SURFACE_PS = {0x3769E51A, 0xFBDB9706, 0x37209652, 0xA8366561};
 // OnInstanceLog's capture flags, by their pixel shader, the frames read and the draws read in a frame.
 constexpr uint32_t FLAG_PS = 0x989BED69;
 constexpr uint32_t INSTANCE_LOG_FRAMES = 6;
