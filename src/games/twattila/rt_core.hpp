@@ -1322,9 +1322,9 @@ constexpr uint64_t PATHS_KEPT_FRAMES = dlaa_bridge::PATH_KEEP_LIGHT_FRAMES - 1;
 // (0.95) of the paths' sky each resolve where nothing clamps it (thin and noisy texels). Held only after this many of
 // the caller's resolves (its calls) without the sky: 0.95^15 of it left, under the 0.95 x the rest that the frame's later
 // draws would lack without the hold (ours, one steady texel); the frame after a held one is today's. Under Ray
-// Reconstruction (history 0) and where the caller's history forgets the rays' bounce as fast (torch_pair::SunDraw::forgets_rays)
-// no sky is left after one resolve: held after that one. A held frame gives RR the frame before's raw bounce
-// again: one frame of the same noise (R-2142's hold line).
+// Reconstruction (history 0) and where the caller's history forgets the rays' bounce as fast (torch_pair::SunDraw::forgets_rays,
+// or it never held it: NRD's SH mode) no sky is left after one resolve: held after that one. A held frame gives RR the frame
+// before's raw bounce again: one frame of the same noise (R-2142's hold line).
 constexpr uint64_t HELD_AFTER_SKY_FRAMES = 15;
 
 // The paths' run at a Light Bounce request: one frame more while they were traced within AMBIENT_REPLACED_FRAMES
@@ -1823,6 +1823,7 @@ struct Runtime {
   std::vector<std::array<float, 4>> bounced_lights;  // the lights whose own light it holds (lights_in_bounce 1), else none
   bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
   bool bounce_resolved = false;           // the last rays' bounce is in objects.resolved_bounce, not in the caller's `traced`
+  uint64_t held_history_frame = UINT64_MAX;  // the frame that shows the caller's history though the bounce is there (TraceLightBounce)
   // The Light Bounce's calls (its caller's resolves) since the last that gave it the paths' sky (traced with
   // RT_PATH_AMBIENT, or kept); none (UINT64_MAX) while the caller's history holds no sky (made again: TraceLightBounce
   // `held`). Calls, not presents: the history only moves at a resolve.
@@ -6878,6 +6879,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // frame before when this one is held. A request the helper could not answer so left its texels there: the apply tells by
   // the picture itself (light_bounce_apply.hlsli).
   const bool resolved = runtime.bounce_sh_asked;
+  // Behind the screen-space trace that stood in for missed rays it still is the bounce from before the misses: the frame before is in the
+  // caller's history then, which holds the stand-in's light alone (emptied as it took over: light_bounce.hpp).
+  const bool from_history = resolved && !traced_kept;
   // A last bounce with the torches' matte light in it is shown only where no other of it is in the picture: not where the game lights
   // them, nor after a torch draw's own request.
   const bool torches_once = !runtime.bounce_summed || (runtime.di_frame == runtime.frame && runtime.di_requested_frame != runtime.frame);
@@ -6948,7 +6952,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // The unified mode has no light to learn first: with RT_PATH_KEPT_CUBE its sky is the game's ambient light of this frame's
   // first sun draw (rt_path.hlsli KeptShade, SkyLight), as NVIDIA's reads its sky map from the first frame on. It starts
   // where the frame before can be shown once more (`hold` below: the draws before this bounce have the game's ambient in).
-  const bool forgets_rays = bridge.reconstructing || draw.forgets_rays;
+  const bool forgets_rays = bridge.reconstructing || draw.forgets_rays || from_history;
   const bool shows_last = can_hold && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= (forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES));
   const bool unified_sky = UnifiedAsked();
   // Under its sky the helper learns the screen's mean base colour alone, no light, so its frames are no part of the paths'
@@ -7055,7 +7059,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   if (!resolved) {
     runtime.objects.resolved_bounce = {};
     native->CopySubresourceRegion(traced, 0, 0, 0, 0, bridge.rt_bounce.texture.Get(), 0, &region);
-  } else if (!hold) {
+  } else if (!hold || from_history) {
     frame_history::Target& target = runtime.objects.resolved_bounce;
     D3D11_TEXTURE2D_DESC made = {};
     if (target.texture) target.texture->GetDesc(&made);
@@ -7085,7 +7089,10 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   runtime.bounce_scale = scale;
   runtime.bounce_size = {width, height};
   if (held != nullptr) {
-    *held = hold && !resolved;
+    *held = hold && (!resolved || from_history);
+    if (*held && resolved) {
+      runtime.held_history_frame = runtime.frame;
+    }
   }
   // Each held frame (rare: the warm-up's end, the row turned on, the paths back), for the picture line's readout
   // (light_bounce RENODX_TW_BOUNCE_STEP): its history's calls since the sky, the dwell its window is judged on.
@@ -7099,10 +7106,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
 }
 
 // After a TraceLightBounce that returned true: the rays' bounce resolved at every render pixel (NRD's SH mode; rgb, w the
-// camera distance), to be drawn one to one in place of the caller's `traced`; null: `traced` holds it.
+// camera distance), to be drawn one to one in place of the caller's `traced`; null: `traced` holds it, or this frame shows
+// the caller's history (`held`).
 inline ComPtr<ID3D11ShaderResourceView> ResolvedBounce() {
   const std::unique_lock lock(runtime.mutex);
-  return runtime.bounce_resolved ? runtime.objects.resolved_bounce.srv : nullptr;
+  return (runtime.bounce_resolved && runtime.held_history_frame != runtime.frame) ? runtime.objects.resolved_bounce.srv : nullptr;
 }
 
 // A new pixel shader: which sampler it reads each texture with (MaskAddressModes; its code is kept nowhere). Also of a host whose

@@ -36,8 +36,10 @@
 // Part 1f (N1): 1 to 20 missed frames in a row, then traced again: how often the sky is in a frame's first sun draws (the game's, where
 // it stays in, and the share of the paths' in the history shown). Under Ray Reconstruction, and where the caller forgets the rays'
 // bounce as fast (SunDraw::forgets_rays): once, but for the frame after exactly two misses (the last one still showed the sky: twice).
+// The same with NRD at Half, whose bounce comes resolved at every pixel (ResolvedBounce) and never enters the caller's history.
 // Else the first traced frame is held from 17 misses on (HELD_AFTER_SKY_FRAMES resolves behind two kept ones).
 // N2: where it forgets, no frame without any sky (the game's out and no paths' in the bounce shown).
+// N3: a resolved bounce on screen is this frame's, or in a miss the last traced one's, also right after a held frame.
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
@@ -278,9 +280,9 @@ int main() {
   std::set<uint64_t> no_call = Frames({{1550, 1565}, {1650, 1663}});
   no_call.insert(1169);
   const std::array<std::array<uint64_t, 2>, 6> row_off = {{{560, 599}, {950, 969}, {1050, 1069}, {1150, 1169}, {1250, 1263}, {1350, 1364}}};
-  const auto read_texel = [&] {
+  const auto read_texel = [&](ID3D11Resource* source = nullptr) {
     const D3D11_BOX texel = {.left = 960, .top = 540, .front = 0, .right = 961, .bottom = 541, .back = 1};
-    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, traced.Get(), 0, &texel);
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, (source != nullptr ? source : traced.Get()), 0, &texel);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return -2.f;
     uint16_t half = 0;
@@ -403,6 +405,7 @@ int main() {
     core::runtime.plain_resolves = UINT64_MAX;
     core::runtime.bounce_call_frame = UINT64_MAX;
     core::runtime.bounce_call_layout = {};
+    core::runtime.held_history_frame = UINT64_MAX;
   };
   start_again();
   uint64_t direct_b9 = 0;
@@ -514,8 +517,10 @@ int main() {
     const char* name;
     bool reconstructing;
     bool forgets_rays;
+    bool resolved;
   };
-  for (const Route& route : {Route{"Ray Reconstruction", true, false}, Route{"NRD's finished bounce", false, true}, Route{"our average", false, false}}) {
+  for (const Route& route : {Route{"Ray Reconstruction", true, false, false}, Route{"NRD's finished bounce", false, true, false},
+                             Route{"our average", false, false, false}, Route{"NRD's bounce resolved at every pixel", false, false, true}}) {
     start_again();
     {
       const std::unique_lock lock(core::runtime.mutex);
@@ -523,33 +528,50 @@ int main() {
       core::runtime.bounced_lights.clear();
       core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
       core::runtime.bounced_frame = 0;  // the warm-up behind it (PathFrames)
+      if (route.resolved) core::runtime.traced_size = {1920, 1080};  // the fake helper's texture holds no more
     }
     clear_traced(0.f);
-    const bool forgets = route.reconstructing || route.forgets_rays;
+    const bool forgets = route.reconstructing || route.forgets_rays || route.resolved;
     uint64_t frame = 0;
     bool traced_rays = false;
     float raw = 0.f;      // the sky in the caller's `traced`
     float history = 0.f;  // and in its history
     bool held = false;
+    bool was_resolved = false;
+    uint64_t last_traced = 0;
+    std::set<uint64_t> old_bounce;  // the frames that showed another resolved bounce than the last traced one
     const auto sky_shown = [&](Answer answer) {
       ++frame;
       twattila::rt_scene::Settings settings = {};
       settings.light_bounce = true;
       settings.path_tracing = true;
       settings.path_ambient = true;
+      settings.nrd = route.resolved;
       twattila::rt_scene::Update(settings);
       bridge.reconstructing = route.reconstructing;
       {
         const std::unique_lock lock(core::runtime.mutex);
         CHECK("plan", core::runtime.frame == frame);
         core::runtime.traced_frame = frame;
+        core::runtime.bounce_sh_asked = route.resolved;  // as Trace would
       }
       const float game_sky = twattila::rt_scene::PathsReplaceAmbient() ? 0.f : 1.f;
       next_answer.store(answer);
       held = frame != 1;
       traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held,
                                            {.forgets_rays = route.forgets_rays});
-      if (!traced_rays) {
+      if (route.resolved) {
+        // As light_bounce.hpp takes it: shown as it is, the passes and their history left alone; emptied where the screen-space trace takes over.
+        if (answer == Answer::TRACE) last_traced = frame;
+        const ComPtr<ID3D11ShaderResourceView> resolved = (traced_rays ? core::ResolvedBounce() : nullptr);
+        if (std::exchange(was_resolved, resolved != nullptr) && !resolved) history = 0.f;
+        if (resolved) {
+          ComPtr<ID3D11Resource> texture;
+          resolved->GetResource(texture.GetAddressOf());
+          if (read_texel(texture.Get()) != static_cast<float>(last_traced)) old_bounce.insert(frame);
+          return game_sky + 1.f;
+        }
+      } else if (!traced_rays) {
         raw = 0.f;
       } else if (answer == Answer::TRACE) {
         raw = 1.f;
@@ -570,6 +592,7 @@ int main() {
       for (uint64_t miss = 0; miss < misses; ++miss) show(Answer::REFUSE);
       show(Answer::TRACE);
       if (held) held_after.insert(misses);
+      if (route.resolved) show(Answer::REFUSE);  // the held frame's own bounce, kept
       for (int behind = 0; behind < 3; ++behind) show(Answer::TRACE);
     }
     std::printf("Part 1f: %s\n", route.name);
@@ -580,11 +603,18 @@ int main() {
       CHECK("N1", twice == (std::set<uint64_t>{2}));
       CHECK("N1", held_after == (std::set<uint64_t>{3, 4, 8, 15, 16, 17, 20}));
       CHECK("N2", dark.empty());
+      Print("N3 frames with an older resolved bounce", old_bounce);
+      CHECK("N3", old_bounce.empty());
     } else {
       CHECK("N1", held_after == (std::set<uint64_t>{17, 20}));
     }
   }
   bridge.reconstructing = false;
+  {
+    const std::unique_lock lock(core::runtime.mutex);
+    core::runtime.traced_size = {RENDER_WIDTH, RENDER_HEIGHT};
+    core::runtime.bounce_sh_asked = false;
+  }
   // Part 7 (P7, R-1652): the paths' sky and the game's, both or none, for the games whose own passes call TraceLightBounce.
   {
     enum class Order : uint8_t { SKY_FIRST, BOUNCE_FIRST };

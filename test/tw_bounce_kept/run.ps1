@@ -236,8 +236,8 @@ $mutantList = @(
   @{ Name = 'M51'; File = 'expeditionsrome\ray_tracing.hpp'; Kills = 'S7'; Old = ' && paths_sky == state.resolved_sky'; New = '' },
   # The hold after a miss where the caller's history forgets the rays' bounce in one frame: not under Ray Reconstruction, not where the
   # caller says so, and one frame too late or too early.
-  @{ Name = 'M52'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays;'; New = 'draw.forgets_rays;' },
-  @{ Name = 'M53'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays;'; New = 'bridge.reconstructing;' },
+  @{ Name = 'M52'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays || '; New = 'draw.forgets_rays || ' },
+  @{ Name = 'M53'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays || '; New = 'bridge.reconstructing || ' },
   @{ Name = 'M54'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 2u : HELD_AFTER_SKY_FRAMES)' },
   @{ Name = 'M55'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 0u : HELD_AFTER_SKY_FRAMES)' },
   # A missed bounce not kept in a frame whose draws took the game's sky out already: no sky at all.
@@ -245,6 +245,11 @@ $mutantList = @(
   # A camera cut: the old view's bounce could be shown once more.
   @{ Name = 'M57'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
      Old = 'UINT64_MAX && !camera_cut::frame_cut.load(std::memory_order_relaxed));'; New = 'UINT64_MAX);' },
+  # NRD's bounce resolved at every pixel, behind the stand-in: the bounce from before the misses shown again; the held frame's own bounce not
+  # taken, so that a miss right after it shows an older one; that new bounce shown at once, with the game's sky.
+  @{ Name = 'M58'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'from_history = resolved && !traced_kept;'; New = 'from_history = false;' },
+  @{ Name = 'M59'; File = 'twattila\rt_core.hpp'; Kills = 'N3'; Old = '} else if (!hold || from_history) {'; New = '} else if (!hold) {' },
+  @{ Name = 'M60'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'runtime.bounce_resolved && runtime.held_history_frame != runtime.frame'; New = 'runtime.bounce_resolved' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
