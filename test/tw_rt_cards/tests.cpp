@@ -558,6 +558,8 @@ void TestShape(Cards* cards, const World& given, const std::string& name) {
     if (sun != 0) world.toward_sun = Unit({std::cos(sun * 0.78), 0.25 + (0.08 * sun), std::sin(sun * 0.78)});
     cards->Build(world);
     const Judged judged = Compare(cards, world, RAYS / (sun == 0 ? 1 : 8));
+    std::printf("       T1  %s, %s, sun %d: %zu rays, %zu met a man, another yes / no %zu, another place %zu\n", name.c_str(), cards->Form(), sun, judged.rays,
+                judged.met, judged.apart, judged.off);
     Judged& part = parts[(sun == 0) ? 0 : 1];
     part = {.rays = part.rays + judged.rays, .met = part.met + judged.met, .apart = part.apart + judged.apart, .off = part.off + judged.off, .worst = std::max(part.worst, judged.worst)};
   }
