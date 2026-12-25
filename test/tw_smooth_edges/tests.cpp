@@ -728,6 +728,7 @@ std::vector<Shader> MakeShaders() {
   shaders[TRACE_WHOLE_SHARE] = changed(TRACE, {{"rt_scene.hlsli", "if ((smooth_edges & 3u) == SMOOTH_EDGES_NVIDIA) return 1.f;", "return 1.f;"}});
   shaders[LIGHTS_NOT_ASKED] = changed(LIGHTS, {every_side});
   shaders[REACHED_NOT_ASKED] = changed(REACHED, {every_side});
+  for (Shader& shader : shaders) shader.defines.push_back("SMOOTH_EDGES_BUILD");  // rt_scene.hlsli smooth_edges: 0 in every other build
   return shaders;
 }
 

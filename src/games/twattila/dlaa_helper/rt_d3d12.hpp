@@ -20162,7 +20162,7 @@ class RtScene12 {
     const float units_per_metre = UnitsPerMetre(shared, version);
     // Smooth Shadow Edges (R-2638): the frame's lift for its sun and torch rays; two slices while the torches' memory reads the last trace's.
     [[maybe_unused]] uint32_t smooth_edges = 0;
-#if defined(RENODX_RECORDER)
+#if defined(RENODX_RECORDER) && (defined(SMOOTH_EDGES_BUILD) || defined(TEST_LIFT_PLANTED))  // rt_scene.hlsli: no other build's rays read it
     // Tests: the row's value for a recording made without it.
     static const uint32_t edges_test = [] {
       std::array<wchar_t, 8> value = {};
@@ -20782,7 +20782,7 @@ class RtScene12 {
     // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, the addon's only under Ray Reconstruction): the
     // lights' dispatch (rt_lights, or the mode's primary) with LIGHTS_GRADIENT_NOISE.
     const bool gradient_noise = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE) != 0;
-#if defined(RENODX_RECORDER)
+#if defined(RENODX_RECORDER) && (defined(SMOOTH_EDGES_BUILD) || defined(TEST_LIFT_PLANTED))
     if (smooth_edges != 0) {
       Mark(list, L"smooth shadow edges");
       const auto to_written = Transition(lift_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);

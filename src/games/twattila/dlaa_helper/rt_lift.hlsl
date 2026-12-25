@@ -7,7 +7,8 @@
 // trace before its rays toward the sun and the torches read it (rt_camera.hlsli LiftOf). 0: a pixel without a drawn normal, a plant, and what has no
 // corners of the game's own (rt_hit_materials.hlsli).
 // Test builds alone find the pixel's triangle (TEST_LIFT_BY_RAY, one short ray across the drawn place), until the draws name it themselves.
-// Build (build.ps1, recorder builds): dxc -T cs_6_5 -D TEST_LIFT_BY_RAY. A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
+// Build (build.ps1, recorder builds): dxc -T cs_6_5 -D TEST_LIFT_BY_RAY; it runs with SMOOTH_EDGES_BUILD alone (rt_scene.hlsli smooth_edges).
+// A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 

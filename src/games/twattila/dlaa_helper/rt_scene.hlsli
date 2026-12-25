@@ -104,13 +104,16 @@ cbuffer Settings : register(b0) {
   uint settings_last;        // bits 0 to 7: `smooth_edges`; lab builds: a harness seed
 };
 
-// Smooth Shadow Edges (SMOOTH_EDGES_*, 0: off). Defines: a library has no static of a cbuffer's value.
+// Smooth Shadow Edges (SMOOTH_EDGES_*, 0: off). Defines: a library has no static of a cbuffer's value. Read only in a helper built for it
+// (SMOOTH_EDGES_BUILD through build.ps1's RENODX_TW_CONTROL_DEFINES) until the row is a player's: the constant 0 takes the lift out of the rays' kernels.
 #if defined(NOISE_SEED_TERM)
 #define smooth_edges 0u
 #define noise_seed settings_last  // lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED (0: the game's noise), InterleavedGradientNoise's term
 static const float NOISE_SEED_SLOPE = 1.f / 128.f;  // a seed's IGN tilt: at most half this many cycles a pixel each way (igs_spec.md)
-#else
+#elif defined(SMOOTH_EDGES_BUILD) || defined(TEST_LIFT_PLANTED)
 #define smooth_edges (settings_last & 0xFFu)
+#else
+#define smooth_edges 0u
 #endif
 
 static const uint SUN_SHADOWS = 1u;
