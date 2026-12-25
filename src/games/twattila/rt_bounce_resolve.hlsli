@@ -10,13 +10,15 @@
 // The same surface: NRD's test in our own words [NV: NRD REBLUR_TemporalAccumulation.cs.hlsl:205-262, Common.hlsli:271-277, :356-364,
 // :605-608, Reblur.cpp:302, :357, InstanceImpl.cpp:466-468]: the tap's depth in last frame's view within about 1 % of the view's
 // smaller side there, more on a surface seen flat while the camera hardly moves past it, and its normal not turned away. Each pixel's
-// normal is the plane its neighbours show (depth_normal.hlsli), kept for the next frame beside its place.
+// normal is the G-buffer's, as NRD takes it, kept for the next frame beside its place: a plane out of the depth runs from a thing one or two
+// pixels wide to the wall behind it.
 #include "./stored_float.hlsli"
 
 Texture2D<float4> traced : register(t0);              // this frame's arriving light, the distance from the camera
 Texture2D<float4> positions : register(t1);           // the render pixels' world positions (w: distance, 0 the sky)
 Texture2D<float4> history : register(t2);             // last frame's resolve (a: its frames, 0: no light yet)
 Texture2D<float4> history_positions : register(t3);   // its texels' surfaces (w: PackNormal, 0 the sky)
+Texture2D<float4> normals : register(t4);             // the G-buffer's at the render pixels (BounceNormal)
 RWTexture2D<float4> resolved : register(u0);
 RWTexture2D<float4> resolved_positions : register(u1);
 
@@ -26,7 +28,23 @@ cbuffer resolve : register(b0) {
   uint4 sizes;                         // xy the bounce texels, zw the render size
   float4 settings;                     // x the most frames, y 1: last frame's resolve usable, z the render pixels per
                                        // texel each way (1, 2 or 4)
+#if defined(BOUNCE_VIEW_NORMALS)
+  float4 view[3];                      // the View's rows (its rotation in xyz)
+#endif
 };
+
+// The world normal of a render pixel: Divinity 1 and 2 store it in the view, stereographic / 1.7777 (BOUNCE_VIEW_NORMALS; as their
+// rt_bounce_apply), Expeditions in the world, x 0.5 + 0.5.
+float3 BounceNormal(int2 pixel) {
+#if defined(BOUNCE_VIEW_NORMALS)
+  const float3 encoded = float3(normals[pixel].xy * 3.5554f - 1.7777f, 1.f);
+  const float g = 2.f / dot(encoded, encoded);
+  const float3 normal = float3(g * encoded.xy, g - 1.f);
+  return normalize(normal.x * view[0].xyz + normal.y * view[1].xyz + normal.z * view[2].xyz);
+#else
+  return normalize(normals[pixel].xyz * 2.f - 1.f);
+#endif
+}
 
 // Where a camera sees a place, in bounce texels: a whole number at the pixel whose surface the texel holds.
 float2 TexelOf(float4 camera[4], float3 place) {
@@ -42,17 +60,6 @@ float3 EyeOf(float4 camera[4]) {
 }
 
 static const float3 EYE = EyeOf(view_projection);
-
-float InverseViewDepth(int2 pixel) {
-  const float4 position = positions[pixel];
-  return (position.w > 0.f) ? 1.f / dot(view_projection[3], float4(position.xyz, 1.f)) : 0.f;
-}
-
-#define DEPTH_NORMAL_DEPTH(texel) InverseViewDepth(texel)
-#define DEPTH_NORMAL_POSITION(texel, depth) (positions[texel].xyz - EYE)
-#define DEPTH_NORMAL_SIZE int2(sizes.zw)
-#define DEPTH_NORMAL_SKY 0.f
-#include "./depth_normal.hlsli"
 
 // A direction as a whole number from 1 to 4095 x 4096 (a float holds each): an octahedron's two sides, 4095 steps each, the second
 // one's times 4096 so that taking them apart rounds nothing.
@@ -82,7 +89,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     resolved[id.xy] = 0.f;
     return;
   }
-  const float3 normal = NvidiaPlaneNormal(int2(pixel), InverseViewDepth(int2(pixel)), position.xyz - EYE);
+  const float3 normal = BounceNormal(int2(pixel));
   resolved_positions[id.xy] = float4(position.xyz, PackNormal(normal));
   // Without a number: none this frame (kept, it would stay in the history; counted, the texel would begin dark).
   const bool arrived = all(isfinite(traced[id.xy].rgb));

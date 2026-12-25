@@ -176,13 +176,16 @@ void Run(ID3D11Device* device, ID3D11DeviceContext* context, const std::string& 
   const std::vector<char> reference_code = ReadFile(shaders + ".reference.cso");
 
   // The inputs (RGBA32F / R32F, rewritten each frame): the trace (rgb, alpha its distance 4), Directional's (g, w) and
-  // zonal; rt_bounce_resolve's positions (a wall 4 m before the camera at 0, w the distance).
+  // zonal; rt_bounce_resolve's positions (a wall 4 m before the camera at 0, w the distance)
+  // and normals ((0, 0, -1) x 0.5 + 0.5).
   const UINT input_bind = 0;
   const Texture traced = Make(device, DXGI_FORMAT_R32G32B32A32_FLOAT, input_bind);
   const Texture traced_sh = Make(device, DXGI_FORMAT_R32G32B32A32_FLOAT, input_bind);
   const Texture traced_zonal = Make(device, DXGI_FORMAT_R32_FLOAT, input_bind);
   const Texture positions = Make(device, DXGI_FORMAT_R32G32B32A32_FLOAT, input_bind);
+  const Texture normals = Make(device, DXGI_FORMAT_R32G32B32A32_FLOAT, input_bind);
   std::vector<float> position_values(TEXELS * 4);
+  std::vector<float> normal_values(TEXELS * 4);
   for (UINT texel = 0; texel < TEXELS; ++texel) {
     const float x = (static_cast<float>(texel % SIDE) + 0.5f) / SIDE * 2.f - 1.f;
     const float y = 1.f - (static_cast<float>(texel / SIDE) + 0.5f) / SIDE * 2.f;
@@ -190,8 +193,11 @@ void Run(ID3D11Device* device, ID3D11DeviceContext* context, const std::string& 
     position_values[texel * 4 + 1] = 4.f * y;
     position_values[texel * 4 + 2] = 4.f;
     position_values[texel * 4 + 3] = 4.f * std::sqrt(x * x + y * y + 1.f);
+    normal_values[texel * 4 + 0] = 0.5f;
+    normal_values[texel * 4 + 1] = 0.5f;
   }
   context->UpdateSubresource(positions.texture.Get(), 0, nullptr, position_values.data(), SIDE * 16, 0);
+  context->UpdateSubresource(normals.texture.Get(), 0, nullptr, normal_values.data(), SIDE * 16, 0);
 
   // The two chains (f16 with the arm, the f32 twin with the reference), each two of every history target.
   struct Chain {
@@ -317,17 +323,17 @@ void Run(ID3D11Device* device, ID3D11DeviceContext* context, const std::string& 
       auto& out = chain.targets[write];
       auto& in = chain.targets[read];
       if (compute) {
-        ID3D11ShaderResourceView* views[] = {traced.srv.Get(), positions.srv.Get(), in[0].srv.Get(), in[1].srv.Get()};
+        ID3D11ShaderResourceView* views[] = {traced.srv.Get(), positions.srv.Get(), in[0].srv.Get(), in[1].srv.Get(), normals.srv.Get()};
         ID3D11UnorderedAccessView* uavs[] = {out[0].uav.Get(), out[1].uav.Get()};
         context->CSSetShader(chain.compute.Get(), nullptr, 0);
-        context->CSSetShaderResources(0, 4, views);
+        context->CSSetShaderResources(0, 5, views);
         context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
         context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
         context->Dispatch(SIDE / 8, SIDE / 8, 1);
         ID3D11UnorderedAccessView* none[2] = {};
         context->CSSetUnorderedAccessViews(0, 2, none, nullptr);
-        ID3D11ShaderResourceView* no_views[4] = {};
-        context->CSSetShaderResources(0, 4, no_views);
+        ID3D11ShaderResourceView* no_views[5] = {};
+        context->CSSetShaderResources(0, 5, no_views);
       } else {
         context->PSSetConstantBuffers(12, 1, constants.GetAddressOf());
         context->VSSetShader(vertex_shader.Get(), nullptr, 0);

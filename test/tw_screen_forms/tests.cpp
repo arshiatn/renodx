@@ -10,11 +10,14 @@
 // 4. The traced bounce light kept over frames (rt_bounce_resolve.hlsli: Divinity 1 and 2, Expeditions: Rome) with NRD's test for the
 //    same surface: ground seen at 80 degrees from its normal while the camera slides keeps every tap, a wall that stood 1 m farther
 //    last frame none, a surface turned away none; a camera that stands still reads its own texel at every scale. A texel that arrives
-//    without a number leaves none in the history.
+//    without a number leaves none in the history. A bar one or two pixels wide 2 m before a lit wall, itself without light, seen by a
+//    camera that stands still or slides slowly, jittered as DLSS asks: none of the wall's light on it after 120 frames, with normals
+//    stored in the world (Expeditions) and in the view (Divinity 1 and 2); and random normals in both forms are read as they were written.
 // 5. The bounce light's prepared light (rt_bounce_prepare.hlsli) of an even picture whose size the scale does not divide: even to
 //    its last column and row; also where one pixel of each texel has no number and, of a texel of 16, one is infinite.
 // CONTROLS, each must fail its part: the older weights by depth; corners rounded at 25; no decoding to light; the tilt left out; a light
-// without a number taken as it comes; the prepared light read past the picture's edge; its pixels without a number counted.
+// without a number taken as it comes; the bar's normal out of the depth; the view's
+// normals taken as the world's; the prepared light read past the picture's edge; its pixels without a number counted.
 // screen_forms.exe <repository>
 #include <windows.h>
 #include <d3d11.h>
@@ -415,8 +418,14 @@ void KeptLight() {
     std::array<float, 3> normal;
     float offset;
   };
+  struct Seen {
+    std::vector<Float4> places, normals;  // the normals toward the camera, x 0.5 + 0.5
+  };
   const auto places = [&](const View& view, const Plane& plane) {
-    std::vector<Float4> places(size_t{RENDER} * RENDER);
+    Seen seen = {.places = std::vector<Float4>(size_t{RENDER} * RENDER), .normals = std::vector<Float4>(size_t{RENDER} * RENDER)};
+    double height = -plane.offset;  // the camera's, over the plane
+    for (size_t axis = 0; axis < 3; ++axis) height += double{plane.normal[axis]} * view.eye[axis];
+    const float facing = (height < 0.0) ? -0.5f : 0.5f;
     for (UINT y = 0; y < RENDER; ++y) {
       for (UINT x = 0; x < RENDER; ++x) {
         const std::array<double, 3> way = {((x + 0.5) / RENDER * 2.0 - 1.0) / View::COT, (1.0 - (y + 0.5) / RENDER * 2.0) / View::COT, 1.0};
@@ -427,18 +436,19 @@ void KeptLight() {
         }
         const double depth = left / along;
         if (!(depth > 0.1 && depth < 2000.0)) continue;  // the sky: all 0
-        places[size_t(y) * RENDER + x] = {static_cast<float>(view.eye[0] + way[0] * depth), static_cast<float>(view.eye[1] + way[1] * depth),
-                                          static_cast<float>(view.eye[2] + depth), static_cast<float>(depth * std::hypot(way[0], way[1], 1.0))};
+        seen.places[size_t(y) * RENDER + x] = {static_cast<float>(view.eye[0] + way[0] * depth), static_cast<float>(view.eye[1] + way[1] * depth),
+                                               static_cast<float>(view.eye[2] + depth), static_cast<float>(depth * std::hypot(way[0], way[1], 1.0))};
+        seen.normals[size_t(y) * RENDER + x] = {plane.normal[0] * facing + 0.5f, plane.normal[1] * facing + 0.5f, plane.normal[2] * facing + 0.5f, 0.f};
       }
     }
-    return places;
+    return seen;
   };
   struct Resolved {
     std::vector<Float4> light, surfaces;
   };
   const std::string source = "#include \"./rt_bounce_resolve.hlsli\"\n";
   // One frame's resolve; `last`: the frame before it (its light replaced by each texel's own column, so what was read shows).
-  const auto resolve = [&](const View& view, const std::vector<Float4>& seen, UINT scale, const View* last_view, const Resolved* last, const std::vector<Change>& changes,
+  const auto resolve = [&](const View& view, const Seen& seen, UINT scale, const View* last_view, const Resolved* last, const std::vector<Change>& changes,
                            const std::vector<Float4>* arriving = nullptr) {
     const UINT size = RENDER / scale;
     std::vector<Float4> columns(size_t{size} * size), nothing(size_t{size} * size, Float4{});
@@ -452,23 +462,25 @@ void KeptLight() {
     constexpr DXGI_FORMAT FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
     const auto constants = Constants(&settings, sizeof(settings));
     const auto traced = Texture(size, size, FORMAT, (arriving != nullptr) ? arriving->data() : nothing.data(), 16);
-    const auto positions = Texture(RENDER, RENDER, FORMAT, seen.data(), 16);
+    const auto positions = Texture(RENDER, RENDER, FORMAT, seen.places.data(), 16);
+    const auto normals = Texture(RENDER, RENDER, FORMAT, seen.normals.data(), 16);
     const auto history = Texture(size, size, FORMAT, columns.data(), 16);
     const auto history_positions = Texture(size, size, FORMAT, (last != nullptr) ? last->surfaces.data() : nothing.data(), 16);
     const auto light = Texture(size, size, FORMAT, nullptr, 16);
     const auto surfaces = Texture(size, size, FORMAT, nullptr, 16);
-    Run(Compile(source, changes).Get(), {traced.Get(), positions.Get(), history.Get(), history_positions.Get()}, {light.Get(), surfaces.Get()}, 0, constants.Get(), size, size);
+    Run(Compile(source, changes).Get(), {traced.Get(), positions.Get(), history.Get(), history_positions.Get(), normals.Get()}, {light.Get(), surfaces.Get()}, 0,
+        constants.Get(), size, size);
     return Resolved{Read<Float4>(light.Get()), Read<Float4>(surfaces.Get())};
   };
   // The texels whose four taps all lie on the surface last frame, seen at 85 degrees from its normal at most (NRD's test gives no more room
   // from 87 degrees on: max(0.05, N.V)), and how many of them did not read all four.
-  const auto dropped = [&](const View& last_view, const Resolved& last, const Resolved& now, const std::vector<Float4>& seen, UINT scale, uint32_t* asked) {
+  const auto dropped = [&](const View& last_view, const Resolved& last, const Resolved& now, const Seen& seen, UINT scale, uint32_t* asked) {
     const int size = static_cast<int>(RENDER / scale);
     uint32_t count = 0;
     *asked = 0;
     for (int y = 0; y < size; ++y) {
       for (int x = 0; x < size; ++x) {
-        const Float4& place = seen[((size_t(y) * scale + scale / 2) * RENDER) + (size_t(x) * scale) + scale / 2];
+        const Float4& place = seen.places[((size_t(y) * scale + scale / 2) * RENDER) + (size_t(x) * scale) + scale / 2];
         if (place[3] <= 0.f || 4.f / place[3] < 0.0872f) continue;  // the ground lies 4 m under the camera
         const double depth = double{place[2]} - last_view.eye[2];
         const double column = (((((double{place[0]} - last_view.eye[0]) * View::COT / depth * 0.5) + 0.5) * RENDER) - 0.5 - scale / 2) / scale;
@@ -492,7 +504,7 @@ void KeptLight() {
   const Plane ground = {{0.f, std::cos(angle), -std::sin(angle)}, -4.f};
   for (const UINT scale : {1u, 2u, 4u}) {
     const View before = {{0.f, 0.f, 0.f}}, slid = {{0.04f, 0.1f, 0.02f}};
-    const std::vector<Float4> seen_before = places(before, ground), seen = places(slid, ground);
+    const Seen seen_before = places(before, ground), seen = places(slid, ground);
     const Resolved first = resolve(before, seen_before, scale, nullptr, nullptr, {});
     uint32_t asked = 0;
     const uint32_t lost = dropped(before, first, resolve(slid, seen, scale, &before, &first, {}), seen, scale, &asked);
@@ -503,7 +515,7 @@ void KeptLight() {
     const uint32_t still = dropped(before, first, resolve(before, seen_before, scale, &before, &first, {}), seen_before, scale, &asked);
     Say("kept light, scale " + std::to_string(scale) + ", a camera that stands still: " + std::to_string(still) + " of " + std::to_string(asked) + " not their own texel", still == 0);
     // A wall 20 m away that stood at 21 m last frame; the same wall with last frame's normals turned round.
-    const std::vector<Float4> wall = places(before, {{0.f, 0.f, 1.f}, 20.f});
+    const Seen wall = places(before, {{0.f, 0.f, 1.f}, 20.f});
     const auto kept_of = [&](const Resolved& last) {
       const Resolved now = resolve(before, wall, scale, &before, &last, {});
       return std::ranges::count_if(now.light, [](const Float4& texel) { return texel[3] > 1.f; });
@@ -531,6 +543,152 @@ void KeptLight() {
     Say("CONTROL kept light, scale " + std::to_string(scale) + ", taken as it comes: no number stored",
         !std::isfinite(stored(nullptr, {{"rt_bounce_resolve.hlsli", "all(isfinite(traced[id.xy].rgb))", "true"}})[0]));
   }
+}
+
+// An upright bar 10 m away, 2 m before a wall, both facing the camera: the wall's light (1) that the bar (0) shows, the mean over its
+// pixels in frames 60 to 119. Bars written before the first run, from the same sum on the processor: with the plane out of the depth .94
+// and .60 of the wall's light stay on a bar of 1 and 2 pixels (sliding .1 pixel a frame: .91 and .60), with the real normal 0.
+void ThinBar() {
+  constexpr UINT SIZE = 512;
+  constexpr int LAST_FRAMES = 120, FIRST_JUDGED = 60;
+  constexpr double BAR = 10.0, WALL = 12.0;
+  constexpr DXGI_FORMAT FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
+  const double pixel = 2.0 * BAR / View::COT / SIZE;  // metres at the bar
+  const std::string source = "#include \"./rt_bounce_resolve.hlsli\"\n";
+  const std::vector<Change> plane_from_depth = {
+      {"rt_bounce_resolve.hlsli", "static const float3 EYE = EyeOf(view_projection);\n",
+       "static const float3 EYE = EyeOf(view_projection);\n"
+       "float InverseViewDepth(int2 pixel) { return (positions[pixel].w > 0.f) ? 1.f / dot(view_projection[3], float4(positions[pixel].xyz, 1.f)) : 0.f; }\n"
+       "#define DEPTH_NORMAL_DEPTH(texel) InverseViewDepth(texel)\n#define DEPTH_NORMAL_POSITION(texel, depth) (positions[texel].xyz - EYE)\n"
+       "#define DEPTH_NORMAL_SIZE int2(sizes.zw)\n#define DEPTH_NORMAL_SKY 0.f\n#include \"./depth_normal.hlsli\"\n"},
+      {"rt_bounce_resolve.hlsli", "= BounceNormal(int2(pixel));", "= NvidiaPlaneNormal(int2(pixel), InverseViewDepth(int2(pixel)), position.xyz - EYE);"}};
+  const auto halton = [](int index, int base) {
+    double fraction = 1.0, value = 0.0;
+    for (; index > 0; index /= base) {
+      fraction /= base;
+      value += fraction * (index % base);
+    }
+    return value - 0.5;
+  };
+  const auto shown = [&](ID3D11ComputeShader* shader, int width, double slide) {
+    // (0, 0, -1), toward the camera, in both forms: x 0.5 + 0.5, and stereographic / 1.7777 in a view whose z points at the camera.
+    const std::vector<Float4> facing(size_t{SIZE} * SIZE, Float4{0.5f, 0.5f, 0.f, 0.f});
+    const auto normals = Texture(SIZE, SIZE, FORMAT, facing.data(), 16);
+    ComPtr<ID3D11Texture2D> light = Texture(SIZE, SIZE, FORMAT, nullptr, 16), surfaces = Texture(SIZE, SIZE, FORMAT, nullptr, 16);
+    View last = {};
+    double sum = 0.0;
+    size_t count = 0;
+    for (int frame = 0; frame < LAST_FRAMES; ++frame) {
+      const View view = {{static_cast<float>(frame * slide * pixel), 0.f, 0.f}};
+      const double jitter_x = halton(frame % 32 + 1, 2), jitter_y = halton(frame % 32 + 1, 3);
+      std::vector<Float4> seen(size_t{SIZE} * SIZE), arriving(seen.size());
+      for (UINT y = 0; y < SIZE; ++y) {
+        for (UINT x = 0; x < SIZE; ++x) {
+          const double way_x = ((x + 0.5 + jitter_x) / SIZE * 2.0 - 1.0) / View::COT;
+          const double way_y = (1.0 - (y + 0.5 + jitter_y) / SIZE * 2.0) / View::COT;
+          const double across = (view.eye[0] + way_x * BAR) / pixel - 0.5;  // pixels from the bar's left edge
+          const bool bar = across >= 0.0 && across < width;
+          const double depth = bar ? BAR : WALL;
+          const float lit = bar ? 0.f : 1.f;
+          seen[size_t(y) * SIZE + x] = {static_cast<float>(view.eye[0] + way_x * depth), static_cast<float>(way_y * depth), static_cast<float>(depth),
+                                        static_cast<float>(depth * std::hypot(way_x, way_y, 1.0))};
+          arriving[size_t(y) * SIZE + x] = {lit, lit, lit, 1.f};
+        }
+      }
+      const struct {
+        std::array<float, 16> before, now;
+        std::array<uint32_t, 4> sizes;
+        std::array<float, 4> settings;
+        std::array<float, 12> view;
+      } settings = {last.Rows(), view.Rows(), {SIZE, SIZE, SIZE, SIZE}, {24.f, (frame > 0) ? 1.f : 0.f, 1.f, 0.f}, {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, -1.f, 0.f}};
+      const auto constants = Constants(&settings, sizeof(settings));
+      const auto traced = Texture(SIZE, SIZE, FORMAT, arriving.data(), 16);
+      const auto positions = Texture(SIZE, SIZE, FORMAT, seen.data(), 16);
+      const auto next_light = Texture(SIZE, SIZE, FORMAT, nullptr, 16), next_surfaces = Texture(SIZE, SIZE, FORMAT, nullptr, 16);
+      Run(shader, {traced.Get(), positions.Get(), light.Get(), surfaces.Get(), normals.Get()}, {next_light.Get(), next_surfaces.Get()}, 0, constants.Get(), SIZE, SIZE);
+      light = next_light;
+      surfaces = next_surfaces;
+      last = view;
+      if (frame < FIRST_JUDGED) continue;
+      const std::vector<Float4> drawn = Read<Float4>(light.Get());
+      for (size_t texel = 0; texel < drawn.size(); ++texel) {
+        if (arriving[texel][0] != 0.f) continue;
+        sum += drawn[texel][0];
+        ++count;
+      }
+    }
+    return (count > 1000) ? (sum / static_cast<double>(count)) : std::numeric_limits<double>::quiet_NaN();  // no number: fails either bar
+  };
+  for (const bool view_normals : {false, true}) {
+    const char* define = view_normals ? "BOUNCE_VIEW_NORMALS" : nullptr;
+    const std::string stored = view_normals ? "normals in the view" : "normals in the world";
+    const auto real = Compile(source, {}, define), planted = Compile(source, plane_from_depth, define);
+    for (const double slide : {0.0, 0.1}) {
+      for (const int width : {1, 2}) {
+        const std::string name = "thin bar, " + stored + ", " + std::to_string(width) + " px wide, camera " + ((slide == 0.0) ? "still" : "slides .1 px a frame") + ": ";
+        const double kept = shown(real.Get(), width, slide);
+        Say(name + std::to_string(kept) + " of the wall's light", kept <= 0.01);
+        const double fault = shown(planted.Get(), width, slide);
+        Say("CONTROL " + name + "its plane out of the depth: " + std::to_string(fault), fault >= ((width == 1) ? 0.8 : 0.45));
+      }
+    }
+  }
+}
+
+// Random normals in each host's form: what the resolve keeps for the next frame (a direction in 4095 x 4096 steps) is the world's normal.
+void StoredNormals() {
+  constexpr UINT SIZE = 64;
+  constexpr DXGI_FORMAT FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
+  using Rows = std::array<std::array<float, 3>, 3>;
+  constexpr Rows WORLD = {{{1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, {0.f, 0.f, 1.f}}};
+  constexpr Rows TURNED = {{{0.6f, 0.f, 0.8f}, {0.48f, 0.8f, -0.36f}, {-0.64f, 0.6f, 0.48f}}};
+  const auto dot = [](const std::array<float, 3>& a, const std::array<float, 3>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+  std::mt19937 random(3354);
+  std::normal_distribution<float> spread;
+  std::vector<std::array<float, 3>> wanted(size_t{SIZE} * SIZE);
+  std::vector<Float4> in_world(wanted.size()), in_view(wanted.size());
+  for (size_t texel = 0; texel < wanted.size();) {
+    std::array<float, 3> normal = {spread(random), spread(random), spread(random)};
+    const float length = std::sqrt(dot(normal, normal));
+    if (length < 0.1f) continue;
+    for (float& axis : normal) axis /= length;
+    const float toward = dot(normal, TURNED[2]);
+    if (toward < -0.4f) continue;  // the stereographic form holds no normal that looks further away
+    wanted[texel] = normal;
+    in_world[texel] = {normal[0] * 0.5f + 0.5f, normal[1] * 0.5f + 0.5f, normal[2] * 0.5f + 0.5f, 0.f};
+    in_view[texel] = {(dot(normal, TURNED[0]) / (1.f + toward) + 1.7777f) / 3.5554f, (dot(normal, TURNED[1]) / (1.f + toward) + 1.7777f) / 3.5554f, 0.f, 0.f};
+    ++texel;
+  }
+  const std::vector<Float4> places(wanted.size(), {0.f, 0.f, 10.f, 10.f});
+  const auto unlike = [&](const char* define, const std::vector<Float4>& stored, const Rows& rows) {
+    const struct {
+      std::array<float, 16> before, now;
+      std::array<uint32_t, 4> sizes;
+      std::array<float, 4> settings;
+      std::array<Float4, 3> view;
+    } settings = {View{}.Rows(), View{}.Rows(), {SIZE, SIZE, SIZE, SIZE}, {24.f, 0.f, 1.f, 0.f},
+                  {{{rows[0][0], rows[0][1], rows[0][2], 0.f}, {rows[1][0], rows[1][1], rows[1][2], 0.f}, {rows[2][0], rows[2][1], rows[2][2], 0.f}}}};
+    const auto constants = Constants(&settings, sizeof(settings));
+    const auto seen = Texture(SIZE, SIZE, FORMAT, places.data(), 16), normals = Texture(SIZE, SIZE, FORMAT, stored.data(), 16);
+    const auto light = Texture(SIZE, SIZE, FORMAT, nullptr, 16), surfaces = Texture(SIZE, SIZE, FORMAT, nullptr, 16);
+    Run(Compile("#include \"./rt_bounce_resolve.hlsli\"\n", {}, define).Get(), {seen.Get(), seen.Get(), seen.Get(), seen.Get(), normals.Get()}, {light.Get(), surfaces.Get()}, 0,
+        constants.Get(), SIZE, SIZE);
+    const std::vector<Float4> kept = Read<Float4>(surfaces.Get());
+    uint32_t wrong = 0;
+    for (size_t texel = 0; texel < kept.size(); ++texel) {
+      // PackNormal taken apart: an octahedron's two sides.
+      const float row = std::floor(kept[texel][3] / 4096.f);
+      const float x = (kept[texel][3] - 1.f - 4096.f * row) / 4094.f * 2.f - 1.f, y = row / 4094.f * 2.f - 1.f;
+      std::array<float, 3> normal = {x, y, 1.f - std::fabs(x) - std::fabs(y)};
+      if (normal[2] < 0.f) normal = {std::copysign(1.f - std::fabs(y), x), std::copysign(1.f - std::fabs(x), y), normal[2]};
+      wrong += (dot(normal, wanted[texel]) / std::sqrt(dot(normal, normal)) > 0.99999f) ? 0 : 1;
+    }
+    return wrong;
+  };
+  const uint32_t world = unlike(nullptr, in_world, WORLD), view = unlike("BOUNCE_VIEW_NORMALS", in_view, TURNED);
+  Say("stored normals: " + std::to_string(world) + " of 4096 in the world's form, " + std::to_string(view) + " in the view's not the world's normal", world == 0 && view == 0);
+  const uint32_t planted = unlike("BOUNCE_VIEW_NORMALS", in_view, WORLD);
+  Say("CONTROL stored normals, the view's taken as the world's: " + std::to_string(planted) + " differ", planted > 4000);
 }
 
 void PreparedLight() {
@@ -587,6 +745,8 @@ int main(int argc, char** argv) {
   Corners();
   InterfaceMask();
   KeptLight();
+  ThinBar();
+  StoredNormals();
   PreparedLight();
   Say("the device stands", device->GetDeviceRemovedReason() == S_OK);
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);

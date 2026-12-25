@@ -524,6 +524,14 @@ void OnSunLit(Context& command, const void*) {
   // bring the sky in over 24 frames, the game's already gone.
   const bool history_continues = state.resolved_frame + 1 == frame && paths_sky == state.resolved_sky;
   state.resolved_sky = paths_sky;
+  // The G-buffer the light read (its t2 - t4).
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
+  {
+    std::array<ID3D11ShaderResourceView*, 3> pointers = {};
+    context->PSGetShaderResources(2, static_cast<UINT>(pointers.size()), pointers.data());
+    for (size_t index = 0; index < pointers.size(); ++index) gbuffer[index].Attach(pointers[index]);
+  }
+  if (!gbuffer[0] || !gbuffer[1] || !gbuffer[2]) return;
   auto& bridge = twattila::dlaa_bridge::bridge;
   // This frame's bounce alone, without our average over frames, under Ray Reconstruction, which takes it raw [NV: DLSS-RR
   // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally], and after NRD,
@@ -548,8 +556,9 @@ void OnSunLit(Context& command, const void*) {
     };
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
     context->UpdateSubresource(state.bounce_constants.Get(), 0, nullptr, &constants, 0, 0);
-    const std::array<ID3D11ShaderResourceView*, 4> views = {state.traced.srv.Get(), bridge.rt_positions.srv.Get(),
-                                                            state.resolved[previous].srv.Get(), state.resolved_positions[previous].srv.Get()};
+    const std::array<ID3D11ShaderResourceView*, 5> views = {state.traced.srv.Get(), bridge.rt_positions.srv.Get(),
+                                                            state.resolved[previous].srv.Get(), state.resolved_positions[previous].srv.Get(),
+                                                            gbuffer[0].Get()};
     const std::array<ID3D11UnorderedAccessView*, 2> outputs = {state.resolved[current].uav.Get(), state.resolved_positions[current].uav.Get()};
     context->CSSetShader(state.resolve.Get(), nullptr, 0);
     context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
@@ -563,14 +572,6 @@ void OnSunLit(Context& command, const void*) {
     state.resolved_frame = frame;
   }
   state.previous_view_projection = state.view_projection;
-  // The G-buffer the light read (its t2 - t4).
-  std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
-  {
-    std::array<ID3D11ShaderResourceView*, 3> pointers = {};
-    context->PSGetShaderResources(2, static_cast<UINT>(pointers.size()), pointers.data());
-    for (size_t index = 0; index < pointers.size(); ++index) gbuffer[index].Attach(pointers[index]);
-  }
-  if (!gbuffer[0] || !gbuffer[1] || !gbuffer[2]) return;
   const ApplyConstants apply_constants = {.sizes = sizes, .settings = {strength, static_cast<float>(scale), ((one_denoiser && scale == 1) ? 1.f : 0.f)}, .padding = {}};
   context->UpdateSubresource(state.bounce_constants.Get(), 0, nullptr, &apply_constants, 0, 0);
   const std::array<ID3D11ShaderResourceView*, 6> views = {state.resolved[current].srv.Get(), state.resolved_positions[current].srv.Get(),

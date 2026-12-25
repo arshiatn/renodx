@@ -201,7 +201,7 @@ struct State {
   ComPtr<ID3D11Buffer> guide_constants;
   ComPtr<ID3D11Buffer> ambient_constants;
   ComPtr<ID3D11Buffer> sky_settings;
-  ComPtr<ID3D11Buffer> bounce_constants;  // 160 bytes: the resolve's (the most), the prepare's and the apply's
+  ComPtr<ID3D11Buffer> bounce_constants;  // 208 bytes: the resolve's (the most), the prepare's and the apply's
   // d1_rt_sky's PerFrame without the game's ambient (8 x float4) and the same as a constant buffer.
   ComPtr<ID3D11Buffer> without_ambient;
   ComPtr<ID3D11UnorderedAccessView> without_ambient_uav;
@@ -389,7 +389,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC input_desc = {.ByteWidth = sizeof(InputConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC guide_desc = {.ByteWidth = sizeof(GuideConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC ambient_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  const D3D11_BUFFER_DESC bounce_desc = {.ByteWidth = 160, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC bounce_desc = {.ByteWidth = 208, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC frame_desc = {.ByteWidth = PER_FRAME_BYTES, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC without_desc = {.ByteWidth = PER_FRAME_BYTES, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
   const D3D11_UNORDERED_ACCESS_VIEW_DESC without_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
@@ -913,11 +913,11 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
       return {};
     }
   }
-  // The prepare's, the resolve's and the apply's constants (the buffer's whole 160 bytes: a constant buffer is written whole).
+  // The prepare's, the resolve's and the apply's constants (the buffer's whole 208 bytes: a constant buffer is written whole).
   struct Constants {
     std::array<uint32_t, 4> sizes;
     std::array<float, 4> settings;
-    std::array<float, 32> rows;
+    std::array<float, 44> rows;
   };
   const std::array<uint32_t, 4> sizes = {size[0], size[1], render_size[0], render_size[1]};
   const Constants prepare_constants = {.sizes = sizes, .settings = {0.f, static_cast<float>(scale)}};
@@ -958,6 +958,7 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
       std::array<float, 16> view_projection;
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
+      std::array<float, 12> view;  // the G-buffer's normals are the view's
     };
     const ResolveConstants constants = {
         .previous_view_projection = bounce.previous_view_projection,
@@ -966,14 +967,16 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
         .settings = {(denoised ? 1.f : BOUNCE_FRAMES),
                      (history_continues ? 1.f : 0.f),
                      static_cast<float>(scale)},
+        .view = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8], camera.view[9],
+                 camera.view[10], 0.f},
     };
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
     context->UpdateSubresource(state.bounce_constants.Get(), 0, nullptr, &constants, 0, 0);
     ID3D11ShaderResourceView* views[] = {bounce.traced.srv.Get(), bridge.rt_positions.srv.Get(), bounce.resolved[previous].srv.Get(),
-                                         bounce.resolved_positions[previous].srv.Get()};
+                                         bounce.resolved_positions[previous].srv.Get(), gbuffer[1].Get()};
     ID3D11UnorderedAccessView* outputs[] = {bounce.resolved[current].uav.Get(), bounce.resolved_positions[current].uav.Get()};
     context->CSSetShader(state.bounce_resolve.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, 4, views);
+    context->CSSetShaderResources(0, 5, views);
     context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
     context->CSSetConstantBuffers(0, 1, state.bounce_constants.GetAddressOf());
     context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);

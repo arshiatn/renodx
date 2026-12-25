@@ -167,7 +167,7 @@ struct Objects {
   ComPtr<ID3D11BlendState> shade;    // zero / source colour (RGB): the target times the visibility, as PPApplyAO
   ComPtr<ID3D11BlendState> reflect;  // one / inverse source alpha (RGB): rt_reflect_apply over the IBL specular
   ComPtr<ID3D11SamplerState> linear;
-  ComPtr<ID3D11Buffer> bounce_constants;  // 160 bytes: the resolve's (the most), the prepare's and the apply's
+  ComPtr<ID3D11Buffer> bounce_constants;  // 208 bytes: the resolve's (the most), the prepare's and the apply's
   ComPtr<ID3D11Buffer> sky_settings;
   ComPtr<ID3D11Buffer> ibl_view;  // rt_ibl.hlsli's (IblView)
   ComPtr<ID3D11ShaderResourceView> black_cube;
@@ -413,7 +413,7 @@ inline bool MakeObjects(ID3D11Device* device) {
   D3D11_BLEND_DESC reflect_desc = add_desc;
   reflect_desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
   const D3D11_SAMPLER_DESC linear_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
-  const D3D11_BUFFER_DESC bounce_desc = {.ByteWidth = 160, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC bounce_desc = {.ByteWidth = 208, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC sky_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC view_desc = {.ByteWidth = sizeof(IblView), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   // A 1 x 1 black cube in place of the ambient passes' diffuse ones.
@@ -980,11 +980,11 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
       return;
     }
   }
-  // The prepare's, the resolve's and the apply's constants (the buffer's whole 160 bytes: a constant buffer is written whole).
+  // The prepare's, the resolve's and the apply's constants (the buffer's whole 208 bytes: a constant buffer is written whole).
   struct Constants {
     std::array<uint32_t, 4> sizes;
     std::array<float, 4> settings;
-    std::array<float, 32> rows;
+    std::array<float, 44> rows;
   };
   const std::array<uint32_t, 4> sizes = {size[0], size[1], render_size[0], render_size[1]};
   const Constants prepare_constants = {.sizes = sizes, .settings = {0.f, static_cast<float>(scale)}};
@@ -1024,6 +1024,7 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
       std::array<float, 16> view_projection;
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
+      std::array<float, 12> view;  // the G-buffer's normals are the view's
     };
     const ResolveConstants constants = {
         .previous_view_projection = bounce.previous_view_projection,
@@ -1032,13 +1033,15 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
         .settings = {(denoised ? 1.f : internal::BOUNCE_FRAMES),
                      (history_continues ? 1.f : 0.f),
                      static_cast<float>(scale)},
+        .view = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8], camera.view[9],
+                 camera.view[10], 0.f},
     };
     ComPtr<ID3D11DeviceContext1> native1;
     if (FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return;
     const talesofarise::dlss::ContextStateScope scope(native1.Get(), objects.private_state.Get());
     native->UpdateSubresource(objects.bounce_constants.Get(), 0, nullptr, &constants, 0, 0);
-    const std::array<ID3D11ShaderResourceView*, 4> views = {bounce.traced.srv.Get(), bridge.rt_positions.srv.Get(), bounce.resolved[previous].srv.Get(),
-                                                            bounce.resolved_positions[previous].srv.Get()};
+    const std::array<ID3D11ShaderResourceView*, 5> views = {bounce.traced.srv.Get(), bridge.rt_positions.srv.Get(), bounce.resolved[previous].srv.Get(),
+                                                            bounce.resolved_positions[previous].srv.Get(), gbuffer[0].Get()};
     const std::array<ID3D11UnorderedAccessView*, 2> outputs = {bounce.resolved[current].uav.Get(), bounce.resolved_positions[current].uav.Get()};
     native->CSSetShader(objects.bounce_resolve.Get(), nullptr, 0);
     native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
