@@ -1675,7 +1675,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::texture_lod_bias::SetWrappingTrilinear(lod_bias_trilinear_row != 0.f);
   // Ray-traced shadows replace the screen-space ones too (Graphics 1 of 2's DXR: in place of Bend's).
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
-  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
+  // Theirs once they shadow the sun: where the rays can not run, these stay.
+  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
   // Smoke Shadows without rays: off under the rays' sun shadows (their own Smoke Shadows, the map's too at Low).
   auto smoke_map_settings = smoke_map_sliders;

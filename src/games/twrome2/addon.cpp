@@ -2159,7 +2159,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   rt_settings.casters_out_of_view = rt_settings.sun_shadows;
   // Ray-traced sun shadows replace Bend's too (one shadow method, as Attila's): the sun draws' mask from the rays alone.
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
-  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
+  // Theirs once they shadow the sun: where the rays can not run, these stay.
+  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
   twattila::texture_lod_bias::SetWrappingTrilinear(lod_bias_trilinear_row != 0.f);
   rt_settings.shadows_only = rt_settings.shadows_only && rays_skip_cascades_row != 0.f;
