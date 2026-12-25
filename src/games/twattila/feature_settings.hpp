@@ -115,7 +115,14 @@ inline screen_space_shadows::Settings SssSettings(const SssSliders& sliders) {
 // NVIDIA's shares, rounded [NV: DLSS Programming Guide 310.9.16 3.2.1]: where the upscaler runs before the tone mapper,
 // NGX's own sizes of the modes are drawn instead (DLSS_MODE_SIZES). Ultra Quality where NGX has no size for it, and Custom:
 // player choices [OURS: kept, ATN 12-19, 12-20].
-constexpr std::array<float, 6> DLSS_MODE_SCALES = {1.f, 0.77f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
+constexpr std::array<float, 6> DLSS_MODE_SCALES = {
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_DLAA],
+    0.77f,
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_QUALITY],
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_BALANCED],
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_PERFORMANCE],
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_ULTRA_PERFORMANCE],
+};
 // The modes NGX is asked the sizes of, in DLSS_MODE_SCALES' order.
 constexpr std::array<dlaa_bridge::RenderSizesMode, DLSS_MODE_SCALES.size()> DLSS_MODE_SIZES = {
     dlaa_bridge::RENDER_SIZES_DLAA, dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY, dlaa_bridge::RENDER_SIZES_QUALITY,

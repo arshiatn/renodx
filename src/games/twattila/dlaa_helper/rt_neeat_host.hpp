@@ -62,8 +62,8 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 // RENDER_SIZES_*' order: DLAA, Quality, Balanced, Performance, Ultra Performance, Ultra Quality) [NV: SampleUI.cpp:54-83, its
 // presets for the same modes; its plain defaults, SampleUI.h:208-209 and :273, are Balanced's]. The counts are compiled in:
 // each pair here is a build of every shader that picks (rt_neeat.hlsli).
-// The row of a frame: ngx_mode.hpp ChooseNgxMode's for its size, also for a Custom scale (the nearest mode); DLAA's for a frame
-// at full size without DLSS and where NGX has given no sizes.
+// The row of a frame: ngx_mode.hpp ChooseNgxMode's for its size, also for a Custom scale (the nearest mode) and for FSR and
+// XeSS (the paths' filter; their torches are not picked here), by the same shares; DLAA's for a frame at full size without DLSS.
 // The filter takes light away: a sample brighter than NeeatFrame::firefly_threshold is cut down to it. How much hangs on the
 // middle grey (NeeatView), so on the scene and its exposure, not on the mode alone. test/tw_rt_neeat's town of 1,000 torches,
 // one frame of picks a trace, loses (DLAA / Quality / Balanced / Performance / Ultra Performance) 1.0 / 1.5 / 1.7 / 3.5 / 9.2 %
@@ -184,9 +184,8 @@ struct NeeatView {
   std::array<std::array<float, 4>, 4> view_projection;  // the camera's registers: clip = (dot(position, [0]), ...)
   bool reversed_depth;                                  // 1 at the near plane
   // The light that the picture shows as middle grey: 0.18 / the exposure the tone mapper multiplies the scene by [NV: RTXPT
-  // ToneMappingPasses.cpp:459 GetPreExposedGray]; Attila's: 0.18 x (white - black) of its two points (middle_grey.hpp; its
-  // tone mapper takes the black off first, which this grey leaves out). 0, not
-  // known yet: no filter in that frame.
+  // ToneMappingPasses.cpp:459 GetPreExposedGray]; Attila's: black + 0.18 x (white - black) of its two points (middle_grey.hpp).
+  // 0, not known yet: no filter in that frame.
   float middle_grey;
 };
 

@@ -269,10 +269,16 @@ struct ShaderSettings {
   float frame_gamma = 2.f;  // Settings::frame_gamma
   std::array<float, 4> smaa_subsample_indices = {};
   std::array<float, 4> dlaa_debug = {};  // the view, the input size, the colour's encoding for the upscaler
+  std::array<float, 4> reconstruction = {};  // x: the limit of Ray Reconstruction's picture (0: none)
 };
 // aa.hlsli g_dlaa_debug.x's frame without an upscaler's result, and .w's scene light.
 constexpr float DLAA_DEBUG_STRETCH = 5.f;
 constexpr float DLAA_FEED_SCENE_LIGHT = 2.f;
+// The brightest channel of the picture Ray Reconstruction gets, in the scene's middle greys: a guard against lone bright
+// pixels [NV: RTXPT 303b408 SampleUI.h:276 DLSSRRBrightnessClampK, its default; Sample.cpp:2277; Docs\intro\step-2.md:177].
+// At least 737 times the tone mapper's white. DLSS's guides ask for no limit (DLSS Programming Guide 310.9.16 3.1.2; DLSS-RR
+// Integration Guide 3.4.5).
+constexpr float RECONSTRUCTION_BRIGHTEST_GREYS = 4096.f;
 
 // aa_rr_guides' b0: which way each pixel looks (the guides of Attila, Pharaoh, Troy and Warhammer II read it; the others ignore it).
 struct GuidesCamera {
@@ -612,7 +618,7 @@ static std::atomic_bool exposure_wanted = false;
 // Runtime::color_before_asked and Ray Reconstruction runs, or FSR's masks: the frame's copy is made (OnFogDrawn,
 // OnDrawnBeforeTransparency).
 static std::atomic_bool color_before_wanted = false;
-// The tone mapper's points noted for the torches' firefly filter too (middle_grey.hpp): with Path-Traced Torch Light.
+// The tone mapper's points noted for the torches' firefly filter (Settings::torch_di) and Ray Reconstruction's limit too.
 static std::atomic_bool grey_wanted = false;
 // FSR runs and takes masks (Shared::fsr_inputs): the particles' cover is drawn and the masks are made (InstallFsrMasks).
 static std::atomic_bool masks_wanted = false;
@@ -2111,6 +2117,11 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       .dlaa_debug = {((scene_linear && runtime.settings.debug_view != 3u) ? 0.f : static_cast<float>(runtime.settings.debug_view)),
                      static_cast<float>(input_width), static_cast<float>(input_height),
                      (scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))},
+      // Read in the scene's light alone (aa_dlaa_prepare), as RTXPT's. Not for the DLSS that runs in a refused one's place.
+      // No grey known yet: none.
+      .reconstruction = {((reconstruct && !dlaa_bridge::bridge.rr_refused)
+                              ? RECONSTRUCTION_BRIGHTEST_GREYS * middle_grey::latest.load(std::memory_order_relaxed)
+                              : 0.f)},
   };
   UploadSettings(native, settings);
 
@@ -2649,7 +2660,8 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
     if (constexpr uint32_t NO_GREY_FRAMES = 60; runtime.no_grey_frames == NO_GREY_FRAMES && !std::exchange(runtime.logged_no_grey, true)) {
       D3D11_SHADER_RESOURCE_VIEW_DESC points_desc = {};
       if (points.texture) points.texture->GetDesc(&points_desc);
-      renodx::utils::log::i(std::format("[Total War] The scene's middle grey is not known (the tone mapper's points: {}): no firefly filter for the torches.",
+      renodx::utils::log::i(std::format("[Total War] The scene's middle grey is not known (the tone mapper's points: {}): no firefly filter for the torches, "
+                                        "no limit for Ray Reconstruction's picture.",
                                         (points.texture ? std::format("format {}", static_cast<uint32_t>(points_desc.Format)) : std::string("constants"))));
     }
   }
@@ -2729,7 +2741,7 @@ inline ComPtr<ID3D11Texture2D> MainViewTexture(ID3D11View* view, D3D11_TEXTURE2D
   return main ? texture : nullptr;
 }
 
-// Whether the tone mapper's points are noted: for the upscaler's exposure, the torches' filter or FSR's masks.
+// Whether the tone mapper's points are noted: for the upscaler's exposure, the middle grey or FSR's masks.
 inline bool PointsWanted() {
   return exposure_wanted.load(std::memory_order_relaxed) || grey_wanted.load(std::memory_order_relaxed)
          || masks_wanted.load(std::memory_order_relaxed);
@@ -3372,8 +3384,10 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   internal::color_before_wanted.store(color_before, std::memory_order_relaxed);
   runtime.objects.color_before.source.Reset();
   if (!color_before) runtime.objects.color_before = {};
-  // middle_grey.hpp reads the points' xy (Attila's order); Rome II's are y and w: read those before a host like it sets torch_di.
-  const bool wants_grey = before_tone_map && !internal::scene_readers.exposure_shader.empty() && settings.torch_di;
+  // middle_grey.hpp reads the points' xy (Attila's order); Rome II's are y and w: read those before a host like it sets torch_di or runs
+  // Ray Reconstruction before its tone mapper.
+  const bool wants_grey = before_tone_map && !internal::scene_readers.exposure_shader.empty()
+                          && (settings.torch_di || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));
   if (internal::grey_wanted.exchange(wants_grey, std::memory_order_relaxed) && !wants_grey) {
     middle_grey::latest.store(0.f, std::memory_order_relaxed);
     runtime.grey_readback = {};

@@ -751,7 +751,9 @@ int main(int argc, char** argv) {
     // main camera's eye and axes against the last evaluated frame's. The axes here are the inverse view's rows, the turn 30
     // degrees about (1, 1, 1); CONTROL: the view read the other way round (the world's axes in the camera) gives another turn.
     // The limit is 25 m in a battle, one unit on the campaign map (its far plane 100): 10 units there are a cut, 0.3 none;
-    // CONTROL: 10 m in a battle are none.
+    // CONTROL: 10 m in a battle are none. The upscaler at the tone mapper's draw here and in 11 (behind the place before it,
+    // the default, that draw runs none: test/tw_romer_before_tm).
+    const float kept_place = std::exchange(dlaa::sliders.before_tone_map, 0.f);
     {
       dlaa::sliders.method = 5.f;
       const double cosine = std::cos(30. * std::numbers::pi / 180.);
@@ -866,6 +868,7 @@ int main(int argc, char** argv) {
       CHECK((frame({0xC7EF6B8F, 0x0CB3A17D}, true) == std::pair{scene_view, true}));
       CHECK((frame({}, false) == std::pair{ComPtr<ID3D11ShaderResourceView>(), false}));  // CONTROL
       CHECK(state.depth_size == (std::array<UINT, 2>{DISPLAY_WIDTH, DISPLAY_HEIGHT}));
+      dlaa::sliders.before_tone_map = kept_place;
     }
 
     // 12. JitterViewport.
