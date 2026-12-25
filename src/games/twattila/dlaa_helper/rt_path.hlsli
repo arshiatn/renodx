@@ -3543,9 +3543,11 @@ void ProbeTexel(uint2 id) {
   }
 #if defined(PATH_FIREFLY)
   path_place = NO_PATH;
-  path_start = NO_PATH.cone;
-#elif defined(PATH_CONE)
+#endif
+#if defined(RT_HIT_MATERIALS)
   path_start = CameraCone();
+#elif defined(PATH_FIREFLY)
+  path_start = NO_PATH.cone;
 #endif
   const uint kind = probe_mode & 0xFFu;
   // At most 94 rays: their path ids (33 + ray) x 32 stay inside Random's 4096 indices a kind.
