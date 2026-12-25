@@ -49,7 +49,8 @@ namespace twattila::dlaa_bridge {
 // v78 (R-2930): the store's light without its shadows and the torches each set was lit by, at the block's end (rt_volume_all).
 // v79 (no bytes): a smoke capture's corners can hold the particles' pictures (RT_SMOKE_CARDS). An older helper would read them as
 // discs: refused.
-constexpr uint32_t VERSION = 79;
+// v80 (R-2991): the sun's share in the smoke's store of light, or in one of its own, at the block's end (rt_volume_sun_frame).
+constexpr uint32_t VERSION = 80;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
@@ -173,6 +174,10 @@ constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
 constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
 constexpr uint32_t RT_VOLUME_VERSION = 75;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_SMOKE_TORCHES_VERSION = 78;  // its own landing's number; a later one moves VERSION alone
+// The sun's share at the store's points (v80, a trace request's): beside the torches' light, or alone in arrays of two channels
+// (R16G16_FLOAT). The helper answers in rt_volume_sun_frame, never in rt_volume_frame: an older helper leaves no share there.
+constexpr uint32_t RT_DI_LIGHT_VOLUME_SUN = 32768;
+constexpr uint32_t RT_VOLUME_SUN_VERSION = 80;  // its own landing's number; a later one moves VERSION alone
 // Shared::rt_volume_torches, the torches a set of the store was lit by, for the smoke's own sum at its own place: four words a
 // texel. Row 0: texel 0 the frame, the entries, the torches, 1 for a whole table; texel 1 the eye (x, y, z as float bits), 0; texel 2
 // the ground grid's corner (x, z as float bits), 0, 0. Then, each from a row of its own, the grid's starts (dlaa_helper/
@@ -1240,13 +1245,14 @@ struct Shared {
   float rt_capture_cutoffs[RT_CAPTURES] = {};
   float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};
   // v75, torch light for smoke (RT_DI_LIGHT_VOLUME_SMOKE; dlaa_helper/rt_smoke_light.hlsl). The addon's: the two sets, texture arrays
-  // of VolumeCells' cells and slices: the light (RGBA16F: rgb the torches' as a white wall facing them shows it, a the sun's
-  // share), its age in frames (R8_UNORM, a share of 128); 0: none. And the step asked (RT_VOLUME_*).
+  // of VolumeCells' cells and slices: the light (RGBA16F: rgb the torches' as a white wall facing them shows it, a the average of the
+  // sun's samples, each 0 or 1; or R16G16_FLOAT, a store of the sun alone: x that average, y the share of frames with a sample), its age
+  // in frames (R8_UNORM, a share of 128); 0: none. And the step asked (RT_VOLUME_*).
   uint64_t rt_volume_light[2] = {};
   uint64_t rt_volume_age[2] = {};
   uint32_t rt_volume_quality = 0;
   // The helper's: what Auto is on this graphics card (RT_VOLUME_LOW to _ULTRA; 0: not known yet), and the last frame it wrote a set
-  // in (0: none).
+  // with the torches in it (0: none).
   uint32_t rt_volume_auto = 0;
   uint32_t rt_volume_frame = 0;
   uint32_t rt_volume_fill = 0;
@@ -1269,9 +1275,13 @@ struct Shared {
   uint32_t rt_capture_surfaces[RT_CAPTURES] = {};
   uint32_t rt_capture_values[RT_CAPTURES] = {};
   // v78. The addon's, beside rt_volume_light's two sets: the brightness of the torches at the same points without their shadows, averaged
-  // alike (R16_FLOAT, the light's size), and the torches (R32G32B32A32_UINT, RT_SMOKE_TABLE_WIDTH x RT_SMOKE_TABLE_HEIGHT); 0: none.
+  // alike (R16G16_FLOAT, the light's size; y the share of frames with a sample of the sun), and the torches (R32G32B32A32_UINT,
+  // RT_SMOKE_TABLE_WIDTH x RT_SMOKE_TABLE_HEIGHT); 0: none, as in a store of the sun alone.
   uint64_t rt_volume_all[2] = {};
   uint64_t rt_volume_torches[2] = {};
+  // v80. The helper's: the last frame it wrote a set with the sun's share in it (0: none).
+  uint32_t rt_volume_sun_frame = 0;
+  uint32_t rt_volume_sun_fill = 0;
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1284,7 +1294,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 78) return sizeof(Shared);
+  if (version >= 80) return sizeof(Shared);
+  if (version >= 78) return offsetof(Shared, rt_volume_sun_frame);  // v79: no bytes
   if (version >= 77) return offsetof(Shared, rt_volume_all);
   if (version >= 76) return offsetof(Shared, rt_vertex_values);
   if (version >= 75) return offsetof(Shared, specular_f0);
@@ -1373,7 +1384,9 @@ static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t
               "v77 starts right after v76's block in both builds");
 static_assert(SharedBytes(77) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
               "v78 starts right after v77's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_volume_torches) + sizeof(Shared::rt_volume_torches),
+static_assert(SharedBytes(79) == offsetof(Shared, rt_volume_torches) + sizeof(Shared::rt_volume_torches),
+              "v80 starts right after v78's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_volume_sun_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

@@ -10,11 +10,11 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIGHT_HLSLI_
 
-// The two sets as read: rgb the torches' light on a white wall that faces them, a the sun's share; the cells' age as a share of
-// SMOKE_HISTORY_FRAMES [NV: RTX Remix volume_integrator.slangh:122].
+// The two sets as read: rgb the torches' light on a white wall that faces them, a the sun's share times its samples (a store of the sun alone, two
+// channels: x that, y its samples); the cells' age as a share of SMOKE_HISTORY_FRAMES [NV: RTX Remix volume_integrator.slangh:122].
 Texture2DArray<float4> smoke_light_read[2] : register(t0, space4);
 Texture2DArray<float> smoke_age_read[2] : register(t2, space4);
-Texture2DArray<float> smoke_all_read[2] : register(t6, space4);  // the torches' brightness without their shadows
+Texture2DArray<float2> smoke_all_read[2] : register(t6, space4);  // the torches' brightness without their shadows; the sun's samples
 SamplerState smoke_light_linear : register(s1);  // linear, clamp
 
 static const uint SMOKE_HISTORY_FRAMES = 128u;  // [NV: RTX Remix rtx_global_volumetrics.h maxAccumulationFrames]
@@ -44,10 +44,10 @@ float SmokeAgeOf(uint set, float3 uvz, float slices) {
                                             smoke_age_read[set].SampleLevel(smoke_light_linear, float3(uvz.xy, min(lower + 1.f, slices - 1.f)), 0.f), slice - lower);
 }
 
-// Set `set`'s light and its brightness without shadows at `at` (cells; a cell's middle is .5), sharp in all three directions: a smooth read once a
+// Set `set`'s four averages and the two beside them (`samples`: smoke_all_read's) at `at` (cells; a cell's middle is .5), sharp in all three directions: a smooth read once a
 // frame spreads the memory through the walls while the camera turns. A cubic with central slopes, one direction after the other [Fedkiw, Stam,
 // Jensen 2001, "Visual Simulation of Smoke", appendix B], across by nine smooth reads for the 16 cells [NV: Donut taa_cs.hlsl:87-120].
-float3 SmokeKept(uint set, float3 at, float3 cells, out float whole) {
+float4 SmokeKept(uint set, float3 at, float3 cells, out float2 samples) {
   const float3 middle = floor(at - 0.5f) + 0.5f;
   const float3 f = saturate(at - middle);
   const float3 w0 = f * f - 0.5f * (f * f * f + f);
@@ -58,16 +58,16 @@ float3 SmokeKept(uint set, float3 at, float3 cells, out float whole) {
   const float2 places[3] = {(middle.xy - 1.f) / cells.xy, (middle.xy + w2.xy / w12) / cells.xy, (middle.xy + 2.f) / cells.xy};
   const float2 shares[3] = {w0.xy, w12, w3.xy};
   const float slices[4] = {w0.z, w1.z, w2.z, w3.z};
-  float3 light = 0.f;
-  whole = 0.f;
+  float4 light = 0.f;
+  samples = 0.f;
   [unroll] for (uint z = 0u; z < 4u; ++z) {
     const float slice = clamp(middle.z - 1.5f + (float)z, 0.f, cells.z - 1.f);
     [unroll] for (uint y = 0u; y < 3u; ++y) {
       [unroll] for (uint x = 0u; x < 3u; ++x) {
         const float3 place = float3(places[x].x, places[y].y, slice);
         const float share = shares[x].x * shares[y].y * slices[z];
-        light += share * smoke_light_read[set].SampleLevel(smoke_light_linear, place, 0.f).rgb;
-        whole += share * smoke_all_read[set].SampleLevel(smoke_light_linear, place, 0.f);
+        light += share * smoke_light_read[set].SampleLevel(smoke_light_linear, place, 0.f);
+        samples += share * smoke_all_read[set].SampleLevel(smoke_light_linear, place, 0.f);
       }
     }
   }
@@ -75,14 +75,19 @@ float3 SmokeKept(uint set, float3 at, float3 cells, out float whole) {
   // alone, a sharp read gains light every time.
   float4 least = 1e30f;
   float4 most = -1e30f;
+  float2 fewest_samples = 1e30f;
+  float2 most_samples = -1e30f;
   [unroll] for (uint corner = 0u; corner < 8u; ++corner) {
     const uint3 cell = (uint3)clamp(int3(middle - 0.5f) + int3(corner & 1u, (corner >> 1u) & 1u, corner >> 2u), 0, int3(cells) - 1);
-    const float4 value = float4(smoke_light_read[set][cell].rgb, smoke_all_read[set][cell]);
+    const float4 value = smoke_light_read[set][cell];
+    const float2 value_samples = smoke_all_read[set][cell];
     least = min(least, value);
     most = max(most, value);
+    fewest_samples = min(fewest_samples, value_samples);
+    most_samples = max(most_samples, value_samples);
   }
-  whole = clamp(whole, least.w, most.w);
-  return clamp(light, least.rgb, most.rgb);
+  samples = clamp(samples, fewest_samples, most_samples);
+  return clamp(light, least, most);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIGHT_HLSLI_

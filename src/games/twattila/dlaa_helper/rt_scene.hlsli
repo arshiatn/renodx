@@ -515,6 +515,7 @@ static const uint LEAVES = 0x04u;
 // profile, a 4K harness field of 3721 patches: reflections 11 ms). [OURS OP-267, until one ray meets everything as in RTXPT.]
 static const uint NO_GRASS = 0xC7u;
 static const uint NO_GRASS_SMOKE = 0xC5u;
+static const float AIR_SUN_RANGE = 1000.f;  // metres toward the sun from a point in the air (the fog's, the smoke's)
 static const uint GRASS = 0x18u;
 static const uint GRASS_STILL = 0x28u;
 // A static solid cut-out's instances (rt_d3d12.hpp CUT_OUT_INSTANCE: a rigid mesh the game alpha-tests): every ray that

@@ -417,6 +417,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   shade that light, as in NVIDIA's RTX Remix. Until now only the 32 brightest did, through walls too (still so at Simple). Each
   puff now takes the light of the torches around it, and a torch that goes out is out in the smoke at once. Low to Ultra: how
   finely; Auto picks by graphics card. Ultra needs up to 1 GB of graphics memory. With real torches on, smoke stays at Simple.
+- Fixed (64-bit): with **Ray-Traced Shadows**, smoke and dust now have the sun's shadow of the place where they are. Before, each puff
+  took that of the wall or ground behind it: smoke in the sun before a shaded wall was dark, smoke in a wall's shadow bright.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)
 

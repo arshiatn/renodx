@@ -42,6 +42,7 @@
 //    grows by 6 %, cut at 0 alone by 16 %). In all of it no cell is brighter than the box was.
 // The bound has no walk by shares (it hangs on the neighbours), so parts 3, 6 and 10b judge a turn on a copy of the pass whose sharp read
 // is not cut at all; the pass as shipped is judged by part 14 and against the light at the very place (10, 10b, 11).
+// 15. the sun's share (Sun, a run of its own: the sixth argument "sun").
 // All of 1 to 12 at High; 13. parts 10, 10b and 11 at Medium and at Ultra too, 10b at most 50 % and 15 % for a standing camera.
 // The bars of the walks know no count of slices: the processor's sum goes over the store's own cells (VolumeCells).
 // The rays to the nearest hit light the cells as the rays to any hit did: the same bits.
@@ -61,6 +62,7 @@
 #include <cstdio>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -190,6 +192,11 @@ struct Torch {
   bool linear = false;
 };
 
+struct Triangle {
+  std::array<Vector, 3> corners;
+  bool ground = false;
+};
+
 struct Town {
   std::vector<Torch> torches;
   double wall = 0.;     // the plane x = wall
@@ -201,6 +208,52 @@ struct Town {
   Camera CameraAt(double before, double turn = TURN) const { return {{eye[0] + (before * back[0]), eye[1] + (before * back[1]), eye[2] + (before * back[2])}, 0.12 - (before * turn), pitch}; }
   std::vector<Vector> puffs;
   std::vector<Vector> shaded;  // part 10b's
+  // Part 15's: the way to the sun, its disk's radius (tan), all that stands in its way (none: no such part) and the ground's height at a z.
+  Vector sun = {};
+  double softness = 0.;
+  std::vector<Triangle> solids;
+  std::function<double(double)> height_at;
+
+  // How many `way`s ahead of `from` the nearest triangle is [Moeller and Trumbore 1997]; 1e30: none.
+  double Meets(const Vector& from, const Vector& way) const {
+    const auto cross = [](const Vector& a, const Vector& b) { return Vector{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])}; };
+    const auto less = [](const Vector& a, const Vector& b) { return Vector{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
+    double nearest = 1e30;
+    for (const Triangle& triangle : solids) {
+      const Vector one = less(triangle.corners[1], triangle.corners[0]);
+      const Vector two = less(triangle.corners[2], triangle.corners[0]);
+      const Vector across = cross(way, two);
+      const double turn = Dot(one, across);
+      if (std::abs(turn) < 1e-12) continue;
+      const Vector off = less(from, triangle.corners[0]);
+      const double u = Dot(off, across) / turn;
+      if (u < 0. || u > 1.) continue;
+      const Vector down = cross(off, one);
+      const double v = Dot(way, down) / turn;
+      if (v < 0. || u + v > 1.) continue;
+      const double along = Dot(two, down) / turn;
+      if (along > 1e-9) nearest = std::min(nearest, along);
+    }
+    return nearest;
+  }
+  // 1 in the sun, 0 in shadow (three times, so that its brightness is itself); w 1 for a sample, 0 under the ground.
+  std::array<double, 4> Sunlit(const Vector& at) const {
+    if (at[1] < height_at(at[2])) return {};
+    Vector way = sun;
+    if (softness > 0.) {
+      // A point of the disk by the place's own bits.
+      std::mt19937_64 random(std::bit_cast<uint64_t>(at[0]) ^ (std::bit_cast<uint64_t>(at[1]) << 1u) ^ (std::bit_cast<uint64_t>(at[2]) << 2u));
+      const auto even = [&] { return static_cast<double>(random() >> 11u) * 0x1p-53; };
+      const double radius = softness * std::sqrt(even());
+      const double angle = 6.283185307179586 * even();
+      // The sun stands in the plane x-y or y-z here: the axis across it, and the one square to both.
+      const Vector side = (sun[2] == 0.) ? Vector{0., 0., 1.} : Vector{1., 0., 0.};
+      const Vector up = {(side[1] * sun[2]) - (side[2] * sun[1]), (side[2] * sun[0]) - (side[0] * sun[2]), (side[0] * sun[1]) - (side[1] * sun[0])};
+      for (size_t axis = 0; axis < 3; ++axis) way[axis] += radius * ((side[axis] * std::cos(angle)) + (up[axis] * std::sin(angle)));
+    }
+    const double lit = (Meets(at, way) < 1e30) ? 0. : 1.;
+    return {lit, lit, lit, 1.};
+  }
 
   // One torch's light at a place, with `shadowed` dark where the wall stands between.
   double Arriving(const Torch& torch, const Vector& at, bool shadowed) const {
@@ -414,8 +467,9 @@ struct Views {
   }
 };
 
-// The light of all torches at `at`, w without their shadows (its brightness).
+// The light of all torches at `at`, w without their shadows (its brightness); in part 15's towns the sun's share and its samples.
 std::array<double, 4> LitBy(const Town& town, const Vector& at, double limit) {
+  if (!town.solids.empty()) return town.Sunlit(at);
   std::array<double, 4> light = {};
   for (const Torch& torch : town.torches) {
     const double share = town.Arriving(torch, at, false);
@@ -739,6 +793,7 @@ struct Asked {
   bool last_camera = true;           // false: last frame's rows are this frame's (a fault)
   uint32_t frames = WARM_FRAMES;     // before the first read
   uint32_t batches = 0;
+  uint32_t pass_bits = 4;              // rt_smoke_light.hlsl SMOKE_PASS_*: the torches alone
   uint32_t first_frame = FIRST_FRAME;  // other random numbers
   uint32_t reader_slices = 0;          // a second reader that is told this count of slices
   bool ages = false;                                  // read the ages too
@@ -746,6 +801,7 @@ struct Asked {
   bool lit = false;                                   // the store begins dark, at full age, with LIT's cells lit, by the camera of a frame before
   uint32_t reset_step = UINT32_MAX;  // the frame with RT_DI_RESET, as rt_d3d12.hpp takes it: the other set is not last frame's
   float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
+  bool sun_there = true;                // part 15's
 };
 
 struct Got {
@@ -753,6 +809,7 @@ struct Got {
   std::vector<std::vector<Vector>> faulty;
   std::vector<std::vector<Vector>> shares;  // each batch's sums over its frames at the shaded puffs: what arrives, the whole, the reader's most off
   std::array<uint32_t, 3> bytes = {};       // the light's two, the light's without shadows
+  uint32_t sun_bytes = 0;                   // the sun's share and its samples
   double age = 0.;  // the last frame's mean over the cells, as stored
 };
 
@@ -762,15 +819,16 @@ struct Look {
   bool whole_table = true;   // its header's word
   bool store = true;         // false: none this frame
   std::string entry = "Smoke";
+  bool other_set = false;  // the one the last run did not write last (a fault)
 };
 
 class Store {
  public:
-  // `format`: the light's; with 32-bit floats the pass stores its average as it is. `age_format`: its age's.
+  // `format`: the light's; with 32-bit floats the pass stores its average as it is; of two channels: the sun's alone. `age_format`: its age's.
   Store(gpu::Device* device, const Town& town, const Paths& paths, DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT age_format = DXGI_FORMAT_R8_UNORM,
         uint32_t quality = bridge::RT_VOLUME_HIGH)
       : gpu_(device), town_(town), paths_(paths), format_(format), age_format_(age_format), cells_(bridge::VolumeCells(quality, WIDTH, HEIGHT)), camera_(town.CameraAt(0.)) {
-    all_format_ = (format_ == DXGI_FORMAT_R16G16B16A16_FLOAT) ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R32_FLOAT;
+    all_format_ = (format_ == DXGI_FORMAT_R32G32B32A32_FLOAT) ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT;
     const auto slices = static_cast<uint16_t>(cells_[2]);
     for (int set = 0; set < 2; ++set) {
       light_[set] = gpu_->Texture(cells_[0], cells_[1], format_, slices);
@@ -784,7 +842,7 @@ class Store {
     entries_ = gpu_->Buffer(uint64_t{ENTRY_ROOM} * 4);
     puffs_ = Places(town_.puffs);
     if (!town_.shaded.empty()) shaded_ = Places(town_.shaded);
-    const std::array<uint32_t, 4> record = {0, 0, town_.ground ? RECORD_GROUND << 16u : 0u, 0};
+    const std::array<uint32_t, 8> record = {0, 0, town_.ground ? RECORD_GROUND << 16u : 0u, 0};  // the second: what stands on it
     records_ = gpu_->Upload(record.data(), sizeof(record));
     MakeSurface();
     SetTorches(camera_, SIZE_MAX);
@@ -796,8 +854,12 @@ class Store {
 
   Got Run(const Asked& asked) {
     std::vector<std::string> flags = {"-D", "PATH_REGIR", "-I", paths_.rtxdi};
-    if (format_ != DXGI_FORMAT_R16G16B16A16_FLOAT) flags.insert(flags.end(), {"-D", "CONTROL_F16_STORE_RAW"});
+    if (format_ == DXGI_FORMAT_R32G32B32A32_FLOAT) flags.insert(flags.end(), {"-D", "CONTROL_F16_STORE_RAW"});
     gpu::Pass pass = gpu_->Compile(asked.pass_file.empty() ? paths_.Source("dlaa_helper\\rt_smoke_light.hlsl") : asked.pass_file, "main", flags);
+    const bool sun_alone = (asked.pass_bits & 16u) != 0u;
+    ID3D12Resource* const all_0 = sun_alone ? nullptr : all_[0].Get();
+    ID3D12Resource* const all_1 = sun_alone ? nullptr : all_[1].Get();
+    state_ = (((asked.pass_bits & 4u) != 0u) ? 2u : 0u) | (((asked.pass_bits & 8u) != 0u) ? 4u : 0u) | (sun_alone ? 8u : 0u);
     gpu_->Bind(&pass, {{"smoke_light[0]", {light_[0].Get(), format_}},
                        {"smoke_light[1]", {light_[1].Get(), format_}},
                        {"smoke_age[0]", {age_[0].Get(), age_format_}},
@@ -806,11 +868,11 @@ class Store {
                        {"smoke_light_read[1]", {light_[1].Get(), format_}},
                        {"smoke_age_read[0]", {age_[0].Get(), age_format_}},
                        {"smoke_age_read[1]", {age_[1].Get(), age_format_}},
-                       {"smoke_all[0]", {all_[0].Get(), all_format_}},
-                       {"smoke_all[1]", {all_[1].Get(), all_format_}},
-                       {"smoke_all_read[0]", {all_[0].Get(), all_format_}},
-                       {"smoke_all_read[1]", {all_[1].Get(), all_format_}},
-                       {"records", {records_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, 1}},
+                       {"smoke_all[0]", {all_0, all_format_}},
+                       {"smoke_all[1]", {all_1, all_format_}},
+                       {"smoke_all_read[0]", {all_0, all_format_}},
+                       {"smoke_all_read[1]", {all_1, all_format_}},
+                       {"records", {records_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, 2}},
                        {"torch_grid_starts", {starts_.Get(), DXGI_FORMAT_R32_UINT, STARTS}},
                        {"torch_grid_torches", {entries_.Get(), DXGI_FORMAT_R32_UINT, ENTRY_ROOM}},
                        {"lights_all", {list_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(LISTED_ROOM * 2), sizeof(bridge::RtLight)}},
@@ -819,12 +881,13 @@ class Store {
     Reader real = MakeReader("Puffs", {});
     Reader bytes = MakeReader("Bytes", {});
     Reader ages = asked.ages ? MakeReader("Ages", {}) : Reader{};
-    Reader shares = asked.shares ? MakeReader("Shares", {}, true, shaded_.Get()) : Reader{};
+    Reader shares = asked.shares ? MakeReader(((asked.pass_bits & 8u) != 0u) ? "SunShares" : "Shares", {}, true, shaded_.Get()) : Reader{};
     const bool second_reader = asked.reader_slices != 0;
     Reader faulty = second_reader ? MakeReader("Puffs", {}) : Reader{};
     faulty.slices = asked.reader_slices;
 
     std::vector<std::array<float, 4>> sun(16);
+    if (asked.sun_there) sun[0] = {static_cast<float>(town_.sun[0]), static_cast<float>(town_.sun[1]), static_cast<float>(town_.sun[2]), town_.solids.empty() ? 0.f : 1.f};
     sun[2] = {1.f, 1.f, 1.f, asked.diffuse_scale};
     gpu_->WriteTexture(sun_.Get(), sun.data(), 16);
     gpu_->Execute();
@@ -853,10 +916,11 @@ class Store {
       camera_ = camera;
       frame_ = frame;
       gpu::Device::Set(&pass, "Settings", "frame", frame);
+      gpu::Device::Set(&pass, "Settings", "sun_cone", static_cast<float>(town_.softness));
       gpu::Device::Set(&pass, "Paths", "view_projection", rows);
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_cells", cells_);
       gpu::Device::Set(&pass, "SmokeLightPass", "torch_grid_eye", grid_eye_);
-      gpu::Device::Set(&pass, "SmokeLightPass", "smoke_pass", set | (((step != 0 || asked.lit) && step != asked.reset_step) ? 2u : 0u));
+      gpu::Device::Set(&pass, "SmokeLightPass", "smoke_pass", set | asked.pass_bits | (((step != 0 || asked.lit) && step != asked.reset_step) ? 2u : 0u));
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_near", near_plane);
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_range", static_cast<float>(bridge::RT_VOLUME_RANGE));
       gpu::Device::Set(&pass, "SmokeLightLast", "smoke_last_rows", last_three);
@@ -888,8 +952,9 @@ class Store {
         SetView(&bytes.pass[set], frame, world, near_plane, cells_[2]);
         gpu_->Dispatch(&bytes.pass[set], (cells_[0] + 7) / 8, (cells_[1] + 7) / 8, cells_[2]);
         gpu_->Execute();
-        const auto sums = gpu_->Read<uint32_t>(bytes.results.Get(), 3);
+        const auto sums = gpu_->Read<uint32_t>(bytes.results.Get(), 4);
         got.bytes = {sums[0], sums[1], sums[2]};
+        got.sun_bytes = sums[3];
         if (asked.ages) {
           SetView(&ages.pass[set], frame, world, near_plane, cells_[2]);
           gpu_->Dispatch(&ages.pass[set], (cells_[0] + 7) / 8, (cells_[1] + 7) / 8, cells_[2]);
@@ -909,7 +974,7 @@ class Store {
     if (!look.reader_fault.empty()) flags = {"-D", "READER_FILE=\"" + look.reader_fault + "\""};
     const gpu::ComPtr<ID3D12Resource> at = Places(places);
     Reader reader = MakeReader(look.entry, flags, look.store, at.Get(), places.size());
-    const uint32_t set = frame_ & 1u;
+    const uint32_t set = (frame_ & 1u) ^ (look.other_set ? 1u : 0u);
     const Rows world = camera_.Registers({});
     SetView(&reader.pass[set], frame_, world, bridge::VolumeNear(world.data()), cells_[2]);
     if (!look.store) gpu::Device::Set(&reader.pass[set], "rt_fog_view", "rt_fog_state", std::array<uint32_t, 4>{0, 0, 0, frame_});
@@ -981,6 +1046,7 @@ class Store {
   // The torches b9 lists: puff for puff the brightest one not listed yet.
   std::vector<size_t> ListedTorches() const {
     std::vector<size_t> listed;
+    if (town_.puffs.empty()) return listed;
     for (size_t puff = 0; listed.size() < std::min<size_t>(32, town_.torches.size()); puff = (puff + 1) % town_.puffs.size()) {
       size_t brightest = SIZE_MAX;
       double most = -1.;
@@ -1010,7 +1076,7 @@ class Store {
                           {"stored_ages", {age_[set].Get(), age_format_}}};
       if (store) {
         views["t_rt_volume_light"] = {light_[set].Get(), format_};
-        views["t_rt_volume_all"] = {all_[set].Get(), all_format_};
+        if ((state_ & 8u) == 0u) views["t_rt_volume_all"] = {all_[set].Get(), all_format_};
         views["t_rt_smoke_torches"] = {table_.Get(), DXGI_FORMAT_R32G32B32A32_UINT};
       }
       gpu_->Bind(&reader.pass[set], views);
@@ -1040,7 +1106,7 @@ class Store {
     std::copy_n(world.begin(), 8, three.begin());
     std::copy_n(world.begin() + 12, 4, three.begin() + 8);
     gpu::Device::Set(pass, "rt_local_lights", "rt_light_count", std::array<uint32_t, 4>{0, std::bit_cast<uint32_t>(GLOW), 0, 0});
-    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_state", std::array<uint32_t, 4>{2, 0, 0, frame});
+    gpu::Device::Set(pass, "rt_fog_view", "rt_fog_state", std::array<uint32_t, 4>{state_, 0, 0, frame});
     gpu::Device::Set(pass, "rt_fog_view", "rt_fog_grid", std::array<float, 4>{near_plane, static_cast<float>(bridge::RT_VOLUME_RANGE), static_cast<float>(slices), 1.f / static_cast<float>(slices)});
     gpu::Device::Set(pass, "rt_fog_view", "rt_fog_rows", three);
     gpu::Device::Set(pass, "rt_fog_view", "rt_fog_cells", std::array<uint32_t, 4>{cells_[0], cells_[1], slices, 0});
@@ -1122,10 +1188,23 @@ class Store {
     if (town_.ground) {
       vertices = {{{-FAR_AWAY, y, -FAR_AWAY}, {FAR_AWAY, y, -FAR_AWAY}, {FAR_AWAY, y, FAR_AWAY}, {-FAR_AWAY, y, -FAR_AWAY}, {FAR_AWAY, y, FAR_AWAY}, {-FAR_AWAY, y, FAR_AWAY}}};
     }
-    const gpu::ComPtr<ID3D12Resource> vertex_buffer = gpu_->Upload(vertices.data(), sizeof(vertices));
-    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-                                                     .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-                                                     .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = 6, .VertexBuffer = {.StartAddress = vertex_buffer->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
+    // The ground or the wall, and in part 15 what stands on the ground: a record each. Part 15's camera only turns.
+    std::array<std::vector<std::array<float, 3>>, 2> parts;
+    if (town_.solids.empty()) parts[0].assign(vertices.begin(), vertices.end());
+    for (const Triangle& triangle : town_.solids) {
+      for (const Vector& corner : triangle.corners) {
+        parts[triangle.ground ? 0 : 1].push_back({static_cast<float>(corner[0] - town_.eye[0]), static_cast<float>(corner[1] - town_.eye[1]), static_cast<float>(corner[2] - town_.eye[2])});
+      }
+    }
+    std::vector<gpu::ComPtr<ID3D12Resource>> vertex_buffers;
+    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries;
+    for (const auto& part : parts) {
+      if (part.empty()) continue;
+      vertex_buffers.push_back(gpu_->Upload(part.data(), part.size() * sizeof(part[0])));
+      geometries.push_back({.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                            .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+                            .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = static_cast<UINT>(part.size()), .VertexBuffer = {.StartAddress = vertex_buffers.back()->GetGPUVirtualAddress(), .StrideInBytes = 12}}});
+    }
     const auto build = [&](const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs) {
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
       gpu_->device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &sizes);
@@ -1142,7 +1221,7 @@ class Store {
     };
     D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = 0x01};
     instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
-    instance.AccelerationStructure = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry});
+    instance.AccelerationStructure = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = static_cast<UINT>(geometries.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = geometries.data()});
     const gpu::ComPtr<ID3D12Resource> instances = gpu_->Upload(&instance, sizeof(instance));
     scene_ = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = instances->GetGPUVirtualAddress()});
   }
@@ -1152,7 +1231,7 @@ class Store {
   const Paths& paths_;
   DXGI_FORMAT format_;
   DXGI_FORMAT age_format_;
-  DXGI_FORMAT all_format_ = DXGI_FORMAT_R16_FLOAT;
+  DXGI_FORMAT all_format_ = DXGI_FORMAT_R16G16_FLOAT;
   Cells cells_ = {};
   std::array<gpu::ComPtr<ID3D12Resource>, 2> light_;
   std::array<gpu::ComPtr<ID3D12Resource>, 2> age_;
@@ -1173,6 +1252,7 @@ class Store {
   std::array<float, 2> grid_eye_ = {};
   Camera camera_;
   uint32_t frame_ = 0;
+  uint32_t state_ = 2;  // rt_fog_state's x for what it asked
   std::vector<gpu::ComPtr<ID3D12Resource>> wall_;
   D3D12_GPU_VIRTUAL_ADDRESS scene_ = 0;
   double near_ = 0.;  // the most VolumeNear was off
@@ -1226,8 +1306,9 @@ Judged Judge(const std::vector<std::vector<Vector>>& batches, const std::vector<
   return judged;
 }
 
-// The shaded puffs' share, sum over sum, against the processor's walk: off by so much of all light; the bars are Judged's.
-Judged JudgeShares(const std::vector<std::vector<Vector>>& batches, const Mixed& expected) {
+// The shaded puffs' share, sum over sum, against the processor's walk: off by so much of all light; the bars are Judged's. `rounded`: how much less
+// it may be where the walk is over .9 (part 15's half floats).
+Judged JudgeShares(const std::vector<std::vector<Vector>>& batches, const Mixed& expected, double rounded = 0.) {
   Judged judged;
   std::vector<double> all;
   const double count = static_cast<double>(batches.size());
@@ -1242,8 +1323,9 @@ Judged JudgeShares(const std::vector<std::vector<Vector>>& batches, const Mixed&
     double squares = 0.;
     for (const auto& batch : batches) squares += (batch[puff][0] - (share * batch[puff][1])) * (batch[puff][0] - (share * batch[puff][1]));
     const double error = std::sqrt(squares / (count * (count - 1.))) / (whole / count);
-    const double off = share - (expected.Arrives(puff) / expected.whole[puff]);
-    if (!(std::abs(off) <= (3. * error) + 0.01)) {
+    const double walked = expected.Arrives(puff) / expected.whole[puff];
+    const double off = share - walked;
+    if (!(std::abs(off) <= (3. * error) + 0.01 + ((off < 0. && walked > 0.9) ? rounded : 0.))) {
       ++judged.outside;
       judged.lines.push_back(std::format("puff {}: share {:.3f}, {:+.2f} % of all light off (standard error {:.2f} %)", puff, share, off * 100., error * 100.));
     }
@@ -1297,14 +1379,281 @@ double LeastShare(const std::vector<Four>& got) {
   return least;
 }
 
+// Part 15, the sun (its own run): the place `ground` rises to at z, a ridge along x, or flat (`half` 0).
+struct Ridge {
+  double middle = 0.;
+  double half = 0.;
+  double height = 0.;
+};
+
+// A town without torches: the ground (y = 0, or a ridge on it), its front down as the game winds it, and `houses`, boxes from corner to corner.
+Town MakeSunny(const Vector& eye, double pitch, const Vector& sun, const Ridge& ridge, const std::vector<std::array<Vector, 2>>& houses) {
+  constexpr double FAR_AWAY = 5000.;
+  Town town = {.ground = true, .eye = eye, .pitch = pitch, .back = {}, .sun = sun};
+  const auto strip = [&](double from, double from_height, double to, double to_height) {
+    town.solids.push_back({{{{-FAR_AWAY, from_height, from}, {FAR_AWAY, from_height, from}, {FAR_AWAY, to_height, to}}}, true});
+    town.solids.push_back({{{{-FAR_AWAY, from_height, from}, {FAR_AWAY, to_height, to}, {-FAR_AWAY, to_height, to}}}, true});
+  };
+  if (ridge.half > 0.) {
+    strip(-FAR_AWAY, 0., ridge.middle - ridge.half, 0.);
+    strip(ridge.middle - ridge.half, 0., ridge.middle, ridge.height);
+    strip(ridge.middle, ridge.height, ridge.middle + ridge.half, 0.);
+    strip(ridge.middle + ridge.half, 0., FAR_AWAY, 0.);
+  } else {
+    strip(-FAR_AWAY, 0., FAR_AWAY, 0.);
+  }
+  town.height_at = [ridge](double z) { return (ridge.half > 0.) ? std::max(0., ridge.height * (1. - (std::abs(z - ridge.middle) / ridge.half))) : 0.; };
+  for (const auto& [low, high] : houses) {
+    for (size_t axis = 0; axis < 3; ++axis) {
+      for (const Vector& side : {low, high}) {
+        const auto corner = [&](double u, double v) {
+          Vector at = {};
+          at[axis] = side[axis];
+          at[(axis + 1) % 3] = (u == 0.) ? low[(axis + 1) % 3] : high[(axis + 1) % 3];
+          at[(axis + 2) % 3] = (v == 0.) ? low[(axis + 2) % 3] : high[(axis + 2) % 3];
+          return at;
+        };
+        town.solids.push_back({{corner(0., 0.), corner(1., 0.), corner(1., 1.)}, false});
+        town.solids.push_back({{corner(0., 0.), corner(1., 1.), corner(0., 1.)}, false});
+      }
+    }
+  }
+  return town;
+}
+
+// 15 the sun's share: S1 the pair (32 puffs in the sun before a wall's shaded side: at least .95; 32 in the wall's shadow before sunlit ground: at
+// most .05; each two cells from the shadow's edge), standing. S2 64 puffs anywhere: the share is the processor's walk's within 3 standard errors
+// + 1 %, for a standing camera and in the frame a fast turn ends (a copy whose sharp read is not cut); in half floats another 3.5 % less where the
+// walk is over .9, for an average there comes back to 1 only up to .968. S3 flat ground, puffs .3 to 3 m over it: at least .99, though their cells
+// reach under it; a house's shadow, .3 to 1 m over the ground: at most .05; a ridge steeper than the sun is high, .3 to 3 m over its shaded side: at
+// most .01. S4 the torches' light, its age and its whole are the same bits with the sun asked or not. S5 the sun without the torches' grid: the
+// same bits of it; no sun sent: 1. S6 a store of the sun alone holds the same bits, after two frames and after 200. S7 a sun of .02: the walk again;
+// two runs the same bits; a reset. S8 past a side and past 800 m the edge's share to .001, before the near plane 1; no share this frame: the
+// surface's shadow as handed in. All bars from before the first run (N\smsh\brief.md, the ground's by its ruling of 12-25).
+void Sun(gpu::Device* gpu, const Paths& paths) {
+  const Cells cells = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT);
+  const double degree = 0.017453292519943295;
+  const double low_side = std::cos(40. * degree);
+  const double high_side = std::sin(40. * degree);
+  const auto reader_copy = [&](const std::string& name, const std::string& from, const std::string& to) { return paths.Faulty("rt_smoke_light.hlsli", name, {{from, to}}); };
+  constexpr uint32_t SUN = 8;
+  constexpr uint32_t TORCHES = 4;
+  constexpr uint32_t ALONE = 16;
+  const auto of_x = [](const std::vector<Four>& got, size_t first, size_t count) {
+    std::array<double, 2> ends = {1e9, -1e9};
+    for (size_t index = first; index < first + count; ++index) ends = {std::min<double>(ends[0], got[index][0]), std::max<double>(ends[1], got[index][0])};
+    return ends;
+  };
+
+  // A wall along the way ahead, the sun behind it: its shadow falls to the left.
+  Town walled = MakeSunny({-15., 30., 0.}, -0.12, {low_side, high_side, 0.}, {}, {{{{10., 0., 60.}, {14., 20., 260.}}}});
+  const Camera camera = walled.CameraAt(0.);
+  std::mt19937 random(11);
+  const auto between = [&](double from, double to) { return std::uniform_real_distribution<double>(from, to)(random); };
+  const auto in_picture = [&](const Vector& place) {
+    const Vector seen = camera.Seen(place);
+    return seen[2] > 20. && seen[0] > 0.05 && seen[0] < 0.95 && seen[1] > 0.05 && seen[1] < 0.95;
+  };
+  std::vector<Vector> pair;
+  std::vector<Vector> surfaces;  // what each puff's pixel shows behind it
+  const Views views(walled, cells, {});
+  for (int attempt = 0; pair.size() < 64; ++attempt) {
+    if (attempt == 20000000) gpu::Fail("no place for the pair's puffs");
+    const bool sunny = pair.size() < 32;
+    const Vector place = {between(-40., 9.), between(0.5, 19.), between(60., 255.)};
+    if (!in_picture(place)) continue;
+    const Vector way = {place[0] - camera.eye[0], place[1] - camera.eye[1], place[2] - camera.eye[2]};
+    const double hit = walled.Meets(place, way);
+    if (hit > 100.) continue;
+    // A finger's breadth before the surface.
+    const double end = hit - (0.01 / std::sqrt(Dot(way, way)));
+    const Vector surface = {place[0] + (way[0] * end), place[1] + (way[1] * end), place[2] + (way[2] * end)};
+    if (walled.Sunlit(place)[0] != (sunny ? 1. : 0.) || walled.Sunlit(surface)[0] != (sunny ? 0. : 1.)) continue;
+    const Vector at = views.SeenBy(0, place);
+    bool clear = true;
+    size_t samples = 0;
+    for (int step = 0; clear && step < 125; ++step) {
+      const std::array<double, 4> lit = walled.Sunlit(views.PlaceOf(0, {at[0] + (step % 5) - 2., at[1] + (step / 5 % 5) - 2., at[2] + (step / 25) - 2.}));
+      if (lit[3] == 0.) continue;
+      ++samples;
+      clear = lit[0] == (sunny ? 1. : 0.);
+    }
+    if (!clear || samples < 25) continue;
+    pair.push_back(place);
+    surfaces.push_back(surface);
+  }
+  Store store(gpu, walled, paths);
+  const auto pair_words = [](const std::array<double, 2>& sunny, const std::array<double, 2>& dark) {
+    return std::format("in the sun before the wall's shaded side at least {:.4f}, in its shadow before sunlit ground at most {:.4f}", sunny[0], dark[1]);
+  };
+  const auto pair_right = [&](const std::vector<Four>& got) { return of_x(got, 0, 32)[0] >= 0.95 && of_x(got, 32, 32)[1] <= 0.05; };
+  const auto say_pair = [&](const std::vector<Four>& got) { return pair_words(of_x(got, 0, 32), of_x(got, 32, 32)); };
+  store.Run({.pass_bits = SUN | TORCHES});
+  const std::vector<Four> stands = store.Smoke(pair, {.entry = "Sun"});
+  Report(pair_right(stands), "15 S1 the pair: " + say_pair(stands));
+  const std::vector<Four> at_surface = store.Smoke(surfaces, {.entry = "Sun"});
+  Report(!pair_right(at_surface), "fault, the share taken at the surface behind the puff: " + say_pair(at_surface));
+  const std::vector<Four> always = store.Smoke(pair, {.reader_fault = reader_copy("sun_always", "return (sun.y > 1e-3f) ? saturate(sun.x / sun.y) : 1.f;", "return 1.f;"), .entry = "Sun"});
+  Report(!pair_right(always), "fault, the share left at 1: " + say_pair(always));
+  const std::vector<Four> not_there = store.Smoke(pair, {.store = false, .entry = "Sun"});
+  Report(of_x(not_there, 0, 64) == std::array<double, 2>{0.25, 0.25}, "15 S8 no share this frame: the surface's shadow as handed in");
+  {
+    // S8, the ends.
+    std::vector<Vector> places;  // past a side or the end, then on it
+    for (const double depth : {60., 150., 240., 500.}) {
+      const std::array<std::array<double, 4>, 4> sides = {{{-0.3, 0.6, 0., 0.6}, {1.2, 0.6, 1., 0.6}, {0.5, 1.3, 0.5, 1.}, {0.6, 1.4, 0.6, 1.}}};
+      for (const auto& side : sides) {
+        places.push_back(camera.Place(side[0], side[1], depth));
+        places.push_back(camera.Place(side[2], side[3], depth));
+      }
+    }
+    for (const double across : {0.2, 0.5, 0.8}) {
+      places.push_back(camera.Place(across, 0.4, 1200.));
+      places.push_back(camera.Place(across, 0.4, bridge::RT_VOLUME_RANGE + NEAR_PLANE));
+    }
+    const std::vector<Four> ends = store.Smoke(places, {.entry = "Sun"});
+    double most = 0.;
+    for (size_t index = 0; index < ends.size(); index += 2) most = std::max<double>(most, std::abs(ends[index][0] - ends[index + 1][0]));
+    const std::vector<Four> behind = store.Smoke({camera.Place(0.5, 0.5, 0.1), camera.Place(0.5, 0.5, -5.), camera.Place(0.3, 0.7, -40.)}, {.entry = "Sun"});
+    Report(most <= 1e-3 && of_x(behind, 0, behind.size()) == std::array<double, 2>{1., 1.}, std::format("15 S8 past the ends the edge's share: at most {:.5f} off; before the near plane 1", most));
+  }
+
+  // S6 and S5 and S4: the bits.
+  {
+    Store alone(gpu, walled, paths, DXGI_FORMAT_R16G16_FLOAT);
+    for (const uint32_t frames : {2u, 200u}) {
+      const Got both = store.Run({.frames = frames, .pass_bits = SUN | TORCHES, .ages = true});
+      const Got sun_alone = alone.Run({.frames = frames, .pass_bits = SUN | ALONE, .ages = true});
+      Report(both.sun_bytes == sun_alone.sun_bytes && both.sun_bytes != 0 && both.age == sun_alone.age,
+             std::format("15 S6 the sun alone, {} frames: {:08X}, beside the torches {:08X}", frames, sun_alone.sun_bytes, both.sun_bytes));
+    }
+    const std::vector<Four> of_alone = alone.Smoke(pair, {.entry = "Sun"});
+    Report(pair_right(of_alone), "15 S6 the pair out of the sun's own store: " + say_pair(of_alone));
+    const std::vector<Four> fourth = alone.Smoke(pair, {.reader_fault = reader_copy("sun_fourth", "((rt_fog_state.x & 8u) != 0u) ? light.xy", "false ? light.xy"), .entry = "Sun"});
+    Report(!pair_right(fourth), "fault, the share read as a fourth channel the sun's own store does not have: " + say_pair(fourth));
+    const Got with = store.Run({.frames = 200, .pass_bits = SUN | TORCHES});
+    const Got without_grid = store.Run({.frames = 200, .pass_bits = SUN});
+    Report(with.sun_bytes == without_grid.sun_bytes, std::format("15 S5 the sun without the torches' grid: {:08X}, with it {:08X}", without_grid.sun_bytes, with.sun_bytes));
+    Report(store.Run({.frames = 200, .pass_bits = SUN | TORCHES}).sun_bytes == with.sun_bytes, "15 S7 two runs the same bits");
+    Report(store.Run({.frames = 201, .pass_bits = SUN | TORCHES}).sun_bytes != with.sun_bytes, "fault, a frame more: other bits");
+    const Got reset = store.Run({.frames = 200, .pass_bits = SUN | TORCHES, .reset_step = 40});
+    const Got began = store.Run({.frames = 160, .pass_bits = SUN | TORCHES, .first_frame = FIRST_FRAME + 40});
+    Report(reset.sun_bytes == began.sun_bytes && reset.sun_bytes != with.sun_bytes, "15 S7 a reset: the bits of a store that began there");
+    store.Run({.frames = 200, .pass_bits = SUN | TORCHES, .sun_there = false});
+    Report(of_x(store.Smoke(pair, {.entry = "Sun"}), 0, 64) == std::array<double, 2>{1., 1.}, "15 S5 no sun sent: every share 1");
+  }
+
+  // S2 and S7: against the processor's walk, on a store without its roundings; the shipped one for a standing camera.
+  std::vector<Vector> anywhere;
+  while (anywhere.size() < PUFFS) {
+    const Vector place = {between(-60., 60.), between(0.3, 25.), between(60., 350.)};
+    if (!in_picture(place) || (place[0] > 9.5 && place[0] < 14.5 && place[1] < 20.5 && place[2] > 59.5 && place[2] < 260.5)) continue;
+    anywhere.push_back(place);
+  }
+  walled.puffs = anywhere;
+  walled.shaded = anywhere;
+  const std::string cut_samples = "samples = clamp(samples, fewest_samples, most_samples);";
+  const std::string uncut = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "sun_uncut",
+                                         {{"\"./rt_smoke_light.hlsli\"", "\"" + paths.Faulty("dlaa_helper\\rt_smoke_light.hlsli", "sun_uncut_memory", {{cut_samples, ""}, {"return clamp(light, least, most);", "return light;"}}) + "\""}});
+  const auto fast = [&](Store* of, const std::string& pass_file, bool last_camera = true) {
+    std::vector<std::vector<Vector>> shares;
+    for (uint32_t run = 0; run < FAST_RUNS; ++run) {
+      shares.push_back(of->Run({.pass_file = pass_file, .moving = FAST_FRAMES, .turn = FAST_TURN, .last_camera = last_camera, .frames = FAST_FRAMES + 1, .pass_bits = SUN | TORCHES,
+                                .first_frame = FIRST_FRAME * (run + 1), .shares = true}).shares[0]);
+    }
+    return shares;
+  };
+  {
+    Store whole(gpu, walled, paths, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16_UNORM);
+    const Mixed walk = Expected(walled, cells, anywhere, {.moved_read = false});
+    const auto say = [](const Judged& judged) {
+      for (const std::string& line : judged.lines) std::printf("INFO 15 outside: %s\n", line.c_str());
+    };
+    const Judged still = JudgeShares(whole.Run({.batches = 8, .pass_bits = SUN | TORCHES, .shares = true}).shares, walk);
+    Report(still.Right(), "15 S2 a standing camera, a store without its roundings: " + still.Words());
+    say(still);
+    Store shipped(gpu, walled, paths);
+    const Judged halves = JudgeShares(shipped.Run({.batches = 8, .pass_bits = SUN | TORCHES, .shares = true}).shares, walk, 0.035);
+    Report(halves.outside == 0, "15 S2 the shipped formats: " + halves.Words());
+    say(halves);
+    const Mixed walk_fast = Expected(walled, cells, anywhere, {.moving = FAST_FRAMES, .turn = FAST_TURN, .moved_read = false});
+    const Judged turned = JudgeShares(fast(&whole, uncut), walk_fast);
+    Report(turned.Right(), "15 S2 in the frame a fast turn ends: " + turned.Words());
+    say(turned);
+    const Judged stuck = JudgeShares(fast(&whole, uncut, false), walk_fast);
+    Report(!stuck.Right(), "fault, last frame's camera left out: " + stuck.Words());
+    // The set of the frame before, read with this frame's rows: against the light at the very place, beside the right one's.
+    whole.Run({.moving = FAST_FRAMES, .turn = FAST_TURN, .frames = FAST_FRAMES + 1, .pass_bits = SUN | TORCHES});
+    const auto off_place = [&](const std::vector<Four>& got) {
+      double off = 0.;
+      for (size_t puff = 0; puff < PUFFS; ++puff) off += std::abs(got[puff][0] - walled.Sunlit(anywhere[puff])[0]) / PUFFS;
+      return off;
+    };
+    const double right_set = off_place(whole.Smoke(anywhere, {.entry = "Sun"}));
+    const double other_set = off_place(whole.Smoke(anywhere, {.entry = "Sun", .other_set = true}));
+    Report(other_set >= 1.25 * right_set && other_set > 0.05, std::format("fault, the other set in the turn: {:.3f} off the place's own share in the mean, this frame's set {:.3f}", other_set, right_set));
+    walled.softness = 0.02;
+    const Judged soft = JudgeShares(whole.Run({.batches = 8, .pass_bits = SUN | TORCHES, .shares = true}).shares, Expected(walled, cells, anywhere, {.moved_read = false}));
+    Report(soft.Right(), "15 S7 a sun of .02: " + soft.Words());
+    say(soft);
+    walled.softness = 0.;
+  }
+
+  // S3: the ground.
+  const Vector behind = {0., high_side, low_side};  // the sun ahead of the camera
+  const auto over = [&](const Town& town, const Vector& from, const Vector& to, uint32_t quality, const std::string& pass_file) {
+    Store of(gpu, town, paths, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM, quality);
+    of.Run({.pass_file = pass_file, .pass_bits = SUN | TORCHES});
+    std::vector<Vector> places;
+    while (places.size() < PUFFS) {
+      const Vector place = {between(from[0], to[0]), between(from[1], to[1]), between(from[2], to[2])};
+      const Vector seen = town.CameraAt(0.).Seen(place);
+      if (seen[0] < 0.05 || seen[0] > 0.95 || seen[1] < 0.05 || seen[1] > 0.95) continue;
+      places.push_back({place[0], place[1] + town.height_at(place[2]), place[2]});
+    }
+    return of_x(of.Smoke(places, {.entry = "Sun"}), 0, PUFFS);
+  };
+  const auto pass_copy = [&](const std::string& name, const std::vector<std::pair<std::string, std::string>>& changes) { return paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", name, changes); };
+  const std::string no_sample = "? 0.f : float2(0.f, 1.f);";
+  const Town flat = MakeSunny({0., 60., 0.}, -0.36651914291880922, behind, {}, {});
+  const Town house = MakeSunny({0., 60., 0.}, -0.36651914291880922, behind, {}, {{{{-10., 0., 150.}, {10., 12., 170.}}}});
+  const Town hill = MakeSunny({0., 60., 0.}, -0.36651914291880922, behind, {180., 20., 30.}, {});
+  for (const auto& [quality, name] : {std::pair{bridge::RT_VOLUME_MEDIUM, "Medium"}, std::pair{bridge::RT_VOLUME_HIGH, "High"}}) {
+    const auto open = over(flat, {-60., 0.3, 70.}, {60., 3., 350.}, quality, "");
+    Report(open[0] >= 0.99, std::format("15 S3 {} over flat ground: at least {:.4f}", name, open[0]));
+    const auto dark = over(house, {-3., 0.3, 143.}, {3., 1., 144.}, quality, "");
+    Report(dark[1] <= 0.05, std::format("15 S3 {} in a house's shadow, over the ground: at most {:.4f}", name, dark[1]));
+    const auto shaded = over(hill, {-40., 0.3, 164.}, {40., 3., 174.}, quality, "");
+    Report(shaded[1] <= 0.01, std::format("15 S3 {} over a ridge's shaded side: at most {:.4f}", name, shaded[1]));
+  }
+  const auto counted = over(flat, {-60., 0.3, 70.}, {60., 3., 350.}, bridge::RT_VOLUME_MEDIUM, pass_copy("sun_counted", {{no_sample, "? float2(0.f, 1.f) : float2(0.f, 1.f);"}}));
+  Report(!(counted[0] >= 0.99), std::format("fault, a point under the ground counted as dark, over flat ground: at least {:.4f}", counted[0]));
+  const auto goes_on = over(hill, {-40., 0.3, 164.}, {40., 3., 174.}, bridge::RT_VOLUME_MEDIUM,
+                            pass_copy("sun_goes_on", {{no_sample, "? (OCCLUDED_KIND_A(at + ray.Direction * (sun_query.CommittedRayT() + SHADE_RAY_OFFSET), ray.Direction, AIR_SUN_RANGE, NO_GRASS_SMOKE) ? float2(0.f, 1.f) : 1.f) : float2(0.f, 1.f);"}}));
+  Report(!(goes_on[1] <= 0.01), std::format("fault, the ray goes on from where it leaves the ground, over a ridge's shaded side: at most {:.4f}", goes_on[1]));
+
+  // S4: with torches in the town, their light with the sun and without.
+  const Town town = MakeTown("");
+  Store lit(gpu, town, paths);
+  const Got torches_alone = lit.Run({.frames = 160, .ages = true});
+  const Got with_sun = lit.Run({.frames = 160, .pass_bits = SUN | TORCHES, .ages = true});
+  Report(torches_alone.bytes == with_sun.bytes && torches_alone.age == with_sun.age && torches_alone.bytes[0] != 0, "15 S4 the torches' light, its whole and its age: the same bits with the sun asked");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc != 5 && argc != 6) {
-    std::printf("usage: smoke_light.exe <repository> <dxc folder> <RTXDI Include> <scratch folder> [torches: 8 floats each]\n");
+    std::printf("usage: smoke_light.exe <repository> <dxc folder> <RTXDI Include> <scratch folder> [torches: 8 floats each | sun: part 15 alone]\n");
     return 2;
   }
   const Paths paths = {argv[1], argv[4], argv[3]};
+  if (argc == 6 && std::string(argv[5]) == "sun") {
+    gpu::Device gpu(argv[2], D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+    Sun(&gpu, paths);
+    std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
+    return (failures == 0) ? 0 : 1;
+  }
   const Town town = MakeTown((argc == 6) ? argv[5] : "");
   size_t hidden = 0;
   for (const Torch& torch : town.torches) hidden += (torch.place[0] < town.wall) ? 1 : 0;
@@ -1331,8 +1680,8 @@ int main(int argc, char** argv) {
     changes.emplace_back("\"./rt_smoke_light.hlsli\"", "\"" + paths.Faulty("dlaa_helper\\rt_smoke_light.hlsli", name + "_memory", memory) + "\"");
     return paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", name, changes);
   };
-  const std::string cut_whole = "whole = clamp(whole, least.w, most.w);";
-  const std::string cut_light = "return clamp(light, least.rgb, most.rgb);";
+  const std::string cut_whole = "samples = clamp(samples, fewest_samples, most_samples);";
+  const std::string cut_light = "return clamp(light, least, most);";
   // A turn's copy: the sharp read is not cut, so its shares can be followed.
   const auto turn_copy = [&](const std::string& name, const Changes& memory, const Changes& changes = {}) {
     Changes all = memory;
@@ -1540,8 +1889,7 @@ int main(int argc, char** argv) {
   // The base's ray, blocked by any hit: the light and the light without shadows are the nearest hit's to the bit.
   const std::string any_hit = pass_copy("any_hit", {{"TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)", "const bool blocked = OCCLUDED_KIND_A(at, ray.Direction, ray.TMax, NO_GRASS_SMOKE);"},
                                                     {"query.CommittedStatus() != COMMITTED_TRIANGLE_HIT", "!blocked"},
-                                                    {"const uint kind = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16u;", ""},
-                                                    {"in_air = (kind & (RECORD_MASKED | RECORD_GROUND)) != RECORD_GROUND || !query.CommittedTriangleFrontFace();", "in_air = true;"}});
+                                                    {"in_air = !UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedTriangleFrontFace());", "in_air = true;"}});
   const Got blocked = store.Run({.pass_file = any_hit, .frames = 160});
   Report(blocked.bytes == first.bytes, "5 the rays to the nearest hit against the rays to any: " + bytes_of(first) + " and " + bytes_of(blocked));
   Report(first.bytes != longer.bytes, "fault, a frame more: other bytes");
@@ -1618,14 +1966,14 @@ int main(int argc, char** argv) {
   {
     Store open(&gpu, ground, paths);
     over_ground(&open, "High");
-    const std::string in_air = "in_air = (kind & (RECORD_MASKED | RECORD_GROUND)) != RECORD_GROUND || !query.CommittedTriangleFrontFace();";
+    const std::string in_air = "in_air = !UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedTriangleFrontFace());";
     const auto planted = [&](const std::string& name, const std::string& to, const std::string& words) {
       open.Run({.pass_file = pass_copy(name, {{in_air, to}})});
       const double least = LeastShare(open.Smoke(ground.puffs));
       Report(least < 0.99, std::format("fault, {}: the least share {:.4f}", words, least));
     };
     planted("ground_shadows", "in_air = true;", "a ray from under the ground counted as shadow");
-    planted("other_side", "in_air = (kind & (RECORD_MASKED | RECORD_GROUND)) != RECORD_GROUND || query.CommittedTriangleFrontFace();", "the ground's side turned round");
+    planted("other_side", "in_air = !UnderGround(query.CommittedInstanceID() + query.CommittedGeometryIndex(), !query.CommittedTriangleFrontFace());", "the ground's side turned round");
   }
   {
     // A torch 2 m under the ground, 75 m ahead, and the smoke over it.
@@ -1723,7 +2071,7 @@ int main(int argc, char** argv) {
     const auto keeps = [](const Drift& got) { return std::abs(got.light - 1.) <= 0.02 && std::abs(got.whole - 1.) <= 0.02; };
     const Drift sideways = drift(SIDEWAYS, "");
     Report(keeps(sideways) && sideways.most <= 1.001, std::format("14 the total light after {} frames sideways: ", DRIFT_FRAMES) + sideways.Words());
-    const std::string cut_at_0 = memory_copy("cut_at_0", {{cut_whole, "whole = max(whole, 0.f);"}, {cut_light, "return max(light, 0.f);"}});
+    const std::string cut_at_0 = memory_copy("cut_at_0", {{cut_whole, "samples = max(samples, 0.f);"}, {cut_light, "return max(light, 0.f);"}});
     const Drift grows = drift(SIDEWAYS, cut_at_0);
     Report(!keeps(grows), "fault, the bound left out, cut at 0 alone: " + grows.Words());
     const Drift oblique = drift(ALL_WAYS, "");  // leaves night's way for the processor's

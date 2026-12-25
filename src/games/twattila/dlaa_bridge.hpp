@@ -253,6 +253,9 @@ struct PrepareOptions {
   // `bridge.rt_volume_light` and the three after it (torch light for smoke), with ray tracing: the store's cells across and down
   // and its slices (VolumeCells; 0: none).
   std::array<uint32_t, 3> volume_cells = {};
+  // Without those: `bridge.rt_volume_light` and `bridge.rt_volume_age` for the sun's share alone. Its cells are counted in the set's own pixels,
+  // so that no step of the upscaler makes the set anew [OURS OP-460: RTX Remix counts render pixels, rtx_global_volumetrics.cpp:827-845].
+  bool volume_sun = false;
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -403,7 +406,7 @@ struct Bridge {
   Texture rt_smoke_map;
   Texture rt_smoke_views;
   // v75, PrepareOptions::volume_cells': torch light for smoke, two sets, and their age; v78: the same light without its shadows and the
-  // torches it came from.
+  // torches it came from. volume_sun's: the first two alone.
   std::array<Texture, 2> rt_volume_light;
   std::array<Texture, 2> rt_volume_age;
   std::array<Texture, 2> rt_volume_all;
@@ -1473,6 +1476,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.late_light = options.late_light && ray_tracing;
   if (!ray_tracing) {
     options.volume_cells = {};
+    options.volume_sun = false;
   }
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
@@ -1778,16 +1782,21 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       renodx::utils::log::w("[Total War] Fog Shadows: the smoke's maps could not be shared: no shade of the smoke in the fog.");
     }
   }
-  // Torch light for smoke: all eight or none, no set lost over them (the smoke then keeps the brightest torches).
-  if (made && options.volume_cells[0] != 0) {
-    const auto [across, down, slices] = options.volume_cells;
+  // Light for smoke: all eight (a store of the sun alone: all four) or none, no set lost over them (the smoke then keeps the brightest
+  // torches, and the sun's shadow of the surface behind it).
+  if (made && (options.volume_cells[0] != 0 || options.volume_sun)) {
+    const bool sun_alone = options.volume_cells[0] == 0;
+    const auto [across, down, slices] = (sun_alone ? VolumeCells(RT_VOLUME_MEDIUM, width, height) : options.volume_cells);
     const size_t transferred_before = transferred_count;
     bool shared_all = true;
     for (size_t set = 0; set < 2; ++set) {
       shared_all = shared_all
-                   && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_volume_light[set], &shared.rt_volume_light[set], across, down, nullptr, slices)
-                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, slices)
-                   && make(DXGI_FORMAT_R16_FLOAT, &bridge.rt_volume_all[set], &shared.rt_volume_all[set], across, down, nullptr, slices)
+                   && make((sun_alone ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT), &bridge.rt_volume_light[set], &shared.rt_volume_light[set],
+                           across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, slices);
+      if (sun_alone) continue;
+      shared_all = shared_all
+                   && make(DXGI_FORMAT_R16G16_FLOAT, &bridge.rt_volume_all[set], &shared.rt_volume_all[set], across, down, nullptr, slices)
                    && make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_volume_torches[set], &shared.rt_volume_torches[set], RT_SMOKE_TABLE_WIDTH, RT_SMOKE_TABLE_HEIGHT);
     }
     if (!shared_all) {
@@ -1802,7 +1811,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       // The helper is not told of these: its handles alone would hold their memory for the session.
       internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
       transferred_count = transferred_before;
-      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down, slices));
+      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the {}.", across, down, slices,
+                                        (sun_alone ? "sun's shadow of what stands behind it" : "brightest torches")));
     } else {
       // New ones are cleared [NV: dxvk-remix rtx_resources.cpp:125-126]: a frame the helper leaves out must not show what the memory held.
       ComPtr<ID3D11DeviceContext> context;
@@ -1812,6 +1822,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       for (size_t set = 0; set < 2; ++set) {
         context->ClearUnorderedAccessViewFloat(bridge.rt_volume_light[set].uav.Get(), DARK.data());
         context->ClearUnorderedAccessViewFloat(bridge.rt_volume_age[set].uav.Get(), DARK.data());
+        if (sun_alone) continue;
         context->ClearUnorderedAccessViewFloat(bridge.rt_volume_all[set].uav.Get(), DARK.data());
         context->ClearUnorderedAccessViewUint(bridge.rt_volume_torches[set].uav.Get(), NOTHING.data());
       }

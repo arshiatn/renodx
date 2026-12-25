@@ -1810,7 +1810,7 @@ struct Runtime {
   // The frame the sun texture's texels 10 to 13 were written in (OnFogDraw). They stay, their mark too, in frames without a fog
   // draw: a request may ask for them only while this is its own frame or the one before.
   uint64_t fog_numbers_frame = UINT64_MAX;
-  uint64_t smoke_light_frame = UINT64_MAX;  // the frame whose trace asked for the store of torch light for smoke
+  uint64_t smoke_light_frame = UINT64_MAX;  // the frame whose trace asked for the store of light for smoke and may count on a part of it
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
@@ -6519,12 +6519,23 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   std::ranges::transform(runtime.masks, mask_cutoffs.begin(), &Mask::cutoff);
   // Torch light for smoke into the set's arrays, made for this render size (Configure). In every frame: after the last torch the
   // store's light fades [NV: RTX Remix's volume pass always runs, dxvk-remix a437ee8 rtx_global_volumetrics.cpp:869-871].
-  const std::array<uint32_t, 3> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
-                                                                             render_size[0], render_size[1]);
+  std::array<uint32_t, 3> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
+                                                                       render_size[0], render_size[1]);
   const bool smoke_light_ask = StoresSmokeLight(runtime.settings) && runtime.eye[3] != 0.f
                                && objects.smoke_light_constants && dlaa_bridge::bridge.rt_volume_light[0].texture
                                && dlaa_bridge::bridge.light_data != nullptr  // no room for the list: the store would lack torches b9 has
                                && dlaa_bridge::bridge.options.volume_cells == smoke_light_cells;
+  // The sun's share at the same points, in every frame with its rays [NV: the same, :869-871]: beside the torches (or in their arrays without
+  // them: no room for their list), or in a store of its own, whose cells the set gave it.
+  const bool smoke_sun_alone = dlaa_bridge::bridge.options.volume_sun && dlaa_bridge::bridge.rt_volume_light[0].texture;
+  if (smoke_sun_alone) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    dlaa_bridge::bridge.rt_volume_light[0].texture->GetDesc(&desc);
+    smoke_light_cells = {desc.Width, desc.Height, desc.ArraySize};
+  }
+  const bool smoke_sun_ask = runtime.settings.sun_shadows && runtime.eye[3] != 0.f && objects.smoke_light_constants
+                             && dlaa_bridge::bridge.rt_volume_light[0].texture
+                             && (smoke_sun_alone || dlaa_bridge::bridge.options.volume_cells == smoke_light_cells);
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
   // Torch and Fire Lights "All", or Smoke Light: every torch (light_history), past the range row and the 128; none with both off.
@@ -6626,6 +6637,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
+                  | (smoke_sun_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SUN : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
       .all_lights = listed_lights,
       .lights_for_smoke = !runtime.settings.all_lights,
@@ -6664,14 +6676,22 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // light stays on screen, and every history starts at the first frame that counts [NV: PageWriter::MasksOnTheirWay]. A wait that
   // begins inside a frame starts with the next one: this one's AO and sun shadow maps were left out already (TracedLately).
   const bool counts = traced && (!hit_textures::pages.MasksOnTheirWay() || TracedLately());
-  runtime.smoke_light_frame = ((counts && smoke_light_ask) ? runtime.frame : UINT64_MAX);
-  if (counts && smoke_light_ask) {
+  // The answer to this frame's request is still on its way: one of the last frames' stands for it, the torches' and the sun's each for itself
+  // (dlaa_bridge.h RT_DI_LIGHT_VOLUME_SMOKE, _SUN).
+  const auto answered = [&](uint32_t* last_written) {
+    const uint32_t written = std::atomic_ref(*last_written).load(std::memory_order_acquire);
+    return written != 0 && request.frame - written <= dlaa_bridge::RT_VOLUME_ANSWER_FRAMES;
+  };
+  const bool smoke_torches_there = counts && smoke_light_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_frame);
+  const bool smoke_sun_there = counts && smoke_sun_ask && answered(&dlaa_bridge::bridge.shared->rt_volume_sun_frame);
+  runtime.smoke_light_frame = ((smoke_torches_there || smoke_sun_there) ? runtime.frame : UINT64_MAX);
+  if (smoke_torches_there || smoke_sun_there) {
     struct SmokeLightView {  // rt_smoke_light.hlsli rt_fog_view
       std::array<uint32_t, 4> state;
       std::array<float, 4> grid;
       std::array<std::array<float, 4>, 3> rows;
       std::array<uint32_t, 4> cells;
-    } view = {.state = {2u, 0u, 0u, request.frame},
+    } view = {.state = {(smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u), 0u, 0u, request.frame},
               .grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, static_cast<float>(smoke_light_cells[2]),
                        1.f / static_cast<float>(smoke_light_cells[2])},
               .cells = {smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2], 0u}};

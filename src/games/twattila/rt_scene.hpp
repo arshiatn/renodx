@@ -413,6 +413,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
       aa->volume_cells = dlaa_bridge::VolumeCells(settings.smoke_light, across, down);
     }
   }
+  // Without that store the sun's share for smoke gets one of its own.
+  aa->volume_sun = internal::smoke_light_installed && settings.sun_shadows && aa->ray_tracing && !internal::StoresSmokeLight(settings);
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
@@ -2568,9 +2570,9 @@ inline void InstallShadowReaders(std::span<const uint32_t> shader_hashes, bool m
   }
 }
 
-// A lit particle's draw (rt_smoke_light.hlsli), after OnShadowReaderDraw gave it the torches' b9: the store of torch light in space
-// where this frame's trace writes it, else nothing at b10 (the shader's sign for the brightest torches). The answer to this
-// frame's request is still on its way: one of the last frames' stands for it (dlaa_bridge.h RT_DI_LIGHT_VOLUME_SMOKE).
+// A lit particle's draw (rt_smoke_light.hlsli), after OnShadowReaderDraw gave it the torches' b9 and the surfaces' shadow at t49: the
+// store of light in space where this frame's trace writes it, else nothing at b10 (the shader's sign for the brightest torches and
+// t49). What of the store counts, the trace has written there (rt_core.hpp SmokeLightView).
 constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   static thread_local ComPtr<ID3D11SamplerState> game_sampler;
   auto* native = internal::NativeContext(command.cmd_list);
@@ -2579,11 +2581,8 @@ constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> reno
     const std::shared_lock lock(internal::runtime.mutex);
     const auto& runtime = internal::runtime;
     const auto& bridge = dlaa_bridge::bridge;
-    if (runtime.smoke_light_frame != runtime.frame || !bridge.rt_volume_light[0].srv || bridge.shared == nullptr) return {};
-    const uint32_t written = std::atomic_ref(bridge.shared->rt_volume_frame).load(std::memory_order_acquire);
-    const auto frame = static_cast<uint32_t>(runtime.frame);
-    if (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES) return {};
-    const uint32_t set = frame & 1u;
+    if (runtime.smoke_light_frame != runtime.frame || !bridge.rt_volume_light[0].srv) return {};
+    const uint32_t set = static_cast<uint32_t>(runtime.frame) & 1u;
     const std::array<ID3D11ShaderResourceView*, 3> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(),
                                                             bridge.rt_volume_all[set].srv.Get()};
     native->PSSetShaderResources(43, static_cast<UINT>(store.size()), store.data());

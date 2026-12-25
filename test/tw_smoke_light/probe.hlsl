@@ -20,7 +20,7 @@ RWStructuredBuffer<uint> bytes : register(u1, space9);  // or SmokeEntryStart's 
 RWStructuredBuffer<uint> ages : register(u2, space9);
 Texture2DArray<float> stored_ages : register(t1, space9);
 RWTexture2DArray<float4> filled_light : register(u3, space9);
-RWTexture2DArray<float> filled_all : register(u4, space9);
+RWTexture2DArray<float2> filled_all : register(u4, space9);
 RWTexture2DArray<unorm float> filled_age : register(u5, space9);
 cbuffer Box : register(b0, space9) {
   uint3 box_first;
@@ -86,9 +86,24 @@ void Shares(uint3 id : SV_DispatchThreadID) {
   const float3 upper = float3(place, min(lower.z + 1.f, rt_fog_grid.z - 1.f));
   const float3 light = lerp(t_rt_volume_light.SampleLevel(s_rt_volume_linear, lower, 0.f).rgb, t_rt_volume_light.SampleLevel(s_rt_volume_linear, upper, 0.f).rgb, slice - lower.z);
   const float arrives = dot(light, float3(0.2126f, 0.7152f, 0.0722f));
-  const float whole = lerp(t_rt_volume_all.SampleLevel(s_rt_volume_linear, lower, 0.f), t_rt_volume_all.SampleLevel(s_rt_volume_linear, upper, 0.f), slice - lower.z);
+  const float whole = lerp(t_rt_volume_all.SampleLevel(s_rt_volume_linear, lower, 0.f).x, t_rt_volume_all.SampleLevel(s_rt_volume_linear, upper, 0.f).x, slice - lower.z);
   const float off = (whole > 1e-3f) ? abs(SmokeTorchShare(place, depth) - saturate(arrives / whole)) : 0.f;
   results[id.x] = float4(results[id.x].xy + float2(arrives, whole), max(results[id.x].z, off), results[id.x].w + 1.f);
+}
+
+// The sun's share by the smoke's own reader; a quarter is the surface's behind the puff.
+[numthreads(1, 1, 1)]
+void Sun(uint3 id : SV_DispatchThreadID) { results[id.x] = float4(SmokeSunShare(puffs[id.x].xyz, 0.25f), 0.f, 0.f, 1.f); }
+
+// Shares' for the sun: its share and its samples.
+[numthreads(1, 1, 1)]
+void SunShares(uint3 id : SV_DispatchThreadID) {
+  const float4 world = float4(puffs[id.x].xyz, 1.f);
+  const float depth = dot(world, rt_fog_rows[2]);
+  const float4 at = SmokeStorePlace(float2(dot(world, rt_fog_rows[0]), dot(world, rt_fog_rows[1])) / max(depth, 1.0002184e-3f) * float2(0.5f, -0.5f) + 0.5f, depth);
+  const float2 sun = float2(SmokeStored(at).w, SmokeStoredSamples(at).y);
+  const float off = (sun.y > 1e-3f) ? abs(SmokeSunShare(world.xyz, 0.f) - saturate(sun.x / sun.y)) : 0.f;
+  results[id.x] = float4(results[id.x].xy + sun, max(results[id.x].z, off), results[id.x].w + 1.f);
 }
 
 // The listed lights at a puff with nothing of the store: what the smoke without one must have.
@@ -99,7 +114,7 @@ void Plain(uint3 id : SV_DispatchThreadID) { results[id.x] = float4(RtLocalLight
 [numthreads(64, 1, 1)]
 void Starts(uint3 id : SV_DispatchThreadID) { bytes[id.x] = SmokeEntryStart(id.x); }
 
-// Two sums over the store's bits, each cell's by its place, and one over the light's without shadows.
+// Two sums over the store's bits, each cell's by its place, one over the light's without shadows and one over the sun's share and its samples.
 [numthreads(8, 8, 1)]
 void Bytes(uint3 id : SV_DispatchThreadID) {
   if (any(id >= rt_fog_cells.xyz)) return;
@@ -109,6 +124,9 @@ void Bytes(uint3 id : SV_DispatchThreadID) {
   InterlockedAdd(bytes[0], mixed.x, before);
   InterlockedAdd(bytes[1], mixed.y ^ mixed.z, before);
   InterlockedAdd(bytes[2], SmokeLightRandom(SmokeLightRandom(asuint(t_rt_volume_all.Load(uint4(id, 0u))).xxx) ^ SmokeLightRandom(id)).x, before);
+  // The sun's two numbers, wherever they stand.
+  const uint2 sun = ((rt_fog_state.x & 8u) != 0u) ? texel.xy : uint2(texel.w, asuint(t_rt_volume_all.Load(uint4(id, 0u)).y));
+  InterlockedAdd(bytes[3], SmokeLightRandom(SmokeLightRandom(sun.xyx) ^ SmokeLightRandom(id)).x, before);
 }
 
 // A dark store at full age with the box's cells lit.
@@ -128,7 +146,7 @@ void Fill(uint3 id : SV_DispatchThreadID) {
 void Region(uint3 id : SV_DispatchThreadID) {
   if (id.x >= box_size.x * box_size.y * box_size.z) return;
   const uint4 cell = uint4(box_first + uint3(id.x % box_size.x, id.x / box_size.x % box_size.y, id.x / (box_size.x * box_size.y)), 0u);
-  results[id.x] = float4(t_rt_volume_light.Load(cell).rgb, t_rt_volume_all.Load(cell));
+  results[id.x] = float4(t_rt_volume_light.Load(cell).rgb, t_rt_volume_all.Load(cell).x);
 }
 
 // Each slice's sum of the ages as stored, in 1 / 32640: whole numbers for 8 bits, and 480 x 270 cells stay below 2^32.

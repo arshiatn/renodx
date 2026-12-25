@@ -6,7 +6,7 @@
 // Torch and fire light on smoke and dust (the lit particles' pixel shaders, after ../shared.h): every torch near the puff, added up at its own
 // place [NV: dx12_forest_ray_tracing 86e32b7 froxel_sampling.h:146-324], times the share of that light which arrives there, out of the helper's
 // store of light in space [NV: RTX Remix lights every particle by such a store, dxvk-remix resolve.slangh:158-175] [OURS OP-301]. Without a
-// store the frame's brightest listed lights (rt_local_lights.hlsli).
+// store the frame's brightest listed lights (rt_local_lights.hlsli). The sun's share at the puff out of the same store, or out of one of its own.
 #ifndef SRC_GAMES_TWATTILA_RT_SMOKE_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_SMOKE_LIGHT_HLSLI_
 
@@ -14,12 +14,12 @@
 
 #if defined(TWATTILA_SMOKE_LIGHT)
 
-Texture2DArray<float4> t_rt_volume_light : register(t43);  // a cell: the torches' light (not their glow setting); w the sun's share
+Texture2DArray<float4> t_rt_volume_light : register(t43);  // a cell: the torches' light (not their glow setting), w the sun's share x its samples; or the sun alone in x, y
 Texture2D<uint4> t_rt_smoke_torches : register(t44);       // the torches the set was lit by, and their places on the ground (dlaa_bridge.h)
-Texture2DArray<float> t_rt_volume_all : register(t45);     // the torches' brightness without their shadows
+Texture2DArray<float2> t_rt_volume_all : register(t45);    // the torches' brightness without their shadows; the sun's samples
 SamplerState s_rt_volume_linear : register(s11);           // linear, clamp
 cbuffer rt_fog_view : register(b10) {
-  uint4 rt_fog_state;     // x bits: 2 the store is this frame's; w the frame
+  uint4 rt_fog_state;     // x bits: 2 this frame's store has the torches, 4 the sun's share, 8 it holds the sun alone; w the frame
   float4 rt_fog_grid;     // near, range (metres), slices, 1 / slices
   float4 rt_fog_rows[3];  // rows 0, 1 and 3 of the view-projection the store was made with
   uint4 rt_fog_cells;     // cells across, down, slices, 0
@@ -70,6 +70,21 @@ float3 SmokeTorchesAt(float3 world) {
   return light;
 }
 
+// Where the store is read for its `place` (across, down) and `depth`: across and down, the nearer slice, the next one's part. Smooth across by the
+// sampler, between the two nearest slices by hand. Past the sides and the end: the edge's.
+float4 SmokeStorePlace(float2 place, float depth) {
+  const float slice = clamp(sqrt((depth - rt_fog_grid.x) / rt_fog_grid.y) * rt_fog_grid.z - 0.5f, 0.f, rt_fog_grid.z - 1.f);
+  return float4(saturate(place), floor(slice), frac(slice));
+}
+float4 SmokeStored(float4 at) {
+  return lerp(t_rt_volume_light.SampleLevel(s_rt_volume_linear, at.xyz, 0.f),
+              t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(at.xy, min(at.z + 1.f, rt_fog_grid.z - 1.f)), 0.f), at.w);
+}
+float2 SmokeStoredSamples(float4 at) {
+  return lerp(t_rt_volume_all.SampleLevel(s_rt_volume_linear, at.xyz, 0.f),
+              t_rt_volume_all.SampleLevel(s_rt_volume_linear, float3(at.xy, min(at.z + 1.f, rt_fog_grid.z - 1.f)), 0.f), at.w);
+}
+
 // The share of the torches' light that arrives at the store's `place` (across, down) and `depth`: two averages, divided last [Heitz, Hill, McGuire
 // 2018, eq. 25; both near 0: 1, section 4.2]. Not moved: RTX Remix's own drawn particles read so [NV: a437ee8 dust_particles_vertex.vert.slang:33,
 // VOLUME_LIGHTING_NO_JITTER, :104-110]; its move of 5 cells is for particles a ray meets. Past the sides and the end: the edge's share, behind the
@@ -77,16 +92,9 @@ float3 SmokeTorchesAt(float3 world) {
 float SmokeTorchShare(float2 place, float depth) {
   [branch]
   if (depth <= rt_fog_grid.x) return 1.f;
-  const float2 held = saturate(place);
-  // Smooth across by the sampler, between the two nearest slices by hand.
-  const float slice = clamp(sqrt((depth - rt_fog_grid.x) / rt_fog_grid.y) * rt_fog_grid.z - 0.5f, 0.f, rt_fog_grid.z - 1.f);
-  const float lower = floor(slice);
-  const float upper = min(lower + 1.f, rt_fog_grid.z - 1.f);
-  const float arrives = dot(lerp(t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(held, lower), 0.f).rgb,
-                                 t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(held, upper), 0.f).rgb, slice - lower),
-                            float3(0.2126f, 0.7152f, 0.0722f));
-  const float whole = lerp(t_rt_volume_all.SampleLevel(s_rt_volume_linear, float3(held, lower), 0.f),
-                           t_rt_volume_all.SampleLevel(s_rt_volume_linear, float3(held, upper), 0.f), slice - lower);
+  const float4 at = SmokeStorePlace(place, depth);
+  const float arrives = dot(SmokeStored(at).rgb, float3(0.2126f, 0.7152f, 0.0722f));
+  const float whole = SmokeStoredSamples(at).x;
   return (whole > 1e-3f) ? saturate(arrives / whole) : 1.f;
 }
 
@@ -106,9 +114,26 @@ float3 SmokeTorchLight(float3 world, float today) {
   return SmokeTorchesAt(world) * (asfloat(rt_light_count.y) * share * level);
 }
 
+// The share of the sun that arrives at a puff at `world`: at its own place [NV: RTX Remix a437ee8 resolve.slangh:158-175; not moved, as the torches'
+// share], two averages divided last; no sample: 1. Past the store's sides and end the edge's, before the near plane all of it [OURS OP-261].
+// `behind`: without a store the rays' shadow of the surface behind the puff.
+float SmokeSunShare(float3 world, float behind) {
+  [branch]
+  if ((rt_fog_state.x & 4u) == 0u) return behind;
+  const float4 clip = float4(world, 1.f);
+  const float depth = dot(clip, rt_fog_rows[2]);
+  [branch]
+  if (depth <= rt_fog_grid.x) return 1.f;
+  const float4 at = SmokeStorePlace(float2(dot(clip, rt_fog_rows[0]), dot(clip, rt_fog_rows[1])) / max(depth, 1.0002184e-3f) * float2(0.5f, -0.5f) + 0.5f, depth);
+  const float4 light = SmokeStored(at);
+  const float2 sun = (((rt_fog_state.x & 8u) != 0u) ? light.xy : float2(light.w, SmokeStoredSamples(at).y));
+  return (sun.y > 1e-3f) ? saturate(sun.x / sun.y) : 1.f;
+}
+
 #else
 
 float3 SmokeTorchLight(float3 world, float today) { return RtLocalLightAt(world) * today; }
+float SmokeSunShare(float3 world, float behind) { return behind; }
 
 #endif
 
