@@ -1463,7 +1463,7 @@ class RtScene12 {
         if (!ClusterRequirements(one_template, &template_info) || !ClusterRequirements(one_instance, &instance_info) || !SizeClusterRoom(room, &made)) {
           return false;
         }
-        // Reserved: the 8 buffers for every room up to the limit (address space only, ours).
+        // Reserved: the 7 buffers for every room up to the limit (address space only, ours).
         if (tiled_pools_) {
           ClusterRoom most;
           if (!SizeClusterRoom(cluster_limit_, &most)) return false;
@@ -10866,8 +10866,8 @@ class RtScene12 {
     POOL_DYNAMIC_UVS = POOL_DYNAMIC_NORMALS + SLOTS,
     POOL_STATIC_POSITIONS = POOL_DYNAMIC_UVS + SLOTS,  // R-1974: the position pool (never mapped whole at the open)
     POOL_CORNER_PLACES,  // behind them in the same buffer: mapped whole by the first request
-    POOL_ROOM,  // PKG-F F3: Mega Geometry's room, its 8 buffers in ClusterRoom's order
-    POOL_REGIONS = POOL_ROOM + 8,
+    POOL_ROOM,  // PKG-F F3: Mega Geometry's room, its 7 buffers in ClusterRoom's order
+    POOL_REGIONS = POOL_ROOM + 7,
   };
   // A region MapPools maps up to `end`.
   struct PoolWant {
@@ -10915,7 +10915,7 @@ class RtScene12 {
   struct SceneNeed {
     std::array<NeedSum, NEED_KINDS.size()> asked;
     std::array<NeedSum, NEED_KINDS.size()> missing;
-    // In as clusters, by their cluster BLAS (CLUSTER_BLASES' first three): missing too when Mega Geometry refuses the build.
+    // In as clusters, by their cluster BLAS (CLUSTER_BLASES): missing too when Mega Geometry refuses the build.
     std::array<std::array<NeedSum, NEED_KINDS.size()>, 3> clustered;
     std::array<NeedSum, NEED_REASONS.size()> why;
     NeedSum standing;  // swaying draws whose still copy shows in their place: neither in nor missing
@@ -10997,17 +10997,18 @@ class RtScene12 {
   static constexpr uint64_t COMPACT_PLACES_OFFSET = COMPACT_SIZE_ARGS_OFFSET + uint64_t{TEMPLATE_BUILDS} * 32;
   static constexpr uint64_t COMPACT_UPLOAD_BYTES = COMPACT_PLACES_OFFSET + uint64_t{TEMPLATE_BUILDS} * 2 * 4;
   // A slot's upload buffer for the captures' clusters (PKG-F F5: sized by the captured clusters written, made again
-  // when a request's outgrow it: MakeClusterUpload): the cluster BLASes' arguments (16 bytes each: the rest's before and
-  // after the grass's, the grass's, the smoke's), the CLAS counts (built from triangles, from templates), the BLASes'
+  // when a request's outgrow it: MakeClusterUpload): the cluster BLASes' arguments (16 bytes each: the rest's before the
+  // grass's, the grass's, the rest's after it, room for a fourth: CLUSTER_RUNS), the CLAS counts (built from triangles, from templates), the BLASes'
   // destinations, the indices (0-255), then by capture (the CPU writes the captures' alone: the compact draws' are the
   // compact pass's) the CLASes' arguments (64 bytes each, copied into cluster_args_ after the compact draws' built from
   // triangles), their records' places (8 each, rt_corner_places.h) and the records (16 each), both copied after the compact
   // draws' in their pools (ClusterPlacesOffset, ClusterRecordsOffset). Ours: the fixed part first, so only these two offsets
   // follow the capacity.
-  static constexpr size_t CLUSTER_BLASES = 4;
+  static constexpr size_t CLUSTER_BLASES = 3;
+  static constexpr size_t CLUSTER_RUNS = 4;  // rt_sway.cs_6_5.hlsl's, its last one stays empty
   static_assert(POOL_REGIONS - POOL_ROOM == 4 + CLUSTER_BLASES);
   static constexpr uint64_t CLUSTER_BLAS_ARGS_OFFSET = 0;
-  static constexpr uint64_t CLUSTER_COUNT_OFFSET = CLUSTER_BLAS_ARGS_OFFSET + (CLUSTER_BLASES * 16);
+  static constexpr uint64_t CLUSTER_COUNT_OFFSET = CLUSTER_BLAS_ARGS_OFFSET + (CLUSTER_RUNS * 16);
   // rt_sway.hlsli's flags; sway_counts_'s bytes (the cluster BLASes' arguments and the CLAS counts, as in that upload, then
   // rt_sway's own: its GROUPS, 16 bytes per 64 clusters).
   static constexpr uint32_t SWAY_CUT = 1;
@@ -11024,11 +11025,10 @@ class RtScene12 {
   // The partitioned TLAS: an instance per static record and per instanced mesh's instance, then the units' BLAS or each
   // cluster BLAS (MAX_INSTANCES + its index), this many a partition; a slot's upload buffer: the write arguments (104
   // bytes each), then the operation (room for 64 bytes) and its count.
-  static constexpr uint32_t PTLAS_INSTANCES = MAX_INSTANCES + CLUSTER_BLASES;
-  // The smoke's place (its cluster BLAS's, the 4th), which never enters the partitioned TLAS: the smoke's desc sits past
+  // The smoke's place, behind the cluster BLASes', which never enters the partitioned TLAS: the smoke's desc sits past
   // instance_count. R-1867 [OURS: the PTLAS buffers keep their size]: the drawn grass's instance takes it there.
-  static constexpr uint32_t SMOKE_PLACE = MAX_INSTANCES + 3;
-  static_assert(SMOKE_PLACE < PTLAS_INSTANCES);
+  static constexpr uint32_t SMOKE_PLACE = MAX_INSTANCES + CLUSTER_BLASES;
+  static constexpr uint32_t PTLAS_INSTANCES = SMOKE_PLACE + 1;
   static constexpr uint32_t PTLAS_PARTITION_SIZE = 256;
   static constexpr uint64_t PTLAS_WRITES_OFFSET = 0;
   static constexpr uint64_t PTLAS_OPS_OFFSET = uint64_t{PTLAS_INSTANCES} * 104;
@@ -13689,7 +13689,7 @@ class RtScene12 {
     if (counts.swayed) {
       const auto to_read = Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
       list->ResourceBarrier(1, &to_read);
-      list->CopyBufferRegion(slot->sizes_written.Get(), (uint64_t{cluster_sizes_room_} + TEMPLATE_BUILDS) * 4, sway_counts_.Get(), CLUSTER_BLASES * 16, 8);
+      list->CopyBufferRegion(slot->sizes_written.Get(), (uint64_t{cluster_sizes_room_} + TEMPLATE_BUILDS) * 4, sway_counts_.Get(), CLUSTER_RUNS * 16, 8);
       const auto read = Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(1, &read);
     }
@@ -13958,7 +13958,7 @@ class RtScene12 {
   // the scratch, the CLASes' addresses and arguments (ArgumentsLayout). A bigger one is made on a worker while
   // the scene grows (its CreateCommittedResource calls, up to GBs, stalled the request's thread: hitches panning over the
   // map, ATN 2026-10-29) and put in at a request's start.
-  // PKG-F F3: with tiled pools the 8 buffers are reserved once (Initialize) for every room up to the limit, and a room is
+  // PKG-F F3: with tiled pools the 7 buffers are reserved once (Initialize) for every room up to the limit, and a room is
   // their prefixes mapped (pool_regions_' POOL_ROOM ones): a bigger room maps more tiles and switches to its inputs, so
   // no second room is held beside the first (pkgf_census T2: a growth held both). The worker makes only the heaps for
   // its new tiles (G13: CreateHeap ~1.2 ms per 64 MiB, kept off the request's thread). Src: DirectX-Specs Raytracing.md
@@ -13985,11 +13985,11 @@ class RtScene12 {
       D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_COMMON,
       D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON,
       D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
   };
-  static_assert(CLUSTER_BLASES == 4);  // CLUSTER_ROOM_STATES' last four
+  static_assert(CLUSTER_BLASES == 3);  // CLUSTER_ROOM_STATES' last three
 
-  // The room's 8 members in ClusterRoom's order.
+  // The room's 7 members in ClusterRoom's order.
   std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> ClusterRoomMembers() {
     std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> members = {std::addressof(clas_), std::addressof(cluster_scratch_),
                                                                        std::addressof(clas_addresses_),
@@ -14051,8 +14051,8 @@ class RtScene12 {
     return true;
   }
 
-  // ClusterRoomMembers a scene's rays read: the clusters and their structures but the smoke's (its own top level is no scene's).
-  static constexpr bool IsAskedClusterBuffer(size_t index) { return index == 0 || (index >= 4 && index != 4 + 3); }
+  // ClusterRoomMembers a scene's rays read: the clusters and their structures.
+  static constexpr bool IsAskedClusterBuffer(size_t index) { return index == 0 || index >= 4; }
 
   // In place of the room before: its tiles mapped (before the lists recorded after this run), else its buffers (the old
   // ones released once the GPU is past this request, those its rays read once no request can ask them). False: no memory
@@ -14114,7 +14114,7 @@ class RtScene12 {
     return true;
   }
 
-  // The cluster room's 8 buffers in MB (PKG-F F0's room lines; ours): the CLASes, the scratch, the CLASes' addresses and
+  // The cluster room's 7 buffers in MB (PKG-F F0's room lines; ours): the CLASes, the scratch, the CLASes' addresses and
   // arguments, each cluster BLAS (the room's bytes: a reserved buffer is bigger), the slots' upload buffers (PKG-F F5).
   [[nodiscard]] std::string ClusterRoomBuffers() const {
     std::string blases;
@@ -16674,8 +16674,7 @@ class RtScene12 {
     bool smoke_built = false;      // the smoke's BLAS (SMOKE_INSTANCE)
     bool sun_cards_built = false;  // the sun's cards' (SUN_CARDS_INSTANCE)
     uint32_t sun_cards_count = 0;  // their captures, whose records come before the smoke's
-    bool smoke_clustered = false;  // or its cluster BLAS
-    std::array<bool, CLUSTER_BLASES> cluster_built = {};  // the cluster BLASes built (units_clustered: the first three's)
+    std::array<bool, CLUSTER_BLASES> cluster_built = {};  // the cluster BLASes built (units_clustered: any)
     uint32_t smoke_record = 0;     // its first capture's (or cluster's) record
     uint32_t clusters_built = 0;
     uint32_t templated_built = 0;  // of them instantiated from templates
@@ -18759,9 +18758,9 @@ class RtScene12 {
         }
         need_.templated_clusters = templated_clusters;
         need_.built_clusters = cluster_count - templated_clusters;
-        const uint32_t units_end = cluster_count;  // the smoke's run stays empty (its own BLAS)
-        // The cluster BLASes' runs of the CLASes' addresses (CLUSTER_BLASES: the rest's before and after the grass's, the
-        // grass's, the smoke's; without grass the rest's one).
+        const uint32_t units_end = cluster_count;  // rt_sway's fourth run stays empty (CLUSTER_RUNS)
+        // The cluster BLASes' runs of the CLASes' addresses (CLUSTER_BLASES: the rest's before the grass's, the grass's, the rest's
+        // after it; without grass the rest's one).
         if (grass_first == grass_end) {
           grass_first = units_end;
           grass_end = units_end;
@@ -18770,7 +18769,7 @@ class RtScene12 {
           }
         }
         const std::array<std::pair<uint32_t, uint32_t>, CLUSTER_BLASES> blas_runs = {
-            {{0u, grass_first}, {grass_first, grass_end}, {grass_end, units_end}, {units_end, cluster_count}}};
+            {{0u, grass_first}, {grass_first, grass_end}, {grass_end, units_end}}};
         // With the sway (rt_sway) the counts start at 0 in sway_counts_ and the lists are sway_lists_'s: an argument for each
         // cluster BLAS in its place (rt_sway counts each run's there). Without it the non-empty runs' only, packed, their
         // count after the destinations (no zero-cluster argument in the batched build).
@@ -18778,6 +18777,7 @@ class RtScene12 {
         std::array<uint64_t, CLUSTER_BLASES> destinations = {};
         std::array<size_t, CLUSTER_BLASES> arg_blases = {};  // each argument's cluster BLAS
         uint32_t blas_arg_count = 0;
+        std::memset(data + CLUSTER_BLAS_ARGS_OFFSET, 0, CLUSTER_RUNS * 16);
         for (size_t blas = 0; blas < CLUSTER_BLASES; ++blas) {
           const uint32_t run_clusters = blas_runs[blas].second - blas_runs[blas].first;
           if (!sway && run_clusters == 0) continue;
@@ -18854,7 +18854,7 @@ class RtScene12 {
               Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
               Transition(sway_arguments_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
           list->ResourceBarrier(static_cast<UINT>(to_pack.size()), to_pack.data());
-          list->CopyBufferRegion(sway_counts_.Get(), 0, slot->clusters.Get(), CLUSTER_BLAS_ARGS_OFFSET, (CLUSTER_BLASES * 16) + 8);
+          list->CopyBufferRegion(sway_counts_.Get(), 0, slot->clusters.Get(), CLUSTER_BLAS_ARGS_OFFSET, (CLUSTER_RUNS * 16) + 8);
           const auto counting = Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           list->ResourceBarrier(1, &counting);
           // Which are kept, the kept before each group, then their arguments (rt_sway's MODE_MASKS, MODE_FIRSTS, MODE_KEPT).
@@ -18893,7 +18893,7 @@ class RtScene12 {
         // The instantiated CLASes at their places (their addresses first), then those built from triangles, in front of them in clas_ (with the
         // sway: the kept ones, by its counts, the built ones' addresses after the instantiated ones' room).
         const uint64_t arguments = (sway ? sway_arguments_ : cluster_args_)->GetGPUVirtualAddress();
-        const uint64_t counts = sway ? sway_counts_->GetGPUVirtualAddress() + (CLUSTER_BLASES * 16) : upload + CLUSTER_COUNT_OFFSET;
+        const uint64_t counts = sway ? sway_counts_->GetGPUVirtualAddress() + (CLUSTER_RUNS * 16) : upload + CLUSTER_COUNT_OFFSET;
         auto instantiate_inputs = instantiate_inputs_;
         if (check_places_) {
           instantiate_inputs.mode = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_MODE_IMPLICIT_DESTINATIONS;
@@ -19056,7 +19056,6 @@ class RtScene12 {
         units_clustered = cluster_built[0] || cluster_built[1] || cluster_built[2];
         sway_clustered = std::ranges::all_of(std::array<size_t, 3>{0, 1, 2},
                                              [&](size_t blas) { return cluster_built[blas] || blas_runs[blas].second == blas_runs[blas].first; });
-        smoke_clustered = cluster_built[3];
         Stamp(list, slot_index * STAMPS + 5);
         slot_clustered_[slot_index] = true;
         clusters_built = cluster_count;
@@ -19338,18 +19337,15 @@ class RtScene12 {
     // its rays (rt_scene.hlsli SmokeTransmittance) walked the scene's TLAS too, ~150 K placed instances in ATN's archer
     // battle (2026-11-01), and its overlapping particles widened the scene's for every ray. Its desc is past instance_count,
     // so its place (SMOKE_PLACE) never enters the partitioned TLAS.
-    const bool smoke_there = smoke_built || smoke_clustered;
-    const bool smoke_scene = (smoke_there || sun_cards_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 2;
-    const UINT smoke_instances = (smoke_there ? 1u : 0u) + (sun_cards_built ? 1u : 0u);
+    const bool smoke_scene = (smoke_built || sun_cards_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 2;
+    const UINT smoke_instances = (smoke_built ? 1u : 0u) + (sun_cards_built ? 1u : 0u);
     if (smoke_scene) {
       UINT smoke_desc = MAX_INSTANCES - smoke_instances;
-      // Mega Geometry's cluster BLAS (smoke_clustered) holds both: its records start at the cards'.
       if (sun_cards_built) {
         AddInstance(slot, &smoke_desc, sun_cards_blas_->GetGPUVirtualAddress(), smoke_record, true, nullptr, SMOKE_PLACE, SUN_CARDS_INSTANCE);
       }
-      if (smoke_there) {
-        AddInstance(slot, &smoke_desc, (smoke_clustered ? cluster_blases_[3] : smoke_blas_)->GetGPUVirtualAddress(),
-                    smoke_record + (smoke_clustered ? 0u : sun_cards_count), true, nullptr, SMOKE_PLACE, SMOKE_INSTANCE);
+      if (smoke_built) {
+        AddInstance(slot, &smoke_desc, smoke_blas_->GetGPUVirtualAddress(), smoke_record + sun_cards_count, true, nullptr, SMOKE_PLACE, SMOKE_INSTANCE);
       }
       // Their triangles are at their places in the world: from the eye by their rows.
       for (UINT index = MAX_INSTANCES - smoke_instances; eye_[3] != 0.f && index < MAX_INSTANCES; ++index) {
