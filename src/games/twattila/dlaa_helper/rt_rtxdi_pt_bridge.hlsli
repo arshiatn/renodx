@@ -1023,11 +1023,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // (rt_trace.cs_6_5.hlsl); until every ray meets grass (OP-267) [NV: NRD 8f54396 README.md:513 "`hitT` must approach `0` at contact
       // points", :516; DLSS-RR Integration Guide 310.9.16 3.4.9: "distance between the Specular Ray Origin and Hit Point", 65504 is the sky's].
 #if defined(PT_NRD)
-      const bool nrd_asks = !mirrored && user_data.nrd_distance == PT_NRD_FAR;
+#define NRD_ASKS (!mirrored && user_data.nrd_distance == PT_NRD_FAR)
 #else
-      const bool nrd_asks = false;
+#define NRD_ASKS false
 #endif
-      if (primary && initial && !open && (nrd_asks || PT_SHINE_ON)) {
+      if (primary && initial && !open && (NRD_ASKS || PT_SHINE_ON)) {
         RayDesc grass_ray = ray;
         grass_ray.TMax = min(ray.TMax, GRASS_AMBIENT_RANGE);
         TRACE_NEAREST(grass_query, grass_ray, GRASS_STILL)
@@ -1036,10 +1036,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
           user_data.first_distance = grass_query.CommittedRayT();
 #endif
 #if defined(PT_NRD)
-          if (nrd_asks) user_data.nrd_distance = grass_query.CommittedRayT();
+          if (NRD_ASKS) user_data.nrd_distance = grass_query.CommittedRayT();
 #endif
         }
       }
+#undef NRD_ASKS
 #endif
       if (open && any(sky > 0.f)) {
 #if defined(PT_BODY_POINTS)
