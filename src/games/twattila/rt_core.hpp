@@ -652,9 +652,12 @@ struct Host {
   // [OURS: per host, as the guide's writer is (dlaa_bridge.h RT_REFLECTION_LOBE_GUIDE gives the reason).]
   bool lobe_roughness_guide = false;
   // Settings::ambient_half's G-buffer normal: the guides written at the trace point, from the G-buffer the trace's `depth`
-  // belongs to, before the request (null: none; the helper then takes its depth normal, OURS-5: Warhammer III, Rome
-  // Remastered, Divinity 2 / EE, Expeditions Rome, RUSE and Tales of Arise; Ryse and Shogun 2 have no Half).
+  // belongs to, before the request (null: none; the helper then takes its depth normal, OURS-5: Rome Remastered, whose forward
+  // passes make no normal, unless guides_before_trace).
   void (*trace_guides)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) = nullptr;
+  // The game writes this frame's guides itself before it asks for the trace: guides_written then answers for the trace.
+  // R.U.S.E.: last frame's, moved to this frame's places.
+  bool guides_before_trace = false;
   // rt_light_copy's code: Reflections' `light_buffer` as R16G16B16A16F into the helper's R11G11B10F light (Warhammer III,
   // Pharaoh). Empty: only an R11G11B10F light buffer is read (copied as it is).
   std::span<const uint8_t> light_copy;
@@ -2034,8 +2037,8 @@ inline bool SharesSamples(const Settings& settings, bool reconstructed, bool uni
   return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }
 
-// Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
-// Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
+// Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides or guides_before_trace;
+// anti_aliasing's Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
 // for the AO, the sun and the path-traced Light Bounce's SH mode. AMD FSR Ray Regeneration reads them for every signal, the
 // rays' Light Bounce too [AMD: ffx_denoiser.h ffxDispatchDescDenoiser: normals, specularAlbedo, diffuseAlbedo].
@@ -5970,7 +5973,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
-                     | (((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     | (((runtime.settings.ambient_half || nrd) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
                      | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)

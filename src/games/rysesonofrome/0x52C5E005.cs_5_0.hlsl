@@ -10,7 +10,8 @@
 // diffuse colour (squared); the specular albedo from the specular colour (luma y, chroma zw - 0.5, none on translucent
 // surfaces: the normal's w past 0.504; squared), roughness and view (DLSS-RR guide 3.4.2, twattila/rr_specular.hlsli).
 // The sky: the guide's own values (3.4.1-3.4.4: diffuse 0.5, specular, normals and roughness 0). Its constants are the
-// tiled lighting's own (b0).
+// tiled lighting's own (b0). Translucent surfaces: the sun lights them turned from it too (material_id.hlsli).
+#include "../twattila/material_id.hlsli"
 #include "../twattila/rr_specular.hlsli"
 
 cbuffer PerBatch : register(b0) {
@@ -49,7 +50,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   const float4 normal = normal_texture[id.xy] * 2.f - 1.f;
   const float4 specular = specular_texture[id.xy];
-  const float2 chroma = (normal.w > 0.00787401572f) ? 0.f : specular.zw - 0.5f;
+  const bool translucent = normal.w > 0.00787401572f;
+  const float2 chroma = translucent ? 0.f : specular.zw - 0.5f;
   const float3 specular_colour = float3(specular.y + 1.402f * chroma.y, specular.y - 0.3441f * chroma.x - 0.7141f * chroma.y,
                                         specular.y + 1.772f * chroma.x);
   const float3 diffuse = diffuse_texture[id.xy].rgb;
@@ -62,6 +64,6 @@ void main(uint3 id : SV_DispatchThreadID) {
   diffuse_albedo[id.xy] = float4(diffuse * diffuse, 1.f);
   specular_albedo[id.xy] = float4(RrSpecularAlbedo(specular_colour * specular_colour, linear_roughness,
                                                    dot(world_normal, -normalize(from_camera))), 1.f);
-  normals[id.xy] = float4(world_normal, 0.f);
+  normals[id.xy] = float4(world_normal, translucent ? GUIDE_LIT_BEHIND : 0.f);
   roughness[id.xy] = linear_roughness;
 }

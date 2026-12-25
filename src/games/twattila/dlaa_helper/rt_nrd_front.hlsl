@@ -33,7 +33,7 @@ static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.
 #include "./rt_nrd_normal.hlsli"
 #include "../material_id.hlsli"
 
-Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: NRD's material id, + GUIDE_SKIN (material_id.hlsli)
+Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: NRD's material id, + GUIDE_LIT_BEHIND or GUIDE_GLINT (material_id.hlsli)
 #if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
 static const uint PATH_GUIDES = 64u;          // rt_path.hlsli's bit, in the trace's path_flags: the guides hold this frame's normals
 static const uint PATH_AO_OPEN_SHARE = 512u;  // rt_trace.cs_6_5.hlsl's: Faster AO, whose rays spread around the depth's normal

@@ -6,7 +6,10 @@
 // R.U.S.E.'s guides for the helper's rays (ray_tracing.hpp): the main pass's guide targets of last frame (the patched
 // shaders' oC1-oC3: albedo, world normal, the water's surface from the eye) where this frame's start depth was then, into the
 // helper's guides (world normals, linear diffuse albedo, roughness: the water a mirror, the rest out of the reflections),
-// and the water's surface into the start depth (the water's draws write no depth: B0 trace, 64 of its 68 draws).
+// and the water's surface into the start depth (the water's draws write no depth: B0 trace, 64 of its 68 draws). Every normal says
+// "lit from behind" (material_id.hlsli): at a crease last frame's can be the neighbour's, and a lit pixel must keep its sun ray.
+#include "../twattila/material_id.hlsli"
+
 Texture2D<float4> t_albedo : register(t0);  // oC1: albedo (the game's gamma 2.2), blended as the scene
 Texture2D<float4> t_normal : register(t1);  // oC2: world normal, blended as the scene
 Texture2D<float4> t_water : register(t2);   // oC3: the water's surface from last frame's eye / 1024, w 1 where it drew
@@ -66,6 +69,6 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   u_albedo[pixel] = float4(albedo, 1.f);
-  u_normals[pixel] = float4(normal, 0.f);
+  u_normals[pixel] = float4(normal, GUIDE_LIT_BEHIND);
   u_roughness[pixel] = roughness;
 }

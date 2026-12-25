@@ -26,6 +26,7 @@
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
 #include "../twattila/camera_cut.hpp"
+#include "../twattila/gbuffer_views.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/rt_scene.hpp"
 #include "./dlaa.hpp"
@@ -197,6 +198,12 @@ struct State {
   twattila::rt_scene::Settings settings;
   uint64_t frame = 0;
   Bounce bounce;
+  // rt_ibl.hlsli's inputs as the last ClusteredLightingWithSSAO read them (LinearDepth, GBuffer1-3, DeferredSky's LUT) and their
+  // frame: the next frame's guides come from them, before its trace. The textures this frame's G-buffer draws go into (its first one's).
+  std::array<ComPtr<ID3D11ShaderResourceView>, 5> guide_inputs;
+  uint64_t guide_inputs_frame = UINT64_MAX;
+  twattila::gbuffer_views::Targets gbuffer_targets = {};
+  uint64_t gbuffer_targets_frame = UINT64_MAX;
   // DeferredSky's LUT (its t3) as this frame's sky draw had it, for the guides (the render thread's).
   ComPtr<ID3D11ShaderResourceView> lut;
   uint64_t lut_frame = UINT64_MAX;
@@ -312,6 +319,13 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     if (overlay_pixel_shaders.contains(handle)) return false;
     whole = whole_pixel_shaders.contains(handle);
   }
+  {
+    const std::unique_lock lock(state.mutex);
+    if (state.gbuffer_targets_frame != state.frame) {
+      state.gbuffer_targets_frame = state.frame;
+      state.gbuffer_targets = twattila::gbuffer_views::BoundTargets(native);
+    }
+  }
   if (!whole && !twattila::rt_scene::SceneCoverage(native, shader)) return false;
   shader->dynamic = true;
   // Each draw its own capture: one mesh drawn with other object matrices (VS b1, outside rt_core's key) is other triangles.
@@ -330,6 +344,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     if (state.objects.device.Get() == native) {
       state.objects = {};
       state.bounce = {};
+      state.guide_inputs = {};
       state.lut.Reset();
       state.specular.Reset();
       state.specular_target.Reset();
@@ -354,15 +369,17 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   settings.ambient_occlusion = settings.ambient_occlusion && !settings.path_ambient;
   dlaa::reflections = settings.reflections || settings.specular_occlusion;
   dlaa::rays = settings.sun_shadows || settings.ambient_occlusion || settings.light_bounce || dlaa::reflections;
-  // The guides for Ray Reconstruction, the paths and the reflections (Attila's: normals and roughness from the G-buffer).
+  // The guides for Ray Reconstruction, the paths, the reflections and the trace (Attila's: normals and roughness from the G-buffer).
   const bool ray_reconstruction = twattila::feature_settings::AaSettings(dlaa::sliders).ray_reconstruction;
-  dlaa::guides = ray_reconstruction || settings.path_tracing || dlaa::reflections;
+  dlaa::guides = ray_reconstruction || settings.path_tracing || dlaa::reflections
+                 || twattila::rt_scene::internal::TraceTakesGuides(settings, settings.nrd);
   // The ray-traced Light Bounce per pixel while Ray Reconstruction is requested with the rays on (dlaa::rays).
   if (dlaa::rays && twattila::rt_scene::RayTracedLightBouncePerPixel(ray_reconstruction)) {
     settings.light_bounce_resolution = 0.f;
   }
   twattila::rt_scene::Update(settings);
   guides_written.store(false, std::memory_order_relaxed);
+  std::array<ComPtr<ID3D11ShaderResourceView>, 5> unused_inputs;  // no lighting kept them last frame: let go after the lock
   const std::unique_lock lock(state.mutex);
   // The bounce's textures let go while its rays are off (60 bytes a pixel: 0.5 GB at 4K and Full).
   if (!settings.light_bounce) {
@@ -370,6 +387,7 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   }
   state.settings = settings;
   ++state.frame;
+  if (state.guide_inputs_frame + 1 < state.frame) unused_inputs.swap(state.guide_inputs);
 }
 
 // The paths bring the sky this frame: Path-Traced Ambient on, the last light bounce's paths had learned the game's
@@ -513,6 +531,44 @@ inline bool ReflectionsReplace() {
   return twattila::rt_scene::Visibilities()[0] != nullptr;
 }
 
+// rt_ibl.hlsli's constants for this frame's `camera`.
+inline IblView MakeIblView(const dlaa::internal::Camera& camera) {
+  const auto size = dlaa::SceneSize();
+  return {
+      .view_rows = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8],
+                    camera.view[9], camera.view[10], 0.f},
+      .inverse_view_projection = camera.inverse_view_projection,
+      .eye = {camera.position[0], camera.position[1], camera.position[2], 0.f},
+      .size = {size[0], size[1], 0u, 0u},
+  };
+}
+
+// The G-buffer guides (rt_guides) from rt_ibl.hlsli's `inputs`: LinearDepth, GBuffer1-3, DeferredSky's LUT.
+inline void WriteGuides(ID3D11DeviceContext* native, const std::array<ComPtr<ID3D11ShaderResourceView>, 5>& inputs, const IblView& view) {
+  ComPtr<ID3D11DeviceContext1> native1;
+  if (FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return;
+  {
+    const std::shared_lock lock(state.mutex);
+    const auto& objects = state.objects;
+    if (objects.failed || !objects.guides) return;
+    const auto& bridge = twattila::dlaa_bridge::bridge;
+    twattila::dlaa_bridge::BeforeSharedWrites(native);
+    const talesofarise::dlss::ContextStateScope scope(native1.Get(), objects.private_state.Get());
+    native->UpdateSubresource(objects.ibl_view.Get(), 0, nullptr, &view, 0, 0);
+    const std::array<ID3D11ShaderResourceView*, 5> views = {inputs[0].Get(), inputs[1].Get(), inputs[2].Get(), inputs[3].Get(), inputs[4].Get()};
+    const std::array<ID3D11UnorderedAccessView*, 4> outputs = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
+                                                               bridge.normals.uav.Get(), bridge.roughness.uav.Get()};
+    native->CSSetShader(objects.guides.Get(), nullptr, 0);
+    native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+    native->CSSetConstantBuffers(0, 1, objects.ibl_view.GetAddressOf());
+    native->CSSetSamplers(0, 1, objects.linear.GetAddressOf());
+    native->Dispatch((view.size[0] + 7) / 8, (view.size[1] + 7) / 8, 1);
+  }
+  guides_written.store(true, std::memory_order_relaxed);
+  dlaa::NoteGuides();
+}
+
 // A bounce texture of `format` at the bounce's size, read by views, written by a render target (`rtv`) or unordered
 // access.
 inline bool MakeBounceTexture(ID3D11Device* device, std::array<UINT, 2> size, DXGI_FORMAT format, twattila::dlaa_bridge::Texture* texture,
@@ -530,6 +586,7 @@ inline bool MakeBounceTexture(ID3D11Device* device, std::array<UINT, 2> size, DX
 inline const twattila::rt_scene::Host HOST = {
     .render_size = dlaa::SceneSize,
     .guides_written = [] { return internal::guides_written.load(std::memory_order_relaxed); },
+    .guides_before_trace = true,
     // The captures' clip positions go back to the world with the trace's camera (every G-buffer draw has the main view's).
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
@@ -537,7 +594,8 @@ inline const twattila::rt_scene::Host HOST = {
 };
 
 // LinearizeDepth drawn (the G-buffer complete, the depth kept by its on_draw): this frame's trace (once a frame), its sun
-// from PerFrame where b13 is bound here (else the lighting draw's of the last frame).
+// from PerFrame where b13 is bound here (else the lighting draw's of the last frame). Its guides before it, from the textures the last
+// frame's lighting read, when this frame's G-buffer and depth were drawn into them (else at the lighting).
 inline void Trace(reshade::api::command_list* cmd_list) {
   ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;
@@ -552,6 +610,21 @@ inline void Trace(reshade::api::command_list* cmd_list) {
   ComPtr<ID3D11Buffer> frame_constants;
   native->PSGetConstantBuffers(13, 1, frame_constants.GetAddressOf());
   if (frame_constants) internal::WriteSun(native, frame_constants.Get());
+  if (dlaa::guides && twattila::dlaa_bridge::bridge.guides) {
+    std::array<ComPtr<ID3D11ShaderResourceView>, 5> inputs;
+    {
+      auto& state = internal::state;
+      const std::shared_lock lock(state.mutex);
+      if (state.guide_inputs_frame + 1 == state.frame && state.gbuffer_targets_frame == state.frame
+          && twattila::gbuffer_views::SameTextures(std::span(state.guide_inputs).first(1), std::span(&depth, 1))
+          && twattila::gbuffer_views::DrawnInto(std::span(state.guide_inputs).subspan(1, 3), state.gbuffer_targets)) {
+        inputs = state.guide_inputs;
+      }
+    }
+    if (inputs[0]) {
+      internal::WriteGuides(native, inputs, internal::MakeIblView(camera));
+    }
+  }
   twattila::rt_scene::Trace(native, depth.Get(),
                             {
                                 .view_projection = camera.jittered_view_projection,
@@ -620,47 +693,29 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
       if (sun_alone) native->PSSetShaderResources(9, 1, &visibilities[0]);
     }
   }
-  const bool write_guides = dlaa::guides && bridge.guides && !internal::guides_written.load(std::memory_order_relaxed);
+  // Once a frame, at its first lighting draw.
+  const bool guides = dlaa::guides && bridge.guides && state.guide_inputs_frame != frame;
   const bool reflect = (settings.reflections || settings.specular_occlusion) && !reflected;
   dlaa::internal::Camera camera;
-  if ((!write_guides && !reflect) || !lut || !dlaa::MainCamera(&camera)) return;
+  if ((!guides && !reflect) || !lut || !dlaa::MainCamera(&camera)) return;
   // rt_ibl.hlsli's inputs: LinearDepth (t6), GBuffer1-3 (t2-t4), this frame's DeferredSky LUT.
   std::array<ComPtr<ID3D11ShaderResourceView>, 5> ibl;
   native->PSGetShaderResources(6, 1, ibl[0].GetAddressOf());
   for (UINT index = 1; index < 4; ++index) native->PSGetShaderResources(index + 1, 1, ibl[index].GetAddressOf());
   ibl[4] = lut;
-  ComPtr<ID3D11DeviceContext1> native1;
-  if (std::ranges::any_of(ibl, [](const auto& view) { return !view; }) || FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) {
-    return;
-  }
-  const auto size = dlaa::SceneSize();
-  const internal::IblView view = {
-      .view_rows = {camera.view[0], camera.view[1], camera.view[2], 0.f, camera.view[4], camera.view[5], camera.view[6], 0.f, camera.view[8],
-                    camera.view[9], camera.view[10], 0.f},
-      .inverse_view_projection = camera.inverse_view_projection,
-      .eye = {camera.position[0], camera.position[1], camera.position[2], 0.f},
-      .size = {size[0], size[1], 0u, 0u},
-  };
-  if (write_guides) {
+  if (std::ranges::any_of(ibl, [](const auto& view) { return !view; })) return;
+  const internal::IblView view = internal::MakeIblView(camera);
+  if (guides) {
+    std::array<ComPtr<ID3D11ShaderResourceView>, 5> last_inputs = ibl;  // let go after the lock
     {
-      const std::shared_lock lock(state.mutex);
-      const auto& objects = state.objects;
-      if (objects.failed || !objects.guides) return;
-      twattila::dlaa_bridge::BeforeSharedWrites(native);
-      const talesofarise::dlss::ContextStateScope scope(native1.Get(), objects.private_state.Get());
-      native->UpdateSubresource(objects.ibl_view.Get(), 0, nullptr, &view, 0, 0);
-      const std::array<ID3D11ShaderResourceView*, 5> views = {ibl[0].Get(), ibl[1].Get(), ibl[2].Get(), ibl[3].Get(), ibl[4].Get()};
-      const std::array<ID3D11UnorderedAccessView*, 4> outputs = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
-                                                                 bridge.normals.uav.Get(), bridge.roughness.uav.Get()};
-      native->CSSetShader(objects.guides.Get(), nullptr, 0);
-      native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-      native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
-      native->CSSetConstantBuffers(0, 1, objects.ibl_view.GetAddressOf());
-      native->CSSetSamplers(0, 1, objects.linear.GetAddressOf());
-      native->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
+      const std::unique_lock lock(state.mutex);
+      last_inputs.swap(state.guide_inputs);
+      state.guide_inputs_frame = frame;
     }
-    internal::guides_written.store(true, std::memory_order_relaxed);
-    dlaa::NoteGuides();
+    // Written before the trace from these textures and this table: not again.
+    if (!internal::guides_written.load(std::memory_order_relaxed) || !twattila::gbuffer_views::SameTextures(last_inputs, ibl)) {
+      internal::WriteGuides(native, ibl, view);
+    }
   }
   if (!reflect) return;
   {
@@ -693,7 +748,7 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
   if (objects.failed || !objects.reflect_apply) return;
   native->UpdateSubresource(objects.ibl_view.Get(), 0, nullptr, &view, 0, 0);
   const std::array<ID3D11ShaderResourceView*, 7> views = {ibl[0].Get(), ibl[1].Get(), ibl[2].Get(), ibl[3].Get(), ibl[4].Get(), reflection, open};
-  internal::FullScreen(native, state.specular_target.Get(), size, objects.reflect_apply.Get(), views, objects.ibl_view.Get(), objects.reflect.Get());
+  internal::FullScreen(native, state.specular_target.Get(), scene_size, objects.reflect_apply.Get(), views, objects.ibl_view.Get(), objects.reflect.Get());
 }
 
 // ClusteredLightingWithSSAO drawn: the game's own b0, t8 and t9 bound again where OnLighting switched them.

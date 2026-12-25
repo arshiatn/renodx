@@ -1917,6 +1917,7 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.reuse_near = path_tracing && rt_sliders.reuse_near != 0.f;
     rays.bounce_history = static_cast<uint32_t>(std::clamp(rt_sliders.bounce_history, 0.f, 2.f));
     rays.nrd = rt_sliders.denoiser != 0.f && rysesonofrome::graphics::requested_mode.load() != rysesonofrome::graphics::AAMode::OFF;
+    use.guides = use.guides || twattila::rt_scene::internal::TraceTakesGuides(rays, rays.nrd);
     rays.faster_ao = rt_sliders.faster_ao != 0.f;
     // Ray Reconstruction chosen (no NRD asked before a set's first answer, rt_core.hpp NrdAsked): the last UpdateHelper's
     // use, DLSS with the RR row on (not FSR in its place where DLSS could not start; Shogun 2's Reconstructing()).

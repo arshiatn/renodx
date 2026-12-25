@@ -280,7 +280,7 @@ void main(uint3 id : SV_DispatchThreadID)
   // TraceOpaque.cs.hlsl:491, `Luminance( Ldirect ) != 0`].
   const TwPointLightSurface skin_surface = {normal, colour, material, on_ray.xyz / on_ray.w, TW_POINT_LIGHT_SKIN};
   const bool sun_lit_skin = skin && SunLightWeight(skin_surface, -rt_sun[uint2(0, 0)].xyz, 1.f, g_camera_position, 1.f) > 0.f;
-  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_SKIN : 0.f));
+  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_LIT_BEHIND : 0.f));
 #else
   normals[id.xy] = float4(world_normal, 0.f);
 #endif

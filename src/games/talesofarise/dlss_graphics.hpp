@@ -2523,8 +2523,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     preset.store(aa.dlaa_preset);
     fsr_sharpness.store(aa.fsr_sharpness);
     const auto all_rays = upscaling ? twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, gi_rows.light_bounce_strength) : twattila::rt_scene::Settings{};
-    // What the bridge serves this frame (upscaling.hpp): the helper's rays with their guides (reflections, specular occlusion:
-    // ray_tracing.hpp Reflections writes them), the upscaler, Ray Reconstruction's guides, frame generation's frames.
+    // What the bridge serves this frame (upscaling.hpp): the helper's rays with their guides (the trace, reflections, specular
+    // occlusion: ray_tracing.hpp writes them), the upscaler, Ray Reconstruction's guides, frame generation's frames.
     const bool helper_reflections = helper_rays_installed && (all_rays.reflections || all_rays.specular_occlusion);
     std::array<uint32_t, 2> size;
     {
@@ -2533,7 +2533,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     }
     talesofarise::upscaling::SetUse({
         .ray_tracing = helper_rays_installed,
-        .guides = helper_reflections,
+        .guides = helper_reflections || (helper_rays_installed && twattila::rt_scene::internal::TraceTakesGuides(all_rays, all_rays.nrd)),
         .reflections = helper_reflections,
         .upscaler = upscaling ? requested_upscaler.load() + 1 : 0u,
         .ray_reconstruction = aa.ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,

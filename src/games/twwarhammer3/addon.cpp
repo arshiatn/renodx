@@ -2948,6 +2948,7 @@ const twattila::rt_scene::Host RT_HOST = {
     .render_size = twwarhammer3::taa_dlss::RenderSize,
     .guides_written = twwarhammer3::taa_dlss::GuidesWritten,
     .main_view = twattila::frame_history::MainViewport,
+    .guides_before_trace = true,
     .rewrite_guides = [](ID3D11DeviceContext* native) { twwarhammer3::taa_dlss::RewriteGuides(native, reflections::march_gbuffer, reflections::march_camera.Get()); },
     .light_copy = __rt_light_copy,
     .placed_row = &placed_objects_row,

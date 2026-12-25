@@ -384,6 +384,7 @@ inline const twattila::rt_scene::Host HOST = {
       const std::shared_lock lock(internal::state.mutex);
       return internal::state.guides_frame == internal::state.frame;
     },
+    .guides_before_trace = true,
     .capture_camera = internal::CaptureCamera,
     .scene_draw = internal::SceneDraw,
     // At each vertex shader's creation: the waving ones noted; bones as rt_core's own test finds them.

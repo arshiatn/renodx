@@ -1354,7 +1354,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     }
     talesofarise::upscaling::SetUse({
         .ray_tracing = ray_tracing_installed,
-        .guides = ray_tracing_installed && (rays.reflections || rays.specular_occlusion || rays.path_tracing),
+        .guides = ray_tracing_installed
+                  && (rays.reflections || rays.specular_occlusion || rays.path_tracing
+                      || twattila::rt_scene::internal::TraceTakesGuides(rays, rays.nrd)),
         .reflections = ray_tracing_installed && (rays.reflections || rays.specular_occlusion),
         .upscaler = upscaling ? requested_upscaler.load() + 1 : 0u,
         .ray_reconstruction = ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,
