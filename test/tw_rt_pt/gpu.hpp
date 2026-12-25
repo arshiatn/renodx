@@ -286,7 +286,7 @@ class Gpu {
     }
     const D3D12_ROOT_PARAMETER table = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
                                         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
-    const D3D12_ROOT_SIGNATURE_DESC desc = {.NumParameters = 1, .pParameters = &table, .NumStaticSamplers = static_cast<UINT>(samplers.size()), .pStaticSamplers = samplers.data()};
+    const D3D12_ROOT_SIGNATURE_DESC desc = {.NumParameters = 1, .pParameters = &table, .NumStaticSamplers = static_cast<UINT>(samplers.size()), .pStaticSamplers = samplers.data(), .Flags = D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED};
     ComPtr<ID3DBlob> serialized;
     ComPtr<ID3DBlob> errors;
     if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors))
@@ -331,7 +331,8 @@ class Gpu {
         handle.ptr += step;
       }
     }
-    list_->SetDescriptorHeaps(1, &heap);
+    ID3D12DescriptorHeap* heaps[] = {heap, pool_.MaskSamplers(device_.Get())};
+    list_->SetDescriptorHeaps(2, heaps);
     list_->SetComputeRootSignature(kernel.root.Get());
     list_->SetPipelineState(kernel.pipeline.Get());
     list_->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());

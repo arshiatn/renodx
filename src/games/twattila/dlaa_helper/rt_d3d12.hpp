@@ -1098,12 +1098,16 @@ class RtScene12 {
     nrd_fixed_frame_time_ = GetEnvironmentVariableW(L"RENODX_TW_NRD_FIXED_FRAME_TIME", nullptr, 0) != 0;
 #endif
     D3D12_FEATURE_DATA_SHADER_MODEL shader_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_9};
+    D3D12_FEATURE_DATA_D3D12_OPTIONS binding = {};
     // DXR 1.2's micromaps, reordering and SHaRC on any vendor's GPU that reports it (ATN 11-27, O11 b: Experimental and
     // untested on AMD / Intel); else the DXR 1.1 path the harness's no_dxr12 modes run.
     dxr12_ = options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2
              && GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0
              && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)))
-             && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_9;
+             && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_9
+             // The masks' samplers out of the heap [spec: HLSL_SM_6_6_DynamicResources.md "Device Capability"].
+             && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &binding, sizeof(binding)))
+             && binding.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
     // SHaRC's shaders: 64-bit atomics on its buffers (shader model 6.6) and 16-bit types.
     D3D12_FEATURE_DATA_SHADER_MODEL sharc_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_6};
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 sharc_int64 = {};
@@ -1752,7 +1756,7 @@ class RtScene12 {
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(HitTextures::RANGES.size()), .pDescriptorRanges = HitTextures::RANGES.data()}},
     }};
-    // The game's address modes for a mask (rt_scene.hlsli AlphaPasses); the border is empty. s1: the smoke's maps (rt_smoke_map.hlsli).
+    // The game's address modes for a mask in the builds without a sampler heap (rt_scene.hlsli AlphaPasses); the border is empty. s1: the smoke's maps (rt_smoke_map.hlsli).
     const auto linear_sampler = [](UINT shader_register, D3D12_TEXTURE_ADDRESS_MODE address_u, D3D12_TEXTURE_ADDRESS_MODE address_v) {
       return D3D12_STATIC_SAMPLER_DESC{
           .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
@@ -1777,6 +1781,7 @@ class RtScene12 {
         .pParameters = parameters.data(),
         .NumStaticSamplers = static_cast<UINT>(samplers.size()),
         .pStaticSamplers = samplers.data(),
+        .Flags = dxr12_ ? D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED : D3D12_ROOT_SIGNATURE_FLAG_NONE,
     };
     ComPtr<ID3DBlob> serialized;
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -1786,6 +1791,29 @@ class RtScene12 {
         || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
                                                IID_PPV_ARGS(root_signature_.GetAddressOf())))) {
       return Fail("Ray tracing: the root signature failed");
+    }
+    if (dxr12_) {
+      // A sampler for each pair of a mask's address modes, U's in the index's low two bits as in its record (MaterialAddress's numbers,
+      // D3D12's less one); the border is empty. Arrays of static samplers are not permitted [spec: ResourceBinding.md "Static Samplers"].
+      constexpr UINT ADDRESS_MODES = 4;
+      const D3D12_DESCRIPTOR_HEAP_DESC sampler_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+                                                            .NumDescriptors = ADDRESS_MODES * ADDRESS_MODES,
+                                                            .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+      if (FAILED(device_->CreateDescriptorHeap(&sampler_heap_desc, IID_PPV_ARGS(mask_samplers_.GetAddressOf())))) {
+        return Fail("Ray tracing: the masks' samplers failed");
+      }
+      for (UINT index = 0; index < sampler_heap_desc.NumDescriptors; ++index) {
+        const D3D12_SAMPLER_DESC sampler_desc = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+                                                 .AddressU = static_cast<D3D12_TEXTURE_ADDRESS_MODE>((index % ADDRESS_MODES) + 1),
+                                                 .AddressV = static_cast<D3D12_TEXTURE_ADDRESS_MODE>((index / ADDRESS_MODES) + 1),
+                                                 .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                                                 .MaxAnisotropy = 1,
+                                                 .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
+                                                 .MaxLOD = D3D12_FLOAT32_MAX};
+        device_->CreateSampler(&sampler_desc,
+                               {.ptr = mask_samplers_->GetCPUDescriptorHandleForHeapStart().ptr
+                                       + (uint64_t{index} * device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER))});
+      }
     }
 #if defined(RENODX_RECORDER)
     // The resource-use log's registers (UseTable, UseRootSlot; the table parameter's ranges pointer is not used).
@@ -4347,8 +4375,7 @@ class RtScene12 {
                        && GetEnvironmentVariableW(L"RENODX_TW_PLAY_CPU_MICROMAPS", nullptr, 0) == 0;
       // The heap, root signature and tables a request's bakes find (Trace's).
       const auto bind = [&] {
-        ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
-        list->SetDescriptorHeaps(1, heaps);
+        BindHeaps(list);
         list->SetComputeRootSignature(root_signature_.Get());
         BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
       };
@@ -7539,8 +7566,7 @@ class RtScene12 {
 #endif
       Stamp(list, slot_index * STAMPS + 4);
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
-      ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
-      list->SetDescriptorHeaps(1, heaps);
+      BindHeaps(list);
       list->SetComputeRootSignature(root_signature_.Get());
       BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
       ReadHitTextures(list, shared.value);
@@ -10267,7 +10293,7 @@ class RtScene12 {
           }
         }
         // Its passes left theirs: this list's again.
-        list->SetDescriptorHeaps(1, heaps);
+        BindHeaps(list);
         list->SetComputeRootSignature(root_signature_.Get());
         BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
         list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
@@ -10589,8 +10615,7 @@ class RtScene12 {
 #endif
       Stamp(list, slot_index * STAMPS + 4);
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
-      ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
-      list->SetDescriptorHeaps(1, heaps);
+      BindHeaps(list);
       BindTraced(list, slot, decided.scene, decided.smoke, decided.settings, slot.paths->GetGPUVirtualAddress());
       ReadHitTextures(list, shared.value);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -10789,8 +10814,7 @@ class RtScene12 {
 #endif
       // SIGMA's rays (its masks, its hit distances) or the built-in filter's.
       settings[1] = (settings[1] & ~(TRACE_PART_AMBIENT | dlaa_bridge::RT_NRD)) | TRACE_PART_SUN | (denoised ? dlaa_bridge::RT_NRD : 0u);
-      ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
-      list->SetDescriptorHeaps(1, heaps);
+      BindHeaps(list);
       BindTraced(list, slot, traced.scene, traced.smoke, settings, recorded->constants->GetGPUVirtualAddress());
       ReadHitTextures(list, shared.value);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -12000,6 +12024,12 @@ class RtScene12 {
     ROOT_HIT_TEXTURES,  // the game's textures (rt_hit_textures.hlsli), always the live ones
     ROOT_COUNT
   };
+  // Before root_signature_ is set, never after it: its shaders read the masks' samplers out of the heap [spec:
+  // HLSL_SM_6_6_DynamicResources.md "SetDescriptorHeaps and Set*RootSignature"].
+  void BindHeaps(ID3D12GraphicsCommandList* list) const {
+    ID3D12DescriptorHeap* heaps[] = {descriptors_.Get(), mask_samplers_.Get()};
+    list->SetDescriptorHeaps(mask_samplers_ ? 2 : 1, heaps);
+  }
   // Both descriptor tables: `table` is the live one or a reference run's frozen one.
   void BindTables(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE table) const {
     list->SetComputeRootDescriptorTable(ROOT_TABLE, table);
@@ -16580,8 +16610,7 @@ class RtScene12 {
     const uint32_t scene_frame = frame;
 #endif
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
-    ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
-    list->SetDescriptorHeaps(1, heaps);
+    BindHeaps(list);
     list->SetComputeRootSignature(root_signature_.Get());
     BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
     ReadHitTextures(list, shared.value);
@@ -20466,7 +20495,7 @@ class RtScene12 {
     }
     // This list's own heap, root signature and bindings, after passes that left theirs.
     [[maybe_unused]] const auto bind_own = [&] {
-      list->SetDescriptorHeaps(1, heaps);
+      BindHeaps(list);
       list->SetComputeRootSignature(root_signature_.Get());
       BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
       list->SetComputeRootShaderResourceView(ROOT_SCENE, scene_address);
@@ -21021,7 +21050,7 @@ class RtScene12 {
     }
     // NRD's passes leave their heap and root signature on the list (nrd_d3d12.hpp): this scene's again for the reference's
     // digest and the first-hit probe below, which bind the rest they read.
-    list->SetDescriptorHeaps(1, heaps);
+    BindHeaps(list);
     list->SetComputeRootSignature(root_signature_.Get());
     BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
 #if defined(RENODX_REFERENCE)
@@ -22251,6 +22280,7 @@ class RtScene12 {
     state_for(outputs[3].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     state_for(gpu.uvs.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    BindHeaps(list);
     list->SetComputeRootSignature(root_signature_.Get());
     list->SetPipelineState(gpu.clamp.Get());
     for (const Planned& plan : planned) {
@@ -25246,6 +25276,7 @@ class RtScene12 {
   std::array<ID3D12Resource*, 2> bounce_motion_views_ = {};
   ComPtr<ID3D12PipelineState> scene_data_pipeline_;
   ComPtr<ID3D12DescriptorHeap> descriptors_;
+  ComPtr<ID3D12DescriptorHeap> mask_samplers_;  // null: the DXR 1.1 builds' static ones
   UINT descriptor_size_ = 0;
   Ranges free_triangles_;
   Ranges free_uvs_;

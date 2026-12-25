@@ -81,7 +81,8 @@ uint4 SceneRecord(uint index) {
 #define SCENE_TRACE(query, ray_flags, instances, ray) query.TraceRayInline(scene, (ray_flags), (instances), (ray));
 #endif
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
-// A mask's other address modes, linear too (rt_d3d12.hpp's static samplers): U or V clamped, both, both a border of 0.
+// A mask's other address modes, linear too (rt_d3d12.hpp's static samplers): U or V clamped, both, both a border of 0. For the
+// shader model 6.5 builds; the others take the mask's own sampler out of the heap (AlphaPasses).
 SamplerState mask_clamp_u : register(s2);
 SamplerState mask_clamp_v : register(s3);
 SamplerState mask_clamp : register(s4);
@@ -435,6 +436,12 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
               + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
   const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
   const uint record_flags = record.z >> 16;
+#if defined(OPACITY_MICROMAPS)
+  // The mask's own sampler by the record's two address modes (rt_d3d12.hpp mask_samplers_): one read for all of them [NV: falcor2
+  // 897e642 texture_manager.slang:89-94, :118-124; RTX Remix a437ee8 texture.slangh:26-40, common_bindings.slangh:57].
+  const SamplerState mask_sampler = SamplerDescriptorHeap[NonUniformResourceIndex((record_flags >> RECORD_ADDRESS_U_SHIFT) & 15u)];
+  const float4 texel = view.SampleLevel(mask_sampler, uv, 0.f);
+#else
   const uint2 address = uint2(record_flags >> RECORD_ADDRESS_U_SHIFT, record_flags >> RECORD_ADDRESS_V_SHIFT) & 3u;
   float4 texel;
   if (all(address == MASK_WRAP)) {
@@ -452,7 +459,11 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
       texel = view.SampleLevel(mask_clamp, uv, 0.f);
     }
   }
-  const float value = texel[(record_flags >> RECORD_CHANNEL_SHIFT) & 3u];
+#endif
+  // The channel by two choices: the compiler makes an array of an indexed vector, one more in every ray loop.
+  const uint channel = (record_flags >> RECORD_CHANNEL_SHIFT) & 3u;
+  const float2 pair = ((channel & 2u) != 0u) ? texel.zw : texel.xy;
+  const float value = ((channel & 1u) != 0u) ? pair.y : pair.x;
   return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= asfloat(record.w)) : (value >= asfloat(record.w));
 }
 

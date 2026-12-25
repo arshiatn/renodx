@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
     runtime.frame = 7;
     runtime.occlusion_frame = 7;
     runtime.traced_frame = 7;
-    runtime.lights_traced = true;
+    runtime.air_lights = true;
     runtime.objects.occlusion_srv = occlusion;
     runtime.objects.light_constants = lights;
   }

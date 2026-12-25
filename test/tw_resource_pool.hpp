@@ -60,6 +60,26 @@ class ResourcePool {
     return descriptors_.Get();
   }
 
+  // The masks' samplers (rt_scene.hlsli AlphaPasses), all wrapping: the tests' masks have no other address mode.
+  ID3D12DescriptorHeap* MaskSamplers(ID3D12Device* device) {
+    const D3D12_DESCRIPTOR_HEAP_DESC desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, .NumDescriptors = 16, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    if (mask_samplers_ == nullptr && SUCCEEDED(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(mask_samplers_.GetAddressOf())))) {
+      const D3D12_SAMPLER_DESC sampler = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+                                          .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                          .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                          .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                          .MaxAnisotropy = 1,
+                                          .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER,
+                                          .MaxLOD = D3D12_FLOAT32_MAX};
+      D3D12_CPU_DESCRIPTOR_HANDLE handle = mask_samplers_->GetCPUDescriptorHandleForHeapStart();
+      for (UINT index = 0; index < desc.NumDescriptors; ++index) {
+        device->CreateSampler(&sampler, handle);
+        handle.ptr += device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+      }
+    }
+    return mask_samplers_.Get();
+  }
+
  private:
   struct Kept {
     D3D12_RESOURCE_DESC desc = {};
@@ -144,6 +164,7 @@ class ResourcePool {
 
   std::vector<Kept> kept_;
   ComPtr<ID3D12DescriptorHeap> descriptors_;
+  ComPtr<ID3D12DescriptorHeap> mask_samplers_;
   UINT descriptor_count_ = 0;
   ComPtr<ID3D12DescriptorHeap> clear_hidden_;
   ComPtr<ID3D12DescriptorHeap> clear_visible_;
