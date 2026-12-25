@@ -484,12 +484,9 @@ inline bool ReadsSceneExposure(float render_scale) {
              && twattila::upscaler_feed::NamedPreset(settings.dlaa_preset, render_scale) == twattila::upscaler_feed::PRESET_K);
 }
 
-// FSR runs and takes masks (Shared::fsr_inputs, asked again with each set and context, as twattila/anti_aliasing.hpp
-// OnSceneRead): the particles' composite is kept for them (state.mutex held).
+// FSR runs and takes masks: the particles' composite is kept for them (state.mutex held).
 inline bool FsrMasks() {
-  using namespace twattila::dlaa_bridge;
-  return state.settings.method == twattila::anti_aliasing::Method::FSR && bridge.options.fsr_masks && HelperAnswers()
-         && (std::atomic_ref(bridge.shared->fsr_inputs).load(std::memory_order_relaxed) & (FSR_INPUT_REACTIVE | FSR_INPUT_COMPOSITION)) != 0u;
+  return state.settings.method == twattila::anti_aliasing::Method::FSR && twattila::dlaa_bridge::TakesFsrMasks();
 }
 
 // Whether this frame's upscaler runs after the tone mapper (state.mutex held).

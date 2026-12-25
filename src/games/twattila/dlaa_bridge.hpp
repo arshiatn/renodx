@@ -2488,6 +2488,18 @@ inline bool HelperAnswers() {
   return ready != 0 && ready != READY_WARMING;
 }
 
+// The FSR that runs takes at least one of `bridge.fsr_masks` (Shared::fsr_inputs, asked again with each set and context).
+// RENODX_TW_TEST_FSR_MASKS=0 (a test switch): none.
+inline bool TakesFsrMasks() {
+  static const bool no_masks_test = [] {
+    std::array<char, 4> value = {};
+    const DWORD length = GetEnvironmentVariableA("RENODX_TW_TEST_FSR_MASKS", value.data(), static_cast<DWORD>(value.size()));
+    return std::string_view(value.data(), (length < value.size() ? length : 0)) == "0";
+  }();
+  return !no_masks_test && bridge.options.fsr_masks && HelperAnswers()
+         && (std::atomic_ref(bridge.shared->fsr_inputs).load(std::memory_order_relaxed) & (FSR_INPUT_REACTIVE | FSR_INPUT_COMPOSITION)) != 0u;
+}
+
 // A request for NGX's render sizes at the set's output size, for `features` (bits 1 << RENDER_SIZES_*): they are known
 // before the first evaluation, so no DLSS feature is made at a size that changes with them, and Ray Reconstruction's
 // before it ever ran. False: no answer yet (asked again next frame).

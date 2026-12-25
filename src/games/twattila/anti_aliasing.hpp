@@ -3338,16 +3338,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   runtime.color_before_asked = settings.color_before_transparency && settings.ray_reconstruction && before_tone_map
                                && !runtime.objects.late_scene_draws
                                && std::ranges::find(COLOR_BEFORE_PRESETS, settings.ray_reconstruction_preset) != COLOR_BEFORE_PRESETS.end();
-  // FSR's masks, once the version that runs says that it takes one (a new set or context: asked again); without the copy at the tone
-  // mapper's own read and after it, from the cover alone. RENODX_TW_TEST_FSR_MASKS=0 (a test switch): none.
-  static const bool no_masks_test = [] {
-    std::array<char, 4> value = {};
-    const DWORD length = GetEnvironmentVariableA("RENODX_TW_TEST_FSR_MASKS", value.data(), static_cast<DWORD>(value.size()));
-    return std::string_view(value.data(), (length < value.size() ? length : 0)) == "0";
-  }();
-  const bool masks_wanted = settings.method == Method::FSR && !no_masks_test && dlaa_bridge::bridge.options.fsr_masks && internal::HelperAnswers()
-                            && (std::atomic_ref(dlaa_bridge::bridge.shared->fsr_inputs).load(std::memory_order_relaxed)
-                                & (dlaa_bridge::FSR_INPUT_REACTIVE | dlaa_bridge::FSR_INPUT_COMPOSITION)) != 0u;
+  // FSR's masks, once the version that runs says that it takes one; without the copy at the tone mapper's own read and after it, from
+  // the cover alone.
+  const bool masks_wanted = settings.method == Method::FSR && dlaa_bridge::TakesFsrMasks();
   internal::masks_wanted.store(masks_wanted, std::memory_order_relaxed);
   if (!masks_wanted) {
     runtime.objects.particle_cover = {};
