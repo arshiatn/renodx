@@ -10,7 +10,7 @@ if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE ".claude\projects\D--De
 $external = Join-Path $root 'external'
 $again = 'what was refused is asked for again after 60 frames, then 120, one line'
 $features = 'anti-aliasing', "anti-aliasing's depth", 'AO filter', 'Light Bounce', 'screen-space shadows', "reflections' pyramid", "reflections' hit target", "reflections' resolve",
-            'half-size particles', "half-size particles' edges", "half-size particles' history", 'late light', "late light's water", "smoke's map"
+            'half-size particles', "half-size particles' edges", "half-size particles' history", 'late light', "late light's water", "smoke's map", "smoke's light", "smoke's light on water"
 $planted = @(
   # A feature that does not wait.
   @{ File = 'anti_aliasing.hpp'; Old = '    if (objects.again.Waits(runtime.frame)) return false;'; New = ''; Rows = @("anti-aliasing: $again") }
@@ -29,6 +29,8 @@ $planted = @(
   @{ File = 'late_light.hpp'; Old = '    if (objects.again.Waits(frame.number)) return false;'; New = ''; Rows = @("late light: $again") }
   @{ File = 'late_light.hpp'; Old = '    if (own.again.Waits(frame.number)) return false;'; New = ''; Rows = @("late light's water: $again") }
   @{ File = 'smoke_map.hpp'; Old = '    if (objects.map_again.Waits(runtime.frame)) return nullptr;'; New = ''; Rows = @("smoke's map: $again") }
+  @{ File = 'smoke_map.hpp'; Old = '    if (objects.shade_again.Waits(runtime.frame)) return nullptr;'; New = ''; Rows = @("smoke's light: $again") }
+  @{ File = 'smoke_map.hpp'; Old = '    if (objects.late_again.Waits(runtime.frame)) return nullptr;'; New = ''; Rows = @("smoke's light on water: $again") }
   @{ File = 'rt_core.hpp'; Old = "    internal::ForgetScene();`n    hit_textures::pages.Reset();`n    runtime.objects = {};"; New = "    internal::ForgetScene();`n    runtime.objects = {};"; Rows = @("rays off for 15 s: the cut-out textures' pages with it") }
   @{ File = 'rt_core.hpp'; Old = "  internal::ForgetScene();`n  internal::runtime.objects = {};`n  internal::runtime.batch_draws.clear();"; New = '  internal::runtime.batch_draws.clear();'; Rows = @('the unload waits for a cluster set still being made and lets the meshes go', "the unload lets the scene's objects on the living device go") }
   # The wait itself: none, and never over.

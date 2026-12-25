@@ -18,6 +18,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -140,6 +141,9 @@ struct DeviceObjects {
   // The sun draws' t49 (the G-buffer's size). 16 bits: under the smoke 8 bits would show as bands in HDR.
   UINT width = 0;
   UINT height = 0;
+  std::array<UINT, 2> shade_size = {};  // made or refused
+  AskAgain shade_again;
+  AskAgain late_again;
   ComPtr<ID3D11UnorderedAccessView> dimmed_uav;
   ComPtr<ID3D11ShaderResourceView> dimmed_srv;
   // OnSurface's: the sun draws' camera (the game writes its own buffer again within a frame) and its own t49.
@@ -446,6 +450,12 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   D3D11_TEXTURE2D_DESC depth_desc = {};
   depth_texture->GetDesc(&depth_desc);
   if (objects.width != depth_desc.Width || objects.height != depth_desc.Height) {
+    const std::array<UINT, 2> size = {depth_desc.Width, depth_desc.Height};
+    if (std::exchange(objects.shade_size, size) != size) {
+      objects.shade_again = {};
+      objects.late_again = {};
+    }
+    if (objects.shade_again.Waits(runtime.frame)) return nullptr;
     objects.width = 0;
     objects.dimmed_uav.Reset();
     objects.dimmed_srv.Reset();
@@ -453,8 +463,12 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     objects.late_srv.Reset();
     if (!internal::MakeShade(device.Get(), depth_desc.Width, depth_desc.Height, std::addressof(objects.dimmed_uav),
                              std::addressof(objects.dimmed_srv))) {
+      if (objects.shade_again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Smoke shadows: could not create the sun's light through them; none until it can.");
+      }
       return nullptr;
     }
+    objects.shade_again = {};
     objects.width = depth_desc.Width;
     objects.height = depth_desc.Height;
   }
@@ -541,9 +555,15 @@ inline ID3D11ShaderResourceView* OnSurface(ID3D11DeviceContext* native, ID3D11Sh
       || FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) {
     return nullptr;
   }
-  if (!objects.late_srv
-      && !internal::MakeShade(objects.device.Get(), objects.width, objects.height, std::addressof(objects.late_uav), std::addressof(objects.late_srv))) {
-    return nullptr;
+  if (!objects.late_srv) {
+    if (objects.late_again.Waits(runtime.frame)) return nullptr;
+    if (!internal::MakeShade(objects.device.Get(), objects.width, objects.height, std::addressof(objects.late_uav), std::addressof(objects.late_srv))) {
+      if (objects.late_again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Smoke shadows: could not create the light for water and ropes; none there until it can.");
+      }
+      return nullptr;
+    }
+    objects.late_again = {};
   }
   ComPtr<ID3DDeviceContextState> game_state;
   context1->SwapDeviceContextState(objects.state.Get(), game_state.GetAddressOf());

@@ -19,7 +19,8 @@
 //    within half a texel of 1 / width of its level, the factor the pass's own without its occlusion within 1 %; with no
 //    confidence both blurs byte for byte the game's shaders; half size: what the pass leaves out (the sky) as without the chain.
 // P5 20 switches on and off, a new size, the device's end: no reference of ours left on the device; a chain that can not be
-//    made: the game's march, one log line, no try again until the row is switched. The game's bindings as they were.
+//    made: the game's march, one log line, asked for again after a wait (ask_again.hpp), at once when the row is switched or the
+//    device goes; the lengths alone refused: the picture without them, the same wait. The game's bindings as they were.
 // P6 Ray Reconstruction's distance: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away; 0 where its
 //    roughness guide is 0.25 or more; 65504 on the sky and where the confidence is under 0.01. Full and half size. Water: the
 //    same with the bed's guide (1) under it, 0 nowhere.
@@ -587,9 +588,10 @@ void TestBlurs() {
 using CreateTexture = HRESULT(__stdcall*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
 CreateTexture real_create = nullptr;
 bool refuse = false;
+bool refuse_lengths = false;
 int refused = 0;
 HRESULT __stdcall RefusingCreate(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) {
-  if (refuse && desc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT && desc->MipLevels > 1) {
+  if ((refuse && desc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT && desc->MipLevels > 1) || (refuse_lengths && desc->Format == DXGI_FORMAT_R16G16_FLOAT)) {
     ++refused;
     return E_OUTOFMEMORY;
   }
@@ -692,16 +694,44 @@ void TestLife() {
   nv::internal::runtime.asked_sizes = {};  // asked for at once: refused again, for the row's switch
   nv::internal::runtime.objects = {};
   any = draw_after(1) || any;
+  const int device_tries = refused;
+  nv::OnDestroyDevice(&mock_device);  // nothing of ours is on it: it was refused
+  any = draw_after(1) || any;
+  const bool device_at_once = refused == device_tries + 1;
   refuse = false;
   Off();
   NewFrame();
   const bool again = DrawReflections(scene, pass, false);
   Unbind();
+  const int chain_lines = log_lines - lines;
+  // The lengths alone: tried in the 1st and the 61st frame, there in the 181st.
+  const Surface distance = Storage(W, H, DXGI_FORMAT_R16_FLOAT);
+  const Surface guide = Storage(W, H, DXGI_FORMAT_R32_FLOAT);
+  refuse_lengths = true;
+  refused = 0;
+  bool pictures = true;
+  std::array<int, 4> length_tries = {};
+  std::array<bool, 4> measured = {};
+  for (int frame = 1; frame <= 181; ++frame) {
+    if (frame == 62) refuse_lengths = false;
+    NewFrame();
+    pictures = DrawReflections(scene, pass, false, distance.uav.Get(), guide.srv.Get()) && pictures;
+    Unbind();
+    constexpr std::array<int, 4> LOOKED_AT = {60, 61, 180, 181};
+    for (size_t look = 0; look < LOOKED_AT.size(); ++look) {
+      if (LOOKED_AT[look] != frame) continue;
+      length_tries[look] = refused;
+      measured[look] = nv::internal::runtime.measures;
+    }
+  }
   table[CREATE_TEXTURE_2D] = reinterpret_cast<void*>(real_create);
   VirtualProtect(&table[CREATE_TEXTURE_2D], sizeof(void*), protection, &protection);
-  Bar(!any && tries == 1 && waited_tries == 1 && second_tries == 2 && log_lines == lines + 2 && stays && by_itself && again, false,
-      std::format("P5 a chain that can not be made: ours never drawn {}, tries {} in 3 frames, {} in 60, {} in 61, {} log lines for two refusals, waits on {}, back by itself {}, back after the row's switch {}",
-                  !any, tries, waited_tries, second_tries, log_lines - lines, stays, by_itself, again));
+  Bar(!any && tries == 1 && waited_tries == 1 && second_tries == 2 && chain_lines == 3 && stays && by_itself && device_at_once && again, false,
+      std::format("P5 a chain that can not be made: ours never drawn {}, tries {} in 3 frames, {} in 60, {} in 61, {} log lines for three refusals, waits on {}, back by itself {}, at once after the device's end {}, back after the row's switch {}",
+                  !any, tries, waited_tries, second_tries, chain_lines, stays, by_itself, device_at_once, again));
+  Bar(pictures && length_tries == std::array<int, 4>{1, 2, 2, 2} && measured == std::array<bool, 4>{false, false, false, true} && log_lines - lines - chain_lines == 1, false,
+      std::format("P5 lengths that can not be made: the picture all the same {}, tries {} in 60 frames, {} in 61, {} log line(s), there in frame 180 {}, in 181 {}", pictures, length_tries[0], length_tries[1],
+                  log_lines - lines - chain_lines, measured[2], measured[3]));
 }
 
 void TestDistance(bool water) {

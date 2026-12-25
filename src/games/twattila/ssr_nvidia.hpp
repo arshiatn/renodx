@@ -107,6 +107,7 @@ struct Runtime {
   ComPtr<ID3D11RenderTargetView> built_target;
   std::array<std::array<UINT, 2>, 2> asked_sizes = {};  // the view's and the chain's
   AskAgain again;               // objects could not be made for them: the game's march meanwhile
+  AskAgain lengths_again;       // the lengths' alone: the picture without them
   bool measures = false;        // the lengths of this frame's march are there
   bool half_size = false;
   UINT last_level = 0;          // the full-size chain's; 0: AMD's picture
@@ -359,6 +360,7 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
     const std::array<std::array<UINT, 2>, 2> sizes = {view_size, chain_size};
     if (std::exchange(runtime.asked_sizes, sizes) != sizes) {
       runtime.again = {};
+      runtime.lengths_again = {};
     }
     if (runtime.again.Waits(runtime.frame)) return false;
     const auto levels = [](std::array<UINT, 2> size) { return static_cast<UINT>(std::bit_width(std::max(size[0], size[1]))); };
@@ -395,8 +397,15 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, bool measure)
     } else {
       made = made && MakeLevels(device.Get(), view_size, levels(view_size), DXGI_FORMAT_R32_FLOAT, &objects.pyramid)
              && MakeLevels(device.Get(), chain_size, levels(chain_size), DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.chain);
-      runtime.measures = made && measure
-                         && MakeLevels(device.Get(), chain_size, 1, DXGI_FORMAT_R16G16_FLOAT, &objects.lengths);
+      runtime.measures = false;
+      if (made && measure && !runtime.lengths_again.Waits(runtime.frame)) {
+        runtime.measures = MakeLevels(device.Get(), chain_size, 1, DXGI_FORMAT_R16G16_FLOAT, &objects.lengths);
+        if (runtime.measures) {
+          runtime.lengths_again = {};
+        } else if (runtime.lengths_again.Failed(runtime.frame)) {
+          renodx::utils::log::w("[Total War] Reflections: the lengths of their rays could not be made: without them until they can.");
+        }
+      }
     }
     if (!made) {
       objects = {};
@@ -509,6 +518,7 @@ inline void Update(Method method, float quality, const ssr_amd::Settings& amd = 
   if (method != runtime.method) {
     runtime.method = method;
     runtime.again = {};
+    runtime.lengths_again = {};
     runtime.objects = {};
     ssr_amd::Release();
   }
@@ -535,10 +545,11 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  runtime.again = {};  // also without objects: they were refused on it
+  runtime.lengths_again = {};
   if (runtime.objects.device.Get() != native) return;
   runtime.objects = {};
   ssr_amd::Release();
-  runtime.again = {};
   internal::ReleaseFrame();
   runtime.game_blur = {};
 }

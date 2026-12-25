@@ -1,6 +1,6 @@
 // When the add-on's Direct3D 11 objects are asked for and let go of, on the graphics card:
 // 1. Textures that could not be made (anti-aliasing and its copy of the depth, AO filter, Light Bounce, screen-space shadows, the reflections' pyramid, hit
-//    target and resolve, half-size particles, their edges and history, late light, smoke's map): asked for again 60 frames later,
+//    target and resolve, half-size particles, their edges and history, late light, smoke's map and light): asked for again 60 frames later,
 //    then after 120 (ask_again.hpp), not at every frame or draw; one line in the log; another size at once, and then the refused one
 //    at once again; nothing half made stays. The refused size is 20000 wide (Direct3D 11's limit is 16384), the refused resolve has
 //    a format no compute shader can write (after its first texture was made); where the size is a real texture's, the device's
@@ -275,6 +275,26 @@ int main() {
       twattila::smoke_map::Occlusion(context.Get(), nullptr, {}, list_view.Get());
       refused_format = DXGI_FORMAT_UNKNOWN;
       return smoke::runtime.objects.map_srv != nullptr;
+    });
+    // Behind its map: without a sun (the constants are 0) no puff is drawn into it.
+    const auto dim = [&](UINT width, DXGI_FORMAT refused_now) {
+      const auto depth = make_target(width, DXGI_FORMAT_R32_FLOAT);
+      smoke::runtime.computed_frame = UINT64_MAX;
+      refused_format = refused_now;
+      const bool dimmed = twattila::smoke_map::Occlusion(context.Get(), nullptr, {}, depth.srv.Get()) != nullptr;
+      refused_format = DXGI_FORMAT_UNKNOWN;
+      return dimmed;
+    };
+    AskedAgain("smoke's light", &smoke::runtime.frame, smoke::runtime.objects.shade_again,
+               [&](bool refused) { return dim((refused ? 128 : 64), (refused ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_UNKNOWN)); });
+    AskedAgain("smoke's light on water", &smoke::runtime.frame, smoke::runtime.objects.late_again, [&](bool refused) {
+      const UINT width = (refused ? 128 : 64);
+      const auto depth = make_target(width, DXGI_FORMAT_R32_FLOAT);
+      if (!dim(width, DXGI_FORMAT_UNKNOWN)) return false;
+      refused_format = (refused ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_UNKNOWN);
+      const bool lit = twattila::smoke_map::OnSurface(context.Get(), depth.srv.Get()) != nullptr;
+      refused_format = DXGI_FORMAT_UNKNOWN;
+      return lit;
     });
     smoke::runtime.objects = {};
     particles.particle_stream = {};
