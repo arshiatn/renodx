@@ -256,7 +256,9 @@ class Game {
       action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &commands_, .arguments = {.index_count = CORNERS, .instance_count = 1}};
       core::internal::Capture(command, shader_[0]);
     }
+#ifndef STREAMS_BASE
     core::internal::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
+#endif
     NEED(core::Trace(context_, nullptr, camera_));
     const std::vector<TestScene::Triangle> scene = twattila::dlaa_bridge::SceneTriangles();
     size_t missing = 0;
