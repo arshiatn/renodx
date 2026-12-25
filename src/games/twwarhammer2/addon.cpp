@@ -1864,7 +1864,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 30> MOTION_SHADERS =
 // Every other G-buffer pixel shader of the pack with that test, drawn by the units' and props' vertex shaders (6609B69E,
 // F43EAAD7, their dismembering twins, 6B25B4D2) or by 16AFAF14: fur, feathers, capes, hair, torn cloth, shields, fences. The
 // game's shadow pass cuts them too (F4F35F7B, 3B1D3F8C). Each row drawn on the card: test/tw_warhammer_shaders part 38.
-constexpr std::array<twattila::rt_scene::PixelMask, 125> CUT_OUT_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 126> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x0160E24C, .slot = 1},  // weighted4_phoenix_standard_overlay
     {.pixel_shader = 0x028AD59A, .slot = 1},  // rigid_character_prop_emissive_alpha
     {.pixel_shader = 0x07F300F7, .slot = 1},  // rigidtileddirtmapmesh ps40_gbuffer_shroud
@@ -1932,6 +1932,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 125> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x8704B531, .slot = 0},  // weightedwithdecal
     {.pixel_shader = 0x87192A2C, .slot = 1},  // weighted2_random_overlay
     {.pixel_shader = 0x8727D0E2, .slot = 0},  // weighted2_character_emissive_alpha and 1 more
+    {.pixel_shader = 0x87F1EEFE, .slot = 0},  // rigid* ps40_gbuffer_unlit
     {.pixel_shader = 0x8834DF7C, .slot = 0},  // weightedwithburn
     {.pixel_shader = 0x8D776EA7, .slot = 1},  // weighted2 / weighted4_emissive_wind_alpha ps_main_gbuffer
     {.pixel_shader = 0x8DC9DDBA, .slot = 0},  // weightedwithburn

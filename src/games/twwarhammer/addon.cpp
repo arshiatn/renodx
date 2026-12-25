@@ -353,7 +353,7 @@ constexpr std::array<twattila::water_effects::WaterShader, 1> WATER_SHADERS = {{
 // colour's with g_untextured (debug). Left solid: the screen clip rectangles (7865CDC9, 897EDF09, BCB9B1D6), the
 // two-layer and burning masks (rigidtextureblend D855CF5B, branches 4CF47121: level C); the leaves 744FDFF0, campaign
 // plants 73C9A8D6 and far cards C5875F67 are masked already (their mask slots).
-constexpr std::array<twattila::rt_scene::PixelMask, 101> CUT_OUT_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 102> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x00C84145, .slot = 0, .uv_semantic_index = 1},  // weighted2_default_alpha and 1 more
     {.pixel_shader = 0x04B805CB, .slot = 0, .uv_semantic_index = 1},  // weighted
     {.pixel_shader = 0x05914802, .slot = 0, .uv_semantic_index = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_alpha_test
@@ -431,6 +431,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 101> CUT_OUT_MASKS = {{
     {.pixel_shader = 0xB8E61797, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
     {.pixel_shader = 0xB96A98EA, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
     {.pixel_shader = 0xBA0C1C66, .slot = 0, .uv_semantic_index = 1},  // rigid_tinted_metal_alpha
+    {.pixel_shader = 0xBD10C448, .slot = 0, .uv_semantic_index = 1},  // rigid* ps40_gbuffer_unlit
     {.pixel_shader = 0xBD8453B9, .slot = 1, .uv_semantic_index = 1},  // rigidwithdirtburnmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0xBEBF5C7D, .slot = 1, .uv_semantic_index = 1},  // weighted2_ethereal_standard_overlay and 1 more
     {.pixel_shader = 0xC0A698F9, .slot = 0, .uv_semantic_index = 1},  // rigid_random_decal

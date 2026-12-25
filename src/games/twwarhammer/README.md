@@ -13,6 +13,8 @@
   one side. (Not run in game.)
 - Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too). The **Depth of
   Field** and **Distortion** sliders now reach it too. (Not run in game: no recording of ours draws it.)
+- Fixed: with ray tracing, self-lit objects with holes in their texture let the light through them where the game draws no shadow of them;
+  before, they were solid in the rays. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
 - Fixed: **DLSS**, **FSR**, **XeSS** and CMAA2 got the picture in a wrong curve, in HDR and in SDR: the darkest tones were lost
