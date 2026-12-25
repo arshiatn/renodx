@@ -14,6 +14,7 @@
 // sky.   The fog's cube gives the haze its colour where the fog is thick.
 // none.  Row off, no mark, no cube: every byte of a frame without the haze.
 // rays.  The Rays step between ground and ceiling: the haze's own light from every ray, what a ray met only where the picture shows it.
+//        MISTY leaves all of 95 % of these rays (they rise out of its height part); MISTY_LEVEL leaves 0.74 of their light.
 // host.  The helper's source: the views of the fog's cube, the Rays step's flag.
 // Bars: 1 %, and three standard errors within it; "none" every byte. Each planted fault must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <RTXPT Shaders> <scratch folder>
@@ -382,16 +383,16 @@ int main(int argc, char** argv) {
     }
     return Judged{.passed = lit >= 1000 && other[0] == 0 && other[1] == 0, .text = std::format("{} lit texels; {} others without the mark, {} without the cube", lit, other[0], other[1])};
   };
-  // The row off: whatever the numbers, the bytes of a frame without any.
+  // The row off: whatever the numbers, the bytes of a frame without any. MISTY's: HALF's first part leaves all, on or off.
   const auto row_off = [&](gpu::Pass* pass, Stage* stage) {
     const std::vector<Texel> before = stage->Run(pass, {.flags = PATHS, .bounces = 2, .fog = {}, .sky = dark_cube.Get()}, empty_cache);
-    const std::vector<Texel> after = stage->Run(pass, {.flags = PATHS, .bounces = 2, .fog = HALF, .sky = dark_cube.Get()}, empty_cache);
+    const std::vector<Texel> after = stage->Run(pass, {.flags = PATHS, .bounces = 2, .fog = MISTY, .sky = dark_cube.Get()}, empty_cache);
     size_t other = 0;
     for (size_t index = 0; index < TEXELS; ++index) other += (std::memcmp(&before[index], &after[index], sizeof(Texel)) != 0) ? 1 : 0;
     return Judged{.passed = other == 0, .text = std::format("{} texels are other with the row off", other)};
   };
   // The ground 8 to 16 m before the eye.
-  const auto rays = [&](gpu::Pass* pass) {
+  const auto rays = [&](gpu::Pass* pass, const Fog& fog) {
     std::vector<size_t> chosen;
     for (size_t index = 0; index < TEXELS; ++index) {
       const Texel& place = hall.places[index];
@@ -410,13 +411,13 @@ int main(int argc, char** argv) {
           const Vector hit = {start[0] + static_cast<float>(across * std::cos(angle)), 6.f, start[2] + static_cast<float>(across * std::sin(angle))};
           const double light = hall.Shows(hit) ? 1. : 0.;
           seen.Add(light);
-          known.Add(Arriving(MISTY, PlaceOf(hall.eye.place), PlaceOf(start), PlaceOf(hit), light));
+          known.Add(Arriving(fog, PlaceOf(hall.eye.place), PlaceOf(start), PlaceOf(hit), light));
         }
       }
     }
     Sum sum;
     for (uint32_t frame = 1; frame <= 24; ++frame) {
-      const std::vector<Texel> light = hall.Run(pass, {.frame = frame, .sky = dark_cube.Get()}, {});
+      const std::vector<Texel> light = hall.Run(pass, {.frame = frame, .fog = fog, .sky = dark_cube.Get()}, {});
       for (const size_t index : chosen) sum.Add(light[index][1]);
     }
     Judged judged = sum.Against(known.Mean());
@@ -441,7 +442,8 @@ int main(int argc, char** argv) {
   report("furnace, 2 surfaces", "general", furnace(&probe, 2));
   report("furnace, 3 surfaces", "general", furnace(&probe, 3));
   gpu::Pass rays_step = pass_of(Build::RAYS);
-  report("rays", "the Rays step", rays(&rays_step));
+  report("rays", "the Rays step", rays(&rays_step, MISTY));
+  report("rays, no height part", "the Rays step", rays(&rays_step, MISTY_LEVEL));
   report("none", "the Rays step", none(&rays_step, &hall));
   report("none, row off", "the Rays step", row_off(&rays_step, &hall));
   {
@@ -476,6 +478,7 @@ int main(int argc, char** argv) {
     Report(!judged.passed, std::format("fault \"{}\" caught by {}: {}", name, cell, judged.text));
   };
   const auto a_first = [&](gpu::Pass* pass) { return first(pass, &plate); };
+  const auto a_ray = [&](gpu::Pass* pass) { return rays(pass, MISTY_LEVEL); };
   const auto a_later = [&](gpu::Pass* pass) { return later(pass, 2, HALF, 1.5, dark_cube.Get()); };
   // One term of the curve's answer wrong, in the path's own text: the file of the curve is the add-on's too (tw_battle_fog plants there).
   const std::pair<std::string, std::string> no_own = {"    fog.light = way.rgb;\n", "    fog.light = 0.f;\n"};
@@ -503,8 +506,8 @@ int main(int argc, char** argv) {
   fault("the mark not asked", "none", Build::ONE, {{"rt_path.hlsli", {{"&& battle.w == BATTLE_FOG_MARK) {", ") {"}}}}, [&](gpu::Pass* pass) { return none(pass, &plate); });
   fault("the row not asked", "none, row off", Build::ONE, {{"rt_path.hlsli", {{"  if ((path_flags & PATH_REFLECT_FOG) == 0u) return fog;\n", ""}}}}, [&](gpu::Pass* pass) { return row_off(pass, &plate); });
   fault("the Rays step's own light only from what the picture shows", "rays", Build::RAYS,
-        {{"rt_bounce.cs_6_5.hlsl", {{"      arriving += way.rgb;\n", ""}, {"uint2(bounce_width, bounce_height) - 1u)] * left;", "uint2(bounce_width, bounce_height) - 1u)] * left + (3.f * (1.f - left));"}}}}, rays);  // MISTY's colour
-  fault("the Rays step's hits undimmed", "rays", Build::RAYS, {{"rt_bounce.cs_6_5.hlsl", {{"uint2(bounce_width, bounce_height) - 1u)] * left;", "uint2(bounce_width, bounce_height) - 1u)];"}}}}, rays);
+        {{"rt_bounce.cs_6_5.hlsl", {{"      arriving += way.rgb;\n", ""}, {"uint2(bounce_width, bounce_height) - 1u)] * left;", "uint2(bounce_width, bounce_height) - 1u)] * left + (3.f * (1.f - left));"}}}}, a_ray);  // MISTY's colour
+  fault("the Rays step's hits undimmed", "rays", Build::RAYS, {{"rt_bounce.cs_6_5.hlsl", {{"uint2(bounce_width, bounce_height) - 1u)] * left;", "uint2(bounce_width, bounce_height) - 1u)];"}}}}, a_ray);
   fault("the Rays step without its flag", "none, row off", Build::RAYS, {{"rt_bounce.cs_6_5.hlsl", {{"(path_flags & PATH_REFLECT_FOG) != 0u && ", ""}}}}, [&](gpu::Pass* pass) { return row_off(pass, &hall); });
   std::printf("%d failure(s), %.1f s\n", failures, std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count());
   return (failures == 0) ? 0 : 1;

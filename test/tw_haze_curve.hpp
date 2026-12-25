@@ -4,7 +4,7 @@
  */
 
 // The game's battle fog on a light path, written again in doubles for the tests of the haze (src/games/twattila/rt_battle_fog.hlsli has the
-// helper's), and three sets of its numbers.
+// helper's), and four sets of its numbers.
 #pragma once
 
 #include <algorithm>
@@ -22,6 +22,8 @@ inline constexpr float FOG_MARK = 2.f;            // and its mark
 inline constexpr Fog HALF = {{{3.f, 3.f, 3.f, 1e30f}, {0.5f, 0.f, 0.f, 0.f}, {1000.f, 0.f, 1.f, FOG_MARK}}};
 // The curve bends with the way, the level way and the height of the way's end.
 inline constexpr Fog MISTY = {{{3.f, 3.f, 3.f, 8.f}, {0.3f, 1.f / 12.f, 0.f, 0.7f}, {0.5f, 0.f, 1.f, FOG_MARK}}};
+// The same without its height part, which is thickest at the ground: a way up from there leaves less than all.
+inline constexpr Fog MISTY_LEVEL = {{{3.f, 3.f, 3.f, 8.f}, {0.f, 1.f / 12.f, 0.f, 0.7f}, {0.5f, 0.f, 1.f, FOG_MARK}}};
 // The same without an upper end of the fog: from high above, too, the way behind the surface takes light.
 inline constexpr Fog MISTY_HIGH = {{{3.f, 3.f, 3.f, 1e30f}, {0.3f, 1.f / 12.f, 0.f, 0.7f}, {0.5f, 0.f, 1.f, FOG_MARK}}};
 
