@@ -644,12 +644,14 @@ struct BoundScaled {
 };
 static BoundScaled<reshade::api::viewport> bound_viewports;
 static BoundScaled<reshade::api::rect> bound_scissors;
+// This thread's next viewports are the bound ones, which the game asked Direct3D for and puts back (OnViewportsRead).
+static thread_local bool viewports_read = false;
 // A camera buffer this thread mapped for writing, and where.
 static thread_local ID3D11Buffer* mapped_buffer = nullptr;
 static thread_local std::byte* mapped_data = nullptr;
 
 // DLSS: a viewport or scissor length in the 3D span, the display's or a power-of-two fraction of it (half-size and
-// smaller passes), as the same fraction of the render size.
+// smaller passes), as the same fraction of the render size. With the two sizes swapped: the way back (OnBindViewports).
 inline bool ScaledLength(float length, UINT display, UINT render, float* scaled) {
   for (UINT shift = 0; shift <= 4; ++shift) {
     if (length == static_cast<float>(display >> shift)) {
@@ -841,6 +843,26 @@ inline bool OnUpdateBufferRegion(reshade::api::device* device, const void* data,
 
 inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t first, uint32_t count,
                             const reshade::api::viewport* viewports) {
+  if (std::exchange(viewports_read, false) && scaling.load(std::memory_order_relaxed) && count != 0 && count <= 16) {
+    // Scaled already: at 50% they would pass for the display's half size. Taken as the game's own they were scaled from.
+    std::array<reshade::api::viewport, 16> game = {};
+    std::copy_n(viewports, count, game.begin());
+    {
+      const std::shared_lock lock(runtime.mutex);
+      for (auto& viewport : std::span(game).first(count)) {
+        float width = 0.f;
+        float height = 0.f;
+        if (viewport.x == 0.f && viewport.y == 0.f
+            && ScaledLength(viewport.width, runtime.render_width, runtime.display_width, &width)
+            && ScaledLength(viewport.height, runtime.render_height, runtime.display_height, &height)) {
+          viewport.width = width;
+          viewport.height = height;
+        }
+      }
+    }
+    OnBindViewports(cmd_list, first, count, game.data());
+    return;
+  }
   reflex::internal::OnFrameCall(cmd_list);
   const bool scaled_frame = scaling.load(std::memory_order_relaxed);
   if ((!scaled_frame && !lod_biased.load(std::memory_order_relaxed)) || count == 0 || count > 16) {
@@ -3134,6 +3156,10 @@ inline bool OnSunDiscDraw(reshade::api::command_list* cmd_list) {
   native->VSSetConstantBuffers(SUN_JITTER_SLOT, 1, &jitter_buffer);
   return true;
 }
+
+// A draw (its replacement's on_draw) after which the game puts back the viewports it read from Direct3D, not its own: below
+// 100% those are scaled already.
+inline void OnViewportsRead() { internal::viewports_read = true; }
 
 // The tone mapper drew (its replaced shaders' on_drawn): its target anti-aliased when it is the display's size.
 inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {

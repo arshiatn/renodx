@@ -22,6 +22,8 @@
   mapper. (Not run in game.)
 - New row **DLSS Input (Experimental)**: Before Tone Mapping (default); After, Linear or After, Square Root: DLSS runs where it
   did, on the finished picture. (Not run in game.)
+- Fixed: at 50 % render scale (Performance) the sky, the sun, the clouds and the water are no longer drawn into a quarter of
+  the picture. Below 100 % they also get the Texture LOD Bias of the rest of the picture. (Not run in game.)
 - Fixed: below 100 % render scale the god rays start at the sun, and the heat haze under the High depth of field is as wide as at
   100 %. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,

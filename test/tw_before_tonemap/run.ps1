@@ -1,5 +1,5 @@
 # The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B21; W1-W13: the picture before particles, R-203; F1-F6: FSR's masks, R-2671).
-# R3, R4: Rome II's table of readers (its addon.cpp's own hashes) and exposure shader, `before_tonemap.exe R <the folder with src>`.
+# R3, R4, R8: Rome II's table of readers (its addon.cpp's own hashes), its call at the water's reflections and exposure shader, `before_tonemap.exe R <the folder with src>`.
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
@@ -162,6 +162,12 @@ $mutantList = @(
   @{ Name = 'M10'; Kills = 'B11'; Old = '    if (choice != 0 && runtime.display_width != 0 && (upscaled || runtime.render_width < runtime.display_width)) {'
      New = '    if (choice != 0 && runtime.display_width != 0 && runtime.render_width < runtime.display_width) {' },
   @{ Name = 'M11'; Kills = 'B12'; Old = '!continued || input_changed,'; New = '!continued,' },
+  # Rome II's viewport read and put back: not known as such; taken as it is (not the main view's, not given back to the tone mapper);
+  # the word for it left standing at 100 %.
+  @{ Name = 'M80'; Kills = 'B22'; Old = '  if (std::exchange(viewports_read, false) && scaling.load(std::memory_order_relaxed) && count != 0 && count <= 16) {'; New = '  if (false) {' },
+  @{ Name = 'M81'; Kills = 'B22'; Old = "    OnBindViewports(cmd_list, first, count, game.data());`n    return;"; New = '    return;' },
+  @{ Name = 'M82'; Kills = 'B22'; Old = '  if (std::exchange(viewports_read, false) && scaling.load(std::memory_order_relaxed) && count != 0 && count <= 16) {'
+     New = '  if (scaling.load(std::memory_order_relaxed) && count != 0 && count <= 16 && std::exchange(viewports_read, false)) {' },
   # R-972: the engine's word left out of the frame's flag; the frame's number a frame behind.
   @{ Name = 'M48'; Kills = 'B12c'; Old = '  camera_cut::frame_cut.store(cut, std::memory_order_relaxed);'; New = '  camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);' },
   @{ Name = 'M49'; Kills = 'B12c'; Old = 'camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame),'; New = 'camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame - 1),' },
@@ -234,7 +240,7 @@ $mutantList = @(
   # Wiring: the tone mapper's scale not handed over.
   @{ Name = 'M53'; Arguments = 'F'; Kills = 'F1'; Old = '            (difference ? exposure.srv.Get() : nullptr)},'; New = '            nullptr},' }
 )
-if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white' + 'ring' + 'points' + 'drawn') }
+if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white' + 'ring' + 'points' + 'drawn' + 'kept') }
 
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 if ($NoLock) {
@@ -257,8 +263,8 @@ if ($Mutants) {
     if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
   }
   # Rome II's: the selection ring missing among its late draws (R4); the exposure from Attila's half of the points (R3); the tone
-  # mapper's draw hooked as hdr_to_screen's (R4b).
-  foreach ($fault in @{ Name = 'ring'; Kills = 'R4' }, @{ Name = 'points'; Kills = 'R3' }, @{ Name = 'drawn'; Kills = 'R4b' }) {
+  # mapper's draw hooked as hdr_to_screen's (R4b); the call at the water's reflections gone (R8).
+  foreach ($fault in @{ Name = 'ring'; Kills = 'R4' }, @{ Name = 'points'; Kills = 'R3' }, @{ Name = 'drawn'; Kills = 'R4b' }, @{ Name = 'kept'; Kills = 'R8' }) {
     if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault.Name)) { continue }
     $faultRun = Invoke-Test $exe @('R', $repairRoot, $fault.Name)
     if (@($faultRun.Lines | Where-Object { $_ -match "^FAIL $($fault.Kills) line" }).Count -eq 0) { $failed += "$($fault.Name): NOT KILLED (by $($fault.Kills))" } else { "$($fault.Name): killed by $($fault.Kills)" }

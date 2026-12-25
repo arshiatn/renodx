@@ -560,8 +560,12 @@ void BuildRuntimeData() {
     };
   }
   // The water's reflections (waterreflection00): the rays' where they left from the water (TraceWaterReflections), else the
-  // hierarchical march's pyramid from its depth (t1).
-  custom_shaders[0x7C9C8ECF].on_draw = [](auto* cmd_list) { return twattila::ssr_hiz::OnReflectionDraw(cmd_list, 1, !TraceWaterReflections(cmd_list)); };
+  // hierarchical march's pyramid from its depth (t1). They are drawn at half size; the game then puts back the viewport it
+  // read before them, for the sky, the sun, the clouds and the water.
+  custom_shaders[0x7C9C8ECF].on_draw = [](auto* cmd_list) {
+    twattila::anti_aliasing::OnViewportsRead();
+    return twattila::ssr_hiz::OnReflectionDraw(cmd_list, 1, !TraceWaterReflections(cmd_list));
+  };
   custom_shaders[0x7C9C8ECF].on_drawn = [](auto* cmd_list) {
     twattila::ssr_hiz::OnReflectionDrawn(cmd_list);
     twattila::rt_scene::BindReflections(cmd_list, false, false);

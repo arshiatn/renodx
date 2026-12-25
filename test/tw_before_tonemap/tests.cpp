@@ -23,6 +23,12 @@
 //     1252 that AspectSize does not give: the control).
 // B11 the texture LOD bias: -1 at DLAA, -2 at 50 %, 0 Off, XeSS 0 and -1; the main view alone (not a shadow map's viewport,
 //     not after the scene was read).
+// B22 (12-25, set before any run) Rome II's water reflections as its traces show them: the game reads the bound viewport, draws at
+//     the display's half size (7C9C8ECF), then puts back what it read. With OnViewportsRead at that draw, at 50, 67 and 33 %: the
+//     render size stays bound, it is the main view's (its LOD bias), the next half size is scaled as ever, and the tone mapper gets
+//     the display's viewport back. Control, 50 %, without the call: a quarter of the picture, not the main view. A read viewport that
+//     was a half size: that one again. The call at 100 % leaves nothing for a later frame at 50 %, with and without the LOD bias.
+// R8  (`R`) the add-on's text makes that call at 7C9C8ECF's draw, and only there; planted: `kept` (the line gone).
 // B12 one history reset on a camera cut, a preset change that changes the exposure, and none on a steady frame.
 // B12c (R-972, C2a) the engine's own word for a cut, a 5 m jump the limit does not see: DLSS's reset and frame generation's on
 //     that very frame, on the next none; the same jump without the word, or the word without a move: none.
@@ -933,6 +939,11 @@ int main(int count, char** arguments) {
                                                      "      if (twattila::anti_aliasing::internal::before_tone_map.load(std::memory_order_relaxed)) {\n"
                                                      "        twattila::anti_aliasing::OnTonemapDrawn(cmd_list);\n")
                                                != std::string::npos;
+    // R8.
+    constexpr std::string_view READ_CALL = "    twattila::anti_aliasing::OnViewportsRead();\n";
+    if (const size_t call = rule.find(READ_CALL); fault == "kept" && call != std::string::npos) rule.erase(call, READ_CALL.size());
+    const size_t read_call = rule.find(std::string("  custom_shaders[0x7C9C8ECF].on_draw = [](auto* cmd_list) {\n").append(READ_CALL));
+    CHECK("R8", read_call != std::string::npos && rule.find("OnViewportsRead") == rule.rfind("OnViewportsRead"));
     if (failures != 0) return finish();
     // A draw of shader `hash` into the lit scene, hooked where the table has it, as InstallSceneReaders registers it.
     const auto engine_draw = [&](const uint32_t& hash) {
@@ -2666,6 +2677,85 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     game_viewport(FULL);
     CHECK("B11", !aa::internal::main_view.load());
     aa::OnTonemapDrawn(&commands);
+  }
+
+  // B22.
+  {
+    constexpr D3D11_VIEWPORT HALF_SIZE = {.Width = W / 2, .Height = H / 2, .MaxDepth = 1.f};
+    // The game's order of calls around 7C9C8ECF.
+    const auto water_reflections = [&](bool told) {
+      const D3D11_VIEWPORT kept = BoundViewport();
+      game_viewport(HALF_SIZE);
+      if (told) aa::OnViewportsRead();
+      game_viewport(kept);
+    };
+    const auto settle = [&](const aa::Settings& settings) {
+      cold();
+      for (int index = 0; index < 5; ++index) frame(settings, scene);
+      present(settings);
+      sun_draw();
+    };
+    const auto end_frame = [&] {
+      const Draw luma = read(LUMA, scene.srv.Get(), downsample.rtv.Get());
+      read(T00, scene.srv.Get(), output.rtv.Get());
+      aa::OnTonemapDrawn(&commands);
+      return luma;
+    };
+    aa::Settings two_thirds = half;
+    two_thirds.render_scale = 0.67f;
+    two_thirds.dlss_mode = std::nullopt;
+    aa::Settings third = half;
+    third.render_scale = 1.f / 3.f;
+    third.dlss_mode = bridge_ns::RENDER_SIZES_ULTRA_PERFORMANCE;
+    for (const aa::Settings& settings : {half, two_thirds, third}) {
+      settle(settings);
+      const UINT width = runtime.render_width;
+      const UINT height = runtime.render_height;
+      CHECK("B22", aa::internal::scaling.load() && width < W && height < H);
+      game_viewport(FULL);
+      water_reflections(true);
+      const D3D11_VIEWPORT bound = BoundViewport();
+      std::printf("  B22: %u x %u drawn: after the water's reflections %.0f x %.0f\n", width, height, bound.Width, bound.Height);
+      CHECK("B22", Covers(bound, width, height) && bound.MinDepth == 0.f && bound.MaxDepth == 1.f && aa::internal::main_view.load());
+      // Its own half size next, then such a one read and put back.
+      game_viewport(HALF_SIZE);
+      CHECK("B22", Covers(BoundViewport(), width / 2, height / 2) && !aa::internal::main_view.load());
+      water_reflections(true);
+      CHECK("B22", Covers(BoundViewport(), width / 2, height / 2) && !aa::internal::main_view.load());
+      game_viewport(FULL);
+      water_reflections(true);
+      const Draw luma = end_frame();
+      CHECK("B22", Covers(luma.viewport, W, H));
+    }
+    settle(half);
+    game_viewport(FULL);
+    water_reflections(false);
+    CHECK("B22", Covers(BoundViewport(), W / 4, H / 4) && !aa::internal::main_view.load());
+    end_frame();
+    // At 100 %, then the first frame at 50 % whose first viewport is a half size of the game's.
+    for (const bool biased : {false, true}) {
+      settle(native);
+      aa::Settings whole = native;
+      if (!biased) whole.texture_lod_bias = 0;
+      present(whole);
+      sun_draw();
+      aa::internal::OnPresent(&queue, &swapchain, nullptr, nullptr, 0, nullptr);
+      CHECK("B22", aa::internal::lod_biased.load() == biased && !aa::internal::scaling.load());
+      game_viewport(FULL);
+      water_reflections(true);
+      CHECK("B22", Covers(BoundViewport(), W, H) && aa::internal::main_view.load() == biased);
+      end_frame();
+      for (int index = 0; index < 10; ++index) {
+        present(half);
+        sun_draw();
+        if (aa::internal::scaling.load()) break;
+        end_frame();
+      }
+      CHECK("B22", aa::internal::scaling.load() && runtime.render_width == W / 2);
+      game_viewport(HALF_SIZE);
+      CHECK("B22", Covers(BoundViewport(), W / 4, H / 4));
+      end_frame();
+    }
   }
 
   // B12.
