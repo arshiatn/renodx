@@ -23,8 +23,10 @@ if (-not $NoBuild) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $OutDir
+  . (Join-Path $PSScriptRoot '..\addon_rows.ps1')
+  Write-AddonRows $repoRoot $OutDir
   & python -I -B (Join-Path $tools 'lab\build_lock.py') run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj `
-    /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repoRoot /I $Include /I "$external\reshade" `
+    /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repoRoot /I $Include /I $OutDir /I "$external\reshade" `
     /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$exe" `
     /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib `
     d3dcompiler.lib dxguid.lib | Out-Host
