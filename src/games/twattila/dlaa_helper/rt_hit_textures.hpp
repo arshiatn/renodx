@@ -1368,7 +1368,9 @@ class HitTextures {
     const uint64_t free = std::min(left_by_windows, left_on_card);
     constexpr std::array<std::array<uint64_t, 2>, 6> LIMITS = {{{6, 512}, {8, 1024}, {10, 2048}, {12, 3072}, {16, 4096}, {24, 6144}}};  // GiB, MiB
     const auto limit = std::ranges::find_if(LIMITS, [&](const auto& row) { return card <= ((row[0] * 1024) + 512) * MIB; });
-    budget_ = std::max(std::min((free + Used()) / 2, (limit != LIMITS.end()) ? (*limit)[1] * MIB : card / 4), 32 * MIB);
+    // An opacity source has all of its mips always, paid before the budget [RX rtx_texture_streaming.h:61; .cpp:352-353 requestAllMips]: never
+    // below what they take whole, so that a full card cuts materials, not the holes of leaves and fences.
+    budget_ = std::max({std::min((free + Used()) / 2, (limit != LIMITS.end()) ? (*limit)[1] * MIB : card / 4), 32 * MIB, fixed_bytes_ + other_bytes_ + tops_room_});
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     if (test_budget_ != 0) {
       budget_ = test_budget_;
@@ -1401,6 +1403,9 @@ class HitTextures {
   void Decide() {
     uint64_t largest = 0;    // a raise's new texture
     uint64_t kept_tops = 0;  // what the opacity sources still lack
+    uint64_t tops = 0;       // what they take whole
+    uint64_t least = 0;      // the others' smallest mips, which no cut takes
+    uint64_t largest_top = 0;
     largest_cut_ = 0;
     std::vector<uint32_t> gone;  // in their order
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
@@ -1429,6 +1434,10 @@ class HitTextures {
       }
       if (!record.canDemote) {
         kept_tops += record.bytesForMips[record.mipLevels] - record.bytesForMips[record.residentMips];
+        tops += record.bytesForMips[record.mipLevels];
+        largest_top = std::max(largest_top, record.bytesForMips[record.mipLevels]);
+      } else {
+        least += record.bytesForMips[record.loaderMinMips];
       }
       DescribeSamples(id, &record);
     }
@@ -1441,6 +1450,9 @@ class HitTextures {
     // :1172-1178), this one may not (W2)]: else a full one lets no raise start any more, whose old texture is still there
     // while its new one loads.
     const uint64_t apart = fixed_bytes_ + other_bytes_ + largest + largest_cut_ + kept_tops;
+    // Beside them every other texture's smallest mips, which are paid before the budget too [RX rtx_texture_streaming.cpp:335 minMipsBytes],
+    // and one raise and one cut, as above.
+    tops_room_ = (tops != 0 ? tops + least + largest_top + largest_cut_ : 0);
     LARGE_INTEGER now = {};
     QueryPerformanceCounter(&now);
     double seconds = static_cast<double>(now.QuadPart - started_.QuadPart) / static_cast<double>(frequency_.QuadPart);
@@ -1840,6 +1852,7 @@ class HitTextures {
   uint32_t short_tops_ = 0;
   uint64_t largest_cut_ = 0;  // the reserve below the budget: the largest new texture a cut can make
   uint64_t budget_ = 0;
+  uint64_t tops_room_ = 0;  // what the opacity sources need of it (Decide)
   uint64_t other_bytes_ = 0;
   uint64_t fixed_bytes_ = 0;        // the buffers and the pages
   uint64_t stored_bytes_ = 0;       // the textures', the retired ones too

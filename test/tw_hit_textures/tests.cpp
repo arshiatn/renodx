@@ -27,7 +27,10 @@
 //   route_off  route (a) refused after its pages passed, one wrong byte in route (b)'s RGBA8 probe: off, not route (a)'s old answer.
 //   masks    100 new masks of 1024 x 1024, one channel, in one frame: every byte right. Write's time and the pages' memory, printed.
 //   masks_memory  233 masks of a night battle's sizes and nothing else: every byte right, no chunk held that they do not fill, the process
-//            grown by what is held within 5 %. Faults: chunk320, ahead.
+//            grown by what is held within 5 %. Faults: chunk320, ahead. masks_short: the same with nothing free on the card, by the class's
+//            own budget: every mask whole. Fault: no_floor.
+//   masks_beside  60 masks beside 200 materials with nothing free on the card, by the class's own budget: every mask whole, every byte right.
+//            Fault: no_least.
 //   cuts     64 textures of 2048 at mip 0 all lose it at once, each trace held until the next request is recorded: never more
 //            than 22 MiB above where it stood (16 smaller textures of 1.375 MiB beside the larger ones), all at mip 1 at the end.
 //   parts_lost  a mip of four pages, one of its lists never read: every byte right, nothing left on its way.
@@ -1257,10 +1260,13 @@ void Masks(Game* game) {
 
 // A night battle's masks (a recording of 12-24: 231, 65 MiB of them larger than 256 KiB) and more of the large ones, so that the last
 // chunk is less than half free.
-void MasksMemory(Game* game) {
+void MasksMemory(Game* game, bool card_full) {
   constexpr std::array<std::tuple<uint32_t, uint32_t, uint32_t>, 9> SIZES = {{{2048, 2048, 20}, {1024, 1024, 56}, {512, 512, 39}, {512, 1024, 18}, {512, 256, 13}, {512, 128, 22}, {256, 256, 11}, {256, 64, 19}, {256, 32, 35}}};
   auto* test = game->test;
-  test->budget = 2ull << 30;
+  test->budget = (card_full ? 0 : 2ull << 30);  // 0: the class's own
+  if (card_full) {
+    game->writer.test_game_bytes_ = 1ull << 40;  // more than any card holds
+  }
   std::vector<GameTexture> textures;
   std::vector<GameTexture*> drawn;
   uint64_t large_bytes = 0;
@@ -1290,6 +1296,31 @@ void MasksMemory(Game* game) {
   game->Bar("every byte", test->wrong_bytes == 0 && test->compared_mips == mips);
   game->Bar("no chunk more than they fill", test->held_bytes <= (most * MIB) + (test->used - large_bytes - small_bytes));
   game->Bar("the process grew by what is held", std::abs(static_cast<double>(test->process_grown) - static_cast<double>(test->held_bytes)) <= 0.05 * static_cast<double>(test->held_bytes));
+}
+
+// Masks that come to materials while nothing is free on the card: the materials' smallest mips (24 KiB each) are more than the one raise the
+// budget's floor leaves.
+void MasksBeside(Game* game) {
+  constexpr uint32_t MATERIALS = 200;
+  constexpr uint32_t MASKS = 60;
+  auto* test = game->test;
+  test->budget = 0;  // the class's own
+  game->writer.test_game_bytes_ = 1ull << 40;  // more than any card holds
+  std::vector<GameTexture> textures;
+  std::vector<GameTexture*> drawn;
+  for (uint32_t number = 0; number < MATERIALS + MASKS; ++number) {
+    textures.push_back(game->Make(number < MATERIALS ? Plan{DXGI_FORMAT_B8G8R8A8_UNORM, 256, 256, 9} : Plan{DXGI_FORMAT_BC1_UNORM, 1024, 1024, 11}, number));
+    textures.back().flags = (number < MATERIALS ? 0u : hit::DEFINE_KEEP_TOP);
+  }
+  for (uint32_t number = 0; number < MATERIALS; ++number) drawn.push_back(&textures[number]);
+  Settle(game, drawn);
+  for (uint32_t number = MATERIALS; number < textures.size(); ++number) drawn.push_back(&textures[number]);
+  Settle(game, drawn);
+  const auto masks = test->held.begin() + MATERIALS;  // the ids follow the first draws
+  const auto whole = std::count(masks, masks + MASKS, uint8_t{0});
+  std::printf("  %d of %u masks whole; used %llu MiB of %llu, held %llu\n", static_cast<int>(whole), MASKS, test->used / MIB, test->budget_seen / MIB, test->held_bytes / MIB);
+  game->Bar("every mask whole", whole == MASKS);
+  game->Bar("every byte", test->wrong_bytes == 0);
 }
 
 // The game lets go of everything in the frame after raises were asked for.
@@ -2512,7 +2543,7 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "keep", "route_off", "masks", "masks_memory", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "keep", "route_off", "masks", "masks_memory", "masks_short", "masks_beside", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
                              "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set"}) {
       std::puts(cell);
     }
@@ -2577,8 +2608,10 @@ int main(int count, char** arguments) {
     RouteOff(game.get());
   } else if (cell == "masks") {
     Masks(game.get());
-  } else if (cell == "masks_memory") {
-    MasksMemory(game.get());
+  } else if (cell == "masks_memory" || cell == "masks_short") {
+    MasksMemory(game.get(), cell == "masks_short");
+  } else if (cell == "masks_beside") {
+    MasksBeside(game.get());
   } else if (cell == "release") {
     Release(game.get());
   } else if (cell == "short") {

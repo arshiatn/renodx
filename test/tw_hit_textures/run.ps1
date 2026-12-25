@@ -21,6 +21,10 @@ $Faults = @(
   @{ Name = 'colour_leads'; Cell = 'related'; File = 'rt_material_table.hpp'; From = '    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {'; To = '    if (false) {' }
   # Formula: Remix's chunk, which it shares with all of its memory.
   @{ Name = 'chunk320'; Cell = 'masks_memory'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'CHUNK_BYTES = {64ull << 20,'; To = 'CHUNK_BYTES = {320ull << 20,' }
+  # Wiring: the masks are paid out of half of what is free, as the materials.
+  @{ Name = 'no_floor'; Cell = 'masks_short'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = '32 * MIB, fixed_bytes_ + other_bytes_ + tops_room_});'; To = '32 * MIB});' }
+  # Wiring: the floor forgets what the materials keep.
+  @{ Name = 'no_least'; Cell = 'masks_beside'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'tops + least + largest_top'; To = 'tops + largest_top' }
   # Wiring: a chunk ahead of its need for masks too.
   @{ Name = 'ahead'; Cell = 'masks_memory'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'if (!materials_ || !pool.ahead'; To = 'if (!pool.ahead' }
 )
