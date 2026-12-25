@@ -973,11 +973,15 @@ class RtScene12 {
     }
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
     const HRESULT answered = device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5));
-#if !defined(CONTROL_REMOVED_RAYS)  // tests only: a removed device's answer taken for the card's
     // The add-on takes NO_RAY_TRACING for good (RaysRefused): a device a GPU reset just took is not that, a new scene follows it
     // (main.cpp restart_lost_scene).
-    if (FAILED(device_->GetDeviceRemovedReason())) return Fail("Ray tracing: a GPU reset took its new device");
+    if (FAILED(device_->GetDeviceRemovedReason())) {
+#if defined(CONTROL_REMOVED_RAYS)  // tests only: the removed device taken for a card without ray tracing (an RTX 5090's still names its tier)
+      return Fail(dlaa_bridge::NO_RAY_TRACING);
+#else
+      return Fail("Ray tracing: a GPU reset took its new device");
 #endif
+    }
     if (FAILED(answered) || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) return Fail(dlaa_bridge::NO_RAY_TRACING);
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // ReSTIR PT reads its duplication maps as UAVs: optional in D3D12 for their formats.
