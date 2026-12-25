@@ -45,7 +45,7 @@ cbuffer tessellation_cb : register(b1) {
   float4 before_patch_triangles[2];
   float4 patch_triangles;  // z: g_patch_external_triangles
   float4 before_clip_pass[4];
-  float4 clip_pass;  // y: g_clip_pass
+  uint4 clip_pass;  // y: g_clip_pass, a bool (as a float its 1 is a denormal, which compares equal to 0)
   float4 before_visibility[5];
   uint2 g_patch_dimensions;
   uint g_visibility_mask_value;
@@ -63,7 +63,7 @@ Factors PatchFactors(InputPatch<ControlPoint, 4> points) {
   float3 high = float3(points[0].world.x, points[0].height_range.y, points[0].world.z);
   bool any_hidden = false;
   bool any_kept = false;
-  const uint keep_bit = (clip_pass.y != 0.f ? 16u : 32u);
+  const uint keep_bit = (clip_pass.y != 0u ? 16u : 32u);
   for (uint corner = 0u; corner < 4u; ++corner) {
     low = min(low, float3(points[corner].world.x, points[corner].height_range.x, points[corner].world.z));
     high = max(high, float3(points[corner].world.x, points[corner].height_range.y, points[corner].world.z));
