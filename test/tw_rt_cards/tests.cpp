@@ -16,6 +16,8 @@
 //        A reflection's, found by its ray and kept as the paths keep it: all seen.
 //   T5   a man 1 m behind another, one 0.42 m beside, the ground at his feet, at 90, 540 and 1,700 m: named right (behind, beside: 99 %; the ground:
 //        none, all); the man behind still blocks. T5b overlapping men: the rays answer as with the true name, 99 %.
+//   T12  two men side by side, on one line and one 0.2 m behind: a point one's path found, asked by a pixel of the other while the pass passes over the
+//        one's card: as with the true name, 99 %.
 //   T6   a ray through more than 64 boxes that meets no man: open.
 //   T7   straight up and down, from inside a box, along the card; a wall before him; corners that are no numbers and a card of no height: no hit there.
 //   T9   the level from the eye and from the map's zero: the same answers.
@@ -161,7 +163,8 @@ struct Ask {
   std::array<float, 3> stored_normal = {};
   uint32_t card = 0xFFFFFFFFu;
   std::array<uint32_t, 2> pixel = {};
-  std::array<uint32_t, 2> unused = {};
+  uint32_t pass_card = 0xFFFFFFFFu;
+  uint32_t unused = 0;
 };
 struct Answer {
   uint32_t status;
@@ -946,6 +949,61 @@ void TestNames(Cards* cards) {
   }
 }
 
+// Reuse between two men who stand together: the share of the other's points that a pixel sees as with its own man's true name.
+void TestBeside(Cards* cards) {
+  for (const auto& [name, back, beside] : {std::tuple{"0.42 m beside", 0.0, 0.42}, std::tuple{"0.3 m beside, 0.2 m behind", 0.2, 0.3}}) {
+    World world = OneMan();
+    world.picture = true;
+    const Vector way = Along(world.men[0].middle, -1.0, world.camera);
+    const Vector away = Unit({way[0], 0.0, way[2]});
+    Man second = world.men[0];
+    second.middle = Along(Along(second.middle, back, away), beside, {away[2], 0.0, -away[0]});
+    world.men.push_back(second);
+    AddPixels(&world, RAYS, 2);
+    cards->Build(world);
+    std::array<std::vector<Vector>, 2> places;
+    for (const World::Pixel& pixel : world.pixels) places[pixel.man].push_back(pixel.place);
+    std::vector<Ask> known(world.pixels.size());
+    std::vector<Vector> origins(known.size());
+    for (size_t index = 0; index < known.size(); ++index) {
+      const World::Pixel& pixel = world.pixels[index];
+      const uint32_t other = 1 - pixel.man;
+      const Vector found_by = LevelWay();  // from the point to the other man's pixel, whose ray found it
+      const Vector point = Along(places[other][index % places[other].size()], -Uniform(3.0, 8.0), found_by);
+      const Vector to_point = Along(point, -1.0, pixel.place);
+      known[index] = OfPixel(index);
+      known[index].kind = TOWARD;
+      known[index].reach = static_cast<float>(Length(to_point));
+      known[index].direction = Single(Unit(to_point));
+      known[index].stored_normal = Single(found_by);
+      known[index].pass_card = NameOf(other);
+      origins[index] = pixel.place;
+    }
+    std::vector<Ask> told = known;
+    for (size_t index = 0; index < told.size(); ++index) told[index].card = NameOf(world.pixels[index].man);
+    for (const auto& [caller, passed_over] : {std::pair{std::string(), Fault{"rt_scene.hlsli", "  start_card = face.soldier - 1u;\n  EndOn(hit, hit_normal);", "  EndOn(hit, hit_normal);"}},
+                                              std::pair{std::string("ASK_GI"), Fault{"rt_gi_bridge.hlsli", "  start_card = surface.face.soldier - 1u;\n  const float3 to_sample = EyePlace(sample_position) - surface.position;",
+                                                                                     "  const float3 to_sample = EyePlace(sample_position) - surface.position;"}},
+                                              std::pair{std::string("ASK_PT"), Fault{"rt_rtxdi_pt_bridge.hlsli", "  start_card = surface.face.soldier - 1u;\n#if defined(MUTANT_LEAF_START)", "#if defined(MUTANT_LEAF_START)"}}}) {
+      const std::vector<Answer> truth = cards->Send(told, origins, caller);
+      const auto same_as_truth = [&] {
+        const std::vector<Answer> answers = cards->Send(known, origins, caller);
+        size_t same = 0;
+        for (size_t index = 0; index < answers.size(); ++index) same += (answers[index].status == truth[index].status) ? 1u : 0u;
+        return Percent(same, answers.size());
+      };
+      const double seen = Percent(std::ranges::count(truth, 0u, &Answer::status), truth.size());
+      const double same = same_as_truth();
+      const std::string where = std::format("{}, {}, two men {}", cards->Form(), caller.empty() ? "the own reuse" : caller, name);
+      Bar(same >= 99.0 && seen > 50.0, std::format("T12 {}: {:.2f} % of the other's points as with the true name, which sees {:.1f} % of them", where, same, seen));
+      cards->fault = passed_over;
+      const double planted = same_as_truth();
+      cards->fault.reset();
+      Bar(planted < 90.0, std::format("T12 PLANTED the pass's card in place of the surface's is found: {:.1f} %", planted));
+    }
+  }
+}
+
 void TestLines(Cards* cards) {
   // T6: a long file of men seen past their shoulders: a level ray at 0.55 m beside their middles crosses each box, no card.
   World file;
@@ -1155,6 +1213,7 @@ int main(int argc, char** argv) {
     TestSunOwn(&cards);
     TestKept(&cards);
     TestNames(&cards);
+    TestBeside(&cards);
     TestLines(&cards);
     TestEye(&cards);
     TestLying(&cards);

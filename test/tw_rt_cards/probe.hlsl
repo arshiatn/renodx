@@ -34,7 +34,8 @@ struct Ask {
   float3 stored_normal;  // a kept point's (KIND_TOWARD: the point is origin + direction x reach)
   uint card;             // passed over at the start, or KNOWN: the pixel's own answer
   uint2 pixel;
-  uint2 unused;
+  uint pass_card;         // KIND_TOWARD: the card the pass passes over when it asks, another surface's
+  uint unused;
 };
 struct Answer {
   uint status;
@@ -113,6 +114,15 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread 
   }
 #endif
   start_card = (ask.card == KNOWN) ? answer.name : ask.card;
+  if (ask.kind == KIND_TOWARD) {
+    start_card = ask.pass_card;
+#if !defined(ASK_REFERENCE)
+    if (ask.card < KNOWN) {  // the pixel with its true name
+      face = DrawnFaceOf(geo_normals[ask.pixel], ask.pixel, 0u);
+      face.soldier = ask.card + 1u;
+    }
+#endif
+  }
   RayDesc ray;
   ray.Origin = ask.origin;
   ray.Direction = ask.direction;
