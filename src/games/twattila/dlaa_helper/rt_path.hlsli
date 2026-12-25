@@ -1542,14 +1542,13 @@ bool HistoryDepthMatches(float4 held, float3 world) {
 static const int2 HISTORY_TAP_OFFSETS[8] = { int2(-1, -1), int2(1, 1), int2(-1, 1), int2(1, -1),
                                              int2(0, -1), int2(0, 1), int2(-1, 0), int2(1, 0) };
 
-// Path-Traced Ambient's sky arriving at a surface the screen shows (`world`, facing `normal`): the last paths' own there
+// Path-Traced Ambient's sky arriving at a surface the screen shows at `pixel` (`world`, facing `normal`): the last paths' own there
 // (own_sky where last frame saw it), else the open sky as the game's ambient (or the learned shade without the game's cube).
 // Which texel: RTXDI's search [NV: RTXDI-Library GI/TemporalResampling.hlsli:59-133]: the reprojected one, then four around it from a
-// random start, the first that kept a sky and whose own surface (its middle pixel's, TexelSurface) is at this depth; none: the
-// reprojected one untested (its fallback, :70, :105-107; at the reprojected place, not at this frame's pixel: RTXDI weighs what it
-// finds anew for the surface, :149-157, this sky is taken as it is). With a checkerboard twice as far, and from a pixel last frame did
-// not trace to the traced one beside it (:59, :95, Utils/Checkerboard.hlsli:32-33).
-float3 ScreenSky(float3 world, float3 normal) {
+// random start, the first that kept a sky and whose own surface (its middle pixel's, TexelSurface) is at this depth; none: this
+// frame's `pixel`'s untested (its fallback, zero motion, :70, :76-80, :105-107). With a checkerboard twice as far, and from a pixel
+// last frame did not trace to the traced one beside it (:59, :95, Utils/Checkerboard.hlsli:32-33).
+float3 ScreenSky(uint2 pixel, float3 world, float3 normal) {
   uint2 previous_pixel;
   if ((path_flags & PATH_SKY_HISTORY) != 0u && SeenLastFrame(world, previous_pixel)) {
     const uint set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u;
@@ -1560,7 +1559,7 @@ float3 ScreenSky(float3 world, float3 normal) {
     [loop]
     for (uint tap = 0u; tap < 6u && kept.w <= 0.f; ++tap) {
       const bool fallback = tap == 5u;
-      int2 texel = reprojected + ((tap == 0u || fallback) ? int2(0, 0) : HISTORY_TAP_OFFSETS[(search_start + tap) & 7u] * radius);
+      int2 texel = fallback ? int2(pixel / bounce_scale) : reprojected + ((tap == 0u) ? int2(0, 0) : HISTORY_TAP_OFFSETS[(search_start + tap) & 7u] * radius);
       // The pixels this frame traces are the ones last frame did not.
       if (bounce_field != 0u && CheckerboardTraced(uint2(texel), bounce_field)) texel.x += (bounce_field == 1u) ? -1 : 1;
       if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) continue;
@@ -1588,7 +1587,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   // (rt_trace, rt_lights) start at that pixel's RayOrigin, and rt_cache_fill passes the pixel's depth-buffer point
   // itself, so its start follows the primary's (R-1946 P1 / P2, ATN's)]
   const float3 surface = world + normal * SurfaceOffset(distance(world, Camera()));
-  float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(world, normal);
+  float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(pixel, world, normal);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
 #if defined(SEEN_TORCH_LIGHT)
     // The reference build's (rt_reference.hlsli RefSeenTorchLight): every light's exact sum, not T1 / T2's draw.
@@ -3490,7 +3489,7 @@ void ProbeTexel(uint2 id) {
     const float3 surface = position.xyz + normal * SurfaceOffset(distance(position.xyz, Camera()));
     float3 value = base;
     if (kind == PROBE_SEEN_SUN) value = SunLit(surface, position.xyz, normal, base, 0.f, visibility);
-    if (kind == PROBE_SEEN_SKY) value = base * ScreenSky(position.xyz, normal);
+    if (kind == PROBE_SEEN_SKY) value = base * ScreenSky(pixel, position.xyz, normal);
     if (kind == PROBE_ALBEDO_UNSEEN) value = HitAlbedo(position.xyz, normal);
     if (kind == PROBE_UNSEEN_SUN) value = SunLit(surface, position.xyz, normal, base, 0.f, -1.f);
     if (kind == PROBE_UNSEEN_LOCAL) {

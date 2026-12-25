@@ -115,8 +115,8 @@
 // 22. Path-Traced Ambient's light in the radiance cache (rt_cache_fill, rt_cache_resolve, without the game's sun light): a cell's
 //    ambient is the game's at the surface's own normal, on ground and walls. CONTROL: the kept shade, one for all normals.
 // 23. The kept sky of a surface on screen (ScreenSky through screen_sky.cs_6_5.hlsl) at two pixels a bounce texel: of a texel of its own
-//    surface where every second column of texels shows another one, of the reprojected texel untested where all of them do.
-//    CONTROLS: the reprojected texel alone (the open sky), no depth test (the other surface's).
+//    surface where every second column of texels shows another one, of this frame's texel untested where all of them do.
+//    CONTROLS: the reprojected texel alone (the open sky), no depth test (the other surface's), the untested one the reprojected texel.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -4042,9 +4042,10 @@ int main(int argc, char** argv) {
     // middle pixels (odd both ways) showed it too, or, in every second column of texels or in all, a surface 10 m under it.
     {
       staging.clear();
-      const std::array<Change, 2> changed = {{{"rt_path.hlsli", {{"tap < 6u && kept.w <= 0.f", "tap < 1u && kept.w <= 0.f"}}},
-                                              {"rt_path.hlsli", {{"if (fallback || HistoryDepthMatches(", "if (true || HistoryDepthMatches("}}}}};
-      std::array<Pass, 3> passes;  // the helper's, the reprojected texel alone, no depth test
+      const std::array<Change, 3> changed = {{{"rt_path.hlsli", {{"tap < 6u && kept.w <= 0.f", "tap < 1u && kept.w <= 0.f"}}},
+                                              {"rt_path.hlsli", {{"if (fallback || HistoryDepthMatches(", "if (true || HistoryDepthMatches("}}},
+                                              {"rt_path.hlsli", {{"fallback ? int2(pixel / bounce_scale) :", "fallback ? reprojected :"}}}}};
+      std::array<Pass, 4> passes;  // the helper's, the reprojected texel alone, no depth test, the untested place the reprojected texel
       for (size_t index = 0; index < passes.size(); ++index) {
         changes->change = (index == 0) ? nullptr : &changed[index - 1];
         CHECK(make_pass(L"..\\..\\..\\..\\test\\tw_rt_open_sky\\screen_sky.cs_6_5.hlsl", {}, &passes[index]));
@@ -4068,7 +4069,9 @@ int main(int argc, char** argv) {
       enum class Lower { NONE, ODD_COLUMNS, ALL };
       struct Count {
         size_t all = 0;
-        size_t own_texel = 0;  // the reprojected texel's sky
+        size_t own_texel = 0;   // the reprojected texel's sky
+        size_t this_texel = 0;  // this frame's texel's
+        size_t apart = 0;       // the two hold different ones
         std::array<size_t, 2> kept = {};
         size_t open = 0;
       };
@@ -4107,6 +4110,8 @@ int main(int argc, char** argv) {
             for (size_t channel = 0; channel < 3; ++channel) open = open && std::abs(texel[channel] / ambient_at(5, channel) - 1.0) < 1e-4;
             ++count.all;
             count.own_texel += (texel == KEPT[column % 2]) ? 1 : 0;
+            count.this_texel += (texel == KEPT[x / 2 % 2]) ? 1 : 0;
+            count.apart += (column % 2 != x / 2 % 2) ? 1 : 0;
             count.kept[0] += (texel == KEPT[0]) ? 1 : 0;
             count.kept[1] += (texel == KEPT[1]) ? 1 : 0;
             count.open += open ? 1 : 0;
@@ -4119,14 +4124,18 @@ int main(int argc, char** argv) {
       const std::optional<Count> other = skies(&passes[0], Lower::ALL);
       const std::optional<Count> one_place = skies(&passes[1], Lower::ODD_COLUMNS);
       const std::optional<Count> no_test = skies(&passes[2], Lower::ODD_COLUMNS);
-      CHECK(ground && edges && other && one_place && no_test);
-      // Bars: every pixel. The controls: at the pixels whose own texel is an odd one, half of them.
+      const std::optional<Count> not_here = skies(&passes[3], Lower::ALL);
+      CHECK(ground && edges && other && one_place && no_test && not_here);
+      // Bars: every pixel. The controls: at the pixels whose own texel is an odd one, half of them; the last one's where the two texels differ.
       const size_t half = ground->kept[1];
-      const bool holds = ground->own_texel == ground->all && half * 2 > ground->all * 9 / 10 && edges->kept[0] == edges->all && other->own_texel == other->all
-                         && one_place->open == half && one_place->kept[0] + half == one_place->all && no_test->kept[1] == half && no_test->open == 0;
+      const bool holds = ground->own_texel == ground->all && half * 2 > ground->all * 9 / 10 && edges->kept[0] == edges->all && other->this_texel == other->all
+                         && one_place->open == half && one_place->kept[0] + half == one_place->all && no_test->kept[1] == half && no_test->open == 0
+                         && other->apart * 2 > other->all * 9 / 10 && not_here->own_texel == not_here->all && not_here->this_texel + other->apart == other->all;
       std::printf("%s 23 the kept sky, %zu pixels: their own texel's at %zu; every second column another surface: the ground's at %zu, the other's at %zu, the open one at %zu; "
-                  "every texel another surface: their own texel's at %zu, the open one at %zu; CONTROL one place: open at %zu; CONTROL no depth test: the other's at %zu\n",
-                  holds ? "PASS" : "FAIL", ground->all, ground->own_texel, edges->kept[0], edges->kept[1], edges->open, other->own_texel, other->open, one_place->open, no_test->kept[1]);
+                  "every texel another surface: this frame's texel's at %zu, the open one at %zu; CONTROL one place: open at %zu; CONTROL no depth test: the other's at %zu; "
+                  "CONTROL the untested one the reprojected texel: this frame's at %zu\n",
+                  holds ? "PASS" : "FAIL", ground->all, ground->own_texel, edges->kept[0], edges->kept[1], edges->open, other->this_texel, other->open, one_place->open, no_test->kept[1],
+                  not_here->this_texel);
       if (!holds) ++failures;
     }
   }
