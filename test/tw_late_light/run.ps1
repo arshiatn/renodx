@@ -22,13 +22,14 @@ New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'embed') | Out-Null
 $programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults') { 'faults' })
 
 if ($Step -ne 'run') {
-  # tests.cpp's ten rows of WATER_SHADERS; the seas' two region reads, and none of the others'.
+  # tests.cpp's eleven rows of WATER_SHADERS; the seas' two region reads, and none of the others'.
   $addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')) -replace "`r`n", "`n"
   foreach ($row in '{.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
                    '{.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
                    '{.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
                    '{.hash = 0x52228234, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
                    '{.hash = 0x5CB9A865, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
+                   '{.hash = 0x197D701E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3, .bend = SEA_BEND}',
                    '{.hash = 0x2BD86A89, .lighting_slot = 2, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 3, .bend = SEA_BEND}',
                    '{.hash = 0x108F6C71, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND}',
                    '{.hash = 0x301DB1B5, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2}',
@@ -71,6 +72,7 @@ if ($Step -ne 'run') {
     @(2, 'if (!frame.traced) return false;', 'if (!Planted(2) && !frame.traced) return false;'),
     @(3, 'if (!frame.occluded) return false;', 'if (!Planted(3) && !frame.occluded) return false;'),
     @(4, 'if (frame_history::campaign_frames.load(', 'if (!Planted(4) && frame_history::campaign_frames.load('),
+    @(41, '&& pixel_shader != CAMPAIGN_LAKE) return false;', '&& (Planted(41) || pixel_shader != CAMPAIGN_LAKE)) return false;'),
     @(5, 'if (!frame_history::MainViewport(native)) return false;', 'if (!Planted(5) && !frame_history::MainViewport(native)) return false;'),
     @(6, 'textures.visibility == nullptr ||', '(!Planted(6) && textures.visibility == nullptr) ||'),
     @(7, 'if (light_desc.SampleDesc.Count != 1) return false;', 'if (!Planted(7) && light_desc.SampleDesc.Count != 1) return false;'),
