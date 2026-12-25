@@ -29,6 +29,8 @@
 
 namespace bridge = twattila::dlaa_bridge;
 
+extern "C" __declspec(dllexport) const char* const NAME = "Bridge room test";  // src/utils/settings.hpp's
+
 namespace {
 
 struct Told {

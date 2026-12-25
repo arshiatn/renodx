@@ -271,15 +271,17 @@ class Game {
       const std::array<UINT, 2> offsets = {static_cast<UINT>(objects[draws[at]].mesh * CORNERS * 12), static_cast<UINT>((form_ == STILL ? draws[at] : at) * ROW_BYTES)};
       context_->IASetVertexBuffers(0, 2, buffers.data(), STRIDES.data(), offsets.data());
       action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &commands_, .arguments = {.index_count = static_cast<uint32_t>(CORNERS * objects[draws[at]].span), .instance_count = 1}};
-      core::SceneShader shader = shader_[0];
-      if (objects[draws[at]].leaf) {
-        shader.foliage = true;
+      // The table's own entry, not a copy: Capture finds the entry's capture shaders by its place in the table.
+      core::SceneShader& shader = shader_[0];
+      shader.foliage = objects[draws[at]].leaf;
+      if (shader.foliage) {
         shader.mask_slot = 0;
         context_->PSSetShaderResources(0, 1, mask_.GetAddressOf());
         leaves_ = true;
       }
       core::internal::Capture(command, shader);
     }
+    shader_[0].foliage = false;
     // With a mask on its way the scene goes to the helper, too, but the trace doesn't count.
     NEED(core::Trace(context_, nullptr, camera_) || leaves_);
     const std::vector<TestScene::Triangle> scene = twattila::dlaa_bridge::SceneTriangles();
@@ -645,7 +647,7 @@ int WaitForRoom(Game* game) {
     const auto in = test_scene.still.size();
     rooms.Tell("9d", std::format("a large one refused, 30 small ones a frame: {} refused later than the answer, {} meshes in", late_ones, in), late_ones == 0 && in > 300 && rooms.lost == 0);
   }
-  // 9 e: no memory for structures; the first in the list has a mask that never gets its page, one behind it could come in.
+  // 9 e: no memory for structures; the first in the list turns away, the next one has a mask that never gets its page, one behind it could come in.
   {
     constexpr uint32_t LATE = 3;
     rooms.Begin(ones(6), 1000, 100'000, LATE, uint64_t{3} * (CORNERS / 3));
@@ -656,6 +658,8 @@ int WaitForRoom(Game* game) {
       rooms.Draw(index, 1);
       rooms.Stand(LATE + 1);
     }
+    // Its own try would end the shortage for all three.
+    rooms.Draw(3, 1, false);
     room.structures += uint64_t{3} * (CORNERS / 3);
     from = rooms.trace;
     rooms.Stand(6 * LATE * 2);
@@ -678,12 +682,13 @@ int WaitForRoom(Game* game) {
       std::fill_n(first_drawn.begin() + 1 + static_cast<ptrdiff_t>(frame * 6), 6, rooms.trace + 1);
       rooms.Frame();
     }
+    rooms.Frame();  // the last six come one trace later, too
     uint32_t slowest = 0;
     for (size_t index = 1; index < first_drawn.size(); ++index) {
       const uint32_t came = rooms.Last(index, 1);
       slowest = std::max(slowest, came == UINT32_MAX ? came : came - first_drawn[index]);
     }
-    rooms.Tell("9f", std::format("the pool in pieces, a large one waits: a small one is in {} traces late at most", slowest), slowest <= 1 && rooms.First(0, 1) == UINT32_MAX && rooms.lost == 0);
+    rooms.Tell("9f", std::format("the pool in pieces, a large one waits: a small one is in {} traces late at most", slowest), slowest <= 1 && rooms.First(0, 1) == UINT32_MAX && room.refused.size() == 1 && rooms.lost == 0);
   }
   // 9 g: the room is full of what is in view, a mesh waits. One of the meshes in view also stands behind the camera: that one stays.
   rooms.Begin(ones(5), 3, 10'000, 3);

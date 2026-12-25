@@ -2222,15 +2222,17 @@ void NoRoom(Game* game) {
   for (const uint32_t late : {1u, 3u, 16u}) {
     const std::string told = ", the answer " + std::to_string(late) + " traces late";
     for (const Style style : {CRY_ONE, UE_421, UE_423}) {
-      // 1, and with a request that the helper refuses behind the grant (asked_frame taken back).
-      for (const bool lost : {false, true}) {
+      // 1, and with a request that the helper refuses behind the grant (asked_frame taken back). 2: it isn't drawn in the frame after that,
+      // so the next plan has to grant it again.
+      for (const int lost : {0, 1, 2}) {
         begin(style, late);
         refuse(1);
         const size_t thing = game->Add({.name = "a new thing", .mesh = 3, .place = {8.f, 0.f, 0.f}});
         uint32_t came = 0;
         uint32_t traces = 0;
         for (uint32_t frame = 1; frame <= late + 8 && came == 0; ++frame) {
-          test_scene.refuse = lost && traces == late;  // the frame of the grant
+          test_scene.refuse = lost != 0 && traces == late;  // the frame of the grant
+          game->objects[thing].drawn = lost != 2 || traces != late + 1;
           traces += test_scene.refuse ? 0 : 1;
           game->Frame();
           if (test_scene.refuse) {
@@ -2241,8 +2243,8 @@ void NoRoom(Game* game) {
         }
         test_scene.refuse = false;
         Stand(game, 2);
-        tell(std::string("1 ") + NAMES[style] + ", a new mesh refused once" + (lost ? ", its second request taken by nobody" : "") + told + ": there in frame " + std::to_string(came),
-             came != 0 && came <= late + (lost ? 5u : 3u) && room.refused.size() == 1 && game->Holds(thing) && game->last.missing == 0);
+        tell(std::string("1 ") + NAMES[style] + ", a new mesh refused once" + (lost != 0 ? ", its second request taken by nobody" : "") + (lost == 2 ? ", then not drawn for a frame" : "") + told + ": there in frame " + std::to_string(came),
+             came != 0 && came <= late + (lost != 0 ? 5u : 3u) && room.refused.size() == 1 && game->Holds(thing) && game->last.missing == 0);
       }
     }
     // 2: a rewritten mesh refused three times.
@@ -2277,22 +2279,34 @@ void NoRoom(Game* game) {
       came = (came == 0 && game->Holds(MESH)) ? frame : came;
     }
     tell("3 another mesh at the address" + told + ": the old one there in " + std::to_string(old_ones) + " frames, the new one in frame " + std::to_string(came), old_ones == 0 && came != 0 && came <= late + 3);
-    // 4: written and refused, gone, captured again with room; then the first answer comes.
-    begin(UE_421, late);
-    refuse(1);
-    game->Rewritten(MESH);
-    game->Frame();
-    const size_t refused = room.refused.size();
-    mesh_shift[MESH] = SHIFT;
-    game->Freed(MESH);
-    uint32_t without = 0;
-    uint32_t still = 0;
-    for (uint32_t frame = 0; frame < late + 8; ++frame) {
+    // 4: written (or new) and refused, gone, captured again with room; then the first answer comes. A new one stood nowhere: taken for the
+    // second capture's, its answer would have it captured a third time.
+    for (const bool fresh : {false, true}) {
+      begin(UE_421, late);
+      refuse(1);
+      const UINT mesh = (fresh ? 3u : MESH);
+      size_t thing = MESH;
+      if (fresh) {
+        thing = game->Add({.name = "a new thing", .mesh = mesh, .place = {8.f, 0.f, 0.f}});
+      } else {
+        game->Rewritten(mesh);
+      }
       game->Frame();
-      without += game->Holds(MESH) ? 0 : 1;
-      still += game->last.still;
+      const size_t refused = room.refused.size();
+      mesh_shift[mesh] = SHIFT;
+      game->Freed(mesh);
+      uint32_t without = 0;
+      uint32_t still = 0;
+      for (uint32_t frame = 0; frame < late + 8; ++frame) {
+        game->Frame();
+        without += game->Holds(thing) ? 0 : 1;
+        still += game->last.still;
+      }
+      if (late >= 3) {
+        tell(std::string("4 ") + (fresh ? "a new one " : "") + "captured again with room before the first answer" + told + ": " + std::to_string(without) + " frames without it, " + std::to_string(still) + " captures",
+             refused == 1 && without == 0 && still == 1);
+      }
     }
-    if (late >= 3) tell("4 captured again with room before the first answer" + told + ": " + std::to_string(without) + " frames without it", refused == 1 && without == 0 && still == 1);
     // 10: one refused, then a new level.
     begin(UE_421, late);
     room.records = 0;
