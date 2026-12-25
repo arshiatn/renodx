@@ -94,9 +94,11 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
     };
   };
   const auto ao_enabled = [data] { return data->ssao_mode >= 1.f; };
-  // While one march gives GT-VBAO and the Light Bounce (light_bounce.hpp SharesMask) it takes the ambient occlusion's Resolution and
-  // Strength, the rest is the Light Bounce's. Thickness is both's always.
-  const auto ao_search_enabled = [data] { return data->ssao_mode >= 1.f && !light_bounce::SharesMask(); };
+  // While one march gives GT-VBAO and the Light Bounce (light_bounce.hpp SharesBounce) it takes the ambient occlusion's Resolution and
+  // Strength, the rest is the Light Bounce's; beside a march of the Light Bounce's own the reach alone is (SharesReach). Thickness is both's
+  // always.
+  const auto ao_search_enabled = [data] { return data->ssao_mode >= 1.f && !light_bounce::SharesBounce(); };
+  const auto ao_reach_enabled = [data] { return data->ssao_mode >= 1.f && !light_bounce::SharesReach(); };
   const auto follows = [](std::string tooltip, const char* text) {
 #if defined(RENODX_TW_TRACED_GI_FORM)
     if (light_bounce::internal::one_mask >= 1) {
@@ -105,7 +107,13 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
 #endif
     return tooltip;
   };
-  constexpr const char* FOLLOWS_GI = "Follows Global Illumination while both are on.";
+  constexpr const char* FOLLOWS_GI = "Follows Global Illumination while both are on (not with NRD).";
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  const bool mask_alone = light_bounce::internal::one_mask >= 3;
+#else
+  constexpr bool mask_alone = false;
+#endif
+  const char* const reach_follows_gi = (mask_alone ? "Follows Global Illumination while both are on." : FOLLOWS_GI);
   const auto gi_enabled = [data] { return data->light_bounce_strength > 0.f; };
   // NVIDIA's NRD denoises the screen-space search's light: its own history, no Checkerboard.
   const auto by_nrd = [data, traced] {
@@ -254,11 +262,11 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .default_value = default_of("ssao_radius"),
           .label = "Radius",
           .section = AO_SECTION,
-          .tooltip = follows("How far it reaches. Larger: wider shading, heavier (raise Quality with it).", FOLLOWS_GI),
+          .tooltip = follows("How far it reaches. Larger: wider shading, heavier (raise Quality with it).", reach_follows_gi),
           .min = 0.25f,
           .max = 30.f,
           .format = "%.2f m",
-          .is_enabled = ao_search_enabled,
+          .is_enabled = ao_reach_enabled,
       },
       new Setting{
           .key = "ssao_thickness",
@@ -302,7 +310,8 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .default_value = default_of("ssao_resolution"),
           .label = "Resolution",
           .section = AO_SECTION,
-          .tooltip = follows("Lower: faster, softer; thin things (grass, spears) get less shading.", "3/4 counts as Half with Global Illumination on."),
+          .tooltip = follows("Lower: faster, softer; thin things (grass, spears) get less shading.",
+                             (mask_alone ? "3/4 counts as Half." : "3/4 counts as Half with Global Illumination on.")),
           .labels = (AO_SCALES ? std::vector<std::string>{"Full", "3/4", "Half", "1/4"}
                                       : std::vector<std::string>{"Full", "Half"}),
           .is_enabled = ao_enabled,
@@ -310,8 +319,8 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
       toggle("ssao_auto_thickness", &data->ssao_auto_thickness, "Auto Thickness", AO_SECTION,
              follows("Guesses each object's thickness from its width, Thickness as the least:\n"
                      "spears stay thin, walls and hills block fully.",
-                     FOLLOWS_GI),
-             ao_search_enabled),
+                     reach_follows_gi),
+             ao_reach_enabled),
   });
   if constexpr (HAS_SKY_LIGHT<ShaderInjection>) {
     settings->push_back(toggle("ssao_sky", &data->ssao_sky, "Sky Light Through Openings (Experimental)", AO_SECTION,
@@ -427,9 +436,9 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .default_value = default_of("light_bounce_resolution"),
           .label = "Resolution",
           .section = GI_SECTION,
-          .tooltip = follows("Lower: much faster, softer.", "Follows Ambient Occlusion while both are on."),
+          .tooltip = follows("Lower: much faster, softer.", "Follows Ambient Occlusion while both are on (not with NRD)."),
           .labels = {"Full", "Half", "Quarter", "Eighth"},
-          .is_enabled = [data] { return data->light_bounce_strength > 0.f && !light_bounce::SharesMask(); },
+          .is_enabled = [data] { return data->light_bounce_strength > 0.f && !light_bounce::SharesBounce(); },
       },
       new Setting{
           .key = "light_bounce_quality",

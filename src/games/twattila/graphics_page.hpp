@@ -1555,7 +1555,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     for (const auto* key : {"ssao_quality", "ssao_directions", "ssao_auto_thickness"}) {
       page.Take({.match = key, .section = section, .shown = more_gtvbao});
     }
-    page.Take({.match = "ssao_exact_depth", .section = section, .shown = more_gtvbao, .only_some_games = true});
+    // GT-VBAO's own march (light_bounce.hpp SharesMask) does its work.
+    page.Take({.match = "ssao_exact_depth", .section = section,
+               .shown = [more_gtvbao] { return more_gtvbao() && (!light_bounce::SharesMask() || light_bounce::SharesBounce()); }, .only_some_games = true});
     // Temporal Edge Fix: the games whose AO history is ao_filter.hpp's alone (lighting_settings.hpp).
     page.Take({.match = "ssao_temporal", .section = section, .shown = more_gtvbao});
     page.Take({.match = "ssao_edge_fix", .section = section, .shown = more_gtvbao, .only_some_games = true});
@@ -1602,6 +1604,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                           [b, gi_methods](int place) { ChooseGi(b, gi_methods[place]); }));
     page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
                   [b] { return GiMethodOf(b) >= GI_RAYS && !feature_settings::Upscaling(*b.aa); }));
+    page.Add(Note("With GT-VBAO a little too bright by day; best with Ray-Traced or Path-Traced Ambient Occlusion.", section, MORE_TINT,
+                  [b] { return GiMethodOf(b) >= GI_RAYS && AoMethodOf(b) == AO_GTVBAO && light_bounce::SharesMask(); }));
     if (b.unified) {
       // What ReSTIR PT does now: the first of these lines that holds.
       const auto chosen = [b] { return GiMethodOf(b) == GI_UNIFIED && feature_settings::Upscaling(*b.aa); };

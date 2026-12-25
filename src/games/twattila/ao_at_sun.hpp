@@ -235,7 +235,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
       anti_aliasing::NoteMainCamera(camera.Get());
       runtime.drawn = light_bounce::TraceBefore(native, draw, objects.target.Get());
       if (runtime.drawn) {
-        ao_pass::NoteOurs(objects.texture.Get(), view_size);
+        ao_pass::NoteOurs(objects.texture.Get(), objects.view.Get(), view_size);
       }
     } else
 #endif

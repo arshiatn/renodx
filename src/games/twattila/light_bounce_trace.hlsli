@@ -51,6 +51,8 @@
 // open after the last step, the mean of the slices (Therrien, Levesque and Gilet 2023, Algorithm 1 and 3.2: one loop, one mask, the
 // ambient light through the sectors left open; its author's SSRT3, MIT, SSRTCS.compute:365, :417). So every direction counts once: the
 // sun draws' ambient x this + the bounce. Drawn before the frame's first sun draw, by last frame's light (light_bounce_prepare_moved).
+// LIGHT_BOUNCE_MASK (beside it; light_bounce_trace_mask): that share alone, no light: the same places, bodies, patches and sectors, without
+// what asks which sample's light a sector takes.
 #include "./bitmask.hlsli"
 #include "./bitmask_sh.hlsli"
 #include "./light_bounce.h"
@@ -125,6 +127,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 #else
   o0.a = distance;
 
+#if !defined(LIGHT_BOUNCE_MASK)
   // Checkerboard: every other 16 x 16 block of texels each frame (whole GPU waves skip the trace), the others keeping
   // the last frames' bounce where it held the same surface (else traced).
   [branch]
@@ -154,6 +157,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
       return;
     }
   }
+#endif
 #endif
 
   const float2 viewport = BounceViewportSize() / LB.scale;
@@ -354,6 +358,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           }
 #endif
           const uint covered = BitmaskSectors(arc_front, arc_back, view_direction, side, slice_info, slice_jitter);
+#if !defined(LIGHT_BOUNCE_MASK)
           uint fresh = covered & ~occluded;
 #if defined(LIGHT_BOUNCE_NRD)
           hit += countbits(fresh) * REBLUR_FrontEnd_CompressHitDist(delta_length, view_z, hit_parameters, 1.f);
@@ -415,6 +420,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
               }
             }
           }
+#endif
           occluded |= covered;
         }
       }

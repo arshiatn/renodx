@@ -38,6 +38,7 @@
 // place each texel had then: the four texels and weights of its history (light_bounce_history.hlsli), as three.js r188 (MIT) moves last
 // frame's picture once before its march, each texel tested by its depth (BounceLightTaps). No texel of that depth: no light, its sectors
 // stay covered (as SSRT3 reads them).
+// LIGHT_BOUNCE_MASK (light_bounce_prepare_mask, beside it): the geometry alone, for a march that takes no light.
 Texture2D<float4> t_light : register(t40);  // a copy of the light buffer as the game's sun light left it
 #if defined(BOUNCE_OWN_MOTION)
 #define PREPARED_NORMAL(texel) BounceViewNormal((texel) * scale)
@@ -45,6 +46,8 @@ Texture2D<float4> t_light : register(t40);  // a copy of the light buffer as the
 
 #if defined(LIGHT_BOUNCE_LIGHT_KEPT)
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0) {
+#elif defined(LIGHT_BOUNCE_MASK)
+void main(float4 v0 : SV_Position0, out uint2 o1 : SV_Target1) {
 #else
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : SV_Target1) {
 #endif
@@ -97,6 +100,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
   o0 = float4(light, 0.f);
 #else
   const float depth = BounceDepth(texel);
+#if !defined(LIGHT_BOUNCE_MASK)
   const float3 position = BounceViewPositionAt(texel, depth);
 #if defined(LIGHT_BOUNCE_LIGHT_MOVED)
   [branch]
@@ -130,6 +134,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
     if (history.a > 0.010001455f) light += BounceDiffuseAlbedo(texel) * history.rgb * (LB.bounces * saturate(2.f * history.a));
   }
   o0 = float4(light, 0.f);
+#endif
 
   // The normal octahedron-encoded, 16 bits per axis.
   float3 normal = BounceViewNormal(texel);

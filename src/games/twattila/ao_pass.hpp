@@ -196,11 +196,13 @@ struct Runtime {
   bool rays_alone = false;
   uint64_t ours_frame = UINT64_MAX;
   ComPtr<ID3D11Resource> ao_target;
+  ComPtr<ID3D11ShaderResourceView> ao_picture;  // the view of a target of ours (NoteOurs), null of the game's
   std::array<UINT, 2> ao_view = {};
   uint64_t left_out_frame = UINT64_MAX;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  // The frame whose main view's pass is left white for the shared march (light_bounce.hpp SharesMask), and whether the last present found
-  // it on (Update).
+  // The frame whose main view's pass is left white for the shared march (light_bounce.hpp SharesMask), the one whose last pass is (the
+  // blurs after it are that pass's), and whether the last present found it on (Update).
+  uint64_t white_frame = UINT64_MAX;
   uint64_t open_frame = UINT64_MAX;
   bool shared = false;
 #endif
@@ -455,6 +457,7 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
     if (main_view && dlaa_bridge::AmbientDenoisedElsewhere()) {
       runtime.ours_frame = runtime.frame;
       runtime.ao_target = target_resource;
+      runtime.ao_picture.Reset();
       runtime.ao_view = view_pixels;
     }
     return false;
@@ -741,6 +744,7 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
     runtime.drawn_frame = runtime.frame;
     runtime.ours_frame = runtime.frame;
     runtime.ao_target = target_resource;
+    runtime.ao_picture.Reset();
     runtime.ao_view = view_pixels;
   }
   return true;
@@ -806,10 +810,20 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     // Not left out here: that would end the list of its hooks, and rt_scene.hpp's, which starts the frame's rays, comes after this one
     // (OnSharedAmbientDraw behind it).
     if (native != nullptr && light_bounce::SharesMask() && frame_history::MainViewport(native)) {
-      const std::unique_lock lock(internal::runtime.mutex);
-      internal::runtime.ours_frame = UINT64_MAX;
-      internal::runtime.open_frame = internal::runtime.frame;
-      return {};
+      // At 100% every view before the tone mapper passes for the main one: a smaller one (a portrait) keeps a pass of its own, as
+      // ao_at_sun.hpp gives it no open share.
+      UINT viewport_count = 1;
+      D3D11_VIEWPORT viewport = {};
+      native->RSGetViewports(&viewport_count, &viewport);
+      const std::array<uint32_t, 2> display = anti_aliasing::DisplaySize();
+      const std::array<UINT, 2> view_size = frame_history::RenderSize(display[0], display[1]);
+      if (viewport.Width == static_cast<float>(view_size[0]) && viewport.Height == static_cast<float>(view_size[1])) {
+        const std::unique_lock lock(internal::runtime.mutex);
+        internal::runtime.ours_frame = UINT64_MAX;
+        internal::runtime.white_frame = internal::runtime.frame;
+        internal::runtime.open_frame = internal::runtime.frame;
+        return {};
+      }
     }
 #endif
     if (native == nullptr || !BeginPass(native, command.template GetCallbackData<T>(), command.arguments)) return {};
@@ -1058,20 +1072,21 @@ inline bool GtvbaoThisFrame() {
   return internal::runtime.bitmask && internal::runtime.ours_frame == internal::runtime.frame;
 }
 
-// The shared march's open share in `picture` (`view`: its part, from the corner on) is this frame's GT-VBAO of the main view (ao_at_sun.hpp;
-// light_bounce.hpp TraceBefore): what BeginPass notes of a pass of its own.
-inline void NoteOurs(ID3D11Texture2D* picture, const std::array<UINT, 2>& view) {
+// The shared march's open share in `picture` (its texture and its view; `view`: its part, from the corner on) is this frame's GT-VBAO of the
+// main view (ao_at_sun.hpp; light_bounce.hpp TraceBefore): what BeginPass notes of a pass of its own.
+inline void NoteOurs(ID3D11Texture2D* picture, ID3D11ShaderResourceView* picture_view, const std::array<UINT, 2>& view) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   runtime.ours_frame = runtime.frame;
   runtime.ao_target = picture;
+  runtime.ao_picture = picture_view;
   runtime.ao_view = view;
 }
 
 // Whether this frame's AO pass of the main view was left white for it.
 inline bool LeftWhite() {
   const std::shared_lock lock(internal::runtime.mutex);
-  return internal::runtime.open_frame == internal::runtime.frame;
+  return internal::runtime.white_frame == internal::runtime.frame;
 }
 
 // That AO before the game's blurs, a texel a render pixel from the corner on; null: none this frame. The game writes nothing else into
@@ -1082,6 +1097,7 @@ inline ComPtr<ID3D11ShaderResourceView> GtvbaoView(ID3D11DeviceContext* native) 
   const auto& runtime = internal::runtime;
   ComPtr<ID3D11ShaderResourceView> view;
   if (!runtime.bitmask || runtime.ours_frame != runtime.frame || !runtime.ao_target) return view;
+  if (runtime.ao_picture) return runtime.ao_picture;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (FAILED(device->CreateShaderResourceView(runtime.ao_target.Get(), nullptr, view.GetAddressOf()))) return {};
@@ -1113,6 +1129,7 @@ inline float Update(bool bitmask, bool temporal, float scale, bool denoise, bool
   // The lights read the game's AO until this frame's blur_y says otherwise; the frame's AO target let go.
   internal::SetLightRead(false);
   runtime.ao_target.Reset();
+  runtime.ao_picture.Reset();
   runtime.rays_alone = rays_alone;
   if (!bitmask && !rays_alone) {
     internal::TakeBackLightViews(true);
@@ -1220,6 +1237,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     internal::TakeBackLightViews(true);
   }
   runtime.ao_target.Reset();
+  runtime.ao_picture.Reset();
   if (runtime.objects.device.Get() != native) return;
   runtime.objects = {};
 }
@@ -1237,6 +1255,7 @@ inline void Uninstall() {
   const std::unique_lock lock(runtime.mutex);
   internal::TakeBackLightViews(true);
   runtime.ao_target.Reset();
+  runtime.ao_picture.Reset();
   runtime.objects = {};
 }
 

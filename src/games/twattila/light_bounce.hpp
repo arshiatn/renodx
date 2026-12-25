@@ -160,6 +160,21 @@ struct Sliders {
   bool operator==(const Sliders&) const = default;
 };
 
+// GT-VBAO's rows, as the addon's settings hold them (Share).
+struct OcclusionRows {
+  float resolution = 0.f;  // Full, 3/4, Half, 1/4
+  float strength = 1.f;
+  float radius = 12.5f;     // metres
+  float thickness = 0.1f;   // metres
+  float quality = 2.f;      // 8 x 2^this samples per side of a direction (0-5)
+  float directions = 0.f;   // 2^this directions (0-3)
+  float auto_thickness = 0.f;
+  float temporal = 1.f;
+  float denoise = 1.f;
+
+  bool operator==(const OcclusionRows&) const = default;
+};
+
 // NVIDIA's NRD as the screen-space trace's denoiser (light_bounce_nrd.hpp), in place of the resolve over frames, Checkerboard and the
 // denoiser: Attila's 64-bit release build.
 #if defined(RENODX_NRD_D3D11)
@@ -250,6 +265,18 @@ constexpr std::span<const uint8_t> OPEN_DIRECT = {};
 constexpr std::array<std::span<const uint8_t>, 4> OPEN_PASSES = {};
 constexpr std::array<std::span<const uint8_t>, 4> OPEN_PASSES_DIRECTIONAL = {};
 #endif
+// The same march for GT-VBAO alone (Form::MASK): its prepare, its levels and its trace take no light.
+#if defined(_WIN64) && __has_include(<embed/light_bounce_trace_mask.h>)
+constexpr bool MASK_BUILT = OPEN_BUILT;
+constexpr std::span<const uint8_t> MASK_PREPARE = __light_bounce_prepare_mask;
+constexpr std::span<const uint8_t> MASK_LEVELS = __light_bounce_levels_mask;
+constexpr std::span<const uint8_t> MASK_TRACE = __light_bounce_trace_mask;
+#else
+constexpr bool MASK_BUILT = false;
+constexpr std::span<const uint8_t> MASK_PREPARE = {};
+constexpr std::span<const uint8_t> MASK_LEVELS = {};
+constexpr std::span<const uint8_t> MASK_TRACE = {};
+#endif
 #endif
 constexpr Passes PASSES = {
     .prepare = PREPARE,
@@ -331,10 +358,11 @@ constexpr UINT OWN_MOTION_VIEW_COUNT = 5;
 constexpr UINT OPEN_HISTORY_SLOT = 65;
 constexpr UINT OPEN_SLOT = 66;
 // RENODX_TW_ONE_MASK, read once: 0 (unset) GT-VBAO and the Light Bounce each with a march of its own; 1 the same rules with two marches (a
-// test arm: the open share before the sun draws, the bounce by a second march behind the first standard one); 2 one march for both.
+// test arm: the open share before the sun draws, the bounce by a second march behind the first standard one); 2 one march for both; 3 also
+// GT-VBAO alone by that march, where no Light Bounce shares it.
 static int one_mask = [] {
   std::array<char, 2> value = {};
-  const bool told = GetEnvironmentVariableA("RENODX_TW_ONE_MASK", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] >= '0' && value[0] <= '2';
+  const bool told = GetEnvironmentVariableA("RENODX_TW_ONE_MASK", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] >= '0' && value[0] <= '3';
   return told ? value[0] - '0' : 0;
 }();
 #endif
@@ -433,11 +461,19 @@ struct LightTwin {
 };
 #endif
 
+// What Prepare makes: the Light Bounce's passes and textures; those and SharesMask's beside them; GT-VBAO's march alone (no light).
+enum class Form : uint8_t {
+  BOUNCE,
+  SHARED,
+  MASK,
+};
+
 // Made on the game's device, again when it changes.
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   bool failed = false;
   std::array<bool, 2> passes_failed = {};  // their builds (Passes) without and with Directional Light Bounce
+  bool made = false;                       // the textures, for the light buffer, scale and forms noted below
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> prepare;
   ComPtr<ID3D11PixelShader> prepare_msaa;
@@ -457,9 +493,9 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> composite_direct;
   ComPtr<ID3D11Buffer> run_constants;
   ComPtr<ID3D11Buffer> run_camera;
-  // SharesMask's (`open`: the passes and textures below are made): the march before the sun draws by the last frame's light, moved
-  // (`kept_light`, written behind the first standard one in `kept_frame`), and the open share beside every bounce target.
-  bool open = false;
+  // SharesMask's (`form`: the passes and textures below are made but for BOUNCE): the march before the sun draws by the last frame's light,
+  // moved (`kept_light`, written behind the first standard one in `kept_frame`), and the open share beside every bounce target.
+  Form form = Form::BOUNCE;
   ComPtr<ID3D11PixelShader> prepare_moved;
   ComPtr<ID3D11PixelShader> trace_open;
   ComPtr<ID3D11PixelShader> resolve_open;
@@ -532,15 +568,31 @@ struct DeviceObjects {
 };
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
-// What a refusal of the shared march hangs on (Share).
+// What a refusal of a march before the sun draws hangs on (Share).
 struct ShareKey {
   const ID3D11Device* device = nullptr;
   std::array<UINT, 4> light = {};  // width, height, format, samples
   std::array<UINT, 2> view = {};
-  std::array<float, 2> ao = {};
+  OcclusionRows ao;
   Sliders sliders;
 
   bool operator==(const ShareKey&) const = default;
+};
+
+// Why a march before the sun draws stays off: `refused` until `refused_for` changes.
+struct Refusal {
+  bool refused = false;
+  uint32_t missed = 0;  // frames in a row whose standard sun draw came without the march before
+  std::optional<ShareKey> refused_for;
+};
+
+// Whose march gives this frame's open share (SharesMask): none (GT-VBAO's own passes), the Light Bounce's, one for it alone, or that one
+// beside a march of the Light Bounce's own (NVIDIA's NRD denoises it, or the shared one is refused), by the same reach and Auto Thickness.
+enum class MaskOf : uint8_t {
+  NONE,
+  BOUNCE,
+  ALONE,
+  ALONE_BESIDE_BOUNCE,
 };
 #endif
 
@@ -568,13 +620,21 @@ struct Runtime {
   std::span<const SunDraw> draws;  // Install's
   Run run;
   LightTwin twin;
-  // SharesMask's this frame (Share), and why it stays off: `refused` until `refused_for` changes.
+  // SharesMask's this frame (Share).
   bool shares = false;
   bool open_denoise = false;  // the Denoiser row over the open share, also under Ray Reconstruction below Full
-  bool share_refused = false;
-  uint32_t share_missed = 0;  // frames in a row whose standard sun draw came without the march before
-  std::optional<ShareKey> refused_for;
+  Refusal share_refusal;
   Sliders sliders;
+  // GT-VBAO alone by that march (Share), with objects and settings of its own: the Light Bounce's are gone while that is off, and in one
+  // frame its rays or NRD's march run at another size.
+  bool mask_alone = false;
+  bool mask_denoise = false;
+  DeviceObjects mask;
+  LightBounceConstants mask_settings = {};
+  Refusal mask_refusal;
+  uint64_t mask_seen_frame = UINT64_MAX;       // the last frame whose first standard sun draw was asked for its march,
+  const ID3D11Device* mask_device = nullptr;   // on this device (compared alone),
+  std::array<UINT, 4> mask_light = {};         // into this light buffer (ShareKey::light)
   ID3D11Texture2D* light_seen = nullptr;  // the game's own light buffer behind a main view's sun draw or torch light since the last present
   ComPtr<ID3D11Device> light_device;      // and its device
   bool fallback_logged = false;
@@ -588,7 +648,7 @@ inline float PowerOfTwo(float exponent, float most) {
 
 static Runtime runtime;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-static std::atomic_bool shares_mask = false;  // Runtime::shares, for the hooks that hold locks of their own
+static std::atomic<MaskOf> mask_of = MaskOf::NONE;  // Runtime::shares and mask_alone, for the hooks that hold locks of their own
 #endif
 
 // Our Denoiser smooths the bounce the frame shows: not one NRD cleaned (the rays'; below Full its resolve over frames stays, NRD's
@@ -644,10 +704,18 @@ static std::atomic<const reshade::api::device*> alpha_reader = nullptr;
 
 // The shaders and states on `device`, then the textures for this light buffer and scale (with `directional`
 // Directional Light Bounce's too; `nrd_view` above 0: NRD's for a view of so many render pixels in place of its and of the
-// histories, or, refused, those; with `open` SharesMask's too). Under the lock.
+// histories, or, refused, those; `form` other than BOUNCE: SharesMask's too, or its march's alone). Under the lock.
 inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3D11_TEXTURE2D_DESC& light_desc,
-                    DXGI_FORMAT light_view_format, UINT scale, bool directional, const std::array<uint32_t, 2>& nrd_view, [[maybe_unused]] bool open = false) {
-  auto& objects = runtime.objects;
+                    DXGI_FORMAT light_view_format, UINT scale, bool directional, const std::array<uint32_t, 2>& nrd_view,
+                    [[maybe_unused]] Form form = Form::BOUNCE, DeviceObjects* prepared_objects = &runtime.objects) {
+  auto& objects = *prepared_objects;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  const bool mask = (form == Form::MASK);
+  const std::span<const uint8_t> levels = (mask ? MASK_LEVELS : LEVELS);
+#else
+  constexpr bool mask = false;
+  constexpr std::span<const uint8_t> levels = LEVELS;
+#endif
   if (objects.device.Get() != device) {
     objects = {};
     objects.device = device;
@@ -678,7 +746,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     };
     objects.failed =
         FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
-        || FAILED(device->CreatePixelShader(LEVELS.data(), LEVELS.size(), nullptr, objects.levels.GetAddressOf()))
+        || FAILED(device->CreatePixelShader(levels.data(), levels.size(), nullptr, objects.levels.GetAddressOf()))
         || (PLANES_BUILT
             && (FAILED(device->CreatePixelShader(SAMPLE_PLANES.data(), SAMPLE_PLANES.size(), nullptr, objects.planes.GetAddressOf()))
                 || FAILED(device->CreatePixelShader(SAMPLE_PLANES_MSAA.data(), SAMPLE_PLANES_MSAA.size(), nullptr, objects.planes_msaa.GetAddressOf()))))
@@ -690,17 +758,18 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     if (objects.failed) renodx::utils::log::w("[Total War] Light Bounce: could not create its shaders: off.");
   }
   if (objects.failed || objects.passes_failed[directional ? 1 : 0]) return false;
-  if (objects.light_copy && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
+  if (objects.made && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
       && objects.light_view_format == light_view_format && objects.bounce_scale == scale
       && objects.directional == directional && objects.nrd_view == nrd_view && (!PLANES_BUILT || objects.prepared_planes.texture)
 #if defined(RENODX_TW_TRACED_GI_FORM)
-      && objects.open == open
+      && objects.form == form
 #endif
   ) {
     return true;
   }
+  objects.made = false;
   if (objects.nrd_view[0] != 0) {
     // Its light with it: the draws before the next trace have none.
     objects.resolved_bounce.Reset();
@@ -726,7 +795,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   objects.denoised_sh = {};
   objects.sh_traced = false;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  objects.open = open;
+  objects.form = form;
   objects.kept_light = {};
   objects.traced_open = {};
   objects.history_open = {};
@@ -752,18 +821,17 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   if (objects.directional != directional) {
     objects.trace_open.Reset();
   }
-  if (open && !objects.trace_open
-      && !(make_pass(passes.prepare_moved, &objects.prepare_moved) && make_pass(passes.resolve_open, &objects.resolve_open)
-           && make_pass(passes.denoise_open, &objects.denoise_open) && make_pass(KEEP, &objects.keep) && make_pass(OPEN, &objects.open_share)
-           && make_pass(OPEN_DIRECT, &objects.open_share_direct) && make_pass(passes.trace_open, &objects.trace_open))) {
+  if (form != Form::BOUNCE && !objects.trace_open
+      && !(make_pass(mask ? MASK_PREPARE : passes.prepare_moved, &objects.prepare_moved) && make_pass(passes.resolve_open, &objects.resolve_open)
+           && make_pass(passes.denoise_open, &objects.denoise_open) && (mask || make_pass(KEEP, &objects.keep)) && make_pass(OPEN, &objects.open_share)
+           && make_pass(OPEN_DIRECT, &objects.open_share_direct) && make_pass(mask ? MASK_TRACE : passes.trace_open, &objects.trace_open))) {
     objects.trace_open.Reset();
-    objects.light_copy.Reset();
     return false;
   }
 #endif
   // Its passes' builds for it (Passes), made again only when it changes. Should they fail, Light Bounce stays off while
   // it stays so (the other's made again when it changes back).
-  if (!objects.prepare || objects.directional != directional) {
+  if (!mask && (!objects.prepare || objects.directional != directional)) {
     objects.directional = directional;
     if (!(make_pass(passes.prepare, &objects.prepare) && make_pass(passes.prepare_msaa, &objects.prepare_msaa)
           && make_pass(passes.trace, &objects.trace) && make_pass(passes.resolve, &objects.resolve)
@@ -858,9 +926,10 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     return frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &sh->direction)
            && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &sh->zonal);
   };
-  if (FAILED(device->CreateTexture2D(&copy, nullptr, objects.light_copy.GetAddressOf()))
-      || FAILED(device->CreateShaderResourceView(objects.light_copy.Get(), &copy_view, objects.light_copy_srv.GetAddressOf()))
-      || !make_prepared(DXGI_FORMAT_R11G11B10_FLOAT, &objects.prepared_light)
+  if ((!mask
+       && (FAILED(device->CreateTexture2D(&copy, nullptr, objects.light_copy.GetAddressOf()))
+           || FAILED(device->CreateShaderResourceView(objects.light_copy.Get(), &copy_view, objects.light_copy_srv.GetAddressOf()))
+           || !make_prepared(DXGI_FORMAT_R11G11B10_FLOAT, &objects.prepared_light)))
       || !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_geometry)
       || (PLANES_BUILT && !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_planes))
       || (!nrd
@@ -877,8 +946,8 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
           && !(make_sh(&objects.traced_sh) && make_sh(&objects.history_sh[0]) && make_sh(&objects.history_sh[1])
                && make_sh(&objects.denoised_sh)))
 #if defined(RENODX_TW_TRACED_GI_FORM)
-      || (open
-          && !(frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.kept_light)
+      || (form != Form::BOUNCE
+          && !((mask || frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.kept_light))
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.traced_open)
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_open[0])
                && frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16_FLOAT, &objects.history_open[1])
@@ -901,14 +970,17 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     }
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  if (open) {
+  if (form != Form::BOUNCE) {
     constexpr float OPEN_SKY[4] = {1.f, 1.f, 1.f, 1.f};
-    context->ClearRenderTargetView(objects.kept_light.rtv.Get(), NOTHING);
+    if (!mask) {
+      context->ClearRenderTargetView(objects.kept_light.rtv.Get(), NOTHING);
+    }
     context->ClearRenderTargetView(objects.history_open[0].rtv.Get(), OPEN_SKY);
     context->ClearRenderTargetView(objects.history_open[1].rtv.Get(), OPEN_SKY);
   }
 #endif
   objects.traced_frame = UINT64_MAX;
+  objects.made = true;
   return true;
 }
 
@@ -945,7 +1017,7 @@ inline ShownBounce Shown() {
   const size_t index = (held ? (objects.history_index ^ 1) : objects.history_index);
   const auto& bridge = dlaa_bridge::bridge;
   // SharesMask under Ray Reconstruction: a history below Full is the open share's alone, the bounce goes to it as traced (Update).
-  const bool raw = objects.open && bridge.reconstructing;
+  const bool raw = objects.form == Form::SHARED && bridge.reconstructing;
   const ShTargets& sh = (raw ? objects.traced_sh : (smoothed ? objects.denoised_sh : objects.history_sh[index]));
   return {
       .bounce = objects.resolved_bounce ? objects.resolved_bounce.Get()
@@ -1054,11 +1126,13 @@ inline void UploadSettings(ID3D11DeviceContext* native, const LightBounceConstan
 // its one filter for all four channels SSRT_HDRP.cs:218-255). `before`: ahead of the frame's sun draws, by the last frame's light at the
 // place each texel had then (three.js r188, MIT); else by this frame's own copy, behind the first standard one: a frame without that light, or
 // the test arm of two marches. `again`: this frame's second one, over the same last history. `last`: the frame's last one, whose camera the
-// next frame's history asks. `open`: the sun draws' ambient occlusion, at every pixel of the view (null: not asked). Under the lock.
+// next frame's history asks. `denoise`: the Denoiser over it. `open`: the sun draws' ambient occlusion, at every pixel of the view (null: not
+// asked). Objects of Form::MASK: `before` alone, no light in or out, the sectors and their share the very same. Under the lock.
 struct MarchOptions {
   bool before = false;
   bool again = false;
   bool last = false;
+  bool denoise = false;
   ID3D11RenderTargetView* open = nullptr;
 };
 inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const frame_history::OwnMotion& own_motion, const MarchOptions& options,
@@ -1069,8 +1143,9 @@ inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const fr
   auto& inputs = passes.inputs;
   const D3D11_VIEWPORT& view = passes.viewports[0];
   const D3D11_VIEWPORT trace_viewport = TraceViewport(view, objects->bounce_scale);
+  const bool mask = (objects->form == Form::MASK);
   D3D11_TEXTURE2D_DESC prepared_desc = {};
-  objects->prepared_light.texture->GetDesc(&prepared_desc);
+  objects->prepared_planes.texture->GetDesc(&prepared_desc);
   settings->region_width = trace_viewport.Width;
   settings->region_height = trace_viewport.Height;
   settings->level0_width = static_cast<float>(prepared_desc.Width);
@@ -1100,7 +1175,7 @@ inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const fr
   inputs[OWN_MOTION_SLOT - VIEWS_SLOT] = objects->history_surfaces[last_index].srv.Get();
   std::ranges::transform(own_motion.views, inputs.begin() + (OWN_MOTION_SLOT + 1 - VIEWS_SLOT), &ComPtr<ID3D11ShaderResourceView>::Get);
   inputs[OWN_MOTION_SLOT + 4 - VIEWS_SLOT] = stencil;
-  passes.Draw((options.before ? "light_bounce_prepare_moved" : "light_bounce_prepare"),
+  passes.Draw((mask ? "light_bounce_prepare_mask" : (options.before ? "light_bounce_prepare_moved" : "light_bounce_prepare")),
               std::array{objects->prepared_light.level_rtvs[0].Get(), objects->prepared_geometry.level_rtvs[0].Get()},
               (options.before ? objects->prepare_moved : objects->prepare).Get());
   passes.Draw("light_bounce_planes", std::array{objects->prepared_planes.level_rtvs[0].Get()}, objects->planes.Get());
@@ -1115,8 +1190,8 @@ inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const fr
         .MaxDepth = 1.f,
     };
     native->RSSetViewports(1, &level_viewport);
-    passes.Draw("light_bounce_levels", std::array{objects->prepared_light.level_rtvs[level].Get(), objects->prepared_planes.level_rtvs[level].Get()},
-                objects->levels.Get());
+    passes.Draw((mask ? "light_bounce_levels_mask" : "light_bounce_levels"),
+                std::array{objects->prepared_light.level_rtvs[level].Get(), objects->prepared_planes.level_rtvs[level].Get()}, objects->levels.Get());
   }
   native->RSSetViewports(1, &trace_viewport);
 
@@ -1125,7 +1200,7 @@ inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const fr
   inputs[RECEIVER_VIEW] = objects->prepared_geometry.srv.Get();
   inputs[OPEN_HISTORY_SLOT - VIEWS_SLOT] = objects->history_open[last_index].srv.Get();
   set_sh(2, objects->history_sh[last_index]);
-  passes.Draw("light_bounce_trace_open",
+  passes.Draw((mask ? "light_bounce_trace_mask" : "light_bounce_trace_open"),
               std::array{objects->traced.rtv.Get(), objects->traced_sh.direction.rtv.Get(), objects->traced_sh.zonal.rtv.Get(), objects->traced_open.rtv.Get()},
               objects->trace_open.Get());
 
@@ -1142,7 +1217,7 @@ inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const fr
               objects->resolve_open.Get());
   objects->history_index = index;
 
-  if (runtime.open_denoise) {
+  if (options.denoise) {
     inputs[LIGHT_VIEW] = objects->history[index].srv.Get();
     inputs[HISTORY_VIEW] = nullptr;
     inputs[FRAMES_VIEW] = nullptr;
@@ -1160,14 +1235,14 @@ inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const fr
   if (options.open != nullptr) {
     // Beside each open share the bounce target of the same pass: its texels' distances. The very texel where the bounce is read so (Shown).
     const bool raw = (objects->bounce_scale == 1u && dlaa_bridge::bridge.reconstructing);
-    const frame_history::Target& beside = (raw ? objects->traced : (runtime.open_denoise ? objects->denoised : objects->history[index]));
-    const frame_history::Target& share = (raw ? objects->traced_open : (runtime.open_denoise ? objects->denoised_open : objects->history_open[index]));
+    const frame_history::Target& beside = (raw ? objects->traced : (options.denoise ? objects->denoised : objects->history[index]));
+    const frame_history::Target& share = (raw ? objects->traced_open : (options.denoise ? objects->denoised_open : objects->history_open[index]));
     inputs[LIGHT_VIEW] = nullptr;
     inputs[HISTORY_VIEW] = beside.srv.Get();
     inputs[OPEN_SLOT - VIEWS_SLOT] = share.srv.Get();
     native->RSSetViewports(1, &view);
     passes.Draw("light_bounce_open", std::array{options.open},
-                ((objects->bounce_scale == 1u && (raw || runtime.open_denoise)) ? objects->open_share_direct : objects->open_share).Get());
+                ((objects->bounce_scale == 1u && (raw || options.denoise)) ? objects->open_share_direct : objects->open_share).Get());
   }
   // As today's trace leaves them (OnSunDraw).
   objects->resolved_bounce.Reset();
@@ -1175,6 +1250,38 @@ inline void March(ID3D11DeviceContext* native, const SunDraw& sun_draw, const fr
   objects->sh_traced = objects->directional;
   objects->texel_centre = 0.f;
   objects->traced_frame = runtime.frame;
+}
+
+// The texture `target` is a view of; all 0 without one.
+inline D3D11_TEXTURE2D_DESC TargetDesc(ID3D11RenderTargetView* target) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  if (target == nullptr) return desc;
+  ComPtr<ID3D11Resource> resource;
+  target->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> texture;
+  if (SUCCEEDED(resource.As(&texture))) {
+    texture->GetDesc(&desc);
+  }
+  return desc;
+}
+
+// The main view's first standard sun draw of the frame, also with the Light Bounce off: whether GT-VBAO's own march came before it, and what
+// a refusal of that hangs on (Share). With the game's MSAA at once: nothing is drawn before those (ao_at_sun.hpp). Under the lock.
+inline void SeeMask(ID3D11DeviceContext* native, const SunDraw& sun_draw) {
+  auto& refusal = runtime.mask_refusal;
+  if (!sun_draw.standard || runtime.mask_seen_frame == runtime.frame || (!runtime.mask_alone && !refusal.refused)) return;
+  ComPtr<ID3D11RenderTargetView> light;
+  native->OMGetRenderTargets(1, light.GetAddressOf(), nullptr);
+  const D3D11_TEXTURE2D_DESC desc = TargetDesc(light.Get());
+  if (desc.Width != runtime.display_width || desc.Height != runtime.display_height) return;
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  runtime.mask_seen_frame = runtime.frame;
+  runtime.mask_device = device.Get();
+  runtime.mask_light = {desc.Width, desc.Height, static_cast<UINT>(desc.Format), desc.SampleDesc.Count};
+  if (!runtime.mask_alone) return;
+  refusal.missed = (runtime.mask.before_frame == runtime.frame) ? 0u : (refusal.missed + 1u);
+  refusal.refused = refusal.refused || desc.SampleDesc.Count > 1u;
 }
 
 // The six stages' shader resource slots.
@@ -1609,35 +1716,42 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
 #endif
 
 #if defined(RENODX_TW_TRACED_GI_FORM)
-// Whether GT-VBAO and the drawn Light Bounce come from one visibility mask this frame (Share): every direction then counts once, as open (the
-// game's ambient light x the open share) or as covered (the bounce). The hooks of the ambient occlusion ask it under locks of their own.
-inline bool SharesMask() { return internal::shares_mask.load(std::memory_order_relaxed); }
+// Whether GT-VBAO comes from the Light Bounce's march this frame, for both or for itself alone (Share): every direction then counts once, as
+// open (the game's ambient light x the open share) or as covered (the bounce). The hooks of the ambient occlusion ask it under locks of their
+// own.
+inline bool SharesMask() { return internal::mask_of.load(std::memory_order_relaxed) != internal::MaskOf::NONE; }
 
-// The shared march at the frame's first sun draw of the main view (`sun_draw`, its bindings on `native`; ao_at_sun.hpp), after the
+// For the rows: whether that march is the drawn Light Bounce's too, so that its rows rule it, and whether its reach and its Auto Thickness
+// are the Light Bounce's (also beside a march of that one's own: open + covered is 1 only where both reach equally far).
+inline bool SharesBounce() { return internal::mask_of.load(std::memory_order_relaxed) == internal::MaskOf::BOUNCE; }
+inline bool SharesReach() {
+  const internal::MaskOf mask_of = internal::mask_of.load(std::memory_order_relaxed);
+  return mask_of == internal::MaskOf::BOUNCE || mask_of == internal::MaskOf::ALONE_BESIDE_BOUNCE;
+}
+
+// The march at the frame's first sun draw of the main view (`sun_draw`, its bindings on `native`; ao_at_sun.hpp), after the
 // frame's camera is told (anti_aliasing.hpp NoteMainCamera): the open share into `target`, a texel a render pixel, for this draw and those
 // after it. The G-buffer is whole there: 51 of the game's decals are drawn into it after its own ambient occlusion pass. False: not drawn.
 // Locks: ao_at_sun's, this one, anti_aliasing's.
 inline bool TraceBefore(ID3D11DeviceContext* native, const SunDraw& sun_draw, ID3D11RenderTargetView* target) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
-  if (!runtime.shares || runtime.objects.before_frame == runtime.frame) return false;
+  if (!runtime.shares && !runtime.mask_alone) return false;
+  const bool mask = !runtime.shares;
+  auto& objects = (mask ? runtime.mask : runtime.objects);
+  auto& settings = (mask ? runtime.mask_settings : runtime.settings);
+  if (objects.before_frame == runtime.frame) return false;
   // Before the targets are read: it takes its own off them (object_motion::Target).
   frame_history::OwnMotion own_motion;
   if (const internal::OwnMotionNow own_motion_now = internal::own_motion_now.load(std::memory_order_relaxed);
-      own_motion_now != nullptr && runtime.objects.traced_frame + 1 == runtime.frame) {
+      own_motion_now != nullptr && objects.traced_frame + 1 == runtime.frame) {
     ComPtr<ID3D11Buffer> camera;
     native->PSGetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
     own_motion = own_motion_now(native, camera.Get());
   }
   ComPtr<ID3D11RenderTargetView> light;
   native->OMGetRenderTargets(1, light.GetAddressOf(), nullptr);
-  if (!light) return false;
-  ComPtr<ID3D11Resource> light_resource;
-  light->GetResource(light_resource.GetAddressOf());
-  ComPtr<ID3D11Texture2D> light_texture;
-  if (FAILED(light_resource.As(&light_texture))) return false;
-  D3D11_TEXTURE2D_DESC light_desc = {};
-  light_texture->GetDesc(&light_desc);
+  const D3D11_TEXTURE2D_DESC light_desc = internal::TargetDesc(light.Get());
   if (light_desc.MipLevels != 1 || light_desc.ArraySize != 1 || light_desc.SampleDesc.Count != 1 || light_desc.Width != runtime.display_width
       || light_desc.Height != runtime.display_height) {
     return false;
@@ -1646,17 +1760,18 @@ inline bool TraceBefore(ID3D11DeviceContext* native, const SunDraw& sun_draw, ID
   light->GetDesc(&light_view);
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  auto& objects = runtime.objects;
-  auto& settings = runtime.settings;
-  if (!internal::Prepare(native, device.Get(), light_desc, light_view.Format, static_cast<UINT>(settings.scale), runtime.directional, {}, true)) {
-    runtime.share_refused = true;  // from the next frame on two marches (Share)
+  if (!internal::Prepare(native, device.Get(), light_desc, light_view.Format, static_cast<UINT>(settings.scale), !mask && runtime.directional, {},
+                         (mask ? internal::Form::MASK : internal::Form::SHARED), &objects)) {
+    (mask ? runtime.mask_refusal : runtime.share_refusal).refused = true;  // from the next frame on today's passes (Share)
     return false;
   }
   settings.diffuse_rule = sun_draw.diffuse_rule;
   settings.sun_direction_first = static_cast<float>(sun_draw.sun_direction);
-  const bool light_known = objects.kept_frame + 1 == runtime.frame && !camera_cut::frame_cut.load(std::memory_order_relaxed);
-  settings.light_known = (light_known ? 1.f : 0.f);
-  if (!light_known) {
+  // What the last frame left: its light, of the mask alone its history.
+  const bool last_known =
+      (mask ? objects.traced_frame : objects.kept_frame) + 1 == runtime.frame && !camera_cut::frame_cut.load(std::memory_order_relaxed);
+  settings.light_known = ((last_known || mask) ? 1.f : 0.f);
+  if (!last_known) {
     // In both of the frame's marches.
     settings.history = 0.f;
     settings.checkerboard = 0.f;
@@ -1665,8 +1780,10 @@ inline bool TraceBefore(ID3D11DeviceContext* native, const SunDraw& sun_draw, ID
   if (objects.resolved_bounce) {
     settings.bounces = 0.f;
   }
-  objects.march_again = !light_known || internal::one_mask == 1;
-  internal::March(native, sun_draw, own_motion, {.before = true, .last = !objects.march_again, .open = target}, &settings, &objects);
+  objects.march_again = !mask && (!last_known || internal::one_mask == 1);
+  internal::March(native, sun_draw, own_motion,
+                  {.before = true, .last = !objects.march_again, .denoise = (mask ? runtime.mask_denoise : runtime.open_denoise), .open = target},
+                  &settings, &objects);
   objects.before_frame = runtime.frame;
   if (objects.march_again) {
     objects.before_motion = own_motion;
@@ -1677,43 +1794,80 @@ inline bool TraceBefore(ID3D11DeviceContext* native, const SunDraw& sun_draw, ID
 // Every present, behind Update and SetRayTraced and before ao_pass::Update: whether the next frame's GT-VBAO (`ao`: chosen, not the rays'
 // in its place, without Sky Light Through Openings) and Light Bounce share one march. Two stay with rays, with NVIDIA's NRD as the denoiser,
 // with the game's MSAA, and after a refusal until something it hung on changes. Shared, the march's size is the ambient occlusion's
-// (`resolution`, its row: 3/4 counts as Half), as is `strength`; the rest is the Light Bounce's rows.
-inline void Share(bool ao, float resolution, float strength) {
+// (its Resolution, 3/4 counts as Half), as is its Strength; the rest is the Light Bounce's rows. Without a bounce to share with, GT-VBAO alone
+// takes that march by its own `rows` (one_mask 3).
+inline void Share(bool ao, const OcclusionRows& rows) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   const auto& objects = runtime.objects;
   auto& settings = runtime.settings;
-  if (runtime.share_missed >= 2u) {
-    runtime.share_refused = true;
-  }
-  if (runtime.share_refused) {
+  const auto refused = [&](const char* what, const ID3D11Device* device, const std::array<UINT, 4>& light, internal::Refusal* refusal) {
+    refusal->refused = refusal->refused || refusal->missed >= 2u;
+    if (!refusal->refused) return false;
     const internal::ShareKey key = {
-        .device = objects.device.Get(),
-        .light = {objects.light_desc.Width, objects.light_desc.Height, static_cast<UINT>(objects.light_desc.Format), objects.light_desc.SampleDesc.Count},
+        .device = device,
+        .light = light,
         .view = frame_history::RenderSize(runtime.display_width, runtime.display_height),
-        .ao = {resolution, strength},
+        .ao = rows,
         .sliders = runtime.sliders,
     };
-    if (!runtime.refused_for.has_value()) {
-      runtime.refused_for = key;
-      renodx::utils::log::w("[Total War] One mask for GT-VBAO and the Light Bounce: refused (",
-                            (runtime.share_missed >= 2u ? "no march before the sun draws" : "its passes or textures"), "): a march for each.");
-    } else if (*runtime.refused_for != key) {
-      runtime.share_refused = false;
-      runtime.share_missed = 0u;
-      runtime.refused_for.reset();
+    if (!refusal->refused_for.has_value()) {
+      refusal->refused_for = key;
+      renodx::utils::log::w("[Total War] ", what, ": refused (",
+                            (refusal->missed >= 2u ? "no march before the sun draws" : "the light buffer, its passes or its textures"), ").");
+    } else if (*refusal->refused_for != key) {
+      *refusal = {};
     }
-  }
-  runtime.shares = internal::OPEN_BUILT && internal::one_mask >= 1 && settings.strength > 0.f && ao && !runtime.rays && !runtime.nrd && !runtime.share_refused
+    return refusal->refused;
+  };
+  const bool shared_refused =
+      refused("One march for GT-VBAO and the Light Bounce", objects.device.Get(),
+              {objects.light_desc.Width, objects.light_desc.Height, static_cast<UINT>(objects.light_desc.Format), objects.light_desc.SampleDesc.Count},
+              &runtime.share_refusal);
+  const bool mask_refused = refused("The Light Bounce's march for GT-VBAO alone", runtime.mask_device, runtime.mask_light, &runtime.mask_refusal);
+  runtime.shares = internal::OPEN_BUILT && internal::one_mask >= 1 && settings.strength > 0.f && ao && !runtime.rays && !runtime.nrd && !shared_refused
                    && objects.light_desc.SampleDesc.Count <= 1u;
-  internal::shares_mask.store(runtime.shares, std::memory_order_relaxed);
-  if (!runtime.shares) return;
-  constexpr std::array<float, 4> HALVINGS = {0.f, 1.f, 1.f, 2.f};  // Full, 3/4, Half, 1/4
-  settings.scale = internal::PowerOfTwo(HALVINGS[std::clamp(static_cast<int>(resolution), 0, 3)] - frame_history::EffectSteps(), 3.f);
-  settings.open_strength = strength;
-  runtime.open_denoise = runtime.denoise;
+  runtime.mask_alone = internal::MASK_BUILT && internal::one_mask >= 3 && ao && !runtime.shares && !mask_refused;
+  const bool beside_bounce = settings.strength > 0.f && !runtime.rays;
+  internal::MaskOf mask_of = internal::MaskOf::NONE;
+  if (runtime.shares) {
+    mask_of = internal::MaskOf::BOUNCE;
+  } else if (runtime.mask_alone) {
+    mask_of = (beside_bounce ? internal::MaskOf::ALONE_BESIDE_BOUNCE : internal::MaskOf::ALONE);
+  }
+  internal::mask_of.store(mask_of, std::memory_order_relaxed);
+  if (!runtime.mask_alone && runtime.mask.device) {
+    runtime.mask = {};
+  }
+  if (mask_of == internal::MaskOf::NONE) return;
   // The plants' marks rule the open share too, whatever Back-Face Rejection and the history say.
   material_id::SetMarks(material_id::MARKS_HISTORY, true);
+  constexpr std::array<float, 4> HALVINGS = {0.f, 1.f, 1.f, 2.f};  // Full, 3/4, Half, 1/4
+  const float scale = internal::PowerOfTwo(HALVINGS[std::clamp(static_cast<int>(rows.resolution), 0, 3)] - frame_history::EffectSteps(), 3.f);
+  const float white_noise = -static_cast<float>(1u + (runtime.frame % (1u << 20)));
+  if (runtime.mask_alone) {
+    // Under Ray Reconstruction as today's passes (ao_pass.hpp Update): at Full raw by white noise, below it with their history and denoiser.
+    const bool white = dlaa_bridge::bridge.reconstructing && scale == 1.f;
+    const bool temporal = rows.temporal != 0.f && !white;
+    runtime.mask_denoise = rows.denoise != 0.f && !white;
+    runtime.mask_settings = {
+        .radius = (beside_bounce ? settings.radius : (rows.radius * runtime.sliders.units_per_metre)),
+        .thickness = rows.thickness,
+        .steps = 8.f * internal::PowerOfTwo(rows.quality, 5.f),
+        .slices = internal::PowerOfTwo(rows.directions, 3.f),
+        .scale = scale,
+        .history = (temporal ? internal::HISTORY_SHARE : 0.f),
+        .frame = (white ? white_noise : (temporal ? static_cast<float>((runtime.frame - 1u) % 64u) : 0.f)),  // Update's, a frame on by now
+        .auto_thickness = (beside_bounce ? settings.auto_thickness : ((rows.auto_thickness != 0.f) ? 1.f : 0.f)),
+        .units_per_metre = runtime.sliders.units_per_metre,
+        .open_strength = rows.strength,
+        .light_known = 1.f,
+    };
+    return;
+  }
+  settings.scale = scale;
+  settings.open_strength = rows.strength;
+  runtime.open_denoise = runtime.denoise;
   if (dlaa_bridge::bridge.reconstructing) {
     // The bounce goes to Ray Reconstruction as traced (Shown). The open share too at Full; below it that keeps its history and its
     // denoiser [NV: RTXPT IntroSample.cpp:182-195: GTAO "always runs its internal denoiser" there]. White noise at every size, new in each frame
@@ -1721,11 +1875,13 @@ inline void Share(bool ao, float resolution, float strength) {
     const bool filtered = settings.scale > 1.f;
     settings.history = ((filtered && runtime.sliders.temporal != 0.f) ? internal::HISTORY_SHARE : 0.f);
     runtime.open_denoise = filtered && runtime.sliders.denoise != 0.f;
-    settings.frame = -static_cast<float>(1u + (runtime.frame % (1u << 20)));
+    settings.frame = white_noise;
   }
 }
 #else
 constexpr bool SharesMask() { return false; }
+constexpr bool SharesBounce() { return false; }
+constexpr bool SharesReach() { return false; }
 #endif
 
 constexpr auto OnSunDraw = []<typename T, typename Context>(
@@ -1751,8 +1907,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     };
     EndRunFirst left_out = {native};
 #endif
-    if (!(runtime.settings.strength > 0.f)) return {};
     const auto& sun_draw = command.template GetCallbackData<T>();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    internal::SeeMask(native, sun_draw);
+#endif
+    if (!(runtime.settings.strength > 0.f)) return {};
     std::array<uint32_t, 2> nrd_view = {};
 #if defined(RENODX_NRD_D3D11)
     // NRD's cameras and the frame's object motion before anything of this draw's is kept: the call for the motion puts the game's own
@@ -1818,11 +1977,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     const auto scale = static_cast<UINT>(runtime.settings.scale);
     const bool msaa = (light_desc.SampleDesc.Count > 1);
 #if defined(RENODX_TW_TRACED_GI_FORM)
-    const bool shares = runtime.shares && !runtime.share_refused && !msaa;
+    const bool shares = runtime.shares && !runtime.share_refusal.refused && !msaa;
 #else
     constexpr bool shares = false;
 #endif
-    if (!internal::Prepare(native, device.Get(), light_desc, light_view.Format, scale, runtime.directional && nrd_view[0] == 0, nrd_view, shares)) return {};
+    if (!internal::Prepare(native, device.Get(), light_desc, light_view.Format, scale, runtime.directional && nrd_view[0] == 0, nrd_view,
+                           (shares ? internal::Form::SHARED : internal::Form::BOUNCE))) {
+      return {};
+    }
     auto& objects = runtime.objects;
     const bool nrd = objects.nrd_view[0] != 0;
     if (nrd) {
@@ -2112,13 +2274,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (shares && sun_draw.standard && objects.kept_frame != runtime.frame) {
       // One mask: this frame's march ran before the sun draws (TraceBefore). Its light is kept for the next one's, before any bounce is added.
       const bool traced = (objects.before_frame == runtime.frame);
-      runtime.share_missed = (traced ? 0u : runtime.share_missed + 1u);
+      runtime.share_refusal.missed = (traced ? 0u : runtime.share_refusal.missed + 1u);
       {
         internal::SunDrawPasses passes(native, sun_draw, objects);
         const D3D11_VIEWPORT trace_viewport = internal::TraceViewport(passes.viewports[0], scale);
         copy_light(trace_viewport);
         native->RSSetViewports(1, &trace_viewport);
         passes.inputs[internal::LIGHT_VIEW] = objects.light_copy_srv.Get();
+        passes.inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), passes.gbuffer.back());  // the skin (BOUNCE_DIFFUSE_RULE)
         passes.Draw("light_bounce_keep", std::array{objects.kept_light.rtv.Get()}, objects.keep.Get());
       }
       objects.kept_frame = runtime.frame;
@@ -2130,8 +2293,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           runtime.settings.bounces = 0.f;
         }
         runtime.settings.light_known = 1.f;
-        internal::March(native, sun_draw, (traced ? std::exchange(objects.before_motion, {}) : own_motion), {.again = traced, .last = true},
-                        &runtime.settings, &objects);
+        internal::March(native, sun_draw, (traced ? std::exchange(objects.before_motion, {}) : own_motion),
+                        {.again = traced, .last = true, .denoise = runtime.open_denoise}, &runtime.settings, &objects);
         objects.march_again = false;
       }
     }
@@ -2586,12 +2749,18 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
   }
 };
 
-// Every present: the sliders and the main view's size (the display's; not looked up while it is off).
+// Every present: the sliders and the main view's size (the display's; not looked up while no march asks it).
 inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   reshade::api::resource_desc display = {};
   bool diffuse_light = false;
-  if (sliders.strength > 0.f) {
+  bool main_view_asked = sliders.strength > 0.f;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  main_view_asked = main_view_asked || internal::one_mask >= 3;  // GT-VBAO's own march, the Light Bounce off
+#endif
+  if (main_view_asked) {
     display = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
+  }
+  if (sliders.strength > 0.f) {
     // R-687's diffuse light, for ATN's A/B before any row: RENODX_TW_BOUNCE_DIFFUSE=1, read every present while the
     // Light Bounce is on, so the test hooks' env.RENODX_TW_BOUNCE_DIFFUSE switches it within one run.
     std::array<char, 2> diffuse_switch = {};
@@ -2848,6 +3017,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   }
   const reshade::api::device* reader = device;
   internal::alpha_reader.compare_exchange_strong(reader, nullptr);
+  if (internal::runtime.mask.device.Get() == native) {
+    internal::runtime.mask = {};
+  }
 #endif
   if (internal::runtime.objects.device.Get() != native) return;
   internal::runtime.objects = {};
@@ -2868,6 +3040,7 @@ inline void Uninstall() {
   const std::unique_lock lock(internal::runtime.mutex);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   internal::DropRun();
+  internal::runtime.mask = {};
 #endif
   internal::runtime.objects = {};
 }

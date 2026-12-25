@@ -2617,7 +2617,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // Behind what says whether rays take either (rt_scene's), before the occlusion's own.
   twattila::light_bounce::Share(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f && shader_injection.ssao_sky == 0.f,
-                                shader_injection.ssao_resolution, shader_injection.ssao_strength);
+                                {.resolution = shader_injection.ssao_resolution,
+                                 .strength = shader_injection.ssao_strength,
+                                 .radius = shader_injection.ssao_radius,
+                                 .thickness = shader_injection.ssao_thickness,
+                                 .quality = shader_injection.ssao_quality,
+                                 .directions = shader_injection.ssao_directions,
+                                 .auto_thickness = shader_injection.ssao_auto_thickness,
+                                 .temporal = shader_injection.ssao_temporal,
+                                 .denoise = shader_injection.ssao_denoise});
 #endif
   shader_injection.ssao_scale = twattila::ao_pass::ResolutionScale(shader_injection.ssao_resolution);
   shader_injection.ssao_frame =
