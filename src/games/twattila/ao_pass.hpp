@@ -685,7 +685,9 @@ inline bool BeginPass(ID3D11DeviceContext* native, const AmbientOcclusionDraw& d
   if (depth_view) {
     // depth_levels.hpp's dispatches, marked here (Build puts the compute bindings back: no uses.tsv rows).
     const pass_timing::OwnPass mark(native, "depth_levels", pass_timing::Stage::NONE);
-    const ComPtr<ID3D11ShaderResourceView> levels = depth_levels::Build(native, depth_view.Get());
+    // The view's share of the target is its share of the depth: past it no sample reads.
+    const ComPtr<ID3D11ShaderResourceView> levels =
+        depth_levels::Build(native, depth_view.Get(), {game_viewports[0].Width / target_desc.Width, game_viewports[0].Height / target_desc.Height});
     native->PSSetShaderResources(depth_levels::SLOT, 1, levels.GetAddressOf());
   }
 

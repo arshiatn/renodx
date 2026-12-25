@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
@@ -69,8 +70,9 @@ inline void SetUsedSize(std::array<UINT, 2> size) {
 }
 
 // The levels of `depth` (the view the pass reads its depth from), built now on `context` (its compute shader, t0-t1 and
-// u0 put back after): the view of every level, or null (none: the pass reads the depth only).
-inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D11ShaderResourceView* depth) {
+// u0 put back after): the view of every level, or null (none: the pass reads the depth only). `share`: the top-left part of the
+// depth the pass reads (SetUsedSize's, where it is told).
+inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D11ShaderResourceView* depth, std::array<float, 2> share = {1.f, 1.f}) {
   ComPtr<ID3D11Resource> depth_resource;
   depth->GetResource(depth_resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> depth_texture;
@@ -156,8 +158,11 @@ inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D
   // Up to whole texels of the last level: each texel a reader asks for, the last, partly covered one too, and each one a level
   // takes from the level above is this build's.
   constexpr UINT WHOLE = 1u << internal::LEVELS;
-  const auto built = [](UINT used, UINT size) { return used == 0 ? size : std::min((used + WHOLE - 1) / WHOLE * WHOLE, size); };
-  const std::array<UINT, 2> built_size = {built(runtime.used_size[0], depth_desc.Width), built(runtime.used_size[1], depth_desc.Height)};
+  const auto built = [](UINT used, float share, UINT size) {
+    const UINT pixels = (used != 0 ? used : static_cast<UINT>(std::ceil(share * static_cast<float>(size))));
+    return std::min((pixels + WHOLE - 1) / WHOLE * WHOLE, size);
+  };
+  const std::array<UINT, 2> built_size = {built(runtime.used_size[0], share[0], depth_desc.Width), built(runtime.used_size[1], share[1], depth_desc.Height)};
   for (UINT level = 0; level < internal::LEVELS; ++level) {
     ID3D11UnorderedAccessView* write[] = {objects.level_writes[level].Get()};
     context->CSSetUnorderedAccessViews(0, 1, write, nullptr);
