@@ -67,6 +67,8 @@ try {
   if ($Time) {
     & $newExe $repairRoot (Join-Path $OutDir 'base_cso') $GameShaders 'time' $Time | Tee-Object -FilePath (Join-Path $OutDir 'last_time.txt')
     if ($LASTEXITCODE -ne 0) { throw "tests.exe: exit $LASTEXITCODE" }
+    & $newExe $repairRoot (Join-Path $OutDir 'base_cso') $GameShaders 'fog_time' $Weathers | Tee-Object -FilePath (Join-Path $OutDir 'last_fog_time.txt')
+    if ($LASTEXITCODE -ne 0) { throw "tests.exe fog_time: exit $LASTEXITCODE" }
     return
   }
   foreach ($mode in 'fog', 'fog_gray', 'fog_off') {

@@ -56,13 +56,13 @@
 //    frame's reflection, against the place in double (the texel's centre + the way of the scene pixel it stands for): half
 //    size with a still camera (the texel's own centre), and one that slid 5 cm since the last frame, at 100 % and DLSS 50 %:
 //    99.9 % of the drawn texels within 0.01 of a texel, the worst within 0.1. At full size ssr_resolve.cs's places bit for bit.
-// F (12-25, R-2586; tests.exe ... fog | fog_gray | fog_off <weathers.tsv>, fog.hpp; bars written before any number) the battle fog over the
-//    two colour guides (aa_rr_guides_last.cs), both in the bridge's R11G11B10_FLOAT, by the bytes the helper has at the evaluation. A step
+// F (12-25, R-2586; tests.exe ... fog | fog_gray | fog_off | fog_time <weathers.tsv>, fog.hpp; bars written before any number) the
+//    battle fog over the two colour guides (aa_rr_guides_last.cs), both in the bridge's R11G11B10_FLOAT, by the bytes the helper has at the evaluation. A step
 //    is one code of a channel. F1 64 weathers, 5 ways, 3 heights, Fog Strength 1 and 0.5: a CPU copy in double, at most a step off.
 //    F2 T is the game's own fog draw's (A6A0F887). F3 behind a black fog that hides everything no channel is under 2^-10. F4 clear air
 //    keeps its bytes. F5 ropes at their own distance, F6 water at its own, F10 the sky at the far plane (the gray arm leaves its 0.5).
 //    F7 a frame without a fog draw keeps its bytes. F8 the helper gets the fogged guides, the next frame's rays the others. F9 off.
-//    F11 DLSS 50 %. Each with its planted faults ("arm", named by the bar that must catch it).
+//    F11 DLSS 50 %. fog_time: the pass's GPU time, no bar. Each with its planted faults ("arm", named by the bar that must catch it).
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
@@ -1955,6 +1955,28 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     const auto code = Mutant("aa_rr_guides.cs_5_0.hlsl", "cs_5_0", old_text, new_text, "#define TW_RR_LATE\n#define TW_RR_MODELS\n");
     Must(device->CreateComputeShader(code.data(), code.size(), nullptr, runtime.objects.rr_late_guides.ReleaseAndGetAddressOf()), "a mutant");
   };
+  const auto query = [](D3D11_QUERY kind) {
+    const D3D11_QUERY_DESC desc = {.Query = kind};
+    ComPtr<ID3D11Query> made;
+    Must(device->CreateQuery(&desc, made.GetAddressOf()), "a query");
+    return made;
+  };
+  const auto disjoint = query(D3D11_QUERY_TIMESTAMP_DISJOINT);
+  const std::array<ComPtr<ID3D11Query>, 2> stamps = {query(D3D11_QUERY_TIMESTAMP), query(D3D11_QUERY_TIMESTAMP)};
+  constexpr int REPEATS = 8;
+  // Milliseconds of one `work` (0: a disjoint clock).
+  const auto gpu_ms = [&](const std::function<void()>& work) {
+    context->Begin(disjoint.Get());
+    context->End(stamps[0].Get());
+    for (int repeat = 0; repeat < REPEATS; ++repeat) work();
+    context->End(stamps[1].Get());
+    context->End(disjoint.Get());
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+    while (context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) == S_FALSE) Sleep(0);
+    std::array<UINT64, 2> ticks = {};
+    for (size_t index = 0; index < 2; ++index) context->GetData(stamps[index].Get(), &ticks[index], sizeof(UINT64), 0);
+    return clock.Disjoint ? 0. : 1000. * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(clock.Frequency) / REPEATS;
+  };
   if (!fog_mode.empty()) {
     // F: the battle fog over the two colour guides, by what the helper gets at the evaluation.
     using fog_test::GuideWords;
@@ -2013,9 +2035,9 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     };
     // The faults of the order: the pass run now, and none at the evaluation.
     const auto without_pass = [&] { runtime.fog_numbers_frame = UINT64_MAX; };
-    const auto run_now = [&] {
+    const auto run_now = [&](UINT share = 1) {
       const auto camera = camera_at(EYE);
-      const aa::internal::GuidesCamera values = {.inverse_view_projection = camera.inverse_view_projection, .position = camera.position, .inverse_render_size = {1.f / W, 1.f / H}};
+      const aa::internal::GuidesCamera values = {.inverse_view_projection = camera.inverse_view_projection, .position = camera.position, .inverse_render_size = {static_cast<float>(share) / W, static_cast<float>(share) / H}};
       const auto buffer = Constants(&values, sizeof(values));
       const std::array<ID3D11ShaderResourceView*, 2> views = {depth_view.Get(), bridge.rt_sun.srv.Get()};
       const std::array<ID3D11UnorderedAccessView*, 2> storage = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get()};
@@ -2024,7 +2046,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
       context->CSSetShaderResources(0, 2, views.data());
       context->CSSetUnorderedAccessViews(0, 2, storage.data(), nullptr);
-      context->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
+      context->Dispatch((W / share + 7) / 8, (H / share + 7) / 8, 1);
       context->ClearState();
       without_pass();
     };
@@ -2203,7 +2225,15 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     const Weather near_fog = {.colour = {0.3f, 0.35f, 0.4f}, .start = 0.5f, .strength = 0.98f, .scale = 0.9f, .clear_distance = 10.f, .blend = 0.4f};
     const auto fog_row = [&](Place& place, const Weather& weather) { return shoot(place, [&] { draw_fog(weather, 1.f); }); };
 
-    if (fog_mode == "fog_off") {
+    if (fog_mode == "fog_time") {
+      for (const UINT share : {1u, 2u}) {
+        shoot_stripes(stripes[share - 1], &near_fog);
+        std::vector<double> times;
+        for (int round = 0; round < 100; ++round) times.push_back(gpu_ms([&] { run_now(share); }));
+        std::ranges::sort(times);
+        std::printf("TIME the fog over the colour guides at %u x %u: median %.4f ms (10 %% %.4f, 90 %% %.4f)\n", W / share, H / share, times[50], times[10], times[90]);
+      }
+    } else if (fog_mode == "fog_off") {
       look_level(stripes[0]);
       const GuideWords bare = shoot_stripes(stripes[0], nullptr);
       const GuideWords after = shoot_stripes(stripes[0], &near_fog);
@@ -2370,9 +2400,9 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       };
       stripe_row("F5 ropes before a far ground, their own colour at their own distance", OVER_ROPE, false);
       stripe_row("F5 the ground beside them", OVER_GROUND, false);
-      stripe_row("the pass before the surface guides (F5)", OVER_ROPE, true, run_now);
+      stripe_row("the pass before the surface guides (F5)", OVER_ROPE, true, [&] { run_now(); });
       stripe_row("F6 water, the late guides' values at its distance", OVER_WATER, false);
-      stripe_row("the pass at the fog draw (F8)", OVER_WATER, true, run_now);
+      stripe_row("the pass at the fog draw (F8)", OVER_WATER, true, [&] { run_now(); });
       {
         const auto middle = [](const std::vector<uint32_t>& texels) { return texels[size_t{judged_rows / 2} * W + W / 8]; };
         const uint32_t sky = middle(bare.diffuse);
@@ -2443,28 +2473,6 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     return;
   }
   if (rounds > 0) {
-    const auto query = [](D3D11_QUERY kind) {
-      const D3D11_QUERY_DESC desc = {.Query = kind};
-      ComPtr<ID3D11Query> made;
-      Must(device->CreateQuery(&desc, made.GetAddressOf()), "a query");
-      return made;
-    };
-    const auto disjoint = query(D3D11_QUERY_TIMESTAMP_DISJOINT);
-    const std::array<ComPtr<ID3D11Query>, 2> stamps = {query(D3D11_QUERY_TIMESTAMP), query(D3D11_QUERY_TIMESTAMP)};
-    constexpr int REPEATS = 8;
-    // Milliseconds of one `work` (0: a disjoint clock).
-    const auto gpu_ms = [&](const std::function<void()>& work) {
-      context->Begin(disjoint.Get());
-      context->End(stamps[0].Get());
-      for (int repeat = 0; repeat < REPEATS; ++repeat) work();
-      context->End(stamps[1].Get());
-      context->End(disjoint.Get());
-      D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
-      while (context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) == S_FALSE) Sleep(0);
-      std::array<UINT64, 2> ticks = {};
-      for (size_t index = 0; index < 2; ++index) context->GetData(stamps[index].Get(), &ticks[index], sizeof(UINT64), 0);
-      return clock.Disjoint ? 0. : 1000. * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(clock.Frequency) / REPEATS;
-    };
     std::map<std::string, std::vector<double>> times;
     for (int round = 0; round < rounds; ++round) {
       for (const bool wet : {true, false}) {
