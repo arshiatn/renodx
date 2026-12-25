@@ -413,6 +413,14 @@
 - Changed: with Global Illumination off, our ambient occlusion darkens bright surfaces less than dark ones, as light that
   bounces in a corner does.
 
+## Dev, The Dawnless Days: far trees (2026-12-25; 64-bit; not installed, not run in game)
+
+- Fixed, with The Dawnless Days: the sun shadows of far trees no longer change shape while the camera turns, as without the mod
+  (`trees01_0xE801920D`). The mod's own lean of the trees' flat pictures under a high sun stays.
+- Fixed, with The Dawnless Days: far trees are known as flat pictures, not as surfaces, as the game's own are.
+- Its 3D interface materials are in the add-on's tables too; no recording shows one drawn.
+- Test: `test/tw_far_tree_cards` (both games' card shaders against ours).
+
 ## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
@@ -690,7 +698,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 ## Dev, The Dawnless Days support (2026-11-25; built only, not installed, not run in game)
 
 - New: the add-on has twin rows for the shaders of The Dawnless Days (TDD 1.1.x, its shader pack v1.1.0), which
-  rebuilds 37 of the game shaders the add-on hooks. `TDD_TWINS` in `addon.cpp` lists 36 of them with TDD's hash;
+  rebuilds many of the game shaders the add-on hooks. `TDD_TWINS` in `addon.cpp` lists 39 of them with TDD's hash;
   `WithTwins` adds each table row of a listed shader again under TDD's hash: the RT scene (8 terrain, 8 unit, 3
   far-tree shaders), object motion (8 unit shaders), the render scale's shadow analysis, the capture-point flags, the
   campaign's shroud and Grass Height Distance's 13 grass shaders. No TDD shader is copied, and TDD's own changes stay in
@@ -699,7 +707,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   `motion_draw_ocean_tdd`: the game's ocean code without its sink toward -4 m over land, which TDD leaves out
   (`OCEAN_KEEP_OVER_LAND`, applied by `make_wind_motion_vs.py`). The game's two ocean motion shaders compile to the
   same bytes as before.
-- Checked offline: the twin tables at compile time (36 distinct pairs, no twin a game hash, every twin in a table, no
+- Checked offline: the twin tables at compile time (39 distinct pairs, no twin a game hash, every twin in a table, no
   table with a hash twice); TDD's ocean vertex shader against ours on WARP (tools/tw/round_notes/mod_shaders/).
 - Verification in game (TDD on): ReShade.log `Grass fade: grass shader 0xA196A465 patched.` and the other 12;
   `Render scale: pixel shader 0x16390F4F patched`; RT Log Details lists TDD's terrain, unit and far-tree hashes; the

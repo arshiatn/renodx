@@ -124,8 +124,9 @@ struct Report {
   bool answered = false;
 };
 
-// Ropes, nets and sail edges, and its Shader Model 4 twins: the one solid thing the game draws into the main view after its light.
-constexpr std::array<uint32_t, 3> SOLID_PIXEL_SHADERS = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C};
+// Ropes, nets and sail edges, and its Shader Model 4 twins, then The Dawnless Days' builds of the three: the one solid thing the game
+// draws into the main view after its light.
+constexpr std::array<uint32_t, 6> SOLID_PIXEL_SHADERS = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C, 0x6C661E5D, 0x6C704B8B, 0x4EEF7085};
 
 // Whether the solid things take it: RENODX_TW_FORWARD_LIGHT=1, off until its bars have passed under each denoiser.
 inline bool SolidAsked() {
