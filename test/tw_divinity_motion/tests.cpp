@@ -8,10 +8,13 @@
 //   two characters of one mesh 1 m apart that walk .1 m a frame and change their draw order in the last one, by their matrix; the
 //   same pair with identity matrices, their places in the bones; a newcomer drawn before the first pair; one that stands beside
 //   them; one that comes 8 m; a chest that turns beside its standing twin; a sword that spins; a tree in the wind; copied grass whose
-//   copies' buffer the game overwrites after the draw; one behind a wall; one drawn after the opaque pass with depth write,
-//   its first texture one of two that take turns; the second game's ice that grows on a standing thing by its material's number, the
+//   copies' buffer the game overwrites after the draw; one behind a wall; two drawn after the opaque pass with depth write, one
+//   turning, one standing (the first game's camera motion there is the ground's behind it: judged by a); the second game's ice that grows on a standing thing by its material's number, the
 //   first game's sea (forward, textures in its vertex shader); one that stands with garbage above its bones; one with
 //   FrontCounterClockwise and one with a depth bias; a thing of another view drawn into the same depth before the scene.
+//   Every second thing's texture is one of two that take turns. One thing stood in all frames before and moves in the last one: its past is a
+//   record that went on from frame to frame. As in the games a draw binds only what it reads, so textures and vertex
+//   streams of earlier draws stay bound: before the opaque pass of the last frame other ones than in the frame before.
 // The truth: characters and things in doubles from the constants the game wrote; wind, ice, sea and copies the game's own
 // program streamed out in the world with each frame's constants, then the camera in doubles. The camera is the game's, without a jitter.
 //
@@ -23,7 +26,9 @@
 //      game wrote last;
 //   e. the context's state after the upscaler what it was before;
 //   f. with the row Off, and with the upscaler Off: nothing recorded, no buffer kept.
-// Then draws as many as in a city frame (283 characters, 700 things, 95 in the wind), the trace line's milliseconds as a report, no bar.
+// Then a city frame's draws (Crowd), the trace line's milliseconds as a report, no bar.
+// argv[2] = cost, a program of its own: the render thread's time for that frame on a device whose driver does nothing (no card needed), this
+// thread's cycles with the row On against Off.
 // run.ps1 -Fault plants a fault each of which must fail (its table).
 #include <windows.h>
 #include <d3d11_4.h>
@@ -36,13 +41,16 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <span>
@@ -542,8 +550,9 @@ static Draw NewDraw(int id, const char* mesh, bool moves) {
 constexpr int WALL = 13;
 constexpr int HIDDEN = 14;
 constexpr int OTHER_VIEW = 20;
+constexpr size_t THINGS = 23;
 static const char* NameOf(int id) {
-  constexpr std::array<const char*, 21> NAMES = {
+  constexpr std::array<const char*, THINGS> NAMES = {
       "the background", "a character walks (its matrix)", "its twin walks too", "a character walks (its bones, identity matrix)", "its twin walks too (bones)", "a newcomer", "one that stands",
       "one that came 8 m", "a chest turns", "its twin stands", "a sword spins", "a tree in the wind", "copied grass", "the wall", "one behind the wall", "one after the opaque pass",
 #ifdef DIVINITY1
@@ -551,9 +560,26 @@ static const char* NameOf(int id) {
 #else
       "ice that grows",
 #endif
-      "garbage above its bones", "a counter-clockwise front", "a depth bias", "another view's"};
+      "garbage above its bones", "a counter-clockwise front", "a depth bias", "another view's", "one after the opaque pass that stands", "one that stood starts to walk"};
   return NAMES[static_cast<size_t>(id)];
 }
+
+// A city frame's draws of the opaque pass (N/d2mr/review2.md's table): characters' parts, things that stand, plants in the wind; then what only
+// passes by: shadow and depth pre-pass draws, uploads of other buffers.
+#ifdef DIVINITY1
+constexpr int CROWD_CHARACTERS = 23;
+constexpr int CROWD_THINGS = 252;
+constexpr int CROWD_TREES = 75;
+constexpr int CROWD_SHADOWS = 872;
+constexpr int CROWD_PREPASS = 0;
+#else
+constexpr int CROWD_CHARACTERS = 283;
+constexpr int CROWD_THINGS = 859;
+constexpr int CROWD_TREES = 99;
+constexpr int CROWD_SHADOWS = 913;
+constexpr int CROWD_PREPASS = 649;
+#endif
+constexpr int CROWD_UPLOADS = 7000;
 
 static FrameData SceneAt(int frame, bool crowd) {
   FrameData data = CameraAt(frame);
@@ -567,10 +593,12 @@ static FrameData SceneAt(int frame, bool crowd) {
   const auto at = [&](double right, double up, double behind = 0.) { return Add(Add(Add(CENTRE, start.right, right), start.up, up), forward, behind); };
   auto& draws = data.draws;
   if (crowd) {
-    for (int index = 0; index < 283 + 700 + 95; ++index) {
+    for (int index = 0; index < CROWD_CHARACTERS + CROWD_THINGS + CROWD_TREES; ++index) {
       const Vector place = at(-10. + (.4 * (index % 50)), -5. + (.45 * (index / 50)), (index % 7) * .5);
-      Draw draw = NewDraw(1 + (index % 15), (index < 283 ? "character" : (index < 983 ? "chest" : "tree")), true);
-      if (index < 283) {
+      const bool person = index < CROWD_CHARACTERS;
+      const bool stands = !person && index < CROWD_CHARACTERS + CROWD_THINGS;
+      Draw draw = NewDraw(1 + (index % 15), (person ? std::format("character {}", index % 40) : (stands ? std::format("thing {}", index % 100) : std::format("tree {}", index % 10))).c_str(), true);
+      if (person) {
         SetMatrix(&draw, Add(place, start.right, .05 * frame));
         SetBones(&draw, {}, .01 * frame, 0.f);
       } else {
@@ -645,7 +673,14 @@ static FrameData SceneAt(int frame, bool crowd) {
   draws.push_back(std::move(grass));
   draws.push_back(thing(WALL, "wall", false, at(3.4, .6)));
   draws.push_back(thing(HIDDEN, "crate", true, at(3.2 + (.05 * frame), .6, 2.)));
+  draws.push_back(thing(22, "crate", true, at((frame == LAST ? 8.7 : 8.6), .8)));
   draws.push_back(thing(15, "crate", true, at(6., .8), .1 * frame));
+  draws.back().pass = Pass::FORWARD;
+#ifdef DIVINITY1
+  draws.push_back(thing(21, "crate", true, at(6., -2.6)));
+#else
+  draws.push_back(thing(21, "crate", false, at(6., -2.6)));
+#endif
   draws.back().pass = Pass::FORWARD;
 #ifdef DIVINITY1
   draws.push_back(thing(16, "special", true, at(-6.5, -2.6)));
@@ -774,12 +809,15 @@ struct Game {
   std::map<int, ComPtr<ID3D11Buffer>> thing_numbers;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> exposures;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> noise;
+  std::array<ComPtr<ID3D11Buffer>, 2> other_streams;  // an earlier draw's
   ComPtr<ID3D11SamplerState> sampler;
   std::array<ComPtr<ID3D11RasterizerState>, 3> rasterizers;
+  bool passing = false;  // a draw of another pass: buffers of its own
+  bool crowd = false;    // no texture takes turns, as in the games' opaque pass
   ComPtr<ID3D11Buffer> per_view;
   ComPtr<ID3D11Buffer> per_frame;
   ComPtr<ID3D11Buffer> copies;
-  std::map<std::array<UINT, 3>, std::pair<ComPtr<ID3D11Buffer>, Bytes>> buffers;  // slot, size, updated: the buffer and its last bytes
+  std::map<std::array<UINT, 3>, std::pair<ComPtr<ID3D11Buffer>, Bytes>> buffers;  // slot, size, updated or of another pass: the buffer and its last bytes
 };
 static Game game;
 static float row = 1.f;       // Object Motion Vectors
@@ -869,7 +907,7 @@ static void DrawThing(const Draw& draw, int frame) {
   for (const auto& [slot, bytes] : draw.constants) {
     Bytes padded = bytes;
     padded.resize((padded.size() + 15) & ~size_t{15});
-    auto& [buffer, last] = game.buffers[{slot, static_cast<UINT>(padded.size()), (draw.update ? 1u : 0u)}];
+    auto& [buffer, last] = game.buffers[{slot, static_cast<UINT>(padded.size()), (draw.update ? 1u : 0u) | (game.passing ? 2u : 0u)}];
     if (buffer == nullptr) {
       buffer = MakeBuffer(static_cast<UINT>(padded.size()), (draw.update ? D3D11_USAGE_DEFAULT : D3D11_USAGE_DYNAMIC), D3D11_BIND_CONSTANT_BUFFER);
     }
@@ -887,12 +925,13 @@ static void DrawThing(const Draw& draw, int frame) {
   }
   const std::array<UINT, 2> strides = {shader.stride, 48};
   const std::array<UINT, 2> offsets = {};
-  context->IASetVertexBuffers(0, 2, streams.data(), strides.data(), offsets.data());
+  // Its own streams alone: the others stay as they were.
+  context->IASetVertexBuffers(0, (draw.copies.empty() ? 1u : 2u), streams.data(), strides.data(), offsets.data());
   context->IASetIndexBuffer(draw.mesh->indices.Get(), DXGI_FORMAT_R16_UINT, 0);
   context->IASetInputLayout(shader.layout.Get());
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->RSSetState(game.rasterizers[static_cast<size_t>(draw.raster)].Get());
-  context->PSSetShaderResources(0, 1, game.exposures[static_cast<size_t>(frame % 2)].GetAddressOf());
+  context->PSSetShaderResources(0, 1, game.exposures[draw.id % 2 == 0 && !game.crowd ? static_cast<size_t>(frame % 2) : 0].GetAddressOf());
   const std::array<ID3D11ShaderResourceView*, 2> noise = {game.noise[0].Get(), game.noise[1].Get()};
   context->VSSetShaderResources(0, 2, noise.data());
   context->VSSetSamplers(0, 1, game.sampler.GetAddressOf());
@@ -950,6 +989,12 @@ static void PlayFrame(const FrameData& data, int frame) {
     if (draw.pass == Pass::OTHER_VIEW) DrawThing(draw, frame);
   }
   Upload(game.per_view.Get(), data.per_view);
+  // What an earlier draw left: a texture and a stream none of the draws below reads, other ones in the last frame.
+  const size_t leftover = (frame == LAST ? 1 : 0);
+  constexpr UINT LEFTOVER_STRIDE = 48;
+  constexpr UINT LEFTOVER_OFFSET = 0;
+  context->PSSetShaderResources(5, 1, game.noise[leftover].GetAddressOf());
+  context->IASetVertexBuffers(1, 1, game.other_streams[leftover].GetAddressOf(), &LEFTOVER_STRIDE, &LEFTOVER_OFFSET);
   for (const Draw& draw : data.draws) {
     if (draw.pass == Pass::OPAQUE_PASS) DrawThing(draw, frame);
   }
@@ -1014,12 +1059,152 @@ static Outcome Play(const std::vector<FrameData>& frames) {
   return {.motion = ReadTexture(twattila::dlaa_bridge::bridge.motion.texture.Get()), .things = ReadTexture(game.targets[0].Get()), .depth = ReadTexture(game.depth.Get()), .jitter = jitter};
 }
 
+// The render thread's time for a city frame, on the NULL device: the runtime's calls and the module's own work are in it, the driver's is not.
+static void MeasureCost() {
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  bridge.motion.texture = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+  bridge.depth.srv = game.depth_read;
+  // This thread's own cycles, in milliseconds: what other programs take of the processor meanwhile is not in them.
+  const auto clock_start = std::chrono::steady_clock::now();
+  const uint64_t ticks_start = __rdtsc();
+  Sleep(300);
+  const double ticks_a_ms = static_cast<double>(__rdtsc() - ticks_start) / std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - clock_start).count();
+  const auto now = [&] {
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    return static_cast<double>(cycles) / ticks_a_ms;
+  };
+
+  game.crowd = true;
+  constexpr int WARM = 30;
+  constexpr int MEASURED = 100;
+  std::vector<FrameData> frames;
+  for (int frame = 0; frame < 16; ++frame) frames.push_back(SceneAt(frame, true));
+  const FrameData shadows = SceneAt(0, false);
+  const Draw& passing = *std::ranges::find(shadows.draws, WALL, &Draw::id);
+  const auto shadow_depth = MakeTexture(2048, 2048, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL);
+  ComPtr<ID3D11DepthStencilView> shadow_view;
+  REQUIRE(SUCCEEDED(device->CreateDepthStencilView(shadow_depth.Get(), nullptr, shadow_view.GetAddressOf())));
+  std::vector<ComPtr<ID3D11Buffer>> foreign(64);
+  for (auto& buffer : foreign) buffer = MakeBuffer(256, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER);
+  const Bytes foreign_bytes(256);
+  std::array<ID3D11RenderTargetView*, 4> targets = {};
+  std::ranges::transform(game.target_views, targets.begin(), [](const auto& view) { return view.Get(); });
+
+  // Each a median of the frames: the whole frame, then with one kind of draws alone.
+  constexpr std::array<const char*, 5> PARTS = {"present", "uploads of others", "shadows and pre-pass", "the scene's draws", "match and drawing"};
+  for (const char* kind : {"", SKINNED, RIGID, SWAY}) {
+    std::array<std::array<double, PARTS.size()>, 2> medians = {};
+    size_t drawn = 0;
+    for (const int on : {0, 1}) {
+      std::array<std::vector<double>, PARTS.size()> times;
+      for (int frame = 0; frame < WARM + MEASURED; ++frame) {
+        // There and back, so that the characters always move.
+        const int step = frame % 30;
+        const FrameData& data = frames[static_cast<size_t>(step < 16 ? step : 30 - step)];
+        std::array<double, PARTS.size() + 1> at = {now()};
+        motion::OnPresent({.recording = on != 0, .log = on != 0 && frame == WARM + MEASURED - 1, .size = {WIDTH, HEIGHT}});
+        at[1] = now();
+        for (int upload = 0; upload < CROWD_UPLOADS; ++upload) Upload(foreign[static_cast<size_t>(upload) % foreign.size()].Get(), foreign_bytes);
+        at[2] = now();
+        game.passing = true;
+        BindTargets({}, shadow_view.Get());
+        for (int draw = 0; draw < CROWD_SHADOWS; ++draw) DrawThing(passing, frame);
+        BindTargets({}, game.depth_view.Get());
+        for (int draw = 0; draw < CROWD_PREPASS; ++draw) DrawThing(passing, frame);
+        game.passing = false;
+        at[3] = now();
+        Upload(game.per_frame.Get(), data.per_frame);
+        Upload(game.per_view.Get(), data.per_view);
+        motion::NoteView(game.per_view.Get(), data.per_view.data(), VIEW_BYTES);
+        context->VSSetConstantBuffers(13, 1, game.per_frame.GetAddressOf());
+        context->VSSetConstantBuffers(12, 1, game.per_view.GetAddressOf());
+        BindTargets(targets, game.depth_view.Get());
+        drawn = 0;
+        for (const Draw& draw : data.draws) {
+          if (*kind != 0 && draw.mesh->shader != &cast.shaders.at(kind)) continue;
+          DrawThing(draw, frame);
+          ++drawn;
+        }
+        at[4] = now();
+        motion::Draw(context.Get(), {.continued = true});
+        at[5] = now();
+        // Nothing comes back from this device: the boxes and bones as a character's part has them.
+        for (auto& [key, mesh] : motion::internal::state.meshes) {
+          mesh.step = motion::internal::Mesh::Step::KNOWN;
+          mesh.bones = {2, 40};
+        }
+        if (frame < WARM) continue;
+        for (size_t part = 0; part < PARTS.size(); ++part) times[part].push_back(at[part + 1] - at[part]);
+      }
+      for (size_t part = 0; part < PARTS.size(); ++part) {
+        std::ranges::sort(times[part]);
+        medians[static_cast<size_t>(on)][part] = times[part][times[part].size() / 2];
+      }
+    }
+    double sum = 0.;
+    for (size_t part = 0; part < PARTS.size(); ++part) {
+      const double cost = medians[1][part] - medians[0][part];
+      sum += cost;
+      std::printf("COST %-10s %-22s %7.3f ms (Off %.3f, On %.3f)\n", (*kind != 0 ? kind : "whole"), PARTS[part], cost, medians[0][part], medians[1][part]);
+    }
+    std::printf("COST %-10s SUM %.3f ms a frame: %zu draws in the opaque pass, %d passing, %d uploads of others\n", (*kind != 0 ? kind : "whole"), sum, drawn, CROWD_SHADOWS + CROWD_PREPASS, CROWD_UPLOADS);
+    for (const std::string& line : log_lines) {
+      if (Contains(line, "Object motion")) std::printf("%s\n", line.c_str());
+    }
+    log_lines.clear();
+  }
+
+  // What the runtime's calls of a recorded draw take, with the last draw's state bound.
+  ComPtr<ID3D11DeviceContext1> context1;
+  REQUIRE(SUCCEEDED(context.As(&context1)));
+  const std::pair<const char*, std::function<void()>> calls[] = {
+      {"nothing", [&] {}},
+      {"VSGetShader", [&] { ComPtr<ID3D11VertexShader> shader; context->VSGetShader(shader.GetAddressOf(), nullptr, nullptr); }},
+      {"PSGetShader", [&] { ComPtr<ID3D11PixelShader> shader; context->PSGetShader(shader.GetAddressOf(), nullptr, nullptr); }},
+      {"IAGetInputLayout", [&] { ComPtr<ID3D11InputLayout> layout; context->IAGetInputLayout(layout.GetAddressOf()); }},
+      {"VSGetConstantBuffers1", [&] {
+         std::array<ID3D11Buffer*, 14> buffers = {};
+         std::array<UINT, 14> firsts = {};
+         std::array<UINT, 14> counts = {};
+         context1->VSGetConstantBuffers1(0, 14, buffers.data(), firsts.data(), counts.data());
+         for (auto* buffer : buffers) {
+           if (buffer != nullptr) buffer->Release();
+         } }},
+      {"IAGetVertexBuffers", [&] {
+         std::array<ID3D11Buffer*, 8> buffers = {};
+         std::array<UINT, 8> strides = {};
+         std::array<UINT, 8> offsets = {};
+         context->IAGetVertexBuffers(0, 8, buffers.data(), strides.data(), offsets.data());
+         for (auto* buffer : buffers) {
+           if (buffer != nullptr) buffer->Release();
+         } }},
+      {"IAGetIndexBuffer", [&] { ComPtr<ID3D11Buffer> buffer; DXGI_FORMAT format = {}; UINT offset = 0; context->IAGetIndexBuffer(buffer.GetAddressOf(), &format, &offset); }},
+      {"IAGetPrimitiveTopology", [&] { D3D11_PRIMITIVE_TOPOLOGY topology = {}; context->IAGetPrimitiveTopology(&topology); }},
+      {"RSGetViewports", [&] { UINT count = 1; D3D11_VIEWPORT viewport = {}; context->RSGetViewports(&count, &viewport); }},
+      {"RSGetState", [&] { ComPtr<ID3D11RasterizerState> rasterizer; context->RSGetState(rasterizer.GetAddressOf()); }},
+      {"PSGetShaderResources", [&] { ComPtr<ID3D11ShaderResourceView> view; context->PSGetShaderResources(0, 1, view.GetAddressOf()); }},
+      {"QueryInterface", [&] { ComPtr<ID3D11DeviceContext1> asked; context.As(&asked); }},
+  };
+  for (const auto& [name, call] : calls) {
+    constexpr int TIMES = 200000;
+    double least = 1e30;
+    for (int round = 0; round < 5; ++round) {
+      const double start = now();
+      for (int time = 0; time < TIMES / 5; ++time) call();
+      least = std::min(least, now() - start);
+    }
+    std::printf("CALL %-24s %6.1f ns\n", name, least * 1e6 / (TIMES / 5.));
+  }
+}
+
 int main(int argc, char** argv) {
   REQUIRE(argc > 1);
   const std::filesystem::path folder = argv[1];
-  const auto adapter = tw_test::Adapter();
+  const auto adapter = tw_test::Adapter();  // (cost: not used)
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
-  REQUIRE(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
+  const bool cost = argc > 2 && std::string_view(argv[2]) == "cost";
+  REQUIRE(SUCCEEDED(D3D11CreateDevice((cost ? nullptr : adapter.Get()), (cost ? D3D_DRIVER_TYPE_NULL : D3D_DRIVER_TYPE_UNKNOWN), nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())));
   mock_device.native = device;
   mock_device.back_buffer.texture.width = WIDTH;
   mock_device.back_buffer.texture.height = HEIGHT;
@@ -1049,6 +1234,15 @@ int main(int argc, char** argv) {
   cast.meshes["tree"] = MakeBox(cast.shaders.at(SWAY), {.375, 1., .375});
   cast.meshes["grass"] = MakeBox(cast.shaders.at(COPIES), {.125, .5, .0625});
   cast.meshes["special"] = MakeBox(cast.shaders.at(SPECIAL), {.75, .25, .75});
+  if (argc > 2) {
+    for (int index = 0; index < 40; ++index) cast.meshes[std::format("character {}", index)] = MakeBox(cast.shaders.at(SKINNED), {.25, .75, .25});
+    for (int index = 0; index < 100; ++index) cast.meshes[std::format("thing {}", index)] = MakeBox(cast.shaders.at(RIGID), {.25, .25, .25});
+    for (int index = 0; index < 10; ++index) cast.meshes[std::format("tree {}", index)] = MakeBox(cast.shaders.at(SWAY), {.25, .75, .25});
+  }
+  for (auto& stream : game.other_streams) {
+    stream = MakeBuffer(4096, D3D11_USAGE_DYNAMIC, D3D11_BIND_VERTEX_BUFFER);
+    Upload(stream.Get(), Bytes(4096));
+  }
   game.per_view = MakeBuffer(VIEW_BYTES, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER);
   game.per_frame = MakeBuffer((cast.shaders.at(SWAY).buffers.at(13) + 15) & ~15u, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER);
   constexpr UINT DRAWN_AND_READ = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
@@ -1084,14 +1278,24 @@ int main(int argc, char** argv) {
   {
     constexpr std::string_view OPAQUE_CODE =
         "cbuffer c : register(b0) { float thing; } struct o { float a : SV_Target0; float b : SV_Target1; float c : SV_Target2; float d : SV_Target3; };"
-        "o main(float4 p : SV_Position) { o r; r.a = thing; r.b = p.w / 100.0; r.c = 0.5; r.d = 0.5; return r; }";
+        "Texture2D<float> exposure : register(t0);"
+        "o main(float4 p : SV_Position) { o r; r.a = thing; r.b = p.w / 100.0; r.c = exposure.Load(int3(0, 0, 0)); r.d = 0.5; return r; }";
     constexpr std::string_view FORWARD_CODE = "cbuffer c : register(b0) { float thing; } float main(float4 p : SV_Position) : SV_Target0 { return thing; }";
     for (size_t index = 0; index < 2; ++index) {
       const std::string_view code = (index == 0 ? OPAQUE_CODE : FORWARD_CODE);
       ComPtr<ID3DBlob> blob;
       REQUIRE(SUCCEEDED(D3DCompile(code.data(), code.size(), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, blob.GetAddressOf(), nullptr)));
       REQUIRE(SUCCEEDED(device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, game.pixel_shaders[index].GetAddressOf())));
+      const reshade::api::shader_desc shader_desc = {.code = blob->GetBufferPointer(), .code_size = blob->GetBufferSize()};
+      const reshade::api::pipeline_subobject program = {reshade::api::pipeline_subobject_type::pixel_shader, 1, const_cast<reshade::api::shader_desc*>(&shader_desc)};
+      Invoke<addon_event::init_pipeline>(&mock_device, reshade::api::pipeline_layout{}, 1u, &program, reshade::api::pipeline{reinterpret_cast<uint64_t>(game.pixel_shaders[index].Get())});
     }
+  }
+
+  if (cost) {
+    MeasureCost();
+    std::fflush(stdout);
+    std::_Exit(0);
   }
 
   // The helper: every request answered at once (tw_d2_helper part 13's).
@@ -1156,6 +1360,8 @@ int main(int argc, char** argv) {
   CHECK(lines.size() == 2);
   // Every draw's constants were seen by then and every moving thing's program was made.
   CHECK(!lines.empty() && Contains(lines[0], " 0 constants not seen, 0 no room, 0 deferred"));
+  // The chest's twin and the wall.
+  CHECK(!lines.empty() && Contains(lines[0], "(2 known at the draw)"));
   CHECK(!lines.empty() && Contains(lines.back(), " 0 refused;") && Contains(lines.back(), " 0 boxes not read;"));
 
   // d. The picture and the constants.
@@ -1169,14 +1375,14 @@ int main(int argc, char** argv) {
   CHECK(on.jitter == off.jitter && (on.jitter[0] != 0.f || on.jitter[1] != 0.f));
 
   // b. What has no motion of its own.
-  std::array<size_t, 21> pixels = {};
-  std::array<size_t, 21> changed = {};
+  std::array<size_t, THINGS> pixels = {};
+  std::array<size_t, THINGS> changed = {};
   for (size_t at = 0; at < PIXELS; ++at) {
     const auto thing = static_cast<size_t>(std::bit_cast<float>(on.things[at]));
     ++pixels[thing];
     changed[thing] += (on.motion[at] != off.motion[at] ? 1 : 0);
   }
-  std::array<bool, 21> moves = {};
+  std::array<bool, THINGS> moves = {};
   for (const Draw& draw : frames[LAST].draws) moves[static_cast<size_t>(draw.id)] = draw.moves;
   for (size_t thing = 0; thing < pixels.size(); ++thing) {
     if (moves[thing]) continue;
@@ -1282,6 +1488,7 @@ int main(int argc, char** argv) {
 
   // A city frame's draws: a report.
   if (argc > 2 && std::string_view(argv[2]) == "crowd") {
+    game.crowd = true;
     std::vector<FrameData> crowd;
     for (int frame = 0; frame < FRAMES; ++frame) crowd.push_back(SceneAt(frame, true));
     Play(crowd);

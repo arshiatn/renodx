@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <span>
 #include <tuple>
 #include <unordered_map>
@@ -30,9 +31,11 @@
 // d. none: new, the camera's motion.
 // A program that moves its vertices by the time alone never stands: without another past its own constants are its past, with the
 // last frame's time. Copies (instances) have no past to look for: their places are in a buffer.
+// b may be answered before, at the draw itself, as NVIDIA's tracker does it (Draw::stands_as): most of a frame stands.
 namespace twattila::draw_match {
 
 using Vector = std::array<double, 3>;
+constexpr size_t NOT_KNOWN = std::numeric_limits<size_t>::max();
 
 // Where a box and its axes are: the mesh's box moved by the draw's matrix x the mean of the bones it uses [NV:
 // rtx_draw_call_tracker.cpp:366-394].
@@ -52,6 +55,7 @@ struct Draw {
   std::array<float, 12> matrix = {};  // three rows
   Vector middle = {};                 // the box's, moved by the matrix [NV: :414-415]
   Pose pose;                          // skinned
+  size_t stands_as = NOT_KNOWN;       // the past of this identity, where the caller has found it already (the first of its twins)
 };
 
 enum class Motion : uint8_t {
@@ -83,7 +87,18 @@ inline void Mix(uint64_t* identity, uint64_t value) {
 
 inline void Mix(uint64_t* identity, std::span<const std::byte> bytes) {
   Mix(identity, bytes.size());
-  for (size_t at = 0; at < bytes.size(); at += sizeof(uint64_t)) {
+  size_t at = 0;
+  // Four sums side by side: a character's bones are kilobytes.
+  if (std::array<uint64_t, 4> values = {}; bytes.size() >= sizeof(values)) {
+    std::array<uint64_t, 4> sums = {};
+    sums.fill(*identity);
+    for (; at + sizeof(values) <= bytes.size(); at += sizeof(values)) {
+      std::memcpy(values.data(), bytes.data() + at, sizeof(values));
+      for (size_t part = 0; part < sums.size(); ++part) sums[part] = (std::rotl(sums[part], 27) ^ values[part]) * 0x9E3779B97F4A7C15ull;
+    }
+    for (const uint64_t sum : sums) Mix(identity, sum);
+  }
+  for (; at < bytes.size(); at += sizeof(uint64_t)) {
     uint64_t value = 0;
     std::memcpy(&value, bytes.data() + at, std::min(sizeof(value), bytes.size() - at));
     Mix(identity, value);
@@ -106,18 +121,37 @@ inline std::vector<Match> Find(std::span<const Draw> draws, std::span<const Draw
     const Vector way = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
     return std::sqrt((way[0] * way[0]) + (way[1] * way[1]) + (way[2] * way[2]));
   };
+  const auto group_of = [](const Draw& draw) {
+    uint64_t group = draw.mesh;
+    Mix(&group, draw.material);
+    return group;
+  };
   std::vector<Match> matches(draws.size());
   std::vector<bool> taken(pasts.size(), false);
+  std::unordered_map<uint64_t, std::vector<size_t>> groups;  // the pasts of a mesh and a material that a draw below asks for
+  for (size_t index = 0; index < draws.size(); ++index) {
+    if (draws[index].stands_as == NOT_KNOWN) {
+      groups.try_emplace(group_of(draws[index]));
+    } else {
+      matches[index].motion = Motion::STANDS;
+      taken[draws[index].stands_as] = true;
+    }
+  }
   std::unordered_map<uint64_t, size_t> past_of_identity;
   for (size_t past = 0; past < pasts.size(); ++past) {
+    const auto group = groups.find(group_of(pasts[past]));
+    if (group == groups.end()) continue;
     // A twin of the last frame is no past of its own.
     if (!past_of_identity.try_emplace(pasts[past].identity, past).second) {
       taken[past] = true;
+    } else if (!pasts[past].copies) {
+      group->second.push_back(past);
     }
   }
   std::unordered_set<uint64_t> drawn;
   for (size_t index = 0; index < draws.size(); ++index) {
     const Draw& draw = draws[index];
+    if (draw.stands_as != NOT_KNOWN) continue;
     if (!drawn.insert(draw.identity).second) {
       matches[index].motion = Motion::TWIN;
       continue;
@@ -139,26 +173,15 @@ inline std::vector<Match> Find(std::span<const Draw> draws, std::span<const Draw
     size_t draw = 0;
     size_t past = 0;
   };
-  std::unordered_map<uint64_t, std::vector<size_t>> groups;  // the free pasts of a mesh and a material
-  const auto group_of = [](const Draw& draw) {
-    uint64_t group = draw.mesh;
-    Mix(&group, draw.material);
-    return group;
-  };
-  for (size_t past = 0; past < pasts.size(); ++past) {
-    if (!taken[past] && !pasts[past].copies) {
-      groups[group_of(pasts[past])].push_back(past);
-    }
-  }
+  for (auto& [key, group] : groups) std::erase_if(group, [&](size_t past) { return taken[past]; });
   std::vector<Pair> pairs;
   for (size_t index = 0; index < draws.size(); ++index) {
     const Draw& draw = draws[index];
     const Motion motion = matches[index].motion;
     if (draw.copies || motion == Motion::TWIN || motion == Motion::STANDS || (draw.clock && past_of_identity.contains(draw.identity))) continue;
-    const auto group = groups.find(group_of(draw));
-    if (group == groups.end()) continue;
+    const std::vector<size_t>& group = groups.at(group_of(draw));
     double nearest = 1e30;
-    for (const size_t past : group->second) {
+    for (const size_t past : group) {
       const Draw& before = pasts[past];
       Pair pair = {.matrix_differs = std::memcmp(draw.matrix.data(), before.matrix.data(), sizeof(draw.matrix)) != 0, .draw = index, .past = past};
       // Without its box a thing is found at its own matrix alone, a skinned one not at all.
@@ -181,7 +204,7 @@ inline std::vector<Match> Find(std::span<const Draw> draws, std::span<const Draw
       }
     }
     if (report != nullptr) {
-      report->largest_group = std::max(report->largest_group, group->second.size());
+      report->largest_group = std::max(report->largest_group, group.size());
       if (nearest > reach && nearest < 1e30) {
         report->beyond_reach.push_back(nearest);
       }

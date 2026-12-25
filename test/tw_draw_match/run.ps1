@@ -2,7 +2,7 @@
 # alone (the build queue); -Step run: the exe made before. -Fault <name>: draw_match.hpp with that planted fault (it must fail).
 # -OutDir: where it goes (default testbin\tw_draw_match_<arch>\<worktree>, the maintainer's excluded folder).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
-      [ValidateSet('', 'draw_order', 'no_pose', 'reach_30', 'no_material')][string]$Fault = '', [string]$OutDir = '')
+      [ValidateSet('', 'draw_order', 'no_pose', 'reach_30', 'no_material', 'past_left_free')][string]$Fault = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_draw_match_$Architecture") (Split-Path -Leaf $repoRoot) }
@@ -16,6 +16,7 @@ if ($Step -ne 'run') {
     no_pose     = @('        if (draw.skinned) {', '        if (false) {')
     reach_30    = @('      if (distance <= reach) {', '      if (distance <= reach * 10.0) {')
     no_material = @('    Mix(&group, draw.material);', '')
+    past_left_free = @('      taken[draws[index].stands_as] = true;', '')
   }
   if ($Fault) {
     if (($text.Split([string[]]@($faults[$Fault][0]), 'None')).Count -ne 2) { throw "the fault '$Fault' has no single place" }

@@ -2,10 +2,10 @@
 # needed: the shaders the module runs are compiled here with the build's flags, every other embedded name is empty. The games'
 # vertex shaders stay out of the repo: -Shaders names the folder of the maintainer's packs.
 # -Step build: the exes alone (the build queue); -Step run: the exes made before, one shared ticket of tools/tw's GPU lock around
-# each program (-NoLock: the caller holds it). -Fault <name>: the module with that planted fault (it must fail; the table below says
+# each program (-NoLock: the caller holds it); -Step cost: the render thread's time on a device without a driver, no card, no ticket. -Fault <name>: the module with that planted fault (it must fail; the table below says
 # in which game). -Crowd: a city frame's draws too, their times as a report.
-param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'd1', 'd2')][string]$Game = 'both',
-      [ValidateSet('', 'exchanged', 'no_jitter', 'clock_now', 'copies_not_kept', 'view_unjittered', 'no_pose', 'default_raster', 'numbers_forgotten', 'bridge_depth')][string]$Fault = '',
+param([ValidateSet('all', 'build', 'run', 'cost')][string]$Step = 'all', [ValidateSet('both', 'd1', 'd2')][string]$Game = 'both',
+      [ValidateSet('', 'exchanged', 'no_jitter', 'clock_now', 'copies_not_kept', 'view_unjittered', 'no_pose', 'default_raster', 'numbers_forgotten', 'bridge_depth', 'leftover_textures', 'leftover_streams', 'later_behind', 'box_forgotten', 'every_draw')][string]$Fault = '',
       [string]$OutDir = '', [string]$Shaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [switch]$Crowd, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -18,23 +18,29 @@ $games = @(
 )
 $motion = 'src\games\divinityoriginalsinenhanced\object_motion.hpp'
 $matching = 'src\games\twattila\draw_match.hpp'
-# file, then pairs of what stands there (once) and what is planted.
+# file, then pairs of what stands there (once) and what is planted. (every_draw is no fault: nothing known at the draw, for -Step cost.)
 $faults = @{
   exchanged         = @($motion, 'redraw.constants.push_back({slot.now, window(record.constants[buffer].contents, record.constants[buffer].first)});', 'redraw.constants.push_back({slot.before, window(record.constants[buffer].contents, record.constants[buffer].first)});',
                         'redraw.constants.push_back({slot.before, window(past.constants[buffer].contents, past.constants[buffer].first)});', 'redraw.constants.push_back({slot.now, window(past.constants[buffer].contents, past.constants[buffer].first)});')
   no_jitter         = @($motion, '    context->UpdateSubresource(objects.pixel_constants.Get()', "    pixel_constants[44] = pixel_constants[45] = pixel_constants[46] = pixel_constants[47] = 0.f;`n    context->UpdateSubresource(objects.pixel_constants.Get()")
   clock_now         = @($motion, 'redraw.constants.push_back({slot.before, window(last_time, 0)});', 'redraw.constants.push_back({slot.before, window(record.time, 0)});')
-  copies_not_kept   = @($motion, 'kept = kept && keep_bytes(&record.streams[stream], &record.offsets[stream], record.first_instance * stride, record.instances * stride);', '')
+  copies_not_kept   = @($motion, 'room = room && keep_bytes(&record.streams[stream], &record.offsets[stream], record.first_instance * stride, record.instances * stride);', '')
   view_unjittered   = @('src\games\divinity2originalsindefinitive\dlaa.hpp', '  const bool main_view = JitterCamera(view);', "  std::array<float, PER_VIEW_BYTES / 4> unjittered;`n  std::memcpy(unjittered.data(), view, PER_VIEW_BYTES);`n  const bool main_view = JitterCamera(view);",
                         'main_view ? view : nullptr', 'main_view ? unjittered.data() : nullptr')
   no_pose           = @($matching, '        if (draw.skinned) {', '        if (false) {')
   default_raster    = @($motion, '        record.rasterizer->GetDesc(&desc);', '        desc = CD3D11_RASTERIZER_DESC(D3D11_DEFAULT);')
   numbers_forgotten = @($motion, '      if (!program.bones || program.bones->slot != buffer.slot) {', "      if (program.matrix && program.matrix->slot != buffer.slot && !program.bones) continue;`n      if (!program.bones || program.bones->slot != buffer.slot) {")
+  leftover_textures = @($motion, 'native->PSGetShaderResources(0, static_cast<UINT>(std::bit_width(material_slots)), textures.data());', 'native->PSGetShaderResources(0, MATERIAL_TEXTURES, textures.data());',
+                        '      if (((material_slots >> slot) & 1u) == 0) {', '      if (false) {')
+  leftover_streams  = @($motion, '    if (((record.layout->streams >> stream) & 1u) != 0) continue;', '    if (stream < STREAMS) continue;')
+  later_behind      = @('src\games\divinityoriginalsinenhanced\upscaling.hpp', '.later_in_depth = false', '.later_in_depth = true')
+  box_forgotten     = @($motion, ' && (state.last.draws[stands_as].boxed || state.last.draws[stands_as].copies)) {', ') {')
+  every_draw        = @($motion, '  if (record.opaque && !record.program->bones && !record.program->clock) {', '  if (false) {')
   bridge_depth      = @($motion, '  const bool own_depth = depth != nullptr;', "  const bool own_depth = depth != nullptr;`n  depth = bridge.depth.srv;")
 }
 $suffix = if ($Fault) { "_$Fault" } else { '' }
 
-if ($Step -ne 'run') {
+if ($Step -in @('all', 'build')) {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   $fxc = (Get-Command fxc.exe).Source
@@ -85,7 +91,16 @@ if ($Step -ne 'run') {
   New-Item -ItemType File -Force -Path (Join-Path $OutDir 'renodx-tw-dlaa64.exe') | Out-Null
 }
 
-if ($Step -ne 'build') {
+if ($Step -eq 'cost') {
+  foreach ($one in $games) {
+    if ($Game -ne 'both' -and $Game -ne $one.Name) { continue }
+    Write-Output "COST $($one.Name)$suffix"
+    & (Join-Path $OutDir "divinity_motion_$($one.Name)$suffix.exe") (Join-Path $Shaders $one.Pack) 'cost'
+    if ($LASTEXITCODE -ne 0) { throw "Divinity motion cost failed: $($one.Name)" }
+  }
+}
+
+if ($Step -in @('all', 'run')) {
   $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
   $red = @()
   foreach ($one in $games) {

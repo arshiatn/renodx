@@ -512,7 +512,8 @@ inline void OnTonemap(ID3D11DeviceContext* context) {
     context->CSSetConstantBuffers(0, 1, state.input_constants.GetAddressOf());
     context->Dispatch((display[0] + 7) / 8, (display[1] + 7) / 8, 1);
   }
-  object_motion::Draw(context, {.jitter = jitter, .continued = !reset});
+  // (gBuffer1 holds the ground behind the later draws.)
+  object_motion::Draw(context, {.jitter = jitter, .continued = !reset, .later_in_depth = false});
   bridge.color_square_root = settings.square_root;
   // FSR, XeSS and Ray Reconstruction take the camera as row vectors: the registers' transposes.
   std::array<float, 16> view_to_clip = {};

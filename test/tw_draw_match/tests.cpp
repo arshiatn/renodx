@@ -1,8 +1,10 @@
 // twattila/draw_match.hpp's match against pasts worked out by hand (written before the code ran), no device. One unit a metre, reach 3.
-// Each row: a cast in two frames, and for each draw of this frame what it was. Planted faults (run.ps1 -Fault), each red: the pairs
-// taken in draw order, no poses, a reach of 30, the material left out.
+// Each row: a cast in two frames, and for each draw of this frame what it was; then once more with the draws that equal a past known
+// before (stands_as), the same answers (a twin of one that stands: stands). Planted faults (run.ps1 -Fault), each red: the pairs taken in
+// draw order, no poses, a reach of 30, the material left out, the past of a draw known before still free.
 #include "draw_match.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -67,6 +69,20 @@ static bool Row(const char* name, const std::vector<Thing>& before, const std::v
     right = found[index].motion == answers[index].motion && (found[index].motion != Motion::PAST || found[index].past == answers[index].past);
     if (!right) {
       got = " (draw " + std::to_string(index) + ": " + std::to_string(static_cast<int>(found[index].motion)) + ", past " + std::to_string(found[index].past) + ")";
+    }
+  }
+  for (match::Draw& draw : draws) {
+    const auto same = std::ranges::find(pasts, draw.identity, &match::Draw::identity);
+    if (!draw.clock && same != pasts.end()) {
+      draw.stands_as = static_cast<size_t>(same - pasts.begin());
+    }
+  }
+  const std::vector<match::Match> known = match::Find(draws, pasts, 3.0);
+  for (size_t index = 0; right && index < known.size(); ++index) {
+    const Motion expected = (draws[index].stands_as != match::NOT_KNOWN ? Motion::STANDS : answers[index].motion);
+    right = known[index].motion == expected && (expected != Motion::PAST || known[index].past == answers[index].past);
+    if (!right) {
+      got = " (known before, draw " + std::to_string(index) + ": " + std::to_string(static_cast<int>(known[index].motion)) + ", past " + std::to_string(known[index].past) + ")";
     }
   }
   std::printf("%s %s%s\n", right ? "ok  " : "FAIL", name, got.c_str());

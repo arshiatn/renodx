@@ -31,6 +31,8 @@
 #include <utility>
 #include <vector>
 
+#include <gtl/phmap.hpp>
+
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
@@ -55,6 +57,8 @@
 // (GlobalConstants_DX11.shdh): WorldMatrix (four rows), BoneMatrices (three rows a bone), PerView's global_ViewProjection (b12) and
 // PerFrame's global_Data (b13: x the clock; used where a program sways by it, while many declare PerFrame for the fog alone).
 // The game's constants are kept as it writes them (kept_constants.hpp). Who a draw was: draw_match.hpp.
+// The games leave the textures and vertex streams of earlier draws bound: only what a draw's own shaders and input layout read says who
+// it is [NV: dxvk-remix a437ee8 d3d9_rtx.cpp:614 usedSamplerMask, :1134 "Is texture used?", :302 and :335 the declaration's streams].
 // Everything here runs on the game's render thread, but the pipelines' events.
 namespace divinity::object_motion {
 
@@ -78,6 +82,7 @@ struct Frame {
 struct Target {
   std::array<float, 2> jitter = {};  // this frame's, pixels (x right, y up), as written into PerView
   bool continued = false;            // the last frame was upscaled and no cut lies between
+  bool later_in_depth = true;        // the camera's motion was made from a depth that holds the later draws too
 };
 
 namespace internal {
@@ -107,7 +112,7 @@ struct Program {
   std::optional<ConstantRange> bones;
   bool time_declared = false;
   bool clock = false;
-  bool textures = false;
+  uint32_t textures = 0;  // bits: the slots below VERTEX_TEXTURES it reads
   bool turns = false;  // to the camera, without the clock: a card's turn is not followed
   // Made at its first moving draw.
   bool tried = false;
@@ -125,6 +130,7 @@ struct Layout {
   std::optional<Element> position;
   std::optional<Element> bones;
   std::optional<Element> weights;
+  uint32_t streams = 0;           // bits: those its elements name
   uint32_t instance_streams = 0;  // bits
 };
 
@@ -132,6 +138,13 @@ struct Layout {
 struct Constants {
   std::shared_ptr<const kept_constants::Contents> contents;
   UINT first = 0;
+
+  // `size` bytes from `offset` on, fewer where the buffer ends.
+  [[nodiscard]] std::span<const std::byte> Bytes(UINT offset, UINT size) const {
+    const std::span<const std::byte> bytes = contents->Bytes();
+    const size_t begin = size_t{first} + offset;
+    return begin >= bytes.size() ? std::span<const std::byte>() : bytes.subspan(begin, std::min<size_t>(size, bytes.size() - begin));
+  }
 };
 
 struct Record {
@@ -139,7 +152,7 @@ struct Record {
   std::shared_ptr<const Layout> layout;
   ComPtr<ID3D11InputLayout> input_layout;
   D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-  std::array<ComPtr<ID3D11Buffer>, STREAMS> streams;
+  std::array<ComPtr<ID3D11Buffer>, STREAMS> streams;  // the layout's
   std::array<UINT, STREAMS> strides = {};
   std::array<UINT, STREAMS> offsets = {};
   ComPtr<ID3D11Buffer> indices;
@@ -154,13 +167,13 @@ struct Record {
   std::vector<Constants> constants;  // as Program::buffers
   std::shared_ptr<const kept_constants::Contents> view;
   std::shared_ptr<const kept_constants::Contents> time;
-  std::array<ComPtr<ID3D11ShaderResourceView>, VERTEX_TEXTURES> vertex_textures;
+  std::array<ComPtr<ID3D11ShaderResourceView>, VERTEX_TEXTURES> vertex_textures;  // the program's
   std::array<ComPtr<ID3D11SamplerState>, VERTEX_TEXTURES> vertex_samplers;
   ComPtr<ID3D11PixelShader> pixel_shader;
-  std::array<ComPtr<ID3D11ShaderResourceView>, MATERIAL_TEXTURES> material_textures;
+  std::array<ComPtr<ID3D11ShaderResourceView>, MATERIAL_TEXTURES> material_textures;  // the pixel shader's
   ComPtr<ID3D11RasterizerState> rasterizer;
   D3D11_VIEWPORT viewport = {};
-  uint64_t buffers_key = 0;  // the game's own streams and indices
+  uint64_t mesh = 0;  // draw_match::Draw's: the program, the game's own streams and indices, the ranges
   bool opaque = false;
   bool rewritten = false;  // a stream the game may write again this frame: drawn from `copies`
 };
@@ -179,8 +192,10 @@ struct Mesh {
 };
 
 struct RecordedFrame {
-  std::vector<Record> records;
-  std::vector<draw_match::Draw> draws;  // as `records`, made by Draw
+  std::vector<std::shared_ptr<const Record>> records;
+  std::vector<size_t> stands_as;                       // as `records`: the last frame's one it is (draw_match::Draw::stands_as)
+  std::vector<draw_match::Draw> draws;                 // as `records`, made by Draw
+  gtl::flat_hash_map<uint64_t, size_t> without_time;   // the opaque pass' records that neither bones nor the clock move, by their mesh, pixel shader and constants
   std::shared_ptr<const kept_constants::Contents> view;
   std::shared_ptr<const kept_constants::Contents> time;
   std::array<float, 2> jitter = {};
@@ -207,6 +222,7 @@ struct Counts {
   uint32_t other_view = 0;
   uint32_t no_constants = 0;
   uint32_t no_room = 0;
+  uint32_t known_at_draw = 0;
   uint32_t rewritten = 0;
   uint32_t identity_matrices = 0;
   uint32_t drawn_vertex_textures = 0;  // textures the vertex shader reads that the game draws into: this frame's for both places
@@ -215,9 +231,10 @@ struct Counts {
 };
 
 struct State {
-  std::shared_mutex mutex;  // `programs`, `layouts` and `destroyed`
+  std::shared_mutex mutex;  // `programs`, `layouts`, `material_slots` and `destroyed`
   std::unordered_map<uint64_t, std::shared_ptr<Program>> programs;
   std::unordered_map<uint64_t, std::shared_ptr<const Layout>> layouts;
+  std::unordered_map<uint64_t, uint32_t> material_slots;  // a pixel shader's textures below MATERIAL_TEXTURES, bits
   std::vector<uint64_t> destroyed;  // buffers since the last match
   Frame frame;
   // The bound targets (OnBindTargets): the scene's depth and how many colour targets.
@@ -229,6 +246,7 @@ struct State {
   // PerFrame's buffer (compared only) and bytes: other hooks hold its mapped pointer, so it is read back at Unmap.
   std::atomic<ID3D11Buffer*> time_buffer = nullptr;
   std::shared_ptr<const kept_constants::Contents> time;
+  ComPtr<ID3D11DeviceContext1> context;  // the recorded draws', asked for once a frame
   RecordedFrame now;
   RecordedFrame last;
   ComPtr<ID3D11Texture2D> scene_depth;  // the recorded draws'
@@ -256,9 +274,10 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
       std::array<UINT, D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> ends = {};
       for (const auto& element : std::span(static_cast<const reshade::api::input_element*>(subobject.data), subobject.count)) {
         if (element.semantic == nullptr || element.buffer_binding >= ends.size()) continue;
+        layout->streams |= 1u << element.buffer_binding;
         const UINT offset = (element.offset == D3D11_APPEND_ALIGNED_ELEMENT ? ends[element.buffer_binding] : element.offset);
         ends[element.buffer_binding] = (offset + reshade::api::format_row_pitch(element.format, 1) + 3u) & ~3u;
-        if (element.instance_step_rate != 0 && element.buffer_binding < 32) {
+        if (element.instance_step_rate != 0) {
           layout->instance_streams |= 1u << element.buffer_binding;
         }
         const Element found = {.stream = element.buffer_binding, .offset = offset, .format = element.format};
@@ -275,12 +294,27 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
       const std::unique_lock lock(state.mutex);
       state.layouts[pipeline.handle] = std::move(layout);
     }
+    const bool pixel_shader = subobject.type == reshade::api::pipeline_subobject_type::pixel_shader;
     const auto* desc = static_cast<const reshade::api::shader_desc*>(subobject.data);
-    if (subobject.type != reshade::api::pipeline_subobject_type::vertex_shader || desc == nullptr || desc->code == nullptr) continue;
+    if ((!pixel_shader && subobject.type != reshade::api::pipeline_subobject_type::vertex_shader) || desc == nullptr || desc->code == nullptr) continue;
     const std::span<const uint8_t> code(static_cast<const uint8_t*>(desc->code), desc->code_size);
     const auto reflection = twattila::dxbc::ReadReflection(code);
     if (!reflection) continue;
     using twattila::dxbc::Reflection;
+    // The texture slots below `end` it reads, bits.
+    const auto textures_below = [&](UINT end) {
+      uint32_t slots = 0;
+      for (const auto& binding : reflection->bindings) {
+        if (binding.kind != Reflection::KIND_TEXTURE) continue;
+        for (uint32_t slot = binding.slot; slot < end && slot - binding.slot < binding.count; ++slot) slots |= 1u << slot;
+      }
+      return slots;
+    };
+    if (pixel_shader) {
+      const std::unique_lock lock(state.mutex);
+      state.material_slots[pipeline.handle] = textures_below(MATERIAL_TEXTURES);
+      continue;
+    }
     // A variable the program uses, with its buffer's slot.
     const auto find = [&](std::string_view name) -> std::optional<ConstantRange> {
       const auto variable = std::ranges::find_if(reflection->variables, [&](const auto& candidate) { return candidate.used && candidate.name == name; });
@@ -291,14 +325,13 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     };
     const auto view = find("global_ViewProjection");
     if (!view || view->slot != VIEW_SLOT) continue;
-    Program program = {.matrix = find("WorldMatrix"), .bones = find("BoneMatrices")};
+    Program program = {.matrix = find("WorldMatrix"), .bones = find("BoneMatrices"), .textures = textures_below(VERTEX_TEXTURES)};
     const auto clock = find("global_Data");
     program.clock = clock && clock->slot == TIME_SLOT;
     program.turns = !program.clock && find("global_View");
     if (!program.matrix && !program.bones && !program.clock) continue;
     bool placed = true;
     for (const auto& binding : reflection->bindings) {
-      program.textures = program.textures || binding.kind == Reflection::KIND_TEXTURE;
       if (binding.kind != Reflection::KIND_CONSTANT_BUFFER || binding.slot == VIEW_SLOT) continue;
       if (binding.slot == TIME_SLOT) {
         program.time_declared = true;
@@ -321,6 +354,7 @@ inline void OnDestroyPipeline(reshade::api::device*, reshade::api::pipeline pipe
   const std::unique_lock lock(state.mutex);
   state.programs.erase(pipeline.handle);
   state.layouts.erase(pipeline.handle);
+  state.material_slots.erase(pipeline.handle);
 }
 
 inline void OnDestroyResource(reshade::api::device*, reshade::api::resource resource) {
@@ -379,14 +413,19 @@ inline void RecordDraw(reshade::api::command_list* cmd_list, Record&& record) {
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   Counts& counts = state.counts;
-  if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-    ++counts.deferred;
-    return;
+  if (state.context.Get() != native) {
+    if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+      ++counts.deferred;
+      return;
+    }
+    if (FAILED(native->QueryInterface(IID_PPV_ARGS(state.context.ReleaseAndGetAddressOf())))) return;
   }
   const auto started = (state.frame.log ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
   ComPtr<ID3D11VertexShader> vertex_shader;
   native->VSGetShader(vertex_shader.GetAddressOf(), nullptr, nullptr);
   native->IAGetInputLayout(record.input_layout.GetAddressOf());
+  native->PSGetShader(record.pixel_shader.GetAddressOf(), nullptr, nullptr);
+  uint32_t material_slots = 0;
   {
     const std::shared_lock lock(state.mutex);
     const auto program = state.programs.find(reinterpret_cast<uint64_t>(vertex_shader.Get()));
@@ -395,6 +434,9 @@ inline void RecordDraw(reshade::api::command_list* cmd_list, Record&& record) {
     const auto layout = state.layouts.find(reinterpret_cast<uint64_t>(record.input_layout.Get()));
     if (layout == state.layouts.end()) return;
     record.layout = layout->second;
+    // One that the add-on put in the game's place is not among them: it alone is the material.
+    const auto slots = state.material_slots.find(reinterpret_cast<uint64_t>(record.pixel_shader.Get()));
+    material_slots = (slots != state.material_slots.end() ? slots->second : 0);
   }
   record.opaque = state.bound_targets >= OPAQUE_TARGETS;
   if (!record.opaque) {
@@ -406,13 +448,11 @@ inline void RecordDraw(reshade::api::command_list* cmd_list, Record&& record) {
     }
     if (desc.DepthEnable == FALSE || desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ZERO) return;
   }
-  ComPtr<ID3D11DeviceContext1> context;
-  if (FAILED(native->QueryInterface(IID_PPV_ARGS(context.GetAddressOf())))) return;
 
   std::array<ID3D11Buffer*, CONSTANT_SLOTS> bound = {};
   std::array<UINT, CONSTANT_SLOTS> firsts = {};
   std::array<UINT, CONSTANT_SLOTS> counts_bound = {};
-  context->VSGetConstantBuffers1(0, CONSTANT_SLOTS, bound.data(), firsts.data(), counts_bound.data());
+  state.context->VSGetConstantBuffers1(0, CONSTANT_SLOTS, bound.data(), firsts.data(), counts_bound.data());
   std::array<ComPtr<ID3D11Buffer>, CONSTANT_SLOTS> references;
   for (UINT slot = 0; slot < CONSTANT_SLOTS; ++slot) references[slot].Attach(bound[slot]);
   if (bound[VIEW_SLOT] == nullptr || bound[VIEW_SLOT] != state.view_buffer || firsts[VIEW_SLOT] != 0) {
@@ -444,20 +484,71 @@ inline void RecordDraw(reshade::api::command_list* cmd_list, Record&& record) {
   native->IAGetPrimitiveTopology(&record.topology);
   std::array<ID3D11Buffer*, STREAMS> streams = {};
   native->IAGetVertexBuffers(0, STREAMS, streams.data(), record.strides.data(), record.offsets.data());
-  for (UINT stream = 0; stream < STREAMS; ++stream) record.streams[stream].Attach(streams[stream]);
+  for (UINT stream = 0; stream < STREAMS; ++stream) {
+    record.streams[stream].Attach(streams[stream]);
+    if (((record.layout->streams >> stream) & 1u) != 0) continue;
+    record.streams[stream].Reset();
+    record.strides[stream] = 0;
+    record.offsets[stream] = 0;
+  }
   if (record.index_format != DXGI_FORMAT_UNKNOWN) {
     native->IAGetIndexBuffer(record.indices.GetAddressOf(), &record.index_format, &record.index_offset);
     if (record.indices == nullptr) return;
   }
+  for (UINT stream = 0; stream < STREAMS; ++stream) {
+    draw_match::Mix(&record.mesh, reinterpret_cast<uint64_t>(record.streams[stream].Get()));
+    draw_match::Mix(&record.mesh, (uint64_t{record.offsets[stream]} << 32) | record.strides[stream]);
+  }
+  for (const uint64_t value : {reinterpret_cast<uint64_t>(record.indices.Get()), uint64_t{record.index_offset}, reinterpret_cast<uint64_t>(record.program.get()),
+                               reinterpret_cast<uint64_t>(record.input_layout.Get()), static_cast<uint64_t>(record.topology), uint64_t{record.count}, uint64_t{record.first},
+                               static_cast<uint64_t>(int64_t{record.base_vertex}), uint64_t{record.instances}, uint64_t{record.first_instance}}) {
+    draw_match::Mix(&record.mesh, value);
+  }
+  if (material_slots != 0) {
+    std::array<ID3D11ShaderResourceView*, MATERIAL_TEXTURES> textures = {};
+    native->PSGetShaderResources(0, static_cast<UINT>(std::bit_width(material_slots)), textures.data());
+    for (UINT slot = 0; slot < MATERIAL_TEXTURES; ++slot) {
+      record.material_textures[slot].Attach(textures[slot]);
+      if (((material_slots >> slot) & 1u) == 0) {
+        record.material_textures[slot].Reset();
+      }
+    }
+  }
+
+  state.scene_depth = state.bound_depth;
+  state.now.view = record.view;
+  if (record.time != nullptr) {
+    state.now.time = record.time;
+  }
+  // Most of a frame stands: the last frame's draw with the same mesh, material and constants is this one, known at the draw [NV:
+  // dxvk-remix a437ee8 rtx_draw_call_tracker.cpp:237-260, "Level 1: exact identity match"]. Its record goes on, nothing more is asked.
+  std::optional<uint64_t> key;
+  const auto keep = [&](const std::shared_ptr<const Record>& kept, size_t stands_as) {
+    ++(kept->opaque ? counts.opaque : counts.forward);
+    if (key) {
+      state.now.without_time.try_emplace(*key, state.now.records.size());
+    }
+    state.now.records.push_back(kept);
+    state.now.stands_as.push_back(stands_as);
+    if (state.frame.log) {
+      counts.record_time += std::chrono::steady_clock::now() - started;
+    }
+  };
+  if (record.opaque && !record.program->bones && !record.program->clock) {
+    key = record.mesh;
+    draw_match::Mix(&*key, reinterpret_cast<uint64_t>(record.pixel_shader.Get()));
+    for (size_t buffer = 0; buffer < record.constants.size(); ++buffer) draw_match::Mix(&*key, record.constants[buffer].Bytes(0, record.program->buffers[buffer].size));
+    if (const auto same = state.last.without_time.find(*key); same != state.last.without_time.end() && state.last.records[same->second]->material_textures == record.material_textures) {
+      ++counts.known_at_draw;
+      keep(state.last.records[same->second], same->second);
+      return;
+    }
+  }
+
   UINT viewports = 1;
   native->RSGetViewports(&viewports, &record.viewport);
   native->RSGetState(record.rasterizer.GetAddressOf());
-  if (viewports == 0) return;
-  native->PSGetShader(record.pixel_shader.GetAddressOf(), nullptr, nullptr);
-  std::array<ID3D11ShaderResourceView*, MATERIAL_TEXTURES> textures = {};
-  native->PSGetShaderResources(0, MATERIAL_TEXTURES, textures.data());
-  for (UINT slot = 0; slot < MATERIAL_TEXTURES; ++slot) record.material_textures[slot].Attach(textures[slot]);
-  if (record.program->textures) {
+  if (record.program->textures != 0) {
     std::array<ID3D11ShaderResourceView*, VERTEX_TEXTURES> vertex_textures = {};
     std::array<ID3D11SamplerState*, VERTEX_TEXTURES> samplers = {};
     native->VSGetShaderResources(0, VERTEX_TEXTURES, vertex_textures.data());
@@ -465,15 +556,11 @@ inline void RecordDraw(reshade::api::command_list* cmd_list, Record&& record) {
     for (UINT slot = 0; slot < VERTEX_TEXTURES; ++slot) {
       record.vertex_textures[slot].Attach(vertex_textures[slot]);
       record.vertex_samplers[slot].Attach(samplers[slot]);
+      if (((record.program->textures >> slot) & 1u) == 0) {
+        record.vertex_textures[slot].Reset();
+      }
     }
   }
-
-  for (UINT stream = 0; stream < STREAMS; ++stream) {
-    draw_match::Mix(&record.buffers_key, reinterpret_cast<uint64_t>(streams[stream]));
-    draw_match::Mix(&record.buffers_key, (uint64_t{record.offsets[stream]} << 32) | record.strides[stream]);
-  }
-  draw_match::Mix(&record.buffers_key, reinterpret_cast<uint64_t>(record.indices.Get()));
-  draw_match::Mix(&record.buffers_key, record.index_offset);
 
   // Buffers the game may write again before our draw: their bytes copied on the card now [NV: dxvk-remix d3d9_rtx.cpp:372-384, :785].
   const auto keep_bytes = [&](ComPtr<ID3D11Buffer>* buffer, UINT* offset, UINT begin, UINT size) {
@@ -496,37 +583,28 @@ inline void RecordDraw(reshade::api::command_list* cmd_list, Record&& record) {
     record.rewritten = true;
     return true;
   };
-  bool kept = true;
+  bool room = viewports != 0;
   for (UINT stream = 0; stream < STREAMS; ++stream) {
     if (record.streams[stream] == nullptr) continue;
     const UINT stride = record.strides[stream];
     if (((record.layout->instance_streams >> stream) & 1u) != 0) {
-      kept = kept && keep_bytes(&record.streams[stream], &record.offsets[stream], record.first_instance * stride, record.instances * stride);
+      room = room && keep_bytes(&record.streams[stream], &record.offsets[stream], record.first_instance * stride, record.instances * stride);
     } else if (record.indices == nullptr) {
-      kept = kept && keep_bytes(&record.streams[stream], &record.offsets[stream], record.first * stride, record.count * stride);
+      room = room && keep_bytes(&record.streams[stream], &record.offsets[stream], record.first * stride, record.count * stride);
     } else {
-      kept = kept && keep_bytes(&record.streams[stream], &record.offsets[stream], 0, std::numeric_limits<UINT>::max());
+      room = room && keep_bytes(&record.streams[stream], &record.offsets[stream], 0, std::numeric_limits<UINT>::max());
     }
   }
   if (record.indices != nullptr) {
     const UINT index_size = (record.index_format == DXGI_FORMAT_R32_UINT ? 4 : 2);
-    kept = kept && keep_bytes(&record.indices, &record.index_offset, record.first * index_size, record.count * index_size);
+    room = room && keep_bytes(&record.indices, &record.index_offset, record.first * index_size, record.count * index_size);
   }
-  if (!kept) {
+  if (!room) {
     ++counts.no_room;
     return;
   }
   counts.rewritten += (record.rewritten ? 1 : 0);
-  ++(record.opaque ? counts.opaque : counts.forward);
-  state.scene_depth = state.bound_depth;
-  state.now.view = record.view;
-  if (record.time != nullptr) {
-    state.now.time = record.time;
-  }
-  state.now.records.push_back(std::move(record));
-  if (state.frame.log) {
-    counts.record_time += std::chrono::steady_clock::now() - started;
-  }
+  keep(std::make_shared<const Record>(std::move(record)), draw_match::NOT_KNOWN);
 }
 
 inline bool OnDraw(reshade::api::command_list* cmd_list, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) {
@@ -690,7 +768,10 @@ inline void OnPresent(const Frame& frame) {
     state.last = {};
   }
   // The old frame's room is used again.
+  state.context.Reset();
   state.now.records.clear();
+  state.now.stands_as.clear();
+  state.now.without_time.clear();
   state.now.view.reset();
   state.now.time.reset();
   state.now.drawn = false;
@@ -788,14 +869,17 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
   size_t meshes_asked = 0;
   uint32_t boxes_missing = 0;
   now.draws.clear();
-  for (const Record& record : now.records) {
-    const internal::Program& program = *record.program;
-    draw_match::Draw draw = {.clock = program.clock, .copies = record.instances > 1 || (!program.matrix && !program.bones), .skinned = program.bones.has_value()};
-    for (const uint64_t value : {reinterpret_cast<uint64_t>(record.program.get()), reinterpret_cast<uint64_t>(record.input_layout.Get()),
-                                 static_cast<uint64_t>(record.topology), record.buffers_key, uint64_t{record.count}, uint64_t{record.first}, static_cast<uint64_t>(int64_t{record.base_vertex}),
-                                 uint64_t{record.instances}, uint64_t{record.first_instance}}) {
-      draw_match::Mix(&draw.mesh, value);
+  for (size_t index = 0; index < now.records.size(); ++index) {
+    const size_t stands_as = now.stands_as[index];
+    // (Its box may still be on its way from the card.)
+    if (stands_as != draw_match::NOT_KNOWN && (state.last.draws[stands_as].boxed || state.last.draws[stands_as].copies)) {
+      now.draws.push_back(state.last.draws[stands_as]);
+      now.draws.back().stands_as = stands_as;
+      continue;
     }
+    const Record& record = *now.records[index];
+    const internal::Program& program = *record.program;
+    draw_match::Draw draw = {.mesh = record.mesh, .clock = program.clock, .copies = record.instances > 1 || (!program.matrix && !program.bones), .skinned = program.bones.has_value(), .stands_as = stands_as};
     draw_match::Mix(&draw.material, reinterpret_cast<uint64_t>(record.pixel_shader.Get()));
     for (const auto& texture : record.material_textures) {
       if (texture == nullptr) continue;
@@ -807,7 +891,8 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
     // Copies have no box to look for.
     std::optional<std::array<uint32_t, 2>> bones;
     const internal::Mesh* known = nullptr;
-    if (!draw.copies) {
+    // (Nor have rewritten streams: a new range each time would be a new mesh.)
+    if (!draw.copies && !record.rewritten) {
       const auto [entry, added] = state.meshes.try_emplace(draw.mesh);
       auto& mesh = entry->second;
       if ((added || mesh.buffers.empty()) ? meshes_asked++ < internal::MESHES_A_FRAME
@@ -824,10 +909,7 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
     const auto bytes_of = [&](const internal::ConstantRange& range) -> std::span<const std::byte> {
       const auto buffer = std::ranges::find(program.buffers, range.slot, &internal::ConstantRange::slot);
       if (buffer == program.buffers.end()) return {};
-      const internal::Constants& bound = record.constants[static_cast<size_t>(buffer - program.buffers.begin())];
-      const std::span<const std::byte> bytes = bound.contents->Bytes();
-      const size_t begin = size_t{bound.first} + range.offset;
-      return begin >= bytes.size() ? std::span<const std::byte>() : bytes.subspan(begin, std::min<size_t>(range.size, bytes.size() - begin));
+      return record.constants[static_cast<size_t>(buffer - program.buffers.begin())].Bytes(range.offset, range.size);
     };
     if (program.bones) {
       const uint32_t last_bone = std::max(program.bones->size / internal::BONE_BYTES, 1u) - 1;
@@ -946,11 +1028,14 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
   for (size_t index = 0; index < matches.size(); ++index) {
     const draw_match::Match& match = matches[index];
     ++motions[static_cast<size_t>(match.motion)];
-    state.counts.cards += (match.motion == draw_match::Motion::STANDS && now.records[index].program->turns ? 1 : 0);
-    if (match.motion != draw_match::Motion::PAST && match.motion != draw_match::Motion::OWN) continue;
-    const Record& record = now.records[index];
+    state.counts.cards += (match.motion == draw_match::Motion::STANDS && now.records[index]->program->turns ? 1 : 0);
+    const Record& record = *now.records[index];
+    // Behind a later draw the camera's motion is another thing's: its own place through the last camera [NV: dxvk-remix a437ee8
+    // rtx_draw_call_tracker.cpp:335-357, a new one's last transform is this one].
+    const bool camera_misses = !target.later_in_depth && !record.opaque && (match.motion == draw_match::Motion::STANDS || match.motion == draw_match::Motion::NONE);
+    if (match.motion != draw_match::Motion::PAST && match.motion != draw_match::Motion::OWN && !camera_misses) continue;
     internal::Program& program = *record.program;
-    const Record& past = (match.motion == draw_match::Motion::PAST ? state.last.records[match.past] : record);
+    const Record& past = (match.motion == draw_match::Motion::PAST ? *state.last.records[match.past] : record);
     largest_distance = std::max(largest_distance, match.distance);
     if (!std::exchange(program.tried, true)) {
       const std::vector<uint8_t> code = twattila::dxbc::MotionProgram(program.code, &program.slots);
@@ -1039,7 +1124,7 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
         const UINT count = std::min((static_cast<UINT>(kept.bytes.size()) + WINDOW_BYTES - 1) / WINDOW_BYTES * 16u, UINT{D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT});
         context1->VSSetConstantBuffers1(bound.slot, 1, &buffer, &kept.first, &count);
       }
-      if (record.program->textures) {
+      if (record.program->textures != 0) {
         std::array<ID3D11ShaderResourceView*, internal::VERTEX_TEXTURES> textures = {};
         std::array<ID3D11SamplerState*, internal::VERTEX_TEXTURES> samplers = {};
         std::ranges::transform(record.vertex_textures, textures.begin(), [](const auto& texture) { return texture.Get(); });
@@ -1070,9 +1155,9 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
   std::string beyond;
   for (size_t index = 0; index < std::min<size_t>(report.beyond_reach.size(), 3); ++index) beyond += std::format(" {:.2f}", report.beyond_reach[index]);
   renodx::utils::log::i(std::format(
-      "[Divinity] Object motion: {} opaque and {} later draws kept; left out: {} another view, {} constants not seen, {} no room, {} deferred. "
+      "[Divinity] Object motion: {} opaque ({} known at the draw) and {} later draws kept; left out: {} another view, {} constants not seen, {} no room, {} deferred. "
       "{} draws from rewritten buffers ({} KB). Constants written by {} discard maps, {} other maps, {} updates, {} partial ones.",
-      counts.opaque, counts.forward, counts.other_view, counts.no_constants, counts.no_room, counts.deferred, counts.rewritten,
+      counts.opaque, counts.known_at_draw, counts.forward, counts.other_view, counts.no_constants, counts.no_room, counts.deferred, counts.rewritten,
       state.copies_used / 1024, writes.discard_maps, writes.other_maps, writes.updates, writes.partial_updates));
   renodx::utils::log::i(std::format(
       "[Divinity] Object motion: {} twins, {} stand, {} new, {} found ({} doubtful, largest way {:.3f}, nearest beyond {}:{}), {} by the time alone; "
@@ -1096,9 +1181,15 @@ inline void OnDestroyDevice(ID3D11Device* device) {
   state.view.reset();
   state.time_buffer.store(nullptr, std::memory_order_relaxed);
   state.time.reset();
+  state.context.Reset();
   state.objects = {};
   const std::unique_lock lock(state.mutex);
   state.destroyed.clear();
+  // The doubled programs are the old device's: made again at their next moving draw.
+  for (auto& [pipeline, program] : state.programs) {
+    program->shader.Reset();
+    program->tried = false;
+  }
 }
 
 // The page's row (graphics_page.hpp places it: has_object_motion), after AppendAa.
