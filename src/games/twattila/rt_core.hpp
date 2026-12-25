@@ -718,6 +718,12 @@ struct Host {
   // rays (SceneShader::faded_rows_shader). Null: no such rule.
   const float* faded_row = nullptr;
   std::span<const uint32_t> faded_pixel_shaders;
+  // Pixel shaders (sorted) of the terrain's draws that are the sea's bed (dlaa_bridge.h RT_SEA_FLOOR).
+  std::span<const uint32_t> sea_floor_pixel_shaders;
+  // The ground's material at the hits (rt_terrain_bake.hpp). At a frame's begin the side of its levels (0: none are asked for); right before
+  // the trace request what the frame drew into them, given to rt_material::surfaces. Null: the hits on the ground have no material.
+  void (*use_ground)(uint32_t size) = nullptr;
+  void (*take_ground)(ID3D11DeviceContext* native) = nullptr;
   // SceneShader::cascade_keep's draws. False: the main view's matrix put in at the shadow vertex shader's cb0[10-13] (Warhammer III), its
   // clip space streamed out. True (Pharaoh: its shadow vertex shaders keep their own view-projection at cb0[9-12] and write each corner's
   // world position to an output): the game's constants stay, the geometry shader takes the main view's matrix at its b0[10-13] and
@@ -4387,7 +4393,12 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // A dynamic draw right after one of its kind (with its opacity mask) joins its capture, the helper takes them as one (the
   // frame's RT_CAPTURES ran out with the terrain, units and grass all captured every frame).
+  const bool sea_floor = shader.terrain && !host.sea_floor_pixel_shaders.empty()
+                         && std::ranges::binary_search(host.sea_floor_pixel_shaders,
+                                                       renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader,
+                                                                                                  &command.bound_state_cache));
   const uint32_t flags = (shader.terrain ? dlaa_bridge::RT_TERRAIN : 0u) | (dynamic ? dlaa_bridge::RT_DYNAMIC : 0u)
+                         | (sea_floor ? dlaa_bridge::RT_SEA_FLOOR : 0u)
                          | (foliage ? dlaa_bridge::RT_FOLIAGE : 0u) | ((placed || world_object.read) ? dlaa_bridge::RT_INSTANCED : 0u)
                          | (thin ? dlaa_bridge::RT_THIN : 0u) | ((thin && BoundCullMode(native) != D3D11_CULL_NONE) ? dlaa_bridge::RT_THIN_TWICE : 0u)
                          // Sprite soldiers and far trees let no light through where a path meets them, as grass.
@@ -4713,8 +4724,18 @@ void Capture(Context& command, const SceneShader& shader) {
     if (corner_values != nullptr) {
       corners_first = rt_material::surfaces.TakeCorners(vertex_count);
     }
-    surface = rt_material::surfaces.Take(native, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
-                                         values->layout);
+    if (!values->is_depth_draw) {
+      surface = rt_material::surfaces.Take(native, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
+                                           values->layout);
+    } else if constexpr (INDEXED) {
+      // Its material's draw comes later in the frame (FillRock).
+      surface = rt_material::surfaces.ReserveRock(rt_terrain::ReadRockKey(native, {.first = arguments.first_index,
+                                                                                  .count = arguments.index_count,
+                                                                                  .base_vertex = arguments.vertex_offset,
+                                                                                  .first_instance = arguments.first_instance,
+                                                                                  .instances = arguments.instance_count}),
+                                                  key, values->layout);
+    }
     const auto& streamed = (plant != nullptr && plant->upright) ? values->upright_rows : values->rows;
     if (surface.number != 0 && streamed.output) {
       if (rt_material::surfaces.InstancesFit(instances)) {
@@ -5174,7 +5195,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // after), more of its instances; its set sent with this frame's trace when the helper lacks it.
   const auto add_blocks = [&] {
     // A placed draw's swaying copy marked (its rows follow its blocks: never joined to another draw's).
-    const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT))
+    const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT | dlaa_bridge::RT_SEA_FLOOR))
                                    | (place ? dlaa_bridge::RT_INSTANCED : 0u) | (unit ? dlaa_bridge::RT_UNIT : 0u);
     if (auto* last = (runtime.compact.empty() ? nullptr : &runtime.compact.back());
         last != nullptr && last->set == set_key && last->flags == compact_flags && last->slice == opacity.word
@@ -5665,6 +5686,58 @@ void CaptureDraw(Context& command, const void*) {
   }
   Capture(command, masked);
 }
+
+#ifdef TWATTILA_HIT_MATERIALS
+// After a rock's material draw (rt_material::ROCK_MATERIALS), its state bound: the surfaces that its captured depth draws reserved get the material.
+template <typename Context>
+void FillRock(Context& command, const void*) {
+  if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
+    auto* native = NativeContext(command.cmd_list);
+    if (native == nullptr) return;
+    if (host.game_input_layout != nullptr) {
+      host.game_input_layout(native);
+    }
+    const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache);
+    const auto& arguments = command.arguments;
+    const auto rock = rt_terrain::ReadRockKey(native, {.first = arguments.first_index,
+                                                       .count = arguments.index_count,
+                                                       .base_vertex = arguments.vertex_offset,
+                                                       .first_instance = arguments.first_instance,
+                                                       .instances = arguments.instance_count});
+    const std::unique_lock lock(runtime.mutex);
+    if (!rt_material::surfaces.On() || !rt_material::surfaces.HasRock(rock)) return;
+    ComPtr<ID3D11VertexShader> game_vertex_shader;
+    ComPtr<ID3D11GeometryShader> game_geometry_shader;
+    ComPtr<ID3D11PixelShader> game_pixel_shader;
+    ComPtr<ID3D11Buffer> game_output;
+    D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    native->VSGetShader(game_vertex_shader.GetAddressOf(), nullptr, nullptr);
+    native->GSGetShader(game_geometry_shader.GetAddressOf(), nullptr, nullptr);
+    native->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
+    native->SOGetTargets(1, game_output.GetAddressOf());
+    native->IAGetPrimitiveTopology(&topology);
+    native->PSSetShader(nullptr, nullptr, 0);
+    native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    dlaa_bridge::BeforeSharedWrites(native);
+    uint32_t material = 0;
+    const auto meshes = rt_material::surfaces.FillRock(native, pixel_shader, rock, &material);
+    constexpr UINT APPEND = UINT_MAX;
+    ID3D11Buffer* output = game_output.Get();
+    native->SOSetTargets(1, &output, &APPEND);
+    native->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
+    native->GSSetShader(game_geometry_shader.Get(), nullptr, 0);
+    native->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+    native->IASetPrimitiveTopology(topology);
+    // As at a placed draw: of a mesh captured this frame Trace holds the material.
+    for (const uint64_t mesh : meshes) {
+      const auto known = runtime.known.find(mesh);
+      if (known == runtime.known.end() || known->second.gone || rt_material::surfaces.Hold(&known->second.held, material)) continue;
+      known->second.gone = true;
+      known->second.captured_again = false;
+    }
+  }
+}
+#endif
 
 // An indirect draw of a listed shader (SceneShader::indirect): the GPU has made its numbers, the whole buffer read once a frame (a
 // wait for the GPU, 1.2 ms on the replay at 4K, so not for a draw that was empty lately: it joins a frame or so late), then it is
@@ -6510,6 +6583,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                             static_cast<float>((drawn[3] - meant[3] - (camera.jitter_clip[0] * meant[15])) * render_size[0] * 0.5),
                             static_cast<float>((drawn[7] - meant[7] - (camera.jitter_clip[1] * meant[15])) * render_size[1] * -0.5)};
   }
+#ifdef TWATTILA_HIT_MATERIALS
+  if (host.take_ground != nullptr) {
+    host.take_ground(native);
+  }
+#endif
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -8439,6 +8517,9 @@ inline void Update(const Settings& settings) {
     runtime.things.Clear();
     runtime.mesh_ranges.clear();
   }
+  if (internal::host.use_ground != nullptr) {
+    internal::host.use_ground(rt_material::surfaces.GroundSize());
+  }
 #endif
   // Host::keep_placed: as long as there's room. Then the oldest meshes go, here and in the helper by the one number it's sent.
   if (keep_placed) {
@@ -8850,6 +8931,14 @@ constexpr auto OnAnyDraw = []<typename Context>(Context& command) -> renodx::uti
   }
   return {};
 };
+
+#ifdef TWATTILA_HIT_MATERIALS
+// On rt_material::ROCK_MATERIALS, as the add-on registers it.
+constexpr auto OnRockDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!internal::active.load(std::memory_order_relaxed) || !dlaa_bridge::bridge.ray_tracing) return {};
+  return {.post_callback = &internal::FillRock<Context>};
+};
+#endif
 
 // Host::object_engine: the engine's write of changed objects into their buffer.
 constexpr auto OnObjectScatter = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {

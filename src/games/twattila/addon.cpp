@@ -1981,7 +1981,7 @@ constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>(
     {.hash = 0x347F3DD9, .layout = twattila::rt_material::Layout::RIGID, .capture = __rt_capture_rigid_sm3_values, .cut_out = __rt_capture_rigid_cut_out_sm3_values, .rows = __rt_rows_rigid_values},
     {.hash = 0xD830AD9B, .layout = twattila::rt_material::Layout::RIGID, .capture = __rt_capture_rigid_sm41_values, .cut_out = __rt_capture_rigid_cut_out_sm41_values, .rows = __rt_rows_rigid_values},
     {.hash = 0x9AEE504E, .layout = twattila::rt_material::Layout::RIGID, .capture = __rt_capture_rigid_sm41_values, .rows = __rt_rows_rigid_values},
-    {.hash = 0xE03E161C, .layout = twattila::rt_material::Layout::RIGID, .capture = __rt_capture_rigid_terrain_blend_sm3_values, .rows = __rt_rows_rigid_values},
+    {.hash = 0xE03E161C, .layout = twattila::rt_material::Layout::RIGID, .capture = __rt_capture_rigid_terrain_blend_sm3_values, .rows = __rt_rows_rigid_values, .is_depth_draw = true},
     {.hash = 0xB06CB969, .layout = twattila::rt_material::Layout::BLEND, .capture = __rt_capture_rigid_blend_sm3_values, .rows = __rt_rows_rigid_blend_values},
     {.hash = 0x10FE7EBC, .layout = twattila::rt_material::Layout::BLEND, .capture = __rt_capture_rigid_blend_wind_sm3_values, .rows = __rt_rows_rigid_blend_values},
     {.hash = 0x77B993FD, .layout = twattila::rt_material::Layout::BRANCH, .rest = {__rt_capture_branch_rest_ground_values, __rt_capture_branch_rest_upright_values}, .rows = __rt_rows_tree_values, .upright_rows = __rt_rows_tree_upright_values},
@@ -2218,6 +2218,38 @@ static_assert(std::ranges::all_of(TDD_TWINS, [](const ShaderTwin& pair) {
              || listed(FLAG_PIXEL_SHADERS, std::identity{}) || listed(FLAG_PIXEL_SHADERS_MS, std::identity{})
              || listed(CAMPAIGN_SHADERS, std::identity{}) || listed(GRASS_FADE_SHADERS, std::identity{}));
 }));
+
+#ifdef TWATTILA_HIT_MATERIALS
+// rt_core.hpp Host::take_ground.
+void TakeGround(ID3D11DeviceContext* context) {
+  namespace terrain = twattila::rt_terrain;
+  const auto* shared = twattila::dlaa_bridge::bridge.shared;
+  const uint32_t held = (shared != nullptr ? std::atomic_ref(const_cast<uint32_t&>(shared->rt_ground_held)).load(std::memory_order_acquire) : 0u);
+  const auto output = terrain::EndFrame(twattila::rt_material::surfaces.RockKeys(), held != 0 && held == twattila::dlaa_bridge::bridge.ground_generation);
+  if (!output) {
+    twattila::rt_material::surfaces.TakeGround(context, {}, {}, nullptr, {});
+    return;
+  }
+  twattila::rt_material::surfaces.SetRockBlends(output->rock_blends);
+  twattila::dlaa_bridge::GroundRequest ground = {
+      .send_sums = output->send_sums,
+      .generation = output->generation,
+      .size = output->size,
+      .join = output->join + 1,
+      .blends = output->global_blends,
+  };
+  std::ranges::transform(output->sums, ground.sums.begin(), [](const auto& sum) { return sum.Get(); });
+  std::ranges::transform(output->levels, ground.levels.begin(), [](const terrain::Level& level) {
+    return std::array{level.centre_x, level.centre_z, level.half_width, level.sign};
+  });
+  std::array<ID3D11Buffer*, terrain::JOIN_CONSTANTS.size()> constants;
+  std::array<ID3D11ShaderResourceView*, terrain::JOIN_MAPS.size()> maps;
+  static_assert(maps.size() == twattila::dlaa_bridge::RT_GROUND_MAPS && terrain::LEVELS == twattila::dlaa_bridge::RT_GROUND_LEVELS);
+  std::ranges::transform(output->inputs.constants, constants.begin(), [](const auto& buffer) { return buffer.Get(); });
+  std::ranges::transform(output->inputs.maps, maps.begin(), [](const auto& view) { return view.Get(); });
+  twattila::rt_material::surfaces.TakeGround(context, ground, constants, output->sea.Get(), maps);
+}
+#endif
 
 // Grass Dump (graphics_hooks.hpp): the grass draws' instance rows in the two frames after the dumped scrub update.
 constexpr std::array<uint32_t, 2> GRASS_VERTEX_SHADERS = {0xF3741248, 0x01FA9CDE};
@@ -2568,6 +2600,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
 #endif
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
+#ifdef TWATTILA_HIT_MATERIALS
+  twattila::rt_material::surfaces.grass_fade = (1.f / twattila::grass_fade::internal::height_distance) - 1.f;
+#endif
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
   // row keeps it whole).
   const bool reflections_occluded = rt_settings.path_ambient && !rt_settings.specular_occlusion && path_reflection_occlusion > 0.f;
@@ -5517,6 +5552,11 @@ bool AttachAddon() {
   host.campaign_metre = 0.04f;
   host.ground_lifted = true;
   host.sun_ao_whole_view = true;
+#ifdef TWATTILA_HIT_MATERIALS
+  host.sea_floor_pixel_shaders = twattila::rt_terrain::SEA_FLOOR;
+  host.use_ground = [](uint32_t size) { twattila::rt_terrain::Use(size, size != 0); };
+  host.take_ground = TakeGround;
+#endif
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
   twattila::ao_readers::Install(AO_READERS);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS, RIGID_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
@@ -5541,6 +5581,10 @@ bool AttachAddon() {
   for (const auto& shader : twattila::rt_terrain::SHADERS) {
     renodx::utils::command_action::Register(
         twattila::rt_terrain::OnDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const uint32_t shader_hash : twattila::rt_material::ROCK_MATERIALS) {
+    renodx::utils::command_action::Register(
+        twattila::rt_scene::OnRockDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 #endif
   // The point lights' ray-traced shadows (their light shaders replaced: shaders/pointlight00-07), and with the game's point
@@ -5790,6 +5834,7 @@ void DetachAddon() {
   twattila::shadow_pass::Uninstall();
   twattila::graphics_hooks::shadow_map::Uninstall();
 #ifdef TWATTILA_HIT_MATERIALS
+  renodx::utils::command_action::Unregister(twattila::rt_scene::OnRockDraw);
   renodx::utils::command_action::Unregister(twattila::rt_terrain::OnDraw);
   twattila::rt_terrain::Uninstall();
   twattila::rt_material::Uninstall();

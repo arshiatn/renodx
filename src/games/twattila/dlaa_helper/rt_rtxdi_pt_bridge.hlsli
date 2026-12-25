@@ -982,6 +982,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
   // K-U9-0's control (b_u3d_1215 5.4): a replay one draw off its seed walks another path (must break the "> 2" class).
   if (!initial) RTXDI_GetNextRandom(random.replayRandomSamplerState);
 #endif
+#if defined(RT_HIT_MATERIALS)
+  // The path's ray cone, for its textures' level: a pixel's at the surface it starts from, wider with each ray and draw.
+  PathCone cone = CameraCone();
+  ConeReaches(distance(ctx.GetIntersectionSurface().position, Camera()), cone);
+#endif
   [loop]
   while (ctx.GetBounceDepth() <= ctx.GetMaxPathBounce()) {
     ctx.BeginPathState();
@@ -1064,6 +1069,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+#if defined(RT_HIT_MATERIALS)
+    cone = ScatteredCone(cone, mirrored ? 1e30f : ray_sample.outPdf, 1.f, 1.f);
+    if (hit) ConeReaches(query.CommittedRayT(), cone);
+#endif
     // Path-Traced Ambient's own sky (own_sky, read by the next frame's surfaces the screen shows): the first ray's, blocked
     // within FirstRange as PathTraceTexel's rays, whatever this path's rays go on to meet. A replay adds none.
     if (primary && initial && (!hit || query.CommittedRayT() > FirstRange())) {
@@ -1211,8 +1220,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.origin = LeavingOrigin(surface_point.position, surface_point.face_normal, 10.f * surface_point.error_scale);
     surface.behind = LeavingOrigin(surface_point.position, -surface_point.face_normal, 10.f * surface_point.error_scale);
 #endif
-    // The triangle's own normal for both, as PathRadiance's hits (R-2365).
-    surface.normal = surface_point.face_normal;
+    // The triangle's own normal for both, as PathRadiance's hits (R-2365), but where the hit has a material: its shading normal, turned to the
+    // ray, beside the triangle's [NV: RTXDI FullSample RtxdiApplicationBridge\PathTracer\RAB_PathTracer.hlsli:238-255].
+#if defined(RT_HIT_MATERIALS)
+    const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
+#endif
+    surface.normal = SHADING_NORMAL(surface_point.face_normal);
     surface.face_normal = surface_point.face_normal;
     surface.view_direction = -ctx.GetContinuationRay().Direction;
 #if defined(PATH_PROBE)
@@ -1235,7 +1248,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.transmittance = SurfaceTransmittance(SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16);
     // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS OP-003: until R-2386 reads the hit's
     // texture as NVIDIA does], else, as everywhere, a cell's.
+#if defined(RT_HIT_MATERIALS)
+    // The base colour whole and no shine, as the hybrid's hits have them, until a hit's draw knows the shine too (PtShines asks any surface's
+    // specular_f0, while a path's surface draws by its cosine alone).
+    surface.albedo = material.surface.base_colour;
+#else
     surface.albedo = sharp ? HitColour(surface.position, surface.normal) : HitAlbedo(surface.position, surface.normal);
+#endif
 #if defined(PT_BODY_POINTS)
     if (initial) {
       const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();

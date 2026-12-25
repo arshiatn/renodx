@@ -22,6 +22,7 @@ RWStructuredBuffer<float4> pt_pair_colour : register(u162);  // tests only: the 
 
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
+  fade_pixel = pixel;
   const uint2 size = uint2(bounce_width, bounce_height);
   const RTXDI_ReservoirBufferParameters buffer = g_Const.restirPT.reservoirBuffer;
   const uint input = g_Const.restirPT.bufferIndices.spatialResamplingInputBufferIndex;

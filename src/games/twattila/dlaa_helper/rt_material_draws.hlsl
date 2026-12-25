@@ -17,7 +17,7 @@ struct Job {
   uint layout;
   uint blend;  // HitSurface::blend
   uint blend_new;
-  uint padding;
+  uint rock_blends;
 };
 ByteAddressBuffer jobs : register(t8);
 StructuredBuffer<uint4> hit_constants : register(t15, space5);
@@ -52,6 +52,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   HitSurface surface = (HitSurface)0;
   surface.material = job.material;
   surface.layout = job.layout;
+  surface.rock_blends = job.rock_blends;
   uint i;
   if (kind != MATERIAL_KIND_FLOOR) {
     // Floats in the game's buffer.
@@ -59,7 +60,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                     | (asfloat(ReadWord(job, MATERIAL_CONSTANT_DISSOLVE_ENABLE, 0u)) != 0.f ? HIT_DRAW_DISSOLVES : 0u)
                     | (asfloat(ReadWord(job, MATERIAL_CONSTANT_UNTEXTURED, 0u)) != 0.f ? HIT_DRAW_UNTEXTURED : 0u);
   }
-  if (kind == MATERIAL_KIND_RIGID || kind == MATERIAL_KIND_UNIT) {
+  if (kind == MATERIAL_KIND_RIGID || kind == MATERIAL_KIND_UNIT || kind == MATERIAL_KIND_ROCK) {
     for (i = 0u; i < 12u; ++i) surface.constants[HIT_CONSTANT_FACTION + i] = ReadWord(job, MATERIAL_CONSTANT_FACTION_COLOURS, (i / 3u) * 4u + i % 3u);
     for (i = 0u; i < 4u; ++i) surface.constants[HIT_CONSTANT_DECAL_RECT + i] = ReadWord(job, MATERIAL_CONSTANT_DECAL_UV_RECT, i);
     for (i = 0u; i < 2u; ++i) surface.constants[HIT_CONSTANT_TILE_INTERVAL + i] = ReadWord(job, MATERIAL_CONSTANT_SECOND_UV_TILE_INTERVAL, i);
@@ -78,6 +79,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     surface.constants[HIT_CONSTANT_GRASS_MIDDLE_NORMAL + 1u] = ReadWord(job, MATERIAL_CONSTANT_HEIGHT_BUFFER, 8u);
     surface.constants[HIT_CONSTANT_GRASS_FAR_ADDITION] = ReadWord(job, MATERIAL_CONSTANT_GRASS_FAR_ADDITION, 0u);
     for (i = 0u; i < 2u; ++i) surface.constants[HIT_CONSTANT_GRASS_FAR_SCALE + i] = ReadWord(job, MATERIAL_CONSTANT_GRASS_FAR_SCALE, i);
+    for (i = 0u; i < 2u; ++i) surface.constants[HIT_CONSTANT_GRASS_ALPHA + i] = ReadWord(job, MATERIAL_CONSTANT_GRASS_ALPHA, i);
   } else if (kind == MATERIAL_KIND_BLEND) {
     if (job.blend != 0u) {
       surface.blend = job.blend;

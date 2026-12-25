@@ -1391,7 +1391,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Hit Materials (Experimental)",
           .section = section,
-          .tooltip = "Rays get the game's own materials for buildings, trees and grass. The picture does not use them yet.",
+          .tooltip = "Rays see the game's own textures on buildings, trees and grass. Costs some fps. Path Tracing SER is off with it.",
           .is_visible = more_rays,
       });
     }

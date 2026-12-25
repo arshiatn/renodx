@@ -12,7 +12,8 @@ Rules:
   micromapped), the test builds' too (rt_probe, rt_reference_paths / _reflect: a build with RENODX_TW_REFERENCE_BUILD
   set holds them);
 - with rt_d3d12.hpp given: every DXR 1.2 header's array (its -Vn name) is read there (made into a pipeline);
-- a *_neeat header (build.ps1 DxcHits: a build's twin, read by kernels\\rt_neeat_twins.h) counts as the build it belongs to.
+- a *_neeat, *_materials or *_neeat_materials header (build.ps1 DxcHits, DxcMaterials: a build's twin, read by kernels\\rt_neeat_twins.h and
+  rt_material_twins.h) counts as the build it belongs to.
 
   python -I test\\tw_rt_omm_queries\\scan.py <out folder of build.ps1> src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp
       the fixed helper: exit 0
@@ -38,7 +39,7 @@ for header in sorted(folder.glob('*.h')):
     queries[header.stem] = (plain, sum(1 for flag in flags if flag & 1), sum(1 for flag in flags if not flag & 1))
 failures = []
 for name, (plain, with_omm, without_omm) in queries.items():
-  own = name.removesuffix('_neeat')
+  own = name.removesuffix('_materials').removesuffix('_neeat')
   if own.endswith('_omm') or own.startswith(SM69):
     if plain or without_omm or not with_omm:
       failures.append(f'{name}: DXR 1.2 build with {plain} plain and {without_omm} unflagged ray queries ({with_omm} flagged)')

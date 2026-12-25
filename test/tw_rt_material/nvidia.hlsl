@@ -230,6 +230,7 @@ void Guards(uint3 id : SV_DispatchThreadID) {
   draw.grass_middle = float4(100.f, 1.f, 0.f, 0.f);
   draw.grass_near = float3(100.f, 1.f, 0.f);
   draw.grass_far_scale = 100.f;
+  draw.grass_alpha = float2(0.f, 1.f);
   MaterialPoint hit = (MaterialPoint)0;
   hit.uv.z = 1.f;
   hit.normal = float3(0.f, 1.f, 0.f);

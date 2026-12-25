@@ -17,5 +17,6 @@
 
 [shader("raygeneration")]
 void PathTraceRayGen() {
+  fade_pixel = DispatchRaysIndex().xy;
   PathTraceTexel(DispatchRaysIndex().xy);
 }

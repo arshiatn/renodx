@@ -596,6 +596,54 @@ int main(int count, char** arguments) {
   }
   bar("and is gone in a frame without it", output && output->global_blends == terrain::NO_LAYER);
 
+  // 4b. The sea bed's own number of its texture: its draw's buffer, not the join's, whose shaders do not read it; kept while the bed is out of the
+  // picture, gone after a frame without a join.
+  {
+    const auto draw_bed = [&](float slice) {
+      const ComPtr<ID3D11Buffer> of_the_join = buffers.at("ps_texture_array_cb");
+      std::vector<uint8_t> contents = ReadConstants(of_the_join.Get());
+      contents.resize(std::max<size_t>(contents.size(), 405 * 16));
+      std::memcpy(contents.data() + (404 * 16), &slice, sizeof(slice));
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(contents.size()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = contents.data()};
+      ComPtr<ID3D11Buffer> own;
+      CHECK_HR(device->CreateBuffer(&desc, &data, own.GetAddressOf()));
+      buffers["ps_texture_array_cb"] = own;
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      Bind(Game(0x6ECB6C09), &tiles.front().mesh);
+      Bind(Game(terrain::SEA_FLOOR[0]), nullptr);
+      IssueDraw(tiles.front().mesh.index_count, true);
+      buffers["ps_texture_array_cb"] = of_the_join;
+    };
+    const auto number = [&]() {
+      if (!output || !output->sea) return -1.f;
+      float value = 0.f;
+      std::memcpy(&value, ReadConstants(output->sea.Get()).data() + (404 * 16), sizeof(value));
+      return value;
+    };
+    GameFrame(view_a);
+    output = HandOver();
+    Present();
+    const float before = number();
+    GameFrame(view_a);
+    draw_bed(3.f);
+    output = HandOver();
+    Present();
+    const float drawn = number();
+    GameFrame(view_a);
+    output = HandOver();
+    Present();
+    const float kept = number();
+    Present();
+    GameFrame(view_a);
+    output = HandOver();
+    Present();
+    const float gone = number();
+    std::printf("  the sea bed's number: %g, drawn with 3: %g, not drawn: %g, after a frame without a join: %g\n", before, drawn, kept, gone);
+    bar("the sea bed's number is its own draw's, kept while the ground is drawn", before == -1.f && drawn == 3.f && kept == 3.f && gone == -1.f);
+    Require(baked_again(), "a baked frame");
+  }
+
   // 5. Another camera's terrain draws: a water reflection's.
   SetMainCamera(view_a, false);
   DrawGame(view_a, {});

@@ -7,10 +7,12 @@
 # (never in this repository).
 # -Step build: the exes alone (the build queue's part: build_lock.py run -- ... -Step build); -Step run: what -Step build made;
 # default both. -Parts: D the decode, N the NVIDIA forms. -Only: one writer's hash, with its differences.
+# -Old, -New <folders>: two source trees (the parts B1 and B3); -PairFault: a fault planted in the new one's copy (burn, turned), which must fail.
 # -LimitS: a part that runs longer on the card is stopped and fails.
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Census = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [string]$Bin = '', [string]$Rtxpt = '', [string]$Donut = '',
-      [string]$Parts = 'DN', [string]$Only = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 240)
+      [string]$Parts = 'DN', [string]$Only = '', [string]$Old = '', [string]$New = '', [ValidateSet('', 'burn', 'turned')][string]$PairFault = '',
+      [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 240)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_rt_material'
@@ -38,6 +40,32 @@ if ($Step -ne 'run') {
       if ($LASTEXITCODE -ne 0) { throw "Hit material test shader failed: $kernel.hlsl" }
     }
   }
+  if ($Old) {
+    # Without rearranged sums: a test between two equal ones may end them a last bit apart.
+    if (-not $New) { $New = $repoRoot }
+    foreach ($tree in @(@($Old, 'old'), @($New, 'new'))) {
+      $copy = Join-Path $OutDir "pair_$($tree[1])$PairFault"
+      foreach ($folder in 'src\games\twattila', 'test\tw_rt_material') { New-Item -ItemType Directory -Force -Path (Join-Path $copy $folder) | Out-Null }
+      foreach ($file in 'src\games\twattila\rt_material_forms.h', 'test\tw_rt_material\decode.hlsl') { Copy-Item -Force (Join-Path $tree[0] $file) (Join-Path $copy $file) }
+      Copy-Item -Recurse -Force (Join-Path $tree[0] 'src\games\twattila\dlaa_helper') (Join-Path $copy 'src\games\twattila')
+      # The number of reads, which an older decode.hlsl keeps to itself.
+      $kernel = Join-Path $copy 'test\tw_rt_material\decode.hlsl'
+      $text = [IO.File]::ReadAllText($kernel).Replace("`r`n", "`n")
+      if (-not $text.Contains('float(counts[0]);')) { $text = $text.Replace("  } else if (levels) {`n", "  } else if (levels) {`n    result.normal.x = float(counts[0]);`n") }
+      if (-not $text.Contains('float(counts[0]);')) { throw "no levels in $kernel" }
+      [IO.File]::WriteAllText($kernel, $text)
+      if ($tree[1] -eq 'new' -and $PairFault) {
+        $path = Join-Path $copy 'src\games\twattila\dlaa_helper\rt_material.hlsli'
+        $text = [IO.File]::ReadAllText($path)
+        # Under .02 it counts as not burning; the burnt map is read where nothing burns, and not where it does.
+        $changed = $(if ($PairFault -eq 'burn') { $text.Replace('(burn != 0.f)', '(burn >= 0.02f)').Replace('(burn == 0.f) return', '(burn < 0.02f) return') } else { $text.Replace('(burn != 0.f)', '(burn == 0.f)') })
+        if ($changed -eq $text) { throw 'no test of the burn in rt_material.hlsli' }
+        [IO.File]::WriteAllText($path, $changed)
+      }
+      & (Join-Path $Bin 'fxc.exe') /nologo /T cs_5_0 /E main /O3 /Gis /Fo "decode_$($tree[1])$PairFault.cso" $kernel
+      if ($LASTEXITCODE -ne 0) { throw "Hit material test shader failed: $($tree[1])" }
+    }
+  }
   if ($Step -eq 'build') { exit 0 }
 }
 Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force
@@ -56,7 +84,8 @@ try {
   $failed = @()
   if ($Parts -match 'D') {
     $arguments = @((Join-Path $Census 'packs'), $GameShaders, (Join-Path $OutDir 'decode.cso'), (Join-Path $OutDir 'address.cso'))
-    if ($Only -ne '') { $arguments += $Only }
+    if ($Only -ne '' -or $Old) { $arguments += $(if ($Only -ne '') { $Only } else { '0' }) }
+    if ($Old) { $arguments += (Join-Path $OutDir "decode_old$PairFault.cso"), (Join-Path $OutDir "decode_new$PairFault.cso") }
     if (-not (Invoke-Part 'rt_material_decode.exe' $arguments 'last_run_decode.txt')) { $failed += 'the decode' }
   }
   if ($Parts -match 'N') {

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -29,6 +30,7 @@
 #include "./rt_material.hpp"
 #include "./rt_material_forms.h"
 #include "./rt_material_inputs.hpp"
+#include "./rt_rock_key.hpp"
 #include "./vertex_fetch.hpp"
 
 // The materials of the draws that ray tracing places (rt_core.hpp Capture), on their way to the helper: one surface a draw [NV:
@@ -53,7 +55,12 @@ struct ValuesShaders {
   std::array<std::span<const uint8_t>, 2> rest;  // a tree's still copy: along the ground, upright
   std::span<const uint8_t> rows;
   std::span<const uint8_t> upright_rows;
+  bool is_depth_draw = false;  // the material comes with a later draw of the same thing, whose pixel shader is one of ROCK_MATERIALS
 };
+
+// The pixel shaders of a rock's later draw, whose depth draw is the one in the scene (Surfaces::FillRock): two that add to the ground's sums,
+// two that write a finished pixel. The second of each: The Dawnless Days'.
+constexpr auto ROCK_MATERIALS = std::to_array<uint32_t>({0x17F0F5DC, 0x41741DC5, 0x00A9A07A, 0x4E538ABD});
 
 // The frame's own constants (they change under a placement that stays): their words behind the surfaces' registers.
 struct FrameConstant {
@@ -83,6 +90,7 @@ class Surfaces {
     std::array<Streamed, 2> rest;
     Streamed rows;
     Streamed upright_rows;
+    bool is_depth_draw = false;
   };
   struct Writer {
     Map map;
@@ -111,6 +119,8 @@ class Surfaces {
 
   // The row "Hit Materials".
   float row = 0.f;
+  // 1 / Grass Height Distance - 1, every present (0: the game's 100 m).
+  std::atomic<float> grass_fade = 0.f;
 
   // Before the game makes its shaders.
   void Install(std::span<const ValuesShaders> values, std::span<const uint8_t> constants_shader) {
@@ -131,8 +141,95 @@ class Surfaces {
   }
   [[nodiscard]] bool On() const { return on_; }
 
+  // The side of the ground's levels (rt_terrain_bake.hpp Use), from the budget that the helper has for the hits' textures: the largest that
+  // leaves room for a median battle frame's textures whole, never larger again within a scene. 0: this frame's rays ask for no materials.
+  // [OURS OP-458: RTX Remix has 4096 always (a setting) and does not count its levels (rtx_terrain_baker.h:131-144); with their depths they take 3,328 MiB,
+  // its whole texture budget for a card of 8 GiB is 1,024 MiB (rtx_texture_manager.cpp:1589-1665). Her 4096 needs a budget of 3,834 MiB with
+  // the game's own blocks (a card of 16 GiB at the least), 6,022 MiB where the textures cross decoded (24 GiB).]
+  uint32_t GroundSize() {
+    const uint64_t budget = hit_textures::pages.Memory().first;
+    const auto* shared = dlaa_bridge::bridge.shared;
+    const bool refused = shared != nullptr
+                         && std::atomic_ref(const_cast<uint32_t&>(shared->rt_ground_held)).load(std::memory_order_acquire) == dlaa_bridge::RT_GROUND_REFUSED;
+    if (!on_ || budget == 0 || refused) {
+      ground_size_ = 0;
+      return 0;
+    }
+    constexpr uint64_t MIB = 1ull << 20;
+    const uint64_t textures = (hit_textures::pages.Route() == hit_textures::ROUTE_DECODED ? 2694 : 506) * MIB;
+    const auto fits = [&](uint32_t size) { return (uint64_t{size} * size * dlaa_bridge::RT_GROUND_LEVELS * ((8 * dlaa_bridge::RT_GROUND_SUMS) + 2)) + textures <= budget; };
+    const uint32_t largest = (fits(4096) ? 4096u : (fits(2048) ? 2048u : 1024u));
+    if (largest < ground_size_) {
+      renodx::utils::log::i(std::format("[Total War] Hit materials: the ground's levels go from {} to {} texels a side until the scene ends: the hits' textures have {} MiB.",
+                                        ground_size_, largest, budget / MIB));
+    }
+    ground_size_ = (ground_size_ == 0 ? largest : std::min(ground_size_, largest));
+    return ground_size_;
+  }
+
+  // The ground's part of this frame's request, right before it: `ground` without its textures, which are `maps` (the game's views in
+  // TERRAIN_MAP_* order; null: not bound), and `constants`, copies of the game's in TERRAIN_CONSTANTS_* order (null: not bound). `sea`: the
+  // array's constants as the sea bed's own draw had them (null: none was drawn).
+  void TakeGround(ID3D11DeviceContext* native, const dlaa_bridge::GroundRequest& ground, std::span<ID3D11Buffer* const> constants, ID3D11Buffer* sea,
+                  std::span<ID3D11ShaderResourceView* const> maps) {
+    ground_ = {};
+    if (!on_ || !constants_ || ground.join == 0) return;
+    ground_ = ground;
+    for (size_t sum = 0; sum < ground.sums.size(); ++sum) ground_sums_[sum] = ground.sums[sum];
+    for (size_t map = 0; map < maps.size(); ++map) {
+      if (maps[map] == nullptr) continue;
+      // No hit counts what it reads of them. The whole map's blend is read by the texel, at its largest mip.
+      const uint32_t id = hit_textures::pages.Use(maps[map], map == GROUND_MAP_COUNT - 1 ? hit_textures::DEFINE_KEEP_TOP : hit_textures::DEFINE_EVERY_MIP);
+      if (id == HIT_TEXTURE_NONE && !std::exchange(ground_map_logged_, true)) {
+        renodx::utils::log::w(std::format("[Total War] Hit materials: map {} of the ground's can not cross: ground that reads it has the colour of a hit without textures (said once).", map));
+      }
+      ground_.maps[map] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP,
+                                              LayersOf(maps[map]));
+    }
+    dlaa_bridge::BeforeSharedWrites(native);
+    UINT place = dlaa_bridge::RT_GROUND_CONSTANTS_FIRST;
+    for (size_t index = 0; index < constants.size(); ++index) {
+      const UINT bytes = GROUND_BUFFER_REGISTERS[index] * 16;
+      D3D11_BUFFER_DESC desc = {};
+      if (constants[index] != nullptr) {
+        constants[index]->GetDesc(&desc);
+      }
+      const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = std::min(desc.ByteWidth, bytes), .bottom = 1, .back = 1};
+      // What the game does not bind reads 0, not the last map's: once, until it binds it again.
+      if (const uint32_t bit = 1u << index; box.right < bytes && (ground_constants_ & bit) != 0) {
+        const std::vector<uint8_t> zeros(bytes);
+        const D3D11_BOX all = {.left = place, .top = 0, .front = 0, .right = place + bytes, .bottom = 1, .back = 1};
+        native->UpdateSubresource(constants_.Get(), 0, &all, zeros.data(), 0, 0);
+        ground_constants_ &= ~bit;
+      }
+      if (box.right != 0) {
+        native->CopySubresourceRegion(constants_.Get(), 0, place, 0, 0, constants[index], 0, &box);
+        ground_constants_ |= 1u << index;
+      }
+      place += bytes;
+    }
+    // g_sea_texture_index: no join reads it, so the join's buffer need not have it. The bed's own draw's; -1 where none was drawn
+    // (rt_terrain_join.hlsli ReadTerrainSeaFloor).
+    constexpr UINT SEA_REGISTER = GROUND_CONSTANTS_ARRAY - 1;
+    constexpr UINT SEA_PLACE =
+        dlaa_bridge::RT_GROUND_CONSTANTS_FIRST + ((GROUND_CONSTANTS_CAMERA + GROUND_CONSTANTS_WEATHER + GROUND_CONSTANTS_HEIGHT + GROUND_CONSTANTS_SURFACE + SEA_REGISTER) * 16);
+    D3D11_BUFFER_DESC sea_desc = {};
+    if (sea != nullptr) {
+      sea->GetDesc(&sea_desc);
+    }
+    if (sea_desc.ByteWidth >= (SEA_REGISTER + 1) * 16) {
+      constexpr D3D11_BOX BOX = {.left = SEA_REGISTER * 16, .top = 0, .front = 0, .right = (SEA_REGISTER + 1) * 16, .bottom = 1, .back = 1};
+      native->CopySubresourceRegion(constants_.Get(), 0, SEA_PLACE, 0, 0, sea, 0, &BOX);
+    } else {
+      constexpr std::array<float, 4> NONE = {-1.f, -1.f, 0.f, 0.f};
+      constexpr D3D11_BOX BOX = {.left = SEA_PLACE, .top = 0, .front = 0, .right = SEA_PLACE + 16, .bottom = 1, .back = 1};
+      native->UpdateSubresource(constants_.Get(), 0, &BOX, NONE.data(), 0, 0);
+    }
+  }
+
   // The scene is forgotten: no mesh holds a number any more.
   void ForgetScene() {
+    ground_size_ = 0;
     records_.clear();
     numbers_.clear();
     ++material_generation_;
@@ -149,6 +246,7 @@ class Surfaces {
     vertex_values_.Reset();
     instance_values_.Reset();
     constants_.Reset();
+    ground_constants_ = ~0u;  // the next buffer's bytes are not known
     constants_shader_ = {};
     shaders_.clear();
     writers_.clear();
@@ -159,11 +257,14 @@ class Surfaces {
   // After the frame's request.
   void EndFrame() {
     surfaces_.clear();
+    rocks_.clear();
     capture_surfaces.clear();
     capture_values.clear();
     corners_ = 0;
     instances_ = 0;
     frame_written_ = 0;
+    ground_ = {};
+    ground_sums_ = {};
   }
 
   [[nodiscard]] const Shaders* ShadersOf(uint32_t vertex_shader) const {
@@ -185,33 +286,68 @@ class Surfaces {
   // no material the rays know, or the frame's list is full.
   Draw Take(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout) {
     Writer* const writer = WriterOf(pixel_shader);
+    if (writer == nullptr || !SurfaceFits()) return {};
+    surfaces_.emplace_back();
+    return FillSurface(native, pixel_shader, layout, writer, static_cast<uint32_t>(surfaces_.size()));
+  }
+
+  // The surface of a rock's depth draw (`key`), for the captured mesh `mesh`: without a material until FillRock.
+  Draw ReserveRock(const rt_terrain::RockKey& key, uint64_t mesh, Layout layout) {
+    if (!SurfaceFits()) return {};
+    surfaces_.emplace_back();
+    const auto number = static_cast<uint32_t>(surfaces_.size());
+    rocks_.push_back({.key = key, .mesh = mesh, .layout = layout, .number = number});
+    return {.number = number};
+  }
+
+  // Whether a rock of that mesh has no material yet.
+  [[nodiscard]] bool HasRock(const rt_terrain::RockKey& key) const {
+    return std::ranges::any_of(rocks_, [&](const Rock& rock) { return !rock.filled && rock.key.SameMesh(key); });
+  }
+
+  // A rock's material draw, its state bound: the material and constants of the first surface reserved for that mesh with as many instances that has
+  // none yet [OURS OP-281: a pass's n-th draw of a mesh is the n-th one captured]. Where none has as many, the game shared the mesh's instances out
+  // otherwise in its two passes: the draw fills the open ones in their order until its instances are used up. The caller has the pipeline as for
+  // WriteConstants. `*material`: theirs. The captured meshes; none: no rock is open, or the shader writes no material that the rays know.
+  std::vector<uint64_t> FillRock(ID3D11DeviceContext* native, uint32_t pixel_shader, const rt_terrain::RockKey& key, uint32_t* material) {
+    Writer* const writer = WriterOf(pixel_shader);
     if (writer == nullptr) return {};
-    if (surfaces_.size() >= dlaa_bridge::RT_SURFACES) {
-      if (!std::exchange(surfaces_full_logged_, true)) {
-        renodx::utils::log::w(std::format("[Total War] Hit materials: more than {} placed draws in one frame: the others have no material this frame.", dlaa_bridge::RT_SURFACES));
-      }
-      return {};
+    const bool joins_ground = (writer->map.form & MATERIAL_KIND) == MATERIAL_KIND_ROCK;
+    auto rock = std::ranges::find_if(rocks_, [&](const Rock& open) { return !open.filled && open.key.instances == key.instances && open.key.SameMesh(key); });
+    if (rock == rocks_.end()) {
+      rock = rocks_.begin();
     }
-    uint32_t form = writer->map.form;
-    if ((form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR) {
-      ComPtr<ID3D11InputLayout> bound;
-      native->IAGetInputLayout(bound.GetAddressOf());
-      if (LayoutOf(writer->map.family) != layout || !ExactInputs(vertex_fetch::GameLayout(bound.Get()), layout)) {
-        form = MATERIAL_KIND_FLOOR;
-        if (!std::exchange(writer->inexact_logged, true)) {
-          renodx::utils::log::w(std::format("[Total War] Hit materials: pixel shader 0x{:08X} is drawn with a mesh of another layout or format: the rays take its colour map alone.",
-                                            pixel_shader));
-        }
+    std::vector<uint64_t> meshes;
+    uint32_t left = key.instances;
+    while (rock != rocks_.end() && left != 0) {
+      if (rock->filled || !rock->key.SameMesh(key)) {
+        ++rock;
+        continue;
+      }
+      const Draw draw = FillSurface(native, pixel_shader, rock->layout, writer, rock->number);
+      WriteConstants(native, draw);
+      *material = draw.material;
+      meshes.push_back(rock->mesh);
+      rock->filled = true;
+      left -= std::min(left, rock->key.instances);
+      if (joins_ground) {
+        ++rock;
+      } else {
+        rock = rocks_.erase(rock);  // a finished pixel's: nothing of the ground in it
       }
     }
-    const uint32_t material = MaterialOf(native, *writer, form);
-    const auto index = static_cast<uint32_t>(surfaces_.size());
-    surfaces_.push_back({.material = material,
-                         .constants_first = index * dlaa_bridge::RT_SURFACE_REGISTERS,
-                         .registers = (form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR ? writer->map.registers : 0u,
-                         .places_row = writer->places_row,
-                         .layout = static_cast<uint32_t>(layout)});
-    return {.number = index + 1, .material = material, .writer = writer};
+    return meshes;
+  }
+
+  // This frame's rocks whose targets join the ground's sums, or that no material draw came for, in the order of SetRockBlends.
+  [[nodiscard]] std::vector<rt_terrain::RockKey> RockKeys() const {
+    std::vector<rt_terrain::RockKey> keys;
+    keys.reserve(rocks_.size());
+    for (const Rock& rock : rocks_) keys.push_back(rock.key);
+    return keys;
+  }
+  void SetRockBlends(std::span<const uint32_t> blends) {
+    for (size_t rock = 0; rock < blends.size(); ++rock) surfaces_[rocks_[rock].number - 1].rock_blends = blends[rock];
   }
 
   // `held` drawn with `material` now: false, one of its textures is gone already.
@@ -238,7 +374,7 @@ class Surfaces {
   // Streams the draw's constants out, and copies those of the frame that no draw of it has brought yet. The game's topology is a point
   // list already, no pixel shader is bound; the shaders and the stream output are left to the caller to put back.
   void WriteConstants(ID3D11DeviceContext* native, const Draw& draw) {
-    if (draw.number == 0) return;
+    if (draw.writer == nullptr) return;  // none, or a rock's until its material draw
     const Map& map = draw.writer->map;
     if (const auto& surface = surfaces_[draw.number - 1]; surface.registers != 0) {
       // [OURS OP-288: D3D11 keeps a draw's constants on the card, and a copy out of them stands between two draws: 140 such copies took
@@ -262,6 +398,16 @@ class Surfaces {
       native->SOSetTargets(1, &target, &offset);
       native->Draw(surface.registers, 0);
       SetVertexConstants(native, 0, game);
+    }
+    if ((frame_written_ & GRASS_FADE_WRITTEN) == 0) {
+      frame_written_ |= GRASS_FADE_WRITTEN;
+      // From the row itself, once every frame, also where it is 0: the buffer that grass_fade.hpp binds keeps the last other value while the row
+      // stands at 100 %.
+      const float fade = grass_fade.load(std::memory_order_relaxed);
+      constexpr UINT LEFT = (dlaa_bridge::RT_SURFACES * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES) + (dlaa_bridge::RT_FRAME_GRASS_FADE * 4);
+      constexpr D3D11_BOX BYTES = {.left = LEFT, .top = 0, .front = 0, .right = LEFT + 4, .bottom = 1, .back = 1};
+      native->SOSetTargets(0, nullptr, nullptr);
+      native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);
     }
     if ((frame_written_ & ALL_FRAME_VALUES) == ALL_FRAME_VALUES) return;
     for (size_t index = 0; index < FRAME_CONSTANTS.size(); ++index) {
@@ -287,7 +433,9 @@ class Surfaces {
   }
 
   [[nodiscard]] dlaa_bridge::MaterialRequest Request() const {
-    if (!on_ || surfaces_.empty()) return {};
+    if (!on_) return {};
+    // Nothing placed this frame: the number alone says that the row is on.
+    if (surfaces_.empty()) return {.values_generation = values_generation_, .ground = ground_};
     return {.vertex_values = handles_[0],
             .instance_values = handles_[1],
             .constants = handles_[2],
@@ -297,7 +445,8 @@ class Surfaces {
             .places = place_rows_,
             .surfaces = surfaces_,
             .capture_surfaces = capture_surfaces,
-            .capture_values = capture_values};
+            .capture_values = capture_values,
+            .ground = ground_};
   }
 
   // As the frame's captures (Shared::rt_capture_surfaces, rt_capture_values).
@@ -305,6 +454,13 @@ class Surfaces {
   std::vector<uint32_t> capture_values;
 
  private:
+  struct Rock {
+    rt_terrain::RockKey key;
+    uint64_t mesh = 0;  // rt_core.hpp Runtime::known's key
+    Layout layout = Layout::NONE;
+    uint32_t number = 0;  // its surface's
+    bool filled = false;
+  };
   template <size_t N>
   struct BoundConstants {
     std::array<ID3D11Buffer*, N> buffers = {};
@@ -338,10 +494,26 @@ class Surfaces {
     bool operator()(const dlaa_bridge::RtMaterial& a, const dlaa_bridge::RtMaterial& b) const { return std::memcmp(&a, &b, sizeof(a)) == 0; }
   };
   static constexpr uint32_t ALL_FRAME_VALUES = (1u << FRAME_CONSTANTS.size()) - 1u;
+  static constexpr uint32_t GRASS_FADE_WRITTEN = 1u << 31;  // in frame_written_ beside them
   // MATERIAL_MAP_*: the first 34 roles, then these.
   static constexpr std::array<Role, 4> LAST_MAPS = {Role::TERRAIN_MIDDLE_COLOUR, Role::TERRAIN_MIDDLE_NORMAL, Role::TERRAIN_NEAR_COLOUR, Role::TERRAIN_FAR_DIFFUSE};
 
   static constexpr Role RoleOf(size_t map) { return map < MATERIAL_MAP_MIDDLE_COLOUR ? static_cast<Role>(map) : LAST_MAPS[map - MATERIAL_MAP_MIDDLE_COLOUR]; }
+
+  // PackMaterialTexture's: 0 for a view that is no array's.
+  static uint32_t LayersOf(ID3D11ShaderResourceView* view) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
+    view->GetDesc(&desc);
+    if (desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DARRAY) return 0;
+    // To the texture's end where the view says "all" (-1).
+    ComPtr<ID3D11Resource> resource;
+    ComPtr<ID3D11Texture2D> texture;
+    view->GetResource(resource.GetAddressOf());
+    if (FAILED(resource.As(&texture))) return 0;
+    D3D11_TEXTURE2D_DESC texture_desc = {};
+    texture->GetDesc(&texture_desc);
+    return std::min(desc.Texture2DArray.ArraySize, texture_desc.ArraySize - desc.Texture2DArray.FirstArraySlice);
+  }
 
   void GetVertexConstants(ID3D11DeviceContext* native, BoundConstants<9>* bound) const {
     if (context1_) {
@@ -413,6 +585,7 @@ class Surfaces {
     for (const ValuesShaders& values : values_) {
       Shaders& made = shaders_[values.hash];
       made.layout = values.layout;
+      made.is_depth_draw = values.is_depth_draw;
       stream(values.capture, CORNER, CORNER_STRIDES, &made.capture);
       stream(values.cut_out, CORNER, CORNER_STRIDES, &made.cut_out);
       stream(values.rest[0], CORNER, CORNER_STRIDES, &made.rest[0]);
@@ -471,6 +644,37 @@ class Surfaces {
     return entry->second.get();
   }
 
+  [[nodiscard]] bool SurfaceFits() {
+    if (surfaces_.size() < dlaa_bridge::RT_SURFACES) return true;
+    if (!std::exchange(surfaces_full_logged_, true)) {
+      renodx::utils::log::w(std::format("[Total War] Hit materials: more than {} placed draws in one frame: the others have no material this frame.", dlaa_bridge::RT_SURFACES));
+    }
+    return false;
+  }
+
+  // The surface `number` from what the draw has bound.
+  Draw FillSurface(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout, Writer* writer, uint32_t number) {
+    uint32_t form = writer->map.form;
+    if ((form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR) {
+      ComPtr<ID3D11InputLayout> bound;
+      native->IAGetInputLayout(bound.GetAddressOf());
+      if (LayoutOf(writer->map.family) != layout || !ExactInputs(vertex_fetch::GameLayout(bound.Get()), layout)) {
+        form = MATERIAL_KIND_FLOOR;
+        if (!std::exchange(writer->inexact_logged, true)) {
+          renodx::utils::log::w(std::format("[Total War] Hit materials: pixel shader 0x{:08X} is drawn with a mesh of another layout or format: the rays take its colour map alone.",
+                                            pixel_shader));
+        }
+      }
+    }
+    const uint32_t material = MaterialOf(native, *writer, form);
+    surfaces_[number - 1] = {.material = material,
+                             .constants_first = (number - 1) * dlaa_bridge::RT_SURFACE_REGISTERS,
+                             .registers = (form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR ? writer->map.registers : 0u,
+                             .places_row = writer->places_row,
+                             .layout = static_cast<uint32_t>(layout)};
+    return {.number = number, .material = material, .writer = writer};
+  }
+
   // The number of the material that `writer`'s bound textures make under `form`: MATERIAL_KIND_FLOOR has its colour map alone.
   uint32_t MaterialOf(ID3D11DeviceContext* native, const Writer& writer, uint32_t form) {
     if (records_.empty()) {
@@ -501,13 +705,12 @@ class Surfaces {
       D3D11_SAMPLER_DESC sampler = {};
       if (const uint8_t sampler_slot = writer.map.samplers[role]; sampler_slot != NO_SLOT && samplers[sampler_slot] != nullptr) {
         samplers[sampler_slot]->GetDesc(&sampler);
+        if ((sampler.AddressU == D3D11_TEXTURE_ADDRESS_BORDER) != (sampler.AddressV == D3D11_TEXTURE_ADDRESS_BORDER) && !std::exchange(border_logged_, true)) {
+          renodx::utils::log::w(std::format("[Total War] Hit materials: map {} of a material (form 0x{:X}) has a border on one axis alone: the rays clamp it there (said once).",
+                                            index, form));
+        }
       }
-      uint32_t layers = 0;
-      if (index == MATERIAL_MAP_DECAL_DIFFUSES || index == MATERIAL_MAP_DECAL_NORMALS) {
-        D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
-        views[slot]->GetDesc(&desc);
-        if (desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY) layers = desc.Texture2DArray.ArraySize;
-      }
+      const uint32_t layers = (index == MATERIAL_MAP_DECAL_DIFFUSES || index == MATERIAL_MAP_DECAL_NORMALS) ? LayersOf(views[slot]) : 0u;
       record.textures[index] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER, static_cast<uint32_t>(sampler.AddressU),
                                                    static_cast<uint32_t>(sampler.AddressV), layers);
     }
@@ -565,11 +768,18 @@ class Surfaces {
   std::unordered_map<dlaa_bridge::RtMaterial, uint32_t, RecordHash, RecordEqual> numbers_;
   uint32_t material_generation_ = 1;
   bool full_logged_ = false;
+  bool border_logged_ = false;
+  bool ground_map_logged_ = false;
   bool surfaces_full_logged_ = false;
   std::vector<dlaa_bridge::RtSurface> surfaces_;
+  std::vector<Rock> rocks_;  // this frame's, by their depth draws
   uint32_t corners_ = 0;
   uint32_t instances_ = 0;
   uint32_t frame_written_ = 0;
+  dlaa_bridge::GroundRequest ground_;  // this frame's
+  std::array<ComPtr<ID3D11Texture2D>, dlaa_bridge::RT_GROUND_SUMS> ground_sums_;  // its textures until the request is through
+  uint32_t ground_size_ = 0;
+  uint32_t ground_constants_ = ~0u;  // which of the ground's buffers stand in constants_ (a bit each), or may
 };
 
 // rt_core.hpp's runtime.mutex held for every call but Install and Uninstall.

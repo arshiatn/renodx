@@ -11,7 +11,8 @@
 // The meshes stand out of the camera's view, so what is not drawn stays. Cells:
 //   draws  one mesh drawn twice in a frame, other textures and constants, two placements each, a blend of textures beside it; then
 //          one draw left out, the other, both, a frame number skipped (a frame without a trace): each placement has its own draw's
-//          texture words, constants, instance's words and rows, its corners are the stream output's bit for bit, its frame's values too;
+//          texture words, constants, instance's words and rows, its corners are the stream output's bit for bit, its frame's values too
+//          (the textures' level bias for an output of twice the render size: -2);
 //          seen from below the same. Every texture has another colour in each mip, every second one an sRGB view; some slots are empty (the
 //          word 0), some hold a texture no page can take (0xFFFF).
 //          Fault: half (the entries' half by the frame's number).
@@ -33,11 +34,39 @@
 // placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1. The faults planted in the product's code
 // (the add-on's headers, the helper) are run.ps1's.
 
+// The game's own writers (tw_rt_material/bench.hpp), a triangle each of their own words, met by a path's ray through rt_hit_decoded.hlsl:
+//   decoded  each writer of the dump, 225 hits in two states of weather and instance: colour, normal, gloss, specular colour, F0 and cut as the
+//            game's pixel shader draws them from the same textures, address modes and constants, tw_rt_material's bars; all 13 layouts; the
+//            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface.
+//            Faults (run.ps1's, in the helper): roles, address, corners, last_scene.
+//   counted  40 s of a still view: every texture the hits read keeps its finest mip. Faults: not_counted, slice.
+// The ground (rt_terrain_join.hlsli at a hit):
+//   ground   tiles of ground, one of the sea's bed and two squares that are neither (a wall whose word holds a mask's bits, a masked leaf), met
+//            in each of the join's twelve forms: colour, normal, gloss, reflectance and the third target as the same join gives them over the
+//            add-on's own textures, the bed also as the game's own pixel shader 0x11866356 draws it; the join's own array constants name another
+//            layer than the bed's; the levels let go of, sent again, new ones, a frame without the join, no draw of the bed. Then wide cones over
+//            maps of 256 x 256, each mip of another brightness, on flat ground, a slope of 60 degrees and the bed, straight down and slanted: the
+//            footprint is worked out here.
+//            Faults: sea_as_ground, ground_constants, ground_maps, ground_kept, sea_slice, ground_slope, ground_bias, ground_mips, record_word;
+//            sea_join (the add-on's).
+//   rock     a triangle of the rocks' own writer over the ground's sums, by its depth draw's place in the frame and its material draw later: as the
+//            same join gives it over the game's own three targets there, also where the two passes share the mesh's instances out otherwise;
+//            without the material draw it is the ground, without the join it has no material.
+//            Faults: rock_blends, rock_normal, rock_bare, rock_front; rock_split (the add-on's).
+//   curved   the normal that a GI sample keeps of a hit on a bent triangle (three corners' normals): the corners' own, interpolated and turned to
+//            the ray, worked out here from their bytes; seen from both sides. The last is a campaign tree's, whose normal the game does not turn
+//            with the tree: it lies on its head, and its shading normal turns by the side the placed one lies on. Faults: kept_flat, kept_not_turned,
+//            kept_unplaced, tree_front.
+//   fade     what the rays' own alpha test meets of a thing that the game fades out: the share of 64 x 64 pixels that the game's own shader keeps of
+//            it, also through two walls one behind the other, of the second placement of a draw, out of the view and undrawn; a leaf card's and a far
+//            tree's by the pattern; with its mask, without the pattern: each ray as the game's own pixel there. Faults: fade_share, fade_opaque,
+//            fade_face, fade_instance, fade_lost, fade_mask. And where its micromaps say opaque, once they are baked. Fault: fade_omms.
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
 
 #include "../no_dialogs.hpp"
 
+#include <DirectXPackedVector.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
@@ -51,11 +80,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -68,6 +101,10 @@
 #include "src/games/twattila/hit_texture_writes.hpp"
 #include "src/games/twattila/kept_casters.hpp"
 #include "src/games/twattila/rt_material_table.hpp"
+
+#if !defined(PLANTED_HEADERS)  // (a planted header stands beside the tree's, which this one includes)
+#include "../tw_rt_material/bench.hpp"
+#endif
 
 extern "C" __declspec(dllexport) const char* const NAME = "TW placed materials test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
@@ -125,12 +162,25 @@ Rows PlaceAt(float x, float z, float turn) {
   return {{{c, 0.f, s, x}, {0.f, 1.25f, 0.f, 2.f}, {-s, 0.f, c, z}}};
 }
 
+// A mesh of one triangle that a writer of the game's draws (cells decoded, counted), the writer's resources bound by the caller.
+struct Given {
+  uint32_t hash = 0;
+  material::Layout layout = {};
+  std::array<std::array<uint32_t, material::VERTEX_WORDS>, 3> corners = {};
+  std::array<std::array<float, 3>, 3> places = {};  // the mesh's own space
+  bool is_rock = false;
+  // Its opacity mask (dlaa_bridge.h RT_MASK_*; 0: none), kept from an alpha of a half on, and where each corner reads it: U and V as two halves.
+  uint32_t mask = 0;
+  std::array<uint32_t, 3> mask_uvs = {};
+};
+
 struct Mesh {
   uint64_t key = 0;
   bool blend = false;
   uint32_t seed = 0;
   bool captured = false;
   material::Surfaces::Held held;
+  const Given* given = nullptr;
   std::array<std::array<uint32_t, 8>, CORNERS> words = {};  // as the stream output gave them
 };
 struct Copy {
@@ -171,7 +221,14 @@ class Scene {
   material::Surfaces surfaces;
   uint32_t frame = 1000;
   uint32_t kept_frames = twattila::kept_casters::KEPT_FOREVER;
-  uint32_t failures = 0;
+  bool grass_whole = false;  // the caller has set Grass Height Distance
+  std::optional<std::vector<UINT>> rock_materials;  // the instances of the rocks' material draws; not set: one for each depth draw, as many
+  uint32_t sea_tile = TILES;             // the tile that is the sea's bed; before the first trace
+  uint32_t steep_tile = TILES;           // the tile that rises by STEEP a metre along x; before the first trace
+  bool micromaps = false;                // Opacity Micromaps are on
+  bool shows_leaf = false;               // a masked leaf's square at x 904, and mask words with every bit of how a mask is read
+  static constexpr float STEEP = 1.7320508f;
+  std::function<void()> before_request;  // right before each trace's request
 
   void Open(const std::filesystem::path& shaders) {
     ComPtr<IDXGIFactory6> factory;
@@ -263,6 +320,10 @@ class Scene {
   bool Trace(std::span<const Draw> draws, uint32_t tiles) {
     if (!UseSet()) return false;
     bool fresh = false;
+    const float grass_fade = (frame % 2 == 0 ? -0.5f : 0.f);
+    if (!grass_whole) {
+      surfaces.grass_fade = grass_fade;
+    }
     if (!surfaces.Begin(device.Get(), true, &fresh)) End("the table does not take the frame");
     std::vector<std::array<float, 4>> vertices;
     std::vector<bridge_api::RtCapture> captures;
@@ -279,14 +340,29 @@ class Scene {
     };
     for (uint32_t tile = 0; tile < TILES; ++tile) {
       if (!tiles_captured_) {
-        captures.push_back({.key = 5000 + tile, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6, .flags = bridge_api::RT_TERRAIN});
+        captures.push_back({.key = 5000 + tile, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6,
+                            .flags = bridge_api::RT_TERRAIN | (tile == sea_tile ? bridge_api::RT_SEA_FLOOR : 0u)});
         square(1000.f + (3.f * static_cast<float>(tile)), 0.f, 0.f, 2.f);
+        if (tile == steep_tile) {
+          for (auto& vertex : std::span(vertices).last(6)) vertex[1] = STEEP * (vertex[0] - (1000.f + (3.f * static_cast<float>(tile))));
+        }
       }
       if (tile < tiles) drawn.push_back(5000 + tile);
     }
     captures.push_back({.key = 4000, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6, .flags = bridge_api::RT_DYNAMIC});
     square(900.f, 0.f, 0.f, 2.f);
     drawn.push_back(4000);
+    // The wall names no mask, but its word has the bits: rt_d3d12.hpp RecordWord must leave them out, they are the ground's marks there.
+    std::vector<uint32_t> slices(captures.size());
+    if (shows_leaf) {
+      constexpr uint32_t ALL_READ_BITS = bridge_api::RT_MASK_REWRITTEN - (1u << bridge_api::RT_MASK_CHANNEL_SHIFT);
+      slices.back() = ALL_READ_BITS;
+      captures.push_back({.key = 4001, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6, .flags = bridge_api::RT_DYNAMIC | bridge_api::RT_FOLIAGE});
+      slices.push_back(ALL_READ_BITS);
+      square(904.f, 0.f, 0.f, 2.f);
+      drawn.push_back(4001);
+    }
+    std::vector<float> cutoffs(captures.size());
     surfaces.capture_surfaces.assign(captures.size(), 0u);
     surfaces.capture_values.assign(captures.size(), bridge_api::RT_NO_CORNERS);
 
@@ -294,18 +370,33 @@ class Scene {
     for (const Draw& draw : draws) copies += static_cast<uint32_t>(draw.copies.size());
     if (!surfaces.InstancesFit(copies)) End("no room for the instances' values");
     uint32_t first_instance = surfaces.TakeInstances(copies);
+    std::vector<UINT> rock_instances;
     for (const Draw& draw : draws) {
       Program& program = programs_[draw.mesh->blend ? 1 : 0];
-      Expected expected = Bind(draw, program);
-      material::Surfaces::Draw taken = surfaces.Take(context.Get(), draw.mesh->blend ? BLEND_WRITER : RIGID_WRITER, draw.mesh->blend ? material::Layout::BLEND : material::Layout::RIGID);
+      const Given* const given = draw.mesh->given;
+      const bool is_masked = given != nullptr && given->mask != 0;
+      Expected expected = (given != nullptr ? Expected{.mesh = draw.mesh} : Bind(draw, program));
+      material::Surfaces::Draw taken = {};
+      const bool is_rock = given != nullptr && given->is_rock;
+      if (is_rock) {
+        // As rt_core.hpp's depth draw.
+        rock_instances.push_back(static_cast<UINT>(draw.copies.size()));
+        taken = surfaces.ReserveRock({.count = 3, .instances = rock_instances.back()}, draw.mesh->key, given->layout);
+      } else if (given != nullptr) {
+        taken = surfaces.Take(context.Get(), given->hash, given->layout);
+      } else {
+        taken = surfaces.Take(context.Get(), draw.mesh->blend ? BLEND_WRITER : RIGID_WRITER, draw.mesh->blend ? material::Layout::BLEND : material::Layout::RIGID);
+      }
       if (taken.number == 0) End("a draw got no surface");
       taken.first_instance = first_instance;
       first_instance += static_cast<uint32_t>(draw.copies.size());
-      if (!surfaces.Hold(&draw.mesh->held, taken.material)) End("a texture is gone");
       expected.ring = taken.number;
       expected.surface = true;
-      surfaces.WriteConstants(context.Get(), taken);
-      if (!frame_values_known_) {
+      if (!is_rock) {
+        if (!surfaces.Hold(&draw.mesh->held, taken.material)) End("a texture is gone");
+        surfaces.WriteConstants(context.Get(), taken);
+      }
+      if (given == nullptr && !frame_values_known_) {
         frame_values_known_ = true;
         const auto value = [&](material::Constant constant, uint32_t word) {
           const auto& [slot, offset] = program.map.constants[static_cast<size_t>(constant)];
@@ -319,6 +410,9 @@ class Scene {
           }
         };
         for (const auto& [constant, word, words] : material::FRAME_CONSTANTS) note(constant, word, words);
+        // Grass Height Distance at 200 % and 100 % in turn: the word is this frame's, also where it is 0.
+        frame_values_[bridge_api::RT_FRAME_GRASS_FADE] = grass_fade;
+        frame_value_known_[bridge_api::RT_FRAME_GRASS_FADE] = true;
       }
 
       const auto first_row = [&] {
@@ -331,23 +425,32 @@ class Scene {
       };
       if (!draw.mesh->captured) {
         draw.mesh->captured = true;
-        if (!surfaces.CornersFit(CORNERS)) End("no room for the corners");
-        captures.push_back({.key = draw.mesh->key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = CORNERS, .flags = bridge_api::RT_INSTANCED,
-                            .instances = static_cast<uint32_t>(draw.copies.size())});
+        const uint32_t corners = (given != nullptr ? 3u : CORNERS);
+        if (!surfaces.CornersFit(corners)) End("no room for the corners");
+        captures.push_back({.key = draw.mesh->key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = corners,
+                            .flags = bridge_api::RT_INSTANCED | (is_masked ? bridge_api::RT_FOLIAGE : 0u), .instances = static_cast<uint32_t>(draw.copies.size())});
+        slices.resize(captures.size());
+        cutoffs.resize(captures.size());
+        if (is_masked) {
+          slices.back() = given->mask;
+          cutoffs.back() = 0.5f;
+        }
         surfaces.capture_surfaces.push_back(taken.Word());
-        surfaces.capture_values.push_back(surfaces.TakeCorners(CORNERS));
-        for (uint32_t corner = 0; corner < CORNERS; ++corner) {
-          const std::array<float, 3> place = CornerOf(corner);
+        surfaces.capture_values.push_back(surfaces.TakeCorners(corners));
+        for (uint32_t corner = 0; corner < corners; ++corner) {
+          const std::array<float, 3> place = (given != nullptr ? given->places[corner] : CornerOf(corner));
           std::array<float, 4> world = {};
           for (uint32_t row = 0; row < 3; ++row) {
             const auto& rows = draw.copies[0].rows[row];
             world[row] = (rows[0] * place[0]) + (rows[1] * place[1]) + (rows[2] * place[2]) + rows[3];
           }
+          if (is_masked) world[3] = std::bit_cast<float>(given->mask_uvs[corner]);
           vertices.push_back(world);
           corner_words.push_back(std::bit_cast<std::array<uint32_t, 4>>(world));
           for (uint32_t half = 0; half < 2; ++half) {
             std::array<uint32_t, 4> words = {};
-            for (uint32_t word = 0; word < 4; ++word) words[word] = Noise((draw.mesh->seed * 4096u) + (corner * 8u) + (half * 4u) + word) | (word == 3 ? 0x7F800001u : 0u);  // some of them NaNs
+            for (uint32_t word = 0; word < 4 && given != nullptr; ++word) words[word] = given->corners[corner][(half * 4) + word];
+            for (uint32_t word = 0; word < 4 && given == nullptr; ++word) words[word] = Noise((draw.mesh->seed * 4096u) + (corner * 8u) + (half * 4u) + word) | (word == 3 ? 0x7F800001u : 0u);  // some of them NaNs
             corner_words.push_back(words);
           }
         }
@@ -362,22 +465,37 @@ class Scene {
       }
       expected_.push_back(std::move(expected));
     }
+    // As rt_core.hpp's FillRock: the rocks of a frame are one mesh's.
+    for (const UINT instances : rock_materials.value_or(rock_instances)) {
+      const twattila::rt_terrain::RockKey key = {.count = 3, .instances = instances};
+      Mesh* const mesh = draws.front().mesh;
+      uint32_t material = 0;
+      const auto meshes = (surfaces.HasRock(key) ? surfaces.FillRock(context.Get(), mesh->given->hash, key, &material) : std::vector<uint64_t>{});
+      if (std::ranges::any_of(meshes, [&](uint64_t filled) { return filled != mesh->key; })) End("the rock's material went to another mesh");
+      if (!meshes.empty() && !surfaces.Hold(&mesh->held, material)) End("a texture is gone");
+    }
+    if (!rock_materials && !rock_instances.empty() && surfaces.HasRock({.count = 3})) End("a rock has no material though its material draw came");
     if (!corner_words.empty()) StreamCorners(corner_words, new_meshes);
     if (!instance_words.empty()) StreamInstances(instance_words);
 
     vertices.resize((vertices.size() + bridge_api::RT_TRANSFER_WIDTH - 1) / bridge_api::RT_TRANSFER_WIDTH * bridge_api::RT_TRANSFER_WIDTH);
     const D3D11_BOX box = {0, 0, 0, bridge_api::RT_TRANSFER_WIDTH, static_cast<UINT>(vertices.size() / bridge_api::RT_TRANSFER_WIDTH), 1};
     context->UpdateSubresource(bridge_api::bridge.rt_vertices.texture.Get(), 0, &box, vertices.data(), bridge_api::RT_TRANSFER_WIDTH * 16, 0);
+    if (before_request) before_request();
     hit::pages.Write(context.Get());
+    bridge_api::bridge.shared->output_width = WIDTH * 2;
+    bridge_api::bridge.shared->output_height = HEIGHT * 2;
     std::ranges::sort(drawn);
     const auto repeated = std::ranges::unique(drawn);
     drawn.erase(repeated.begin(), repeated.end());
-    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED,
+    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED | (micromaps ? bridge_api::RT_MICROMAPS : 0u),
                                                                .kept_frames = kept_frames,
                                                                .frame = frame,
                                                                .width = WIDTH,
                                                                .height = HEIGHT,
                                                                .captures = captures,
+                                                               .slices = slices,
+                                                               .cutoffs = cutoffs,
                                                                .drawn = drawn,
                                                                .view_projection = VIEW_PROJECTION,
                                                                .placements = placements,
@@ -397,10 +515,11 @@ class Scene {
   [[nodiscard]] const std::vector<Expected>& Drawn() const { return expected_; }
 
   // The frame's rays: before Trace.
-  void Ask(std::span<const helper::HitReadRay> rays, uint32_t planted) {
+  void Ask(std::span<const helper::HitReadRay> rays, uint32_t planted, bool decoded = false) {
     std::ranges::copy(rays, read_->rays.begin());
     read_->ray_count = static_cast<uint32_t>(rays.size());
     read_->planted = planted;
+    read_->decoded = decoded ? 1u : 0u;
     std::atomic_ref(read_->asked_frame).store(frame, std::memory_order_release);
   }
   std::span<const helper::HitReadAnswer> Answers(size_t count) {
@@ -408,6 +527,11 @@ class Scene {
       if (GetTickCount64() > until) End(std::format("no answer to frame {}'s rays: {}", frame, bridge_api::bridge.shared->rt_status));
     }
     return {read_->answers.data(), count};
+  }
+  std::vector<helper::HitReadDecoded> Decoded(size_t count) {
+    std::vector<helper::HitReadDecoded> answers(count);
+    std::memcpy(answers.data(), Answers(count).data(), count * sizeof(helper::HitReadDecoded));
+    return answers;
   }
   // Whether the last Trace was recorded (its answer to the bridge may still be the one before's).
   [[nodiscard]] bool Answered() const {
@@ -469,6 +593,7 @@ class Scene {
       }
     }
     if (frame_values) {
+      differ(got.level_bias == -2.f, "textures' level bias");
       bool same = true;
       for (size_t word = 0; word < frame_values_.size(); ++word) same = same && (!frame_value_known_[word] || std::bit_cast<uint32_t>(got.frame_values[word]) == std::bit_cast<uint32_t>(frame_values_[word]));
       differ(same, "frame's values");
@@ -480,7 +605,7 @@ class Scene {
     for (const bool value : frame_value_known_) known += value ? 1u : 0u;
     uint32_t blend = 0;
     for (const auto& expected : expected_) blend = std::max(blend, static_cast<uint32_t>(std::ranges::count(expected.blend_known, 1u)));
-    std::printf("  %u of the frame's 7 values are named by the last frame's first writer; the blend's shader has %u of 104 words; registers %u and %u; helper: %s\n", known, blend,
+    std::printf("  %u of the frame's 8 values are named by the last frame's first writer; the blend's shader has %u of 104 words; registers %u and %u; helper: %s\n", known, blend,
                 programs_[0].map.registers, programs_[1].map.registers, bridge_api::bridge.shared->rt_status);
   }
 
@@ -490,6 +615,19 @@ class Scene {
   static constexpr float EYE_HEIGHT = 5.f;
   static constexpr float NEAR_PLANE = 0.1f;
   static constexpr std::array<float, 2> MIDDLE = {WIDTH * PIXEL / 2.f, HEIGHT * PIXEL / 2.f};
+
+ public:
+  static constexpr std::array<float, 3> EYE = {MIDDLE[0], EYE_HEIGHT, MIDDLE[1]};
+  static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    if (const HRESULT result = D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
+      End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "a shader does not compile", result);
+    }
+    return code;
+  }
+
+ private:
   static constexpr std::array<float, 16> VIEW_PROJECTION = {EYE_HEIGHT / MIDDLE[0], 0.f, 0.f, -EYE_HEIGHT,
                                                             0.f, 0.f, -EYE_HEIGHT / MIDDLE[1], EYE_HEIGHT,
                                                             0.f, -1.f, 0.f, EYE_HEIGHT - NEAR_PLANE,
@@ -500,14 +638,6 @@ class Scene {
     constexpr std::array<std::array<float, 2>, 6> SQUARE = {{{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}}};
     const uint32_t cell = corner / 6;
     return {-1.f + static_cast<float>(cell % 2) + SQUARE[corner % 6][0], 0.f, -1.f + static_cast<float>(cell / 2) + SQUARE[corner % 6][1]};
-  }
-  static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
-    ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> errors;
-    if (const HRESULT result = D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
-      End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "a shader does not compile", result);
-    }
-    return code;
   }
   ComPtr<ID3D11Buffer> MakeBuffer(const void* data, UINT bytes, UINT bind, UINT stride) const {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind, .MiscFlags = stride != 0 ? UINT{D3D11_RESOURCE_MISC_BUFFER_STRUCTURED} : 0u, .StructureByteStride = stride};
@@ -706,11 +836,14 @@ class Scene {
     context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, surfaces.VertexValues(), 0, &box);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "map");
-    for (size_t mesh = 0; mesh < meshes.size(); ++mesh) std::memcpy(meshes[mesh]->words.data(), static_cast<const uint8_t*>(mapped.pData) + (mesh * CORNERS * 32), CORNERS * 32);
-    context->Unmap(staging.Get(), 0);
-    for (size_t mesh = 0; mesh < meshes.size(); ++mesh) {
-      if (std::memcmp(meshes[mesh]->words[0].data(), words[(mesh * CORNERS * 3) + 1].data(), 32) != 0) End("the stream output is not what its shader was given");
+    size_t first = 0;
+    for (Mesh* const mesh : meshes) {
+      const size_t corners = (mesh->given != nullptr ? 3 : CORNERS);
+      std::memcpy(mesh->words.data(), static_cast<const uint8_t*>(mapped.pData) + (first * 32), corners * 32);
+      if (std::memcmp(mesh->words[0].data(), words[(first * 3) + 1].data(), 32) != 0) End("the stream output is not what its shader was given");
+      first += corners;
     }
+    context->Unmap(staging.Get(), 0);
   }
 
   std::array<Program, 2> programs_;  // the rigid writer, the blend's
@@ -741,6 +874,7 @@ class Scene {
 Copy MakeCopy(float x, float z, uint32_t seed) {
   Copy copy = {.rows = PlaceAt(x, z, static_cast<float>(seed % 7) * 0.4f)};
   for (uint32_t index = 0; index < 16; ++index) copy.words[index / 4][index % 4] = Noise((seed * 16u) + index + 9001u) | (index == 5 ? 0x7F800001u : 0u);
+  copy.words[0][3] = std::bit_cast<uint32_t>(800.5f + static_cast<float>(copy.words[0][3] % 200u));  // a rigid object's fade: none, or no ray meets it (cell fade)
   return copy;
 }
 
@@ -777,14 +911,1407 @@ struct Bars {
   uint32_t most_wrong = 0;  // in one frame
   std::array<uint32_t, 4> colour_maps = {};  // right hits whose texel was asked: a linear colour map, an sRGB one, none bound, one without a page
 };
+#if !defined(PLANTED_HEADERS)
+// ---------------------------------------------------------------- the game's own writers at a path's hit (decoded, counted)
+
+// Smooth textures, one a role and 16 slices for the arrays: a filter's or a UV's rounding moves them by less than a code, a wrong place, map
+// or address mode by many. Most alphas over the cut-offs; the emblem, which a hit never shows: none.
+class SmoothMaps {
+ public:
+  static uint8_t Texel(uint32_t map, uint32_t slice, uint32_t channel, float u, float v) {
+    if (map == MATERIAL_MAP_SYMBOL) return 0;
+    const uint32_t noise = Noise((((map * 16u) + slice) * 4u) + channel + 31u);
+    const bool alpha = channel == 3 || (map == MATERIAL_MAP_ALPHA && channel == 0);
+    const float wave = std::sin(6.2831853f * ((static_cast<float>(1u + (noise & 1u)) * u) + (static_cast<float>(1u + ((noise >> 1u) & 1u)) * v) + (static_cast<float>((noise >> 8u) & 255u) / 256.f)));
+    return static_cast<uint8_t>(std::lround((alpha ? 180.f : 128.f) + ((alpha ? 70.f : 90.f) * wave)));
+  }
+  void Make(ID3D11Device* device, UINT side, UINT mips) {
+    for (uint32_t map = 0; map < MATERIAL_MAPS; ++map) {
+      const bool array = map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_DECAL_NORMALS;
+      const UINT slices = (array ? static_cast<UINT>(decode_bench::SLICES) : 1u);
+      std::vector<std::vector<std::array<uint8_t, 4>>> texels;
+      std::vector<D3D11_SUBRESOURCE_DATA> data;
+      for (uint32_t slice = 0; slice < slices; ++slice) {
+        for (UINT mip = 0; mip < mips; ++mip) {
+          const UINT width = side >> mip;
+          auto& level = texels.emplace_back(size_t{width} * width);
+          for (size_t at = 0; at < level.size(); ++at) {
+            const float u = (static_cast<float>(at % width) + 0.5f) / static_cast<float>(width);
+            const float v = (static_cast<float>(at / width) + 0.5f) / static_cast<float>(width);
+            for (uint32_t channel = 0; channel < 4; ++channel) level[at][channel] = Texel(map, slice, channel, u, v);
+          }
+          data.push_back({.pSysMem = level.data(), .SysMemPitch = width * 4});
+        }
+      }
+      const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = mips, .ArraySize = slices, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {1, 0},
+                                         .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      ComPtr<ID3D11Texture2D> texture;
+      Check(device->CreateTexture2D(&desc, data.data(), &texture), "a smooth map");
+      Check(device->CreateShaderResourceView(texture.Get(), nullptr, views_[map].ReleaseAndGetAddressOf()), "a smooth map's view");
+    }
+    for (uint32_t index = 0; index < samplers_.size(); ++index) {
+      constexpr std::array<D3D11_TEXTURE_ADDRESS_MODE, 3> MODES = {D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_CLAMP};
+      const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = MODES[index % 3], .AddressV = MODES[index / 3], .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
+      Check(device->CreateSamplerState(&desc, &samplers_[index]), "a smooth map's sampler");
+    }
+  }
+  [[nodiscard]] ID3D11ShaderResourceView* View(uint32_t map) const { return views_[map].Get(); }
+  // At the slots where the writer reads each role; `turn` picks the address modes.
+  void Bind(ID3D11DeviceContext* context, const material::Map& map, uint32_t turn) const {
+    for (uint32_t role = 0; role < MATERIAL_MAPS; ++role) {
+      constexpr std::array<material::Role, MATERIAL_MAPS - MATERIAL_MAP_MIDDLE_COLOUR> LAST = {material::Role::TERRAIN_MIDDLE_COLOUR, material::Role::TERRAIN_MIDDLE_NORMAL,
+                                                                                             material::Role::TERRAIN_NEAR_COLOUR, material::Role::TERRAIN_FAR_DIFFUSE};
+      const auto slot = map.Slot(role < MATERIAL_MAP_MIDDLE_COLOUR ? static_cast<material::Role>(role) : LAST[role - MATERIAL_MAP_MIDDLE_COLOUR]);
+      if (slot != material::NO_SLOT) context->PSSetShaderResources(slot, 1, views_[role].GetAddressOf());
+    }
+    for (UINT slot = 0; slot < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++slot) {
+      ComPtr<ID3D11SamplerState> bound;
+      context->PSGetSamplers(slot, 1, &bound);
+      if (!bound) continue;
+      D3D11_SAMPLER_DESC desc = {};
+      bound->GetDesc(&desc);
+      if (!D3D11_DECODE_IS_COMPARISON_FILTER(desc.Filter)) context->PSSetSamplers(slot, 1, samplers_[(slot + turn) % samplers_.size()].GetAddressOf());
+    }
+  }
+
+ private:
+  std::array<ComPtr<ID3D11ShaderResourceView>, MATERIAL_MAPS> views_;
+  std::array<ComPtr<ID3D11SamplerState>, 9> samplers_;
+};
+
+// A triangle of one writer: the words of its corners and its instance, placed so that the scene's eye is where the case has it.
+struct WriterCase {
+  Given given;
+  decode_bench::Shader shader;
+  decode_bench::Case made;
+  std::array<std::vector<uint32_t>, 14> constants;
+  std::array<decode_bench::Floats, 96> values = {};
+  std::vector<uint8_t> code;
+  Copy copy;
+  uint32_t turn = 0;
+  uint32_t form = 0;  // as the add-on sends it
+
+  bool no_alpha = false;  // before Make: the corners' colour (rt_material_inputs.hpp's layout RIGID, word 4) has alpha 0
+  std::vector<std::pair<size_t, float>> own_words;  // before Make: words of its instance in place of the case's
+  // False: a writer that this cell leaves out (`error`: why, where it should not be).
+  bool Make(decode_bench::Bench* bench, const std::filesystem::path& shaders, const material::WriterForm& writer, const decode_bench::Run& run, std::optional<float> slice, std::string* error) {
+    const auto family = material::FamilyOf(writer.hash);
+    if (!family || (writer.form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR || material::LayoutOf(*family) == material::Layout::NONE
+        || std::ranges::find(decode_bench::NO_MATERIAL, writer.hash) != decode_bench::NO_MATERIAL.end()) return false;
+    for (const char* model : {"4_0", "4_1", "5_0"}) {
+      std::ifstream file(shaders / std::format("0x{:08X}.ps_{}.cso", writer.hash, model), std::ios::binary);
+      if (code.empty() && file) code.assign(std::istreambuf_iterator<char>(file), {});
+    }
+    if (code.empty()) return false;  // one that the dump of the game's shaders lacks
+    if (!bench->Bind(writer.hash, writer.form, code, &shader, error)) return false;
+    shader.cut_before = std::ranges::find(decode_bench::CUT_BEFORE, writer.hash, &std::pair<uint32_t, uint32_t>::first) != decode_bench::CUT_BEFORE.end();
+    const auto reflection = twattila::dxbc::ReadReflection(code);
+    const material::Map map = material::ReadMap(*reflection, *family, writer.form);
+    form = map.form;
+    material::internal::maps.insert_or_assign(writer.hash, map);
+    turn = writer.hash % 9u;
+
+    std::mt19937 rng((static_cast<uint32_t>(&run - decode_bench::RUNS.data() + 1) * 7919u) ^ writer.hash);
+    made = decode_bench::MakeCase(shader.layout, run, &rng);
+    if (slice) made.instance[4] = std::bit_cast<uint32_t>(*slice);
+    for (const auto& [word, value] : own_words) made.instance[word] = std::bit_cast<uint32_t>(value);
+    for (auto& words : made.vertex) {
+      if (no_alpha) {
+        words[4] &= 0x00FFFFFFu;
+      }
+    }
+    decode_bench::Vector step = {};
+    for (size_t axis = 0; axis < 3; ++axis) {
+      step[axis] = Scene::EYE[axis] - made.camera[axis];
+      made.camera[axis] = Scene::EYE[axis];
+      for (auto& place : made.places) place[axis] += step[axis];
+    }
+    // The copy's rows: the case's placement, its origin at the first corner. They are its own rows too, as in the game.
+    const auto& p = made.placement;
+    const double whole = (p[0][0] * ((p[1][1] * p[2][2]) - (p[1][2] * p[2][1]))) - (p[0][1] * ((p[1][0] * p[2][2]) - (p[1][2] * p[2][0]))) + (p[0][2] * ((p[1][0] * p[2][1]) - (p[1][1] * p[2][0])));
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t i = 0; i < 3; ++i) made.own_rows[(row * 4) + i] = p[row][i];
+      made.own_rows[(row * 4) + 3] = static_cast<float>(made.places[0][row]);
+      for (size_t i = 0; i < 4; ++i) copy.rows[row][i] = static_cast<float>(made.own_rows[(row * 4) + i]);
+    }
+    for (size_t corner = 0; corner < 3; ++corner) {
+      decode_bench::Vector apart = {};
+      for (size_t axis = 0; axis < 3; ++axis) apart[axis] = made.places[corner][axis] - copy.rows[axis][3];
+      for (size_t i = 0; i < 3; ++i) {
+        const size_t a = (i + 1) % 3;
+        const size_t b = (i + 2) % 3;
+        // Row i of the inverse: the cofactors of the placement's column i.
+        double sum = 0;
+        for (size_t row = 0; row < 3; ++row) sum += ((p[(row + 1) % 3][a] * p[(row + 2) % 3][b]) - (p[(row + 1) % 3][b] * p[(row + 2) % 3][a])) * apart[row];
+        given.places[corner][i] = static_cast<float>(sum / whole);
+      }
+    }
+    for (size_t word = 0; word < made.instance.size(); ++word) copy.words[word / 4][word % 4] = made.instance[word];
+    constants = decode_bench::Bench::MakeConstants(shader, run, made, &rng);
+    // The game's writer hands the blade alone to its blend with the ground (tw_rt_material D9): the whole blade here too.
+    if (const auto alpha = shader.variables.find("g_alpha"); alpha != shader.variables.end()) {
+      constants[alpha->second.slot][alpha->second.offset / 4] = 0;
+      constants[alpha->second.slot][(alpha->second.offset / 4) + 1] = std::bit_cast<uint32_t>(1.f);
+    }
+    // The far trees' cut by the camera is step S4b's: whole here.
+    for (const std::string_view name : {"g_billboard_cull_distance_begin", "g_billboard_cull_distance_end"}) {
+      if (const auto found = shader.variables.find(name); found != shader.variables.end()) constants[found->second.slot][found->second.offset / 4] = std::bit_cast<uint32_t>(name.ends_with("begin") ? 1000.f : 1001.f);
+    }
+    given = {.hash = writer.hash, .layout = shader.layout, .corners = made.vertex, .places = given.places, .is_rock = (form & MATERIAL_KIND) == MATERIAL_KIND_ROCK};
+    const auto parameters = decode_bench::Bench::MakeParameters(shader, made, constants);
+    return decode_bench::Bench::MakeValues(shader, made, parameters, &values, error);
+  }
+
+  // The game's own answer, and its resources left bound for the scene's draw. Without `truth`: the resources alone.
+  void DrawGame(Scene* scene, decode_bench::Bench* bench, const SmoothMaps& maps, std::vector<decode_bench::Truth>* truth, std::vector<uint8_t>* left_out) {
+    std::string error;
+    decode_bench::Shader again;
+    if (!bench->Bind(given.hash, shader.form, code, &again, &error)) End(error);
+    maps.Bind(scene->context.Get(), shader.map, turn);
+    if (truth != nullptr) {
+      for (uint32_t i = 0; i < decode_bench::MOVED; ++i) bench->DrawTruth(i + 1, values, shader, constants, (i & 1) == 0 ? 1 : -1, i / 2);
+    }
+    bench->DrawTruth(0, values, shader, constants, 0, 0);
+    if (truth != nullptr) {
+      *truth = bench->ReadTruth(0, shader.skin);
+      std::array<std::vector<decode_bench::Truth>, decode_bench::MOVED> moved;
+      for (size_t i = 0; i < moved.size(); ++i) moved[i] = bench->ReadTruth(i + 1, shader.skin);
+      *left_out = decode_bench::LeftOut(shader, *truth, moved);
+    }
+    scene->context->OMSetRenderTargets(0, nullptr, nullptr);
+    scene->context->PSSetShader(nullptr, nullptr, 0);
+  }
+
+  static constexpr uint32_t RAYS_BY = 15;  // squared
+  static size_t TexelOf(uint32_t ray) { return (((ray / RAYS_BY) * 4 + 2) * truth::SIDE) + ((ray % RAYS_BY) * 4) + 2; }
+  // Onto the middles of the truth's texels, from the case's camera's side.
+  [[nodiscard]] std::vector<helper::HitReadRay> Rays() const {
+    std::vector<helper::HitReadRay> rays(size_t{RAYS_BY} * RAYS_BY);
+    for (uint32_t ray = 0; ray < rays.size(); ++ray) {
+      const double u = (static_cast<double>(TexelOf(ray) % truth::SIDE) + 0.5) / 128;
+      const double v = (static_cast<double>(TexelOf(ray) / truth::SIDE) + 0.5) / 128;
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const double place = ((1 - u - v) * made.places[0][axis]) + (u * made.places[1][axis]) + (v * made.places[2][axis]);
+        rays[ray].origin[axis] = static_cast<float>(place + (0.5 * made.facing[axis]));
+        rays[ray].direction[axis] = static_cast<float>(-made.facing[axis]);
+      }
+      rays[ray].reach = 1.f;
+    }
+    return rays;
+  }
+};
+
+// The scene's next frame with the case's triangle alone (or `draws` of it), its textures on the card.
+std::vector<helper::HitReadDecoded> TraceCase(Scene* scene, WriterCase* writer, Mesh* mesh, decode_bench::Bench* bench, const SmoothMaps& maps, std::span<const helper::HitReadRay> rays, bool wait,
+                                              std::vector<Draw> draws = {}) {
+  if (draws.empty()) {
+    draws.push_back({.mesh = mesh, .copies = {writer->copy}});
+  }
+  for (uint32_t tries = 0; tries < 400; ++tries) {
+    if (tries != 0) writer->DrawGame(scene, bench, maps, nullptr, nullptr);
+    scene->Ask(rays, 0u, true);
+    if (!scene->Trace(draws, 8)) End(std::format("0x{:08X} was not traced: {}", writer->given.hash, bridge_api::bridge.status));
+    const auto answers = scene->Decoded(rays.size());
+    ++scene->frame;
+    if (!wait || std::ranges::none_of(answers, [](const auto& answer) { return (answer.state & helper::HIT_READ_MISSING) != 0; })) return answers;
+    Sleep(5);
+  }
+  End(std::format("0x{:08X}: its textures never came", writer->given.hash));
+}
+
+// Whether each of the writers' surfaces reads at a path's hit as the game's own pixel shader draws it: tw_rt_material's bars (D1, D2), with
+// the words, textures, address modes and constants that came through the add-on, the bridge and the helper.
+int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 64, 1);
+  scene->grass_whole = true;
+  scene->surfaces.grass_fade = -1.f;
+  scene->kept_frames = 1;
+  std::array<uint32_t, material::LAYOUT_COUNT> layouts = {};
+  uint32_t failed = 0;
+  uint32_t asked = 0;
+  uint32_t last_scene = 0;  // hits that found a surface though asked as of last frame's scene
+  uint32_t key = 20000;
+  for (const auto& writer : material::WRITER_FORMS) {
+    if ((writer.form & MATERIAL_KIND) == MATERIAL_KIND_ROCK) continue;  // cell rock
+    decode_bench::Differences all;
+    uint32_t strange = 0;
+    bool made = true;
+    // Dry; rain and half faded, snow, or snow with rain where the instance takes none.
+    for (const size_t run : {size_t{0}, std::array<size_t, 3>{1, 2, 9}[asked % 3]}) {
+      WriterCase one;
+      std::string error;
+      made = one.Make(&bench, shaders, writer, decode_bench::RUNS[run], {}, &error);
+      if (!made) {
+        if (!error.empty()) {
+          ++failed;
+          std::printf("  0x%08X not drawn: %s\n", writer.hash, error.c_str());
+        }
+        break;
+      }
+      ++layouts[static_cast<size_t>(one.shader.layout)];
+      std::vector<decode_bench::Truth> truth;
+      std::vector<uint8_t> left_out;
+      one.DrawGame(scene, &bench, maps, &truth, &left_out);
+      Mesh mesh = {.key = ++key, .given = &one.given};
+      auto rays = one.Rays();
+      const auto first = static_cast<uint32_t>(rays.size());
+      rays.push_back(rays[first / 2]);
+      rays.back().ring = 1;
+      const auto answers = TraceCase(scene, &one, &mesh, &bench, maps, rays, true);
+      last_scene += (answers.back().state & helper::HIT_READ_THERE) != 0 ? 1u : 0u;
+      std::vector<decode_bench::Truth> there;
+      std::vector<uint8_t> out;
+      std::vector<decode_bench::Result> results;
+      for (uint32_t ray = 0; ray < first; ++ray) {
+        const auto& answer = answers[ray];
+        const auto toward = [&](const std::array<float, 3>& normal) { return -((normal[0] * rays[ray].direction[0]) + (normal[1] * rays[ray].direction[1]) + (normal[2] * rays[ray].direction[2])); };
+        if ((answer.state & helper::HIT_READ_THERE) == 0 || answer.form != one.form || !(toward(answer.face) > 0.9999f) || !(toward(answer.shading) > 0.f)) ++strange;
+        there.push_back(truth[WriterCase::TexelOf(ray)]);
+        out.push_back(left_out[WriterCase::TexelOf(ray)]);
+        results.push_back(std::bit_cast<decode_bench::Result>(answer.result));
+      }
+      all.Add(decode_bench::Compare(one.shader, there, out, results));
+    }
+    if (!made) continue;
+    ++asked;
+    const bool loose = static_cast<double>(all.left_out) > decode_bench::LEFT_OUT * static_cast<double>(all.left_out + all.texels + all.cut);
+    if (strange + all.wrong + all.cut_wrong == 0 && !loose) continue;
+    if (++failed <= 30) {
+      std::printf("  0x%08X form %08X: %u strange, %zu of %zu wrong, %zu cuts, %zu left out; off %.3f %.3f %.3f %.3f %.3f %.1f\n", writer.hash, writer.form, strange, all.wrong, all.texels, all.cut_wrong,
+                  all.left_out, all.worst[0], all.worst[1], all.worst[2], all.worst[3], all.worst[4], all.worst[5]);
+    }
+  }
+  const auto met = std::ranges::count_if(layouts, [](uint32_t count) { return count != 0; });
+  std::printf("  %u writers over %td layouts, %u failed; %u hits of last frame's scene with a surface\n", asked, met, failed, last_scene);
+  const bool passed = failed == 0 && last_scene == 0 && asked > 300 && met == static_cast<ptrdiff_t>(material::LAYOUT_COUNT) - 1;
+  std::printf("decoded: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+
+// A still view of one opaque wall with a decal of an array's slice 2, for 40 s: the read mips stay on the card, the colour map's by its own
+// count, the normal map's by its relation to that, the slices' by theirs.
+int CountedCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr ULONGLONG STILL_MS = 40000;
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 512, 10);
+  WriterCase wall;
+  bool found = false;
+  for (const auto& writer : material::WRITER_FORMS) {
+    if ((writer.form & MATERIAL_KIND) != MATERIAL_KIND_RIGID || (writer.form & MATERIAL_DECAL_ARRAY) == 0 || (writer.form & MATERIAL_CUTS) != 0) continue;
+    std::string error;
+    WriterCase one;
+    if (!one.Make(&bench, shaders, writer, decode_bench::RUNS[0], 2.f, &error)) continue;
+    const auto has = [&](uint32_t map) { return one.shader.map.Slot(static_cast<material::Role>(map)) != material::NO_SLOT; };
+    if (!has(MATERIAL_MAP_DIFFUSE) || !has(MATERIAL_MAP_NORMAL) || !has(MATERIAL_MAP_DECAL_DIFFUSES) || !has(MATERIAL_MAP_DECAL_NORMALS)) continue;
+    wall = std::move(one);
+    found = true;
+    break;
+  }
+  if (!found) End("no opaque rigid writer with a decal array");
+  wall.DrawGame(scene, &bench, maps, nullptr, nullptr);
+  Mesh mesh = {.key = 20000, .given = &wall.given};
+  const auto rays = wall.Rays();
+  std::array<uint32_t, 4> now = {};
+  std::array<uint32_t, 4> first = {};
+  bool whole = false;
+  ULONGLONG until = GetTickCount64() + STILL_MS;
+  for (uint32_t frame = 0; GetTickCount64() < until; ++frame) {
+    if (frame != 0) wall.DrawGame(scene, &bench, maps, nullptr, nullptr);
+    if (frame % 64 == 0) {
+      for (const uint32_t held : mesh.held.materials) {
+        if (!scene->surfaces.KeepAll(held)) End("a held texture is gone");
+      }
+    }
+    now = TraceCase(scene, &wall, &mesh, &bench, maps, rays, frame == 0)[rays.size() / 2].finest;
+    if (!whole && std::ranges::all_of(now, [](uint32_t mip) { return mip == 0; })) {
+      whole = true;
+      first = now;
+      until = GetTickCount64() + STILL_MS;
+    }
+    Sleep(15);
+  }
+  std::printf("  0x%08X: the finest mips of colour, normal, decal colour and decal normal after %llu s: %u %u %u %u (all there once: %s)\n", wall.given.hash, STILL_MS / 1000, now[0], now[1], now[2], now[3],
+              whole ? "yes" : "no");
+  const bool passed = whole && now == first;
+  std::printf("counted: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+// The ground's hits against the same join (rt_terrain_join.hlsli, whose formulas test\tw_terrain_bake holds against the game's own) run by D3D11
+// over the add-on's own sums, constants and textures at the same places: what came through the bridge and the helper reads the same.
+class Ground {
+ public:
+  static constexpr uint32_t SIDE = 64;  // a level's
+  static constexpr uint32_t SLICES = 3;
+  static constexpr uint32_t RAYS_BY = 5;       // a tile, each way
+  static constexpr uint32_t SEA_TILE = 4;      // of the tiles that TraceCase draws
+  static constexpr uint32_t TILES_SHOWN = 6;   // the first two over level 0 and 1, the last over level 2
+  static constexpr uint32_t STEEP_TILE = 6;    // Cones' alone
+  static constexpr uint32_t NO_GROUND = 2;     // Rays' last: the soldier's square, the leaf's
+  bridge_api::GroundRequest request;
+  bool sea_was_drawn = true;
+
+  void Make(Scene* scene) {
+    device_ = scene->device;
+    context_ = scene->context;
+    MakeSums(1);
+    MakeMaps(false);
+    const std::string path = (std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl").string();
+    const D3D_SHADER_MACRO macros[] = {{"HITS", "1"}, {}};
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    if (const HRESULT result = D3DCompileFromFile(std::filesystem::path(path).c_str(), macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
+      End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "the join's probe does not compile", result);
+    }
+    Check(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &probe_), "the join's probe");
+    for (const bool wraps : {true, false}) {
+      const auto mode = wraps ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
+      const D3D11_SAMPLER_DESC sampler = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = mode, .AddressV = mode, .AddressW = mode, .MaxLOD = D3D11_FLOAT32_MAX};
+      Check(device_->CreateSamplerState(&sampler, &samplers_[wraps ? 0 : 1]), "a sampler");
+    }
+  }
+
+  // The maps: whole colours from texel to texel; the arrays' slices differ; the whole map's blend names layers 0 to 3. `by_mip`: 256 texels a side,
+  // nearly one brightness a mip, a step of STEP from one to the next.
+  void MakeMaps(bool by_mip) {
+    constexpr uint32_t STEP = 45;
+    for (uint32_t map = 0; map < maps_.size(); ++map) {
+      const bool is_array = map == 9 || map == 10;
+      const bool is_blend = map + 1 == maps_.size();
+      const uint32_t texels = (by_mip ? 256u : 16u);
+      const uint32_t mips = (by_mip ? 9u : 5u);
+      const uint32_t layers = is_array ? 16u : 1u;
+      const uint32_t bytes = is_blend ? 1u : 4u;
+      std::vector<std::vector<uint8_t>> levels;
+      std::vector<D3D11_SUBRESOURCE_DATA> data;
+      for (uint32_t layer = 0; layer < layers; ++layer) {
+        for (uint32_t mip = 0; mip < mips; ++mip) {
+          const uint32_t side = texels >> mip;
+          auto& level = levels.emplace_back(size_t{side} * side * bytes);
+          for (uint32_t at = 0; at < level.size(); ++at) {
+            const uint32_t noise = Noise((map * 1000003u) + (layer * 10007u) + (mip * 1009u) + at);
+            const uint32_t colour = (by_mip ? 30u + (STEP * std::min(mip, 4u)) + (noise % 24u) : 40u + (noise % 176u));
+            level[at] = static_cast<uint8_t>(is_blend ? noise % 4u : colour);
+          }
+          data.push_back({.pSysMem = level.data(), .SysMemPitch = side * bytes});
+        }
+      }
+      const D3D11_TEXTURE2D_DESC desc = {.Width = texels, .Height = texels, .MipLevels = mips, .ArraySize = layers, .Format = is_blend ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
+                                         .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      ComPtr<ID3D11Texture2D> texture;
+      Check(device_->CreateTexture2D(&desc, data.data(), &texture), "a ground map");
+      const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {.MipLevels = mips, .ArraySize = layers}};
+      Check(device_->CreateShaderResourceView(texture.Get(), is_array ? &view : nullptr, maps_[map].ReleaseAndGetAddressOf()), "a ground map's view");
+    }
+  }
+
+  // New sums, as after a change of the levels' number.
+  void MakeSums(uint32_t generation) {
+    request.generation = generation;
+    request.size = SIDE;
+    request.levels = {{{1006.f, 1.f, 4.f, 1.f}, {1006.f, 1.f, 8.f, 1.f}, {1006.f, 1.f, 16.f, 1.f}}};
+    for (uint32_t sum = 0; sum < sums_.size(); ++sum) {
+      std::vector<std::vector<uint16_t>> levels;
+      std::vector<D3D11_SUBRESOURCE_DATA> data;
+      for (uint32_t slice = 0; slice < SLICES; ++slice) {
+        auto& level = levels.emplace_back(size_t{SIDE} * SIDE * 4);
+        for (uint32_t at = 0; at < level.size(); ++at) {
+          const uint32_t channel = at % 4;
+          // Blocks of 8 texels alike, so that the values stay far from the steps between them; every seventh block has nothing.
+          const uint32_t block = ((at / 4 % SIDE) / 8) + ((at / 4 / SIDE / 8) * 8);
+          const float noise = static_cast<float>(Noise((generation * 7919u) + (sum * 104729u) + (slice * 1299709u) + (block * 31u) + channel) % 1000u) * 0.001f;
+          float value = 0.2f + (0.6f * noise);
+          if (sum == 1 && channel != 1) {
+            value = noise - 0.5f;
+          }
+          if (channel == 3) {
+            value = 1.f + noise;
+          }
+          level[at] = DirectX::PackedVector::XMConvertFloatToHalf(block % 7 == 3 ? 0.f : value);
+        }
+        data.push_back({.pSysMem = level.data(), .SysMemPitch = SIDE * 8});
+      }
+      const D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = SLICES, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1},
+                                         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+                                         .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED};
+      Check(device_->CreateTexture2D(&desc, data.data(), sums_[sum].ReleaseAndGetAddressOf()), "a sum");
+      Check(device_->CreateShaderResourceView(sums_[sum].Get(), nullptr, sum_views_[sum].ReleaseAndGetAddressOf()), "a sum's view");
+      request.sums[sum] = sums_[sum].Get();
+    }
+  }
+
+  // The game's constants for one state of the weather.
+  void SetConstants(bool rains, bool snows) {
+    std::array<std::vector<std::array<float, 4>>, 7> values;
+    for (size_t index = 0; index < values.size(); ++index) values[index].resize(GROUND_BUFFER[index]);
+    values[0][0] = {1006.f, 12.f, -20.f, 0.f};
+    values[0][13] = {0.f, 0.f, 0.f, 0.f};
+    values[0][14] = {0.f, 0.f, -0.5f, 0.f};
+    values[0][15] = {0.f, 0.f, 0.866f, 0.f};
+    values[1][0] = {0.3f, 0.2f, 0.f, 0.f};
+    values[1][1] = {snows ? 0.8f : 0.f, std::bit_cast<float>(rains ? 1u : 0u), 0.f, 0.f};
+    values[1][2] = {0.f, 0.f, 0.3f, 0.2f};
+    values[1][3] = {0.4f, 0.f, 0.f, 0.f};
+    values[2][3] = {2400.f, 2000.f, 1900.f, 1700.f};
+    values[2][4] = {0.f, 2.f, 1.f, 1.f};
+    values[3][0] = {30.f, 3.1f, 0.f, 0.6f};
+    values[3][1] = {60.f, 1.7f, 0.5f, 0.f};
+    values[3][2] = {0.5f, 0.3f, 0.f, 0.f};
+    values[3][4] = {0.8f, 0.6f, 0.f, 0.f};
+    values[3][5] = {0.f, 10.f, 60.f, 0.f};
+    values[3][7] = {0.5f, 0.f, 200.f, 0.f};
+    for (size_t at = 1; at < 404; ++at) values[4][at][0] = 2.3f + (0.7f * static_cast<float>(at % 5));
+    // g_sea_texture_index: no join reads it, the game's buffer there may hold anything.
+    values[4][404] = {0.f, 0.f, 0.f, 0.f};
+    for (size_t at = 0; at < values[5].size(); ++at) values[5][at][0] = static_cast<float>(at % 3);
+    for (size_t at = 0; at < values[6].size(); ++at) values[6][at][0] = static_cast<float>((at * 5) % 13);
+    for (size_t index = 0; index < values.size(); ++index) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values[index].size() * 16), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values[index].data()};
+      Check(device_->CreateBuffer(&desc, &data, constants_[index].ReleaseAndGetAddressOf()), "the ground's constants");
+      if (index != 4) continue;
+      values[4][404] = {2.f, 1.f, 0.f, 0.f};
+      Check(device_->CreateBuffer(&desc, &data, sea_constants_.ReleaseAndGetAddressOf()), "the sea bed's constants");
+    }
+  }
+
+  // As addon.cpp TakeGround, for the frame that is sent next.
+  void Give(Scene* scene) const {
+    bridge_api::GroundRequest given = request;
+    const uint32_t held = std::atomic_ref(bridge_api::bridge.shared->rt_ground_held).load(std::memory_order_acquire);
+    given.send_sums = given.size != 0 && held != given.generation;
+    std::array<ID3D11Buffer*, 7> constants;
+    std::array<ID3D11ShaderResourceView*, 13> maps;
+    std::ranges::transform(constants_, constants.begin(), [](const auto& buffer) { return buffer.Get(); });
+    std::ranges::transform(maps_, maps.begin(), [](const auto& view) { return view.Get(); });
+    scene->surfaces.TakeGround(scene->context.Get(), given, constants, sea_was_drawn ? sea_constants_.Get() : nullptr, maps);
+  }
+
+  // A place a ray meets and the width of its cone on the ground in metres, negative on the sea's bed.
+  using Place = std::array<float, 4>;
+  static Place PlaceOf(const helper::HitReadRay& ray, float distance, float footprint) {
+    return {ray.origin[0] + (distance * ray.direction[0]), ray.origin[1] + (distance * ray.direction[1]), ray.origin[2] + (distance * ray.direction[2]), footprint};
+  }
+  struct Cast {
+    std::vector<helper::HitReadRay> rays;
+    std::vector<Place> places;  // of the rays that meet ground, the first ones
+  };
+
+  // Straight down onto the tiles, then onto NO_GROUND squares that are none.
+  [[nodiscard]] static Cast Rays() {
+    Cast cast;
+    for (uint32_t ray = 0; ray < (TILES_SHOWN * RAYS_BY * RAYS_BY) + NO_GROUND; ++ray) {
+      const uint32_t tile = ray / (RAYS_BY * RAYS_BY);
+      const uint32_t beside = ray - std::min(ray, TILES_SHOWN * RAYS_BY * RAYS_BY);
+      const float x = (tile == TILES_SHOWN ? 900.f + (4.f * static_cast<float>(beside)) : 1000.f + (3.f * static_cast<float>(tile))) + 0.23f + (0.37f * static_cast<float>(ray % RAYS_BY));
+      cast.rays.push_back({.origin = {x, 1.f, 0.21f + (0.39f * static_cast<float>(ray / RAYS_BY % RAYS_BY))}, .reach = 2.f, .direction = {0.f, -1.f, 0.f}});
+      if (tile != TILES_SHOWN) {
+        cast.places.push_back(PlaceOf(cast.rays.back(), 1.f, tile == SEA_TILE ? -1e-5f : 1e-5f));
+      }
+    }
+    return cast;
+  }
+
+  // Cones of `angle` a metre long onto flat ground, the steep tile and the sea's bed, straight down and slanted. Their width over the world's x and
+  // z [RTXPT TexLODHelpers.hlsli:131-165]: the cone's, by the textures' level bias of the scene's request (an output of twice the render size: -2),
+  // by the root of the triangle's share of the flat ground over its share across the ray.
+  [[nodiscard]] static Cast Cones(float angle) {
+    constexpr float LEVEL_BIAS = -2.f;
+    constexpr uint32_t BY = 3;
+    Cast cast;
+    for (const uint32_t tile : {0u, STEEP_TILE, SEA_TILE}) {
+      const float steep = (tile == STEEP_TILE ? Scene::STEEP : 0.f);
+      const float up = 1.f / std::sqrt(1.f + (steep * steep));  // its normal: -steep * up, up, 0
+      for (const auto& direction : {std::array{0.f, -1.f, 0.f}, std::array{0.6f, -0.8f, 0.f}}) {
+        for (uint32_t at = 0; at < BY * BY; ++at) {
+          const float along = 0.31f + (0.57f * static_cast<float>(at % BY));
+          const std::array<float, 3> place = {1000.f + (3.f * static_cast<float>(tile)) + along, steep * along, 0.27f + (0.61f * static_cast<float>(at / BY))};
+          cast.rays.push_back({.origin = {place[0] - direction[0], place[1] - direction[1], place[2] - direction[2]}, .reach = 2.f, .direction = direction,
+                               .ring = std::bit_cast<uint32_t>(angle)});
+          const float across = std::abs((-steep * up * direction[0]) + (up * direction[1]));
+          const float footprint = angle * std::exp2(LEVEL_BIAS) * std::sqrt(up / across);
+          cast.places.push_back({place[0], place[1], place[2], tile == SEA_TILE ? -footprint : footprint});
+        }
+      }
+    }
+    return cast;
+  }
+
+  // A rock's own targets at the rays, and rt_terrain_bake.hpp's word of its blend state.
+  struct Rock {
+    std::array<std::vector<decode_bench::Floats>, 3> targets;
+    uint32_t blends = 0;
+  };
+
+  using Answer = std::array<float, 12>;  // colour and gloss; normal and reflectance; the third target
+  static Answer AnswerOf(const helper::HitReadDecoded& decoded) {
+    // bench.hpp Result: colour, alpha, normal, gloss, specular, reflectance.
+    const auto& got = decoded.result;
+    return {got[0], got[1], got[2], got[7], got[4], got[5], got[6], got[11], got[8], got[9], got[10], 0.f};
+  }
+  // The largest difference of a value, and the degrees between the normals.
+  static std::array<float, 2> Apart(const Answer& a, const Answer& b) {
+    float value = 0.f;
+    for (const size_t at : {0, 1, 2, 3, 7, 8, 9, 10}) {
+      const float difference = std::abs(a[at] - b[at]);
+      value = std::max(value, std::isfinite(difference) ? difference : 1.f);
+    }
+    const float cosine = (a[4] * b[4]) + (a[5] * b[5]) + (a[6] * b[6]);
+    return {value, std::isfinite(cosine) ? std::acos(std::clamp(cosine, -1.f, 1.f)) * 57.29578f : 180.f};
+  }
+
+  // The game's own pixel shader of the sea's bed.
+  void OpenSea(const std::filesystem::path& shaders) {
+    std::ifstream file(shaders / "0x11866356.ps_4_1.cso", std::ios::binary);
+    const std::vector<char> code(std::istreambuf_iterator<char>(file), {});
+    if (code.empty()) End("the game's shader 0x11866356 is not there");
+    Check(device_->CreatePixelShader(code.data(), code.size(), nullptr, &sea_shader_), "the sea bed's pixel shader");
+    // Two by two pixels a place: the first lies on it, its neighbours a footprint further along x and z, so the game's own derivatives ask for the
+    // level of that width.
+    constexpr char CORNERS_OF_PLACES[] =
+        "StructuredBuffer<float4> places : register(t0);"
+        "void main(uint corner : SV_VertexID, uint place : SV_InstanceID, out float4 position : SV_Position, out float4 world : TEXCOORD0, out float fog : TEXCOORD1) {"
+        "  uint count, stride; places.GetDimensions(count, stride);"
+        "  float2 side = float2(corner & 1u, corner >> 1u);"
+        "  position = float4((2.f * (float(place) + side.x) / float(count)) - 1.f, 1.f - (2.f * side.y), 0.5f, 1.f);"
+        "  float2 off = abs(places[place].w) * ((2.f * side) - 0.5f);"
+        "  world = float4(places[place].xyz + float3(off.x, 0.f, off.y), 1.f); fog = 0.f; }";
+    const ComPtr<ID3DBlob> corners = Scene::Compile(CORNERS_OF_PLACES, "vs_5_0");
+    Check(device_->CreateVertexShader(corners->GetBufferPointer(), corners->GetBufferSize(), nullptr, &sea_corners_), "the places' vertex shader");
+    constexpr D3D11_RASTERIZER_DESC BOTH_SIDES = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+    Check(device_->CreateRasterizerState(&BOTH_SIDES, &both_sides_), "a rasterizer state");
+  }
+
+  // What the game's own shader draws at each place as the sea's bed, out of its G-buffer: the root of the colour, the normal from 0 to 1.
+  [[nodiscard]] std::vector<Answer> GameSea(std::span<const Place> places) const {
+    const auto count = static_cast<UINT>(places.size());
+    const D3D11_BUFFER_DESC places_desc = {.ByteWidth = count * 16, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
+                                           .StructureByteStride = 16};
+    const D3D11_SUBRESOURCE_DATA places_data = {.pSysMem = places.data()};
+    ComPtr<ID3D11Buffer> places_buffer;
+    ComPtr<ID3D11ShaderResourceView> places_view;
+    Check(device_->CreateBuffer(&places_desc, &places_data, &places_buffer), "the bed's places");
+    Check(device_->CreateShaderResourceView(places_buffer.Get(), nullptr, &places_view), "the bed's places");
+    constexpr std::array<float, 20> NO_SHROUD = {};
+    constexpr D3D11_BUFFER_DESC SHROUD_DESC = {.ByteWidth = sizeof(NO_SHROUD), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA shroud_data = {.pSysMem = NO_SHROUD.data()};
+    ComPtr<ID3D11Buffer> shroud;
+    Check(device_->CreateBuffer(&SHROUD_DESC, &shroud_data, &shroud), "the shroud's constants");
+    std::array<ComPtr<ID3D11Texture2D>, 3> textures;
+    std::array<ComPtr<ID3D11RenderTargetView>, 3> targets;
+    D3D11_TEXTURE2D_DESC desc = {.Width = count * 2, .Height = 2, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
+                                 .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    for (size_t target = 0; target < targets.size(); ++target) {
+      Check(device_->CreateTexture2D(&desc, nullptr, &textures[target]), "the bed's target");
+      Check(device_->CreateRenderTargetView(textures[target].Get(), nullptr, &targets[target]), "the bed's target");
+    }
+    context_->ClearState();
+    const std::array<ID3D11RenderTargetView*, 3> bound = {targets[0].Get(), targets[1].Get(), targets[2].Get()};
+    context_->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), nullptr);
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(desc.Width), .Height = static_cast<float>(desc.Height), .MaxDepth = 1.f};
+    context_->RSSetViewports(1, &viewport);
+    context_->RSSetState(both_sides_.Get());
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    context_->VSSetShader(sea_corners_.Get(), nullptr, 0);
+    context_->VSSetShaderResources(0, 1, places_view.GetAddressOf());
+    context_->PSSetShader(sea_shader_.Get(), nullptr, 0);
+    const std::array<ID3D11Buffer*, 3> buffers = {constants_[0].Get(), shroud.Get(), sea_constants_.Get()};
+    context_->PSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    context_->PSSetShaderResources(1, 1, maps_[9].GetAddressOf());
+    context_->PSSetSamplers(1, 1, samplers_[0].GetAddressOf());
+    context_->DrawInstanced(4, count, 0, 0);
+    context_->ClearState();
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    std::array<std::vector<std::array<float, 4>>, 3> rows;
+    for (size_t target = 0; target < targets.size(); ++target) {
+      ComPtr<ID3D11Texture2D> staging;
+      Check(device_->CreateTexture2D(&desc, nullptr, &staging), "the bed's answers");
+      context_->CopyResource(staging.Get(), textures[target].Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      Check(context_->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "the bed's answers");
+      const auto* const texels = static_cast<const std::array<float, 4>*>(mapped.pData);
+      rows[target].assign(texels, texels + desc.Width);
+      context_->Unmap(staging.Get(), 0);
+    }
+    std::vector<Answer> answers;
+    for (size_t place = 0; place < places.size(); ++place) {
+      const auto& normal = rows[0][place * 2];
+      const auto& colour = rows[1][place * 2];
+      const auto& third = rows[2][place * 2];
+      answers.push_back({colour[0] * colour[0], colour[1] * colour[1], colour[2] * colour[2], normal[3], (normal[0] * 2.f) - 1.f, (normal[1] * 2.f) - 1.f, (normal[2] * 2.f) - 1.f, colour[3],
+                         third[0], third[1], third[2], 0.f});
+    }
+    return answers;
+  }
+
+  // The reviewed join's answer at each place.
+  [[nodiscard]] std::vector<Answer> Truth(std::span<const Place> places, bool has_levels, const Rock* rock = nullptr) const {
+    struct Probe {
+      std::array<std::array<float, 4>, 8> levels = {};
+      std::array<std::array<float, 4>, 8> ranges = {};
+      std::array<uint32_t, 2> size = {};
+      float sum_size = 0.f;
+      uint32_t join = 0;
+      uint32_t rock_blends = 0;
+      uint32_t global_blends = 0;
+      uint32_t flags = 0;
+      float spread = 0.f;
+    } probe = {.join = request.join - 1, .global_blends = request.blends};
+    if (has_levels) {
+      probe.levels = request.levels;
+    }
+    if (rock != nullptr) {
+      probe.rock_blends = rock->blends;
+      probe.flags = 4;  // join_probe's FLAG_ROCK
+    }
+    const auto make = [&](const void* data, size_t bytes, UINT bind, UINT stride, D3D11_USAGE usage) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(bytes), .Usage = usage, .BindFlags = bind, .CPUAccessFlags = usage == D3D11_USAGE_STAGING ? UINT{D3D11_CPU_ACCESS_READ} : 0u,
+                                      .MiscFlags = stride != 0 ? UINT{D3D11_RESOURCE_MISC_BUFFER_STRUCTURED} : 0u, .StructureByteStride = stride};
+      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+      ComPtr<ID3D11Buffer> buffer;
+      Check(device_->CreateBuffer(&desc, data != nullptr ? &initial : nullptr, &buffer), "a buffer of the probe's");
+      return buffer;
+    };
+    std::vector<Answer> answers(places.size());
+    const size_t bytes = answers.size() * sizeof(answers[0]);
+    const auto probe_buffer = make(&probe, sizeof(probe), D3D11_BIND_CONSTANT_BUFFER, 0, D3D11_USAGE_DEFAULT);
+    const auto places_buffer = make(places.data(), places.size() * 16, D3D11_BIND_SHADER_RESOURCE, 16, D3D11_USAGE_DEFAULT);
+    const auto written = make(nullptr, bytes, D3D11_BIND_UNORDERED_ACCESS, 16, D3D11_USAGE_DEFAULT);
+    const auto read = make(nullptr, bytes, 0, 0, D3D11_USAGE_STAGING);
+    ComPtr<ID3D11ShaderResourceView> places_view;
+    ComPtr<ID3D11UnorderedAccessView> written_view;
+    Check(device_->CreateShaderResourceView(places_buffer.Get(), nullptr, &places_view), "the places");
+    Check(device_->CreateUnorderedAccessView(written.Get(), nullptr, &written_view), "the probe's answers");
+    std::array<ID3D11Buffer*, 8> buffers;
+    std::ranges::transform(constants_, buffers.begin(), [](const auto& buffer) { return buffer.Get(); });
+    buffers[4] = sea_constants_.Get();  // the join's own but for the sea's number
+    buffers[7] = probe_buffer.Get();
+    // join_probe's t0 to t2 the sums, t3 to t11 the maps up to the snow's, then both arrays, the low normals and the whole map's blend.
+    std::array<ID3D11ShaderResourceView*, 16> views;
+    std::ranges::transform(sum_views_, views.begin(), [](const auto& view) { return view.Get(); });
+    std::ranges::transform(maps_, views.begin() + 3, [](const auto& view) { return view.Get(); });
+    context_->CSSetShader(probe_.Get(), nullptr, 0);
+    context_->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    context_->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    context_->CSSetShaderResources(32, 1, places_view.GetAddressOf());
+    for (UINT target = 0; rock != nullptr && target < 3; ++target) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = static_cast<UINT>(places.size()), .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
+                                         .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = rock->targets[target].data(), .SysMemPitch = desc.Width * 16};
+      ComPtr<ID3D11Texture2D> texture;
+      ComPtr<ID3D11ShaderResourceView> view;
+      Check(device_->CreateTexture2D(&desc, &data, &texture), "a rock's target");
+      Check(device_->CreateShaderResourceView(texture.Get(), nullptr, &view), "a rock's target");
+      context_->CSSetShaderResources(29 + target, 1, view.GetAddressOf());
+    }
+    const std::array<ID3D11SamplerState*, 2> samplers = {samplers_[0].Get(), samplers_[1].Get()};
+    context_->CSSetSamplers(0, 2, samplers.data());
+    context_->CSSetUnorderedAccessViews(3, 1, written_view.GetAddressOf(), nullptr);
+    context_->Dispatch(static_cast<UINT>(places.size() + 63) / 64, 1, 1);
+    context_->ClearState();
+    context_->CopyResource(read.Get(), written.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Check(context_->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped), "the probe's answers");
+    std::memcpy(answers.data(), mapped.pData, bytes);
+    context_->Unmap(read.Get(), 0);
+    return answers;
+  }
+
+ private:
+  static constexpr std::array<uint32_t, 7> GROUND_BUFFER = material::GROUND_BUFFER_REGISTERS;
+  ComPtr<ID3D11Device> device_;
+  ComPtr<ID3D11DeviceContext> context_;
+  std::array<ComPtr<ID3D11Texture2D>, 3> sums_;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> sum_views_;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 13> maps_;
+  std::array<ComPtr<ID3D11Buffer>, 7> constants_;
+  ComPtr<ID3D11Buffer> sea_constants_;  // the array's, as the sea bed's own draw has them
+  ComPtr<ID3D11PixelShader> sea_shader_;
+  ComPtr<ID3D11VertexShader> sea_corners_;
+  ComPtr<ID3D11RasterizerState> both_sides_;
+  std::array<ComPtr<ID3D11SamplerState>, 2> samplers_;  // wrapping, clamping
+  ComPtr<ID3D11ComputeShader> probe_;
+};
+
+// Bars, written before the first run: every value within one 8-bit code (1/255), the normal within half a degree, at every ray; against the game's
+// own shader of the sea's bed 2/255 and a degree (its colour is a root).
+int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr float VALUE_BAR = 1.f / 255.f;
+  constexpr float NORMAL_BAR = 0.5f;
+  constexpr float GAME_VALUE_BAR = 2.f / 255.f;
+  constexpr float GAME_NORMAL_BAR = 1.f;
+  constexpr uint32_t WAIT_FRAMES = 400;
+  constexpr uint32_t MIP_WAIT_FRAMES = 2000;  // every mip of 43 textures comes in steps
+  constexpr uint32_t SENT_AGAIN_FRAMES = bridge_api::GROUND_RESEND_FRAMES + 8;
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 512, 10);
+  // Any placed draw: the helper makes the materials' room with the first one.
+  WriterCase wall;
+  bool found = false;
+  for (const auto& writer : material::WRITER_FORMS) {
+    std::string error;
+    if ((writer.form & MATERIAL_KIND) == MATERIAL_KIND_RIGID && wall.Make(&bench, shaders, writer, decode_bench::RUNS[0], 2.f, &error)) {
+      found = true;
+      break;
+    }
+    wall = {};
+  }
+  if (!found) End("no rigid writer");
+  Mesh mesh = {.key = 20000, .given = &wall.given};
+  Ground ground;
+  ground.Make(scene);
+  ground.OpenSea(shaders);
+  scene->before_request = [&] { ground.Give(scene); };
+  Ground::Cast cast = Ground::Rays();
+  const auto trace = [&] {
+    wall.DrawGame(scene, &bench, maps, nullptr, nullptr);
+    return TraceCase(scene, &wall, &mesh, &bench, maps, cast.rays, false);
+  };
+  const auto is_there = [](const helper::HitReadDecoded& answer) { return (answer.state & helper::HIT_READ_THERE) != 0; };
+  const auto held = [] { return std::atomic_ref(bridge_api::bridge.shared->rt_ground_held).load(std::memory_order_acquire); };
+  bool passed = true;
+  const auto say = [&](bool good, const std::string& what) {
+    std::printf("  %s: %s\n", good ? "ok" : "BAD", what.c_str());
+    passed = passed && good;
+  };
+  // The largest differences to the truth, of the ground's rays and the sea bed's apart. A ray without a material counts as 1 and 180.
+  struct Off {
+    std::array<float, 2> value = {};
+    std::array<float, 2> degrees = {};
+    std::array<float, 2> spread = {};  // of the truth's own red: a truth that is one colour shows nothing
+  };
+  const auto compare = [&](std::span<const helper::HitReadDecoded> answers, std::span<const Ground::Answer> truth) {
+    Off off;
+    std::array<std::array<float, 2>, 2> ends = {{{2.f, -1.f}, {2.f, -1.f}}};
+    for (size_t ray = 0; ray < cast.places.size(); ++ray) {
+      const size_t part = cast.places[ray][3] < 0.f ? 1 : 0;
+      ends[part] = {std::min(ends[part][0], truth[ray][0]), std::max(ends[part][1], truth[ray][0])};
+      if (!is_there(answers[ray])) {
+        off.value[part] = 1.f;
+        off.degrees[part] = 180.f;
+        continue;
+      }
+      const auto [value, degrees] = Ground::Apart(Ground::AnswerOf(answers[ray]), truth[ray]);
+      off.value[part] = std::max(off.value[part], value);
+      off.degrees[part] = std::max(off.degrees[part], degrees);
+    }
+    for (size_t part = 0; part < 2; ++part) off.spread[part] = ends[part][1] - ends[part][0];
+    return off;
+  };
+  const auto judge = [&](const std::string& what, std::span<const helper::HitReadDecoded> answers, bool has_levels) {
+    const Off off = compare(answers, ground.Truth(cast.places, has_levels));
+    for (size_t part = 0; part < 2; ++part) {
+      say(off.value[part] <= VALUE_BAR && off.degrees[part] <= NORMAL_BAR && off.spread[part] > 4.f * VALUE_BAR,
+          std::format("{}, {}: {:.5f} off at most, normals {:.3f} degrees, the truth spans {:.3f}", what, part == 0 ? "the ground" : "the sea's bed", off.value[part], off.degrees[part], off.spread[part]));
+    }
+    const Off game = compare(answers, ground.GameSea(cast.places));
+    say(game.value[1] <= GAME_VALUE_BAR && game.degrees[1] <= GAME_NORMAL_BAR && game.spread[1] > 2.f * GAME_VALUE_BAR,
+        std::format("{}, the sea's bed against the game's own shader: {:.5f} off at most, normals {:.3f} degrees, the truth spans {:.3f}", what, game.value[1], game.degrees[1], game.spread[1]));
+    if (answers.size() == cast.places.size()) return;
+    constexpr auto NAMES = std::to_array<const char*>({"a wall whose word holds a mask's bits", "a masked leaf"});
+    static_assert(NAMES.size() == Ground::NO_GROUND);
+    for (size_t at = 0; at < NAMES.size(); ++at) {
+      say((answers[cast.places.size() + at].state & (helper::HIT_READ_MET | helper::HIT_READ_THERE)) == helper::HIT_READ_MET, std::format("{}: {} is met and has no ground's material", what, NAMES[at]));
+    }
+  };
+
+  // Every form of the join, the game's and the TDD mod's, dry, in rain and in snow; the whole-map layer under the sums once.
+  uint32_t state = 0;
+  for (uint32_t form = 0; form < 6; ++form) {
+    for (const uint32_t tdd : {0u, 8u}) {
+      ground.request.join = (form | tdd) + 1;
+      ground.request.blends = (form == 4 && tdd != 0) ? 0u : UINT32_MAX;
+      ground.SetConstants(state % 3 == 1, state % 3 == 2);
+      std::vector<helper::HitReadDecoded> answers;
+      // The first maps and sums are on their way, a form's own maps are asked for with it.
+      for (uint32_t frame = 0; frame < WAIT_FRAMES; ++frame) {
+        answers = trace();
+        const bool there = held() == ground.request.generation && std::ranges::all_of(std::span(answers).first(cast.places.size()), is_there);
+        // One frame more: the hold is said after the frame that opened them.
+        if (there && frame != 0) break;
+        Sleep(5);
+      }
+      judge(std::format("form {}{}{}", form, tdd != 0 ? ", TDD" : "", state % 3 == 0 ? "" : (state % 3 == 1 ? ", rain" : ", snow")), answers, true);
+      ++state;
+    }
+  }
+
+  // Without a size the helper lets go of the sums, and the hits read the far maps; the same textures again: they are sent again.
+  ground.request.join = 1;
+  ground.request.blends = UINT32_MAX;
+  ground.SetConstants(false, false);
+  const uint32_t size = std::exchange(ground.request.size, 0u);
+  std::vector<helper::HitReadDecoded> answers;
+  for (uint32_t frame = 0; frame < 3; ++frame) answers = trace();
+  say(held() == 0, std::format("no levels: the helper holds sums {}", held()));
+  judge("no levels", answers, false);
+  ground.request.size = size;
+  for (uint32_t frame = 0; frame < SENT_AGAIN_FRAMES; ++frame) answers = trace();
+  say(held() == ground.request.generation, std::format("the same levels again: the helper holds sums {}", held()));
+  judge("the same levels again", answers, true);
+  // New textures under a new number.
+  ground.MakeSums(2);
+  for (uint32_t frame = 0; frame < SENT_AGAIN_FRAMES; ++frame) answers = trace();
+  say(held() == 2, std::format("new levels: the helper holds sums {}", held()));
+  judge("new levels", answers, true);
+  // No draw of the sea's bed has named its layer: no guess.
+  ground.sea_was_drawn = false;
+  answers = trace();
+  bool right = true;
+  for (size_t ray = 0; ray < cast.places.size(); ++ray) right = right && is_there(answers[ray]) == (cast.places[ray][3] > 0.f);
+  say(right, "no draw of the sea's bed: it has no material, the ground has its own");
+  ground.sea_was_drawn = true;
+  // The mips, by the cone's width; narrow ones ask for the finest. Nobody counts these reads: every mip must come all the same.
+  ground.MakeMaps(true);
+  for (const float angle : {0.24f, 1e-5f}) {
+    cast = Ground::Cones(angle);
+    const auto truth = ground.Truth(cast.places, true);
+    const auto game = ground.GameSea(cast.places);
+    for (uint32_t frame = 0; frame < MIP_WAIT_FRAMES; ++frame) {
+      answers = trace();
+      const Off off = compare(answers, truth);
+      const Off off_game = compare(answers, game);
+      if (std::max(off.value[0], off.value[1]) <= VALUE_BAR && off_game.value[1] <= GAME_VALUE_BAR) break;
+      Sleep(5);
+    }
+    judge(std::format("a cone of {} rad", angle), answers, true);
+  }
+  cast = Ground::Rays();
+  // A frame without the game's join: no ground has a material.
+  ground.request.join = 0;
+  answers = trace();
+  say(std::ranges::none_of(answers, is_there), "no join: no material");
+  scene->before_request = nullptr;
+  std::printf("ground: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+
+// The cosine between a hit's shading normal and its material's, `turned` round or not, then pulled towards the view alone (rt_material.hlsli
+// MaterialTurnNormals).
+double ShadingCosine(const helper::HitReadDecoded& answer, const std::array<float, 3>& direction, bool turned) {
+  constexpr size_t NORMAL = 4;  // of bench.hpp's Result
+  decode_bench::Vector want;
+  double along = 0;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    want[axis] = (turned ? -1.0 : 1.0) * answer.result[NORMAL + axis];
+    along += want[axis] * direction[axis];
+  }
+  const double away = (std::max(-0.05, along + 1e-4) + 0.05) / 1.05;
+  for (size_t axis = 0; axis < 3; ++axis) want[axis] -= away * direction[axis];
+  want = decode_bench::Normalized(want);
+  const double cosine = (want[0] * answer.shading[0]) + (want[1] * answer.shading[1]) + (want[2] * answer.shading[2]);
+  return std::isfinite(cosine) ? cosine : -1.0;
+}
+constexpr double SHADING_BAR = 0.9999;
+
+// Bars, written before the first run: 0.05 degrees at every ray, SHADING_BAR for the tree. The triangle's own normal must be 5 degrees and more away
+// at most of them.
+int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr double BAR = 0.05;
+  constexpr uint32_t RIGID_CASES = 6;
+  constexpr size_t NORMAL_WORD = 5;  // rt_material_inputs.hpp's layouts RIGID and CAMPAIGN_TREE: a byte each of x, y and z
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 64, 1);
+  scene->kept_frames = 1;
+  uint32_t cases = 0;
+  uint32_t trees = 0;
+  uint32_t turned = 0;
+  size_t hits = 0;
+  size_t flat = 0;  // where the triangle's normal is no answer
+  double worst = 0;
+  double tree_shading = 1;
+  for (const auto& writer : material::WRITER_FORMS) {
+    const bool tree = (writer.form & MATERIAL_KIND) == MATERIAL_KIND_CAMPAIGN_TREE;
+    if (tree ? trees != 0 : cases - trees == RIGID_CASES) continue;
+    WriterCase one;
+    std::string error;
+    if ((!tree && (writer.form & MATERIAL_KIND) != MATERIAL_KIND_RIGID) || !one.Make(&bench, shaders, writer, decode_bench::RUNS[0], {}, &error)) continue;
+    ++cases;
+    trees += tree ? 1 : 0;
+    if (tree) {
+      // Half a turn about x: at each of the rays the placed normal lies on the other side of the triangle than the one the mesh has.
+      for (size_t row = 1; row < 3; ++row) {
+        for (size_t axis = 0; axis < 3; ++axis) one.copy.words[row][axis] ^= 0x80000000u;
+      }
+    }
+    one.DrawGame(scene, &bench, maps, nullptr, nullptr);
+    auto rays = one.Rays();
+    const size_t side = rays.size();
+    // 256 rays are the most the helper takes: every other one from behind.
+    for (size_t ray = 1; ray < side; ray += 2) {
+      for (size_t axis = 0; axis < 3; ++axis) {
+        rays[ray].origin[axis] += rays[ray].direction[axis];
+        rays[ray].direction[axis] = -rays[ray].direction[axis];
+      }
+    }
+    std::array<decode_bench::Vector, 3> normals;
+    for (size_t corner = 0; corner < 3; ++corner) {
+      const uint32_t word = one.given.corners[corner][NORMAL_WORD];
+      decode_bench::Vector own;
+      for (size_t axis = 0; axis < 3; ++axis) own[axis] = (static_cast<double>((word >> (8 * axis)) & 0xFFu) / 127.5) - 1.0;
+      // A tree's rows are its instance's first twelve words, and the game's normal is not of unit length before it is interpolated.
+      const auto of_row = [&](size_t row, size_t axis) -> double { return tree ? std::bit_cast<float>(one.copy.words[row][axis]) : one.copy.rows[row][axis]; };
+      for (size_t row = 0; row < 3; ++row) normals[corner][row] = (of_row(row, 0) * own[0]) + (of_row(row, 1) * own[1]) + (of_row(row, 2) * own[2]);
+      if (!tree) normals[corner] = decode_bench::Normalized(normals[corner]);
+    }
+    Mesh mesh = {.key = 20000 + cases, .given = &one.given};
+    const auto answers = TraceCase(scene, &one, &mesh, &bench, maps, rays, true);
+    for (uint32_t ray = 0; ray < side; ++ray) {
+      const double u = (static_cast<double>(WriterCase::TexelOf(ray) % truth::SIDE) + 0.5) / 128;
+      const double v = (static_cast<double>(WriterCase::TexelOf(ray) / truth::SIDE) + 0.5) / 128;
+      decode_bench::Vector want;
+      for (size_t axis = 0; axis < 3; ++axis) want[axis] = ((1 - u - v) * normals[0][axis]) + (u * normals[1][axis]) + (v * normals[2][axis]);
+      want = decode_bench::Normalized(want);
+      const auto& direction = rays[ray].direction;
+      if (tree) {
+        const auto& face = answers[ray].face;
+        const double along_face = (want[0] * face[0]) + (want[1] * face[1]) + (want[2] * face[2]);
+        tree_shading = std::min(tree_shading, ShadingCosine(answers[ray], direction, along_face < 0));
+      }
+      if ((want[0] * direction[0]) + (want[1] * direction[1]) + (want[2] * direction[2]) >= 0) {
+        ++turned;
+        for (double& value : want) value = -value;
+      }
+      const auto degrees = [&](const std::array<float, 3>& normal) {
+        const decode_bench::Vector cross = {(want[1] * normal[2]) - (want[2] * normal[1]), (want[2] * normal[0]) - (want[0] * normal[2]), (want[0] * normal[1]) - (want[1] * normal[0])};
+        const double apart = std::atan2(std::sqrt((cross[0] * cross[0]) + (cross[1] * cross[1]) + (cross[2] * cross[2])), (want[0] * normal[0]) + (want[1] * normal[1]) + (want[2] * normal[2])) * 57.29577951308232;
+        return std::isfinite(apart) ? apart : 180.0;
+      };
+      worst = std::max(worst, (answers[ray].state & helper::HIT_READ_THERE) != 0 ? degrees(answers[ray].kept) : 180.0);
+      flat += (degrees(answers[ray].face) > 5.0 ? 1 : 0);
+      ++hits;
+    }
+  }
+  std::printf("  %u bent triangles, %zu hits, %u of them turned round: %.4f degrees off at most; the triangle's normal is more than 5 degrees away at %zu\n", cases, hits, turned, worst, flat);
+  std::printf("  the tree's shading normal turns by the side of its placed normal: cosine %.5f at the least\n", tree_shading);
+  const bool passed = cases == RIGID_CASES + 1 && trees == 1 && tree_shading > SHADING_BAR && worst <= BAR && flat > hits / 2 && turned > hits / 10 && turned < hits - (hits / 10);
+  std::printf("curved: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+
+// Bars, written before the first run: BAR of the pixels, exact where the game keeps all or none. Its share must be other than the fade itself by more
+// than twice BAR in OTHER rows of each rigid writer.
+int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr double BAR = 0.04;  // five sigma of 4,096 random numbers
+  constexpr uint32_t RIGID_CASES = 2;
+  constexpr std::array<float, 7> FADES = {0.49f, 0.55f, 0.6f, 0.65f, 0.7f, 0.74f, 0.76f};
+  constexpr uint32_t OTHER = 3;
+  constexpr float HALF_GONE = 0.65f;
+  constexpr float BEHIND = 0.1f;
+  constexpr float ABOVE = 8.f;
+  constexpr float OUT_OF_VIEW = 300.f;
+  constexpr size_t RIGID_FADE = 3;  // rt_material_inputs.hpp's layouts: a rigid object's fade in thousandths, a leaf card's and its burn, a far tree's
+  constexpr size_t LEAF_FADE = 1;
+  constexpr size_t LEAF_BURN = 2;
+  constexpr size_t TREE_FADE = 2;
+  const decode_bench::Run& plain = decode_bench::RUNS[0];
+  const decode_bench::Run& dissolving = *std::ranges::find_if(decode_bench::RUNS, &decode_bench::Run::dissolves);
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 64, 1);
+  scene->kept_frames = 1;
+  bool passed = true;
+  const auto say = [&](bool good, const std::string& what) {
+    std::printf("  %s: %s\n", good ? "ok" : "BAD", what.c_str());
+    passed = passed && good;
+  };
+  const auto is_right = [](double met, double want) { return (want == 0.0 || want == 1.0) ? met == want : std::abs(met - want) <= BAR; };
+  uint64_t key = 20000;
+  const auto rigid = [&](const material::WriterForm& writer, const decode_bench::Run& run, float fade) {
+    auto one = std::make_unique<WriterCase>();
+    one->own_words = {{RIGID_FADE, (fade * 1000.f) + 0.5f}};
+    std::string error;
+    return one->Make(&bench, shaders, writer, run, {}, &error) ? std::move(one) : nullptr;
+  };
+  // The share of its target's 64 x 64 pixels, one turn of the pattern, that the game's own shader writes.
+  const auto kept_by_game = [&](WriterCase* one) {
+    std::vector<decode_bench::Truth> pixels;
+    std::vector<uint8_t> left_out;
+    one->DrawGame(scene, &bench, maps, &pixels, &left_out);
+    return static_cast<double>(std::ranges::count_if(pixels, &decode_bench::Truth::written)) / static_cast<double>(pixels.size());
+  };
+  const auto rays_of = [](const WriterCase& one, const std::array<float, 3>& step) {
+    const auto all = one.Rays();
+    std::vector<helper::HitReadRay> rays = {all.front(), all[all.size() / 2], all.back()};
+    for (auto& ray : rays) {
+      for (size_t axis = 0; axis < 3; ++axis) ray.origin[axis] += step[axis];
+    }
+    return rays;
+  };
+  const auto moved = [](Copy copy, const std::array<float, 3>& step) {
+    for (size_t axis = 0; axis < 3; ++axis) copy.rows[axis][3] += step[axis];
+    return copy;
+  };
+  const auto trace = [&](WriterCase* one, const std::vector<helper::HitReadRay>& rays, const std::vector<Draw>& draws) {
+    std::vector<helper::HitReadDecoded> answers;
+    for (const bool wait : {true, false}) {  // the second time its textures are there before it is placed
+      one->DrawGame(scene, &bench, maps, nullptr, nullptr);
+      answers = TraceCase(scene, one, nullptr, &bench, maps, rays, wait, draws);
+    }
+    return answers;
+  };
+  // How much of the pixels meets something, at the ray with the least and at the one with the most.
+  const auto met = [&](WriterCase* one, const std::vector<helper::HitReadRay>& rays, const std::vector<Draw>& draws) {
+    const auto answers = trace(one, rays, draws);
+    const auto [least, most] = std::ranges::minmax(answers, {}, &helper::HitReadDecoded::met_numbers);
+    return std::pair{least.met_numbers / static_cast<double>(helper::HIT_READ_NUMBERS), most.met_numbers / static_cast<double>(helper::HIT_READ_NUMBERS)};
+  };
+  const auto compare = [&](const std::pair<double, double>& share, double want, const std::string& what) {
+    say(is_right(share.first, want) && is_right(share.second, want), std::format("{}: {:.4f} to {:.4f} of the pixels meet it, the game keeps {:.4f}", what, share.first, share.second, want));
+  };
+
+  uint32_t cases = 0;
+  std::unique_ptr<WriterCase> half;  // the first one's at HALF_GONE
+  const material::WriterForm* half_writer = nullptr;
+  for (const auto& writer : material::WRITER_FORMS) {
+    if (cases == RIGID_CASES) break;
+    if ((writer.form & (MATERIAL_KIND | MATERIAL_CUTS | MATERIAL_UNLIT)) != (MATERIAL_KIND_RIGID | MATERIAL_CUTS)) continue;
+    auto first = rigid(writer, dissolving, HALF_GONE);
+    if (!first || first->shader.cut_before || !first->shader.variables.contains("g_dissolve_enable")) continue;
+    ++cases;
+    uint32_t other = 0;
+    for (const float fade : FADES) {
+      const auto one = rigid(writer, dissolving, fade);
+      const double want = kept_by_game(one.get());
+      other += std::abs(want - fade) > 2 * BAR ? 1 : 0;
+      Mesh mesh = {.key = ++key, .given = &one->given};
+      compare(met(one.get(), rays_of(*one, {}), {{.mesh = &mesh, .copies = {one->copy}}}), want, std::format("0x{:08X} dissolves at {:.2f}", writer.hash, fade));
+    }
+    say(other >= OTHER, std::format("{} of its shares are not its fade", other));
+    // Without the pattern the game tests its texture's alpha times the fade against a half: a mesh without a mask is there, or it is not.
+    for (const auto& [fade, want] : {std::pair{0.6f, 1.0}, std::pair{0.4f, 0.0}}) {
+      const auto one = rigid(writer, plain, fade);
+      Mesh mesh = {.key = ++key, .given = &one->given};
+      compare(met(one.get(), rays_of(*one, {}), {{.mesh = &mesh, .copies = {one->copy}}}), want, std::format("0x{:08X} without the pattern at {:.2f}", writer.hash, fade));
+    }
+    if (!half) {
+      half = std::move(first);
+      half_writer = &writer;
+    }
+  }
+  say(cases == RIGID_CASES, std::format("{} rigid writers", cases));
+  if (!half) return 1;
+
+  // By the pattern's own texels: these two are cut by their textures' alpha beside it, which no mesh here has.
+  const auto pattern_keeps = [](const auto& keeps) {
+    uint32_t kept = 0;
+    for (uint32_t at = 0; at < 64 * 64; ++at) {
+      kept += keeps(static_cast<float>(SmoothMaps::Texel(MATERIAL_MAP_DISSOLVE, 0, 0, (static_cast<float>(at % 64) + 0.5f) / 64.f, (static_cast<float>(at / 64) + 0.5f) / 64.f)) / 255.f) ? 1 : 0;
+    }
+    return kept / 4096.0;
+  };
+  for (const auto& [kind, words, want, name] : {std::tuple{MATERIAL_KIND_LEAF, std::vector<std::pair<size_t, float>>{{LEAF_FADE, 0.6f}, {LEAF_BURN, 0.f}},
+                                                           pattern_keeps([](float pattern) { return pattern >= 0.05f && 0.6f * std::min(pattern + 0.6f, 1.f) <= 0.5f; }), "a leaf card at .6"},
+                                                std::tuple{MATERIAL_KIND_LEAF, std::vector<std::pair<size_t, float>>{{LEAF_FADE, 0.f}, {LEAF_BURN, 0.6f}},
+                                                           pattern_keeps([](float pattern) { return pattern >= 0.05f + (0.6f * 0.6f); }), "a leaf card that has burnt to .6"},
+                                                std::tuple{MATERIAL_KIND_BILLBOARD, std::vector<std::pair<size_t, float>>{{TREE_FADE, 0.5f}}, pattern_keeps([](float pattern) { return pattern >= 0.5f; }),
+                                                           "a far tree at .5"}}) {
+    bool made = false;
+    for (const auto& writer : material::WRITER_FORMS) {
+      WriterCase one;
+      one.own_words = words;
+      std::string error;
+      if ((writer.form & MATERIAL_KIND) != kind || !one.Make(&bench, shaders, writer, plain, {}, &error)) continue;
+      made = true;
+      Mesh mesh = {.key = ++key, .given = &one.given};
+      compare(met(&one, rays_of(one, {}), {{.mesh = &mesh, .copies = {one.copy}}}), want, std::format("0x{:08X}, {}", writer.hash, name));
+      break;
+    }
+    say(made, std::string(name) + " was drawn");
+  }
+
+  const double want = kept_by_game(half.get());
+  // A thing with an opacity mask: the pattern cuts in the mask's place.
+  const auto give_mask = [&](WriterCase* one) {
+    one->given.mask = hit::pages.Use(maps.View(MATERIAL_MAP_DIFFUSE), hit::DEFINE_KEEP_TOP) | (3u << bridge_api::RT_MASK_CHANNEL_SHIFT) | bridge_api::RT_MASK_REWRITTEN;  // no micromap
+    for (size_t corner = 0; corner < 3; ++corner) {
+      const auto& words = one->given.corners[corner];  // layout RIGID: its UV first
+      one->given.mask_uvs[corner] = decode_bench::Half(std::bit_cast<float>(words[0])) | (decode_bench::Half(std::bit_cast<float>(words[1])) << 16u);
+    }
+  };
+  {
+    const auto one = rigid(*half_writer, dissolving, HALF_GONE);
+    give_mask(one.get());
+    Mesh mesh = {.key = ++key, .given = &one->given};
+    compare(met(one.get(), one->Rays(), {{.mesh = &mesh, .copies = {one->copy}}}), want, "with a mask, over all of it");
+  }
+  // Its micromaps' opaque parts ask no ray by themselves. It is drawn whole until they are there: then rays meet it without a question.
+  {
+    constexpr uint32_t MOST_FRAMES = 2000;
+    constexpr size_t OPAQUE_RAYS = 20;
+    const auto one = rigid(*half_writer, dissolving, HALF_GONE);
+    give_mask(one.get());
+    one->given.mask &= ~bridge_api::RT_MASK_REWRITTEN;
+    Copy undissolved = one->copy;
+    undissolved.words[RIGID_FADE / 4][RIGID_FADE % 4] = std::bit_cast<uint32_t>(1000.5f);
+    const auto rays = one->Rays();
+    Mesh mesh = {.key = ++key, .given = &one->given};
+    std::vector<helper::HitReadRay> opaque;
+    scene->micromaps = true;
+    for (uint32_t tried = 0; tried < MOST_FRAMES && opaque.size() < OPAQUE_RAYS; ++tried) {
+      one->DrawGame(scene, &bench, maps, nullptr, nullptr);
+      const auto answers = TraceCase(scene, one.get(), nullptr, &bench, maps, rays, tried == 0, {{.mesh = &mesh, .copies = {undissolved}}});
+      opaque.clear();
+      for (size_t ray = 0; ray < rays.size(); ++ray) {
+        if (answers[ray].met_numbers == helper::HIT_READ_NUMBERS && (answers[ray].state & helper::HIT_READ_ASKED) == 0) opaque.push_back(rays[ray]);
+      }
+      Sleep(5);
+    }
+    say(opaque.size() >= OPAQUE_RAYS, std::format("{} of {} rays meet its micromaps' opaque parts while it is whole", opaque.size(), rays.size()));
+    if (!opaque.empty()) compare(met(one.get(), opaque, {{.mesh = &mesh, .copies = {one->copy}}}), want, "where its micromaps are opaque");
+    scene->micromaps = false;
+  }
+  // And without it the game's alpha times the fade: its own pixel at each ray. UVs of 11 bits move a mask's edge by a ray or two.
+  {
+    constexpr uint32_t WRONG = 5;
+    constexpr uint32_t EACH_WAY = 20;
+    const auto one = rigid(*half_writer, plain, 0.6f);
+    give_mask(one.get());
+    std::vector<decode_bench::Truth> pixels;
+    std::vector<uint8_t> left_out;
+    one->DrawGame(scene, &bench, maps, &pixels, &left_out);
+    const auto rays = one->Rays();
+    Mesh mesh = {.key = ++key, .given = &one->given};
+    const auto answers = trace(one.get(), rays, {{.mesh = &mesh, .copies = {one->copy}}});
+    uint32_t there = 0;
+    uint32_t wrong = 0;
+    for (uint32_t ray = 0; ray < rays.size(); ++ray) {
+      const bool written = pixels[WriterCase::TexelOf(ray)].written;
+      there += written ? 1 : 0;
+      wrong += answers[ray].met_numbers != (written ? helper::HIT_READ_NUMBERS : 0u) ? 1 : 0;
+    }
+    say(wrong <= WRONG && there >= EACH_WAY && rays.size() - there >= EACH_WAY, std::format("with a mask, without the pattern at .60: {} of {} rays not as the game's pixel, which is there at {}", wrong, rays.size(), there));
+  }
+  const auto& facing = half->made.facing;
+  Mesh front = {.key = ++key, .given = &half->given};
+  Mesh back = {.key = ++key, .given = &half->given};
+  const Copy behind = moved(half->copy, {static_cast<float>(-BEHIND * facing[0]), static_cast<float>(-BEHIND * facing[1]), static_cast<float>(-BEHIND * facing[2])});
+  compare(met(half.get(), rays_of(*half, {}), {{.mesh = &front, .copies = {half->copy}}, {.mesh = &back, .copies = {behind}}}), want, "two walls, one behind the other");
+
+  // The draw's first placement is whole, its second one fades.
+  Mesh pair = {.key = ++key, .given = &half->given};
+  Copy whole = half->copy;
+  whole.words[RIGID_FADE / 4][RIGID_FADE % 4] = std::bit_cast<uint32_t>(1000.5f);
+  const std::vector<Draw> both = {{.mesh = &pair, .copies = {whole, moved(half->copy, {0.f, ABOVE, 0.f})}}};
+  compare(met(half.get(), rays_of(*half, {}), both), 1.0, "the first placement of two");
+  compare(met(half.get(), rays_of(*half, {0.f, ABOVE, 0.f}), both), want, "the second one, which fades alone");
+
+  // Out of the view a thing that the game stops drawing stays as it drew it last.
+  scene->kept_frames = twattila::kept_casters::KEPT_FOREVER;
+  Mesh kept = {.key = ++key, .given = &half->given};
+  Mesh other = {.key = ++key, .given = &half->given};
+  const auto far_rays = rays_of(*half, {OUT_OF_VIEW, 0.f, 0.f});
+  compare(met(half.get(), far_rays, {{.mesh = &kept, .copies = {moved(half->copy, {OUT_OF_VIEW, 0.f, 0.f})}}}), want, "out of the view, drawn");
+  compare(met(half.get(), far_rays, {{.mesh = &other, .copies = {moved(whole, {OUT_OF_VIEW, 4 * ABOVE, 0.f})}}}), want, "out of the view, drawn no more");
+  std::printf("fade: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+
+// Bars, written before the first run: tw_rt_material's (2/255 a value, a degree of the normal) at every ray, but those where the game's own answer
+// moves by half of that when its inputs move by a millionth, at most LEFT_OUT of all.
+int RockCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr uint32_t WAIT_FRAMES = 400;
+  constexpr uint32_t FAR_MAP_FRAMES = 100;  // the ground under a rock's weight reads no far map: they may still be on their way
+  // rt_terrain_join.hlsli's TERRAIN_BLEND_*, three bits a part: colour and alpha of the colour's, the normal's and the gloss' target.
+  constexpr uint32_t ALL_ADD = 0b001'001'001'001'001'001;
+  constexpr uint32_t NORMAL_BY_ALPHA = 0b001'001'001'010'001'001;
+  constexpr uint32_t BLENDS_UNKNOWN = 0b100'100'100'100'100'100;  // rt_terrain_bake.hpp's: no material draw came
+  struct State {
+    uint32_t join;
+    uint32_t blends;
+    size_t run;
+    bool no_alpha = false;  // most of the game's rocks: the ground's colour with the rock's normal added to its own
+  };
+  constexpr auto STATES = std::to_array<State>({{0, ALL_ADD, 0}, {3, NORMAL_BY_ALPHA, 1}, {1, NORMAL_BY_ALPHA, 2}, {8, ALL_ADD, 9}, {0, ALL_ADD, 0, true}});
+  // How the game shares a mesh's rocks out: the instances of its depth draws and of its material draws.
+  struct Shares {
+    std::vector<UINT> depth;
+    std::vector<UINT> materials;
+  };
+  const std::array<Shares, 2> SPLIT = {{{.depth = {2, 3}, .materials = {5}}, {.depth = {5}, .materials = {2, 3}}}};
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 64, 1);
+  scene->kept_frames = 1;
+  Ground ground;
+  ground.Make(scene);
+  uint32_t blends = 0;
+  scene->before_request = [&] {
+    ground.Give(scene);
+    scene->surfaces.SetRockBlends(std::vector<uint32_t>(scene->surfaces.RockKeys().size(), blends));
+  };
+  bool passed = true;
+  const auto say = [&](bool good, const std::string& what) {
+    std::printf("  %s: %s\n", good ? "ok" : "BAD", what.c_str());
+    passed = passed && good;
+  };
+  uint64_t key = 20000;
+  size_t compared = 0;
+  size_t left_out = 0;
+  uint32_t writers = 0;
+  for (const auto& writer : material::WRITER_FORMS) {
+    if ((writer.form & MATERIAL_KIND) != MATERIAL_KIND_ROCK) continue;
+    for (const State& state : STATES) {
+      WriterCase rock;
+      rock.no_alpha = state.no_alpha;
+      std::string error;
+      if (!rock.Make(&bench, shaders, writer, decode_bench::RUNS[state.run], {}, &error)) {
+        if (!error.empty()) End(error);
+        std::printf("  0x%08X is not in the dump\n", writer.hash);
+        break;
+      }
+      writers += (&state == STATES.data() ? 1u : 0u);
+      std::vector<decode_bench::Truth> unused;
+      std::vector<uint8_t> unused_too;
+      rock.DrawGame(scene, &bench, maps, &unused, &unused_too);
+      ground.request.join = state.join + 1;
+      ground.request.blends = UINT32_MAX;
+      ground.SetConstants(state.run == 1, state.run == 2);
+      for (auto& level : ground.request.levels) {
+        level[0] = static_cast<float>(rock.made.places[0][0]);
+        level[1] = static_cast<float>(rock.made.places[0][2]);
+      }
+      blends = state.blends;
+      const auto rays = rock.Rays();
+      std::vector<Ground::Place> places;
+      for (const auto& ray : rays) places.push_back(Ground::PlaceOf(ray, 0.5f, 1e-5f));
+      const auto truth_of = [&](size_t which, uint32_t word, float share) {
+        const auto whole = bench.ReadTargets(which);
+        Ground::Rock given = {.blends = word};
+        for (size_t target = 0; target < 3; ++target) {
+          for (uint32_t ray = 0; ray < rays.size(); ++ray) {
+            auto& texel = given.targets[target].emplace_back(whole[target][WriterCase::TexelOf(ray)]);
+            for (float& value : texel) value *= share;
+          }
+        }
+        return ground.Truth(places, true, &given);
+      };
+      const auto truth = truth_of(0, state.blends, 1.f);
+      const auto rock_alone = truth_of(0, 0u, 1.f);
+      const auto ground_alone = truth_of(0, ALL_ADD, 0.f);
+      std::vector<uint8_t> moves(rays.size());
+      for (size_t which = 1; which <= decode_bench::MOVED; ++which) {
+        const auto moved = truth_of(which, state.blends, 1.f);
+        for (size_t ray = 0; ray < rays.size(); ++ray) {
+          const auto [value, degrees] = Ground::Apart(truth[ray], moved[ray]);
+          moves[ray] |= (value > decode_bench::COLOUR_BAR / 2 || degrees > decode_bench::NORMAL_BAR / 2) ? 1 : 0;
+        }
+      }
+
+      Mesh mesh = {.key = ++key, .given = &rock.given};
+      const auto trace = [&] {
+        rock.DrawGame(scene, &bench, maps, nullptr, nullptr);
+        return TraceCase(scene, &rock, &mesh, &bench, maps, rays, false);
+      };
+      const auto is_there = [](const auto& answer) { return (answer.state & helper::HIT_READ_THERE) != 0; };
+      std::vector<helper::HitReadDecoded> answers;
+      for (uint32_t frame = 0; frame < WAIT_FRAMES; ++frame) {
+        answers = trace();
+        // Once more after all are there: the ground's sums are said to be held after the frame that opened them.
+        if (frame != 0 && std::atomic_ref(bridge_api::bridge.shared->rt_ground_held).load(std::memory_order_acquire) == ground.request.generation
+            && std::ranges::all_of(answers, [&](const auto& answer) { return is_there(answer) && (answer.state & helper::HIT_READ_MISSING) == 0; })) break;
+        Sleep(5);
+      }
+      std::array<float, 2> to_rock = {};
+      std::array<float, 2> to_ground = {};
+      const auto widen = [](std::array<float, 2>* most, const std::array<float, 2>& apart) { *most = {std::max((*most)[0], apart[0]), std::max((*most)[1], apart[1])}; };
+      for (size_t ray = 0; ray < rays.size(); ++ray) {
+        widen(&to_rock, Ground::Apart(truth[ray], rock_alone[ray]));
+        widen(&to_ground, Ground::Apart(truth[ray], ground_alone[ray]));
+        if (moves[ray] != 0) {
+          ++left_out;
+        } else {
+          ++compared;
+        }
+      }
+      // `answers` against `right`, without the rays left out.
+      const auto off_from = [&](const std::vector<Ground::Answer>& right) {
+        std::array<float, 2> off = {};
+        for (size_t ray = 0; ray < rays.size(); ++ray) {
+          if (moves[ray] != 0) continue;
+          widen(&off, is_there(answers[ray]) ? Ground::Apart(Ground::AnswerOf(answers[ray]), right[ray]) : std::array{1.f, 180.f});
+        }
+        return off;
+      };
+      const auto within = [](const std::array<float, 2>& off) { return off[0] <= decode_bench::COLOUR_BAR && off[1] <= decode_bench::NORMAL_BAR; };
+      const auto differs = [](const std::array<float, 2>& apart) { return apart[0] > 4.f * decode_bench::COLOUR_BAR && apart[1] > 4.f * decode_bench::NORMAL_BAR; };
+      const auto off = off_from(truth);
+      say(within(off) && (state.no_alpha ? to_ground[1] > 4.f * decode_bench::NORMAL_BAR : differs(to_rock) && differs(to_ground)),
+          std::format("0x{:08X}, join {}, blends {:05X}, run {}{}: {:.5f} off at most, normals {:.3f} degrees; the truth is {:.3f}, {:.1f} from the rock's own and {:.3f}, {:.1f} from the ground's", writer.hash,
+                      state.join, state.blends, state.run, state.no_alpha ? ", no alpha" : "", off[0], off[1], to_rock[0], to_rock[1], to_ground[0], to_ground[1]));
+
+      // Its depth draw's surface alone, and what rt_terrain_bake.hpp's EndFrame says then.
+      scene->rock_materials.emplace();
+      blends = BLENDS_UNKNOWN;
+      std::array<float, 2> off_ground = {};
+      for (uint32_t frame = 0; frame < FAR_MAP_FRAMES; ++frame) {
+        answers = trace();
+        off_ground = off_from(ground_alone);
+        if (within(off_ground)) break;
+        Sleep(5);
+      }
+      say(within(off_ground), std::format("a rock whose material draw does not come is the ground: {:.5f} off at most, normals {:.3f} degrees", off_ground[0], off_ground[1]));
+      // Its outside may look down (0x17F0F5DC's run 2 does): the map's normal is not turned round there either. Fault rock_front.
+      double least = 1;
+      for (size_t ray = 0; ray < rays.size(); ++ray) least = std::min(least, ShadingCosine(answers[ray], rays[ray].direction, false));
+      say(least > SHADING_BAR, std::format("its normal is not turned round, the side the rays meet looks {}: cosine {:.5f} at the least", rock.made.facing[1] < 0 ? "down" : "up", least));
+      if (&state != STATES.data()) {
+        scene->rock_materials.reset();
+        continue;
+      }
+      const uint32_t join = std::exchange(ground.request.join, 0u);
+      answers = trace();
+      say(std::ranges::none_of(answers, is_there), "nor has it a material without the game's join");
+      ground.request.join = join;
+      blends = state.blends;
+      for (const Shares& shares : SPLIT) {
+        for (size_t met = 0; met < shares.depth.size(); ++met) {
+          // The rays meet the first copy of depth draw `met`; the others stand over it, out of their way.
+          std::vector<Draw> draws;
+          uint32_t above = 0;
+          for (size_t draw = 0; draw < shares.depth.size(); ++draw) {
+            draws.push_back({.mesh = &mesh, .copies = std::vector<Copy>(shares.depth[draw], rock.copy)});
+            for (UINT copy = 0; copy < shares.depth[draw]; ++copy) {
+              if (draw != met || copy != 0) {
+                draws.back().copies[copy].rows[1][3] += 8.f * static_cast<float>(++above);
+              }
+            }
+          }
+          scene->rock_materials = shares.materials;
+          rock.DrawGame(scene, &bench, maps, nullptr, nullptr);
+          answers = TraceCase(scene, &rock, &mesh, &bench, maps, rays, false, draws);
+          const auto off_split = off_from(truth);
+          say(within(off_split), std::format("{} depth draws, {} material draws, a rock of depth draw {}: {:.5f} off at most, normals {:.3f} degrees", shares.depth.size(), shares.materials.size(), met,
+                                             off_split[0], off_split[1]));
+        }
+      }
+      scene->rock_materials.reset();
+      ground.request.join = 0;
+      answers = trace();
+      say(std::ranges::none_of(answers, is_there), "a rock without the game's join has no material");
+    }
+  }
+  say(writers != 0 && static_cast<double>(left_out) <= decode_bench::LEFT_OUT * static_cast<double>(left_out + compared), std::format("{} writers, {} rays compared, {} left out", writers, compared, left_out));
+  scene->before_request = nullptr;
+  std::printf("rock: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 9> CELLS = {"draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 15> CELLS = {"decoded", "counted", "ground", "rock", "curved", "fade", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | rock | curved | fade | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
@@ -804,6 +2331,13 @@ int main(int argc, char** arguments) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
   }
   static Scene scene;
+#if !defined(PLANTED_HEADERS)
+  if (cell == "ground") {
+    scene.sea_tile = Ground::SEA_TILE;
+    scene.steep_tile = Ground::STEEP_TILE;
+    scene.shows_leaf = true;
+  }
+#endif
   scene.Open(arguments[1]);
 
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
@@ -812,6 +2346,15 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
+#if !defined(PLANTED_HEADERS)
+  if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "rock" || cell == "curved" || cell == "fade") {
+    const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : &FadeCell);
+    const int code = run(&scene, arguments[1]);
+    bridge_api::Shutdown();
+    std::fflush(stdout);
+    std::_Exit(code);
+  }
+#endif
   if (refuses && !grows) {
     scene.frame = REFUSED_FROM - REFUSED_AFTER;
   }
@@ -1025,6 +2568,13 @@ int main(int argc, char** arguments) {
     std::printf("%s %s\n", (good ? "PASS" : "FAIL"), what);
     failed += good ? 0u : 1u;
   };
+  // The helper's rays read the materials while the request has this number: also in a frame that placed nothing, never with the row off.
+  if (cell == "draws") {
+    bar("a frame that placed nothing says that the row is on", scene.surfaces.Request().values_generation != 0);
+    scene.surfaces.row = 0.f;
+    bool fresh = false;
+    bar("with the row off the request says nothing", !scene.surfaces.Begin(scene.device.Get(), true, &fresh) && scene.surfaces.Request().values_generation == 0);
+  }
   scene.Report();
   std::printf("%s: %u frames asked, %u placed hits, %u wrong (%u at most in one frame), %u of the tiles' and the soldier's\n", arguments[2], bars.frames, bars.hits, bars.wrong, bars.most_wrong, bars.strange);
   bar("every placed hit reads its own draw's material, words, rows and corners", bars.wrong == 0 && bars.hits >= frames / 4);

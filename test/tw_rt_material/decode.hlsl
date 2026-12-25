@@ -43,6 +43,8 @@ cbuffer Parameters : register(b0) {
   float tree_end;
   float4 blend_scale[9];
   float4 blend_constant[17];
+  float2 grass_alpha;
+  float grass_fade;
 };
 
 // Every role's texture: slices 0 to 37 by MATERIAL_MAP_*, then the two decal arrays' 16 each.
@@ -124,6 +126,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   frame.rain = rain != 0u;
   frame.rain_gloss = rain_gloss;
   frame.rain_specular = rain_specular;
+  frame.grass_fade = grass_fade;
 
   MaterialDraw draw;
   draw.unlit = unlit != 0u;
@@ -143,6 +146,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   draw.grass_middle = grass_middle;
   draw.grass_middle_normal = grass_middle_normal;
   draw.grass_near = grass_near.xyz;
+  draw.grass_alpha = grass_alpha;
   draw.tree_camera = tree_camera;
   draw.tree_range = float2(tree_begin, tree_end);
 
@@ -207,6 +211,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float2 uv_off = burns ? abs(FireUv(decoded.fire_form, hit.uv.xy) - fire_uv) : 0.f;
     result.normal = float4(max(uv_off.x, uv_off.y), decoded.fade, burns ? 1.f : 0.f, 0.f);
   } else if (levels) {
+    result.normal.x = float(counts[0]);  // B3
     for (i = 0u; i < min(counts[0], min(counts[1], counts[2])); ++i) {
       const float2 across = read_places[READS + i].xy - read_places[i].xy;
       const float2 down = read_places[2u * READS + i].xy - read_places[i].xy;

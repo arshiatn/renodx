@@ -53,6 +53,7 @@ bool CacheAddInWave(float3 world, float3 normal, float3 light_there, out uint en
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   const uint2 cell = id.xy * 2u + uint2(frame & 1u, (frame >> 1u) & 1u);
+  fade_pixel = cell;
   uint entry;
   if ((path_flags & PATH_LIGHT) == 0u) {
     if (cell.x >= width || cell.y >= height || (path_flags & PATH_HISTORY_VALID) == 0u) return;

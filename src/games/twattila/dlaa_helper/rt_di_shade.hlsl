@@ -83,6 +83,7 @@ void DiStore(uint2 pixel, uint model, float3 light) {
 // reservoir's light times its weight, behind a final visibility ray.
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   SceneRayFlags();
   if (id.x >= width || id.y >= height) return;
   if (all(id.xy == 0u)) {

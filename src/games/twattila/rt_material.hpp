@@ -208,6 +208,7 @@ static_assert(static_cast<uint32_t>(Constant::FACTION_COLOURS) == MATERIAL_CONST
 static_assert(static_cast<uint32_t>(Constant::TREE_TINTS) == MATERIAL_CONSTANT_TREE_TINTS);
 static_assert(static_cast<uint32_t>(Constant::LEAF_TINTS) == MATERIAL_CONSTANT_LEAF_TINTS);
 static_assert(static_cast<uint32_t>(Constant::CAMPAIGN_TREE_FADE) == MATERIAL_CONSTANT_CAMPAIGN_TREE_FADE);
+static_assert(static_cast<uint32_t>(Constant::GRASS_ALPHA) == MATERIAL_CONSTANT_GRASS_ALPHA);
 static_assert(static_cast<uint32_t>(Constant::GRASS_FAR_ADDITION) == MATERIAL_CONSTANT_GRASS_FAR_ADDITION);
 static_assert(static_cast<uint32_t>(Constant::GRASS_FAR_SCALE) == MATERIAL_CONSTANT_GRASS_FAR_SCALE);
 static_assert(static_cast<uint32_t>(Constant::CLOTH_FRONT_COLOUR) == MATERIAL_CONSTANT_CLOTH_FRONT_COLOUR);
