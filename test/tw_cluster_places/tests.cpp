@@ -1434,7 +1434,7 @@ void TestNumbers() {
     // repaired clusters alone (the same room), or one that a request has made itself meanwhile, doesn't. Planted: each refusal told as a step's.
     const auto next_step = [](uint32_t start, uint32_t refused, bool planted) {
       constexpr uint32_t ROOM = 106496;
-      AllocationRetry needed;
+      AllocationRetry needed = {.frame = start};
       needed.Refused(start, ROOM - CLUSTER_STEP, 200000);
       needed.Given(start + 1);
       if (needed.RefusedStep(start + 2, ROOM, refused) || planted) {
@@ -1446,6 +1446,7 @@ void TestNumbers() {
       Check(next_step(start, 114688, false) == 0, "retry: the worker's refused step ends the steps");
       Check(next_step(start, 106496, false) == CLUSTER_STEP, "retry: more repairs refused on the worker end no steps");
       Check(next_step(start, 98304, false) == CLUSTER_STEP, "retry: a refused room that was made meanwhile ends no steps");
+      Check(!AllocationRetry{.frame = start}.RefusedStep(start, 106496, 114688), "retry: the second try for plants alone begins no wait of the soldiers'");
     }
     Check(next_step(1, 106496, true) == 0 && next_step(1, 98304, true) == 0, "retry: a refusal of repairs told as a step's isn't seen");
     // While what nothing stands in for waits, nothing is asked; while only the growth ahead of need waits, exactly what is needed.
