@@ -11257,6 +11257,7 @@ class RtScene12 {
   static constexpr UINT STATIC_TRIANGLES = CORNER_STATIC_TRIANGLES;
   static constexpr uint64_t CORNER_PLACES_BYTES = uint64_t{RECORD_COUNT} * 8;
   static constexpr UINT NORMAL_POOL = STATIC_TRIANGLES + SLOTS * DYNAMIC_TRIANGLES;
+  static_assert(STATIC_TRIANGLES <= 1u << 28 && DYNAMIC_TRIANGLES <= 1u << 28);  // a mesh's triangle leaves 4 bits free: rt_pt_reservoir.hlsli Data0.y
   static constexpr UINT STATIC_UVS = 8u << 20;
   static constexpr UINT DYNAMIC_UVS = dlaa_bridge::RT_DYNAMIC_UVS;  // a slot's at most (grass, swaying leaves: dynamic_uvs_)
   // F2's region bases (Initialize) and the three dynamic_uvs_ levels on whole map steps: no two regions share a tile (a

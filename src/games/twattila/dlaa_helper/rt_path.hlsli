@@ -1059,6 +1059,9 @@ struct LightPick {
   float3 direction;
   float light_distance;
   float weight;
+#if PT_BODY_POINTS == 3
+  uint draw;  // which of the points drawn on `point_rng` it is, from 0
+#endif
 };
 
 // Whether a ray from `surface` reaches a local light `light_distance` away toward `direction` (it ends at
@@ -1294,6 +1297,9 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     float light_distance = 0.f;
     float3 arriving = 0.f;
     RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
+#if PT_BODY_POINTS == 3
+    const uint draw = point_rng.index / 2u;  // two numbers a point
+#endif
     if (weight > 0.f) {
       const ListedLight torch = ListedLightOf(index, false);
       if ((torch.kind & TORCH_REAL) != 0u) {
@@ -1309,6 +1315,9 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     if (RTXDI_StreamSample(kept, index, 0.f, RTXDI_GetNextRandom(rng), Luminance(arriving), weight / (float)TORCH_CANDIDATES)) {
       pick.index = index;
       pick.uv = at.uvData;
+#if PT_BODY_POINTS == 3
+      pick.draw = draw;
+#endif
       pick.arriving = arriving;
       pick.direction = direction;
       pick.light_distance = light_distance;

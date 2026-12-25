@@ -102,9 +102,18 @@ static uint pt_named_light;
 static float pt_named_odds;
 static const uint PT_SKY_LIGHT = 0xFFFFu;
 static const uint PT_LIGHT_GONE = 0xFFFEu;  // a kept path's lamp is not in today's list: no light
-// A kept path's real torch is looked up at the point of its sphere toward its centre (rt_light_point.hlsli LightPoint): the path's own
-// point (PickTorchLight's uv, 32 bits) has no room in a triangle's words yet.
-static const float2 PT_LIGHT_FRONT = float2(0.f, 1.f);
+// A kept path's real torch is looked up at the path's own point of its sphere, or its half shadow would come out hard and its darker half
+// black. The point's 32 bits have no room in a triangle's words, so it is drawn again from the path's stored seed, as Falcor draws the
+// light of a kept point again (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/PathReservoir.slang:316 rcNextVertexBounceSeed,
+// PathTracer.slang:309, HybridShiftTraceRays.slang:205-213). The points have a stream of their own at each surface, begun from the
+// path's numbers, as Falcor's several tries have (Source/RenderPasses/PathTracer/PathTracer.slang:998, LightTileRISHelper.slang:69).
+// `path_numbers`: RTXDI_GetRngForShading's place. `surface`: whose light it is, by RTXDI's count (the primary 1): the path's length - 1.
+RTXDI_RandomSamplerState PtPointNumbers(RTXDI_RandomSamplerState path_numbers, uint surface) {
+  return RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(path_numbers.seed, path_numbers.index, LIGHT_POINT_KIND_SHIFT, surface)).y, 0u);
+}
+// Which of its surface's points the light sample asked now has (0 to 15), and the new path's kept sample.
+static uint pt_point_draw = 0u;
+static uint pt_named_draw = 0u;
 static const uint PT_BODY_GEOMETRIES = 256u;  // body.w's bits 8 to 15: the triangle's geometry in its instance
 // The chance of the ray that left the point, where the path went on from there (PtSampleLight, the sky).
 float PtOddsPast(float factor) { return (pt_main_share > 0.f) ? factor / pt_main_share : 0.f; }
@@ -806,6 +815,7 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
     }
 #if PT_BODY_POINTS == 3
     pt_named_light = index;
+    pt_named_draw = pt_point_draw;
     pt_named_odds = (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) ? factor : PtOddsPast(factor);
 #endif
   }
@@ -826,6 +836,9 @@ template <typename PTContextType>
 void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI_PathTracerRandomContext random,
                    inout RAB_PathTracerUserData user_data) {
   const bool initial = user_data.path_type == RTXDI_PTPathTraceInvocationType_Initial;
+#if PT_BODY_POINTS == 3
+  const RTXDI_RandomSamplerState path_numbers = random.replayRandomSamplerState;  // behind the library's four: RTXDI_GetRngForShading's place
+#endif
 #if defined(MUTANT_REPLAY_SEED)
   // K-U9-0's control (b_u3d_1215 5.4): a replay one draw off its seed walks another path (must break the "> 2" class).
   if (!initial) RTXDI_GetNextRandom(random.replayRandomSamplerState);
@@ -1100,6 +1113,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       } else if (query.CommittedGeometryIndex() < PT_BODY_GEOMETRIES) {
         surface.body = uint4(query.CommittedInstanceIndex(), records[record].y + query.CommittedPrimitiveIndex() - records[query.CommittedInstanceID()].y, barycentrics,
                              w | (query.CommittedGeometryIndex() << 8));
+        // A geometry whose triangles lie before its instance's first has no number in the mesh (below 0, the top bits are the draw's):
+        // the point stays a place in the world.
+        if ((surface.body.y >> 28) != 0u) surface.body = 0u;
       }
 #else
       } else if (PT_BODY_POINTS == 2 || query.CommittedInstanceIndex() >= body_map.Load(BODY_MAP_FIRST_PLACED)) {
@@ -1129,14 +1145,20 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) {
 #endif
         const uint picks = TORCH_REGIR ? 1u : LOCAL_LIGHT_PICKS;
+#if PT_BODY_POINTS == 3
+        // The points of the real torches: this surface's stream, which a kept path finds again.
+        RTXDI_RandomSamplerState point_rng = PtPointNumbers(path_numbers, (uint)ctx.GetBounceDepth());
+#endif
         [loop]
         for (uint pick_number = 0u; pick_number < picks; ++pick_number) {
           LightPick pick;
           float factor = 0.f;
+#if PT_BODY_POINTS != 3
           // The points of the real torches: a sampler of their own, started from the picks', which it leaves where it is.
           const RTXDI_RandomSamplerState picks_rng = random.initialRandomSamplerState;
           RTXDI_RandomSamplerState point_rng =
               RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(picks_rng.seed, picks_rng.index, LIGHT_POINT_KIND_SHIFT, 0u)).y, 0u);
+#endif
           if (TORCH_REGIR) {
             const RabRegirSurface at = {surface.origin, surface.normal};
             const RTXDI_LocalLightSelectionContext cell = RTXDI_InitializeLocalLightSelectionContextReGIRRIS(
@@ -1147,11 +1169,23 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
             float total;
             pick = PickLocalLight(surface.origin, surface.normal, RTXDI_GetNextRandom(random.initialRandomSamplerState), total);
             if (pick.weight > 0.f) factor = total / (pick.weight * (float)LOCAL_LIGHT_PICKS);
+#if PT_BODY_POINTS == 3
+            pick.draw = point_rng.index / 2u;
+#endif
             if (LightReal(pick.index)) pick.uv = TorchPointWord(point_rng);  // picked by its centre's light, lit from this point
 #if defined(MUTANT_LIGHT_FACTOR)
             factor *= (float)LOCAL_LIGHT_PICKS;  // tests only: each pick counted as the only one
 #endif
           }
+#if PT_BODY_POINTS == 3
+          pt_point_draw = pick.draw;
+#if defined(PT_POINT_PROOF)
+          // Tests only (0; its own planted fault 2): the kept try's point is the one its number gives again, or the light is a thousandfold.
+          RTXDI_RandomSamplerState again = PtPointNumbers(path_numbers, (uint)ctx.GetBounceDepth());
+          again.index = 2u * pick.draw + PT_POINT_PROOF;
+          if (factor > 0.f && LightReal(pick.index) && TorchPointWord(again) != pick.uv) factor *= 1000.f;
+#endif
+#endif
           if (factor > 0.f) PtSampleLight(ctx, surface, pick.index, pick.uv, factor, random.initialRandomSamplerState);
         }
       }
