@@ -113,6 +113,13 @@ constexpr float AMBIENT_RATE_DEFAULT = 0.f;
 // Smoke Light: Simple until the maintainer has seen the picture and its cost (R-2522); then Auto, 1.
 constexpr float SMOKE_LIGHT_DEFAULT = 0.f;
 
+// Torch Light in Path-Traced GI needs no Ray-Traced Shadows: the paths ask the torches' list themselves.
+#if defined(RT_LIGHT_LIST)
+constexpr bool PATH_TORCHES_ALONE = true;
+#else
+constexpr bool PATH_TORCHES_ALONE = false;
+#endif
+
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
 struct Sliders {
   float sun_shadows = 0.f;
@@ -193,9 +200,13 @@ struct Sliders {
   float light_bounce_range = LIGHT_BOUNCE_RANGE_DEFAULT;
   float light_bounce_resolution = LIGHT_BOUNCE_RESOLUTION_DEFAULT;  // 0 full, 1 half, 2 quarter
   float path_bounces = PATH_BOUNCES_DEFAULT;
+#if !defined(RENODX_TW_TRACED_GI_FORM)  // there traced Global Illumination always brings the sky (PathsBringSky)
   float path_ambient = 0.f;  // Path-Traced Ambient (games InstallSunDraws gives the ambient cube's place)
+#endif
   float path_sky_apart = 0.f;  // Own Sky Rays (the helper's own reuse alone): off, the sky's samples go through ReSTIR GI
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   float path_kept_cube = 0.f;  // Path-Traced AO: the bounces' stand-in light from the game's cube
+#endif
   float reflections = 0.f;
   float specular_occlusion = 0.f;
   float water_reflections = 1.f;  // the water's from its own surface (games whose reflection pass OnReflectionDraw hooks)
@@ -231,6 +242,25 @@ inline bool TorchDiOn(const Sliders& sliders, bool ray_reconstruction) {
   return sliders.torch_di != 0.f && ray_reconstruction;
 }
 
+// The helper's paths make the Light Bounce: Path Tracing, and in Attila 64 the Rays step too [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl].
+inline bool PathsTraced(const Sliders& sliders) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  return sliders.light_bounce != 0.f;
+#else
+  return sliders.light_bounce == 2.f;
+#endif
+}
+
+// The helper's paths bring the sky's light in place of the game's ambient. Attila 64: whenever they make the Light Bounce, no
+// row for it [NV: RTXPT 1.9.0 IntroSample.cpp:1151-1153, DeferredLightingCombine.hlsl:48-50]; elsewhere Path-Traced Ambient's row.
+inline bool PathsBringSky(const Sliders& sliders) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  return PathsTraced(sliders);
+#else
+  return PathsTraced(sliders) && sliders.path_ambient != 0.f;
+#endif
+}
+
 // The unified mode (ReSTIR PT) chosen and able to run: it brings the sky's light (`path_ambient`: SettingsOf's), and its
 // noise is Ray Reconstruction's. It takes the torches and some rows over (SettingsOf; greyed or hidden in graphics_page.hpp);
 // what those rows saved stays.
@@ -244,10 +274,11 @@ inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_recons
 inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSliders& aa, float light_bounce_strength, float game_render_scale = 0.f) {
   const bool dlaa = feature_settings::Upscaling(aa);
   const bool bounce = light_bounce_strength > 0.f && dlaa;
-  const bool path_ambient = sliders.path_ambient != 0.f && sliders.light_bounce == 2.f && bounce && internal::ambient_cube != 0
-                            && !screen_space_shadows::AmbientNotAsExpected();
+  const bool path_ambient = PathsBringSky(sliders) && bounce && internal::ambient_cube != 0 && !screen_space_shadows::AmbientNotAsExpected();
   const bool ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction;
-  const bool unified = UnifiedOn(sliders, path_ambient, ray_reconstruction);
+  const bool unified = sliders.light_bounce == 2.f && UnifiedOn(sliders, path_ambient, ray_reconstruction);
+  // The Rays step as NVIDIA's one ray: no surface past the first, the hit's own light and its one ray to the sky.
+  const bool one_ray = PathsTraced(sliders) && sliders.light_bounce != 2.f;
   // Rays a Pixel: the picture is at the render size until DLSS, nothing traced can be kept finer than that: each render pixel
   // traces more rays instead, each from its own spot of it. Match Output: those of the output pixels it stands for (at most
   // 8), as many on screen as at DLAA (ATN: RR Performance's 1080p rays looked noisy at 4K).
@@ -292,14 +323,21 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_bounce_rays = std::min(static_cast<uint32_t>(sliders.light_bounce_rays) * rays_of(sliders.rays_paths), 16u),
       .light_bounce_range = sliders.light_bounce_range,
       .light_bounce_resolution = sliders.light_bounce_resolution,
-      .path_tracing = sliders.light_bounce == 2.f && bounce,
+      .path_tracing = PathsTraced(sliders) && bounce,
       // ReSTIR PT's own row: its paths take no light off the screen, so each surface more adds light everywhere. The other paths':
       // 3 and 4 (the row's until v144) measured as 2: within half a percent in a room wholly out of sight.
       .path_bounces = unified ? static_cast<uint32_t>(std::clamp(sliders.unified_bounces, 1.f, 3.f))
-                              : std::min(static_cast<uint32_t>(sliders.path_bounces), 2u),
+                              : (one_ray ? 0u : std::min(static_cast<uint32_t>(sliders.path_bounces), 2u)),
+      .path_one_ray = one_ray,
       .path_ambient = path_ambient,
       .path_sky_apart = sliders.path_sky_apart != 0.f,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      // The sky is the game's own ambient light, known from the first sun draw on: nothing to learn from the view first
+      // (rt_core.hpp TraceLightBounce), as NVIDIA's rays read their sky map from the first frame [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-157].
+      .path_kept_cube = true,
+#else
       .path_kept_cube = sliders.path_kept_cube != 0.f,
+#endif
       .reflections = sliders.reflections != 0.f && dlaa,
       .specular_occlusion = sliders.specular_occlusion != 0.f && dlaa,
       .water_reflections = sliders.water_reflections != 0.f,
@@ -351,11 +389,12 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
       // In the unified mode the torches' light is ReSTIR DI's alone: no second estimate of it from the bounce.
-      .lights_in_bounce = sliders.lights_in_bounce != 0.f && !TorchDiOn(sliders, ray_reconstruction) && !unified,
-      .light_ratio = sliders.light_ratio != 0.f && !unified,
+      .lights_in_bounce = !one_ray && sliders.lights_in_bounce != 0.f && !TorchDiOn(sliders, ray_reconstruction) && !unified,
+      .light_ratio = !one_ray && sliders.light_ratio != 0.f && !unified,
       .light_ratio_follow = sliders.light_ratio_follow != 0.f && !unified,
-      .path_torch_light = sliders.path_torch_light != 0.f,
-      .path_short_range = sliders.path_short_range != 0.f && !unified,
+      // NVIDIA's one ray lights every hit with a lamp, whatever the paths' row says [NV: RTXPT IntroHitLighting.hlsli:53-81].
+      .path_torch_light = sliders.path_torch_light != 0.f || one_ray,
+      .path_short_range = !one_ray && sliders.path_short_range != 0.f && !unified,
       .torch_di = sliders.torch_di != 0.f || unified,
 #if defined(RT_LIGHT_LIST)
       .torch_real = torch_real,
@@ -385,6 +424,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   };
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);
+  settings.lights_collected = settings.local_lights || (PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light);
   return settings;
 }
 
@@ -1103,11 +1143,11 @@ inline void TurnLightRingBeforeTrace(ID3D11DeviceContext* native, UINT camera_sl
   ComPtr<ID3D11Buffer> main_camera;
   native->PSGetConstantBuffers(camera_slot, 1, main_camera.GetAddressOf());
   anti_aliasing::NoteMainCamera(main_camera.Get());
-  TurnLightRing(native, traced_light_frame >> 1);
+  TurnLightRing(native, traced_light_frame >> 2);
   // A cut seen only after the ring's turn (the pass before found no main camera): told late. Told twice is one cut.
   if (camera_cut::frame_cut.load(std::memory_order_relaxed)) {
     const std::unique_lock lock(runtime.mutex);
-    point_light_readback.fills[point_light_readback.current] = runtime.light_history.BeginFrame(traced_light_frame >> 1, true);
+    point_light_readback.fills[point_light_readback.current] = runtime.light_history.BeginFrame(traced_light_frame >> 2, true);
     light_id_log.fills[point_light_readback.current].cut = 1;
   }
 }
@@ -1817,28 +1857,17 @@ inline bool OnUpdateLightConstants(reshade::api::device*, const void* data, resh
 
 // The game's device is going away: its readback buffers with it, and the light buffers watched.
 // Rays Replace Point Light Shadows (InstallPointShadowLights): our builds of the game's point-shadowed light shaders (made at
-// their first draw), the lit stand-in for its point shadow map (a 1 x 1 array, FLT_MAX: farther than any reference depth) and
-// its samplers (point clamp: the 1 x 1 map's texel at any offset; ALWAYS for gather 5.0's comparisons).
+// their first draw).
 constexpr size_t POINT_SHADOW_LIGHT_COUNT = 32;
 static bool point_shadow_lights_installed = false;
 static std::array<std::span<const uint8_t>, POINT_SHADOW_LIGHT_COUNT> point_shadow_codes = {};
 struct PointShadowObjects {
   ComPtr<ID3D11Device> device;
   std::array<ComPtr<ID3D11PixelShader>, POINT_SHADOW_LIGHT_COUNT> shaders = {};
-  ComPtr<ID3D11ShaderResourceView> lit_map;
-  ComPtr<ID3D11SamplerState> point_clamp;
-  ComPtr<ID3D11SamplerState> always;
 };
 static PointShadowObjects point_shadow_objects;
-// The game's bindings a replaced draw changed, put back after it (the draw's thread's).
-struct PointShadowKept {
-  ComPtr<ID3D11PixelShader> shader;
-  ComPtr<ID3D11ShaderResourceView> map;
-  ComPtr<ID3D11SamplerState> sampler;
-  ComPtr<ID3D11SamplerState> comparison;
-  bool map_replaced = false;
-};
-static thread_local PointShadowKept point_shadow_kept;
+// The game's shader of a replaced draw, put back after it (the draw's thread's).
+static thread_local ComPtr<ID3D11PixelShader> point_shadow_kept;
 static std::atomic_bool point_shadows_applied = false;
 
 inline void OnDestroyPointLightDevice(reshade::api::device* device) {
@@ -1925,8 +1954,11 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
                                ? dlaa_bridge::RT_LIGHT_LINEAR
                                : dlaa_bridge::RT_LIGHT_SMOOTH);
   const uint64_t light_frame = internal::light_frame.load(std::memory_order_relaxed);
-  const bool traced = (light_frame & 1u) != 0u;
-  const uint64_t frame = light_frame >> 1;
+  const bool collected = (light_frame & 1u) != 0u;
+  const bool traced = (light_frame & 2u) != 0u;
+  // A family with a row is the rays' alone: the screen-space shadows never stand in for the game's own ones.
+  const bool screen_shadows = !traced && light_instances.enabled == nullptr && screen_space_lights::Wanted();
+  const uint64_t frame = light_frame >> 2;
   // The draw's one light in a pixel shader constant buffer (InstallPointLights' light_constants): its last upload (this
   // draw's) for the next trace, the buffer watched from now (its first light missed). Not traced: nothing watched, what
   // was kept stale.
@@ -1972,10 +2004,10 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
       if (post_native != nullptr) UnbindLocalLights(post_native);
     }};
   }
-  if (!traced && !screen_space_lights::Wanted()) return {};
+  if (!collected && !screen_shadows) return {};
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr) return {};
-  if (traced) {
+  if (collected) {
     internal::TurnLightRing(native, frame);
   }
   auto& readback = internal::point_light_readback;
@@ -2025,7 +2057,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   // vertex shader's outputs streamed out as light records into the ring, read as instances are; the game's geometry and pixel
   // stages, stream targets and topology put back.
   if (!light_instances.stream_shader.empty()) {
-    if (!traced) return {};
+    if (!collected) return {};
     if constexpr (requires { command.arguments.first_index; }) {
       constexpr UINT RECORD = internal::STREAMED_LIGHT_BYTES;
       if (!readback.stream_output && !readback.stream_failed) {
@@ -2077,7 +2109,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
         used += count * RECORD;
       }
     }
-    if (!BindLocalLights(native)) return {};
+    if (!traced || !BindLocalLights(native)) return {};
     return {.post_callback = [](Context& post, const void*) {
       auto* post_native = internal::NativeContext(post.cmd_list);
       if (post_native != nullptr) UnbindLocalLights(post_native);
@@ -2118,7 +2150,7 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
   }
   const bool readable = instances && std::max(layout.colour, layout.position) + 16 <= stride;
   const UINT first = offset + (first_instance * stride);
-  if (traced) {
+  if (collected) {
     auto& buffer = readback.staging[readback.current];
     UINT& used = readback.used[readback.current];
     const UINT count = (stride == 0) ? 0 : std::min(instance_count, (internal::POINT_LIGHT_BYTES - used) / stride);
@@ -2131,7 +2163,11 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
       log_light_copy(readback.copies[readback.current].back());
       used += count * stride;
     }
+  }
+  if (traced) {
     if (!BindLocalLights(native)) return {};
+  } else if (!screen_shadows) {
+    return {};
   } else if (!screen_space_lights::OnLightDraw(native, {.buffer = (readable ? instances.Get() : nullptr),
                                                          .first = first,
                                                          .count = instance_count,
@@ -2225,34 +2261,18 @@ inline void InstallLinearFalloff(std::span<const uint32_t> shader_hashes) {
 // The game's point light builds with its point light shadows on (dx11_enable_point_shadows_*: Cutscene Point Light Shadows;
 // gather 4.1 at shader model 4.1, gather 5.0 at 5; the MSAA ones left out: DLAA has none), Attila's and Thrones' (the same
 // bytes; names.tsv, drawn in no trace: level B). The shadowed ones read the game's point shadow map (a 2D array, its cube's
-// faces) at `map_slot`: gather 4.1 gathers it and compares in code (`sampler_slot`), gather 5.0 searches its blockers at
-// `sampler_slot` and compares at `comparison_slot`. Their replacements: twattila/shaders/pointlight08-39, in this order.
-struct PointShadowLight {
-  uint32_t hash = 0;
-  UINT map_slot = UINT_MAX;  // UINT_MAX: the build's unshadowed lights
-  UINT sampler_slot = UINT_MAX;
-  UINT comparison_slot = UINT_MAX;
-};
-inline constexpr std::array<PointShadowLight, internal::POINT_SHADOW_LIGHT_COUNT> POINT_SHADOW_LIGHT_SHADERS = {{
+// faces). Their replacements: twattila/shaders/pointlight08-39, in this order.
+inline constexpr std::array<uint32_t, internal::POINT_SHADOW_LIGHT_COUNT> POINT_SHADOW_LIGHT_SHADERS = {
     // Gather 4.1: linear falloff (skinlm, slm; high, low definition), then shadowed, then smooth falloff the same.
-    {.hash = 0xF59F5A63}, {.hash = 0x80A99678}, {.hash = 0xC15B836C}, {.hash = 0xC499C463},
-    {.hash = 0x448E583F, .map_slot = 4, .sampler_slot = 4}, {.hash = 0x3DD3CC25, .map_slot = 4, .sampler_slot = 4},
-    {.hash = 0x2F02F050, .map_slot = 5, .sampler_slot = 5}, {.hash = 0xEA5A7C4F, .map_slot = 5, .sampler_slot = 5},
-    {.hash = 0xE521F992}, {.hash = 0x27D78FB0}, {.hash = 0xD0F7E8B9}, {.hash = 0xA932AFD8},
-    {.hash = 0x42375E7D, .map_slot = 4, .sampler_slot = 4}, {.hash = 0x0CF2D4D9, .map_slot = 4, .sampler_slot = 4},
-    {.hash = 0x181545DF, .map_slot = 5, .sampler_slot = 5}, {.hash = 0xA7D5B0B1, .map_slot = 5, .sampler_slot = 5},
+    0xF59F5A63, 0x80A99678, 0xC15B836C, 0xC499C463,
+    0x448E583F, 0x3DD3CC25, 0x2F02F050, 0xEA5A7C4F,
+    0xE521F992, 0x27D78FB0, 0xD0F7E8B9, 0xA932AFD8,
+    0x42375E7D, 0x0CF2D4D9, 0x181545DF, 0xA7D5B0B1,
     // Gather 5.0, the same order.
-    {.hash = 0x43CA2116}, {.hash = 0xBB678513}, {.hash = 0x463D51CA}, {.hash = 0x194C988B},
-    {.hash = 0x507F23D6, .map_slot = 4, .sampler_slot = 5, .comparison_slot = 4},
-    {.hash = 0x819D9051, .map_slot = 4, .sampler_slot = 5, .comparison_slot = 4},
-    {.hash = 0xD18997A5, .map_slot = 5, .sampler_slot = 6, .comparison_slot = 5},
-    {.hash = 0xB5C224DF, .map_slot = 5, .sampler_slot = 6, .comparison_slot = 5},
-    {.hash = 0x2CDF370B}, {.hash = 0xA2EDBD29}, {.hash = 0xD17728DD}, {.hash = 0x490DFC4B},
-    {.hash = 0xC1FE2079, .map_slot = 4, .sampler_slot = 5, .comparison_slot = 4},
-    {.hash = 0x134C5AA8, .map_slot = 4, .sampler_slot = 5, .comparison_slot = 4},
-    {.hash = 0xE48A600D, .map_slot = 5, .sampler_slot = 6, .comparison_slot = 5},
-    {.hash = 0x5C3798EA, .map_slot = 5, .sampler_slot = 6, .comparison_slot = 5},
-}};
+    0x43CA2116, 0xBB678513, 0x463D51CA, 0x194C988B,
+    0x507F23D6, 0x819D9051, 0xD18997A5, 0xB5C224DF,
+    0x2CDF370B, 0xA2EDBD29, 0xD17728DD, 0x490DFC4B,
+    0xC1FE2079, 0x134C5AA8, 0xE48A600D, 0x5C3798EA};
 
 // Attila's and Thrones' linear-falloff point lights (InstallLinearFalloff; names.tsv pointlightlinearfalloff*, their code
 // 1 - saturate(d / r) used once where the smooth ones square it: shaders/pointlight04-15, 24-31; WARP
@@ -2262,11 +2282,10 @@ constexpr std::array<uint32_t, 20> LINEAR_FALLOFF_LIGHT_SHADERS = {
     0x2F02F050, 0xEA5A7C4F, 0x43CA2116, 0xBB678513, 0x463D51CA, 0x194C988B, 0x507F23D6, 0x819D9051, 0xD18997A5, 0xB5C224DF};
 
 // A point-shadowed light draw with the traced lights bound at t42 (OnPointLightDraw, registered before, bound them: the row on
-// and something traced or screen-space shadowed): our build of its shader in place of the game's, its point shadow map lit
-// (the 1 x 1 stand-in, its samplers), so the traced visibility alone shadows it; the game's put back after. Real torches without
-// a mask: our build, which knows their light, with the game's own shadow map. Otherwise the game's bytes draw.
+// and the rays tracing torches): our build of its shader in place of the game's, put back after. A light the rays trace at the pixel
+// has the traced visibility alone, another keeps the game's shadow map. Real torches without a mask: our build, which knows their
+// light. Otherwise the game's bytes draw.
 constexpr auto OnPointShadowLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  const auto& light = command.template GetCallbackData<PointShadowLight>();
   const bool torch_real = internal::TorchReal();
   if (*internal::point_shadow_instances.enabled == 0.f && !torch_real) return {};
   auto* native = internal::NativeContext(command.cmd_list);
@@ -2279,63 +2298,24 @@ constexpr auto OnPointShadowLightDraw = []<typename Context>(Context& command) -
   auto& objects = internal::point_shadow_objects;
   if (objects.device != device) {
     objects = {.device = device};
-    const float lit_depth = FLT_MAX;
-    const D3D11_TEXTURE2D_DESC map_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
-                                           .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA map_data = {.pSysMem = &lit_depth, .SysMemPitch = sizeof(lit_depth)};
-    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY};
-    view_desc.Texture2DArray = {.MostDetailedMip = 0, .MipLevels = 1, .FirstArraySlice = 0, .ArraySize = 1};
-    const D3D11_SAMPLER_DESC point_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                           .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                           .MaxLOD = D3D11_FLOAT32_MAX};
-    D3D11_SAMPLER_DESC always_desc = point_desc;
-    always_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
-    always_desc.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
-    ComPtr<ID3D11Texture2D> map;
-    if (FAILED(device->CreateTexture2D(&map_desc, &map_data, map.GetAddressOf()))
-        || FAILED(device->CreateShaderResourceView(map.Get(), &view_desc, objects.lit_map.GetAddressOf()))
-        || FAILED(device->CreateSamplerState(&point_desc, objects.point_clamp.GetAddressOf()))
-        || FAILED(device->CreateSamplerState(&always_desc, objects.always.GetAddressOf()))) {
-      objects.lit_map.Reset();
-      return {};
-    }
   }
+  const auto& light = command.template GetCallbackData<uint32_t>();
   const size_t index = &light - POINT_SHADOW_LIGHT_SHADERS.data();
   auto& shader = objects.shaders[index];
   const auto code = internal::point_shadow_codes[index];
-  if (!objects.lit_map || (!shader && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf())))) return {};
-  auto& kept = internal::point_shadow_kept;
-  native->PSGetShader(kept.shader.ReleaseAndGetAddressOf(), nullptr, nullptr);
-  kept.map_replaced = mask != nullptr && light.map_slot != UINT_MAX;
-  if (kept.map_replaced) {
-    native->PSGetShaderResources(light.map_slot, 1, kept.map.ReleaseAndGetAddressOf());
-    native->PSGetSamplers(light.sampler_slot, 1, kept.sampler.ReleaseAndGetAddressOf());
-    native->PSSetShaderResources(light.map_slot, 1, objects.lit_map.GetAddressOf());
-    native->PSSetSamplers(light.sampler_slot, 1, objects.point_clamp.GetAddressOf());
-    if (light.comparison_slot != UINT_MAX) {
-      native->PSGetSamplers(light.comparison_slot, 1, kept.comparison.ReleaseAndGetAddressOf());
-      native->PSSetSamplers(light.comparison_slot, 1, objects.always.GetAddressOf());
-    }
-  }
+  if (!shader && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) return {};
+  native->PSGetShader(internal::point_shadow_kept.ReleaseAndGetAddressOf(), nullptr, nullptr);
   native->PSSetShader(shader.Get(), nullptr, 0);
   if (!internal::point_shadows_applied.exchange(true, std::memory_order_relaxed)) {
-    renodx::utils::log::i(std::format("[Total War] Rays Replace Point Light Shadows applied: ps {:08X}.", light.hash));
+    renodx::utils::log::i(std::format("[Total War] Rays Replace Point Light Shadows applied: ps {:08X}.", light));
   }
   // In finalize: a later callback's bypass skips post callbacks.
-  return {.post_data = &light, .finalize_callback = [](Context& post, const void* data) {
-            const auto& drawn = *static_cast<const PointShadowLight*>(data);
-            auto& game = internal::point_shadow_kept;
-            auto* post_native = internal::NativeContext(post.cmd_list);
-            if (post_native != nullptr) {
-              post_native->PSSetShader(game.shader.Get(), nullptr, 0);
-              if (game.map_replaced) {
-                post_native->PSSetShaderResources(drawn.map_slot, 1, game.map.GetAddressOf());
-                post_native->PSSetSamplers(drawn.sampler_slot, 1, game.sampler.GetAddressOf());
-                if (drawn.comparison_slot != UINT_MAX) post_native->PSSetSamplers(drawn.comparison_slot, 1, game.comparison.GetAddressOf());
-              }
-            }
-            game = {};
-          }};
+  return {.finalize_callback = [](Context& post, const void*) {
+    if (auto* post_native = internal::NativeContext(post.cmd_list); post_native != nullptr) {
+      post_native->PSSetShader(internal::point_shadow_kept.Get(), nullptr, 0);
+    }
+    internal::point_shadow_kept.Reset();
+  }};
 };
 
 // Our builds of POINT_SHADOW_LIGHT_SHADERS out of the game's custom shaders (renodx::mods::shader::CustomShaders, before its
@@ -2343,7 +2323,7 @@ constexpr auto OnPointShadowLightDraw = []<typename Context>(Context& command) -
 // puts them in at a traced draw.
 inline void TakePointShadowLightCodes(auto* custom_shaders) {
   for (size_t index = 0; index < POINT_SHADOW_LIGHT_SHADERS.size(); ++index) {
-    if (const auto entry = custom_shaders->find(POINT_SHADOW_LIGHT_SHADERS[index].hash); entry != custom_shaders->end()) {
+    if (const auto entry = custom_shaders->find(POINT_SHADOW_LIGHT_SHADERS[index]); entry != custom_shaders->end()) {
       internal::point_shadow_codes[index] = entry->second.code;
       custom_shaders->erase(entry);
     }
@@ -2360,12 +2340,10 @@ inline void InstallPointShadowLights(const float* row) {
   }
   internal::point_shadow_lights_installed = true;
   internal::point_shadow_instances = {.enabled = row};
-  std::array<uint32_t, internal::POINT_SHADOW_LIGHT_COUNT> hashes = {};
-  std::ranges::transform(POINT_SHADOW_LIGHT_SHADERS, hashes.begin(), &PointShadowLight::hash);
-  InstallPointLights(hashes, internal::NO_LIGHT_CONSTANTS, &internal::point_shadow_instances);
-  for (const PointShadowLight& light : POINT_SHADOW_LIGHT_SHADERS) {
+  InstallPointLights(POINT_SHADOW_LIGHT_SHADERS, internal::NO_LIGHT_CONSTANTS, &internal::point_shadow_instances);
+  for (const uint32_t& shader_hash : POINT_SHADOW_LIGHT_SHADERS) {
     renodx::utils::command_action::Register(
-        OnPointShadowLightDraw, {.shader_hash = light.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &light);
+        OnPointShadowLightDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &shader_hash);
   }
 }
 
@@ -3564,13 +3542,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Ray-Traced Light Bounce (Experimental)",
           .section = section,
           .tooltip = "What finds the Light Bounce's light in place of its screen-space search:\n"
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                     "Rays: one ray a pixel, lit where it lands, also off screen; the sky where it meets nothing.\n"
+#else
                      "Rays: one bounce through the scene, nothing guessed behind what the camera sees.\n"
+#endif
                      "Path Tracing: light bouncing several times, also from what is off screen. Heavy.\n"
                      "Turns the Light Bounce on. Needs DLAA or an upscaler and renodx-tw-dlaa64.exe.",
           .labels = {"Off", "Rays", "Path Tracing"},
           .is_enabled = dlaa_on,
           .on_change = light_bounce_on,
       },
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathAmbient",
           .binding = &sliders->path_ambient,
@@ -3581,9 +3564,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "With Path Tracing: the paths bring the sky's light too, in place of the game's ambient light and the\n"
                      "ray-traced AO (less noise, faster). Small contact shadows follow the Light Bounce's resolution.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && PathsTraced(*sliders); },
           .is_visible = [] { return internal::ambient_cube != 0; },
       },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathSkyApart",
           .binding = &sliders->path_sky_apart,
@@ -3596,13 +3580,14 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Only while Lean or Near ReSTIR Reuse is off or Bounce History Check is kajiya.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa, own_sky_rays_read] {
-            return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->path_ambient != 0.f && own_sky_rays_read();
+            return feature_settings::Upscaling(*aa) && PathsBringSky(*sliders) && own_sky_rays_read();
           },
           .is_visible = [sliders] {
             return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f
                    && (sliders->reuse_lean == 0.f || sliders->reuse_near == 0.f || sliders->bounce_history == 2.f);
           },
       },
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathKeptCube",
           .binding = &sliders->path_kept_cube,
@@ -3613,9 +3598,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Light bouncing off walls and ground follows the game's sky, not the view Path-Traced AO started in.\n"
                      "For a Path-Traced AO that stays too dark until turned off and on.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->path_ambient != 0.f; },
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->path_ambient != 0.f; },
           .is_visible = [] { return internal::ambient_cube != 0; },
       },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathSer",
           .binding = &sliders->path_ser,
@@ -3629,7 +3615,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           // Greyed while the test row runs with Path Tracing (Short Ray Light Fix: graphics_page.hpp; not in ReSTIR PT, which
           // hides it): the helper runs its builds without reordering (rt_d3d12.hpp's rows twins).
           .is_enabled = [sliders, aa] {
-            return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && !SettingsOf(*sliders, *aa, 1.f).path_short_range;
+            return feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && !SettingsOf(*sliders, *aa, 1.f).path_short_range;
           },
       },
       new renodx::utils::settings::Setting{
@@ -3643,7 +3629,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                                    "in the reflections too (more bounces off-screen, paths end sooner)."
                                  : "Being rebuilt, off for now.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders); },
       },
       // SHaRC's sceneScale: 50 by default, RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113] and the SDK guide's
       // start (SHARC AGENTS.md:312); 35 RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46]; 40 kept as an option (ATN 12-12).
@@ -3657,7 +3643,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
                      "slower to fill. 50: RTX Remix's, 35: NVIDIA's path tracer's.",
           .labels = {"35", "40", "50"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharcDepth",
@@ -3669,7 +3655,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
                      "3: in tests the same at first, mixed once settled; slightly heavier.",
           .labels = {"2", "3"},
-          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedReuseLean",

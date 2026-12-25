@@ -43,6 +43,9 @@ $mutants = @(
   @('SUN.translucency', '(1.f - tint[id.xy].rgb) : ray.x)', '(1.f - tint[id.xy].rgb) : 1.f - ray.x)'),
   @('SUN.translucency', '((path_flags & PATH_TINT) != 0u) ? ray.x', '(true) ? ray.x'),  # the filter of a trace that wrote none
   @('SUN.tinted.translucency', 'ray.x * (1.f - tint[id.xy].rgb)', 'ray.x'),  # the colour lost
+  @('LATE_SUN.tinted.translucency', '  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, (', "#if defined(LATE_SURFACE)`n  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ray.x);`n  if (false)`n#endif`n  translucency[id.xy] = SIGMA_FrontEnd_PackTranslucency(occluder, ("),  # the late surface's colour lost (R-2935)
+  @('SUN_FINISH.alpha', '1.f - shadow.yzw / brightest : 0.f, 1.f)', '1.f - shadow.yzw / brightest : 0.f, 0.f)', 'rt_nrd_finish.hlsl'),
+  @('SUN_FINISH.light', '1.f - shadow.yzw / brightest : 0.f, 1.f)', '1.f - shadow.yzw : 0.f, 1.f)', 'rt_nrd_finish.hlsl'),
   @('SUN_AMBIENT.translucency', '    translucency[id.xy] = 1.f;', '    translucency[id.xy] = 0.f;'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, ReblurHitDistanceParameters(), 1.f)'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),

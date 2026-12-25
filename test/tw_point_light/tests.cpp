@@ -48,7 +48,11 @@
 //            also above 1 in the lowdef ones, past each lobe's limit of 1000, without the ambient occlusion in a frame of
 //            Path-Traced Torch Light, and 0 in the shadow of the game's point shadow map. Every run lights at least 5 % of the
 //            pixels. Controls: no window, the other falloff's number, the limit on the lobes' sum, no limit, no bit.
-// tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll> [parts | real: that part alone]; exit 0
+//   kept     (alone: `kept`) R-2933: the 16 shadowed ones of those 40, over a random point shadow map, against the game's bytes: nothing
+//            bound, a light the rays do not list and a pixel "All" does not light keep the game's shadow, a traced light has its
+//            bit alone (the game's bytes over a lit map, or black), 0 values apart. With the soft edges a lit map's sum is not
+//            exactly 1: that row is information. Controls: the traced bit x the game's map; "All" answering for every pixel.
+// tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll> [parts | real | kept: that part alone]; exit 0
 // when every gate passes and every control fails.
 #include <windows.h>
 #include <d3d11.h>
@@ -82,6 +86,7 @@
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/dxbc.hpp"
+#include "src/games/twattila/rt_light_table.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -394,7 +399,8 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
       } else if (name == "probe_models") {
         key = name;
       } else if (name == "t_rt_light_mask") {
-        continue;  // the shaders of the add-on: no light traced
+        if (!inputs.views.contains(name)) continue;  // the shaders of the add-on: no light traced
+        key = name;
       } else if (name.find("ssao") != std::string::npos) {
         key = "ssao";
       } else {
@@ -409,6 +415,8 @@ std::vector<std::vector<float>> Draw(ID3D11PixelShader* ps, ID3DBlob* code, cons
         return {};
       }
       context->PSSetShaderResources(bind.BindPoint, 1, &view);
+    } else if (bind.Type == D3D_SIT_BYTEADDRESS) {
+      if (const auto found = inputs.views.find(name); found != inputs.views.end()) context->PSSetShaderResources(bind.BindPoint, 1, found->second.GetAddressOf());
     }
   }
   const UINT target_count = shader_desc.OutputParameters;
@@ -539,34 +547,76 @@ struct Shader {
   ComPtr<ID3DBlob> code;
   ComPtr<ID3D11PixelShader> made;
 };
+// A planted fault: `from` read as `to` wherever a source file has it.
+struct Fault {
+  std::string from;
+  std::string to;
+};
+std::string ReadSource(std::istream* file, const Fault& fault, size_t* planted) {
+  std::string text(std::istreambuf_iterator<char>(*file), {});
+  for (size_t at = 0; !fault.from.empty() && (at = text.find(fault.from, at)) != std::string::npos; at += fault.to.size()) {
+    text.replace(at, fault.from.size(), fault.to);
+    ++*planted;
+  }
+  return text;
+}
 // Each include beside the file that names it, as fxc.exe finds it (the runtime's own handler looks beside the first file alone).
 struct Includes : ID3DInclude {
-  explicit Includes(std::filesystem::path root_folder) : root(std::move(root_folder)) {}
+  explicit Includes(std::filesystem::path root_folder, Fault planted_fault) : root(std::move(root_folder)), fault(std::move(planted_fault)) {}
   HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override {
     const auto folder = std::ranges::find(files, static_cast<const char*>(parent), [](const auto& file) { return file.second->data(); });
     const std::filesystem::path path = (folder == files.end() ? root : folder->first) / name;
     std::ifstream file(path, std::ios::binary);
     if (!file) return E_FAIL;
-    const auto& text = files.emplace_back(path.parent_path(), std::make_unique<std::string>(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>())).second;
+    const auto& text = files.emplace_back(path.parent_path(), std::make_unique<std::string>(ReadSource(&file, fault, &planted))).second;
     *data = text->data();
     *bytes = static_cast<UINT>(text->size());
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE Close(LPCVOID) override { return S_OK; }
   std::filesystem::path root;
+  Fault fault;
+  size_t planted = 0;
   std::vector<std::pair<std::filesystem::path, std::unique_ptr<std::string>>> files;
 };
-Shader CompilePixel(const std::filesystem::path& file, const char* target, std::vector<D3D_SHADER_MACRO> defines) {
+Shader CompilePixel(const std::filesystem::path& file, const char* target, std::vector<D3D_SHADER_MACRO> defines, const Fault& fault = {}) {
   Shader shader;
-  Includes includes(file.parent_path());
+  Includes includes(file.parent_path(), fault);
+  std::ifstream source(file, std::ios::binary);
+  const std::string text = ReadSource(&source, fault, &includes.planted);
   ComPtr<ID3DBlob> errors;
   defines.push_back({});
-  if (FAILED(D3DCompileFromFile(file.c_str(), defines.data(), &includes, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &shader.code, &errors))
+  if (FAILED(D3DCompile(text.data(), text.size(), file.string().c_str(), defines.data(), &includes, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                        &shader.code, &errors))
+      || (!fault.from.empty() && includes.planted == 0)
       || FAILED(device->CreatePixelShader(shader.code->GetBufferPointer(), shader.code->GetBufferSize(), nullptr, &shader.made))) {
     std::printf("FAIL setup: %s %s\n", file.string().c_str(), errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
     return {};
   }
   return shader;
+}
+
+// A shader's bytes with its operations as written: dcl_globalFlags' refactoringAllowed, bit 11, cleared (twattila::dxbc::Write gives the
+// container its checksum again); `bytes` themselves where the bit is not set. Without that flag every operation is precise, so the
+// instructions' own marks (bits 19 to 22: our ps_5_0 ones have them, the game's have none) say nothing more, but NVIDIA's driver rounds a
+// marked one another way: cleared too, so that ours and the game's are asked alike.
+std::vector<uint8_t> AsWritten(const std::vector<uint8_t>& bytes) {
+  twattila::dxbc::Program program = twattila::dxbc::Read(bytes);
+  if (program.tokens.size() < 3 || (program.tokens[2] & 0x7FF) != twattila::dxbc::OP_DCL_GLOBAL_FLAGS || (program.tokens[2] & (uint32_t{1} << 11)) == 0) {
+    return bytes;
+  }
+  program.tokens[2] &= ~(uint32_t{1} << 11);
+  size_t temps_at = 0;
+  size_t at = twattila::dxbc::internal::FirstInstruction(program.tokens, &temps_at);
+  while (at != 0 && at < program.tokens.size()) {
+    const size_t length = twattila::dxbc::Length(program.tokens, at);
+    if (length == 0) break;
+    if ((program.tokens[at] & 0x7FF) != twattila::dxbc::OP_CUSTOMDATA) {
+      program.tokens[at] &= ~(uint32_t{0xF} << 19);
+    }
+    at += length;
+  }
+  return twattila::dxbc::Write(bytes, program);
 }
 
 // How many of the lit rgb values of `light` are more than 0.1 % from `truth`'s, how many are lit and the largest.
@@ -695,6 +745,208 @@ int RealLights(const std::filesystem::path& repository) {
   return wrong;
 }
 
+// Which shadow a cutscene light has (tests.cpp's head: kept); the number of wrong gates and controls.
+int KeptShadows(const std::filesystem::path& repository, const std::filesystem::path& cso_folder) {
+  int wrong = 0;
+  const auto say = [&](bool right, const std::string& text) {
+    std::printf("%s %s\n", right ? "PASS" : "FAIL", text.c_str());
+    wrong += right ? 0 : 1;
+  };
+  const Fault TIMES_THE_MAP = {.from = " = traced_visibility;", .to = " *= traced_visibility;"};
+  const Fault EVERY_PIXEL_TRACED = {.from = "if (t_rt_light_mask.Load(int3(render_pixel, 0)) != 0u) return false;",
+                                    .to = "if (t_rt_light_mask.Load(int3(render_pixel, 0)) != 0u) return true;"};
+  struct Shaders {
+    const Variant* variant = nullptr;
+    Shader game;
+    Shader ours;
+    std::array<Shader, 2> faults;
+  };
+  // Every one's operations as written: a driver may order them anew where it is allowed to, ours and the game's not alike.
+  const auto written = [](Shader* shader) {
+    const auto* const code = static_cast<const uint8_t*>(shader->code->GetBufferPointer());
+    const std::vector<uint8_t> bytes = AsWritten({code, code + shader->code->GetBufferSize()});
+    return SUCCEEDED(device->CreatePixelShader(bytes.data(), bytes.size(), nullptr, shader->made.ReleaseAndGetAddressOf()));
+  };
+  std::vector<Shaders> shaders;
+  for (const Variant& variant : VARIANTS) {
+    if (!variant.shadow) continue;
+    const std::filesystem::path file = repository / "src" / "games" / "twattila" / "shaders" / Format("pointlight%02d_0x%08X.%s.hlsl", variant.index, variant.hash, variant.target);
+    Shaders& made = shaders.emplace_back(Shaders{.variant = &variant,
+                                                 .ours = CompilePixel(file, variant.target, {}),
+                                                 .faults = {CompilePixel(file, variant.target, {}, TIMES_THE_MAP), CompilePixel(file, variant.target, {}, EVERY_PIXEL_TRACED)}});
+    if (FAILED(D3DReadFileToBlob((cso_folder / Format("0x%08X.%s.cso", variant.hash, variant.target)).c_str(), &made.game.code)) || !written(&made.game)) return 1;
+    for (Shader* shader : {&made.ours, &made.faults[0], &made.faults[1]}) {
+      if (shader->made == nullptr || !written(shader)) return 1;
+    }
+  }
+  // The rays' mask as the helper writes it: the pixels' words, below them each tile's list (the light 0 alone), at "All" the marker.
+  constexpr UINT LISTS = H;
+  constexpr UINT MASK_H = H + (((H + 7) / 8) * 2);
+  const auto mask = [&](uint32_t word, bool all) {
+    std::vector<uint32_t> words(size_t{W} * MASK_H, word);
+    for (size_t row = 0; row < MASK_H - LISTS; ++row) {
+      for (size_t x = 0; x < W; ++x) words[((LISTS + row) * W) + x] = ((row % 2) == 0 && (x % 4) == 0) ? 0xFFFFFF00u : 0xFFFFFFFFu;
+    }
+    if (all) words[size_t{LISTS} * W] = RT_LIGHT_LIST_MARKER;
+    const D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = MASK_H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = words.data(), .SysMemPitch = W * 4};
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (SUCCEEDED(device->CreateTexture2D(&desc, &data, &texture))) device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+    return view;
+  };
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 4> masks = {mask(0u, false), mask(1u, false), mask(0u, true), mask(1u, true)};
+  if (std::ranges::find(masks, nullptr) != masks.end()) return 1;
+  enum class Truth : uint8_t { SAME_MAP, LIT_MAP, BLACK };
+  struct Case {
+    const char* what;
+    int mask;             // of `masks`, -1: nothing bound
+    float beside;         // how far beside the light the listed one stands, metres
+    Truth truth;
+    bool soft = false;    // also with the soft edges
+  };
+  constexpr std::array<Case, 6> CASES = {{
+      {.what = "nothing bound", .mask = -1, .beside = 0.f, .truth = Truth::SAME_MAP, .soft = true},
+      {.what = "listed, bit 1", .mask = 1, .beside = 0.f, .truth = Truth::LIT_MAP},
+      {.what = "listed, bit 0", .mask = 0, .beside = 0.f, .truth = Truth::BLACK, .soft = true},
+      {.what = "not listed (0.3 m away)", .mask = 0, .beside = 0.3f, .truth = Truth::SAME_MAP, .soft = true},
+      {.what = "All, a pixel the picker does not light", .mask = 3, .beside = 0.f, .truth = Truth::SAME_MAP},
+      {.what = "All, a pixel it lights", .mask = 2, .beside = 0.f, .truth = Truth::BLACK},
+  }};
+  std::array<size_t, CASES.size()> right = {};
+  std::array<size_t, 2> caught = {};
+  size_t compared = 0;
+  float least_shadowed = 1.f;
+  float most_shadowed = 0.f;
+  float soft_apart = 0.f;
+  bool draws = true;
+  for (const bool soft : {false, true}) {
+    for (const bool hdr : {true, false}) {
+      context->Flush();
+      Inputs inputs = MakeInputs(hdr ? 1u : 2u, hdr, soft);
+      if (inputs.views.empty()) return 1;
+      const ComPtr<ID3D11ShaderResourceView> lit_map = inputs.views["shadow_map"];
+      // Half of the texels nearer than any pixel, the others past every one (MakeInputs' projection).
+      std::mt19937 rng(hdr ? 5u : 6u);
+      std::vector<float> depths(32 * 32 * 6);
+      for (float& depth : depths) depth = (rng() % 2u) == 0u ? -3.4e38f : 3.4e38f;
+      const auto blocked = static_cast<float>(std::ranges::count(depths, -3.4e38f)) / static_cast<float>(depths.size());
+      if (blocked < 0.3f || blocked > 0.7f) return 1;
+      std::array<D3D11_SUBRESOURCE_DATA, 6> initial;
+      for (size_t face = 0; face < initial.size(); ++face) initial[face] = {.pSysMem = depths.data() + (face * 32 * 32), .SysMemPitch = 32 * 4};
+      const D3D11_TEXTURE2D_DESC desc = {.Width = 32, .Height = 32, .MipLevels = 1, .ArraySize = 6, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = {.Count = 1},
+                                         .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      ComPtr<ID3D11Texture2D> map;
+      ComPtr<ID3D11ShaderResourceView> random_map;
+      if (FAILED(device->CreateTexture2D(&desc, initial.data(), &map)) || FAILED(device->CreateShaderResourceView(map.Get(), nullptr, &random_map))) return 1;
+      twattila::light_table::LightTable table;
+      table.Update(std::vector<std::array<float, 4>>{inputs.light});
+      const D3D11_BUFFER_DESC table_desc = {.ByteWidth = static_cast<UINT>(table.Words().size() * 4), .Usage = D3D11_USAGE_IMMUTABLE,
+                                            .BindFlags = D3D11_BIND_SHADER_RESOURCE, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+      const D3D11_SUBRESOURCE_DATA table_data = {.pSysMem = table.Words().data()};
+      const D3D11_SHADER_RESOURCE_VIEW_DESC table_view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
+                                                          .BufferEx = {.NumElements = static_cast<UINT>(table.Words().size()), .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
+      ComPtr<ID3D11Buffer> table_buffer;
+      if (FAILED(device->CreateBuffer(&table_desc, &table_data, &table_buffer))
+          || FAILED(device->CreateShaderResourceView(table_buffer.Get(), &table_view, &inputs.views["t_rt_light_table"]))) return 1;
+      for (const Shaders& each : shaders) {
+        inputs.views.erase("t_rt_light_mask");
+        inputs.views["shadow_map"] = lit_map;
+        const auto game_lit = Draw(each.game.made.Get(), each.game.code.Get(), inputs);
+        inputs.views["shadow_map"] = random_map;
+        const auto game = Draw(each.game.made.Get(), each.game.code.Get(), inputs);
+        if (game_lit.size() != 1 || game.size() != 1) return 1;
+        ++compared;
+        const size_t lit = Compare(game_lit[0], game_lit[0], true).lit;
+        // The mean share of a lit pixel's light that the random map takes: with hard edges the pixels it makes black.
+        double kept_light = 0.;
+        size_t counted = 0;
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          const float whole = game_lit[0][pixel * 4] + game_lit[0][(pixel * 4) + 1] + game_lit[0][(pixel * 4) + 2];
+          const float mapped = game[0][pixel * 4] + game[0][(pixel * 4) + 1] + game[0][(pixel * 4) + 2];
+          if (!(whole > 0.f) || !std::isfinite(whole) || !std::isfinite(mapped)) continue;
+          kept_light += mapped / whole;
+          ++counted;
+        }
+        const float shadowed = 1.f - static_cast<float>(kept_light / static_cast<double>(std::max<size_t>(counted, 1)));
+        least_shadowed = std::min(least_shadowed, (lit > PIXELS / 20) ? shadowed : 0.f);
+        if (lit <= PIXELS / 20 || shadowed < 0.2f || shadowed > 0.8f) {
+          std::printf("  %s, %s, %s: %zu pixels lit, the random map takes %.1f %% of their light\n", Name(*each.variant).c_str(), hdr ? "HDR" : "SDR", soft ? "soft edges" : "hard", lit, shadowed * 100.f);
+        }
+        most_shadowed = std::max(most_shadowed, shadowed);
+        float furthest = 0.f;  // the last draw's largest difference, a share of the game's value (infinite: a NaN against a number)
+        // Values apart from the case's truth (a black pixel's: not 0, but where the game's light itself is no number).
+        const auto apart = [&](const Shader& shader, const Case& row, Truth truth) {
+          std::array<float, 4> listed = inputs.light;
+          listed[0] += row.beside;
+          Constants constants;
+          if (row.mask >= 0) {
+            inputs.views["t_rt_light_mask"] = masks[row.mask];
+            const auto bits = std::bit_cast<std::array<uint32_t, 4>>(listed);
+            constants = {{"rt_light_positions", {bits.begin(), bits.end()}}, {"rt_light_count", {1u, 0u, LISTS, row.mask >= 2 ? 4u : 0u}}};
+          } else {
+            inputs.views.erase("t_rt_light_mask");
+          }
+          const auto drawn = Draw(shader.made.Get(), shader.code.Get(), inputs, constants);
+          if (drawn.size() != 1) {
+            draws = false;
+            return size_t{0};
+          }
+          furthest = 0.f;
+          if (truth != Truth::BLACK) {
+            const std::vector<float>& right_light = (truth == Truth::LIT_MAP ? game_lit : game)[0];
+            for (size_t value = 0; value < PIXELS * 4; ++value) {
+              if (std::isnan(right_light[value]) && std::isnan(drawn[0][value])) continue;
+              const float difference = std::abs(drawn[0][value] - right_light[value]) / std::max(std::abs(right_light[value]), 1e-3f);
+              furthest = std::isnan(difference) ? std::numeric_limits<float>::infinity() : std::max(furthest, difference);
+            }
+            return Compare(right_light, drawn[0], false).apart;
+          }
+          size_t light = 0;
+          for (size_t value = 0; value < PIXELS * 4; ++value) {
+            light += (value % 4 != 3 && drawn[0][value] != 0.f && !std::isnan(game_lit[0][value]) && game_lit[0][value] != -7.f) ? 1 : 0;
+          }
+          return light;
+        };
+        for (size_t index = 0; index < CASES.size(); ++index) {
+          const Case& row = CASES[index];
+          if (soft && !row.soft) continue;
+          const size_t values = apart(each.ours, row, row.truth);
+          right[index] += (values == 0) ? 1 : 0;
+          if (values != 0) std::printf("  %s, %s, %s, %s: %zu values apart, at most %g of the game's value\n", Name(*each.variant).c_str(), row.what, hdr ? "HDR" : "SDR", soft ? "soft edges" : "hard", values, furthest);
+        }
+        if (soft) {
+          inputs.views["t_rt_light_mask"] = masks[1];
+          const auto bits = std::bit_cast<std::array<uint32_t, 4>>(inputs.light);
+          const auto drawn = Draw(each.ours.made.Get(), each.ours.code.Get(), inputs, {{"rt_light_positions", {bits.begin(), bits.end()}}, {"rt_light_count", {1u, 0u, LISTS, 0u}}});
+          if (drawn.size() != 1) return 1;
+          for (size_t value = 0; value < PIXELS * 4; ++value) {
+            if (const float difference = std::abs(drawn[0][value] - game_lit[0][value]) / std::max(std::abs(game_lit[0][value]), 1e-3f); std::isfinite(difference)) {
+              soft_apart = std::max(soft_apart, difference);
+            }
+          }
+        } else {
+          caught[0] += (apart(each.faults[0], CASES[1], CASES[1].truth) > PIXELS / 20) ? 1 : 0;
+          caught[1] += (apart(each.faults[1], CASES[4], CASES[4].truth) > PIXELS / 20) ? 1 : 0;
+        }
+      }
+      std::fflush(stdout);
+    }
+  }
+  if (!draws) return 1;
+  const size_t hard = compared / 2;
+  say(least_shadowed >= 0.2f && most_shadowed <= 0.8f, Format("kept: the random map takes %.0f to %.0f %% of each light, pixel by pixel", least_shadowed * 100.f, most_shadowed * 100.f));
+  for (size_t index = 0; index < CASES.size(); ++index) {
+    const size_t rows = (CASES[index].soft ? compared : hard);
+    say(right[index] == rows, Format("kept, %s: %zu of %zu draws equal, value for value", CASES[index].what, right[index], rows));
+  }
+  std::printf("INFO kept, listed, bit 1, soft edges: at most %g of the game's value over a lit map apart\n", soft_apart);
+  say(caught[0] == hard && caught[1] == hard, Format("CONTROL kept: the bit x the game's map, every pixel traced caught in %zu, %zu of %zu", caught[0], caught[1], hard));
+  std::printf("%s\n", (wrong == 0) ? "ALL OK (kept)" : "FAILED (kept)");
+  return wrong;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -740,6 +992,7 @@ int main(int argc, char** argv) {
     return setup_failed("no D3D11 device");
   }
   if (argc > 4 && std::string(argv[4]) == "real") return (RealLights(repository) == 0) ? 0 : 1;
+  if (argc > 4 && std::string(argv[4]) == "kept") return (KeptShadows(repository, cso_folder) == 0) ? 0 : 1;
   const std::filesystem::path probe_ps = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
   const std::filesystem::path probe_cs = repository / "test" / "tw_point_light" / "point_light_cs.hlsl";
 
@@ -761,8 +1014,7 @@ int main(int argc, char** argv) {
     probes[target] = {code, ps};
   }
 
-  // The game's 40: as written (dcl_globalFlags' refactoringAllowed, bit 11, cleared; twattila::dxbc::Write gives the
-  // container its checksum again), the gates' reference; and as shipped, run 1's (information).
+  // The game's 40: as written (AsWritten), the gates' reference; and as shipped, run 1's (information).
   struct GameShader {
     ComPtr<ID3DBlob> code;
     ComPtr<ID3D11PixelShader> written;
@@ -774,14 +1026,8 @@ int main(int argc, char** argv) {
     std::ifstream file(cso_folder / Format("0x%08X.%s.cso", variant.hash, variant.target), std::ios::binary);
     const std::vector<uint8_t> bytes = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     if (bytes.empty()) return setup_failed("a game shader's DXBC");
-    twattila::dxbc::Program program = twattila::dxbc::Read(bytes);
-    const bool refactoring = program.tokens.size() >= 3 && (program.tokens[2] & 0x7FF) == twattila::dxbc::OP_DCL_GLOBAL_FLAGS
-                             && (program.tokens[2] & (uint32_t{1} << 11)) != 0;
-    if (refactoring) {
-      program.tokens[2] &= ~(uint32_t{1} << 11);
-      ++refactoring_cleared;
-    }
-    const std::vector<uint8_t> written = refactoring ? twattila::dxbc::Write(bytes, program) : bytes;
+    const std::vector<uint8_t> written = AsWritten(bytes);
+    refactoring_cleared += (written != bytes) ? 1 : 0;
     GameShader& game = games[variant.index];
     if (FAILED(D3DCreateBlob(bytes.size(), &game.code))) return setup_failed("a game shader's DXBC");
     std::memcpy(game.code->GetBufferPointer(), bytes.data(), bytes.size());

@@ -31,6 +31,8 @@
   ships, bridges, trees, walls and smoke, at every Water Quality and with the game's Shadows off too. Before, a river showed the
   shadow of the ground under it, and the sea and placed water stayed fully lit. The picture of your orders on the sea keeps its
   brightness. (Not run in game.)
+- Changed (64-bit): Global Illumination's **Ray-Traced (One Bounce)** now lights what is off screen too, as NVIDIA's sample does. It
+  costs more than before, less than Path-Traced. (Not run in game.)
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
   Path Tracing Bounces 1.
 - Changed: **Ray Reconstruction** is told that a rough surface no reflection ray was sent from has no reflection, as NVIDIA's
@@ -57,6 +59,9 @@
   ray-traced one, not under Ray Reconstruction). It runs in the add-on, without our helper. It knows how soldiers move only with TAA,
   DLAA or an upscaler (DLSS, FSR, XeSS). Built-in stays the default. The 64-bit add-on now holds NVIDIA's NRD, as the helper does
   (`NRD_LICENSE.txt`, `MATHLIB_LICENSE.txt`, `SHADERMAKE_LICENSE.txt`). (Not run in game.)
+- Changed (64-bit): with ray-traced or path-traced Global Illumination the sky's light always comes from the rays in place of the
+  game's flat ambient light, right from a battle's start. Corners are darker where you had Path-Traced AO off. The rows
+  Path-Traced Ambient and Steady Bounce Light are gone, and Strength is GT-VBGI's alone. (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Changed: with ray-traced fog shadows, fog the sun does not reach gets darker, as in NVIDIA's forest sample: the sky's light
   in it dims too. **Fog Strength** makes the fog denser or thinner instead of more or less see-through: at 2 thin haze still doubles,

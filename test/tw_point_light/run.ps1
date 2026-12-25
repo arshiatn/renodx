@@ -7,7 +7,8 @@
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Out: the build and log folder (default: testbin\tw_point_light\<worktree>).
 # -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run. -Parts: the light in two parts alone (~2 minutes). -Real: Torch Light "Real" in the add-on's 40 shaders alone.
-param([string]$Bin = '', [string]$Cso = '', [string]$Lock = '', [switch]$NoLock, [string]$Out = '', [switch]$CompileOnly, [switch]$NoCompile, [switch]$Parts, [switch]$Real)
+# -Kept: which shadow a cutscene light has in the add-on's 16 shadowed ones, alone (~2 minutes).
+param([string]$Bin = '', [string]$Cso = '', [string]$Lock = '', [switch]$NoLock, [string]$Out = '', [switch]$CompileOnly, [switch]$NoCompile, [switch]$Parts, [switch]$Real, [switch]$Kept)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_point_light'
@@ -43,7 +44,7 @@ try {
   $lastRun = Join-Path $testBuild 'last_run.txt'
   Remove-Item -LiteralPath $lastRun -ErrorAction SilentlyContinue
   # Cmdlets in the pipeline: $LASTEXITCODE stays the test's.
-  & (Join-Path $testBuild 'point_light.exe') $repairRoot $Cso $Bin $(if ($Parts) { 'parts' } elseif ($Real) { 'real' }) | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
+  & (Join-Path $testBuild 'point_light.exe') $repairRoot $Cso $Bin $(if ($Parts) { 'parts' } elseif ($Real) { 'real' } elseif ($Kept) { 'kept' }) | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
   if ($LASTEXITCODE -ne 0) { throw 'point-light test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

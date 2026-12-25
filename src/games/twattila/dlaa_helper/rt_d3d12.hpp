@@ -949,9 +949,26 @@ class RtScene12 {
     bakers_took += Clock::now() - bakers_started;
 #endif
     // Not for good: Windows refuses a process new devices for a while after GPU resets (ATN 2026-10-29: after four, "needs
-    // DXR 1.1"); tried again at the next set.
-    if (const HRESULT made = device_ ? S_OK : D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())); FAILED(made)) {
-      status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
+    // DXR 1.1"); made again (Refused).
+    // RENODX_TW_TEST_SCENE_REFUSED=<k> (tests): the process's first k are refused; -1: each, as on a card without feature level 12_0.
+    static const long test_refusals = TestRemovalAt(L"RENODX_TW_TEST_SCENE_REFUSED");
+    static std::atomic_long test_devices = 0;
+    HRESULT made = S_OK;
+    if (test_refusals < 0) {
+      device_.Reset();
+      made = DXGI_ERROR_UNSUPPORTED;
+    } else if (test_devices.fetch_add(1, std::memory_order_relaxed) < test_refusals) {
+      device_.Reset();
+      made = DXGI_ERROR_DEVICE_REMOVED;
+    } else if (!device_) {
+      made = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf()));
+    }
+    // "The specified device interface or feature level is not supported on this system" (winerror.h) is the card's answer, for good.
+    refused_ = FAILED(made) && made != DXGI_ERROR_UNSUPPORTED;
+    if (FAILED(made)) {
+      std::string no_device = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
+      if (!refused_) return Fail(std::move(no_device));
+      status_ = std::move(no_device);
       return false;
     }
 #if defined(RENODX_AFTERMATH)
@@ -3357,6 +3374,9 @@ class RtScene12 {
 
   // Its alpha-tested dynamic corners a request (rt_dynamic_uvs).
   [[nodiscard]] uint32_t DynamicUvs() const { return dynamic_uvs_; }
+
+  // Windows refused its device, which it may give a later object. Not a card without ray tracing: that one stays so.
+  [[nodiscard]] bool Refused() const { return refused_; }
 
   // The queue its requests go to (main.cpp's frame boundaries for Nsight Graphics).
   [[nodiscard]] ID3D12CommandQueue* Queue() const { return queue_.Get(); }
@@ -7129,7 +7149,7 @@ class RtScene12 {
     ReadTimes(slot_index);
     slot_kind_[slot_index] = SLOT_TRACE;
     slot_clustered_[slot_index] = false;
-    ExpireHistory(shared.rt_frame);
+    ExpireHistory(shared.rt_frame, (PtWantsRoom(shared.rt_frame) ? 1u : HISTORY_FRAMES));
     // The lock step: every earlier request finished, so what the GPU's progress gives back, reads and bakes below goes by
     // the requests alone.
     if (Lockstep()) {
@@ -8274,8 +8294,12 @@ class RtScene12 {
         // else ReSTIR GI in RTXDI's form, without its memory the own paths too. The hybrid's request says itself whether it reuses
         // (RT_PATH_REUSE; under Ray Reconstruction for its reflections' samples), and its ReSTIR GI looks after its memory itself.
         const bool pt_alone = pt_asked && !pt_hybrid && !pt_module && !lights_need_reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0;
-        const bool gi_memory = !pt_asked || pt_hybrid || pt_module || pt_alone || !path_traced || EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
-        if (!gi_memory && !std::exchange(pt_no_gi_said_, true)) {
+        // Not made while ReSTIR PT waits for room, nor, made where room was short, for its first frame: it would take what was just let
+        // go. What it still holds it keeps: the next look counts it.
+        const bool pt_waits = pt_asked && !reuse_samples_[0] && (PtWantsRoom(frame) || (pt_short_ && pt_ready_ && !pt_module));
+        const bool gi_memory = !pt_waits
+                               && (!pt_asked || pt_hybrid || pt_module || pt_alone || !path_traced || EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame));
+        if (!gi_memory && !pt_waits && !std::exchange(pt_no_gi_said_, true)) {
           slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI has no memory: paths without reuse.", (slow_report_.empty() ? "" : "\n"));
         }
 #else
@@ -8604,7 +8628,8 @@ class RtScene12 {
                            // ReSTIR PT's frames under Ray Reconstruction too, on purpose (rt_rtxdi_pt_bridge.hlsli: its target and its first
                            // bounce): RTXDI's Full Sample has no such factor. Its light gates (G-6, G-8) run again in this form before
                            // the mode is switched on; G-3 (a) and G-5 ran in it (RENODX_TW_REUSE_NO_CONTACT=1).
-                           | ((path_traced && !reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? REUSE_TEST_NO_CONTACT : 0u)
+                           // The Rays step's one ray under every denoiser: RTXPT's RTGI has no such factor.
+                           | ((path_traced && !reuse && ((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0 || shared.rt_path_bounces == 0)) ? REUSE_TEST_NO_CONTACT : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
             // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RT_SHARC_SCENE_SCALE),
@@ -10471,7 +10496,7 @@ class RtScene12 {
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_PATHS);
       }
-      if (!pt_ready_ && pt_refused_bytes_ != UINT64_MAX) {
+      if (!pt_ready_ && pt_refused_bytes_ != UINT64_MAX && !PtWantsRoom(frame)) {
         di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
@@ -10825,7 +10850,7 @@ class RtScene12 {
         denoised = signal.denoiser->Run(list, static_cast<UINT>(traced.slot), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
                                         traced.frame == denoisers_reset_frame_, traced.size[0], traced.size[1], traced.units_per_metre, &sigma, motion);
         if (denoised) {
-          signal.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, POSITIONS_VIEW, late_visibility_.Get(), DXGI_FORMAT_R8_UNORM);
+          signal.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, POSITIONS_VIEW, late_visibility_.Get(), DXGI_FORMAT_R8_UNORM, late_tint_.Get());
         }
       }
 #endif
@@ -16011,8 +16036,10 @@ class RtScene12 {
 
   // ReSTIR PT's memory for a frame of `width` x `height` render pixels that runs `passes`, with its views, all at the render size as
   // NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:126, :167, :176); what only other passes use is let go
-  // of. Another size: made again, without a history. False: no memory or too little of it free (said, tried again for less, a new
-  // set, a new scene or the mode chosen again).
+  // of. Another size: made again, without a history. False: no memory or too little of it free. The first time what nothing reads any
+  // more goes (PtWantsRoom) and it is asked again after PT_ROOM_FRAMES; then it is said, and asked again 60 frames later, then after
+  // twice as long each time, up to 64 times [NV: dxvk-remix rtx_geometry_initializer.cpp:190-194, :216-219]. At once for less, a new
+  // set, a new scene or the mode chosen again.
   bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, uint32_t frame) {
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
@@ -16042,12 +16069,108 @@ class RtScene12 {
 #else
     const uint64_t bytes = sizes.reservoir_bytes + (passes.select ? sizes.selection_bytes : 0u);
 #endif
-    if (bytes >= pt_refused_bytes_) return false;
+    const bool again = bytes >= pt_refused_bytes_;
+    if (again && static_cast<int32_t>(pt_again_frame_ - frame) > 0) return false;
     const bool maps = passes.duplication_map || passes.smoothed_map;
     const bool sized = pt_size_ == std::array{width, height};
     if (sized && static_cast<bool>(pt_selection_) == passes.select && static_cast<bool>(pt_dup_map_) == maps) return true;
+    // Made only where the card holds it, else everything on the card would page. RTX Remix's rule for its own optional ray tracing
+    // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
+    // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
+    // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
+    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. Without NVAPI (AMD, Intel; NRD asks ReSTIR PT there too) only Windows'
+    // budget is read, which does not see the game's memory: R-2801 step 7 cures it before ReSTIR PT is the default there.
+    const uint64_t pixels = uint64_t{width} * height;
+    const auto needed = [&] {
+      return (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
+             + (pt_previous_surface_[0] ? 0u : pixels * 12)  // three R32
+             + ((maps && !pt_dup_map_) ? pixels * 10 : 0u);  // R32, R8G8, two R16
+    };
+    constexpr uint64_t KEPT_FREE = uint64_t{512 + 384} << 20;
+    uint64_t room = UINT64_MAX;  // as last read
+    // What ReSTIR GI holds in ReSTIR PT's place meanwhile is free for it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:199-201: the
+    // free memory less 896 MiB, plus what it holds itself].
+    uint64_t gi_bytes = 0;
+    for (ID3D12Resource* const resource :
+         {reuse_samples_[0].Get(), reuse_samples_[1].Get(), reuse_data_[0].Get(), reuse_data_[1].Get(), reuse_surface_[0].Get(), reuse_surface_[1].Get(),
+          reuse_surface_[2].Get(), gi_surfaces_[0].Get(), gi_surfaces_[1].Get(), gi_reservoirs_.Get(), gi_offsets_.Get()}) {
+      if (resource == nullptr) continue;
+      const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+      gi_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    }
+    const auto fits = [&] {
+      room = UINT64_MAX;
+      DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+      if (memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
+        room = video.Budget - std::min(video.CurrentUsage, video.Budget);
+      }
+#if defined(RENODX_NVAPI_CLUSTERS)
+      std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {};
+      if (NvU32 count = 0; NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumLogicalGPUs(gpus.data(), &count) == NVAPI_OK) {
+        const LUID own_adapter = device_->GetAdapterLuid();
+        for (const NvLogicalGpuHandle gpu : std::span(gpus).first(count)) {
+          LUID adapter = {};
+          NV_LOGICAL_GPU_DATA data = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &adapter};
+          NV_GPU_MEMORY_INFO_EX card = {.version = NV_GPU_MEMORY_INFO_EX_VER};
+          if (NvAPI_GPU_GetLogicalGpuInfo(gpu, &data) == NVAPI_OK && adapter.LowPart == own_adapter.LowPart && adapter.HighPart == own_adapter.HighPart
+              && NvAPI_GPU_GetMemoryInfoEx(data.physicalGpuHandles[0], &card) == NVAPI_OK) {
+            room = std::min<uint64_t>(room, card.curAvailableDedicatedVideoMemory);
+          }
+        }
+      }
+#endif
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB>[,<first>,<last>] (tests only): no more than that free on the card, in these traces (scene_) or
+      // in all. RENODX_TW_TEST_VIDEO_CARD_MB=<MB>: a card with that much for this process, all it holds taken from it.
+      bool tested = false;
+      if (std::array<wchar_t, 32> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        std::array<uint64_t, 3> numbers = {0, 0, UINT64_MAX};
+        wchar_t* at = value.data();
+        for (uint64_t& number : numbers) {
+          number = std::wcstoul(at, &at, 10);
+          if (*at != L',') break;
+          ++at;
+        }
+        if (scene_ >= numbers[1] && scene_ <= numbers[2]) {
+          room = std::min(room, numbers[0] << 20);
+        }
+        tested = true;
+      }
+      if (std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        const uint64_t card = uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20;
+        room = std::min(room, card - std::min(card, video.CurrentUsage));
+        tested = true;
+      }
+      if (tested) {
+        slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR PT looked for room at frame {}: {} MB (trace {}).", (slow_report_.empty() ? "" : "\n"), frame, room >> 20, scene_);
+      }
+#endif
+      // Nothing new to make (a lower quality only lets memory go): no room asked for.
+      const uint64_t bytes_needed = needed();
+      const uint64_t bytes_asked = bytes_needed + KEPT_FREE;
+      return bytes_needed == 0 || room >= bytes_asked - std::min(gi_bytes, bytes_asked);
+    };
+    const auto refuse = [&] {
+      pt_refusals_ = (again ? pt_refusals_ + 1 : 0u);
+      pt_refused_bytes_ = bytes;
+      pt_again_frame_ = frame + ((pt_refusals_ == 0) ? PT_ROOM_FRAMES : (60u << std::min(pt_refusals_ - 1, 6u)));
+      if (pt_refusals_ == 1) {
+        slow_report_ += std::format(
+            "{}[TW ray tracing] ReSTIR PT has no memory (it needs {} MB of video memory with {} MB more left free, {} MB are "
+            "free): path tracing goes on without it until there is.",
+            (slow_report_.empty() ? "" : "\n"), needed() >> 20, KEPT_FREE >> 20, room >> 20);
+      }
+    };
+    // Asked again: the card's numbers alone, before anything waits or goes.
+    if (again && !fits()) {
+      refuse();
+      return false;
+    }
     // One table for every slot: its views change once the GPU is past every list that may read them, and what they named goes then.
     if (!WaitFor(own_value_)) return false;
+    pt_short_ = again;
     if (!sized) {
       DropPt();
     }
@@ -16087,66 +16210,15 @@ class RtScene12 {
 #endif
           ;
     };
-    // Made only where the card holds it, else everything on the card would page. RTX Remix's rule for its own optional ray tracing
-    // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
-    // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
-    // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
-    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. Without NVAPI (AMD, Intel; NRD asks ReSTIR PT there too) only Windows'
-    // budget is read, which does not see the game's memory: R-2801 step 7 cures it before ReSTIR PT is the default there.
-    const uint64_t pixels = uint64_t{width} * height;
-    const uint64_t needed = (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
-                            + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
-                            + ((maps && !pt_dup_map_) ? pixels * 10 : 0u);      // R32, R8G8, two R16
-    constexpr uint64_t KEPT_FREE = uint64_t{512 + 384} << 20;
-    uint64_t room = UINT64_MAX;  // as last read
-    const auto fits = [&] {
-      room = UINT64_MAX;
-      if (DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
-          memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
-        room = video.Budget - std::min(video.CurrentUsage, video.Budget);
-      }
-#if defined(RENODX_NVAPI_CLUSTERS)
-      std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {};
-      if (NvU32 count = 0; NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumLogicalGPUs(gpus.data(), &count) == NVAPI_OK) {
-        const LUID own_adapter = device_->GetAdapterLuid();
-        for (const NvLogicalGpuHandle gpu : std::span(gpus).first(count)) {
-          LUID adapter = {};
-          NV_LOGICAL_GPU_DATA data = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &adapter};
-          NV_GPU_MEMORY_INFO_EX card = {.version = NV_GPU_MEMORY_INFO_EX_VER};
-          if (NvAPI_GPU_GetLogicalGpuInfo(gpu, &data) == NVAPI_OK && adapter.LowPart == own_adapter.LowPart && adapter.HighPart == own_adapter.HighPart
-              && NvAPI_GPU_GetMemoryInfoEx(data.physicalGpuHandles[0], &card) == NVAPI_OK) {
-            room = std::min<uint64_t>(room, card.curAvailableDedicatedVideoMemory);
-          }
-        }
-      }
-#endif
-#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-      // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB> (tests only): no more than that free on the card.
-      if (std::array<wchar_t, 16> value = {};
-          GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
-        room = std::min(room, uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20);
-      }
-#endif
-      // Nothing new to make (a lower quality only lets memory go): no room asked for.
-      return needed == 0 || room >= needed + KEPT_FREE;
-    };
-    const bool fitted = fits();
-    bool made = fitted && make();
-    if (!fitted) {
-      // ReSTIR GI's memory goes for it only where that makes the room: refused all the same, its light would start again for nothing.
-      uint64_t gi_bytes = 0;
-      for (ID3D12Resource* resource : {reuse_samples_[0].Get(), reuse_samples_[1].Get(), reuse_data_[0].Get(), reuse_data_[1].Get(), reuse_surface_[0].Get(),
-                                       reuse_surface_[1].Get(), reuse_surface_[2].Get(), gi_surfaces_[0].Get(), gi_surfaces_[1].Get(), gi_reservoirs_.Get(),
-                                       gi_offsets_.Get()}) {
-        if (resource == nullptr) continue;
-        const D3D12_RESOURCE_DESC desc = resource->GetDesc();
-        gi_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-      }
-      if (room + gi_bytes >= needed + KEPT_FREE) {
-        DropGi();
-        made = fits() && make();
-      }
+    const bool fitted = again || fits();
+    // The yes counted ReSTIR GI's: that goes before the new is made [NV: dxvk-remix rtx_resources.cpp:772-800]. Refused, it stays: its
+    // light would start again for nothing.
+    if (fitted && needed() != 0 && room < needed() + KEPT_FREE) {
+      DropGi();
+      gi_bytes = 0;
+      pt_short_ = true;
     }
+    bool made = fitted && make();
 #if defined(RENODX_PT_REUSE_TESTS)
     ComPtr<ID3D12Resource> steps_upload;
     if (made && !steps.empty()) {
@@ -16190,14 +16262,12 @@ class RtScene12 {
 #endif
     if (made) {
       pt_size_ = {width, height};
+      pt_refused_bytes_ = UINT64_MAX;
       slow_report_ += std::format("{}{}", (slow_report_.empty() ? "" : "\n"),
                                   MemoryLine(memory_adapter_.Get(), std::format("ReSTIR PT's memory made for {} x {}", width, height)));
     } else {
       DropPt();
-      pt_refused_bytes_ = bytes;
-      slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT has no memory (it needs {} MB of video memory with {} MB more left free, {} MB are "
-                                  "free): path tracing goes on without it.",
-                                  (slow_report_.empty() ? "" : "\n"), needed >> 20, KEPT_FREE >> 20, room >> 20);
+      refuse();
     }
     WritePtViews();
     return made;
@@ -16270,9 +16340,21 @@ class RtScene12 {
     return true;
   }
 
-  // The history an effect left unused for HISTORY_FRAMES given back once the GPU is past this request (its views null:
-  // nothing reads them while unused), logged.
-  void ExpireHistory(uint32_t frame) {
+  // ReSTIR PT found too little room in the last frame and asks again soon: what a whole frame did not read goes at once, not after
+  // HISTORY_FRAMES or NRD_RELEASE_FRAMES. NVIDIA's lets the unused go in its own frame, before anything new is made [NV: RTXPT
+  // Sample.cpp:2796-2801, :2834-2837; dxvk-remix rtx_resources.cpp:772-800].
+  [[nodiscard]] bool PtWantsRoom([[maybe_unused]] uint32_t frame) const {
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    return pt_refused_bytes_ != UINT64_MAX && pt_refusals_ == 0 && pt_used_ + 1 >= frame;
+#else
+    return false;
+#endif
+  }
+
+  // The history an effect left unused for `unused_frames` given back once the GPU is past this request, logged. Its views are null at
+  // once: a trace has waited for its slot's last request, SLOTS before it, so with a trace and a Light Bounce in the last frame the GPU
+  // is past every list of the frame before that.
+  void ExpireHistory(uint32_t frame, uint32_t unused_frames) {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     const auto release = [&](const char* effect, std::initializer_list<ComPtr<ID3D12Resource>*> textures, std::initializer_list<UINT> written) {
       for (auto* texture : textures) {
@@ -16281,7 +16363,7 @@ class RtScene12 {
       for (const UINT descriptor : written) device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(descriptor));
       if (details_) {
         slow_report_ += std::format("{}[TW ray tracing] The {} history released (unused for {} frames).", (slow_report_.empty() ? "" : "\n"), effect,
-                                    HISTORY_FRAMES);
+                                    unused_frames);
       }
     };
 #if defined(RENODX_UNIFIED_PT_MODULE)
@@ -16291,7 +16373,7 @@ class RtScene12 {
       DropGi();
       slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI's memory given back: ReSTIR PT runs.", (slow_report_.empty() ? "" : "\n"));
     }
-    if (pt_reservoirs_ && (pt_unasked_ >= 2 || pt_used_ + HISTORY_FRAMES < frame) && WaitFor(own_value_)) {
+    if (pt_reservoirs_ && (pt_unasked_ >= 2 || pt_used_ + unused_frames < frame) && WaitFor(own_value_)) {
       DropPt();
       WritePtViews();
       slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT's memory given back.\n{}", (slow_report_.empty() ? "" : "\n"),
@@ -16305,7 +16387,7 @@ class RtScene12 {
     }
 #endif
 #endif
-    const auto unused = [&](History kind) { return history_used_[kind] + HISTORY_FRAMES < frame; };
+    const auto unused = [&](History kind) { return history_used_[kind] + unused_frames < frame; };
     if (kept_positions_ && unused(HISTORY_PATHS)) {
       device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
       release("paths' positions", {std::addressof(kept_positions_)}, {});
@@ -16314,10 +16396,10 @@ class RtScene12 {
     if (water_positions_ && unused(HISTORY_WATER)) release("water's positions", {std::addressof(water_positions_)}, {});
     // The soft shadows' rays by their last filtered trace (no history kind: history_used_ is recorded; the resident's reset
     // shifts it): Ray Reconstruction filters none after its set's first traced frame.
-    if (sun_rays_ && sun_rays_used_ + HISTORY_FRAMES < frame) {
+    if (sun_rays_ && sun_rays_used_ + unused_frames < frame) {
       release("soft shadows' rays", {std::addressof(sun_rays_)}, {SUN_RAYS});
     }
-    if (late_rays_ && late_rays_used_ + HISTORY_FRAMES < frame) {
+    if (late_rays_ && late_rays_used_ + unused_frames < frame) {
       release("late light's rays", {std::addressof(late_rays_)}, {LATE_RAYS});
     }
     if (reuse_samples_[0] && unused(HISTORY_REUSE)) {
@@ -16326,7 +16408,7 @@ class RtScene12 {
               {REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL, SURFACE_ORIGINS, SURFACE_ORIGINS + 1});
     }
     // Its passes' own in RTXDI's form, by their last frame (no history kind: history_used_ is recorded).
-    if (gi_surfaces_[0] && gi_used_ + HISTORY_FRAMES < frame) {
+    if (gi_surfaces_[0] && gi_used_ + unused_frames < frame) {
       release("ReSTIR GI passes'", {std::addressof(gi_surfaces_[0]), std::addressof(gi_surfaces_[1]), std::addressof(gi_reservoirs_), std::addressof(gi_offsets_)},
               {GI_SURFACES, GI_SURFACES + 1});
       device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_RESERVOIRS, Descriptor(GI_RESERVOIRS));
@@ -16336,11 +16418,12 @@ class RtScene12 {
     }
     if (own_sky_[0] && unused(HISTORY_SKY)) release("own sky's", {std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
     // Torch Light in Path-Traced GI's torch light: its row's paths' frame (no history kind of its own).
-    if (torch_irradiance_ && (torch_light_frame_ == UINT32_MAX || torch_light_frame_ + HISTORY_FRAMES < frame)) {
+    if (torch_irradiance_ && (torch_light_frame_ == UINT32_MAX || torch_light_frame_ + unused_frames < frame)) {
       release("torch light's", {std::addressof(torch_irradiance_)}, {TORCH_IRRADIANCE});
+      torch_light_frame_ = UINT32_MAX;  // else this very trace makes it again: it asks HISTORY_FRAMES long
     }
     // The torches' powers and ReGIR cells: the last frame that picked from them, for the paths or for the first surfaces (LIGHTS_ALL).
-    if ((regir_cells_ || light_pdf_) && (regir_frame_ == UINT32_MAX || regir_frame_ + HISTORY_FRAMES < frame)) {
+    if ((regir_cells_ || light_pdf_) && (regir_frame_ == UINT32_MAX || regir_frame_ + unused_frames < frame)) {
       release("torches' cells'", {std::addressof(regir_cells_), std::addressof(light_pdf_)}, {});
       device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
       device_->CreateShaderResourceView(nullptr, &LIGHT_PDF_VIEW, Descriptor(LIGHT_PDF));
@@ -16352,7 +16435,7 @@ class RtScene12 {
     // Path-Traced Torch Light's own resources: the last trace that decided DI (not the last DI request's: a decided frame
     // without its DI request would release and make them again each trace; the addon's light surface and DI textures stay
     // the set's).
-    if (di_members_ && (di_decided_frame_ == UINT32_MAX || di_decided_frame_ + HISTORY_FRAMES < frame)) {
+    if (di_members_ && (di_decided_frame_ == UINT32_MAX || di_decided_frame_ + unused_frames < frame)) {
       release("Path-Traced Torch Light's",
               {std::addressof(di_members_), std::addressof(light_surface_previous_), std::addressof(di_reservoirs_), std::addressof(di_offsets_),
                std::addressof(di_origin_[0]), std::addressof(di_origin_[1]), std::addressof(di_last_sun_)},
@@ -16364,14 +16447,14 @@ class RtScene12 {
       di_decided_frame_ = UINT32_MAX;
     }
     // Its sun rays' starts: the last trace with the sun in the memory.
-    if (di_sun_origin_[0] && (di_sun_frame_ == UINT32_MAX || di_sun_frame_ + HISTORY_FRAMES < frame)) {
+    if (di_sun_origin_[0] && (di_sun_frame_ == UINT32_MAX || di_sun_frame_ + unused_frames < frame)) {
       release("sun in the torches' memory's", {std::addressof(di_sun_origin_[0]), std::addressof(di_sun_origin_[1])}, {DI_SUN_ORIGIN, DI_SUN_ORIGIN + 1});
     }
 #endif
 #if defined(RENODX_NEEAT)
     // RTXDI's part of them, about 820 MB at 3840 x 2160, once NEE-AT has picked in its place that long [NV: RTXPT Sample.cpp:2834-2837
     // drops RTXDI's pass, buffers and all, in every frame that does not use it].
-    if (di_reservoirs_ && neeat_frame_ != UINT32_MAX && neeat_frame_ + 1 == frame && (di_frame_ == UINT32_MAX || di_frame_ + HISTORY_FRAMES < frame)) {
+    if (di_reservoirs_ && neeat_frame_ != UINT32_MAX && neeat_frame_ + 1 == frame && (di_frame_ == UINT32_MAX || di_frame_ + unused_frames < frame)) {
       release("RTXDI reservoirs'",
               {std::addressof(light_surface_previous_), std::addressof(di_reservoirs_), std::addressof(di_offsets_), std::addressof(di_origin_[0]), std::addressof(di_origin_[1]),
                std::addressof(di_last_sun_)},
@@ -16383,7 +16466,7 @@ class RtScene12 {
     }
     // By the last trace that wanted it, not the last that ran it: made without a pass after it (no memory for the torches' list or
     // the tiles' members), it goes too.
-    if (neeat_wanted_frame_ != UINT32_MAX && neeat_wanted_frame_ + HISTORY_FRAMES < frame && WaitFor(own_value_)) {
+    if (neeat_wanted_frame_ != UINT32_MAX && neeat_wanted_frame_ + unused_frames < frame && WaitFor(own_value_)) {
       neeat_.Release();
       neeat_.WriteViews(device_.Get(), Descriptor(NEEAT_PASS_VIEWS), Descriptor(NEEAT_READ));
       neeat_frame_ = UINT32_MAX;
@@ -16408,7 +16491,7 @@ class RtScene12 {
               {AMBIENT_HISTORY, AMBIENT_HISTORY + 1, AMBIENT_POSITIONS});
     }
     // RT AO at Half Resolution (NVIDIA)'s by its last request (no history kind: history_used_ is recorded).
-    if (ao_half_textures_[0] && ao_half_used_ + HISTORY_FRAMES < frame) {
+    if (ao_half_textures_[0] && ao_half_used_ + unused_frames < frame) {
       release("RT AO at Half Resolution's",
               {std::addressof(ao_half_textures_[0]), std::addressof(ao_half_textures_[1]), std::addressof(ao_half_textures_[2]),
                std::addressof(ao_half_textures_[3]), std::addressof(ao_half_textures_[4]), std::addressof(ao_half_textures_[5])},
@@ -19893,8 +19976,9 @@ class RtScene12 {
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
     for (NrdSignal* signal : EveryNrd()) {
       // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame.
-      const uint32_t unused_frames =
-          std::ranges::any_of(nrd_late_, [signal](const NrdSignal& late) { return &late == signal; }) ? HISTORY_FRAMES : NRD_RELEASE_FRAMES;
+      const uint32_t kept_frames =
+          (std::ranges::any_of(nrd_late_, [signal](const NrdSignal& late) { return &late == signal; }) ? HISTORY_FRAMES : NRD_RELEASE_FRAMES);
+      const uint32_t unused_frames = (PtWantsRoom(frame) ? 1u : kept_frames);
       if (signal->denoiser && signal->used_frame + unused_frames < frame) {
         if (!WaitFor(own_value_)) break;
         signal->denoiser.reset();
@@ -25434,6 +25518,13 @@ class RtScene12 {
 #endif
   std::array<uint32_t, 2> pt_size_ = {};    // the render size they were made for ({}: none)
   uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (EnsurePt; UINT64_MAX: none refused)
+  uint32_t pt_refusals_ = 0;                // while refused: how often in a row, 0 the first time (not said, not the answer yet)
+  uint32_t pt_again_frame_ = 0;             // while refused: the frame that asks again
+  bool pt_short_ = false;                   // its memory was made where room was short: ReSTIR GI's not made again before it runs
+  // From the first no to the next look: the frames the GPU may lag [NV: dxvk-remix rtx_utils.h:50 kMaxFramesInFlight]. The next trace
+  // lets go and one of the two after it ends it; a call that frees may return before Windows has it back [Microsoft:
+  // D3DDDICB_DESTROYALLOCATION2FLAGS, SynchronousDestroy].
+  static constexpr uint32_t PT_ROOM_FRAMES = 4;
   bool pt_formats_ = false;                 // the GPU reads its maps' formats as UAVs
   uint32_t pt_used_ = 0;                    // the frame its memory was last asked for
   uint32_t pt_asked_frame_ = UINT32_MAX;    // the last frame a Light Bounce request asked it (UINT32_MAX: none)
@@ -26072,6 +26163,7 @@ class RtScene12 {
   std::array<std::vector<BlasChunk>, 2> blas_pools_;
   size_t blas_chunks_logged_ = 0;  // their chunks at the last log line
   bool failed_ = false;
+  bool refused_ = false;
   std::atomic_bool request_failed_ = false;  // Lost (the worker sets it, main.cpp reads it)
   std::atomic_bool timed_out_ = false;       // TimedOut (likewise)
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -26267,6 +26359,9 @@ class RtScene12 {
     denoisers_reset_frame_ = UINT32_MAX;
     nrd_reflections_whole_ = std::nullopt;
     nrd_bounce_resampled_ = std::nullopt;
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    pt_refused_bytes_ = UINT64_MAX;  // its next look is a frame's number
+#endif
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);

@@ -62,6 +62,9 @@
 // 21, 22. Parts 14 and 15 with the places from the eye, as Attila sends them (rt_positions_eye.cs_5_0.hlsl): the rays start NRD-Sample's quarter
 //    pixel (2.5 mm here) off a scene that lies where it is drawn, the same bars, and a body that comes 4 mm a frame: past the new start, less
 //    than half of the old one's 13 mm.
+// 23. Light Bounce Rays, NVIDIA's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl, IntroHitLighting.hlsli]: an open ground beside an endless
+//    wall the camera does not see, once at the picture's left and once at its top, under an even sky of 1: half sky + half wall x albedo x half
+//    sky, from 0.04 m off the wall on; the paths' loop and SHaRC's with an empty cache. The host's own text says whether ContactShade runs.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone]
@@ -301,11 +304,13 @@ int main(int argc, char** argv) {
     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     execute();
   };
-  // A texture's or a buffer's content as Ts, rows packed, after the work recorded so far; a texture's `columns` from `left` alone (0: all).
-  const auto read = [&]<typename T>(ID3D12Resource* source, std::vector<T>* values, uint32_t left = 0, uint32_t columns = 0) {
+  // A texture's or a buffer's content as Ts, rows packed, after the work recorded so far; a texture's `columns` from `left` and first `rows`
+  // alone (0: all).
+  const auto read = [&]<typename T>(ID3D12Resource* source, std::vector<T>* values, uint32_t left = 0, uint32_t columns = 0, uint32_t rows = 0) {
     D3D12_RESOURCE_DESC desc = source->GetDesc();
     const bool flat = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
     if (columns != 0) desc.Width = columns;
+    if (rows != 0) desc.Height = rows;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
     uint64_t total = desc.Width;
     if (!flat) device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
@@ -336,21 +341,15 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Resource> instances;
     ComPtr<ID3D12Resource> tlas;
   };
-  // A level plane at `y`, `half` metres each way around (x, z), of the instances' kind `mask`.
-  const auto level_plane = [&](float x, float y, float z, float half, UINT mask = 0x01) {
+  // One mesh of `corners`, three a triangle, of the instances' kind `mask`.
+  const auto triangles = [&](const std::vector<std::array<float, 3>>& corners, UINT mask) {
     Scene scene;
-    const std::array<std::array<float, 3>, 6> corners = {{{x - half, y, z - half},
-                                                          {x + half, y, z - half},
-                                                          {x + half, y, z + half},
-                                                          {x - half, y, z - half},
-                                                          {x + half, y, z + half},
-                                                          {x - half, y, z + half}}};
-    scene.vertices = upload(corners.data(), sizeof(corners));
+    scene.vertices = upload(corners.data(), corners.size() * sizeof(corners[0]));
     const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
         .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
         .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
-                      .VertexCount = 6,
+                      .VertexCount = static_cast<UINT>(corners.size()),
                       .VertexBuffer = {.StartAddress = scene.vertices->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
     const auto build = [&](D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs) {
       D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
@@ -375,6 +374,16 @@ int main(int argc, char** argv) {
                         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
                         .InstanceDescs = scene.instances->GetGPUVirtualAddress()});
     return scene;
+  };
+  // A level plane at `y`, `half` metres each way around (x, z), of the instances' kind `mask`.
+  const auto level_plane = [&](float x, float y, float z, float half, UINT mask = 0x01) {
+    return triangles({{x - half, y, z - half},
+                      {x + half, y, z - half},
+                      {x + half, y, z + half},
+                      {x - half, y, z - half},
+                      {x + half, y, z + half},
+                      {x - half, y, z + half}},
+                     mask);
   };
 
   // A shader with its bindings from its reflection: the named ones bound to the given resources (one an array element), the
@@ -411,7 +420,12 @@ int main(int argc, char** argv) {
     const std::wstring rtxdi(rtxdi_folder.begin(), rtxdi_folder.end());
     ComPtr<IDxcBlob> source;
     if (FAILED(includes->LoadSource(path.c_str(), &source))) return;
-    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", rtxdi.c_str()};
+    // SHaRC's builds as build.ps1 DxcSharc makes them.
+    const bool sharc = std::ranges::find(shader->defines, L"SHARC") != shader->defines.end();
+    const std::string sharc_folder = repository + "\\build\\downloads\\sharc\\extracted\\NVIDIA-RTX-SHARC-4e21b585\\include";
+    const std::wstring sharc_include(sharc_folder.begin(), sharc_folder.end());
+    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", sharc ? L"cs_6_6" : L"cs_6_5", L"-E", L"main", L"-O3", L"-I", rtxdi.c_str()};
+    if (sharc) arguments.insert(arguments.end(), {L"-enable-16bit-types", L"-I", sharc_include.c_str()});
     for (const std::wstring& define : shader->defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
     ComPtr<IDxcResult> result;
@@ -520,7 +534,7 @@ int main(int argc, char** argv) {
                                                         .RaytracingAccelerationStructure = {.Location = tlas->GetGPUVirtualAddress()}};
           device->CreateShaderResourceView(nullptr, &view, handle);
         } else if (bind.Type == D3D_SIT_UAV_RWSTRUCTURED || (bind.Type == D3D_SIT_UAV_RWTYPED && bind.Dimension == D3D_SRV_DIMENSION_BUFFER)) {
-          const UINT element_size = (stride != 0) ? stride : 8;  // the typed one bound: gi_offsets, float2
+          const UINT element_size = (stride != 0) ? stride : ((components == 4) ? 16 : 8);  // the typed ones bound: light_kept, float4; gi_offsets, float2
           const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {
               .Format = (stride != 0) ? DXGI_FORMAT_UNKNOWN : format,
               .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -535,7 +549,7 @@ int main(int argc, char** argv) {
           if (bind.Type == D3D_SIT_BYTEADDRESS) {
             view.Format = DXGI_FORMAT_R32_TYPELESS;
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer = {.NumElements = 1, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 4) : 1u, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             view.Buffer = {.NumElements = 1};
@@ -769,6 +783,8 @@ int main(int argc, char** argv) {
   Pass paths_nrd;
   Pass rays_nrd;
   Pass rays_far;
+  Pass one_ray;
+  Pass one_ray_sharc;
   const std::array<Pass*, 9> passes = {&made, &made_positions, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass, &final_nrd, &final_fresh};
   struct PassSource {
     std::string file;
@@ -776,7 +792,7 @@ int main(int argc, char** argv) {
     Pass* pass;
   };
   const std::string helper = "src\\games\\twattila\\dlaa_helper\\";
-  const std::array<PassSource, 13> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+  const std::array<PassSource, 15> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
                                               {"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {L"POSITIONS"}, &made_positions},
                                               {helper + "rt_gi_temporal.hlsl", {}, &temporal_pass},
                                               {helper + "rt_gi_spatial.hlsl", {}, &spatial_pass},
@@ -788,11 +804,15 @@ int main(int argc, char** argv) {
                                               {helper + "rt_gi_final.hlsl", {L"CONTROL_GI_FRESH"}, &final_fresh},
                                               {helper + "rt_path.cs_6_5.hlsl", {L"NRD_HIT_CLAMP", L"PATH_ONE_SAMPLE"}, &paths_nrd},
                                               {helper + "rt_bounce.cs_6_5.hlsl", {}, &rays_nrd},
-                                              {helper + "rt_bounce.cs_6_5.hlsl", {L"HIT_DISTANCE_WORLD"}, &rays_far}}};
+                                              {helper + "rt_bounce.cs_6_5.hlsl", {L"HIT_DISTANCE_WORLD"}, &rays_far},
+                                              {helper + "rt_path.cs_6_5.hlsl", {L"PATH_ONE_SAMPLE"}, &one_ray},
+                                              {helper + "rt_path.cs_6_5.hlsl", {L"SHARC", L"SHARC_QUERY=1", L"PATH_ONE_SAMPLE"}, &one_ray_sharc}}};
   // Whether `mutant` changes `source`: the bridge's text in every pass, the moved surfaces' in the ray-traced ones, the paths', the
-  // Rays step's and a pass's own in that one.
-  const auto changes = [](const Mutant& mutant, const PassSource& source) {
+  // Rays step's and a pass's own in that one. The one ray's faults (part 23) in its own two passes alone, and theirs in no other part.
+  const auto changes = [&](const Mutant& mutant, const PassSource& source) {
     const std::string changed = mutant.file;
+    if (mutant.part == 23) return (changed == "rt_path.hlsli" && source.pass == &one_ray) || (changed == "rt_sharc_path.hlsli" && source.pass == &one_ray_sharc);
+    if (source.pass == &one_ray || source.pass == &one_ray_sharc) return false;
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli") return is_pass;
     if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
@@ -843,6 +863,7 @@ int main(int argc, char** argv) {
     float boil = -1.f;                      // the host's
   };
   uint32_t frame = 0;
+  const Mutant* planted = nullptr;  // the control that runs
   std::array<float, 4> positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
   bool positions_moved = false;
   bool places_from_eye = false;
@@ -1905,7 +1926,115 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 23> parts = {{{"0 the host's settings", part_settings},
+  const auto part_one_ray = [&]() {
+    // The brief's closed form over the wall's share of the sky, rays ended at 1000 m: half sky + half wall x albedo x half sky.
+    constexpr float RANGE = 1000.f;
+    constexpr float ALBEDO = 128.f / 255.f;
+    constexpr double TOLERANCE = 0.005;
+    constexpr uint32_t FRAMES = 48;
+    constexpr uint32_t STRIP = 56;  // texels away from the wall that are traced
+    struct Columns {
+      const char* name;
+      double from;
+      double to;  // metres from the wall
+      double wanted;
+    };
+    constexpr std::array<Columns, 2> COLUMNS = {{{"0.25 to 1 m", 0.25, 1.0, 0.6265}, {"0.04 to 0.20 m", 0.04, 0.2, 0.6257}}};
+    constexpr float HALF = 1500.f;
+    const std::array<std::array<float, 3>, 6> ground = {{{-HALF, 0.f, -HALF}, {HALF, 0.f, -HALF}, {HALF, 0.f, HALF}, {-HALF, 0.f, -HALF}, {HALF, 0.f, HALF}, {-HALF, 0.f, HALF}}};
+    const std::array<std::array<float, 3>, 6> wall_left = {{{LEFT, 0.f, -HALF}, {LEFT, 0.f, HALF}, {LEFT, HALF, HALF}, {LEFT, 0.f, -HALF}, {LEFT, HALF, HALF}, {LEFT, HALF, -HALF}}};
+    const std::array<std::array<float, 3>, 6> wall_top = {{{-HALF, 0.f, 0.f}, {HALF, 0.f, 0.f}, {HALF, HALF, 0.f}, {-HALF, 0.f, 0.f}, {HALF, HALF, 0.f}, {-HALF, HALF, 0.f}}};
+    // The bit the host sends with 0 bounces and no Ray Reconstruction, read in its source.
+    std::string host_now = host;
+    std::erase(host_now, '\r');
+    if (planted != nullptr && std::strcmp(planted->file, "rt_d3d12.hpp") == 0) {
+      const size_t at = host_now.find(planted->from);
+      if (at == std::string::npos || host_now.find(planted->from, at + 1) != std::string::npos) {
+        std::printf("FAIL: rt_d3d12.hpp has not the text of the fault \"%s\" once\n", planted->name);
+        std::exit(1);
+      }
+      host_now.replace(at, planted->from.size(), planted->to);
+    }
+    const std::string no_contact = "((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0 || shared.rt_path_bounces == 0)) ? REUSE_TEST_NO_CONTACT : 0u)";
+    const size_t sent = host_now.find(no_contact);
+    const bool sent_once = sent != std::string::npos && host_now.find(no_contact, sent + 1) == std::string::npos;
+    std::printf("   the host asks for no ContactShade with 0 bounces: %s\n", sent_once ? "yes" : "NO");
+
+    run_frame(far_below, {.sample = Sample::None, .history = false});  // the positions
+    std::array<Float4, 16> even_sky = sun_texels;  // no sun, the sky 1 from everywhere
+    for (int face = 0; face < 6; ++face) even_sky[3 + face] = {1.f, 1.f, 1.f, 1.f};
+    fill(sun.Get(), even_sky.data(), sizeof(Float4));
+    std::array<Float4, 16> kept = {};
+    kept[3] = {ALBEDO, ALBEDO, ALBEDO, 1.f};
+    const ComPtr<ID3D12Resource> light_kept = buffer(sizeof(kept), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const ComPtr<ID3D12Resource> kept_upload = upload(kept.data(), sizeof(kept));
+    list->CopyBufferRegion(light_kept.Get(), 0, kept_upload.Get(), 0, sizeof(kept));
+    execute();
+    bound["light_kept"] = {light_kept.Get()};
+    const std::array<Float4, 4> view = {{{CAMERA_HEIGHT / (0.5f * BOUNCE_WIDTH * TEXEL), 0.f, 0.f, 0.f},
+                                         {0.f, 0.f, -CAMERA_HEIGHT / (0.5f * BOUNCE_HEIGHT * TEXEL), CAMERA_HEIGHT},
+                                         {0.f, 0.f, 0.f, 1.f},
+                                         {0.f, -1.f, 0.f, CAMERA_HEIGHT}}};
+    bool holds = true;
+    for (const bool left : {true, false}) {
+      std::vector<std::array<float, 3>> corners(ground.begin(), ground.end());
+      const auto& wall = left ? wall_left : wall_top;
+      corners.insert(corners.end(), wall.begin(), wall.end());
+      const Scene scene = triangles(corners, 0x01);
+      bound["position_pool"] = {scene.vertices.Get()};
+      const uint32_t width = left ? STRIP : BOUNCE_WIDTH;
+      const uint32_t height = left ? BOUNCE_HEIGHT : STRIP;
+      for (const auto& [build, pass] : {std::pair{"the paths", &one_ray}, std::pair{"SHaRC's, its cache empty", &one_ray_sharc}}) {
+        bind_pass(pass, scene.tlas.Get());
+        set(pass, "Settings", "width", WIDTH);
+        set(pass, "Settings", "height", HEIGHT);
+        set(pass, "Paths", "view_projection", view);
+        set(pass, "Paths", "bounce_width", BOUNCE_WIDTH);
+        set(pass, "Paths", "bounce_height", BOUNCE_HEIGHT);
+        set(pass, "Paths", "bounce_scale", SCALE);
+        set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE);
+        set(pass, "Paths", "path_samples", 1u);
+        set(pass, "Paths", "path_bounces", 0u);
+        set(pass, "Paths", "bounce_range", RANGE);
+        set(pass, "Paths", "sky_range", RANGE);
+        set(pass, "Paths", "sharc_scene_scale", 50.f);
+        set(pass, "Paths", "reuse_tests", sent_once ? REUSE_TEST_NO_CONTACT : 0u);
+        std::array<double, 2> sums = {};
+        std::array<double, 2> counts = {};
+        for (uint32_t index = 0; index < FRAMES; ++index) {
+          ++frame;
+          set(pass, "Settings", "frame", frame);
+          dispatch(pass, width, height);
+          std::vector<Float4> light;
+          read(bounce.Get(), &light, 0, width, height);
+          for (uint32_t y = 0; y < height; ++y) {
+            for (uint32_t x = 0; x < width; ++x) {
+              // A bounce texel's render pixel is the second of its two (rt_path.hlsli TexelSurface).
+              const double from_wall = ((((left ? x : y) * SCALE) + (SCALE / 2)) + 0.5) * (TEXEL / SCALE);
+              for (size_t column = 0; column < COLUMNS.size(); ++column) {
+                if (from_wall < COLUMNS[column].from || from_wall > COLUMNS[column].to) continue;
+                sums[column] += light[(size_t{y} * width) + x].y;
+                counts[column] += 1.0;
+              }
+            }
+          }
+        }
+        for (size_t column = 0; column < COLUMNS.size(); ++column) {
+          const double got = sums[column] / counts[column];
+          const bool held = std::abs(got - COLUMNS[column].wanted) <= TOLERANCE * COLUMNS[column].wanted;
+          std::printf("   the wall at the picture's %s, %s, %s from it: %.4f (%.4f +- 0.5 %%)%s\n", left ? "left" : "top", build, COLUMNS[column].name, got,
+                      COLUMNS[column].wanted, held ? "" : "  OFF");
+          holds &= held;
+        }
+      }
+    }
+    bound.erase("position_pool");
+    bound.erase("light_kept");
+    fill(sun.Get(), sun_texels.data(), sizeof(Float4));
+    return holds;  // the text missing: ContactShade stays on in the runs above, and they miss the closed form
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 24> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1927,7 +2056,8 @@ int main(int argc, char** argv) {
                                                                                {"19 the tests' arm", part_fresh},
                                                                                {"20 NRD's hit distances", part_nrd_distances},
                                                                                {"21 beside a plate, places from the eye", part_plate_eye},
-                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye}}};
+                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye},
+                                                                               {"23 one ray beside a wall", part_one_ray}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -2013,6 +2143,21 @@ int main(int argc, char** argv) {
       {"SH: the surface's normal for the chosen sample's direction", "rt_gi_final.hlsl", "coming = (direction * chosen_light + initial_direction * initial_light) / (chosen_light + initial_light);",
        "coming = surface.normal;", 17},
       {"SH: the surface's normal for the path's direction", "rt_path.hlsli", "nrd_direction[id] = float4(direction_sum / samples, 0.f);", "nrd_direction[id] = float4(0.f, 1.f, 0.f, 0.f);", 17},
+      // Each in the paths' loop, then in SHaRC's.
+      {"one ray: Path Tracing's one surface more", "rt_path.hlsli", "#define PATH_BOUNCES path_bounces", "#define PATH_BOUNCES (path_bounces + 1u)", 23},
+      {"one ray: a first ray that meets nothing brings nothing", "rt_path.hlsli",
+       "if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, shade.rgb, sky_there)) {",
+       "if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, shade.rgb, sky_there) && vertex != 0u) {", 23},
+      {"one ray: no ray to the sky from the hit", "rt_path.hlsli", "#define PATH_VERTICES (PATH_BOUNCES + 1u)", "#define PATH_VERTICES PATH_BOUNCES", 23},
+      {"one ray, SHaRC's loop: Path Tracing's one surface more", "rt_sharc_path.hlsli", "#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_",
+       "#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_\n#undef PATH_BOUNCES\n#define PATH_BOUNCES (path_bounces + 1u)", 23},
+      {"one ray, SHaRC's loop: a first ray that meets nothing brings nothing", "rt_sharc_path.hlsli",
+       "if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;",
+       "if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, KeptShade(), sky) && vertex != 0u) radiance += sky;", 23},
+      {"one ray, SHaRC's loop: no ray to the sky from the hit", "rt_sharc_path.hlsli", "vertex <= PATH_BOUNCES + 1u;", "vertex <= PATH_BOUNCES;", 23},
+      {"one ray: the host leaves ContactShade on (WIRING)", "rt_d3d12.hpp",
+       "((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0 || shared.rt_path_bounces == 0)) ? REUSE_TEST_NO_CONTACT : 0u)",
+       "((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0)) ? REUSE_TEST_NO_CONTACT : 0u)", 23},
   });
   const bool every_part = argc == 5 && std::strcmp(argv[4], "all") == 0;
   const int only_part = (argc == 5 && !every_part) ? std::atoi(argv[4]) : -1;
@@ -2047,6 +2192,7 @@ int main(int argc, char** argv) {
     if (only_part >= 0 && mutant.part != only_part) continue;
     CHECK(make_passes(&mutant));
     bound_scene = nullptr;
+    planted = &mutant;
     if (every_part) {
       std::string seen;
       for (size_t part = (mutant.part == 1) ? 1 : 2; part < parts.size(); ++part) {
