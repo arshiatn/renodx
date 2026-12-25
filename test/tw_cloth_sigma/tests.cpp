@@ -405,8 +405,8 @@ int main(int argc, char** argv) {
           if (bind.Type == D3D_SIT_BYTEADDRESS) {
             view.Format = DXGI_FORMAT_R32_TYPELESS;
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer = {.NumElements = 1, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
-          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {  // the records, four words each, and the triangles' normals, one
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 4) : 1u, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {  // the records, four words each
             const bool records_view = resource != nullptr && std::strcmp(bind.Name, "records") == 0;
             view.Format = records_view ? DXGI_FORMAT_R32G32B32A32_UINT : ((resource != nullptr) ? DXGI_FORMAT_R32_UINT : format);
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
@@ -486,9 +486,6 @@ int main(int argc, char** argv) {
   CHECK(fill(positions.Get(), position_texels.data(), 16) && fill(albedo.Get(), albedo_texels.data(), 4) && fill(sun.Get(), sun_texels.data(), 16) && fill(mask.Get(), mask_texels.data(), 2));
   const std::array<std::array<uint32_t, 4>, 2> record_words = {{{0u, 0u, 0u, 0u}, {0u, solids / 3u, RECORD_THIN << 16, 0u}}};
   const ComPtr<ID3D12Resource> records = upload(record_words.data(), sizeof(record_words));
-  // Every triangle lies flat: (0, 1, 0) as rt_scene.hlsli's OctahedralEncode packs it.
-  const std::vector<uint32_t> triangle_normals(vertices.size() / 3, 32767u << 16);
-  const ComPtr<ID3D12Resource> normal_pool = upload(triangle_normals.data(), triangle_normals.size() * 4);
 
   const std::vector<uint8_t> finish = FileOf(folder + "\\finish.cso");
   const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
@@ -527,9 +524,9 @@ int main(int argc, char** argv) {
     chain->sigma.fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
     std::map<std::string, ID3D12Resource*> traced = {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", records.Get()}, {"guide_albedo", albedo.Get()},
                                                      {"guide_normals", guide_normals}, {"sun_blue_noise", mask.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"visibility", visibility.Get()}};
-    // The planted faults that do not ask for the face have no normals to bind.
-    if (D3D12_SHADER_INPUT_BIND_DESC bind = {}; SUCCEEDED(chain->trace.reflection->GetResourceBindingDescByName("normal_pool", &bind))) {
-      traced["normal_pool"] = normal_pool.Get();
+    // The corners of a hit's triangle (rt_scene.hlsli TriangleCorners), where the pass reads them: the vertices, 36 bytes a triangle in the records' slots.
+    if (D3D12_SHADER_INPUT_BIND_DESC bind = {}; SUCCEEDED(chain->trace.reflection->GetResourceBindingDescByName("position_pool", &bind))) {
+      traced["position_pool"] = vertex_buffer.Get();
     }
     CHECK(bind_pass(&chain->trace, traced));
     CHECK(bind_pass(&chain->front, {{"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"guide_normals", guide_normals},

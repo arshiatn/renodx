@@ -426,7 +426,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (variant != REF_SUN && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefLights(origin, normal, true, true, u, overflow);
         sum += float4((variant == REF_LOUT) ? screen_albedo * arriving : arriving, 1.f);
       } else if (variant == REF_SAME_ROUTE) {
-        // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it).
+        // The helper's route model: two-sided as its HitSurfacePoint (an inside start lit as the helper lights it).
         sum += float4(direct + RefRouteIncoming(origin, RefCosineDirection(normal, u), normal, first_range, id.xy, sample_index, overflow), 1.f);
       } else if (inside_start && (ref_word & REF_INSIDE_DARK) != 0u) {
         // The camera's ray met a solid's back face: the texel's surface is inside it, no light (RefNearest's `inside`).

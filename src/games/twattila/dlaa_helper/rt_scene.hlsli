@@ -49,11 +49,10 @@ Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid),
 // The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's at previous_positions' slices; 0: none.
 Texture2D<uint> geo_normals : register(t30);
 Texture2DArray<uint> previous_geo_normals : register(t31);
-// Per record: UV offset in uv_pool, normal offset in normal_pool, its mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
+// Per record: UV offset in uv_pool, its first triangle's slot (position_pool), its mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
 Buffer<uint4> records : register(t3);
 Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): the UV as two halves
-Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedral, two 16-bit snorms
-// A still mesh's triangles at 36 x their normal's slot: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
+// A still mesh's triangles at 36 x their slot: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
 // record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
 Buffer<float4> scene_vertices : register(t7);    // the scene's vertices as its structures were built from them (w: a leaf's UV as two halves)
@@ -1107,7 +1106,7 @@ float4 StoredHalf(float4 value) {
 // A normal of the BLAS's space in the world, not of unit length: by the cofactors of the instance's transform (its inverse transpose
 // times its determinant). By the transform itself, RTXPT's way (DonutGeometryHelpers.hlsli:216, :235), it is right only for one scale
 // on all axes: Unreal's instances are stretched, up to 58 degrees off at 0.5 to 1.8 [NV: dxvk-remix rtx_instance_manager.cpp:301,
-// falcor2 triangle_geometry.slang:477-485]. A mirrored one's sign turns: both callers face it back along the ray.
+// falcor2 triangle_geometry.slang:477-485]. A mirrored one's sign turns: HitSurfacePoint faces it back along the ray.
 float3 WorldNormal(float3 normal, float3x4 object_to_world) {
   const float3x3 turn = (float3x3)object_to_world;
   return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);
@@ -1168,12 +1167,6 @@ void SceneCorners(uint record_index, uint primitive, out float3 v0, out float3 v
 #else
 #define SCENE_CORNERS(record_index, primitive, v0, v1, v2) TriangleCorners(record_index, primitive, v0, v1, v2)
 #endif
-
-// A hit triangle's normal (the record's pool, in its BLAS's space: WorldNormal), facing back along the ray.
-float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 object_to_world) {
-  const float3 normal = normalize(WorldNormal(OctahedralDecode(normal_pool[records[record_index].y + primitive]), object_to_world));
-  return (dot(normal, direction) > 0.f) ? -normal : normal;
-}
 
 // RTXPT's surface point at a path hit (R-1974, d_r1974_1217.md): from the hit triangle's three vertices
 // (TriangleCorners: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0

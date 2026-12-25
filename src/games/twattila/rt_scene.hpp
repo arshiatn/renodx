@@ -419,6 +419,11 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // None at Rays: Maximum, whose fog takes the rays too.
   aa->fog_smoke = settings.fog_shadows && ((settings.smoke_shadows && settings.smoke_quality < SMOKE_QUALITY_MAXIMUM) || settings.stream_particles)
                   && internal::fog_smoke != nullptr;
+  // Whatever compares with last frame's places: the paths, the reflections, the ambient occlusion's and the local lights' own memory.
+  // The water's reflections write places of their own (Reflections).
+  const bool keeps_places = settings.path_tracing || settings.reflections || settings.specular_occlusion || settings.ambient_occlusion
+                            || settings.local_lights;
+  aa->places = keeps_places ? ((settings.reflections && settings.water_reflections) ? 3u : 2u) : 1u;
   // Torch light for smoke, in cells of the last trace's render size: another size makes the set again. With the inputs at the render
   // size, in cells of the frame to come (anti_aliasing PrepareBridge).
   aa->volume_cells = {};

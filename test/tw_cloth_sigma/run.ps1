@@ -18,7 +18,7 @@ Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {
   # The shaders with a fault each for the part skin: changed copies in a folder each, their other files the helper's own.
   $planted = Join-Path $testBuild 'planted'
-  $face = 'HitNormal(own_record, own_query.CommittedPrimitiveIndex(), own.Direction, own_query.CommittedObjectToWorld3x4())'
+  $face = 'HitSurfacePoint(own_record, own_query.CommittedPrimitiveIndex(), own_query.CommittedTriangleBarycentrics(), own_query.CommittedObjectToWorld3x4(), own.Direction).face_normal'
   $away = "dot($face, toward_sun.xyz) <= -sun_cone"
   foreach ($fault in @(@('skin', 'rt_sun_pixel.hlsli', '!GuideHas(guide.a, GUIDE_LIT_BEHIND)', 'guide.a < 3.f'),
                        @('skin', 'rt_nrd_front.hlsl', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'),

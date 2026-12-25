@@ -36,6 +36,8 @@ static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, r
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);
 static_assert(SharedBytes(82) == 1178336 && offsetof(Shared, set_exchange) == 1178328);
+static_assert(SharedBytes(83) == 1178360 && offsetof(Shared, rt_places) == 1178336);
+static_assert(offsetof(Shared, rt_places_now) == 1178352);
 static_assert(offsetof(Shared, rt_light_total) == 964976 && offsetof(Shared, rt_light_fill) == 964988);
 static_assert(offsetof(Shared, rt_smoke_map) == 965024 && offsetof(Shared, rt_smoke_views) == 965032);
 static_assert(offsetof(Shared, rt_eye) == 964936 && sizeof(Shared::rt_eye) == 16);

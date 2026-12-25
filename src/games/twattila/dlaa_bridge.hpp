@@ -271,6 +271,9 @@ struct PrepareOptions {
   bool bounce = true;
   bool light_mask = true;
   bool tint = true;
+  // The textures the pixels' places take turns in (`bridge.rt_places`, TakePlaces), with ray tracing: 2, or 3 with the water's own
+  // places; 1: `bridge.rt_positions` alone, last frame's copied in the helper.
+  uint32_t places = 1;
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -416,7 +419,10 @@ struct Bridge {
   bool guides = false;
   // Ray tracing's (made when it is on): the vertex texture, world positions, the sun in; the visibilities out.
   Texture rt_vertices;
-  Texture rt_positions;
+  Texture rt_positions;  // the frame's: one of `rt_places`, when those take turns
+  std::array<Texture, 3> rt_places;
+  uint32_t places_count = 1;
+  PlacesTurn places_turn;
   Texture rt_geo_normal;  // PrepareOptions::geo_normal's (none: refused, the rest of the set stays)
   Texture rt_sun;
   Texture rt_visibility;
@@ -1164,6 +1170,7 @@ struct SharedSet {
   std::array<uint64_t, RR_EXTRA_INPUTS> rr_extra = {};
   uint64_t rt_vertices = 0;
   uint64_t rt_positions = 0;
+  std::array<uint64_t, 2> rt_places = {};
   uint64_t rt_geo_normal = 0;
   uint64_t rt_sun = 0;
   uint64_t rt_visibility = 0;
@@ -1237,6 +1244,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   std::ranges::copy(set.rr_extra, shared.rr_extra);
   shared.rt_vertices = set.rt_vertices;
   shared.rt_positions = set.rt_positions;
+  std::ranges::copy(set.rt_places, shared.rt_places);
   shared.rt_geo_normal = set.rt_geo_normal;
   shared.rt_sun = set.rt_sun;
   shared.rt_visibility = set.rt_visibility;
@@ -1372,7 +1380,7 @@ inline bool PollOpening(bool set_follows = false) {
 // Every texture of the set but frame generation's two frames (which have no reader's view).
 inline auto SetTextures() {
   return std::to_array<const Texture*>({&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.rr_diffuse_albedo, &bridge.specular_albedo,
-                                        &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
+                                        &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_places[1], &bridge.rt_places[2], &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
                                         &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                                         &bridge.rt_smoke_map, &bridge.rt_smoke_views,
                                         &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
@@ -1415,6 +1423,9 @@ inline void Release(bool tell_helper = false) {
   bridge.roughness = {};
   bridge.rt_vertices = {};
   bridge.rt_positions = {};
+  bridge.rt_places = {};
+  bridge.places_count = 1;
+  bridge.places_turn = {};
   bridge.rt_geo_normal = {};
   bridge.rt_sun = {};
   bridge.rt_visibility = {};
@@ -1580,6 +1591,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   if (!ray_tracing) {
     options.volume_cells = {};
   }
+  // A recording's state holds the helper's own copies.
+  options.places = ((ray_tracing && !RecorderAsked()) ? options.places : 1u);
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
   // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither
@@ -1662,6 +1675,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.roughness = {};
     bridge.rt_vertices = {};
     bridge.rt_positions = {};
+    bridge.rt_places = {};
+    bridge.places_count = 1;
+    bridge.places_turn = {};
     bridge.rt_geo_normal = {};
     bridge.rt_sun = {};
     bridge.rt_visibility = {};
@@ -1761,6 +1777,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       }
     }
     // Our views off the game's slots, or the context would hold their textures: those alone, whatever stage they are bound at.
+    if (bridge.places_count > 1) {
+      bridge.rt_positions = bridge.rt_places[0];  // SetTextures names each of the three once
+    }
     const auto textures = SetTextures();
     const auto let_go = [&](auto get, auto set) {
       std::array<ID3D11ShaderResourceView*, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> views = {};
@@ -2066,6 +2085,24 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_geo_normal = {};
     shared.rt_geo_normal = 0;
   }
+  // All or none: with the one alone the helper copies last frame's places.
+  if (options.places > 1) {
+    const size_t transferred_before = transferred_count;
+    bridge.rt_places[0] = bridge.rt_positions;
+    bridge.places_count = options.places;
+    for (uint32_t index = 1; index < options.places; ++index) {
+      if (make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_places[index], &shared.rt_places[index - 1])) continue;
+      bridge.rt_places = {};
+      bridge.places_count = 1;
+      shared.rt_places = {};
+      // The helper closes only what the block names.
+      internal::CloseInHelper(std::span(transferred.data(), transferred_count).subspan(transferred_before));
+      transferred_count = transferred_before;
+      transfer_error = 0;
+      renodx::utils::log::w("[Total War] DLAA: no memory for the places' second textures: the helper copies last frame's.");
+      break;
+    }
+  }
   // Late light's, after all a set needs: without them the water keeps the game's light.
   const auto make_drawn = [&](DXGI_FORMAT format, Bridge::DrawnTexture* texture, uint64_t* shared_handle) {
     // The game's own draws write them beside its depth buffer, which has the display's size.
@@ -2278,6 +2315,7 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   if (bridge.reconstruction_dropped) {
     shared.ray_reconstruction = 0;
   }
+  shared.rt_places_now = bridge.places_turn.now;
   fill(&shared);
   if (traces) {
     if (const auto fill_pages = fill_trace.load(); fill_pages != nullptr) {
@@ -2361,6 +2399,14 @@ inline void BeforeSharedWrites(ID3D11DeviceContext* context) {
   internal::Queued(context4->Wait(bridge.fence.Get(), std::exchange(bridge.deferred, 0)));
 }
 
+// The texture for the places of `frame`'s pixels, before they are written, in `bridge.rt_positions` from here on: the ground's before
+// its trace; the `water`'s before its reflections (`kept`: Softer Water Reflections).
+inline void TakePlaces(uint32_t frame, bool water = false, bool kept = false) {
+  if (bridge.places_count == 1) return;
+  auto& turn = bridge.places_turn;
+  bridge.rt_positions = bridge.rt_places[water ? turn.TakeWater(bridge.places_count, frame, kept) : turn.TakeGround(bridge.places_count, frame)];
+}
+
 // This frame's ray tracing (its inputs written on `context` before this: the vertex texture's captures, the positions,
 // the sun) in the helper into `bridge.rt_visibility` / `rt_ambient`, which the game's GPU then waits for; false: nothing
 // traced this frame.
@@ -2369,6 +2415,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
   const bool traced = internal::Request(context, TRACE_SCENE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 1;
+    shared->rt_places_last = ((bridge.places_turn.ground.frame == request.frame) ? bridge.places_turn.trace_last : RT_PLACES_NONE);
     shared->rt_flags = request.flags;
     shared->rt_kept_frames = request.kept_frames;
     shared->rt_ambient_range = request.ambient_range;
@@ -2631,6 +2678,7 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
   return internal::Request(context, TRACE_BOUNCE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 2;
+    shared->rt_places_last = bridge.places_turn.ForPaths(request.frame);
     shared->rt_frame = request.frame;
     shared->rt_width = request.width;
     shared->rt_height = request.height;
@@ -2660,6 +2708,7 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
   const bool traced = internal::Request(context, TRACE_REFLECTIONS, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 3;
+    shared->rt_places_last = bridge.places_turn.ForPaths(request.frame);
     shared->rt_frame = request.frame;
     shared->rt_width = request.width;
     shared->rt_height = request.height;
