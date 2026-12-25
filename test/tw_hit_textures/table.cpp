@@ -1116,7 +1116,9 @@ std::string BudgetRow(uint32_t number, uint32_t process, bool trace) {
   const uint64_t on_card = (card_says ? card - std::min(card, std::min(card, seen) - in_chunks) : card - std::min(card, seen - in_chunks));
   const uint64_t windows = (taken.windows != 0 ? taken.windows : taken.card) * MIB;
   const uint64_t free = std::min(on_card, windows - std::min(windows, world.card.others + world.card.heap_bytes - in_chunks));
-  const uint64_t expected = std::clamp((free + manager.Used()) / 2, 32 * MIB, limit);
+  // Never below what is there without the policy: the buffers, the pages and the opacity source whole, one raise and one cut of it.
+  const uint64_t floor = manager.fixed_bytes_ + ((1408 + 1408 + 384) * KIB);
+  const uint64_t expected = std::max(std::clamp((free + manager.Used()) / 2, 32 * MIB, limit), floor);
   const bool as_expected = manager.BudgetBytes() == expected && manager.ShortWith(0) == (seen > card / 5 * 4)
                            && (row.says != CardSays::ONCE_A_SECOND || (asked != 0 && asked <= 1 + seconds));
   if (trace) {

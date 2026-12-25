@@ -1019,7 +1019,8 @@ void Settle(Game* game, std::vector<GameTexture*> drawn, uint32_t frames = 60) {
     const bool last = quiet + 1 == frames;
     game->on_fill = [&] {
       const bool sets_met = game->frames_a_set == 0 || game->unread_at_set >= UNREAD_SETS;
-      quiet = (test->settled != 0 && game->writer.Route() != hit::ROUTE_NONE && sets_met) ? quiet + 1 : 0;
+      const bool pages_there = (game->writer.kinds_wanted_ & ~game->writer.pages_.kinds) == 0;  // else a texture waits for its page, and the helper has no load of it
+      quiet = (test->settled != 0 && game->writer.Route() != hit::ROUTE_NONE && sets_met && pages_there) ? quiet + 1 : 0;
       test->first_id = hit::FIRST_ID;
       test->count = MAX_TEXTURES - hit::FIRST_ID;
       test->unit_level = -30.f;  // every texture at its mip 0
@@ -1250,6 +1251,7 @@ void Masks(Game* game) {
   game->write_ms = game->write_ms_most = 0;
   game->writes = 0;
   Settle(game, drawn);
+  Draw(game, {}, 30, 0, 0.f);  // the helper's worker opens the smaller set in its own time
   uint64_t pages = 0;
   for (uint32_t kind = 0; kind < hit::PAGE_KINDS; ++kind) {
     const auto& shape = hit::PAGES[kind];
@@ -1337,12 +1339,14 @@ void Kinds(Game* game) {
     textures.back().flags = hit::DEFINE_KEEP_TOP;
   }
   Settle(game, {&textures[0], &textures[1]});
+  Draw(game, {}, 30, 0, 0.f);  // the helper's worker opens the smaller set in its own time
   game->Bar("two pages for two kinds", game->writer.pages_.kinds == 3);
   const uint32_t untaken = game->writer.test_untaken_;
   uint32_t slowest = 0;
   for (uint32_t added = 2; added < FORMATS.size(); ++added) {
     uint32_t frames = 0;
     for (uint32_t held = NOT_HELD; held != 0 && frames < 200; ++frames) {
+      const auto start = std::chrono::steady_clock::now();
       for (uint32_t index = 0; index <= added; ++index) game->writer.Use(textures[index].view.Get(), textures[index].flags);
       for (uint32_t index = 0; index < 2; ++index) game->WriteAnew(&textures[index]);
       game->on_fill = [&] {
@@ -1353,6 +1357,7 @@ void Kinds(Game* game) {
       game->Frame();
       game->Answered();
       held = test->held[added];
+      WaitUntil(start + std::chrono::milliseconds(14));  // a game's frames, as in Targets: the worker's time does not go by frames
     }
     slowest = std::max(slowest, frames);
   }
@@ -2072,7 +2077,7 @@ void Tops(Game* game, bool cut) {
   game->Bar("not above the budget at the end", test->used <= test->budget_seen);
 }
 
-// Three textures of 31 go between mip 0 and mip 1 every eighth frame, the room in the only large chunk about half of it.
+// Three textures of 31 go between mip 0 and mip 1 every eighth frame; the 31 fill three large chunks but for 25 MiB.
 void Thrash(Game* game, bool memory_short) {
   constexpr uint32_t FIXED = 28;
   auto* test = game->test;
