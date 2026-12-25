@@ -172,6 +172,8 @@ struct Sliders {
   float unified_quality = 1.f;  // 0 Fast, 1 Medium (NVIDIA's default), 2 Ultra
   float unified_bounces = 1.f;  // lit surfaces past the first: 1 (RTXDI's default) to 3
   float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m
+  // The Light Bounce alone by ReSTIR PT (a hidden key): 0 off, 1 while NRD denoises it, 2 with every denoiser (tests).
+  float bounce_pt = 0.f;
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128; with RT_LIGHT_LIST 3, all
   float light_range = 0.f;  // metres (0: any distance)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
@@ -277,6 +279,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   const bool path_ambient = PathsBringSky(sliders) && bounce && internal::ambient_cube != 0 && !screen_space_shadows::AmbientNotAsExpected();
   const bool ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction;
   const bool unified = sliders.light_bounce == 2.f && UnifiedOn(sliders, path_ambient, ray_reconstruction);
+  const bool bounce_pt = internal::unified_installed && !unified && sliders.light_bounce == 2.f && bounce
+                         && (sliders.bounce_pt == 2.f || (sliders.bounce_pt == 1.f && sliders.denoiser != 0.f && !ray_reconstruction));
+  const bool bounce_pt_full = bounce_pt && internal::bounce_pt_full.load(std::memory_order_relaxed);
+  const bool restir_pt = unified || bounce_pt_full;  // it makes the bounced light: the rows ReSTIR GI has for it stand still
   // The Rays step as NVIDIA's one ray: no surface past the first, the hit's own light and its one ray to the sky.
   const bool one_ray = PathsTraced(sliders) && sliders.light_bounce != 2.f;
   // Rays a Pixel: the picture is at the render size until DLSS, nothing traced can be kept finer than that: each render pixel
@@ -289,7 +295,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
 #if defined(RT_LIGHT_LIST)
   // Real torches: where the helper lights them, not where only their shadows come from the paths (light_ratio).
   const bool torch_real = sliders.torch_light == 0.f && (TorchDiOn(sliders, ray_reconstruction) || unified)
-                          && !(sliders.light_ratio != 0.f && !unified && sliders.light_bounce == 2.f && bounce);
+                          && !(sliders.light_ratio != 0.f && !restir_pt && sliders.light_bounce == 2.f && bounce);
 #endif
   const auto rays_of = [density](float on) { return (on != 0.f) ? density : 1u; };
   // Smoke Light's step: the row's own, or what the helper calls Auto on this card (0 until its first trace said so).
@@ -321,12 +327,13 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .smoke_light = smoke_light,
       .light_bounce = sliders.light_bounce != 0.f && bounce,
       .light_bounce_rays = std::min(static_cast<uint32_t>(sliders.light_bounce_rays) * rays_of(sliders.rays_paths), 16u),
-      .light_bounce_range = sliders.light_bounce_range,
+      // ReSTIR PT's own reach is `unified_range`: its paths' sky begins where its rays end, not nearer.
+      .light_bounce_range = bounce_pt_full ? LIGHT_BOUNCE_RANGE_DEFAULT : sliders.light_bounce_range,
       .light_bounce_resolution = sliders.light_bounce_resolution,
       .path_tracing = PathsTraced(sliders) && bounce,
       // ReSTIR PT's own row: its paths take no light off the screen, so each surface more adds light everywhere. The other paths':
       // 3 and 4 (the row's until v144) measured as 2: within half a percent in a room wholly out of sight.
-      .path_bounces = unified ? static_cast<uint32_t>(std::clamp(sliders.unified_bounces, 1.f, 3.f))
+      .path_bounces = restir_pt ? static_cast<uint32_t>(std::clamp(sliders.unified_bounces, 1.f, 3.f))
                               : (one_ray ? 0u : std::min(static_cast<uint32_t>(sliders.path_bounces), 2u)),
       .path_one_ray = one_ray,
       .path_ambient = path_ambient,
@@ -342,9 +349,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .specular_occlusion = sliders.specular_occlusion != 0.f && dlaa,
       .water_reflections = sliders.water_reflections != 0.f,
       .reflection_samples = static_cast<uint32_t>(sliders.reflection_samples) * rays_of(sliders.rays_reflections),
-      .reflection_reuse = sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !unified,
+      .reflection_reuse = sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !restir_pt,
       // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
-      .reflection_own = sliders.reflection_reuse == 2.f || (unified && sliders.reflection_reuse == 1.f),
+      .reflection_own = sliders.reflection_reuse == 2.f || (restir_pt && sliders.reflection_reuse == 1.f),
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
       .reflection_graze = sliders.reflection_graze != 0.f,
@@ -389,12 +396,12 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
       // In the unified mode the torches' light is ReSTIR DI's alone: no second estimate of it from the bounce.
-      .lights_in_bounce = !one_ray && sliders.lights_in_bounce != 0.f && !TorchDiOn(sliders, ray_reconstruction) && !unified,
-      .light_ratio = !one_ray && sliders.light_ratio != 0.f && !unified,
-      .light_ratio_follow = sliders.light_ratio_follow != 0.f && !unified,
+      .lights_in_bounce = !one_ray && sliders.lights_in_bounce != 0.f && !TorchDiOn(sliders, ray_reconstruction) && !restir_pt,
+      .light_ratio = !one_ray && sliders.light_ratio != 0.f && !restir_pt,
+      .light_ratio_follow = sliders.light_ratio_follow != 0.f && !restir_pt,
       // NVIDIA's one ray lights every hit with a lamp, whatever the paths' row says [NV: RTXPT IntroHitLighting.hlsli:53-81].
       .path_torch_light = sliders.path_torch_light != 0.f || one_ray,
-      .path_short_range = !one_ray && sliders.path_short_range != 0.f && !unified,
+      .path_short_range = !one_ray && sliders.path_short_range != 0.f && !restir_pt,
       .torch_di = sliders.torch_di != 0.f || unified,
 #if defined(RT_LIGHT_LIST)
       .torch_real = torch_real,
@@ -403,6 +410,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .unified = unified,
       .unified_quality = std::array<uint32_t, 3>{1u, 0u, 2u}[std::clamp(static_cast<int>(sliders.unified_quality), 0, 2)],
       .unified_range = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.unified_range), 0, 3)),
+      .bounce_pt = bounce_pt,
+      .bounce_pt_full = bounce_pt_full,
       // A page's preset can set it where no fog is hooked: nothing would read the trace.
       .fog_shadows = sliders.fog_shadows != 0.f && dlaa && internal::fog_shadows_installed,
       .micromaps = sliders.micromaps != 0.f,
@@ -424,7 +433,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   };
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);
-  settings.lights_collected = settings.local_lights || (PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light);
+  settings.lights_collected = settings.local_lights || bounce_pt_full || (PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light);
   return settings;
 }
 
@@ -455,7 +464,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   }
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
-                             RayTracedLightBouncePerPixel(aa->ray_reconstruction));
+                             RayTracedLightBouncePerPixel(aa->ray_reconstruction) || settings.bounce_pt_full);
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).

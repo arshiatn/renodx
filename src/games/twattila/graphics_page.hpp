@@ -1675,6 +1675,17 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Off", "On"},
       });
       page.Keep("PathTracedUnified");
+      // The Light Bounce alone by ReSTIR PT (rt_scene.hpp Sliders::bounce_pt): no row until it is the default (R-2801).
+      settings->push_back(new Setting{
+          .key = "RayTracedBouncePt",
+          .binding = &b.rt->bounce_pt,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Light Bounce (ReSTIR PT)",
+          .section = section,
+          .labels = {"Off", "With NRD", "With Every Denoiser"},
+      });
+      page.Keep("RayTracedBouncePt");
       page.Add(new Setting{
           .key = "PathTracedUnifiedQuality",
           .binding = &b.rt->unified_quality,

@@ -200,7 +200,7 @@ struct Settings {
   float light_range = 0.f;
   bool all_lights = false;  // Torch and Fire Lights "All": light_count is 128, the helper gets the whole list too
   // The light draws' torches are read: with `local_lights`, and for the paths alone where the rays trace no torch shadows (the light
-  // draws then keep the look they have, and the helper gets the whole list).
+  // draws then keep the look they have, and the helper gets the whole list): their row, or ReSTIR PT (bounce_pt_full).
   bool lights_collected = false;
   // Coloured Shadows (bridge v19): a share of the sun's light passes cloth and sails, in their colour (the sun light draws'
   // t50: Occlusion).
@@ -306,6 +306,10 @@ struct Settings {
   bool unified = false;
   uint32_t unified_quality = 0;
   uint32_t unified_range = 0;
+  // The Light Bounce alone by ReSTIR PT, everything else the hybrid's (bridge RT_RESTIR_PT_BOUNCE), with the two values above.
+  // `bounce_pt_full`: the helper has not refused it (internal::bounce_pt_full): only then its rows, its resolution and its torches.
+  bool bounce_pt = false;
+  bool bounce_pt_full = false;
   // Fog shadows (bridge v11): the games' fog loses the sun's light where the camera's ray runs through shadow
   // (BindFogShadows for their fog pass).
   bool fog_shadows = false;
@@ -1345,6 +1349,8 @@ constexpr uint32_t POSITIONS_GROUND_LIFTED = 1;  // size's w: the ground is draw
 // How long after its first ask Path-Traced (ReSTIR PT) counts as getting ready (the helper makes its pipelines on a thread
 // of its own; cold, 6.5 s measured with no game beside it), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
 constexpr uint64_t UNIFIED_READY_MS = 120000;
+// The Light Bounce requests at every pixel before a refusal counts: the answer read may be an older request's.
+constexpr uint32_t BOUNCE_PT_ANSWER_FRAMES = 8;
 
 // MaskSteps as rt_steps.hlsli reads them: each its operation, left step << 8, right step << 16, then a number's bits.
 using PackedSteps = std::array<std::array<uint32_t, 2>, MaskSteps::MAX_STEPS>;
@@ -1384,6 +1390,14 @@ struct Runtime {
   bool unified_paused = false;   // at that answer: off until the game restarts, after a GPU reset
   uint64_t unified_ready_tick = 0;
   bool unified_late_logged = false;
+  // Settings::bounce_pt: the frame whose trace went with it (UINT64_MAX: none); the tick until which its start is waited for
+  // (0: not asked) and the last trace's; its requests at every pixel since what it was asked for changed; what that was (width,
+  // height, quality, Ray Reconstruction).
+  uint64_t bounce_pt_ask_frame = UINT64_MAX;
+  uint64_t bounce_pt_until = 0;
+  uint64_t bounce_pt_tick = 0;
+  uint32_t bounce_pt_full_asks = 0;
+  std::array<uint32_t, 4> bounce_pt_form = {};
   // The frame whose DI light does not come after its ask: its light draws keep the game's own light, no mask bound.
   uint64_t lights_back_frame = UINT64_MAX;
   // This frame's trace's depth (Trace's view's resource; the row on, null else): at the ambient occlusion pass the
@@ -1941,10 +1955,11 @@ inline bool StoresSmokeLight(const Settings& settings) {
   return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;
 }
 
-// The torches' whole list is there for every pick (bridge RT_LIST_WHOLE): Torch and Fire Lights "All", or where the rays trace no
-// torch shadows and the paths alone ask the torches. Else it is the smoke's alone (RT_LIST_SMOKE), or none is kept.
+// The torches' whole list is there for every pick (bridge RT_LIST_WHOLE): ReSTIR PT in the hybrid, Torch and Fire Lights "All", or
+// where the rays trace no torch shadows and the paths alone ask the torches. Else it is the smoke's alone (RT_LIST_SMOKE), or none is
+// kept.
 inline bool ListedWhole(const Settings& settings) {
-  return (settings.local_lights ? settings.all_lights : settings.lights_collected);
+  return settings.bounce_pt_full || (settings.local_lights ? settings.all_lights : settings.lights_collected);
 }
 
 // b9 for a real torch's draw without lit bits. Under the lock.
@@ -1964,6 +1979,11 @@ inline ID3D11Buffer* RealLightConstants(ID3D11DeviceContext* native) {
 // lights (settings.local_lights) << 1 | whether their torches are read (settings.lights_collected; `active` with both). 0 before
 // the first Update.
 static std::atomic_uint64_t light_frame = 0;
+// ReSTIR PT runs at every pixel only: once the helper can not run it, the Light Bounce goes back to its rows and their resolution:
+// ReSTIR GI at every pixel is four times the rays and the memory of Half. Set by Trace, read by SettingsOf.
+// [NV: dxvk-remix a437ee8 rtx_gpu_profile.cpp:224-233: a card with little memory starts one quality step lower. OURS OP-294: by the
+// helper's answer while the game runs, for the game's own memory is in no number at the start.]
+static std::atomic_bool bounce_pt_full = true;
 // A cluster mesh holds one of the game's index buffers (runtime.index_buffer_sets not empty): else OnIndexWrite returns.
 static std::atomic_bool index_buffers_held = false;
 // Log Details on and no index buffer's Map logged yet (Update): else OnMapIndices returns (a Map a draw in some games).
@@ -6614,16 +6634,18 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
 #endif
   };
   part_done(3);
-  // The last Light Bounce request's answer, before this frame's requests.
-  const uint32_t unified_answer = (unified_ask ? std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire) : 0u);
+  // The last Light Bounce request's answer, before this frame's requests: the unified mode's or the Light Bounce's alone.
+  const bool pt_ask = unified_ask || runtime.settings.bounce_pt;
+  const char* const pt_name = (runtime.settings.bounce_pt ? "Light Bounce (ReSTIR PT)" : "Unified Path Tracing (ReSTIR PT)");
+  const uint32_t unified_answer = (pt_ask ? std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire) : 0u);
   const bool unified_runs = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
   runtime.unified_no_room = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM) != 0u;
   runtime.unified_paused = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED) != 0u;
   if (unified_runs != std::exchange(runtime.unified_runs, unified_runs)) {
-    renodx::utils::log::i("[Total War] Unified Path Tracing (ReSTIR PT): ", (unified_runs ? "running." : "not running."));
+    renodx::utils::log::i("[Total War] ", pt_name, ": ", (unified_runs ? "running." : "not running."));
     runtime.unified_late_logged = !unified_runs;
   }
-  if (!unified_ask) {
+  if (!pt_ask) {
     runtime.unified_ready_tick = 0;
     runtime.unified_late_logged = false;
   } else if (unified_runs) {
@@ -6631,9 +6653,37 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   } else if (runtime.unified_ready_tick == 0) {
     runtime.unified_ready_tick = GetTickCount64() + UNIFIED_READY_MS;
   } else if (!runtime.unified_late_logged && GetTickCount64() >= runtime.unified_ready_tick) {
-    renodx::utils::log::w(std::format("[Total War] Unified Path Tracing (ReSTIR PT): not running {} s after it was chosen, path tracing goes on without it.",
+    renodx::utils::log::w(std::format("[Total War] {}: not running {} s after it was chosen, path tracing goes on without it.", pt_name,
                                       UNIFIED_READY_MS / 1000));
     runtime.unified_late_logged = true;
+  }
+  if (!runtime.settings.bounce_pt) {
+    runtime.bounce_pt_until = 0;
+    bounce_pt_full.store(true, std::memory_order_relaxed);
+  } else {
+    const uint64_t now = GetTickCount64();
+    const std::array<uint32_t, 4> form = {render_size[0], render_size[1], runtime.settings.unified_quality, runtime.settings.ray_reconstruction ? 1u : 0u};
+    if (runtime.unified_paused) {  // in every answer until the game restarts
+      runtime.bounce_pt_until = now + UNIFIED_READY_MS;
+      bounce_pt_full.store(false, std::memory_order_relaxed);
+    } else if (runtime.bounce_pt_until == 0 || runtime.scene_gone || runtime.bounce_pt_form != form) {
+      // Chosen again, a new scene, or it needs another amount of memory: asked at every pixel once more.
+      runtime.bounce_pt_form = form;
+      runtime.bounce_pt_full_asks = 0;
+      runtime.bounce_pt_until = now + UNIFIED_READY_MS;
+      bounce_pt_full.store(true, std::memory_order_relaxed);
+    } else if (unified_runs) {  // also later than it was waited for, at a row of Full: its rows and torches with it
+      runtime.bounce_pt_until = now + UNIFIED_READY_MS;
+      bounce_pt_full.store(true, std::memory_order_relaxed);
+    } else if (now - runtime.bounce_pt_tick > 1000) {  // a menu stood between
+      runtime.bounce_pt_until = now + UNIFIED_READY_MS;
+    } else if (runtime.bounce_pt_full_asks >= BOUNCE_PT_ANSWER_FRAMES && (runtime.unified_no_room || now >= runtime.bounce_pt_until)) {
+      if (bounce_pt_full.exchange(false, std::memory_order_relaxed)) {
+        renodx::utils::log::w("[Total War] ", pt_name, ": ", (runtime.unified_no_room ? "too little free video memory" : "it does not run"),
+                              ", the Light Bounce goes on at its own resolution.");
+      }
+    }
+    runtime.bounce_pt_tick = now;
   }
   // The frame's first request that traces: the wait its pages need is the one that request makes anyway.
   hit_textures::pages.Write(native);
@@ -6671,6 +6721,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
   runtime.di_frame = ((counts && di_ask) ? runtime.frame : UINT64_MAX);
   runtime.unified_ask_frame = ((counts && unified_ask) ? runtime.frame : UINT64_MAX);
+  runtime.bounce_pt_ask_frame = ((counts && runtime.settings.bounce_pt) ? runtime.frame : UINT64_MAX);
   // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change). Only where
   // this frame and the last both asked: a trace without torches in view clears the bit.
   if (di_ask && di_asked_before) {
@@ -6908,6 +6959,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
 #else
   const bool own_sky_rays = runtime.settings.path_sky_apart;
 #endif
+  // The Light Bounce alone asks ReSTIR PT; refused, its bit goes on beside today's words, so that the helper keeps its answer.
+  const bool bounce_pt_ask = runtime.bounce_pt_ask_frame == runtime.frame;
+  const bool bounce_pt = bounce_pt_ask && runtime.settings.bounce_pt_full;
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -6929,7 +6983,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
                                                      // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared (ReSTIR PT asked: neither it nor
                                                      // the paths in its place under Ray Reconstruction use that merge): no merge to keep it from.
-                                                     | ((runtime.path_ambient_on && (own_sky_rays || (shares && runtime.unified_ask_frame != runtime.frame && runtime.settings.reuse_balanced != 2)))
+                                                     | ((runtime.path_ambient_on && !bounce_pt && (own_sky_rays || (shares && runtime.unified_ask_frame != runtime.frame && runtime.settings.reuse_balanced != 2)))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.
@@ -6960,13 +7014,16 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                           ? (((runtime.settings.bounce_history == 1) ? dlaa_bridge::RT_RESTIR_HISTORY_RTXDI : 0u)
                              | ((runtime.settings.bounce_history == 2) ? dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
-                             | ((runtime.unified_ask_frame == runtime.frame)
-                                    ? (dlaa_bridge::RT_RESTIR_UNIFIED | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
+                             | ((runtime.unified_ask_frame == runtime.frame || bounce_pt_ask)
+                                    ? ((bounce_pt_ask ? dlaa_bridge::RT_RESTIR_PT_BOUNCE : dlaa_bridge::RT_RESTIR_UNIFIED) | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
                                        | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
                                     : 0u))
                           : 0u,
   };
   const bool bounced = dlaa_bridge::TraceBounce(native, request);
+  if (bounced && bounce_pt && scale == 1) {
+    ++runtime.bounce_pt_full_asks;
+  }
   const bool kept = !bounced && keep_last();
   if (const int state = (bounced ? 2 : (kept ? 1 : 0)); state != runtime.logged_bounce) {
     runtime.logged_bounce = state;
