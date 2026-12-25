@@ -97,6 +97,7 @@ void FitMain() {
   if (form == 0u) {
     fit_out[0].changed = 0u;
     fit_out[0].cube[0] = 0.f;
+    fit_out[0].picture = 0u;  // else the sums of such frames add up and the next sky bakes twice
     return;
   }
   if (form == ENV_FORM_NVIDIA) {
@@ -172,10 +173,12 @@ void FitMain() {
 // NVIDIA's sky for the places that send no ray (EnvPlane): the map's part up to degree 2, all nine numbers of it, from 1,024 directions of
 // a Fibonacci sphere at MIP 5 (32 x 32 a face) [NV: RTXPT 1.9.0 Rtxpt\Shaders\Libraries\LightsBaker\CubemapProcessing.hlsl:164-182,
 // :211-247 ConvolveIrradianceCS; the number: Rtxpt\Lighting\Distant\EnvMapBaker.cpp:896; the directions: Rtxpt\Shaders\PathTracer\
-// Utils\Geometry.hlsli:57-70]. RTXPT gives that light to a reflection's hit (Rtxpt\Shaders\IntroSample\SSRPasses.hlsl:597) and to a pixel
-// without traced light (DeferredLightingCombine.hlsl:58). Its sums, written new as the map's own terms (15 / 4 of a mean of
+// Utils\Geometry.hlsli:57-70]. RTXPT gives that light to a screen-space reflection's hit (Rtxpt\Shaders\IntroSample\SSRPasses.hlsl:597)
+// and to a pixel without traced light (DeferredLightingCombine.hlsl:58); a traced ray's hit there sends one more ray to the sky instead
+// (IntroHitLighting.hlsli:134-144). Here such a hit asks last frame's own traced sky first (rt_path.hlsli ScreenSky), then this, as RTXGI-DDGI
+// adds the irradiance by the hit's normal (ProbeTraceRGS.hlsl:199). Its sums, written new as the map's own terms (15 / 4 of a mean of
 // light x y = 1 / 4 of 15 times it). One thread adds them: RTXPT's wave sums are right with 32 lanes a wave alone (its :225).
-// Behind the bake's predicate, in every frame: an unchanged map keeps its numbers.
+// After the bake, outside its predicate: the pass asks `changed` itself, so an unchanged map keeps its numbers.
 [numthreads(1, 1, 1)]
 void PictureFitMain() {
   if (fit_out[0].changed.x == 0u) return;
