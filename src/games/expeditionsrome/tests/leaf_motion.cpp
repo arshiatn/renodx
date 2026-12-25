@@ -33,6 +33,8 @@ int wmain(int argc, wchar_t** argv) {
                              const std::unique_lock lock(state.mutex);
                              state.frame += count;
                            },
-                           .set_active = [](bool active) { requested_mode.store(active ? AAMode::DLAA : AAMode::OFF); }},
+                           .set_active = [](bool active) { requested_mode.store(active ? AAMode::DLAA : AAMode::OFF); },
+                           .particles = 302,
+                           .tessellated = 5},
                           std::span<wchar_t* const>(argv, static_cast<size_t>(argc)));
 }
