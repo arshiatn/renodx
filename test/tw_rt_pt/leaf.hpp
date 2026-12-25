@@ -49,7 +49,7 @@ class LeafTest {
 
   bool Pass(const std::string& file, std::vector<std::string> defines, uint32_t frame_index) {
     std::erase(defines, "");
-    const twattila::dlaa_helper::PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = frame_index, .reconstructed = true, .bounces = 2, .eye = camera_.eye, .previous_eye = camera_.eye, .second_previous_eye = camera_.eye};
+    const twattila::dlaa_helper::PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = frame_index, .bounces = 2, .reconstructed = true, .eye = camera_.eye, .previous_eye = camera_.eye, .second_previous_eye = camera_.eye};
     return picture_.Run(file, defines, twattila::dlaa_helper::MakePtConstants(frame), camera_, camera_);
   }
   static std::string Named(const std::string& fault) { return fault.empty() ? "" : fault + ": "; }
