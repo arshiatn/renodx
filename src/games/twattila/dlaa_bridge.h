@@ -196,9 +196,9 @@ constexpr uint32_t RT_VOLUME_ULTRA = 4;
 // picture; 800: Attila's smoke].
 constexpr float RT_VOLUME_RANGE = 800.f;
 // The store's cells across and down and its slices at `quality` (not Auto): one cell for 32, 32, 16 or 8 render pixels each way. Low is RTX
-// Remix's own [NV: the same .cpp:202-208, 32, 16, 8 or 4 pixels, always 48 slices, over 20 m; .cpp:211 asks for a choice a game] [OURS
-// OP-444: over 800 m a slice of 48 is 17 to 33 m thick where Attila's smoke stands and lies through walls, so the steps above Low have
-// 256 slices and fewer cells across].
+// Remix's own [NV: the same .cpp:202-208, 32, 16, 8 or 4 pixels, always 48 slices, over 20 m; .cpp:211 asks for a choice a game]. The steps
+// above it have 256 slices and fewer cells across [OURS OP-444: over 800 m a slice of 48 is 17 to 33 m thick where Attila's smoke stands,
+// and lies through walls].
 constexpr std::array<uint32_t, 3> VolumeCells(uint32_t quality, uint32_t width, uint32_t height) {
   const uint32_t pixels = (quality <= RT_VOLUME_MEDIUM) ? 32u : (64u >> (quality - 1));
   return {(width + pixels - 1) / pixels, (height + pixels - 1) / pixels, (quality <= RT_VOLUME_LOW) ? 48u : 256u};

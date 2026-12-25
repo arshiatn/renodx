@@ -968,7 +968,6 @@ class Store {
     std::array<gpu::Pass, 2> pass;  // reads set 0, set 1
     gpu::ComPtr<ID3D12Resource> results;
     uint32_t slices = 0;  // the count it is told; 0: the store's
-    size_t places = PUFFS;
   };
 
   gpu::ComPtr<ID3D12Resource> Places(const std::vector<Vector>& places) {
@@ -999,7 +998,6 @@ class Store {
   // `at`: the places read (none: the town's puffs), `places` of them.
   Reader MakeReader(const std::string& entry, const std::vector<std::string>& flags, bool store = true, ID3D12Resource* at = nullptr, size_t places = PUFFS) {
     Reader reader;
-    reader.places = places;
     const auto rows = static_cast<UINT>(places);
     const UINT words = std::max(rows * 4, cells_[2]);  // the words of `bytes` and `ages`
     reader.results = gpu_->Buffer(uint64_t{words} * 4);
