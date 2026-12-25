@@ -25,9 +25,8 @@
 
 // The frame's lighting models, a byte a pixel: the stencil the game's sun light draws test. Stencil: the game's own, as the
 // passes read it that have its targets off (Ray Reconstruction's guides, the Light Bounce's prepare; Rome II's and Thrones' too:
-// RENODX_TW_SKIN_STENCIL) [NV: RTXPT's 8-bit
-// shader id in its G-buffer, GBufferBindings.hlsli:30, :41-46, :61-63: read per pixel, no copy]. Write: a copy of it, for the
-// Light Bounce's composite alone (light_bounce.hpp material_id_of).
+// RENODX_TW_SKIN_STENCIL) [NV: RTXPT's 8-bit shader id in its G-buffer, GBufferBindings.hlsli:30, :41-46, :61-63: read per
+// pixel, no copy]. Write: a copy of it, for the Light Bounce's composite alone (light_bounce.hpp material_id_of).
 // Under NRD the add-on marks what each draw is in two bits the game leaves free (InstallMarks), for NRD's material id: the draw
 // knows its material, as NRD-Sample's does [NV: TraceOpaque.cs.hlsl:56-59], and one stencil bit written by the vegetation's own
 // draws is how Crysis 3 kept it for later passes (GDC 2013). The guides pass hands it on in the normals' fourth channel

@@ -3351,6 +3351,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   // The kept G-buffer over this present only after a frame that kept it (the next frame's AO pass reads it).
   if (runtime.gbuffer_frame + 1 != runtime.frame) {
     runtime.guides_gbuffer = {};
+#if defined(RENODX_TW_SKIN_STENCIL)
+    material_id::state = {};  // else a resize's old depth texture stays held
+#endif
     internal::kept_depth.store(0, std::memory_order_relaxed);
   }
   internal::depth_copy.store(0, std::memory_order_relaxed);

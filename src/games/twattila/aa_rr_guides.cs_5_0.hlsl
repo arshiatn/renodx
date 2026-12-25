@@ -11,9 +11,9 @@
 //   reflectance x specular colour, its F90 RrSpecularAlbedo's (RRG 4.2.1). deviation: from the game's rise (to
 //   saturate(60 x reflectance) along (-l.v)^10, a light-and-view term, not a view Fresnel), because the guide is
 //   pre-integrated at the view alone (RRG 4.2.1's EnvBRDFApprox2 takes F0 and its own F90 rule).
-// - Skin (TW_RR_MODELS: aa_rr_guides_models, Attila's, and Rome II's and Thrones' own; stencil & 3 = 3): channel 3 is its mask there, alpha too, neither a
-//   specular colour nor flags, so no skin pixel is water. As its sun shaders have it (592DA747): diffuse albedo the colour as
-//   it is; F0 grey, channel 2's w, its highlight's scale (2 x w x the lobe x the sun's colour). Without TW_RR_MODELS: as every
+// - Skin (TW_RR_MODELS: aa_rr_guides_models, Attila's, and Rome II's and Thrones' own; stencil & 3 = 3): channel 3 is its
+//   mask there, alpha too, neither a specular colour nor flags, so no skin pixel is water. As its sun shaders have it
+//   (592DA747): diffuse albedo the colour as it is; F0 grey, channel 2's w, its highlight's scale (2 x w x the lobe x the sun's colour). Without TW_RR_MODELS: as every
 //   other surface.
 // - Roughness: the traced lobe's linear roughness, sqrt(ReflectAlphaOf(1 - gloss)) (rr_specular.hlsli, the helper's
 //   ReflectAlpha: the game's highlight and our rays have that width; src: RRG 3.4.4 linear roughness; NRD's guide the same

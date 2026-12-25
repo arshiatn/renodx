@@ -72,8 +72,8 @@ float3 BounceViewNormal(int2 texel) {
   return normalize(float3(dot(world, view._m00_m10_m20), dot(world, view._m01_m11_m21), dot(world, view._m02_m12_m22)));
 }
 
-// LIGHT_BOUNCE_MODELS (Attila's builds; the other games' keep the standard model alone): the lighting model at `texel` is
-// SunDraw::diffuse_rule, the draw's own, or what the includer says before this file.
+// LIGHT_BOUNCE_MODELS (Attila's builds, Rome II's and Thrones' apply; the other games' keep the standard model alone): the
+// lighting model at `texel` is SunDraw::diffuse_rule, the draw's own, or what the includer says before this file.
 #if defined(LIGHT_BOUNCE_MODELS) && !defined(BOUNCE_DIFFUSE_RULE)
 #define BOUNCE_DIFFUSE_RULE(texel) LB.diffuse_rule
 #endif

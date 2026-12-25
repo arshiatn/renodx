@@ -14,8 +14,9 @@
 // 5. The mark of skin the sun lights (GUIDE_SKIN, 4, in the normals' fourth channel): turned to the sun, and a little past the edge with
 //    a mask y of 0.7; none away from it, nor on stencil 1.
 // 6. The bounce's colour: skin's as it is, every other surface's squared x (1 - its reflectance).
+// 7. The add-on defines RENODX_TW_SKIN_STENCIL before its first include: later, no header would bind the stencil.
 // Planted faults: the wiring, a stencil that is not bound (1, 5 and 6 must turn red); the test `(stencil & 1) == 1` (3 must turn red);
-// the prepare without its rule (6 must turn red).
+// the prepare without its rule (6 must turn red); the define behind the includes (7 must turn red).
 // tests.exe <repository> <the folder of the games' shader dumps>
 
 #include "../tw_skin_light.hpp"
@@ -163,7 +164,19 @@ int main(int argc, char** argv) {
     const auto any_solid = Compute(shared, {.text = "(game_stencil[id.xy].g & 3u) == 3u", .becomes = "(game_stencil[id.xy].g & 1u) == 1u"}, water + "#define TW_RR_MODELS\n");
     const auto others_stencil = Stencil({0, 1, 129, 0, 1, 129, 1, 129});
     const auto before = Guides(without.Get(), other_edges, others_stencil.Get());
-    Row(name + " 3: every other surface's guides as before", Guides(ours.Get(), other_edges, others_stencil.Get()) == before);
+    const auto others = Guides(ours.Get(), other_edges, others_stencil.Get());
+    float colours_apart = 0.f;  // the two albedos, the roughness; two compiles' own rounding is one step of 65535
+    float normals_apart = 0.f;
+    for (size_t guide = 0; guide < others.size(); ++guide) {
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        for (size_t channel = 0; channel < 4; ++channel) {
+          float& apart = (guide == 2) ? normals_apart : colours_apart;
+          apart = std::fmax(apart, std::fabs(others[guide][pixel][channel] - before[guide][pixel][channel]));
+        }
+      }
+    }
+    std::printf("  %s every other surface, at most apart: %.3f steps of 65535, normals %.2e (report)\n", name.c_str(), colours_apart * 65535.f, normals_apart);
+    Row(name + " 3: every other surface's guides as before", others == before);
     Row(name + " 3: stencil 1 and 129 taken for skin", Guides(any_solid.Get(), other_edges, others_stencil.Get()) == before, true);
 
     Surfaces plain = skin;
@@ -202,6 +215,11 @@ int main(int argc, char** argv) {
     Row(name + " 6: the stencil not bound", bounce_known(bounce.Get(), nullptr), true);
     Row(name + " 6: the prepare without its rule",
         bounce_known(BounceColour(prepare, {.text = "#define BOUNCE_DIFFUSE_RULE(texel)", .becomes = "#define NO_RULE(texel)"}).Get(), mixed_stencil.Get()), true);
+
+    const std::string addon = Bytes(games + name + "\\addon.cpp");
+    const auto defined_first = [](const std::string& text) { return text.find("#define RENODX_TW_SKIN_STENCIL") < text.find("#include"); };
+    Row(name + " 7: the add-on binds the stencil", defined_first(addon));
+    Row(name + " 7: the define behind the includes", defined_first(addon.substr(addon.find("#include"))), true);
   }
   std::printf("%s\n", failed ? "FAIL" : "PASS");
   return failed ? 1 : 0;
