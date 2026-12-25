@@ -35,29 +35,36 @@
 
 // Warhammer I to III, Troy and Pharaoh: an emitter can hold its particles at N pixels or more (embers, sparks, snow). The vertex shader
 // counts them in render pixels, so below 100 % the smallest sparks came out up to three times too big and as bright as big ones. Their
-// limit follows the draw's share of its target, so a spark has its size of 100 %; where that is less than a pixel of the target the raster
-// misses it, so it is drawn one pixel wide and as much fainter as it was widened.
+// limit follows the draw's share of its target, so a spark has its size of 100 %; where its longer edge (a stretch by its speed left out) is
+// less than a pixel of the target the raster misses it, so it is drawn one pixel wide and as much fainter as its area grew.
 // [NV: RTX Remix, dxvk-remix a437ee8c7, src/dxvk/shaders/rtx/pass/particles/particle_screen_size.h:111-160: the size the larger of the
-// projected and the minimum, the opacity x (old area / new area) ^ coverage; documentation/particle-screen-size.md:9-11, 28: render pixels,
-// coverage 1, a minimum of 1 pixel. A size that is a look counts in the output's pixels: src/dxvk/rtx_render/rtx_dust_particles.cpp:212-214.]
-// The patched shader is bound for the draw alone, and only where the render scale made the draw's viewport: at 100 %, and in the fixed-size
-// maps the same shaders draw (Warhammer III), the game's own runs.
+// projected and the minimum, the opacity x (old area / new area) ^ coverage; particle_system_generate_geometry.comp.slang:229-251: one
+// factor for both edges, a trail keeps its length; documentation/particle-screen-size.md:9-11, 28: render pixels, coverage 1, a minimum of
+// 1 pixel. A size that is a look counts in the output's pixels: src/dxvk/rtx_render/rtx_dust_particles.cpp:212-214.]
+// Warhammer I, II, Troy and Pharaoh measure a particle from the picture's middle, so the camera's jitter counted as size and the size also
+// jumped from frame to frame: measured from the particle's own centre, at 100 % too [NV: particle_screen_size.h:79-87; Warhammer III's own
+// shaders do it].
+// The patched shader is bound for the draw alone, where the render scale made the draw's viewport or the camera is jittered: else, and in the
+// fixed-size maps the same shaders draw (Warhammer III), the game's own runs.
 namespace twattila::particle_size {
 
 namespace internal {
 
 using Microsoft::WRL::ComPtr;
 
-// cb12[0]: xy the viewport over its target, zw the viewport in pixels. Unbound (0): the game's sizes, to the bit.
+// cb12[0]: xy the viewport over its target, zw the viewport in pixels (0: no particle widened to a pixel). Unbound (0): the game's sizes, to
+// the bit.
 constexpr uint32_t SLOT = 12;
 
 // The game's vertex shader `code` with the limit above; empty: not exactly one limit and one opacity as these shaders write them:
-//   mul X, _, viewport constant;  mul X, X, 0.5;  div A, N, X;  max A, A, 1;  mul B, size, A;  movc _, flag, B, size (or endif)
+//   mov S.x, 1;  mul P.xy, size, S.xy;  (mov P.zw, distance, 1);  dp4 _, P, projection's row (x, y, w);  div X, _, _
+//   mul X, _, viewport constant;  mul X, X, 0.5;  div A, N, X;  max A, A, 1;  mul B, size, A;  movc _, flag, B, size (or none)
 //   mov COLOR.xyzw, r, or mul COLOR.w, a, b (the constants of a particle not drawn aside)
-// X the projected size in both axes (Warhammer III: the width alone), N the limit.
+// S.y the stretch by its speed, X the projected size in both axes with the centre's place in it (Warhammer III: the width alone, rows x and w,
+// and the centre taken off again: two dp2, div, add), N the limit.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
-  using dxbc::OP_AND, dxbc::OP_CUSTOMDATA, dxbc::OP_DCL_CONSTANT_BUFFER, dxbc::OP_DIV, dxbc::OP_ENDIF, dxbc::OP_LT, dxbc::OP_MAX, dxbc::OP_MOV,
-      dxbc::OP_MOVC, dxbc::OP_MUL;
+  using dxbc::OP_ADD, dxbc::OP_AND, dxbc::OP_CUSTOMDATA, dxbc::OP_DCL_CONSTANT_BUFFER, dxbc::OP_DIV, dxbc::OP_DP2, dxbc::OP_DP4, dxbc::OP_LT,
+      dxbc::OP_MAD, dxbc::OP_MAX, dxbc::OP_MIN, dxbc::OP_MOV, dxbc::OP_MOVC, dxbc::OP_MUL;
   using dxbc::Operand;
   constexpr uint32_t TEMP = dxbc::internal::OPERAND_TEMP;
   constexpr uint32_t OUTPUT = dxbc::internal::OPERAND_OUTPUT;
@@ -120,6 +127,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
     return reads(instruction.operands[1], instruction.operands[0]) && instruction.operands[2].type == dxbc::OPERAND_IMMEDIATE;
   };
   const auto same_place = [](const Operand& a, const Operand& b) { return a.index[0] == b.index[0] && a.select == b.select; };
+  const auto same_register = [](const Operand& a, const Operand& b) { return a.type == b.type && a.index[0] == b.index[0]; };
 
   // The limit. Of each register read there: its components for the width and the height.
   struct Read {
@@ -132,7 +140,11 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
   Read size;
   Read viewport;
   std::optional<Read> flag;  // none: every particle that gets here has a limit
-  for (size_t index = 2; index + 3 < instructions.size(); ++index) {
+  Operand edge;              // P
+  Read stretch;              // S.y
+  std::array<Operand, 3> rows;
+  bool width_alone = false;
+  for (size_t index = 11; index + 3 < instructions.size(); ++index) {
     const Instruction& pixels = instructions[index - 2];
     const Instruction& half = instructions[index - 1];
     const Instruction& divide = instructions[index];
@@ -162,10 +174,45 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
         return reads(condition, instruction->operands[0]) && (instruction->operands[0].select & (1u << picked->x)) != 0;
       });
       if (picked->x != picked->y || made_since) continue;
-    } else if (pick.opcode != OP_ENDIF) {
+    } else if (pick.opcode == OP_MOVC) {
       continue;
     }
+
+    // The edge's lines before it. What the patch reads again there stays as they wrote it.
+    const bool centered = instructions[index - 3].opcode == OP_ADD;
+    const size_t first = index - (centered ? 9 : 6);
+    const auto is_row = [&](const Instruction& row) { return writes(row, OP_DP4) && same_register(row.operands[1], instructions[first].operands[1]) && plain(row.operands[1]); };
+    if (centered != (ratio_x == ratio_y) || !std::ranges::all_of(std::span(instructions).subspan(first, centered ? 2 : 3), is_row)
+        || (!centered && !writes(instructions[index - 3], OP_DIV))) {
+      continue;
+    }
+    size_t stretched = first - 1;
+    while (stretched > 1 && instructions[stretched].opcode == OP_MOV) --stretched;
+    const Instruction& stretching = instructions[stretched];
+    const Instruction& one = instructions[stretched - 1];
+    const Operand& widened = widen.operands[reads(widen.operands[1], ratio) ? 2 : 1];
+    if (!writes(stretching, OP_MUL) || stretching.operands[0].select != 0x3 || !same_register(stretching.operands[0], instructions[first].operands[1])) continue;
+    const bool size_first = same_register(stretching.operands[1], widened);
+    const Operand& unstretched = stretching.operands[size_first ? 1 : 2];
+    const Operand& factor = stretching.operands[size_first ? 2 : 1];
+    const uint32_t height = std::bit_width(widen.operands[0].select) - 1;
+    if (!same_register(unstretched, widened) || unstretched.Component(0) != widened.Component(std::countr_zero(widen.operands[0].select))
+        || unstretched.Component(1) != widened.Component(height) || !plain(factor) || factor.type != TEMP || one.opcode != OP_MOV
+        || !same_register(one.operands[0], factor) || (one.operands[0].select & (1u << factor.Component(0))) == 0
+        || one.operands[1].type != dxbc::OPERAND_IMMEDIATE || one.operands[1].values[factor.Component(0)] != ONE) {
+      continue;
+    }
+    const auto overwritten = [&](size_t from, const Operand& operand, uint32_t mask) {
+      return std::ranges::any_of(std::span(instructions).subspan(from, index - from), [&](const Instruction& instruction) {
+        return !instruction.operands.empty() && same_register(instruction.operands[0], operand) && (instruction.operands[0].select & mask) != 0;
+      });
+    };
+    if (overwritten(stretched, factor, 1u << factor.Component(1)) || overwritten(first, stretching.operands[0], centered ? 0x3 : 0xC)) continue;
     if (site != 0) return {};
+    edge = instructions[first].operands[1];
+    stretch = {.operand = factor, .x = factor.Component(1), .y = factor.Component(1)};
+    if (!centered) rows = {instructions[first].operands[2], instructions[first + 1].operands[2], instructions[first + 2].operands[2]};
+    width_alone = centered;
     site = index;
     limit = {.operand = divide.operands[1], .x = divide.operands[1].Component(ratio_x), .y = divide.operands[1].Component(ratio_y)};
     size = projected;
@@ -186,10 +233,11 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
   }
   if (opacity == 0) return {};
 
-  // Three temporaries of the patch's own; `faded`.w is the opacity's share from the program's first instruction on.
+  // Four temporaries of the patch's own; `faded`.w is the opacity's share from the program's first instruction on.
   const uint32_t least = tokens[shader.temps_at];
   const uint32_t drawn = least + 1;
   const uint32_t faded = least + 2;
+  const uint32_t projected = least + 3;
   std::vector<uint32_t> added;
   const auto emit = [&](uint32_t opcode, uint32_t type, uint32_t mask, uint32_t reg, std::initializer_list<std::vector<uint32_t>> sources) {
     const size_t start = added.size();
@@ -207,39 +255,76 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
     copied[0] = (copied[0] & ~0xFFFu) | swizzle(x, y);
     return copied;
   };
-  const auto literal = [](uint32_t value) { return std::vector<uint32_t>{dxbc::IMMEDIATE_SCALAR, value}; };
+  const auto literal = [](float value) { return std::vector<uint32_t>{dxbc::IMMEDIATE_SCALAR, std::bit_cast<uint32_t>(value)}; };
   const auto copy = [&](size_t at, size_t end) {
     added.insert(added.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at), tokens.begin() + static_cast<std::ptrdiff_t>(end));
   };
 
+  // The projected size (Warhammer III: the height as the edge's, over the width). The centre's place, which the dp4s left in it, taken off
+  // [NV: particle_screen_size.h:79-87]; unbound: the game's.
+  if (width_alone) {
+    emit(OP_MOV, TEMP, 0x1, projected, {game(size.operand, size.x, size.x)});
+    emit(OP_DIV, TEMP, 0x2, projected, {game(edge, 1, 1), game(edge, 0, 0)});
+  } else {
+    for (uint32_t row = 0; row < 3; ++row) emit(OP_DP2, TEMP, 1u << row, projected, {game(edge, 2, 3), game(rows[row], 2, 3)});
+    emit(OP_DIV, TEMP, 0x3, projected, {temp(projected, 0, 1), temp(projected, 2, 2)});
+    emit(OP_MUL, TEMP, 0x3, projected, {temp(projected, 0, 1), game(viewport.operand, viewport.x, viewport.y)});
+    emit(OP_MAD, TEMP, 0x3, projected, {temp(projected, 0, 1), literal(-0.5f), game(size.operand, size.x, size.y)});
+    emit(OP_MOVC, TEMP, 0x3, projected, {share(0, 1), temp(projected, 0, 1), game(size.operand, size.x, size.y)});
+  }
   // The limit x the share (unbound: x 1).
-  emit(OP_MOVC, TEMP, 0x3, least, {share(viewport.x, viewport.y), share(viewport.x, viewport.y), literal(ONE)});
+  emit(OP_MOVC, TEMP, 0x3, least, {share(viewport.x, viewport.y), share(viewport.x, viewport.y), literal(1.f)});
   emit(OP_MUL, TEMP, 0x3, least, {temp(least, 0, 1), game(limit.operand, limit.x, limit.y)});
   // A pixel of the target, in the pixels the shader counts; 0 (nothing below it) unbound, without a limit, and behind the camera, where the
   // size stays the game's [NV: particle_screen_size.h:69-72, KeepWorldSize].
-  emit(OP_LT, TEMP, 0x3, faded, {literal(0u), game(size.operand, size.x, size.y)});
+  emit(OP_LT, TEMP, 0x3, faded, {literal(0.f), temp(projected, 0, 1)});
   emit(OP_AND, TEMP, 0x1, faded, {temp(faded, 0, 0), temp(faded, 1, 1)});
-  if (flag.has_value()) emit(OP_MOVC, TEMP, 0x1, faded, {temp(faded, 0, 0), game(flag->operand, flag->x, flag->x), literal(0u)});
+  if (flag.has_value()) emit(OP_MOVC, TEMP, 0x1, faded, {temp(faded, 0, 0), game(flag->operand, flag->x, flag->x), literal(0.f)});
   emit(OP_DIV, TEMP, 0xC, least, {game(viewport.operand, viewport.x, viewport.y), share(2 + viewport.x, 2 + viewport.y)});
-  emit(OP_MOVC, TEMP, 0xC, least, {share(2 + viewport.x, 2 + viewport.y), temp(least, 2, 3), literal(0u)});
-  emit(OP_MOVC, TEMP, 0xC, least, {temp(faded, 0, 0), temp(least, 2, 3), literal(0u)});
-  // The size it has at 100 %, and where that is less than the pixel: its share of it. Both axes' product is the areas' ratio.
-  emit(OP_MAX, TEMP, 0x3, drawn, {temp(least, 0, 1), game(size.operand, size.x, size.y)});
-  emit(OP_LT, TEMP, 0xC, drawn, {temp(drawn, 0, 1), temp(least, 2, 3)});
-  emit(OP_DIV, TEMP, 0x3, drawn, {temp(drawn, 0, 1), temp(least, 2, 3)});
-  emit(OP_MOVC, TEMP, 0x3, drawn, {temp(drawn, 2, 3), temp(drawn, 0, 1), literal(ONE)});
-  emit(OP_MUL, TEMP, 0x8, faded, {temp(drawn, 0, 0), temp(drawn, 1, 1)});
-  // The game's own division takes the larger of the two in place of its limit: the ratio's height reads least.y, its width least.x.
-  emit(OP_MAX, TEMP, 0x3, least, {temp(least, 0, 1), temp(least, 2, 3)});
+  emit(OP_MOVC, TEMP, 0xC, least, {share(2 + viewport.x, 2 + viewport.y), temp(least, 2, 3), literal(0.f)});
+  emit(OP_MOVC, TEMP, 0xC, least, {temp(faded, 0, 0), temp(least, 2, 3), literal(0.f)});
+  // `drawn`: xy the size it has at 100 %, z its height without the stretch, w the factor that makes the longer edge a pixel (no pixel: 1).
+  emit(OP_MAX, TEMP, 0x3, drawn, {temp(least, 0, 1), temp(projected, 0, 1)});
+  if (width_alone) emit(OP_MUL, TEMP, 0x2, drawn, {temp(drawn, 0, 0), temp(projected, 1, 1)});
+  emit(OP_DIV, TEMP, 0x4, drawn, {temp(drawn, 1, 1), game(stretch.operand, stretch.x, stretch.y)});
+  emit(OP_DIV, TEMP, 0x3, faded, {temp(least, 2, 3), temp(drawn, 0, 2)});
+  emit(OP_MIN, TEMP, 0x1, faded, {temp(faded, 0, 0), temp(faded, 1, 1)});
+  emit(OP_MAX, TEMP, 0x8, drawn, {temp(faded, 0, 0), literal(1.f)});
+  emit(OP_LT, TEMP, 0x4, faded, {literal(1.f), temp(drawn, 3, 3)});
+  // Widened by it, the stretch as long as before: height + (factor - 1) x the unstretched height.
+  emit(OP_MUL, TEMP, 0x1, faded, {temp(drawn, 0, 0), temp(drawn, 3, 3)});
+  emit(OP_ADD, TEMP, 0x2, faded, {temp(drawn, 3, 3), literal(-1.f)});
+  emit(OP_MAD, TEMP, 0x2, faded, {temp(drawn, 2, 2), temp(faded, 1, 1), temp(drawn, 1, 1)});
+  emit(OP_MOVC, TEMP, 0x3, least, {temp(faded, 2, 2), temp(faded, 0, 1), temp(least, 0, 1)});
+  emit(OP_DIV, TEMP, 0x3, faded, {temp(drawn, 0, 1), temp(faded, 0, 1)});
+  // The one ratio is the width's: the height's over it, for the game's product below.
+  if (width_alone) {
+    emit(OP_DIV, TEMP, 0x4, drawn, {temp(faded, 0, 0), temp(faded, 1, 1)});
+    emit(OP_MOVC, TEMP, 0x4, drawn, {temp(faded, 2, 2), temp(drawn, 2, 2), literal(1.f)});
+  }
+  // The areas' ratio.
+  emit(OP_MUL, TEMP, 0x8, faded, {temp(faded, 0, 0), temp(faded, 1, 1)});
+  emit(OP_MOVC, TEMP, 0x8, faded, {temp(faded, 2, 2), temp(faded, 3, 3), literal(1.f)});
+  // The game's own division takes them in place of its limit and of its measured size: the ratio's height reads y, its width x.
   const Instruction& divide = instructions[site];
   const uint32_t ratio_mask = divide.operands[0].select;
   const uint32_t larger = (std::popcount(ratio_mask) == 2 ? 1u << (2 * (std::bit_width(ratio_mask) - 1)) : 0u);
   const size_t division = added.size();
   copy(divide.at, limit.operand.at);
   added.insert(added.end(), {2u | (1u << 2) | (larger << 4) | (TEMP << 12) | (1u << 20), least});
-  copy(limit.operand.at + limit.operand.length, divide.end);
+  if (width_alone) {
+    copy(size.operand.at, divide.end);
+  } else {
+    added.insert(added.end(), {2u | (1u << 2) | (larger << 4) | (TEMP << 12) | (1u << 20), projected});
+  }
   added[division] = (added[division] & ~(0x7Fu << 24)) | (static_cast<uint32_t>(added.size() - division) << 24);
   const std::vector<uint32_t> limited = std::exchange(added, {});
+  const Instruction& widen = instructions[site + 2];
+  if (width_alone) {
+    const uint32_t height = std::bit_width(widen.operands[0].select) - 1;
+    emit(OP_MUL, TEMP, 1u << height, widen.operands[0].index[0], {temp(widen.operands[0].index[0], height, height), temp(drawn, 2, 2)});
+  }
+  const std::vector<uint32_t> heightened = std::exchange(added, {});
 
   const Instruction& color_write = instructions[opacity];
   if (color_write.opcode == OP_MOV) {
@@ -249,11 +334,15 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
   } else {
     const uint32_t a = color_write.operands[1].Component(3);
     const uint32_t b = color_write.operands[2].Component(3);
+    // Their geometry shader drops what is not above 0.01: a particle it would draw stays just above it [NV:
+    // particle_system_generate_geometry.comp.slang:156, 250: tested before it is made fainter].
     emit(OP_MUL, TEMP, 0x1, faded, {game(color_write.operands[1], a, a), game(color_write.operands[2], b, b)});
-    emit(OP_MUL, OUTPUT, 0x8, color->reg, {temp(faded, 0, 0), temp(faded, 3, 3)});
+    emit(OP_MUL, TEMP, 0x2, faded, {temp(faded, 0, 0), temp(faded, 3, 3)});
+    emit(OP_MAX, TEMP, 0x2, faded, {temp(faded, 1, 1), literal(0.0100001f)});
+    emit(OP_MIN, OUTPUT, 0x8, color->reg, {temp(faded, 0, 0), temp(faded, 1, 1)});
   }
   const std::vector<uint32_t> fainter = std::exchange(added, {});
-  emit(OP_MOV, TEMP, 0x8, faded, {literal(ONE)});
+  emit(OP_MOV, TEMP, 0x8, faded, {literal(1.f)});
 
   // From the back: the places before stay.
   const auto replace = [&](size_t at, size_t end, std::span<const uint32_t> with) {
@@ -261,9 +350,10 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
     tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(at), with.begin(), with.end());
   };
   replace(color_write.at, color_write.end, fainter);
+  replace(widen.end, widen.end, heightened);
   replace(divide.at, divide.end, limited);
   replace(shader.first_instruction, shader.first_instruction, added);
-  tokens[shader.temps_at] += 3;
+  tokens[shader.temps_at] += 4;
   replace(constants_end, constants_end, dxbc::ConstantBufferDeclaration(SLOT, 1));
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return dxbc::Write(code, shader.program);
@@ -275,6 +365,7 @@ struct Runtime {
   std::unordered_map<uint64_t, ComPtr<ID3D11VertexShader>> shaders;
   std::vector<uint32_t> hashes;
   std::array<float, 2> (*frame_share)() = nullptr;
+  bool (*jittered)() = nullptr;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11Buffer> constants;
   std::atomic_bool first_run_logged = false;
@@ -318,12 +409,15 @@ inline void OnDestroyPipeline(const renodx::utils::pipeline::PipelineInfo& info)
 
 constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   const std::array<float, 2> frame_share = runtime.frame_share();
-  if (frame_share[0] <= 0.f || frame_share[0] >= 1.f) return {};
+  const bool jittered = runtime.jittered != nullptr && runtime.jittered();
+  const bool below_full = frame_share[0] > 0.f && frame_share[0] < 1.f;
+  if (!below_full && !jittered) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return {};
-  const auto scaled = frame_history::RenderScaleDraw(native, frame_share);
-  if (!scaled.has_value()) return {};
+  std::optional<frame_history::ScaledDraw> scaled;
+  if (below_full) scaled = frame_history::RenderScaleDraw(native, frame_share);
+  if (!scaled.has_value() && !jittered) return {};
   Drawn draw;
   native->VSGetShader(draw.shader.GetAddressOf(), nullptr, nullptr);
   ComPtr<ID3D11VertexShader> patched;
@@ -344,8 +438,12 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
     draw.constants = runtime.constants;
   }
   if (!draw.constants) return {};
-  const auto& [viewport, width, height] = *scaled;
-  draw.values = {viewport.Width / width, viewport.Height / height, viewport.Width, viewport.Height};
+  // Not scaled: the centre's place alone comes off (in a view without the jitter it is 0).
+  draw.values = {1.f, 1.f, 0.f, 0.f};
+  if (scaled.has_value()) {
+    const auto& [viewport, width, height] = *scaled;
+    draw.values = {viewport.Width / width, viewport.Height / height, viewport.Width, viewport.Height};
+  }
   // Written at every draw: a deferred context's copy runs at its own place in the frame.
   native->UpdateSubresource(draw.constants.Get(), 0, nullptr, draw.values.data(), 0, 0);
   native->VSGetConstantBuffers(SLOT, 1, draw.buffer.GetAddressOf());
@@ -353,7 +451,7 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
   native->VSSetShader(patched.Get(), nullptr, 0);
   drawn = std::move(draw);
   if (!runtime.first_run_logged.exchange(true, std::memory_order_relaxed)) {
-    renodx::utils::log::i(std::format("[Total War] First run: smallest particles at their size of 100 % (vs {:08X}).", command.matched_shader_hash));
+    renodx::utils::log::i(std::format("[Total War] First run: smallest particles (vs {:08X}).", command.matched_shader_hash));
   }
   return {.finalize_callback = [](Context& post, const void*) {
     auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
@@ -367,21 +465,23 @@ constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils:
 }  // namespace internal
 
 // Another viewport for the particle draw in progress (particle_layer.hpp: its layer's, then the game's again): the smallest size is a pixel of
-// that one. Nothing while no such draw runs.
+// that one. Nothing while no such draw runs, or none is widened to a pixel (100 %).
 inline void FollowViewport(ID3D11DeviceContext* native, const D3D11_VIEWPORT& viewport) {
   auto& drawn = internal::drawn;
-  if (!drawn.constants) return;
+  if (!drawn.constants || drawn.values[2] == 0.f) return;
   drawn.values[2] = viewport.Width;
   drawn.values[3] = viewport.Height;
   native->UpdateSubresource(drawn.constants.Get(), 0, nullptr, drawn.values.data(), 0, 0);
 }
 
 // `hashes`: the game's vertex shaders with the limit; `frame_share`: the 3D image's size over the display's while the add-on's upscaler draws it
-// below 100 %, else 0 or 1. Before every other callback on those shaders' draws: the smoke's capture and the held sprites then take our shader,
-// the half-size layer its own viewport. The games draw them direct and indirect.
-inline void Install(std::span<const uint32_t> hashes, std::array<float, 2> (*frame_share)()) {
+// below 100 %, else 0 or 1; `jittered`: the camera is this frame (null: the game's shaders take the centre off themselves). Before every other
+// callback on those shaders' draws: the smoke's capture and the held sprites then take our shader, the half-size layer its own viewport. The
+// games draw them direct and indirect.
+inline void Install(std::span<const uint32_t> hashes, std::array<float, 2> (*frame_share)(), bool (*jittered)() = nullptr) {
   internal::runtime.hashes.assign(hashes.begin(), hashes.end());
   internal::runtime.frame_share = frame_share;
+  internal::runtime.jittered = jittered;
   renodx::utils::pipeline::RegisterOnInitCallback(internal::OnInitPipeline);
   renodx::utils::pipeline::RegisterOnDestroyCallback(internal::OnDestroyPipeline);
   for (const uint32_t hash : hashes) {

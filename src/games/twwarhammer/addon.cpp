@@ -2739,7 +2739,8 @@ bool AttachAddon() {
   // this frame's fog shadows where they are bound (test/tw_warhammer_shaders part 16).
   twattila::rt_scene::InstallFogShadows(std::array<uint32_t, 1>{0xE684D54E});
   // Before the smoke's capture: they find our shader bound.
-  twattila::particle_size::Install(std::array<uint32_t, 2>{0x9FD3EC63, 0x3883A15B}, &twattila::view_share::FrameShare);
+  twattila::particle_size::Install(std::array<uint32_t, 2>{0x9FD3EC63, 0x3883A15B}, &twattila::view_share::FrameShare,
+                                   &twattila::anti_aliasing::CameraJittered);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   // The Debug View's Screen-Space AO: before every other sun draw hook (they replace the AO the draw reads). No AO pass hook
   // keeps it here (the game's AO is compute line sweeps).

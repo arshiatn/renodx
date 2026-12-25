@@ -3068,7 +3068,8 @@ bool AttachAddon() {
       LowFogRays::OnDraw, {.shader_hash = LowFogRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   reshade::register_event<reshade::addon_event::destroy_device>(LowFogRays::OnDestroyDevice);
   // Before the smoke's capture: they find our shader bound.
-  twattila::particle_size::Install(std::array<uint32_t, 2>{0x1FC776EF, 0xC3300B96}, &twattila::view_share::FrameShare);
+  twattila::particle_size::Install(std::array<uint32_t, 2>{0x1FC776EF, 0xC3300B96}, &twattila::view_share::FrameShare,
+                                   &twattila::anti_aliasing::CameraJittered);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   // The Debug View's Screen-Space AO: before every other sun draw hook (they replace the AO the draw reads). No AO pass hook
   // keeps it here (the game's AO is compute line sweeps).

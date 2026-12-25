@@ -1,15 +1,18 @@
 // The smallest particles below 100 % (twattila/particle_size.hpp) on the graphics card. particle_size.exe <the shader dumps' folder>
-// <twattila's headers> [the part that must fail].
+// <twattila's headers> [the parts that must fail].
 // 1. Vertex shaders with the games' own lines (both axes; the width alone, as Warhammer III; the geometry shader's form), patched, streamed
-//    out: size and opacity against NVIDIA's own particle_screen_size.h compiled here as C++, relative error under 1e-5, over sizes of 0.1 to
-//    100 pixels, limits of 0.2 to 150, shares of 1, 1/2 and 1/3, the target's pixel 1 and 2 of the shader's. To the bit the unpatched
-//    shader's: cb12 unbound, no limit's flag, behind the camera.
+//    out: size and opacity against NVIDIA's own particle_screen_size.h compiled here as C++ (the edges measured from the centre, the factor,
+//    the opacity with the stretch as its trail), relative error under 1e-5, over sizes of 0.1 to 100 pixels, aspects of 1/2 to 3, stretches
+//    of 1 to 8, limits of 0.2 to 150, five jitters of the projection, shares of 1, 1/2 and 1/3, the target's pixel 0 (100 %), 1 and 2 of
+//    the shader's. Behind the camera: the world's size. To the bit the unpatched shader's: cb12 unbound; no limit's flag. The geometry
+//    shader's form: what its test at 0.01 drops is what it drops without us.
 // 2. The 12 shipped shaders: patched, nothing but the patch's own lines apart, created. Troy's F5CE48CC and Warhammer III's EAEA079A drawn
 //    with 1024 sprites in the games' layouts (made-up values): cb12 unbound, every output to the bit the game's; bound, many differ (the
-//    sprites get to the limit). Their time on the card is printed.
+//    sprites get to the limit). Troy's sizes the same with a jitter of 0.4 pixels as without, where the game's own differ. Their time on
+//    the card is printed.
 // 3. The draw callback behind ReShade's events: direct, indexed and indirect draws into the render scale's viewport get our shader and the
-//    draw's numbers, the game's are back after it; 100 %, a 1024 map and a small view of its own get the game's; another viewport within the
-//    draw is followed.
+//    draw's numbers, the game's are back after it; 100 %, a 1024 map and a small view of its own get the game's, or while the camera is
+//    jittered ours with no smallest pixel; another viewport within the draw is followed.
 // 4. particle_layer.hpp tells particle_size.hpp its layer's viewport, and the game's again before the edges' second draw.
 #include <windows.h>
 #include <d3d11.h>
@@ -183,23 +186,33 @@ static void BindScale(const std::array<float, 4>* values) {
 
 // ---- 1. The games' lines. FORM 0 as Warhammer I, II, Troy and Pharaoh, 1 as Warhammer III, 2 as the shaders before a geometry shader.
 constexpr std::string_view SOURCE = R"(
-cbuffer camera : register(b0) { float4 viewport; };
+cbuffer camera : register(b0) { float4 viewport; float4 across; float4 up; float4 depth; };
 struct Vertex {
   float2 size : SIZE;
-  float2 projected : PROJECTED;
+  float2 place : PLACE;
   float2 limit : LIMIT;
   float4 colour : COLOUR;
   uint2 flags : FLAGS;
 };
 void main(Vertex vertex, out float4 position : SV_Position, out float4 colour : COLOR, out float2 size : SIZE) {
-  position = float4(vertex.size, 0, 1);
+  float2 stretch = float2(1, vertex.place.y > 1 ? vertex.place.y : 1);
+  position = float4(vertex.size, 0, stretch.y);
 #if FORM == 1
   float2 widened = vertex.size * vertex.limit.y;
-  [branch] if (vertex.flags.x) widened *= max(1, vertex.limit.x / (vertex.projected.x * viewport.x * 0.5));
+  float3 kept = vertex.size.xyx + vertex.limit.y;
+  [branch] if (vertex.flags.x) {
+    float4 edge = float4(widened * stretch, vertex.place.x, 1);
+    kept = float3(edge.xy, stretch.y);
+    float right = dot(edge, across) / dot(edge, depth);
+    right -= dot(edge.zw, across.zw) / dot(edge.zw, depth.zw);
+    widened *= max(1, vertex.limit.x / (right * viewport.x * 0.5));
+  }
   size = widened;
-  position.xy = widened;
+  position = float4(widened, 0, kept.x + kept.y + kept.z);
 #else
-  float2 widened = vertex.size * max(1, vertex.limit.x / (vertex.projected * viewport.xy * 0.5));
+  float4 edge = float4(vertex.size * stretch, vertex.place.x, 1);
+  float2 projected = float2(dot(edge, across), dot(edge, up)) / dot(edge, depth);
+  float2 widened = vertex.size * max(1, vertex.limit.x / (projected * viewport.xy * 0.5));
   size = vertex.flags.x ? widened : vertex.size;
 #endif
   [branch] if (vertex.flags.y) {
@@ -230,60 +243,69 @@ static Bytes CompileForm(const char* form) {
 
 struct Vertex {
   std::array<float, 2> size;
-  std::array<float, 2> projected;
-  std::array<float, 2> limit;  // the limit, a factor of the opacity
+  std::array<float, 2> place;  // the distance, the stretch
+  std::array<float, 2> limit;  // the limit, a factor of the opacity (Warhammer III's form: of the size too)
   std::array<float, 4> colour;
   std::array<uint32_t, 2> flags;  // a limit, a colour
 };
 
 static void AgainstNvidia() {
   part = 1;
-  constexpr std::array<float, 4> VIEWPORT = {1920.f, 1080.f, 1.f / 1920.f, 1.f / 1080.f};
+  constexpr std::array<float, 2> VIEWPORT = {1920.f, 1080.f};
+  constexpr float UP = VIEWPORT[0] / VIEWPORT[1];
   std::vector<Vertex> vertices;
-  std::vector<std::array<double, 2>> pixels;  // the projected sizes
-  const auto add = [&](double width, double height, float limit, std::array<uint32_t, 2> flags) {
-    const auto count = static_cast<float>(vertices.size() % 7);
-    vertices.push_back({.size = {1.7f + count, 0.6f + (0.1f * count)},
-                        .projected = {static_cast<float>(width * 2. / VIEWPORT[0]), static_cast<float>(height * 2. / VIEWPORT[1])},
-                        .limit = {limit, 0.5f + (0.05f * count)},
-                        .colour = {0.9f, 0.5f, 0.2f, 0.8f},
-                        .flags = flags});
-    pixels.push_back({static_cast<double>(vertices.back().projected[0]) * VIEWPORT[0] * 0.5, static_cast<double>(vertices.back().projected[1]) * VIEWPORT[1] * 0.5});
+  // `width`, `height`: pixels, the height without the stretch.
+  const auto add = [&](double width, double height, float stretch, float limit, uint32_t limited) {
+    const size_t index = vertices.size();
+    const float distance = (width < 0. ? -20.f : 5.f + (30.f * static_cast<float>(index % 11)));
+    const float factor = 0.5f + (0.05f * static_cast<float>(index % 7));
+    const double unit = 2. * std::abs(distance) / VIEWPORT[0];
+    // Opacities on both sides of the geometry shader's 0.01, some just above it.
+    constexpr std::array<float, 5> OPACITIES = {0.8f, 0.1f, 0.03f, 0.f, 0.01f};
+    const float opacity = OPACITIES[index % OPACITIES.size()];
+    vertices.push_back({.size = {static_cast<float>(std::abs(width) * unit), static_cast<float>(std::abs(height) * unit)},
+                        .place = {distance, stretch},
+                        .limit = {limit, factor},
+                        .colour = {0.9f, 0.5f, 0.2f, (opacity == 0.f ? 0.01000005f / factor : opacity)},
+                        .flags = {limited, 1}});
   };
   for (int size = 0; size <= 30; ++size) {
     const double width = 0.1 * std::pow(1000., size / 30.);
     for (const float limit : {0.2f, 0.5f, 0.75f, 1.f, 1.5f, 2.f, 2.5f, 3.f, 4.f, 7.f, 25.f, 60.f, 150.f}) {
-      for (const double aspect : {1., 0.5, 3.}) add(width, width * aspect, limit, {1, 1});
+      for (const double aspect : {1., 0.5, 3.}) {
+        for (const float stretch : {1.f, 3.f, 8.f}) add(width, width * aspect, stretch, limit, 1);
+      }
     }
   }
-  const size_t limited = vertices.size();
-  // To the bit the game's: no limit, behind the camera.
   for (const double width : {0.1, 0.6, 3., 40.}) {
-    for (const float limit : {0.2f, 2.f, 25.f}) {
-      add(width, width, limit, {0, 1});
-      add(-width, -width, limit, {1, 1});
-    }
+    for (const float limit : {0.2f, 2.f, 25.f}) add(-width, -width, 1.f, limit, 1);
   }
-  add(0., 0., 2.f, {1, 1});
-  add(0., 0., 0.f, {1, 1});
+  const size_t measured = vertices.size();
+  // To the bit the game's: no limit.
+  for (const double width : {0.1, 0.6, 3., 40.}) {
+    for (const float limit : {0.2f, 2.f, 25.f}) add(width, width, 3.f, limit, 0);
+  }
+  const size_t compared = vertices.size();
+  // Nothing to widen; unbound alone.
+  add(0., 0., 1.f, 2.f, 1);
+  add(0., 0., 1.f, 0.f, 1);
   const auto count = static_cast<UINT>(vertices.size());
 
   const ComPtr<ID3D11Buffer> vertex_buffer = MakeBuffer(vertices.data(), vertices.size() * sizeof(Vertex), D3D11_BIND_VERTEX_BUFFER);
   constexpr UINT STRIDE = sizeof(Vertex);
   constexpr UINT OFFSET = 0;
   context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &STRIDE, &OFFSET);
-  const ComPtr<ID3D11Buffer> camera = MakeBuffer(VIEWPORT.data(), sizeof(VIEWPORT), D3D11_BIND_CONSTANT_BUFFER);
-  context->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
 
   for (const char* form : {"0", "1", "2"}) {
     const bool width_alone = (*form == '1');
+    const bool before_geometry = (*form == '2');
     const Bytes code = CompileForm(form);
     const Bytes patched = particle_size::internal::Patch(code);
     EXPECT(!patched.empty());
     if (patched.empty()) continue;
     constexpr std::array LAYOUT = {
         D3D11_INPUT_ELEMENT_DESC{.SemanticName = "SIZE", .Format = DXGI_FORMAT_R32G32_FLOAT, .AlignedByteOffset = offsetof(Vertex, size)},
-        D3D11_INPUT_ELEMENT_DESC{.SemanticName = "PROJECTED", .Format = DXGI_FORMAT_R32G32_FLOAT, .AlignedByteOffset = offsetof(Vertex, projected)},
+        D3D11_INPUT_ELEMENT_DESC{.SemanticName = "PLACE", .Format = DXGI_FORMAT_R32G32_FLOAT, .AlignedByteOffset = offsetof(Vertex, place)},
         D3D11_INPUT_ELEMENT_DESC{.SemanticName = "LIMIT", .Format = DXGI_FORMAT_R32G32_FLOAT, .AlignedByteOffset = offsetof(Vertex, limit)},
         D3D11_INPUT_ELEMENT_DESC{.SemanticName = "COLOUR", .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .AlignedByteOffset = offsetof(Vertex, colour)},
         D3D11_INPUT_ELEMENT_DESC{.SemanticName = "FLAGS", .Format = DXGI_FORMAT_R32G32_UINT, .AlignedByteOffset = offsetof(Vertex, flags)},
@@ -295,42 +317,72 @@ static void AgainstNvidia() {
     const Streamed our_shader = MakeStreamed(patched);
     // A vertex: position, colour, size.
     REQUIRE(game_shader.words == 10 && our_shader.words == 10);
-    const std::vector<uint32_t> game = Stream(game_shader, count, 1);
-    BindScale(nullptr);
-    EXPECT(Stream(our_shader, count, 1) == game);
     double worst = 0.;
     size_t larger = 0;
     size_t fainter = 0;
-    for (const float share : {1.f, 0.5f, 1.f / 3.f}) {
-      for (const float pixel : {1.f, 2.f}) {
-        const std::array<float, 4> scale = {share, share, VIEWPORT[0] / pixel, VIEWPORT[1] / pixel};
-        BindScale(&scale);
-        const std::vector<uint32_t> ours = Stream(our_shader, count, 1);
-        for (size_t index = 0; index < limited; ++index) {
-          const Vertex& vertex = vertices[index];
-          std::array<double, 2> size = {vertex.size[0], vertex.size[1]};
-          double opacity = static_cast<double>(vertex.colour[3]) * vertex.limit[1];
-          for (size_t axis = 0; axis < 2; ++axis) {
-            const size_t measured = (width_alone ? 0 : axis);
-            const double at_full = std::max(pixels[index][measured], static_cast<double>(vertex.limit[0]) * share);
-            const auto adjusted = dxvk::adjustParticleScreenSize(static_cast<float>(at_full), pixel, 0.f, 1.f);
-            size[axis] *= at_full * adjusted.scale / pixels[index][measured] * (width_alone ? vertex.limit[1] : 1.);
-            // NVIDIA's particle is a square: each of its axes' part of the areas' ratio is the root.
-            opacity *= std::sqrt(static_cast<double>(adjusted.opacityScale));
-            larger += (at_full * adjusted.scale > pixels[index][measured] ? 1 : 0);
-            fainter += (adjusted.opacityScale < 1.f ? 1 : 0);
+    size_t dropped = 0;
+    for (const float jitter : {0.f, -0.49f, -0.2f, 0.3f, 0.49f}) {
+      // The viewport, the projection's rows for x, y and w; the jitter where the anti-aliasing adds it.
+      const std::array<float, 16> camera = {VIEWPORT[0], VIEWPORT[1], 1.f / VIEWPORT[0], 1.f / VIEWPORT[1], 1.f, 0.f, 2.f * jitter / VIEWPORT[0], 0.f,
+                                            0.f, UP, 2.f * jitter / VIEWPORT[1], 0.f, 0.f, 0.f, 1.f, 0.f};
+      const ComPtr<ID3D11Buffer> camera_buffer = MakeBuffer(camera.data(), sizeof(camera), D3D11_BIND_CONSTANT_BUFFER);
+      context->VSSetConstantBuffers(0, 1, camera_buffer.GetAddressOf());
+      const std::vector<uint32_t> game = Stream(game_shader, count, 1);
+      BindScale(nullptr);
+      EXPECT(Stream(our_shader, count, 1) == game);
+      for (const float share : {1.f, 0.5f, 1.f / 3.f}) {
+        for (const float pixel : {0.f, 1.f, 2.f}) {
+          const std::array<float, 4> scale = {share, share, (pixel == 0.f ? 0.f : VIEWPORT[0] / pixel), (pixel == 0.f ? 0.f : VIEWPORT[1] / pixel)};
+          BindScale(&scale);
+          const std::vector<uint32_t> ours = Stream(our_shader, count, 1);
+          for (size_t index = 0; index < measured; ++index) {
+            const Vertex& vertex = vertices[index];
+            const float distance = vertex.place[0];
+            const float stretch = vertex.place[1];
+            const float widened = (width_alone ? vertex.limit[1] : 1.f);
+            const float4 center = {camera[6] * distance, camera[10] * distance, 0.5f, distance};
+            const float4 right = {vertex.size[0] * widened, 0.f, 0.f, 0.f};
+            const float4 up = {0.f, vertex.size[1] * widened * UP, 0.f, 0.f};
+            constexpr float4 NONE = {0.f, 0.f, 0.f, 0.f};
+            const vec2 render_size = {VIEWPORT[0], VIEWPORT[1]};
+            std::array<double, 2> size = {static_cast<double>(vertex.size[0]) * widened, static_cast<double>(vertex.size[1]) * widened};
+            double opacity = static_cast<double>(vertex.colour[3]) * vertex.limit[1];
+            const auto across = dxvk::measureParticleScreenSize(center, right, NONE, render_size);
+            if (across.action == dxvk::ParticleScreenSizeAction::Adjust) {
+              const std::array<double, 2> true_size = {across.projectedSize,
+                                                       static_cast<double>(dxvk::measureParticleScreenSize(center, NONE, up, render_size).projectedSize) * stretch};
+              // The game's own limit: each axis; Warhammer III: both by the width's.
+              const double least = static_cast<double>(vertex.limit[0]) * share;
+              const double wide = std::max(true_size[0], least);
+              const double high = (width_alone ? true_size[1] * wide / true_size[0] : std::max(true_size[1], least));
+              const double base = high / stretch;
+              const float factor = dxvk::adjustParticleScreenSize(static_cast<float>(std::max(wide, base)), pixel, 0.f, 1.f).scale;
+              size[0] *= wide * factor / true_size[0];
+              size[1] *= (high + (base * (static_cast<double>(factor) - 1.))) / true_size[1];
+              const double before = opacity;
+              opacity *= dxvk::particleScreenSizeOpacity(factor, 1.f, static_cast<float>(base), static_cast<float>(high - base));
+              if (before_geometry) opacity = std::min(before, std::max(opacity, static_cast<double>(0.0100001f)));
+              larger += (factor > 1.f || wide > true_size[0] ? 1 : 0);
+              fainter += (factor > 1.f ? 1 : 0);
+            } else {
+              EXPECT(across.action == dxvk::ParticleScreenSizeAction::KeepWorldSize);
+            }
+            const auto value = [&](size_t word) { return static_cast<double>(std::bit_cast<float>(ours[(index * 10) + word])); };
+            for (const double error : {(value(8) / size[0]) - 1., (value(9) / size[1]) - 1., (value(7) / opacity) - 1.}) {
+              // A value that is no number is the worst there is.
+              worst = (std::abs(error) <= worst ? worst : (std::isfinite(error) ? std::abs(error) : 1e30));
+            }
+            if (before_geometry && (value(7) > 0.01f) != (std::bit_cast<float>(game[(index * 10) + 7]) > 0.01f)) ++dropped;
           }
-          const auto value = [&](size_t word) { return static_cast<double>(std::bit_cast<float>(ours[(index * 10) + word])); };
-          for (const double error : {(value(8) / size[0]) - 1., (value(9) / size[1]) - 1., (value(7) / opacity) - 1.}) {
-            // A value that is no number is the worst there is.
-            worst = (std::abs(error) <= worst ? worst : (std::isfinite(error) ? std::abs(error) : 1e30));
-          }
+          EXPECT(std::equal(ours.begin() + static_cast<std::ptrdiff_t>(measured * 10), ours.begin() + static_cast<std::ptrdiff_t>(compared * 10),
+                            game.begin() + static_cast<std::ptrdiff_t>(measured * 10)));
         }
-        EXPECT(std::equal(ours.begin() + static_cast<std::ptrdiff_t>(limited * 10), ours.end(), game.begin() + static_cast<std::ptrdiff_t>(limited * 10)));
       }
     }
-    std::printf("1. form %s: %zu sprites, 6 scales: largest relative error %.3g; %zu axes widened, %zu fainter\n", form, limited, worst, larger, fainter);
+    std::printf("1. form %s: %zu sprites, 9 scales, 5 jitters: largest relative error %.3g; %zu widened, %zu of them to the pixel; %zu dropped by us alone\n",
+                form, measured, worst, larger, fainter, dropped);
     EXPECT(worst < 1e-5);
+    EXPECT(dropped == 0);
     REQUIRE(larger > 1000 && fainter > 1000);
   }
 }
@@ -343,10 +395,10 @@ struct Shipped {
   size_t changed;  // the temporaries' count, the division; the opacity's product
 };
 constexpr std::array SHIPPED = {
-    Shipped{"twwarhammer", 0x9FD3EC63, 17, 2},  Shipped{"twwarhammer", 0x3883A15B, 17, 3},          Shipped{"twwarhammer2", 0x1FC776EF, 17, 2},
-    Shipped{"twwarhammer2", 0xC3300B96, 17, 3}, Shipped{"twtroy", 0xF5CE48CC, 17, 2},               Shipped{"twtroy", 0xCA9A9498, 17, 3},
-    Shipped{"twpharaohdynasties", 0x109B79CE, 17, 2}, Shipped{"twpharaohdynasties", 0x578435F4, 17, 3}, Shipped{"twwarhammer3", 0xEAEA079A, 16, 2},
-    Shipped{"twwarhammer3", 0x0BE2E155, 16, 2}, Shipped{"twwarhammer3", 0x7C798274, 16, 2},         Shipped{"twwarhammer3", 0x652893D4, 16, 2},
+    Shipped{"twwarhammer", 0x9FD3EC63, 31, 2},  Shipped{"twwarhammer", 0x3883A15B, 33, 3},          Shipped{"twwarhammer2", 0x1FC776EF, 31, 2},
+    Shipped{"twwarhammer2", 0xC3300B96, 33, 3}, Shipped{"twtroy", 0xF5CE48CC, 31, 2},               Shipped{"twtroy", 0xCA9A9498, 33, 3},
+    Shipped{"twpharaohdynasties", 0x109B79CE, 31, 2}, Shipped{"twpharaohdynasties", 0x578435F4, 33, 3}, Shipped{"twwarhammer3", 0xEAEA079A, 29, 2},
+    Shipped{"twwarhammer3", 0x0BE2E155, 29, 2}, Shipped{"twwarhammer3", 0x7C798274, 29, 2},         Shipped{"twwarhammer3", 0x652893D4, 29, 2},
 };
 
 static std::vector<std::span<const uint32_t>> Instructions(const dxbc::Program& program) {
@@ -425,13 +477,21 @@ static std::array<float, 3> Place() {
   return {distance * Uniform(-0.9f, 0.9f), distance * Uniform(-0.5f, 0.5f), distance};
 }
 
-// Troy's particles (F5CE48CC's reflection): camera at b0, cb_vfx at b1, its records at t0 to t6.
-static void BindTroy() {
+// Troy's camera (F5CE48CC's reflection) at b0. `jitter`: pixels, in the projection as the anti-aliasing adds it; `zoom`: of the
+// projection.
+static void BindTroyCamera(float jitter, float zoom) {
   std::vector<uint32_t> camera(4 * 40);
   SetCamera(&camera, 1, 5, 9, 13);
+  Set(&camera, 4 * 5, {zoom, 0.f, 2.f * jitter / WIDTH});
+  Set(&camera, 4 * 6, {0.f, zoom * WIDTH / HEIGHT, 2.f * jitter / HEIGHT});
   Set(&camera, 4 * 25, {0.5f, 5000.f, 0.f, 0.f});
   Set(&camera, 4 * 29, {WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT});
   BindConstants(0, camera);
+}
+
+// Its particles: cb_vfx at b1, its records at t0 to t6.
+static void BindTroy() {
+  BindTroyCamera(0.f, 1.f);
   BindConstants(1, {UINT32_MAX, 0u, 0u, 0u, 0u, 0u, 0u, 0u});
   std::vector<uint32_t> shared(EMITTERS * 4);
   std::vector<uint32_t> instances(EMITTERS * 32);
@@ -546,8 +606,9 @@ static void ShippedShaders(const std::filesystem::path& dumps) {
       const bool left = next < game.size();
       if (left && std::ranges::equal(ours[index], game[next])) {
         ++next;
-      } else if (left && index + 1 < ours.size() && next + 1 < game.size() && ((ours[index][0] ^ game[next][0]) & 0x7FF) == 0
-                 && ((ours[index][0] & 0x7FF) == dxbc::OP_DCL_TEMPS || std::ranges::equal(ours[index + 1], game[next + 1]))) {
+      } else if (left && index + 1 < ours.size() && next + 1 < game.size()
+                 && (((ours[index][0] & 0x7FF) == dxbc::OP_DCL_TEMPS && (game[next][0] & 0x7FF) == dxbc::OP_DCL_TEMPS)
+                     || std::ranges::equal(ours[index + 1], game[next + 1]))) {
         ++changed;
         ++next;
       } else {
@@ -593,6 +654,45 @@ static void ShippedShaders(const std::filesystem::path& dumps) {
                 game_values.size(), reached, SPRITES * 4, game_time, our_time);
     EXPECT(apart == 0);
     EXPECT(reached > SPRITES);
+    if (shipped.hash != 0xF5CE48CC) continue;
+
+    // The size it hands on (o4.xy) with and without the jitter; zoomed in, so that a float holds the smallest beside the jitter.
+    dxbc::internal::OpenShader opened;
+    REQUIRE(dxbc::internal::Open(code, dxbc::internal::VERTEX_PROGRAM, &opened));
+    size_t size_word = 0;
+    for (const auto& output : opened.outputs) {
+      if (output.reg == 4) break;
+      size_word += std::popcount(output.mask);
+    }
+    REQUIRE(size_word + 1 < game_shader.words);
+    const auto moved = [&](const Streamed& shader) {
+      std::array<std::vector<uint32_t>, 2> drawn;
+      for (size_t index = 0; index < drawn.size(); ++index) {
+        BindTroyCamera((index == 0 ? 0.f : 0.4f), 8.f);
+        drawn[index] = Stream(shader, 4, SPRITES);
+      }
+      double most = 0.;
+      size_t sprites = 0;
+      for (size_t vertex = 0; vertex < size_t{SPRITES} * 4; ++vertex) {
+        for (const size_t word : {size_word, size_word + 1}) {
+          const std::array<double, 2> sizes = {std::bit_cast<float>(drawn[0][(vertex * shader.words) + word]), std::bit_cast<float>(drawn[1][(vertex * shader.words) + word])};
+          if (!(sizes[0] > 0.)) continue;
+          ++sprites;
+          const double error = std::abs((sizes[1] / sizes[0]) - 1.);
+          most = (error <= most ? most : (std::isfinite(error) ? error : 1e30));
+        }
+      }
+      REQUIRE(sprites > size_t{SPRITES} * 4);
+      return most;
+    };
+    REQUIRE(moved(game_shader) > 0.01);
+    constexpr std::array<std::array<float, 4>, 2> SCALES = {{{0.5f, 0.5f, WIDTH, HEIGHT}, {1.f, 1.f, 0.f, 0.f}}};
+    for (const auto& scale : SCALES) {
+      BindScale(&scale);
+      const double most = moved(our_shader);
+      std::printf("2. %08X, a jitter of 0.4 pixels, share %.1f: the sizes move by up to %.3g\n", shipped.hash, scale[0], most);
+      EXPECT(most < 1e-5);
+    }
   }
   context->ClearState();
 }
@@ -637,6 +737,7 @@ struct TestList : mock::CommandList {
 };
 
 static std::array<float, 2> frame_share = {};
+static bool jittered = false;
 // particle_layer.hpp's part: its layer's viewport for the draw, then the edges drawn again in the game's.
 static bool layer_open = false;
 constexpr D3D11_VIEWPORT LAYER = {.Width = 96.f, .Height = 54.f, .MaxDepth = 1.f};
@@ -655,7 +756,7 @@ static void DrawCallback() {
   namespace api = reshade::api;
   Bytes code = CompileForm("0");
   const std::array<uint32_t, 1> hashes = {renodx::utils::hash::ComputeCRC32(code.data(), code.size())};
-  particle_size::Install(hashes, [] { return frame_share; });
+  particle_size::Install(hashes, [] { return frame_share; }, [] { return jittered; });
   action::Register(ON_LAYER_DRAW, {.shader_hash = hashes[0], .command_types = action::COMMAND_TYPE_DIRECT_DRAW});
   action::Use(DLL_PROCESS_ATTACH);
   auto owner = std::make_unique<TestDevice>();
@@ -714,6 +815,12 @@ static void DrawCallback() {
   };
   const auto games_own = [&](const std::vector<Seen>& draws) { return draws.size() == 1 && draws[0].shader == game.Get() && draws[0].buffer == other.Get(); };
 
+  // Ours with the centre's place off alone.
+  constexpr std::array CENTERED = {1.f, 1.f, 0.f, 0.f};
+  const auto only_centered = [&](const std::vector<Seen>& draws) {
+    return !draws.empty() && std::ranges::all_of(draws, [&](const Seen& one) { return one.shader != game.Get() && one.scale == CENTERED; });
+  };
+
   constexpr std::array IN_RENDER = {0.5f, 0.5f, 192.f, 108.f};
   frame_share = {0.5f, 0.5f};
   for (const Kind kind : {Kind::DRAW, Kind::INDEXED, Kind::INDIRECT}) {
@@ -725,6 +832,11 @@ static void DrawCallback() {
     EXPECT(games_own(draw(kind, map, {.Width = 1024.f, .Height = 1024.f, .MaxDepth = 1.f})));
     EXPECT(games_own(draw(kind, light, {.TopLeftX = 20.f, .TopLeftY = 10.f, .Width = 192.f, .Height = 108.f, .MaxDepth = 1.f})));
     EXPECT(games_own(draw(kind, light, {.Width = 384.f, .Height = 216.f, .MaxDepth = 1.f})));
+    jittered = true;
+    EXPECT(only_centered(draw(kind, map, {.Width = 1024.f, .Height = 1024.f, .MaxDepth = 1.f})));
+    const auto scaled = draw(kind, light, RENDER);
+    EXPECT(scaled.size() == 1 && scaled[0].scale == IN_RENDER);
+    jittered = false;
   }
   layer_open = true;
   const auto layered = draw(Kind::INDEXED, light, RENDER);
@@ -735,6 +847,13 @@ static void DrawCallback() {
   for (const float share : {0.f, 1.f}) {
     frame_share = {share, share};
     EXPECT(games_own(draw(Kind::INDEXED, light, {.Width = 384.f, .Height = 216.f, .MaxDepth = 1.f})));
+    // Jittered: ours, and the layer's viewport brings no smallest pixel back.
+    jittered = true;
+    EXPECT(only_centered(draw(Kind::INDEXED, light, {.Width = 384.f, .Height = 216.f, .MaxDepth = 1.f})));
+    layer_open = true;
+    EXPECT(only_centered(draw(Kind::INDEXED, light, {.Width = 384.f, .Height = 216.f, .MaxDepth = 1.f})));
+    layer_open = false;
+    jittered = false;
   }
   frame_share = {0.5f, 0.5f};
   Invoke<api_event::destroy_pipeline>(api_device, handle);
@@ -763,8 +882,10 @@ int main(int argc, char** argv) {
   DrawCallback();
   LayerCalls(argv[2]);
   if (argc > 3) {
-    const bool caught = failed_parts == std::set{std::atoi(argv[3])};
-    std::printf("%s: part %s must fail, no other\n", caught ? "CAUGHT" : "NOT CAUGHT", argv[3]);
+    std::set<int> expected;
+    for (const char* wanted : std::span(argv + 3, argv + argc)) expected.insert(std::atoi(wanted));
+    const bool caught = failed_parts == expected;
+    std::printf("%s: part %s%s%s must fail, no other\n", caught ? "CAUGHT" : "NOT CAUGHT", argv[3], argc > 4 ? " and " : "", argc > 4 ? argv[4] : "");
     return caught ? 0 : 1;
   }
   std::printf("%s\n", failed_parts.empty() ? "PASS" : "FAIL");

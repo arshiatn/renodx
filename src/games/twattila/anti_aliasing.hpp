@@ -3531,6 +3531,12 @@ inline DrawnCamera CameraOf(ID3D11Buffer* bound) {
   return drawn;
 }
 
+// The main view's camera is jittered this frame.
+inline bool CameraJittered() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.jitter[0] != 0.f || internal::runtime.jitter[1] != 0.f;
+}
+
 inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
   const std::shared_lock lock(internal::runtime.mutex);
   const auto& runtime = internal::runtime;

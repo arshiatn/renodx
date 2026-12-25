@@ -12,16 +12,22 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $headers = Join-Path $root 'src\games\twattila'
 $faults = @(
   @{ Name = 'particle_size'; Parts = '' },
-  # The formula: the opacity left out; every particle taken as one with a limit; a pixel of the shader's in place of the target's.
-  @{ Name = 'no_opacity'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MUL, TEMP, 0x8, faded, {temp(drawn, 0, 0), temp(drawn, 1, 1)});'; To = 'emit(OP_MOV, TEMP, 0x8, faded, {literal(ONE)});' },
-  @{ Name = 'every_particle'; Parts = '1'; File = 'particle_size.hpp'; From = 'game(flag->operand, flag->x, flag->x), literal(0u)});'; To = 'literal(ONE), literal(0u)});' },
-  @{ Name = 'shader_pixel'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_DIV, TEMP, 0xC, least, {game(viewport.operand, viewport.x, viewport.y), share(2 + viewport.x, 2 + viewport.y)});'; To = 'emit(OP_MOV, TEMP, 0xC, least, {literal(ONE)});' },
-  # The wiring: the limit in render pixels, as the games have it; the frame's share for every draw (the 1024 map); the layer's viewport not
-  # followed; not told; direct draws alone.
-  @{ Name = 'render_pixels'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MUL, TEMP, 0x3, least, {temp(least, 0, 1), game(limit.operand'; To = 'emit(OP_MUL, TEMP, 0x3, least, {literal(ONE), game(limit.operand' },
-  @{ Name = 'frame_share'; Parts = '3'; File = 'particle_size.hpp'; From = 'const auto scaled = frame_history::RenderScaleDraw(native, frame_share);'
-     To = 'std::optional<frame_history::ScaledDraw> scaled(std::in_place); UINT one = 1; native->RSGetViewports(&one, &scaled->viewport); scaled->width = scaled->viewport.Width / frame_share[0]; scaled->height = scaled->viewport.Height / frame_share[1];' },
-  @{ Name = 'layer_unseen'; Parts = '3'; File = 'particle_size.hpp'; From = 'if (!drawn.constants) return;'; To = 'return;' },
+  # The formula: the opacity left out; the pixel for each axis by itself; the stretch widened too; every particle taken as one with a limit; a
+  # pixel of the shader's in place of the target's; fainter than the geometry shader draws.
+  @{ Name = 'no_opacity'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MUL, TEMP, 0x8, faded, {temp(faded, 0, 0), temp(faded, 1, 1)});'; To = 'emit(OP_MOV, TEMP, 0x8, faded, {literal(1.f)});' },
+  @{ Name = 'pixel_per_axis'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MAD, TEMP, 0x2, faded, {temp(drawn, 2, 2), temp(faded, 1, 1), temp(drawn, 1, 1)});'; To = 'emit(OP_MAX, TEMP, 0x2, faded, {temp(drawn, 1, 1), temp(least, 3, 3)});' },
+  @{ Name = 'stretch_widened'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_DIV, TEMP, 0x4, drawn, {temp(drawn, 1, 1), game(stretch.operand, stretch.x, stretch.y)});'; To = 'emit(OP_MOV, TEMP, 0x4, drawn, {temp(drawn, 1, 1)});' },
+  @{ Name = 'too_faint'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MAX, TEMP, 0x2, faded, {temp(faded, 1, 1), literal(0.0100001f)});'; To = 'emit(OP_MOV, TEMP, 0x2, faded, {temp(faded, 1, 1)});' },
+  @{ Name = 'every_particle'; Parts = '1'; File = 'particle_size.hpp'; From = 'game(flag->operand, flag->x, flag->x), literal(0.f)});'; To = 'literal(1.f), literal(0.f)});' },
+  @{ Name = 'shader_pixel'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_DIV, TEMP, 0xC, least, {game(viewport.operand, viewport.x, viewport.y), share(2 + viewport.x, 2 + viewport.y)});'; To = 'emit(OP_MOV, TEMP, 0xC, least, {literal(1.f)});' },
+  # The wiring: the centre's place left in the size; the limit in render pixels, as the games have it; the frame's share for every draw (the
+  # 1024 map); the jitter not asked for at 100 %; the layer's viewport not followed; not told; direct draws alone.
+  @{ Name = 'center_left'; Parts = '1', '2'; File = 'particle_size.hpp'; From = 'emit(OP_MAD, TEMP, 0x3, projected, {temp(projected, 0, 1), literal(-0.5f), game(size.operand, size.x, size.y)});'; To = 'emit(OP_MOV, TEMP, 0x3, projected, {game(size.operand, size.x, size.y)});' },
+  @{ Name = 'render_pixels'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MUL, TEMP, 0x3, least, {temp(least, 0, 1), game(limit.operand'; To = 'emit(OP_MUL, TEMP, 0x3, least, {literal(1.f), game(limit.operand' },
+  @{ Name = 'frame_share'; Parts = '3'; File = 'particle_size.hpp'; From = 'scaled = frame_history::RenderScaleDraw(native, frame_share);'
+     To = '{ scaled.emplace(); UINT one = 1; native->RSGetViewports(&one, &scaled->viewport); scaled->width = scaled->viewport.Width / frame_share[0]; scaled->height = scaled->viewport.Height / frame_share[1]; }' },
+  @{ Name = 'jitter_unseen'; Parts = '3'; File = 'particle_size.hpp'; From = 'runtime.jittered != nullptr && runtime.jittered();'; To = 'false;' },
+  @{ Name = 'layer_unseen'; Parts = '3'; File = 'particle_size.hpp'; From = 'if (!drawn.constants || drawn.values[2] == 0.f) return;'; To = 'return;' },
   @{ Name = 'direct_draws'; Parts = '3'; File = 'particle_size.hpp'; From = '| renodx::utils::command_action::COMMAND_TYPE_INDIRECT'; To = '' },
   @{ Name = 'layer_untold'; Parts = '4'; File = 'particle_layer.hpp'; From = 'particle_size::FollowViewport(native, runtime.layer_viewport);'; To = '' }
 )

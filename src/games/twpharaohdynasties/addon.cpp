@@ -3507,7 +3507,8 @@ bool AttachAddon() {
   // (particlelight00: used once).
   twattila::rt_scene::InstallLinearFalloff(std::array<uint32_t, 5>{0xF8E063A1, 0x30261389, 0x4D9F5B28, 0x663B02B9, 0x5AD46115});
   // Before the smoke's capture and Particle Resolution: they find our shader bound.
-  twattila::particle_size::Install(std::array<uint32_t, 2>{0x109B79CE, 0x578435F4}, &twattila::view_share::FrameShare);
+  twattila::particle_size::Install(std::array<uint32_t, 2>{0x109B79CE, 0x578435F4}, &twattila::view_share::FrameShare,
+                                   &twattila::anti_aliasing::CameraJittered);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   twattila::light_count::Install(0xE318CE77, 0x5AD46115);
   // Fog Shadows: rt_scene's fog hook binds the rays, then ours swaps the fog's shader where they are bound (registration order).

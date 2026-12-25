@@ -2291,7 +2291,8 @@ bool AttachAddon() {
   // After view_share's (anti_aliasing::Install): the particle shaders it patched first keep their game hash.
   twtroy::vfx_brightness::Install();
   // Before the smoke's capture and Particle Resolution: they find our shader bound.
-  twattila::particle_size::Install(std::array<uint32_t, 2>{0xF5CE48CC, 0xCA9A9498}, &twattila::view_share::FrameShare);
+  twattila::particle_size::Install(std::array<uint32_t, 2>{0xF5CE48CC, 0xCA9A9498}, &twattila::view_share::FrameShare,
+                                   &twattila::anti_aliasing::CameraJittered);
   twattila::rt_scene::InstallSmokeShadows(SMOKE_VERTEX_SHADERS, SMOKE_PIXEL_SHADERS);
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
