@@ -971,10 +971,10 @@ inline std::vector<uint32_t> ReadCensus(ID3D11DeviceContext* native, ID3D11Unord
 }
 
 // The G-buffer guides (aa_rr_guides into the bridge's) from the main view's G-buffer channels 1-3 (`gbuffer`), the
-// compute bindings it changes put back. `water_motion` (RewriteGuides under WATER_GUIDE_FADED: the water's motion, its
+// compute bindings it changes put back, over the render size. `water_motion` (RewriteGuides under WATER_GUIDE_FADED: the water's motion, its
 // t3; else null): Faded's fade, and on a traced frame the water's motion census (u4) into one trace line. `targets`
 // (G-1's scratch textures; null: the bridge's guides) in the bridge's guides' order and formats. `drawn_depth` (Apply under
-// Settings::late_guides: the frame's final depth): aa_rr_late_guides instead, over the render size. False: not
+// Settings::late_guides: the frame's final depth): aa_rr_late_guides instead. False: not
 // single-sampled 2D views (nothing written).
 inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11ShaderResourceView*, 3>& gbuffer,
                         ID3D11ShaderResourceView* water_motion = nullptr,
@@ -1067,9 +1067,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   native->CSSetShaderResources(0, VIEWS, inputs.data());
   native->CSSetUnorderedAccessViews(0, STORAGE, guides.data(), KEEP_COUNTS.data());
   native->CSSetConstantBuffers(0, CONSTANTS, constants.data());
-  const UINT width = (drawn_depth != nullptr ? runtime.render_width : bridge.width);
-  const UINT height = (drawn_depth != nullptr ? runtime.render_height : bridge.height);
-  native->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+  native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);
   native->CSSetShader(game_shader.Get(), nullptr, 0);
   native->CSSetConstantBuffers(0, CONSTANTS, game_constants.data());
   native->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
@@ -1100,7 +1098,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   return true;
 }
 
-// G-1's digests (FNV-1a 64 over each row's pixels) of the guides' four textures in WriteGuides' order (diffuse albedo,
+// G-1's digests (FNV-1a 64 over the render size's pixels, row by row) of the guides' four textures in WriteGuides' order (diffuse albedo,
 // specular albedo, normals, roughness); 0: one not read.
 inline std::array<uint64_t, 4> GuidesDigests(ID3D11DeviceContext* native, const std::array<ID3D11Texture2D*, 4>& textures) {
   ComPtr<ID3D11Device> device;
@@ -1118,9 +1116,10 @@ inline std::array<uint64_t, 4> GuidesDigests(ID3D11DeviceContext* native, const 
     native->CopyResource(staging.Get(), textures[index]);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(native->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) continue;
-    const uint32_t row_bytes = reshade::api::format_row_pitch(static_cast<reshade::api::format>(desc.Format), desc.Width);
+    const uint32_t row_bytes = reshade::api::format_row_pitch(static_cast<reshade::api::format>(desc.Format), std::min(desc.Width, runtime.render_width));
+    const UINT rows = std::min(desc.Height, runtime.render_height);
     uint64_t digest = 0xcbf29ce484222325ull;
-    for (UINT row = 0; row < desc.Height; ++row) {
+    for (UINT row = 0; row < rows; ++row) {
       const auto* bytes = static_cast<const uint8_t*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch);
       for (uint32_t offset = 0; offset < row_bytes; ++offset) digest = (digest ^ bytes[offset]) * 0x100000001b3ull;
     }
