@@ -9,9 +9,9 @@
 // request goes before the Light Bounce's, whose answer holds their matte light, and the torch draw adds the shine. What the add-on's
 // three files of it share: the sun draw it starts at, and what each frame's torch draws have to do after its Light Bounce.
 // [NV: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:1131-1135 (direct light, then the paths', then the denoiser), CompositingPass.hlsl:98-106
-// (matte and shine added in one pass)]
-// [OURS: a D3D11 game adds its light at two of its own draws, the sun's and the torches', where RTXDI's renderer has one composite; so a
-// frame whose Light Bounce misses, or shows the last one once more, needs a rule for each half of the torches' light]
+// (matte and shine added in one pass); KickstartRT's demo KickStart_Composite_cs.hlsl:73-94 (each light added for itself, a missing one left out)]
+// [OURS OP-456: the order alone, the matte sum at the game's sun draw and the shine at its torch draw; so a frame whose Light Bounce
+// misses, or shows the last one once more, needs a rule for each half of the torches' light]
 
 #include <d3d11.h>
 

@@ -182,7 +182,13 @@ $mutants = @(
   @{ N = 76; Gate = 17; File = 'rt_core.hpp'; What = 'the Strength not sent'; Anchor = '.strength = draw.strength,'
      Edit = '.strength = (tw_unified_mutant == 76 ? 1.f : draw.strength),' },
   @{ N = 77; Gate = 17; File = 'rt_core.hpp'; What = 'the trace without NRD''s flag'; Anchor = '(di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)'
-     Edit = '((di_nrd && tw_unified_mutant != 77) ? dlaa_bridge::RT_DI_NRD : 0u)' }
+     Edit = '((di_nrd && tw_unified_mutant != 77) ? dlaa_bridge::RT_DI_NRD : 0u)' },
+  @{ N = 78; Gate = 17; File = 'rt_core.hpp'; What = 'a missed trace leaves the frame without a sky'; Anchor = 'if (!torches_once && replacing) {'
+     Edit = 'if (!torches_once && replacing && tw_unified_mutant != 78) {' },
+  @{ N = 79; Gate = 17; File = 'rt_scene.hpp'; What = 'the first sun draw of a missed trace without a sky'; Anchor = 'camera.Get()) && runtime.bounce_summed) {'
+     Edit = 'camera.Get()) && runtime.bounce_summed && tw_unified_mutant != 79) {' },
+  @{ N = 80; Gate = 17; File = 'rt_core.hpp'; What = 'a refused denoiser not said on the page'; Anchor = 'bridge.nrd_ask_bounce && internal::PairRefused()) return'
+     Edit = 'bridge.nrd_ask_bounce && internal::PairRefused() && tw_unified_mutant != 80) return' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

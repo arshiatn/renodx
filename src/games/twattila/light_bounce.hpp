@@ -52,11 +52,11 @@
 #include "./frame_history.hpp"
 #include "./light_bounce.h"
 #include "./pass_timing.hpp"
+#include "./torch_pair.hpp"
 #if defined(RENODX_NRD_D3D11)
 #include "./light_bounce_nrd.hpp"
 #include "./material_id.hpp"
 #include "./object_motion.hpp"
-#include "./torch_pair.hpp"
 #endif
 
 // Light Bounce (Experimental): screen-space indirect light with the game's deferred sun light draws (each lighting

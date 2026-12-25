@@ -10492,11 +10492,11 @@ class RtScene12 {
           call.flags |= PAIR_PATHS | (hit_compressed ? PAIR_COMPRESSED : 0u);
           call.resampled = pt_frame_ == frame;
           call.strength = ((version >= dlaa_bridge::RT_BOUNCE_STRENGTH_VERSION && shared.rt_bounce_strength > 0.f) ? shared.rt_bounce_strength : 1.f);
-          nrd_light_ran = true;
         } else if (!uses_paths) {
           std::memcpy(slot.paths_data + offsetof(PathConstants, view_projection), call.view.view_projection.data(), sizeof(call.view.view_projection));
         }
-        RunPair(list, call, textures);
+        const bool ran = RunPair(list, call, textures);
+        nrd_light_ran = nrd_light_ran || (by_pair && ran);
       }
 #endif
       if (nrd_occlusion != nullptr) {
@@ -15827,6 +15827,8 @@ class RtScene12 {
   // The torches' light and the paths' in one REBLUR_DIFFUSE_SPECULAR [NV: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:1131-1135,
   // ShadingHelpers.hlsli:125-205], over the render pixels at the shared textures' size. False: RT_NRD_OFF_PAIR.
   bool EnsurePair(uint32_t frame) {
+    // Its bytes a render pixel: REBLUR_DIFFUSE_SPECULAR's 75 (148 MB at 1920 x 1080 [NV: NRD README.md:1022]) and 40 of TEXTURES.
+    constexpr uint64_t PIXEL_BYTES = 115;
     static constexpr std::array<NrdTexture, 6> TEXTURES = {{
         {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_PAIR_VIEW_Z},
         {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_PAIR_NORMAL_ROUGHNESS},
@@ -15836,6 +15838,11 @@ class RtScene12 {
         {nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
     }};
     const D3D12_RESOURCE_DESC shown = visibility_->GetDesc();
+    // Only where the card holds it, as ReSTIR PT's own memory (EnsurePt).
+    if (!nrd_pair_.denoiser && !nrd_pair_.failed && VideoRoom() < (shown.Width * shown.Height * PIXEL_BYTES) + VIDEO_KEPT_FREE) {
+      nrd_pair_.failed = true;
+      slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (torches and Light Bounce): not enough free video memory.", slow_report_.empty() ? "" : "\n");
+    }
     const bool made = di_shade_pair_pipeline_
                       && EnsureNrd(&nrd_pair_, nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR, "NRD REBLUR (torches and Light Bounce)",
                                    {std::data(RT_NRD_FRONT_PAIR), std::size(RT_NRD_FRONT_PAIR)}, {std::data(RT_NRD_FINISH_PAIR), std::size(RT_NRD_FINISH_PAIR)},
@@ -15858,8 +15865,8 @@ class RtScene12 {
     float strength = 1.f;                    // the paths' (dlaa_bridge.h rt_bounce_strength)
   };
   // `held`: the shared textures `list` has out of COMMON, and their states; the others go there and back here. After it `list` has NRD's
-  // descriptor heap and root signature.
-  void RunPair(ID3D12GraphicsCommandList4* list, const PairCall& call, std::span<const std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> held) {
+  // descriptor heap and root signature. False: NRD refused the camera, the light went out as it came.
+  bool RunPair(ID3D12GraphicsCommandList4* list, const PairCall& call, std::span<const std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> held) {
     const bool torches = (call.flags & PAIR_TORCHES) != 0;
     const bool paths = (call.flags & PAIR_PATHS) != 0;
     assert((torches || paths) && pair_.run_frame != call.frame && (!torches || pair_.waiting_frame == call.frame));
@@ -15956,6 +15963,7 @@ class RtScene12 {
       slow_report_ += std::format("{}[TW ray tracing] NRD pair at frame {}: {}.", slow_report_.empty() ? "" : "\n", call.frame, words);
       pair_said_ = std::move(words);
     }
+    return ran;
   }
 #endif
 
@@ -16315,6 +16323,45 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_GI_OFFSETS, Descriptor(GI_OFFSETS));
   }
 
+  // The video memory that can still be had. Optional ray tracing memory (ReSTIR PT's, the NRD pair's) is made only where the card holds
+  // it, else everything on the card would page. RTX Remix's rule for its own: nothing new from the last 512 + 384 MiB, one line in the
+  // log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209, .h:57-62]. Remix asks Windows' budget alone, for it is the only big
+  // process; here the game's memory is another process's and that budget does not see it (20,958 MB "left" with 7,297 MB free on the
+  // card, RTX 5090), so the card's own number counts too [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. Without NVAPI (AMD, Intel;
+  // NRD asks ReSTIR PT there too) only Windows' budget is read, which does not see the game's memory: R-2801 step 7 cures it before
+  // ReSTIR PT is the default there.
+  static constexpr uint64_t VIDEO_KEPT_FREE = uint64_t{512 + 384} << 20;
+  uint64_t VideoRoom() {
+    uint64_t room = UINT64_MAX;
+    if (DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+        memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
+      room = video.Budget - std::min(video.CurrentUsage, video.Budget);
+    }
+#if defined(RENODX_NVAPI_CLUSTERS)
+    std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {};
+    if (NvU32 count = 0; NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumLogicalGPUs(gpus.data(), &count) == NVAPI_OK) {
+      const LUID own_adapter = device_->GetAdapterLuid();
+      for (const NvLogicalGpuHandle gpu : std::span(gpus).first(count)) {
+        LUID adapter = {};
+        NV_LOGICAL_GPU_DATA data = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &adapter};
+        NV_GPU_MEMORY_INFO_EX card = {.version = NV_GPU_MEMORY_INFO_EX_VER};
+        if (NvAPI_GPU_GetLogicalGpuInfo(gpu, &data) == NVAPI_OK && adapter.LowPart == own_adapter.LowPart && adapter.HighPart == own_adapter.HighPart
+            && NvAPI_GPU_GetMemoryInfoEx(data.physicalGpuHandles[0], &card) == NVAPI_OK) {
+          room = std::min<uint64_t>(room, card.curAvailableDedicatedVideoMemory);
+        }
+      }
+    }
+#endif
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB> (tests only): no more than that free on the card.
+    if (std::array<wchar_t, 16> value = {};
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+      room = std::min(room, uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20);
+    }
+#endif
+    return room;
+  }
+
   // ReSTIR PT's memory for a frame of `width` x `height` render pixels that runs `passes`, with its views, all at the render size as
   // NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:126, :167, :176); what only other passes use is let go
   // of. Another size: made again, without a history. False: no memory or too little of it free (said, tried again for less, a new
@@ -16354,6 +16401,17 @@ class RtScene12 {
     if (sized && static_cast<bool>(pt_selection_) == passes.select && static_cast<bool>(pt_dup_map_) == maps) return true;
     // One table for every slot: its views change once the GPU is past every list that may read them, and what they named goes then.
     if (!WaitFor(own_value_)) return false;
+#if defined(RENODX_NRD_PAIR)
+    if (maps && nrd_pair_.denoiser && nrd_pair_.used_frame != frame) {
+      // Ray Reconstruction is back (it alone asks the maps): NRD's memory goes now, not NRD_RELEASE_FRAMES later, or the maps could
+      // be refused for it [NV: RTXPT Sample.cpp:2797-2801].
+      nrd_pair_.denoiser.reset();
+      if (!nrd_bounce_.denoiser && !nrd_bounce_sh_.denoiser) {
+        nrd_bounce_hit_distance_.Reset();
+        Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
+      }
+    }
+#endif
     if (!sized) {
       DropPt();
     }
@@ -16393,48 +16451,15 @@ class RtScene12 {
 #endif
           ;
     };
-    // Made only where the card holds it, else everything on the card would page. RTX Remix's rule for its own optional ray tracing
-    // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
-    // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
-    // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
-    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. Without NVAPI (AMD, Intel; NRD asks ReSTIR PT there too) only Windows'
-    // budget is read, which does not see the game's memory: R-2801 step 7 cures it before ReSTIR PT is the default there.
     const uint64_t pixels = uint64_t{width} * height;
     const uint64_t needed = (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
                             + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
                             + ((maps && !pt_dup_map_) ? pixels * 10 : 0u);      // R32, R8G8, two R16
-    constexpr uint64_t KEPT_FREE = uint64_t{512 + 384} << 20;
     uint64_t room = UINT64_MAX;  // as last read
     const auto fits = [&] {
-      room = UINT64_MAX;
-      if (DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
-          memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
-        room = video.Budget - std::min(video.CurrentUsage, video.Budget);
-      }
-#if defined(RENODX_NVAPI_CLUSTERS)
-      std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {};
-      if (NvU32 count = 0; NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumLogicalGPUs(gpus.data(), &count) == NVAPI_OK) {
-        const LUID own_adapter = device_->GetAdapterLuid();
-        for (const NvLogicalGpuHandle gpu : std::span(gpus).first(count)) {
-          LUID adapter = {};
-          NV_LOGICAL_GPU_DATA data = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &adapter};
-          NV_GPU_MEMORY_INFO_EX card = {.version = NV_GPU_MEMORY_INFO_EX_VER};
-          if (NvAPI_GPU_GetLogicalGpuInfo(gpu, &data) == NVAPI_OK && adapter.LowPart == own_adapter.LowPart && adapter.HighPart == own_adapter.HighPart
-              && NvAPI_GPU_GetMemoryInfoEx(data.physicalGpuHandles[0], &card) == NVAPI_OK) {
-            room = std::min<uint64_t>(room, card.curAvailableDedicatedVideoMemory);
-          }
-        }
-      }
-#endif
-#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-      // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB> (tests only): no more than that free on the card.
-      if (std::array<wchar_t, 16> value = {};
-          GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
-        room = std::min(room, uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20);
-      }
-#endif
+      room = VideoRoom();
       // Nothing new to make (a lower quality only lets memory go): no room asked for.
-      return needed == 0 || room >= needed + KEPT_FREE;
+      return needed == 0 || room >= needed + VIDEO_KEPT_FREE;
     };
     const bool fitted = fits();
     bool made = fitted && make();
@@ -16448,7 +16473,7 @@ class RtScene12 {
         const D3D12_RESOURCE_DESC desc = resource->GetDesc();
         gi_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
       }
-      if (room + gi_bytes >= needed + KEPT_FREE) {
+      if (room + gi_bytes >= needed + VIDEO_KEPT_FREE) {
         DropGi();
         made = fits() && make();
       }
@@ -16503,7 +16528,7 @@ class RtScene12 {
       pt_refused_bytes_ = bytes;
       slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT has no memory (it needs {} MB of video memory with {} MB more left free, {} MB are "
                                   "free): path tracing goes on without it.",
-                                  (slow_report_.empty() ? "" : "\n"), needed >> 20, KEPT_FREE >> 20, room >> 20);
+                                  (slow_report_.empty() ? "" : "\n"), needed >> 20, VIDEO_KEPT_FREE >> 20, room >> 20);
     }
     WritePtViews();
     return made;

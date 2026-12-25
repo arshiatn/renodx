@@ -2084,7 +2084,8 @@ inline bool RaysBounceLately() {
 
 // Path-Traced Ambient takes the game's ambient out (rt_scene OnPathAmbientDraw, ao_skip GameSsaoOut, Ryse's and Shogun 2's
 // hosts): the frame's answer from its present (Update: the row, the paths' warm-up, the rays' bounce this frame or the
-// last), turned on by the Light Bounce's trace for the draws after it unless held (TraceLightBounce). Under the lock.
+// last), turned on by the Light Bounce's trace for the draws after it unless held (TraceLightBounce), off where no bounce of the
+// rays can be shown after all (KeepGameAmbient). Under the lock.
 inline bool PathsReplaceAmbientNow() {
   return runtime.paths_replace;
 }
@@ -2115,11 +2116,18 @@ inline bool AmbientReplacedNow() {
 }
 
 // ambient_replaced from what AmbientReplacedNow reads, under the lock after each write of it: the settings, the frame
-// and paths_replace (Update), traced_frame (Trace), TraceLightBounce's trace (paths_replace). The bridge's rt_ambient is
+// and paths_replace (Update), traced_frame (Trace), TraceLightBounce's trace and KeepGameAmbient (paths_replace). The bridge's rt_ambient is
 // made again after the frame's AO (Prepare, at the anti-aliasing's pass) and let go only with the rows off (Release): the
 // next Update publishes it before its reader asks.
 inline void PublishAmbientReplaced() {
   ambient_replaced.store(AmbientReplacedNow(), std::memory_order_release);
+}
+
+// This frame shows neither a new bounce of the rays nor their last one, which brings the paths' sky: the game's ambient light stays
+// for its draws from here on. The next Update asks anew. Under the lock.
+inline void KeepGameAmbient() {
+  runtime.paths_replace = false;
+  PublishAmbientReplaced();
 }
 
 // Fog shadows the only ray-traced effect, with Settings::cheap_fog_alone.
@@ -6898,6 +6906,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // drawn already, only the last frame's bounce still has their light.]
   const bool torches_dark = runtime.traced_frame == runtime.frame && runtime.lights_in_bounce == 1;
   const auto keep_last = [&] {
+    if (!torches_once && replacing) {
+      KeepGameAmbient();
+    }
     if (!traced_kept || (!replacing && !torches_dark) || !torches_once || runtime.bounce_size != std::array{width, height}
         || runtime.bounce_scale != scale) {
       return false;
@@ -7777,6 +7788,8 @@ enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, PAUSED, NO_R
 inline UnifiedState UnifiedStateNow() {
   const auto& runtime = internal::runtime;
   const std::shared_lock lock(internal::runtime.mutex);
+  // Its denoiser could not be made: not asked any more (UnifiedAsked), and the page says so.
+  if (runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.nrd_ask_bounce && internal::PairRefused()) return UnifiedState::FALLS_BACK;
   if (runtime.unified_ask_frame == UINT64_MAX || runtime.unified_ask_frame + 1 < runtime.frame) return UnifiedState::NOT_ASKED;
   if (runtime.unified_runs) return UnifiedState::RUNS;
   if (runtime.unified_paused) return UnifiedState::PAUSED;

@@ -1148,12 +1148,30 @@ static bool NrdTorches(Scene* scene) {
   EXPECT(passes({.name = "R", .light = TorchLight::GAME, .game = true, .kinds = {2}, .di = 0}));
   prepare_fails = false;
   EXPECT(passes(NORMAL));
+  const auto paths_sky = [&runtime] {
+    const std::shared_lock lock(runtime.mutex);
+    return runtime.paths_replace;
+  };
+  EXPECT(paths_sky());
   // The trace itself missed: the game lights the torches, and the bounce with their matte light is not shown again.
   EXPECT(passes({.name = "M3", .light = TorchLight::OWN, .game = true, .kinds = {}, .di = 0, .refuse = 1}));
   {
     const std::shared_lock lock(runtime.mutex);
     EXPECT(runtime.applied_bounce_frame != runtime.frame);
   }
+  EXPECT(!paths_sky());  // no paths' sky in this frame: the game's ambient light stays
+  // The same, asked at the first sun draw: that draw takes the game's ambient light out itself, before its Light Bounce is traced.
+  EXPECT(passes(FIRST));
+  EXPECT(passes({.name = "K1 after M3", .light = TorchLight::SHINE, .game = false, .kinds = {4, 2}, .di = BEFORE}));
+  EXPECT(passes(NORMAL));
+  EXPECT(paths_sky());
+  Present(scene);
+  EXPECT(paths_sky());
+  refused_kind.store(1);
+  TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  TraceAt(scene, Place::SUN);
+  refused_kind.store(0);
+  EXPECT(!paths_sky());
   // The mode's first frame after the hybrid's bounces (as many as its history needs to hold no sky): the last is held, no torches in it (K2).
   scene->settings.unified = false;
   scene->settings.path_ambient = false;
@@ -1175,6 +1193,8 @@ static bool NrdTorches(Scene* scene) {
   TraceAt(scene, Place::AMBIENT_OCCLUSION);
   const auto refused = Asked(1);
   EXPECT(refused.has_value() && (refused->di & TRACE) == 0u);
+  Present(scene);
+  EXPECT(core::UnifiedStateNow() == core::UnifiedState::FALLS_BACK);  // the page's line, though nothing asks for the mode any more
   return true;
 }
 
