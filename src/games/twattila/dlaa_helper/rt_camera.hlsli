@@ -148,6 +148,11 @@ DrawnFace LastTraceFace(int2 pixel) {
   return DrawnFaceOf(previous_geo_normals[int3(pixel, ((path_flags & PATH_AMBIENT_KEPT) != 0u) ? previous_positions_slice : 2u)]);
 }
 
+// Last frame's drawn triangle at `pixel`, beside KeptPosition's place.
+DrawnFace FaceBefore(int2 pixel) {
+  return DrawnFaceOf(previous_geo_normals[int3(pixel, previous_positions_slice)]);
+}
+
 // Last frame's (the paths').
 float4 KeptPosition(uint2 pixel) {
   return MovedPlace(previous_positions[uint3(pixel, previous_positions_slice)], history_step);
@@ -179,6 +184,13 @@ float3 SurfaceNormal(int2 pixel, float4 position) {
   float3 face;
   if (FaceNormal(pixel, face)) return face;  // the neighbours are not loaded then
   return SurfaceNormalOf(pixel, position, LoadNeighbours(pixel));
+}
+
+// Whether `surface_normal` (SurfaceNormalOf) is a real plane: the draw's own always [NV: RTXDI FullSample RasterizedGBuffer.hlsl:159 bends about the triangle's
+// normal at every surface]; one made from the neighbours' places where they lie on it (PlaneTrusted; OP-283 ends here).
+bool PlaneKnown(int2 pixel, float4 position, float3 surface_normal, Neighbours neighbours, bool near_sides) {
+  float3 face;
+  return FaceNormal(pixel, face) || PlaneTrusted(position, surface_normal, neighbours, near_sides);
 }
 
 float4 ClipOf(float3 world, float4 registers[4]) {

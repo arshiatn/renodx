@@ -302,6 +302,7 @@ bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 // sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
 static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
+static const float PATH_RAY_TMIN = 1e-5f;        // a path's first ray [NV: RTXDI FullSample RAB_PathTracer.hlsli:171]
 // A light nearer than two offsets gets a ray of no length and is seen: NVIDIA's same text holds the end at the offset, where its
 // rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
 // the lit wall itself: a wall 3 to 5 m from the eye lost 9/10 of the light of a 0.25 m torch less than that before it.)
@@ -836,16 +837,16 @@ static bool OccludedReaching(float3 origin, float3 direction, float range, uint 
 // without a known micromap state (its bake on its way; a wall's triangle over more than a texture's width is unknown
 // opaque, rt_omm_uvs) let the sun through onto what faces away in its shadow (ATN's debug41). Told apart from leaves'
 // candidates in one query's loop, dense leaves cost the paths 2 to 4 times as much (4K harness leaf storm).
-bool OccludedSolid(float3 origin, float3 direction, float range) {
+bool OccludedSolid(float3 origin, float3 direction, float range, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   query.Proceed();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS, t_min);
 }
 
 // TRACE_SURFACE's alpha-tested query: uncapped by default, NVIDIA's way (P14,
@@ -905,7 +906,7 @@ static const bool SURFACE_CONTINUES = true;
 // kernel that calls it). MUTANT_SURFACE_VISIBLE_AT_CAP (a lab arm, never a player's; it implies the cap): visible past
 // MAX_CANDIDATES with nothing committed, no re-trace; it must fail G-P14's rule 4c. Static: a library (rt_path_ser.lib_6_9)
 // emits unused external functions too.
-static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances) {
+static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, uint instances, float t_min = 0.f) {
 #if defined(MUTANT_SURFACE_VISIBLE_AT_CAP)
   const uint far_candidates = MAX_CANDIDATES;
   const bool continues = false;
@@ -917,7 +918,7 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = range;
   REACHING_LOOP(query, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray,
                 scene_ray_flags, instances, near_candidates, far_candidates, continues)
@@ -934,10 +935,13 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
 // compile to the same bytes.
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && defined(CONTROL_SURFACE_LEAVES_CULLED)
 #define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) OccludedSolid((origin), (direction), (range), (t_min))
 #elif defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE, (t_min))
 #else
 #define SURFACE_OCCLUDED(origin, direction, range) SurfaceTestedOccluded((origin), (direction), (range), NO_GRASS_SMOKE)
+#define SURFACE_OCCLUDED_FROM(origin, direction, t_min, range) SurfaceTestedOccluded((origin), (direction), (range), NO_GRASS_SMOKE, (t_min))
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
@@ -1262,6 +1266,20 @@ float RayBegin(DrawnFace face, float offset) { return any(face.normal != 0.f) ? 
 // these alone.
 float3 LightRayStart(float3 start, DrawnFace face, float3 direction) { return RayStart(start, face, direction); }
 bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }
+
+// Whether a surface hides the kept sample at `hit` from a pixel, by the caller's own `direction` and `reach` from the pixel's kept `start`. From a drawn place
+// the ray is aimed again from where it leaves [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:572-590] and ends as NVIDIA's [NV: RTXDI FullSample
+// RAB_VisibilityTest.hlsli:19-30, :82-84]. Static: a library emits unused functions too.
+static bool SampleHidden(float3 start, DrawnFace face, float3 hit, float3 direction, float reach, float offset) {
+  if (any(face.normal != 0.f)) {
+    start = RayStart(start, face, direction);
+    direction = hit - start;
+    reach = length(direction);
+    direction /= max(reach, 1e-6f);
+    reach = PlaceReach(reach, offset);
+  }
+  return SURFACE_OCCLUDED_FROM(start, direction, RayBegin(face, offset), reach);
+}
 
 Neighbours LoadNeighbours(int2 pixel) {
   const int2 last = int2(width, height) - 1;
