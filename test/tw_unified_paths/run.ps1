@@ -224,6 +224,9 @@ $mutants = @(
      Edit = '} else if (runtime.bounce_pt_short && !runtime.unified_no_room && tw_unified_mutant != 102) {' },
   @{ N = 103; Gate = 25; File = 'rt_core.hpp'; What = 'refused by time taken for want of room'; Anchor = 'runtime.bounce_pt_short = runtime.unified_no_room;'
      Edit = 'runtime.bounce_pt_short = runtime.unified_no_room || tw_unified_mutant == 103;' },
+  # 142 to 145: unified_nrd_1225's.
+  @{ N = 146; Gate = 25; File = 'rt_core.hpp'; What = 'a menu''s time taken for the helper''s'; Anchor = '} else if (now - runtime.bounce_pt_tick > 1000) {'
+     Edit = '} else if (now - runtime.bounce_pt_tick > 1000 && tw_unified_mutant != 146) {' },
   # Gate 26: Attila 64's program alone.
   @{ N = 104; Gate = 26; File = 'rt_core.hpp'; What = 'once asked, asked under every denoiser'; Anchor = '((counts && runtime.settings.bounce_pt) ? runtime.frame : UINT64_MAX);'
      Edit = '((counts && (runtime.settings.bounce_pt || (tw_unified_mutant == 104 && runtime.bounce_pt_ask_frame != UINT64_MAX))) ? runtime.frame : UINT64_MAX);' },

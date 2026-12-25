@@ -1589,6 +1589,13 @@ static bool BouncePtRefused(Scene* scene) {
   // Its time over without an answer: back, and it stays so while the helper says nothing about room.
   Restart(scene);
   for (int frame = 0; frame < 10; ++frame) EXPECT(at_every_pixel(player.Frame(scene)));
+  // A menu of 2 s while it is waited for: its time starts again.
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.bounce_pt_until = GetTickCount64();
+    runtime.bounce_pt_tick -= 2000;
+  }
+  for (int frame = 0; frame < 10; ++frame) EXPECT(at_every_pixel(player.Frame(scene)));
   {
     const std::unique_lock lock(runtime.mutex);
     runtime.bounce_pt_until = GetTickCount64();
