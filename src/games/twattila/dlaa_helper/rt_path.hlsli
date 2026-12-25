@@ -1599,8 +1599,8 @@ float3 HitColour(float3 hit, float3 hit_normal) {
 #endif
 #endif
 // A hit's shading normal (`material`: ReadHitMaterial's), for the lights' angles, their picks and the frame the next direction is drawn in; its
-// face normal for the starts, the kept hit and the caches [NV: RTXPT PathTracerNEE.hlsli:173-188, PathTracerSHaRC.hlsli:223]. Without
-// materials the same one. A macro, so that those builds keep their bytes.
+// face normal for the starts and the caches [NV: RTXPT PathTracerNEE.hlsli:173-188, PathTracerSHaRC.hlsli:223]; the kept hit's is the mesh's
+// (READ_HIT_MESH_NORMAL). Without materials the same one. A macro, so that those builds keep their bytes.
 #if defined(RT_HIT_MATERIALS)
 #define SHADING_NORMAL(face_normal) material.normals.shading
 #else
@@ -2145,7 +2145,11 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // The Light Bounce's paths (`may_relearn`): a first surface the screen answers keeps its normal too. Without it ReSTIR GI
     // moved such a sample with a Jacobian of 1 and without ContactShade's re-scale, as if it were the sky (PT DI step 2's
     // reference suite, G0). The reflections' keep none (their Validate asks the screen alone of them).
+#if defined(RT_HIT_MATERIALS)
+    [branch] if (vertex == 0u && may_relearn) first_normal = READ_HIT_MESH_NORMAL(query, surface_point, direction);
+#else
     if (vertex == 0u && may_relearn) first_normal = normal;
+#endif
     // KnownLight: the screen's or the own cache's (from a cell's size away) light.
     // R-575 (b) (gi_route_1208.md 3.2): a first surface nearer than SHORT_RANGE skips the screen's light, which lacks
     // that face's own bounce (at a concave junction mostly the receiver's), and takes the unseen route: its own sun and
@@ -2170,7 +2174,11 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
       break;
     }
+#if defined(RT_HIT_MATERIALS)
+    [branch] if (vertex == 0u && !may_relearn) first_normal = READ_HIT_MESH_NORMAL(query, surface_point, direction);
+#else
     if (vertex == 0u) first_normal = normal;
+#endif
 #if defined(PATH_SEGMENT)
     // The extra segment's hit: SHaRC's answer above (RTXPT's), the screen's or the own cache's (ours, existing: HitLight's
     // routes at every hit), else nothing (no NEE, no emission, no next ray).

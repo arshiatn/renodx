@@ -61,12 +61,14 @@ struct HitReadDecoded {
   uint32_t state = 0;  // HIT_READ_*
   std::array<float, 3> shading = {};
   uint32_t form = 0;
+  std::array<float, 3> kept = {};  // the normal a GI sample keeps
+  uint32_t unused = 0;
   std::array<uint32_t, 4> finest = {};  // the finest mip there of the colour map, the normal map, slice 2 of each decal array; UINT32_MAX: none
 };
 constexpr uint32_t HIT_READ_MET = 1;
 constexpr uint32_t HIT_READ_THERE = 2;
 constexpr uint32_t HIT_READ_MISSING = 4;
-static_assert(sizeof(HitReadRay) == 32 && sizeof(HitReadAnswer) == 1056 && sizeof(HitReadDecoded) == 144);
+static_assert(sizeof(HitReadRay) == 32 && sizeof(HitReadAnswer) == 1056 && sizeof(HitReadDecoded) == 160);
 
 constexpr uint32_t HIT_READ_RAYS = 256;
 struct HitReadBlock {

@@ -142,6 +142,71 @@ struct HitMaterial {
   MaterialNormals normals;
 };
 
+// Whether the scene that is traced is the one this trace's entries are of: a place in last frame's TLAS is another thing's here.
+bool HitSceneIsNow() {
+#if defined(PT_LAST_SCENE_BUILD)
+  if (pt_asks_last) return false;
+#endif
+  return true;
+}
+
+// A thing's entry in the scene and its surface (entry.surface 0: none).
+void ReadHitEntry(uint instance_index, out HitEntry entry, out HitSurface surface) {
+  entry = (HitEntry)0;
+  surface = (HitSurface)0;
+  const uint first = hit_frame[0].entries_first;
+  [branch] if (HitSceneIsNow() && first != HIT_NO_ENTRIES) {
+    const uint at = first + instance_index;
+    entry = hit_entries[at];
+    if (entry.surface == HIT_SURFACE_BESIDE) {
+      surface = hit_own_surfaces[at];
+    } else if (entry.surface != 0u) {
+      surface = hit_surfaces[entry.surface];
+    }
+  }
+}
+
+// The hit's place on the mesh. The corners' words lie as the mesh's layout says, whatever the material (the floor lies on any).
+MaterialPoint ReadHitPoint(HitEntry entry, uint words_kind, uint record_index, uint primitive, float2 barycentrics, float3x3 object_to_world, float3 place, out MaterialWords words) {
+  const HitCorners corners = hit_corners[records[record_index].y + primitive];
+  words = (MaterialWords)0;  // whole before its loop: dxc carries an unset one around the paths' vertex loop
+  for (uint i = 0u; i < 3u; ++i) {
+    words.low[i] = corners.words[2u * i];
+    words.high[i] = corners.words[(2u * i) + 1u];
+    words.rows[i] = entry.rows[i];
+  }
+  words.instance = entry.instance;
+  words.placement = object_to_world;
+  return MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
+}
+
+// The normal a GI sample keeps of its hit, for the reuse's Jacobian: the mesh's own between its corners, turned to the ray [NV: RTXDI
+// FullSample BrdfRayTracing.hlsl:244-246; dxvk-remix a437ee8 integrator_indirect.slangh:353], the triangle's where the mesh brings none
+// [NV: dxvk-remix surface_interaction.slangh:436].
+#define READ_HIT_MESH_NORMAL(query, surface_point, ray)                                                                                   \
+  ReadHitMeshNormal((query).CommittedInstanceIndex(), (query).CommittedInstanceID() + (query).CommittedGeometryIndex(),                   \
+                    (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics(), (float3x3)(query).CommittedObjectToWorld3x4(), \
+                    (surface_point), (ray))
+
+float3 ReadHitMeshNormal(uint instance_index, uint record_index, uint primitive, float2 barycentrics, float3x3 object_to_world, SurfacePoint surface_point, float3 ray) {
+  HitEntry entry;
+  HitSurface surface;
+  ReadHitEntry(instance_index, entry, surface);
+  float3 normal = 0.f;
+  [branch] if (entry.surface != 0u && surface.layout != 0u && surface.layout < HIT_LAYOUTS) {
+    const uint words_kind = HIT_LAYOUT_KINDS[surface.layout];
+    // Grass without its instance's words has no size to take out of its normal.
+    if (words_kind != MATERIAL_KIND_GRASS || asfloat(entry.instance[0].y) != 0.f) {
+      MaterialWords words;
+      normal = ReadHitPoint(entry, words_kind, record_index, primitive, barycentrics, object_to_world, surface_point.position, words).normal;
+    }
+  }
+  const float squared = dot(normal, normal);
+  if (squared <= 0.f) return surface_point.face_normal;
+  normal *= rsqrt(squared);
+  return dot(normal, ray) < 0.f ? normal : -normal;
+}
+
 // A surface without a material of the game's.
 void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
   result.surface.base_colour = HitColour(surface_point.position, surface_point.face_normal);
@@ -170,11 +235,6 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
 #else
   const float bias = frame.level_bias;
 #endif
-  bool scene_now = true;
-#if defined(PT_LAST_SCENE_BUILD)
-  // The entries are this trace's: a place in last frame's TLAS is another thing's here.
-  if (pt_asks_last) scene_now = false;
-#endif
   const float3 place = GlobalPlace(surface_point.position);
 
   // The ground, by its record's mark: it has no surface, its material is the game's own join of the sums drawn from above [NV: dxvk-remix
@@ -182,24 +242,15 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   // is not on the card: a surface without a material, as below. A rock has a surface, whose three targets go over those sums before the join.
   const uint record_flags = SCENE_RECORD(record_index).z >> 16;
   const uint2 ground = hit_ground[GROUND_FRAME].xy;
-  const bool on_ground = scene_now && ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND;
+  const bool on_ground = HitSceneIsNow() && ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND;
   TerrainSums rock = (TerrainSums)0;
   uint rock_blends = 0u;
   // The side that is its front: the ground's upper one.
   float3 front = surface_point.face_normal.y < 0.f ? -surface_point.face_normal : surface_point.face_normal;
   [branch] if (!on_ground) {
-    const bool traced_now = scene_now && frame.entries_first != HIT_NO_ENTRIES;
-    HitEntry entry = (HitEntry)0;
-    HitSurface surface = (HitSurface)0;
-    [branch] if (traced_now) {
-      const uint at = frame.entries_first + instance_index;
-      entry = hit_entries[at];
-      if (entry.surface == HIT_SURFACE_BESIDE) {
-        surface = hit_own_surfaces[at];
-      } else if (entry.surface != 0u) {
-        surface = hit_surfaces[entry.surface];
-      }
-    }
+    HitEntry entry;
+    HitSurface surface;
+    ReadHitEntry(instance_index, entry, surface);
     const uint form = hit_materials[surface.material].form;
     const uint kind = form & MATERIAL_KIND;
     // Asked before the decode: form 0 decodes too, it is the floor's. rt_material_inputs.hpp Layout NONE: water, decals and particles; grass
@@ -212,25 +263,16 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     }
     result.kind = kind;
 
-    // The corners' words lie as the mesh's layout says, whatever the material (the floor lies on any).
     const uint words_kind = HIT_LAYOUT_KINDS[surface.layout];
-    const HitCorners corners = hit_corners[records[record_index].y + primitive];
-    MaterialWords words = (MaterialWords)0;  // as `uvs` below whole before its loop: dxc carries an unset one around the paths' vertex loop
-    uint i;
-    for (i = 0u; i < 3u; ++i) {
-      words.low[i] = corners.words[2u * i];
-      words.high[i] = corners.words[(2u * i) + 1u];
-      words.rows[i] = entry.rows[i];
-    }
-    words.instance = entry.instance;
-    words.placement = object_to_world;
-    MaterialPoint hit = MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
+    MaterialWords words;
+    MaterialPoint hit = ReadHitPoint(entry, words_kind, record_index, primitive, barycentrics, object_to_world, place, words);
 
     // One level for all textures of the material, by the cone against the flat triangle.
     float3 positions_there[3];
     TriangleCorners(record_index, primitive, positions_there[0], positions_there[1], positions_there[2]);
     const bool halves = words_kind == MATERIAL_KIND_BRANCH || words_kind == MATERIAL_KIND_LEAF;
-    float4 uvs[3] = (float4[3])0;
+    float4 uvs[3] = (float4[3])0;  // whole before its loop, as in ReadHitPoint
+    uint i;
     for (i = 0u; i < 3u; ++i) uvs[i] = halves ? float4(MaterialHalves(words.low[i].x), MaterialHalves(words.high[i].w)) : asfloat(words.low[i]);
     const float3 edges[2] = {mul(object_to_world, positions_there[1] - positions_there[0]), mul(object_to_world, positions_there[2] - positions_there[0])};
     const float2 first_uvs[2] = {uvs[1].xy - uvs[0].xy, uvs[2].xy - uvs[0].xy};

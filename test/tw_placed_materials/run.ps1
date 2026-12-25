@@ -7,7 +7,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,counted,ground,rock,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,counted,ground,rock,curved,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -52,7 +52,7 @@ $HelperFaults = @(
   @{ Name = 'corners'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);',
       'float3(1.f - barycentrics.x - barycentrics.y, barycentrics.yx), place);')) },
   # A hit of last frame's scene reads this trace's entries.
-  @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) scene_now = false;`n", '')) },
+  @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) return false;`n", '')) },
   # The colour map's read is not counted; a decal's slice counts the array's first one.
   @{ Name = 'not_counted'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (IS_HIT_TEXTURE(colour_id)) CountHitTexture(colour_id, hit.level);', '')) },
   @{ Name = 'slice'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);',
@@ -65,6 +65,9 @@ $HelperFaults = @(
   # A rock's blend word does not come along: it hides the ground's sums; its normal takes the weight, which the game's writer leaves out.
   @{ Name = 'rock_blends'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.rock_blends = job.rock_blends;', 'surface.rock_blends = 0u;')) },
   @{ Name = 'rock_normal'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('rock.normal = float4(decoded.normal, weight);', 'rock.normal = float4(weight * decoded.normal, weight);')) },
+  # A GI sample keeps the triangle's normal; the mesh's own, whichever way it looks.
+  @{ Name = 'kept_flat'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (squared <= 0.f) return surface_point.face_normal;', '  return surface_point.face_normal;')) },
+  @{ Name = 'kept_not_turned'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  return dot(normal, ray) < 0.f ? normal : -normal;', '  return normal;')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )
