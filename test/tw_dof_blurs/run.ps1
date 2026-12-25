@@ -1,5 +1,5 @@
 # The depth of field blurs of Attila, Thrones, WARHAMMER, WARHAMMER II, Troy and Pharaoh (twattila/dof_blur_ps.hlsli, dof_blur_cs.hlsli;
-# each game's shaders/dof0*) on the GPU against the game's own bytes, and the last three's circle of confusion passes
+# each game's shaders/dof0*) on the GPU against the game's own bytes, and the last four's circle of confusion passes
 # (twattila/dof_coc_ps.hlsli) below 100 % render scale (tests.cpp; their mutant leaves the share out). -GameShaders: the folder holding the games' shader
 # dumps (dump_shader_<game>_pack\cso\0x<hash>.<target>.cso), only read. Ours are compiled here with the build's fxc
 # flags; the mutant is ours with the SDR tap not clipped at 1 (DofTap's saturate -> max(0)), built from copies in the
@@ -59,7 +59,7 @@ foreach ($game in 'twattila', 'twthronesofbritannia', 'twwarhammer', 'twwarhamme
     if ($text -match 'DofBlur(Horizontal|Vertical|Cs)\([^)]*(true|false)\)') {
       $kind = switch ($Matches[1]) { 'Horizontal' { 'ps_h' } 'Vertical' { 'ps_v' } default { if ($Matches[2] -eq 'true') { 'cs_v' } else { 'cs_h' } } }
     } elseif ($text.Contains('DofCoc(')) {
-      $kind = if ($text.Contains('DOF_COC_MULTISAMPLED')) { 'coc_ms' } else { 'coc' }
+      $kind = if ($text.Contains('DOF_COC_MULTISAMPLED')) { 'coc_ms' } elseif ($text.Contains('DOF_COC_SAMPLED')) { 'coc_sampled' } else { 'coc' }
     } else {
       continue
     }
@@ -78,7 +78,7 @@ foreach ($game in 'twattila', 'twthronesofbritannia', 'twwarhammer', 'twwarhamme
     $cases += @($label, $kind, $gameCso, $ours, $mutant)
   }
 }
-if ($cases.Count -ne 30 * 5) { throw "expected 30 shaders, found $($cases.Count / 5)" }
+if ($cases.Count -ne 32 * 5) { throw "expected 32 shaders, found $($cases.Count / 5)" }
 Set-Content -LiteralPath $caseList -Value $cases -Encoding utf8
 }
 if ($env:RENODX_TW_TEST_STEP -eq 'build') { return "$($cases.Count / 5) shaders built, not run (RENODX_TW_TEST_STEP=build)" }

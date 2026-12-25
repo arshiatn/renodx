@@ -234,8 +234,8 @@
 //    54C4DC42, C337D8E3, 91B4F89A) against the game's bytes on the GPU at 3840 x 2160, par_w2 ps_compare's rows (gr1_):
 //    6 runs each of random inputs by the game's reflection (cbuffers in [0.05, 2], textures in [0, 4], 54C4DC42's
 //    per-sample depth a one-sample Texture2DMS), the settings at the game's look (Fog Strength 1, Fog & Sky Smoothing
-//    off, Depth of Field 1); every value bit for bit the game's (tw_test::MatchVariant). CONTROLS (ours only, run 0):
-//    Fog Strength 0.5 and Fog & Sky Smoothing 2 (the fogs), Depth of Field 0.5 (the CoCs) each change over 1 in 1000
+//    off, Depth of Field and Distortion 1); every value bit for bit the game's (tw_test::MatchVariant). CONTROLS (ours only, run 0):
+//    Fog Strength 0.5 and Fog & Sky Smoothing 2 (the fogs), Depth of Field 0.5 (the CoCs), Distortion 0.5 (91B4F89A) each change over 1 in 1000
 //    of the values, every variant gap seen 10 times below that floor.
 // 36. Torch and Fire Shadows below 100% (the build's embed: Warhammer's D0C67938 and 5D1695BC, Warhammer II's D96A8DC3, 9DD90B27,
 //    F550D451 and 0764179D, nothing at t42 / b9), 8 lights each at gamma 1 and 2.2, the spot lights with and without their light
@@ -5271,19 +5271,21 @@ static void TestFogDofOnGameBits(const std::string& root, const std::string& wh2
     float wh2::ShaderInjectData::*setting;
     float value;
   };
-  const std::array<Control, 6> controls = {{
+  const std::array<Control, 7> controls = {{
       {0x341FEC53u, "fog_strength 0.5", &wh2::ShaderInjectData::fog_strength, 0.5f},
       {0x341FEC53u, "sky_smooth 2", &wh2::ShaderInjectData::sky_smooth, 2.f},
       {0x54C4DC42u, "fog_strength 0.5", &wh2::ShaderInjectData::fog_strength, 0.5f},
       {0x54C4DC42u, "sky_smooth 2", &wh2::ShaderInjectData::sky_smooth, 2.f},
       {0xC337D8E3u, "dof 0.5", &wh2::ShaderInjectData::dof, 0.5f},
       {0x91B4F89Au, "dof 0.5", &wh2::ShaderInjectData::dof, 0.5f},
+      {0x91B4F89Au, "uvdistort 0.5", &wh2::ShaderInjectData::uvdistort, 0.5f},
   }};
-  // The game's look: Fog Strength 1, Fog & Sky Smoothing off (its width 1), Depth of Field 1.
+  // The game's look: Fog Strength 1, Fog & Sky Smoothing off (its width 1), Depth of Field 1, Distortion 1.
   wh2::ShaderInjectData game_look = {};
   game_look.fog_strength = 1.f;
   game_look.sky_smooth_strength = 1.f;
   game_look.dof = 1.f;
+  game_look.uvdistort = 1.f;
   const auto apart = [](const std::vector<Float4>& a, const std::vector<Float4>& b) {
     size_t count = 0;
     for (size_t at = 0; at < a.size(); ++at) {
@@ -5427,7 +5429,7 @@ static void TestFogDofOnGameBits(const std::string& root, const std::string& wh2
         FLOOR, largest_gap);
   std::printf("legacy fog / DoF CoC on the game's bits (%u x %u): 341FEC53, 54C4DC42, C337D8E3, 91B4F89A %zu "
               "values off in %d runs each (variant gap %zu); CONTROLS Fog Strength 0.5, Fog & Sky Smoothing 2, "
-              "Depth of Field 0.5 at least %zu values off (floor %zu)\n",
+              "Depth of Field 0.5, Distortion 0.5 at least %zu values off (floor %zu)\n",
               WIDTH, HEIGHT, off_total, RUNS, largest_gap, smallest_control, FLOOR);
 }
 
@@ -6149,7 +6151,7 @@ int main(int argc, char** argv) {
       {35, [&] { TestFogDofOnGameBits(argv[1], argv[3]); }},
       {36, [&] { TestLightRenderShare(argv[1], argv[2], argv[3]); }},
       {37, [&] { TestGroundCaptures(argv[1], argv[2], argv[3]); }},
-      {38, [&] { TestCutOutMasks(games, argv[2], "twwarhammer", 101), TestCutOutMasks(games, argv[3], "twwarhammer2", 125); }},
+      {38, [&] { TestCutOutMasks(games, argv[2], "twwarhammer", 102), TestCutOutMasks(games, argv[3], "twwarhammer2", 126); }},
       {39, [&] { TestShadowlessSuns(games, argv[2], "twwarhammer", 7), TestShadowlessSuns(games, argv[3], "twwarhammer2", 7); }},
       {40, [&] { TestLowFogShadows(argv[1], argv[3]); }},
   };

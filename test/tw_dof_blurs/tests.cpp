@@ -1,6 +1,6 @@
 // The depth of field blurs of Attila / Thrones / WARHAMMER / WARHAMMER II / Troy / Pharaoh (twattila/dof_blur_ps.hlsli, dof_blur_cs.hlsli)
 // on the GPU against the game's own bytes.
-// tests.exe {<label> <ps_h|ps_v|cs_h|cs_v|coc|coc_ms> <game .cso> <ours .cso> <mutant .cso>}...: per case, on a 3840 x 2160
+// tests.exe {<label> <ps_h|ps_v|cs_h|cs_v|coc|coc_ms|coc_sampled> <game .cso> <ours .cso> <mutant .cso>}...: per case, on a 3840 x 2160
 // RGBA16F scene of random colours (-0.5 to 3) and circles of confusion (alpha: 0, 1 or random), with a second mip of
 // other noise, the game's draw (or dispatch) as the game makes it (camera c27 = size, c28 = texel offset):
 // 1. Rendering Mode SDR (the injection all 0): ours = the game's, bit for bit.
@@ -8,13 +8,17 @@
 // 2. HDR (the injection all 4): ours keeps a flat (3, 2, 0.5) scene at full CoC (within 1e-3), the game's clips it to
 //    (1, 1, 0.5) (within 3e-3: 8-bit taps). CONTROL: on the random scene ours differs from the game's.
 // kind "coc": the circle of confusion passes (twattila/dof_coc_ps.hlsli: WARHAMMER II's, Troy's; "coc_ms": Pharaoh's, the MSAA depth at t0 and the
-// others one slot up), drawn after the upscaler at the display's size, the depth still the render size's in its texture's top-left corner:
+// others one slot up; "coc_sampled": WARHAMMER's, the depth through a point sampler at s0 and the other samplers one up), drawn after the
+// upscaler at the display's size, the depth still the render size's in its texture's top-left corner:
 // 1. nothing at b12 (100 %): the game's picture, within 1e-5.
 // 2. a render share of 0.5 at b12, the depth in the corner (the rest near): the bits of 1. on that depth stretched to the whole texture, but the
 //    last row and column (their distortion is filtered over the corner's edge). CONTROL: the mutant (the share left out) differs in over a tenth.
 // 3. drawn before the upscaler instead (as Rome II draws its chain): into the corner itself, b12 the draw's share too: the game's picture
-//    there, within 1e-5. CONTROL: with only the frame's share at b12, the form that knows one order alone, over a tenth of the corner differs.
+//    there, its heat haze (the distortion's z) at half, for half the shift is as wide on the screen; within 1e-5. CONTROL: with only the
+//    frame's share at b12, the form that knows one order alone, over a tenth of the corner differs; so does the game's at its whole haze.
 // 4. "coc_ms", 100 %, the game's MSAA on: a depth of 4 samples is read, not the plain one: the game's picture, within 1e-5. CONTROL: MSAA off differs.
+// 5. where the pass bends the picture (the game's bytes answer to the haze), 100 %: Distortion 0.5 = the game's picture at half the haze,
+//    within 1e-5. CONTROL: Distortion 1 differs in over a tenth.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -139,7 +143,7 @@ static std::vector<float> ReadPixels(ID3D11Texture2D* output) {
 }
 
 // A full-screen draw of the pixel shader `code`: the RGBA32F result.
-static std::vector<float> DrawPixels(const std::vector<uint8_t>& code, ID3D11Buffer* const (&buffers)[14], ID3D11ShaderResourceView* const* inputs, UINT input_count, float viewport_share = 1.f) {
+static std::vector<float> DrawPixels(const std::vector<uint8_t>& code, ID3D11Buffer* const (&buffers)[14], ID3D11ShaderResourceView* const* inputs, UINT input_count, float viewport_share = 1.f, bool point_first = false) {
   const ComPtr<ID3D11Texture2D> output = OutputTexture(D3D11_BIND_RENDER_TARGET);
   const float clear[4] = {SENTINEL, SENTINEL, SENTINEL, SENTINEL};
   static ComPtr<ID3D11VertexShader> vertex_shader;
@@ -165,6 +169,11 @@ static std::vector<float> DrawPixels(const std::vector<uint8_t>& code, ID3D11Buf
   sampler_desc.MaxLOD = D3D11_FLOAT32_MAX;
   ComPtr<ID3D11SamplerState> sampler;
   device->CreateSamplerState(&sampler_desc, &sampler);
+  ComPtr<ID3D11SamplerState> first_sampler = sampler;
+  if (point_first) {
+    sampler_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    device->CreateSamplerState(&sampler_desc, first_sampler.ReleaseAndGetAddressOf());
+  }
   const D3D11_VIEWPORT viewport = {0.f, 0.f, WIDTH * viewport_share, HEIGHT * viewport_share, 0.f, 1.f};
   context->RSSetViewports(1, &viewport);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -172,8 +181,8 @@ static std::vector<float> DrawPixels(const std::vector<uint8_t>& code, ID3D11Buf
   context->VSSetShader(vertex_shader.Get(), nullptr, 0);
   context->PSSetShader(shader.Get(), nullptr, 0);
   context->PSSetShaderResources(0, input_count, inputs);
-  ID3D11SamplerState* samplers[2] = {sampler.Get(), sampler.Get()};
-  context->PSSetSamplers(0, 2, samplers);
+  ID3D11SamplerState* samplers[3] = {first_sampler.Get(), sampler.Get(), sampler.Get()};
+  context->PSSetSamplers(0, 3, samplers);
   context->PSSetConstantBuffers(0, 14, buffers);
   context->OMSetRenderTargets(1, output_view.GetAddressOf(), nullptr);
   context->Draw(3, 0);
@@ -255,6 +264,9 @@ struct CocDraw {
   bool own_multisampled = false;  // "coc_ms": the shader has the MSAA depth's slot
   bool multisampled = false;      // the game's MSAA is on
   bool whole_distortion = false;  // the distortion lies in the whole texture, not in the share's corner alone
+  bool depth_sampled = false;     // "coc_sampled": the shader samples the depth at s0
+  float haze = 1.f;               // x the distortion's z
+  float distortion_slider = 1.f;  // SI.uvdistort
 };
 
 // One draw of a circle of confusion pass: `depth` (behind the MSAA one's slot), noise, one distortion.
@@ -273,7 +285,7 @@ static std::vector<float> RunCoc(const std::vector<uint8_t>& code, const std::ve
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
       const bool inside = (share == 0.f || draw.whole_distortion || (x < WIDTH * share && y < HEIGHT * share));
-      const float texel[4] = {inside ? 0.7f : 0.f, inside ? 0.4f : 1.f, inside ? 0.5f : 1.f, 0.f};
+      const float texel[4] = {inside ? 0.7f : 0.f, inside ? 0.4f : 1.f, (inside ? 0.5f : 1.f) * draw.haze, 0.f};
       std::memcpy(&distortion[(static_cast<size_t>(y) * WIDTH + x) * 4], texel, 16);
     }
   }
@@ -309,8 +321,11 @@ static std::vector<float> RunCoc(const std::vector<uint8_t>& code, const std::ve
   camera[27 * 4 + 1] = static_cast<float>(HEIGHT);
   camera[27 * 4 + 2] = 1.f / WIDTH;
   camera[27 * 4 + 3] = 1.f / HEIGHT;
+  constexpr size_t DISTORTION_SETTING = 6;  // SI.uvdistort, in the shared.h of all four games
+  std::vector<float> injection(1024, 1.f);
+  injection[DISTORTION_SETTING] = draw.distortion_slider;
   const ComPtr<ID3D11Buffer> camera_buffer = ConstantBuffer(camera), coc_buffer = ConstantBuffer({40.f, 12.f, 1.f, 0.f}), share_buffer = ConstantBuffer({draw.draw_share, draw.draw_share, share, share}),
-                             injection_buffer = ConstantBuffer(std::vector<float>(1024, 1.f));
+                             injection_buffer = ConstantBuffer(injection);
   ID3D11Buffer* buffers[14] = {camera_buffer.Get(), coc_buffer.Get()};
   if (share != 0.f) {
     buffers[12] = share_buffer.Get();
@@ -318,12 +333,12 @@ static std::vector<float> RunCoc(const std::vector<uint8_t>& code, const std::ve
   buffers[13] = injection_buffer.Get();
   std::vector<ID3D11ShaderResourceView*> inputs = {views[0].Get(), views[1].Get(), views[2].Get()};
   if (draw.own_multisampled) inputs.insert(inputs.begin(), multisampled_view.Get());
-  return DrawPixels(code, buffers, inputs.data(), static_cast<UINT>(inputs.size()), draw.viewport_share);
+  return DrawPixels(code, buffers, inputs.data(), static_cast<UINT>(inputs.size()), draw.viewport_share, draw.depth_sampled);
 }
 
 int main(int argc, char** argv) {
   if (argc < 6 || (argc - 1) % 5 != 0) {
-    std::printf("usage: tests.exe {<label> <ps_h|ps_v|cs_h|cs_v|coc|coc_ms> <game .cso> <ours .cso> <mutant .cso>}...\n");
+    std::printf("usage: tests.exe {<label> <ps_h|ps_v|cs_h|cs_v|coc|coc_ms|coc_sampled> <game .cso> <ours .cso> <mutant .cso>}...\n");
     return 2;
   }
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
@@ -346,6 +361,7 @@ int main(int argc, char** argv) {
 
     if (kind.starts_with("coc")) {
       const bool own_multisampled = kind == "coc_ms";
+      const bool depth_sampled = kind == "coc_sampled";
       // Random depths from 5 m out, blocks of 7 pixels at the render size: in the corner, and stretched as the passes read them.
       constexpr UINT RENDER_WIDTH = WIDTH / 2, RENDER_HEIGHT = HEIGHT / 2;
       const auto depth_at = [](UINT x, UINT y) {
@@ -361,9 +377,10 @@ int main(int argc, char** argv) {
           stretched[y * WIDTH + x] = depth_at(x / 2, y / 2);
         }
       }
-      const std::vector<float> whole = RunCoc(ours, stretched, noise, {.own_multisampled = own_multisampled}),
-                               scaled = RunCoc(ours, corner, noise, {.share = 0.5f, .own_multisampled = own_multisampled});
-      const Difference unscaled = Compare(RunCoc(game, stretched, noise, {.own_multisampled = own_multisampled}), whole);
+      const std::vector<float> whole = RunCoc(ours, stretched, noise, {.own_multisampled = own_multisampled, .depth_sampled = depth_sampled}),
+                               scaled = RunCoc(ours, corner, noise, {.share = 0.5f, .own_multisampled = own_multisampled, .depth_sampled = depth_sampled}),
+                               game_whole = RunCoc(game, stretched, noise, {.own_multisampled = own_multisampled, .depth_sampled = depth_sampled});
+      const Difference unscaled = Compare(game_whole, whole);
       CHECK(unscaled.max <= 1e-5, "%s 100 %%: %zu floats differ from the game's (max %g)", label, unscaled.floats, unscaled.max);
       const auto pixels_apart = [&](const std::vector<float>& picture) {
         size_t apart = 0;
@@ -377,28 +394,43 @@ int main(int argc, char** argv) {
       };
       size_t blurred = 0;
       for (size_t at = 3; at < whole.size(); at += 4) blurred += (whole[at] > 0.05f && whole[at] < 0.95f ? 1 : 0);
-      const size_t apart = pixels_apart(scaled), without = pixels_apart(RunCoc(mutant, corner, noise, {.share = 0.5f, .own_multisampled = own_multisampled}));
+      const size_t apart = pixels_apart(scaled), without = pixels_apart(RunCoc(mutant, corner, noise, {.share = 0.5f, .own_multisampled = own_multisampled, .depth_sampled = depth_sampled}));
       CHECK(apart == 0 && blurred > MIP0_TEXELS / 10, "%s 50 %%: %zu pixels apart from the whole depth's, %zu partly blurred", label, apart, blurred);
       CHECK(without > MIP0_TEXELS / 10, "%s CONTROL the share left out: %zu pixels apart", label, without);
       // Before the upscaler: the whole pass in the corner (the distortion filled everywhere, as the game's share-less read needs none).
-      const std::vector<float> game_before = RunCoc(game, corner, noise, {.viewport_share = 0.5f, .own_multisampled = own_multisampled});
-      const auto apart_before = [&](float draw_share) {
+      const auto game_before = [&](float haze) {
+        return RunCoc(game, corner, noise, {.viewport_share = 0.5f, .own_multisampled = own_multisampled, .depth_sampled = depth_sampled, .haze = haze});
+      };
+      const auto apart_before = [&](float draw_share, const std::vector<float>& game_picture) {
         const std::vector<float> ours_before =
-            RunCoc(ours, corner, noise, {.share = 0.5f, .draw_share = draw_share, .viewport_share = 0.5f, .own_multisampled = own_multisampled, .whole_distortion = true});
+            RunCoc(ours, corner, noise, {.share = 0.5f, .draw_share = draw_share, .viewport_share = 0.5f, .own_multisampled = own_multisampled, .whole_distortion = true, .depth_sampled = depth_sampled});
         size_t pixels = 0;
         for (UINT y = 0; y < RENDER_HEIGHT; ++y) {
           for (UINT x = 0; x < RENDER_WIDTH; ++x) {
             const size_t at = (static_cast<size_t>(y) * WIDTH + x) * 4;
             bool same = true;
-            for (size_t c = 0; c < 4; ++c) same = same && std::abs(ours_before[at + c] - game_before[at + c]) <= 1e-5f;
+            for (size_t c = 0; c < 4; ++c) same = same && std::abs(ours_before[at + c] - game_picture[at + c]) <= 1e-5f;
             pixels += (same ? 0 : 1);
           }
         }
         return pixels;
       };
-      const size_t before_apart = apart_before(0.5f), one_order = apart_before(1.f);
+      const std::vector<float> game_half_before = game_before(0.5f);
+      const size_t before_apart = apart_before(0.5f, game_half_before), one_order = apart_before(1.f, game_half_before);
       CHECK(before_apart == 0, "%s before the upscaler: %zu pixels apart from the game's", label, before_apart);
       CHECK(one_order > MIP0_TEXELS / 40, "%s CONTROL the frame's share alone before the upscaler: %zu pixels apart", label, one_order);
+      const std::vector<float> game_half = RunCoc(game, stretched, noise, {.own_multisampled = own_multisampled, .depth_sampled = depth_sampled, .haze = 0.5f});
+      double slider_error = 0.0;
+      size_t slider_off = 0, whole_haze_before = 0;
+      const bool bends = Compare(game_whole, game_half).floats > 0;
+      if (bends) {
+        slider_error = Compare(game_half, RunCoc(ours, stretched, noise, {.own_multisampled = own_multisampled, .depth_sampled = depth_sampled, .distortion_slider = 0.5f})).max;
+        slider_off = Compare(game_half, whole).floats;
+        whole_haze_before = apart_before(0.5f, game_before(1.f));
+        CHECK(slider_error <= 1e-5, "%s Distortion 0.5: off the game's at half its haze by %g", label, slider_error);
+        CHECK(slider_off > MIP0_TEXELS / 10, "%s CONTROL Distortion 1: %zu floats differ", label, slider_off);
+        CHECK(whole_haze_before > MIP0_TEXELS / 40, "%s CONTROL the whole haze before the upscaler: %zu pixels apart", label, whole_haze_before);
+      }
       double multisampled_error = 0.0;
       size_t multisampled_off = 0;
       if (own_multisampled) {
@@ -409,8 +441,9 @@ int main(int argc, char** argv) {
         CHECK(multisampled_off > MIP0_TEXELS / 10, "%s CONTROL MSAA off: %zu floats differ", label, multisampled_off);
       }
       std::printf("%s %s: 100 %% %zu floats differ from the game's (max %g); 50 %% %zu pixels apart; without the share %zu; before the upscaler %zu, with one order alone %zu; "
-                  "MSAA off the game's by %g, without it %zu\n",
-                  failures == before ? "PASS" : "FAIL", label, unscaled.floats, unscaled.max, apart, without, before_apart, one_order, multisampled_error, multisampled_off);
+                  "MSAA off the game's by %g, without it %zu; %s: Distortion 0.5 off the game's half haze by %g, Distortion 1 %zu; the whole haze before the upscaler %zu\n",
+                  failures == before ? "PASS" : "FAIL", label, unscaled.floats, unscaled.max, apart, without, before_apart, one_order, multisampled_error, multisampled_off,
+                  bends ? "bends" : "no haze", slider_error, slider_off, whole_haze_before);
       continue;
     }
 
