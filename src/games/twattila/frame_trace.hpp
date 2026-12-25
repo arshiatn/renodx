@@ -48,7 +48,9 @@
 // next to the exe, with the anti-aliasing's marks (tone mapper, DLSS). For the render scale audit
 // (tools\tw\scale_audit.py): which passes read the 3D image's part of a display-size texture as if it filled it. Its
 // events are registered only for the traced frame (with FrameTraceReads=1 also the frame after it, and the input layouts'
-// from the start).
+// from the start). ReShade's event lists have no lock: a game that draws on a deferred context would need them registered
+// from the start. None with this trace makes one (ReShade.log names each: "CreateDeferredContext"), and the immediate
+// context may not be used during a present.
 // Debug (env RENODX_TW_MAP_TRACE=<seconds after the first present>[,<frames>[,hash]], default 3 frames, read at
 // Install): the map trace, what the game's Map calls wait for. Each traced frame's maps, unmaps, buffer updates and copies
 // into staging resources (the resource, the access, the time since the previous traced event on that thread ended, the
