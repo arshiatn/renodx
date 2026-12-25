@@ -1524,16 +1524,16 @@ constexpr std::array<uint32_t, 173> UNIT_CUT_OUT_PIXEL_SHADERS = {
     0xF8EF474B, 0xFBD501F7, 0xFF1C02CC};
 
 // The rigid objects' G-buffer pixel shaders that alpha-test their diffuse map (rigid* ps30_gbuffer_alpha_test* and
-// ps30_gbuffer_shroud, blood.pack's too: t0's alpha at TEXCOORD1 below 0.5, as F79BFB14's). Each notes its texture as the shadow
-// pass's draw does, so fences, nets and tents have their holes in the rays where the game draws no shadow of them
+// ps30_gbuffer_shroud, and the self-lit objects' ps30_gbuffer_unlit, blood.pack's too: t0's alpha at TEXCOORD1 below 0.5, as
+// F79BFB14's). Each notes its texture as the shadow pass's draw does, so fences, nets and tents have their holes in the rays where the game draws no shadow of them
 // (test/tw_rome2_thrones_masks_blood). Sorted.
-constexpr std::array<uint32_t, 53> RIGID_CUT_OUT_PIXEL_SHADERS = {
+constexpr std::array<uint32_t, 54> RIGID_CUT_OUT_PIXEL_SHADERS = {
     0x0056B78C, 0x01ACD6C2, 0x0E5307A6, 0x10B27A48, 0x14284595, 0x1510CB48, 0x1EE6AEC5, 0x21398457, 0x23757057, 0x23A39B5C,
     0x2402AF6E, 0x242A1BF7, 0x296920A6, 0x2A0DA9AE, 0x3629E93B, 0x402D05E3, 0x45D2BF7F, 0x4B7ECF95, 0x4D25E7A7, 0x4F5725A5,
     0x525E78EA, 0x56DE86E2, 0x5956D876, 0x59E5F1B0, 0x661E61E8, 0x6A939874, 0x6BFE5FEA, 0x6D717B4A, 0x77CB4EED, 0x789B6AA8,
     0x7CBAFFD5, 0x82E83B91, 0x84994418, 0x8B6D36E6, 0x8C335013, 0x8CFC9F30, 0xA130A3B1, 0xA2AA8862, 0xA33264BD, 0xA3BE1B1A,
     0xAAE52888, 0xB80057C6, 0xBB4B5936, 0xBB883B12, 0xC2218373, 0xC650CB59, 0xCA9A7075, 0xD709AE73, 0xD74F7D74, 0xDC717A92,
-    0xE9F95198, 0xED4DC198, 0xF7F21651,
+    0xE9F95198, 0xED4DC198, 0xF7F21651, 0xFF8F4ECD,
 };
 
 // The forward passes that read the sun's shadow map (the data run's traces, by the map's handle): the battle water and
