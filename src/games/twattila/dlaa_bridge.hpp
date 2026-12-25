@@ -1419,6 +1419,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     Shutdown();
   }
   if (internal::HelperLost()) return false;
+  // No textures for rays on a card that can not trace them: the next set is without them.
+  ray_tracing = ray_tracing && !bridge.rays_refused.load(std::memory_order_relaxed);
   reflections = reflections && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;

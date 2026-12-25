@@ -456,7 +456,7 @@ void BuildRuntimeData() {
     ID3D11ShaderResourceView* sun_visibility = nullptr;
     ID3D11ShaderResourceView* ambient_visibility = nullptr;
     ID3D11DeviceContext* context = nullptr;
-    if (ray_tracing_installed && cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
+    if (RaysRun() && cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
       context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&context);
       if (rysesonofrome::ray_tracing::Trace(context)) {
@@ -1027,7 +1027,7 @@ void BuildRuntimeData() {
           .tooltip = "GT-VBAO: contact shading that lets light pass behind thin things (railings, spears, grass)\n"
                      "instead of the game's dark halos. Experimental. Ray-traced AO and Path-Traced Ambient replace it.",
           .labels = {"Game's (SSDO)", "GT-VBAO"},
-          .is_enabled = [] { return !(ray_tracing_installed && (rt_sliders.ambient_occlusion != 0.f || PathAmbientWanted())); },
+          .is_enabled = [] { return !(RaysRun() && (rt_sliders.ambient_occlusion != 0.f || PathAmbientWanted())); },
       },
       new renodx::utils::settings::Setting{
           .key = "ssao_radius",
@@ -1231,7 +1231,7 @@ void BuildRuntimeData() {
           .max = 1.f,
           .format = "%.2f",
           .is_enabled = [] { return shader_injection.light_bounce > 0.f; },
-          .is_visible = [] { return !(ray_tracing_installed && rt_sliders.path_tracing != 0.f); },
+          .is_visible = [] { return !(RaysRun() && rt_sliders.path_tracing != 0.f); },
       },
       new renodx::utils::settings::Setting{
           .key = "light_bounce_denoise",

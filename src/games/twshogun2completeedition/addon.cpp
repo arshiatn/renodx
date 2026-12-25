@@ -2141,7 +2141,10 @@ void BuildRuntimeData() {
       amount("LightBounceMultiBounce", &shader_injection.light_bounce_multi_bounce, 0.f, "Multi-Bounce", gi_section,
              "Bounced light bounces again: fuller light in deep shadows and narrow streets. Almost free.", 0.f, 1.f, "%.2f", gi_on,
              // Not under path tracing: its bounces and SHaRC carry the light (twattila/light_bounce.hpp SetRayTraced).
-             [] { return !(ray_tracing_installed && rt_sliders.light_bounce != 0.f && rt_sliders.path_tracing != 0.f); }),
+             [] {
+               return !(ray_tracing_installed && !twattila::dlaa_bridge::RaysRefused() && rt_sliders.light_bounce != 0.f
+                        && rt_sliders.path_tracing != 0.f);
+             }),
       choice("LightBounceCheckerboard", &shader_injection.light_bounce_checkerboard, 1.f, "Checkerboard", gi_section,
              "Half the screen traced each frame, the rest kept from the last frames.\n"
              "About 2x faster; can lag a little behind fast motion.\n"
@@ -2236,7 +2239,7 @@ void BuildRuntimeData() {
                                     [any_rays] { return any_rays() && twattila::dlaa_bridge::RaysRefused(); }),
       new Setting{
           .value_type = SettingValueType::TEXT,
-          .label = "Needs an RTX GPU and renodx-tw-dlaa64.exe next to the add-on.",
+          .label = "Needs renodx-tw-dlaa64.exe next to the add-on. On Radeon and Arc the rays run with FSR or XeSS only.",
           .section = RAYS_SECTION,
           .is_visible = helper,
       },

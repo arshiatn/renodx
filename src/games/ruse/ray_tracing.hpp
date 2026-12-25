@@ -1293,7 +1293,8 @@ inline void OnSceneDraw(reshade::api::command_list* cmd_list) {
 // map table; or its inputs not ready) asks again RAYS_RETRY_FRAMES on, the replay idle until the frame before; one over
 // Rays Off Above asks at the next frame under it.
 inline void OnPresent() {
-  if (const uint32_t ended = bridge::state.frame - 1; state.rays_frame <= ended && state.tried_frame != ended && !state.above_ceiling) {
+  if (const uint32_t ended = bridge::state.frame - 1;
+      state.rays_frame <= ended && state.tried_frame != ended && !state.above_ceiling && !twattila::dlaa_bridge::RaysRefused()) {
     state.rays_frame = ended + RAYS_RETRY_FRAMES;
     SetTracing(false, (state.traced_frame == ended) ? "the trace point's inputs weren't ready: the bridge, the camera pass or the pre-pass's depth"
                                                     : "no trace point: no camera pass and mask copy, or no main pass after them");

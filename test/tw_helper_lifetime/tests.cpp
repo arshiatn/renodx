@@ -1851,6 +1851,14 @@ int main(int argc, char** argv) {
             && block->generation == generation + 2 && !bridge.dlss_exposure_texture.texture && block->dlss_exposure_texture == 0 && bridge.fg_motion.texture
             && block->fg_motion != 0,
         "frame generation's own motion");
+  // A card that can not trace rays: a set asked for with them has none of their textures, and is not made again each frame.
+  bridge.rays_refused = true;
+  const auto prepare_with_rays = [&] { return bridge_api::Prepare(device, 16, 16, false, true, DXGI_FORMAT_UNKNOWN, true); };
+  Check(prepare_with_rays() && block->generation == generation + 3 && !bridge.ray_tracing && !bridge.reflections && !bridge.rt_vertices.texture
+            && block->rt_vertices == 0,
+        "a card without rays: a set without their textures");
+  Check(prepare_with_rays() && block->generation == generation + 3, "and that set is kept");
+  bridge.rays_refused = false;
   bridge_api::Shutdown();
   CheckClosed();
   std::puts("PASS: a failed evaluation resets the next one; NGX's render sizes; the optional textures");
