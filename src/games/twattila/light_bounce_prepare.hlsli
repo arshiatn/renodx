@@ -36,10 +36,8 @@
 // LIGHT_BOUNCE_LIGHT_KEPT (light_bounce_keep): the light alone, after the frame's first standard sun draw, for the next frame's trace.
 // LIGHT_BOUNCE_LIGHT_MOVED (light_bounce_prepare_moved, before the first sun draw): t40 is that kept light of the last frame, at the
 // place each texel had then: the four texels and weights of its history (light_bounce_history.hlsli), as three.js r188 (MIT) moves last
-// frame's picture once before its march, each texel tested by its depth. Where none of the four is the history's own surface, those of its
-// distance alone, three.js's one question (ReprojectedBeautyNode.js _reproject): between blades of grass the jitter of a still camera left
-// 3 to 19 % of the blades without light, others in each frame; and this light is used once and kept nowhere. No texel of that depth: no
-// light, its sectors stay covered (as SSRT3 reads them).
+// frame's picture once before its march, each texel tested by its depth (BounceLightTaps). No texel of that depth: no light, its sectors
+// stay covered (as SSRT3 reads them).
 Texture2D<float4> t_light : register(t40);  // a copy of the light buffer as the game's sun light left it
 #if defined(BOUNCE_OWN_MOTION)
 #define PREPARED_NORMAL(texel) BounceViewNormal((texel) * scale)
@@ -104,14 +102,13 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
   [branch]
   if (LB.light_known > 0.f) {
     const int2 moved_texel = int2(v0.xy);
-    const BounceTaps moved = BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, moved_texel));
-    const float4 weights = (moved.sum > 0.010001455f) ? moved.weights : moved.placed;
-    const float weight = dot(weights, 1.f);
+    const BounceTaps moved =
+        BounceLightTaps(BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, moved_texel)));
     [unroll]
     for (uint tap = 0u; tap < 4u; ++tap) {
-      light += t_light.Load(int3(moved.base + int2(tap & 1u, tap >> 1), 0)).rgb * weights[tap];
+      light += t_light.Load(int3(moved.base + int2(tap & 1u, tap >> 1), 0)).rgb * moved.weights[tap];
     }
-    light = (weight > 0.010001455f) ? light / weight : 0.f;
+    light = (moved.sum > 0.010001455f) ? light / moved.sum : 0.f;
   }
 #endif
   [branch]
@@ -120,9 +117,12 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
     const int2 trace_texel = int2(v0.xy);
     float4 history_sh;
     float history_zonal;
-    const float4 history = BounceHistory(BounceTapsAt(texel, depth, position, BounceViewNormal(texel),
-                                                      BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, trace_texel)),
-                                         false, history_sh, history_zonal);
+    const BounceTaps taps =
+        BounceLightTaps(BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, trace_texel)));
+    float4 history = BounceHistory(taps, false, history_sh, history_zonal);
+    // Its share below by the distance alone, as before the material was asked: by the strict weight every blade beside one of the four that
+    // showed the ground lost a part of its second bounce (a fifth to a half of it over a meadow, new texels in each frame).
+    history.a = dot(taps.placed, 1.f);
 #else
     const float4 history = BounceHistory(position);
 #endif

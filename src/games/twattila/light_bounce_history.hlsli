@@ -56,7 +56,7 @@ struct BounceTaps {
   int2 base;
   float4 weights;  // of base + (0, 0), (1, 0), (0, 1), (1, 1)
   float sum;       // 0: none
-  float4 placed;   // the same, asked of the distance alone (light_bounce_prepare_moved)
+  float4 placed;   // the same, asked of the distance alone (BounceLightTaps)
 };
 
 // `pixel`, `depth`: the full-size pixel the texel's geometry is of and its depth buffer value; `position`, `normal`, `mean_normal`: in
@@ -118,6 +118,19 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
     taps.placed[index] = there ? (weights.x * weights.y) : 0.f;
   }
   taps.sum = dot(taps.weights, 1.f);
+  return taps;
+}
+
+// The last frame's picture read as light: where none of the four held the same surface, those of its distance alone. The strict question
+// first, then one without it [NV: RTXDI GI/TemporalResampling.hlsli:69-119 enableFallbackSampling, on by default]; whoever reads the last
+// frame as light asks no material [NV: NRD-Sample RaytracingShared.hlsli:1384 ReprojectIrradiance; three.js ReprojectedBeautyNode.js].
+// Between blades of grass the material alone, under the jitter of a still camera, refuses all four for 3 to 19 % of the blades, others in
+// each frame. Never for a history that is kept (the resolve, the trace).
+BounceTaps BounceLightTaps(BounceTaps taps) {
+  if (taps.sum <= 0.010001455f) {
+    taps.weights = taps.placed;
+    taps.sum = dot(taps.placed, 1.f);
+  }
   return taps;
 }
 
