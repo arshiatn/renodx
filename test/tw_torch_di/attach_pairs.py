@@ -16,6 +16,7 @@ HOOKS = ('twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT
          'twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);')
 INSTALL = 'twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);'
 UNINSTALL = 'twattila::torch_di_host::Uninstall();'
+PORT_ONLY = '#if defined(RENODX_TW_TRACED_GI_FORM)\n'
 ASK = 'host.torch_di_ask = twattila::torch_di_host::Ask;'
 
 
@@ -44,15 +45,12 @@ def left_in(name, text):
 
 
 def in_port_branch(addon, line):
-    """`line` is inside an `if constexpr (ATTILA64) {` block still open there."""
+    """`line` is inside a `#if defined(RENODX_TW_TRACED_GI_FORM)` still open there, a switch that addon.cpp defines for _WIN64 alone."""
     before = addon[:addon.index(line)]
-    start = before.rfind('if constexpr (ATTILA64) {')
-    depth = 0
-    for brace in re.findall(r'[{}]', before[start:]):
-        depth += 1 if brace == '{' else -1
-        if depth == 0:  # its end (an else too); a block opened after it is another
-            return False
-    return start >= 0
+    start = before.rfind(PORT_ONLY)
+    defined = [match.start() for match in re.finditer('#define RENODX_TW_TRACED_GI_FORM\n', addon)]
+    return (start >= 0 and not re.search(r'^#(else|elif|endif)', before[start:], re.M)
+            and len(defined) == 1 and addon.rfind('#endif', 0, defined[0]) < addon.rfind('#if defined(_WIN64)\n', 0, defined[0]))
 
 
 def problems(addon, host):
@@ -88,7 +86,8 @@ print('%s attach pairs: %s' % ('PASS' if ok else 'FAIL', '; '.join(left) or 'Ins
 controls = [('without ' + line, addon.replace(line, ''), host) for line in (INSTALL, UNINSTALL, ASK)]
 controls.append(('Install before the hooks', addon.replace(INSTALL, '').replace(HOOKS[0], INSTALL + HOOKS[0]), host))
 controls.append(('Install between the hooks', addon.replace(INSTALL, '').replace(HOOKS[1], INSTALL + HOOKS[1]), host))
-controls.append(('on every port', addon.replace('if constexpr (ATTILA64) {\n    ' + INSTALL, '{\n    ' + INSTALL), host))
+controls.append(('on every port', addon.replace(PORT_ONLY + '  ' + INSTALL + '\n#endif', '  ' + INSTALL), host))
+controls.append(('its switch on every port', addon.replace('#if defined(_WIN64)\n', '', 1), host))
 uninstall = body(host, 'Uninstall')
 for line in uninstall.splitlines():
     if re.search(EVENT, line) or re.search(DRAW, line) or 'torch_di::Release' in line:
@@ -102,4 +101,4 @@ for name, text in (('addon.cpp', addon), ('rt_terrain_bake.hpp', terrain)):
     missed = [line.strip() for line in lines if not left_in(name, text.replace(line, ''))]
     print('CONTROL %s: each of %d take-backs in %s left out%s' % ('PASSED (wrong)' if missed or not lines else 'FAILS as it must', len(lines), name, ''.join('\n  ' + line for line in missed)))
     ok = ok and bool(lines) and not missed
-sys.exit(0 if ok and len(controls) == 9 else 1)
+sys.exit(0 if ok and len(controls) == 10 else 1)

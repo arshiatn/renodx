@@ -100,7 +100,9 @@
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
 #include "./test_hooks.hpp"
+#if defined(RENODX_TW_TRACED_GI_FORM)
 #include "./torch_di_host.hpp"
+#endif
 #include "./water_effects.hpp"
 #include "./water_light.hpp"
 #include "./worker_pool.hpp"
@@ -2032,6 +2034,7 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x4657DA8A, .capture_shader = __rt_capture_campaign_tree, .rows_shader = __rt_rows_campaign_tree, .foliage = true, .still = true},
 }});
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
 // NRD's material ids (material_id.hpp InstallMarks). Not the ropes: thousands of draws at sea.
 constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShader::hash>(
     std::array<twattila::material_id::MarkedShader, 38>{{
@@ -2079,6 +2082,7 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x1B9E7692, .mark = twattila::material_id::MARK_UNIT},
     {.hash = 0xE42AE09F, .mark = twattila::material_id::MARK_UNIT},
 }});
+#endif
 
 // The screen-space shadows' Light Through Banners: cloth and sails, the unit banners with Light Through All Banners (as the rays).
 constexpr std::array<twattila::screen_space_shadows::ThinShader, 6> THIN_SHADERS = {{
@@ -5308,7 +5312,9 @@ bool AttachAddon() {
     // 64-bit only: the 32-bit add-on is frozen.
     twattila::view_share::SetTargetSizes(std::array<const char*, 1>{"g_page_touch_constants"});
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
+#endif
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
                                                         .wind_pixel_shader = __motion_wind_past,
@@ -5354,11 +5360,13 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     host.flushes_unit_captures = twattila::attila64_plugin_link::UnitFlushRunsHere;
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
+#if defined(RENODX_TW_TRACED_GI_FORM)
     // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
     host.torch_di_ask = twattila::torch_di_host::Ask;
     if (twattila::dlaa_bridge::RecorderAsked()) {
       host.record_surface = twattila::torch_di_host::RecordSurface;
     }
+#endif
     // With the page's `.unified` (the slider's place).
     twattila::rt_scene::internal::unified_installed = twattila::dlaa_bridge::RT_UNIFIED_PATHS;
   } else {
@@ -5425,9 +5433,9 @@ bool AttachAddon() {
   twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT_SHADERS);
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
-  if constexpr (ATTILA64) {
-    twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);
-  }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);
+#endif
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
   if constexpr (ATTILA64) {
@@ -5658,9 +5666,9 @@ void DetachAddon() {
 #endif
   renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
-  if constexpr (ATTILA64) {
-    twattila::torch_di_host::Uninstall();
-  }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::torch_di_host::Uninstall();
+#endif
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   if constexpr (ATTILA64) {
     renodx::utils::command_action::Unregister(twattila::water_light::OnWaterLightDraw);
