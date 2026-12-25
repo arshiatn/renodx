@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -218,17 +219,17 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
       shared->rt_piece_test[index] = {.handle = test_[index].handle, .corners = test_[index].corners, .number = test_[index].number};
     }
   }
-  // After a scene request: the helper's word on the test, `ran`: it traced (a helper that traces without a word does not know the test).
-  void Read(const dlaa_bridge::Shared& shared, bool ran) {
+  // After a scene request: the helper's word on the test, known by the test's number alone. An answered request says nothing: it may still wait
+  // for the helper's worker (dlaa_helper/main.cpp rt_work), which gives the word, and a helper older than this add-on never runs.
+  void Read(dlaa_bridge::Shared* shared) {
     if (word_ != Word::ASKED) return;
-    const uint32_t answer = shared.rt_piece_answer;
-    const bool told = answer >> dlaa_bridge::RT_PIECE_ANSWER_SHIFT == test_[0].number;
-    if (!told && !ran) return;
-    const bool good = told && (answer & dlaa_bridge::RT_PIECE_READS) != 0u;
+    const uint32_t answer = std::atomic_ref(shared->rt_piece_answer).load(std::memory_order_acquire);
+    if (answer >> dlaa_bridge::RT_PIECE_ANSWER_SHIFT != test_[0].number) return;
+    const bool good = (answer & dlaa_bridge::RT_PIECE_READS) != 0u;
     smoke_good_ = good && test_[1].number != 0 && (answer & dlaa_bridge::RT_PIECE_READS_SMOKE) != 0u;
     for (Piece& tested : test_) LetGo(&tested);
     if (!good) {
-      Refuse(told ? "the helper does not read them right" : "the helper does not know them");
+      Refuse("the helper does not read them right");
       return;
     }
     word_ = Word::GOOD;
@@ -380,6 +381,7 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
     }
     word_ = Word::ASKED;
     if (test_[0].number == 0) {
+      test_ = {};  // the second alone is not told
       Refuse("a shared buffer could not be made");
     }
   }

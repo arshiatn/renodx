@@ -2288,7 +2288,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
   });
   // Here too: a game that traces without an upscaler (Shogun 2) never asks for an evaluation.
   internal::LatchRaysRefused();
-  if (!bridge.opening.active && bridge.shared != nullptr) bridge.pieces.Read(*bridge.shared, traced && !bridge.pending);
+  if (!bridge.opening.active && bridge.shared != nullptr) bridge.pieces.Read(bridge.shared);
   return traced;
 }
 

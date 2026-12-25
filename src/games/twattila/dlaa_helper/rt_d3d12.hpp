@@ -15023,8 +15023,6 @@ class RtScene12 {
                                                            .Buffer = {.NumElements = map_view.Buffer.NumElements, .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
     device_->CreateUnorderedAccessView(map, nullptr, &written_view, Descriptor(BODY_TABLE_WRITTEN));
   }
-  // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
-  // EnsureCache makes it).
   // scene_pieces' view in `table`, raw as RTXPT's [NV: DonutGeometryHelpers.hlsli:149-150]; without a buffer null. The helper's own piece is the first.
   void WritePieceView(UINT table, uint32_t view) {
     const bool streamed = view >= dlaa_bridge::RT_FIRST_PIECE;
@@ -15058,6 +15056,8 @@ class RtScene12 {
     }
     return opened;
   }
+  // The paths' textures not shared (yet): null views, so their descriptors are always valid (the cache's too until
+  // EnsureCache makes it).
   void WriteNullPathDescriptors() {
     const D3D12_SHADER_RESOURCE_VIEW_DESC texture_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,

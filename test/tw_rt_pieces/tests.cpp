@@ -53,9 +53,15 @@ std::string Broken(const std::vector<Event>& log) {
       case Event::Kind::REQUEST: requests.push_back({.told = &event}); break;
       case Event::Kind::READ_LIST: requests[event.request].list_read = true; break;
       case Event::Kind::HELPER_ENDED: ended = true; break;
-      case Event::Kind::WAIT:
-        for (Request& request : requests) request.waited = request.waited || (request.told->fence == event.fence && request.told->value <= event.value);
+      case Event::Kind::WAIT: {
+        // The helper's one queue runs the requests in their order: behind the end of one lies the end of every one before it, whatever its fence.
+        size_t behind = 0;
+        for (size_t index = 0; index < requests.size(); ++index) {
+          if (requests[index].told->fence == event.fence && requests[index].told->value <= event.value) behind = index + 1;
+        }
+        for (size_t index = 0; index < behind; ++index) requests[index].waited = true;
         break;
+      }
       case Event::Kind::WRITE:
         for (const Request& request : requests) {
           if (!request.waited && !ended && std::ranges::contains(request.told->read, event.buffer)) return "A: a write into a buffer that a request may still read";
@@ -80,6 +86,7 @@ class Play {
 
   void BeginFrame() {
     waited_this_frame_ = false;
+    if (!opening_ && fence_->completed == UINT64_MAX) Resize();  // the removed device's: Prepare makes a new one
     table_.Rewind();
     table_.Sweep(opening_ && fault_ != Fault::RELEASED_WHILE_OPENING, false);
   }
@@ -204,7 +211,10 @@ std::string Battle(Fault fault, uint32_t seed) {
       if (roll(4) == 0) play.LetGoAll();
       if (roll(6) == 0) {
         const bool orphaned = roll(2) == 0;
-        if (orphaned) play.Resize();
+        if (orphaned) {
+          play.LetGoAll();  // Release
+          play.Resize();
+        }
         play.Answered(orphaned);
       }
       continue;
@@ -289,6 +299,11 @@ void TestPlaces() {
   fence->completed = 9;
   table.Sweep(false, false);
   Check(table.Waiting() == 0 && add(PIECE), "and then it is");
+  table.LetGoAll();
+  table.Sweep(true, false);
+  const size_t kept = table.Waiting();
+  table.Sweep(true, true);
+  Check(kept == 1 && table.Waiting() == 0, "let go while the helper opens: kept until it answers, or its process has ended");
 
   Check(table.WantsRows() && table.TakeRows(4) == NO_PLACE, "no rows' buffer: none is given");
   table.UseRows(std::make_shared<uint64_t>(0), 8, 400);

@@ -8029,6 +8029,7 @@ inline void Update(const Settings& settings) {
   } else if (runtime.objects.device && tick > runtime.wanted_tick + 15000) {
     runtime.objects = {};
     runtime.limit_reads.clear();
+    if (internal::host.corner_pieces) dlaa_bridge::bridge.pieces.LetGoAll();
   }
   // Its full set pool dropped sets (v16): each sent again as it is drawn.
   if (const uint32_t state = dlaa_bridge::CompactState(); state != runtime.compact_state) {
