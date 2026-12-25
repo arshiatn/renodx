@@ -1,5 +1,14 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### FSR and smoke (2026-12-25; built only, not run in game)
+
+- New: **FSR is told where smoke, fire and dust are**, at every render scale: less smearing and fewer trails behind them. Always on
+  with FSR, as in Attila; nothing changes with DLSS and XeSS. AMD's two masks (reactive; transparency and composition), made as
+  AMD's FSR plugin for Unreal makes them, with its defaults: from the picture before and behind the particles' composite and the
+  share of it they leave. About 150 MB of video memory at 4K while FSR runs. To see it: FSR on, smoke or fire before a wall, the
+  camera moving. The log says "First run: FSR's masks for smoke, fire and the other particles" once. `test/tw_linear_dlss`, L8.
+- Gone: the hidden row FSR Reactive Particles, which did nothing.
+
 ### Fix round (2026-12-24; built only, not run in game)
 
 - Fixed: **Shadow Maps Under Rays and Shadow Map Size** count only at a start where their own kind of shadow runs. A small size saved

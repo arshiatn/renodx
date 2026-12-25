@@ -25,6 +25,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -78,9 +79,6 @@ static float particle_smear_row = 0.f;
 static float rr_particle_layer_row = 0.f;
 static float rr_color_before_row = 0.f;
 static float rr_dof_guide_row = 1.f;
-// FSR Reactive Particles (Experimental): FSR's own generator compares the colour before the particles with the colour into its
-// reactive mask, so smoke and fire keep less history.
-static float fsr_reactive_row = 0.f;
 // Both particle rows on: the colour before is not written, by design. With the layer the upscaler's colour is already the picture
 // without particles (rr_extra_scaled writes the same texel to both: warp_tests/rr_scaled_wh3, check D), so the second copy says nothing
 // and its memory is not asked for. The two log lines say so (the run of 2026-11-10 read `001` with both rows on as a fault).
@@ -110,7 +108,7 @@ constexpr size_t SUPERSAMPLING = 47 * 4;
 constexpr size_t CAMERA_JITTER = 257;
 constexpr UINT OVERSCAN_BYTE = (6 * 16) + 4;  // the tone mapper's hdr_to_screen_PS (b4), overscan at c6.y
 
-// A copy of the game's colour for Ray Reconstruction's inputs (made while its row is on).
+// A copy of the game's colour for Ray Reconstruction's inputs (made while its row is on) or FSR's masks.
 struct RrColorCopy {
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> srv;
@@ -152,6 +150,7 @@ struct Objects {
   ComPtr<ID3D11ComputeShader> guides;
   ComPtr<ID3D11ComputeShader> rr_extra_inputs;
   ComPtr<ID3D11ComputeShader> rr_extra_scaled;
+  ComPtr<ID3D11ComputeShader> fsr_masks;
   RrColorCopy rr_particles;
   RrColorCopy rr_before_particles;
   RrColorCopy rr_before_dof;
@@ -167,6 +166,7 @@ struct Objects {
   // What the tone mapper multiplies the scene by, 1 before its first draw (KeepExposure), for the upscaler's next frame.
   ComPtr<ID3D11ComputeShader> scene_exposure;
   ComPtr<ID3D11Texture2D> exposure;
+  ComPtr<ID3D11ShaderResourceView> exposure_srv;
   ComPtr<ID3D11UnorderedAccessView> exposure_uav;
   // WholePicture's stretches.
   ComPtr<ID3D11ComputeShader> flags_stretch;
@@ -265,14 +265,15 @@ struct State {
   bool preferences_read = false;
   bool in_game_dlss = false;  // gfx_dlss above 0: the game's TAA is gone, so no upscaler here
   bool in_game_aa_off = false;  // gfx_aa below TAA: the same
-  // Ray Reconstruction's optional inputs: the frames their copies were taken, the composite's bound state while it draws into
-  // the particle layer.
+  // Ray Reconstruction's optional inputs (the first two FSR's masks' too): the frames their copies were taken, the composite's
+  // bound state while it draws into the particle layer.
   uint64_t rr_particles_frame = UINT64_MAX;
   uint64_t rr_before_particles_frame = UINT64_MAX;
   uint64_t rr_before_dof_frame = UINT64_MAX;
   uint32_t rr_extra_logged = 0;
   bool rr_composite_logged = false;
   bool rr_dof_logged = false;
+  bool fsr_masks_logged = false;
   std::array<ComPtr<ID3D11RenderTargetView>, 2> composite_targets;
   ComPtr<ID3D11DepthStencilView> composite_depth;
   ComPtr<ID3D11BlendState> composite_blend;
@@ -311,7 +312,8 @@ inline bool Create(ID3D11Device* device) {
   const D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_ALWAYS};
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   const D3D11_TEXTURE2D_DESC exposure_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16_FLOAT,
-                                              .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+                                              .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                              .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
                                            .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -325,6 +327,7 @@ inline bool Create(ID3D11Device* device) {
                    || FAILED(device->CreateComputeShader(__rr_guides.data(), __rr_guides.size(), nullptr, objects.guides.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__rr_extra_inputs.data(), __rr_extra_inputs.size(), nullptr, objects.rr_extra_inputs.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__rr_extra_scaled.data(), __rr_extra_scaled.size(), nullptr, objects.rr_extra_scaled.GetAddressOf()))
+                   || FAILED(device->CreateComputeShader(__fsr_masks.data(), __fsr_masks.size(), nullptr, objects.fsr_masks.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__dlss_scaled_inputs.data(), __dlss_scaled_inputs.size(), nullptr, objects.scaled_inputs.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__dlss_scaled_prepare.data(), __dlss_scaled_prepare.size(), nullptr, objects.scaled_prepare.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__dlss_scaled_finish.data(), __dlss_scaled_finish.size(), nullptr, objects.scaled_finish.GetAddressOf()))
@@ -333,6 +336,7 @@ inline bool Create(ID3D11Device* device) {
                    || FAILED(device->CreateBuffer(&scaled_settings_desc, nullptr, objects.scaled_settings.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__scene_exposure.data(), __scene_exposure.size(), nullptr, objects.scene_exposure.GetAddressOf()))
                    || FAILED(device->CreateTexture2D(&exposure_desc, nullptr, objects.exposure.GetAddressOf()))
+                   || FAILED(device->CreateShaderResourceView(objects.exposure.Get(), nullptr, objects.exposure_srv.GetAddressOf()))
                    || FAILED(device->CreateUnorderedAccessView(objects.exposure.Get(), nullptr, objects.exposure_uav.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__flags_stretch.data(), __flags_stretch.size(), nullptr, objects.flags_stretch.GetAddressOf()))
                    || FAILED(device->CreateVertexShader(__depth_upscale_vs.data(), __depth_upscale_vs.size(), nullptr, objects.depth_vertex_shader.GetAddressOf()))
@@ -480,9 +484,12 @@ inline bool ReadsSceneExposure(float render_scale) {
              && twattila::upscaler_feed::NamedPreset(settings.dlaa_preset, render_scale) == twattila::upscaler_feed::PRESET_K);
 }
 
-// FSR Reactive Particles with FSR: its reactive mask asks for the colour before the particles (not after the tone mapper).
-inline bool FsrReactive() {
-  return fsr_reactive_row != 0.f && state.settings.method == twattila::anti_aliasing::Method::FSR;
+// FSR runs and takes masks (Shared::fsr_inputs, asked again with each set and context, as twattila/anti_aliasing.hpp
+// OnSceneRead): the particles' composite is kept for them (state.mutex held).
+inline bool FsrMasks() {
+  using namespace twattila::dlaa_bridge;
+  return state.settings.method == twattila::anti_aliasing::Method::FSR && bridge.options.fsr_masks && HelperAnswers()
+         && (std::atomic_ref(bridge.shared->fsr_inputs).load(std::memory_order_relaxed) & (FSR_INPUT_REACTIVE | FSR_INPUT_COMPOSITION)) != 0u;
 }
 
 // Whether this frame's upscaler runs after the tone mapper (state.mutex held).
@@ -490,13 +497,12 @@ inline bool AfterToneMap() {
   return state.scale_proof == ScaleProof::GOOD && !state.settings.before_tone_map;
 }
 
-// Whether a colour texture is the main view's, as Ray Reconstruction's inputs (and FSR's reactive mask) need: with the upscaler before
+// Whether a colour texture is the main view's, as Ray Reconstruction's inputs (and FSR's masks) need: with the upscaler before
 // the tone mapper, or with `after_tone_map` at either place (state.mutex held).
 inline bool IsRrColor(const D3D11_TEXTURE2D_DESC& desc, bool after_tone_map) {
   const auto& bridge = twattila::dlaa_bridge::bridge;
   const bool reconstruction = state.settings.ray_reconstruction && bridge.guides && state.guides_frame == state.frame;
-  const bool fsr_reactive = FsrReactive() && !AfterToneMap();
-  return (reconstruction || fsr_reactive) && state.objects.device && (after_tone_map || !AfterToneMap())
+  return (reconstruction || FsrMasks()) && state.objects.device && (after_tone_map || !AfterToneMap())
          && desc.Width == bridge.width && desc.Height == bridge.height && desc.SampleDesc.Count == 1
          && desc.MipLevels == 1 && (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS);
 }
@@ -518,7 +524,7 @@ inline bool SquareRootInput(bool after_tone_map, bool reconstruct, float render_
 // The inputs written (their top-left `width` x `height`) through the upscaler (state.mutex held, the addon's context state), the
 // camera `c` as uploaded.
 inline bool EvaluateInputs(ID3D11DeviceContext* context, UINT width, UINT height, const std::array<float, 2>& jitter, bool reset, bool reconstruct, const float* c,
-                           uint32_t rr_extra_written = 0u, bool exposure_texture = false) {
+                           uint32_t rr_extra_written = 0u, bool exposure_texture = false, bool fsr_masks_written = false) {
   const bool nvidia_model = state.settings.method == twattila::anti_aliasing::Method::DLAA;
   // Ray Reconstruction (its guides written this frame): view = inverse projection x view-projection (the camera's
   // registers act on column vectors), given NVIDIA as row-vector matrices (their transposes). FSR and XeSS: the
@@ -536,7 +542,10 @@ inline bool EvaluateInputs(ID3D11DeviceContext* context, UINT width, UINT height
   }
   return twattila::dlaa_bridge::Evaluate(context, width, height, jitter[0], jitter[1], reset, state.settings.dlaa_preset,
                                          reconstruct ? &reconstruction : nullptr, nvidia_model ? nullptr : &reconstruction.view_to_clip,
-                                         {.extra_written = rr_extra_written, .fsr_sharpness = state.settings.fsr_sharpness, .exposure_texture = exposure_texture});
+                                         {.extra_written = rr_extra_written,
+                                          .fsr_sharpness = state.settings.fsr_sharpness,
+                                          .exposure_texture = exposure_texture,
+                                          .fsr_masks_written = fsr_masks_written});
 }
 
 // A size to upscale from, from now on (state.mutex held), for the reason `why`: no frame of the game's TAA for it.
@@ -738,13 +747,9 @@ inline bool Resolve(ID3D11DeviceContext* native) {
       rr_extra |= 1u << RR_EXTRA_DOF_GUIDE;
     }
   }
-  // FSR's reactive mask: the colour before the particles (after the tone mapper it would need rr_extra_scaled's path).
-  if (FsrReactive() && !after) {
-    rr_extra |= 1u << twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE;
-  }
-  // After the tone mapper either particle row reads both copies (rr_extra_scaled).
+  // After the tone mapper either particle row reads both copies (rr_extra_scaled), and FSR's masks always do.
   constexpr uint32_t PARTICLE_ROWS = (1u << twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER) | (1u << twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE);
-  const bool both_copies = after && (rr_extra & PARTICLE_ROWS) != 0u;
+  const bool both_copies = (after && (rr_extra & PARTICLE_ROWS) != 0u) || FsrMasks();
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER)) == 0u && !both_copies) state.objects.rr_particles = {};
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE)) == 0u && !both_copies) state.objects.rr_before_particles = {};
   if ((rr_extra & (1u << twattila::dlaa_bridge::RR_EXTRA_DOF_GUIDE)) == 0u) state.objects.rr_before_dof = {};
@@ -756,7 +761,8 @@ inline bool Resolve(ID3D11DeviceContext* native) {
                                          twattila::anti_aliasing::UpscalerOf(method),
                                          state.settings.frame_backend, rr_extra,
                                          state.settings.ray_reconstruction && state.settings.reflection_distance_hint,
-                                         {.exposure_texture = scene_exposure})) {
+                                         {.exposure_texture = scene_exposure,
+                                          .fsr_masks = method == twattila::anti_aliasing::Method::FSR})) {
     release();
     return false;
   }
@@ -847,7 +853,7 @@ inline bool Resolve(ID3D11DeviceContext* native) {
     context1->Dispatch((render_width + 7) / 8, (render_height + 7) / 8, 1);
     context1->ClearState();
     uint32_t rr_extra_written = 0u;
-    if ((reconstruct || FsrReactive()) && !after && rr_extra != 0u) {
+    if (reconstruct && !after && rr_extra != 0u) {
       using namespace twattila::dlaa_bridge;
       const auto bit_if = [&](RrExtraInput input, bool written) { return (written && (rr_extra & (1u << input)) != 0u) ? (1u << input) : 0u; };
       rr_extra_written = bit_if(RR_EXTRA_PARTICLE_LAYER, state.rr_particles_frame == state.frame)
@@ -874,14 +880,34 @@ inline bool Resolve(ID3D11DeviceContext* native) {
       }
       if (state.rr_extra_logged != rr_extra_written) {
         state.rr_extra_logged = rr_extra_written;
-        renodx::utils::log::i(std::format("[Warhammer III] {}'s optional inputs written: {:03b} (depth of field, colour before, particle layer).{}",
-                                          (reconstruct ? "Ray Reconstruction" : "FSR"), rr_extra_written, ColorBeforeNote()));
+        renodx::utils::log::i(std::format("[Warhammer III] Ray Reconstruction's optional inputs written: {:03b} (depth of field, colour before, particle layer).{}",
+                                          rr_extra_written, ColorBeforeNote()));
+      }
+    }
+    // FSR's masks from both copies of this frame's composite. The exposure is the last tone mapper's, none before the first: then
+    // from the particles' cover alone.
+    const bool fsr_masks = !after && FsrMasks() && state.rr_particles_frame == state.frame && state.rr_before_particles_frame == state.frame;
+    if (fsr_masks) {
+      using namespace twattila::dlaa_bridge;
+      const std::array<ID3D11ShaderResourceView*, 3> mask_sources = {
+          state.objects.rr_particles.srv.Get(), state.objects.rr_before_particles.srv.Get(),
+          (state.exposure_frame != UINT64_MAX ? state.objects.exposure_srv.Get() : nullptr)};
+      const std::array<ID3D11UnorderedAccessView*, FSR_MASKS> masks = {bridge.fsr_masks[FSR_MASK_COMPOSITION].uav.Get(),
+                                                                       bridge.fsr_masks[FSR_MASK_REACTIVE].uav.Get()};
+      context1->CSSetShader(state.objects.fsr_masks.Get(), nullptr, 0);
+      context1->CSSetShaderResources(0, static_cast<UINT>(mask_sources.size()), mask_sources.data());
+      context1->CSSetUnorderedAccessViews(0, static_cast<UINT>(masks.size()), masks.data(), nullptr);
+      context1->CSSetConstantBuffers(0, 1, state.objects.shader_settings.GetAddressOf());
+      context1->Dispatch((render_width + 7) / 8, (render_height + 7) / 8, 1);
+      context1->ClearState();
+      if (!std::exchange(state.fsr_masks_logged, true)) {
+        renodx::utils::log::i("[Warhammer III] First run: FSR's masks for smoke, fire and the other particles.");
       }
     }
     if (!after) {
       // Last frame's exposure of the scene [NV: RTX Remix, rtx_context.cpp:790-830, 1 before the first].
       if (scene_exposure) context1->CopyResource(bridge.dlss_exposure_texture.texture.Get(), state.objects.exposure.Get());
-      evaluated = EvaluateInputs(context1.Get(), render_width, render_height, jitter, reset || new_encoding, reconstruct, c, rr_extra_written, scene_exposure);
+      evaluated = EvaluateInputs(context1.Get(), render_width, render_height, jitter, reset || new_encoding, reconstruct, c, rr_extra_written, scene_exposure, fsr_masks);
     }
     auto& whole = state.objects.whole;
     if (evaluated && scaled && whole.history) {
@@ -1222,8 +1248,8 @@ inline ComPtr<ID3D11ShaderResourceView> WholeFlags(ID3D11ShaderResourceView* fla
   return whole.flags_srv;
 }
 
-// The frame's first tone mapper drew (its on_drawn, its inputs still bound): what it multiplied the scene by, for the upscaler's next
-// frame, and the end of the whole picture's frame of 100%.
+// The frame's first tone mapper drew (its on_drawn, its inputs still bound): what it multiplied the scene by, for the upscaler's (or
+// FSR's masks') next frame, and the end of the whole picture's frame of 100%.
 inline void OnTonemapEnd(reshade::api::command_list* cmd_list) {
   using internal::state;
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
@@ -1232,7 +1258,7 @@ inline void OnTonemapEnd(reshade::api::command_list* cmd_list) {
   const std::unique_lock lock(state.mutex);
   const bool first = state.exposure_frame != state.frame;
   internal::whole_picture.store(false, std::memory_order_relaxed);
-  if (!first || state.evaluated_frame != state.frame || !twattila::dlaa_bridge::bridge.options.exposure_texture) return;
+  if (!first || state.evaluated_frame != state.frame || !(twattila::dlaa_bridge::bridge.options.exposure_texture || internal::FsrMasks())) return;
   state.exposure_frame = state.frame;
   ComPtr<ID3D11DeviceContext1> context1;
   if (FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return;
@@ -1327,15 +1353,16 @@ namespace internal {
 // The particles' composite (43606BB8, trace bm_siege lines 1305-1315; two targets, t0-t4 its layers): the colour as it was before
 // for Colour Before Particles; for the particle layer the same draw into a texture of the addon's without blending (o0: the light,
 // and in alpha the transmittance), which leaves the colour without particles for the depth of field and the upscaler. The layer only
-// while the last evaluation was Ray Reconstruction's: nothing else would put them back. The colour before also for FSR's reactive
-// mask (FSR Reactive Particles).
+// while the last evaluation was Ray Reconstruction's: nothing else would put them back. For FSR's masks both, the particles staying in
+// the picture.
 constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if (rr_particle_layer_row == 0.f && rr_color_before_row == 0.f && fsr_reactive_row == 0.f) return {};
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
   const std::unique_lock lock(state.mutex);
+  const bool fsr_masks = FsrMasks();
+  if (rr_particle_layer_row == 0.f && rr_color_before_row == 0.f && !fsr_masks) return {};
   std::array<ComPtr<ID3D11RenderTargetView>, 2> targets;
   ComPtr<ID3D11DepthStencilView> depth;
   std::array<ID3D11RenderTargetView*, 2> bound = {};
@@ -1351,18 +1378,20 @@ constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> r
   using namespace twattila::dlaa_bridge;
   if (!state.rr_composite_logged) {
     state.rr_composite_logged = true;
-    renodx::utils::log::i("[Warhammer III] First run: the particles' composite, for Ray Reconstruction's optional inputs or FSR's reactive mask.");
+    renodx::utils::log::i("[Warhammer III] First run: the particles' composite, for Ray Reconstruction's optional inputs or FSR's masks.");
   }
   // After the tone mapper the particles stay in the game's picture (its bloom, depth of field and tone mapper take them as ever) and the upscaler's
   // inputs are made after the tone mapper (rr_extra_scaled) from two copies: the colour before this draw, and this draw once more
   // without blending into a texture of the addon's (o0: the light, in alpha the transmittance). Then the game's own draw.
-  if (AfterToneMap()) {
+  // The same two for FSR's masks, at either size.
+  if (fsr_masks || AfterToneMap()) {
     if constexpr (requires { command.arguments.vertex_count; }) {
-      if ((bridge.rr_extra & ((1u << RR_EXTRA_PARTICLE_LAYER) | (1u << RR_EXTRA_COLOR_BEFORE))) == 0u || !bridge.reconstructing
-          || !MakeRrColorCopy(desc, false, &state.objects.rr_before_particles) || !MakeRrColorCopy(desc, true, &state.objects.rr_particles)) {
+      const bool reconstruction = bridge.reconstructing && (bridge.rr_extra & ((1u << RR_EXTRA_PARTICLE_LAYER) | (1u << RR_EXTRA_COLOR_BEFORE))) != 0u;
+      if (!(fsr_masks || reconstruction) || !MakeRrColorCopy(desc, false, &state.objects.rr_before_particles) || !MakeRrColorCopy(desc, true, &state.objects.rr_particles)) {
         return {};
       }
-      const D3D11_BOX rendered = {.left = 0, .top = 0, .front = 0, .right = state.learned_size[0], .bottom = state.learned_size[1], .back = 1};
+      const bool scaled = state.scale_proof == ScaleProof::GOOD;
+      const D3D11_BOX rendered = {.right = (scaled ? state.learned_size[0] : desc.Width), .bottom = (scaled ? state.learned_size[1] : desc.Height), .back = 1};
       native->CopySubresourceRegion(state.objects.rr_before_particles.texture.Get(), 0, 0, 0, 0, color.Get(), 0, &rendered);
       ComPtr<ID3D11BlendState> blend;
       std::array<float, 4> blend_factor = {};

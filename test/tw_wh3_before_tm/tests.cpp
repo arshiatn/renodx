@@ -671,6 +671,7 @@ static void Pick(Upscaler upscaler, float row = 0.f) {
   bridge.fg_backend = settings_now.frame_backend;
   const bool before = row == 0.f || bridge.upscaler != twattila::dlaa_bridge::UPSCALER_DLSS;
   bridge.options.exposure_texture = before && (upscaler == Upscaler::K || upscaler == Upscaler::XESS);
+  bridge.options.fsr_masks = upscaler == Upscaler::FSR;  // the stand-in takes none (fsr_inputs 0): tw_linear_dlss L8 has them
 }
 
 static void Present() {

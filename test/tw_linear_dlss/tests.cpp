@@ -22,8 +22,15 @@
 //    (Until 12-22: 0.2 % of the picture + 0.00002, finer than half floats hold: the 100 % shader, not touched here, missed it too.)
 // L6 Warhammer III takes the game's upscale over only while the helper answers.
 // L7 Warhammer III learns the share anew when the display changes and the render size does not.
+// L8 FSR's masks in Warhammer III, at 100 and 50 %, over a scene of 0.1: no particle, smoke (T 0.4, no light), fire (T 0.9, light 0.5).
+//    AMD's recipe by hand at the tone mapper's scale of 2: composition 0, 0.6, 0.8 and reactive 0, 0.3, 0.4; in the first frame, with no
+//    scale known, the cover alone: 0.1 and 0.05 for the fire. Each pixel of the render size within one step of 255, nothing written
+//    beside it, whatever the depth of field makes of the colour before the upscaler. Said to be written in just those frames: not
+//    without a composite, nor for a version that takes no mask (both copies given back), nor with DLSS. The composite's state is as
+//    before our hook. Three planted shaders miss: without the 0.8, without the tone mapper's scale, both masks swapped.
 
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <array>
@@ -33,7 +40,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <random>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -107,9 +119,10 @@ static uint16_t ToHalf(float value) {
 
 using Texel = std::array<uint16_t, 4>;
 
-// The top-left `width` x `height` of an R16G16B16A16_FLOAT texture.
-static std::vector<Texel> ReadBack(ID3D11Texture2D* texture, UINT width, UINT height) {
-  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+// The top-left `width` x `height` of a texture, by default an R16G16B16A16_FLOAT one.
+template <typename Value = Texel, DXGI_FORMAT FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT>
+static std::vector<Value> ReadBack(ID3D11Texture2D* texture, UINT width, UINT height) {
+  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = FORMAT,
                                      .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
   ComPtr<ID3D11Texture2D> staging;
   REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())));
@@ -117,9 +130,9 @@ static std::vector<Texel> ReadBack(ID3D11Texture2D* texture, UINT width, UINT he
   context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture, 0, &box);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   REQUIRE(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-  std::vector<Texel> texels(static_cast<size_t>(width) * height);
+  std::vector<Value> texels(static_cast<size_t>(width) * height);
   for (UINT row = 0; row < height; ++row) {
-    std::memcpy(&texels[static_cast<size_t>(row) * width], static_cast<const std::byte*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch), width * sizeof(Texel));
+    std::memcpy(&texels[static_cast<size_t>(row) * width], static_cast<const std::byte*>(mapped.pData) + (static_cast<size_t>(row) * mapped.RowPitch), width * sizeof(Value));
   }
   context->Unmap(staging.Get(), 0);
   return texels;
@@ -323,6 +336,7 @@ static ID3D11Texture2D* Hook(const Feed& feed, bool row, bool half) {
   bridge.guides = feed.reconstruct;
   // Before the tone mapper K takes the game's own exposure, here K and NVIDIA's choice at 100 %.
   bridge.options.exposure_texture = !half && !feed.reconstruct && (feed.preset == 11 || feed.preset == 0);
+  bridge.options.fsr_masks = false;
   const auto bit = [](twattila::dlaa_bridge::RrExtraInput input) { return 1u << input; };
   bridge.rr_extra = feed.reconstruct ? ((dlss::rr_particle_layer_row != 0.f ? bit(twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER) : 0u)
                                         | (dlss::rr_color_before_row != 0.f && dlss::rr_particle_layer_row == 0.f ? bit(twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u)
@@ -493,6 +507,208 @@ static void Waiting() {
   state.below_100 = false;
   state.uploaded_sizes.clear();
 }
+
+// L8.
+static ComPtr<ID3DBlob> Compile(std::string_view source, const char* target) {
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
+    std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler");
+    REQUIRE(false);
+  }
+  return code;
+}
+
+static void Masks() {
+  using enum twattila::dlaa_bridge::FsrMask;
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  auto& state = dlss::internal::state;
+  Scene& scene = TheScene();
+  // The game's composite in short: its light and its T by thirds of the width, blended as light + T x the scene; the interface's target.
+  const auto vertex_code = Compile("float4 main(uint id : SV_VertexID) : SV_Position { return float4(id == 2 ? 3 : -1, id == 1 ? 3 : -1, 0, 1); }", "vs_5_0");
+  const auto pixel_code = Compile(
+      "cbuffer c : register(b0) { float g_width; }\n"
+      "void main(float4 p : SV_Position, out float4 o0 : SV_Target0, out float4 o1 : SV_Target1) {\n"
+      "  const uint third = uint(p.x * 3.f / g_width);\n"
+      "  o0 = third == 0 ? float4(0, 0, 0, 1) : (third == 1 ? float4(0, 0, 0, .4f) : float4(.5f, .5f, .5f, .9f));\n"
+      "  o1 = 0;\n"
+      "}",
+      "ps_5_0");
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex_shader.GetAddressOf())));
+  REQUIRE(SUCCEEDED(device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, pixel_shader.GetAddressOf())));
+  D3D11_BLEND_DESC blend_desc = {};
+  blend_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_SRC_ALPHA, .BlendOp = D3D11_BLEND_OP_ADD,
+                                .SrcBlendAlpha = D3D11_BLEND_ZERO, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+                                .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+  ComPtr<ID3D11BlendState> blend;
+  REQUIRE(SUCCEEDED(device->CreateBlendState(&blend_desc, blend.GetAddressOf())));
+  const auto constants = [](const std::array<float, 4>& values) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(values), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values.data()};
+    ComPtr<ID3D11Buffer> buffer;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&desc, &data, buffer.GetAddressOf())));
+    return buffer;
+  };
+  const Made interface_target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET);
+  const Made flags = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, SRV_UAV);
+  const Made resolved_depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, SRV_UAV);
+  // Its brightness (squared: the scale of 2), no automatic exposure.
+  const auto tone_mapping = constants({std::sqrt(2.f), 0.f, 0.f, 0.f});
+  const auto camera = constants({});
+  constexpr uint32_t TAKES = twattila::dlaa_bridge::FSR_INPUT_REACTIVE | twattila::dlaa_bridge::FSR_INPUT_COMPOSITION;
+  bridge.fsr_masks = {Bridged(DXGI_FORMAT_R8_UNORM), Bridged(DXGI_FORMAT_R8_UNORM)};
+
+  // One frame: the composite (with our hook), the depth of field, the TAA's place, the tone mapper's end.
+  const auto play = [&](twattila::anti_aliasing::Method method, bool half, bool composite) {
+    const UINT width = half ? WIDTH / 2 : WIDTH;
+    const UINT height = half ? HEIGHT / 2 : HEIGHT;
+    state.settings = {};
+    state.settings.method = method;
+    state.settings.before_tone_map = true;
+    state.settings.dlaa_preset = 12;
+    ++state.frame;
+    state.camera_seen = true;
+    state.below_100 = half;
+    if (half) {
+      state.uploaded_sizes[reinterpret_cast<uint64_t>(camera.Get())] = {.screen = {static_cast<float>(WIDTH), static_cast<float>(HEIGHT)},
+                                                                         .viewport = {static_cast<float>(width), static_cast<float>(height)}};
+    } else {
+      state.scale_proof = dlss::internal::ScaleProof::NONE;
+    }
+    bridge.upscaler = twattila::anti_aliasing::UpscalerOf(method);
+    bridge.fg_backend = state.settings.frame_backend;
+    bridge.guides = false;
+    bridge.rr_extra = 0;
+    bridge.options.exposure_texture = false;
+    bridge.options.fsr_masks = method == twattila::anti_aliasing::Method::FSR;
+    for (const auto& mask : bridge.fsr_masks) Fill(mask.uav, .5f);
+    Fill(bridge.output.uav, .5f);
+    Fill(scene.colour.uav, .1f);
+    if (composite) {
+      const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width), .Height = static_cast<float>(height), .MaxDepth = 1.f};
+      const auto thirds = constants({viewport.Width, 0.f, 0.f, 0.f});
+      const std::array<ID3D11RenderTargetView*, 2> targets = {scene.colour.rtv.Get(), interface_target.rtv.Get()};
+      constexpr std::array<float, 4> FACTOR = {.25f, .5f, .75f, 1.f};
+      context->RSSetViewports(1, &viewport);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+      context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+      context->PSSetConstantBuffers(0, 1, thirds.GetAddressOf());
+      context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
+      context->OMSetBlendState(blend.Get(), FACTOR.data(), 0x7FFFFFFFu);
+      namespace actions = renodx::utils::command_action;
+      actions::CommandContext<actions::DrawArguments> draw = {.cmd_list = &mock_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .matched_shader_hash = 0x43606BB8u};
+      const auto followed = dlss::internal::OnParticleComposite(draw);
+      std::array<ComPtr<ID3D11RenderTargetView>, 2> bound;
+      ComPtr<ID3D11BlendState> bound_blend;
+      std::array<float, 4> bound_factor = {};
+      UINT bound_mask = 0;
+      std::array<ID3D11RenderTargetView*, 2> views = {};
+      context->OMGetRenderTargets(static_cast<UINT>(views.size()), views.data(), nullptr);
+      bound[0].Attach(views[0]);
+      bound[1].Attach(views[1]);
+      context->OMGetBlendState(bound_blend.GetAddressOf(), bound_factor.data(), &bound_mask);
+      CHECK("L8", followed.post_callback == nullptr && bound[0] == scene.colour.rtv && bound[1] == interface_target.rtv);
+      CHECK("L8", bound_blend == blend && bound_factor == FACTOR && bound_mask == 0x7FFFFFFFu);
+      context->DrawInstanced(3, 1, 0, 0);
+      context->ClearState();
+      CHECK("L8", std::abs(FromHalf(ReadBack(scene.colour.texture.Get(), width, 1)[width - 1][0]) - .59f) < .001f);  // the game's own draw stands
+    }
+    Fill(scene.colour.uav, .9f);  // what no mask may be made of
+    const std::array<ID3D11ShaderResourceView*, 5> sources = {scene.depth.srv.Get(), nullptr, scene.velocity.srv.Get(), nullptr, scene.colour.srv.Get()};
+    const std::array<ID3D11UnorderedAccessView*, 3> outputs = {flags.uav.Get(), scene.target.uav.Get(), resolved_depth.uav.Get()};
+    context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
+    context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+    context->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
+    dlss::internal::Resolve(context.Get());
+    context->ClearState();
+    CHECK("setup", state.evaluated_frame == state.frame && (state.whole_picture_frame == state.frame) == half);
+    context->PSSetConstantBuffers(3, 1, tone_mapping.GetAddressOf());
+    dlss::OnTonemapEnd(&mock_list);
+    context->ClearState();
+    return shared.fsr_masks_written != 0;
+  };
+  // Values further off than one step of 255 from the three thirds' `want` (composition, then reactive), and any written beside the render size.
+  const auto wrong = [&](bool half, const std::array<std::array<float, 3>, FSR_MASKS>& want) {
+    const UINT width = half ? WIDTH / 2 : WIDTH;
+    const UINT height = half ? HEIGHT / 2 : HEIGHT;
+    size_t count = 0;
+    for (const auto mask : {FSR_MASK_COMPOSITION, FSR_MASK_REACTIVE}) {
+      const auto values = ReadBack<uint8_t, DXGI_FORMAT_R8_UNORM>(bridge.fsr_masks[mask].texture.Get(), WIDTH, HEIGHT);
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const float expected = (x < width && y < height) ? want[mask][static_cast<UINT>((static_cast<float>(x) + .5f) * 3.f / static_cast<float>(width))] : .5f;
+          if (std::abs(static_cast<float>(values[(static_cast<size_t>(y) * WIDTH) + x]) - (expected * 255.f)) > 1.01f) ++count;
+        }
+      }
+    }
+    return count;
+  };
+  constexpr std::array<std::array<float, 3>, FSR_MASKS> COVER = {{{0.f, .6f, .1f}, {0.f, .3f, .05f}}};
+  constexpr std::array<std::array<float, 3>, FSR_MASKS> WANT = {{{0.f, .6f, .8f}, {0.f, .3f, .4f}}};
+  using twattila::anti_aliasing::Method;
+  for (const bool half : {false, true}) {
+    const char* const scale = half ? "50 %" : "100 %";
+    state.scale_proof = dlss::internal::ScaleProof::NONE;
+    state.learned_size = {};
+    state.exposure_frame = UINT64_MAX;
+    state.objects.rr_particles = {};
+    state.objects.rr_before_particles = {};
+    shared.fsr_inputs = TAKES;
+    const bool first = play(Method::FSR, half, true);
+    const size_t first_wrong = wrong(half, COVER);
+    const bool second = play(Method::FSR, half, true);
+    const size_t second_wrong = wrong(half, WANT);
+    std::printf("L8 %s: the first frame's masks written %d, %zu values off; the second's %d, %zu off (want 1 0 1 0)\n", scale, first ? 1 : 0, first_wrong, second ? 1 : 0, second_wrong);
+    CHECK("L8", first && first_wrong == 0);
+    CHECK("L8", second && second_wrong == 0);
+    const bool without = play(Method::FSR, half, false);
+    const bool kept = state.objects.rr_particles.texture && state.objects.rr_before_particles.texture;
+    shared.fsr_inputs = 0;
+    const bool refused = play(Method::FSR, half, true);
+    const bool given_back = !state.objects.rr_particles.texture && !state.objects.rr_before_particles.texture;
+    shared.fsr_inputs = TAKES;
+    const bool dlss_frame = play(Method::DLAA, half, true);
+    std::printf("L8 %s: written without a composite %d, for a version that takes none %d, with DLSS %d (want 0 0 0); the copies kept %d, given back %d (want 1 1)\n", scale,
+                without ? 1 : 0, refused ? 1 : 0, dlss_frame ? 1 : 0, kept ? 1 : 0, given_back ? 1 : 0);
+    CHECK("L8", !without && !refused && !dlss_frame && kept && given_back);
+  }
+
+  std::ifstream file(std::filesystem::path(__FILE__).parent_path() / "../../src/games/twwarhammer3/fsr_masks.cs_5_0.hlsl", std::ios::binary);
+  std::string source((std::istreambuf_iterator<char>(file)), {});
+  std::erase(source, '\r');
+  struct Planted {
+    const char* name;
+    std::string_view from;
+    std::string_view to;
+  };
+  constexpr std::array<Planted, 4> PLANTED = {{
+      {"nothing", "", ""},
+      {"without the 0.8", "0.8f * saturate", "1.f * saturate"},
+      {"without the tone mapper's scale", "exposure = t_exposure[uint2(0, 0)]", "exposure = 1.f"},
+      {"both masks swapped", "register(u0);\nRWTexture2D<float> u_reactive : register(u1)", "register(u1);\nRWTexture2D<float> u_reactive : register(u0)"},
+  }};
+  play(Method::FSR, false, true);  // the scale is known again
+  const auto ours = state.objects.fsr_masks;
+  for (const auto& [name, from, to] : PLANTED) {
+    std::string changed = source;
+    const size_t place = changed.find(from);
+    REQUIRE(place != std::string::npos);
+    changed.replace(place, from.size(), to);
+    const auto code = Compile(changed, "cs_5_0");
+    REQUIRE(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, state.objects.fsr_masks.ReleaseAndGetAddressOf())));
+    play(Method::FSR, false, true);
+    const size_t off = wrong(false, WANT);
+    std::printf("L8 planted shader, %s: %zu values off (want %s)\n", name, off, from.empty() ? "0" : "many");
+    CHECK("L8", from.empty() ? off == 0 : off > size_t{WIDTH} * HEIGHT / 4);
+  }
+  state.objects.fsr_masks = ours;
+  bridge.options.fsr_masks = false;
+  bridge.fsr_masks = {};
+  shared.fsr_inputs = 0;
+}
 #endif
 
 int main() {
@@ -573,6 +789,7 @@ int main() {
 #if defined(GAME_WH3)
   Particles();
   Waiting();
+  Masks();
 #endif
 
   stop = true;

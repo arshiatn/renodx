@@ -3,13 +3,12 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The upscaler's optional inputs (taa_dlss.hpp), in the colour input's space (dlss_inputs: the light as it is, or its square root
-// with g_square_root; FSR's reactive mask reads only the colour before). Unbound textures read 0 and unbound outputs take
+// Ray Reconstruction's optional inputs (taa_dlss.hpp), in the colour input's space (dlss_inputs: the light as it is, or its square root
+// with g_square_root). Unbound textures read 0 and unbound outputs take
 // nothing, so each row costs its own memory only.
 // Particle layer: 43606BB8 drew into t_particles without blending, so rgb is the particles' light and a their transmittance T; the
 // colour has no particles then. NVIDIA blends rgb + (1 - a) x colour: on the light that is the game's own light + T x colour; on the
-// square roots rgb is what makes it equal that. Never below 0: sqrt(T) >= T. The layer and the depth of field's guide are Ray
-// Reconstruction's only.
+// square roots rgb is what makes it equal that. Never below 0: sqrt(T) >= T.
 Texture2D<float4> t_color : register(t0);
 Texture2D<float4> t_particles : register(t1);
 Texture2D<float4> t_before_particles : register(t2);
