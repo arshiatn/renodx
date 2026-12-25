@@ -1380,6 +1380,7 @@ inline void Release(bool tell_helper = false) {
   bridge.ray_tracing = false;
   bridge.reflections = false;
   bridge.hit_distance_written = false;
+  bridge.unified_frame = UINT32_MAX;
   bridge.hit_distance_fill = false;
   bridge.hit_distance_filled = false;
   if (bridge.opening.active) {
@@ -1573,6 +1574,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.fg_haze = {};
     bridge.hit_distance_written = false;
     bridge.hit_distance_filled = false;
+    bridge.unified_frame = UINT32_MAX;
     bridge.fg_frame.Reset();
     bridge.fg_hudless.Reset();
     bridge.fg_frame_rtv.Reset();
@@ -2378,7 +2380,9 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_sharc_scene_scale = request.sharc_scene_scale;
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
     shared->rt_restir_flags = request.restir_flags;
-    shared->rt_reflection_flags = request.reflection_flags;
+    // The guide's unit stays as the frame's trace or the last reflections said it: AMD's denoiser reads it at this request too (the
+    // helper's RrgRequestOf).
+    shared->rt_reflection_flags = request.reflection_flags | (shared->rt_reflection_flags & RT_REFLECTION_LOBE_GUIDE);
     shared->rt_environment_size = request.environment_size;
     shared->rt_environment_count = request.environment_count;
   });

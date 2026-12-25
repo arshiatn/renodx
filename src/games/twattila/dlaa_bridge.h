@@ -874,7 +874,7 @@ struct Shared {
   uint32_t rt_flags = 0;  // RT_SUN_SHADOWS, RT_AMBIENT_OCCLUSION, RT_AMBIENT_QUARTER
   float rt_ambient_range = 0.f;  // metres
   uint32_t rt_ambient_rays = 0;
-  uint32_t rt_frame = 0;
+  uint32_t rt_frame = 0;  // an evaluation's: the frame whose shared paths' shine the picture shows (RT_REFLECTION_UNIFIED; UINT32_MAX: none)
   uint32_t rt_width = 0;
   uint32_t rt_height = 0;
   uint32_t rt_capture_count = 0;

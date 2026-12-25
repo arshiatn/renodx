@@ -825,7 +825,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const bool denoiser_changed = std::exchange(ao_denoiser_reset, false);
     const bool restir_pt_changed = std::exchange(restir_pt_reset, false);
     if (restir_pt_changed && (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0) {
-      LogWithTime(std::format("[TW DLAA helper] The upscale's history starts again at frame {}: ReSTIR PT runs with {:X} (0: not).", shared->rt_frame, restir_pt).c_str());
+      LogWithTime(std::format("[TW DLAA helper] The upscale's history starts again{}: ReSTIR PT runs with {:X} (0: not).",
+                              (shared->rt_frame != UINT32_MAX ? std::format(" at frame {}", shared->rt_frame) : std::string()), restir_pt).c_str());
     }
     return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };

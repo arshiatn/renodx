@@ -1668,6 +1668,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   std::atomic<uint32_t> evaluations = 0;
   std::atomic<uint32_t> hit_distances = 0;
   std::atomic<uint32_t> evaluated_frame = 0;         // rt_frame of the last request to the upscaler
+  std::atomic<uint32_t> bounce_flags = 0;            // rt_reflection_flags of the last bounce request
   std::atomic<bool> refuse_reflections = false;
   std::thread helper([&] {
     while (!stop.load()) {
@@ -1676,6 +1677,9 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
       hit_distances += shared.rr_hit_distance_written;
       if (shared.rt_request == 0 && shared.fg_request == 0) {
         evaluated_frame = shared.rt_frame;
+      }
+      if (shared.rt_request == 2) {
+        bounce_flags = shared.rt_reflection_flags;
       }
       shared.evaluated = (shared.rt_request == 3 && refuse_reflections) ? 0 : 1;
       shared.done_value = shared.value;
@@ -2601,6 +2605,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     const auto run = [&](const Sent& sent) {
       frame({.settings = settings, .before_pass = [&] {
                bridge.ray_tracing = true;  // for the two requests alone: else Prepare makes the bridge again
+               shared.rt_reflection_flags = bridge_ns::RT_REFLECTION_LOBE_GUIDE | bridge_ns::RT_REFLECTION_WHOLE;  // as the last reflections left it
                const bool traced = bridge_ns::TraceBounce(context.Get(), {.frame = FRAME, .width = W, .height = H, .bounce_width = W, .bounce_height = H, .guides = true, .reflection_flags = sent.bounce});
                bridge_ns::BeforeSharedWrites(context.Get());
                context->ClearUnorderedAccessViewFloat(bridge.rr_hit_distance.uav.Get(), SEVEN.data());
@@ -2626,6 +2631,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     };
     uint32_t told = run({});
     Bar(land > 100000 && gone == 0 && told == FRAME, false, std::format("B25 the shared paths' lengths through RewriteGuides: {} of {} land pixels lost theirs; the upscaler is told frame {}", gone, land, told));
+    const uint32_t shine_flags = bounce_flags;
     told = run({.unasked = true});
     Bar(gone * 10 < land * 9, true, std::format("M27 the fill without the paths' condition (B25): {} of {} land pixels lost theirs", gone, land));
     told = run({.refused = true});
@@ -2634,6 +2640,8 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     Bar(gone == 0 && told == UINT32_MAX, false, std::format("B25 reflections that are not whole: the upscaler is told {:X}", told));
     told = run({.bounce = 0});
     Bar(gone == land && told == UINT32_MAX, false, std::format("B25 a bounce without the shine: {} of {} land pixels have the guides' own; the upscaler is told {:X}", gone, land, told));
+    Bar(shine_flags == (bridge_ns::RT_REFLECTION_UNIFIED | bridge_ns::RT_REFLECTION_LOBE_GUIDE) && bounce_flags == bridge_ns::RT_REFLECTION_LOBE_GUIDE, false,
+        std::format("B25 the bounce request keeps the guide's unit, for AMD's denoiser, and no other flag of the reflections: {:X} with the shine, {:X} without", shine_flags, bounce_flags.load()));
     bridge.rt_bounce = {};
     bridge.deferred = 0;
   }
