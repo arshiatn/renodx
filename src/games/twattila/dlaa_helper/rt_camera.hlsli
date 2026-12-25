@@ -106,6 +106,8 @@ static const uint LIGHTS_SHINE_IN_PATHS = 1u << 24;
 // A reflections request's (every build): the roughness guide holds the traced lobe's linear roughness (dlaa_bridge.h
 // RT_REFLECTION_LOBE_GUIDE; GuideRoughness below).
 static const uint LIGHTS_LOBE_GUIDE = 16384u;
+// A reflections request's (every build): its occlusion's rays go round the normal (dlaa_bridge.h RT_REFLECTION_OCCLUSION_NORMAL).
+static const uint LIGHTS_OCCLUSION_NORMAL = 1u << 25;
 #if defined(TORCHES_IN_BOUNCE)
 // lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
 // a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and

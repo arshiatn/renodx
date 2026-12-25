@@ -5511,6 +5511,7 @@ bool AttachAddon() {
   }
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
+  host.occlusion_round_normal = true;
   if constexpr (ATTILA64) {
     host.game_input_layout = twattila::object_motion::RestoreInputLayout;
   }

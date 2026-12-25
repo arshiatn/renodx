@@ -5525,6 +5525,14 @@ class RtScene12 {
       *report = std::format("RENODX_TW_PLAY_BOUNCE_RANGE is not 1 to 1000 metres: {}", *bounce_range);
       return false;
     }
+    // RENODX_TW_PLAY_REFLECTION_RANGE=<1 to 200 metres> (tests): every reflections request's occlusion reach, its rays round the
+    // normal, as Attila's add-on sends both (RT_REFLECTION_OCCLUSION_NORMAL). Unset: as recorded.
+    std::optional<uint32_t> occlusion_range;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_REFLECTION_RANGE", &occlusion_range, report)) return false;
+    if (occlusion_range.has_value() && (*occlusion_range < 1 || *occlusion_range > 200)) {
+      *report = std::format("RENODX_TW_PLAY_REFLECTION_RANGE is not 1 to 200 metres: {}", *occlusion_range);
+      return false;
+    }
     // RENODX_TW_PLAY_LIFT=<version> (tests: the unified mode's words on older recordings): every request read as that bridge
     // version's where its own is older, the fields past its block at their defaults. Unset: as recorded.
     std::optional<uint32_t> lift;
@@ -5793,6 +5801,14 @@ class RtScene12 {
             if (loop == 0) {
               flags += std::format("; {}: bounce range {} m -> {} m, its sky's {} m -> {} m", playback_.requests[index].path.filename().string(),
                                    recorded_range, *bounce_range, recorded_sky_range, *bounce_range);
+            }
+          }
+          if (occlusion_range.has_value() && playback_.requests[index].header.request == 3) {
+            const float recorded_range = std::exchange(block->rt_reflection_range, static_cast<float>(*occlusion_range));
+            block->rt_reflection_flags |= dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL;
+            block->version = std::max(block->version, 33u);  // the word's first version
+            if (loop == 0) {
+              flags += std::format("; {}: reflections' occlusion {} m -> {} m round the normal", playback_.requests[index].path.filename().string(), recorded_range, *occlusion_range);
             }
           }
           if (path_bounces.has_value()) {
@@ -8679,7 +8695,8 @@ class RtScene12 {
             // (RT_PATH_TAIL_SKY, the paths' or the reflections' request): LIGHTS_TAIL_SKY. Short Ray Light Fix
             // (RT_PATH_SHORT_RANGE): LIGHTS_SHORT_RANGE. Ray Reconstruction (RT_PATH_RECONSTRUCTED, with or without ReSTIR GI):
             // LIGHTS_RECONSTRUCTED (the Own Sky Rays' white form, R-1819 C4). A reflections request's roughness guide in its
-            // lobe's linear roughness (RT_REFLECTION_LOBE_GUIDE, R-2033): LIGHTS_LOBE_GUIDE.
+            // lobe's linear roughness (RT_REFLECTION_LOBE_GUIDE, R-2033): LIGHTS_LOBE_GUIDE; its occlusion's rays round the normal
+            // (RT_REFLECTION_OCCLUSION_NORMAL): LIGHTS_OCCLUSION_NORMAL.
             .lights_in_bounce = carried_mode | ((ratio_written && ratio_parity_ != 0) ? 16u : 0u)
                                 | ((ratio_written && history_valid_ && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame && ratio_size_ == reuse_size) ? 32u : 0u)
                                 | (ratio_follows ? 64u : 0u)
@@ -8693,6 +8710,9 @@ class RtScene12 {
                                 | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? LIGHTS_RECONSTRUCTED : 0u)
                                 | ((reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_LOBE_GUIDE) != 0)
                                        ? LIGHTS_LOBE_GUIDE
+                                       : 0u)
+                                | ((reflections && (reflection_flags & dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL) != 0)
+                                       ? LIGHTS_OCCLUSION_NORMAL
                                        : 0u),
             // Balanced ReSTIR Light's kept light (RTXDI GI's stored radiance): the test bit the player's paths read
             // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
@@ -10497,6 +10517,8 @@ class RtScene12 {
         // 9 times the player's on the rough surfaces that get it. C lengthens the distance so that REBLUR follows what a sharp
         // reflection shows (NRD's author, issues 94 and 100). NVIDIA's programs have no such signal in the picture: their rays go at
         // every roughness. B = 0 is outside NRDSettings.h's "(> 0)": nothing divides by it (NRD.hlsli:574-579).]
+        // Runs for no add-on yet (none sends the environment's cube). Before one does: Attila asks 50 m now, meant for its rays round the
+        // normal, and these rays still follow the reflection, so NVIDIA's own three numbers go in here first (3 m, .1, 20).
         const bool restart = frame == denoisers_reset_frame_ || form_reset;
         nrd::ReblurSettings reblur =
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
@@ -11821,6 +11843,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_SHORT_RANGE = 4096;  // rt_camera.hlsli: a paths request's RT_PATH_SHORT_RANGE
   static constexpr uint32_t LIGHTS_RECONSTRUCTED = 8192;  // rt_camera.hlsli: a paths request's RT_PATH_RECONSTRUCTED
   static constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_LOBE_GUIDE
+  static constexpr uint32_t LIGHTS_OCCLUSION_NORMAL = 1u << 25;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_OCCLUSION_NORMAL
   static constexpr uint32_t LIGHTS_ALL = 32768;  // rt_camera.hlsli: a trace's whose first surfaces pick from the torches' whole list
   // rt_camera.hlsli, a paths request's whose hits pick the torches by NEE-AT (neeat_twins_): the torches looked at and the rays there
   // (NEEAT_PICKS).

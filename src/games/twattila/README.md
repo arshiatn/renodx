@@ -67,6 +67,10 @@
   its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). What is left comes from **Torch and
   Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
   wall or beam get darker. (Not run in game.)
+- Changed: **Path-Traced Reflection Occlusion** and **Ray-Traced Specular Occlusion** look round the surface up to 50 m, as NVIDIA's
+  RTXPT does, instead of 10 m along the reflection. Armour and walls seen from above keep much more of their shine (they lost
+  nearly all of it to the ground under them); ground near a wall loses a little. Where rays draw the reflection nothing is
+  darkened, as before. (Not run in game.)
 - Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
   shadows only. (Not run in game.)
 - Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, as many as Ray-Traced Smoke Shadow Quality has

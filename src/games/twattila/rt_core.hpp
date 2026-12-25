@@ -679,6 +679,9 @@ struct Host {
   // aa_rr_guides: the reflections request's RT_REFLECTION_LOBE_GUIDE, R-2033). False: the G-buffer's roughness.
   // [OURS: per host, as the guide's writer is (dlaa_bridge.h RT_REFLECTION_LOBE_GUIDE gives the reason).]
   bool lobe_roughness_guide = false;
+  // Whether the reflections' occlusion is NVIDIA's rays round the normal, 50 m far (RT_REFLECTION_OCCLUSION_NORMAL; Attila). False:
+  // along the reflection, 10 m, as this game has had it until its own port.
+  bool occlusion_round_normal = false;
   // Settings::ambient_half's G-buffer normal: the guides written at the trace point, from the G-buffer the trace's `depth`
   // belongs to, before the request (null: none; the helper then takes its depth normal, OURS-5: Warhammer III, Rome
   // Remastered, Divinity 2 / EE, Expeditions Rome, RUSE and Tales of Arise; Ryse and Shogun 2 have no Half).
@@ -7444,12 +7447,14 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u),
         .reflection_flags = (runtime.settings.reflection_graze ? dlaa_bridge::RT_REFLECTION_GRAZE : 0u)
                             | (internal::host.lobe_roughness_guide ? dlaa_bridge::RT_REFLECTION_LOBE_GUIDE : 0u)
+                            | (internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)
                             | (light_missing ? dlaa_bridge::RT_REFLECTION_LIGHT_MISSING : 0u),
         .samples = runtime.settings.reflection_samples,
         // 3 is ReSTIR PT's alone (rt_scene.hpp SettingsOf).
         .bounces = runtime.settings.path_tracing ? std::min(runtime.settings.path_bounces, 2u) : 0u,
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),
-        .reflection_range = 10.f * internal::RangeScale(),
+        // NVIDIA's reach with NVIDIA's ray [NV: RTXPT v1.9.0 SampleUI.h:365].
+        .reflection_range = (internal::host.occlusion_round_normal ? 50.f : 10.f) * internal::RangeScale(),
         .view_projection = runtime.traced_view_projection,
         .jitter = runtime.traced_jitter,
         .eye = runtime.eye,

@@ -97,6 +97,17 @@
 // 18. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 17's ground: each pixel's, from its own eye direction, bent
 //    as part 17 bends it, within 2/1024, its alpha kept, also where the material does not shine; those that need no bend as they came. CONTROL
 //    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out).
+// 19. The occlusion where no ray draws the reflection, for a host that asks for rays round the normal (LIGHTS_OCCLUSION_NORMAL;
+//    RTXPT v1.9.0 RTAOTrace.hlsl:63-93: one cosine-weighted ray round the normal, 50 m): upright armour 1.5 m, a wall 4 m and
+//    15 m over open ground, ground 15 m and 60 m before a wall 10 m high and at the foot of an endless one, each seen 35 degrees
+//    from above, against closed forms, the same at every roughness, in the player's kernel and in the exact picture's
+//    (rt_reference.cs_6_5.hlsl REF_REFLECT). A direction's two parts in the surface are even over a disk: ground h below an
+//    upright surface takes the segment beyond h / 50. CONTROL: a reach of 10 m misses every upright cell.
+//    Without the bit (the other games, older add-ons) the ray follows the reflection: every upright cell off that closed form, a
+//    mirror's 0 (its ray meets the ground).
+//    16 frames with the history and the filter (rt_reflect_filter.cs_6_5.hlsl): each pixel's kept share is the running mean of its
+//    own frames, over 12 at most, and what goes out is the 5 x 5 tent of the kept shares, at every roughness. CONTROL
+//    MUTANT_REFLECT_OCCLUSION_SHORT: the lobe's lengths (a mirror's: none).
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -3192,15 +3203,18 @@ int main(int argc, char** argv) {
     if (!one_lookup) ++failures;
   }
 
-  // 14. The mark and the starts, in the text.
+  // 14. The mark and the starts, in the text; and the host's side of the occlusion round the normal (part 19 sets the bit itself).
   {
     struct Pin {
       const char* file;
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 23> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+    constexpr std::array<Pin, 26> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
+                                           {"addon.cpp", "host.occlusion_round_normal = true;", 1},
+                                           {"rt_core.hpp", "(internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)", 1},
+                                           {"rt_core.hpp", "(internal::host.occlusion_round_normal ? 50.f : 10.f) * internal::RangeScale()", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"dlaa_helper\\rt_start_place.hlsli", "const float height = place.y + eye.y;", 1},
@@ -3392,6 +3406,307 @@ int main(int argc, char** argv) {
                   told ? "" : " CONTROL not told of the picture's move", own, places.size());
       if (!holds) ++failures;
     }
+  }
+
+  // 19. The occlusion where no ray draws the reflection.
+  {
+    constexpr uint32_t CELL = 64;
+    constexpr uint32_t SPAN = CELL * 6;  // a column a roughness
+    constexpr uint32_t FRAMES = 16;
+    constexpr double REACH = 50.0;
+    constexpr double SEEN_FROM = 10.0;  // the camera's distance
+    constexpr double WALL_HEIGHT = 10.0;
+    const std::array<float, 6> materials = {0.f, 0.25f, 0.5f, 0.75f, 0.85f, 1.f};
+    struct Place {
+      const char* name;
+      bool upright;
+      double height;  // over the ground (upright)
+      double wall;    // metres to a wall (ground); 0: none
+      bool endless;   // that wall
+    };
+    const std::array<Place, 6> occluded_places = {{{"armour, 1.5 m up", true, 1.5, 0.0, false},
+                                                   {"a wall, 4 m up", true, 4.0, 0.0, false},
+                                                   {"a wall, 15 m up", true, 15.0, 0.0, false},
+                                                   {"ground, a 10 m wall 15 m away", false, 0.0, 15.0, false},
+                                                   {"ground, a 10 m wall 60 m away", false, 0.0, 60.0, false},
+                                                   {"the foot of an endless wall", false, 0.0, 0.05, true}}};
+    // The open share: 1 - the disk's part whose directions meet the ground or the wall within `reach`.
+    const auto open_within = [&](const Place& place, double reach) {
+      if (place.upright) {
+        const double edge = std::min(place.height / reach, 1.0);
+        return 1.0 - ((std::acos(edge) - (edge * std::sqrt(1.0 - edge * edge))) / PI);
+      }
+      constexpr int STEPS = 200000;
+      const double near_edge = std::min(place.wall / reach, 1.0);
+      const double steep = place.endless ? 1.0e12 : (WALL_HEIGHT * WALL_HEIGHT / (place.wall * place.wall));
+      double blocked = 0.0;
+      for (int step = 0; step < STEPS; ++step) {
+        const double x = near_edge + (1.0 - near_edge) * (step + 0.5) / STEPS;
+        blocked += 2.0 * (std::sqrt(1.0 - x * x) - std::sqrt(std::max(0.0, 1.0 - x * x * (1.0 + steep))));
+      }
+      return 1.0 - (blocked * (1.0 - near_edge) / STEPS / PI);
+    };
+    constexpr uint32_t OCCLUSION_AND_GUIDES = 4u | 64u;  // PATH_SPECULAR_OCCLUSION, PATH_GUIDES
+    constexpr uint32_t WITH_HISTORY = 8u | 32u;          // PATH_HISTORY_VALID, PATH_SPECULAR_HISTORY
+    constexpr uint32_t ROUND_NORMAL = 1u << 25;          // LIGHTS_OCCLUSION_NORMAL
+    constexpr double KEPT_FRAMES = 12.0;                 // MAX_SPECULAR_FRAMES
+    Pass occlusion;
+    CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &occlusion));
+    std::array<Pass, 2> kept_occlusion;  // shipped, MUTANT_REFLECT_OCCLUSION_SHORT
+    std::array<Pass, 2> kept_filter;
+    for (size_t arm = 0; arm < 2; ++arm) {
+      std::vector<std::wstring> trace_defines = {L"REFLECT"};
+      std::vector<std::wstring> filter_defines;
+      if (arm == 1) {
+        trace_defines.emplace_back(L"MUTANT_REFLECT_OCCLUSION_SHORT");
+        filter_defines.emplace_back(L"MUTANT_REFLECT_OCCLUSION_SHORT");
+      }
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", trace_defines, &kept_occlusion[arm]));
+      CHECK(make_pass(L"rt_reflect_filter.cs_6_5.hlsl", filter_defines, &kept_filter[arm]));
+    }
+    Pass exact_picture;
+    CHECK(make_pass(L"rt_reference.cs_6_5.hlsl", {L"REF_REFLECT"}, &exact_picture));
+    const ComPtr<ID3D12Resource> places_texture = texture(SPAN, CELL, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> facing_texture = texture(SPAN, CELL, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> material_texture = texture(SPAN, CELL, DXGI_FORMAT_R32_FLOAT);
+    const ComPtr<ID3D12Resource> eye_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> share_texture = texture(SPAN, CELL, DXGI_FORMAT_R16G16_FLOAT);
+    const ComPtr<ID3D12Resource> light_texture = texture(SPAN, CELL, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const ComPtr<ID3D12Resource> last_places_texture = texture(SPAN, CELL, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    const ComPtr<ID3D12Resource> last_share_texture = texture(SPAN, CELL, DXGI_FORMAT_R16G16_FLOAT);
+    const ComPtr<ID3D12Resource> last_light_texture = texture(SPAN, CELL, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const ComPtr<ID3D12Resource> shown_light_texture = texture(SPAN, CELL, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    const ComPtr<ID3D12Resource> shown_share_texture = texture(SPAN, CELL, DXGI_FORMAT_R8_UNORM);
+    bool shipped_holds = true;
+    bool older_ray_holds = true;                           // without the bit a mirror's ray meets the ground
+    std::array<std::array<size_t, 2>, 2> kept_wrong = {};  // an arm's pixels: the kept share or its frames, the shown share
+    std::array<std::array<size_t, 2>, 2> mirror_wrong = {};
+    size_t kept_pixels = 0;
+    bool exact_picture_holds = true;
+    std::array<size_t, 2> upright_missed = {};  // without the bit, the 10 m reach's
+    size_t upright_cells = 0;
+    for (const Place& place : occluded_places) {
+      std::vector<std::array<float, 3>> triangles;
+      quad(&triangles, {0.0, 0.0, 0.0}, {5000.0, 0.0, 0.0}, {0.0, 0.0, 5000.0});
+      if (place.wall > 0.0) {
+        const double half_height = place.endless ? 5000.0 : (WALL_HEIGHT * 0.5);
+        quad(&triangles, {place.wall, half_height, 0.0}, {0.0, half_height, 0.0}, {0.0, 0.0, 5000.0});
+      }
+      const Scene place_scene = build_scene(triangles);
+      // Seen 35 degrees from above: an upright face from its front, the ground looking toward the wall.
+      const double pitch = 35.0 * PI / 180.0;
+      const Vec3 centre = {0.0, place.height, 0.0};
+      const Vec3 eye = {centre.x + ((place.upright ? 1.0 : -1.0) * std::cos(pitch) * SEEN_FROM), centre.y + (std::sin(pitch) * SEEN_FROM), 0.0};
+      std::vector<std::array<float, 4>> texels(size_t{SPAN} * CELL);
+      const std::vector<std::array<float, 4>> facing(texels.size(), place.upright ? std::array<float, 4>{1.f, 0.f, 0.f, 0.f} : std::array<float, 4>{0.f, 1.f, 0.f, 0.f});
+      std::vector<float> material(texels.size());
+      for (uint32_t y = 0; y < CELL; ++y) {
+        for (uint32_t x = 0; x < SPAN; ++x) {
+          const double across = (x - ((SPAN - 1) * 0.5)) * PATCH / CELL;
+          const double along = (y - ((CELL - 1) * 0.5)) * PATCH / CELL;
+          const Vec3 at = place.upright ? Vec3{0.0, centre.y - along, -across} : Vec3{-along, 0.0, across};
+          const Vec3 to_eye = {eye.x - at.x, eye.y - at.y, eye.z - at.z};
+          const size_t index = (size_t{y} * SPAN) + x;
+          texels[index] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(to_eye, to_eye)))};
+          material[index] = materials[x / CELL];
+        }
+      }
+      std::vector<std::array<float, 4>> eye_texels(16, {0.f, 0.f, 0.f, 0.f});
+      eye_texels[1] = {static_cast<float>(eye.x), static_cast<float>(eye.y), static_cast<float>(eye.z), 1.f};
+      fill(places_texture.Get(), texels.data(), 16);
+      fill(last_places_texture.Get(), texels.data(), 16);
+      fill(facing_texture.Get(), facing.data(), 16);
+      fill(material_texture.Get(), material.data(), 4);
+      fill(eye_texture.Get(), eye_texels.data(), 16);
+      CHECK(execute());
+      const double expected = open_within(place, REACH);
+      std::printf("   19 %s: open %.4f by the closed form (at 10 m %.4f)\n", place.name, expected, open_within(place, 10.0));
+      std::vector<std::vector<uint8_t>> own_shares;  // the shipped arm's, a frame each
+      for (int arm = 0; arm < 3; ++arm) {  // shipped, without the host's bit, a reach of 10 m
+        Pass* pass = &occlusion;
+        bind_pass(pass, {{"scene", place_scene.tlas.Get()},
+                         {"position_pool", place_scene.vertices.Get()},
+                         {"positions", places_texture.Get()},
+                         {"sun", eye_texture.Get()},
+                         {"guide_normals", facing_texture.Get()},
+                         {"guide_roughness", material_texture.Get()},
+                         {"specular_meta", share_texture.Get()},
+                         {"specular_accumulated", light_texture.Get()}});
+        set_uint(pass, "Settings", "width", SPAN);
+        set_uint(pass, "Settings", "height", CELL);
+        set_uint(pass, "Paths", "path_flags", OCCLUSION_AND_GUIDES);
+        set_uint(pass, "Paths", "path_samples", SO_SAMPLES);
+        set_uint(pass, "Paths", "lights_in_bounce", (arm == 1) ? 0u : ROUND_NORMAL);
+        set_float(pass, "Paths", "reflection_range", static_cast<float>((arm == 2) ? 10.0 : REACH));
+        std::array<Stats, 6> cells = {};
+        for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
+          set_uint(pass, "Settings", "frame", frame);
+          CHECK(dispatch(pass, SPAN, CELL));
+          const std::vector<uint8_t> shares = read(share_texture.Get(), 4);
+          for (uint32_t y = 1; y < CELL - 1; ++y) {
+            for (uint32_t x = 0; x < SPAN; ++x) {
+              if (x % CELL == 0 || x % CELL == CELL - 1) continue;
+              cells[x / CELL].Add(half_at(shares, ((size_t{y} * SPAN) + x) * 2));
+            }
+          }
+          if (arm == 0) own_shares.push_back(shares);
+        }
+        if (arm == 1 && place.upright) older_ray_holds = older_ray_holds && cells[0].Mean() == 0.0;
+        std::printf("   19 %s, %s:", place.name, (arm == 0) ? "shipped" : (arm == 1) ? "without the host's bit" : "CONTROL 10 m");
+        for (size_t column = 0; column < materials.size(); ++column) {
+          const bool holds = std::abs(cells[column].Mean() - expected) <= 4.0 * cells[column].Error() + 1e-3;
+          std::printf(" r %.2f %.4f%s", materials[column], cells[column].Mean(), holds ? "" : "*");
+          if (arm == 0) {
+            shipped_holds = shipped_holds && holds;
+            upright_cells += place.upright ? 1 : 0;
+          } else if (place.upright && !holds) {
+            ++upright_missed[arm - 1];
+          }
+        }
+        std::printf("\n");
+      }
+      // The history and the filter, last frame's camera this frame's: the picture spans the surface, a pixel a place.
+      const double across_scale = 2.0 * CELL / (PATCH * SPAN);
+      const double along_scale = -2.0 / PATCH;
+      std::array<std::array<float, 4>, 4> to_picture = {};
+      if (place.upright) {
+        to_picture[0][2] = static_cast<float>(-across_scale);
+        to_picture[1][1] = static_cast<float>(-along_scale);
+        to_picture[1][3] = static_cast<float>(along_scale * centre.y);
+      } else {
+        to_picture[0][2] = static_cast<float>(across_scale);
+        to_picture[1][0] = static_cast<float>(-along_scale);
+      }
+      to_picture[3][3] = 1.f;
+      for (size_t arm = 0; arm < 2; ++arm) {
+        const std::vector<std::array<uint16_t, 2>> no_shares(texels.size(), {0, 0});
+        const std::vector<std::array<uint16_t, 4>> no_light(texels.size(), {0, 0, 0, 0});
+        fill(last_share_texture.Get(), no_shares.data(), 4);
+        fill(last_light_texture.Get(), no_light.data(), 8);
+        CHECK(execute());
+        bind_pass(&kept_occlusion[arm], {{"scene", place_scene.tlas.Get()},
+                                         {"position_pool", place_scene.vertices.Get()},
+                                         {"positions", places_texture.Get()},
+                                         {"previous_positions", last_places_texture.Get()},
+                                         {"sun", eye_texture.Get()},
+                                         {"guide_normals", facing_texture.Get()},
+                                         {"guide_roughness", material_texture.Get()},
+                                         {"specular_meta", share_texture.Get()},
+                                         {"specular_meta_history", last_share_texture.Get()},
+                                         {"specular_accumulated", light_texture.Get()},
+                                         {"specular_history", last_light_texture.Get()}});
+        bind_pass(&kept_filter[arm], {{"positions", places_texture.Get()},
+                                      {"guide_normals", facing_texture.Get()},
+                                      {"guide_roughness", material_texture.Get()},
+                                      {"specular_meta", share_texture.Get()},
+                                      {"specular_meta_history", last_share_texture.Get()},
+                                      {"specular_accumulated", light_texture.Get()},
+                                      {"specular_history", last_light_texture.Get()},
+                                      {"reflection", shown_light_texture.Get()},
+                                      {"specular_occlusion", shown_share_texture.Get()}});
+        for (Pass* pass : {&kept_occlusion[arm], &kept_filter[arm]}) {
+          set_uint(pass, "Settings", "width", SPAN);
+          set_uint(pass, "Settings", "height", CELL);
+          set_uint(pass, "Paths", "path_flags", OCCLUSION_AND_GUIDES | WITH_HISTORY);
+          set_uint(pass, "Paths", "lights_in_bounce", ROUND_NORMAL);
+        }
+        set_uint(&kept_occlusion[arm], "Paths", "path_samples", SO_SAMPLES);
+        set_float(&kept_occlusion[arm], "Paths", "reflection_range", static_cast<float>(REACH));
+        set_constant(&kept_occlusion[arm], "Paths", "previous_view_projection", to_picture.data(), sizeof(to_picture));
+        std::vector<double> mean(texels.size(), 0.0);
+        for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
+          set_uint(&kept_occlusion[arm], "Settings", "frame", frame);
+          CHECK(dispatch(&kept_occlusion[arm], SPAN, CELL));
+          CHECK(dispatch(&kept_filter[arm], SPAN, CELL));
+          for (size_t index = 0; index < mean.size(); ++index) {
+            mean[index] += (half_at(own_shares[frame - 1], index * 2) - mean[index]) / std::min<double>(frame, KEPT_FRAMES);
+          }
+        }
+        const std::vector<uint8_t> kept = read(share_texture.Get(), 4);
+        const std::vector<uint8_t> shown = read(shown_share_texture.Get(), 1);
+        for (int y = 2; y < static_cast<int>(CELL) - 2; ++y) {
+          for (int x = 2; x < static_cast<int>(SPAN) - 2; ++x) {
+            const size_t index = (static_cast<size_t>(y) * SPAN) + x;
+            // Each frame's store rounds by half a half's step at most (2^-12 below 1): 12 of them over the running mean.
+            const bool kept_off = std::abs(half_at(kept, index * 2) - mean[index]) > (KEPT_FRAMES / 4096.0) + 1e-5 || half_at(kept, (index * 2) + 1) != KEPT_FRAMES;
+            double tent = 0.0;
+            for (int down = -2; down <= 2; ++down) {
+              for (int right = -2; right <= 2; ++right) {
+                tent += (3 - std::abs(down)) * (3 - std::abs(right)) * half_at(kept, (index + (static_cast<ptrdiff_t>(down) * SPAN) + right) * 2) / 81.0;
+              }
+            }
+            const bool shown_off = std::abs((shown[index] / 255.0) - tent) > (0.5 / 255.0) + 1e-4;
+            kept_wrong[arm][0] += kept_off ? 1 : 0;
+            kept_wrong[arm][1] += shown_off ? 1 : 0;
+            if (x < static_cast<int>(CELL)) {
+              mirror_wrong[arm][0] += kept_off ? 1 : 0;
+              mirror_wrong[arm][1] += shown_off ? 1 : 0;
+            }
+            kept_pixels += (arm == 0) ? 1 : 0;
+          }
+        }
+      }
+      // One slice of the exact picture's, from the player's start: the open rays over the rays.
+      constexpr uint32_t REF_SAME_START = 1;
+      constexpr uint32_t EXACT_SAMPLES = 64;
+      const ComPtr<ID3D12Resource> sums_texture = texture(SPAN, CELL, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const std::vector<std::array<float, 4>> no_sums(texels.size(), {0.f, 0.f, 0.f, 0.f});
+      fill(sums_texture.Get(), no_sums.data(), 16);
+      CHECK(execute());
+      bind_pass(&exact_picture, {{"scene", place_scene.tlas.Get()},
+                                 {"position_pool", place_scene.vertices.Get()},
+                                 {"positions", places_texture.Get()},
+                                 {"sun", eye_texture.Get()},
+                                 {"guide_normals", facing_texture.Get()},
+                                 {"guide_roughness", material_texture.Get()},
+                                 {"ref_group_sum", sums_texture.Get()}});
+      set_uint(&exact_picture, "Settings", "width", SPAN);
+      set_uint(&exact_picture, "Settings", "height", CELL);
+      set_uint(&exact_picture, "Paths", "path_flags", OCCLUSION_AND_GUIDES);
+      set_uint(&exact_picture, "Paths", "lights_in_bounce", ROUND_NORMAL);
+      set_float(&exact_picture, "Paths", "reflection_range", static_cast<float>(REACH));
+      set_uint(&exact_picture, "Reference", "ref_word", REF_SAME_START);
+      set_uint(&exact_picture, "Reference", "ref_a", EXACT_SAMPLES);
+      set_uint(&exact_picture, "Reference", "ref_d", EXACT_SAMPLES);
+      set_uint(&exact_picture, "Reference", "ref_f", SPAN);
+      set_uint(&exact_picture, "Reference", "ref_g", CELL);
+      CHECK(dispatch(&exact_picture, SPAN, CELL));
+      const std::vector<uint8_t> sums = read(sums_texture.Get(), 16);
+      std::array<Stats, 6> exact_cells = {};
+      for (uint32_t y = 1; y < CELL - 1; ++y) {
+        for (uint32_t x = 0; x < SPAN; ++x) {
+          if (x % CELL == 0 || x % CELL == CELL - 1) continue;
+          std::array<float, 4> sum;
+          std::memcpy(sum.data(), sums.data() + (((size_t{y} * SPAN) + x) * 16), 16);
+          exact_cells[x / CELL].Add((sum[1] > 0.f) ? (sum[0] / sum[1]) : -1.0);
+        }
+      }
+      std::printf("   19 %s, the exact picture's kernel:", place.name);
+      for (size_t column = 0; column < materials.size(); ++column) {
+        const bool holds = std::abs(exact_cells[column].Mean() - expected) <= 4.0 * exact_cells[column].Error() + 1e-3;
+        exact_picture_holds = exact_picture_holds && holds;
+        std::printf(" r %.2f %.4f%s", materials[column], exact_cells[column].Mean(), holds ? "" : "*");
+      }
+      std::printf("\n");
+    }
+    std::printf("%s 19 the exact picture's kernel: every cell the closed form's%s\n", exact_picture_holds ? "PASS" : "FAIL", exact_picture_holds ? "" : " (NOT: *)");
+    failures += exact_picture_holds ? 0 : 1;
+    const bool lobe_missed = upright_missed[0] == upright_cells && older_ray_holds;
+    const bool reach_missed = upright_missed[1] == upright_cells;
+    std::printf("%s 19 the occlusion round the normal: every cell the closed form's%s\n", shipped_holds ? "PASS" : "FAIL", shipped_holds ? "" : " (NOT: *)");
+    std::printf("%s 19 without the host's bit the ray follows the reflection: %zu of %zu upright cells off that form, a mirror's %s\n", lobe_missed ? "PASS" : "FAIL", upright_missed[0],
+                upright_cells, older_ray_holds ? "0" : "NOT 0");
+    std::printf("%s 19 CONTROL a reach of 10 m: %zu of %zu upright cells off\n", reach_missed ? "PASS" : "FAIL", upright_missed[1], upright_cells);
+    failures += (shipped_holds ? 0 : 1) + (lobe_missed ? 0 : 1) + (reach_missed ? 0 : 1);
+    const bool kept_holds = kept_pixels != 0 && kept_wrong[0][0] == 0 && kept_wrong[0][1] == 0;
+    std::printf("%s 19 history of 12 frames and one filter at every roughness: %zu kept shares and %zu shown ones off, of %zu\n", kept_holds ? "PASS" : "FAIL", kept_wrong[0][0], kept_wrong[0][1],
+                kept_pixels);
+    // A mirror's column: no history (every pixel's frame count), no filter (most: a pixel whose neighbours are all alike shows the same).
+    const size_t mirror_pixels = occluded_places.size() * (CELL - 2) * (CELL - 4);
+    const bool short_missed = mirror_wrong[1][0] == mirror_pixels && mirror_wrong[1][1] > mirror_pixels / 2;
+    std::printf("%s 19 CONTROL MUTANT_REFLECT_OCCLUSION_SHORT: %zu kept shares and %zu shown ones of %zu mirror pixels off\n", short_missed ? "PASS" : "FAIL", mirror_wrong[1][0], mirror_wrong[1][1],
+                mirror_pixels);
+    failures += (kept_holds ? 0 : 1) + (short_missed ? 0 : 1);
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
