@@ -17,8 +17,8 @@ Texture2D<float> t_linear_depth : register(t0);
 Texture2D<float2> t_normals : register(t1);
 Texture2D<float4> t_diffuse : register(t2);
 Texture2D<float4> t_specular : register(t3);
-RWTexture2D<unorm float4> u_diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> u_specular_albedo : register(u1);
+RWTexture2D<float4> u_diffuse_albedo : register(u0);
+RWTexture2D<float4> u_specular_albedo : register(u1);
 RWTexture2D<float4> u_normals : register(u2);
 RWTexture2D<unorm float> u_roughness : register(u3);
 
@@ -50,8 +50,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The view ray as d1_rt_inputs places the pixel (view space, z forward).
   const float2 ndc = (float2(id.xy) + 0.5f) * g_size.zw * float2(2.f, -2.f) + float2(-1.f, 1.f) - g_jitter.xy;
   const float3 toward_camera = -normalize(float3((ndc - g_lens.zw) / g_lens.xy, 1.f));
-  u_diffuse_albedo[id.xy] = float4(saturate(t_diffuse.Load(pixel).rgb), 1.f);
-  u_specular_albedo[id.xy] = float4(RrSpecularAlbedo(specular.rgb, linear_roughness, dot(view_normal, toward_camera)), 1.f);
+  const float3 specular_albedo = RrSpecularAlbedo(specular.rgb, linear_roughness, dot(view_normal, toward_camera));
+  u_diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(saturate(t_diffuse.Load(pixel).rgb), specular_albedo), 1.f);
+  u_specular_albedo[id.xy] = float4(specular_albedo, 1.f);
   u_normals[id.xy] = float4((dot(world_normal, world_normal) > 0.f) ? normalize(world_normal) : 0.f, 0.f);
   u_roughness[id.xy] = linear_roughness;
 }

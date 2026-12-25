@@ -53,6 +53,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_guide_albedo.hpp"
 
 using Microsoft::WRL::ComPtr;
 using Float4 = std::array<float, 4>;
@@ -678,15 +679,16 @@ int main(int argc, char** argv) {
       const auto normals = Texture(DXGI_FORMAT_R32G32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, g.normals.data(), WIDTH * 8);
       const auto diffuse = Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, g.diffuse.data(), WIDTH * 4);
       const auto specular = Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_SHADER_RESOURCE, g.specular.data(), WIDTH * 4);
-      const auto diffuse_albedo = Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
-      const auto specular_albedo = Texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
+      const auto diffuse_albedo = Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
+      const auto specular_albedo = Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
       const auto world_normals = Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
       const auto roughness = Texture(DXGI_FORMAT_R8_UNORM, WIDTH, HEIGHT, D3D11_BIND_UNORDERED_ACCESS);
       Dispatch(shaders.rt_guides.Get(), {depth_view.Get(), View(normals.Get()).Get(), View(diffuse.Get()).Get(), View(specular.Get()).Get()},
                {Unordered(diffuse_albedo.Get()).Get(), Unordered(specular_albedo.Get()).Get(), Unordered(world_normals.Get()).Get(),
                 Unordered(roughness.Get()).Get()},
                {Constants(constants).Get()});
-      return std::tuple{ReadHalf4(world_normals.Get()), Read(diffuse_albedo.Get(), 4), Read(specular_albedo.Get(), 4), Read(roughness.Get(), 1)};
+      return std::tuple{ReadHalf4(world_normals.Get()), tw_test::AlbedoBytes<uint8_t>(Read(diffuse_albedo.Get(), 8)),
+                        tw_test::AlbedoBytes<uint8_t>(Read(specular_albedo.Get(), 8)), Read(roughness.Get(), 1)};
     };
     const auto [normals, diffuse_albedo, specular_albedo, roughness] = guides(true);
     const auto control_normals = std::get<0>(guides(false));

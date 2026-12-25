@@ -74,6 +74,7 @@
 #define RENODX_TW_TRACED_GI_FORM  // as Attila's 64-bit add-on
 #endif
 #include "../tw_device.hpp"
+#include "../tw_guide_albedo.hpp"
 #include "src/games/twattila/anti_aliasing.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -227,9 +228,9 @@ struct Guides {
   std::array<ComPtr<ID3D11UnorderedAccessView>, 4> uavs;
 };
 
-constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
                                                       DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
-constexpr std::array<UINT, 4> GUIDE_BYTES = {4, 4, 8, 1};
+constexpr std::array<UINT, 4> GUIDE_BYTES = {8, 8, 8, 1};
 
 Guides MakeGuides() {
   Guides guides;
@@ -309,7 +310,7 @@ int main(int argc, char** argv) {
   }
   main_camera.position = {0.f, 0.f, -5.f};
 
-  // The bridge's guides as plain textures (Prepare's formats).
+  // The bridge's guides as plain textures (the albedos': tw_guide_albedo.hpp).
   auto& bridge = bridge_ns::bridge;
   const Guides bridge_guides = MakeGuides();
   bridge.width = W;
@@ -602,7 +603,7 @@ int main(int argc, char** argv) {
     // The pixels that miss: skin without channel 2's rgb or with water's roughness (0.03: 8), water with a diffuse albedo.
     const auto missed = [&](bool water) {
       const std::vector<uint8_t> colour = Texels(gbuffer.colour[1].Get(), 4);
-      const std::vector<uint8_t> diffuse = Texels(bridge.diffuse_albedo.texture.Get(), 4);
+      const std::vector<uint8_t> diffuse = tw_test::AlbedoBytes<uint8_t>(Texels(bridge.diffuse_albedo.texture.Get(), 8));
       const std::vector<uint8_t> roughness = Texels(bridge.roughness.texture.Get(), 1);
       std::array<size_t, 2> misses = {};  // the skin's, the water's
       for (size_t index = 0; index < roughness.size(); ++index) {

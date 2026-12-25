@@ -39,7 +39,10 @@ if (-not $NoBuild) {
   $held = @(Select-String -LiteralPath (Join-Path $repairRoot 'src\games\twattila\anti_aliasing.hpp') -Pattern 'inline void KeepWaterBed\(').Count
   if (-not $held) { throw 'anti_aliasing.hpp has no KeepWaterBed: B3, B6, B9-B12, B14, B15 can not run' }
   Build-Test $repairRoot $newExe @('/DTW_WATER_GUIDES_HELD=1')
-  Build-Test $Base $baseExe @('/DTW_WATER_GUIDES_BASE=1')
+  # The base's rt_core names a shader this tree no longer embeds; "off" makes no ray shader, so the name alone is enough.
+  $gone = Join-Path $OutDir 'base_embeds.hpp'
+  Set-Content -LiteralPath $gone -Encoding ascii -Value @('#pragma once', '#include <cstdint>', '#include <span>', 'inline constexpr std::span<const std::uint8_t> __rt_atlas = {};')
+  Build-Test $Base $baseExe @('/DTW_WATER_GUIDES_BASE=1', "/FI$gone")
   foreach ($shader in 'ssr00_0x66006BEA', 'ssr01_0x47D75349') {
     $cso = Join-Path $OutDir "base_cso\$($shader.Substring(6)).cso"
     & 'D:\Dev\renodx\bin\fxc.exe' (Join-Path $Base "src\games\twattila\shaders\$shader.ps_5_0.hlsl") /nologo /T ps_5_0 /E main /O3 /Gec /Qstrip_reflect `

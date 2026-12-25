@@ -12,7 +12,7 @@
 // The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13), spatial,
 //   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
-// uncovered | still | holes | nearing | sky]: all, or that part (settings: G-2, the only one without the card). A program built with
+// uncovered | still | holes | nearing | sky | dark]: all, or that part (settings: G-2, the only one without the card). A program built with
 // PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141.
 // Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
 // paths (its cells `torch` and `open`).
@@ -744,12 +744,15 @@ void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& in
   // G-10e: this frame's surfaces, then the same ones read as the last frame's by the next frame, another camera's.
   if (!run("", {"PICTURE_SURFACE"})) return Check(false, "G-10e: the surfaces");
   const std::vector<Row4> now = picture.Rows(size_t{PICTURE_PIXELS} * 6);
+  // MUTANT_GUIDE_COLOUR: this frame's base colour as the guide has it, not in the eight bits the next frame reads back.
+  if (!run("", {"PICTURE_SURFACE", "MUTANT_GUIDE_COLOUR"})) return Check(false, "G-10e: the surfaces");
+  const std::vector<Row4> unrounded = picture.Rows(size_t{PICTURE_PIXELS} * 6);
   frame.index = 2;
   frame.history = true;
   frame.eye = second.eye;
   const PtConstants next = MakePtConstants(frame);
   if (!picture.KeepPositions() || !picture.Run("", {"PICTURE_GBUFFER"}, next, second, first)) return Check(false, "G-10e: the next frame's G-buffer");
-  for (const std::string mutant : {"", "MUTANT_PREV_DEPTH_W", "MUTANT_PREV_EYE_NOW", "MUTANT_PREV_MATERIAL_NOW", "MUTANT_PREV_START_0"}) {
+  for (const std::string mutant : {"", "MUTANT_PREV_DEPTH_W", "MUTANT_PREV_EYE_NOW", "MUTANT_PREV_MATERIAL_NOW", "MUTANT_PREV_START_0", "MUTANT_GUIDE_COLOUR"}) {
     std::vector<std::string> defines = {"PICTURE_SURFACE"};
     if (!mutant.empty()) defines.push_back(mutant);
     if (!picture.Run("", defines, next, second, first)) return Check(false, "G-10e: the last frame's surfaces");
@@ -758,7 +761,7 @@ void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& in
     size_t dropped = 0;
     std::array<float, 7> worst = {};  // position, view depth (relative), starts, normal, view direction, base colour, roughness
     for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-      const Row4* a = &now[pixel * 6];
+      const Row4* a = &(mutant == "MUTANT_GUIDE_COLOUR" ? unrounded : now)[pixel * 6];
       const Row4* b = &before[pixel * 6];
       const auto distance = [&](size_t row) { return std::max({std::abs(a[row][0] - b[row][0]), std::abs(a[row][1] - b[row][1]), std::abs(a[row][2] - b[row][2])}); };
       const std::array<float, 7> error = {distance(0), std::abs(a[0][3] - b[0][3]) / std::max(a[0][3], 1e-6f), std::max(distance(1), distance(2)), distance(3), distance(4), distance(5), std::abs(a[1][3] - b[1][3])};
@@ -985,7 +988,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | odd]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | dark | odd]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -993,7 +996,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_ODD)
   const std::vector<std::string> known = {"settings", "odd"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "dark"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1022,6 +1025,7 @@ int main(int argc, char** argv) {
         if (wanted(spatial)) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
       if (wanted("sky")) SkyTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("dark")) SkyTest(&gpu, argv[1], argv[3]).RunDark();
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);

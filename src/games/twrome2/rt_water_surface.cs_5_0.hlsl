@@ -31,8 +31,8 @@ SamplerState water_height_sam_s : register(s0);
 Texture2D<float> depth_tex : register(t0);  // the depth before the water (7C9C8ECF's t1)
 Texture2D<float4> water_height_tex : register(t1);
 RWTexture2D<float> surface_depth : register(u0);
-RWTexture2D<unorm float4> diffuse_albedo : register(u1);
-RWTexture2D<unorm float4> specular_albedo : register(u2);
+RWTexture2D<float4> diffuse_albedo : register(u1);
+RWTexture2D<float4> specular_albedo : register(u2);
 RWTexture2D<float4> normals : register(u3);
 RWTexture2D<unorm float> roughness : register(u4);
 

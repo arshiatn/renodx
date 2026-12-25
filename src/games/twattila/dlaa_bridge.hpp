@@ -1661,8 +1661,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && make(options.depth_format, &bridge.depth, &shared.depth)
                     && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.output, &shared.output)
                     && (!guides
-                        || (make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.diffuse_albedo, &shared.diffuse_albedo)
-                            && make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.specular_albedo, &shared.specular_albedo)
+                        || (make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.diffuse_albedo, &shared.diffuse_albedo)
+                            && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.specular_albedo, &shared.specular_albedo)
                             && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.normals, &shared.normals)
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.roughness, &shared.roughness)))
                     && (!ray_tracing

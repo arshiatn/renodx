@@ -479,7 +479,18 @@ class Picture {
   std::vector<Row4> Positions() { return As<Row4>(gpu_->ReadTexture(positions_.Get(), 16)); }
   std::vector<Row4> Bounce() { return As<Row4>(gpu_->ReadTexture(bounce_.Get(), 16)); }
   std::vector<Row4> OwnSky() { return As<Row4>(gpu_->ReadTexture(own_sky_.Get(), 16)); }
-  std::vector<std::array<uint8_t, 4>> Albedo() { return As<std::array<uint8_t, 4>>(gpu_->ReadTexture(guide_albedo_.Get(), 4)); }
+  // The base colour guide in the module's eight bits a channel, rounded as RAB_GetGBufferSurface does (XMStoreUByteN4 cuts).
+  std::vector<std::array<uint8_t, 4>> Albedo() {
+    const auto words = As<uint32_t>(gpu_->ReadTexture(guide_albedo_.Get(), 4));
+    std::vector<std::array<uint8_t, 4>> texels(words.size());
+    std::ranges::transform(words, texels.begin(), [](uint32_t word) {
+      const DirectX::PackedVector::XMFLOAT3PK packed(word);
+      DirectX::PackedVector::XMUBYTEN4 bytes;
+      DirectX::PackedVector::XMStoreUByteN4(&bytes, DirectX::XMVectorAdd(DirectX::PackedVector::XMLoadFloat3PK(&packed), DirectX::XMVectorReplicate(0.5f / 255.f)));
+      return std::array<uint8_t, 4>{bytes.x, bytes.y, bytes.z, 255};
+    });
+    return texels;
+  }
 
  private:
   template <typename T>
@@ -545,7 +556,7 @@ class Picture {
     positions_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     previous_positions_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     guide_normals_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    guide_albedo_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+    guide_albedo_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT);
     guide_roughness_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8_UNORM);
     bounce_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     own_sky_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);

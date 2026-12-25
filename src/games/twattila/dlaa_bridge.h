@@ -46,7 +46,9 @@ namespace twattila::dlaa_bridge {
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v78 (no bytes, R-2806): the add-on takes the battle fog's mark (rt_battle_fog.hlsli) away when the fog is gone, and the helper dims
 // a real torch by the fog between it and what it lights. An older helper would leave the torch as bright as through clear air: refused.
-constexpr uint32_t VERSION = 78;
+// v80 (no bytes): the two albedo guides are R11G11B10_FLOAT, NVIDIA's RTXPT's format, where they were R8G8B8A8_UNORM. An older helper
+// would read them through views of the old format.
+constexpr uint32_t VERSION = 80;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -773,7 +775,7 @@ struct Shared {
   uint32_t output_height = 0;
   // The addon's (v3): Ray Reconstruction (NVIDIA's denoising upscaler in place of DLAA / DLSS) when `ray_reconstruction`
   // is 1: its guides at the input's size (made with the other textures, opened with them: diffuse and specular albedo
-  // RGBA8, world normals RGBA16F, roughness R8), its preset, and the camera (row vectors; view x right, y up, z forward).
+  // R11G11B10F, RGBA8 before v80, world normals RGBA16F, roughness R8), its preset, and the camera (row vectors; view x right, y up, z forward).
   uint64_t diffuse_albedo = 0;
   uint64_t specular_albedo = 0;
   uint64_t normals = 0;
