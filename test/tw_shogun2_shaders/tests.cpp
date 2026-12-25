@@ -34,10 +34,10 @@
 //     the csos' folder third).
 // 22. rt_ambient_into_game (Ray-Traced AO into the game's SSAO target, the traced sun into its shadow mask, for their other readers)
 //     (TestAmbientIntoGame).
-// 23. rt_guides (TestGuides).
+// 23. rt_guides (TestGuides), its roughness against the game's 0xF87ECE85 (TestRoughnessGuide; the csos' folder third).
 // 24. The glow's passes (glowbright00, glowblur00 / 01, hdrflare00) and waterrefraction00 against the game's (TestGlow; the csos' folder
 //     third).
-// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 13, 17, 19, 21, 22 or 24: that part
+// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 13, 17, 19, 21, 22, 23 or 24: that part
 // alone, each within 8 GB]
 #include <windows.h>
 #include <d3d11.h>
@@ -1071,7 +1071,7 @@ static void TestGuides(const std::string& games) {
   std::vector<float> constants(PIXELS * 4);
   std::vector<float> depth(PIXELS);
   const auto metal_at = [](UINT x) { return static_cast<double>((x / 5) % 5) / 4.0; };
-  const auto gloss_at = [](UINT x) { return static_cast<double>(x % 5) / 4.0; };
+  const auto roughness_at = [](UINT x) { return static_cast<double>(x % 5) / 4.0; };
   for (UINT y = 0; y < HEIGHT; ++y) {
     for (UINT x = 0; x < WIDTH; ++x) {
       const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
@@ -1079,7 +1079,7 @@ static void TestGuides(const std::string& games) {
       normal_angles[(pixel * 4) + 1] = static_cast<float>(y % 7) / 7.f;
       for (size_t channel = 0; channel < 3; ++channel) colour[(pixel * 4) + channel] = static_cast<float>(COLOUR[channel]);
       constants[pixel * 4] = static_cast<float>(metal_at(x));
-      constants[(pixel * 4) + 1] = static_cast<float>(gloss_at(x));
+      constants[(pixel * 4) + 1] = static_cast<float>(roughness_at(x));
       depth[pixel] = (y < HEIGHT / 4) ? 1.f : DownDepth(2.0);
     }
   }
@@ -1136,7 +1136,7 @@ static void TestGuides(const std::string& games) {
       }
       normal_bad += normal_ok ? 0 : 1;
       const double metal = metal_at(x);
-      const double rough = 1.0 - gloss_at(x);
+      const double rough = roughness_at(x);
       roughness_bad += (std::fabs(roughness[pixel] - (rough * 255.0)) <= 1.0) ? 0 : 1;
       const double f0_green = 0.04 + ((COLOUR[1] - 0.04) * metal);
       bool diffuse_ok = true;
@@ -1159,6 +1159,122 @@ static void TestGuides(const std::string& games) {
   CHECK(bare_differs * 2 > ground, "CONTROL: the bare F0 differs at only %zu of %zu", bare_differs, ground);
   std::printf("rt_guides %ux%u: %zu surface pixels the formulas', the sky NVIDIA's defaults; the bare F0 differs at %zu\n", WIDTH, HEIGHT, ground,
               bare_differs);
+}
+
+//     Which way round the G-buffer holds it, by the game itself: its reflections' resolve 0xF87ECE85 takes the environment's blur level
+//     from it (0 sharp, 7 most blurred). Each level holds its own number, the hit is black and certain and the BRDF 1, so its output is less
+//     that number: the level must be 8 x rt_guides' roughness of the same texel, 7 at most, at five roughnesses.
+static void TestRoughnessGuide(const std::string& games, const std::string& folder) {
+  std::ifstream file(folder + "/0xF87ECE85.cs_5_0.cso", std::ios::binary);
+  const std::vector<char> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  ComPtr<ID3D11ComputeShader> resolve;
+  if (code.empty() || FAILED(device->CreateComputeShader(code.data(), code.size(), nullptr, resolve.GetAddressOf()))) {
+    std::printf("missing 0xF87ECE85\n");
+    std::exit(2);
+  }
+  const auto guides = Compile(games + "/twshogun2completeedition/rt_guides.cs_5_0.hlsl");
+  constexpr UINT SIZE = 64;
+  constexpr size_t PIXELS = size_t{SIZE} * SIZE;
+  constexpr UINT LEVELS = 8;
+  const auto flat = [](std::array<float, 4> value) {
+    std::vector<float> texels(PIXELS * 4);
+    for (size_t index = 0; index < texels.size(); ++index) texels[index] = value[index % 4];
+    return Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, texels.data(), SIZE * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+  };
+  // The constants: no metal, the roughness by the column (0 to 1), open, lit.
+  std::vector<float> constants(PIXELS * 4);
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    constants[(pixel * 4) + 1] = static_cast<float>((pixel % SIZE) % 5) / 4.f;
+    constants[(pixel * 4) + 2] = 1.f;
+    constants[(pixel * 4) + 3] = 1.f / 255.f;
+  }
+  const auto constants_view = Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, constants.data(), SIZE * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+  const auto normal = flat({0.9f, 0.5f, 0.f, 0.f});
+  const auto grey = flat({0.5f, 0.5f, 0.5f, 0.5f});
+  // The environment: four cubes, every texel of level n holds n + 1.
+  const D3D11_TEXTURE2D_DESC cube_desc = {.Width = 1u << (LEVELS - 1), .Height = 1u << (LEVELS - 1), .MipLevels = LEVELS, .ArraySize = 24, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                          .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
+  std::array<std::vector<float>, LEVELS> level_texels;
+  std::vector<D3D11_SUBRESOURCE_DATA> initial;
+  for (UINT level = 0; level < LEVELS; ++level) {
+    const UINT width = cube_desc.Width >> level;
+    level_texels[level].assign(size_t{width} * width * 4, static_cast<float>(level + 1));
+  }
+  for (UINT face = 0; face < cube_desc.ArraySize; ++face) {
+    for (UINT level = 0; level < LEVELS; ++level) initial.push_back({.pSysMem = level_texels[level].data(), .SysMemPitch = (cube_desc.Width >> level) * 16});
+  }
+  ComPtr<ID3D11Texture2D> cubes;
+  device->CreateTexture2D(&cube_desc, initial.data(), cubes.GetAddressOf());
+  const D3D11_SHADER_RESOURCE_VIEW_DESC cube_view_desc = {.Format = cube_desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
+                                                          .TextureCubeArray = {.MipLevels = LEVELS, .NumCubes = 4}};
+  ComPtr<ID3D11ShaderResourceView> environment_view;
+  device->CreateShaderResourceView(cubes.Get(), &cube_view_desc, environment_view.GetAddressOf());
+  std::array<float, 44 * 4> camera = {};
+  for (int matrix = 0; matrix < 8; ++matrix) {
+    for (int row = 0; row < 4; ++row) camera[((2 + (matrix * 4) + row) * 4) + row] = 1.f;
+  }
+  camera[34 * 4] = 0.1f;
+  camera[(34 * 4) + 1] = 1000.f;
+  for (const size_t at : {size_t{37}, size_t{38}, size_t{40}}) {
+    const std::array<float, 4> screen = {SIZE, SIZE, 1.f / SIZE, 1.f / SIZE};
+    std::ranges::copy(screen, camera.begin() + static_cast<std::ptrdiff_t>(at * 4));
+  }
+  std::array<float, 7 * 4> environment = {0.3f, -0.8f, 0.5f, 0.f, 1.f, 10.f, 0.8f, 0.5f, 1.f, 1.f, 1.f, 1.f, -20.f, -20.f, 20.f, 20.f};
+  environment[16] = std::bit_cast<float>(2u);  // g_probe_grid_size
+  environment[17] = environment[18] = 1.f;     // g_specular_probes_count, _lerp: this frame's cubes alone
+  const auto camera_buffer = Constants(camera.data(), sizeof(camera));
+  const auto environment_buffer = Constants(environment.data(), sizeof(environment));
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                           .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf());
+  // t2 the BRDF (scale 0, bias 1), t3 the AO, t4-t7 the G-buffer, t8 the hit (certain), t9 the lit scene (black).
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 10> views = {environment_view, environment_view, flat({0.f, 1.f, 0.f, 0.f}), flat({1.f, 1.f, 1.f, 1.f}), normal,
+                                                                  grey, constants_view, grey, flat({8.f, 32768.f, 0.f, 0.f}), flat({0.f, 0.f, 0.f, 0.f})};
+  std::array<ID3D11ShaderResourceView*, 10> bound = {};
+  std::ranges::transform(views, bound.begin(), [](const auto& view) { return view.Get(); });
+  const auto light = Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
+  const auto light_view = Uav(light.Get());
+  const std::array<ID3D11Buffer*, 2> buffers = {camera_buffer.Get(), environment_buffer.Get()};
+  const std::array<ID3D11SamplerState*, 4> samplers = {sampler.Get(), sampler.Get(), sampler.Get(), sampler.Get()};
+  context->CSSetShader(resolve.Get(), nullptr, 0);
+  context->CSSetConstantBuffers(0, 2, buffers.data());
+  context->CSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+  context->CSSetShaderResources(0, static_cast<UINT>(bound.size()), bound.data());
+  context->CSSetUnorderedAccessViews(0, 1, light_view.GetAddressOf(), nullptr);
+  context->Dispatch(SIZE / 32, SIZE / 32, 1);
+  context->ClearState();
+  const std::array<ComPtr<ID3D11Texture2D>, 4> targets = {
+      Texture(SIZE, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS),
+      Texture(SIZE, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS),
+      Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS),
+      Texture(SIZE, SIZE, DXGI_FORMAT_R8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS)};
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 4> target_views;
+  std::ranges::transform(targets, target_views.begin(), [](const auto& target) { return Uav(target.Get()); });
+  const std::array<ID3D11UnorderedAccessView*, 4> written = {target_views[0].Get(), target_views[1].Get(), target_views[2].Get(), target_views[3].Get()};
+  const std::array<ID3D11ShaderResourceView*, 4> read = {normal.Get(), grey.Get(), constants_view.Get(), grey.Get()};
+  context->CSSetShader(guides.Get(), nullptr, 0);
+  context->CSSetConstantBuffers(0, 1, camera_buffer.GetAddressOf());
+  context->CSSetShaderResources(0, static_cast<UINT>(read.size()), read.data());
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(written.size()), written.data(), nullptr);
+  context->Dispatch(SIZE / 8, SIZE / 8, 1);
+  context->ClearState();
+  const auto output = Read(light.Get(), 16);
+  const auto roughness = Read(targets[3].Get(), 1);
+  size_t apart = 0;
+  std::array<float, 5> levels = {};
+  for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+    float value = 0.f;
+    std::memcpy(&value, output.data() + (pixel * 16), 4);
+    const float level = -value - 1.f;
+    levels[(pixel % SIZE) % 5] = level;
+    apart += (std::fabs(level - std::min(7.f, 8.f * static_cast<float>(roughness[pixel]) / 255.f)) <= 0.05f) ? 0 : 1;
+  }
+  CHECK(apart == 0, "rt_guides' roughness: %zu of %zu texels not the one the game blurs its environment by", apart, PIXELS);
+  CHECK(std::fabs(levels[0]) <= 0.05f && std::fabs(levels[4] - 7.f) <= 0.05f, "CONTROL: the game's blur levels %.2f at 0, %.2f at 1 (0 and 7)", levels[0], levels[4]);
+  std::printf("rt_guides' roughness is the one the game blurs its environment by (levels %.2f %.2f %.2f %.2f %.2f at 0 to 1; %zu texels apart)\n",
+              levels[0], levels[1], levels[2], levels[3], levels[4], apart);
 }
 
 // A water pixel shader of the game's and ours (shaders/), what their draw needs: the vertex shader giving their inputs,
@@ -4338,10 +4454,13 @@ int main(int argc, char** argv) {
       TestResolve(games, argv[3]);
     } else if (part == "22") {
       TestAmbientIntoGame(games);
+    } else if (part == "23") {
+      TestGuides(games);
+      TestRoughnessGuide(games, argv[3]);
     } else if (part == "24") {
       TestGlow(games, argv[3]);
     } else {
-      std::printf("no part %s by itself (11, 13, 17, 19, 21, 22, 24)\n", part.c_str());
+      std::printf("no part %s by itself (11, 13, 17, 19, 21, 22, 23, 24)\n", part.c_str());
       return 2;
     }
     std::printf(failures == 0 ? "PART %s PASS\n" : "PART %s FAILED: %d\n", part.c_str(), failures);
@@ -4362,6 +4481,7 @@ int main(int argc, char** argv) {
   TestWaterPlane(games);
   TestGuides(games);
   if (argc > 3) {
+    TestRoughnessGuide(games, argv[3]);
     TestBillboard(games, argv[3], "FAAE535B", L"rt_capture_tree_billboard", 0.f);
     TestBillboard(games, argv[3], "4B0E8CE6", L"rt_capture_tree_billboard_3k", 8.f);
     TestImposter(games, argv[3]);

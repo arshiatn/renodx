@@ -6,7 +6,7 @@
 // Ray tracing's G-buffer guides (ray_tracing.hpp; the helper's reflections and paths read them) from Shogun 2's G-buffer
 // as its sun light reads it: diffuse albedo (colour x (1 - metallic) x 0.96), specular albedo (F0, 0.04 toward the colour with
 // metallic, pre-integrated at this view and roughness: RrSpecularAlbedo), world normals from the normal's spherical angles
-// (xy), roughness 1 - the constants' y. The sky (no depth): NVIDIA's defaults, diffuse 0.5 and the others 0 [NV: DLSS-RR
+// (xy), roughness the constants' y. The sky (no depth): NVIDIA's defaults, diffuse 0.5 and the others 0 [NV: DLSS-RR
 // Integration Guide 3.4.2-3.4.4], as twattila/aa_rr_guides.cs_5_0.hlsl.
 #include "../twattila/rr_specular.hlsli"
 
@@ -19,7 +19,7 @@ cbuffer camera_VS_PS : register(b0)
 
 Texture2D<float4> gbuffer_normal : register(t0);     // spherical angles in xy
 Texture2D<float4> gbuffer_colour : register(t1);
-Texture2D<float4> gbuffer_constants : register(t2);  // metallic, gloss
+Texture2D<float4> gbuffer_constants : register(t2);  // metallic, roughness
 Texture2D<float> gbuffer_depth : register(t3);
 RWTexture2D<unorm float4> diffuse_albedo : register(u0);
 RWTexture2D<unorm float4> specular_albedo : register(u1);
@@ -48,7 +48,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   sincos(angles, sines, cosines);
   const float3 normal = float3(cosines.y * cosines.x, sines.x, sines.y * cosines.x);
   normals[id.xy] = float4(normal, 0.f);
-  const float linear_roughness = saturate(1.f - constants.y);
+  const float linear_roughness = saturate(constants.y);
   roughness[id.xy] = linear_roughness;
   const float2 uv = (float2(id.xy) + 0.5f) * g_viewport_dimensions.zw;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), inv_view_projection);

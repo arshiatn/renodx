@@ -989,7 +989,7 @@ Checked against the game's own shaders (data\shaders.pack: bytecode and source):
   confidence; while they run, what only the march reads is left out too: the march (ssrray00), its blurs (ssrfilter00 /
   01), its HiZ (ssrhiz00 and its levels) and the scene's and hit buffer's mip chains. The helper's G-buffer
   guides come from the sun draw's G-buffer (rt_guides.cs: diffuse = colour x (1 - metallic) x 0.96, specular = 0.04
-  toward the colour with metallic, the normal's spherical angles, roughness 1 - gloss); the resolve's lit scene is kept
+  toward the colour with metallic, the normal's spherical angles, roughness the constants' y); the resolve's lit scene is kept
   for the next frame's reflections and paths.
 - **Ray-traced point light shadows**: the point lights the last frame drew (pointlight00 / 01), the 32 nearest and
   brightest, go to the helper with the frame's trace: a ray from each pixel within a light's reach toward it (it ends
