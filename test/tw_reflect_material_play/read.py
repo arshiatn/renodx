@@ -7,6 +7,7 @@
 4. The row moved while playing (NRD, F0 1): five frames after the material came on, the light is a play's whose denoiser began there,
    within 1e-3 (mean difference over mean; tw_reflect_form_toggle).
 5. No error of D3D12's debug layer, which was on, in the plays at F0 0.04.
+6. AMD's stand-in, which checks every call against AMD's header and guide (mock_end.txt), was called and found no fault in its three plays.
 CONTROL: a finish without the F0 misses bar 2; without the restart of the history bar 4 is missed by 10 % or more.
 python -I -B read.py <the plays' folder>   |   read.py --cube <file>: a sky of 1 in every direction (RENODX_TW_PLAY_ENVIRONMENT)"""
 import pathlib
@@ -94,5 +95,8 @@ for route in ROUTES:
     log = (root / f"{route}_59" / "renodx-tw-play.log").read_text(encoding="utf-8", errors="replace")
     errors = [line for line in log.splitlines() if "D3D12: ERROR" in line or "D3D12: CORRUPTION" in line]
     say("D3D12 debug layer on" in log and not errors, f"{route}: the debug layer's errors {len(errors)}{': ' + errors[0][:300] if errors else ''}")
+for f0 in (*F0, "off"):
+    told = (root / f"amd_{f0}" / "mock_end.txt").read_text(encoding="utf-8", errors="replace").strip()
+    say("fault x" not in told and " dispatches " in told and " dispatches 0 " not in told, f"amd_{f0}: the stand-in: {told[:300]}")
 print("FAILED" if failed else "ALL PASS")
 sys.exit(1 if failed else 0)

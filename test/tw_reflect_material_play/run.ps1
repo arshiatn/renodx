@@ -7,7 +7,8 @@
 # -Helper: the folder of a recorder build's renodx-tw-dlaa64.exe with its runtime DLLs. -Mock: tw_ray_regeneration's -Out after -Step build (its
 # stand-in goes into a copy of that folder). -FinishControl / -ResetControl: the helper built with RENODX_TW_CONTROL_DEFINES at
 # CONTROL_REFLECT_FINISH_NO_F0 / CONTROL_REFLECT_FORM_NO_RESET. -Take: a recording with reflections and rough surfaces, without F0 and
-# cube of its own. -Out: the plays' folder, emptied of them after a PASS. One shared ticket of tools\tw's GPU lock, 16 plays of about 15 s.
+# cube of its own. Not seen here: which camera and which normal the finish takes (the picture stands still, nothing is planted there), and an F0
+# missing at both ends of NRD (divided and multiplied by the same number). -Out: the plays' folder, emptied of them after a PASS. One shared ticket of tools\tw's GPU lock, 16 plays of about 15 s.
 param([Parameter(Mandatory)][string]$Helper, [Parameter(Mandatory)][string]$Mock, [Parameter(Mandatory)][string]$FinishControl,
       [Parameter(Mandatory)][string]$ResetControl, [Parameter(Mandatory)][string]$Out, [string]$Take = 'D:\Dev\tw_recordings\sea1_low\frame_1131', [string]$Only = '.')
 $ErrorActionPreference = 'Stop'
@@ -63,6 +64,7 @@ try {
     if (Test-Path -LiteralPath $dump) { Remove-Item -LiteralPath $dump -Recurse -Force -Confirm:$false }
     New-Item -ItemType Directory -Force $dump | Out-Null
     Remove-Item -LiteralPath (Join-Path $folder 'RayRegeneration.mark') -Force -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $folder 'mock_end.txt') -Force -Confirm:$false -ErrorAction SilentlyContinue
     $all = $common + $words
     if ($all.HOLD) {
       $all.RENODX_TW_PLAY_HOLD = $all.HOLD
@@ -86,6 +88,7 @@ try {
       Get-Content -LiteralPath (Join-Path $dump 'renodx-tw-play.log') -Tail 3 -ErrorAction SilentlyContinue
       throw "${name}: the play failed"
     }
+    if ($folder -eq $amd) { Move-Item -LiteralPath (Join-Path $amd 'mock_end.txt') -Destination $dump -Force }
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }

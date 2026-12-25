@@ -93,7 +93,8 @@
 //    from the eye or across the view, a cube of 1, Squared Lobe, every roughness): the light is the share of the lobe about the
 //    bent normal that lies over the plane, both worked out here in doubles (the bend by halving, not by its formula). A pixel
 //    whose material does not shine: light 0, share 1, REBLUR's distance -1. CONTROL CONTROL_REFLECT_LIMIT (no ray past roughness 0.75),
-//    CONTROL_REFLECT_FOLD (no bend, a draw under the plane folded up), CONTROL_REFLECT_MARK_ONE (NRD's ids 2 and 3 taken for no shine).
+//    CONTROL_REFLECT_FOLD (no bend, a draw under the plane folded up), CONTROL_REFLECT_MARK_ONE (NRD's ids 2 and 3 taken for no shine),
+//    and a planted fault: every mark above NO_SHINE_MARK (16, early_guides_1225's GUIDE_GLINT) taken for it.
 // 18. The normals the denoiser gets (rt_reflect_normal.cs_6_5.hlsl) on part 17's ground: each pixel's, from its own eye direction, bent
 //    as part 17 bends it, within 2/1024, its alpha kept, also where the material does not shine; those that need no bend as they came. CONTROL
 //    CONTROL_REFLECT_NORMAL_SHINING (only where it shines), and the normals as they came (the pass left out). A blade one pixel wide,
@@ -1523,9 +1524,12 @@ int main(int argc, char** argv) {
       Pass reflect_limit;
       Pass reflect_fold;
       Pass reflect_mark;
+      Pass reflect_above;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_LIMIT"}, &reflect_limit));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_FOLD"}, &reflect_fold));
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_MARK_ONE"}, &reflect_mark));
+      const Mutation above = {.file = L"material_id.hlsli", .from = "return fmod(guide_material, 2.f * mark) >= mark;", .to = "return guide_material >= mark;"};
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &reflect_above, &above));
       const auto mix = [](const Vec3& a, double x, const Vec3& b, double y) { return Vec3{a.x * x + b.x * y, a.y * x + b.y * y, a.z * x + b.z * y}; };
       const Vec3 up = {0.0, 1.0, 0.0};
       // `normal` bent toward the plane's by halving until its mirror stands `clearance` over the plane [NV: dxvk-remix
@@ -1547,7 +1551,7 @@ int main(int argc, char** argv) {
       CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM"}, &normals_pass));
       CHECK(make_pass(L"rt_reflect_normal.cs_6_5.hlsl", {L"REFLECT_WHOLE_FORM", L"CONTROL_REFLECT_NORMAL_SHINING"}, &normals_shining));
       for (const bool sideways : {false, true}) {
-        // Away from the eye, or across the view; every fourth tile's material does not shine (NO_SHINE_MARK, 8); NRD's ids 0, 2, 3 in turn beneath, plain and + 4.
+        // Away from the eye, or across the view; every fourth tile's material does not shine (NO_SHINE_MARK, 8); NRD's ids 0, 2, 3 in turn beneath, plain and + 4, 0 and 3 also + 16.
         std::vector<std::array<float, 4>> tilted(normals.size());
         std::array<std::array<double, 7>, 6> share = {};  // of the lobe, by G2 / G1, over the plane
         const auto dull = [](uint32_t x, uint32_t y) { return ((x / 32 + y / 32) % 4) == 0; };
@@ -1559,7 +1563,7 @@ int main(int argc, char** argv) {
             const Vec3 normal = mix(up, std::cos(PI / 6.0), across, std::sin(PI / 6.0));
             for (uint32_t y = row * cell_height; y < (row + 1) * cell_height; ++y) {
               for (uint32_t x = column * cell_width; x < (column + 1) * cell_width; ++x) {
-                tilted[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), std::array{0.f, 2.f, 3.f, 4.f, 6.f, 7.f}[(x / 32) % 6] + (dull(x, y) ? 8.f : 0.f)};
+                tilted[size_t{y} * WIDTH + x] = {static_cast<float>(normal.x), static_cast<float>(normal.y), static_cast<float>(normal.z), std::array{0.f, 2.f, 3.f, 4.f, 6.f, 7.f, 16.f, 19.f}[(x / 32) % 8] + (dull(x, y) ? 8.f : 0.f)};
               }
             }
             const Vec3 view = mix(up, view_cosines[row], radial, -std::sqrt(1.0 - view_cosines[row] * view_cosines[row]));
@@ -1581,7 +1585,7 @@ int main(int argc, char** argv) {
           const char* control;  // nullptr: must hold; else must fail somewhere
         };
         for (const Arm& arm : {Arm{&reflect_whole, nullptr}, Arm{&reflect_limit, "CONTROL_REFLECT_LIMIT"}, Arm{&reflect_fold, "CONTROL_REFLECT_FOLD"},
-                               Arm{&reflect_mark, "CONTROL_REFLECT_MARK_ONE"}}) {
+                               Arm{&reflect_mark, "CONTROL_REFLECT_MARK_ONE"}, Arm{&reflect_above, "PLANTED FAULT every mark above 8 taken for no shine"}}) {
           bind_pass(arm.pass, {{"scene", open_scene.tlas.Get()},
                                {"position_pool", open_scene.vertices.Get()},
                                {"positions", positions_texture.Get()},
