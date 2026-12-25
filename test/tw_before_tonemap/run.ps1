@@ -1,4 +1,4 @@
-# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B21; W1-W13: the picture before particles, R-203; F1-F6: FSR's masks, R-2671).
+# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B27; W1-W13: the picture before particles, R-203; F1-F6: FSR's masks, R-2671).
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
@@ -120,6 +120,15 @@ $mutantList = @(
   # The dump without the upscaler's motion.
   @{ Name = 'M54'; Kills = 'B21'; Old = '      pass_dump::Resource(native, "aa.motion", dlaa_bridge::bridge.motion.texture.Get());'; New = '      ;' },
   @{ Name = 'M20'; Kills = 'R1'; Old = "  reflex::internal::OnFrameCall(device);`n  if (!camera_watched.load(std::memory_order_relaxed) || access"; New = '  if (!camera_watched.load(std::memory_order_relaxed) || access' },
+  # The interface's draw ends no frame's 3D part; XeSS a third rounded down; no stretch after the tone mapper; an upscaler's copy made
+  # with the rest; storage tried every frame; the viewport not put back; a device's end under Off passed over.
+  @{ Name = 'M55'; Kills = 'B22'; Old = "  scaling.store(false);`n  main_view.store(false, std::memory_order_relaxed);`n  runtime.scene_end_frame = runtime.frame;"; New = "  return {};`n  runtime.scene_end_frame = runtime.frame;" },
+  @{ Name = 'M56'; Kills = 'B23'; Old = 'render_scale * 3.f > 0.999f'; New = 'render_scale * 3.f > 9.f' },
+  @{ Name = 'M57'; Kills = 'B24'; Old = 'if (scaled && runtime.upscaled_frame != runtime.frame && (desc.BindFlags'; New = 'if (false && (desc.BindFlags' },
+  @{ Name = 'M58'; Kills = 'B25'; Old = "      (Upscales(method)`n       || texture("; New = "      (false`n       || texture(" },
+  @{ Name = 'M59'; Kills = 'B26'; Old = 'objects.storage_retry_ms = GetTickCount64() + 30000;'; New = 'objects.storage_retry_ms = 0;' },
+  @{ Name = 'M60'; Kills = 'B26'; Old = '  if (scaled) internal::RestoreGameViewportsAndScissors(native);'; New = '  ;' },
+  @{ Name = 'M61'; Kills = 'B27'; Old = '    if (own == nullptr) {'; New = '    if (false) {' },
   # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; copied where it is
   # read; once for all frames; any frame's and any scene's; the display's rectangle; the game's target not put back; draws into
   # other targets, or into a part of the view; every preset; after the tone mapper; after a late draw; Ray Reconstruction refused.

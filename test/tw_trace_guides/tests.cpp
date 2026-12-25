@@ -33,6 +33,9 @@
 // G1 G-1: armed, a trace-point write, then the frame's first sun draw: the control's line "differ (valid)" and "PASS";
 //    with a decal between: the control valid and "FAIL"; the game's channel 1 unchanged by the check (digest); with
 //    trace_guides off: the "needs" line, nothing armed; a frame traced at its sun draw: "nothing to check".
+// G2 (12-25, OLBR's review; bars before their data) below 100 %, at 1920 x 1080 and 2227 x 1253: the guides in the render size are, bit for
+//    bit, those of the same shader and constants over the whole display (the form before), by G-1's own digests; nothing is
+//    written beyond the last 8 x 8 group; over the whole display the two differ.
 // L1 the lighting models (12-22, R-2610; bars before their data), a stencil of 1, 3, 2, 0x83 by columns, on the skin (& 3 = 3)
 //    channel 3's alpha 0xFF (its mask, the water flag's bit in it): at the trace point, that depth-stencil texture the target
 //    then, every skin pixel's diffuse albedo is channel 2's rgb byte for byte and its roughness not water's; the target and
@@ -550,6 +553,45 @@ int main(int argc, char** argv) {
     } else {
       CHECK("T4", BridgeDigests() == traced && runtime.objects.sun_guides_frame != runtime.frame);
     }
+  }
+
+  // G2.
+  for (const auto& [width, height] : {std::pair{1920u, 1080u}, std::pair{2227u, 1253u}}) {
+    present(half);
+    Fill(gbuffer, width);
+    runtime.render_width = width;
+    runtime.render_height = height;
+    ClearBridge();
+    copy_depth(gbuffer.depth.texture.Get(), copy.texture.Get());
+    aa::TraceGuides(context.Get(), copy.srv.Get());
+    CHECK("G2", runtime.objects.guides_frame == runtime.frame);
+    Clear(scratch);
+    const std::array<ID3D11ShaderResourceView*, 3> views = {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()};
+    ID3D11ShaderResourceView* stencil = twattila::material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
+    context->CSSetShader(runtime.objects.rr_guides.Get(), nullptr, 0);
+    context->CSSetConstantBuffers(0, 1, runtime.objects.guides_camera.GetAddressOf());
+    context->CSSetShaderResources(0, 3, views.data());
+    context->CSSetShaderResources(11, 1, &stencil);
+    context->CSSetUnorderedAccessViews(0, 4, scratch_uavs.data(), nullptr);
+    context->Dispatch(W / 8, H / 8, 1);
+    context->ClearState();
+    const std::array<ID3D11Texture2D*, 4> written = {bridge.diffuse_albedo.texture.Get(), bridge.specular_albedo.texture.Get(),
+                                                     bridge.normals.texture.Get(), bridge.roughness.texture.Get()};
+    const std::array<ID3D11Texture2D*, 4> whole = {scratch.textures[0].Get(), scratch.textures[1].Get(), scratch.textures[2].Get(),
+                                                   scratch.textures[3].Get()};
+    CHECK("G2", aa::internal::GuidesDigests(context.Get(), written) == aa::internal::GuidesDigests(context.Get(), whole));
+    const Digests bridge_digests = BridgeDigests();
+    const Digests whole_digests = DigestsOf(whole);
+    size_t beyond = 0;
+    const std::vector<uint8_t> normals = Texels(bridge.normals.texture.Get(), 8);
+    for (size_t index = 0; index < size_t{W} * H; ++index) {
+      if (index % W < (width + 7) / 8 * 8 && index / W < (height + 7) / 8 * 8) continue;
+      beyond += std::any_of(&normals[index * 8], &normals[index * 8] + 8, [](uint8_t byte) { return byte != 0; }) ? 1 : 0;
+    }
+    std::printf("  G2 %u x %u: %zu normals beyond the render size's groups\n", width, height, beyond);
+    CHECK("G2", beyond == 0);
+    for (size_t index = 0; index < 4; ++index) CHECK("G2", bridge_digests[index] != whole_digests[index]);
+    sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
   }
 
   // G1.

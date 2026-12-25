@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, N1, S1, S2, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, G2, L1-L3, N1, S1, S2, R1; R1's static bar here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -121,7 +121,12 @@ static ComPtr<ID3D11Texture2D> first;
   # The mark left bound after its draw: the next solid is a plant.
   @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' },
   # A mark in the four bits the game's reflections ask for 1.
-  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' }
+  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' },
+  # The guides over the whole display; its digests too.
+  @{ Name = 'M15'; File = 'anti_aliasing.hpp'; Kills = 'G2'
+     Old = "  native->Dispatch((runtime.render_width + 7) / 8, (runtime.render_height + 7) / 8, 1);`n  native->CSSetShader(game_shader.Get(), nullptr, 0);`n  native->CSSetConstantBuffers(0, CONSTANTS"
+     New = "  native->Dispatch((bridge.width + 7) / 8, (bridge.height + 7) / 8, 1);`n  native->CSSetShader(game_shader.Get(), nullptr, 0);`n  native->CSSetConstantBuffers(0, CONSTANTS" },
+  @{ Name = 'M16'; File = 'anti_aliasing.hpp'; Kills = 'G2'; Old = 'const UINT rows = std::min(desc.Height, runtime.render_height);'; New = 'const UINT rows = desc.Height;' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
