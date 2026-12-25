@@ -19,9 +19,13 @@
 // The ambient occlusion (GT-VBAO) and Global Illumination (GT-VBGI, the Light Bounce) settings of every Total War
 // addon: the same keys, presets and tooltips (each game's shader_injection names the bindings the same; their section
 // names and tints: settings_pages.hpp). ATN's presets: ambient occlusion Faster / Recommended / Heavier, Global
-// Illumination Faster (Recommended) / Heavier (More accurate); the defaults are the recommended ones (Global
-// Illumination off).
+// Illumination Faster (Recommended) / Heavier (More accurate), in 64-bit Attila (EVERY_TEXEL) Faster / Recommended / Heavier (More
+// accurate); the defaults are the recommended ones (Global Illumination off).
 namespace twattila::lighting_settings {
+
+// Whether the Light Bounce traces every texel each frame by default and Checkerboard is the cheaper choice, as NVIDIA's ambient occlusion [NV: RTXPT
+// 1.9.0 AORenderer.cpp ComputeGTAO]: the builds whose history follows what moves on its own.
+constexpr bool EVERY_TEXEL = light_bounce::internal::OWN_MOTION_BUILT;
 
 // Global Illumination's Fast MSAA: the games with MSAA have its setting.
 template <typename ShaderInjection>
@@ -144,7 +148,7 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
   if constexpr (HAS_SKY_LIGHT<ShaderInjection>) {
     ao_defaults.emplace_back("ssao_sky", 0.f);
   }
-  // Faster (Recommended) with Global Illumination off.
+  // The recommended ones with Global Illumination off.
   Values gi_defaults = {
       {"light_bounce_strength", 0.f},
       {"light_bounce_radius", 20.f},
@@ -154,7 +158,7 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
       {"light_bounce_temporal", 1.f},
       {"light_bounce_denoise", 1.f},
       {"light_bounce_multi_bounce", 0.f},
-      {"light_bounce_checkerboard", 1.f},
+      {"light_bounce_checkerboard", (EVERY_TEXEL ? 0.f : 1.f)},
       {"light_bounce_backface", (light_bounce::internal::PLANES_BUILT ? 1.f : 0.f)},
       {"light_bounce_auto_thickness", 1.f},
   };
@@ -372,15 +376,26 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
                    "Smooths the noise along surfaces, never across edges. Cleaner, a bit softer.\n"
                    "Not used under Ray Reconstruction.",
                    gi_enabled);
+  settings->push_back(new Setting{
+      .value_type = SettingValueType::TEXT,
+      .label = "",
+      .section = AO_SECTION,
+  });
+  if constexpr (EVERY_TEXEL) {
+    settings->push_back(new Setting{
+        .value_type = SettingValueType::BUTTON,
+        .label = "Faster",
+        .section = GI_SECTION,
+        .group = "gi-presets",
+        .tooltip = "Strength 1, Radius 20 m, quarter resolution, Quality Ultra (32), Checkerboard.",
+        .tint = GI_TINT,
+        .on_change = preset(gi_defaults, {{"light_bounce_strength", 1.f}, {"light_bounce_checkerboard", 1.f}}),
+    });
+  }
   settings->insert(settings->end(), {
       new Setting{
-          .value_type = SettingValueType::TEXT,
-          .label = "",
-          .section = AO_SECTION,
-      },
-      new Setting{
           .value_type = SettingValueType::BUTTON,
-          .label = "Faster (Recommended)",
+          .label = (EVERY_TEXEL ? "Recommended" : "Faster (Recommended)"),
           .section = GI_SECTION,
           .group = "gi-presets",
           .tooltip = "Strength 1, Radius 20 m, quarter resolution, Quality Ultra (32).",
@@ -478,9 +493,10 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .is_enabled = gi_enabled,
       },
       toggle("light_bounce_checkerboard", &data->light_bounce_checkerboard, "Checkerboard", GI_SECTION,
-             "Half the screen traced each frame, the rest kept from the last frames.\n"
-             "About 2x faster; can lag a little behind fast motion.\n"
-             "Not used under Ray Reconstruction.",
+             follows("Half the screen traced each frame, the rest kept from the last frames.\n"
+                     "Faster; can lag a little behind fast motion.\n"
+                     "Not used under Ray Reconstruction.",
+                     "Ambient Occlusion follows it while both are on (not with NRD)."),
              [data, traced, by_nrd] {
                return data->light_bounce_strength > 0.f && data->light_bounce_temporal != 0.f && !(traced && traced()) && !by_nrd();
              }),

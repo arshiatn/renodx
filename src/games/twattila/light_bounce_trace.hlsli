@@ -127,7 +127,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 
 #if !defined(LIGHT_BOUNCE_MASK)
   // Checkerboard: every other 16 x 16 block of texels each frame (whole GPU waves skip the trace), the others keeping
-  // the last frames' bounce where it held the same surface (else traced).
+  // the last frames' bounce where it held the same surface (else traced). [OURS OP-495: NRD's checkerboard is one pixel wide and NRD
+  // fills its gaps (NRDSettings.h:52, README.md:671); here none stands behind it. The cheaper choice: NVIDIA's ambient occlusion marches
+  // every texel each frame.]
   [branch]
   if (LB.checkerboard > 0.f && ((uint(v0.x) / 16u + uint(v0.y) / 16u + uint(LB.frame)) & 1u) != 0u) {
     float4 history_sh;
