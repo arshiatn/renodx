@@ -1978,7 +1978,7 @@ int main(int argc, char** argv) {
       {"2e the target without the cosine", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(", "Luminance(surface.albedo * GiLightAt(", 4},
       {"2e the target without the albedo", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(",
        "Luminance(saturate(dot(surface.normal, to_sample / sample_distance)) * GiLightAt(", 4},
-      {"2e the light faded from near", "rt_gi_bridge.hlsli", "return (sample_distance > FirstRange()) ? 0.f : light;", "return (sample_distance > FirstRange()) ? 0.f : light * ContactShade(sample_distance);", 2},
+      {"2e the light faded from near", "rt_gi_bridge.hlsli", "return (sample_distance > FirstRange()) ? 0.f : light;", "return (sample_distance > FirstRange()) ? 0.f : light * saturate(sample_distance / 0.3f);", 2},
       {"2e no reach", "rt_gi_bridge.hlsli", "return (sample_distance > FirstRange()) ? 0.f : light;", "return light;", 7},
       {"2e the sky without the receiver's calibration", "rt_gi_bridge.hlsli", "return light * SkyCalibration(surface.normal);", "return light;", 10},
       {"2e no albedo floor", "rt_gi_bridge.hlsli", "GI_ALBEDO_MIN = 0.01f;", "GI_ALBEDO_MIN = 0.f;", 4},

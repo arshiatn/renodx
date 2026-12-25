@@ -610,9 +610,6 @@ float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_
   if (!PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) return 0.f;
 #endif
   float lobe = PtClearOfFace(surface, to_vertex) ? RAB_SurfaceEvaluateBrdfPdf(surface, to_vertex / max(vertex_distance, 1e-6f)) : 0.f;
-#if defined(CONTROL_CONTACT_SHADE)
-  if (RAB_IsSurfaceValid(surface)) lobe *= ContactShade(distance(position, surface.origin));
-#endif
 #if !defined(MUTANT_SENDERS_SKY)
   if (PT_FIRST_SKY && vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
     const float3 direction = to_vertex / vertex_distance;
@@ -1040,9 +1037,6 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       }
       break;
     }
-#if defined(CONTROL_CONTACT_SHADE)
-    if (primary) ctx.MultiplyPathThroughput(ContactShade(distance(surface_point.position, from.origin)));
-#endif
     // The initial path's last ray brings only a sky: its context takes no light vertex past the last bounce
     // (InitialSamplingPathTracerContext.hlsli:203), and no next ray starts at its hit.
     if (initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) break;

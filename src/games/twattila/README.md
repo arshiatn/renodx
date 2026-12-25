@@ -1716,6 +1716,7 @@ Only builds and the GPU harness (103 modes) after the last changes; parts of it 
   right beside it and brought back that ground's full shade light, so their lower edges glowed and no contact shadow showed. What
   a ray meets within 30 cm now counts for less, the closer the less. Found by reading the code: not yet seen on a body (the test
   replays can't bring the camera to one in the shade). Corners in the city came out soft, not crushed.
+  (Gone since the next release: NVIDIA's path tracer has no such fade, and the light it held back is right without it.)
 - **The page names its technology**: Game's SSAO, GT-VBAO, Ray-Traced (RTAO), Path-Traced (ReSTIR GI); Game's Shadow Maps, Bend
   Screen-Space, Ray-Traced (DXR); GT-VBGI, Ray-Traced (One Bounce), Path-Traced (ReSTIR GI); Game's SSR, FidelityFX SSSR, Ray-Traced
   (DXR); DLSS Ray Reconstruction, DLSS Frame Generation, Opacity Micromaps. Saved settings and presets stay as they are.

@@ -430,8 +430,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         ++inside;
       } else {
         inside += inside_start ? 1u : 0u;
-        sum += float4(direct + RefIncoming(origin, RefCosineDirection(normal, u), normal, first_range, furnace, variant == REF_CONTACT || variant == REF_CONTACT_SKY,
-                                           variant == REF_CONTACT_SKY, id.xy, sample_index, overflow, cut, inside),
+        sum += float4(direct + RefIncoming(origin, RefCosineDirection(normal, u), normal, first_range, furnace, variant == REF_CONTACT_SKY, id.xy, sample_index, overflow, cut, inside),
                       1.f);
       }
 #else
@@ -473,7 +472,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
       if (light) {
         // RefIncoming's first ray repeats the met test's (the same query: the same hit).
-        float3 met_light = counted ? RefIncoming(origin, direction, normal, RefFarRange(), variant == REF_FURNACE, false, false, id.xy, sample_index, overflow, cut, inside)
+        float3 met_light = counted ? RefIncoming(origin, direction, normal, RefFarRange(), variant == REF_FURNACE, false, id.xy, sample_index, overflow, cut, inside)
                                    : 0.f;
         // With the game's environment a draw that meets nothing brings it (rt_path.hlsli; light_set REF_LIGHT_SET_ENVIRONMENT).
         if (traced && above && !counted && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) met_light = EnvironmentLight(direction);
