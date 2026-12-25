@@ -167,23 +167,35 @@ inline constexpr uint32_t GrownRoom(uint32_t room, uint64_t wanted, uint32_t lim
   return static_cast<uint32_t>(std::min<uint64_t>((grown + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit));
 }
 
-// The next lower of `tiers` (falling) after a refusal at `limit`; 0: none.
-inline constexpr uint32_t TierBelow(std::span<const uint32_t> tiers, uint32_t limit) {
-  const auto below = std::ranges::find_if(tiers, [&](uint32_t tier) { return tier < limit; });
-  return (below != tiers.end()) ? *below : 0;
+// A room for exactly `clusters`, in steps of CLUSTER_STEP.
+inline constexpr uint32_t ExactRoom(uint64_t clusters, uint32_t limit) {
+  return static_cast<uint32_t>(std::min<uint64_t>((clusters + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit));
 }
+
+// No memory for what a thing asked for: that thing alone waits, 60 frames at first, twice as many after each further refusal (3,840 at
+// most), then asks again; memory for it sets the count to 0 [NV: RTX Remix a437ee8 rtx_geometry_initializer.cpp:190-194, :215-224, :226,
+// rtx_asset_replacer.h:86-87].
+struct AllocationRetry {
+  uint32_t frame = 0;  // the first that may ask again
+  uint32_t failures = 0;
+
+  [[nodiscard]] constexpr bool Waits(uint32_t now) const { return static_cast<int32_t>(frame - now) > 0; }
+  constexpr void Refused(uint32_t now) {
+    frame = now + (60u << std::min(failures, 6u));
+    ++failures;
+  }
+};
 
 // The room a request asks for `wanted` clusters. `needed`: those nothing stands in for, of which none may be out while the card has
 // memory for them, so they are asked for exactly (`least`) where more was refused; what is to spare past them, and the room of plants that have a
-// still copy, ends at `ahead_limit` [NV: RTX Remix a437ee8 rtx_accel_manager.cpp:477-488, scratch grown inside the frame to what it needs;
+// still copy, ends at `ahead_limit` (the room, while a refused growth ahead of need waits: AllocationRetry) [NV: RTX Remix a437ee8 rtx_accel_manager.cpp:477-488, scratch grown inside the frame to what it needs;
 // rtx_scene_manager.cpp:971-989, only a replacement waits]. Not more than `room`: nothing is to be asked.
 struct RoomQuestion {
   uint32_t asked = 0;
   uint32_t least = 0;  // 0: the needed ones have room
 };
 inline constexpr RoomQuestion AskForRoom(uint32_t room, uint64_t wanted, uint64_t needed, uint32_t limit, uint32_t ahead_limit) {
-  const uint32_t least =
-      ((needed > room) ? static_cast<uint32_t>(std::min<uint64_t>((needed + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit)) : 0);
+  const uint32_t least = ((needed > room) ? ExactRoom(needed, limit) : 0);
   return {.asked = std::max(least, GrownRoom(room, wanted, std::min(limit, ahead_limit))), .least = least};
 }
 
@@ -201,7 +213,7 @@ struct ClusterSum {
 
 // The bytes a request's clusters want. `placed`: the templated draws' with known sizes and no still copy, as many as the room lets in: a
 // soldier who can't come in holds no memory. The others' stay within what `limit` leaves of clusters, at the driver's most each, and those
-// of plants with a still copy within `plants_limit` (AskForRoom's `ahead_limit`, or the room): past it no room comes for them.
+// of plants with a still copy within `plants_limit`. Both are the room once more was refused: past it nothing comes in meanwhile.
 struct ClusterMemory {
   uint64_t known = 0;
   uint64_t waiting = 0;         // for sets without sizes, at their most
