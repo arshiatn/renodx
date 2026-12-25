@@ -13,7 +13,8 @@
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side. (Not run in game.)
 - Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too), and in HDR it cut
-  blurred highlights (fires, sky, shining metal) at Paper White. (Not run in game: no recording of ours draws it.)
+  blurred highlights (fires, sky, shining metal) at Paper White. The **Distortion** slider now reaches it too. (Not run in game: no
+  recording of ours draws it.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
 - Fixed: **DLSS**, **FSR**, **XeSS** and CMAA2 got the picture in a wrong curve, in HDR and in SDR: the darkest tones were lost

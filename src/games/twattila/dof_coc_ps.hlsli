@@ -2,9 +2,10 @@
 #define SRC_TWATTILA_DOF_COC_PS_HLSLI_
 
 // depth_of_field.hlsl pixel_dof_coc (the blur's amount per pixel, in the picture's alpha), the game's math: WARHAMMER II (C337D8E3, 91B4F89A),
-// Troy (81AE4089, 4D9258C7), Pharaoh (29031FC3, 9EEBCDD2). Include after the game's shared.h (SI.dof), with these set:
+// Troy (81AE4089, 4D9258C7), Pharaoh (29031FC3, 9EEBCDD2), WARHAMMER (E8AECA99, 75006C8F). Include after the game's shared.h (SI.dof,
+// SI.uvdistort), with these set:
 // DOF_COC_DISTORTION: the build that bends the picture first; DOF_COC_MULTISAMPLED: Pharaoh's, whose depth can be the MSAA one's sample 0;
-// DOF_COC_FOCUS_LIMIT: WARHAMMER II's, 500 m at most.
+// DOF_COC_FOCUS_LIMIT: WARHAMMER's and WARHAMMER II's, 500 m at most; DOF_COC_SAMPLED: WARHAMMER's, the depth through a sampler.
 #include "./render_scale.hlsli"
 
 cbuffer camera : register(b0)
@@ -22,8 +23,14 @@ cbuffer depth_of_field_coc_PS : register(b1)
   float g_coc_blur_kernel_scale : packoffset(c0.z);
 }
 
+#ifdef DOF_COC_SAMPLED
+SamplerState gbuffer_channel_4_sampler_s : register(s0);
+SamplerState input_sampler_s : register(s1);
+SamplerState distortion_sampler_s : register(s2);
+#else
 SamplerState input_sampler_s : register(s0);
 SamplerState distortion_sampler_s : register(s1);
+#endif
 #ifdef DOF_COC_MULTISAMPLED
 Texture2DMS<float4> gbuffer_channel_4_texture_ms : register(t0);
 Texture2D<float4> gbuffer_channel_4_texture : register(t1);
@@ -41,7 +48,8 @@ float4 DofCoc(float4 position)
   float2 uv = g_screen_size.zw * (g_vpos_texel_offset + position.xy);
 #ifdef DOF_COC_DISTORTION
   const float3 distortion = distortion_texture.SampleLevel(distortion_sampler_s, uv * share, 0).xyz;
-  uv = ((float2(-0.5, -0.5) + distortion.xy) * distortion.zz) * float2(0.0199999996, 0.0199999996) + uv;
+  // RenoDX: the heat haze x the Distortion slider, and as wide on the screen when the pass is drawn into the render size's corner.
+  uv = ((float2(-0.5, -0.5) + distortion.xy) * distortion.zz) * (float2(0.0199999996, 0.0199999996) * SI.uvdistort * DrawRenderShare()) + uv;
 #endif
   uint2 size;
   uint levels;
@@ -55,9 +63,15 @@ float4 DofCoc(float4 position)
 #else
   gbuffer_channel_4_texture.GetDimensions(0, size.x, size.y, levels);
 #endif
-  const int2 texel = min(max(int2(0, 0), (int2)floor(uv * (float2)size)), (int2)size + int2(-1, -1));
-  const int2 depth_texel = int2(texel * share);  // RenoDX: the depth in the corner the 3D drew
+  // RenoDX: the depth in the corner the 3D drew.
   float depth;
+#ifdef DOF_COC_SAMPLED
+  // Held on the corner's last texel, as the game's clamp holds it on the texture's.
+  const float2 depth_uv = (all(share >= 1.f) ? uv : min(uv * share, share - (0.5f / (float2)size)));
+  depth = gbuffer_channel_4_texture.SampleLevel(gbuffer_channel_4_sampler_s, depth_uv, 0).x;
+#else
+  const int2 texel = min(max(int2(0, 0), (int2)floor(uv * (float2)size)), (int2)size + int2(-1, -1));
+  const int2 depth_texel = int2(texel * share);
 #ifdef DOF_COC_MULTISAMPLED
   if (1 < g_num_of_samples) {
     depth = gbuffer_channel_4_texture_ms.Load(depth_texel, 0).x;
@@ -66,6 +80,7 @@ float4 DofCoc(float4 position)
   }
 #else
   depth = gbuffer_channel_4_texture.Load(int3(depth_texel, 0)).x;
+#endif
 #endif
   const float4 clip = float4(uv * float2(2, -2) + float2(-1, 1), depth, 1);
   float view_depth = dot(clip, inv_projection._m02_m12_m22_m32) / dot(clip, inv_projection._m03_m13_m23_m33);
