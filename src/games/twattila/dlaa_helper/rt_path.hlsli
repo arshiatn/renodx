@@ -5038,8 +5038,9 @@ void ReflectPixel(uint2 id) {
   if (whole) {
     current = (traced && lobe > 0.f) ? float4(gathered / lobe, 1.f) : 0.f;
   }
-  // The game's light buffer can hold an Inf, and the history would keep it [NV: RTXPT GIFinalShading.hlsl drops one too].
-  if (!all(isfinite(current))) current = 0.f;
+  // The game's light buffer can hold an Inf, and the history would keep it: no light then [NV: RTXPT GIFinalShading.hlsl:116]. The split's share
+  // goes too (last frame's light stays whole); the whole form's stays 1, 0 would say that no ray was traced.
+  if (!all(isfinite(current))) current = float4(0.f, 0.f, 0.f, whole ? 1.f : 0.f);
   // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
   // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1. `bounded`: one frame's may read above
   // 1 (at most 1.63 a draw: GgxSampleWeight x cap_share over the table, at roughness 1 head-on) and is not clamped, or its
