@@ -2460,6 +2460,36 @@ inline uint32_t RayTracingDevice() {
   return (bridge.shared != nullptr) ? bridge.shared->rt_device : 0u;
 }
 
+// What the helper had no room for among the still meshes (dlaa_bridge.h rt_room and the fields behind it).
+struct RoomAnswer {
+  uint32_t frame = 0;  // the entries of every trace up to this one have been read
+  uint32_t back = 0;
+  bool no_structures = false;
+  std::array<uint32_t, 3> left = {};
+  std::array<uint32_t, 2> run = {};
+  std::array<uint32_t, 3> coming = {};
+  std::vector<RtRefused> refused;  // since the last call
+};
+// The mirror of the helper's writing: the frame first, so that every entry up to it is in what is read behind it. False: no helper.
+inline bool ReadRoom(RoomAnswer* answer) {
+  if (bridge.shared == nullptr) return false;
+  Shared& shared = *bridge.shared;
+  answer->frame = std::atomic_ref(shared.rt_room_frame).load(std::memory_order_acquire);
+  const uint32_t room = std::atomic_ref(shared.rt_room).load(std::memory_order_acquire);
+  const auto told = [](uint32_t* word) { return std::atomic_ref(*word).load(std::memory_order_relaxed); };
+  answer->back = told(&shared.rt_room_back);
+  answer->no_structures = (room & RT_ROOM_NO_STRUCTURES) != 0;
+  for (size_t kind = 0; kind < answer->left.size(); ++kind) answer->left[kind] = told(&shared.rt_room_left[kind]);
+  for (size_t kind = 0; kind < answer->run.size(); ++kind) answer->run[kind] = told(&shared.rt_room_run[kind]);
+  for (size_t kind = 0; kind < answer->coming.size(); ++kind) answer->coming[kind] = told(&shared.rt_room_coming[kind]);
+  const uint32_t written = room >> RT_ROOM_REFUSED_SHIFT;
+  uint32_t read = shared.rt_refused_read;
+  if (read == written) return true;
+  for (; read != written; read = (read + 1) & RT_ROOM_COUNT) answer->refused.push_back(shared.rt_refused[read % RT_REFUSED]);
+  std::atomic_ref(shared.rt_refused_read).store(read, std::memory_order_release);
+  return true;
+}
+
 // The triangles the helper left out of the scene so far (far off or stretched: garbage) and the last capture's key.
 inline std::pair<uint32_t, uint64_t> RayTracingLeftOut() {
   return (bridge.shared != nullptr) ? std::pair{bridge.shared->rt_left_out, bridge.shared->rt_left_out_key} : std::pair{0u, uint64_t{0}};

@@ -33,6 +33,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -1624,11 +1625,36 @@ struct Runtime {
     Mask mask;
     bool grass = false;
     uint64_t set_key = 0;  // its swaying copy's cluster set (cluster_meshes; 0: none)
+    // Its last capture that went out: its frame, whether it was to replace this mesh in another shape, and the triangles before it.
+    uint32_t captured_frame = 0;
+    bool over_old = false;
+    uint32_t triangles_before = 0;
 #ifdef TWATTILA_HIT_MATERIALS
     rt_material::Surfaces::Held held;  // its materials
 #endif
   };
   std::unordered_map<uint64_t, Known> known;
+  // A still mesh that waits for room in the helper: it keeps its place while it is drawn [NV: dxvk-remix rtx_blas_build_budget.h:41-46,
+  // .cpp:66-141]. `last_frame`: not written by a draw that has a grant. One that can't use it (no page for its mask is ready) then stands
+  // behind the others at the next plan, as hers that was not drawn.
+  struct Waiting {
+    uint64_t first_frame = 0;
+    uint64_t last_frame = 0;  // last drawn
+    uint32_t triangles = 0;
+    uint32_t corners = 0;      // alpha-tested ones
+    uint64_t asked_frame = 0;  // captured again, its answer not here yet (0: not asked)
+  };
+  gtl::flat_hash_map<uint64_t, Waiting> waiting;
+  gtl::flat_hash_set<uint64_t> granted;  // by the last plan
+  // The still captures of the traces whose answer isn't here yet: the told room is without them [NV: RTXMG streaming.cpp:1206-1210].
+  struct SentStills {
+    uint32_t frame = 0;
+    uint32_t meshes = 0;
+    uint64_t triangles = 0;
+    uint64_t corners = 0;
+  };
+  std::vector<SentStills> sent_stills;
+  bool waiting_logged = false;
   // The keys of `known` and `plants` by each vertex, index and constant buffer in them (no reference held: ForgetGoneBuffers).
   std::unordered_map<uint64_t, gtl::flat_hash_set<uint64_t>> mesh_buffers;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
@@ -2147,17 +2173,44 @@ inline void AddDrawn(uint64_t key) {
   }
 }
 
-// Host::object_engine: the frame's captures come to no trace (refused, or none was asked). One over a gone mesh leaves the old shape in the
-// helper, and its things are the new one's: not known any more. A reshaped one is still theirs [NV: dxvk-remix rtx_scene_manager.cpp:589-601,
+// The frame's captures come to no trace (refused, or none was asked): no answer comes for those that waited for room.
+// Host::object_engine: one over a gone mesh leaves the old shape in the helper, and its things are the new one's: not known any more. A reshaped one is still theirs [NV: dxvk-remix rtx_scene_manager.cpp:589-601,
 // a rejected draw leaves the entry there is; rtx_accel_manager.cpp:1291-1294, the change is built later], but for one the helper never had
 // [NV: rtx_scene_manager.cpp:1968-1984, a new entry goes]. runtime.mutex held.
 inline void ForgetLostCaptures() {
+  if (!runtime.waiting.empty()) {
+    for (const uint64_t key : runtime.captured_keys) {
+      if (const auto waiting = runtime.waiting.find(key); waiting != runtime.waiting.end()) {
+        waiting->second.asked_frame = 0;
+      }
+    }
+  }
   if (host.object_engine == nullptr) return;
   for (const uint64_t key : runtime.captured_keys) {
     if (const auto known = runtime.known.find(key); known != runtime.known.end() && known->second.gone && (!known->second.reshaped || known->second.triangles == 0)) {
       runtime.known.erase(known);
     }
   }
+}
+
+// With the known meshes: nobody waits for room any more [NV: dxvk-remix rtx_blas_build_budget.cpp:101-106]. runtime.mutex held.
+inline void ForgetWaiting() {
+  runtime.waiting.clear();
+  runtime.granted.clear();
+  runtime.sent_stills.clear();
+  runtime.waiting_logged = false;
+}
+
+// A still mesh that would be captured now: does it wait? As long as one waits for room in the helper, each new one takes its place in the
+// list, too, and comes in with a plan's grant [NV: dxvk-remix rtx_blas_build_budget.cpp:66-99 admit: what has no grant asks].
+// runtime.mutex held.
+inline bool WaitsForRoom(uint64_t key, uint32_t triangles, uint32_t corners) {
+  if (runtime.waiting.empty() || runtime.granted.contains(key)) return false;
+  auto& mesh = runtime.waiting.try_emplace(key, Runtime::Waiting{.first_frame = runtime.frame}).first->second;
+  mesh.last_frame = runtime.frame;
+  mesh.triangles = triangles;
+  mesh.corners = corners;
+  return true;
 }
 
 // The resources destroyed since the last ForgetGoneBuffers, on any thread. A lock of its own: a final Release under
@@ -2191,6 +2244,7 @@ inline void ForgetGoneBuffers() {
     if (buffer == runtime.mesh_buffers.end()) continue;
     for (const uint64_t key : buffer->second) {
       runtime.plants.erase(key);
+      runtime.waiting.erase(key);
       if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
         known->second.gone = true;
         known->second.captured_again = false;
@@ -3699,6 +3753,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // its instances between), every frame while the camera moves: its level of detail changes then, and a mesh placed in its
   // turn dropped the old level up to 3 frames before the new one's turn (ATN: shadows gone and back at each change).
   bool place = false;
+  bool new_still = false;  // a still mesh to capture that the helper has not, or has in its shape before
   size_t full_share = SHARE_NAMES.size();  // the first of its shares that is full (none: their count)
   // Compact (v16): its mesh's blocks in place of its triangles, once its set is made and can go with this frame's trace;
   // what it takes of the vertex texture and the helper's frame. A placed draw of leaves sways (`sway`): its blocks besides
@@ -4088,7 +4143,8 @@ void Capture(Context& command, const SceneShader& shader) {
                                    || rt_material::surfaces.CornersFit(mesh->second.kept_count))
 #endif
                                && kept_mask != nullptr && runtime.objects.device != nullptr
-                               && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0;
+                               && MaskOf(native, kept_mask, read_mask_resource(), shader, mask_limit, mask_modes).value_or(Mask{}).word != 0
+                               && !WaitsForRoom(key, mesh->second.kept_count / 3, mesh->second.kept_count);
       if (once_wanted) {
         sway = false;
         sway_answer = SCENE_NOT_ASKED;
@@ -4117,8 +4173,11 @@ void Capture(Context& command, const SceneShader& shader) {
       }
       if (!placed) return;
       place = true;
-    } else if (traced && !dynamic) {
-      Count(CENSUS_NEW_FIRST);
+    } else if (!dynamic) {
+      new_still = !shader.tessellated;
+      if (traced) {
+        Count(CENSUS_NEW_FIRST);
+      }
     }
     if (placed && !place && mesh != runtime.cluster_meshes.end() && mesh->second.kept && mesh->second.rewritten_frame == 0) {
       kept_indices = mesh->second.kept;
@@ -4283,6 +4342,23 @@ void Capture(Context& command, const SceneShader& shader) {
   if (full_share < SHARE_NAMES.size()) {
     leave_out();
     return;
+  }
+  // Behind every other reason to leave the draw out [NV: rtx_blas_build_budget.h:41-46: what is not ready is not planned].
+  if (new_still && WaitsForRoom(key, triangles, foliage ? vertex_count : 0u)) {
+    if (traced) {
+      Count(CENSUS_LEFT_OUT);
+    }
+    // Rewritten: the helper has it in its shape before, and there it stays until it is captured [NV: rtx_blas_build_budget.h:51-72, what waits
+    // draws its original mesh]. A thing is placed by Trace.
+    const auto known = runtime.known.find(key);
+    if (world_object.read || known == runtime.known.end() || !known->second.reshaped || known->second.triangles == 0) return;
+    if (!placed) {
+      if (known->second.Drawn(runtime.frame)) {
+        AddDrawn(key);
+      }
+      return;
+    }
+    place = true;
   }
   // The device: the objects' while they were prepared for this context (their device reference keeps it this context's).
   if (runtime.objects.context == native) {
@@ -5279,9 +5355,17 @@ void Capture(Context& command, const SceneShader& shader) {
   bool over_gone = false;
   if (!dynamic) {
     note_buffers(key);
-    if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
+    const auto known = runtime.known.find(key);
+    // Asked now, not after the trace: the buffers may go between the two.
+    if (known == runtime.known.end() || known->second.triangles == 0 || (known->second.gone && !known->second.reshaped)) {
+      runtime.captures.back().flags |= dlaa_bridge::RT_NEW_MESH;
+    }
+    if (known != runtime.known.end()) {
       over_gone = known->second.gone && !known->second.reshaped;
       known->second.captured_again = known->second.gone;
+    }
+    if (const auto waiting = runtime.waiting.find(key); waiting != runtime.waiting.end()) {
+      waiting->second.asked_frame = runtime.frame;
     }
   }
   if (world_object.read) {
@@ -6702,19 +6786,28 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.lights_in_bounce = (runtime.lights_traced && lights_in_bounce) ? (light_ratio ? 3u : 1u) : 0u;
   if (traced) {
     runtime.scene_gone = false;
+    Runtime::SentStills stills = {.frame = request.frame};
     for (size_t index = 0; index < runtime.captures.size(); ++index) {
       const auto& capture = runtime.captures[index];
       if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) {
         const bool alpha_tested = (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         Runtime::Known& seen = runtime.known[capture.key];
+        const bool over_old = seen.gone && seen.captured_again && seen.reshaped && seen.triangles != 0;
+        const uint32_t triangles_before = seen.triangles;
         // Captured again over a gone one: known anew. Gone after its capture: its next draw is captured again.
         if (seen.gone && seen.captured_again) {
           seen = {};
         }
         seen.frame = runtime.frame;
+        seen.captured_frame = request.frame;
+        seen.over_old = over_old;
+        seen.triangles_before = triangles_before;
         seen.triangles = capture.vertex_count / 3;
         seen.placed_mesh = (capture.flags & dlaa_bridge::RT_INSTANCED) != 0;
         seen.corners = (alpha_tested ? capture.vertex_count : 0u);
+        ++stills.meshes;
+        stills.triangles += seen.triangles;
+        stills.corners += seen.corners;
         seen.mask = (alpha_tested ? runtime.masks[index] : Mask{});
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
 #ifdef TWATTILA_HIT_MATERIALS
@@ -6728,6 +6821,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         }
 #endif
       }
+    }
+    if (stills.meshes != 0) {
+      runtime.sent_stills.push_back(stills);
     }
 #ifdef TWATTILA_HIT_MATERIALS
     // The materials of the other draws of a mesh in the frame it was captured.
@@ -7247,6 +7343,7 @@ inline void ForgetScene() {
 #endif
   hit_textures::pages.ReleaseAll();
   runtime.known.clear();
+  ForgetWaiting();
   runtime.mesh_buffers.clear();
   runtime.short_keys.clear();
   runtime.things.Clear();
@@ -7837,6 +7934,7 @@ inline void Update(const Settings& settings) {
     runtime.path_frames = 0;
     runtime.path_ambient_on = false;
     runtime.known.clear();
+    internal::ForgetWaiting();
     runtime.things.Clear();
     runtime.short_keys.clear();
     hit_textures::pages.NewScene();
@@ -7859,6 +7957,83 @@ inline void Update(const Settings& settings) {
                               address_space, ".");
         // The status line again for the new device: the last one named the old device's (R.U.S.E.'s plan, R-330).
         runtime.status_log_time = tick + STATUS_LINE_DELAY_MS;
+      }
+    }
+  }
+  // What the helper had no room for waits and is captured again as soon as there is, the longest waiting first; nothing waits for an answer
+  // [NV: RTXMG streaming.cpp:20-37]. Until then a rewritten mesh stands in its old shape, every other one is missing.
+  if (dlaa_bridge::RoomAnswer room; dlaa_bridge::ReadRoom(&room)) {
+    size_t refused = 0;
+    for (const dlaa_bridge::RtRefused& entry : room.refused) {
+      const auto known = runtime.known.find(entry.key);
+      // Another scene's, or captured again since: that capture's answer counts [NV: vk_lod_clusters scene_streaming.cpp:540-547].
+      if (known == runtime.known.end() || known->second.captured_frame != entry.frame) continue;
+      ++refused;
+      internal::Runtime::Known& seen = known->second;
+      // Its buffers went since: another mesh comes under this key.
+      if (!seen.gone || seen.reshaped) {
+        auto& waiting = runtime.waiting.try_emplace(entry.key, internal::Runtime::Waiting{.first_frame = entry.frame}).first->second;
+        waiting.last_frame = seen.frame;
+        waiting.triangles = seen.triangles;
+        waiting.corners = seen.corners;
+        waiting.asked_frame = 0;
+      }
+      if (entry.stands == 0) {
+        runtime.known.erase(known);
+      } else if (!seen.gone && seen.over_old) {
+        seen.gone = true;
+        seen.reshaped = true;
+        seen.captured_again = false;
+      } else if (!seen.gone) {
+        // Captured once more: the helper has it as it was.
+        seen.triangles = seen.triangles_before;
+        seen.corners = (seen.corners != 0 ? seen.triangles_before * 3 : 0u);
+      }
+    }
+    if (refused != 0 && !std::exchange(runtime.waiting_logged, true)) {
+      renodx::utils::log::i(std::format("[Total War] Ray tracing: the helper has no room for {} meshes: they wait for it (said once).", refused));
+    }
+    const auto answered = [&](uint32_t frame) { return static_cast<int32_t>(room.frame - frame) >= 0; };
+    std::erase_if(runtime.sent_stills, [&](const auto& sent) { return answered(sent.frame); });
+    // Asked, answered, and no entry came: it is there. One not asked and not drawn any more goes, too [NV: rtx_blas_build_budget.cpp:117-126;
+    // hers is one frame, our placed meshes are looked at every PLACE_TURNS].
+    erase_if(runtime.waiting, [&](const auto& entry) {
+      const auto& mesh = entry.second;
+      return (mesh.asked_frame != 0) ? answered(static_cast<uint32_t>(mesh.asked_frame)) : mesh.last_frame + kept_casters::UNSEEN_FRAMES < runtime.frame;
+    });
+    if (runtime.waiting.empty()) {
+      runtime.granted.clear();
+    } else if (runtime.traced_frame + 1 == runtime.frame || runtime.uncounted_frame + 1 == runtime.frame) {
+      // The plan, behind a traced frame alone: drawn in the last frame first, then the oldest, then the smallest; a grant nobody used lapses,
+      // the place stays [NV: rtx_scene_manager.cpp:802-806, rtx_blas_build_budget_planner.h:82-119].
+      runtime.granted.clear();
+      std::vector<std::pair<uint64_t, internal::Runtime::Waiting>> places;
+      for (const auto& [key, mesh] : runtime.waiting) {
+        if (mesh.asked_frame == 0) places.emplace_back(key, mesh);
+      }
+      std::ranges::sort(places, {}, [&](const auto& place) {
+        const auto& [key, mesh] = place;
+        return std::tuple{mesh.last_frame + 1 < runtime.frame, mesh.first_frame, mesh.triangles, key};
+      });
+      if (room.no_structures) {
+        // No number tells this room: one try at a time, the next behind its answer [REF: RFC 9293 3.8.6.1, probing a window of zero].
+        if (places.size() == runtime.waiting.size()) {
+          runtime.granted.insert(places.front().first);
+        }
+      } else {
+        // The told room is some traces old: less what was sent since [NV: RTXMG streaming.cpp:1206-1210].
+        std::array<uint64_t, 3> left = {room.left[0], room.left[1], room.left[2]};
+        const auto take = [&](const std::array<uint64_t, 3>& taken) {
+          for (size_t kind = 0; kind < left.size(); ++kind) left[kind] -= std::min(left[kind], taken[kind]);
+        };
+        for (const auto& sent : runtime.sent_stills) take({sent.meshes, sent.triangles, sent.corners});
+        for (const auto& [key, mesh] : places) {
+          // What does not fit is passed over, the next one is tried [NV: RTXMG streaming.cpp:1305-1323; vk_lod_clusters
+          // scene_streaming.cpp:1013-1040; dxvk-remix rtx_opacity_micromap_manager.cpp:2357-2360].
+          if (mesh.triangles > room.run[0] || mesh.corners > room.run[1] || left[0] == 0 || mesh.triangles > left[1] || mesh.corners > left[2]) continue;
+          runtime.granted.insert(key);
+          take({1, mesh.triangles, mesh.corners});
+        }
       }
     }
   }
@@ -8425,6 +8600,7 @@ inline void Update(const Settings& settings) {
     }
   } else if (kept_forgotten) {
     runtime.known.clear();
+    internal::ForgetWaiting();
     runtime.short_keys.clear();
     runtime.scene_gone = true;
     runtime.things.Clear();
@@ -8435,6 +8611,7 @@ inline void Update(const Settings& settings) {
   // goes once, as at a new battle's start.
   if (bool fresh = false; runtime.objects.device && rt_material::surfaces.Begin(runtime.objects.device.Get(), runtime.settings.path_tracing || runtime.settings.reflections, &fresh) && fresh) {
     runtime.known.clear();
+    internal::ForgetWaiting();
     runtime.short_keys.clear();
     runtime.scene_gone = true;
     runtime.things.Clear();
