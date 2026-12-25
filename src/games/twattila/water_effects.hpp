@@ -42,8 +42,9 @@ namespace twattila::water_effects {
 using Microsoft::WRL::ComPtr;
 
 // Water Clarity (ATN: rivers more see-through): the water shaders (water_shaders) blend toward the deep water colour by
-// g_sea_bed_light_scatter (lighting_VS_PS c10) to the power of the water they look through. At their draws a copy of those
-// constants with it raised to 1 / clarity is bound (water_clarity.cs), the game's put back after the draw (later draws, and
+// g_sea_bed_light_scatter (lighting_VS_PS c10) to the power of the water they look through; the seas' and lakes' by
+// exp(-depth x (1 - its rgb x its w)). At their draws a copy of those constants with it raised to 1 / clarity (the seas': that
+// absorption over clarity) is bound (water_clarity.cs), the game's put back after the draw (later draws, and
 // the game's updates of its own buffer, stay its). Up to 16: murky rivers (ATN's debug28: no change seen at 4) keep little
 // light a metre, 4 times as far still dark. Logged once where it applies.
 // The opacity a material water's absorption multiplies by (PatchWaterAbsorption): an operand, type 8 a constant buffer (index:
@@ -72,7 +73,7 @@ struct WaterShader {
   bool material_water = false;   // Colour per material, no scatter to raise: swapped at the draw for a patched copy (PatchWaterAbsorption)
   WaterOpacity opacity = {};     // material_water's
   UINT bed_depth_slot = 0;  // t: the depth before the water, under a host's OnWaterBed (0: not kept)
-  UINT sea_slot = 0;        // b: OceanSharedConstants (0: a shader without them)
+  UINT sea_slot = 0;        // b: OceanSharedConstants (0: a shader without them); Water Clarity: a sea's absorption
   Bend bend = Bend::NONE;  // Attila 64: its wave's normal written for Ray Reconstruction's guides (PatchWaveNormal)
   bool every_refraction = false;  // the caustics after every refraction colour sample (Warhammer II's battle water reads it 4 times), not the last alone
 };
@@ -135,7 +136,9 @@ struct WaterObjects {
   uint64_t made_tick = 0;              // its last time (within 4 ms: the same frame's)
   bool logged = false;
 };
-static WaterObjects water_objects;
+// The rivers' and planes' constants, and the seas' and lakes': a frame can draw both from one buffer of the game's.
+static std::array<WaterObjects, 2> water_objects;
+static WaterObjects* water_drawn_with = nullptr;  // the draw's, until its finalize
 
 // One more temporary, and t51 declared: dcl_resource_texture2d (float,float,float,float) t51, before dcl_temps (the declarations come
 // first). Before any other token moves for good: the program's count is written again.
@@ -782,7 +785,8 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
   if (std::abs(water_clarity - 1.f) >= 0.01f) native->PSGetConstantBuffers(lighting_slot, 1, game_lighting.GetAddressOf());
   D3D11_BUFFER_DESC game_desc = {};
   if (game_lighting) game_lighting->GetDesc(&game_desc);
-  auto& objects = water_objects;
+  const bool sea = water.sea_slot != 0;
+  auto& objects = water_objects[sea ? 1 : 0];
   if (game_lighting && (objects.device != device || objects.bytes != game_desc.ByteWidth)) {
     objects = {.device = device};
     const D3D11_BUFFER_DESC raw_in = {.ByteWidth = game_desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
@@ -817,7 +821,7 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
     objects.source = game_lighting.Get();
     const rt_scene::internal::ComputeState kept(native);
     native->CopyResource(objects.copied.Get(), game_lighting.Get());
-    const std::array<uint32_t, 4> constants = {objects.bytes / 4, std::bit_cast<uint32_t>(1.f / water_clarity), 0u, 0u};
+    const std::array<uint32_t, 4> constants = {objects.bytes / 4, std::bit_cast<uint32_t>(1.f / water_clarity), (sea ? 1u : 0u), 0u};
     native->UpdateSubresource(objects.constants.Get(), 0, nullptr, constants.data(), 0, 0);
     native->CSSetShader(objects.shader.Get(), nullptr, 0);
     native->CSSetShaderResources(0, 1, objects.copied_srv.GetAddressOf());
@@ -830,14 +834,15 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
   }
   objects.game_lighting = std::move(game_lighting);
   objects.lighting_slot = lighting_slot;
+  water_drawn_with = &objects;
   native->PSSetConstantBuffers(lighting_slot, 1, objects.lighting.GetAddressOf());
   if (!std::exchange(objects.logged, true)) {
     renodx::utils::log::i("[Total War] Water Clarity: applied at a water draw (", objects.bytes, " bytes of lighting constants).");
   }
   return {.finalize_callback = [](Context& post, const void*) {
     auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
-    post_native->PSSetConstantBuffers(water_objects.lighting_slot, 1, water_objects.game_lighting.GetAddressOf());
-    water_objects.game_lighting.Reset();
+    post_native->PSSetConstantBuffers(water_drawn_with->lighting_slot, 1, water_drawn_with->game_lighting.GetAddressOf());
+    water_drawn_with->game_lighting.Reset();
     ID3D11ShaderResourceView* no_view = nullptr;
     post_native->PSSetShaderResources(WATER_CAUSTICS_SLOT, 1, &no_view);
   }};
@@ -860,8 +865,10 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (caustics_objects.device.Get() == native) {
     caustics_objects = {};
   }
-  if (water_objects.device.Get() == native) {
-    water_objects = {};
+  for (auto& objects : water_objects) {
+    if (objects.device.Get() == native) {
+      objects = {};
+    }
   }
   if (material_objects.device.Get() == native) {
     const std::unique_lock lock(water_mutex);
