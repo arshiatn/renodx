@@ -128,7 +128,10 @@ $mutantList = @(
   @{ Name = 'M15'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1 S1'; Shader = 'aa_rr_guides_models'; Old = ' + (sun_lit_skin ? GUIDE_SKIN : 0.f)'; New = '' },
   # All skin marked, that without light too; and the guides without the sun.
   @{ Name = 'M16'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = 'g_camera_position, 1.f) > 0.f;'; New = 'g_camera_position, 1.f) >= 0.f;' },
-  @{ Name = 'M17'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' }
+  @{ Name = 'M17'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' },
+  # A ship's inside (255) taken for skin; and for a plant.
+  @{ Name = 'M18'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = '.g & 15u) == 3u'; New = '.g & 3u) == 3u' },
+  @{ Name = 'M19'; File = 'material_id.hlsli'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = '  if ((stencil & 0x0Cu) != 0u) return 0.f;'; New = '' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 

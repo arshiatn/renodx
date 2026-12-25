@@ -10,13 +10,16 @@
 // NRD's material id by the marks the add-on's draws leave in it (material_id.hpp MARK_STRAND, MARK_UNIT: under NRD alone, else
 // 0): 2 grass, leaves and cloth [NV: NRD-Sample Shared.hlsli:62 MATERIAL_ID_HAIR; NRDSettings.h:160 "hair (grass)"; so does
 // Dagor's denoiser_material.dshl], 3 soldiers [OURS OP-260: nrd_settings.hpp minMaterialForDiffuse]. A ship's sail has both marks.
+// Bits 2 and 3 come from no draw's reference (0, 1, 3, 65 and 129 in every recorded frame): the ships' bodies that keep the sea out of
+// their inside count down from 0 there, 255 where they stand. Not a mark: the inside is a solid's.
 float MaterialId(uint stencil) {
+  if ((stencil & 0x0Cu) != 0u) return 0.f;
   if ((stencil & 0x10u) != 0u) return 2.f;
   return ((stencil & 0x20u) != 0u) ? 3.f : 0.f;
 }
 
 // The guides' normals carry this in their fourth channel beside NRD's id (aa_rr_guides.cs): skin the sun lights, turned from it too. Skin:
-// the pixels the game's skin model lights (stencil & 3 = 3) [NV: NRD-Sample Shared.hlsli:150 FLAG_SKIN]; lit: tw_sun_light.hlsli
+// the pixels the game's skin model lights (stencil & 15 = 3) [NV: NRD-Sample Shared.hlsli:150 FLAG_SKIN]; lit: tw_sun_light.hlsli
 // SunLightWeight above 0 [NV: TraceOpaque.cs.hlsl:491].
 static const float GUIDE_SKIN = 4.f;
 
