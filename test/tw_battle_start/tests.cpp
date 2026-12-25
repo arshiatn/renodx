@@ -625,6 +625,7 @@ int RunCase(std::string_view name) {
       watcher.join();
       Check(ran && bridge.input_width == size[0] && bridge.input_height == size[1], "the first frame of the new size");
       Check(frames(120), "the battle goes on");
+      Check(!generation || (bridge.fg_frame && bridge.fg_frame_rtv && bridge.fg_hudless && bridge.fg_hudless_rtv), "frame generation's pictures stay");
       const uint64_t after = both();
       const double game_moved = (double(VideoMemory(menus.game.device.Get(), nullptr)) - double(game_before)) / 1048576.0;
       const double calculated = (double(SetBytes()) - double(set_before)) / 1048576.0;
