@@ -896,7 +896,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const std::string log = read_log();
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
-    for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
+    for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "Ray Reconstruction needs", "could not be", "removed", "Fault ",
                                 "Stopped", "failed"}) {
       if (has(failure)) std::fprintf(stderr, "%s: the helper's log has \"%s\":\n%s\n", start.name, failure, log.c_str());
       Check(!has(failure), "no failed, refused or lost open");

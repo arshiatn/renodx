@@ -497,7 +497,9 @@ class FrameGeneration12 {
 #if defined(CONTROL_FG_END_WITHOUT_START)
     simulation_started_ = frame;
 #endif
-    if (std::exchange(simulation_started_, {}) == frame) Marker(sl::PCLMarker::eSimulationEnd, token);
+    if (std::exchange(simulation_started_, {}) == frame) {
+      Marker(sl::PCLMarker::eSimulationEnd, token);
+    }
     // Reflex's flash indicator [NV: ProgrammingGuideReflex.md :142-147, checklist :248].
     if (version_ >= 36 && shared->fg_left_click != 0) {
       sl::ReflexState reflex = {};
