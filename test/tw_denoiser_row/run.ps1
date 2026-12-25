@@ -18,8 +18,8 @@ $mutants = @(
      Edit = '!reconstructing() && (tw_row_mutant == 1 || !ray_regeneration::Offered()); }' },
   @{ N = 2; Gate = 0; File = 'graphics_page.hpp'; What = 'the row shown on a card that can not run it'; Anchor = '!reconstructing() && ray_regeneration::Offered(); }'
      Edit = '!reconstructing() && (tw_row_mutant == 2 || ray_regeneration::Offered()); }' },
-  @{ N = 3; Gate = 0; File = 'graphics_page.hpp'; What = 'NRD''s grass row clickable at AMD''s'; Anchor = 'denoiser() == ray_regeneration::DENOISER_NRD &&'
-     Edit = '(tw_row_mutant == 3 ? denoiser() != ray_regeneration::DENOISER_BUILT_IN : denoiser() == ray_regeneration::DENOISER_NRD) &&' },
+  @{ N = 3; Gate = 0; File = 'graphics_page.hpp'; What = 'the grass row greyed at AMD''s'; Anchor = 'denoiser() != ray_regeneration::DENOISER_BUILT_IN && b.rt->sun_softness'
+     Edit = '(tw_row_mutant == 3 ? denoiser() == ray_regeneration::DENOISER_NRD : denoiser() != ray_regeneration::DENOISER_BUILT_IN) && b.rt->sun_softness' },
   @{ N = 4; Gate = 0; File = 'ray_regeneration.hpp'; What = 'the hidden row read'; Anchor = 'Offered() ? amd : every_card'
      Edit = '(Offered() && tw_row_mutant != 4) ? amd : every_card' },
   @{ N = 5; Gate = 1; File = 'ray_regeneration.hpp'; What = 'the key on every card'; Anchor = 'load(std::memory_order_relaxed) != AMD_VENDOR) return;'
@@ -58,9 +58,7 @@ $mutants = @(
   @{ N = 21; Gate = 7; File = 'dlaa_helper\rrg_marker.hpp'; What = 'an end inside not written'; Anchor = 'Overwrite(path, offsetof(RrgMarkerFile, faulted),'
      Edit = 'if (tw_row_mutant != 21) Overwrite(path, offsetof(RrgMarkerFile, faulted),' },
   @{ N = 22; Gate = 7; File = 'dlaa_helper\rrg_marker.hpp'; What = 'another file written into'; Anchor = '&& done == sizeof(marker) && marker.magic == MAGIC) {'
-     Edit = '&& done == sizeof(marker) && (marker.magic == MAGIC || tw_row_mutant == 22)) {' },
-  @{ N = 23; Gate = 3; File = 'rt_scene.hpp'; What = 'a saved Grass Shadow Fix under AMD''s'; Anchor = '&& ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) == ray_regeneration::DENOISER_NRD,'
-     Edit = '&& (ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) == ray_regeneration::DENOISER_NRD || tw_row_mutant == 23),' }
+     Edit = '&& done == sizeof(marker) && (marker.magic == MAGIC || tw_row_mutant == 22)) {' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $files = @(Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' } | ForEach-Object { $_.Name }) + 'dlaa_helper\rrg_marker.hpp'

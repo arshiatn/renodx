@@ -1465,7 +1465,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedSwayRange", .section = section, .shown = more_rays, .label = "Swaying Shadows Range"});
     page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = more_rays, .label = "Off-Screen Sway"});
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
-    // R-876 fix 1b: only NRD's soft sun shadows search the grass for the nearest blade (greyed elsewhere: nothing to fix).
+    // R-876 fix 1b: only a denoiser's soft sun shadows (NRD's, AMD's) search the grass for the nearest blade (greyed elsewhere: nothing to fix).
     page.Add(new Setting{
         .key = "RayTracedGrassShadowFix",
         .binding = &b.rt->grass_shadow_fix,
@@ -1473,10 +1473,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Grass Shadow Fix (Experimental)",
         .section = section,
-        .tooltip = "Faster grass shadows with NRD, their soft edges less exact.\n"
-                   "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
+        .tooltip = "Faster grass shadows, their soft edges less exact.\n"
+                   "Needs Ray Tracing Denoiser NRD or AMD FSR Ray Regeneration (Ray Reconstruction off) and Softness above 0.",
         .labels = {"Off", "On"},
-        .is_enabled = [b, denoiser] { return denoiser() == ray_regeneration::DENOISER_NRD && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
+        .is_enabled = [b, denoiser] { return denoiser() != ray_regeneration::DENOISER_BUILT_IN && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
         .is_visible = more_rays,
     });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});

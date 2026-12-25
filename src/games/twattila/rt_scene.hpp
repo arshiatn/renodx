@@ -336,9 +336,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                                 ? sliders.grass_range
                                 : sliders.grass_shadow_range,
       .grass_range = sliders.grass_range,
-      // Under NRD alone, as its row (graphics_page.hpp): AMD's sun shadows get the nearest blade.
-      .grass_shadow_fix = sliders.grass_shadow_fix != 0.f
-                          && ray_regeneration::Chosen(sliders.denoiser, sliders.denoiser_fsr) == ray_regeneration::DENOISER_NRD,
+      .grass_shadow_fix = sliders.grass_shadow_fix != 0.f,
       .units_range = sliders.units_range,
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
