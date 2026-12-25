@@ -576,7 +576,8 @@ static std::array<size_t, 8> Compare(const std::string& name, double fixed, doub
       }
     }
   }
-  Check(wrong == 0 && compared * 10 >= drawn * 9, std::format("{} T2: {} compared ({} without a triangle at that depth, {} with several), {} past the bar (by kind {} {} {} {}), worst {:.3f} of it", name, compared, unknown, unclear, wrong, wrong_kinds[0], wrong_kinds[1],
+  // Every pixel comes from one of the streamed-out triangles: one whose depth is off in a bit is left out above, so only few may be.
+  Check(wrong == 0 && compared * 10 >= drawn * 9 && unknown * 1000 <= drawn, std::format("{} T2: {} compared ({} without a triangle at that depth, {} with several), {} past the bar (by kind {} {} {} {}), worst {:.3f} of it", name, compared, unknown, unclear, wrong, wrong_kinds[0], wrong_kinds[1],
                                                               wrong_kinds[2], wrong_kinds[3], worst));
   return kinds;
 }
