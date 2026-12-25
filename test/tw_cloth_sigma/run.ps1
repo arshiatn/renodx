@@ -1,9 +1,11 @@
 # The sun through cloth under NRD's SIGMA (tests.cpp, R-2916): the helper's trace, front and finish on the graphics card at 4K, with
 # NRD (build\downloads\nrd\NRD_8f54396, as build.ps1's). Its planted fault, NRD-Sample's own form, is an arm of the one run. amd64.
+# Then -Part skin: the sun's rays on skin turned from the sun, its planted faults arms of that run too (both parts by default).
 # The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the run. -Pictures: a folder for the pictures.
 # -Out: the folder of the programs, one a worktree by default.
-param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Pictures = '', [string]$Out = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile)
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Pictures = '', [string]$Out = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile,
+      [ValidateSet('both', 'cloth', 'skin')][string]$Part = 'both')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
@@ -13,12 +15,23 @@ $testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE ".claud
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 if (-not $NoCompile) {
+  # The two shaders with a fault each for the part skin: changed copies, their other files the helper's own.
+  $planted = Join-Path $testBuild 'planted'
+  New-Item -ItemType Directory -Force -Path $planted | Out-Null
+  foreach ($fault in @(@('rt_sun_pixel.hlsli', 'guide.a < GUIDE_SKIN', 'guide.a < 3.f'), @('rt_nrd_front.hlsl', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'))) {
+    $text = [IO.File]::ReadAllText("$helper\$($fault[0])")
+    if ($text.Split([string[]]@($fault[1]), [StringSplitOptions]::None).Count -ne 2) { throw "$($fault[0]) must say once: $($fault[1])" }
+    [IO.File]::WriteAllText("$planted\$($fault[0])", $text.Replace($fault[1], $fault[2]))
+  }
+  Copy-Item -LiteralPath "$helper\rt_trace.cs_6_5.hlsl" -Destination $planted -Force
   $shaders = @(
     @('truth', "$PSScriptRoot\truth.hlsl", @()),
     @('trace', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE')),
     @('trace_lit', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_CLOTH_LIT')),
     @('trace_white', "$helper\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-D', 'CONTROL_SIGMA_WHITE')),
+    @('trace_skin_fault', "$planted\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('front', "$helper\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN')),
+    @('front_skin_fault', "$planted\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN', '-I', $helper)),
     @('finish', "$helper\rt_nrd_finish.hlsl", @('-D', 'NRD_FINISH_SUN', '-D', 'NRD_FINISH_VIEW_Z')))
   foreach ($shader in $shaders) {
     $defines = $shader[2]
@@ -67,8 +80,14 @@ if ($NoLock) {
 }
 try {
   if ($Pictures -ne '') { New-Item -ItemType Directory -Force -Path $Pictures | Out-Null }
-  & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin $Pictures
-  if ($LASTEXITCODE -ne 0) { throw 'Cloth under SIGMA: test failed' }
+  if ($Part -ne 'skin') {
+    & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin $Pictures
+    if ($LASTEXITCODE -ne 0) { throw 'Cloth under SIGMA: test failed' }
+  }
+  if ($Part -ne 'cloth') {
+    & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin skin
+    if ($LASTEXITCODE -ne 0) { throw 'Skin turned from the sun under SIGMA: test failed' }
+  }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
 }

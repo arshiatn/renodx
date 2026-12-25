@@ -602,8 +602,8 @@ int main(int argc, char** argv) {
         const auto sun = std::ranges::find_if(suns, [&](const std::string& row) { return Hash(row) == hash; });
         const bool forward = shadow_block.find(hex) != std::string::npos;
         if (sun != suns.end() || forward) {
-          const bool end_site = forward && end_site_block.find(hex) != std::string::npos;
-          const bool whole_light = forward && whole_light_block.find(hex) != std::string::npos;
+          const bool whole_light = forward ? whole_light_block.find(hex) != std::string::npos : Field(*sun, "whole_light", 0) != 0;
+          const bool end_site = forward ? end_site_block.find(hex) != std::string::npos : whole_light;
           const auto shadow = ambient_patch::Patch(start, forward, colour_register, forward && (declare_position || end_site), end_site,
                                                    whole_light || (!forward && Field(*sun, "shadowless", 0) != 0), forward ? 0u : Field(*sun, "shadowless_lobe_reads", 0));
           result.steps.push_back(std::string("shadows:") + (shadow.empty() ? "empty" : "patched"));

@@ -309,6 +309,8 @@ float VisibilityReach(float reach, float offset) { return max(0.f, reach - 2.f *
 // ours: the nearest a light's point may be to a ray's origin and still get a ray (metres; nearer, or a NaN distance, the ray
 // has no direction): rt_lights' reach test leaves such a light its bit and DiVisible reads it visible, one value for both.
 static const float LIGHT_RAY_FLOOR = 1.0003098e-3f;
+// The nearest a light the game falls off to its centre may be to a surface and still light it (metres).
+static const float LIGHT_CENTRE_FLOOR = 1e-3f;
 
 float Luminance(float3 color) {
   return dot(color, float3(0.2126f, 0.7152f, 0.0722f));
@@ -350,7 +352,7 @@ float3 RealLightArriving(float4 place, float3 light_colour, bool linear_falloff,
   const float3 to_light = place.xyz - surface;                                                                          \
   light_distance = length(to_light);                                                                                    \
   direction = to_light / max(light_distance, 1e-6f);                                                                    \
-  if (light_distance >= place.w || light_distance <= 1e-3f) return 0.f;                                                 \
+  if (light_distance >= place.w || light_distance <= LIGHT_CENTRE_FLOOR) return 0.f;                                    \
   const float n_dot_l = dot(normal, direction);                                                                         \
   if (n_dot_l <= 0.f) return 0.f;                                                                                       \
   const float falloff = 1.f - light_distance / place.w;                                                                 \

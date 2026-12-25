@@ -4257,7 +4257,7 @@ void ReuseTexel(uint2 id) {
       // rt_lights' reach test (rt_lights.cs_6_5.hlsl:85) and DiVisible (rt_di_surface.hlsli); CONTROL_LAMP_FLOOR_UNLIT:
       // unlit there, as before (LAMP 1 MM RULE).
 #if defined(CONTROL_LAMP_FLOOR_UNLIT)
-      lit = lamp_distance > 1e-3f && LightReaches(origin, toward_lamp, lamp_distance);
+      lit = lamp_distance > LIGHT_CENTRE_FLOOR && LightReaches(origin, toward_lamp, lamp_distance);
 #else
       lit = !(lamp_distance > LIGHT_RAY_FLOOR) || LightReaches(origin, toward_lamp, lamp_distance);
 #endif

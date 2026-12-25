@@ -23,6 +23,11 @@
 //    row's other place, and its other rules, give other bytes (so the test can tell them). Must fail: the other form's rules,
 //    a unit's reader on the whole light, no rule handed over, and the seas not on the whole light (run.ps1 -Fault). The add-on's
 //    log names the rule of each row that has one.
+// 7. The deferred sun draws (R-2591): Attila's 20 skins with a shadow of their own (SunDraw::whole_light) and the 4 without
+//    (SunDraw::shadowless), created as the game would after screen_space_shadows::Install and forward_shadows::Install: Patch's own
+//    output on the whole light, each read once, then PatchAmbient's; with RENODX_TW_FORWARD_SHADOW_FORM=game (and the first switch not 0) at
+//    their own shadow's end and with the lobe's two reads twice. 95A706E4, no skin, takes it at its shadow's end in every arm. The
+//    two forms' bytes differ on each skin. Must fail: the forms exchanged (run.ps1 -Fault 9).
 // Each draw runs exactly one registration, and none skips the game's draw.
 // tests.exe <dumps folder> <census packs folder>
 #include <windows.h>
@@ -69,6 +74,12 @@ constexpr std::array<uint32_t, 9> SEA_READERS = {0x05A111E1, 0x82C6EE8B, 0x875E0
                                                  0xE928D4B8, 0x370647E9, 0x450F6992, 0xA140EFBA};
 // A unit, a leaf (OIT), a battle sea, the campaign's lake and its three rivers.
 constexpr std::array<uint32_t, 7> UNBOUND_ROWS = {0x111335DF, 0x6FB93650, 0x2BD86A89, 0x197D701E, 0x179AFACB, 0x1B25BD46, 0x8A7CEE80};
+// The deferred skins as addon.cpp's LIGHT_BOUNCE_DRAWS has them, and one that is none.
+constexpr std::array<uint32_t, 20> SHADOWED_SKINS = {0x00D1F51E, 0x085807B8, 0x23E4B7D8, 0x39BCCAB9, 0x6202730B, 0x94E77C68, 0xBA04D236,
+                                                     0xCC911898, 0xD620D623, 0xDF104626, 0x0C1E6AE3, 0x1B03A9FA, 0x2E104183, 0x44519729,
+                                                     0x52252829, 0x8414658A, 0x8D6F220D, 0xB0B816EB, 0xB5D97BD8, 0xCE41C3F9};
+constexpr std::array<uint32_t, 4> SHADOWLESS_SKINS = {0x592DA747, 0xD40229F1, 0x0969A752, 0xB8693711};
+constexpr uint32_t NO_SKIN = 0x95A706E4;
 constexpr uint32_t PARTICLE_READER = core::PARTICLE_SHADOW_READERS[0];
 // [OURS] The controls' readers, no game's: every registration of a hash runs on its draw (command_action's RunCallbacks),
 // so a G1 or particle hash cannot also carry the other form (its draw would run both). One registered without the flag
@@ -124,6 +135,12 @@ int main(int argc, char** argv) {
   twattila::frame_history::render_height.store(HEIGHT);
 
   // As addon.cpp installs them (Attila 64), with the two controls.
+  std::vector<twattila::light_bounce::SunDraw> sun_draws = {{.shader_hash = NO_SKIN, .standard = true}};
+  for (const uint32_t hash : SHADOWED_SKINS) sun_draws.push_back({.shader_hash = hash, .whole_light = true, .diffuse_rule = 1.f});
+  for (const uint32_t hash : SHADOWLESS_SKINS) {
+    sun_draws.push_back({.shader_hash = hash, .ambient_final_sites = twattila::light_bounce::AMBIENT_SECOND_CUBE, .shadowless = true, .diffuse_rule = 1.f});
+  }
+  twattila::screen_space_shadows::Install(sun_draws);
   twattila::forward_shadows::Install();
   core::InstallShadowReaders(core::PARTICLE_SHADOW_READERS);
   core::InstallShadowReaders(UNGATED_CONTROL);
@@ -343,6 +360,36 @@ int main(int argc, char** argv) {
     std::printf("6 switch '%s'%s: %u rows patched (want %u), %u of them on the whole light (want %u), %u under a rule for each read (want %u); view_share patched %u of the census before\n",
                 arm.c_str(), game_form ? ", the game's form" : "", patched_rows, want[0], whole_rows, want[1], ruled_rows, want[2], scaled_rows);
     CHECK(failures == 0 && scaled_rows != 0 && want == (std::array{patched_rows, whole_rows, ruled_rows}));
+
+    // 7. The deferred skins.
+    for (const auto& draw : sun_draws) {
+      CHECK(files.contains(draw.shader_hash));
+      std::ifstream file(files.at(draw.shader_hash), std::ios::binary);
+      const std::vector<uint8_t> code{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+      reshade::api::shader_desc desc = {.code = code.data(), .code_size = code.size()};
+      const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = &desc};
+      twattila::view_share::internal::OnCreatePipeline(&game_device, {}, 1, &subobject);
+      const std::span<const uint8_t> before(static_cast<const uint8_t*>(desc.code), desc.code_size);
+      const bool patched = shadows::internal::OnCreatePipeline(&game_device, {}, 1, &subobject);
+      const std::span<const uint8_t> after(static_cast<const uint8_t*>(desc.code), desc.code_size);
+      const bool skin = draw.shader_hash != NO_SKIN;
+      // Patch's output on the whole light or in the game's form, then PatchAmbient's.
+      const auto wanted = [&](bool whole) -> std::vector<uint8_t> {
+        const auto shadow = shadows::internal::Patch(before, false, 1, false, whole && !draw.shadowless, whole || draw.shadowless, (!whole && draw.shadowless) ? 2u : 0u);
+        if (shadow.empty()) return {};
+        bool foliage = false;
+        return shadows::internal::PatchAmbient(shadow, &foliage, draw.ambient_final_sites);
+      };
+      const auto now = wanted(skin && !game_form), other = wanted(!skin || game_form);
+      if (!patched || now.empty() || !std::ranges::equal(after, now)) fail(draw.shader_hash, "does not get its form of the sun's shadow");
+      if (other.empty() || other == now) fail(draw.shader_hash, "has the same bytes in the other form: the test is blind");
+      if ((last_log.find("Once on the whole of the sun's light") != std::string::npos) != (skin && !draw.shadowless && !game_form)
+          || (last_log.find("Twice on its translucency lobe") != std::string::npos) != (draw.shadowless && game_form)) {
+        fail(draw.shader_hash, "has its form not in the log, or one it does not have");
+      }
+    }
+    std::printf("7 %zu deferred sun shaders created%s: %d failures\n", sun_draws.size(), game_form ? ", the game's form" : "", failures);
+    CHECK(failures == 0);
   }
 
   {

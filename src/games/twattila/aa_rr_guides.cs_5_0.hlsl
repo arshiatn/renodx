@@ -109,7 +109,14 @@ RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a tr
 RWTexture2D<float> specular_hit_distance : register(u5);  // unbound: the reflections' own stays, or none is kept
 // The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave. Unbound: 0.
 Texture2D<uint2> game_stencil : register(t11);
+// The sun the rays take (rt_sun.cs_5_0.hlsl): texel 0 the way toward it. Unbound: 0.
+Texture2D<float4> rt_sun : register(t12);
 #include "./material_id.hlsli"
+// Not precise here: only whether there is light is asked, and fxc lets precise reach back into the whole shader, whose other guides then
+// round otherwise than before (test/tw_trace_guides T5).
+#define precise
+#include "./tw_sun_light.hlsli"
+#undef precise
 #endif
 cbuffer guides_camera : register(b0) {
   float4x4 g_inverse_view_projection;  // as the depth was drawn (anti_aliasing.hpp GuidesCamera)
@@ -269,7 +276,11 @@ void main(uint3 id : SV_DispatchThreadID)
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
 #if defined(TW_RR_MODELS)
-  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g));
+  // Skin the sun lights by the game's own formula, turned from it too: only that gets a sun ray [NV: NRD-Sample a4f1be9
+  // TraceOpaque.cs.hlsl:491, `Luminance( Ldirect ) != 0`].
+  const TwPointLightSurface skin_surface = {normal, colour, material, on_ray.xyz / on_ray.w, TW_POINT_LIGHT_SKIN};
+  const bool sun_lit_skin = skin && SunLightWeight(skin_surface, -rt_sun[uint2(0, 0)].xyz, 1.f, g_camera_position, 1.f) > 0.f;
+  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_SKIN : 0.f));
 #else
   normals[id.xy] = float4(world_normal, 0.f);
 #endif

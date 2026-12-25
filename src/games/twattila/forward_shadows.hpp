@@ -100,6 +100,10 @@ constexpr std::array<uint32_t, 40> SKINS_WITH_FOG = {
     0x8D2B2BBA, 0x8F9F97D4, 0x96AD36AA, 0xA38A97C7, 0xA4742966, 0xAD21104F, 0xB20C4976, 0xB97B582B, 0xB97B6C68, 0xBAFFD3FF,
     0xC7B98810, 0xC86BEF28, 0xCE961FCE, 0xD539CE88, 0xE6DD2E10, 0xE946AEC3, 0xF5F5D0B2, 0xF77B6B6F, 0xF8ECD867, 0xFEDC461E};
 
+// The deferred skins without a shadow of their own (light_bounce::SunDraw::shadowless): the game's form takes the shadow twice on
+// their translucency lobe, as the other 20 deferred skins take the game's (DF104626).
+constexpr std::array<uint32_t, 4> SHADOWLESS_SUN_SKINS = {0x592DA747, 0xD40229F1, 0x0969A752, 0xB8693711};
+
 constexpr std::array<ReadRule, 7> READ_RULES = {{
     {.hashes = ORDER_OVERLAY_READERS, .nvidia = ORDER_OVERLAY_BARE},
     {.hashes = ORDER_OVERLAY_SEAS, .nvidia = ORDER_OVERLAY_BARE, .game = SEA_STRENGTHS},
@@ -127,7 +131,8 @@ static_assert(
 //   build of before: the add-on lifts the campaign's pixels onto the sea in all its nine builds in this arm too.
 //   =all: every sun-lit row of the census too (t49 is the surface behind a unit then).
 // - RENODX_TW_FORWARD_SHADOW_FORM=game: the game's own strengths (READ_RULES; at the shadow's end where a shader reads the
-//   shadow map) in place of NVIDIA's one visibility, on the rows the first switch binds; not with its 0.
+//   shadow map) in place of NVIDIA's one visibility, on the rows the first switch binds, and on the 24 deferred skins
+//   (SunDraw::whole_light and SHADOWLESS_SUN_SKINS); not with its 0.
 inline void Install() {
   const auto variable = [](const char* name) {
     std::array<char, 8> value = {};
@@ -146,7 +151,9 @@ inline void Install() {
       screen_space_shadows::SetForwardSunReads(rule.hashes, reads);
     }
   }
-  if (!game_form) {
+  if (game_form) {
+    screen_space_shadows::PatchSunAsGame(SHADOWLESS_SUN_SKINS);
+  } else {
     screen_space_shadows::PatchForwardShadows(BATTLE_WATER, true, true);
     screen_space_shadows::KeepWholeLight(BATTLE_WATER);
     screen_space_shadows::PatchForwardShadows(CAMPAIGN_SEA, true, true, true);
