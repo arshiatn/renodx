@@ -76,7 +76,7 @@ static const uint LATE_PASS_DEPTH = 4u;
 static const uint LATE_FILLED = 8u;
 static const float RIVER_REFLECTANCE = 0.125f;  // over it a river's or plane's (0.15), else a sea's or lake's (0.02)
 #endif
-static const uint WATER_ALONE = 16u;  // anti_aliasing.hpp WATER_ALONE
+static const uint WATER_ALONE = 32u;  // anti_aliasing.hpp WATER_ALONE
 static const float CENSUS_EDGES[6] = {0.1f, 0.25f, 0.5f, 1.f, 2.f, 4.f};
 
 Texture2D<float4> gbuffer_normal : register(t0);    // world normal x 0.5 + 0.5, gloss

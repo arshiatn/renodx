@@ -281,7 +281,7 @@ constexpr uint32_t LATE_BED = 1;         // t6-t10 and b1 are this frame's (Wate
 constexpr uint32_t LATE_SEA = 2;         // b2 too
 constexpr uint32_t LATE_PASS_DEPTH = 4;  // t5 is (Runtime::pass_depth)
 constexpr uint32_t LATE_FILLED = 8;      // no reflection wrote the hit distances: they are the sun light draws' (WriteGuides)
-constexpr uint32_t WATER_ALONE = 16;     // the guides are this frame's sun light draws' already: the water drawn since alone (WriteGuides)
+constexpr uint32_t WATER_ALONE = 32;     // the guides are this frame's sun light draws' already: the water drawn since alone (WriteGuides)
 static_assert(sizeof(GuidesCamera) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
 
