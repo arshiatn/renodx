@@ -21,7 +21,7 @@
 
 Texture2D<float4> gbuffer_normal : register(t0);     // world normal (spherical angles in xy), gloss
 Texture2D<float4> gbuffer_colour : register(t1);     // albedo
-Texture2D<float4> gbuffer_constants : register(t2);  // specular colour, the material's flags (w x 255)
+Texture2D<float4> gbuffer_constants : register(t2);  // specular colour (skin: a second normal in xy, one specular number in z), the material's flags (w x 255)
 RWTexture2D<float4> diffuse_albedo : register(u0);
 RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
@@ -42,8 +42,10 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 normal = gbuffer_normal[id.xy];
   const float4 constants = gbuffer_constants[id.xy];
   const bool sky = all(normal == 0.f) && all(constants == 0.f);
-  const float3 specular = saturate(constants.rgb);
-  const bool water = !sky && (uint(constants.w * 255.f + 0.5f) & 64u) != 0u;
+  const uint flags = uint(constants.w * 255.f + 0.5f);
+  // Skin (flags 8): the specular colour is z alone, as the games' skin lights read it (Warhammer's 3FEC7C41, Warhammer II's 6DA25AC3, C7D72E8C).
+  const float3 specular = saturate((flags == 8u) ? constants.zzz : constants.rgb);
+  const bool water = !sky && (flags & 64u) != 0u;
   const float2 angles = normal.xy * float2(3.14159265f, 6.2831853f) - float2(1.57079633f, 3.14159265f);
   float2 sines;
   float2 cosines;

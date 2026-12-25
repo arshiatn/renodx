@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: **skin**, where the game draws it with its own skin material, takes the Light Bounce in its own colour, and Ray
+  Reconstruction gets its real surface. (Not run in game; no recorded frame has such skin.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
