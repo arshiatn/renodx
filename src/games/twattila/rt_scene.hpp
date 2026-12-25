@@ -450,6 +450,9 @@ inline const Host TW_HOST = {
 #if __has_include(<embed/rt_positions_eye.h>)
     .positions_code = __rt_positions_eye,  // a game without the shader keeps rt_positions
 #endif
+#if defined(_WIN64) && __has_include(<embed/rt_smoke_cards.h>)
+    .smoke_cards_code = __rt_smoke_cards,  // Attila's: no other game's stream holds the cards
+#endif
 };
 
 namespace internal {

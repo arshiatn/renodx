@@ -46,7 +46,9 @@ namespace twattila::dlaa_bridge {
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
 // v77 (R-2386): the materials of the placed draws, at the block's end (rt_vertex_values) and in the mapping <name>_materials.
-constexpr uint32_t VERSION = 77;
+// v78 (no bytes): a smoke capture's corners can hold the particles' pictures (RT_SMOKE_CARDS). An older helper would read them as
+// discs: refused.
+constexpr uint32_t VERSION = 78;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
@@ -451,6 +453,10 @@ constexpr uint32_t RT_OWN_CUTOFF = 1024;
 // A unit's compact draw (skinned soldiers and horses: a dynamic draw that is no grass, cloth or terrain): past
 // `rt_units_range` its instances leave the scene (older helpers ignore it).
 constexpr uint32_t RT_UNIT = 2048;
+// With RT_SMOKE: the corners' w hold smoke_words.hlsli, the game's own picture of each particle, in place of a disc's UV.
+constexpr uint32_t RT_SMOKE_CARDS = 16384;
+// With RT_SMOKE: no triangles for the sun, it has the smoke's map.
+constexpr uint32_t RT_SMOKE_NOT_SUN = 32768;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;
 constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;
