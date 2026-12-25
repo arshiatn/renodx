@@ -2434,7 +2434,8 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
 // Attila's and Thrones' particles (particle_vfx_main: one vertex a particle, a geometry shader makes its quad; vs50_main
 // A7F257B5 at Shader Model 5, vs40_main A3966664 at 4 / 4.1: the same outputs, its sorted list a texture, test/tw_attila_builds
 // S) and the main pass's lit pixel shaders: ps_main_high_quality by the game's shadow mode (gather, fetch4, pcf, software,
-// none: smoke and dust) and shader model, ps_main (torch and fire smoke). Fire's glow is added, the overlay pass's.
+// none) and shader model, ps_main without a shadow map. A draw holds every lit emitter, fires too, and has one of the two: 324 of
+// 345 recorded frames have the first, none has ps_main. Fire's glow is added, the overlay pass's.
 constexpr std::array<uint32_t, 2> PARTICLE_VERTEX_SHADER_HASHES = {0xA7F257B5, 0xA3966664};
 constexpr std::array<SmokeVertexShader, 2> PARTICLE_VERTEX_SHADERS = {{{.hash = PARTICLE_VERTEX_SHADER_HASHES[0], .behaviours_at_cb3 = true},
                                                                        {.hash = PARTICLE_VERTEX_SHADER_HASHES[1], .behaviours_at_cb3 = true}}};
@@ -2483,7 +2484,8 @@ inline void InstallFogShadows(std::span<const uint32_t> shader_hashes) {
 
 // Attila's forward passes reading the sun's shadow map (ReShade.log 2026-10-28: lit everywhere under Ray-Traced Shadows
 // Only): two of the game's (patched: screen_space_shadows::PatchForwardShadows) and the particles' (shaders/vfx00, which
-// reads t49 itself); with them the particles' other path (shaders/vfx01: no shadows, the traced lights at b9 alone).
+// reads t49 itself); with them the particles' other path (shaders/vfx01: no shadow map, the traced lights at b9,
+// in Attila 64 the store's shares: InstallSmokeLight).
 // The campaign's sea too (waterplane ps30_campaign: high to ultra, low; ATN's debug37: lit in the rays' shadows). The
 // game's (FORWARD_SHADOW_READERS) are patched at their shadow's end in Attila 64 (G1 S2), the particles' at each
 // comparison.

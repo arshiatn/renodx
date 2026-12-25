@@ -4845,8 +4845,10 @@ void ReflectPixel(uint2 id) {
 #if defined(SMOKE_LIT)
       float smoke = 1.f;
       if ((smoke_store & SMOKE_STORE_BOXES) != 0u) {
-        // A flame shows as a picture in a smooth surface, in a rough one as its torch's highlight, never as both [NV: Quake II RTX f2526e9
+        // A flame shows as a picture in a smooth surface, in a rough one as its torch's highlight alone [NV: Quake II RTX f2526e9
         // indirect_lighting.rgen:114-117, :243, the threshold 0.18 of global_ubo.h:77; its real mirrors, reflect_refract.rgen:516: whole].
+        // Left out: her other half, a lamp's own highlight x (1 - this) (direct_lighting.rgen, path_tracer_rgen.h:823-827): the game's lamps draw
+        // theirs in smooth surfaces too.
         // No light is reused where any of it is left (REFLECT_REUSE_ALPHA: 0.3 on this scale).
         const float flames = 1.f - smoothstep(0.16f, 0.2f, sqrt(alpha));
         smoke = SmokeAlong(origin, direction, min(first_distance, 1.0e4f) * 1.001f, origin - direction * position.w, smoke_light, flames);

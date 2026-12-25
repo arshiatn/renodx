@@ -584,11 +584,10 @@ void main(
       r0.y = r2.w + r0.z;
       r0.y = ps_receive_shadows_high_quality_params[r0.x].x * r0.y;
       r0.y = 0.166666672 * r0.y;
-      r0.y *= SmokeSunShare(v4.xyz, 1.f - rt_sun_occlusion.Load(int3(v0.xy * max(PL.layer_scale, 1.f), 0)), true);
+      if (SmokeSunStored()) r0.y = ps_receive_shadows_high_quality_params[r0.x].x;  // as under an empty map
+      r0.y *= SmokeSunShare(v4.xyz, 1.f - rt_sun_occlusion.Load(int3(v0.xy * max(PL.layer_scale, 1.f), 0)));
     } else {
-      // Most kinds have no shadow map of the game's (its files ask it for 16 of 378): the store's share alone, 1 without a store [NV: RTX
-      // Remix a437ee8 resolve.slangh:158-175: every particle reads it]. A flame's light is its own.
-      r0.y = (ps_lighting_legacy_params[r0.x].z < 1.f) ? SmokeSunShare(v4.xyz, 1.f) : 1.f;
+      r0.y = SmokeSunWithoutMap(v4.xyz, behaviour_mask[r0.x].x, ps_lighting_legacy_params[r0.x].z);
     }
     if (VfxShadowStrength != 1.0f) {
       // 0 disables particle shadows; 1 preserves stock shadow visibility.

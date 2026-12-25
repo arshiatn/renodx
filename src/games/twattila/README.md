@@ -417,9 +417,10 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   shade that light, as in NVIDIA's RTX Remix. Until now only the 32 brightest did, through walls too (still so at Simple). Each
   puff now takes the light of the torches around it, and a torch that goes out is out in the smoke at once. Low to Ultra: how
   finely; Auto picks by graphics card. Ultra needs up to 1 GB of graphics memory. With real torches on, smoke stays at Simple.
-- Fixed (64-bit): with **Ray-Traced Shadows**, or where smoke shows in reflections, all smoke and dust now has the sun's shadow of
-  the place where it is, as in NVIDIA's RTX Remix. Before, water splashes and the smoke of some fires took that of the wall or
-  ground behind them, all other smoke and dust none: smoke in a wall's shadow is darker now.
+- Fixed (64-bit): with **Ray-Traced Shadows**, or where smoke shows in reflections or dims bounced light, all smoke and dust now has
+  the sun's shadow of the place where it is, as in NVIDIA's RTX Remix, at every Effects Quality. Before, water splashes and the
+  smoke of some fires took that of the wall or ground behind them, all other smoke and dust none: smoke in a wall's shadow is darker
+  now. Very thin smoke keeps the game's even light.
 - New (64-bit): with **Smoke Shadows** on, smoke and fire show in ray-traced reflections (fire in smooth surfaces alone), and smoke dims
   path-traced bounced light behind it (not with ReSTIR PT). It is lit as in view.
 

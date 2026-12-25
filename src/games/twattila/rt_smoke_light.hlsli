@@ -19,7 +19,7 @@ Texture2D<uint4> t_rt_smoke_torches : register(t44);       // the torches the se
 Texture2DArray<float2> t_rt_volume_all : register(t45);    // the torches' brightness without their shadows; the sun's samples
 SamplerState s_rt_volume_linear : register(s11);           // linear, clamp
 cbuffer rt_fog_view : register(b10) {
-  uint4 rt_fog_state;     // x bits: 2 this frame's store has the torches, 4 the sun's share, 8 it holds the sun alone, 16 no rays' sun: the game's map is full; w the frame
+  uint4 rt_fog_state;     // x bits: 2 this frame's store has the torches, 4 the sun's share, 8 it holds the sun alone; w the frame
   float4 rt_fog_grid;     // near, range (metres), slices, 1 / slices
   float4 rt_fog_rows[3];  // rows 0, 1 and 3 of the view-projection the store was made with
   uint4 rt_fog_cells;     // cells across, down, slices, 0
@@ -114,13 +114,16 @@ float3 SmokeTorchLight(float3 world, float today) {
   return SmokeTorchesAt(world) * (asfloat(rt_light_count.y) * share * level);
 }
 
+// Whether this frame's store holds the sun's share: it stands in the place of the game's shadow map for the kinds that have one, or a full map (without
+// the rays' sun) would shade them twice [NV: RTX Remix a437ee8 resolve.slangh:158-175: one store for every particle, no map beside it].
+bool SmokeSunStored() { return (rt_fog_state.x & 4u) != 0u; }
+
 // The share of the sun that arrives at a puff at `world`: at its own place [NV: RTX Remix a437ee8 resolve.slangh:158-175; not moved, as the torches'
 // share], two averages divided last; no sample: 1. Past the store's sides and end the edge's, before the near plane all of it [OURS OP-261].
-// `behind`: without a store the rays' shadow of the surface behind the puff. `mapped`: the puff has the game's own shadow map, which is empty
-// under the rays' sun; a full one shades it already.
-float SmokeSunShare(float3 world, float behind, bool mapped = false) {
+// `behind`: without a store the rays' shadow of the surface behind the puff.
+float SmokeSunShare(float3 world, float behind) {
   [branch]
-  if ((rt_fog_state.x & 4u) == 0u || (mapped && (rt_fog_state.x & 16u) != 0u)) return behind;
+  if ((rt_fog_state.x & 4u) == 0u) return behind;
   const float4 clip = float4(world, 1.f);
   const float depth = dot(clip, rt_fog_rows[2]);
   [branch]
@@ -134,8 +137,21 @@ float SmokeSunShare(float3 world, float behind, bool mapped = false) {
 #else
 
 float3 SmokeTorchLight(float3 world, float today) { return RtLocalLightAt(world) * today; }
-float SmokeSunShare(float3 world, float behind, bool mapped = false) { return behind; }
+bool SmokeSunStored() { return false; }
+float SmokeSunShare(float3 world, float behind) { return behind; }
 
 #endif
+
+// The same share for a kind without the game's shadow map, most of them (its files ask one for 16 of 380 lit kinds): every particle reads the store
+// [NV: RTX Remix a437ee8 resolve.slangh:158-175]; without one 1, as the game draws it. Not read for unlit kinds (`behaviours`) and for flames, whose
+// light is their own (`own_light`, the game's ps_lighting_legacy_params.z, from 1 on).
+float SmokeSunWithoutMap(float3 world, uint behaviours, float own_light) {
+  float share = 1.f;
+  [branch]
+  if (SmokeSunStored() && (behaviours & 0x00200000u) != 0u && own_light < 1.f) {
+    share = SmokeSunShare(world, 1.f);
+  }
+  return share;
+}
 
 #endif  // SRC_GAMES_TWATTILA_RT_SMOKE_LIGHT_HLSLI_

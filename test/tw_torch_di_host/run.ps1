@@ -144,9 +144,7 @@ $mutants = @(
   @{ N = 59; Gate = 22; File = 'rt_core.hpp'; What = 'the sun''s own store read as the torches'''; Anchor = '(smoke_sun_alone ? 8u : 0u)'
      Edit = '((smoke_sun_alone && tw_host_mutant != 59) ? 8u : 0u)' },
   @{ N = 60; Gate = 22; File = 'rt_core.hpp'; What = 'the sun asked without Ray-Traced Shadows'; Anchor = 'const bool smoke_sun_ask = StoresSmokeSun(runtime.settings) && '
-     Edit = 'const bool smoke_sun_ask = (StoresSmokeSun(runtime.settings) || tw_host_mutant == 60) && ' },
-  @{ N = 61; Gate = 22; File = 'rt_core.hpp'; What = 'smoke under the game''s own full shadow map not told so'; Anchor = '(runtime.settings.sun_shadows ? 0u : 16u)'
-     Edit = '((runtime.settings.sun_shadows || tw_host_mutant == 61) ? 0u : 16u)' }
+     Edit = 'const bool smoke_sun_ask = (StoresSmokeSun(runtime.settings) || tw_host_mutant == 60) && ' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

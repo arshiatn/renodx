@@ -6710,7 +6710,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       std::array<float, 4> grid;
       std::array<std::array<float, 4>, 3> rows;
       std::array<uint32_t, 4> cells;
-    } view = {.state = {(smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u) | (runtime.settings.sun_shadows ? 0u : 16u), 0u, 0u, request.frame},
+    } view = {.state = {(smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u), 0u, 0u, request.frame},
               .grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, static_cast<float>(smoke_light_cells[2]),
                        1.f / static_cast<float>(smoke_light_cells[2])},
               .cells = {smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2], 0u}};

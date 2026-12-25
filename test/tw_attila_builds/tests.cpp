@@ -16,10 +16,11 @@
 //    pixels from W/4 on equal B's failing game draw at that viewport, the rest the game's; CONTROL b8 unbound differs.
 // N. (a replacement that reads the smoke's store of light, t43 to t45 and b10) a store of one share everywhere, 0, a half and 1, beside the
 //    torches or alone in two channels: the picture is t49's of 1 less that share, bit for bit, with t49 at 1 (ignored); without the store's
-//    word for the sun: t49's. Without the rays' sun (the word's 16) the game's own map alone. CONTROL: the shares' pictures differ from each other.
+//    word for the sun: t49's. The store stands in the game's shadow map's place: t49's picture is the one under an empty map. CONTROL: the shares'
+//    pictures differ from each other, and the game's map from an empty one.
 // M. the same store over emitters without the game's shadow map (behaviour bit 0x100000 off; most kinds of its smoke): a share of 1 is the picture
-//    without a store, bit for bit, a half lies in the middle of 0 and 1, and 0 differs from 1 (an older build: full sun in any shade); the
-//    word's 16 changes nothing.
+//    without a store, bit for bit, a half lies in the middle of 0 and 1, and 0 differs from 1 in both kinds of light sum (an older build: full
+//    sun in any shade). ps_main builds too.
 // ps_main builds: D. t49 = 1 ignored (no shadow).
 // L. one torch over every puff (b9), both kinds of emitter (ps_lighting_legacy_params.x 0, the modern one, and 1): the
 //    replacement equals the GAME's shader with the torch's light, times the level worked out here, on every side of its
@@ -318,7 +319,7 @@ struct Fixture {
   };
 
   void Inputs(int run, bool fog, float receive, bool failing_map, std::array<ID3D11Buffer*, 8>* buffers,
-              std::array<ID3D11ShaderResourceView*, 24>* views, const Lit* lit = nullptr, bool mapped = true) const {
+              std::array<ID3D11ShaderResourceView*, 24>* views, const Lit* lit = nullptr, bool mapped = true, bool empty_map = false) const {
     rng.seed(7000 + run);
     std::vector<float> constants(4096 * 4);
     D3D11_SHADER_INPUT_BIND_DESC shadowmap = {}, fog_bind = {}, emitters = {}, emitters_ps = {}, lighting = {};
@@ -383,7 +384,7 @@ struct Fixture {
       reflection->GetResourceBindingDesc(i, &bind);
       if (bind.Type != D3D_SIT_TEXTURE) continue;
       const bool shadow_map = std::string(bind.Name).find("ShadowBuffer") != std::string::npos;
-      (*views)[bind.BindPoint] = MakeTexture(bind.Dimension, 9000 + run * 32 + bind.BindPoint, (shadow_map && failing_map) ? -1e30f : NAN, -1,
+      (*views)[bind.BindPoint] = MakeTexture(bind.Dimension, 9000 + run * 32 + bind.BindPoint, (shadow_map && failing_map) ? -1e30f : (shadow_map && empty_map) ? 1e30f : NAN, -1,
                                              shadow_map && comparison_sampled);
     }
   }
@@ -459,13 +460,14 @@ static bool Check(const Build& build, const std::string& dump, const std::string
   ID3D11ShaderResourceView* full = MakeTexture(D3D_SRV_DIMENSION_TEXTURE2D, 2, 1.f);
   ID3D11ShaderResourceView* right_half = MakeTexture(D3D_SRV_DIMENSION_TEXTURE2D, 3, NAN, int(W / 2));
   ID3D11Buffer* layer = MakeConstants({0.f, 0.f, float(W / 2), float(H / 2), 2.f, 0.f, 0.f, 0.f});
-  Tally a, f, b, b_control, c, c_control, d, x, n, n_off, n_map, n_control, m, m_middle, m_control;
+  Tally a, f, b, b_control, c, c_control, d, x, n, n_off, n_map_control, n_control, m, m_middle, m_control;
   ID3D11ShaderReflection* own = nullptr;
   D3D11_SHADER_INPUT_BIND_DESC store_bind = {};
   const auto own_code = Load(built + "/" + build.built);
   const bool stored = SUCCEEDED(D3DReflect(own_code.data(), own_code.size(), IID_PPV_ARGS(&own))) && SUCCEEDED(own->GetResourceBindingDescByName("rt_fog_view", &store_bind));
   if (own != nullptr) own->Release();
   uint64_t written = 0, shadow_moves = 0, layer_shadowed = 0, e_moved = 0, e_misses = 0, fog_moves = 0;
+  int m_kinds = 0;  // of M's two kinds of light sum, those the sun's share darkens
   for (int run = 0; run < 12; ++run) {
     std::array<ID3D11Buffer*, 8> buffers = {}, fog_buffers = {}, failing_buffers = {};
     std::array<ID3D11ShaderResourceView*, 24> views = {}, fog_views = {}, failing_views = {};
@@ -506,6 +508,55 @@ static bool Check(const Build& build, const std::string& dump, const std::string
       const auto control_out = fixture.Draw(control, buffers, views, nullptr, nullptr);
       for (size_t i = 0; i < game_out.size(); ++i) x.Add(replacement_out[i], control_out[i]);
     }
+    // The replacement beside a store with `share` of the sun at every place; `state`: the first word of its constants.
+    const auto beside_store = [&](float share, bool alone, uint32_t state, const std::array<ID3D11Buffer*, 8>& inputs, const std::array<ID3D11ShaderResourceView*, 24>& input_views,
+                                  ID3D11ShaderResourceView* behind) {
+      // The other numbers are not the sun's: read in its place they give another share.
+      const std::array<ID3D11ShaderResourceView*, 3> store = {MakeStore(alone ? std::array<float, 4>{share * 0.75f, 0.75f, 0.f, 0.f} : std::array<float, 4>{0.2f, 0.7f, 0.1f, share * 0.75f}),
+                                                              nullptr, alone ? nullptr : MakeStore({0.3f, 0.75f, 0.f, 0.f})};
+      context->PSSetShaderResources(43, 3, store.data());
+      // Every place at 100 m, the middle of the picture.
+      const std::array<uint32_t, 4> words = {state | (alone ? 8u : 0u), 0, 0, 1};
+      std::vector<float> view(24);
+      std::memcpy(view.data(), words.data(), sizeof(words));
+      view[4] = 0.1f;
+      view[5] = 800.f;
+      view[6] = 2.f;
+      view[7] = 0.5f;
+      view[19] = 100.f;
+      ID3D11Buffer* camera = MakeConstants(view);
+      context->PSSetConstantBuffers(10, 1, &camera);
+      const auto got = fixture.Draw(replacement, inputs, input_views, behind, nullptr);
+      ID3D11Buffer* const nothing = nullptr;
+      context->PSSetConstantBuffers(10, 1, &nothing);
+      camera->Release();
+      const std::array<ID3D11ShaderResourceView*, 3> unbound = {};
+      context->PSSetShaderResources(43, 3, unbound.data());
+      for (ID3D11ShaderResourceView* each : store) {
+        if (each != nullptr) each->Release();
+      }
+      return got;
+    };
+    if (stored && run < 2) {
+      std::array<ID3D11Buffer*, 8> bare_buffers = {};
+      std::array<ID3D11ShaderResourceView*, 24> bare_views = {};
+      const Fixture::Lit kind = {.legacy = static_cast<float>(run)};  // the modern kind of light sum, then the old one (L)
+      fixture.Inputs(run, false, 1.f, false, &bare_buffers, &bare_views, &kind, false);
+      const uint64_t before = m_control.misses;
+      const auto no_store = fixture.Draw(replacement, bare_buffers, bare_views, full, nullptr);
+      for (const bool alone : {false, true}) {
+        const auto dark = beside_store(0.f, alone, 4u, bare_buffers, bare_views, full);
+        const auto middle = beside_store(0.5f, alone, 4u, bare_buffers, bare_views, full);
+        const auto sunlit = beside_store(1.f, alone, 4u, bare_buffers, bare_views, full);
+        for (size_t i = 0; i < no_store.size(); ++i) {
+          m.Add(sunlit[i], no_store[i]);
+          m_middle.Add(middle[i], (dark[i] == SENTINEL) ? SENTINEL : 0.5f * (dark[i] + sunlit[i]));
+          m_control.Add(dark[i], sunlit[i]);
+        }
+      }
+      if (m_control.misses > before) ++m_kinds;
+      Release(&bare_buffers, &bare_views);
+    }
     if (shadowed) {
       const auto failing_out = fixture.Draw(game, failing_buffers, failing_views, nullptr, nullptr);
       const auto occluded_out = fixture.Draw(replacement, buffers, views, full, nullptr);
@@ -526,73 +577,29 @@ static bool Check(const Build& build, const std::string& dump, const std::string
         c_control.Add(small_unscaled[i], want);
         if (column >= W / 4 && column < W / 2 && small_failing[i] != small_game[i]) ++layer_shadowed;
       }
-      // The replacement beside a store with `share` of the sun at every place; `state`: the first word of its constants.
-      const auto beside_store = [&](float share, bool alone, uint32_t state, const std::array<ID3D11Buffer*, 8>& inputs, const std::array<ID3D11ShaderResourceView*, 24>& input_views,
-                                    ID3D11ShaderResourceView* behind) {
-        // The other numbers are not the sun's: read in its place they give another share.
-        const std::array<ID3D11ShaderResourceView*, 3> store = {MakeStore(alone ? std::array<float, 4>{share * 0.75f, 0.75f, 0.f, 0.f} : std::array<float, 4>{0.2f, 0.7f, 0.1f, share * 0.75f}),
-                                                                nullptr, alone ? nullptr : MakeStore({0.3f, 0.75f, 0.f, 0.f})};
-        context->PSSetShaderResources(43, 3, store.data());
-        // Every place at 100 m, the middle of the picture.
-        const std::array<uint32_t, 4> words = {state | (alone ? 8u : 0u), 0, 0, 1};
-        std::vector<float> view(24);
-        std::memcpy(view.data(), words.data(), sizeof(words));
-        view[4] = 0.1f;
-        view[5] = 800.f;
-        view[6] = 2.f;
-        view[7] = 0.5f;
-        view[19] = 100.f;
-        ID3D11Buffer* camera = MakeConstants(view);
-        context->PSSetConstantBuffers(10, 1, &camera);
-        const auto got = fixture.Draw(replacement, inputs, input_views, behind, nullptr);
-        ID3D11Buffer* const nothing = nullptr;
-        context->PSSetConstantBuffers(10, 1, &nothing);
-        camera->Release();
-        const std::array<ID3D11ShaderResourceView*, 3> unbound = {};
-        context->PSSetShaderResources(43, 3, unbound.data());
-        for (ID3D11ShaderResourceView* each : store) {
-          if (each != nullptr) each->Release();
-        }
-        return got;
-      };
-      if (stored && run < 2) {
-        std::array<ID3D11Buffer*, 8> bare_buffers = {};
-        std::array<ID3D11ShaderResourceView*, 24> bare_views = {};
-        fixture.Inputs(run, false, 1.f, false, &bare_buffers, &bare_views, nullptr, false);
-        const auto no_store = fixture.Draw(replacement, bare_buffers, bare_views, full, nullptr);
-        for (const bool alone : {false, true}) {
-          const auto dark = beside_store(0.f, alone, 4u, bare_buffers, bare_views, full);
-          const auto middle = beside_store(0.5f, alone, 4u, bare_buffers, bare_views, full);
-          const auto sunlit = beside_store(1.f, alone, 4u, bare_buffers, bare_views, full);
-          const auto no_rays = beside_store(0.f, alone, 4u | 16u, bare_buffers, bare_views, nullptr);
-          for (size_t i = 0; i < no_store.size(); ++i) {
-            m.Add(sunlit[i], no_store[i]);
-            m.Add(no_rays[i], dark[i]);
-            m_middle.Add(middle[i], (dark[i] == SENTINEL) ? SENTINEL : 0.5f * (dark[i] + sunlit[i]));
-            m_control.Add(dark[i], sunlit[i]);
-          }
-        }
-        Release(&bare_buffers, &bare_views);
-      }
+      std::array<ID3D11Buffer*, 8> empty_buffers = {};
+      std::array<ID3D11ShaderResourceView*, 24> empty_views = {};
+      if (stored && run < 2) fixture.Inputs(run, false, 1.f, false, &empty_buffers, &empty_views, nullptr, true, true);
       std::vector<float> last_share;
       for (const float share : {0.f, 0.5f, 1.f}) {
         if (!stored || run >= 2) break;
         ID3D11ShaderResourceView* behind = MakeTexture(D3D_SRV_DIMENSION_TEXTURE2D, 2, 1.f - share);
-        const auto wanted = fixture.Draw(replacement, buffers, views, behind, nullptr);
+        const auto wanted = fixture.Draw(replacement, empty_buffers, empty_views, behind, nullptr);
+        const auto with_map = fixture.Draw(replacement, buffers, views, behind, nullptr);
         for (const bool alone : {false, true}) {
           const auto with_sun = beside_store(share, alone, 4u, buffers, views, full);
           const auto without = beside_store(share, alone, 0u, buffers, views, behind);
-          const auto own_map = beside_store(share, alone, 4u | 16u, buffers, views, nullptr);
           for (size_t i = 0; i < wanted.size(); ++i) {
             n.Add(with_sun[i], wanted[i]);
-            n_off.Add(without[i], wanted[i]);
-            n_map.Add(own_map[i], replacement_out[i]);
+            n_off.Add(without[i], with_map[i]);
+            n_map_control.Add(with_map[i], wanted[i]);
           }
         }
         for (size_t i = 0; i < last_share.size(); ++i) n_control.Add(wanted[i], last_share[i]);
         last_share = wanted;
         behind->Release();
       }
+      Release(&empty_buffers, &empty_views);
     } else {
       const auto ignored_out = fixture.Draw(replacement, buffers, views, full, nullptr);
       for (size_t i = 0; i < game_out.size(); ++i) d.Add(ignored_out[i], replacement_out[i]);
@@ -615,6 +622,13 @@ static bool Check(const Build& build, const std::string& dump, const std::string
               (unsigned long long)e_moved, (unsigned long long)e_misses);
   bool ok = a.ByteGate() && f.ByteGate() && written > 0 && fog_moves > 0 && e_moved > 0 && e_misses == 0;
   const bool smoke_alone = !(a.Exact() && f.Exact());
+  if (stored) {
+    m.Print("M emitters without the game's map: a share of 1 vs no store");
+    m_middle.Print("M a share of a half vs the middle of 0 and 1");
+    m_control.Print("M CONTROL a share of 0 vs 1 (misses > 0: the smoke has the shade)");
+    std::printf("  M kinds of light sum that a share of 0 darkens: %d of 2\n", m_kinds);
+    ok = ok && m.Exact() && m.values > 0 && m_middle.Same() && m_kinds == 2;
+  }
   if (shadowed) {
     std::printf("  shadow moves %llu values; in the layer's shadowed half %llu\n", (unsigned long long)shadow_moves, (unsigned long long)layer_shadowed);
     b.Print("B t49 = 1 vs every shadow test failing");
@@ -624,13 +638,9 @@ static bool Check(const Build& build, const std::string& dump, const std::string
     if (stored) {
       n.Print("N a store of light with one share of the sun vs t49 at 1 less it");
       n_off.Print("N the store without the sun vs t49");
-      n_map.Print("N without the rays' sun vs the game's own map alone");
+      n_map_control.Print("N CONTROL the game's map vs an empty one (misses > 0; none without a map)");
       n_control.Print("N CONTROL one share vs the next (misses > 0)");
-      m.Print("M emitters without the game's map: a share of 1 vs no store; the word's 16 vs without it");
-      m_middle.Print("M a share of a half vs the middle of 0 and 1");
-      m_control.Print("M CONTROL a share of 0 vs 1 (misses > 0: the smoke has the shade)");
-      ok = ok && n.Exact() && n_off.Exact() && n_map.Exact() && n.values > 0 && n_control.misses > 0;
-      ok = ok && m.Exact() && m.values > 0 && m_middle.Same() && m_control.misses > 0;
+      ok = ok && n.Exact() && n_off.Exact() && n.values > 0 && n_control.misses > 0 && (build.kind == Kind::NO_SHADOW_MAP || n_map_control.misses > 0);
     }
     ok = ok && b.Same() && b_control.misses > 0 && c.Same() && c_control.misses > 0 && shadow_moves > 0 && layer_shadowed > 0;
   } else {

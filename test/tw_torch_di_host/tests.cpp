@@ -561,7 +561,7 @@ static bool SmokeDraw(Scene* scene) {
     Arrays arrays;    // what the set has
     int answered;     // the helper's last answer, frames ago
     int sun;          // the same on the sun's share
-    uint32_t state;   // the draw's word: 2 the torches, 4 the sun, 8 the sun alone in the arrays, 16 no rays' sun; 0: it has no store
+    uint32_t state;   // the draw's word: 2 the torches, 4 the sun, 8 the sun alone in the arrays; 0: it has no store
     bool shadows = true;  // Ray-Traced Shadows
     bool cards = false;   // the smoke's cards and a Light Bounce that meets them: without the rays' sun its share is stored for them
   };
@@ -575,8 +575,8 @@ static bool SmokeDraw(Scene* scene) {
       {true, false, BOTH, LAST + 1, LAST + 1, 0},
       {true, false, BOTH, -1, -1, 0},  // the device lost: a new scene
       {true, false, BOTH, 1, 1, 6},
-      {true, false, BOTH, 1, 1, 18, false},
-      {true, false, BOTH, 1, 1, 22, false, true},
+      {true, false, BOTH, 1, 1, 2, false},
+      {true, false, BOTH, 1, 1, 6, false, true},
       {false, false, BOTH, 1, 1, 0},   // to Simple, the set not made again yet: other cells than these
       {false, false, NONE, 1, 1, 0},
       {false, false, SUN_ALONE, 1, 1, 12},
@@ -584,7 +584,7 @@ static bool SmokeDraw(Scene* scene) {
       {false, false, SUN_ALONE, 1, LAST + 1, 0},
       {false, false, SUN_ALONE, 1, -1, 0},
       {false, false, SUN_ALONE, 1, 1, 0, false},
-      {false, false, SUN_ALONE, 1, 1, 28, false, true},
+      {false, false, SUN_ALONE, 1, 1, 12, false, true},
       {true, false, SUN_ALONE, 1, 1, 12},  // back to High, the set not made again yet
       {true, false, BOTH, 1, 1, 6},
       {true, true, BOTH, 1, 1, 4},    // to Real, the set not made again yet
