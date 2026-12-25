@@ -99,6 +99,10 @@ with DLSS: no smear.
   foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 - Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
+- Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too), and in HDR it cut
+  blurred highlights (fires, sky, shining metal) at Paper White. The **Depth of Field** slider now reaches it too. (Not run in game: no
+  recording of ours draws it.)
+- Fixed: **Water Clarity** and **Water Caustics** also work on the flat water around a battlefield. (Not run in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
