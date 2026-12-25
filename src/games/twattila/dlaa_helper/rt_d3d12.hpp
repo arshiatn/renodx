@@ -20789,6 +20789,10 @@ class RtScene12 {
       list->ResourceBarrier(1, &to_written);
       list->SetPipelineState(lift_pipeline_.Get());
       list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+      if (edges_test != 0) {  // a play's proof that the pass ran, and how often its last slice was of no use
+        slow_report_ += std::format("{}[TW ray tracing] Smooth Shadow Edges: trace {}, {} slices{}.", slow_report_.empty() ? "" : "\n", frame,
+                                    lift_->GetDesc().DepthOrArraySize, (smooth_edges & SMOOTH_EDGES_FRESH) != 0 ? ", fresh" : "");
+      }
       const auto to_read = Transition(lift_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(1, &to_read);
       lift_frame_ = frame;
@@ -26540,6 +26544,7 @@ class RtScene12 {
       drawn_grass_[index].used_frame = shifted(objects.drawn_grass_frames[index]);
     }
     sun_rays_used_ = shifted(objects.sun_rays_used);
+    lift_frame_ = UINT32_MAX;  // not recorded: a play's first trace would take the last play's lift for its own last one
     // RT AO at Half Resolution (NVIDIA): no history after a reset (each play starts it as its first frame; its state is not
     // recorded either). The AO's last denoiser is not known: the restored trace history stays as recorded.
     ao_half_frame_ = UINT32_MAX;

@@ -16,14 +16,17 @@
 //       the light of RTXDI and NEE-AT is taken against the same passes with every ray let through. PLANTED: (d) the triangle's own question left in
 //       UnderLitFace; (e) the whole lift added to the place the light is worked out from, a torch 1 m away, with its falloff: the mean over 0.1 %.
 //   T5  T4's torch by RTXDI with its history over 64 frames, the camera moving 1 cm a frame, in the band where the triangle looks away and the paint does not:
-//       the mean light within 1 % of the same without reuse, the spread between pixels (the standard deviation of the difference) at most 1 % of that mean.
-//       NVIDIA's neighbours are off for the spread: their weights differ by the paint's angle over 32 pixels, with the row or without; with them on
-//       the mean alone is judged and the spread told. PLANTED: (f) the last trace's slice cleared each frame: the spread over 50 %; (g) rt_di_initial's
-//       own surface without the lift: no light.
+//       the mean light within 1 % of the same without reuse, the spread between pixels at most 1 % of that mean: the standard deviation of the difference
+//       to the same film with every ray let through (the same random numbers). Not to the light without reuse: NVIDIA's reuse itself spreads by 3.4 %
+//       there, its history comes from up to 3 pixels away and the light's normal has 8 bits. NVIDIA's neighbours are off for the spread: their weights
+//       differ by the paint's angle over 32 pixels, with the row or without; with them on the mean alone is judged and the spread told.
+//       PLANTED: (f) the last trace's slice cleared each frame: the spread over 50 %; (g) rt_di_initial's own surface without the lift: no light
+//       (without reuse: a history brings in 3 % from the lit side's pixels beside the band).
 //   T6  a flat wall, 4 x 3 m, its corners' normals 30 degrees out, a beam 20 cm proud of it, the sun 35 degrees over the wall's plane: by the rule not one
 //       pixel of its shadow differs from the row off; NVIDIA's whole lift must differ (known: it loses shadow). PLANTED: the rule's share always 1.
 //   T7  a wall of 5 cm and one of a single sheet, 4 x 3 m, corners 0, 15, 30 and 45 degrees out, a torch 2 m behind the middle: no pixel's torch ray says
-//       "reached". PLANTED: UnderLitFace not asked: the torch shines through the sheet.
+//       "reached". PLANTED: UnderLitFace not asked: the torch shines through the sheet. No paint there sees that torch, so no lift acts; TOLD, without a
+//       bar: a torch 30 cm beside the wall and 20 cm behind it, which the paint near the edge sees.
 // Usage: smooth_edges.exe <repository> <dxc folder> <RTXDI Include folder> <RTXPT Shaders folder> [translate]
 //   translate: the shaders alone, into the tests' store (no card ticket needed). TW_TEST_DEBUG_LAYER=1: with Direct3D's checks, their errors fail it.
 #include <windows.h>
@@ -640,6 +643,8 @@ enum ShaderIndex : size_t {
   REACHED,
   REACHED_REUSE,
   INITIAL_OPEN,  // every ray let through: the light a pixel would have
+  TEMPORAL_OPEN,
+  SPATIAL_OPEN,
   SHADE_OPEN,
   NEEAT_OPEN,
   LIFT_TURNED,        // (b)
@@ -703,6 +708,8 @@ std::vector<Shader> MakeShaders() {
     return shader;
   };
   shaders[INITIAL_OPEN] = changed(INITIAL, {every_ray, every_side});
+  shaders[TEMPORAL_OPEN] = changed(TEMPORAL, {every_ray, every_side});
+  shaders[SPATIAL_OPEN] = changed(SPATIAL, {every_ray, every_side});
   shaders[SHADE_OPEN] = changed(SHADE, {every_ray, every_side});
   shaders[NEEAT_OPEN] = changed(NEEAT, {every_ray, every_side});
   shaders[LIFT_TURNED] = changed(LIFT, {{"rt_lift.hlsl", "barycentrics), face.normal);", "barycentrics), face.normal * ((dot(face.normal, sun[uint2(0, 0)].xyz) < 0.f) ? -1.f : 1.f));"}});
@@ -919,7 +926,8 @@ class Picture {
   // The torch's light by RTXDI's four passes (`first`, `last`: the builds of the first and the shading), into light().
   void Memory(ShaderIndex first, ShaderIndex last, uint32_t mode, uint32_t edges) {
     di_mode_ = mode;
-    for (const ShaderIndex step : {first, TEMPORAL, SPATIAL, last}) Run(step, edges);
+    const bool open = first == INITIAL_OPEN;
+    for (const ShaderIndex step : {first, open ? TEMPORAL_OPEN : TEMPORAL, open ? SPATIAL_OPEN : SPATIAL, last}) Run(step, edges);
   }
 
   // The camera one step on: this trace's surfaces are the last trace's.
@@ -1181,6 +1189,7 @@ void TestReuse(Picture* picture) {
     double reference = 0.0;
     size_t pixels = 0;
   };
+  std::vector<float> open;  // the last film with every ray let through
   const auto film = [&](ShaderIndex first, uint32_t mode, uint32_t more_edges) {
     picture->Start();
     for (uint32_t frame = 0; frame < SHOWN_FRAMES; ++frame) {
@@ -1190,39 +1199,46 @@ void TestReuse(Picture* picture) {
       picture->Look(AWAY, {x, 0.f, AWAY + thing.Nearest()}, thing.width, {.torch = true, .at = {x + (way[0] * 3.f), way[1] * 3.f, AWAY + (way[2] * 3.f)}});
       const uint32_t edges = RULE | KEPT | ((frame == 0) ? FRESH : more_edges);
       picture->Run(LIFT, edges);
-      picture->Memory(first, SHADE, mode | ((frame != 0) ? DI_HISTORY : 0u), edges);
+      picture->Memory(first, (first == INITIAL_OPEN) ? SHADE_OPEN : SHADE, mode | ((frame != 0) ? DI_HISTORY : 0u), edges);
     }
     picture->Judge();
     const std::vector<float> light = picture->LightSeen();
+    if (first == INITIAL_OPEN) {
+      open = light;
+    }
     picture->Memory(INITIAL, SHADE, ALONE, RULE | KEPT);
     const std::vector<float> alone = picture->LightSeen();
     Band band;
     double difference = 0.0;
+    double to_open = 0.0;
     double squares = 0.0;
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       const auto& truth = picture->truths()[pixel];
       if (truth[3] == 0.f || truth[1] > 0.f || truth[0] <= 0.f) continue;
-      const double apart = double{light[pixel]} - alone[pixel];
+      const double apart = double{light[pixel]} - open[pixel];
       band.reference += alone[pixel];
-      difference += apart;
+      difference += double{light[pixel]} - alone[pixel];
+      to_open += apart;
       squares += apart * apart;
       ++band.pixels;
     }
     const auto count = static_cast<double>(band.pixels);
     band.reference /= count;
     band.mean = 1.0 + (difference / count / band.reference);
-    band.spread = std::sqrt(std::max((squares / count) - (difference / count * difference / count), 0.0)) / band.reference;
+    band.spread = std::sqrt(std::max((squares / count) - (to_open / count * to_open / count), 0.0)) / band.reference;
     return band;
   };
-  const auto told = [](const Band& band) { return std::format("mean {:.4f} of the light without reuse, spread {:.2f} % ({} pixels, {:.4f})", band.mean, 100.0 * band.spread, band.pixels, band.reference); };
+  const auto told = [](const Band& band) { return std::format("mean {:.4f} of the light without reuse, spread to the open film {:.2f} % ({} pixels, {:.4f})", band.mean, 100.0 * band.spread, band.pixels, band.reference); };
+  film(INITIAL_OPEN, DI_NO_SPATIAL, 0);
   const Band history = film(INITIAL, DI_NO_SPATIAL, 0);
   Bar(history.pixels > 100000 && history.reference > 0.0 && std::abs(history.mean - 1.0) <= 0.01 && history.spread <= 0.01, "T5 RTXDI's history in the band: " + told(history));
-  const Band neighbours = film(INITIAL, 0, 0);
-  Bar(std::abs(neighbours.mean - 1.0) <= 0.01, "T5 with its neighbours too (the spread told): " + told(neighbours));
   const Band cleared = film(INITIAL, DI_NO_SPATIAL, FRESH);
   Bar(cleared.spread > 0.5, "T5 PLANTED (f) the last trace's lift cleared is found: " + told(cleared));
-  const Band no_lift = film(INITIAL_NO_LIFT, DI_NO_SPATIAL, 0);
+  const Band no_lift = film(INITIAL_NO_LIFT, ALONE, 0);
   Bar(no_lift.mean < 0.01, "T5 PLANTED (g) the first pick without the lift is found: " + told(no_lift));
+  film(INITIAL_OPEN, 0, 0);
+  const Band neighbours = film(INITIAL, 0, 0);
+  Bar(std::abs(neighbours.mean - 1.0) <= 0.01, "T5 with its neighbours too (the spread told): " + told(neighbours));
 }
 
 void TestBeam(Picture* picture) {
@@ -1288,6 +1304,17 @@ void TestWalls(Picture* picture) {
       if (thick == 0.f) {
         planted[0] += by_bits(LIGHTS_NOT_ASKED, RULE);
         planted[1] += by_rays(REACHED_NOT_ASKED, RULE);
+      }
+      if (degrees == 45.0) {
+        picture->Look(AWAY, {0.f, 0.f, AWAY}, 4.2f, {.torch = true, .at = {2.3f, 0.f, AWAY + 0.2f}});
+        std::array<size_t, 3> beside = {};  // off, the rule, NVIDIA's
+        for (const uint32_t edges : {0u, RULE, NVIDIA}) {
+          picture->Run(LIFT, edges);
+          beside[edges] = by_bits(LIGHTS, edges);
+        }
+        std::printf("TOLD %s\n", std::format("T7 a torch beside the edge of a wall of {:g} cm, behind it: {} rays reach it with the row off, {} by the rule, {} by NVIDIA's",
+                                              100.f * thick, beside[0], beside[RULE], beside[NVIDIA])
+                                      .c_str());
       }
     }
     Bar(reached == 0 && pixels > 1000000, std::format("T7 a wall {} keeps the torch behind it: {} rays reach it, {} pixels", (thick > 0.f) ? "of 5 cm" : "of one sheet", reached, pixels));

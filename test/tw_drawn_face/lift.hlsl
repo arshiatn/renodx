@@ -48,8 +48,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The share by a lift along the first corner's normal, whatever its length.
   const float3 along = ask.normals[0] * 0.01f;
   answer.share = LiftShare(along, ask.face, ask.toward);
-  // Cycles' rule in its own order (kernel/light/sample.h shadow_ray_offset; NL: the painted side, NgL: the flat one), by the row's value.
-  const float painted = dot(normalize(ask.normals[0]), ask.toward);
+  // Cycles' rule in its own order (kernel/light/sample.h shadow_ray_offset; NL: the painted side, NgL: the flat one), by the row's value. The painted
+  // side from the same numbers as ours: float32's last digit of it is ten times as much in the share, past the bar.
+  const float painted = dot(normalize(along), ask.toward);
   const float flat_one = dot(ask.face, ask.toward);
   static const float CUT_OFF = 0.1f;
   answer.her_share = 0.f;

@@ -86,6 +86,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   [branch] if (traced_now && position.w > 0.f) {
     const DrawnFace face = DrawnFaceAt(int2(id.xy), StartPlace(position));
     if (any(face.normal != 0.f) && !face.plant) lift = PixelLift(id.xy, position, face);
+#if defined(TEST_LIFT_PLANTED)
+    // Tests only, with the row at SMOOTH_EDGES_NVIDIA (the rule takes no lift where the flat side is lit): 25 cm off every solid, so that a
+    // recording without corners shows whether the texture reaches the rays. Must change the picture.
+    if (any(face.normal != 0.f) && !face.plant) lift = 0.25f * face.normal;
+#endif
   }
   terminator_lift_written[uint3(id.xy, LiftSlice(false))] = float4(lift, 0.f);
   if ((smooth_edges & SMOOTH_EDGES_KEPT) != 0u && ((smooth_edges & SMOOTH_EDGES_FRESH) != 0u || !traced_now)) {
