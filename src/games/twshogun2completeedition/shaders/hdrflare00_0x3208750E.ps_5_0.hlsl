@@ -38,7 +38,8 @@ void main(
   out float4 o0 : SV_Target0)
 {
   float2 frame_tex = v2 + texel_size;
-  float3 colour = g_bloom_amount * SampleBloom(frame_tex) * ((HDR >= 1.f) ? SI.bloom : 1.f);
+  // The amounts first: the light is then rounded once, as in the game (else 54 texels of 518,400 were one step off).
+  float3 colour = (g_bloom_amount * ((HDR >= 1.f) ? SI.bloom : 1.f)) * SampleBloom(frame_tex);
 
   float3 flare = 0.f;
   flare += FlareFalloff(frame_tex, 6.0f) * float3(0.2f, 0.02f, 1.0f) * 5.0f;
