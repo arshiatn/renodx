@@ -6877,13 +6877,25 @@ inline bool SunShadowsTraced() {
 
 // The shared set goes before the next frame draws (anti_aliasing SetWillChange): no trace stands any more, so that frame is drawn as a
 // battle's first one, with the game's AO and shadow casters, which its own trace then replaces. On the game's thread, at present.
+// `paths_replace` stays: Path-Traced Ambient takes the game's ambient and AO out before that trace, both would light the frame twice
+// (its first trace failed: one frame without either, as after every new set).
 inline void DropTrace() {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   auto& objects = runtime.objects;
+  // A wait for the cut-outs' masks that ended before the last trace stays ended (Trace asks which came later; never is 0 there): else
+  // the first trace after each exchange starts the upscaler's history again.
+  if (runtime.uncounted_frame + 1 < runtime.traced_frame + 1) {
+    runtime.uncounted_frame = UINT64_MAX;
+  }
   runtime.traced_frame = UINT64_MAX;
   runtime.occlusion_frame = UINT64_MAX;
   objects.traced_ambient.Reset();
+  // The game's AO keeps its own blurs in that frame.
+  dlaa_bridge::bridge.nrd_ambient = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  dlaa_bridge::bridge.ambient_half = false;
+#endif
   if (objects.occlusion) {
     ComPtr<ID3D11DeviceContext> native;
     objects.device->GetImmediateContext(native.GetAddressOf());

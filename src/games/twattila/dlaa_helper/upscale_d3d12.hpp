@@ -126,9 +126,10 @@ class Upscaler12 {
   }
 
   // The addon's textures (handles still open), fence, 1x1 exposure texture and FSR's masks (by FSR_MASK_*; these 0: none; they
-  // may stay closed); false: not all could be opened.
+  // may stay closed); false: not all could be opened. `keeps_history`: they stand in at once for a set this upscaler ran on
+  // (Shared::set_exchange), so its history goes on, as at a new render size (below).
   bool Open(const std::array<uint64_t, UPSCALE_INPUTS>& textures, uint64_t fence, uint64_t exposure,
-            const std::array<uint64_t, dlaa_bridge::FSR_MASKS>& masks = {}) {
+            const std::array<uint64_t, dlaa_bridge::FSR_MASKS>& masks = {}, bool keeps_history = false) {
     Close();
     if (!device_) return false;
     for (size_t index = 0; index < UPSCALE_INPUTS; ++index) {
@@ -145,7 +146,9 @@ class Upscaler12 {
     for (size_t index = 0; index < masks.size(); ++index) {
       if (masks[index] != 0) device_->OpenSharedHandle(reinterpret_cast<HANDLE>(masks[index]), IID_PPV_ARGS(masks_[index].GetAddressOf()));
     }
-    first_frame_ = true;
+    if (!keeps_history) {
+      first_frame_ = true;
+    }
     return true;
   }
 
@@ -404,7 +407,9 @@ class Upscaler12 {
       if (const HRESULT closed = list->Close(); FAILED(closed)) {
         return Fail(std::format("Upscaling: D3D12 stopped (its list's close 0x{:08X})", static_cast<uint32_t>(closed)));
       }
-      first_frame_ = false;
+      if (std::exchange(first_frame_, false)) {
+        reshade::log::message(reshade::log::level::info, "[TW DLAA helper] FSR / XeSS: a new history.");
+      }
       return true;
     }();
     queue_->Wait(fence_.Get(), request.value);

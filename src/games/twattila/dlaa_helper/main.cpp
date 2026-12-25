@@ -780,6 +780,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   bool upscaler_tried = false;
   bool upscaler_open = false;
   bool upscaler_live = false;
+  // The set FSR or XeSS ran on gave way to one that follows at once (Shared::set_exchange): its history stays.
+  bool upscaler_exchanged = false;
   // The game's view-space unit in metres (v33: the addon writes it with every request; WH3's campaign map has its
   // own), FSR's viewSpaceToMetersFactor for its upscaler and frame generation.
   const auto metres_per_unit = [&] { return (version >= 33) ? shared->metres_per_unit : 1.f; };
@@ -1808,11 +1810,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (ComPtr<IDXGIDevice3> dxgi_device; SUCCEEDED(device.As(&dxgi_device))) {
       dxgi_device->Trim();
     }
-    LogWithTime(std::format("[TW DLAA helper] DLSS let go: {} ({} ms; this process's video memory / private bytes {}{}, {} / {} after D3D11's flush).",
+    LogWithTime(std::format("[TW DLAA helper] {} ({} ms; this process's video memory / private bytes {}{}, {} / {} after D3D11's flush).",
                             why, ms_since(started), before, feature_released, video_memory_mb(), private_mb())
                     .c_str());
     if (twattila::dlaa_helper::MemoryMapOn()) {
-      log_memory("DLSS let go", false);
+      log_memory(why, false);
     }
   };
   // Ray Reconstruction is what the settings ask for (v41; WARM_RECONSTRUCTION alone also follows the guides beside DLSS). An
@@ -2484,7 +2486,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       super_resolution_opened = false;
       upscaler->Close();
       upscaler_tried = false;
-      upscaler_open = false;
+      const bool upscaler_stood = std::exchange(upscaler_open, false);
       reconstruction_open = false;
       // R-648: an upscaler this set cannot run (FSR / XeSS in DLSS's set, Ray Reconstruction without its guides or in FSR's
       // set) is idle now, let go after this answer as after IDLE_RELEASE: a switch held the one before's memory 10 s beside
@@ -2492,6 +2494,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // is asked or not per request).
       // An empty set that another one follows lets nothing go but its textures (Shared::set_exchange).
       const bool exchanged = version >= twattila::dlaa_bridge::SET_EXCHANGE_VERSION && shared->color == 0 && shared->set_exchange != 0;
+      upscaler_exchanged = (shared->color == 0 ? (exchanged && upscaler_stood) : (upscaler_exchanged && other_upscaler()));
       if (!other_upscaler() && !exchanged) {
         upscale_used = {};
       }
@@ -2530,9 +2533,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         // Another anti-aliasing took over (dlaa_bridge::Release): no request follows, so DLSS's feature goes now and the
         // flush lets D3D11 destroy what the closed textures held.
         if (exchanged) {
-          release_super_resolution("another set follows", false);
+          release_super_resolution("DLSS stays, its textures let go: another set follows", false);
         } else {
-          release_super_resolution("another anti-aliasing (an empty set)", true);
+          release_super_resolution("DLSS let go: another anti-aliasing (an empty set)", true);
           set_status("DLSS off");
         }
       } else if (FAILED(device5->OpenSharedFence(reinterpret_cast<HANDLE>(shared->fence), IID_PPV_ARGS(fence.GetAddressOf())))) {
@@ -2792,10 +2795,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence,
                                           (version >= 36) ? shared->dlss_exposure_texture : 0u,
-                                          (version >= 69) ? std::to_array(shared->fsr_masks) : std::array<uint64_t, twattila::dlaa_bridge::FSR_MASKS>{});
+                                          (version >= 69) ? std::to_array(shared->fsr_masks) : std::array<uint64_t, twattila::dlaa_bridge::FSR_MASKS>{},
+                                          upscaler_exchanged);
       }
       if (super_resolution_ran) {
-        release_super_resolution("FSR / XeSS took over", true);
+        release_super_resolution("DLSS let go: FSR / XeSS took over", true);
       }
       reconstruction->ReleaseFeature();
       twattila::dlaa_helper::Request upscale = {
@@ -2839,7 +2843,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       std::copy_n(shared->world_to_view, 16, reconstruct.world_to_view.begin());
       std::copy_n(shared->view_to_clip, 16, reconstruct.view_to_clip.begin());
       if (super_resolution_ran) {
-        release_super_resolution("Ray Reconstruction took over", true);
+        release_super_resolution("DLSS let go: Ray Reconstruction took over", true);
       }
       evaluated = reconstruction->Evaluate(reconstruct);
       set_status(reconstruction->Status().c_str());
@@ -2927,7 +2931,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // but the next request's (R-118: Ray Reconstruction's release held the answer to the DLSS request that found it idle;
     // the made-again feature's flush held it ~91 ms).
     if (super_resolution_made_again) {
-      release_super_resolution("its feature made again (the one before)", false);
+      release_super_resolution("DLSS let go: its feature made again (the one before)", false);
     }
     take_shot();
     release_idle(last_request, false);

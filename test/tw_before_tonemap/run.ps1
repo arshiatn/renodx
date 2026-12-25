@@ -120,6 +120,11 @@ $mutantList = @(
   @{ Name = 'S21'; Arguments = 'S'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "      context->ClearUnorderedAccessViewUint(texture->uav.Get(), ZERO.data());`n"; New = "      context->ClearUnorderedAccessViewUint(texture->uav.Get(), std::array<UINT, 4>{1, 1, 1, 1}.data());`n" },
   @{ Name = 'S22'; Arguments = 'S'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "    bridge.reset_next[PRESENT_FRAME] = true;`n  }`n  bridge.width = width;"; New = "  }`n  bridge.width = width;" },
   @{ Name = 'S23'; Arguments = 'S'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "    bridge.reset_next[PRESENT_FRAME] = true;`n  }`n  bridge.width = width;"; New = "    bridge.reset_next = {true, true, true};`n  }`n  bridge.width = width;" },
+  # The inputs' size left out of the set's test; a mode named where none helps; the set that stands not asked for its device and fence.
+  @{ Name = 'S25'; Arguments = 'S'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = " && bridge.input_width == input_width`n      && bridge.input_height == input_height && bridge.guides"; New = " && bridge.guides" },
+  @{ Name = 'S26'; Arguments = 'S'; Kills = 'S8'; File = 'dlaa_bridge.hpp'; Old = '(follows_mode ? ": pick a lower Upscaling Mode" : "")'; New = '": pick a lower Upscaling Mode"' },
+  @{ Name = 'S27'; Arguments = 'S'; Kills = 'S9b'; Old = "`n                        && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX);"; New = ";" },
+  @{ Name = 'S28'; Arguments = 'S'; Kills = 'S9b'; Old = " && bridge.device == device5`n                        && (!bridge.fence"; New = "`n                        && (!bridge.fence" },
   @{ Name = 'M18'; Kills = 'B8b'; Old = '    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {'; New = '    if (false) {' },
   @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw);'; New = '  const bool later = (runtime.applied_frame == runtime.frame);' },
   # DLSS Sharpness on the tone mapper's own output (12-21's place), after the HUD-less image, twice; DLSS Input: the frame's

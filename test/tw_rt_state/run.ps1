@@ -34,6 +34,9 @@ $Controls = @(
   # Part 13.
   @{ Name = 'drop_left_out'; Part = 'exchange'; Texts = @("  runtime.traced_frame = UINT64_MAX;`n  runtime.occlusion_frame = UINT64_MAX;`n  objects.traced_ambient.Reset();", '') },
   @{ Name = 'drop_untold'; Part = 'exchange'; Texts = @("  objects.occlusion_uav.Reset();`n  internal::PublishAmbientReplaced();", '  objects.occlusion_uav.Reset();') },
+  @{ Name = 'ended_wait_kept'; Part = 'exchange'; Texts = @('  if (runtime.uncounted_frame + 1 < runtime.traced_frame + 1) {', '  if (false) {') },
+  @{ Name = 'running_wait_lost'; Part = 'exchange'; Texts = @('  if (runtime.uncounted_frame + 1 < runtime.traced_frame + 1) {', '  if (true) {') },
+  @{ Name = 'blurs_left_out'; Part = 'exchange'; Texts = @("in that frame.`n  dlaa_bridge::bridge.nrd_ambient = false;", 'in that frame.') },
   @{ Name = 'combined_at_inputs'; Part = 'exchange'; File = 'rt_scene.hpp'; Texts = @(': std::array<UINT, 2>{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height});', ': std::array<UINT, 2>{dlaa_bridge::bridge.input_width, dlaa_bridge::bridge.input_height});') },
   # Part 11. A build may hold several faults where each reaches cases of its own.
   # d, a: today's order (R-2512), no set for a draw left out; k: a draw's numbers counted twice.

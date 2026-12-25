@@ -682,6 +682,7 @@ static void Present() {
   const bool upscales = twattila::anti_aliasing::Upscales(settings_now.method);
   twattila::dlaa_bridge::bridge.width = upscales ? WIDTH : 0;
   twattila::dlaa_bridge::bridge.input_width = upscales ? WIDTH : 0;
+  twattila::dlaa_bridge::bridge.input_height = upscales ? HEIGHT : 0;
   dlss::Update(&swapchain, settings_now, !bloom_fix::upscaled, false);
   render_scale::Set(0.f, 0.f);
   ++frame_number;

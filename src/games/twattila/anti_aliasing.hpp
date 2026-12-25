@@ -1959,7 +1959,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
       frame_generation::Format(), settings.ray_traced_reflections, UpscalerOf(settings.method), settings.frame_backend,
       (runtime.color_before_asked ? (1u << dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u),
       settings.ray_reconstruction && settings.reflection_distance_hint,
-      {.input_size = runtime.input_size,
+      {.input_size = ((settings.render_size_inputs && BeforeToneMap(settings)) ? runtime.input_size : std::array<UINT, 2>{}),
        .ask_only = ask_only,
        .motion_format = formats.upscaler,
        .depth_format = formats.depth,
@@ -2688,7 +2688,11 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
     // The set that stands answers as it is; it is exchanged between two frames, once the sizes are known (SetWillChange).
     const auto& bridge = dlaa_bridge::bridge;
     const std::array<uint32_t, 2> display = {runtime.display_width, runtime.display_height};
-    const bool stands = runtime.settings.render_size_inputs && std::array<uint32_t, 2>{bridge.width, bridge.height} == display && !bridge.watchdog.failed.load();
+    // As Prepare asks of a set: on this device, its fence not at all ones (a GPU reset). The sizes' request goes through both.
+    ComPtr<ID3D11Device5> device5;
+    const bool stands = runtime.settings.render_size_inputs && std::array<uint32_t, 2>{bridge.width, bridge.height} == display
+                        && !bridge.watchdog.failed.load() && SUCCEEDED(device.As(&device5)) && bridge.device == device5
+                        && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX);
     if ((stands || PrepareBridge(device.Get())) && HelperAnswers() && runtime.settings.dlss_mode && method == Method::DLAA
         && runtime.size_asks[NgxSizesFeature(runtime.settings)] < NGX_SIZE_ASKS
         && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings), display)) {

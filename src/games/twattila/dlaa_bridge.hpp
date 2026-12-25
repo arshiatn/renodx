@@ -1450,7 +1450,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     Shutdown();
   }
   if (internal::HelperLost()) return false;
-  if (options.input_size == std::array<UINT, 2>{}) {
+  // Inputs that follow the upscaling mode, for the memory message below.
+  const bool follows_mode = options.input_size != std::array<UINT, 2>{};
+  if (!follows_mode) {
     options.input_size = {width, height};
   } else if (options.input_size[0] > width || options.input_size[1] > height) {
     static std::array<UINT, 2> logged = {};
@@ -1460,6 +1462,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     }
     options.input_size = {std::min(options.input_size[0], width), std::min(options.input_size[1], height)};
   }
+  // Compared as the set's own size, as `width` and `height` are.
+  const auto [input_width, input_height] = std::exchange(options.input_size, {});
   reflections = reflections && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
@@ -1515,13 +1519,13 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // A GPU reset that removed one of the helper's devices leaves the shared fence at all ones: every wait on it passes at
   // once and nothing is in order (ATN 2026-10-29: Ray Reconstruction and frame generation broken after a freeze), so all
   // are made again with a new fence.
-  if (bridge.device == device && bridge.width == width && bridge.height == height && bridge.guides == guides
+  if (bridge.device == device && bridge.width == width && bridge.height == height && bridge.input_width == input_width
+      && bridge.input_height == input_height && bridge.guides == guides
       && bridge.ray_tracing == ray_tracing && bridge.fg_format == fg_format && bridge.reflections == reflections && bridge.upscaler == upscaler
       && bridge.fg_backend == fg_backend && bridge.rr_extra == rr_extra && bridge.hit_distance_fill == hit_distance_fill
       && bridge.options == options && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX)) {
     return !ask_only;
   }
-  const auto [input_width, input_height] = options.input_size;
   if (bridge.texture_failures != 0 && bridge.device == device
       && bridge.texture_failed_size == std::array{width, height, input_width, input_height} && GetTickCount64() < bridge.texture_retry_ms) {
     return false;
@@ -1535,7 +1539,6 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // system memory and stays there [NV: RTX Remix a437ee8 rtx_resources.cpp:758-833; RTXPT v1.9.0 Sample.cpp:2738-2757].
   const bool exchange = bridge.width != 0 && bridge.device == device && bridge.fence && bridge.fence->GetCompletedValue() != UINT64_MAX;
   PrepareOptions standing = bridge.options;
-  standing.input_size = options.input_size;
   standing.volume_cells = options.volume_cells;
   // Nothing but the inputs' size differs: what does not depend on it stays (`lasting`) [NV: RTX Remix, ibid.: the groups of its images].
   bool keeps = exchange && bridge.width == width && bridge.height == height && bridge.guides == guides && bridge.ray_tracing == ray_tracing
@@ -1942,8 +1945,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.texture_retry_ms = GetTickCount64() + TEXTURE_RETRY_MS;
     bridge.texture_failed_size = {width, height, input_width, input_height};
     // [NV: RTX Remix a437ee8 rtx_resources.cpp:758-833 "NOT ENOUGH VIDEO MEMORY ... Lower resolution or DLSS quality"]
-    bridge.status = std::format("{} Not enough video memory for the inputs at {} x {}: pick a lower DLSS mode. Tried again in 30 s ({} of {}).",
-                                reason, input_width, input_height, bridge.texture_failures, TEXTURE_RETRIES);
+    bridge.status = std::format("{} Not enough video memory for the inputs at {} x {}{}. Tried again at the next resize or in 30 s ({} of {}).",
+                                reason, input_width, input_height, (follows_mode ? ": pick a lower Upscaling Mode" : ""),
+                                bridge.texture_failures, TEXTURE_RETRIES);
     renodx::utils::log::w("[Total War] ", bridge.status);
     return false;
   };

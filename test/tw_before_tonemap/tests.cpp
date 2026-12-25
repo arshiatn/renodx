@@ -893,8 +893,8 @@ int main(int count, char** arguments) {
       shared_bytes = cold_bytes - half_bytes;
       const size_t refused = log_lines.size();
       present_sized(whole);
-      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160: pick a lower DLSS mode.") != std::string::npos);
-      CHECK("S8", logged_since(refused, "pick a lower DLSS mode") == 1);
+      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160: pick a lower Upscaling Mode. Tried again at the next resize or in 30 s") != std::string::npos);
+      CHECK("S8", logged_since(refused, "pick a lower Upscaling Mode") == 1);
       battle(whole, 2);
       CHECK("S8", bridge.width == 0);
       shared_bytes = 0;
@@ -903,6 +903,15 @@ int main(int count, char** arguments) {
       battle(performance, 3);
       CHECK("S8", drawn_size() == HALF && evaluations.back().width == HALF[0]);
       std::printf("  S8: %llu MiB an exchange to the display's size, %llu to half of it\n", whole_bytes >> 20, half_bytes >> 20);
+      // After the tone mapper the inputs have the display's size in every mode: no mode is named.
+      aa::Settings after = performance;
+      after.before_tone_map = false;
+      shared_bytes_most = 1;
+      bridge.texture_failures = 0;
+      bridge.texture_retry_ms = 0;
+      bridge.texture_failed_size = {};
+      present_sized(after);
+      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160. Tried again") != std::string::npos);
       shared_bytes_most = 0;
       bridge.texture_failures = 0;
       bridge.texture_retry_ms = 0;
@@ -927,6 +936,30 @@ int main(int count, char** arguments) {
     const size_t before = evaluations.size();
     CHECK("S9", !bridge_ns::Evaluate(context.Get(), 1921, 1080, 0.f, 0.f, false, 12) && !bridge_ns::Evaluate(context.Get(), 1920, 1081, 0.f, 0.f, false, 12)
                     && evaluations.size() == before && logged_since(logged, "does not fit the inputs") == 1);
+    // S9b: NGX's sizes gone with the set's fence (a GPU reset ended the helper's device), or with another device of the game: a new set
+    // in that very frame, no request through the old one.
+    ComPtr<ID3D11Device> another;
+    D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, another.GetAddressOf(), nullptr, nullptr);
+    for (const bool fence_gone : {true, false}) {
+      battle(performance, 4);
+      const uint32_t sets = bridge.sets;
+      const size_t evaluated = evaluations.size();
+      if (fence_gone) {
+        ComPtr<ID3D11DeviceContext4> context4;
+        context.As(&context4);
+        context4->Signal(bridge.fence.Get(), UINT64_MAX);
+        context->Flush();
+        for (int wait = 0; wait < 2000 && bridge.fence->GetCompletedValue() != UINT64_MAX; ++wait) Sleep(1);
+        CHECK("S9b", bridge.fence->GetCompletedValue() == UINT64_MAX);
+      } else {
+        another.As(&bridge.device);
+      }
+      shared.render_sizes_known = 0;
+      battle(performance);
+      CHECK("S9b", bridge.sets == sets + 1 && bridge.fence && bridge.fence->GetCompletedValue() != UINT64_MAX && drawn_size() == HALF);
+      battle(performance, 5);
+      CHECK("S9b", bridge.sets == sets + 1 && !bridge.failed && sized_as(HALF) && drawn_size() == HALF && evaluations.size() > evaluated);
+    }
     cold();
     odd_sizes = false;
     if (sizes_alone) return finish();

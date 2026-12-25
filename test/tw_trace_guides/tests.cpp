@@ -317,8 +317,10 @@ int main(int argc, char** argv) {
   const Guides bridge_guides = MakeGuides();
   bridge.width = W;
   bridge.height = H;
+#ifdef TW_TRACE_GUIDES_NEW
   bridge.input_width = W;
   bridge.input_height = H;
+#endif
   bridge.guides = true;
   bridge.diffuse_albedo = {.texture = bridge_guides.textures[0], .uav = bridge_guides.uavs[0]};
   bridge.specular_albedo = {.texture = bridge_guides.textures[1], .uav = bridge_guides.uavs[1]};

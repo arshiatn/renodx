@@ -19,6 +19,8 @@ double MsSince(Clock::time_point start) {
 
 const bridge_api::RayReconstruction RECONSTRUCTION = {.world_to_view = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
                                                       .view_to_clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+// A camera from 0.1 to 1000 (row vectors), 59 degrees high: FSR and XeSS read it.
+const std::array<float, 16> PROJECTION = {1, 0, 0, 0, 0, 16.f / 9.f, 0, 0, 0, 0, 1.0001f, 1, 0, 0, -0.10001f, 0};
 
 void MakeGame(Game* game) {
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
@@ -74,6 +76,7 @@ constexpr std::string_view RAYS_MADE = "Ray tracing's device and pipelines made 
 constexpr std::string_view RAYS_MADE_WAITED = " ms on its own thread";
 constexpr std::string_view RAYS_OPENED = "Ray tracing opened in";
 constexpr std::string_view HISTORY_RESTARTED = "the upscaler's history starts again";
+constexpr std::string_view NEW_HISTORY = "FSR / XeSS: a new history";
 constexpr std::string_view RAYS_RELEASED = "[TW ray tracing] Off for 10 s: its memory released";
 constexpr std::string_view RECONSTRUCTION_RELEASED = "NVIDIA's runtime shut down";
 
@@ -103,6 +106,7 @@ struct Menus {
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
   std::array<UINT, 2> input = {};  // the shared inputs' size and the frame's; {0, 0}: the display's, half of it drawn
   uint32_t preset = 12;  // DLSS's
+  uint32_t upscaler = bridge_api::UPSCALER_DLSS;
   const bridge_api::RayReconstruction* reconstruction = &RECONSTRUCTION;
   double longest_present = 0.0;
   double longest_request = 0.0;
@@ -110,7 +114,7 @@ struct Menus {
 
   void Present() {
     const auto started = Clock::now();
-    bridge_api::WarmAhead(game.device.Get(), features, bridge_api::UPSCALER_DLSS, width, height);
+    bridge_api::WarmAhead(game.device.Get(), features, upscaler, width, height);
     longest_present = std::max(longest_present, MsSince(started));
     Sleep(16);
   }
@@ -139,7 +143,7 @@ struct Menus {
     std::printf("  %s: %.0f ms after it was told\n", what, MsSince(started));
   }
   bool Prepare() {
-    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
+    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, upscaler, bridge_api::FG_BACKEND_DLSS, 0u, false,
                                {.input_size = input});
   }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
@@ -156,7 +160,8 @@ struct Menus {
   }
   bool Evaluate(bool reconstruct) {
     return Frame([&] {
-      return bridge_api::Evaluate(game.context.Get(), (input[0] != 0 ? input[0] : width / 2), (input[1] != 0 ? input[1] : height / 2), 0.f, 0.f, evaluated++ == 0, preset, reconstruct ? reconstruction : nullptr);
+      return bridge_api::Evaluate(game.context.Get(), (input[0] != 0 ? input[0] : width / 2), (input[1] != 0 ? input[1] : height / 2), 0.f, 0.f, evaluated++ == 0, preset, reconstruct ? reconstruction : nullptr,
+                                  upscaler == bridge_api::UPSCALER_DLSS ? nullptr : &PROJECTION);
     });
   }
   bool EvaluateSoon(bool reconstruct, const char* what) {
@@ -606,7 +611,12 @@ int RunCase(std::string_view name) {
       const unsigned created_so = Lines(created_line);
       menus.input = size;
       bool all = true;
-      for (unsigned frame = 0; frame < 40; ++frame) all = menus.Evaluate(reconstruct) && all;
+      bool asked = false;
+      for (unsigned frame = 0; frame < 40; ++frame) {
+        all = menus.Evaluate(reconstruct) && all;
+        asked = asked || bridge.shared->reset != 0;
+      }
+      Check(!asked, "no history restart asked for");
       const bool one_created = Lines("Ray Reconstruction created:") == created + 1 && Lines(created_line) == created_so + 1;
       std::printf("  %u x %u%s: %u feature(s) made again; %s\n", size[0], size[1], reconstruct ? ", Ray Reconstruction" : "", Lines("its feature made again") - made, bridge.status.c_str());
       Check(all, "every frame evaluated");
@@ -622,6 +632,42 @@ int RunCase(std::string_view name) {
     }
     Check(Lines(RECONSTRUCTION_RELEASED) == 0 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("another anti-aliasing") == 0, "Ray Reconstruction's runtime stays");
     Check(Lines("preset F") >= 3, "as preset F");
+    return end();
+  }
+  if (name == "exchange_upscaler") {
+    // R-2535 (bars of 12-25 04:3x, before any run), 3840 x 2160, 40 frames a size: FSR and XeSS keep their history over an exchange [AMD:
+    // super-resolution-upscaler.md, "Camera jump cuts"; Intel: xess_sr_developer_guide_english.md:360-362], a new one only where XeSS itself
+    // starts again for another quality setting (its status names it); behind another upscaler's set they start a new one.
+    menus.width = 3840;
+    menus.height = 2160;
+    for (const uint32_t upscaler : {UPSCALER_FSR, UPSCALER_XESS}) {
+      menus.upscaler = upscaler;
+      menus.input = {2528, 1422};
+      menus.EvaluateSoon(false, "the upscaler's first picture");
+      const auto play = [&] {
+        bool all = true;
+        for (unsigned frame = 0; frame < 40; ++frame) all = menus.Evaluate(false) && bridge.shared->reset == 0 && all;
+        return all;
+      };
+      Check(play() && Lines(NEW_HISTORY) != 0, "the battle");
+      for (const std::array<UINT, 2>& size : {std::array<UINT, 2>{2608, 1467}, std::array<UINT, 2>{2227, 1253}, std::array<UINT, 2>{1920, 1080}, std::array<UINT, 2>{3840, 2160}}) {
+        const unsigned histories = Lines(NEW_HISTORY);
+        const unsigned sets = bridge.sets;
+        const std::string status = bridge.status;
+        menus.input = size;
+        Check(play() && bridge.sets == sets + 1, "every frame evaluated on the new set, no restart asked for");
+        const unsigned own = (bridge.status != status) ? 1 : 0;
+        std::printf("  %u x %u: %u new histories; %s\n", size[0], size[1], Lines(NEW_HISTORY) - histories, bridge.status.c_str());
+        Check(own == 0 || upscaler == UPSCALER_XESS, "FSR goes on as it is");
+        Check(Lines(NEW_HISTORY) == histories + own, "the history stays over an exchange");
+      }
+      const unsigned histories = Lines(NEW_HISTORY);
+      menus.upscaler = UPSCALER_DLSS;
+      menus.EvaluateSoon(false, "DLSS in between");
+      menus.upscaler = upscaler;
+      menus.EvaluateSoon(false, "the upscaler again");
+      Check(play() && Lines(NEW_HISTORY) == histories + 1, "a new history behind another upscaler's set");
+    }
     return end();
   }
   if (name == "exchange_pictures") {

@@ -59,8 +59,10 @@
 //    shadow map's casters drawn and no traced shadow; without DropTrace the pass would stay white and the casters out (counted first). What
 //    the sun draws read as AO has the display's size and the same bytes, whether the rays' AO lies in the corner of a texture of the
 //    display's size or in one of the render's. A second thread in the sun draws holds up no present for 1 s; `held` (DropTrace under the
-//    anti-aliasing's lock) must stop both.
-//    CONTROLS (run.ps1): DropTrace without its work, without its publish, the sun draws' AO at the inputs' size.
+//    anti-aliasing's lock) must stop both. The upscaler's history starts again at the first trace after an exchange only where the wait
+//    for the cut-outs' masks was still on (12-25, before any run). The AO's blurs are the game's again; Path-Traced Ambient stays.
+//    CONTROLS (run.ps1): DropTrace without its work, without its publish, the sun draws' AO at the inputs' size, an ended wait kept, a
+//    running wait forgotten, the blurs left to the denoiser.
 // tests.exe [left_out: part 10 alone] [control: its difference must be found]; uv_copy [control]: part 12 alone; exchange [control]: part 13 alone, held: its locks taken in the wrong order; small [letters: those cases
 // must fail]; or cpu (R-2372:
 // the left-out draws' CPU time, a number; and draws that all fit)
@@ -2421,6 +2423,30 @@ static bool SetExchanged(ID3D11Device* device, ID3D11DeviceContext* context, moc
   constexpr std::array<bool, 2> NEITHER = {};
   const bool dropped = before == std::array{true, true} && after == NEITHER && told && refused == NEITHER && games_ao && no_shadow && mismatches == 0;
 
+  // The upscaler's history after an exchange; `uncounted`, `traced`: the two frames as Trace left them.
+  bool all_traced = true;
+  const auto restarts_history = [&](uint64_t uncounted, uint64_t traced) {
+    runtime.uncounted_frame = uncounted;
+    runtime.traced_frame = traced;
+    core::DropTrace();
+    bridge.reset_next = {};
+    traced_frame(SIDE);
+    all_traced = all_traced && runtime.traced_frame == runtime.frame;
+    return bridge.reset_next[bridge_api::EVALUATE];
+  };
+  traced_frame(SIDE);
+  const bool ended_wait = restarts_history(runtime.frame - 1, runtime.frame);
+  const bool running_wait = restarts_history(runtime.frame, runtime.frame - 1);
+  bridge.nrd_ambient = true;
+  runtime.paths_replace = true;
+  core::DropTrace();
+  const bool blurs = !bridge_api::bridge.nrd_ambient;
+  const bool paths_stay = core::AmbientReplaced() && !core::CastersSkipped();
+  runtime.paths_replace = false;
+  std::printf("13 the upscaler's history after an exchange: %s behind a wait that ended, %s in a wait (traced %d); the game's blurs %s, Path-Traced Ambient %s\n",
+              ended_wait ? "STARTS AGAIN" : "goes on", running_wait ? "starts again" : "GOES ON", all_traced ? 1 : 0, blurs ? "back" : "LEFT OUT", paths_stay ? "stays" : "GONE");
+  const bool history = all_traced && !ended_wait && running_wait && blurs && paths_stay;
+
   // T18: the sun draws on another thread (the rays' lock, the anti-aliasing's inside it), presents here. No D3D here: nothing of
   // `occlusion` is left for DropTrace to unbind.
   aa::internal::camera_watched.store(true);
@@ -2484,7 +2510,7 @@ static bool SetExchanged(ID3D11Device* device, ID3D11DeviceContext* context, moc
   core::internal::shadow_map.store(0);
   core::internal::host = host_before;
   context->ClearState();
-  return same && dropped;
+  return same && dropped && history;
 }
 
 int main(int argc, char** argv) {
