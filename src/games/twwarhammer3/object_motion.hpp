@@ -18,6 +18,8 @@
 // And all of the game's own motion, its velocity pixel shaders' and its fill's (the camera's, ps D409F9B5), is mirrored where the surface was
 // behind last frame's camera: the same shaders with a test on last frame's w, 0 there (dxbc.hpp AddLastCameraTest) [NV: Donut
 // motion_vectors.hlsli:31, motion_vectors_ps.hlsl:60; DLSS guide 3.6.1.1].
+// Lava is drawn after the fill, into the depth the upscaler gets: it had the motion of the ground or the unit behind it. It is drawn once more
+// where it is the front surface, for its own (OnLateSurface).
 // With an upscaler the leaves are cut the same every frame, not by the noise the game means for its own TAA (LEAF_PIXEL_SHADERS).
 //
 // Not here: 63D8D532, DB3589E3, 033108E7, 3689A926, 22B5CCC7 (pushes too, but no model of the game's data uses them), A46C0E71
@@ -51,6 +53,7 @@
 #include "../../utils/log.hpp"
 #include "../../utils/pipeline.hpp"
 #include "../twattila/dxbc.hpp"
+#include "../twattila/frame_history.hpp"
 #include "../twattila/frame_trace.hpp"
 #include "./velocity_pixel_shaders.hpp"
 
@@ -111,6 +114,9 @@ constexpr uint32_t MOTION_FILL_PS = 0xD409F9B5;
 // The leaves' pixel shaders, the only ones of the game that read g_taa_is_enabled: under the game's TAA their edges are cut by another noise
 // every frame, which an upscaler takes for detail that moves (dxbc.hpp SteadyCutOut). 33AE3C62, the G-buffer's, is a velocity shader too.
 constexpr std::array<uint32_t, 4> LEAF_PIXEL_SHADERS = {0x33AE3C62, 0x2C1183C7, 0xD25194AE, 0x1D67A22B};
+// What the game draws into its depth after the fill, by pixel shader (their vertex shaders draw other things too): lava, two kinds. The sky
+// dome too, too far for the difference to show.
+constexpr std::array<uint32_t, 2> LATE_SURFACE_PS = {0x3769E51A, 0xFBDB9706};
 // OnInstanceLog's capture flags, by their pixel shader, the frames read and the draws read in a frame.
 constexpr uint32_t FLAG_PS = 0x989BED69;
 constexpr uint32_t INSTANCE_LOG_FRAMES = 6;
@@ -164,6 +170,20 @@ struct Swapped {
   ComPtr<ID3D11ShaderResourceView> fill_copy;
 };
 inline thread_local Swapped swapped;
+// Lava's second draw, on the immediate context alone.
+struct LateSurface {
+  // The frame's fill: its target and its depth, let go at the present.
+  ComPtr<ID3D11RenderTargetView> motion;
+  ComPtr<ID3D11Resource> depth;
+  // Made at its first draw on `device` (compared alone).
+  ID3D11Device* device = nullptr;
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  ComPtr<ID3D11DepthStencilState> depth_equal;
+  bool refused = false;
+};
+inline LateSurface late_surface;
+inline std::span<const uint8_t> late_surface_code;  // motion_late_surface.ps_5_0.hlsl
+inline std::atomic_bool late_surface_logged = false;
 inline ComPtr<ID3D11Resource> depth_texture;
 inline ComPtr<ID3D11ShaderResourceView> depth_view;
 
@@ -439,6 +459,93 @@ constexpr auto OnMotionFill = []<typename Context>(Context& command) -> renodx::
   }};
 };
 
+// The fill's target and depth, for what is drawn after it. Before OnMotionFill, which takes the depth out of the targets.
+constexpr auto OnFillTarget = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!active()) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
+  ComPtr<ID3D11RenderTargetView> target;
+  ComPtr<ID3D11DepthStencilView> depth;
+  native->OMGetRenderTargets(1, target.GetAddressOf(), depth.GetAddressOf());
+  late_surface.motion.Reset();
+  if (!target || !depth) return {};
+  late_surface.motion = target;
+  depth->GetResource(late_surface.depth.ReleaseAndGetAddressOf());
+  return {};
+};
+
+// Lava, after its draw: the same draw again into the fill's target, at equal depth, so where it is the front surface [NV: Donut gbuffer_ps.hlsl:86
+// writes the motion where the surface is drawn]. The game's vertex shader, camera, viewport and rasterizer state: the same depth to the bit.
+constexpr auto OnLateSurface = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!active()) return {};
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || !late_surface.motion || late_surface.refused) return {};
+  ComPtr<ID3D11DepthStencilView> depth;
+  native->OMGetRenderTargets(0, nullptr, depth.GetAddressOf());
+  if (!depth) return {};
+  ComPtr<ID3D11Resource> resource;
+  depth->GetResource(resource.GetAddressOf());
+  if (resource != late_surface.depth) return {};
+  // The callback is made for every command type; only direct draws are registered.
+  if constexpr (requires { command.arguments.first_instance; }) {
+    return {.post_callback = [](Context& post, const void*) {
+      auto* context = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
+      renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+      if (context == nullptr) return;
+      ComPtr<ID3D11Device> device;
+      context->GetDevice(device.GetAddressOf());
+      if (late_surface.device != device.Get()) {
+        constexpr D3D11_DEPTH_STENCIL_DESC EQUAL = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_EQUAL};
+        if (FAILED(device->CreatePixelShader(late_surface_code.data(), late_surface_code.size(), nullptr, late_surface.pixel_shader.ReleaseAndGetAddressOf()))
+            || FAILED(device->CreateDepthStencilState(&EQUAL, late_surface.depth_equal.ReleaseAndGetAddressOf()))) {
+          late_surface.refused = true;
+          renodx::utils::log::w("[Warhammer III] Object motion: lava's second draw could not be made: it keeps the motion of what is behind it.");
+          return;
+        }
+        late_surface.device = device.Get();
+      }
+      std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
+      ComPtr<ID3D11DepthStencilView> game_depth;
+      context->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.front().GetAddressOf(), game_depth.GetAddressOf());
+      ComPtr<ID3D11DepthStencilState> game_depth_state;
+      UINT stencil_reference = 0;
+      context->OMGetDepthStencilState(game_depth_state.GetAddressOf(), &stencil_reference);
+      ComPtr<ID3D11BlendState> game_blend;
+      std::array<float, 4> blend_factor = {};
+      UINT sample_mask = 0;
+      context->OMGetBlendState(game_blend.GetAddressOf(), blend_factor.data(), &sample_mask);
+      ComPtr<ID3D11PixelShader> game_pixel;
+      context->PSGetShader(game_pixel.GetAddressOf(), nullptr, nullptr);
+
+      context->OMSetRenderTargets(1, late_surface.motion.GetAddressOf(), game_depth.Get());
+      context->OMSetDepthStencilState(late_surface.depth_equal.Get(), 0);
+      context->OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
+      context->PSSetShader(late_surface.pixel_shader.Get(), nullptr, 0);
+      twattila::frame_history::DrawAgain(context, post.arguments);
+
+      context->PSSetShader(game_pixel.Get(), nullptr, 0);
+      context->OMSetBlendState(game_blend.Get(), blend_factor.data(), sample_mask);
+      context->OMSetDepthStencilState(game_depth_state.Get(), stencil_reference);
+      context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.front().GetAddressOf(), game_depth.Get());
+      if (!late_surface_logged.exchange(true, std::memory_order_relaxed)) {
+        renodx::utils::log::i("[Warhammer III] First run: lava drawn again for its own motion.");
+      }
+    }};
+  } else {
+    return {};
+  }
+};
+
+// Every present: no draw of the next frame may write into this one's motion.
+inline void OnPresent() {
+  late_surface.motion.Reset();
+  late_surface.depth.Reset();
+}
+
 // Log Details: a few capture flags' instance data, as floats, read back (a wait each; INSTANCE_LOG_FRAMES frames of INSTANCE_LOG_DRAWS
 // draws a session): each instance's 120 bytes of vb1 (rows in the first 48, v9 to v14 after them): do instances keep their order and place
 // in the buffer from frame to frame, and which value names a flag?
@@ -483,7 +590,8 @@ constexpr auto OnInstanceLog = []<typename Context>(Context& command) -> renodx:
   return {};
 };
 
-inline void Install(bool (*is_upscaling)(), bool (*is_active)(), bool (*is_water_active)(), bool (*is_log_details)()) {
+inline void Install(bool (*is_upscaling)(), bool (*is_active)(), bool (*is_water_active)(), bool (*is_log_details)(), std::span<const uint8_t> late_surface_shader) {
+  late_surface_code = late_surface_shader;
   upscaling = is_upscaling;
   active = is_active;
   water_active = is_water_active;
@@ -498,6 +606,10 @@ inline void Install(bool (*is_upscaling)(), bool (*is_active)(), bool (*is_water
   };
   register_draws(GAP_PS);
   register_draws(PUSHED_PS);
+  renodx::utils::command_action::Register(OnFillTarget, {.shader_hash = MOTION_FILL_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t& hash : LATE_SURFACE_PS) {
+    renodx::utils::command_action::Register(OnLateSurface, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   renodx::utils::command_action::Register(OnMotionFill, {.shader_hash = MOTION_FILL_PS, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   // After OnPixelDraw: it finds a pushed shader's draw by the game's pixel shader.
   for (const uint32_t& hash : VELOCITY_PIXEL_SHADERS) {
@@ -516,6 +628,8 @@ inline void Uninstall() {
   renodx::utils::pipeline::UnregisterOnDestroyCallback(OnDestroyPipeline);
   renodx::utils::command_action::Unregister(OnPixelDraw);
   renodx::utils::command_action::Unregister(OnInstanceLog);
+  renodx::utils::command_action::Unregister(OnFillTarget);
+  renodx::utils::command_action::Unregister(OnLateSurface);
   renodx::utils::command_action::Unregister(OnMotionFill);
   renodx::utils::command_action::Unregister(OnEditedShader);
 }
@@ -535,6 +649,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   });
   depth_view.Reset();
   depth_texture.Reset();
+  late_surface = {};
   swapped = {};
 }
 

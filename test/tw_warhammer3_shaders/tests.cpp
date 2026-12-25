@@ -1,7 +1,7 @@
 // Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (src/games/twwarhammer3; R-618, R-631).
 // tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)> <repo>
 //   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone; =reflections: parts 6, 7 and 13 alone;
-//   =motion: parts 14 to 16 alone.
+//   =motion: parts 14 to 17 alone.
 // 1. Casters the rays take as dynamic (rt_scene streams the game's vertex shader out and makes world positions of its
 //    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 03298FD5 (campaign
 //    rigid texture blend), 1C3500F0 (siege vertex-push tentacles, against its own world output TEXCOORD1) and 70F4C9F9
@@ -42,6 +42,7 @@
 // 15. The end of a device takes its own shaders with the test on last frame's w (object_motion.hpp), not another device's: they are made
 //     while the game loads, never again at a draw.
 // 16. The leaves are cut the same every frame, where the game cuts them without its TAA.
+// 17. Lava, drawn after the game's motion fill, has the motion the fill would have given it.
 // Parts 8 to 11 compare on the GPU (their bars leave the driver's rounding its room).
 #include <windows.h>
 #include <d3d11.h>
@@ -3359,6 +3360,385 @@ static void TestSteadyLeaves(const std::string& pack) {
   }
 }
 
+// 17. Lava's own motion (object_motion.hpp OnFillTarget, OnLateSurface; motion_late_surface.ps_5_0.hlsl), through the add-on's own hooks around the
+//     draws of a frame as the game makes them: a wall, a unit behind the lava and one before it (flag byte 4, their own motion written), the depth
+//     copied, the game's fill (its bytes), then the lava into the same depth.
+//     THE TRUTH: the same frame with the lava drawn before the fill, as a surface of the G-buffer: the fill's own answer for it.
+//     Bar, over every pixel of the motion's target: within 0.01 px of it, or 0.1 % of the motion if that is more (not judged: one of the two longer than 100,000 px,
+//     beside last frame's camera plane); exactly 0 where it is 0 (behind that plane). So the unit behind the lava lost its motion there, the one before it kept it.
+//     The game's targets, states and shader are back after it.
+//     Arms: 100 %, 50 % (the picture top left in full-size targets), last frame's camera turned away.
+//     PLANTED, each must miss the bar on more than 1 % of the lava's pixels: no second draw; the depth not tested (the nearer unit lost); the last jitter
+//     left out; this frame's camera for last frame's; the aspect ratio left out; the full size for the render size (at 50 %); no test on last frame's w
+//     (turned away). And no second draw into a depth that is not the fill's, after a present, or with the row off.
+static void TestLateSurface(const std::string& pack, const std::string& repo) {
+  namespace dxbc = twattila::dxbc;
+  namespace motion = twwarhammer3::object_motion;
+  namespace action = renodx::utils::command_action;
+  constexpr size_t PIXELS = size_t{PASS_WIDTH} * PASS_HEIGHT;
+  constexpr double MOTION_BAR = 0.01;  // px of the render size
+  constexpr double SHARE_BAR = 1e-3;   // of the motion's length
+  constexpr double LONGEST = 1e5;      // px
+  constexpr std::array<double, 3> EYE = {-219.84, 94.38, 161.85};
+
+  const auto compile = [](const std::string& source, const char* target) {
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3DBlob> errors;
+    D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors);
+    if (blob == nullptr) {
+      std::printf("%s\n", (errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no message"));
+      return std::vector<uint8_t>();
+    }
+    const auto* bytes = static_cast<const uint8_t*>(blob->GetBufferPointer());
+    return std::vector<uint8_t>(bytes, bytes + blob->GetBufferSize());
+  };
+  const std::vector<uint8_t> source_bytes = ReadFile(repo + "\\src\\games\\twwarhammer3\\motion_late_surface.ps_5_0.hlsl");
+  std::string source(source_bytes.begin(), source_bytes.end());
+  std::erase(source, '\r');
+  const std::vector<uint8_t> ours = compile(source, "ps_5_0");
+  const std::vector<uint8_t> fill_code = dxbc::AddLastCameraTest(ReadFile(std::format("{}\\0x{:08X}.ps_5_0.cso", pack, motion::MOTION_FILL_PS)));
+  const std::vector<uint8_t> surface_code = compile("cbuffer camera : register(b0) { float4 c[66]; } float4 main(float3 p : POSITION) : SV_Position { const float4 w = float4(p, 1); "
+                                                    "return float4(dot(w, c[10]), dot(w, c[11]), dot(w, c[12]), dot(w, c[13])); }", "vs_5_0");
+  const std::vector<uint8_t> screen_code = compile("float4 main(uint id : SV_VertexID) : SV_Position { return float4(id == 1 ? 3 : -1, id == 2 ? 3 : -1, 0, 1); }", "vs_5_0");
+  const std::vector<uint8_t> g_buffer_code = compile("cbuffer surface : register(b1) { float4 flags; float4 motion; } "
+                                                     "void main(out float4 f : SV_Target0, out float2 m : SV_Target1) { f = flags; m = motion.xy; }", "ps_5_0");
+  const std::vector<uint8_t> lava_code = compile("float4 main() : SV_Target0 { return float4(4, 1, 0.1, 1); }", "ps_5_0");
+  ComPtr<ID3D11PixelShader> fill;
+  ComPtr<ID3D11PixelShader> g_buffer;
+  ComPtr<ID3D11PixelShader> lava;
+  ComPtr<ID3D11VertexShader> surface;
+  ComPtr<ID3D11VertexShader> screen;
+  ComPtr<ID3D11InputLayout> layout;
+  constexpr D3D11_INPUT_ELEMENT_DESC PLACE = {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
+  const bool made = !ours.empty() && !fill_code.empty() && !surface_code.empty() && !screen_code.empty() && !g_buffer_code.empty() && !lava_code.empty()
+                    && SUCCEEDED(device->CreatePixelShader(fill_code.data(), fill_code.size(), nullptr, &fill)) && SUCCEEDED(device->CreatePixelShader(g_buffer_code.data(), g_buffer_code.size(), nullptr, &g_buffer))
+                    && SUCCEEDED(device->CreatePixelShader(lava_code.data(), lava_code.size(), nullptr, &lava)) && SUCCEEDED(device->CreateVertexShader(surface_code.data(), surface_code.size(), nullptr, &surface))
+                    && SUCCEEDED(device->CreateVertexShader(screen_code.data(), screen_code.size(), nullptr, &screen)) && SUCCEEDED(device->CreateInputLayout(&PLACE, 1, surface_code.data(), surface_code.size(), &layout));
+  CHECK(made, "a shader of the lava's frame");
+  if (!made) return;
+
+  struct Target {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11ShaderResourceView> view;
+  };
+  const auto make_target = [](DXGI_FORMAT format) {
+    Target target;
+    const D3D11_TEXTURE2D_DESC desc = {.Width = PASS_WIDTH, .Height = PASS_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE};
+    device->CreateTexture2D(&desc, nullptr, &target.texture);
+    device->CreateRenderTargetView(target.texture.Get(), nullptr, &target.target);
+    device->CreateShaderResourceView(target.texture.Get(), nullptr, &target.view);
+    return target;
+  };
+  const Target flags = make_target(DXGI_FORMAT_R8G8B8A8_UNORM);
+  const Target colour = make_target(DXGI_FORMAT_R16G16B16A16_FLOAT);
+  const Target velocity = make_target(DXGI_FORMAT_R32G32_FLOAT);  // the game's has 16-bit floats, whose steps are as large as the bar
+  struct Depth {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11DepthStencilView> target;
+    ComPtr<ID3D11ShaderResourceView> view;
+  };
+  const auto make_depth = [] {
+    Depth depth;
+    const D3D11_TEXTURE2D_DESC desc = {.Width = PASS_WIDTH, .Height = PASS_HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R24G8_TYPELESS, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                       .BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_DEPTH_STENCIL_VIEW_DESC target_desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+    const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+    device->CreateTexture2D(&desc, nullptr, &depth.texture);
+    device->CreateDepthStencilView(depth.texture.Get(), &target_desc, &depth.target);
+    device->CreateShaderResourceView(depth.texture.Get(), &view_desc, &depth.view);
+    return depth;
+  };
+  const Depth depth = make_depth();
+  const Depth before_fill = make_depth();
+  const auto make_depth_state = [](BOOL enabled, D3D11_DEPTH_WRITE_MASK write, D3D11_COMPARISON_FUNC comparison) {
+    const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = enabled, .DepthWriteMask = write, .DepthFunc = comparison};
+    ComPtr<ID3D11DepthStencilState> state;
+    device->CreateDepthStencilState(&desc, &state);
+    return state;
+  };
+  const auto game_depth_state = make_depth_state(TRUE, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_COMPARISON_LESS_EQUAL);
+  const auto no_depth_state = make_depth_state(FALSE, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_COMPARISON_ALWAYS);
+  // The game's own for the lava: what would spoil a motion if the second draw kept it.
+  D3D11_BLEND_DESC blend_desc = {};
+  blend_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
+                                .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+  ComPtr<ID3D11BlendState> game_blend;
+  device->CreateBlendState(&blend_desc, &game_blend);
+  const D3D11_RASTERIZER_DESC raster_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  ComPtr<ID3D11RasterizerState> raster;
+  device->CreateRasterizerState(&raster_desc, &raster);
+
+  // Leaning rectangles before the eye (metres right, up; z = distance + the leans), one after the other in one vertex buffer.
+  struct Sheet {
+    std::array<float, 4> sides;  // left, right, below, above
+    float distance;
+    float lean_x;
+    float lean_y;
+    std::array<float, 4> flag;  // the flag byte in w
+    std::array<float, 4> motion;
+  };
+  constexpr float OWN_MOTION = 4.f / 255.f;
+  constexpr float NO_MOTION_YET = 3.f / 255.f;
+  constexpr std::array SHEETS = {
+      Sheet{{-140.f, 140.f, -90.f, 90.f}, 60.f, 0.1f, 0.05f, {0.f, 0.f, 0.f, NO_MOTION_YET}, {77.f, 77.f}},   // the wall
+      Sheet{{-10.f, 5.f, -5.f, 5.f}, 40.f, 0.f, 0.f, {0.f, 0.f, 0.f, OWN_MOTION}, {0.25f, -0.125f}},          // a unit behind the lava
+      Sheet{{0.f, 3.f, -1.f, 2.f}, 8.f, 0.f, 0.f, {0.f, 0.f, 0.f, OWN_MOTION}, {-0.5f, 0.0625f}},             // a unit before it
+      Sheet{{-12.f, 8.f, -8.f, 6.f}, 20.f, 0.3f, 0.2f, {0.f, 0.f, 0.f, NO_MOTION_YET}, {77.f, 77.f}},         // the lava
+  };
+  constexpr UINT LAVA = 3;
+  std::vector<std::array<float, 3>> corners;
+  for (const Sheet& sheet : SHEETS) {
+    for (const auto& [side, height] : std::initializer_list<std::pair<size_t, size_t>>{{0, 2}, {1, 2}, {0, 3}, {0, 3}, {1, 2}, {1, 3}}) {
+      const float x = sheet.sides[side];
+      const float y = sheet.sides[height];
+      corners.push_back({static_cast<float>(EYE[0]) + x, static_cast<float>(EYE[1]) + y, static_cast<float>(EYE[2]) + sheet.distance + (sheet.lean_x * x) + (sheet.lean_y * y)});
+    }
+  }
+  const D3D11_BUFFER_DESC corners_desc = {.ByteWidth = static_cast<UINT>(corners.size() * 12), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+  const D3D11_SUBRESOURCE_DATA corners_data = {.pSysMem = corners.data()};
+  ComPtr<ID3D11Buffer> corners_buffer;
+  device->CreateBuffer(&corners_desc, &corners_data, &corners_buffer);
+
+  static bool row_on;
+  motion::upscaling = [] { return true; };
+  motion::active = [] { return row_on; };
+  row_on = true;
+  mock::Device owner;
+  owner.native = device;
+  mock::CommandList commands;
+  commands.native = context;
+  commands.owner = &owner;
+
+  enum class Lava : uint8_t { BEFORE_THE_FILL, AFTER_IT, NO_SECOND_DRAW };
+  struct Arm {
+    const char* name;
+    UINT width;
+    UINT height;
+    double last_yaw;
+  };
+  // A frame; its motion's target.
+  const auto draw_frame = [&](const Arm& arm, Lava order, const std::vector<uint8_t>& late_shader, ID3D11DepthStencilState* late_depth_state) {
+    const double aspect = static_cast<double>(arm.width) / arm.height;
+    // The game's jitter, in clip units: this frame's in its matrices and c64.yz, last frame's in its own and c65.xy.
+    const std::array<double, 2> jitter = {0.31 * 2.0 / arm.width, -0.44 * 2.0 / arm.height};
+    const std::array<double, 2> last_jitter = {-0.12 * 2.0 / arm.width, 0.27 * 2.0 / arm.height};
+    Matrix projection = Projection(PLACE_FOV, aspect, 1.0, 13000.0);
+    Matrix last_projection = projection;
+    projection[2] = jitter[0];
+    projection[6] = jitter[1];
+    last_projection[2] = last_jitter[0];
+    last_projection[6] = last_jitter[1];
+    auto values = CameraBuffer(EYE, View(EYE, 0.0, 0.0), projection, 1.f, 13000.f, arm.width, arm.height);
+    const Matrix last = Multiply(last_projection, View({EYE[0] - 0.5, EYE[1] + 0.1, EYE[2] - 0.15}, arm.last_yaw, 0.01));
+    for (size_t k = 0; k < 16; ++k) values[(14 * 4) + k] = static_cast<float>(last[k]);
+    values[(36 * 4) + 3] = static_cast<float>(aspect);
+    values[(64 * 4) + 1] = static_cast<float>(jitter[0]);
+    values[(64 * 4) + 2] = static_cast<float>(jitter[1]);
+    values[65 * 4] = static_cast<float>(last_jitter[0]);
+    values[(65 * 4) + 1] = static_cast<float>(last_jitter[1]);
+    const auto camera = ConstantBuffer(values.data(), sizeof(values));
+    const std::array<float, 4> half_height = {static_cast<float>(std::tan(PLACE_FOV / 2.0))};
+    const auto fill_constants = ConstantBuffer(half_height.data(), sizeof(half_height));
+
+    context->ClearState();
+    constexpr std::array<float, 4> NOTHING = {};
+    context->ClearRenderTargetView(flags.target.Get(), NOTHING.data());
+    context->ClearRenderTargetView(colour.target.Get(), NOTHING.data());
+    context->ClearRenderTargetView(velocity.target.Get(), NOTHING.data());
+    context->ClearDepthStencilView(depth.target.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 0);
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(arm.width), .Height = static_cast<float>(arm.height), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->RSSetState(raster.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    constexpr UINT STRIDE = 12;
+    constexpr UINT ZERO = 0;
+    context->IASetVertexBuffers(0, 1, corners_buffer.GetAddressOf(), &STRIDE, &ZERO);
+    context->IASetInputLayout(layout.Get());
+    context->VSSetShader(surface.Get(), nullptr, 0);
+    context->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
+    context->PSSetConstantBuffers(0, 1, camera.GetAddressOf());
+
+    // The G-buffer.
+    const std::array<ID3D11RenderTargetView*, 2> g_buffer_targets = {flags.target.Get(), velocity.target.Get()};
+    context->OMSetRenderTargets(static_cast<UINT>(g_buffer_targets.size()), g_buffer_targets.data(), depth.target.Get());
+    context->OMSetDepthStencilState(game_depth_state.Get(), 0);
+    context->PSSetShader(g_buffer.Get(), nullptr, 0);
+    for (UINT sheet = 0; sheet < SHEETS.size(); ++sheet) {
+      if (sheet == LAVA && order != Lava::BEFORE_THE_FILL) continue;
+      std::array<float, 8> written = {};
+      std::ranges::copy(SHEETS[sheet].flag, written.begin());
+      std::ranges::copy(SHEETS[sheet].motion, written.begin() + 4);
+      const auto constants = ConstantBuffer(written.data(), sizeof(written));
+      context->PSSetConstantBuffers(1, 1, constants.GetAddressOf());
+      context->Draw(6, sheet * 6);
+    }
+
+    // The fill, at a copy of the depth, with the depth itself bound and not tested.
+    context->OMSetRenderTargets(1, velocity.target.GetAddressOf(), depth.target.Get());
+    context->CopyResource(before_fill.texture.Get(), depth.texture.Get());
+    context->OMSetDepthStencilState(no_depth_state.Get(), 0);
+    context->VSSetShader(screen.Get(), nullptr, 0);
+    context->PSSetShader(fill.Get(), nullptr, 0);
+    context->PSSetConstantBuffers(1, 1, fill_constants.GetAddressOf());
+    const std::array<ID3D11ShaderResourceView*, 2> fill_views = {flags.view.Get(), before_fill.view.Get()};
+    context->PSSetShaderResources(0, static_cast<UINT>(fill_views.size()), fill_views.data());
+    action::CommandContext<action::DrawArguments> fill_command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}};
+    motion::OnFillTarget(fill_command);
+    context->Draw(3, 0);
+    constexpr std::array<ID3D11ShaderResourceView*, 2> NO_VIEWS = {};
+    context->PSSetShaderResources(0, static_cast<UINT>(NO_VIEWS.size()), NO_VIEWS.data());
+
+    if (order != Lava::BEFORE_THE_FILL) {
+      constexpr std::array<float, 4> FACTOR = {0.25f, 0.5f, 0.75f, 1.f};
+      constexpr UINT MASK = 0x7FFFFFFF;
+      constexpr UINT STENCIL = 5;
+      context->OMSetRenderTargets(1, colour.target.GetAddressOf(), depth.target.Get());
+      context->OMSetDepthStencilState(game_depth_state.Get(), STENCIL);
+      context->OMSetBlendState(game_blend.Get(), FACTOR.data(), MASK);
+      context->VSSetShader(surface.Get(), nullptr, 0);
+      context->PSSetShader(lava.Get(), nullptr, 0);
+      motion::late_surface_code = late_shader;
+      motion::late_surface.device = nullptr;  // made anew: this shader's
+      action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 6, .instance_count = 1, .first_vertex = LAVA * 6}};
+      const auto result = motion::OnLateSurface(command);
+      context->DrawInstanced(6, 1, LAVA * 6, 0);
+      CHECK(result.post_callback != nullptr, "%s: no second draw", arm.name);
+      if (order == Lava::AFTER_IT && result.post_callback != nullptr) {
+        if (late_depth_state != nullptr) {
+          // Its objects are made in its first draw, which draws nothing here: a viewport beside the targets.
+          const D3D11_VIEWPORT nowhere = {.TopLeftX = static_cast<float>(PASS_WIDTH), .Width = 1.f, .Height = 1.f, .MaxDepth = 1.f};
+          context->RSSetViewports(1, &nowhere);
+          result.post_callback(command, nullptr);
+          context->RSSetViewports(1, &viewport);
+          motion::late_surface.depth_equal = late_depth_state;
+        }
+        result.post_callback(command, nullptr);
+      }
+      std::array<ComPtr<ID3D11RenderTargetView>, 2> targets;
+      ComPtr<ID3D11DepthStencilView> target_depth;
+      context->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.front().GetAddressOf(), &target_depth);
+      ComPtr<ID3D11DepthStencilState> depth_state;
+      UINT stencil = 0;
+      context->OMGetDepthStencilState(&depth_state, &stencil);
+      ComPtr<ID3D11BlendState> blend;
+      std::array<float, 4> factor = {};
+      UINT mask = 0;
+      context->OMGetBlendState(&blend, factor.data(), &mask);
+      ComPtr<ID3D11PixelShader> pixel;
+      context->PSGetShader(&pixel, nullptr, nullptr);
+      CHECK(targets[0] == colour.target && targets[1] == nullptr && target_depth == depth.target && depth_state == game_depth_state && stencil == STENCIL && blend == game_blend && factor == FACTOR && mask == MASK
+                && pixel == lava,
+            "%s: the game's targets, states or shader are not back", arm.name);
+    }
+    motion::OnPresent();
+    context->ClearState();
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    velocity.texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    device->CreateTexture2D(&desc, nullptr, &staging);
+    context->CopyResource(staging.Get(), velocity.texture.Get());
+    std::vector<std::array<float, 2>> pixels(PIXELS);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    const bool read = SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+    CHECK(read, "the motion is not read back");
+    if (!read) return pixels;
+    for (size_t y = 0; y < PASS_HEIGHT; ++y) std::memcpy(&pixels[y * PASS_WIDTH], static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch), PASS_WIDTH * 8);
+    context->Unmap(staging.Get(), 0);
+    return pixels;
+  };
+
+  const auto changed = [&](std::string_view from, std::string_view to) {
+    std::string text = source;
+    size_t places = 0;
+    for (size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+      text.replace(at, from.size(), to);
+      ++places;
+    }
+    CHECK(places == 1, "a planted fault's text stands there %zu times: %s", places, std::string(from).c_str());
+    return compile(text, "ps_5_0");
+  };
+  struct Plant {
+    const char* name;
+    std::vector<uint8_t> shader;
+    bool untested_depth = false;
+    size_t only_arm = SIZE_MAX;
+  };
+  constexpr std::array ARMS = {Arm{"100 %", PASS_WIDTH, PASS_HEIGHT, 0.02}, Arm{"50 %", PASS_WIDTH / 2, PASS_HEIGHT / 2, 0.02}, Arm{"last frame's camera turned away", PASS_WIDTH, PASS_HEIGHT, 1.3}};
+  const std::array plants = {
+      Plant{.name = "the depth not tested", .shader = ours, .untested_depth = true},
+      Plant{.name = "the last jitter left out", .shader = changed(" - last + g_prev_camera_jitter", " - last")},
+      Plant{.name = "this frame's camera for last frame's", .shader = changed("float4 g_last_clip_x : packoffset(c14);\n  float4 g_last_clip_y : packoffset(c15);", "float4 g_last_clip_x : packoffset(c10);\n  float4 g_last_clip_y : packoffset(c11);")},
+      Plant{.name = "the aspect ratio left out", .shader = changed("float2(g_aspect_ratio, 1.f)", "1.f")},
+      Plant{.name = "the full size for the render size", .shader = changed("(pixel + g_vpos_texel_offset) * g_viewport_dimensions.zw", "(pixel + g_vpos_texel_offset) / float2(3840.f, 2160.f)"), .only_arm = 1},
+      Plant{.name = "no test on last frame's w", .shader = changed("if (last_w <= 0.f) return 0.f;", ""), .only_arm = 2},
+  };
+  for (size_t index = 0; index < ARMS.size(); ++index) {
+    const Arm& arm = ARMS[index];
+    const auto truth = draw_frame(arm, Lava::BEFORE_THE_FILL, ours, nullptr);
+    const auto without = draw_frame(arm, Lava::NO_SECOND_DRAW, ours, nullptr);
+    struct Judged {
+      size_t wrong = 0;
+      size_t zeros = 0;
+      double worst = 0.0;  // px, of those shorter than 100 px
+    };
+    const auto judge = [&](const std::vector<std::array<float, 2>>& drawn) {
+      Judged judged;
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        const auto in_pixels = [&](const std::array<float, 2>& value) { return std::array<double, 2>{value[0] * arm.width / 2.0, value[1] * arm.height / 2.0}; };
+        const auto want = in_pixels(truth[pixel]);
+        const auto got = in_pixels(drawn[pixel]);
+        const double length = std::hypot(want[0], want[1]);
+        const bool zero = truth[pixel][0] == 0.f && truth[pixel][1] == 0.f;
+        judged.zeros += (zero ? 1 : 0);
+        if (length > LONGEST || std::hypot(got[0], got[1]) > LONGEST) continue;
+        const double off = std::hypot(got[0] - want[0], got[1] - want[1]);
+        const bool right = (zero ? drawn[pixel] == truth[pixel] : off <= std::max(MOTION_BAR, SHARE_BAR * length));  // a NaN is wrong
+        judged.wrong += (right ? 0 : 1);
+        if (length < 100.0) judged.worst = std::max(judged.worst, off);
+      }
+      return judged;
+    };
+    const auto result = judge(draw_frame(arm, Lava::AFTER_IT, ours, nullptr));
+    const auto nothing = judge(without);
+    std::printf("lava, %s: %zu pixels off the fill's own answer, at most %.5f px; without its second draw %zu; %zu pixels of the target without a motion\n", arm.name, result.wrong, result.worst, nothing.wrong, result.zeros);
+    CHECK(result.wrong == 0, "lava, %s: %zu pixels off", arm.name, result.wrong);
+    CHECK(nothing.wrong > size_t{arm.width} * arm.height / 20, "lava, %s: PLANTED no second draw: %zu pixels only", arm.name, nothing.wrong);
+    if (index == 2) CHECK(result.zeros > PIXELS / 20 && result.zeros < PIXELS * 9 / 10, "lava, %s: %zu pixels behind last frame's camera", arm.name, result.zeros);
+    for (const Plant& plant : plants) {
+      if (plant.shader.empty() || (plant.only_arm != SIZE_MAX ? plant.only_arm != index : index == 2)) continue;
+      const auto planted = judge(draw_frame(arm, Lava::AFTER_IT, plant.shader, (plant.untested_depth ? no_depth_state.Get() : nullptr)));
+      std::printf("  PLANTED %s: %zu pixels off\n", plant.name, planted.wrong);
+      CHECK(planted.wrong > nothing.wrong / 100, "lava, %s: PLANTED %s passes (%zu pixels off)", arm.name, plant.name, planted.wrong);
+    }
+  }
+
+  // Which draws get a second one: with the fill's depth, in its frame, with the row on.
+  const auto second_draw = [&](bool fill_drawn, const Depth& bound) {
+    context->OMSetRenderTargets(1, velocity.target.GetAddressOf(), depth.target.Get());
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands};
+    if (fill_drawn) motion::OnFillTarget(command);
+    context->OMSetRenderTargets(1, colour.target.GetAddressOf(), bound.target.Get());
+    return motion::OnLateSurface(command).post_callback != nullptr;
+  };
+  const bool in_its_frame = second_draw(true, depth);
+  const bool other_depth = second_draw(true, before_fill);
+  motion::OnPresent();
+  const bool next_frame = second_draw(false, depth);
+  row_on = false;
+  const bool row_off = second_draw(true, depth);
+  motion::late_surface = {};
+  motion::late_surface_code = {};
+  context->ClearState();
+  std::printf("lava, a second draw: in the fill's frame %d, into another depth %d, after the present %d, the row off %d (want 1 0 0 0)\n", in_its_frame, other_depth, next_frame, row_off);
+  CHECK(in_its_frame && !other_depth && !next_frame && !row_off, "a second draw at the wrong draw");
+}
+
 int main(int argc, char** argv) {
   if (argc < 4) {
     std::printf("usage: tests <the game's csos> <the add-on's built csos> <repo> [<the older build's csos>]\n");
@@ -3381,6 +3761,7 @@ int main(int argc, char** argv) {
     TestGameMotion(argv[1]);
     TestDeviceEnd(argv[1]);
     TestSteadyLeaves(argv[1]);
+    TestLateSurface(argv[1], argv[3]);
     std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
   }
@@ -3389,6 +3770,7 @@ int main(int argc, char** argv) {
     TestGameMotion(argv[1]);
     TestDeviceEnd(argv[1]);
     TestSteadyLeaves(argv[1]);
+    TestLateSurface(argv[1], argv[3]);
     for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
     TestMarch(argv[1], argv[2]);
     TestAutoExposure(argv[1], argv[2]);

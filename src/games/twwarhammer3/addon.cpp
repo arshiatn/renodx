@@ -3107,6 +3107,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   twwarhammer3::vfx_particles::OnPresent();
+  twwarhammer3::object_motion::OnPresent();
   reflections::sun_standard = false;
   reflections::sun_low_quality = false;
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -4012,7 +4013,7 @@ bool AttachAddon() {
   twwarhammer3::object_motion::Install([] { return twattila::feature_settings::Upscaling(aa_sliders); },
                                        [] { return twattila::feature_settings::Upscaling(aa_sliders) && aa_sliders.object_motion != 0.f; },
                                        [] { return twattila::feature_settings::Upscaling(aa_sliders) && water_motion_row != 0.f; },
-                                       [] { return rt_sliders.debug_log != 0.f; });
+                                       [] { return rt_sliders.debug_log != 0.f; }, __motion_late_surface);
   // After those two: they bind what decides here (none of these is a sun draw).
   for (const uint32_t& hash : traced_lights::SHADERS) {
     renodx::utils::command_action::Register(

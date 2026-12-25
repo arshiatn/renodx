@@ -1,5 +1,13 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Motion of lava (2026-12-25; built only, not run in game)
+
+- Fixed: **lava falls and lava pools have their own motion for DLSS, FSR and XeSS.** The game draws lava after it has worked out the camera's
+  motion, so lava had that of the ground, or of a soldier, behind it: soft or smeared while the camera moved. Now it is drawn once more for
+  its motion, only where it is seen (NVIDIA's way: the motion where the surface is drawn, Donut's G-buffer pass). The glow that flows over
+  it has no motion, as before. Part of Object Motion Vectors (on by default). Cost: one more draw of each lava model.
+  To see it: a lava fall while the camera moves sideways, with Upscaling Debug View. `test/tw_warhammer3_shaders -Part motion`, part 17.
+
 ### Leaves without noise (2026-12-25; built only, not run in game)
 
 - Fixed: **the edges of leaves no longer flicker with DLSS, FSR and XeSS.** The game cuts its leaves with another noise every frame, meant
