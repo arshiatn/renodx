@@ -153,17 +153,18 @@ inline ComPtr<ID3D11ShaderResourceView> Build(ID3D11DeviceContext* context, ID3D
 
   const ComputeBindings<2, 0> game_bindings(context);
   context->CSSetShader(objects.shader.Get(), nullptr, 0);
-  D3D11_TEXTURE2D_DESC levels_desc = {};
-  objects.texture->GetDesc(&levels_desc);
-  const std::array<UINT, 2> used_levels = {runtime.used_size[0] == 0 ? levels_desc.Width : std::min((runtime.used_size[0] + 1) / 2, levels_desc.Width),
-                                           runtime.used_size[1] == 0 ? levels_desc.Height : std::min((runtime.used_size[1] + 1) / 2, levels_desc.Height)};
+  // Up to whole texels of the last level: each texel a reader asks for, the last, partly covered one too, and each one a level
+  // takes from the level above is this build's.
+  constexpr UINT WHOLE = 1u << internal::LEVELS;
+  const auto built = [](UINT used, UINT size) { return used == 0 ? size : std::min((used + WHOLE - 1) / WHOLE * WHOLE, size); };
+  const std::array<UINT, 2> built_size = {built(runtime.used_size[0], depth_desc.Width), built(runtime.used_size[1], depth_desc.Height)};
   for (UINT level = 0; level < internal::LEVELS; ++level) {
     ID3D11UnorderedAccessView* write[] = {objects.level_writes[level].Get()};
     context->CSSetUnorderedAccessViews(0, 1, write, nullptr);
     ID3D11ShaderResourceView* inputs[] = {depth, (level == 0) ? nullptr : objects.level_views[level - 1].Get()};
     context->CSSetShaderResources(0, 2, inputs);
-    const UINT width = std::max(1u, used_levels[0] >> level);
-    const UINT height = std::max(1u, used_levels[1] >> level);
+    const UINT width = (built_size[0] + (2u << level) - 1) >> (level + 1);
+    const UINT height = (built_size[1] + (2u << level) - 1) >> (level + 1);
     context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   }
   return objects.view;

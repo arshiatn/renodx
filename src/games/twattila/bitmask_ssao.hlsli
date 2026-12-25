@@ -298,7 +298,11 @@ float4 BitmaskAmbientOcclusion(float4 v0)
             // Its depth texel's own position (on the surface, not moved to the sample's).
             float depth;
             const uint2 source = DepthLevelLoad(levels, level, sample_uv * depth_size, depth);
-            sample_position = AoViewPositionOf((source + 0.5f) / depth_size, depth, tan_half_fov);
+            const float2 source_uv = (source + 0.5f) / depth_size;
+            sample_position = AoViewPositionOf(source_uv, depth, tan_half_fov);
+            // The level kept a texel past the view's edge (DLSS below 100%: stale there): the depth at the sample's own pixel.
+            [branch]
+            if (any(source_uv * AoViewScale() >= 1.f)) sample_position = AoViewPosition((floor(sample_uv * depth_size) + 0.5f) / depth_size, tan_half_fov);
           }
           float sample_thickness = thickness;
           BitmaskOccluder occluder = occluder_minus;
