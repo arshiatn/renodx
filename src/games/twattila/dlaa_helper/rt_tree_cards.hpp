@@ -52,7 +52,7 @@ class TreeCards {
   static constexpr uint32_t TREE_ROOM = RECORDS_AT + (CARDS * (1u << (2u * MAX_LEVEL)) * 2u * sizeof(ommlod_GpuOmmSparseData));
   static constexpr uint64_t STORE_BYTES = uint64_t{TREE_ROOM} * tree_species::MAX_SPECIES;
 
-  // A tree as the rays read it. Row 0 of the rows' buffer is their head instead (7c): zeros until then.
+  // A tree as the rays read it. Row 0 of the rows' buffer is their head instead (Head).
   struct Row {
     std::array<uint32_t, CARDS> first_block = {};  // of each card, in 8 B from the store's start
     uint32_t levels = 0;                           // of each card (4 bits each) | barks << 12 | bands << 16 | the fall-back material << 20
@@ -264,6 +264,21 @@ class TreeCards {
   void Gone(uint32_t species) { SetState(species, tree_species::STATE_NONE); }
 #endif
 
+  // The rows' head: how many cards the frame placed and the radius of the largest (a float's bits), from `counted` (in COPY_SOURCE) at `offset`;
+  // without it none. The processor can't say either: a card's size stands in its rows alone.
+  void Head(ID3D12GraphicsCommandList4* list, ID3D12Resource* counted, uint64_t offset) {
+    if (counted == nullptr && !std::exchange(head_set_, false)) return;
+    Change(list, rows_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (counted != nullptr) {
+      list->CopyBufferRegion(rows_.Get(), 0, counted, offset, 8);
+      head_set_ = true;
+    } else {
+      const D3D12_GPU_VIRTUAL_ADDRESS head = rows_->GetGPUVirtualAddress();
+      const std::array<D3D12_WRITEBUFFERIMMEDIATE_PARAMETER, 2> none = {{{.Dest = head, .Value = 0}, {.Dest = head + 4, .Value = 0}}};
+      list->WriteBufferImmediate(static_cast<UINT>(none.size()), none.data(), nullptr);
+    }
+    Change(list, rows_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+  }
   // Both in D3D12_RESOURCE_STATE_COMMON between lists.
   [[nodiscard]] ID3D12Resource* Rows() const { return rows_.Get(); }
   [[nodiscard]] ID3D12Resource* Store() const { return store_.Get(); }  // blocks and records
@@ -880,6 +895,7 @@ class TreeCards {
   tree_species::Block* block_ = nullptr;
   std::deque<std::shared_ptr<const Tree>> waiting_;
   std::unique_ptr<Bake> bake_;
+  bool head_set_ = false;  // not none
   std::vector<std::pair<uint64_t, std::unique_ptr<Bake>>> retired_;  // forgotten while the GPU may still run them
 };
 

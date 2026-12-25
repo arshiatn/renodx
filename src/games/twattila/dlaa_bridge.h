@@ -369,6 +369,8 @@ constexpr uint32_t RT_PLACE_WHOLE = 4;
 // Rows from the shadow pass: rt_place takes them after every other draw's, so an instance both passes drew is the main
 // pass's (its swaying copy's hidden one), the same every frame.
 constexpr uint32_t RT_PLACE_CASCADE = 8;
+// A far tree's cards (RT_SCENE_CARDS; the key is tree_species.h CardMeshKey): no corners come with it, the helper baked them.
+constexpr uint32_t RT_PLACE_CARD = 16;
 // The add-on's list says where all instances of this mesh are, in every request: none is kept from an earlier one, and two whose rows
 // put the mesh's first copy at one place (one turned round the world's origin) are two things [NV: dxvk-remix builds the scene from its
 // list each frame, rtx_scene_manager.cpp:2750-2771]. Sent with RT_PLACE_MOVING: an older helper keeps none either.
@@ -745,6 +747,9 @@ constexpr uint32_t RT_SCENE_MOTION_DEPTH = 16384;
 // This frame has no last one (a camera cut, or the first frame after a gap): the event RT_DI_RESET names for the lights'
 // reservoirs alone. No add-on sends it and no helper reads it before R-2381's step M.
 constexpr uint32_t RT_SCENE_RESET = 32768;
+// Far trees whose species the helper has baked (tree_species.h) come as placed cards every ray meets, and the 4th texel's w of a tree's rows
+// is how much of it the game does not show, a float's bits: 0 is whole. Without it their cards stay out, kept ones too.
+constexpr uint32_t RT_SCENE_CARDS = 1u << 24;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

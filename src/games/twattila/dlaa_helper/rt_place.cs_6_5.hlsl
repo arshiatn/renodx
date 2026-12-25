@@ -97,11 +97,18 @@ static const uint PLACE_HIDDEN = 2u;   // mask 0 while drawn
 static const uint PLACE_GRASS = 4u;    // GRASS_INSTANCE (most rays pass it), kept GRASS_KEPT_FRAMES off-screen
 static const uint PLACE_CUT_OUT = 8u;  // with PLACE_FOLIAGE: CUT_OUT_INSTANCE (a fence, a thatched wall: no light through it)
 static const uint PLACE_THIN = 16u;    // cloth: SOLID_INSTANCE, but the rays ask about it (rt_d3d12.hpp RECORDS_ASKED)
+static const uint PLACE_CARD = 32u;    // with PLACE_FOLIAGE: a far tree's three cards (CARD_INSTANCE, their micromaps decide)
 static const uint PLACE_LISTED = 64u;  // dlaa_bridge.h RT_PLACE_LISTED: each once in its list, asked for no other at its place
 // In `sway_flags` beside rt_sway.hlsli's (dlaa_bridge.h RT_ONE_AT_A_PLACE): a kept instance goes where the frame placed another mesh.
 static const uint PLACE_ONE_AT_A_PLACE = 4u;
 // And dlaa_bridge.h RT_SCENE_OWN_MOTION: a kept instance judged by its own mesh's motion and its box.
 static const uint PLACE_OWN_MOTION = 8u;
+// And dlaa_bridge.h RT_SCENE_CARDS: far trees stand as cards. The game fades a tree from its mesh to its card over a distance and draws both
+// there, their shares adding up to 1 (the 4th texel's w of a drawn instance's rows: 1 - its share, so 0 is whole). One of them stands in the
+// rays, whole: the one with the greater share [NV: one state a plant, a hard change: forest_2_update_groups.comp.hlsl:60-134]
+// [OURS OP-448: the game picks the level and fades, so the shares are the game's]. Kept instances have no share: a kept mesh was placed
+// lately and still counts (a still mesh is placed every 4th frame), a kept card goes where a mesh stands.
+static const uint PLACE_CARDS = 64u;
 static const uint INSTANCE_CULL_DISABLE = 1u;  // D3D12_RAYTRACING_INSTANCE_FLAG_*
 static const uint INSTANCE_FORCE_OPAQUE = 4u;
 static const uint INSTANCE_FORCE_NON_OPAQUE = 8u;  // cloth's: its geometry is not opaque anyway, a kept instance is known by it
@@ -112,6 +119,9 @@ static const uint SOLID_INSTANCE = 0x01u;
 static const uint LEAF_INSTANCE = 0x04u;
 static const uint GRASS_INSTANCE = 0x08u;
 static const uint CUT_OUT_INSTANCE = 0x40u;
+static const uint CARD_INSTANCE = 0x80u;
+// The top bit of a record's BLAS address (rt_d3d12.hpp record_blas_): a far tree's cards.
+static const uint CARD_ADDRESS = 0x80000000u;
 static const uint GRASS_STILL_INSTANCE = 0x20u;
 // Grass kept two turns (the addon places a still mesh every 4th frame): its shadows are short, and fields of it kept 5 s
 // multiplied the instances every ray met (ATN's 2026-10-29 profile: 46-65 K placed).
@@ -135,6 +145,11 @@ static const float MAX_TRANSLATION = 2.0e5f;  // metres from the BLAS's place (b
 static const float MAX_SCALE = 1000.f;
 // How far outside the view's sides a grass patch still goes in (metres): the patch's size and its shadow at a low sun.
 static const float GRASS_VIEW_MARGIN = 16.f;
+// Behind the table: the cards this dispatch placed and the largest one's radius (half its box's diagonal by its size; a positive float's bits
+// order as the float does). The host copies both to the head of the trees' rows (t24 of space 5).
+uint StateCards() {
+  return STATE_TABLE + table_entries * 4u;
+}
 // The scratch's parts (bytes from 0: a table entry's owner, an item's slot, a table entry's check, then the groups' and
 // blocks' uint4s and the blocks counted; rt_d3d12.hpp MakePlacedRoom's room for them): the table's slots' owners (~item, the
 // lowest item's: InterlockedMax; 0 none), each item's slot + 1 (0: not placed; ITEM_UNSLOTTED: placed past a full run of the
@@ -221,6 +236,14 @@ uint2 ThingKey(int3 cell) {
   return CellKey(0xC0000000u, cell);
 }
 
+// Beside it with PLACE_CARDS: what stands at a tree's foot.
+static const uint TREE_MESH = 1u;         // anything but grass and cards, with more than half of its share
+static const uint TREE_CARD = 2u;         // a card with half of its share or more
+static const uint TREE_FADING_CARD = 3u;  // one with less
+uint2 TreeKey(uint kind, int3 cell) {
+  return CellKey(0xC0000000u + kind, cell);
+}
+
 bool InTable(uint2 key) {
   uint slot = key.x & (table_entries - 1u);
   [loop]
@@ -231,6 +254,17 @@ bool InTable(uint2 key) {
     slot = (slot + 1u) & (table_entries - 1u);
   }
   return false;
+}
+
+// Whether one of `kind` stands within 2.5 cm of `place`.
+bool TreeNear(uint kind, float3 place) {
+  const int3 cell = int3(floor(place * 20.f - 0.5f));
+  bool found = false;
+  [loop]
+  for (uint corner = 0u; corner < 8u && !found; ++corner) {
+    found = InTable(TreeKey(kind, cell + int3(corner & 1u, (corner >> 1) & 1u, corner >> 2)));
+  }
+  return found;
 }
 
 // The key's slot in the table, put in where it was not (TABLE_FULL: a full run of the table). Its halves one after the other:
@@ -259,6 +293,14 @@ uint Claim(uint2 key, uint item) {
   return slot + 1u;
 }
 
+// A record's BLAS address and its bits; `card`: a far tree's cards.
+uint2 RecordBlas(uint record, out bool card) {
+  uint2 blas = table.Load2(record * 8u);
+  card = (blas.y & CARD_ADDRESS) != 0u;
+  blas.y &= ~CARD_ADDRESS;
+  return blas;
+}
+
 // The job a drawn instance (`drawn_index` of this request's) belongs to; the jobs start at `jobs`.
 uint DrawnJob(uint jobs, uint drawn_index) {
   uint low = 0u;
@@ -274,9 +316,10 @@ uint DrawnJob(uint jobs, uint drawn_index) {
   return low;
 }
 
-// A drawn instance (`drawn_index` of this request's): its desc, its key, its job's flags and its place (false: left out).
+// A drawn instance (`drawn_index` of this request's): its desc, its key, its job's flags, its place and how much of it the game shows
+// (1 without PLACE_CARDS: Warhammer III's faded rows have another number there); false: left out.
 bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 row2, out uint4 tail, out uint2 key, out uint job_flags,
-                   out float3 position) {
+                   out float3 position, out float share) {
   row0 = 0u;
   row1 = 0u;
   row2 = 0u;
@@ -284,12 +327,14 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   key = 0u;
   job_flags = 0u;
   position = 0.f;
+  share = 1.f;
   const uint jobs = record_count * 8u;
   const uint low = DrawnJob(jobs, drawn_index);
   const uint4 job = table.Load4(jobs + low * 32u);
   const uint record = table.Load(jobs + low * 32u + 16u);
   const uint instance = drawn_index - job.x;
-  const uint2 blas = table.Load2(record * 8u);
+  bool card;
+  const uint2 blas = RecordBlas(record, card);
   if (instance >= job.y || (blas.x | blas.y) == 0u) return false;
   const float4 build0 = build_rows[record * 3u];
   const float4 build1 = build_rows[record * 3u + 1u];
@@ -316,6 +361,7 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   const float3 translation = float3(now0.w, now1.w, now2.w) - mul(rotation, float3(build0.w, build1.w, build2.w));
   job_flags = job.w;
   position = float3(now0.w, now1.w, now2.w);
+  if ((sway_flags & PLACE_CARDS) != 0u) share = 1.f - vertex_positions[job.z + instance * 4u + 3u].w;
   // Garbage rows (an instance moved far off or scaled past any mesh's size) leave it out: one spread the scene's bounds
   // until every ray met every instance.
   const float scale = max(max(length(rotation[0]), length(rotation[1])), length(rotation[2]));
@@ -328,10 +374,12 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   // InstanceID (the record) and mask (its group; 0 hidden); the frame drawn and the flags; the BLAS (its moving bit
   // cleared).
   const uint flags = INSTANCE_CULL_DISABLE
-                     | (((job.w & PLACE_FOLIAGE) != 0u) ? 0u : ((job.w & PLACE_THIN) != 0u) ? INSTANCE_FORCE_NON_OPAQUE : INSTANCE_FORCE_OPAQUE);
-  const bool hidden = (job.w & PLACE_HIDDEN) != 0u
+                     | (((job.w & (PLACE_FOLIAGE | PLACE_CARD)) != 0u) ? 0u : ((job.w & PLACE_THIN) != 0u) ? INSTANCE_FORCE_NON_OPAQUE : INSTANCE_FORCE_OPAQUE);
+  // A fading tree's swaying copy is left out (rt_compact), this one stands or goes by its share.
+  const bool hidden = (job.w & PLACE_HIDDEN) != 0u && !((sway_flags & SWAY_CUT) != 0u && share < 1.f)
                       && ((sway_flags & SWAY_CUT) == 0u || SwayTraced(position, view_projection[0], view_projection[1], view_projection[3], sway_range, sway_flags));
-  const uint mask = hidden                          ? (((job.w & PLACE_GRASS) != 0u) ? GRASS_STILL_INSTANCE : 0u)
+  const uint mask = (job.w & PLACE_CARD) != 0u        ? CARD_INSTANCE
+                    : hidden                         ? (((job.w & PLACE_GRASS) != 0u) ? GRASS_STILL_INSTANCE : 0u)
                     : ((job.w & PLACE_GRASS) != 0u)  ? GRASS_INSTANCE
                     : ((job.w & PLACE_CUT_OUT) != 0u) ? CUT_OUT_INSTANCE
                     : ((job.w & PLACE_FOLIAGE) != 0u) ? LEAF_INSTANCE
@@ -343,16 +391,17 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   return true;
 }
 
-// A kept instance (the last dispatch's desc `index`): its desc now, its key and what the count pass asks of it (grass, its
-// mesh undrawn, its BLAS's origin in the world); false: not kept.
-bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, out uint4 tail, out uint2 key, out bool grass, out bool undrawn,
-                  out float4 place) {
+// A kept instance (the last dispatch's desc `index`): its desc now, its key and what the count pass asks of it (grass, a far tree's
+// cards, its mesh undrawn, its BLAS's origin in the world); false: not kept.
+bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, out uint4 tail, out uint2 key, out bool grass, out bool card,
+                  out bool undrawn, out float4 place) {
   row0 = 0u;
   row1 = 0u;
   row2 = 0u;
   tail = 0u;
   key = 0u;
   grass = false;
+  card = false;
   undrawn = false;
   place = 0.f;
   if (index < state.Load(STATE_CPU_BEFORE) || index >= state.Load(STATE_BEFORE) || index >= max_instances) return false;
@@ -360,7 +409,8 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
   const uint record = before.x & FRAME_MASK;
   const uint unseen_frames = (frame - before.y) & FRAME_MASK;
   if ((before.z | before.w) == 0u || record >= record_count || unseen_frames > recent_frames) return false;
-  const uint2 blas = table.Load2(record * 8u);
+  const uint2 blas = RecordBlas(record, card);
+  if (card && (sway_flags & PLACE_CARDS) == 0u) return false;
   const bool own_motion = (sway_flags & PLACE_OWN_MOTION) != 0u;
   grass = (blas.x & 2u) != 0u;
   if ((blas.x | blas.y) == 0u || (blas.x & 1u) != 0u || (grass && unseen_frames > GRASS_KEPT_FRAMES)
@@ -394,7 +444,8 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
     if (in_view) return false;
   }
   key = PlaceKey(record, asfloat(uint3(row0.w, row1.w, row2.w)), grass);
-  const uint kept_mask = grass                                                  ? GRASS_INSTANCE
+  const uint kept_mask = card                                                    ? CARD_INSTANCE
+                         : grass                                                 ? GRASS_INSTANCE
                          : ((blas.x & 32u) != 0u)                                ? CUT_OUT_INSTANCE
                          : ((((before.y >> 24) & INSTANCE_SOLIDS) != 0u) ? SOLID_INSTANCE : LEAF_INSTANCE);
   tail = uint4(record | (kept_mask << 24), before.y, blas.x & ~0xFFu, blas.y);
@@ -466,6 +517,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       state.Store(STATE_WRITTEN, first_instance);
       state.Store(STATE_CPU, first_instance);
       scratch.Store(ScratchBlocks() + block_count * 16u, 0u);
+      state.Store2(StateCards(), uint2(0u, 0u));
     }
     if (index < table_entries / 4u) {
       state.Store4(STATE_TABLE + index * 16u, uint4(0u, 0u, 0u, 0u));
@@ -515,7 +567,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (item < instance_count) {
       uint job_flags;
       float3 position;
-      if (DrawnInstance(item, row0, row1, row2, tail, key, job_flags, position)) {
+      float share;
+      if (DrawnInstance(item, row0, row1, row2, tail, key, job_flags, position, share)) {
         if ((job_flags & PLACE_LISTED) != 0u) {
           slot_word = ITEM_UNSLOTTED;
         } else {
@@ -525,14 +578,21 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (MovedByNeighbours() && (job_flags & (PLACE_GRASS | PLACE_FOLIAGE)) == 0u) {
           Insert(MovedKey(tail.x & FRAME_MASK, int2(floor(position.xz / MOVED_CELL_METRES))));
         }
-        if ((sway_flags & PLACE_ONE_AT_A_PLACE) != 0u && (job_flags & PLACE_GRASS) == 0u) Insert(ThingKey(int3(floor(position * 20.f))));
+        const bool card = (job_flags & PLACE_CARD) != 0u;
+        const int3 cell = int3(floor(position * 20.f));
+        if ((sway_flags & PLACE_ONE_AT_A_PLACE) != 0u && (job_flags & (PLACE_GRASS | PLACE_CARD)) == 0u) Insert(ThingKey(cell));
+        if ((sway_flags & PLACE_CARDS) != 0u && (job_flags & PLACE_GRASS) == 0u && (card || share > 0.5f)) {
+          Insert(TreeKey(!card ? TREE_MESH : (share >= 0.5f) ? TREE_CARD : TREE_FADING_CARD, cell));
+        }
       }
     } else {
       bool grass;
+      bool card;
       bool undrawn;
       float4 place;
-      if (KeptInstance(state.Load(STATE_CPU_BEFORE) + (item - instance_count), row0, row1, row2, tail, key, grass, undrawn, place)) {
+      if (KeptInstance(state.Load(STATE_CPU_BEFORE) + (item - instance_count), row0, row1, row2, tail, key, grass, card, undrawn, place)) {
         slot_word = Claim(key, item);
+        if ((sway_flags & PLACE_CARDS) != 0u && !grass && !card) Insert(TreeKey(TREE_MESH, int3(floor(place.xyz * 20.f))));
       }
     }
     scratch.Store(ScratchItems() + item * 4u, slot_word);
@@ -544,15 +604,27 @@ void main(uint3 id : SV_DispatchThreadID) {
       const uint slot_word = scratch.Load(ScratchItems() + item * 4u);
       owner = slot_word == ITEM_UNSLOTTED || (slot_word != 0u && scratch.Load(SCRATCH_OWNERS + (slot_word - 1u) * 4u) == ~item);
     }
+    if (owner && item < instance_count && (sway_flags & PLACE_CARDS) != 0u) {
+      uint job_flags;
+      float3 position;
+      float share;
+      DrawnInstance(item, row0, row1, row2, tail, key, job_flags, position, share);
+      if ((job_flags & PLACE_GRASS) == 0u) {
+        const bool card = (job_flags & PLACE_CARD) != 0u;
+        if (card ? (share < 0.5f) : (share <= 0.5f)) owner = !TreeNear(card ? TREE_MESH : TREE_CARD, position);
+      }
+    }
     if (owner && item >= instance_count) {
       // A kept one goes where the frame placed another mesh (within 2.5 cm) while it wasn't: the game draws another level
       // of detail of the thing there, or what is left of it. Off-screen nothing else says so, and both stayed until the
       // scene ended. One placed lately and not again, beside one of its mesh placed now: moved.
       bool grass;
+      bool card;
       bool undrawn;
       float4 place;
-      KeptInstance(state.Load(STATE_CPU_BEFORE) + (item - instance_count), row0, row1, row2, tail, key, grass, undrawn, place);
-      if ((sway_flags & PLACE_ONE_AT_A_PLACE) != 0u && !grass && undrawn) {
+      KeptInstance(state.Load(STATE_CPU_BEFORE) + (item - instance_count), row0, row1, row2, tail, key, grass, card, undrawn, place);
+      if ((sway_flags & PLACE_CARDS) != 0u && !grass) owner = !TreeNear(card ? TREE_MESH : TREE_CARD, place.xyz);
+      if (owner && (sway_flags & PLACE_ONE_AT_A_PLACE) != 0u && !grass && undrawn) {
         const int3 cell = int3(floor(place.xyz * 20.f - 0.5f));
         [loop]
         for (uint corner = 0u; corner < 8u && owner; ++corner) {
@@ -627,7 +699,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     // Not kept (KeptInstance: in view while its mesh is drawn whole, or of a mesh drawn moving), but it is there where this frame drew it
     // again. Of a row that moves up by one the add-on's answers speak later (rt_body_links.hlsl).
     const uint mesh = instances_before.Load(last * 64u + 48u) & FRAME_MASK;
-    const uint2 blas = (mesh < record_count) ? table.Load2(mesh * 8u) : uint2(0u, 0u);
+    bool card = false;
+    uint2 blas = 0u;
+    if (mesh < record_count) blas = RecordBlas(mesh, card);
     if ((blas.x | blas.y) != 0u) {
       const float3 stood = asfloat(uint3(instances_before.Load(last * 64u + 12u), instances_before.Load(last * 64u + 28u), instances_before.Load(last * 64u + 44u)));
       slot_word = SlotWord(PlaceKey(mesh, stood, (blas.x & 2u) != 0u));
@@ -665,15 +739,24 @@ void main(uint3 id : SV_DispatchThreadID) {
                                    : countbits(group_owners.x) + countbits(group_owners.y & ((1u << (lane - 32u)) - 1u));
   const uint written = first_instance + scratch.Load(ScratchBlocks() + block * 16u + 8u) + group_owners.w + before;
   if (written >= max_instances) return;
+  bool stands_whole = false;  // its card is not there: all of it stands for the tree, whatever the game shows of it
   if (item < instance_count) {
     uint job_flags;
     float3 position;
-    DrawnInstance(item, row0, row1, row2, tail, key, job_flags, position);
+    float share;
+    DrawnInstance(item, row0, row1, row2, tail, key, job_flags, position, share);
+    stands_whole = share > 0.5f && share < 1.f && (job_flags & (PLACE_CARD | PLACE_GRASS)) == 0u && TreeNear(TREE_FADING_CARD, position);
   } else {
     bool grass;
+    bool card;
     bool undrawn;
     float4 place;
-    KeptInstance(state.Load(STATE_CPU_BEFORE) + (item - instance_count), row0, row1, row2, tail, key, grass, undrawn, place);
+    KeptInstance(state.Load(STATE_CPU_BEFORE) + (item - instance_count), row0, row1, row2, tail, key, grass, card, undrawn, place);
+  }
+  if ((tail.x >> 24) == CARD_INSTANCE) {
+    const uint record = tail.x & FRAME_MASK;
+    state.InterlockedAdd(StateCards(), 1u);
+    state.InterlockedMax(StateCards() + 4u, asuint(0.5f * length(kept_boxes[record * 2u + 1u].xyz - kept_boxes[record * 2u].xyz) * length(asfloat(row1.xyz))));
   }
   instances_written.Store4(written * 64u, row0);
   instances_written.Store4(written * 64u + 16u, row1);
@@ -690,6 +773,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       entry.surface = HIT_SURFACE_BESIDE;
       if (drawn_values != NO_INSTANCE_VALUES) {
         for (uint i = 0u; i < 4u; ++i) entry.instance[i] = hit_instance_values[(drawn_values + drawn_place) * 4u + i];
+        if (stands_whole) entry.instance[0].y = 0u;  // a tree's fade (rt_rows_tree_values): only its rows have a share
       }
       own_surfaces_written[to] = hit_surfaces[drawn_surface];
     }
