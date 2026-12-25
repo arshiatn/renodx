@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <d3d12.h>
+#include <dxcore_interface.h>
 #include <dxgi1_6.h>
 #include <psapi.h>
 #include <wrl/client.h>
@@ -789,6 +790,18 @@ class RtScene12 {
     DXGI_ADAPTER_DESC1 adapter_identity = {};
     adapter->GetDesc1(&adapter_identity);
     warp_ = (adapter_identity.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+    // CardFree's adapter, where this Windows counts every program's memory on it. By hand: an older Windows 10 has no such file.
+    card_bytes_ = adapter_identity.DedicatedVideoMemory;
+    usage_adapter_.Reset();
+    if (const HMODULE dxcore = LoadLibraryExW(L"dxcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); dxcore != nullptr) {
+      const auto create = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(GetProcAddress(dxcore, "DXCoreCreateAdapterFactory"));
+      ComPtr<IDXCoreAdapterFactory> factory;
+      if (create == nullptr || FAILED(create(IID_PPV_ARGS(factory.GetAddressOf())))
+          || FAILED(factory->GetAdapterByLuid(adapter_identity.AdapterLuid, IID_PPV_ARGS(usage_adapter_.GetAddressOf())))
+          || !usage_adapter_->IsQueryStateSupported(DXCoreAdapterState::AdapterMemoryUsageBytes)) {
+        usage_adapter_.Reset();
+      }
+    }
     if (std::array<char, 16> fake = {}; GetEnvironmentVariableA("RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0) {
       adapter_identity.VendorId = std::strtoul(fake.data(), nullptr, 16);
     }
@@ -13044,6 +13057,19 @@ class RtScene12 {
   // The scene the last trace built, this one's once it is built.
   [[nodiscard]] ID3D12Resource* SceneTop() const { return (ptlas_ != nullptr ? ptlas_ : scene_sets_[scene_turn_].tlas.Get()); }
 
+  // The bytes free on the card now, whoever has the rest: this process, the game, any other program [MS: dxcore_interface.h
+  // DXCoreAdapterState::AdapterMemoryUsageBytes]; nullopt: this Windows does not say. Not NVAPI's NvAPI_GPU_GetMemoryInfoEx: each call
+  // keeps two handles until the process ends.
+  [[nodiscard]] std::optional<uint64_t> CardFree() const {
+    if (usage_adapter_) {
+      const DXCoreMemoryQueryInput dedicated = {.physicalAdapterIndex = 0, .memoryType = DXCoreMemoryType::Dedicated};
+      DXCoreMemoryUsage usage = {};
+      if (SUCCEEDED(usage_adapter_->QueryState(DXCoreAdapterState::AdapterMemoryUsageBytes, &dedicated, &usage))) {
+        return card_bytes_ - std::min(card_bytes_, usage.resident);
+      }
+    }
+    return std::nullopt;
+  }
   // The video memory still free: what Windows' budget leaves, and the card's own number (`card`: it is known), for the budget does not see
   // the game's process (20,958 MB "left" with 7,297 MB free on the card, RTX 5090).
   struct VideoRoom {
@@ -13054,32 +13080,15 @@ class RtScene12 {
   // rtx_opacity_micromap_manager.cpp:157-209, .h:57-62: nothing new from the last 512 + 384 MiB].
   static constexpr uint64_t VIDEO_ROOM_FLOOR = uint64_t{512} << 20;
   static constexpr uint64_t VIDEO_ROOM_KEPT = VIDEO_ROOM_FLOOR + (uint64_t{384} << 20);
-  [[nodiscard]] VideoRoom FreeVideoRoom() {
+  [[nodiscard]] VideoRoom FreeVideoRoom() const {
     VideoRoom room;
     DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
     if (memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
       room.bytes = video.Budget - std::min(video.CurrentUsage, video.Budget);
     }
-#if defined(RENODX_NVAPI_CLUSTERS)
-    // Its card looked up once: another device has another scene object.
-    if (!std::exchange(video_card_asked_, true)) {
-      std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {};
-      if (NvU32 count = 0; NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumLogicalGPUs(gpus.data(), &count) == NVAPI_OK) {
-        const LUID own_adapter = device_->GetAdapterLuid();
-        for (const NvLogicalGpuHandle gpu : std::span(gpus).first(count)) {
-          LUID adapter = {};
-          NV_LOGICAL_GPU_DATA data = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &adapter};
-          if (NvAPI_GPU_GetLogicalGpuInfo(gpu, &data) == NVAPI_OK && adapter.LowPart == own_adapter.LowPart && adapter.HighPart == own_adapter.HighPart) {
-            video_card_ = data.physicalGpuHandles[0];
-          }
-        }
-      }
+    if (const std::optional<uint64_t> on_card = CardFree()) {
+      room = {.bytes = std::min(room.bytes, *on_card), .card = true};
     }
-    if (NV_GPU_MEMORY_INFO_EX card = {.version = NV_GPU_MEMORY_INFO_EX_VER};
-        video_card_ != nullptr && NvAPI_GPU_GetMemoryInfoEx(video_card_, &card) == NVAPI_OK) {
-      room = {.bytes = std::min<uint64_t>(room.bytes, card.curAvailableDedicatedVideoMemory), .card = true};
-    }
-#endif
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB>[,<first>,<last>] (tests only): no more than that free on the card, in these traces (scene_) or
     // in all. RENODX_TW_TEST_VIDEO_CARD_MB=<MB>: a card with that much for this process, all it holds taken from it.
@@ -15493,7 +15502,7 @@ class RtScene12 {
     // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
     // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
     // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
-    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. A card without NVAPI has no Ray Reconstruction, so no ReSTIR PT.
+    // (CardFree).
     const uint64_t pixels = uint64_t{width} * height;
     const auto needed = [&] {
       return (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
@@ -23844,10 +23853,6 @@ class RtScene12 {
   uint32_t last_scene_failures_ = 0;
   uint32_t last_scene_again_frame_ = 0;
   uint64_t video_room_last_ = UINT64_MAX;  // the last request's reading (ReadVideoRoom)
-#if defined(RENODX_NVAPI_CLUSTERS)
-  NvPhysicalGpuHandle video_card_ = nullptr;
-  bool video_card_asked_ = false;
-#endif
   ComPtr<ID3D12Resource> tlas_scratch_;
   ComPtr<ID3D12Resource> records_;
   ComPtr<ID3D12Resource> records_last_;               // RECORDS_LAST
@@ -24863,6 +24868,9 @@ class RtScene12 {
   // PKG-F F0: the memory lines' adapter (this process's video memory), the pools' high-water marks (vertices, a slot's
   // dynamic normals and UVs) and whether this set's first trace said them.
   ComPtr<IDXGIAdapter3> memory_adapter_;
+  // CardFree's: that adapter where Windows counts every program's memory on it.
+  ComPtr<IDXCoreAdapter> usage_adapter_;
+  uint64_t card_bytes_ = 0;
   uint32_t vertex_peak_ = 0;
   uint32_t dynamic_triangles_peak_ = 0;
   uint32_t dynamic_uvs_peak_ = 0;
