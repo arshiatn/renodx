@@ -447,8 +447,10 @@ inline float LampSize() {
 }
 
 // The game's render thread, its light list just built: `cull` (`cull_stride` bytes an entry, the first of them 0 at the end)
-// and `shade` (256 bytes an entry), at most `most_entries`. The lamps to send to the helper.
-inline std::vector<SentLamp> NoteLights(const uint8_t* cull, size_t cull_stride, const uint8_t* shade, uint32_t most_entries, const std::array<float, 3>& camera) {
+// and `shade` (256 bytes an entry), at most `most_entries`; the camera's place and its forward (length 1; all 0: not known, no
+// lamp counts as behind it). The lamps to send to the helper.
+inline std::vector<SentLamp> NoteLights(const uint8_t* cull, size_t cull_stride, const uint8_t* shade, uint32_t most_entries, const std::array<float, 3>& camera,
+                                        const std::array<float, 3>& forward) {
   auto& state = internal::state;
   const size_t wanted = internal::wanted_lamps.load(std::memory_order_relaxed);
   if (wanted == 0) return {};
@@ -511,7 +513,11 @@ inline std::vector<SentLamp> NoteLights(const uint8_t* cull, size_t cull_stride,
   }
   state.shadowed_lamps = found;
   if (found > wanted) {
-    // rt_core's own order (its pick keeps all it is sent): the colour's brightest channel x reach^2 / distance^2.
+    // NVIDIA's score, as rt_core's (its pick keeps all it is sent) [NV: her Godot fork 49a825d, render_raytracing.cpp gather_lights
+    // :5443-5530]: luminance x reach^2 / distance^2 (0.1 m at least), a lamp behind the camera down to BEHIND_CAMERA_PENALTY of
+    // it over BEHIND_CAMERA_BUFFER metres [NV: :5258-5267].
+    constexpr float BEHIND_CAMERA_PENALTY = 0.05f;
+    constexpr float BEHIND_CAMERA_BUFFER = 20.f;
     std::vector<std::pair<float, uint32_t>> ranks;
     for (uint32_t index = 0; index < found; ++index) {
       const internal::Lamp& lamp = lamps[index];
@@ -519,8 +525,11 @@ inline std::vector<SentLamp> NoteLights(const uint8_t* cull, size_t cull_stride,
       const float y = lamp.place_reach[1] - camera[1];
       const float z = lamp.place_reach[2] - camera[2];
       const bool chosen_before = std::ranges::any_of(state.last_chosen, [&lamp](const auto& chosen) { return internal::SameLamp(lamp.place_reach, chosen); });
-      ranks.emplace_back(std::max({lamp.colour[0], lamp.colour[1], lamp.colour[2]}) * lamp.place_reach[3] * lamp.place_reach[3]
-                             / std::max((x * x) + (y * y) + (z * z), 1.f) * (chosen_before ? internal::STAYS : 1.f),
+      const float luminance = (lamp.colour[0] * 0.2126f) + (lamp.colour[1] * 0.7152f) + (lamp.colour[2] * 0.0722f);
+      const float forward_depth = (x * forward[0]) + (y * forward[1]) + (z * forward[2]);
+      const float in_front = std::clamp((forward_depth + BEHIND_CAMERA_BUFFER) / BEHIND_CAMERA_BUFFER, 0.f, 1.f);
+      ranks.emplace_back(luminance * lamp.place_reach[3] * lamp.place_reach[3] * std::lerp(BEHIND_CAMERA_PENALTY, 1.f, in_front)
+                             / std::max((x * x) + (y * y) + (z * z), 0.01f) * (chosen_before ? internal::STAYS : 1.f),
                          index);
     }
     std::ranges::partial_sort(ranks, ranks.begin() + static_cast<ptrdiff_t>(wanted), [](const auto& a, const auto& b) { return a.first > b.first; });

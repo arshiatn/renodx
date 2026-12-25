@@ -18,7 +18,7 @@
 // T7 casters: each vertex shader of the packs with the lamps' shadow constants, streamed as rt_core does it, lands in the main
 //    view (1e-5 of the largest component); each square's middle in its own viewport and no other; a mesh once a frame.
 // Arguments: the repository (its built shaders and sources), the folder of the game's dumped csos, 0x488BF732.cs_5_0.cso, the
-// packs' cso folder; "time" last: only the pass's GPU time at 3840 x 2160. Only read.
+// packs' cso folder; "time" last: only the pass's GPU time at 3840 x 2160. Only read. "score" alone: T1's score, no card.
 #include <windows.h>
 
 #include <d3d11_1.h>
@@ -45,6 +45,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_torch_score.hpp"
 #include "./helper_rays.hpp"
 #include "src/games/rysesonofrome/rt_outside_view_uv_gs.h"
 #include "src/games/rysesonofrome/tiled_lights_488bf732_cs.h"
@@ -558,6 +559,8 @@ PlayedHelper PlayHelper(const Scene& scene, const std::vector<Float4>& sent, con
   return helper;
 }
 
+constexpr std::array<float, 3> NO_VIEW = {};  // NoteLights' forward not known: no lamp counts as behind the camera
+
 // ---- a frame of the add-on: the list noted, the squares drawn the frame after, the list again. What the helper is sent.
 struct Atlas {
   Texture texture;
@@ -581,7 +584,7 @@ std::vector<Float4> NoteFrames(const std::vector<MadeLamp>& lamps, const LightLi
   const std::array<float, 3> camera = {float(scene.camera[0]), float(scene.camera[1]), float(scene.camera[2])};
   const auto note = [&] {
     std::vector<Float4> sent;
-    for (const auto& lamp : torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), limit, camera)) {
+    for (const auto& lamp : torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), limit, camera, NO_VIEW)) {
       if (std::ranges::find(sent, lamp.place_reach) == sent.end()) sent.push_back(lamp.place_reach);  // as rt_core's AddLocalLight
     }
     return sent;
@@ -829,9 +832,50 @@ LightList ListOf(const std::vector<MadeLamp>& lamps, const Scene& scene) {
   return list;
 }
 
-// ---- T1
+// ---- T1: NVIDIA's score (her Godot fork 49a825d, render_raytracing.cpp:5443-5530, :5258-5267), its answers written out, as tw_light_records' for the
+// rays: of two lamps and a row of one the second is taken when it is 2 % brighter than what makes both equal, the first when it is 2 % darker.
+// run.ps1 -Fault changes one place of the header's formula: this row must fail.
+void TestScore() {
+  constexpr std::array<float, 3> FORWARD = {0.48f, -0.6f, 0.64f};
+  constexpr std::array<float, 3> CAMERA = {8.f, 2.f, -4.f};
+  size_t asked = 0;
+  size_t wrong = 0;
+  const auto lamp_at = [&](float ahead, const std::array<float, 3>& colour, float strength) {
+    LightEntry entry = {.type = torch::internal::PROJECTOR, .place_reach = {0.f, 0.f, 0.f, 10.f}, .colour = {0.f, 0.f, 0.f, 1.f}};
+    entry.shadow_parameters[0] = 1.f;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      entry.place_reach[axis] = CAMERA[axis] + (FORWARD[axis] * ahead);
+      entry.colour[axis] = colour[axis] * strength;
+    }
+    return entry;
+  };
+  for (const auto& pair : tw_torch_score::PAIRS) {
+    for (const float share : tw_torch_score::SHARES) {
+      std::array<LightEntry, 2> entries = {lamp_at(pair.first_ahead, pair.first_colour, 1.f), lamp_at(pair.second_ahead, pair.second_colour, pair.equal * share)};
+      const Float4 meant = entries[share > 1.f ? 1 : 0].place_reach;
+      for (int turned = 0; turned < 2; ++turned) {
+        LightList list;
+        for (const LightEntry& entry : entries) list.Add(entry);
+        const LightList padded = list.Padded(255);
+        torch::SetLamps(0, false);  // no lamp chosen before
+        torch::SetLamps(1, false);
+        const auto sent = torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), 255, CAMERA, FORWARD);
+        ++asked;
+        if (sent.size() != 1 || sent[0].place_reach != meant) {
+          ++wrong;
+          std::printf("  score: %s x %.2f: another lamp\n", pair.name, share);
+        }
+        std::ranges::reverse(entries);
+      }
+    }
+  }
+  std::printf("  score: %zu picks of one of two lamps, %zu wrong\n", asked, wrong);
+  CHECK(asked == 36 && wrong == 0);
+}
+
 void TestList(const Scene& scene) {
   std::printf("T1 the list\n");
+  TestScore();
   // `count` lamps in a circle: alternately point lights with six and four faces, projectors with a shadow and without.
   const auto circle = [&](int count, bool point_lights_only) {
     std::vector<MadeLamp> lamps;
@@ -856,7 +900,7 @@ void TestList(const Scene& scene) {
     torch::SetLamps(0, false);
     torch::SetLamps(row, false);
     const auto sent = torch::NoteLights(list.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(list.shade.data()),
-                                        (most_entries != 0 ? most_entries : 4096), camera);
+                                        (most_entries != 0 ? most_entries : 4096), camera, NO_VIEW);
     size_t wanted_lamps = 0;
     size_t wrong = 0;
     for (const MadeLamp& lamp : lamps) {
@@ -900,7 +944,7 @@ void TestList(const Scene& scene) {
   std::printf("  T5 the list cut at 64 entries: %s\n", planted_failures > before ? "caught" : "NOT CAUGHT");
   CHECK(planted_failures > before);
 
-  // The row's 8 of 12: the brightest by colour x reach^2 / distance^2; a chosen one stays until another is 1.2 times stronger.
+  // The row's 8 of 12: the brightest by luminance x reach^2 / distance^2; a chosen one stays until another is 1.2 times stronger.
   std::vector<MadeLamp> lamps = circle(12, true);
   const std::array<float, 3> camera = {float(scene.camera[0]), float(scene.camera[1]), float(scene.camera[2])};
   const auto choose = [&] {
@@ -910,7 +954,7 @@ void TestList(const Scene& scene) {
     }
     const LightList padded = list.Padded(255);
     std::set<float> heights;
-    for (const auto& sent : torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), 255, camera)) {
+    for (const auto& sent : torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), 255, camera, NO_VIEW)) {
       heights.insert(sent.place_reach[2]);
     }
     std::set<int> chosen;
@@ -924,10 +968,13 @@ void TestList(const Scene& scene) {
   const std::set<int> brightest = {4, 5, 6, 7, 8, 9, 10, 11};
   CHECK(choose() == brightest);
   torch::SetLamps(8, false);
-  lamps[0].colour[0] = lamps[4].colour[0] * 1.19f;
+  const auto stronger = [&](float times) {
+    for (size_t channel = 0; channel < 3; ++channel) lamps[0].colour[channel] = lamps[4].colour[channel] * times;
+  };
+  stronger(1.19f);
   CHECK(choose() == brightest);
   torch::SetLamps(8, false);
-  lamps[0].colour[0] = lamps[4].colour[0] * 1.21f;
+  stronger(1.21f);
   CHECK((choose() == std::set<int>{0, 5, 6, 7, 8, 9, 10, 11}));
   // The size sent: the median bulb, in whole centimetres, at most 0.25 m.
   CHECK(torch::LampSize() == 0.2f);
@@ -998,7 +1045,7 @@ void TestSameBits(const Scene& scene, const Atlas& atlas) {
   torch::SetLamps(0, false);
   CHECK(!torch::Active() && !torch::IsAtlas(reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())));
   CHECK(!torch::Apply(nullptr, helper.traced));  // no context: any call would fault
-  CHECK(torch::NoteLights(nullptr, 0, nullptr, 4096, {}).empty());
+  CHECK(torch::NoteLights(nullptr, 0, nullptr, 4096, {}, NO_VIEW).empty());
   torch::CountCorners();
   CHECK(torch::internal::state.corners == 0 && torch::internal::objects.mask == nullptr);
   CHECK(torch::TakeSunCaster(nullptr, false) && torch::TakeSunCaster(nullptr, false));  // every sun caster, as before the row
@@ -1071,7 +1118,7 @@ std::string TestTurns(const Scene& scene, const Atlas& atlas, const std::functio
       }
     }
     const LightList padded = ListOf(lamps, scene).Padded(255);
-    torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), 255, camera);
+    torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), 255, camera, NO_VIEW);
     mask.texture = MakeTexture(scene.width, scene.height, 3, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, mask.game.data(), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, true);
     ApplyTo(mask, scene, helper.traced);
     const auto got = ReadMask(mask);
@@ -1426,7 +1473,7 @@ void TestSquares(const Scene& scene) {
         for (const LightEntry& entry : Entries(lamp, scene.camera, size, square_size)) list.Add(entry);
       }
       const LightList padded = list.Padded(255);
-      const auto note = [&] { torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), 255, {}); };
+      const auto note = [&] { torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), 255, {}, NO_VIEW); };
       torch::SetLamps(0, false);
       torch::SetLamps(32, false);
       torch::internal::state.atlases = {reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())};
@@ -1898,8 +1945,12 @@ void MeasurePass() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && std::strcmp(argv[1], "score") == 0) {  // T1's score alone, no device
+    TestScore();
+    return (failures == 0) ? 0 : 1;
+  }
   if (argc < 5) {
-    std::printf("usage: ryse_torch_shadows.exe <repository> <the game's dumped csos> <0x488BF732.cs_5_0.cso> <the packs' csos> [time]\n");
+    std::printf("usage: ryse_torch_shadows.exe score | <repository> <the game's dumped csos> <0x488BF732.cs_5_0.cso> <the packs' csos> [time]\n");
     return 2;
   }
   const std::filesystem::path repository = argv[1];

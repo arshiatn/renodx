@@ -5,12 +5,11 @@
 
 // Torch and fire shadows (screen_space_lights.hpp), one group: of the lights last frame's light draws had (t0 their
 // instances as the draws gave them, t1 one record a draw: its first byte, count, stride, POSITION2's and POSITION1's
-// offsets), the g_sss_lights_wanted best as the rays pick theirs (rt_core.hpp: their brightest channel x reach squared over
-// their distance squared, at least 1 m; each once), then for each its Bend dispatches over the rectangle its reach covers
-// on screen (sss_dispatch.hlsli), all in one list for the extended march's light mode (u0: [0] their count and groups,
+// offsets), the g_sss_lights_wanted best by NVIDIA's score (TorchScore), each once, then for each its Bend dispatches over
+// the rectangle its reach covers on screen (sss_dispatch.hlsli), all in one list for the extended march's light mode (u0: [0] their count and groups,
 // then two entries each; u1 the lights' coordinates; u2 the indirect arguments: up to 65535 groups a row), and the
 // lights as rt_local_lights.hlsli's b9 holds them (u3: positions and reach, count, colours) for the light draws. Lights
-// farther from the camera than g_sss_light_range (metres, 0 any) are not picked.
+// farther from the camera than g_sss_light_range (units, 0 any) are not picked.
 // SSS_LIGHTS_WHOLE_LIST (Attila's: sss_lights_whole, sss_lights_reach): the best of every light the draws had. Without it
 // (the other games') of the first MAX_CANDIDATES in the draws' order alone.
 #include "./sss.hlsli"
@@ -115,9 +114,25 @@ float4 LightPosition(uint index)
   return asfloat(t_instances.Load4(at + (draw.w & 0xFFFFu)));
 }
 
+// The score of a light (its place and reach) `offset` from the camera [NV: her Godot fork 49a825d, render_raytracing.cpp gather_lights
+// :5443-5530]: luminance x reach^2 / distance^2 (0.1 m at least), one behind the camera down to BEHIND_CAMERA_PENALTY of it over
+// BEHIND_CAMERA_BUFFER metres [NV: :5258-5267]; it still lights what is in view. precise: the same wherever it is read.
+static const float BEHIND_CAMERA_PENALTY = 0.05f;
+static const float BEHIND_CAMERA_BUFFER = 20.f;
+float TorchScore(float4 light, float3 colour, float3 offset)
+{
+  // The clip w's row: the camera's forward, as long as the host's scale of its places.
+  const float3 w_row = view_projection._m03_m13_m23;
+  const float forward_depth = dot(offset, w_row) / max(length(w_row), 1e-30f);
+  const float in_front = saturate(forward_depth / (BEHIND_CAMERA_BUFFER * g_sss_units_per_metre) + 1.f);
+  precise const float score = dot(colour, float3(0.2126f, 0.7152f, 0.0722f)) * light.w * light.w * lerp(BEHIND_CAMERA_PENALTY, 1.f, in_front)
+                              / max(dot(offset, offset), 0.01f * g_sss_units_per_metre * g_sss_units_per_metre);
+  return score;
+}
+
 #ifdef SSS_LIGHTS_WHOLE_LIST
 // Candidate `index`'s score, negative where it is never picked: no reach, out of range, or a NaN (a NaN colour; by its bits,
-// fxc makes !(score >= 0.f) score < 0.f, which a NaN passes). precise: a light scores the same wherever it is read.
+// fxc makes !(score >= 0.f) score < 0.f, which a NaN passes).
 float LightScore(uint index)
 {
   uint4 draw;
@@ -126,7 +141,7 @@ float LightScore(uint index)
   const float3 colour = asfloat(t_instances.Load3(at + (draw.w >> 16)));
   const float3 offset = light.xyz - camera_position;
   const bool within = (g_sss_light_range <= 0.f) || (dot(offset, offset) <= g_sss_light_range * g_sss_light_range);
-  precise const float score = max(colour.r, max(colour.g, colour.b)) * light.w * light.w / max(dot(offset, offset), 1.f);
+  const float score = TorchScore(light, colour, offset);
   return (light.w > 0.f && within && !renodx::math::IsNaN(score)) ? score : -1.f;
 }
 #endif
@@ -164,7 +179,7 @@ void main(uint thread : SV_GroupThreadID)
     const float3 colour = asfloat(t_instances.Load3(at + (draw.w >> 16)));
     const float3 offset = light.xyz - camera_position;
     const bool within = (g_sss_light_range <= 0.f) || (dot(offset, offset) <= g_sss_light_range * g_sss_light_range);
-    scores[scored] = (light.w > 0.f && within) ? max(colour.r, max(colour.g, colour.b)) * light.w * light.w / max(dot(offset, offset), 1.f) : -1.f;
+    scores[scored] = (light.w > 0.f && within) ? TorchScore(light, colour, offset) : -1.f;
   }
   for (uint slot = thread; slot < MAX_CANDIDATES / 32u; slot += THREADS) taken[slot] = 0u;
   GroupMemoryBarrierWithGroupSync();

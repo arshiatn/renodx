@@ -29,6 +29,7 @@ param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time,
       [switch]$BlockSkipPicks, [switch]$TrimRows, [switch]$Shares, [switch]$DryRun, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 if (($BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) -and $Gate -eq '') { throw '-BlockSkipGpu, -OwnerGpu and -LightFormsTime time on the hardware GPU: give the gate id (-Gate)' }
 if ($LightFormsTime -and $Architecture -ne 'amd64') { throw '-LightFormsTime: amd64' }
 if ($Shares -and -not $LightFormsTime) { throw '-Shares picks -LightFormsTime''s rows: give -LightFormsTime' }
@@ -253,11 +254,17 @@ if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect -Fo (Join-Path $beforeShaders 'sss_lights_f6408aa1.cso') (Join-Path $lightsBefore 'src\games\twattila\sss_lights.cs_5_0.hlsl') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'fxc failed: f6408aa1 sss_lights' }
 # The dispatch list's builds (sss_dispatch.hlsli BEND_SSS_TEST_LIST): list1_ Bend's own list, which cases 1 and 9 hold against
-# the older commits' and case 19 plants as a fault; list2_ without the pixel of room, list3_ without the cut.
+# the older commits' and case 19 plants as a fault; list2_ without the pixel of room, list3_ without the cut. The lights' list1_
+# with the older commits' score too.
+$twattila = Join-Path $repairRoot 'src\games\twattila'
+$oldScore = Join-Path $testBuild 'sss_lights_old_score.hlsl'
+Write-LightsWithOldScore $twattila $oldScore
 foreach ($list in 1, 2, 3) {
   foreach ($shader in @('sss_setup', 'sss_lights_reach')) {
-    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /D "BEND_SSS_TEST_LIST=$list" `
-      -Fo (Join-Path $beforeShaders "list${list}_$shader.cso") (Join-Path $repairRoot "src\games\twattila\$shader.cs_5_0.hlsl") | Out-Null
+    $source = if ($list -eq 1 -and $shader -eq 'sss_lights_reach') { $oldScore } else { Join-Path $twattila "$shader.cs_5_0.hlsl" }
+    $defines = if ($source -eq $oldScore) { @('/I', $twattila, '/D', 'SSS_LIGHTS_REACH', '/D', 'SSS_LIGHTS_WHOLE_LIST') } else { @() }
+    & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /D "BEND_SSS_TEST_LIST=$list" @defines `
+      -Fo (Join-Path $beforeShaders "list${list}_$shader.cso") $source | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "fxc failed: list${list}_$shader" }
   }
 }

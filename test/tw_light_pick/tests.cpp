@@ -10,10 +10,14 @@
 // 2. A NaN distance keeps the march's lane: a light whose list position is NaN gets the bits it gets without the cull. The
 //    CONTROL is the plain form's: in the precise ones fxc keeps !(a > b) as it is written, so they kept the lane before.
 // 3. Up to 4096 lights (all the pick before saw): every output is the one before, to the bit (this tree's with Bend's own
-//    dispatch list, BEND_SSS_TEST_LIST=1: the add-on's has a pixel of room more, tw_screen_space_shadows case 19).
+//    dispatch list, BEND_SSS_TEST_LIST=1: the add-on's has a pixel of room more, tw_screen_space_shadows case 19; and with the
+//    score it had before NVIDIA's, tw_changed_text.ps1).
 // 4. Longer lists, a night battle's 9,580 lights among them, the brightest light drawn last: the pick is the CPU's of the whole list, and does not change
 //    with the draws' order. CONTROL: the shader before picks from the first 4096.
 // 5. Each of 9,580 places in turn holds the brightest light: it is listed first, 9,580 of 9,580. CONTROL: 4096 before.
+// 6. The score (../tw_torch_score.hpp's pairs, each lamp drawn first and last, 2 % too weak and too strong), the camera turned and
+//    off the origin, in a battle, on campaign maps of 0.1 and 0.04 units a metre and with a view 100 times as long: the other
+//    games' form, Attila's whole list and its reach form right in 144 of 144. Planted faults, one term each, must miss some.
 // tests.exe <folder of the csos>
 
 #include <d3d11.h>
@@ -35,6 +39,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_torch_score.hpp"
 
 namespace {
 
@@ -143,7 +148,7 @@ struct ExtendedSettings {
   float light_range = 0.f;
   uint32_t light_cull = 0;
   uint32_t light_reach_floor = 0;
-  float padding = 0.f;
+  float units_per_metre = 1.f;
 };
 static_assert(sizeof(ExtendedSettings) == 48);
 
@@ -251,16 +256,13 @@ std::vector<Light> Listed(const Scene& scene) {
   return listed;
 }
 
-float Score(const Light& light) {
-  const auto& [x, y, z, reach] = light.place;
-  return std::max({light.colour[0], light.colour[1], light.colour[2]}) * reach * reach / std::max((x * x) + (y * y) + (z * z), 1.f);
-}
+float Score(const Light& light) { return tw_torch_score::Score(light.colour, light.place); }
 
 bool Same(const Light& a, const Light& b) { return std::memcmp(&a, &b, sizeof(Light)) == 0; }
 
 // Whether `listed` is a right pick of `wanted` of `lights`: that many (all of the different ones where there are fewer), each
-// one of them and once, the highest score first and none left out that beats a listed one. The card's division may round the
-// last bit another way: scores within 1e-6 of each other may trade places.
+// one of them and once, the highest score first and none left out that beats a listed one. The card's division and dot may round
+// the last bits another way: scores within 2e-6 of each other may trade places.
 bool RightPick(std::span<const Light> lights, const std::vector<Light>& listed, uint32_t wanted) {
   std::vector<Light> different;
   for (const Light& light : lights) {
@@ -272,7 +274,7 @@ bool RightPick(std::span<const Light> lights, const std::vector<Light>& listed, 
   if (listed.size() != std::min<size_t>(wanted, different.size())) return false;
   for (size_t index = 0; index < listed.size(); ++index) {
     const auto same = [&](const Light& other) { return Same(other, listed[index]); };
-    if (std::abs(Score(listed[index]) - Score(different[index])) > 1e-6f * Score(different[index])) return false;
+    if (std::abs(Score(listed[index]) - Score(different[index])) > 2e-6f * Score(different[index])) return false;
     if (std::ranges::count_if(listed, same) != 1 || std::ranges::none_of(different, same)) return false;
   }
   return true;
@@ -427,6 +429,66 @@ void TestEveryPlace(const Scene& scene, const std::string& folder) {
   Check(run("base_sss_lights_reach") == 4096, "CONTROL: the shader before sees 4096");
 }
 
+void TestScore(const Scene& scene, const std::string& folder) {
+  std::printf("6. The score\n");
+  // The camera's registers: its place (c0) and the view projection's columns (c9 to c12), turned; w along `forward`.
+  constexpr std::array<float, 3> CAMERA = {8.f, 2.f, -4.f};
+  constexpr std::array<float, 3> FORWARD = {0.48f, -0.6f, 0.64f};
+  constexpr std::array<std::array<float, 3>, 4> COLUMNS = {{{0.8f, 0.f, -0.6f}, {0.36f, 0.8f, 0.48f}, FORWARD, FORWARD}};
+  const auto camera_of = [&](float view_length) {
+    std::array<std::array<float, 4>, 36> camera = {};
+    camera[0] = {CAMERA[0], CAMERA[1], CAMERA[2], 0.f};
+    for (size_t column = 0; column < 4; ++column) {
+      for (size_t axis = 0; axis < 3; ++axis) {
+        camera[9 + column][axis] = COLUMNS[column][axis] * view_length;
+        camera[9 + column][3] -= COLUMNS[column][axis] * view_length * CAMERA[axis];
+      }
+    }
+    camera[11][3] -= 0.1f * view_length;
+    return MakeConstants(camera.data(), sizeof(camera));
+  };
+  struct World {
+    float units_per_metre;
+    float view_length;
+  };
+  constexpr std::array<World, 4> WORLDS = {{{1.f, 1.f}, {0.1f, 1.f}, {0.04f, 1.f}, {1.f, 100.f}}};
+  const auto run = [&](const std::string& name) {
+    const auto shader = Load(folder + "\\" + name + ".cso");
+    size_t asked = 0;
+    size_t wrong = 0;
+    for (const World& world : WORLDS) {
+      Scene turned = scene;
+      turned.camera = camera_of(world.view_length);
+      const auto light_at = [&](const std::array<float, 3>& colour, float strength, float ahead) {
+        Light light = {.colour = {colour[0] * strength, colour[1] * strength, colour[2] * strength, 0.f}};
+        for (size_t axis = 0; axis < 3; ++axis) light.place[axis] = CAMERA[axis] + (FORWARD[axis] * ahead * world.units_per_metre);
+        light.place[3] = 10.f * world.units_per_metre;
+        return light;
+      };
+      for (const auto& pair : tw_torch_score::PAIRS) {
+        for (const float share : tw_torch_score::SHARES) {
+          std::array<Light, 2> lights = {light_at(pair.first_colour, 1.f, pair.first_ahead), light_at(pair.second_colour, pair.equal * share, pair.second_ahead)};
+          const Light meant = lights[(share > 1.f) ? 1 : 0];
+          for (int order = 0; order < 2; ++order) {
+            SetLights(turned, lights, 1, sizeof(Light), {.lights_wanted = 1, .units_per_metre = world.units_per_metre});
+            Pick(turned, shader.Get());
+            const auto listed = Listed(turned);
+            ++asked;
+            wrong += (listed.size() == 1 && Same(listed[0], meant)) ? 0 : 1;
+            std::ranges::reverse(lights);
+          }
+        }
+      }
+    }
+    std::printf("   %s: %zu picks of one of two lights, %zu wrong\n", name.c_str(), asked, wrong);
+    return asked == 144 ? wrong : asked;
+  };
+  for (const char* form : {"tree_sss_lights", "tree_sss_lights_whole", "tree_sss_lights_reach"}) Check(run(form) == 0, std::string(form) + ": the pick is NVIDIA's");
+  for (const char* fault : {"brightest_channel", "least_1_metre", "least_no_units", "behind_as_ahead", "buffer_10_metres", "buffer_no_units", "forward_turned", "forward_not_1_long"}) {
+    Check(run(std::string("fault_") + fault) > 0, std::string("CONTROL: ") + fault + " is caught");
+  }
+}
+
 // A floor 2 m below the camera, a wall at 30 m and a pillar before them (|x| <= 0.5 m, its top 1 m below the camera, 9.5 m
 // away), beside a torch.
 Buffer MakeDepth(ComPtr<ID3D11Texture2D>* texture) {
@@ -546,6 +608,7 @@ int main(int argc, char** argv) {
   TestShortLists(scene, argv[1]);
   TestLongLists(scene, argv[1]);
   TestEveryPlace(scene, argv[1]);
+  TestScore(scene, argv[1]);
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }
