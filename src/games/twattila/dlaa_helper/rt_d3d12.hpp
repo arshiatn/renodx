@@ -15537,6 +15537,7 @@ class RtScene12 {
     if (journal_on_ || player_) {
       made->fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
     }
+    made->passthrough = player_ && GetEnvironmentVariableW(L"RENODX_TW_PLAY_NRD_PASSTHROUGH", nullptr, 0) != 0;
     const auto signals = NrdSignals();
     const auto place = std::ranges::find(signals, signal);
     if (std::optional<RecordedNrd>* const kept = (place != signals.end() ? &recorded_nrd_[place - signals.begin()] : nullptr); kept != nullptr && *kept) {

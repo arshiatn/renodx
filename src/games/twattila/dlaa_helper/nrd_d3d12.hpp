@@ -207,6 +207,9 @@ class Nrd12 {
                .denoising_range = denoising_range,
                .fixed_ms = fixed_frame_ms},
               &common);
+#if __has_include("rt_recorder_build.h")
+    if (passthrough) common.splitScreen = 1.f;
+#endif
     if (nrd::SetCommonSettings(*instance_, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings) != nrd::Result::SUCCESS) return false;
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatch_count = 0;
@@ -478,6 +481,10 @@ class Nrd12 {
   float denoising_range = NRD_DENOISING_RANGE;
 
 #if __has_include("rt_recorder_build.h")
+  // RENODX_TW_PLAY_NRD_PASSTHROUGH (tests): NRD gives its input back [NV: Reblur.cpp "SPLIT_SCREEN (passthrough)"; NRD-Sample
+  // NRDSample.cpp:3478 runs it so for its reference]: what our passes before and after it do to the light, without its filter.
+  bool passthrough = false;
+
   // The recorder's (rt_d3d12.hpp): the history (the permanent pool's textures, resting in their states), the last frame's
   // fields; a play-back's denoiser takes them again with NRD's first use spent (a first use clears the history).
   static constexpr uint32_t LIBRARY = 0x8f54396;  // the NRD whose history it is, its commit
