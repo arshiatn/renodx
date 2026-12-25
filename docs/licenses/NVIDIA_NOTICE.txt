@@ -6,13 +6,16 @@ and NVAPI. This software contains source code provided by NVIDIA Corporation.
 nvngx_dlss.dll, nvngx_dlssd.dll and nvngx_dlssg.dll (DLSS 310.9.16) and sl.interposer.dll, sl.common.dll, sl.dlss_g.dll,
 sl.reflex.dll and sl.pcl.dll (Streamline 2.14.16) are NVIDIA's files, included with this mod under NVIDIA's licenses:
 NVIDIA_DLSS_LICENSE.txt and NVIDIA_REFLEX_LICENSE.txt (NVIDIA RTX SDKs license), STREAMLINE_LICENSE.txt (MIT) with
-STREAMLINE_3RD_PARTY_LICENSES.md, and NVAPI_LICENSE.txt (MIT).
+STREAMLINE_3RD_PARTY_LICENSES.md, and NVAPI_LICENSE.txt (MIT). The third-party code inside the three nvngx_*.dll files:
+NVIDIA_DLSS_THIRD_PARTY.txt.
 
 The ray tracing helper (renodx-tw-dlaa64.exe) also contains NVIDIA RTXDI, SHaRC and NRD, and omm-lib.dll is NVIDIA's
 Opacity Micro-Map SDK, all under the NVIDIA RTX SDKs license: RTXDI_LICENSE.txt, SHARC_LICENSE.txt, NRD_LICENSE.txt and
 OMM_SDK_LICENSE.txt (the libraries in omm-lib.dll: OMM_THIRD_PARTY_LICENSES.txt). NVIDIA MathLib and ShaderMake: MATHLIB_LICENSE.txt and SHADERMAKE_LICENSE.txt (MIT). NVIDIA Falcor's
 neighbor patterns and blue-noise masks: FALCOR_PAIRING_LICENSE.md (BSD 3-Clause). The Nsight Graphics SDK:
 NSIGHT_GRAPHICS_SDK_LICENSE.txt (Apache 2.0).
+
+NVIDIA RTXPT's light sampling is in the helper too, under the NVIDIA RTX SDKs license: RTXPT_LICENSE.txt.
 
 NVIDIA, the NVIDIA logo, NVIDIA RTX, NVIDIA GeForce RTX, DLSS and Reflex are trademarks and/or registered trademarks of NVIDIA Corporation
 in the U.S. and other countries.

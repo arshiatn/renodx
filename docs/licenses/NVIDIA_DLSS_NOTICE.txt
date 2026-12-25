@@ -8,4 +8,4 @@ and/or registered trademarks of NVIDIA Corporation in the U.S. and other countri
 
 nvngx_dlss.dll (and nvngx_dlssd.dll, nvngx_dlssg.dll) are NVIDIA's (https://github.com/NVIDIA/DLSS): where a zip
 includes them they are redistributed unmodified under that license; else take them from NVIDIA or a game that
-ships them.
+ships them. The third-party code inside them: NVIDIA_DLSS_THIRD_PARTY.txt.
