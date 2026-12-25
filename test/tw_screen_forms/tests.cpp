@@ -12,9 +12,9 @@
 //    last frame none, a surface turned away none; a camera that stands still reads its own texel at every scale. A texel that arrives
 //    without a number leaves none in the history.
 // 5. The bounce light's prepared light (rt_bounce_prepare.hlsli) of an even picture whose size the scale does not divide: even to
-//    its last column and row.
+//    its last column and row; also where one pixel of each texel has no number and, of a texel of 16, one is infinite.
 // CONTROLS, each must fail its part: the older weights by depth; corners rounded at 25; no decoding to light; the tilt left out; a light
-// without a number taken as it comes; the prepared light read past the picture's edge.
+// without a number taken as it comes; the prepared light read past the picture's edge; its pixels without a number counted.
 // screen_forms.exe <repository>
 #include <windows.h>
 #include <d3d11.h>
@@ -542,20 +542,35 @@ void PreparedLight() {
   const std::vector<Float4> even(size_t{WIDTH} * HEIGHT, {0.5f, 0.25f, 2.f, 1.f});
   const auto scene = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, even.data(), 16);
   for (const UINT scale : {1u, 2u, 4u}) {
+    // The first pixel of each texel without a number, of 16 its third infinite.
+    std::vector<Float4> holed = even;
+    for (UINT y = 0; y < HEIGHT; y += scale) {
+      for (UINT x = 0; x < WIDTH; x += scale) {
+        holed[(size_t{y} * WIDTH) + x][1] = std::numeric_limits<float>::quiet_NaN();
+        if (scale == 4 && x + 2 < WIDTH) holed[(size_t{y} * WIDTH) + x + 2][0] = std::numeric_limits<float>::infinity();
+      }
+    }
+    const auto holed_scene = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, holed.data(), 16);
     const UINT width = (WIDTH + scale - 1) / scale, height = (HEIGHT + scale - 1) / scale;
     const struct {
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     } settings = {{width, height, WIDTH, HEIGHT}, {0.f, static_cast<float>(scale), 0.f, 0.f}};
-    const auto uneven = [&](const std::vector<Change>& changes) {
+    const auto uneven = [&](const std::vector<Change>& changes, const auto& picture, float tolerance = 0.f) {
       const auto written = Texture(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 16);
-      Run(Compile(source, changes).Get(), {scene.Get()}, {written.Get()}, 0, Constants(&settings, sizeof(settings)).Get(), width, height);
-      return std::ranges::count_if(Read<Float4>(written.Get()), [&](const Float4& texel) { return texel != even[0]; });
+      Run(Compile(source, changes).Get(), {picture.Get()}, {written.Get()}, 0, Constants(&settings, sizeof(settings)).Get(), width, height);
+      return std::ranges::count_if(Read<Float4>(written.Get()), [&](const Float4& texel) {
+        return !std::ranges::equal(texel, even[0], [&](float value, float wanted) { return std::fabs(value - wanted) <= tolerance; });
+      });
     };
-    const auto off = uneven({});
+    const auto off = uneven({}, scene);
     Say("prepared light, scale " + std::to_string(scale) + ", an even picture: " + std::to_string(off) + " of " + std::to_string(width * height) + " texels differ", off == 0);
-    if (scale == 1) continue;  // no texel reaches past the edge
-    const auto planted = uneven({{"rt_bounce_prepare.hlsli", "min(pixel + int2(x, y), last)", "pixel + int2(x, y)"}});
+    if (scale == 1) continue;  // no texel reaches past the edge, none has a second pixel
+    const auto left = uneven({}, holed_scene, 1e-6f);  // a third of three: the card's divide
+    Say("prepared light, scale " + std::to_string(scale) + ", a pixel of each texel without a number: " + std::to_string(left) + " texels differ", left == 0);
+    const auto counted = uneven({{"rt_bounce_prepare.hlsli", "max(counted, 1.f)", "float(scale * scale)"}}, holed_scene, 1e-6f);
+    Say("CONTROL prepared light, scale " + std::to_string(scale) + ", those pixels counted: " + std::to_string(counted) + " differ", counted == static_cast<long long>(width) * height);
+    const auto planted = uneven({{"rt_bounce_prepare.hlsli", "min(pixel + int2(x, y), last)", "pixel + int2(x, y)"}}, scene);
     Say("CONTROL prepared light, scale " + std::to_string(scale) + ", read past the edge: " + std::to_string(planted) + " differ",
         planted == ((scale == 2) ? height : (width + height - 1)));
   }
