@@ -4195,10 +4195,11 @@ class RtScene12 {
         std::memcpy(&recorded, found->second.data(), sizeof(recorded));
         if (recorded.format != static_cast<uint32_t>((*resource.member)->GetDesc().Format)) continue;
       }
-      if (const uint64_t here = (*resource.member)->GetDesc().Width; resource.name == std::string_view("records") && found->second.size() >= sizeof(recording::BufferHeader)) {
+      if (const uint64_t here = (*resource.member)->GetDesc().Width; (resource.name == std::string_view("records") || resource.name == std::string_view("uvs"))
+                                                                     && found->second.size() >= sizeof(recording::BufferHeader)) {
         recording::BufferHeader part = {};
         std::memcpy(&part, found->second.data(), sizeof(part));
-        if (part.bytes != here) layout_report += std::format("; records: from a {}-byte buffer into one of {} bytes, at the same places", part.bytes, here);
+        if (part.bytes != here) layout_report += std::format("; {}: from a {}-byte buffer into one of {} bytes, at the same places", resource.name, part.bytes, here);
       }
       resource_jobs.push_back({.name = resource.name, .target = resource.member->Get(), .bytes = found->second});
       resource_states.push_back(resource.state);
@@ -24566,7 +24567,10 @@ class RtScene12 {
       // A recording from before 12-25 comes from a smaller records buffer: its clusters' began right behind the listed ones. The
       // listed ones, all it holds, stand at the same places here; each request writes the clusters' anew.
       const bool listed = name == "records" && part.bytes < desc.Width && part.offset == 0 && length == uint64_t{LISTED_RECORDS} * 16;
-      if (bytes.size() < sizeof(part) || (part.bytes != desc.Width && !listed) || part.offset + length > desc.Width || !staging(length)) {
+      // And from a larger UV pool: what moved had its UVs behind the still ones, now a hit reads them from the corner. The still
+      // ones, all it holds, stand at the same places here; each request writes the micromaps' region anew.
+      const bool still_uvs = name == "uvs" && part.bytes > desc.Width && part.offset == 0 && length == uint64_t{STATIC_UVS} * 4;
+      if (bytes.size() < sizeof(part) || (part.bytes != desc.Width && !listed && !still_uvs) || part.offset + length > desc.Width || !staging(length)) {
         *why = std::format("{}: {} bytes at {} of a {}-byte buffer recorded, {} bytes here", name, length, part.offset, part.bytes, desc.Width);
         return false;
       }
