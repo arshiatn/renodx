@@ -1322,6 +1322,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       }
     }
     ray_tracing_settings = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, gi_rows.light_bounce_strength);
+    // The guides hold Unreal's roughness (0x7A1E0D44): alpha its square, as the game's own lights and NVIDIA's [NV:
+    // DLSS-RR Integration Guide 310.9.16's appendix, EnvBRDFApprox2: alpha = roughness x roughness].
+    ray_tracing_settings.reflection_squared_lobe = true;
     // Path-Traced Ambient (SettingsOf's needs a Total War ambient cube): with the paths, Unreal's sky light into their sky
     // (ray_tracing.hpp OnLightRectangle), its diffuse part out of the sky light passes once they bring it (OnSkyLight);
     // the ray-traced AO off (one AO method: the paths' blocked rays are the occlusion).

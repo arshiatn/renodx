@@ -21,3 +21,4 @@ foreach ($mode in 'proxy', 'noproxy', 'failed', 'setfile', 'bothset', 'nohooks',
 & (Join-Path $testBuild 'test_hooks.exe') control
 if ($LASTEXITCODE -eq 0) { throw 'Control passed: the test does not see the game runtime answering behind the proxy' }
 'Control failed as it must.'
+exit 0  # the last planted fault ended its program with an error, as it must

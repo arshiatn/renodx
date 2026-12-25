@@ -418,7 +418,7 @@ struct SharedField {
   SharedMember member;
   uint32_t version = 0;
 };
-inline constexpr std::array<SharedField, 21> SHARED_FIELDS = {{
+inline constexpr std::array<SharedField, 26> SHARED_FIELDS = {{
     {.name = "rt_shadow_rays", .member = &dlaa_bridge::Shared::rt_shadow_rays},
     {.name = "rt_sun_softness", .member = &dlaa_bridge::Shared::rt_sun_softness},
     {.name = "rt_light_size", .member = &dlaa_bridge::Shared::rt_light_size},
@@ -440,6 +440,12 @@ inline constexpr std::array<SharedField, 21> SHARED_FIELDS = {{
     {.name = "rt_di_flags", .member = &dlaa_bridge::Shared::rt_di_flags, .version = 32},
     {.name = "rt_diffuse_roughness", .member = &dlaa_bridge::Shared::rt_diffuse_roughness, .version = 32},
     {.name = "rt_light_flags", .member = &dlaa_bridge::Shared::rt_light_flags, .version = 46},  // 0: the 128 in the block alone
+    // What NeeatMode reads (ngx_mode.hpp FrameNgxMode): NGX's sizes and the display they are for, and the display told.
+    {.name = "render_sizes_known", .member = &dlaa_bridge::Shared::render_sizes_known, .version = 36},
+    {.name = "render_sizes_output_width", .member = &dlaa_bridge::Shared::render_sizes_output_width, .version = 36},
+    {.name = "render_sizes_output_height", .member = &dlaa_bridge::Shared::render_sizes_output_height, .version = 36},
+    {.name = "warm_output_width", .member = &dlaa_bridge::Shared::warm_output_width, .version = 41},
+    {.name = "warm_output_height", .member = &dlaa_bridge::Shared::warm_output_height, .version = 41},
 }};
 inline constexpr std::array<std::string_view, 3> REQUEST_KINDS = {"trace", "bounce", "reflections"};  // rt_request 1, 2, 3
 struct FieldEdit {

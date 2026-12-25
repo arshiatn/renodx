@@ -5,7 +5,9 @@
 # ReShade's).
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
 # -NoLock: the caller already holds the GPU lock.
-param([string]$Lock = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [switch]$NoLock)
+# -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; both (the default).
+param([string]$Lock = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [switch]$NoLock,
+      [ValidateSet('both', 'build', 'run')][string]$Step = 'both')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_overlay_reads'
@@ -26,7 +28,7 @@ $header = "#pragma once`n#include <format>`n#include `"$dxbc`"`nnamespace twatti
 $water = [IO.File]::ReadAllText((Join-Path $twattila 'water_effects.hpp'))
 $typesStart = $water.IndexOf('struct WaterOpacity {')
 $typesEnd = $water.IndexOf("// The game's water shaders, read per game", $typesStart)
-$patchStart = $water.IndexOf('inline std::vector<uint8_t> PatchWaterCaustics(')
+$patchStart = $water.IndexOf('inline void DeclareCaustics(')
 $lineStart = $water.IndexOf('inline std::vector<uint8_t> PatchWaterScaleLine(', $patchStart)
 $patchEnd = $water.IndexOf("`n}", $lineStart)
 if ($typesStart -lt 0 -or $typesEnd -lt 0 -or $patchStart -lt 0 -or $lineStart -lt 0 -or $patchEnd -lt 0) { throw 'water_effects.hpp changed: update run.ps1' }
@@ -41,11 +43,15 @@ $wholeNames = ($share -split "`r?`n" | Where-Object { $_ -match '^constexpr std:
 if ($wholeNames -eq '') { throw 'view_share.hpp changed (WHOLE_TEXTURES): update run.ps1' }
 $header += "namespace view_share_patch {`nusing namespace twattila;`n$($share.Substring($shareStart, $shareEnd - $shareStart))`n$wholeNames`n}  // namespace view_share_patch`n"
 [IO.File]::WriteAllText((Join-Path $testBuild 'ambient_patch.h'), $header)
-$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+if ($Step -ne 'run') {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $testBuild
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/I$testBuild" "$testRoot\tests.cpp" /Fe:overlay_reads.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'overlay reads test compile failed' }
+}
+if ($Step -eq 'build') { return }
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/I$testBuild" "$testRoot\tests.cpp" /Fe:overlay_reads.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'overlay reads test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {

@@ -1,8 +1,8 @@
 #ifndef PSYCHOV_CUSTOMTEST31_HLSLI_
 #define PSYCHOV_CUSTOMTEST31_HLSLI_
 
-// Copy of upstream customtest31 (pragmata/onimusha/007/AC, 21.09.2026), the one copy for every game (the parked games'
-// own go in their lanes).
+// Copy of upstream customtest31 (pragmata/onimusha/007/AC, 21.09.2026), the one copy for every game.
+// R.U.S.E. puts its Shader Model 3 lines around the include (ruse/psycho_test31.hlsli).
 // Needs renodx.hlsl (shared.h), which brings the shared test30 it builds on.
 
 /*

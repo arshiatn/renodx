@@ -5,6 +5,18 @@
 // game's shared.h (renodx.hlsl, SI with the v35_* fields and hue_clip).
 #include "./psycho_test35.hlsli"
 
+// A game may name its own before the include (macros, not parameters: a parameter's default changes the other games' code):
+// HueTransfer's strength for sky blue (1: the published form, no sky case); Highlight Contrast and Shadow Contrast.
+#ifndef TW_HUE_SKY_SCALE
+#define TW_HUE_SKY_SCALE 2.f
+#endif
+#ifndef TW_V35_HIGHLIGHT_CONTRAST
+#define TW_V35_HIGHLIGHT_CONTRAST SI.v35_highlight_contrast
+#endif
+#ifndef TW_V35_SHADOW_CONTRAST
+#define TW_V35_SHADOW_CONTRAST SI.v35_shadow_contrast
+#endif
+
 namespace renodx {
 namespace tonemap {
 namespace psychov {
@@ -26,7 +38,7 @@ float3 HueTransfer(float3 color_bt709, float3 reference, float strength) {
   const float3 transferred = lerp(magnitude_min, magnitude_max, (reference - reference_min) / reference_range);
   const bool sky = magnitude.b >= magnitude.g && magnitude.g >= magnitude.r;
   const float3 bent = renodx::math::CopySign(
-      clamp(lerp(magnitude, transferred, (sky ? 2.f : 1.f) * strength), magnitude_min, magnitude_max), color_bt709);
+      clamp(lerp(magnitude, transferred, (sky ? TW_HUE_SKY_SCALE : 1.f) * strength), magnitude_min, magnitude_max), color_bt709);
   const float original_y = renodx::color::y::from::BT709(color_bt709);
   const float bent_y = renodx::color::y::from::BT709(bent);
   return (original_y > 0.f && bent_y > 0.f) ? bent * (original_y / bent_y) : color_bt709;
@@ -68,7 +80,7 @@ float3 ApplyPsychoV35(float3 color, float peak, bool sdr_output, float mid_gray 
   color = clamp(color, -65504.f, 65504.f);
   const float3 mapped = renodx::tonemap::psychov::custom_psychotm_test35(
       color, peak, SI.v35_exposure, SI.v35_highlights, SI.v35_shadows, max(SI.v35_contrast, 0.01f) * contrast_scale,
-      SI.v35_flare, SI.v35_highlight_contrast, SI.v35_shadow_contrast, SI.v35_saturation, SI.v35_highlight_saturation,
+      SI.v35_flare, TW_V35_HIGHLIGHT_CONTRAST, TW_V35_SHADOW_CONTRAST, SI.v35_saturation, SI.v35_highlight_saturation,
       SI.v35_dechroma, 0.18f, mid_gray, 0.f, SI.v35_gamut_compression, sdr_output ? 0 : 1, 1.f + 0.5f * SI.v35_roll_off);
   // A NaN left (a low Shadows' darkest pixels): black. Not ZeroNaN: fxc drops it in a game whose isnan() is the built-in.
   // SM3 (RUSE's DX9 shaders) has no bit casts.

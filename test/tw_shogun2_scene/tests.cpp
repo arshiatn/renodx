@@ -564,7 +564,7 @@ void TestMaskSamplers() {
     context->PSSetShader(pixel_shader.Get(), nullptr, 0);
     context->PSSetSamplers(mask.texture, 1, clamp.GetAddressOf());
     context->PSSetSamplers(mask.sampler, 1, wrap.GetAddressOf());
-    const uint32_t modes = core::MaskAddressModes(context.Get(), {}, mask.texture);
+    const uint32_t modes = core::MaskAddressModes(context.Get(), {}, mask.texture, reinterpret_cast<uint64_t>(pixel_shader.Get()));
     Check(modes == modes_of(D3D11_TEXTURE_ADDRESS_WRAP) && modes != modes_of(D3D11_TEXTURE_ADDRESS_CLAMP), "scene: %s (0x%s): t%u read with s%u, address modes %u (s%u's %u, CONTROL s%u's %u)",
           mask.name, mask.pixel_shader, mask.texture, mask.sampler, modes, mask.sampler, modes_of(D3D11_TEXTURE_ADDRESS_WRAP), mask.texture, modes_of(D3D11_TEXTURE_ADDRESS_CLAMP));
   }

@@ -191,7 +191,8 @@ class Gpu {
     list_->ResourceBarrier(1, &filled);
   }
 
-  std::vector<uint8_t> ReadTexture(ID3D12Resource* source, uint32_t texel_size) {
+  template <typename T = uint8_t>
+  std::vector<T> ReadTexture(ID3D12Resource* source, uint32_t texel_size) {
     const D3D12_RESOURCE_DESC desc = source->GetDesc();
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
     uint64_t total = 0;
@@ -201,12 +202,12 @@ class Gpu {
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
     list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     const size_t row_size = desc.Width * texel_size;
-    std::vector<uint8_t> texels(row_size * desc.Height);
+    std::vector<T> texels(row_size * desc.Height / sizeof(T));
     if (!Execute()) return {};
     uint8_t* mapped = nullptr;
     readback->Map(0, nullptr, reinterpret_cast<void**>(&mapped));
     for (uint32_t y = 0; y < desc.Height; ++y) {
-      std::memcpy(texels.data() + (y * row_size), mapped + (size_t{y} * footprint.Footprint.RowPitch), row_size);
+      std::memcpy(reinterpret_cast<uint8_t*>(texels.data()) + (y * row_size), mapped + (size_t{y} * footprint.Footprint.RowPitch), row_size);
     }
     readback->Unmap(0, nullptr);
     return texels;

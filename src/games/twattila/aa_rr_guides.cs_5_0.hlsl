@@ -17,7 +17,8 @@
 //   other surface.
 // - Roughness: the traced lobe's linear roughness, sqrt(ReflectAlphaOf(1 - gloss)) (rr_specular.hlsli, the helper's
 //   ReflectAlpha: the game's highlight and our rays have that width; src: RRG 3.4.4 linear roughness; NRD's guide the same
-//   since a8c251a14), 0 below MIRROR_ROUGHNESS (traced as mirrors), Squared Lobe by g_reflection_squared_lobe.
+//   since a8c251a14), 0 below MIRROR_ROUGHNESS (traced as mirrors). Squared Lobe (g_reflection_squared_lobe): GlossRoughness,
+//   1 - the gloss as its texture stores it; TW_RR_PLAIN_GLOSS (games whose gloss is not known to be an sRGB view's): 1 - gloss.
 // - The sky (no normal: the G-buffer cleared): src: RRG 3.4.3 / 3.4.4: normal (0, 0, 0) and roughness 0; NVIDIA's
 //   defaults: diffuse albedo 0.5, specular albedo 0.
 // - Water (the material flag 4, written again at the reflection pass, after it is drawn: rt_core.hpp Reflections): no
@@ -109,7 +110,14 @@ RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a tr
 RWTexture2D<float> specular_hit_distance : register(u5);  // unbound: the reflections' own stays, or none is kept
 // The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave. Unbound: 0.
 Texture2D<uint2> game_stencil : register(t11);
+// The sun the rays take (rt_sun.cs_5_0.hlsl): texel 0 the way toward it. Unbound: 0.
+Texture2D<float4> rt_sun : register(t12);
 #include "./material_id.hlsli"
+// Not precise here: only whether there is light is asked, and fxc lets precise reach back into the whole shader, whose other guides then
+// round otherwise than before (test/tw_trace_guides T5).
+#define precise
+#include "./tw_sun_light.hlsli"
+#undef precise
 #endif
 cbuffer guides_camera : register(b0) {
   float4x4 g_inverse_view_projection;  // as the depth was drawn (anti_aliasing.hpp GuidesCamera)
@@ -184,7 +192,11 @@ void main(uint3 id : SV_DispatchThreadID)
 #endif
   const float3 world = normal.xyz * 2.f - 1.f;
   const float3 world_normal = (sky || dot(world, world) == 0.f) ? (float3)0.f : normalize(world);
+#if defined(TW_RR_PLAIN_GLOSS)
   const float gbuffer_roughness = saturate(1.f - normal.a);
+#else
+  const float gbuffer_roughness = (g_reflection_squared_lobe != 0u) ? GlossRoughness(normal.a) : saturate(1.f - normal.a);
+#endif
   const float linear_roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
@@ -269,7 +281,11 @@ void main(uint3 id : SV_DispatchThreadID)
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
 #if defined(TW_RR_MODELS)
-  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g));
+  // Skin the sun lights by the game's own formula, turned from it too: only that gets a sun ray [NV: NRD-Sample a4f1be9
+  // TraceOpaque.cs.hlsl:491, `Luminance( Ldirect ) != 0`].
+  const TwPointLightSurface skin_surface = {normal, colour, material, on_ray.xyz / on_ray.w, TW_POINT_LIGHT_SKIN};
+  const bool sun_lit_skin = skin && SunLightWeight(skin_surface, -rt_sun[uint2(0, 0)].xyz, 1.f, g_camera_position, 1.f) > 0.f;
+  normals[id.xy] = float4(world_normal, MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_SKIN : 0.f));
 #else
   normals[id.xy] = float4(world_normal, 0.f);
 #endif

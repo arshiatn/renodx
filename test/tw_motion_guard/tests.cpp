@@ -14,7 +14,10 @@
 //      lt r.z, l(0), v(MOTION1).w; and o6.xy, r.xyxx, r.zzzz` and its length 14 tokens more; the container's size 56
 //      bytes more and its checksum dxbc::Checksum's.
 //   G3 per shader, its lowest patched register: D3DDisassemble shows the three lines, and CreatePixelShader takes it.
-//   G4 AddVelocityTarget and AddPreviousPosition (WH3) give the base's bytes on every .cso.
+//   G4 (WH3) AddPreviousPosition gives the base's bytes on every .cso. AddVelocityTarget's are new since R-3042 (last frame's w <= 0 gives motion 0,
+//      Donut motion_vectors.hlsli:31; the base has no such test): the base's with its one `div r.zw, r2.xxxy, r.zzzz; add r.zw, ...; add o3.xy, ...`
+//      replaced by `lt r2.z, l(0), r.z; div; add; add r.xy, ...; and o3.xy, r.xyxx, r2.zzzz`, 14 tokens more, as G2 compares. It also patches what the
+//      base refused for its computed flag byte alone (`utof r#, r#; mul o2.w, r#, l(1/255)`, R-3041): each has that pair once, and CreatePixelShader takes it.
 // Values (a 3840 x 2160 draw per row, the motion target R32G32_FLOAT to read the shader's own floats, a game-like pixel
 // shader compiled as ps_4_0, ps_4_1 and ps_5_0, MOTION0 / MOTION1 at v2 / v3 as the in-draw vertex shaders write them):
 //   A last frame's w 1.5 (seen, moved): this tree's motion bit-equal to the base's on every pixel and within
@@ -182,6 +185,20 @@ static std::array<uint32_t, 22> NewGuard(uint32_t t, uint32_t p) {
           0x07000001u, 0x00102032u, 6u, 0x00100046u, t, 0x00100AA6u, t};
 }
 
+// AddVelocityTarget's last lines in the base and in this tree, its three temporaries from t on.
+static std::array<uint32_t, 24> OldVelocityEnd(uint32_t t) {
+  return {0x0700000Eu, 0x001000C2u, t, 0x00100406u, t + 2, 0x00100AA6u, t,
+          0x09000000u, 0x001000C2u, t, 0x00100EA6u, t, 0x80208406u, 0x00000041u, 0u, 65u,
+          0x08000000u, 0x00102032u, 3u, 0x80100AE6u, 0x00000041u, t, 0x00100046u, t};
+}
+static std::array<uint32_t, 38> NewVelocityEnd(uint32_t t) {
+  return {0x07000031u, 0x00100042u, t + 2, 0x00004001u, 0x00000000u, 0x00100AA6u, t,
+          0x0700000Eu, 0x001000C2u, t, 0x00100406u, t + 2, 0x00100AA6u, t,
+          0x09000000u, 0x001000C2u, t, 0x00100EA6u, t, 0x80208406u, 0x00000041u, 0u, 65u,
+          0x08000000u, 0x00100032u, t, 0x80100AE6u, 0x00000041u, t, 0x00100046u, t,
+          0x07000001u, 0x00102032u, 3u, 0x00100046u, t, 0x00100AA6u, t + 2};
+}
+
 static std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -193,8 +210,10 @@ static uint32_t ReadWord(std::span<const uint8_t> code, size_t at) {
   return value;
 }
 
-// G2 for one patched pair; the failure's reason, empty when it holds.
-static std::string CompareMotionPatch(std::span<const uint8_t> base, std::span<const uint8_t> patched, uint32_t motion_register) {
+// G2 and G4 for one patched pair: the program is the base's with its one block `old_block` (made for the temporary at token `temporary_at` of it)
+// replaced by `new_block`, 14 tokens longer; the failure's reason, empty when it holds.
+template <typename OldBlock, typename NewBlock>
+static std::string ComparePatch(std::span<const uint8_t> base, std::span<const uint8_t> patched, size_t temporary_at, const OldBlock& old_block, const NewBlock& new_block) {
   const twattila::dxbc::Program base_program = twattila::dxbc::Read(base);
   const twattila::dxbc::Program new_program = twattila::dxbc::Read(patched);
   if (base_program.tokens.empty() || new_program.tokens.empty()) return "not readable";
@@ -215,18 +234,19 @@ static std::string CompareMotionPatch(std::span<const uint8_t> base, std::span<c
   const std::vector<uint32_t>& tokens = base_program.tokens;
   size_t found = 0;
   size_t at = 0;
-  for (size_t k = 2; k + 8 <= tokens.size(); ++k) {
-    const std::array<uint32_t, 8> expected = OldAdd(tokens[k + 4]);
+  const size_t old_length = old_block(0).size();
+  for (size_t k = 2; k + old_length <= tokens.size(); ++k) {
+    const auto expected = old_block(tokens[k + temporary_at]);
     if (std::equal(expected.begin(), expected.end(), tokens.begin() + static_cast<std::ptrdiff_t>(k))) {
       ++found;
       at = k;
     }
   }
-  if (found != 1) return "base add found " + std::to_string(found) + " times";
+  if (found != 1) return "base lines found " + std::to_string(found) + " times";
   std::vector<uint32_t> expected(tokens.begin(), tokens.begin() + static_cast<std::ptrdiff_t>(at));
-  const std::array<uint32_t, 22> guard = NewGuard(tokens[at + 4], motion_register + 1);
+  const auto guard = new_block(tokens[at + temporary_at]);
   expected.insert(expected.end(), guard.begin(), guard.end());
-  expected.insert(expected.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at + 8), tokens.end());
+  expected.insert(expected.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at + old_length), tokens.end());
   expected[1] += 14;
   return (expected == new_program.tokens) ? std::string() : std::string("program tokens");
 }
@@ -246,7 +266,7 @@ static void GiveBack() {
 
 static void ByteGate(const std::vector<std::filesystem::path>& folders) {
   std::printf("Byte gate (G1-G4)\n");
-  size_t files = 0, pairs = 0, disassembled = 0, other_patched = 0;
+  size_t files = 0, pairs = 0, disassembled = 0, other_patched = 0, computed_flags = 0;
   std::unordered_set<std::string> created;  // the containers' own checksums: the packs hold the same shader many times
   size_t surfaces = 0;
   int gate_failures = 0;
@@ -269,7 +289,7 @@ static void ByteGate(const std::vector<std::filesystem::path>& folders) {
         }
         if (base.empty()) continue;
         ++pairs;
-        if (const std::string reason = CompareMotionPatch(base, patched, motion_register); !reason.empty()) {
+        if (const std::string reason = ComparePatch(base, patched, 4, OldAdd, [&](uint32_t t) { return NewGuard(t, motion_register + 1); }); !reason.empty()) {
           fail(entry.path(), "G2 register " + std::to_string(motion_register) + ": " + reason);
           continue;
         }
@@ -320,14 +340,30 @@ static void ByteGate(const std::vector<std::filesystem::path>& folders) {
       const std::vector<uint8_t> velocity = twattila::dxbc::AddVelocityTarget(code);
       const std::vector<uint8_t> previous_base = twattila::dxbc_base::AddPreviousPosition(code);
       const std::vector<uint8_t> previous = twattila::dxbc::AddPreviousPosition(code);
-      if (velocity != velocity_base) fail(entry.path(), "G4 AddVelocityTarget");
+      if (velocity_base.empty() && !velocity.empty()) {
+        const std::vector<uint32_t> tokens = twattila::dxbc::Read(code).tokens;
+        size_t found = 0;
+        // utof r#, r#: 5 tokens; mul o2.w, r#, l(1/255): 0x07000038, o2.w, 2, r#, #, l, 1/255.
+        for (size_t k = 2; k + 12 <= tokens.size(); ++k) {
+          found += (tokens[k] == 0x05000056u && tokens[k + 5] == 0x07000038u && tokens[k + 6] == 0x00102082u && tokens[k + 7] == 2u && tokens[k + 9] == tokens[k + 2]
+                    && tokens[k + 10] == 0x00004001u && tokens[k + 11] == 0x3B808081u ? 1 : 0);
+        }
+        ComPtr<ID3D11PixelShader> shader;
+        if (found != 1) fail(entry.path(), "G4 AddVelocityTarget patches what the base refuses, computed flag found " + std::to_string(found) + " times");
+        if (FAILED(device->CreatePixelShader(velocity.data(), velocity.size(), nullptr, shader.GetAddressOf()))) fail(entry.path(), "G4 CreatePixelShader refused the computed flag's patch");
+        ++computed_flags;
+      } else if (velocity.empty() != velocity_base.empty()) {
+        fail(entry.path(), "G4 AddVelocityTarget refuses what the base patches");
+      } else if (!velocity.empty()) {
+        if (const std::string reason = ComparePatch(velocity_base, velocity, 2, OldVelocityEnd, NewVelocityEnd); !reason.empty()) fail(entry.path(), "G4 AddVelocityTarget: " + reason);
+      }
       if (previous != previous_base) fail(entry.path(), "G4 AddPreviousPosition");
       other_patched += (velocity.empty() ? 0 : 1) + (previous.empty() ? 0 : 1);
     }
   }
-  std::printf("  %zu .cso, %zu patched (shader, register) pairs, %zu disassembled, %zu different ones created, %zu of them with the view depth, %zu WH3 patches compared\n",
-              files, pairs, disassembled, created.size(), surfaces, other_patched);
-  Check(gate_failures == 0 && files > 0 && pairs > 0 && other_patched > 0,
+  std::printf("  %zu .cso, %zu patched (shader, register) pairs, %zu disassembled, %zu different ones created, %zu of them with the view depth, %zu WH3 patches compared, %zu new ones for a computed flag byte\n",
+              files, pairs, disassembled, created.size(), surfaces, other_patched, computed_flags);
+  Check(gate_failures == 0 && files > 0 && pairs > 0 && other_patched > 0 && computed_flags > 0,
         "byte gate: " + std::to_string(gate_failures) + " failures (G1-G4; none = only the guard's tokens differ)");
 }
 

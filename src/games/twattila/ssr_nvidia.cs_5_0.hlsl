@@ -40,32 +40,17 @@ cbuffer ssr_nvidia : register(b1)
   int g_top_level;
 }
 
-// The reflection pass's own (its b1 and b2).
-cbuffer lighting_VS_PS : register(b2)
-{
-  float3 sun_direction : packoffset(c0.y);
-  float3 sun_colour : packoffset(c1);
-  float g_hdr_on : packoffset(c11);
-}
-
-cbuffer parameters : register(b3)
-{
-  float4 g_terrain_offset_scale : packoffset(c4);
-}
-
 Texture2D<float4> t_normal : register(t0);    // the world normal x 0.5 + 0.5, the gloss
 Texture2D<float> t_pyramid : register(t1);    // 1 / view depth, each further level the nearest of 2 x 2 (0 the sky)
 Texture2D<float4> t_light : register(t2);     // the lit picture
 Texture2D<float4> t_material : register(t3);  // the specular colour, the material's flags in w
 Texture2D<float4> t_colour : register(t4);    // its w: the reflectance
-TextureCube<float4> t_environment : register(t5);
-Texture2D<float4> t_terrain : register(t6);   // the map's colours from above
 Texture2D<uint4> t_stencil : register(t7);    // 1: what the pass draws (not skin, whose material is no specular colour)
-SamplerState s_linear_clamp : register(s0);
 RWTexture2D<float4> t_rw_reflection : register(u0);
 RWTexture2D<float2> t_rw_length : register(u1);
 
 #include "./reflection_pixel.hlsli"
+#include "./ssr_environment.hlsli"
 #include "./ssr_nvidia.hlsli"
 
 static const float PI = 3.14159265358979f;
@@ -138,16 +123,6 @@ float CellEnd(float2 start, float2 along, float way, uint2 cells)
   const float2 edge = float2(uint2(place * cells) + ((along > 0.f) ? 1u : 0u)) / cells;
   const float2 left = (edge - place) / along;
   return way + min(left.x, left.y);
-}
-
-// The game's environment along `direction` from `place` (world), as its reflection pass reads it (ssr01): the cube above the
-// horizon, the sunlit map's colour the more the ray goes down.
-float3 Environment(float3 direction, float3 place)
-{
-  const float3 above = t_environment.SampleLevel(s_linear_clamp, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f).rgb;
-  const float3 map = t_terrain.SampleLevel(s_linear_clamp, g_terrain_offset_scale.xy + place.xz / g_terrain_offset_scale.wz, 0.f).rgb;
-  const float3 below = map * map * sun_colour * (saturate(-sun_direction.y) * ((g_hdr_on > 0.f) ? 0.004f : 1.f));
-  return lerp(above, below, saturate(-direction.y));
 }
 
 // How much of it a surface mirrors toward `to_viewer`: the same pass's factor, without its occlusion.

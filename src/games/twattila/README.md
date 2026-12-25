@@ -2,12 +2,19 @@
 
 ## Next release: notes draft
 
+- Fixed: in Rendering Mode **SDR**, **SMAA T2x** finds edges in the dark, and **DLSS** at **DLSS Input** After, Square Root keeps the
+  very darkest tones, as in HDR. (Not run in game.)
+- Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
+  game.)
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
   bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.
   Its Sensitivity row is gone. (Not run in game.)
 - Fixed: the flat far soldiers' ray-traced shadows were a little thin. They are cut where the game cuts them now.
+- Fixed: bare skin: the soft edge of a ray-traced or screen-space shadow is no longer too dark where light shines through. (Not run in game.)
+- Fixed: with soft ray-traced sun shadows under NRD or AMD Ray Regeneration, the light on faces and arms was cut off just where they
+  turn away from the sun. It goes on there now, except where the body itself is in the way. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
   Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
@@ -20,6 +27,10 @@
   newest path tracer does bounced light, torches and sky in one; reflections and water keep their own rays. It needs Ray Reconstruction and up to 1.8 GB more video memory (4K
   DLAA; 0.8 GB at Quality). Until it is ready, and wherever it can not run, path tracing goes on as before. Its own Bounces row goes
   from 1 (NVIDIA's default) to 3, and SHaRC's memory is free while nothing reads the cache. (Not run in game.)
+- New (64-bit): with ray-traced sun shadows, rivers, lakes and the sea in battles take the shadows that fall on the water itself: of
+  ships, bridges, trees, walls and smoke, at every Water Quality and with the game's Shadows off too. Before, a river showed the
+  shadow of the ground under it, and the sea and placed water stayed fully lit. The picture of your orders on the sea keeps its
+  brightness. (Not run in game.)
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
   Path Tracing Bounces 1.
 - Changed: **Ray Reconstruction** is told that a rough surface no reflection ray was sent from has no reflection, as NVIDIA's
@@ -29,6 +40,9 @@
 - New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
   ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
   Reflection Denoiser are gone with the method they belonged to. (Not run in game.)
+- New (64-bit): **Reflection Method** also has **AMD FidelityFX**, for whoever likes it better: AMD's whole method (FidelityFX SDK
+  1.1.4), reflections steadied over frames. It has its own **Rays** (Quarter: AMD's default) and **Denoiser** rows; with Ray
+  Reconstruction that one does the denoising. NVIDIA's stays the default. (Not run in game.)
 - New (64-bit): **Ray-Traced AO Darkens** (Ambient Occlusion's **Darkens**). NVIDIA's, the default: only light from the sky and
   light that bounced gets darker. Game's Look: torch light and reflections too, as before. Reflections on the game's lowest
   shader level keep the game's look.
@@ -53,6 +67,8 @@
   its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). What is left comes from **Torch and
   Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
   wall or beam get darker. (Not run in game.)
+- Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
+  shadows only. (Not run in game.)
 - Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, as many as Ray-Traced Smoke Shadow Quality has
   room for (they stopped after 8 to 64 puffs, in fog after 2: holes and flicker in thick smoke). Fog takes the smoke's shade too. One
   puff's shadow is as thin as its picture now; it was three to four times too thick. Smoke no longer dims the glow of fires in
@@ -125,6 +141,38 @@
 - Off until its look in the game is settled: `water_light.hpp` `SHOWN`. A start with `RENODX_TW_WATER_LIGHT=1` in the environment
   shows it. Where it is shown the row's default is 1 (the light as it is), and a saved 0.5 becomes 1 once.
 - Test: `test/tw_water_light`.
+
+## Dev, soldiers out of view (2026-12-23; 64-bit; built only, not installed, not run in game)
+
+- New, on at 100 m with ray tracing: **Soldiers Out of View (Experimental)**: soldiers, horses, elephants and siege engines
+  just outside the picture still cast shadows, show in reflections and bounce light. Off, 50 m, 100 m, 200 m or All (100 m is
+  what Epic suggests for Unreal Engine's ray tracing). Ships are not in it yet. When a big battle fills the ray scene's room for
+  soldiers, the distance shrinks by itself, and it doesn't grow while grass, trees and walls fill the scene; those in the
+  picture always come first. Needs the 64-bit plug-in.
+  Their dust, splashes, blood and torches run out there too.
+- With the game's **Proximity Fading** on, soldiers behind the camera count as well; those in the picture fade as the game does it.
+- While it reaches out, the game's Fast Soldier Culling is off; its value comes back without it. A choice made in that test row
+  wins. Soldiers drawn as flat pictures (far away, or on low unit settings) then cast their shadows from every side, at any
+  distance.
+- ReShade.ini, for tests: [Attila64Plugin] SoldiersOutOfView=0 takes the plug-in's part out (after a restart).
+
+## Dev, steady shadows (2026-12-23; 64-bit; built only, not installed, not run in game)
+
+- New, on: **Steady Shadow Maps**: shadow edges no longer crawl while the camera moves (the form of NVIDIA's Donut). For
+  battles without ray-traced shadows; the campaign map keeps the game's maps. Shadows are tighter up to about 50 m and
+  from 130 to 195 m; they are softer and start up to twice as far from their objects from 50 to 95 m, up to 2.7 times from
+  195 to 330 m. Shadow Map Size 8192 makes up for nearly all of it. The last shadows end at 780 m at
+  Shadows Max (820 m before), 330 m at High, 240 m at Medium.
+- Changed: **Shadow Map Size** has a new default, **Automatic**: 4096 with Steady Shadow Maps, else the game's 2048. A
+  saved 4096 or 8192 stays; a saved 2048 was the old default and becomes Automatic: pick 2048 (Game's) again to keep it.
+- Changed: 4096 and 8192 are the maps' size at every Shadows level now; Medium got half of it before (4096: 64 MB instead
+  of 16, 8192: 256 MB instead of 64). The game makes the smoke's map at half the size: a quarter of that on top.
+- Fixed: a big building whose base lies deep in the ground no longer loses its sun shadow where that shadow reaches into
+  another shadow map. In with the Steady Shadow Maps part of the 64-bit plug-in, also while the row itself is Off.
+- Fixed: the sun shadows of far trees no longer change shape while the camera turns. Always on, also with Steady Shadow Maps
+  Off: those shadows then differ from the game's by the few degrees that the trees' flat pictures are turned.
+- ReShade.ini, for tests: [Attila64Plugin.Values] SteadyShadowSplits=1 takes the game's distances for the maps' ends;
+  [Attila64Plugin] SteadyShadows=0 takes this whole part out, the fix for deep buildings too (after a restart).
 
 ## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)
 
@@ -248,6 +296,9 @@
   to do in big battles. Needs a restart. **List Warm** does nothing while it is on.
 - New: **Soldier Pack on Several Cores**, on: soldier animations are prepared on several cores, same picture. The main
   thread has less to do in big battles. Needs a restart.
+- New, on, same picture: **Pack Only Drawn Soldiers** (the game no longer prepares soldiers for views it does not draw)
+  and **Skip Mouse Picking Lists** (a second list of all soldiers that nothing uses is not filled). Less for the main
+  thread to do in big battles, not measured in the game yet. Each needs a restart.
 - Changed: **Cached Particle Count**, on now: effect particles are counted on another CPU thread, so it no longer needs the
   game's Distortion option to help. The main thread has less to do in big battles. Needs a restart.
 - New: **Faster New Particles** and **Effects by Kind**, both on: together less effect work in fires with arrow volleys.
@@ -357,6 +408,13 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   After a camera cut it starts its light again, so nothing of the old view stays in the new one.
 - Fixed: where two torch lights stand at one place, each now has its own ray-traced shadow. Before, both took the same
   one, so a few spots only the wider light reaches had no shadow.
+- New (64-bit, off by default): **Stronger Torch Light on Smoke (Experimental)**: torches and fires light smoke and dust as
+  strongly as in NVIDIA's RTX Remix. Most smoke gets 11 times more torch light than before, the smoke of some fires a tenth
+  less. Needs Torch and Fire Light in Fog and Smoke above 0.
+- New (64-bit, off by default): **Smoke Light (Experimental)**: every torch and fire near smoke and dust lights them, and walls
+  shade that light, as in NVIDIA's RTX Remix. Until now only the 32 brightest did, through walls too (still so at Simple). Low to
+  Ultra: how finely; Auto picks by graphics card. Ultra needs up to 510 MB of graphics memory. With real torches on, smoke stays at
+  Simple.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)
 
@@ -2893,8 +2951,8 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 
 
 
-- ATN: Animated Soldier Limit above 1x made soldiers invisible (taller animation pages; most likely the 32-bit game's
-  address space: dynamic textures are mapped into it). Removed; the page height is the game's again.
+- ATN: Animated Soldier Limit above 1x made soldiers invisible. Removed; the pages are the game's again. (12-24: 0x2a0 =
+  672, the value it raised, is the page texture's flags, not its height: the pages never got taller.)
 - Big Battle Shadow Fix (default on) instead: the bone packing (PackAnimations +0x1893cc0) is hooked. The main pass
   packs, draws and packs again until all soldiers are drawn (+0x17fbb80); the shadow pass packs once per frame
   (+0x186be70) and the soldiers that do not fit keep an older frame's offset: their shadows are drawn with other
@@ -2912,7 +2970,7 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 
 - Shadows jumping / huge stretched shadows in big zoomed fights (ATN debug1 flickering_shadow (1) / (2): giant soldier
   shapes in the far field, gone the next frame): the soldiers' bone matrices go to animation textures (t_animation_map,
-  pages of 512 x 672 texels, 6 or 10 pages, made by +0x184d800; filled by +0x182e080, which stops at a page's height
+  pages of 768 x 512 texels, 16 bytes each (6.0 MiB; 672 = 0x2a0 is their flags, 12-24), 6 or 10 pages, made by +0x184d800; filled by +0x182e080, which stops at a page's height
   via its vtable +0x68). Soldiers that do not fit keep an old frame's offset and are drawn with other soldiers' bones.
   New Graphics slider Animated Soldier Limit 1x-8x: the page creation's push 0x2a0 (pattern ANIMATION_PAGE_SIZE)
   written x it (max 16384), from the next battle (pages made again). Presets: 4x / 8x unit sizes 8x, vanilla 4x.

@@ -100,7 +100,7 @@ $table['plugin_scales'] = @{
             '[Total War] 64-bit Attila: engine plugin rows tried 0x3b',
             '[Total War] 64-bit Attila: engine scales active 0x2af0a',
             '[Total War] 64-bit Attila: engine value ShadowMapSize: 0x1 at the next start (this start: 0x0)',
-            '[Total War] 64-bit Attila: engine plugin notices 0x1 (rest pack: yes, model table full: no)') + $upgraded
+            '[Total War] 64-bit Attila: engine plugin notices 0x1 (soldiers did not fit the animation textures: yes, model table full: no)') + $upgraded
   forbid = @('engine plugin not installed', 'callbacks registered')
 }
 # Two Shadow Cascades Under Rays (S5e; a v2 block offering the shadow map row, rows 0x3b): its key in
@@ -377,6 +377,23 @@ $soldierPackCases = [ordered]@{
   plugin_soldier_pack_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
   plugin_soldier_pack_refused = @{ plugin = '1 2 0 2 3'; ini = @('PackRows=0'); battle_revision = 2; offered = '0x2'; tried = '0x3' }
 }
+# Pack Only Drawn Soldiers and Skip Mouse Picking Lists the same way, both on when the key is absent, behind the same row.
+$packDrawnValue = '[Total War] 64-bit Attila: engine value PackDrawnOnly'
+$packDrawnCases = [ordered]@{
+  plugin_pack_drawn = @{ plugin = '1 3 0 2 3'; ini = @('PackDrawnOnly=0'); offered = '0x3'; tried = '0x3'
+                         value = "${packDrawnValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_pack_drawn_key_off = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PackDrawnOnly=0'); offered = '0x3'; tried = '0x3'
+                                 value = "${packDrawnValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_pack_drawn_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
+}
+$pickingListsValue = '[Total War] 64-bit Attila: engine value PickingLists'
+$pickingListsCases = [ordered]@{
+  plugin_picking_lists = @{ plugin = '1 3 0 2 3'; ini = @('PickingLists=0'); offered = '0x3'; tried = '0x3'
+                            value = "${pickingListsValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_picking_lists_key_off = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PickingLists=0'); offered = '0x3'; tried = '0x3'
+                                    value = "${pickingListsValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_picking_lists_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
+}
 # The port's settings revision 6 (Faster Fatigue Lookups on by default, R-1590) the same way, through the game code
 # row's Faster Fatigue Lookups (rows 0x403): FatigueMemo=0 saved, as by a build whose row was Off by default, the key
 # absent (on). plugin_fatigue_memo_revision_6: the ini at revision 5: the saved Off is cleared once, the row at its
@@ -391,7 +408,8 @@ $fatigueMemoCases = [ordered]@{
 }
 foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases),
                      @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases), @($soldierRunsValue, $soldierRunsCases),
-                    @($soldierPackValue, $soldierPackCases),
+                    @($soldierPackValue, $soldierPackCases), @($packDrawnValue, $packDrawnCases),
+                    @($pickingListsValue, $pickingListsCases),
                      @($fatigueMemoValue, $fatigueMemoCases))) {
   $valueLine, $restartCases = $group
   foreach ($name in $restartCases.Keys) {
@@ -495,6 +513,13 @@ $effectsCases['plugin_hand_over_saved_off'] = @{ plugin = '1 65539 0 2 65539 0 0
 $effectsCases['plugin_hand_over_saved_on'] = @{ plugin = '1 65539 0 2 65539 0 0 5 0 0 262145'
                                                 ini = @('BattleHandOver=1'); revision = 7; bits = 117; line = "$handOver on"
                                                 forbid = @("$handOver off") }
+# Steady Shadow Maps: a v2 block offering its row (rows 0x20000003), core_wanted 5. On by default without ray-traced sun
+# shadows: its bit 256 written (309), its line. Off saved: 53, its "off" line. Every case above offers no such row: no bit.
+$steadyMaps = '[Total War] 64-bit Attila: Steady Shadow Maps'
+$effectsCases['plugin_steady_shadows_on'] = @{ plugin = '1 536870915 0 2 536870915 0 0 5'; ini = @(); bits = 309
+                                               line = "$steadyMaps on"; forbid = @("$steadyMaps off") }
+$effectsCases['plugin_steady_shadows_saved_off'] = @{ plugin = '1 536870915 0 2 536870915 0 0 5'; ini = @('GraphicsSteadyShadowMaps=0')
+                                                      bits = 53; line = "$steadyMaps off"; forbid = @("$steadyMaps on") }
 foreach ($name in $effectsCases.Keys) {
   $case = $effectsCases[$name]
   $rows = ($case.plugin -split ' ')[1]

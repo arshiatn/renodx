@@ -340,10 +340,26 @@ void PartHost(const Paths& paths) {
     std::string must;
     std::string fault;
   };
-  const std::array rules = {
+  std::vector<Rule> rules = {
       Rule{"the light on a surface the screen shows is picked anew each frame under NEE-AT", "rt_path.hlsli",
-           "      const bool by_frame = TORCH_NEEAT || (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;\n#else\n",
+           "      const bool by_frame = true;\n#else\n",
            "      const bool by_frame = (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;\n#else\n"},
+      Rule{"a build picks the torches at its hits in one way alone", "rt_path.hlsli",
+           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);\n#else\n",
+           "#if defined(PATH_NEEAT)\n  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);\n#endif\n"},
+      Rule{"a request without its lists runs the light grid's builds", "rt_d3d12.hpp",
+           "          if (!neeat_paths || found == neeat_twins_.end()) return own;\n",
+           "          if (found == neeat_twins_.end()) return own;\n"},
+      Rule{"a twin that can not be made gives the light grid's build", "rt_d3d12.hpp",
+           "they keep the light grid.\", (slow_report_.empty() ? \"\" : \"\\n\"));\n            }\n            return own;\n",
+           "they keep the light grid.\", (slow_report_.empty() ? \"\" : \"\\n\"));\n            }\n"},
+      Rule{"a build out of the player's list has its twin too", "rt_d3d12.hpp",
+           "          note_neeat_twin();\n          return true;\n", "          return true;\n"},
+      Rule{"a swapped stem keeps every hit on the light grid", "rt_d3d12.hpp",
+           "&& !neeat_twin_failed_ && neeat_swapped_.empty();", "&& !neeat_twin_failed_;"},
+      Rule{"Path Tracing SER runs the libraries that pick as the request does", "rt_d3d12.hpp",
+           "ser_paths = std::addressof((ser_paths == std::addressof(path_ser_)) ? path_ser_neeat_ : nrd_path_ser_neeat_);",
+           "ser_paths = std::addressof((ser_paths == std::addressof(path_ser_)) ? path_ser_ : nrd_path_ser_);"},
       Rule{"its seed takes the frame then", "rt_path.hlsli",
            "asuint(hit_key.z) ^ (by_frame ? frame * 2654435769u : 0u), DIM_SEEN_LIGHTS)",
            "asuint(hit_key.z), DIM_SEEN_LIGHTS)"},
@@ -360,6 +376,21 @@ void PartHost(const Paths& paths) {
            " by_ray, NeeatRandom(rng));\n    NEEAT_VOTE_KEPT;\n",
            " by_ray, NeeatRandom(rng));\n"},
   };
+  // Every pass that lights a hit asks which of its two builds this request needs.
+  for (const auto& [before, build, after] : std::initializer_list<std::array<const char*, 3>>{
+           {"SetPipelineState(", "cache_fill_pipeline_.Get()", ");"},
+           {"SetPipelineState(", "update_state.Get()", ");"},
+           {"SetPipelineState(unified ? unified_probe : ", "path_probe_pipeline_.Get()", ");"},
+           {"SetPipelineState(", "path_probe_pipeline_.Get()", ");"},
+           {"SetPipelineState(", "path_tests_pipeline_.Get()", ");"},
+           {"SetPipelineState(", "path_state", ");"},
+           {"SetPipelineState(unified_gi ? gi_state(path_state) : ", "path_state", ");"},
+           {"SetPipelineState(", "reflect_build(reservoir_pipeline)", ");"},
+           {"SetPipelineState(", "reflect_build(reflect_state)", ");"},
+       }) {
+    rules.push_back({"a pass that lights a hit takes the request's build of the two", "rt_d3d12.hpp", std::format("{}hits_build({}){}", before, build, after),
+                     std::format("{}{}{}", before, build, after)});
+  }
   for (const Rule& rule : rules) {
     std::string text = SourceOf(paths, rule.file);
     const auto kept = [&text, &rule] {

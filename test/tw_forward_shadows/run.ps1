@@ -115,7 +115,7 @@ if ($Step -ne 'run') {
     $waterTable = (& $between $addon 'constexpr std::array<twattila::water_effects::WaterShader, ' "`n}};" 4) -replace 'twattila::water_effects::', '' -replace '\b(RIVER|SEA)_BEND', 'Bend::$1'
     $sharePatch = & $between $share 'constexpr uint32_t SLOT = 12;' "// A shader's region read slots" 0
     $waterTypes = & $between $water 'struct WaterOpacity {' "// The game's water shaders, read per game" 0
-    $waterPatch = & $between $water 'inline std::vector<uint8_t> PatchWaterCaustics(' "`n}`n" 3
+    $waterPatch = (& $between $water 'inline void DeclareCaustics(' "`n}`n" 3) + (& $between $water 'inline std::vector<uint8_t> PatchWaterCaustics(' "`n}`n" 3)
     if ($battleWater -eq '' -or $wholeNames -eq '' -or $regions.Count -ne 50) { throw 'BATTLE_WATER, WHOLE_TEXTURES or RENDER_SCALE_READS changed: update run.ps1' }
     $header += "namespace view_share_patch {`nusing namespace twattila;`n$sharePatch`n$wholeNames`n" +
                "constexpr std::array<std::pair<uint32_t, uint64_t>, $($regions.Count)> REGION_SLOTS = {{$($regions -join ', ')}};`n}  // namespace view_share_patch`n" +

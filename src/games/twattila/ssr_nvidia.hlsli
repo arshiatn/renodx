@@ -10,6 +10,8 @@
 #ifndef SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_
 #define SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_
 
+#include "./rr_specular.hlsli"
+
 // Whether the G-buffer's third target (`material`: its w) marks water.
 bool SsrNvidiaWater(float material) {
   return ((uint)floor(material * 255.f + 0.5f) & 4u) != 0u;
@@ -21,7 +23,7 @@ static const float SSR_NVIDIA_WATER_ROUGHNESS = 0.0300061f;
 
 // A surface's roughness from its gloss.
 float SsrNvidiaRoughness(float gloss, float material) {
-  return SsrNvidiaWater(material) ? SSR_NVIDIA_WATER_ROUGHNESS : (1.f - gloss);
+  return SsrNvidiaWater(material) ? SSR_NVIDIA_WATER_ROUGHNESS : GlossRoughness(gloss);
 }
 
 // The chain (ssr_nvidia.hpp binds it at the game's second blur): light, and its confidence in a.
@@ -33,6 +35,23 @@ SamplerState s_ssr_chain : register(s8);  // linear, between the levels too, cla
 // its levels are one lower.
 float4 SsrNvidiaChain(float2 uv, float roughness, uint last_level, bool half_size) {
   return t_ssr_chain.SampleLevel(s_ssr_chain, uv, max(roughness * last_level - (half_size ? 1.f : 0.f), 0.f));
+}
+
+// The same for AMD's picture (ssr_amd.hpp, `last_level` 0) where a texel is 2 x 2 of the view's pixels: of the four texels around
+// `place` (SV_Position), as near as each is, those its method lit. It has none for a surface rougher than its threshold.
+float4 SsrAmdHalfSize(float2 place, float roughness) {
+  if (roughness * roughness >= 0.2f) return 0.f;  // ssr_amd.hlsli RoughnessThreshold
+  float2 size;
+  t_ssr_chain.GetDimensions(size.x, size.y);
+  const float2 texels = place * 0.5f - 0.5f;
+  const float2 part = frac(texels);
+  const float4 nearness = float4((1.f - part.x) * (1.f - part.y), part.x * (1.f - part.y), (1.f - part.x) * part.y, part.x * part.y);
+  float4 sum = 0.f;
+  for (int index = 0; index < 4; ++index) {
+    const float4 texel = t_ssr_chain.Load(int3(clamp(int2(floor(texels)) + int2(index & 1, index >> 1), 0, int2(size) - 1), 0));
+    sum += float4(texel.rgb, 1.f) * (texel.a * nearness[index]);
+  }
+  return (sum.a > 0.f) ? float4(sum.rgb / sum.a, 1.f) : 0.f;
 }
 
 #endif  // SRC_GAMES_TWATTILA_SSR_NVIDIA_HLSLI_

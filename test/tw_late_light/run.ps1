@@ -11,7 +11,7 @@
 param([string]$Include = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$DumpsTdd = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso'), [string]$Fxc = '',
       [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'bars', 'faults', 'time', 'ropes')][string]$Which = 'both',
-      [switch]$Quiet, [int]$LimitS = 240)
+      [switch]$Quiet, [int]$LimitS = 480)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $twattila = Join-Path $repairRoot 'src\games\twattila'
@@ -22,17 +22,28 @@ New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'embed') | Out-Null
 $programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults') { 'faults' })
 
 if ($Step -ne 'run') {
-  # tests.cpp's two rows of WATER_SHADERS, and no region reads of theirs.
+  # tests.cpp's ten rows of WATER_SHADERS; the seas' two region reads, and none of the others'.
   $addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')) -replace "`r`n", "`n"
   foreach ($row in '{.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
-                   '{.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}') {
+                   '{.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
+                   '{.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
+                   '{.hash = 0x52228234, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
+                   '{.hash = 0x5CB9A865, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
+                   '{.hash = 0x2BD86A89, .lighting_slot = 2, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 3, .bend = SEA_BEND}',
+                   '{.hash = 0x108F6C71, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND}',
+                   '{.hash = 0x301DB1B5, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2}',
+                   '{.hash = 0x6583F5D8, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND}',
+                   '{.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2}') {
     if (-not $addon.Contains($row)) { throw "WATER_SHADERS changed: $row" }
   }
-  if ($addon -match 'shader_hash = 0x(2E9F5935|C9FBACCB)') { throw 'RENDER_SCALE_READS has a water of tests.cpp now' }
+  foreach ($sea in '2BD86A89', '108F6C71', '301DB1B5', '6583F5D8', '33758F15') {
+    if (-not $addon.Contains("{.shader_hash = 0x$sea, .slots = 0b11000000}")) { throw "RENDER_SCALE_READS changed: $sea" }
+  }
+  if ($addon -match 'shader_hash = 0x(2E9F5935|C9FBACCB|2E69BF8E|52228234|5CB9A865)') { throw 'RENDER_SCALE_READS has a water of tests.cpp now' }
 
   if ($Fxc -eq '') { $Fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value }
-  # The two committed geometry shaders are the source's.
-  foreach ($surface in @('river', @()), @('plane', @('/D', 'LATE_PLANE=1'))) {
+  # The three committed geometry shaders are the source's.
+  foreach ($surface in @('river', @()), @('plane', @('/D', 'LATE_PLANE=1')), @('sea', @('/D', 'LATE_SEA=1'))) {
     $name = "late_surface_$($surface[0])_gs"
     $fresh = Join-Path $OutDir "$name.h"
     & $Fxc (Join-Path $twattila 'late_surface.gs_5_0.hlsl') /T gs_5_0 /E main /O3 /Qstrip_reflect /nologo @($surface[1]) /Vn "__$name" /Fh $fresh | Out-Null
@@ -66,7 +77,7 @@ if ($Step -ne 'run') {
     @(7, 'if (!objects.depth_view) return false;', 'if (!Planted(7) && !objects.depth_view) return false;'),
     @(8, 'if (!enabled) return false;', 'if (!Planted(8) && !enabled) return false;'),
     @(9, 'if (known == VERTEX_SHADERS.end()) return false;', 'if (!Planted(9) && known == VERTEX_SHADERS.end()) return false;'),
-    @(9, '.plane = known->plane,', '.plane = known != VERTEX_SHADERS.end() && known->plane,'),
+    @(9, '.head = known->head,', '.head = known != VERTEX_SHADERS.end() ? known->head : Head::RIVER,'),
     @(10, 'if (std::ranges::find(group.light_formats, light_desc.Format) == group.light_formats.end()) return false;', 'if (!Planted(10) && std::ranges::find(group.light_formats, light_desc.Format) == group.light_formats.end()) return false;'),
     @(11, 'if (light_desc.Width != depth_desc.Width || light_desc.Height != depth_desc.Height) return false;',
       'if (!Planted(11) && (light_desc.Width != depth_desc.Width || light_desc.Height != depth_desc.Height)) return false;'),
@@ -93,7 +104,12 @@ if ($Step -ne 'run') {
     @(34, '!frame.shadows_only || frame.textures.depth_target == nullptr || frame.textures.width', '(!Planted(34) && (!frame.shadows_only || frame.textures.depth_target == nullptr)) || frame.textures.width'),
     @(35, 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number)', 'internal::reports[layer].frame + internal::UNUSED_FRAMES < frame.number && !Planted(35))'),
     @(32, '.camera = frame.camera,', '.camera = (Planted(32) ? std::array<float, 3>{} : frame.camera),'),
-    @(33, '(drawn.plane ? objects.plane_surface', '((drawn.plane && !Planted(33)) ? objects.plane_surface'),
+    @(33, 'objects.surfaces.at(static_cast<size_t>(drawn.head))', 'objects.surfaces.at(Planted(33) ? 0 : static_cast<size_t>(drawn.head))'),
+    @(36, 'if (depth_state_desc.StencilEnable != FALSE &&', 'if (!Planted(36) && depth_state_desc.StencilEnable != FALSE &&'),
+    @(37, 'host.restore_bindings(native);', 'if (!Planted(37)) host.restore_bindings(native);'),
+    @(38, 'depth_state_desc.StencilWriteMask = 0;', 'if (!Planted(38)) depth_state_desc.StencilWriteMask = 0;'),
+    @(39, 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;', 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; if (Planted(39)) depth_state_desc.DepthFunc = D3D11_COMPARISON_EQUAL;'),
+    @(40, 'if (!internal::GROUPS.at(internal::pending.layer).solid &&', 'if (!Planted(40) && !internal::GROUPS.at(internal::pending.layer).solid &&'),
     @(23, 'const particle_history::DrawState kept(native);',
       'particle_history::DrawState kept(native); if (Planted(23) && kept.views[6] != nullptr) std::exchange(kept.views[6], nullptr)->Release();'))
   foreach ($place in $places) {

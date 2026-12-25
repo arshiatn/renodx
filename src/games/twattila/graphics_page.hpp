@@ -144,6 +144,7 @@ struct Bindings {
   float* ssao_mode = nullptr;
   float* light_bounce_strength = nullptr;
   float* ssr_hierarchical = nullptr;  // FidelityFX SSSR's; null: the game's march and the rays only
+  bool has_amd_reflections = false;   // a second method of that row (Attila 64: NVIDIA's, then AMD's whole one)
   // The smoke's shadows without rays (smoke_map.hpp); null: no such rows.
   float* smoke_strength = nullptr;
   float* smoke_quality = nullptr;
@@ -168,8 +169,10 @@ struct Bindings {
   float* rays_branch_cut_outs = nullptr;  // Trunks and branches cut out in the rays as drawn; null: no such row; on by default as the units' above
   float* rays_unseen_cut_outs = nullptr;  // Cut-out masks no trace has shown drawn (rt_core.hpp PixelMask::row); null: no such row
   bool unseen_cut_outs_tested = false;  // true: on by default, not Experimental (a test ran its masks on the game's bytes)
-  float* rays_untraced_casters = nullptr;  // Families drawn in no trace (rt_core.hpp SceneShader::held_row); null: no such row
-  bool untraced_casters_on = false;  // that row's default: the shadow maps the rays replace held these casters
+  // Families drawn in no trace (rt_core.hpp SceneShader::held_row); null: no such row. Its start value is the row's default, so the
+  // presets write it too (on where the rays replace the shadow maps that held these casters).
+  float* rays_untraced_casters = nullptr;
+  float* rays_hit_materials = nullptr;  // rt_material_table.hpp's; null: no such row
   float* rays_start_past = nullptr;  // Rays start past what hides a pixel from the camera; null: no such row
   float* rays_faded_parts = nullptr;  // Instances the game fades out stay out of the rays (rt_core.hpp Host::faded_row); null: no such row
   float* rays_trunks_as_drawn = nullptr;  // Tree trunks captured every frame as drawn (rt_core.hpp SceneShader::dynamic_row); null: no such row
@@ -179,6 +182,7 @@ struct Bindings {
   // The upscaler's optional inputs, rows under its More Options: Ray Reconstruction's, or a row's own is_visible.
   std::vector<Setting*> rr_inputs = {};
   float* rays_hills_out_of_view = nullptr;  // The terrain out of the view in the scene too; null: no such row
+  bool hills_keep_far_shadows = false;  // that row is also what lets the campaign map's far shadows come from the rays alone (Troy, Pharaoh)
   float* rays_terrain_count_later = nullptr;  // rt_core.hpp Settings::terrain_count_later; null: no such row
   float* rays_grass_counts_later = nullptr;  // rt_core.hpp Settings::indirect_counts_later; null: no such row
   float* water_motion = nullptr;      // The fill's camera motion at the water's own depth; null: no such row
@@ -265,7 +269,7 @@ struct Bindings {
 enum AoMethod : int { AO_GAME, AO_GTVBAO, AO_RAYS, AO_PATHS };
 enum ShadowMethod : int { SHADOW_GAME, SHADOW_SCREEN, SHADOW_RAYS };
 enum GiMethod : int { GI_OFF, GI_GTVBGI, GI_RAYS, GI_PATHS, GI_UNIFIED };  // from GI_PATHS on: paths
-enum ReflectionMethod : int { REFLECTION_GAME, REFLECTION_HIERARCHICAL, REFLECTION_RAYS };
+enum ReflectionMethod : int { REFLECTION_GAME, REFLECTION_HIERARCHICAL, REFLECTION_AMD, REFLECTION_RAYS };
 
 inline int AoMethodOf(const Bindings& b) {
   if (b.has_path_ambient && b.rt->path_ambient != 0.f && b.rt->light_bounce == 2.f && *b.light_bounce_strength > 0.f) return AO_PATHS;
@@ -286,7 +290,7 @@ inline int GiMethodOf(const Bindings& b) {
 
 inline int ReflectionMethodOf(const Bindings& b) {
   if (b.rt->reflections != 0.f) return REFLECTION_RAYS;
-  return (b.ssr_hierarchical != nullptr && *b.ssr_hierarchical != 0.f) ? REFLECTION_HIERARCHICAL : REFLECTION_GAME;
+  return (b.ssr_hierarchical != nullptr) ? static_cast<int>(*b.ssr_hierarchical) : REFLECTION_GAME;  // the row's own values
 }
 
 // The choices write what the method needs. Path-traced AO is Global Illumination's paths bringing the sky's light: it
@@ -332,7 +336,7 @@ inline void ChooseGi(const Bindings& b, int method) {
 
 inline void ChooseReflections(int method) {
   Values values = {{"RayTracedReflections", (method == REFLECTION_RAYS) ? 1.f : 0.f}};
-  if (method != REFLECTION_RAYS) values.emplace_back("ssr_hierarchical", (method == REFLECTION_HIERARCHICAL) ? 1.f : 0.f);
+  if (method != REFLECTION_RAYS) values.emplace_back("ssr_hierarchical", static_cast<float>(method));
   renodx::utils::settings::UpdateSettings(values);
 }
 
@@ -1009,6 +1013,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto game_maps = [b] {
       return ShadowMethodOf(b) != SHADOW_RAYS || b.rays_multiply_maps || (b.rays_replace_maps != nullptr && *b.rays_replace_maps == 0.f);
     };
+    page.Take({.match = "GraphicsSteadyShadowMaps", .section = section, .shown = game_maps, .only_some_games = true});
     page.Take({.match = "GraphicsShadowMapSize", .section = section, .shown = game_maps, .only_some_games = true});
     page.Take({.match = "UI 4K Mod Compatibility", .section = section, .shown = game_maps, .only_some_games = true});
     page.Take({.match = "ScreenSpaceShadowsLength", .section = section, .shown = screen});
@@ -1254,6 +1259,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more(&more_shadows, ray_traced),
       });
     }
+    page.Take({.match = "RayTracingSoldiersOutOfView", .section = section, .shown = more(&more_shadows, ray_traced), .only_some_games = true});
     if (b.rays_skip_cascade_trees != nullptr) {
       page.Add(new Setting{
           .key = "RayTracedSkipCascadeTrees",
@@ -1370,10 +1376,22 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedUntracedCasters",
           .binding = b.rays_untraced_casters,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = b.untraced_casters_on ? 1.f : 0.f,
+          .default_value = *b.rays_untraced_casters,
           .label = "Rarer Objects in the Rays (Experimental)",
           .section = section,
           .tooltip = b.texts->untraced_casters_tooltip,
+          .is_visible = more_rays,
+      });
+    }
+    if (b.rays_hit_materials != nullptr) {
+      page.Add(new Setting{
+          .key = "RayTracedHitMaterials",
+          .binding = b.rays_hit_materials,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Hit Materials (Experimental)",
+          .section = section,
+          .tooltip = "Rays get the game's own materials for buildings, trees and grass. The picture does not use them yet.",
           .is_visible = more_rays,
       });
     }
@@ -1421,8 +1439,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Hills Out of View (Experimental)",
           .section = section,
-          .tooltip = b.has_reflections ? "Hills outside the view give ray-traced AO, Light Bounce and reflections."
-                                       : "Hills outside the view give ray-traced AO and Light Bounce.",
+          .tooltip = std::string(b.has_reflections ? "Hills outside the view give ray-traced AO, Light Bounce and reflections"
+                                                   : "Hills outside the view give ray-traced AO and Light Bounce")
+                     + (b.hills_keep_far_shadows ? ", and keep their far shadows." : "."),
           .is_visible = more_rays,
       });
     }
@@ -1454,6 +1473,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     page.Take({.match = "RayTracedLightGlow", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
                .label = b.texts->light_glow_label, .tooltip = b.texts->light_glow_tooltip});
+    page.Take({.match = "RayTracedSmokeLight", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
+               .only_some_games = true});
+    page.Take({.match = "RayTracedSmokeTorchLevel", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
+               .only_some_games = true});
     page.Take({.match = "RayTracedGrassSway", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedSwayRange", .section = section, .shown = more_rays, .label = "Swaying Shadows Range"});
     page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = more_rays, .label = "Off-Screen Sway"});
@@ -1709,13 +1732,16 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Reflections, and the water they fall on.
   if (b.has_reflections || b.ssr_hierarchical != nullptr) {
     const std::string& section = REFLECTIONS_SECTION;
-    const auto hierarchical = reflections_are(REFLECTION_HIERARCHICAL);
+    // The method with the Rays and Denoiser rows: AMD's.
+    const auto hierarchical = reflections_are(b.has_amd_reflections ? REFLECTION_AMD : REFLECTION_HIERARCHICAL);
     const auto rays = reflections_are(REFLECTION_RAYS);
     if (b.ssr_hierarchical != nullptr) {
       std::vector<std::string> labels = {"Game's SSR", b.texts->reflections_middle_label};
+      if (b.has_amd_reflections) labels.emplace_back("AMD FidelityFX");
+      const int rays_place = static_cast<int>(labels.size());
       if (b.has_reflections) labels.push_back(rays_label(b.texts->reflections_rays_label));
-      page.Add(MethodSlider(section, b.texts->reflections_tooltip, std::move(labels), [b] { return ReflectionMethodOf(b); },
-                            [](int method) { ChooseReflections(method); }));
+      page.Add(MethodSlider(section, b.texts->reflections_tooltip, std::move(labels), [b, rays_place] { return std::min(ReflectionMethodOf(b), rays_place); },
+                            [rays_place](int place) { ChooseReflections((place == rays_place) ? REFLECTION_RAYS : place); }));
     } else {
       page.Add(MethodSlider(section, b.texts->reflections_tooltip, {"Game's SSR", "Ray-Traced (DXR, Experimental)"}, [b] { return (ReflectionMethodOf(b) == REFLECTION_RAYS) ? 1 : 0; },
                             [](int place) { ChooseReflections((place == 1) ? REFLECTION_RAYS : REFLECTION_GAME); }));
@@ -1723,7 +1749,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
                   [b] { return ReflectionMethodOf(b) == REFLECTION_RAYS && !feature_settings::Upscaling(*b.aa); }));
     page.Take({.match = "ssr_quality", .section = section, .shown = [b] { return ReflectionMethodOf(b) != REFLECTION_RAYS; }, .label = "Quality", .only_some_games = true});
-    // Every Pixel alone under Ray Reconstruction (feature_settings.hpp UpdateSsr): no row.
+    // Every Pixel alone under Ray Reconstruction (feature_settings.hpp ReflectionRays): no row.
     page.Take({.match = "ssr_rays", .section = section, .shown = [hierarchical, reconstructing] { return hierarchical() && !reconstructing(); },
                .label = "Rays", .only_some_games = true});
     page.Take({.match = "SSRDenoiser", .section = section, .shown = hierarchical, .label = "Denoiser", .only_some_games = true});

@@ -2,12 +2,12 @@
 # over Pharaoh.exe's shadow setup and Dead Unit Detail's pattern over its soldier update (read from the Steam folder, or -Exe),
 # and on the GPU (tw_test::Adapter) the captures against the game's vertex shaders (stream output: no screen-sized parts) and VFX,
 # Fire Brightness and Fog Strength on the game's pixel shaders.
-# -GameShaders: the folder of the game's dumped csos (0x16D14106, 0x81696642, 0x655AB38D, 0xE7792B60, 0x621E86DD, 0xF81881EB, 0x1ACBD907, those of parts 12-16; not in the
+# -GameShaders: the folder of the game's dumped csos (0x16D14106, 0x81696642, 0x655AB38D, 0xE7792B60, 0x621E86DD, 0xF81881EB, 0x1ACBD907, those of parts 12-18; not in the
 # repository), only read.
 # -Built: the add-on's compiled shaders (build\twpharaohdynasties.include\embed after a renodx-twpharaohdynasties.addon64
 # build). -OutDir: where the test exe is built and run (default build\tw_pharaoh_test_<arch>; ATN's antivirus-excluded test
 # folder, tools\tw\testbin, when given). Run as amd64 (the game's) and x86.
-# -TroySources, -TroyBuilt: Troy's sources (src\games\twtroy) and compiled shaders, for Troy's shaders of parts 14 and 17 (default: this
+# -TroySources, -TroyBuilt: Troy's sources (src\games\twtroy) and compiled shaders, for Troy's shaders of parts 14, 17, 18 and 19 (default: this
 # tree's and its build's; part 17 not run without that build).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket). -BuildOnly: the exe alone.
 # -NoLock: the caller already holds the GPU lock.

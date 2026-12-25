@@ -10,6 +10,9 @@
 // 5. Shadows off with Ray-Traced Shadows off, and SSAO off with Ray-Traced AO off: the game's light.
 // 6. Every case: the game's b0, t5 and t6 are bound again after the draw.
 // 7. The settings file: a changed one is read again; PointLightShadowsEnabled is another switch; no file is not off.
+// 8. Every effect off (Update): the bounce's, the AO's and the sun mask's textures and the G-buffer's views are let go; Sun
+//    Shadows on alone keeps its mask (CONTROL); on again: case 1's light.
+// 9. SSAO's targets at half an odd render size (2351 x 1323), rounded down and up, are found; 1170 x 661 is not.
 // d1_switch.exe <the census's cso folder>.
 #include <windows.h>
 #include <d3d11_4.h>
@@ -381,6 +384,62 @@ int main(int argc, char** argv) {
     std::printf("7. the settings file: read %d, without one off %d\n", read ? 1 : 0, missing ? 1 : 0);
     CHECK(read);
     CHECK(!missing);
+  }
+
+  // 8.
+  {
+    auto& state = rays::internal::state;
+    REQUIRE(state.sun_mask.texture && state.occlusion && state.occlusion_target);
+    state.bounce.size = {WIDTH, HEIGHT};
+    REQUIRE(rays::internal::MakeTexture(device.Get(), state.bounce.size, DXGI_FORMAT_R16G16B16A16_FLOAT, &state.bounce.traced));
+    state.gbuffer = {gbuffer[0], gbuffer[1], gbuffer[2]};
+    rays::Update({.sun_shadows = true});
+    const bool mask_kept = state.sun_mask.texture && state.sun_mask_target && state.sun_mask_size[0] == WIDTH;
+    rays::Update({});
+    const bool bounce_gone = !state.bounce.traced.texture && state.bounce.size[0] == 0;
+    const bool occlusion_gone = !state.occlusion && !state.occlusion_target;
+    const bool mask_gone = !state.sun_mask.texture && !state.sun_mask_target && state.sun_mask_size[0] == 0;
+    const bool gbuffer_gone = !state.gbuffer[0] && !state.gbuffer[1] && !state.gbuffer[2];
+    WriteSettings(folder / "graphicSettings_test.lsx", 1, 0, 0);
+    switches::state = {.file = folder / "graphicSettings_test.lsx"};
+    LookAgain();
+    const auto expected = draw({1.f, 1.f, 1.f, 1.f}, bridge.rt_ambient.srv.Get(), whole_mask.Get(), false);
+    next_frame(true, true);
+    const float gap = Largest(draw({0.f, 1.f, 1.f, 0.f}, nullptr, nullptr, true), expected);
+    std::error_code error;
+    std::filesystem::remove(folder / "graphicSettings_test.lsx", error);
+    std::printf("8. every effect off: the bounce %s, the AO %s, the sun mask %s, the G-buffer's views %s; CONTROL Sun Shadows on: its mask %s; on again "
+                "%.3g off case 1's light\n",
+                (bounce_gone ? "gone" : "KEPT"), (occlusion_gone ? "gone" : "KEPT"), (mask_gone ? "gone" : "KEPT"), (gbuffer_gone ? "gone" : "KEPT"),
+                (mask_kept ? "kept" : "GONE"), gap);
+    CHECK(bounce_gone);
+    CHECK(occlusion_gone);
+    CHECK(mask_gone);
+    CHECK(gbuffer_gone);
+    CHECK(mask_kept);
+    CHECK(gap <= LIGHT_BAR);
+  }
+
+  // 9.
+  {
+    const auto found = [](std::array<UINT, 2> render, UINT width, UINT height) {
+      rays::internal::state.render_size = render;
+      const auto target = Target(Texture(DXGI_FORMAT_R16_UNORM, width, height, D3D11_BIND_RENDER_TARGET).Get());
+      context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+      const bool is_half = rays::internal::HalfSizeTarget(context.Get()) != nullptr;
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      return is_half;
+    };
+    const bool rounded_down = found({2351, 1323}, 1175, 661);
+    const bool rounded_up = found({2351, 1323}, 1176, 662);
+    const bool even = found({3840, 2160}, 1920, 1080);
+    const bool other = found({2351, 1323}, 1170, 661);
+    std::printf("9. half of 2351 x 1323: 1175 x 661 %d, 1176 x 662 %d, 1170 x 661 %d; half of 3840 x 2160: %d\n", rounded_down ? 1 : 0, rounded_up ? 1 : 0,
+                other ? 1 : 0, even ? 1 : 0);
+    CHECK(rounded_down);
+    CHECK(rounded_up);
+    CHECK(even);
+    CHECK(!other);
   }
 
   std::printf("%s\n", failures == 0 ? "PASS" : "FAILED");

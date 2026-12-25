@@ -93,7 +93,16 @@ struct Worker {
     gpu = std::make_unique<Gpu>();
     if (!gpu->Create(dxc)) return false;
     picture = std::make_unique<Picture>(gpu.get(), repository, include);
+    if (part.starts_with("body_last_way")) {
+      // The picture's edge holds the mean colour with 8 bits a channel (PICTURE_EVEN_HITS). A mean those bits hold too: else a hit the
+      // eye's step takes off the screen changes its colour by 0.2 %.
+      picture->hit_colour = {102.f / 255.f, 92.f / 255.f, 77.f / 255.f, 1.f};
+    }
     stage = std::make_unique<Stage>(gpu.get(), picture.get());
+    if (part.starts_with("body_last")) {
+      // From the surface point a ray that starts nearer to the eye and meets its own ground there brings no light: 10 % of the far ground's.
+      stage->truth_defines = {"CONTROL_RAY_START"};
+    }
     pairs = std::make_unique<PairTest>(gpu.get(), picture.get(), stage.get(), repository, include, "patterns");
     const bool edge = part == "edge" || part == "board" || part == "pair_edge";
     return edge ? picture->CreateSoftEdge(part == "board") : picture->Create();

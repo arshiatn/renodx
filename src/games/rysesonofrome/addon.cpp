@@ -61,6 +61,7 @@
 #include "../twattila/device_loss.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/rays_preset.hpp"
@@ -1834,8 +1835,8 @@ bool KeyWentDown(int key) {
 
 void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
-  // The noise of GT-VBAO, Contact Shadows and Sun Shadow Softness moves every frame its TAA / DLSS settles, and stands
-  // still without one (AA Off, SMAA 1X).
+  // GT-VBAO's and the Light Bounce's noise moves every frame its TAA / DLSS settles, and stands still without one (AA Off,
+  // SMAA 1X), as XeGTAO turns its own "when TAA is available" (XeGTAO.h:149).
   if (rysesonofrome::graphics::taa_frame.load(std::memory_order_relaxed)
       == rysesonofrome::graphics::present_frame.load(std::memory_order_relaxed)) {
     shader_injection.ssao_frame = static_cast<float>((static_cast<uint32_t>(shader_injection.ssao_frame) + 1u) % 4096u);
@@ -1850,6 +1851,8 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
   } else {
     shader_injection.ao_method = shader_injection.ssao_mode;
   }
+  // Sun Shadow Softness's samples turn under Ray Reconstruction alone (sun_shadow_pcss.hlsli).
+  shader_injection.shadow_noise_frame = (twattila::dlaa_bridge::bridge.reconstructing ? 1.f + shader_injection.ssao_frame : 0.f);
   // The game's motion blur keeps its range while the upscaler's motion goes farther (graphics.hpp's renderer_pins).
   shader_injection.motion_blur_range = rysesonofrome::graphics::motion_blur_range.load(std::memory_order_relaxed);
   // Natural Skin Light: random points only while Ray Reconstruction cleans their noise (what its last evaluation did, not the
@@ -1923,6 +1926,7 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.debug_log = rt_sliders.debug_log != 0.f;
     rays.units_range = rt_sliders.units_range;
     rays.casters_out_of_view = rays.sun_shadows && rt_sliders.casters_out_of_view != 0.f;
+    rays.keep_seen_casters = true;
     // Torch and Lamp Shadows: only while Ray Reconstruction really runs (the raw bits have no other denoiser yet).
     uint32_t torch_lamps = 0;
     if (rt_sliders.torch_shadows != 0.f) {
@@ -1942,9 +1946,8 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
         rays.light_size = rysesonofrome::torch_shadows::LampSize();
       }
     }
-    // With the row off each copy of a sun caster goes in once a map: telling the copies apart needs a look at every object's matrix the
-    // game writes, more than they cost, until rt_core does it itself (Host::object_engine).
-    rysesonofrome::torch_shadows::SetLamps(torch_lamps, false);
+    rysesonofrome::torch_shadows::SetLamps(torch_lamps);
+    rysesonofrome::graphics::draw_hidden.store(rysesonofrome::ray_tracing::TracedRecently(), std::memory_order_relaxed);
     // Rays a Pixel: Match Output, those of the output pixels a render pixel stands for (at most 8).
     const auto render = rysesonofrome::ray_tracing::HOST.render_size();
     const float scale = (render[0] != 0 && back_buffer.texture.width != 0)
@@ -2705,10 +2708,11 @@ void DetachAddon() {
 
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-rysesonofrome")) return false;
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-rysesonofrome", &settings)) return true;
   if (!AttachAddon()) return false;
   // The anti-aliasing, frame generation and game settings (once the DLSS add-on) after the HDR part, as by name.
   rysesonofrome::graphics::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
@@ -2719,6 +2723,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   rysesonofrome::graphics::Uninstall();
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);
@@ -2729,8 +2734,9 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
 BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
-      if (!reshade::register_addon(h_module)) return FALSE;
-      addon_registered = true;
+      // Not FALSE when ReShade refuses it (an older file of this add-on runs): after a FALSE the CRT's thread_local cleanup faults
+      // in the loader (ntdll c0000005). AddonInit fails instead, and its line in the log names the older file.
+      addon_registered = reshade::register_addon(h_module);
       break;
 
     case DLL_PROCESS_DETACH:

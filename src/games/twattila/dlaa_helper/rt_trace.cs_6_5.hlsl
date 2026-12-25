@@ -29,6 +29,7 @@ static const uint PART_SUN = 1u << 30;
 #if defined(NRD_AO_HIT_DISTANCE)
 #include "./rt_nrd_blue_noise.hlsli"
 #include "./rt_nrd_normal.hlsli"
+#include "../material_id.hlsli"
 // This request's path_flags for the ambient's rays (rt_path.hlsli's words elsewhere).
 static const uint PATH_GUIDES = 64u;              // guide_normals hold this frame's: the rays spread around them
 static const uint PATH_AO_NRD_PARAMETERS = 128u;  // the reach grows with the view depth, NVIDIA's B (without it: a test arm)
@@ -36,7 +37,7 @@ static const uint PATH_AO_SIGNAL = 256u;          // ambient_signal takes the me
 static const uint PATH_AO_OPEN_SHARE = 512u;      // NRD's AO without its hit distances (Faster AO, older add-ons): rt_trace's own rays
 static const uint PATH_AO_CHECKERBOARD = 1024u;      // AMD's checkerboard: every second pixel traces its ambient, the others the next frame
 static const uint PATH_AO_CHECKERBOARD_ODD = 2048u;  // this frame those with an odd x ^ y
-Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
+Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: GUIDE_SKIN and more on skin (material_id.hlsli)
 // REBLUR's input (rt_nrd_front.hlsl's u53): R16_FLOAT, 0 to 2 [NV: NRD 8f54396 NRD.hlsli:800-805], where `ambient` is the
 // add-on's R8.
 RWTexture2D<float> ambient_signal : register(u53);
@@ -182,7 +183,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     // [OURS: a leaf's or a blade's pixel is known by a ray across it, asked once and only at the first draw that needs the
     // answer: NVIDIA reads its material's flag, the G-buffer holds none. The start past the card is this one's start mirrored
     // at the pixel's place: the cards have no thickness of their own.]
-    const float3 guide = ((path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
+    // Only this route tests the draws below the surface: without it the rays stay around the depth's normal.
+    const float3 guide = (nrd_hit_distance && (path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
     const float3 ray_normal = NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz);
     bool leaf_asked = false;
     bool leaf = false;

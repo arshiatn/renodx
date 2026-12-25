@@ -3,9 +3,9 @@
 # stay out of the repo: -Census names the d1_ census's cso folder (written from Data\EngineShaders.pak, Materials.pak
 # and the exe's run-time HLSL). amd64 (the game is 64-bit).
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
-# -NoLock: the caller already holds the GPU lock.
+# -NoLock: the caller already holds the GPU lock. -Fxc: the compiler (default: the one of build\CMakeCache.txt).
 param([string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
-      [string]$Lock = '', [switch]$NoLock)
+      [string]$Lock = '', [switch]$NoLock, [string]$Fxc = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_d1_post'
@@ -16,27 +16,27 @@ if (-not (Test-Path -LiteralPath $Census)) { throw "The census's shaders are not
 
 # post: after the tone map (UNORM targets in the game), pre: before it (float targets).
 $passes = [ordered]@{
-  '88B0D842' = 'pre'; '940951FA' = 'pre'; 'ED93F883' = 'pre'; '93AEBB93' = 'pre'; 'D39E39C8' = 'pre'; '2F56D195' = 'pre'
-  '23B84721' = 'pre'; '7CBAA94E' = 'pre'; '25539638' = 'pre'; 'AD516F39' = 'pre'; '47E69078' = 'pre'
-  '2400D20A' = 'post'; '35F39F1D' = 'post'; 'B7FC46C3' = 'post'; '6AF33A9B' = 'post'; 'FB839D33' = 'post'; 'DDBCD866' = 'post'
-  '9B114FEF' = 'post'; '83553BB1' = 'post'; '20163A55' = 'post'; '8F114E47' = 'post'
+  '88B0D842' = 'pre'; '629F6276' = 'pre'; '25539638' = 'pre'; 'B7FC46C3' = 'pre'
+  'DDBCD866' = 'post'; '20163A55' = 'post'; '8F114E47' = 'post'
 }
-# Point and spot lights, plain and shadowed: the light rows.
-$lightRows = @('D39E39C8', '2F56D195', '23B84721', '7CBAA94E')
 # The build's flags (CMakeLists.txt): fxc, shader model 5.0, NDEBUG, /Gec, /O3, /Qstrip_reflect.
-$fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
+if (-not $Fxc) { $Fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value }
 $manifest = @()
 foreach ($hash in $passes.Keys) {
   $game = Join-Path $Census "0x$hash.ps_5_0.cso"
   if (-not (Test-Path -LiteralPath $game)) { throw "No game shader 0x$hash in $Census" }
   $source = Get-ChildItem -LiteralPath $shaders -Filter "*0x$hash.ps_5_0.hlsl" | Select-Object -First 1
   if ($null -eq $source) { throw "No add-on shader 0x$hash" }
-  # The wrong copy: o0.x * 0.99 + 0.004 at the end of main (before its last return, else before its last brace).
+  # The wrong copy: the output * 0.99 + 0.004 at the end of main (its last return's value, else o0.x before that return). A file
+  # that only includes the pass (SMAA's edges): of the included text.
   $text = Get-Content -LiteralPath $source.FullName -Raw
-  $at = $text.LastIndexOf('return;')
-  if ($at -lt 0) { $at = $text.LastIndexOf('}') }
+  if ($text -match '^#include "\.\./(\w+\.hlsli)"\s*$') { $text = Get-Content -LiteralPath (Join-Path $shaders "..\$($Matches[1])") -Raw }
+  $at = $text.LastIndexOf('return')
+  $end = $text.IndexOf(';', $at)
+  $value = $text.Substring($at + 6, $end - $at - 6).Trim()
+  $wrong = if ($value) { "return ($value) * 0.99f + 0.004f" } else { 'o0.x = o0.x * 0.99 + 0.004; return' }
   $mutantSource = Join-Path $testBuild "mutant_0x$hash.ps_5_0.hlsl"
-  Set-Content -LiteralPath $mutantSource -Value ($text.Substring(0, $at) + 'o0.x = o0.x * 0.99 + 0.004; ' + $text.Substring($at)) -NoNewline -Encoding ascii
+  Set-Content -LiteralPath $mutantSource -Value ($text.Substring(0, $at) + $wrong + $text.Substring($end)) -NoNewline -Encoding ascii
   $addon = Join-Path $testBuild "addon_0x$hash.cso"
   $mutant = Join-Path $testBuild "mutant_0x$hash.cso"
   # fxc's warnings go to stderr: not errors here (the exit code is). The wrong copy's includes resolve from the shader folder.
@@ -48,16 +48,11 @@ foreach ($hash in $passes.Keys) {
   $ErrorActionPreference = 'Stop'
   if ($addonExit -ne 0) { throw "fxc failed: $($source.Name)" }
   if ($mutantExit -ne 0) { throw "fxc failed: the wrong copy of $($source.Name)" }
-  # The light passes: Player / Local Light Intensity at 2 must double the game's light.
-  $row = if ($lightRows -contains $hash) { ' row' } else { '' }
-  # The PCSS sun shadows: R1 save T1's traced b0 / b12 (pcss_r1_cb0.txt: its 64 traced floats, then an orthographic
-  # projection of the two cascades' widths and far planes, which the trace does not hold); the cascade atlas (Shadow,
-  # t1) at its traced size (b0's ShadowProperties 1, 2, 0, 2048).
-  if ($hash -eq '8F114E47') { $row += " cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt t1=2048x2048" }
-  # SMAA's blend weights, plain and light volumes: Base2 its area texture and Base3 its search texture at the game's
-  # size (EngineShaders.pak's SMAA_AreaTex.dds 160 x 560, SMAA_SearchTex.dds 66 x 33: SMAA before 2.8, point sampled
-  # at e.r x 0.5 + 0 / 0.5), the screen buffers 4K.
-  if ($hash -eq '6AF33A9B' -or $hash -eq 'AD516F39') { $row += ' t1=160x560 t2=66x33' }
+  # The PCSS sun shadows: R1 save T1's traced b0 / b12 (pcss_r1_cb0.txt: its 64 traced floats, then the two cascades'
+  # projections, which the trace does not hold: world to atlas, from the traced views, the slices' widths and far planes); the cascade atlas (Shadow,
+  # t1) at its traced size (b0's ShadowProperties 1, 2, 0, 2048), the traced camera's rays (noise in their place: every pixel
+  # outside the sun's map, lit). SMAA's edges: the game searched 8-bit pictures, ours the uncut ones (cut).
+  $row = if ($hash -eq '25539638' -or $hash -eq 'B7FC46C3') { ' cut' } elseif ($hash -eq '8F114E47') { " soft camera cb0=$testRoot\pcss_r1_cb0.txt cb12=$testRoot\pcss_r1_cb12.txt t1=2048x2048" } else { '' }
   $manifest += "$hash $($passes[$hash]) $game $addon $mutant$row"
 }
 $manifestPath = Join-Path $testBuild 'manifest.txt'

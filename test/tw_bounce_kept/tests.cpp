@@ -46,6 +46,14 @@
 // Part 4 (P4, r907fx): the RENODX_TW_BOUNCE_STEP readout's mean against the light's own on an R11G11B10 checkerboard.
 // Part 6 (P6): Directional Light Bounce's block normal in the prepared geometry with the rays' hook installed, as in the
 // game: there while the screen-space trace runs, the top-left pixel's while the rays trace.
+// Part 7 (P7, R-1652): two stand-ins for the games whose own passes call TraceLightBounce, 700 frames (no trace 300, 330-332;
+// refused 360, 390-392; Path-Traced Ambient off 450-479), each with one denoiser (the resolve holds one frame) and with the
+// resolve's average of 24: Divinity's order (the game's sky passes, then the bounce) and Expeditions' (the bounce, then the
+// sky passes; the 6-argument call; no call in a frame without a trace). The light a frame shows = the game's sky (1 where its
+// passes draw it) + the share of the paths' sky in the resolve: twice above 1.02, dark below .98, from frame 149 (151 the
+// warm-up's last). Bars: Divinity's twice in 333 and 393 alone (the first frame back after three misses), never dark;
+// Expeditions' never. Controls, each with its exact frames: the resolve's average not started again; the held frame shows the
+// new resolve; the sky's passes ask for this frame's trace. The games' own lines: run.ps1's S7.
 // run.ps1 runs this exe twice: without the switch (parts 1-2 on the player's path, P4 skipped) and with it.
 // Every CHECK names its bar (run.ps1 kills a mutant only by a FAIL line naming one of its Kills bars).
 #include <windows.h>
@@ -493,6 +501,107 @@ int main() {
     CHECK("K1", bound_dark(true, true));
     CHECK("K2", !bound_dark(false, true) && !bound_dark(true, false));
     context->ClearState();
+  }
+  // Part 7 (P7, R-1652): the paths' sky and the game's, both or none, for the games whose own passes call TraceLightBounce.
+  {
+    enum class Order : uint8_t { SKY_FIRST, BOUNCE_FIRST };
+    enum class Fault : uint8_t { NONE, NO_RESTART, SHOWS_NEW, ASKS_TRACE };
+    struct Play {
+      const char* name;
+      Order order;
+      uint32_t average;
+      Fault fault;
+      std::set<uint64_t> twice;
+      std::set<uint64_t> dark;
+    };
+    const std::vector<Play> plays = {
+        {"sky first, one denoiser", Order::SKY_FIRST, 1, Fault::NONE, {333, 393}, {}},
+        {"sky first, our average", Order::SKY_FIRST, 24, Fault::NONE, {333, 393}, {}},
+        {"bounce first, one denoiser", Order::BOUNCE_FIRST, 1, Fault::NONE, {}, {}},
+        {"bounce first, our average", Order::BOUNCE_FIRST, 24, Fault::NONE, {}, {}},
+        {"CONTROL sky first, no restart", Order::SKY_FIRST, 24, Fault::NO_RESTART, Frames({{333, 333}, {393, 393}, {450, 480}}),
+         Frames({{152, 241}, {481, 563}})},
+        {"CONTROL bounce first, no restart", Order::BOUNCE_FIRST, 24, Fault::NO_RESTART, Frames({{450, 479}}), Frames({{151, 241}, {480, 563}})},
+        {"CONTROL the held frame shows the new bounce", Order::SKY_FIRST, 1, Fault::SHOWS_NEW, {151, 333, 393, 480}, {}},
+        {"CONTROL the sky's passes ask for this frame's trace", Order::SKY_FIRST, 1, Fault::ASKS_TRACE, {300, 330, 331, 333, 393}, {}},
+    };
+    const std::set<uint64_t> no_trace = {300, 330, 331, 332};
+    const std::set<uint64_t> refused_frames = {360, 390, 391, 392};
+    for (const Play& play : plays) {
+      start_again();
+      {
+        const std::unique_lock lock(core::runtime.mutex);
+        core::runtime.lights_in_bounce = 0;
+        core::runtime.bounced_lights.clear();
+      }
+      clear_traced(0.f);
+      std::array<float, 701> sky_of = {};  // the paths' sky in the bounce traced in a frame (its texel holds the frame's number)
+      bool traced_rays = false;
+      bool history_sky = false;
+      uint64_t resolved_frame = UINT64_MAX;
+      uint32_t count = 0;
+      float resolved = 0.f;
+      std::set<uint64_t> twice;
+      std::set<uint64_t> dark;
+      for (uint64_t frame = 1; frame <= 700; ++frame) {
+        twattila::rt_scene::Settings settings = {};
+        settings.light_bounce = true;
+        settings.path_tracing = true;
+        settings.path_ambient = frame < 450 || frame > 479;
+        twattila::rt_scene::Update(settings);
+        const bool no_rays_here = no_trace.contains(frame);
+        if (!no_rays_here) {
+          const std::unique_lock lock(core::runtime.mutex);
+          core::runtime.traced_frame = frame;
+        }
+        // The game's sky passes before the bounce (Divinity).
+        bool game_sky = play.order == Order::BOUNCE_FIRST || !twattila::rt_scene::PathsReplaceAmbient()
+                        || (play.fault == Fault::ASKS_TRACE && no_rays_here);
+        const bool history_stands = resolved_frame + 1 == frame;
+        bool held = history_stands;
+        bool rays = false;
+        next_answer.store(refused_frames.contains(frame) ? Answer::REFUSE : Answer::TRACE);
+        request_sky.store(-1);
+        if (play.order == Order::SKY_FIRST) {
+          rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held);
+        } else {
+          held = false;
+          // Its bounce hangs on the frame's trace: no call without one.
+          rays = !no_rays_here && core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get());
+        }
+        if (request_sky.load() == 1) sky_of[frame] = 1.f;
+        traced_rays = rays;
+        float shown = 0.f;
+        if (rays) {
+          bool paths_sky = false;
+          {
+            const std::shared_lock lock(core::runtime.mutex);
+            paths_sky = core::runtime.path_ambient_on;
+          }
+          const bool history_continues = history_stands && (paths_sky == history_sky || play.fault == Fault::NO_RESTART);
+          history_sky = paths_sky;
+          const float texel = read_texel();
+          CHECK("P7", texel >= 1.f && texel <= static_cast<float>(frame));
+          const float light = sky_of[static_cast<size_t>(std::clamp(texel, 0.f, 700.f))];
+          const float previous = resolved;
+          count = std::min((history_continues ? count : 0u) + 1u, play.average);
+          resolved = (count == 1 ? light : (previous + ((light - previous) / static_cast<float>(count))));
+          resolved_frame = frame;
+          shown = (held && play.fault != Fault::SHOWS_NEW ? previous : resolved);
+          // The game's sky passes after the bounce (Expeditions).
+          if (play.order == Order::BOUNCE_FIRST && paths_sky) game_sky = false;
+        }
+        if (frame < 149) continue;
+        const float sky = (game_sky ? 1.f : 0.f) + shown;
+        if (sky > 1.02f) twice.insert(frame);
+        if (sky < 0.98f) dark.insert(frame);
+      }
+      std::printf("Part 7: %s\n", play.name);
+      Print("P7 the sky twice", twice);
+      Print("P7 too dark", dark);
+      CHECK("P7", twice == play.twice && dark == play.dark);
+    }
+    start_again();
   }
   helper_stop.store(true);
   helper.join();

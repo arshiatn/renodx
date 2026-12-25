@@ -14,12 +14,14 @@
 //      mesh without a sway weight has any (counted);
 //   B2 the 20 trunks the wind moves farthest and the leaves that hang on them, 32 frames of 1/60 s in the strongest wind: from a leaf's corner
 //      to its branch as in the game's own vertices, within 1 mm (as a vector);
+//   R1 with the room of moving meshes kept for the ground (tessellated_reserved) no trunk has a swaying copy, the frame after they have again;
 //   S1 the game's shaders, stream output target and topology are back after each Capture.
 // Planted faults, each must fail its bar:
 //   F1 the capture not divided by w (as before): B1;
 //   F2 trunks stand still (as before): B1;
 //   F3 (B2) a trunk one frame late: over 1 mm in at least 10 of the 20 pairs, else the test is blind;
-//   F4 (its own exe, run.ps1: rt_core.hpp without the sway weight's test) meshes without a sway weight stream: B1's count.
+//   F4 (its own exe, run.ps1: rt_core.hpp without the sway weight's test) meshes without a sway weight stream: B1's count;
+//   F5 (the same exe: the reserve left out of the swaying copies' tests) R1.
 // Told, no bar: the CPU time of a frame's trunk draws with and without swaying copies, their corners.
 // sway.exe <meshes.py's sway file> <folder of the game's cso> <folder of twattila's hlsl> [weightless: F4 must be found, nothing else is run]
 #include <windows.h>
@@ -470,12 +472,26 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("%zu trunk meshes, %u with a sway weight; a trunk's w at most %.6f from 1\n", trunk_meshes, weighted_meshes, widest_w);
+  // R1, F5: the last batch once more, its frame's room all kept for the ground.
+  std::array<size_t, 2> in_a_full_room = {};
+  {
+    std::vector<size_t> drawn;
+    for (size_t index = (trunk_meshes - 1) / BATCH * BATCH; index < trunk_meshes; ++index) drawn.push_back(index);
+    for (const bool full : {true, false}) {
+      runtime.tessellated_reserved = (full ? core::internal::MAX_DYNAMIC_VERTICES : 0u);
+      in_a_full_room[full ? 0 : 1] = draw_frame(ADD_ON, drawn, true).size();
+    }
+    std::printf("R1 the room kept for the ground: %zu trunks sway in it (bar 0), %zu once it's free\n", in_a_full_room[0], in_a_full_room[1]);
+    CHECK(in_a_full_room[1] != 0);
+  }
   if (weightless_fault) {
+    CHECK(in_a_full_room[0] != 0);  // F5
     std::printf("F4 no test of the sway weight: %u meshes without a sway weight stream (bar 0)\n", sums[ADD_ON][0].weightless);
     CHECK(sums[ADD_ON][0].weightless != 0);
     std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILED");
     return failures == 0 ? 0 : 1;
   }
+  CHECK(in_a_full_room[0] == 0);  // R1
   for (size_t arm = 0; arm < ARMS; ++arm) {
     for (size_t wind = 0; wind < WINDS.size(); ++wind) {
       const Sum& sum = sums[arm][wind];

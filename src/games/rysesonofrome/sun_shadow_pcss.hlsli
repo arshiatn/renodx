@@ -51,8 +51,12 @@ float RyseSunShadowPcss(Texture2D shadow_map, SamplerComparisonState comparison,
   const float zeta = length(depth_row * to_unit);
   float2 map_size;
   shadow_map.GetDimensions(map_size.x, map_size.y);
+  // A still pattern: DLSS and TAA smear one that moves. Under Ray Reconstruction white noise, new in every pixel and frame
+  // [NV: DLSS-RR Integration Guide 310.9.16 3.5].
+  const float rotation = (SI.shadow_noise_frame > 0.f) ? PcssReconstructedRotation(uint2(pixel), uint(SI.shadow_noise_frame))
+                                                       : PcssRotation(pixel, 0.f);
   return PcssShadow(shadow_map, comparison, tc, map_size, 1.f / max(sigma * map_size.x, 1.0001075e-20f), 1.f / max(zeta, 1e-20f),
-                    tan(radians(0.5f * SI.sun_shadow_softness)), RYSE_PCSS_MAX_TEXELS, PcssRotation(pixel, SI.ssao_frame));
+                    tan(radians(0.5f * SI.sun_shadow_softness)), RYSE_PCSS_MAX_TEXELS, rotation);
 }
 
 #endif  // SRC_GAMES_RYSESONOFROME_SUN_SHADOW_PCSS_HLSLI_

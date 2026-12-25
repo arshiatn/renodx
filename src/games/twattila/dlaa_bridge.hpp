@@ -70,6 +70,20 @@ struct Texture {
   ComPtr<ID3D11UnorderedAccessView> uav;
 };
 
+// The materials of a frame's placed draws (rt_material_table.hpp; Shared::rt_vertex_values on).
+struct MaterialRequest {
+  uint64_t vertex_values = 0;
+  uint64_t instance_values = 0;
+  uint64_t constants = 0;
+  uint32_t values_generation = 0;
+  uint32_t material_generation = 0;
+  std::span<const RtMaterial> materials;
+  std::span<const std::array<uint8_t, RT_CONSTANT_ROW_BYTES>> places;
+  std::span<const RtSurface> surfaces;
+  std::span<const uint32_t> capture_surfaces;  // as TraceRequest::captures
+  std::span<const uint32_t> capture_values;
+};
+
 // A ray tracing request (rt_scene.hpp): its flags and settings, the frame's new captures (a leaf's opacity mask slice
 // each) and the meshes it drew.
 struct TraceRequest {
@@ -109,7 +123,10 @@ struct TraceRequest {
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
   std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
+  bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store alone (RT_LIST_SMOKE)
   float middle_grey = 0.f;              // Shared::rt_middle_grey
+  uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE
+  MaterialRequest materials;            // v77
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -233,6 +250,9 @@ struct PrepareOptions {
   bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
   bool late_light = false;
+  // `bridge.rt_volume_light` and `bridge.rt_volume_age` (torch light for smoke), with ray tracing: their cells across and down
+  // (VolumeCells; 0: none).
+  std::array<uint32_t, 2> volume_cells = {};
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -337,6 +357,10 @@ struct Bridge {
   // Torch and Fire Lights "All" (v46): the third mapping, RT_LISTED_LIGHTS lights (RT_LIGHT_LIST's builds alone).
   HANDLE light_mapping = nullptr;
   RtLight* light_data = nullptr;
+  HANDLE material_mapping = nullptr;
+  RtMaterialData* material_data = nullptr;
+  uint32_t material_generation = 0;  // whose materials the mapping holds, and how many
+  uint32_t material_count = 0;
   bool started = false;
   bool failed = false;
   // Fresh helpers started after GPU resets this game session (HELPER_EXIT_RESTART; Shutdown keeps both) and the next
@@ -378,6 +402,9 @@ struct Bridge {
   // v68, PrepareOptions::fog_smoke's: the smoke's maps for the fog (no views here: smoke_map.hpp makes its own) and their places.
   Texture rt_smoke_map;
   Texture rt_smoke_views;
+  // v75, PrepareOptions::volume_cells': torch light for smoke, two sets, and their age.
+  std::array<Texture, 2> rt_volume_light;
+  std::array<Texture, 2> rt_volume_age;
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
   // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
@@ -637,11 +664,14 @@ inline void StopSession() {
   if (bridge.light_data != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.light_data, nullptr));
   }
+  if (bridge.material_data != nullptr) {
+    UnmapViewOfFile(std::exchange(bridge.material_data, nullptr));
+  }
   if (bridge.shared != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.shared, nullptr));
   }
   for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping, &bridge.light_mapping,
-                         &bridge.done, &bridge.request, &bridge.mapping}) {
+                         &bridge.material_mapping, &bridge.done, &bridge.request, &bridge.mapping}) {
     if (*handle != nullptr) {
       CloseHandle(std::exchange(*handle, nullptr));
     }
@@ -704,6 +734,19 @@ inline bool Start(ID3D11Device* device) {
   }
   if (bridge.light_data == nullptr) {
     renodx::utils::log::i("[Total War] No room for the whole list of torches: the nearest 128 alone.");
+  }
+#endif
+#if defined(TWATTILA_HIT_MATERIALS)
+  bridge.material_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(RtMaterialData), (name + L"_materials").c_str());
+  if (bridge.material_mapping != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+    return fail_start("DLAA: material mapping is already in use.");
+  }
+  if (bridge.material_mapping != nullptr) {
+    bridge.material_data = static_cast<RtMaterialData*>(MapViewOfFile(bridge.material_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(RtMaterialData)));
+  }
+  bridge.material_count = 0;
+  if (bridge.material_data == nullptr) {
+    renodx::utils::log::w("[Total War] No room for the hit materials' tables: the rays go on without them.");
   }
 #endif
   ComPtr<IDXGIDevice> dxgi_device;
@@ -1068,6 +1111,8 @@ struct SharedSet {
   uint64_t rt_fog_lights = 0;
   uint64_t rt_smoke_map = 0;
   uint64_t rt_smoke_views = 0;
+  std::array<uint64_t, 2> rt_volume_light = {};
+  std::array<uint64_t, 2> rt_volume_age = {};
   uint64_t rt_tint = 0;
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
@@ -1137,6 +1182,8 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_fog_lights = set.rt_fog_lights;
   shared.rt_smoke_map = set.rt_smoke_map;
   shared.rt_smoke_views = set.rt_smoke_views;
+  std::ranges::copy(set.rt_volume_light, shared.rt_volume_light);
+  std::ranges::copy(set.rt_volume_age, shared.rt_volume_age);
   shared.rt_tint = set.rt_tint;
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
@@ -1291,6 +1338,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_fog_lights = {};
   bridge.rt_smoke_map = {};
   bridge.rt_smoke_views = {};
+  bridge.rt_volume_light = {};
+  bridge.rt_volume_age = {};
   bridge.rt_tint = {};
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
@@ -1413,6 +1462,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fog_smoke = options.fog_smoke && ray_tracing;
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   options.late_light = options.late_light && ray_tracing;
+  if (!ray_tracing) {
+    options.volume_cells = {};
+  }
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
   // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither
@@ -1494,6 +1546,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_fog_lights = {};
     bridge.rt_smoke_map = {};
     bridge.rt_smoke_views = {};
+    bridge.rt_volume_light = {};
+    bridge.rt_volume_age = {};
     bridge.rt_tint = {};
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
@@ -1711,6 +1765,37 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     if (shared.rt_smoke_map == 0) {
       bridge.rt_smoke_map = {};
       renodx::utils::log::w("[Total War] Fog Shadows: the smoke's maps could not be shared: no shade of the smoke in the fog.");
+    }
+  }
+  // Torch light for smoke: all four or none, no set lost over them (the smoke then keeps the brightest torches).
+  if (made && options.volume_cells[0] != 0) {
+    const auto [across, down] = options.volume_cells;
+    const size_t transferred_before = transferred_count;
+    bool shared_all = true;
+    for (size_t set = 0; set < 2; ++set) {
+      shared_all = shared_all
+                   && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_volume_light[set], &shared.rt_volume_light[set], across, down, nullptr, RT_VOLUME_SLICES)
+                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, RT_VOLUME_SLICES);
+    }
+    if (!shared_all) {
+      bridge.rt_volume_light = {};
+      bridge.rt_volume_age = {};
+      shared.rt_volume_light = {};
+      shared.rt_volume_age = {};
+      // The helper is not told of these: its handles alone would hold their memory for the session.
+      internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
+      transferred_count = transferred_before;
+      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down,
+                                        RT_VOLUME_SLICES));
+    } else {
+      // New ones are cleared [NV: dxvk-remix rtx_resources.cpp:125-126]: a frame the helper leaves out must not show what the memory held.
+      ComPtr<ID3D11DeviceContext> context;
+      device->GetImmediateContext(context.GetAddressOf());
+      constexpr std::array<float, 4> DARK = {};
+      for (size_t set = 0; set < 2; ++set) {
+        context->ClearUnorderedAccessViewFloat(bridge.rt_volume_light[set].uav.Get(), DARK.data());
+        context->ClearUnorderedAccessViewFloat(bridge.rt_volume_age[set].uav.Get(), DARK.data());
+      }
     }
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
@@ -2024,6 +2109,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_scene_flags = request.scene_flags | RT_SCENE_JITTER;
     shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
+    shared->rt_volume_quality = request.volume_quality;
     shared->rt_width = request.width;
     shared->rt_height = request.height;
     shared->rt_capture_count = static_cast<uint32_t>(std::min<size_t>(request.captures.size(), RT_CAPTURES));
@@ -2048,7 +2134,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       std::copy_n(request.all_lights.begin(), count, bridge.light_data);
     }
     shared->rt_light_total = (bridge.light_data != nullptr) ? count : 0u;
-    shared->rt_light_flags = (bridge.light_data != nullptr) ? RT_LIST_WHOLE : 0u;
+    shared->rt_light_flags = (bridge.light_data == nullptr) ? 0u : (request.lights_for_smoke ? RT_LIST_SMOKE : RT_LIST_WHOLE);
     shared->rt_middle_grey = request.middle_grey;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
@@ -2061,6 +2147,36 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.compact.begin(), shared->rt_compact_count, shared->rt_compact);
     std::fill_n(shared->rt_compact_cutoffs, shared->rt_compact_count, 0.f);
     std::copy_n(request.compact_cutoffs.begin(), std::min<size_t>(request.compact_cutoffs.size(), shared->rt_compact_count), shared->rt_compact_cutoffs);
+    // The helper copies the tables before it answers (dlaa_helper/main.cpp), so they are free to write again here. A material stays as
+    // it is under its number: only the new ones go in.
+    const MaterialRequest& materials = request.materials;
+    const bool has_materials = bridge.material_data != nullptr && !materials.surfaces.empty();
+    if (has_materials) {
+      auto& data = *bridge.material_data;
+      if (std::exchange(bridge.material_generation, materials.material_generation) != materials.material_generation) {
+        bridge.material_count = 0;
+      }
+      const auto count = static_cast<uint32_t>(std::min<size_t>(materials.materials.size(), RT_MATERIALS));
+      const uint32_t known = std::min(bridge.material_count, count);
+      std::copy_n(materials.materials.begin() + known, count - known, data.materials + known);
+      bridge.material_count = count;
+      std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS) * RT_CONSTANT_ROW_BYTES);
+      std::copy_n(materials.surfaces.begin(), std::min<size_t>(materials.surfaces.size(), RT_SURFACES), data.surfaces);
+    }
+    shared->rt_vertex_values = materials.vertex_values;
+    shared->rt_instance_values = materials.instance_values;
+    shared->rt_material_constants = materials.constants;
+    shared->rt_values_generation = materials.values_generation;
+    shared->rt_material_generation = materials.material_generation;
+    shared->rt_material_count = has_materials ? bridge.material_count : 0u;
+    shared->rt_place_row_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS)) : 0u;
+    shared->rt_surface_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.surfaces.size(), RT_SURFACES)) : 0u;
+    std::fill_n(shared->rt_capture_surfaces, shared->rt_capture_count, 0u);
+    std::fill_n(shared->rt_capture_values, shared->rt_capture_count, RT_NO_CORNERS);
+    if (has_materials) {
+      std::copy_n(materials.capture_surfaces.begin(), std::min<size_t>(materials.capture_surfaces.size(), shared->rt_capture_count), shared->rt_capture_surfaces);
+      std::copy_n(materials.capture_values.begin(), std::min<size_t>(materials.capture_values.size(), shared->rt_capture_count), shared->rt_capture_values);
+    }
     shared->rt_new_set_count = 0;
     uint32_t offset = 0;
     for (size_t index = 0; index < std::min({request.new_sets.size(), request.new_set_data.size(), size_t{RT_NEW_SETS}}); ++index) {

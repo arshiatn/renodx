@@ -381,8 +381,20 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float alpha = ReflectAlpha(roughness);
     const bool mirror = roughness < MIRROR_ROUGHNESS;
     // Traced as the helper traces it (rt_path.hlsli ReflectPixel): with reflections up to ROUGH_LIMIT; occlusion alone, every roughness.
-    const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
+    // Whole (PATH_REFLECT_ENVIRONMENT) at every roughness, about the lobe's own normal, nothing from under the surface's plane.
+    const bool whole = (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
+    const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && (whole || roughness <= ROUGH_LIMIT);
     const bool light = (ref_word & REF_REFLECT_LIGHT) != 0u;
+    float3 plane = 0.f;
+    if (whole) {
+      const Neighbours neighbours = LoadNeighbours(int2(pixel));
+      const float3 surface_normal = SurfaceNormalOf(int2(pixel), position, neighbours);
+      if (PlaneTrusted(position, surface_normal, neighbours, true)) plane = surface_normal;
+      if (variant == REF_SAME_START && any(plane != 0.f)) {
+        origin = BounceOrigin(StartPlace(position), plane, PlanarOf(position, plane, neighbours), view_projection[1], view_projection[3]);
+      }
+      normal = LobeNormal(normal, plane, normalize(Camera() - surface));
+    }
     float3 tangent;
     float3 bitangent;
     RefBasis(normal, tangent, bitangent);
@@ -440,7 +452,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         weight = (RefBreak() == REF_BREAK_NO_G2G1) ? ((light_local.z > 0.f) ? 1.f : 0.f) : RefVisibleNormalWeight(view_local.z, light_local.z, alpha);
       }
       // [NV: RTXDI FullSample RAB_Surface.hlsli:310-317: no light between the shading normal's plane and the triangle's.]
-      const bool above = dot(direction, normal) > 0.f && (all(face_normal == 0.f) || dot(direction, face_normal) > 0.f);
+      const bool above = dot(direction, normal) > 0.f && (all(face_normal == 0.f) || dot(direction, face_normal) > 0.f)
+                         && dot(direction, plane) >= 0.f;
       bool counted = false;
       if (above && traced) {
         float hit_distance;

@@ -115,8 +115,7 @@ struct State : DeviceObjects {
   uint64_t frame = 0;
   uint64_t guides_frame = UINT64_MAX;  // the frame the guides were written in
   std::array<UINT, 2> render_size = {};  // the G-buffer's depth's, last seen
-  // The meshes the game drew with their motion (SceneDraw), by RigidMesh, and the frame it last did.
-  std::unordered_map<uint64_t, uint64_t> moved_meshes;
+  uint64_t traced_frame = UINT64_MAX;  // the helper's last trace (TracedRecently)
   // The vertex shaders that move their vertices by time (WavingVertexShader), by hash.
   std::unordered_set<uint32_t> waving_shaders;
   // The materials' alpha test by vertex shader hash: the pixel shaders test the mask against TEXCOORD0.w, which the vertex shaders copy
@@ -213,17 +212,6 @@ inline bool MaterialCoverage(ID3D11DeviceContext* native, twattila::rt_scene::Sc
   return true;
 }
 
-// The mesh a draw takes its vertices from: its place in the game's vertex buffer (all its parts share it: they move as one).
-inline uint64_t RigidMesh(ID3D11DeviceContext* native) {
-  ComPtr<ID3D11Buffer> vertices;
-  UINT stride = 0;
-  UINT offset = 0;
-  native->IAGetVertexBuffers(0, 1, vertices.GetAddressOf(), &stride, &offset);
-  uint64_t mesh = 14695981039346656037ull;
-  for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(vertices.Get())}, uint64_t{offset}}) mesh = (mesh ^ value) * 1099511628211ull;
-  return mesh;
-}
-
 // The draw's camera: VS PER_FRAME (b2) as last uploaded.
 inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camera* camera) {
   ComPtr<ID3D11DeviceContext1> native1;
@@ -252,14 +240,12 @@ inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camer
 
 // An opaque G-buffer draw (three RGBA16F targets and the depth, depth written, unblended): the bridge prepared for the
 // depth's size (upscaling.hpp; the render size), its pixel shader's alpha test (MaterialCoverage: leaves against their diffuse alpha).
-// Captured every frame: skinned ones (the characters: SceneShader::dynamic), waving ones, and meshes that move. Those the
-// game draws with a fourth target, their own motion (R8G8, or the 16 bits addon.cpp gives it), and without it again once they
-// stand: such a mesh stays captured every frame until RELEASE_FRAMES after it last moved, then once more as a still one where
-// it stands now [OURS: that time, rt_core's own for a mesh not seen; the game tells of the motion alone]. The game's draws of
-// other objects with the same mesh count as moving with it. With Shadow Casters Out of View also a sun caster's (depth only into one of the sun's maps the game
-// draws every frame, shadow_skip::SunMap: the cascades and the characters' own, not the far map it keeps): rt_core's cascade
-// capture, every frame, its shadow vertex shader with the main view's matrix in PER_FRAME (Host::cascade_view_slot / _row) and
-// a triangle in the view collapsed (the G-buffer's draw has it): Warhammer III's rt_outside_view for the solid casters (ps
+// Captured every frame: skinned ones (the characters: SceneShader::dynamic) and waving ones. Every other is a thing of rt_core's list
+// (HOST.object_engine), whether it stands or moves (the game draws a moving one with a fourth target, its motion: R8G8, or the 16
+// bits addon.cpp gives it). With Shadow Casters Out of View also a sun caster's (depth only into one of the sun's maps the game
+// draws every frame, shadow_skip::SunMap: the cascades and the characters' own, not the far map it keeps): its shadow vertex shader
+// with the main view's matrix in PER_FRAME (Host::cascade_view_slot / _row); a still one's mesh whole and once, a skinned or waving
+// one's every frame, a triangle in the view collapsed (the G-buffer's draw has it): Warhammer III's rt_outside_view for the solid casters (ps
 // 0x78B445B5), rt_outside_view_uv for the alpha-tested ones (ps 0x9112241F: the diffuse map's alpha at TEXCOORD0). With Torch
 // and Lamp Shadows the casters of the chosen lamps' squares in the lamps' atlas too, the same way (torch_shadows::TakeCaster).
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
@@ -298,21 +284,26 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     if (!sun_map && !torch_shadows::IsAtlas(reinterpret_cast<uintptr_t>(map.Get()))) return false;
     shader->cascade_keep = __rt_outside_view;
     shader->cascade_keep_uv = __rys_outside_view_uv;
-    shader->dynamic = true;
-    shader->every_draw = true;  // as below; once a map, with Torch and Lamp Shadows on once a frame (torch_shadows::TakeOnce)
+    // What no matrix tells apart: a run of instances (its rows are in a stream that the game writes again into the same place:
+    // torch_shadows::TakeOnce), a caster whose matrix can't be read. Rather one twice than one of two missing.
+    shader->every_draw = true;
+    shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);  // not under state.mutex: it takes runtime.mutex
+    {
+      const std::shared_lock lock(state.mutex);
+      shader->dynamic = shader->dynamic || state.waving_shaders.contains(shader->hash);
+    }
     const bool covered = MaterialCoverage(native, shader);
-    const bool skinned = twattila::rt_scene::SkinnedVertexShader(shader->hash);
-    bool camera_known = false;
+    bool ready = false;  // rt_core takes it now: this frame's main view is known, and a still mesh finds room for new ones
     {
       auto& runtime = twattila::rt_scene::internal::runtime;
       const std::shared_lock lock(runtime.mutex);
-      camera_known = runtime.main_view_frame == runtime.frame;
+      ready = runtime.main_view_frame == runtime.frame && (shader->dynamic || !runtime.mesh_budget.Full());
     }
-    // Before this frame's main view rt_core takes no caster: none is marked as taken there.
-    if (sun_map) return covered && (!camera_known || torch_shadows::TakeSunCaster(native, skinned));
-    return torch_shadows::TakeCaster(native, map.Get(), shader->hash, skinned, covered && camera_known);
+    if (sun_map) return covered && (!ready || torch_shadows::TakeSunCaster(native, shader->dynamic));
+    return torch_shadows::TakeCaster(native, map.Get(), shader->hash, shader->dynamic, covered && ready);
   }
   if (!gbuffer) return false;
+  shader->every_draw = true;  // as above
   ComPtr<ID3D11DepthStencilState> depth_state;
   UINT stencil_reference = 0;
   native->OMGetDepthStencilState(depth_state.GetAddressOf(), &stencil_reference);
@@ -343,30 +334,13 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
       || !MaterialCoverage(native, shader)) {
     return false;
   }
-  // rt_core takes the casters' view from this frame's captures; with nothing but known still things in the picture there is none,
-  // and every caster out of the view would be left out: from the frame's first G-buffer draw.
-  if (casters_out_of_view.load(std::memory_order_relaxed)) {
-    auto& runtime = twattila::rt_scene::internal::runtime;
-    const std::unique_lock lock(runtime.mutex);
-    if (twattila::rt_scene::Camera camera; runtime.main_view_frame != runtime.frame && CaptureCamera(native, &camera)) {
-      runtime.main_view_projection = camera.view_projection;
-      runtime.main_view_frame = runtime.frame;
-    }
-  }
-  // The game writes every object's matrix into one buffer, again for each draw: nothing in the capture's key tells the
-  // copies of a mesh apart.
-  shader->every_draw = true;
   shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);
   if (shader->dynamic) {
     torch_shadows::CountCorners();
     return true;
   }
-  shader->mesh = RigidMesh(native);
-  const std::unique_lock lock(state.mutex);
-  if (moves) {
-    state.moved_meshes[shader->mesh] = state.frame;
-  }
-  if (moves || state.moved_meshes.contains(shader->mesh) || state.waving_shaders.contains(shader->hash)) {
+  const std::shared_lock lock(state.mutex);
+  if (state.waving_shaders.contains(shader->hash)) {
     shader->dynamic_row = &ALWAYS;
     torch_shadows::CountCorners();
   }
@@ -399,10 +373,15 @@ inline const twattila::rt_scene::Host HOST = {
       }
       return std::string_view(reinterpret_cast<const char*>(code.data()), code.size()).find("BLENDINDICES") != std::string_view::npos;
     },
+    // Each still thing's mesh once, a place a thing (graphics.hpp game_switches: the game then draws all that is in view).
+    .object_engine = &twattila::object_places::CRYENGINE,
+    .boxes_shader = __rt_object_boxes,
+    .keep_placed = true,
     .cascade_view_slot = 2,
     .cascade_view_row = 0,
     .cascade_target = internal::SquareMap,
     .depth_at_render_size = true,
+    .clip_relative = true,
 };
 
 // Before the tiled lighting's dispatch (its bindings set): the pixels' world positions and the sun to the helper, the
@@ -421,6 +400,7 @@ inline bool Trace(ID3D11DeviceContext* context) {
     const std::shared_lock lock(state.mutex);
     if (!state.camera_found) return false;
     camera = state.camera;
+    camera.relative_inverse = twattila::rt_scene::RelativeInverse(camera);
     size = state.render_size;
     if (state.settings.reflections || state.settings.path_tracing) kept_color = state.kept_color;
     path_ambient = state.settings.path_ambient;
@@ -538,7 +518,10 @@ inline bool Trace(ID3D11DeviceContext* context) {
     const std::unique_lock lock(state.mutex);
     state.guides_frame = state.frame;
   }
-  return twattila::rt_scene::Trace(context, nullptr, camera);
+  if (!twattila::rt_scene::Trace(context, nullptr, camera)) return false;
+  const std::unique_lock traced_lock(state.mutex);
+  state.traced_frame = state.frame;
+  return true;
 }
 
 // At the tiled lighting's dispatch, after Trace: Path-Traced Ambient's black probes (t34) while the paths bring the sky
@@ -739,6 +722,14 @@ inline void KeepColor(ID3D11DeviceContext* context) {
   context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
 }
 
+// The helper traced within the last half second. The settings alone don't say so: without the sun's shadows or the ambient occlusion
+// nothing is traced, nor while the helper is gone.
+inline bool TracedRecently() {
+  constexpr uint64_t RECENT_FRAMES = 30;
+  const std::shared_lock lock(internal::state.mutex);
+  return internal::state.traced_frame != UINT64_MAX && internal::state.traced_frame + RECENT_FRAMES >= internal::state.frame;
+}
+
 // Every present: the settings and a new frame.
 inline void Update(const twattila::rt_scene::Settings& settings) {
   {
@@ -748,9 +739,6 @@ inline void Update(const twattila::rt_scene::Settings& settings) {
     const std::unique_lock lock(state.mutex);
     state.settings = settings;
     ++state.frame;
-    std::erase_if(state.moved_meshes, [&](const auto& entry) {
-      return entry.second + twattila::rt_scene::internal::RELEASE_FRAMES < state.frame;
-    });
     // The textures of what is off (made again when it is on).
     if (state.kept_color && !(settings.reflections || settings.path_tracing)) {
       drop(std::addressof(state.kept_color), std::addressof(state.kept_color_uav));

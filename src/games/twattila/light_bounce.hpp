@@ -116,7 +116,7 @@ struct SunDraw {
   // The game's shadows-off build (no shadow term of its own): screen_space_shadows::Patch puts (1 - t49) on its sun colour.
   bool shadowless = false;
   // With `shadowless`: its first sun colour reads that take (1 - t49) twice, the skinlm builds' translucency lobe (2), as
-  // their shadowed twins shadow it (screen_space_shadows::Patch's `lobe_reads`).
+  // their shadowed twins shadow it (screen_space_shadows::Patch's `lobe_reads`). Rome II's and Thrones'.
   uint32_t shadowless_lobe_reads = 0;
   // With `shadowless`: a rule for each read of its sun colour in code order (screen_space_shadows::Patch's `reads`), where a
   // shader reads it for the environment light's share in the shadow too, which keeps the whole sun (Warhammer III). Empty: every
@@ -125,6 +125,10 @@ struct SunDraw {
   // With `shadowless`: (1 - t49) goes into its clouds' shadow instead of its sun colour, where its shadowed twins put theirs (Warhammer
   // III's 76A707E5; screen_space_shadows::Patch's `on_clouds`).
   bool shadowless_clouds = false;
+  // A build with a shadow of its own: (1 - t49) goes once on the whole of the sun's light, as NVIDIA's one visibility does (RTXPT
+  // PathTracerNEE.hlsli, Remix integrator_direct.slangh), and its own shadow stays as the game has it (screen_space_shadows::Patch's
+  // `end_site` with `shadowless`). Attila's skins, whose own shadow lies on the translucency lobe twice.
+  bool whole_light = false;
   // For its light_bounce.hlsli's BounceDiffuseAlbedo, where a game's sun shaders differ (Attila's: 0 standard, 1 skin).
   float diffuse_rule = 0.f;
   // Warhammer III: its t_world_spherical_harmonics, for the sky rt_sun builds (UINT_MAX: rt_sun reads no texture).

@@ -27,10 +27,10 @@
 
 namespace twattila::dlaa_helper {
 
-// A pixel traces one path a frame: F Medium's value (UserInterface.cpp:397), and what the host sends wherever ReSTIR runs.
+// A pixel traces one path a frame (PT_INITIAL_SAMPLES): the library's default (spec:rtxdi-lib@b67f61c:Source/ReSTIRPT.cpp:32) and all
+// three presets' value (UserInterface.cpp:379, :397, :415), and what the host sends wherever ReSTIR runs.
 // The reservoir stores its random index in 8 bits (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:276), so more
 // paths would wrap it and break the replay.
-inline constexpr uint32_t PT_INITIAL_SAMPLES = 1;
 static_assert(PT_INITIAL_SAMPLES == 1);
 
 // The neighbour offsets' buffer (R8G8_SNORM; filled by rtxdi::FillNeighborOffsetBuffer), ReSTIR PT's own beside ReSTIR DI's.
@@ -59,7 +59,8 @@ enum class PtQuality : uint32_t { MEDIUM = 0, FAST = 1, ULTRA = 2 };
 // The forms of path reuse that tests play against each other (RENODX_TW_TEST_PT_REUSE; R-2549, R-2560, R-2562): RTXDI's own
 // neighbours by their number, no reuse as NVIDIA's RTXPT under Ray Reconstruction, and the 2026 paper's neighbours in pairs
 // (rt_pt_pair.hlsli) with Falcor's released pictures (pair3) or the reach the paper's text asks for (pair3r); c: the pixel shows
-// the light of all the paths it weighed. "": the shipped passes as they are.
+// the light of all the paths it weighed. "": the shipped passes as they are. No pairs with the shine (PT_LOBES): their passes never
+// write a moved path's hit distance, and `colour` puts the shine into the matte light as well.
 struct PtReuse {
   std::string_view word;
   uint32_t neighbours = 0;  // RTXDI's spatial samples (0: the preset's)
@@ -102,11 +103,15 @@ struct PtFrame {
   float reach = RTXDI_MAX_FLOAT32;  // PtConstants::reach
   bool history = false;             // PT_HISTORY
   bool game_motion = false;         // PT_GAME_MOTION
-  bool sky_first = false;           // PT_SKY_FIRST; set before SetPtQuality, whose Fast preset asks it
+  bool sky_first = false;           // PT_SKY_FIRST
+  bool lobes = false;               // PT_LOBES
+  bool shine_whole = false;         // PT_SHINE_WHOLE
+  uint32_t mirror_bounces = 4;      // PtConstants::extra_mirror_bounces
   uint32_t smoothed_set = 0;        // this frame's of the two smoothed duplication maps
   std::array<float, 4> eye = {};    // PtConstants' three
   std::array<float, 4> previous_eye = {};
   std::array<float, 4> second_previous_eye = {};
+  uint32_t bodies = 0;  // the temporal pass's -D PT_BODY_POINTS
   // Tests: the arm, its chance of the initial sample, and the path tracer's two cuts.
   PtArm arm = PtArm::SHIPPED;
   float decorrelation_factor = 0.4f;
@@ -119,6 +124,10 @@ struct PtFrame {
 #endif
 };
 
+// The path lengths' room in a reservoir (rt_pt_reservoir.hlsli Data2.w, -D PT_BODY_POINTS=3): 4 bits. SetPtQuality's most bounces, 8, and
+// MakePtConstants' maxRcVertexLength, and a mirror's one bounce more (RAB_PathTrace).
+static_assert(8 + 3 + 1 + 1 < 16);
+
 // The preset's values for the player's Bounces (1 to 3: NVIDIA's own depth, and one or two more).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:366-383 (Fast), :384-401 (Medium), :402-426 (Ultra); its
 // maxBounceDepth 3, 3 and 4 are Bounces 1 here.
@@ -126,32 +135,32 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   frame->bounces = std::clamp(bounces, 1u, 8u) - 1u;
   frame->lean = false;
   frame->matched = false;
-  frame->minimum_throughput = 0.05f;
   frame->roulette_continue = 0.8f;
   frame->disocclusion_samples = 4;
+  frame->mirror_bounces = 4;
   if (quality == PtQuality::FAST) {
     frame->lean = true;
-    frame->minimum_throughput = 0.1f;
     frame->disocclusion_samples = 2;
+    frame->mirror_bounces = 1;
   } else if (quality == PtQuality::ULTRA) {
     ++frame->bounces;
     frame->matched = true;
-    frame->minimum_throughput = 0.02f;
     frame->roulette_continue = 1.f;
     frame->disocclusion_samples = 8;
+    frame->mirror_bounces = 16;
   }
   // The presets' numbers are for paths whose surfaces take the sky as a light sample: there the cut only ends what comes after it.
-  // With the first ray's sky here the second surface's sky comes with the second ray, and the first surface's colour is in the
-  // throughput, as in NVIDIA's: at 0.05 the sky on the ground beside a wall is lost wherever the two colours' product is under
-  // 0.029, most of Attila's walls. So RTXDI's own default, 0.01, which NVIDIA's path tracer whose rays bring the sky has too.
-  // (RTXPT has no such cut, only the weighted roulette.)
+  // Here the second surface's sky comes with the second ray, whoever brings the first surface's (its first ray, or the game's own
+  // ambient in the hybrid), and the first surface's colour is in the throughput, as in NVIDIA's: at 0.05 the sky on the ground beside
+  // a wall is lost wherever the two colours' product is under 0.029, most of Attila's walls. So RTXDI's own default, 0.01, which
+  // NVIDIA's path tracer whose rays bring the sky has too, in every preset, until the sky is a light sample at the hits.
+  // [OURS OP-324: her library's default in place of her presets' numbers, while no surface picks the sky; measured, dark walls by day
+  // -1.6 % instead of -7.6 % at 0.05; ends with R-2580's picked sky.] (RTXPT has no such cut, only the weighted roulette.)
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:99 (the default), :104 (the sky's
   // light sample), Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:101-109, :469-472; NVIDIA-RTX
   // RTXCR@9db7dd3:samples/pathtracer/shaders/PathtracingPass.rgs.hlsl:397-401, src/Ui/PathtracerUi.h:106; RTXPT@303b408:
   // Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-210.
-  if (frame->sky_first) {
-    frame->minimum_throughput = 0.01f;
-  }
+  frame->minimum_throughput = 0.01f;
 }
 
 inline PtConstants MakePtConstants(const PtFrame& frame) {
@@ -188,10 +197,10 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
     }
     spatial.enableSpatialHeuristicMode = (frame.matched ? 1 : 0);
   }
-  // With the first surface's sky in the reservoirs its shade is asked every frame, as in each NVIDIA form that shows it: Falcor's
-  // shift, its temporal pass's too (spec:falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), or the last ray
+  // With the first surface's sky in the reservoirs, the shine's alone too, its shade is asked every frame, as in each NVIDIA form
+  // that shows it: Falcor's shift, its temporal pass's too (spec:falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), or the last ray
   // of the direct light (spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:95).
-  temporal.enableVisibilityBeforeCombine = ((frame.balanced_raytraced || frame.sky_first) ? 1 : 0);
+  temporal.enableVisibilityBeforeCombine = ((frame.balanced_raytraced || frame.sky_first || frame.lobes) ? 1 : 0);
 
   decorrelation.decorrelationFactor = frame.decorrelation_factor;
   switch (frame.arm) {
@@ -250,6 +259,11 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
     }
   }
 #endif
+  // Falcor's option for moving scenes: a kept path's stored target is its way back's, so it holds the shadow test of its joint in every
+  // frame (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/Shift.slang:384-391), also in one that has no last scene.
+  if (frame.bodies == 3) {
+    temporal.enableVisibilityBeforeCombine = 1;
+  }
 
   // The reservoir's one age field is the duplication map's stagnancy too, so its age limit is off whenever the map runs.
   // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/App/SceneRenderer.cpp:992-997.
@@ -285,7 +299,8 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .roulette_continue = frame.roulette_continue,
       .reach = frame.reach,
       .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u)
-               | (frame.sky_first ? PT_SKY_FIRST : 0u),
+               | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u),
+      .extra_mirror_bounces = frame.mirror_bounces,
   };
 }
 

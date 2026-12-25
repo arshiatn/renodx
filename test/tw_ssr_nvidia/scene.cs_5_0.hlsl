@@ -88,9 +88,12 @@ void main(uint2 pixel : SV_DispatchThreadID)
   float3 normal = float3(read, 1.f - abs(read.x) - abs(read.y));
   normal.xy -= SignOf(normal.xy) * max(-normal.z, 0.f);
   normal = normalize(normal);
-  t_rw_normal[pixel] = float4(normal * 0.5f + 0.5f, 1.f - g_roughness);
+  // The game's gloss maps hold 1 - roughness and are read through an sRGB view: the G-buffer has the decoded value. Hers takes
+  // the stored one, worked back from it (the roughnesses here are under 1 - 0.04045).
+  const float gloss = pow((1.f - g_roughness + 0.055f) / 1.055f, 2.4f);
+  t_rw_normal[pixel] = float4(normal * 0.5f + 0.5f, gloss);
   t_rw_depth[pixel] = 1.f - 1.f / nearest.t;
   t_rw_octahedral[pixel] = packed.x | (packed.y << 16);
-  t_rw_roughness[pixel] = float2(g_water ? 0.0300061f : (1.f - (1.f - g_roughness)), 0.f);
+  t_rw_roughness[pixel] = float2(g_water ? 0.0300061f : (1.f - (1.055f * pow(gloss, 1.f / 2.4f) - 0.055f)), 0.f);
   t_rw_stencil[pixel] = uint2(0u, 1u);
 }

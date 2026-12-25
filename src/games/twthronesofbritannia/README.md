@@ -2,6 +2,14 @@
 
 ## Next release: notes draft
 
+- Changed: **DLSS**, **Ray Reconstruction**, **FSR** and **XeSS** work on the picture before the game's bloom, automatic exposure
+  and tone mapping, where NVIDIA wants them. **DLSS Input** (new, Graphics) gives DLSS its old place back: After, Square Root.
+  (Not run in game.)
+- Fixed: in Rendering Mode **SDR**, **FSR**, **XeSS** and **DLSS** at preset K turned the very darkest tones black and fine dark
+  detail too bright; **SMAA T2x** missed edges in the dark. (Not run in game.)
+- Fixed: below 100 % render scale the game's Sun Rays were cut out at the wrong places. (Not run in game.)
+- Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
+  game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,

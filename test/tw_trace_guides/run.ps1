@@ -29,7 +29,7 @@ foreach ($path in @((Join-Path $Base 'src\games\twattila\anti_aliasing.hpp'), (J
 # writes the guides at the trace) and this frame's guides.
 $core = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\rt_core.hpp'))
 $flagLines = @([regex]::Matches($core, '(?m)^.*RT_SCENE_AO_GUIDES.*$') | ForEach-Object { $_.Value })
-$flagForm = '((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
+$flagForm = '((runtime.settings.ambient_half || nrd) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
 if ($flagLines.Count -ne 1 -or -not $flagLines[0].Contains($flagForm)) { throw "R1 static bar: rt_core.hpp's RT_SCENE_AO_GUIDES lines $($flagLines.Count) (want 1: $flagForm)" }
 'R1 static bar: ok'
 
@@ -96,12 +96,13 @@ $mutantList = @(
      New = 'const bool same_view = runtime.gbuffer_frame == runtime.frame && depth_texture == kept;' },
   @{ Name = 'M9'; File = 'anti_aliasing.hpp'; Kills = 'T3c'; Old = '  if (same_view && kept_this_frame) {'; New = '  if (same_view) {' },
   # The stencil read while the game has it as its target; the sun light draws' stencil at the reflection pass, before its water.
-  @{ Name = 'M10'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = "  const OutputsOff outputs_off(native);`n  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;"
-     New = '  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;' },
+  @{ Name = 'M10'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = "  const OutputsOff outputs_off(native);`n  std::array<ID3D11ShaderResourceView*, MODEL_VIEWS> game_model_views = {};"
+     New = '  std::array<ID3D11ShaderResourceView*, MODEL_VIEWS> game_model_views = {};' },
   @{ Name = 'M11'; File = 'anti_aliasing.hpp'; Kills = 'L3'
-     Old = 'ID3D11ShaderResourceView* const stencil = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());'
+     Old = '      material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get()),'
      New = @'
-static ComPtr<ID3D11Texture2D> first;
+[&]() -> ID3D11ShaderResourceView* {
+  static ComPtr<ID3D11Texture2D> first;
   static ComPtr<ID3D11ShaderResourceView> first_view;
   if (ID3D11ShaderResourceView* const now = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
       runtime.objects.sun_guides_frame != runtime.frame) {
@@ -113,7 +114,8 @@ static ComPtr<ID3D11Texture2D> first;
     native->CopyResource(first.Get(), material_id::state.depth.Get());
     runtime.objects.device->CreateShaderResourceView(first.Get(), &view_desc, first_view.ReleaseAndGetAddressOf());
   }
-  ID3D11ShaderResourceView* const stencil = first_view.Get();
+  return first_view.Get();
+}(),
 '@ },
   # The lighting models at the sun draw with anti_aliasing's own device, which the first 3D frame has not got yet.
   @{ Name = 'M12'; File = 'anti_aliasing.hpp'; Kills = 'N1'; Old = 'material_id::Write(native, device.Get(), '
@@ -121,7 +123,12 @@ static ComPtr<ID3D11Texture2D> first;
   # The mark left bound after its draw: the next solid is a plant.
   @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' },
   # A mark in the four bits the game's reflections ask for 1.
-  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' }
+  @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' },
+  # The guides without the skin bit: the sun's rays then skip skin turned away. Shader: the build that is made anew of the changed text.
+  @{ Name = 'M15'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1 S1'; Shader = 'aa_rr_guides_models'; Old = ' + (sun_lit_skin ? GUIDE_SKIN : 0.f)'; New = '' },
+  # All skin marked, that without light too; and the guides without the sun.
+  @{ Name = 'M16'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = 'g_camera_position, 1.f) > 0.f;'; New = 'g_camera_position, 1.f) >= 0.f;' },
+  @{ Name = 'M17'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
@@ -164,6 +171,24 @@ if ($Mutants) {
     if (-not $text.Contains($old) -and $text.Contains($old.Replace("`n", "`r`n"))) { $old, $new = $old.Replace("`n", "`r`n"), $new.Replace("`n", "`r`n") }
     if (([regex]::Matches($text, [regex]::Escape($old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     [IO.File]::WriteAllText($file, $text.Replace($old, $new))
+    # The add-on's embedded shaders with the changed one before them: its own header then sees its guard set.
+    $embed = Join-Path $mirror 'embed'
+    if (Test-Path -LiteralPath $embed) { Remove-Item -LiteralPath $embed -Recurse -Force -Confirm:$false }
+    if ($mutant.Shader) {
+      $shader = $mutant.Shader
+      New-Item -ItemType Directory -Force -Path $embed | Out-Null
+      & (Join-Path $repairRoot 'bin\fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fo "$embed\$shader.cso" (Join-Path $mirror "src\games\twattila\$shader.cs_5_0.hlsl") | Out-Host
+      if ($LASTEXITCODE -ne 0) { $failed += "$($mutant.Name): its shader did not compile"; continue }
+      [IO.File]::WriteAllText((Join-Path $embed 'shaders.h'), @"
+#pragma once
+#include <cstdint>
+#include <span>
+#define __${shader}_EMBED_FILE
+inline constexpr std::uint8_t __${shader}_base[] = { $([IO.File]::ReadAllBytes("$embed\$shader.cso") -join ',') };
+inline constexpr std::span<const std::uint8_t> __${shader}{__${shader}_base};
+#include "$($Include.Replace('\', '/'))/embed/shaders.h"
+"@)
+    }
     $exe = Join-Path $OutDir "trace_guides_$($mutant.Name).exe"
     if ((Build-Test $mirror $exe $true) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
     $run = Invoke-Test $exe @()
@@ -178,3 +203,4 @@ if ($failed.Count) {
   throw 'TRACE GUIDES: failed'
 }
 'TRACE GUIDES: ALL PASSED (this tree, the control, the base; T5 equal, C5 discriminates)'
+exit 0  # the last planted fault ended its program with an error, as it must

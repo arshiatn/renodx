@@ -94,6 +94,11 @@ struct PassTiming {
 
 // The scene draws' samplers that take the texture bias (OnDraw): all but s13 to s15, the add-on's own texels.
 constexpr DWORD BIASED_SAMPLERS = 13;
+// A skinned shader's camera rows' first constant (replay_shaders.h: all 48 with bones and a camera), above its bones.
+constexpr uint32_t SKINNED_CAMERA = 192;
+// What State::sampler_0 holds, in this order.
+constexpr std::array<D3DSAMPLERSTATETYPE, 6> SAMPLER_0_STATES = {D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER, D3DSAMP_MIPFILTER,
+                                                                 D3DSAMP_MAXANISOTROPY, D3DSAMP_MAXMIPLEVEL, D3DSAMP_ADDRESSV};
 
 struct State {
   bool enabled = false;  // the Anti-Aliasing row (restart)
@@ -113,12 +118,18 @@ struct State {
   // off: that pass is its own): the red line in the Anti-Aliasing section.
   uint32_t frames_without_bloom = 0;
   uint32_t frames_without_result = 0;  // the bloom came, the upscaler gave nothing
+  // Final posts in a row without the camera pass before them (the game's lowest shader quality draws no ground pre-pass).
+  uint32_t frames_without_camera = 0;
   int jittered_group = -1;    // the first of the four vertex constants that hold the jittered camera now (OnDraw; -1: the game's)
   // The game's own bias of each sampler as it last set it (SamplerBias), those it was seen setting (the device is asked for
   // the others; a pure device, D3DCREATE_PUREDEVICE as the game's, needn't answer: 0, D3D9's default), whether they are
   // biased now and by how much. `sampler_hook`: SetSamplerState comes through SamplerBias (addon.cpp); without it no bias.
   std::array<DWORD, BIASED_SAMPLERS> game_sampler_bias = {};
   uint32_t game_samplers_set = 0;  // a bit each
+  // Sampler 0's other states as the game last set them (NoteSampler0; its device is a pure one, which answers no question about
+  // them), and whether it was seen setting each: the sprites' second texture is read as their first (ray_tracing.hpp).
+  std::array<DWORD, SAMPLER_0_STATES.size()> sampler_0 = {D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTEXF_LINEAR, 1, 0, D3DTADDRESS_WRAP};
+  uint32_t sampler_0_set = 0;  // a bit each
   float texture_bias = 0.f;
   bool texture_bias_logged = false;
   bool samplers_biased = false;
@@ -142,9 +153,17 @@ struct State {
   std::array<float, 2> jitter = {};  // render pixels, x right, y down
   uint32_t jittered_frame = UINT32_MAX;  // the last frame whose scene draws took `jitter` (OnDraw)
   std::array<float, 1024> vertex_constants = {};  // the game's VS c0-c255 as it set them
-  std::array<float, 48> pixel_registers = {};  // the game's PS c0-c11 as last set
+  std::array<float, 64> pixel_registers = {};  // the game's PS c0-c15 as last set
   std::array<float, 36> camera = {};  // 0x88292FC6's c0-c8: previous view-projection, inverse view-projection, RenderDt
   bool camera_valid = false;
+  // The view-projection rows the scene was drawn with, without the jitter: this frame's first scene draw's (OnDraw) and the
+  // frame's before it (UINT32_MAX: none), and the last frame's as the game's camera pass gave it (NoteCameraPass).
+  std::array<float, 16> scene_rows = {};
+  uint32_t scene_rows_frame = UINT32_MAX;
+  std::array<float, 16> last_scene_rows = {};
+  uint32_t last_scene_rows_frame = UINT32_MAX;
+  std::array<float, 16> game_previous_rows = {};
+  uint32_t bone_registers = 0;  // the end of the game's last vertex constant write that starts below c192: a skinned draw's bones
   float hdr_param = 1.f;  // the final post's c11.x (PrincipalMap_HDRParam), last frame's
   uint64_t render_target = 0;
   uint64_t depth_stencil = 0;
@@ -280,6 +299,9 @@ struct KeptState {
   std::array<ComPtr<IDirect3DSurface9>, 4> targets;
   ComPtr<IDirect3DSurface9> depth;
   D3DVIEWPORT9 viewport = {};
+  // The game's record of sampler 0: the pass's own SetSamplerState comes through NoteSampler0 too, the state block's doesn't.
+  decltype(State::sampler_0) sampler_0 = {};
+  uint32_t sampler_0_set = 0;
 };
 
 // A full-screen pass (W2) over all of `targets`, the first's size (`target_desc`): no depth, no blend. False: nothing changed.
@@ -294,6 +316,8 @@ inline bool BeginPass(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const
   }
   host->GetDepthStencilSurface(kept->depth.GetAddressOf());
   host->GetViewport(&kept->viewport);
+  kept->sampler_0 = state.sampler_0;
+  kept->sampler_0_set = state.sampler_0_set;
 
   for (DWORD i = 0; i < kept->targets.size(); ++i) {
     host->SetRenderTarget(i, (i < targets.size()) ? targets[i] : nullptr);
@@ -313,6 +337,8 @@ inline bool BeginPass(IDirect3DDevice9* host, std::span<IDirect3DSurface9* const
 
 inline void EndPass(IDirect3DDevice9* host, const KeptState& kept) {
   kept.block->Apply();
+  state.sampler_0 = kept.sampler_0;
+  state.sampler_0_set = kept.sampler_0_set;
   for (DWORD i = 0; i < kept.targets.size(); ++i) {
     host->SetRenderTarget(i, kept.targets[i].Get());
   }
@@ -389,14 +415,11 @@ inline std::array<float, 4> ProjectionTerms(std::span<const double, 16> view_pro
           static_cast<float>(view_projection[11] - (depth_scale * view_projection[15]))};
 }
 
-// This frame's camera from the camera pass's inverse view-projection (c4-c7, rows acting on column vectors): the
-// view-projection (its inverse in doubles, Gauss-Jordan) and the eye, where it sends w to 0 (the inverse's third column).
-// False: singular.
-inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<double, 3>* eye) {
-  const float* inverse = state.camera.data() + 16;
+// A matrix's inverse in doubles (rows, Gauss-Jordan). False: singular.
+inline bool Invert(std::span<const float, 16> matrix, std::array<double, 16>* inverse) {
   std::array<std::array<double, 8>, 4> rows = {};
   for (int row = 0; row < 4; ++row) {
-    for (int column = 0; column < 4; ++column) rows[row][column] = inverse[(row * 4) + column];
+    for (int column = 0; column < 4; ++column) rows[row][column] = matrix[(row * 4) + column];
     rows[row][4 + row] = 1.0;
   }
   for (int column = 0; column < 4; ++column) {
@@ -415,26 +438,81 @@ inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<do
     }
   }
   for (int row = 0; row < 4; ++row) {
-    for (int column = 0; column < 4; ++column) (*view_projection)[(row * 4) + column] = rows[row][4 + column];
+    for (int column = 0; column < 4; ++column) (*inverse)[(row * 4) + column] = rows[row][4 + column];
   }
+  return true;
+}
+
+// This frame's camera from the camera pass's inverse view-projection (c4-c7, rows acting on column vectors): the
+// view-projection (its inverse) and the eye, where it sends w to 0 (the inverse's third column). False: singular.
+inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<double, 3>* eye) {
+  const auto inverse = std::span<const float>(state.camera).subspan<16, 16>();
+  if (!Invert(inverse, view_projection)) return false;
   const double eye_w = inverse[14];
   if (std::abs(eye_w) < 1e-30) return false;
   *eye = {inverse[2] / eye_w, inverse[6] / eye_w, inverse[10] / eye_w};
   return true;
 }
 
-// This frame's clip to last frame's from the camera pass's registers (rows acting on column vectors): its previous
-// view-projection (c0-c3) x its inverse view-projection (c4-c7), composed in doubles, so no float position passes
-// through the world (near 2e6 units: a float round trip there moved the prepare pass's motion up to 0.16 px at 3840
-// wide, tw_ruse_bridge 4). UE4's ClipToPrevClip (SceneView.cpp, FSceneView::SetupCommonViewUniformBufferParameters:
-// InvViewProj x PrevViewProj, row vectors, both without the jitter as these registers are).
+// Whether two cameras are one: the near and the far plane's corners through the inverse of one and the rows of the other come
+// back within 0.01 in NDC, about 100 times what the game's float inverse is off in the recorded frames (0.00011). Half the near
+// plane is 0.5.
+inline bool SameCamera(std::span<const float, 16> rows, const std::array<double, 16>& inverse) {
+  std::array<double, 16> product = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t column = 0; column < 4; ++column) {
+      for (size_t k = 0; k < 4; ++k) product[(row * 4) + column] += static_cast<double>(rows[(row * 4) + k]) * inverse[(k * 4) + column];
+    }
+  }
+  for (uint32_t corner = 0; corner < 8; ++corner) {
+    const std::array<double, 4> point = {((corner & 1) != 0 ? 1.0 : -1.0), ((corner & 2) != 0 ? 1.0 : -1.0), ((corner & 4) != 0 ? 1.0 : 0.0), 1.0};
+    std::array<double, 4> back = {};
+    for (size_t row = 0; row < 4; ++row) {
+      for (size_t k = 0; k < 4; ++k) back[row] += product[(row * 4) + k] * point[k];
+    }
+    for (size_t axis = 0; axis < 3; ++axis) {
+      if (!(std::abs((back[axis] / back[3]) - point[axis]) <= 0.01)) return false;  // not a number: false too
+    }
+  }
+  return true;
+}
+
+// The camera pass's constants (0x88292FC6's c0-c8) as it draws, last frame's view-projection (c0-c3) replaced by the rows
+// last frame was drawn with: with a camera that stands the game's own is 10 float steps off them (0.005 pixel at 80 m), and
+// the motion is to where the last picture has each pixel [NV: Donut TemporalAntiAliasingPass.cpp:214, :224-225 viewPrevious,
+// the view that drew]. The game's c0-c3 where no rows of the last frame are known, or its first draw had another camera.
+inline void NoteCameraPass() {
+  std::copy_n(state.pixel_registers.begin(), state.camera.size(), state.camera.begin());
+  std::copy_n(state.camera.begin(), 16, state.game_previous_rows.begin());
+  // Nothing drawn yet this frame: the kept ones are still the last frame's.
+  const bool drawn = state.scene_rows_frame == state.frame;
+  const uint32_t rows_frame = (drawn ? state.last_scene_rows_frame : state.scene_rows_frame);
+  const std::array<float, 16>& rows = (drawn ? state.last_scene_rows : state.scene_rows);
+  if (std::array<double, 16> inverse = {};
+      rows_frame != UINT32_MAX && rows_frame + 1 == state.frame && Invert(rows, &inverse) && SameCamera(state.game_previous_rows, inverse)) {
+    std::ranges::copy(rows, state.camera.begin());
+  }
+  state.camera_valid = true;
+}
+
+// This frame's clip to last frame's (rows acting on column vectors): last frame's view-projection (`camera` c0-c3) x the
+// inverse of the rows this frame's scene was drawn with [NV: Donut TemporalAntiAliasingPass.cpp:224-225 inverts the view that
+// drew], composed in doubles, so no float position passes through the world (near 2e6 units: a float round trip there moved
+// the prepare pass's motion up to 0.16 px at 3840 wide, tw_ruse_bridge 4). The camera pass's c4-c7 are the game's own float
+// inverse, 0.03 to 0.155 px off: only where nothing with a camera was drawn this frame, or its first draw had another one.
 inline std::array<float, 16> ClipToPreviousClip(const std::array<float, 36>& camera) {
+  std::array<double, 16> inverse = {};
+  std::copy_n(camera.begin() + 16, 16, inverse.begin());
+  if (std::array<double, 16> drawn = {};
+      state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, inverse) && Invert(state.scene_rows, &drawn)) {
+    inverse = drawn;
+  }
   std::array<float, 16> clip_to_previous_clip = {};
   for (size_t row = 0; row < 4; ++row) {
     for (size_t column = 0; column < 4; ++column) {
       double value = 0.0;
       for (size_t k = 0; k < 4; ++k) {
-        value += static_cast<double>(camera[(row * 4) + k]) * static_cast<double>(camera[16 + (k * 4) + column]);
+        value += static_cast<double>(camera[(row * 4) + k]) * inverse[(k * 4) + column];
       }
       clip_to_previous_clip[(row * 4) + column] = static_cast<float>(value);
     }
@@ -442,18 +520,15 @@ inline std::array<float, 16> ClipToPreviousClip(const std::array<float, 36>& cam
   return clip_to_previous_clip;
 }
 
-// The prepare pass's constants from the camera pass's registers (c0-c8): c0-c3 this frame's clip to last frame's, c8
-// RenderDt; c9 (prepare's and writeback's) the size, HDRParam and whether s2 holds the game's velocity; c10 the part of the
-// depth texture (`depth_size`: the game's pooled surface) the scene covers, from its top left.
+// The prepare pass's constants: c0-c3 this frame's clip to last frame's; c9 (prepare's and writeback's) the size and HDRParam;
+// c10 the part of the depth texture (`depth_size`: the game's pooled surface) the scene covers, from its top left.
 inline std::array<float, 44> PrepareConstants(const std::array<float, 36>& camera, uint32_t width, uint32_t height,
-                                              float hdr_param, bool game_velocity, const D3DSURFACE_DESC& depth_size) {
+                                              float hdr_param, const D3DSURFACE_DESC& depth_size) {
   std::array<float, 44> constants = {};
   std::ranges::copy(ClipToPreviousClip(camera), constants.begin());
-  std::ranges::copy(std::span(camera).subspan<32, 4>(), constants.begin() + 32);
   constants[36] = static_cast<float>(width);
   constants[37] = static_cast<float>(height);
   constants[38] = hdr_param;
-  constants[39] = (game_velocity ? 1.f : 0.f);
   constants[40] = static_cast<float>(width) / static_cast<float>(depth_size.Width);
   constants[41] = static_cast<float>(height) / static_cast<float>(depth_size.Height);
   return constants;
@@ -516,9 +591,10 @@ inline bool Ready(IDirect3DDevice9* host, std::span<const uint8_t> quad, std::sp
 }
 
 // D4, before the bloom draw: the resolved main target (the bloom's s0) through the upscaler and back; any failure leaves
-// the game's picture.
+// the game's picture. `draw_object_motion`: the moving units' own motion over the camera's, on the proxy (bridge_replay.hpp
+// DrawObjectMotion, which includes this file; null: the camera's alone).
 inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8_t> quad, std::span<const uint8_t> prepare,
-                     std::span<const uint8_t> writeback) {
+                     std::span<const uint8_t> writeback, void (*draw_object_motion)(ID3D11DeviceContext*) = nullptr) {
   state.scene_closed = true;
   if (!state.enabled || state.failed || !state.camera_valid || state.pixel_texture_0 == 0 || state.scene_depth == 0) return;
   auto* host = reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native());
@@ -554,15 +630,16 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
     state.reset = true;
     return;
   }
-  // No game velocity bound (s2): the camera's motion alone.
-  const std::array<float, 44> constants =
-      PrepareConstants(state.camera, state.width, state.height, state.hdr_param, false, depth_size);
+  const std::array<float, 44> constants = PrepareConstants(state.camera, state.width, state.height, state.hdr_param, depth_size);
   const std::array<IDirect3DSurface9*, 3> inputs = {state.color.host_surface.Get(), state.depth.host_surface.Get(),
                                                     state.motion.host_surface.Get()};
   const std::array<IDirect3DBaseTexture9*, 2> sources = {scene, depth.Get()};
   DrawQuad(host, inputs, state.prepare.Get(), sources, constants);
   HandToProxy(host, context.Get());
   state.depth_frame = state.frame;
+  if (draw_object_motion != nullptr) {
+    draw_object_motion(context.Get());
+  }
 
   auto& helper = twattila::dlaa_bridge::bridge;
   twattila::dlaa_bridge::BeforeSharedWrites(context.Get());
@@ -746,6 +823,21 @@ inline std::array<float, 2> DrawnJitter() {
   return (state.jittered_frame == state.frame) ? state.jitter : std::array<float, 2>{};
 }
 
+// The camera's rows a scene draw goes to the device with: `rows` moved by `jitter` (clip.xy += offset x clip.w). One function
+// for the game's draw (OnDraw) and a unit drawn again (DrawObjectMotion): near 2e6 units another order of the same sums moves a
+// vertex by up to 0.06 pixel, and the depths no longer match.
+inline std::array<float, 16> JitteredRows(std::span<const float, 16> rows, const std::array<float, 2>& jitter) {
+  std::array<float, 16> jittered = {};
+  std::ranges::copy(rows, jittered.begin());
+  const float offset_x = 2.f * jitter[0] / static_cast<float>(state.width);
+  const float offset_y = -2.f * jitter[1] / static_cast<float>(state.height);
+  for (size_t column = 0; column < 4; ++column) {
+    jittered[column] += offset_x * jittered[12 + column];
+    jittered[4 + column] += offset_y * jittered[12 + column];
+  }
+  return jittered;
+}
+
 // Textures sharper while the scene draws are jittered, for the upscaler to find the detail: the game's own bias (0 or
 // -0.5 by material) + log2(Render / Display) - 1 with DLSS [NV: DLSS Programming Guide 310.9.16 3.5] and FSR [REF:
 // FidelityFX SDK 2.4.0 super-resolution-upscaler.md, the same form]; XeSS asks for log2(Render / Display) alone: none at
@@ -756,6 +848,15 @@ inline DWORD SamplerBias(DWORD sampler, DWORD game_bias) {
   state.game_samplers_set |= 1u << sampler;
   if (!state.samplers_biased) return game_bias;
   return std::bit_cast<DWORD>(std::bit_cast<float>(game_bias) + state.texture_bias);
+}
+
+// Sampler 0's filters and addressing as the game sets them (State::sampler_0), from the same hook.
+inline void NoteSampler0(D3DSAMPLERSTATETYPE type, DWORD value) {
+  const auto found = std::ranges::find(SAMPLER_0_STATES, type);
+  if (found == SAMPLER_0_STATES.end()) return;
+  const size_t index = found - SAMPLER_0_STATES.begin();
+  state.sampler_0[index] = value;
+  state.sampler_0_set |= 1u << index;
 }
 
 // The jitter coming or going: every sampler's bias with it.
@@ -792,12 +893,19 @@ inline void BiasSamplers(IDirect3DDevice9* host, bool biased) {
 // position) moved by the jitter: rows 0 and 1 += offset x row 3 (clip.xy += offset x clip.w), the game's values back on
 // every draw that doesn't take it there. `clip` by vertex shader (replay_shaders.h): c0, c4, or c192 after a skinned
 // shader's bones; -1: no camera to move. None after a reset (no result yet, or the helper lost): the game's picture is
-// shown then.
-inline void OnDraw(reshade::api::command_list* cmd_list, int clip) {
+// shown then. `known`: `clip` is the table's, not the guess for a shader it doesn't hold: the frame's first such draw gives
+// the rows its motion is told from (ClipToPreviousClip).
+inline void OnDraw(reshade::api::command_list* cmd_list, int clip, bool known = true) {
   if (!state.enabled || state.failed) return;
   const bool scene_draw = IsSceneDraw();
   if (scene_draw) {
     state.scene_depth = state.depth_stencil;
+    if (known && clip >= 0 && state.scene_rows_frame != state.frame) {
+      state.last_scene_rows = state.scene_rows;
+      state.last_scene_rows_frame = state.scene_rows_frame;
+      std::copy_n(state.vertex_constants.begin() + (clip * 4), state.scene_rows.size(), state.scene_rows.begin());
+      state.scene_rows_frame = state.frame;
+    }
   }
   auto* host = reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native());
   const bool jitters = scene_draw && state.ready && !state.reset;
@@ -806,14 +914,8 @@ inline void OnDraw(reshade::api::command_list* cmd_list, int clip) {
     host->SetVertexShaderConstantF(state.jittered_group, state.vertex_constants.data() + (state.jittered_group * 4), 4);
   }
   if (group >= 0) {
-    std::array<float, 16> jittered = {};
-    std::copy_n(state.vertex_constants.begin() + (group * 4), jittered.size(), jittered.begin());
-    const float offset_x = 2.f * state.jitter[0] / static_cast<float>(state.width);
-    const float offset_y = -2.f * state.jitter[1] / static_cast<float>(state.height);
-    for (int column = 0; column < 4; ++column) {
-      jittered[column] += offset_x * jittered[12 + column];
-      jittered[4 + column] += offset_y * jittered[12 + column];
-    }
+    const std::array<float, 16> jittered =
+        JitteredRows(std::span<const float>(state.vertex_constants).subspan(static_cast<size_t>(group) * 4).first<16>(), state.jitter);
     host->SetVertexShaderConstantF(group, jittered.data(), 4);
     state.jittered_frame = state.frame;
   }
@@ -827,6 +929,9 @@ inline void OnPushConstants(uint32_t layout_param, uint32_t first, uint32_t coun
   std::span<float> registers;
   if (layout_param == 2) {
     registers = state.vertex_constants;
+    if (first < SKINNED_CAMERA * 4) {
+      state.bone_registers = std::min((first + count + 3) / 4, SKINNED_CAMERA);
+    }
   } else if (layout_param == 5) {
     registers = state.pixel_registers;
   } else {
@@ -907,8 +1012,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 // The final post's draw: its depth (unless the scene's own); with frame generation its target, the back buffer's clone
 // the swap chain mod binds in the game's back buffer's place, as the device holds it. Under the Render size reduction it
 // draws into a small target of the game's instead, which has no depth: the main pass's is still bound, and must stay a
-// scene depth (OnFinalPostDrawn gives frame generation its picture then).
-inline void OnFinalPost(reshade::api::command_list* cmd_list, bool on_back_buffer) {
+// scene depth (OnFinalPostDrawn gives frame generation its picture then). `camera_frame`: the frame of the last camera pass.
+inline void OnFinalPost(reshade::api::command_list* cmd_list, bool on_back_buffer, uint32_t camera_frame) {
+  state.frames_without_camera = (camera_frame == state.frame ? 0 : (state.frames_without_camera + 1));
   StampPass(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()), FINAL_POST);
   if (!on_back_buffer) return;
   if (state.depth_stencil != state.scene_depth) {

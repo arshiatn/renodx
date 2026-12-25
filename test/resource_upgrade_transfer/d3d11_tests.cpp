@@ -4,8 +4,9 @@
 // (tw_device.hpp), without ReShade. Each read-back is held against the same picture drawn on the same device into a
 // texture of the original format and read back without utils, each copy into an upgraded texture against what a view of
 // the application's own texture shows after the same copy: no check needs a second device. Also: in-place rules leave a
-// CPU-readable texture's format alone (W20), and the application's resolve of an upgraded multisampled texture into one
-// of its own formats leaves what its own resolve would (W21). Exit code 0 when every check holds.
+// CPU-readable texture's format alone (W20), the application's resolve of an upgraded multisampled texture into one of
+// its own formats leaves what its own resolve would (W21), and utils::state's snapshot keeps what was bound alive (S1).
+// Exit code 0 when every check holds.
 
 #include <windows.h>
 
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +30,7 @@
 #include <vector>
 
 #include "src/utils/resource_upgrade.hpp"
+#include "src/utils/state.hpp"
 #include "test/tw_device.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -165,6 +168,13 @@ struct Device : mock::Device {
 // The two copies as ReShade's D3D11 command list does them, their sources kept.
 struct CommandList : mock::CommandList {
   std::vector<uint64_t> copy_sources;
+  std::map<std::array<uint8_t, 16>, uint64_t> private_data;
+
+  void get_private_data(const uint8_t guid[16], uint64_t* data) const override {
+    const auto it = private_data.find(Device::Key(guid));
+    *data = (it == private_data.end() ? 0u : it->second);
+  }
+  void set_private_data(const uint8_t guid[16], const uint64_t data) override { private_data[Device::Key(guid)] = data; }
 
   void copy_resource(reshade::api::resource source, reshade::api::resource dest) override {
     copy_sources.push_back(source.handle);
@@ -1075,7 +1085,8 @@ void Run(Test* test) {
     test->device.created.clear();
   }
 
-  // W19: the application's copy out of a CPU-readable texture into an upgraded one. Afterwards the upgraded texture holds
+  // W19: the application's copy out of a texture of its own format, CPU-readable or a GPU one no rule upgraded (a video
+  // frame, a loaded picture), into an upgraded one. Afterwards the upgraded texture holds
   // what the application's own one shows after the same copy; around a region it keeps the colour it was cleared to.
   struct UploadCase {
     const char* name;
@@ -1165,7 +1176,12 @@ void Run(Test* test) {
     }
     context->Unmap(written.Get(), 0u);
 
-    for (const auto& [staging, way] : {std::pair(passed_through.Get(), "GPU to staging to GPU"), std::pair(written.Get(), "written by the CPU")}) {
+    const auto gpu_source = test->Texture(upload.staging_format, D3D11_BIND_SHADER_RESOURCE);
+    context->CopyResource(gpu_source.Get(), written.Get());
+    test->Track(gpu_source.Get());
+
+    for (const auto& [staging, way] : {std::pair(passed_through.Get(), "GPU to staging to GPU"), std::pair(written.Get(), "written by the CPU"),
+                                       std::pair(gpu_source.Get(), "a GPU texture without an upgrade")}) {
       for (const bool region : {false, true}) {
         const auto own = cleared(test->Texture(upload.format, TARGET), upload.view_format);
         if (region) {
@@ -1263,10 +1279,15 @@ void Run(Test* test) {
                 "W19 two mips, CopyResource: no copy, " + std::to_string(warnings.size()) + " warnings for two"
                     + (warnings.empty() ? "" : ": " + warnings[0]));
 
-    // As before: the application's GPU texture that no rule upgraded, and its own float texture as the destination.
-    const auto own_gpu = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
-    test->Track(own_gpu.Get());
-    test->Check(test->Copy(own_gpu.Get(), upload_dest.Get()) && test->commands.copy_sources.empty(), "W19 out of a GPU texture: no copy");
+    // A source with a clone of its own family: the clone holds its picture.
+    const auto cloned_source = test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+    context->ClearRenderTargetView(test->TargetView(cloned_source.Get(), DXGI_FORMAT_R8G8B8A8_UNORM).Get(), CLEARED.data());
+    test->Track(cloned_source.Get(), plain.Get());
+    cleared(upgraded, FLOAT16);
+    test->Copy(cloned_source.Get(), upload_dest.Get());
+    test->Check(test->Halves(upgraded.Get()) == shown, "W19 out of a source's 8-bit clone");
+
+    // As before: the application's own float texture as the destination.
     const auto own_float = test->Texture(FLOAT16, TARGET);
     test->Track(own_float.Get());
     test->Check(test->Copy(staging.Get(), own_float.Get()) && test->commands.copy_sources.empty(),
@@ -1725,6 +1746,107 @@ void Run(Test* test) {
 }  // namespace
 
 // --debug-layer: every device with the D3D11 debug layer, its messages printed by section (DEBUG lines), counted at the end.
+// Tells whether the D3D11 object it is given to still exists: the object holds a reference to it.
+struct Witness : IUnknown {
+  std::atomic<ULONG> references = 1u;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** object) override {
+    *object = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+  ULONG STDMETHODCALLTYPE Release() override { return --references; }
+};
+
+// utils::state's snapshot (the swap chain proxy takes one before its pass): what the application let go of while it was
+// bound lives until the snapshot is gone, although a pass bound its own objects in the same slots; CONTROL: not longer.
+void KeptBindings(Test* test) {
+  auto* device = test->device.native.Get();
+  auto* context = test->commands.native.Get();
+  context->ClearState();
+  context->Flush();
+  constexpr GUID WITNESS = {0x6d1f0f6e, 0x0c0b, 0x4c57, {0x9b, 0x0e, 0x51, 0x0a, 0x11, 0x8e, 0x3a, 0x24}};
+  constexpr std::array NAMES = {"texture view", "sampler", "constant buffer", "vertex buffer", "index buffer", "vertex shader", "pixel shader",
+                                "rasterizer state", "blend state", "depth stencil state"};
+  std::array<Witness, NAMES.size()> witnesses;
+  size_t next = 0u;
+  const auto watch = [&](ID3D11DeviceChild* object) { Require(object->SetPrivateDataInterface(WITNESS, &witnesses[next++]), "witness"); };
+  {
+    ComPtr<ID3D11ShaderResourceView> view;
+    Require(device->CreateShaderResourceView(test->Texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, &view), "view");
+    watch(view.Get());
+    context->PSSetShaderResources(0u, 1u, view.GetAddressOf());
+    // States of values nobody else uses: D3D11 gives equal ones out as one object.
+    D3D11_SAMPLER_DESC sampler_desc = CD3D11_SAMPLER_DESC(D3D11_DEFAULT);
+    sampler_desc.MipLODBias = 0.375f;
+    ComPtr<ID3D11SamplerState> sampler;
+    Require(device->CreateSamplerState(&sampler_desc, &sampler), "sampler");
+    watch(sampler.Get());
+    context->PSSetSamplers(0u, 1u, sampler.GetAddressOf());
+    const auto buffer = [&](UINT bind_flags) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = 256u, .BindFlags = bind_flags};
+      ComPtr<ID3D11Buffer> made;
+      Require(device->CreateBuffer(&desc, nullptr, &made), "buffer");
+      watch(made.Get());
+      return made;
+    };
+    context->PSSetConstantBuffers(0u, 1u, buffer(D3D11_BIND_CONSTANT_BUFFER).GetAddressOf());
+    constexpr UINT STRIDE = 16u;
+    constexpr UINT OFFSET = 0u;
+    context->IASetVertexBuffers(0u, 1u, buffer(D3D11_BIND_VERTEX_BUFFER).GetAddressOf(), &STRIDE, &OFFSET);
+    context->IASetIndexBuffer(buffer(D3D11_BIND_INDEX_BUFFER).Get(), DXGI_FORMAT_R16_UINT, 0u);
+    const auto vertex_code = Test::Compile("Vertex", "vs_4_0");
+    ComPtr<ID3D11VertexShader> vertex_shader;
+    Require(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, &vertex_shader), "vertex shader");
+    watch(vertex_shader.Get());
+    context->VSSetShader(vertex_shader.Get(), nullptr, 0u);
+    const auto pixel_code = Test::Compile("Pixel", "ps_4_0");
+    ComPtr<ID3D11PixelShader> pixel_shader;
+    Require(device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, &pixel_shader), "pixel shader");
+    watch(pixel_shader.Get());
+    context->PSSetShader(pixel_shader.Get(), nullptr, 0u);
+    CD3D11_RASTERIZER_DESC rasterizer_desc(D3D11_DEFAULT);
+    rasterizer_desc.DepthBias = 37;
+    ComPtr<ID3D11RasterizerState> rasterizer_state;
+    Require(device->CreateRasterizerState(&rasterizer_desc, &rasterizer_state), "rasterizer state");
+    watch(rasterizer_state.Get());
+    context->RSSetState(rasterizer_state.Get());
+    CD3D11_BLEND_DESC blend_desc(D3D11_DEFAULT);
+    blend_desc.RenderTarget[0].RenderTargetWriteMask = 5u;
+    ComPtr<ID3D11BlendState> blend_state;
+    Require(device->CreateBlendState(&blend_desc, &blend_state), "blend state");
+    watch(blend_state.Get());
+    context->OMSetBlendState(blend_state.Get(), nullptr, 0xFFFFFFFFu);
+    CD3D11_DEPTH_STENCIL_DESC depth_desc(D3D11_DEFAULT);
+    depth_desc.DepthFunc = D3D11_COMPARISON_GREATER;  // a mask without stencil is the default state, which the context keeps
+    ComPtr<ID3D11DepthStencilState> depth_state;
+    Require(device->CreateDepthStencilState(&depth_desc, &depth_state), "depth stencil state");
+    watch(depth_state.Get());
+    context->OMSetDepthStencilState(depth_state.Get(), 0u);
+  }
+  const auto gone = [&] {
+    std::string names;
+    for (size_t index = 0u; index < witnesses.size(); ++index) {
+      if (witnesses[index].references == 1u) names += std::string(names.empty() ? "" : ", ") + NAMES[index];
+    }
+    return names;
+  };
+  test->Check(next == NAMES.size() && gone().empty(), "S1 CONTROL bound and let go of: all alive");
+  renodx::utils::state::OnInitCommandList(&test->commands);
+  {
+    const auto snapshot = renodx::utils::state::GetSnapshot(&test->commands);
+    context->ClearState();
+    context->Flush();
+    const std::string freed = gone();
+    test->Check(snapshot.has_value() && freed.empty(), "S1 the pass bound its own: all alive while the snapshot is, freed: " + (freed.empty() ? "none" : freed));
+  }
+  context->Flush();
+  size_t kept = 0u;
+  for (const auto& witness : witnesses) kept += (witness.references == 1u) ? 0u : 1u;
+  test->Check(kept == 0u, "S1 CONTROL the snapshot gone: " + std::to_string(kept) + " of " + std::to_string(NAMES.size()) + " still held");
+  renodx::utils::state::OnDestroyCommandList(&test->commands);
+  test->DebugMessages("S1");
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const bool debug_layer = argc > 1 && std::string_view(argv[1]) == "--debug-layer";
@@ -1762,6 +1884,7 @@ int main(int argc, char** argv) {
       Test test(feature_level, debug_layer);
       resource::upgrade::OnInitDevice(&test.device);
       Run(&test);
+      KeptBindings(&test);
       resource::upgrade::OnDestroyDevice(&test.device);
       test.DebugMessages("destroy_device");
       debug_messages += test.debug_messages;

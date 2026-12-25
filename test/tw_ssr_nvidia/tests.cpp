@@ -15,440 +15,32 @@
 // P2 the chain against her blur, level by level on its own input: within 1e-4 of its size (at least 1), light x 1 and x 64;
 //    the host's own chain the same within its format (2e-3).
 // P3 the second blur, full and half size, 100 % and 67 %, no ray tracing objects: over a chain whose levels are numbered and
-//    ramped, 16 roughnesses and water: the level roughness x last (half size: one less, at least 0) within 0.02, the ramp
+//    ramped, 16 roughnesses (1 - the gloss as its texture stores it: R-3030) and water: the level roughness x last (half size:
+//    one less, at least 0) within 0.02, the ramp
 //    within half a texel of 1 / width of its level, the factor the pass's own without its occlusion within 1 %; with no
 //    confidence both blurs byte for byte the game's shaders; half size: what the pass leaves out (the sky) as without the chain.
 // P5 20 switches on and off, a new size, the device's end: no reference of ours left on the device; a chain that can not be
 //    made: the game's march, one log line, no try again until the row is switched. The game's bindings as they were.
-// P6 Ray Reconstruction's distance: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away; 0 where its
-//    roughness guide is 0.25 or more; 65504 on the sky and where the confidence is under 0.01. Full and half size. Water: the
-//    same with the bed's guide (1) under it, 0 nowhere.
+// P6 Ray Reconstruction's distance: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away, whatever its roughness
+//    guide (over 10000 of them from 0.25 on); 65504 where the confidence is under 0.01. What the pass does not draw (here the
+//    sky, given a guide of either kind): 65504 under 0.25, 0 from there on. Full and half size. Water: the same with the bed's
+//    guide (1) under it.
 // P8 no false hit beside the start: flat water to 600 m with waves in its normal: at most 1 % of its rays end within 2 pixels.
 // P9 the shine at a hit, in closed form: the light with it less the light without = the cube's colour x the pass's factor x the
 //    specular colour within 1e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
-// Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection;
-// P8 the start on the surface (over 20 %); P9 the specular colour left out.
+// Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection, the
+// gloss as the G-buffer holds it for the stored one (roughness 1 - w);
+// P6 the march's lengths left out from 0.25 on, 65504 without a ray at every roughness; P8 the start on the surface (over 20 %);
+// P9 the specular colour left out.
 // tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time]
 // time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs).
-#define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
-#include <windows.h>
-
-#include <d3d11_1.h>
-#include <d3dcompiler.h>
-#include <wrl/client.h>
-
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
-#include <format>
-#include <fstream>
-#include <functional>
-#include <iterator>
-#include <numbers>
-#include <ranges>
-#include <span>
-#include <string>
-#include <utility>
-#include <vector>
-
-#include "../tw_device.hpp"
-#include "../tw_ssr_shared.hpp"
-#include "src/games/twattila/shared.h"
-#include "src/games/twattila/ssr_nvidia.hpp"
-#include "test/tw_particle_history/mock_reshade.hpp"
-
-namespace {
-int log_lines = 0;
-}
-
-extern "C" __declspec(dllexport) const char* const NAME = "NVIDIA screen-space reflections test";
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
-  ++log_lines;
-  std::printf("  log: %s\n", message);
-}
+#include "./pass.hpp"
 
 namespace {
 
-using Microsoft::WRL::ComPtr;
-using tw_ssr_test::Must;
-namespace nv = twattila::ssr_nvidia;
-namespace history = twattila::frame_history;
-using Matrix = std::array<std::array<float, 4>, 4>;  // row vectors, as the game's mul(v, M)
-
-constexpr UINT W = 3840;
-constexpr UINT H = 2160;
-constexpr float SCALE_X = 0.883f;
-constexpr float SCALE_Y = 1.57f;
-
-int failures = 0;
-std::string repo_root;
-std::string reference_folder;
-std::string game_folder;
-ComPtr<ID3D11Device> device;
-ComPtr<ID3D11DeviceContext> context;
-mock::Device mock_device;
-mock::CommandList commands;
-
-bool Bar(bool passed, bool must_fail, const std::string& text) {
-  const bool good = passed != must_fail;
-  std::printf("%s %s%s\n", good ? "PASS" : "FAIL", must_fail ? "arm " : "", text.c_str());
-  failures += good ? 0 : 1;
-  return good;
-}
-
-std::vector<char> ReadFile(const std::string& path) {
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    std::printf("FAIL setup: no %s\n", path.c_str());
-    std::exit(1);
-  }
-  return {std::istreambuf_iterator<char>(file), {}};
-}
-
-// A shader of this tree, compiled here; `change`: text found exactly once and what stands there instead.
-ComPtr<ID3DBlob> Compile(const std::string& path, const char* profile, const std::vector<std::pair<std::string, std::string>>& change = {}) {
-  const std::vector<char> bytes = ReadFile(repo_root + "/" + path);
-  std::string text(bytes.begin(), bytes.end());
-  for (const auto& [from, to] : change) {
-    const size_t at = text.find(from);
-    if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) {
-      std::printf("FAIL setup: '%s' not once in %s\n", from.c_str(), path.c_str());
-      std::exit(1);
-    }
-    text.replace(at, from.size(), to);
-  }
-  tw_ssr_test::RelativeInclude include(std::filesystem::path(repo_root + "/" + path).parent_path());
-  ComPtr<ID3DBlob> code;
-  ComPtr<ID3DBlob> errors;
-  const HRESULT result = D3DCompile(text.data(), text.size(), path.c_str(), nullptr, &include, "main", profile,
-                                    D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0,
-                                    code.GetAddressOf(), errors.GetAddressOf());
-  if (FAILED(result) && errors) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
-  Must(result, path.c_str());
-  return code;
-}
-
-ComPtr<ID3D11ComputeShader> Compute(const void* code, size_t bytes) {
-  ComPtr<ID3D11ComputeShader> shader;
-  Must(device->CreateComputeShader(code, bytes, nullptr, shader.GetAddressOf()), "a compute shader");
-  return shader;
-}
-
-ComPtr<ID3D11ComputeShader> Compute(const ComPtr<ID3DBlob>& code) { return Compute(code->GetBufferPointer(), code->GetBufferSize()); }
-
-ComPtr<ID3D11PixelShader> Pixel(const void* code, size_t bytes) {
-  ComPtr<ID3D11PixelShader> shader;
-  Must(device->CreatePixelShader(code, bytes, nullptr, shader.GetAddressOf()), "a pixel shader");
-  return shader;
-}
-
-struct Surface {
-  ComPtr<ID3D11Texture2D> texture;
-  ComPtr<ID3D11ShaderResourceView> srv;
-  ComPtr<ID3D11UnorderedAccessView> uav;
-  ComPtr<ID3D11RenderTargetView> rtv;
-};
-
-Surface MakeSurface(UINT width, UINT height, DXGI_FORMAT format, UINT bind, const void* data = nullptr, UINT texel = 0) {
-  Surface made;
-  const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format,
-                                     .SampleDesc = {.Count = 1}, .BindFlags = bind | D3D11_BIND_SHADER_RESOURCE};
-  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data, .SysMemPitch = width * texel};
-  Must(device->CreateTexture2D(&desc, (data != nullptr) ? &initial : nullptr, made.texture.GetAddressOf()), "a texture");
-  Must(device->CreateShaderResourceView(made.texture.Get(), nullptr, made.srv.GetAddressOf()), "a view");
-  if ((bind & D3D11_BIND_UNORDERED_ACCESS) != 0u) Must(device->CreateUnorderedAccessView(made.texture.Get(), nullptr, made.uav.GetAddressOf()), "a storage view");
-  if ((bind & D3D11_BIND_RENDER_TARGET) != 0u) Must(device->CreateRenderTargetView(made.texture.Get(), nullptr, made.rtv.GetAddressOf()), "a target view");
-  return made;
-}
-
-// A W x H texture of one value.
-template <typename T>
-Surface Filled(DXGI_FORMAT format, const T& texel) {
-  return MakeSurface(W, H, format, 0, std::vector<T>(size_t{W} * H, texel).data(), sizeof(T));
-}
-
-Surface Storage(UINT width, UINT height, DXGI_FORMAT format) { return MakeSurface(width, height, format, D3D11_BIND_UNORDERED_ACCESS); }
-
-template <typename T>
-ComPtr<ID3D11Buffer> Constants(const T& data) {
-  std::vector<uint8_t> bytes((sizeof(T) + 15) / 16 * 16);
-  std::memcpy(bytes.data(), &data, sizeof(T));
-  const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(bytes.size()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = bytes.data()};
-  ComPtr<ID3D11Buffer> buffer;
-  Must(device->CreateBuffer(&desc, &initial, buffer.GetAddressOf()), "constants");
-  return buffer;
-}
-
-// Level `level` of the texture a view is of.
-template <typename T>
-std::vector<T> Read(ID3D11View* view, UINT level = 0) {
-  ComPtr<ID3D11Resource> resource;
-  view->GetResource(resource.GetAddressOf());
-  ComPtr<ID3D11Texture2D> texture;
-  Must(resource.As(&texture), "a texture");
-  D3D11_TEXTURE2D_DESC desc = {};
-  texture->GetDesc(&desc);
-  desc.Width = std::max(desc.Width >> level, 1u);
-  desc.Height = std::max(desc.Height >> level, 1u);
-  desc.MipLevels = 1;
-  desc.Usage = D3D11_USAGE_STAGING;
-  desc.BindFlags = 0;
-  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  ComPtr<ID3D11Texture2D> staging;
-  Must(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()), "a staging texture");
-  context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, texture.Get(), level, nullptr);
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  Must(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a read");
-  std::vector<T> texels(size_t{desc.Width} * desc.Height);
-  for (UINT y = 0; y < desc.Height; ++y) {
-    std::memcpy(&texels[size_t{y} * desc.Width], static_cast<const uint8_t*>(mapped.pData) + size_t{y} * mapped.RowPitch, desc.Width * sizeof(T));
-  }
-  context->Unmap(staging.Get(), 0);
-  return texels;
-}
-
-float Half(uint16_t half) {
-  const int exponent = (half >> 10) & 31;
-  const float mantissa = static_cast<float>(half & 1023u);
-  const float size = (exponent == 0) ? std::ldexp(mantissa, -24) : std::ldexp(mantissa + 1024.f, exponent - 25);
-  return (half & 0x8000u) != 0u ? -size : size;
-}
-
-void Dispatch(ID3D11ComputeShader* shader, const std::vector<ID3D11Buffer*>& constants, const std::vector<ID3D11ShaderResourceView*>& views,
-              const std::vector<ID3D11UnorderedAccessView*>& outputs, UINT width, UINT height) {
-  context->CSSetShader(shader, nullptr, 0);
-  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
-  context->CSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
-  if (!views.empty()) context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-  context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-  constexpr std::array<ID3D11ShaderResourceView*, 8> NO_VIEWS = {};
-  constexpr std::array<ID3D11UnorderedAccessView*, 8> NO_UAVS = {};
-  context->CSSetShaderResources(0, 8, NO_VIEWS.data());
-  context->CSSetUnorderedAccessViews(0, 8, NO_UAVS.data(), nullptr);
-}
-
-// A camera and a scene (scene.cs), the view in the top left of `texture_size` textures.
-struct Shot {
-  std::string name;
-  std::array<UINT, 2> view = {W, H};
-  std::array<UINT, 2> textures = {W, H};
-  uint32_t kind = 1;
-  std::array<float, 3> eye = {0.f, 8.f, 0.f};
-  float yaw = 0.f;    // degrees
-  float pitch = 5.f;  // down
-  float roughness = 0.f;
-  bool water = false;
-  std::array<float, 2> jitter = {};  // pixels
-};
-
-Matrix View(const Shot& shot) {
-  const float yaw = shot.yaw * std::numbers::pi_v<float> / 180.f;
-  const float pitch = shot.pitch * std::numbers::pi_v<float> / 180.f;
-  const std::array<float, 3> right = {std::cos(yaw), 0.f, -std::sin(yaw)};
-  const std::array<float, 3> forward = {std::sin(yaw) * std::cos(pitch), -std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
-  const std::array<float, 3> up = {std::sin(yaw) * std::sin(pitch), std::cos(pitch), std::cos(yaw) * std::sin(pitch)};
-  const auto away = [&shot](const std::array<float, 3>& axis) { return -(axis[0] * shot.eye[0] + axis[1] * shot.eye[1] + axis[2] * shot.eye[2]); };
-  Matrix view = {};
-  for (int row = 0; row < 3; ++row) view[row] = {right[row], up[row], forward[row], 0.f};
-  view[3] = {away(right), away(up), away(forward), 1.f};
-  return view;
-}
-
-// The projection's _m20 and _m21.
-std::array<float, 2> Offset(const Shot& shot) { return {2.f * shot.jitter[0] / shot.view[0], 2.f * shot.jitter[1] / shot.view[1]}; }
-
-struct Scene {
-  Shot shot;
-  Surface normal, depth, light, material, octahedral, roughness, stencil;
-  ComPtr<ID3D11Buffer> camera;
-};
-
-ComPtr<ID3D11ComputeShader> scene_shader;
-
-Scene MakeScene(const Shot& shot) {
-  context->Flush();  // the last scene's textures go
-  Scene scene = {.shot = shot};
-  const auto [width, height] = shot.textures;
-  scene.normal = Storage(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT);
-  scene.depth = Storage(width, height, DXGI_FORMAT_R32_FLOAT);
-  scene.light = Storage(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT);
-  scene.material = Storage(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT);
-  scene.octahedral = Storage(width, height, DXGI_FORMAT_R32_UINT);
-  scene.roughness = Storage(width, height, DXGI_FORMAT_R32G32_FLOAT);
-  scene.stencil = Storage(width, height, DXGI_FORMAT_R8G8_UINT);
-  const Matrix view = View(shot);
-  const std::array<float, 2> offset = Offset(shot);
-  struct {
-    std::array<float, 4> projection = {};
-    std::array<float, 2> view_size = {};
-    uint32_t kind = 0;
-    uint32_t cap = 0;
-    std::array<float, 4> camera = {};
-  } const g1 = {.kind = shot.kind};
-  struct {
-    Matrix to_world = {};
-    std::array<float, 4> lens = {};
-    std::array<uint32_t, 2> size = {};
-    float roughness = 0.f;
-    uint32_t water = 0;
-  } own = {.lens = {SCALE_X, SCALE_Y, offset[0], offset[1]}, .size = shot.view, .roughness = shot.roughness, .water = shot.water ? 1u : 0u};
-  for (int row = 0; row < 3; ++row) {
-    for (int column = 0; column < 3; ++column) own.to_world[row][column] = view[column][row];
-  }
-  own.to_world[3] = {shot.eye[0], shot.eye[1], shot.eye[2], 1.f};
-  Dispatch(scene_shader.Get(), {Constants(g1).Get(), Constants(own).Get()}, {},
-           {scene.normal.uav.Get(), scene.depth.uav.Get(), scene.light.uav.Get(), scene.material.uav.Get(), scene.octahedral.uav.Get(),
-            scene.roughness.uav.Get(), scene.stencil.uav.Get()},
-           width, height);
-
-  // The game's camera constants: what these passes read of them.
-  std::array<float, 144> camera = {};
-  const auto put = [&camera](size_t at, const Matrix& matrix) {
-    for (int column = 0; column < 4; ++column) {
-      for (int row = 0; row < 4; ++row) camera[at * 4 + column * 4 + row] = matrix[row][column];
-    }
-  };
-  const Matrix projection = {{{SCALE_X, 0.f, 0.f, 0.f}, {0.f, SCALE_Y, 0.f, 0.f}, {offset[0], offset[1], 1.f, 1.f}, {0.f, 0.f, -1.f, 0.f}}};
-  const Matrix inverse_projection = {{{1.f / SCALE_X, 0.f, 0.f, 0.f}, {0.f, 1.f / SCALE_Y, 0.f, 0.f}, {0.f, 0.f, 0.f, -1.f}, {-offset[0] / SCALE_X, -offset[1] / SCALE_Y, 1.f, 1.f}}};
-  const auto multiply = [](const Matrix& a, const Matrix& b) {
-    Matrix product = {};
-    for (int row = 0; row < 4; ++row) {
-      for (int column = 0; column < 4; ++column) {
-        for (int k = 0; k < 4; ++k) product[row][column] += a[row][k] * b[k][column];
-      }
-    }
-    return product;
-  };
-  std::ranges::copy(shot.eye, camera.begin());
-  put(1, view);
-  put(5, projection);
-  put(9, multiply(view, projection));
-  put(13, own.to_world);
-  put(17, inverse_projection);
-  put(21, multiply(inverse_projection, own.to_world));
-  camera[100] = 1.f;
-  camera[101] = 13000.f;
-  const auto size = [&camera](size_t at, UINT across, UINT down) {
-    camera[at] = static_cast<float>(across);
-    camera[at + 1] = static_cast<float>(down);
-    camera[at + 2] = 1.f / across;
-    camera[at + 3] = 1.f / down;
-  };
-  size(108, width, height);
-  size(116, shot.view[0], shot.view[1]);
-  scene.camera = Constants(camera);
-  return scene;
-}
-
-ComPtr<ID3D11VertexShader> triangle;
-ComPtr<ID3D11SamplerState> point_clamp;
-ComPtr<ID3D11SamplerState> linear_clamp;
-ComPtr<ID3D11ShaderResourceView> white;
-ComPtr<ID3D11ShaderResourceView> cube;
-ComPtr<ID3D11Buffer> injected;
-
-void MakeShared() {
-  constexpr char SOURCE[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * float2(2, -2) + float2(-1, 1), 0, 1); }";
-  ComPtr<ID3DBlob> code;
-  Must(D3DCompile(SOURCE, sizeof(SOURCE) - 1, nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0, code.GetAddressOf(), nullptr), "the triangle");
-  Must(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, triangle.GetAddressOf()), "the triangle");
-  D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
-                             .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
-  Must(device->CreateSamplerState(&desc, point_clamp.GetAddressOf()), "a sampler");
-  desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-  Must(device->CreateSamplerState(&desc, linear_clamp.GetAddressOf()), "a sampler");
-  constexpr uint32_t WHITE = 0xFFFFFFFFu;
-  white = MakeSurface(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, 0, &WHITE, 4).srv;
-  constexpr std::array<float, 4> SKY = {0.4f, 0.6f, 0.9f, 1.f};
-  const D3D11_TEXTURE2D_DESC cube_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 6, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
-                                          .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
-  std::array<D3D11_SUBRESOURCE_DATA, 6> faces = {};
-  faces.fill({.pSysMem = SKY.data(), .SysMemPitch = 16});
-  ComPtr<ID3D11Texture2D> texture;
-  Must(device->CreateTexture2D(&cube_desc, faces.data(), texture.GetAddressOf()), "the cube");
-  Must(device->CreateShaderResourceView(texture.Get(), nullptr, cube.GetAddressOf()), "the cube's view");
-  ShaderInjectData data = {};
-  data.ssr_hierarchical = 1.f;
-  data.units_per_metre = 1.f;
-  data.ssr_quality = 1.f;
-  data.effects_share = 1.f;
-  data.reflection_occlusion = 1.f;
-  injected = Constants(data);
-  scene_shader = Compute(Compile("test/tw_ssr_nvidia/scene.cs_5_0.hlsl", "cs_5_0"));
-}
-
-// The game's two reflection targets for a scene.
-struct Pass {
-  Surface reflection, parameters;
-  ComPtr<ID3D11Buffer> constants;
-  std::array<UINT, 2> view = {};
-};
-
-Pass MakePass(const Scene& scene, bool half_size) {
-  Pass pass;
-  const auto [width, height] = scene.shot.textures;
-  const UINT by = half_size ? 2 : 1;
-  pass.reflection = MakeSurface(width / by, height / by, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET);
-  pass.parameters = MakeSurface(width / by, height / by, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET);
-  pass.view = {(scene.shot.view[0] + by - 1) / by, (scene.shot.view[1] + by - 1) / by};
-  // The recorded frame's b2 (as test/tw_water_guides).
-  pass.constants = Constants(std::array<float, 24>{0.f, 1.f, 20.f, 0.f, 0.4f, 1.f, 0.9f, 1.f, 0.1f, 0.996f, 0.99f, 0.f,
-                                                   2.f, 5.f, 0.06f, 0.f, 0.5f, 0.5f, 28672.f, -28672.f, half_size ? 0.5f : 1.f, 0.f, 0.f, 0.f});
-  return pass;
-}
-
-void BindTriangle(std::array<UINT, 2> view) {
-  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(view[0]), .Height = static_cast<float>(view[1]), .MaxDepth = 1.f};
-  context->RSSetViewports(1, &viewport);
-  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  context->VSSetShader(triangle.Get(), nullptr, 0);
-}
-
-void BindReflectionPass(const Scene& scene, const Pass& pass) {
-  const std::array<ID3D11RenderTargetView*, 2> targets = {pass.reflection.rtv.Get(), pass.parameters.rtv.Get()};
-  context->OMSetRenderTargets(2, targets.data(), nullptr);
-  BindTriangle(pass.view);
-  const std::array<ID3D11ShaderResourceView*, 10> views = {
-      scene.normal.srv.Get(), white.Get(), scene.material.srv.Get(), scene.depth.srv.Get(), cube.Get(),
-      white.Get(), scene.light.srv.Get(), white.Get(), scene.stencil.srv.Get(), white.Get()};
-  context->PSSetShaderResources(0, 10, views.data());
-  const ComPtr<ID3D11Buffer> lighting = Constants(std::array<float, 48>{0.f, 0.f, -1.f});
-  const std::array<ID3D11Buffer*, 3> buffers = {scene.camera.Get(), lighting.Get(), pass.constants.Get()};
-  context->PSSetConstantBuffers(0, 3, buffers.data());
-  context->PSSetConstantBuffers(13, 1, injected.GetAddressOf());
-  std::array<ID3D11SamplerState*, 8> samplers = {};
-  for (UINT slot = 0; slot < 8; ++slot) samplers[slot] = ((slot >= 2 && slot <= 5) ? point_clamp : linear_clamp).Get();
-  context->PSSetSamplers(0, 8, samplers.data());
-}
-
-void Unbind() {
-  constexpr std::array<ID3D11ShaderResourceView*, 52> NONE = {};
-  context->PSSetShaderResources(0, 52, NONE.data());
-  context->OMSetRenderTargets(0, nullptr, nullptr);
-}
-
-void SetRenderSize(const Shot& shot) {
-  history::render_width.store(shot.view[0]);
-  history::render_height.store(shot.view[1]);
-}
-
-// One frame's reflection pass through the hooks. True: NVIDIA's.
-bool DrawReflections(const Scene& scene, const Pass& pass, bool half_size, ID3D11UnorderedAccessView* distance = nullptr,
-                     ID3D11ShaderResourceView* guide = nullptr) {
-  static const auto FULL = Pixel(__0x47D75349.data(), __0x47D75349.size());
-  static const auto HALF = Pixel(__0x66006BEA.data(), __0x66006BEA.size());
-  SetRenderSize(scene.shot);
-  BindReflectionPass(scene, pass);
-  context->PSSetShader((half_size ? HALF : FULL).Get(), nullptr, 0);
-  const bool ours = nv::OnReflectionDraw(&commands, distance != nullptr);
-  context->Draw(3, 0);
-  nv::OnReflectionDrawn(&commands, distance, guide, false);
-  return ours;
-}
+// A gloss as its map stores it, of what the map's sRGB view reads there (the G-buffer's), and the way back.
+double StoredGloss(double gloss) { return (gloss <= 0.0031308) ? (12.92 * gloss) : ((1.055 * std::pow(gloss, 1. / 2.4)) - 0.055); }
+double ReadGloss(double stored) { return (stored <= 0.04045) ? (stored / 12.92) : std::pow((stored + 0.055) / 1.055, 2.4); }
 
 // What the march adds the environment at a hit from: the pass's reflectance (in w), cube, map and stencil, its b1 and b2. Null: none
 // added (no stencil), as the cells that read the hit's pixel out of the light need it.
@@ -552,8 +144,6 @@ bool JudgeMarch(const std::array<uint32_t, COUNTS>& counts, bool must_fail, cons
                  && counts[WEIGHT] <= 0.01 * shown,
              must_fail, text);
 }
-
-void NewFrame() { nv::Update(true, 1.f); }
 
 void TestPyramid() {
   for (const std::array<UINT, 2> size : {std::array<UINT, 2>{W, H}, {1921, 1079}, {3840, 1600}}) {
@@ -796,12 +386,6 @@ void TestChain() {
   Bar(worst <= 2e-3, false, std::format("P2 the host's own chain against her blur: the worst {:.2e} of its size", worst));
 }
 
-// What command_action gives a blur's callback.
-struct BlurContext {
-  reshade::api::command_list* cmd_list = nullptr;
-  uint32_t matched_shader_hash = 0;
-};
-
 void TestBlurs() {
   constexpr int BANDS = 17;  // 16 roughnesses, then water
   const auto game = [](const char* hash) {
@@ -822,7 +406,7 @@ void TestBlurs() {
       // The G-buffer the blurs read: a band a roughness, noise in the normals and the specular colour; the pass's targets: noise.
       std::vector<uint32_t> normal(size_t{W} * H), colour(size_t{W} * H), material(size_t{W} * H);
       const auto band_of = [&](UINT y) { return std::min(static_cast<int>(y * BANDS / view[1]), BANDS - 1); };
-      const auto gloss_of = [](int band) { return 255u - static_cast<uint32_t>(band) * 17u; };  // roughness band / 15
+      const auto gloss_of = [](int band) { return static_cast<uint32_t>(std::lround(255. * ReadGloss(1. - (band / 15.)))); };  // roughness about band / 15
       uint32_t noise = 1;
       const auto next = [&noise] { return (noise = noise * 1664525u + 1013904223u) >> 24; };
       for (UINT y = 0; y < H; ++y) {
@@ -953,7 +537,7 @@ void TestBlurs() {
         size_t left_out_changed = 0;
         for (UINT y = 0; y < view[1]; ++y) {
           const int band = band_of(y);
-          const float roughness = (band == BANDS - 1) ? 0.0300061f : (1.f - gloss_of(band) / 255.f);
+          const float roughness = (band == BANDS - 1) ? 0.0300061f : static_cast<float>(1. - StoredGloss(gloss_of(band) / 255.));
           const double level = std::clamp(double{roughness} * last - (half_size ? 1. : 0.), 0., static_cast<double>(objects.chain.level_views.size() - 1));
           const double texel = 1. / std::max(objects.chain.size[0] >> static_cast<UINT>(std::ceil(level)), 1u);
           for (UINT x = 0; x < view[0]; ++x) {
@@ -1001,6 +585,14 @@ void TestBlurs() {
                                        : Compile("src/games/twattila/shaders/reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl", "ps_4_0", {{"chain.rgb * (mark.x * r2.xyz)", "chain.rgb * (r3.y * r2.xyz)"}});
         objects.game_blurs[second] = Pixel(planted->GetBufferPointer(), planted->GetBufferSize());
         judge(true, ", the pass's occlusion on the reflection");
+        const std::string call = half_size ? "SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w, material)"
+                                           : "SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(pixel).w, gbuffer_channel_3_sampler.Load(pixel).w)";
+        const std::string gloss = half_size ? "gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w" : "gbuffer_channel_1_sampler.Load(pixel).w";
+        const std::string marks = half_size ? "material" : "gbuffer_channel_3_sampler.Load(pixel).w";
+        const auto decoded = Compile(half_size ? "src/games/twattila/shaders/reflections_blur_y_half_0x81D33CEF.ps_4_0.hlsl" : "src/games/twattila/shaders/reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl",
+                                     "ps_4_0", {{call, "(SsrNvidiaWater(" + marks + ") ? SSR_NVIDIA_WATER_ROUGHNESS : (1.f - " + gloss + "))"}});
+        objects.game_blurs[second] = Pixel(decoded->GetBufferPointer(), decoded->GetBufferSize());
+        judge(true, ", the gloss as the G-buffer holds it");
         objects.game_blurs[second] = ours;
       }
     }
@@ -1020,11 +612,6 @@ HRESULT __stdcall RefusingCreate(ID3D11Device* self, const D3D11_TEXTURE2D_DESC*
   return real_create(self, desc, data, texture);
 }
 
-ULONG References(IUnknown* object) {
-  object->AddRef();
-  return object->Release();
-}
-
 void TestLife() {
   const Scene scene = MakeScene({.name = "life", .roughness = 0.1f});
   const Pass pass = MakePass(scene, false);
@@ -1034,7 +621,7 @@ void TestLife() {
   NewFrame();
   DrawReflections(scene, pass, false);
   Unbind();
-  nv::Update(false, 1.f);
+  Off();
   context->ClearState();
   context->Flush();
   const ULONG before = References(device.Get());
@@ -1059,7 +646,7 @@ void TestLife() {
       if (view != nullptr) view->Release();
     }
     Unbind();
-    nv::Update(false, 1.f);
+    Off();
     none_off = !DrawReflections(scene, pass, false) && none_off;
     Unbind();
   }
@@ -1107,7 +694,7 @@ void TestLife() {
   NewFrame();
   const bool stays = !DrawReflections(scene, pass, false);
   Unbind();
-  nv::Update(false, 1.f);
+  Off();
   NewFrame();
   const bool again = DrawReflections(scene, pass, false);
   Unbind();
@@ -1131,68 +718,84 @@ void TestDistance(bool water) {
   const auto ours = Compute(__ssr_nvidia.data(), __ssr_nvidia.size());
   const Matrix view = View(shot);
   for (const bool half_size : {false, true}) {
-    NewFrame();
-    DrawReflections(scene, MakePass(scene, half_size), half_size, distance.uav.Get(), guide_texture.srv.Get());
-    Unbind();
-    // Which pixel this frame's march hit: the same march into 32 bits.
-    March(scene, ours.Get(), half_size, nv::internal::runtime.frame, light, length);
-    const auto written = Read<uint16_t>(distance.srv.Get());
-    const auto hits = Read<std::array<float, 4>>(light.srv.Get());
-    // The world place under a pixel's centre: floor, wall or nothing.
-    const auto place = [&](double x, double y, std::array<double, 3>* found) {
-      const std::array<double, 3> along = {(x / W * 2. - 1.) / SCALE_X, (1. - y / H * 2.) / SCALE_Y, 1.};
-      std::array<double, 3> direction = {};
-      for (int k = 0; k < 3; ++k) direction[k] = along[0] * view[k][0] + along[1] * view[k][1] + along[2] * view[k][2];
-      const double wall = 60. / direction[2];
-      double way = wall;
-      bool floor_met = false;
-      if (direction[1] < 0. && -10. / direction[1] < wall) {
-        way = -10. / direction[1];
-        floor_met = true;
+    const auto judge = [&](bool must_fail, const char* name) {
+      NewFrame();
+      DrawReflections(scene, MakePass(scene, half_size), half_size, distance.uav.Get(), guide_texture.srv.Get());
+      Unbind();
+      // Which pixel this frame's march hit: the same march into 32 bits.
+      March(scene, ours.Get(), half_size, nv::internal::runtime.frame, light, length);
+      const auto written = Read<uint16_t>(distance.srv.Get());
+      const auto hits = Read<std::array<float, 4>>(light.srv.Get());
+      // The world place under a pixel's centre: floor, wall or nothing.
+      const auto place = [&](double x, double y, std::array<double, 3>* found) {
+        const std::array<double, 3> along = {(x / W * 2. - 1.) / SCALE_X, (1. - y / H * 2.) / SCALE_Y, 1.};
+        std::array<double, 3> direction = {};
+        for (int k = 0; k < 3; ++k) direction[k] = along[0] * view[k][0] + along[1] * view[k][1] + along[2] * view[k][2];
+        const double wall = 60. / direction[2];
+        double way = wall;
+        bool floor_met = false;
+        if (direction[1] < 0. && -10. / direction[1] < wall) {
+          way = -10. / direction[1];
+          floor_met = true;
+        }
+        *found = {way * direction[0], way * direction[1], way * direction[2]};
+        return floor_met ? 1 : 2;
+      };
+      size_t judged = 0;
+      size_t good = 0;
+      size_t judged_rough = 0;
+      size_t rough = 0;
+      size_t rough_zero = 0;
+      size_t nothing = 0;
+      size_t nothing_far = 0;
+      double worst = 0.;
+      const UINT by = half_size ? 2 : 1;
+      for (UINT y = 0; y < H; ++y) {
+        for (UINT x = 0; x < W; ++x) {
+          const size_t index = size_t{y} * W + x;
+          const float value = Half(written[index]);
+          const bool rough_guide = guide[index] >= 0.25f;
+          if (depth[index] >= 1.f && rough_guide) {
+            ++rough;
+            rough_zero += (value == 0.f) ? 1 : 0;
+            continue;
+          }
+          if (half_size && depth[index] < 1.f && (x % 2 != ((y / 2) & 1u) || y % 2 != ((x / 2) & 1u))) continue;  // a texel's own pixel alone
+          const auto& hit = hits[size_t{y / by} * W + x / by];
+          if (depth[index] >= 1.f || hit[3] < 0.01f) {
+            if (depth[index] < 1.f && std::abs(hit[3] - 0.01f) < 1e-4f) continue;
+            ++nothing;
+            nothing_far += (value == 65504.f) ? 1 : 0;
+            continue;
+          }
+          if (hit[2] <= 0.f) continue;
+          std::array<double, 3> from = {};
+          std::array<double, 3> to = {};
+          if (place(x + 0.5, y + 0.5, &from) != 1 || place(hit[0] / hit[2] - 0.5, hit[1] / hit[2] - 0.5, &to) != 2) continue;
+          const double truth = std::sqrt((to[0] - from[0]) * (to[0] - from[0]) + (to[1] - from[1]) * (to[1] - from[1]) + (to[2] - from[2]) * (to[2] - from[2]));
+          if (truth < 20. || truth > 60.) continue;
+          ++judged;
+          judged_rough += rough_guide ? 1 : 0;
+          const double apart = std::abs(value / truth - 1.);
+          good += (apart <= 0.005) ? 1 : 0;
+          worst = std::max(worst, apart);
+        }
       }
-      *found = {way * direction[0], way * direction[1], way * direction[2]};
-      return floor_met ? 1 : 2;
+      Bar(judged > 10000 && judged_rough > 10000 && good >= 0.99 * judged && (rough > 10000) != water && rough == rough_zero && nothing > 10000 && nothing == nothing_far, must_fail,
+          std::format("P6 {}distance, {} size{}: {:.3f} % of {} hits 20 to 60 m away within 0.5 % (the worst {:.2f} %), {} of them rough; 0 on {} of {} rough pixels without a ray; 65504 on {} of {} without a hit", water ? "water over a rough bed, " : "",
+                      half_size ? "half" : "full", name, 100. * good / std::max<size_t>(judged, 1), judged, 100. * worst, judged_rough, rough_zero, rough, nothing_far, nothing));
     };
-    size_t judged = 0;
-    size_t good = 0;
-    size_t rough = 0;
-    size_t rough_zero = 0;
-    size_t nothing = 0;
-    size_t nothing_far = 0;
-    double worst = 0.;
-    const UINT by = half_size ? 2 : 1;
-    for (UINT y = 0; y < H; ++y) {
-      for (UINT x = 0; x < W; ++x) {
-        const size_t index = size_t{y} * W + x;
-        const float value = Half(written[index]);
-        if (!water && x >= W / 2) {
-          ++rough;
-          rough_zero += (value == 0.f) ? 1 : 0;
-          continue;
-        }
-        if (half_size && depth[index] < 1.f && (x % 2 != ((y / 2) & 1u) || y % 2 != ((x / 2) & 1u))) continue;  // a texel's own pixel alone
-        const auto& hit = hits[size_t{y / by} * W + x / by];
-        if (depth[index] >= 1.f || hit[3] < 0.01f) {
-          if (depth[index] < 1.f && std::abs(hit[3] - 0.01f) < 1e-4f) continue;
-          ++nothing;
-          nothing_far += (value == 65504.f) ? 1 : 0;
-          continue;
-        }
-        if (hit[2] <= 0.f) continue;
-        std::array<double, 3> from = {};
-        std::array<double, 3> to = {};
-        if (place(x + 0.5, y + 0.5, &from) != 1 || place(hit[0] / hit[2] - 0.5, hit[1] / hit[2] - 0.5, &to) != 2) continue;
-        const double truth = std::sqrt((to[0] - from[0]) * (to[0] - from[0]) + (to[1] - from[1]) * (to[1] - from[1]) + (to[2] - from[2]) * (to[2] - from[2]));
-        if (truth < 20. || truth > 60.) continue;
-        ++judged;
-        const double apart = std::abs(value / truth - 1.);
-        good += (apart <= 0.005) ? 1 : 0;
-        worst = std::max(worst, apart);
-      }
-    }
-    Bar(judged > 10000 && good >= 0.99 * judged && rough == rough_zero && nothing > 10000 && nothing == nothing_far, false,
-        std::format("P6 {}distance, {} size: {:.3f} % of {} hits 20 to 60 m away within 0.5 % (the worst {:.2f} %); 0 on {} of {} rough pixels; 65504 on {} of {} without a hit", water ? "water over a rough bed, " : "", half_size ? "half" : "full",
-                    100. * good / std::max<size_t>(judged, 1), judged, 100. * worst, rough_zero, rough, nothing_far, nothing));
+    judge(false, "");
+    if (water) continue;
+    auto& shader = nv::internal::runtime.objects.hit_distance;
+    const auto shipped = shader;
+    const std::pair<std::string, std::string> nvidia = {"cbuffer camera_VS_PS : register(b0)", "#define SSR_NVIDIA\ncbuffer camera_VS_PS : register(b0)"};  // as ssr_rr_hits_nvidia.cs
+    const std::string length_text = "(hit.y >= 0.01f) ? min(hit.x, SKY_HIT_DISTANCE) : SKY_HIT_DISTANCE";
+    shader = Compute(Compile("src/games/twattila/ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", {nvidia, {length_text, "(t_roughness.Load(int3(pixel, 0)) >= 0.25f) ? 0.f : (" + length_text + ")"}}));
+    judge(true, ", the march's lengths left out from 0.25 on");
+    shader = Compute(Compile("src/games/twattila/ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", {nvidia, {"RrHitDistanceWithoutRay(t_roughness.Load(int3(pixel, 0)))", "SKY_HIT_DISTANCE"}}));
+    judge(true, ", 65504 without a ray at every roughness");
+    shader = shipped;
   }
 }
 
@@ -1278,7 +881,7 @@ void TestShine() {
         if (ray[1] >= 0. || -10. / ray[1] * ray[2] >= 60.) continue;  // the floor's alone
         // Mirrored on the floor (y up), then met by the wall (its normal -z): the ray and its mirrored one differ in z.
         const double facing = std::max((ray[0] * ray[0] + ray[1] * ray[1] - ray[2] * ray[2]) / (size * size), 0.);
-        const double rise = std::sqrt(std::cos(1.53938043 * 0.1)) * std::pow(facing, 10.);
+        const double rise = std::sqrt(std::cos(1.53938043 * (1. - ReadGloss(0.9)))) * std::pow(facing, 10.);  // the game's own takes 1 - w
         const double factor = 0.005 + (0.3 - 0.005) * rise;
         least = std::min(least, factor);
         most = std::max(most, factor);
@@ -1295,32 +898,6 @@ void TestShine() {
     Bar(judged > 100000 && most > 10. * least && good >= 0.999 * judged && skin_different == 0, planted,
         std::format("P9 the shine at {} hits on a wall{}: {:.4f} % as the closed form, its factor {:.4f} to {:.4f}; skin: {} pixels other than without", judged, planted ? ", the specular colour left out" : "", 100. * good / std::max<size_t>(judged, 1), least, most, skin_different));
   }
-}
-
-// GPU milliseconds of `work`, the median of 21.
-double Milliseconds(const std::function<void()>& work) {
-  std::vector<double> times;
-  for (int turn = 0; turn < 24; ++turn) {
-    std::array<ComPtr<ID3D11Query>, 3> queries;
-    for (size_t index = 0; index < queries.size(); ++index) {
-      const D3D11_QUERY_DESC desc = {.Query = (index == 0) ? D3D11_QUERY_TIMESTAMP_DISJOINT : D3D11_QUERY_TIMESTAMP};
-      Must(device->CreateQuery(&desc, queries[index].GetAddressOf()), "a query");
-    }
-    context->Begin(queries[0].Get());
-    context->End(queries[1].Get());
-    work();
-    context->End(queries[2].Get());
-    context->End(queries[0].Get());
-    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
-    std::array<UINT64, 2> ticks = {};
-    while (context->GetData(queries[0].Get(), &clock, sizeof(clock), 0) != S_OK) Sleep(0);
-    for (size_t index = 0; index < 2; ++index) {
-      while (context->GetData(queries[index + 1].Get(), &ticks[index], sizeof(UINT64), 0) != S_OK) Sleep(0);
-    }
-    if (turn >= 3 && !clock.Disjoint) times.push_back(1000. * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(clock.Frequency));
-  }
-  std::ranges::sort(times);
-  return times.empty() ? 0. : times[times.size() / 2];
 }
 
 void Report() {

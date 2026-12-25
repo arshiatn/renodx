@@ -155,6 +155,8 @@ struct ShaderInjectData {
   float game_mid_tones;  // Game's Own Mid Tones (Experimental): 1 the S-curve and the colour matrix read AttilaMidToneScale's copy
 
   float units_per_metre;  // GT-VBAO, the bounce, the reflections: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
+
+  float smoke_torch_level;  // lit particles: 1 torches and fires light them at RTX Remix's level (rt_smoke_light.hlsli)
 };
 
 #define SI shader_injection
@@ -228,6 +230,8 @@ struct ShaderInjectData {
 
 
 #ifndef __cplusplus
+// The lit particles read the helper's store of light (rt_smoke_light.hlsli). Not in Thrones, whose files include them.
+#define TWATTILA_SMOKE_LIGHT
 #if ((__SHADER_TARGET_MAJOR == 5 && __SHADER_TARGET_MINOR >= 1) || __SHADER_TARGET_MAJOR >= 6)
 cbuffer shader_injection : register(b13, space50) {
 #elif (__SHADER_TARGET_MAJOR < 5) || ((__SHADER_TARGET_MAJOR == 5) && (__SHADER_TARGET_MINOR < 1))

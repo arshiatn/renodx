@@ -38,7 +38,7 @@
 // R.U.S.E.'s ray-traced ground shadows (tools/nontw/ruse/plan.md 10b A5, G1): the TW helper traces the sun through the
 // scene the draw replay captured (rt_core.hpp, a clip-space host on the DX11 proxy's device: InstallReplayedScene). The
 // ground's sun shadow is a screen-space mask: the pre-pass (the 32 terrain patches and the camera pass 0x88292FC6) draws
-// it, StretchRect copies it into a texture whose red the 110 terrain and 94 water pixel shaders read by screen position
+// it, StretchRect copies it into a texture whose red the 204 terrain pixel shaders read by screen position
 // and multiply into the sun's colour alone. After that copy, before the main pass draws (with the game's AA off at its
 // clear of the pre-pass's depth, which it draws into too; else at its first draw): the pre-pass's depth
 // (INTZ) into the bridge's shared depth, the last frame's draws into the scene in this frame's camera (CaptureScene), the
@@ -56,7 +56,7 @@
 // without rays: GT-VBAO
 // (ground_vbao.cs_5_0) over the same depth into the same occlusion texture, without the helper too (the bridge's
 // shared textures alone: MakeObjects). The ground's bounced light: GT-VBGI (ground_bounce.cs_5_0, the same march) with
-// last frame's scene as the light, which the terrain shaders add to their ambient, with the occlusion in the same s14
+// last frame's scene as the light, which the terrain shaders add to their lit colour as light, with the occlusion in the same s14
 // texel (s12, the one other sampler the patches could take, is the game's uniDiversityMap in 23 shaders). Water
 // reflections: a screen-space march (water_reflections.cs_5_0) over the same depth with last frame's main depth in it,
 // its hits read in last frame's scene; the water shaders blend it over their cube map by its share at s13.
@@ -65,7 +65,8 @@
 // targets, one blend state, a write mask each); at the next trace they go where this frame's start depth was then, into
 // the helper's guides, and the water's surface into the start depth (the water writes no depth). The helper's Light
 // Bounce (its rays, or path tracing with the game's ambient replaced by the paths' sky) over last frame's scene as the
-// light becomes the s14 texel; its reflections (a mirror on the water) the s13 texel.
+// light becomes the s14 texel, added to the lit colour as light, before the haze; its reflections (a mirror on the water)
+// the s13 texel.
 namespace ruse::ray_tracing {
 
 // The rays' ambient range by default, metres: NVIDIA's [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius], as rt_scene.hpp's
@@ -99,6 +100,13 @@ constexpr std::array<uint32_t, 8> SHADOW_MAP_SHADERS = {0x338AA7E8, 0x55DC36D4, 
 // Its vertex shaders for the forests' sprites, which it turns toward the sun. They stay in the map while the rays replace
 // it [OURS: a card that turns to the camera or the sun has no shape of its own for the rays; the replay leaves them out].
 constexpr std::array<uint32_t, 2> SPRITE_CASTERS = {0x40B1E645, 0x61E4A91D};
+// The register of the game's ambient in the vertex shaders that hand on their normal (UNIT_NORMAL_SHADERS): the sprite atlas's
+// second layer's four (c16, c199), the models' (c14, c202). Sorted.
+constexpr std::array<SunRegister, 8> VERTEX_AMBIENT_SHADERS = {{
+    {0x134D3279, 14}, {0x1992D6A0, 199}, {0x5278BE00, 14}, {0x5A32B9FA, 199}, {0x71E62E26, 16}, {0xCFCD91F6, 16}, {0xE37706FA, 202}, {0xEAE9E97B, 202},
+}};
+// The two models' pixel shaders of OBJECT_LIGHT_SHADERS whose ambient comes from those.
+constexpr std::array<uint32_t, 2> VERTEX_LIT_SHADERS = {0x86CB6AA0, 0xAE1C859F};
 
 using Microsoft::WRL::ComPtr;
 
@@ -111,6 +119,11 @@ struct State {
   bool bounce = false;  // the Ground Light Bounce row (restart; with the anti-aliasing's bridge)
   bool reflections = false;  // the Water Reflections row (restart; with the anti-aliasing's bridge)
   uint32_t traced_bounce = 0;  // the Ground Light Bounce row's rays (restart; with the ground's): 1 rays, 2 path tracing
+  // The Keep the Game's Flat Light row (live): 1 the paths' sky takes the ambient's place in the finished colour, as light,
+  // and the occlusion dims the ambient there. The occlusion without the bounce needs the bounce's texel and shaders for it
+  // (flat_occlusion: that row on at the start).
+  float flat_light = 0.f;
+  bool flat_occlusion = false;
   bool traced_reflections = false;  // the Water Reflections row's rays (restart; with the ground's)
   float units_range = 0.f;  // the Units Ray Tracing Range row (live), metres; 0: every unit
   float ambient_range = AMBIENT_RANGE_DEFAULT;  // the Ray-Traced AO Range row (live), metres
@@ -195,7 +208,7 @@ struct State {
   uint32_t occlusion_frame = UINT32_MAX;
   ComPtr<ID3D11ComputeShader> vbao_shader;
   ComPtr<ID3D11Buffer> vbao_settings;  // ground_vbao's and ground_bounce's: projection, size, range, to last frame
-  // The bounced light (s14 with the occlusion: x it, yzw the light) and the water reflections (s13): last frame's scene
+  // The bounced light (s14 with the occlusion: x it, yzw the light, linear) and the water reflections (s13): last frame's scene
   // (the bridge's colour, from its bloom) read by both, their textures for the D3D9 pass (RGBA16F), the frames they hold;
   // the rays' occlusion for the bounce's texel.
   ComPtr<ID3D11ShaderResourceView> light_view;
@@ -235,6 +248,26 @@ struct State {
   ComPtr<ID3D11Buffer> texel_settings;
   std::array<float, 3> ambient_colour = {};
   uint32_t ambient_frame = UINT32_MAX;
+  // The sprites' light (OnSpriteDraw): the game draws their atlas anew each frame, lit; its second layer's draws also write their
+  // albedo and world normal into two targets beside it, copied into the halves of one texture made like the sprites' own.
+  struct Sprites {
+    ComPtr<IDirect3DSurface9> albedo;  // A8R8G8B8, the atlas surface's size
+    ComPtr<IDirect3DSurface9> normal;
+    ComPtr<IDirect3DTexture9> pair;  // s13: albedo left, normal right
+    D3DSURFACE_DESC surface = {};  // what `albedo` and `normal` were made for
+    std::array<UINT, 2> size = {};  // and `pair`: the sprites' texture
+    std::array<float, 4> viewport = {};  // the layer's
+    std::array<float, 3> ambient = {};  // in the layers: what goes out of the sprite's light
+    uint32_t layer_frame = UINT32_MAX;  // the last frame that drew the second layer, and the one `pair` holds
+    uint32_t pair_frame = UINT32_MAX;
+    bool open = false;  // the two targets are bound
+    bool good = false;  // they hold what the game's own second layer shows
+    bool bound = false;  // s13 is the sprites'
+    std::array<DWORD, bridge::SAMPLER_0_STATES.size() + 1> bound_states = {};  // s13's, its bias last
+    bool failed = false;  // for this start
+    bool logged = false;
+  } sprites;
+  bool texels_traced = false;  // BindTraced's last answer
   // G2: sss_setup's dispatch list (camera_VS_PS b0, lighting_VS_PS b1, sss_settings b2), sss_bend's eight indirect
   // dispatches (b3 each one's index) into the occlusion, ground_bend's minimum into the visibility.
   struct Bend {
@@ -305,6 +338,11 @@ inline bool Shading() {
 // already shade (run_rn3: no visible change at +1.1 / +2.5 ms of GPU time).
 inline bool StartsFromMainDepth() {
   return state.objects || state.reflections || state.guides || state.bend || state.vbao || state.bounce;
+}
+
+// s14 holds the occlusion with the light beside it (the ground light shaders), not the occlusion alone.
+inline bool LightTexel() {
+  return state.bounce || state.flat_occlusion;
 }
 
 // Path-Traced Light Bounce once the helper replaces the game's ambient with the paths' (their frames of history): the
@@ -538,8 +576,11 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
       made = SUCCEEDED(proxy->CreateShaderResourceView(bridge.color.proxy.Get(), nullptr, state.light_view.ReleaseAndGetAddressOf()));
     }
     if (made && state.bounce) {
-      made = SUCCEEDED(proxy->CreateComputeShader(__ground_bounce.data(), __ground_bounce.size(), nullptr, state.bounce_shader.ReleaseAndGetAddressOf()))
-             && bridge::MakeShared(proxy, host_ex.Get(), D3DFMT_A16B16G16R16F, &state.ground_light, true);
+      made = compute(__ground_bounce, &state.bounce_shader);
+    }
+    if (made && LightTexel()) {
+      made = bridge::MakeShared(proxy, host_ex.Get(), D3DFMT_A16B16G16R16F, &state.ground_light, true)
+             && compute(__rt_texels, &state.texels_shader) && constants(16 * sizeof(float), &state.texel_settings);
     }
     if (made && state.reflections) {
       const D3D11_BUFFER_DESC desc = {.ByteWidth = 60 * sizeof(float), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -555,8 +596,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
              && SUCCEEDED(proxy->CreateShaderResourceView(state.guide_albedo.proxy.Get(), nullptr, state.guide_views[0].ReleaseAndGetAddressOf()))
              && SUCCEEDED(proxy->CreateShaderResourceView(state.guide_normal.proxy.Get(), nullptr, state.guide_views[1].ReleaseAndGetAddressOf()))
              && SUCCEEDED(proxy->CreateShaderResourceView(state.guide_water.proxy.Get(), nullptr, state.guide_views[2].ReleaseAndGetAddressOf()))
-             && compute(__rt_guides, &state.guides_shader) && constants(44 * sizeof(float), &state.guide_settings)
-             && constants(16 * sizeof(float), &state.texel_settings);
+             && compute(__rt_guides, &state.guides_shader) && constants(44 * sizeof(float), &state.guide_settings);
     }
     if (made && state.traced_bounce != 0) {
       D3D11_TEXTURE2D_DESC desc = {
@@ -575,15 +615,14 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
       desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
       made = made && SUCCEEDED(proxy->CreateTexture2D(&desc, nullptr, state.traced_light.ReleaseAndGetAddressOf()))
              && SUCCEEDED(proxy->CreateShaderResourceView(state.traced_light.Get(), nullptr, state.traced_light_view.ReleaseAndGetAddressOf()))
-             && compute(__rt_bounce_light, &state.bounce_light_shader) && compute(__rt_texels, &state.texels_shader)
-             && constants(24 * sizeof(float), &state.bounce_light_settings);
+             && compute(__rt_bounce_light, &state.bounce_light_shader) && constants(24 * sizeof(float), &state.bounce_light_settings);
     }
     if (made && state.traced_reflections) {
       made = compute(__rt_reflection_texels, &state.reflection_texels_shader);
     }
     if (made && (state.ambient || state.vbao)) {
       made = bridge::MakeShared(proxy, host_ex.Get(), D3DFMT_R32F, &state.occlusion, true)
-             && (!state.bounce || SUCCEEDED(proxy->CreateShaderResourceView(state.occlusion.work.Get(), nullptr, state.occlusion_view.ReleaseAndGetAddressOf())));
+             && (!LightTexel() || SUCCEEDED(proxy->CreateShaderResourceView(state.occlusion.work.Get(), nullptr, state.occlusion_view.ReleaseAndGetAddressOf())));
     }
     if (made && state.objects) {
       made = bridge::MakeShared(proxy, host_ex.Get(), D3DFMT_A16B16G16R16F, &state.object_visibility, true)
@@ -845,6 +884,15 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   }
   // The bounce and the reflections read last frame's scene: the bridge's colour, written at its bloom.
   const bool light_kept = bridge.depth_frame + 1 == bridge.frame;
+  // Where the s14 texel puts the game's ambient (ground_texel.hlsli `form`): 1 Keep the Game's Flat Light; 2 Path-Traced, in
+  // every frame, the paths' first PATH_AMBIENT_FRAMES and those without rays too (once the ambient is known): as light, so
+  // the picture's brightness doesn't step where the paths start or miss.
+  uint32_t texel_form = 0;
+  if (state.flat_light != 0.f) {
+    texel_form = 1;
+  } else if (state.traced_bounce == 2 && state.ambient_frame != UINT32_MAX) {
+    texel_form = 2;
+  }
   const bool rays_occlusion = state.ambient && occlusion != nullptr;
   if (rays_occlusion) {
     run(state.copy.Get(), occlusion, state.occlusion.work_uav.Get());
@@ -853,7 +901,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   // The rays' Light Bounce: the light leaving what each texel shows (last frame's scene there) to the helper, its bounce
   // into the s14 texel (below, with the occlusion). Path tracing: the paths' sky is the game's ambient (last frame's,
   // linear) in the helper's ambient cube, and once the helper replaces the ambient with it (its frames of history) the
-  // texel's x takes the game's away.
+  // texel takes the game's away: its x, or with Keep the Game's Flat Light its light.
   const UINT bounce_width = (bridge.width + BOUNCE_SCALE - 1) / BOUNCE_SCALE;
   const UINT bounce_height = (bridge.height + BOUNCE_SCALE - 1) / BOUNCE_SCALE;
   bool bounced = false;
@@ -863,7 +911,8 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
       for (size_t side = 0; side < 6; ++side) {
         for (size_t channel = 0; channel < 3; ++channel) cube[(side * 4) + channel] = std::pow(std::max(state.ambient_colour[channel], 0.f), 2.2f);
       }
-      cube[3] = 1.f;  // texel 3's w: the cube holds the game's
+      // texel 3's w: the cube holds the game's; 2: and the light handed over (last frame's picture) has the paths' sky in it already.
+      cube[3] = 2.f;
       cube[7] = 1.f;  // texel 4's w: its scale
       const D3D11_BOX cube_texels = {.left = 3, .top = 0, .front = 0, .right = 9, .bottom = 1, .back = 1};
       context->UpdateSubresource(helper.rt_sun.texture.Get(), 0, &cube_texels, cube.data(), static_cast<UINT>(cube.size() * sizeof(float)), 0);
@@ -896,8 +945,8 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     }
   }
   // Without the rays this frame, GT-VBGI and the screen-space march. With no last frame's light (after a menu) the texel
-  // still takes the occlusion.
-  const bool bouncing = state.bounce && !bounced && (light_kept || rays_occlusion || state.vbao);
+  // still takes the occlusion, or Path-Traced's ambient as light.
+  const bool bouncing = state.bounce && !bounced && (light_kept || rays_occlusion || state.vbao || texel_form == 2);
   // GT-VBAO where the rays' ambient occlusion didn't run this frame; with the bounce GT-VBGI's march instead, its light
   // and the occlusion (the rays', else its own with the GT-VBAO row) in one texel. Their noise still without the upscaler
   // (no frames to settle it). The bounce's light: this frame's clip to last frame's (c0-c3 x c4-c7, in doubles). Not
@@ -910,6 +959,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     settings[28] = (rays_occlusion ? 2.f : (state.vbao ? 1.f : 0.f));
     // The bounce always: at the nearest pixel's depth flat ground takes its own light for a neighbour's and glows.
     settings[29] = (bouncing ? 1.f : state.vbao_exact);
+    settings[30] = static_cast<float>(texel_form);
     std::ranges::copy(state.ambient_colour, settings.begin() + 32);
     context->UpdateSubresource(state.vbao_settings.Get(), 0, nullptr, settings.data(), 0, 0);
     context->CSSetConstantBuffers(0, 1, state.vbao_settings.GetAddressOf());
@@ -926,8 +976,9 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     context->CSSetShaderResources(0, 3, NO_VIEWS.data());
     context->CSSetConstantBuffers(0, 1, NO_CONSTANTS.data());
   }
-  // The rays' bounce into the s14 texel with the occlusion: the rays', else GT-VBAO's just above (its own work copy).
-  if (bounced) {
+  // The rays' bounce into the s14 texel with the occlusion: the rays', else GT-VBAO's just above (its own work copy). The
+  // occlusion alone too under Keep the Game's Flat Light (no bounce bound reads 0: no light).
+  if (bounced || (state.flat_occlusion && state.occlusion_frame == bridge.frame)) {
     const bool replaced = PathsReplaceAmbient();
     ID3D11ShaderResourceView* bounce_occlusion = occlusion;
     if (!rays_occlusion) {
@@ -935,7 +986,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     }
     std::array<float, 16> texel_settings = {BOUNCE_STRENGTH};
     const std::array<UINT, 8> counts = {bounce_width, bounce_height, BOUNCE_SCALE, bridge.width, (replaced ? 1u : 0u),
-                                        (bounce_occlusion != nullptr ? 1u : 0u), bridge.height, 0u};
+                                        (bounce_occlusion != nullptr ? 1u : 0u), bridge.height, texel_form};
     std::memcpy(texel_settings.data() + 4, counts.data(), sizeof(counts));
     std::ranges::copy(state.ambient_colour, texel_settings.begin() + 12);
     context->UpdateSubresource(state.texel_settings.Get(), 0, nullptr, texel_settings.data(), 0, 0);
@@ -1029,7 +1080,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
 
   const std::array<IDirect3DSurface9*, 1> mask_target = {mask_surface.Get()};
   const std::array<IDirect3DBaseTexture9*, 1> shaded = {state.visibility.host.Get()};
-  if (visibility != nullptr && state.replace_maps != 0.f) {
+  if (visibility != nullptr && state.replace_maps != 0.f && state.objects) {
     // The rays x the game's shadow maps, which hold the forests' sprites alone then (SkipsShadowMapDraw): the pre-pass
     // (0x8588D239) writes only their term into the mask's red. A frame without a trace keeps the game's.
     bridge::DrawQuad(host, mask_target, state.shadows.Get(), shaded, {},
@@ -1045,33 +1096,46 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   return true;
 }
 
+inline void BindTexel(IDirect3DDevice9* host, DWORD stage, IDirect3DTexture9* texture) {
+  host->SetTexture(stage, texture);
+  host->SetSamplerState(stage, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+  host->SetSamplerState(stage, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+  host->SetSamplerState(stage, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+  host->SetSamplerState(stage, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+  host->SetSamplerState(stage, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+  host->SetSamplerState(stage, D3DSAMP_SRGBTEXTURE, FALSE);
+}
+
+// s13 as the water reads it (none without Water Reflections), also after the sprites had it.
+inline void BindReflection(IDirect3DDevice9* host) {
+  IDirect3DTexture9* reflection = nullptr;
+  if (state.reflections) {
+    const bool traced = state.texels_traced && state.reflection_frame == bridge::state.frame;
+    reflection = (traced ? state.reflection.host.Get() : state.unlit.Get());
+  }
+  BindTexel(host, 13, reflection);
+  state.sprites.bound = false;
+}
+
 // The patched shaders' textures, read by VPOS (point, clamped: one texel a pixel): s15 the sun visibility (the object
 // shaders' shadow: the maps' factor x its alpha + x, rt_object_visibility's), s14 the ambient
-// occlusion (the terrain's; with the bounce x it, yzw the light), s13 the reflection (the water's); white or
+// occlusion (the terrain's; with the bounce x it, yzw the light, linear), s13 the reflection (the water's); white or
 // (1, 0, 0, 0) (the game's shading), s15 (0, 0, 0, 1) (its shadow maps) unless `traced` this frame.
 inline void BindTraced(IDirect3DDevice9* host, bool traced) {
-  const auto bind = [host](DWORD stage, IDirect3DTexture9* texture) {
-    host->SetTexture(stage, texture);
-    host->SetSamplerState(stage, D3DSAMP_MINFILTER, D3DTEXF_POINT);
-    host->SetSamplerState(stage, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
-    host->SetSamplerState(stage, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-    host->SetSamplerState(stage, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-    host->SetSamplerState(stage, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-    host->SetSamplerState(stage, D3DSAMP_SRGBTEXTURE, FALSE);
-  };
+  state.texels_traced = traced;
   // The object shaders with the shadow patch: O1's, or the object light set's with the rays' Light Bounce (the game's
   // shadow maps there without O1).
   if (state.objects || state.traced_bounce != 0) {
     const bool shadowed = state.objects && traced && state.visibility_frame == bridge::state.frame;
-    bind(15, shadowed ? state.object_visibility.host.Get() : state.maps_alone.Get());
+    BindTexel(host, 15, shadowed ? state.object_visibility.host.Get() : state.maps_alone.Get());
   }
-  if (state.bounce) {
-    bind(14, (traced && state.bounce_frame == bridge::state.frame) ? state.ground_light.host.Get() : state.unlit.Get());
+  if (LightTexel()) {
+    BindTexel(host, 14, (traced && state.bounce_frame == bridge::state.frame) ? state.ground_light.host.Get() : state.unlit.Get());
   } else if (state.ambient || state.vbao) {
-    bind(14, (traced && state.occlusion_frame == bridge::state.frame) ? state.occlusion.host.Get() : state.unshadowed.Get());
+    BindTexel(host, 14, (traced && state.occlusion_frame == bridge::state.frame) ? state.occlusion.host.Get() : state.unshadowed.Get());
   }
   if (state.reflections) {
-    bind(13, (traced && state.reflection_frame == bridge::state.frame) ? state.reflection.host.Get() : state.unlit.Get());
+    BindReflection(host);
   }
 }
 
@@ -1133,8 +1197,9 @@ inline void OnBloom(reshade::api::command_list* cmd_list) {
   BindTraced(host, false);
   // The Ground Debug View (the bloom and the post still over it): the ground mask's red (the game's shadow term with the
   // rays' or Bend's, as the terrain and water read it), our sun visibility (the rays' or Bend's alone), the ground's
-  // occlusion (the rays' or GT-VBAO's; with the bounce its texel's x); black shadowed or occluded, magenta where this
-  // frame made none. ground_shadows' pass writes a texture's red into every channel.
+  // occlusion (the rays' or GT-VBAO's; with GT-VBGI or the paths its texel's x, what the ambient keeps: white with Keep the
+  // Game's Flat Light, else black under the paths); black shadowed or occluded, magenta where this frame made none.
+  // ground_shadows' pass writes a texture's red into every channel.
   if (state.debug_view != 0.f && state.shadows != nullptr && bridge.pixel_texture_0 != 0) {
     const uint32_t frame = bridge.frame;
     IDirect3DBaseTexture9* shown = nullptr;
@@ -1150,10 +1215,10 @@ inline void OnBloom(reshade::api::command_list* cmd_list) {
         }
         break;
       case 3:
-        if (state.bounce_frame == frame) {
-          shown = state.ground_light.host.Get();
-        } else if (state.occlusion_frame == frame) {
+        if (state.occlusion_frame == frame) {
           shown = state.occlusion.host.Get();
+        } else if (state.bounce_frame == frame) {
+          shown = state.ground_light.host.Get();
         }
         break;
       default:
@@ -1191,6 +1256,11 @@ inline void OnBloom(reshade::api::command_list* cmd_list) {
   }
 }
 
+inline bool Listed(std::span<const PatchedShader> table, uint32_t hash) {
+  const auto found = std::ranges::lower_bound(table, hash, {}, &PatchedShader::hash);
+  return found != table.end() && found->hash == hash;
+}
+
 // Every D3D9 draw while this frame's guides are open: their targets beside a frame-sized scene target (none beside any
 // other: a draw's targets must have one size; none once closed, or a frame without a bloom left them open), written by the
 // patched shaders alone (D3D9 has one blend state, but a write mask for each target): oC1 / oC2 by the terrain's and the
@@ -1203,15 +1273,173 @@ inline void OnGuideDraw(reshade::api::command_list* cmd_list) {
   BindGuides(host, beside);
   if (!beside) return;
   const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
-  const auto listed = [pixel_shader](std::span<const PatchedShader> table) {
-    const auto found = std::ranges::lower_bound(table, pixel_shader, {}, &PatchedShader::hash);
-    return found != table.end() && found->hash == pixel_shader;
-  };
-  const bool lit = state.traced_bounce != 0 && (listed(GROUND_LIGHT_GUIDE_SHADERS) || listed(OBJECT_LIGHT_SHADERS));
-  const bool water = state.traced_reflections && listed(WATER_REFLECTION_GUIDE_SHADERS);
+  // The sprites with their layers alone: without, black ones would write no albedo and a wrong normal.
+  const bool lit = state.traced_bounce != 0
+                   && (Listed(GROUND_LIGHT_GUIDE_SHADERS, pixel_shader) || Listed(OBJECT_LIGHT_SHADERS, pixel_shader)
+                       || (state.sprites.good && Listed(SPRITE_LIGHT_SHADERS, pixel_shader)));
+  const bool water = state.traced_reflections && Listed(WATER_REFLECTION_GUIDE_SHADERS, pixel_shader);
   host->SetRenderState(D3DRS_COLORWRITEENABLE1, lit ? 0xF : 0);
   host->SetRenderState(D3DRS_COLORWRITEENABLE2, (lit || water) ? 0xF : 0);
   host->SetRenderState(D3DRS_COLORWRITEENABLE3, water ? 0xF : 0);
+}
+
+// The atlas's two layers of ours unbound: before another draw or target of the game's, and at the present. Where the guides
+// have taken targets 1 and 2 meanwhile they stay.
+inline void CloseSpriteLayers(IDirect3DDevice9* host) {
+  if (!state.sprites.open) return;
+  state.sprites.open = false;
+  if (!state.guides_bound) {
+    host->SetRenderTarget(1, nullptr);
+    host->SetRenderTarget(2, nullptr);
+  }
+}
+
+// The sprites under the rays' Light Bounce [NV: dx12_forest_ray_tracing 86e32b7be, ommlod_omm_bake.hlsl:911-917: an imposter holds
+// albedo and normal and is lit where it is seen], every draw's last step (after the guides and the samplers' bias). The atlas's
+// second layer in every frame that draws it, traced or not: Path-Traced's ambient is light in the texel (s14) without rays too.
+// Its first draw clears our two targets, the first sprite after it copies them into s13's halves; the sprite's other inputs are
+// c213 (the ambient in the layers, half a texel of its half) and, for the two models lit in their vertex shaders, c214.
+inline void OnSpriteDraw(reshade::api::command_list* cmd_list) {
+  if (state.traced_bounce == 0) return;
+  auto& sprites = state.sprites;
+  const auto& bridge = bridge::state;
+  auto* host = reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native());
+  const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
+  const uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
+  const auto found = std::ranges::lower_bound(VERTEX_AMBIENT_SHADERS, vertex_shader, {}, &SunRegister::hash);
+  const bool hands_normal = found != VERTEX_AMBIENT_SHADERS.end() && found->hash == vertex_shader;
+  const bool layer = hands_normal && Listed(SPRITE_ATLAS_SHADERS, pixel_shader);
+  const bool sprite = Listed(SPRITE_LIGHT_SHADERS, pixel_shader);
+  if (!layer) {
+    CloseSpriteLayers(host);
+  }
+  if (sprites.bound && !sprite) {
+    BindReflection(host);
+  }
+  const auto fail = [&sprites](std::string_view what) {
+    sprites.good = false;
+    if (std::exchange(sprites.failed, true)) return;
+    reshade::log::message(reshade::log::level::warning,
+                          std::format("[R.U.S.E.] Sprites: {} wasn't made: they keep the game's light", what).c_str());
+  };
+  if (layer) {
+    if (sprites.layer_frame != bridge.frame) {
+      const D3DSURFACE_DESC& atlas = bridge.render_target_desc;
+      sprites.layer_frame = bridge.frame;
+      sprites.viewport = bridge.viewport;
+      std::copy_n(bridge.vertex_constants.begin() + (found->register_index * 4), 3, sprites.ambient.begin());
+      if (atlas.Width != sprites.surface.Width || atlas.Height != sprites.surface.Height || atlas.MultiSampleType != sprites.surface.MultiSampleType
+          || atlas.MultiSampleQuality != sprites.surface.MultiSampleQuality) {
+        sprites.albedo.Reset();
+        sprites.normal.Reset();
+        sprites.surface = atlas;
+      }
+      // More than one sample: the game's own anti-aliasing (Option.ini MainRTAA), which its atlas shares with the main pass. The rays are
+      // off with it (bridge.hpp NoteViewport) and s14 is neutral: the sprites need no layers then. Nor could they be drawn: D3D9 takes
+      // several targets of one sample alone [D3D9: Multiple Render Targets, "No antialiasing is supported"], the driver answers D3D_OK
+      // and writes nothing, not even the game's own target. Not `failed`: a Reset may bring an atlas of one sample.
+      sprites.good = !sprites.failed && atlas.MultiSampleType == D3DMULTISAMPLE_NONE;
+      for (auto* target : {std::addressof(sprites.albedo), std::addressof(sprites.normal)}) {
+        if (sprites.good && *target == nullptr
+            && FAILED(host->CreateRenderTarget(atlas.Width, atlas.Height, D3DFMT_A8R8G8B8, atlas.MultiSampleType, atlas.MultiSampleQuality, FALSE,
+                                               target->GetAddressOf(), nullptr))) {
+          fail("the atlas's albedo or normal");
+        }
+      }
+      // Alpha 1: the layers hold 1 - coverage there, as the game's.
+      constexpr D3DCOLOR EMPTY = D3DCOLOR_ARGB(255, 0, 0, 0);
+      if (sprites.good
+          && (FAILED(host->ColorFill(sprites.albedo.Get(), nullptr, EMPTY)) || FAILED(host->ColorFill(sprites.normal.Get(), nullptr, EMPTY)))) {
+        fail("the atlas's empty albedo and normal");
+      }
+    }
+    if (sprites.good && !sprites.open) {
+      sprites.open = true;
+      host->SetRenderTarget(1, sprites.albedo.Get());
+      host->SetRenderTarget(2, sprites.normal.Get());
+      host->SetRenderState(D3DRS_COLORWRITEENABLE1, 0xF);
+      host->SetRenderState(D3DRS_COLORWRITEENABLE2, 0xF);
+    }
+    return;
+  }
+  if (hands_normal && std::ranges::find(VERTEX_LIT_SHADERS, pixel_shader) != VERTEX_LIT_SHADERS.end()) {
+    host->SetPixelShaderConstantF(214, bridge.vertex_constants.data() + (found->register_index * 4), 1);
+    return;
+  }
+  if (!sprite) return;
+  if (sprites.good && sprites.pair_frame != sprites.layer_frame) {
+    // Made like the sprites' own texture: the driver makes its levels, and two power-of-two halves never mix in a level [NV:
+    // Improve Batching Using Texture Atlases, WP-01387, p. 5].
+    auto* atlas = reinterpret_cast<IDirect3DTexture9*>(bridge.pixel_texture_0);
+    D3DSURFACE_DESC own = {};
+    sprites.good = atlas != nullptr && SUCCEEDED(atlas->GetLevelDesc(0, &own));
+    const bool levels = sprites.good && ((own.Usage & D3DUSAGE_AUTOGENMIPMAP) != 0 || atlas->GetLevelCount() > 1);
+    if (sprites.good && (sprites.pair == nullptr || sprites.size != std::array<UINT, 2>{own.Width, own.Height})) {
+      sprites.pair.Reset();
+      sprites.size = {own.Width, own.Height};
+      const HRESULT made = host->CreateTexture(own.Width * 2, own.Height, (levels ? 0 : 1), D3DUSAGE_RENDERTARGET | (levels ? D3DUSAGE_AUTOGENMIPMAP : 0),
+                                               D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, sprites.pair.GetAddressOf(), nullptr);
+      if (made != D3D_OK) {  // D3DOK_NOAUTOGEN too: no levels
+        sprites.pair.Reset();
+        fail("their texture");
+      } else if (levels) {
+        sprites.pair->SetAutoGenFilterType((own.Usage & D3DUSAGE_AUTOGENMIPMAP) != 0 ? atlas->GetAutoGenFilterType() : D3DTEXF_LINEAR);
+      }
+    }
+    ComPtr<IDirect3DSurface9> top;
+    if (sprites.good && SUCCEEDED(sprites.pair->GetSurfaceLevel(0, top.GetAddressOf()))) {
+      const RECT part = {
+          .left = static_cast<LONG>(sprites.viewport[0]),
+          .top = static_cast<LONG>(sprites.viewport[1]),
+          .right = static_cast<LONG>(sprites.viewport[0] + sprites.viewport[2]),
+          .bottom = static_cast<LONG>(sprites.viewport[1] + sprites.viewport[3]),
+      };
+      const LONG width = static_cast<LONG>(own.Width);
+      for (LONG half = 0; half < 2; ++half) {
+        auto* layer_surface = (half == 0 ? sprites.albedo.Get() : sprites.normal.Get());
+        const RECT into = {.left = half * width, .top = 0, .right = (half + 1) * width, .bottom = static_cast<LONG>(own.Height)};
+        if (FAILED(host->StretchRect(layer_surface, &part, top.Get(), &into, D3DTEXF_NONE))) {
+          fail("a copy of the atlas's layers");
+        }
+      }
+      if (levels) {
+        sprites.pair->GenerateMipSubLevels();
+      }
+      sprites.pair_frame = sprites.layer_frame;
+    }
+    if (!sprites.good && state.guides_bound) {  // the guides took this draw for a lit one
+      host->SetRenderState(D3DRS_COLORWRITEENABLE1, 0);
+      host->SetRenderState(D3DRS_COLORWRITEENABLE2, 0);
+    }
+  }
+  // Read as the sprites' own (s0): the ambient that goes out must be the one in the same level of the lit layers.
+  const float bias = std::bit_cast<float>(bridge.game_sampler_bias[0]) + (bridge.samplers_biased ? bridge.texture_bias : 0.f);
+  decltype(sprites.bound_states) states = {};
+  std::ranges::copy(bridge.sampler_0, states.begin());
+  states.back() = std::bit_cast<DWORD>(bias);
+  if (!sprites.bound) {
+    host->SetTexture(13, (sprites.good ? sprites.pair.Get() : state.maps_alone.Get()));
+    host->SetSamplerState(13, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+    host->SetSamplerState(13, D3DSAMP_SRGBTEXTURE, FALSE);
+    const std::array<float, 4> inputs = {sprites.ambient[0], sprites.ambient[1], sprites.ambient[2],
+                                         0.5f / static_cast<float>(std::max(sprites.size[0], 1u))};
+    host->SetPixelShaderConstantF(213, inputs.data(), 1);
+  }
+  for (size_t index = 0; index < states.size(); ++index) {
+    if (sprites.bound && states[index] == sprites.bound_states[index]) continue;
+    host->SetSamplerState(13, (index < bridge::SAMPLER_0_STATES.size() ? bridge::SAMPLER_0_STATES[index] : D3DSAMP_MIPMAPLODBIAS), states[index]);
+  }
+  sprites.bound_states = states;
+  sprites.bound = true;
+  if (!sprites.logged && sprites.good) {
+    sprites.logged = true;
+    reshade::log::message(reshade::log::level::info,
+                          std::format("[R.U.S.E.] Sprites: lit from the atlas's albedo and normal, {}x{}, {} levels; filters {} {} {}, anisotropy {} "
+                                      "({} of {} states seen set by the game)",
+                                      sprites.size[0], sprites.size[1], reinterpret_cast<IDirect3DTexture9*>(bridge.pixel_texture_0)->GetLevelCount(),
+                                      states[0], states[1], states[2], states[3], std::popcount(bridge.sampler_0_set), bridge::SAMPLER_0_STATES.size())
+                              .c_str());
+  }
 }
 
 // The trace point, once a frame after the mask's copy and before the main pass draws: the ground's rows over the
@@ -1274,9 +1502,9 @@ inline void OnSceneDraw(reshade::api::command_list* cmd_list) {
       }
     }
   }
-  // The game's ambient from the first terrain shader drawn (the next frame's trace point takes it): what the bounced light
-  // is added to (bounce_texel.hlsli), and Path-Traced Ambient's sky.
-  if (state.bounce && state.ambient_frame != bridge.frame) {
+  // The game's ambient from the first terrain shader drawn (the next frame's trace point takes it): Path-Traced Ambient's
+  // sky, and what Keep the Game's Flat Light takes out.
+  if (LightTexel() && state.ambient_frame != bridge.frame) {
     const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
     const auto found = std::ranges::lower_bound(AMBIENT_COLOUR_SHADERS, pixel_shader, {}, &SunRegister::hash);
     if (found != AMBIENT_COLOUR_SHADERS.end() && found->hash == pixel_shader) {
@@ -1307,12 +1535,19 @@ inline void OnPresent() {
       .light_bounce_range = BOUNCE_RANGE,
       .path_tracing = state.traced_bounce == 2,
       .path_ambient = state.traced_bounce == 2,
+      // The paths' sky: the game's ambient as it is, as NVIDIA's paths read their environment map [NV: RTXPT PathTracer.hlsli:268-309,
+      // EnvMap.hlsli:84-91]; without it the helper starts from the light in shade it learned from the picture (none learned: no sky).
+      .path_kept_cube = state.traced_bounce == 2,
       .reflections = state.traced_reflections,
       .units_range = state.units_range,
       // [OURS] Lean and Near ReSTIR Reuse with path tracing: faster, the same look in tests (Lean on by default: ATN 11-16; Near
       // as Ryse's and Shogun 2's defaults, reuse -46 %).
       .reuse_lean = state.traced_bounce == 2,
       .reuse_near = state.traced_bounce == 2,
+      // Balanced ReSTIR Light: Ray Traced, as the games with its row (rt_scene.hpp) [NV: RTXDI_BIAS_CORRECTION_RAY_TRACED; RTX
+      // Remix's default checks with rays too, rtx_restir_gi_rayquery.h:113]. rt_core's own Basic counts a neighbour that does not
+      // see the light: dark right beside objects.
+      .reuse_balanced = 2,
       .nrd = state.denoiser != 0.f,
   });
   // The profile's steps: present to present while it records; at its end one line, each step's milliseconds a frame.
@@ -1365,6 +1600,7 @@ inline void ReleaseHost() {
   state.guide_water = {};
   state.guides_closed = true;
   state.guides_bound = false;
+  state.sprites = State::Sprites{.failed = state.sprites.failed, .logged = state.sprites.logged};
   state.ground_mask = 0;
   state.mask_frame = UINT32_MAX;
   state.prepass_depth = 0;

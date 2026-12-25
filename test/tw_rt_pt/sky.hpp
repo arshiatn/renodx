@@ -64,18 +64,6 @@ class SkyTest {
     double expected = 0.;
     size_t pixels = 0;
   };
-  struct Mean {
-    double value = 0.;
-    double error = 0.;  // one standard error
-  };
-  static Mean MeanOf(const std::vector<double>& values) {
-    double sum = 0.;
-    double squares = 0.;
-    for (const double value : values) sum += value;
-    const auto count = static_cast<double>(values.size());
-    for (const double value : values) squares += (value - (sum / count)) * (value - (sum / count));
-    return {sum / count, std::sqrt(squares / (count - 1.) / count)};
-  }
 
   // rt_path.hlsli AmbientCube, OpenSky (Attila's normal) in doubles.
   static double CubeAt(const Cube& cube, const Vector& direction) {

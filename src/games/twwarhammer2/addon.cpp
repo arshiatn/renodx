@@ -53,6 +53,7 @@
 #include "../twattila/frame_trace.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/credits.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/screen_space_shadows.hpp"
 #include "../twattila/smoke_map.hpp"
@@ -2231,6 +2232,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // The rays' AO in place of the game's in the sun draws' t_ssao, never on top of it (ATN 2026-11-16): every sun draw with an AO
   // slot reads its red alone (the dump), which the combine replaces by the traced visibility, its other channels kept.
   rt_settings.ambient_alone = true;
+  // The guides hold the G-buffer's linear roughness (aa_rr_guides): alpha its square [NV: DLSS-RR Integration Guide 310.9.16 3.4.4 and
+  // its appendix, EnvBRDFApprox2: alpha = roughness x roughness].
+  rt_settings.reflection_squared_lobe = true;
   bitmask_ao = shader_injection.ssao_mode >= 1.f && !rt_settings.ambient_occlusion && !rt_settings.path_ambient;
   bitmask_collect_last_frame = std::exchange(bitmask_collect_drawn, false);
   reflection_passes_skipped = false;
@@ -2267,6 +2271,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.sdr_output = !IsHdrOutput();
   // DLAA's and CMAA2's passes in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
+  // t00 writes light in every mode, SDR too: every hdr_to_screen (t01-t08) encodes after it (log, x g_inv_gamma_output, exp in
+  // the shipped bytes).
+  aa_settings.linear_frame = true;
   aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
@@ -3213,15 +3220,17 @@ void DetachAddon() {
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   addon_module_handle = addon_module;
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-twwarhammer2")) return false;
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-twwarhammer2", &settings)) return true;
   return AttachAddon();
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);

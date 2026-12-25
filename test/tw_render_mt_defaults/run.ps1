@@ -129,12 +129,13 @@ Check ($rev3 -ge 0 -and $rev3 -lt $rev3_copy -and $rev3_copy -lt $rev4_copy -and
 # The port's revisions 5 (Skip the Game's Shadow Map Work on), 6 (Faster Fatigue Lookups on, R-1590), 7 (Battle
 # Hand-over on, R-1866) and 8 (Ray Reconstruction Before Tone Mapping on, R-2016): a saved Off cleared once each, after
 # revisions 3 / 4 (ClearSavedRows raises the key they test); then 9 (Rarer Objects in the Rays) and 10 (Back-Face Rejection), and 13
-# (NVIDIA's forms as defaults, whose cells tw_unified_paths runs) and 14 (Torch and Fire Shadow Softness) the port's last before
-# settings::Use, with the battle rows' own revision (On since the plugin's defaults are) behind them.
+# (NVIDIA's forms as defaults, whose cells tw_unified_paths runs), 14 (Torch and Fire Shadow Softness) and 17 (Torch Light in
+# Path-Traced GI: a saved Off alone), the port's last before settings::Use, with the battle rows' own revision (On since the
+# plugin's defaults are) and Reflection Rays' own (AMD's Quarter: a saved Every Pixel alone) behind them.
 $rev5 = $text.IndexOf('twattila::graphics_page::ClearSavedRows(5, {"RayTracedSkipShadowPass"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
 Check ($rev3_write -ge 0 -and $rev5 -gt $rev3_write `
        -and $text -match 'ClearSavedRows\(5, \{"RayTracedSkipShadowPass"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(6, \{"FatigueMemo"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(7, \{"BattleHandOver"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(8, \{"RayReconstructionBeforeToneMap"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(9, \{"RayTracedUntracedCasters"\}, "Attila64SettingsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(10, \{"light_bounce_backface"\}, "Attila64SettingsRevision"\);\s*// 13, NVIDIA.s forms as defaults:' `
-       -and $text -match '(?s)set_config_value\(nullptr, global\.c_str\(\), "Attila64SettingsRevision", 13\);\s*\}\s*twattila::graphics_page::ClearSavedRows\(14, \{"RayTracedLightSoftness"\}, "Attila64SettingsRevision", .{0,300}?\}\);\s*// On by default since they were measured.{0,250}?twattila::graphics_page::ClearSavedRows\(1, \{"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"\}, "BattleRowsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(2, \{"PackRows", "EarlySoldierSort", "PartCopyWide"\}, "BattleRowsRevision"\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), BattleHandOver (7), RayReconstructionBeforeToneMap (8), 9 and 10, then 13 and 14 and the battle rows once on the port, after 3 / 4, before settings::Use'
+       -and $text -match '(?s)set_config_value\(nullptr, global\.c_str\(\), "Attila64SettingsRevision", 13\);\s*\}\s*twattila::graphics_page::ClearSavedRows\(14, \{"RayTracedLightSoftness"\}, "Attila64SettingsRevision", .{0,300}?\}\);\s*// A saved Off is the old default.s[^\n]*\n\s*twattila::graphics_page::ClearSavedRows\(17, \{"RayTracedPathTorchLight"\}, "Attila64SettingsRevision", .{0,200}?"RayTracedPathTorchLight", saved\) && saved != 0\.f;\s*\}\);\s*// On by default since they were measured.{0,250}?twattila::graphics_page::ClearSavedRows\(1, \{"SoldiersAhead", "CachedParticleCount", "StepPiecesFirst"\}, "BattleRowsRevision"\);\s*twattila::graphics_page::ClearSavedRows\(2, \{"PackRows", "EarlySoldierSort", "PartCopyWide"\}, "BattleRowsRevision"\);\s*// Reflection Rays at AMD.s own default[^\n]*\n\s*twattila::graphics_page::ClearSavedRows\(1, \{"ssr_rays"\}, "ReflectionRaysRevision", .{0,200}?"ssr_rays", saved\) && saved != 0\.f;\s*\}\);\s*\}\s*renodx::utils::settings::Use\(DLL_PROCESS_ATTACH') 'RayTracedSkipShadowPass (Attila64SettingsRevision 5), FatigueMemo (6), BattleHandOver (7), RayReconstructionBeforeToneMap (8), 9 and 10, then 13, 14 and 17, the battle rows and Reflection Rays once on the port, after 3 / 4, before settings::Use'
 Check ($port_clear -ge 0 -and $port_clear -lt $text.IndexOf('renodx::utils::settings::Use(DLL_PROCESS_ATTACH', [StringComparison]::Ordinal)) 'the port clear before settings::Use'
 Check ($text.Contains('renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");')) 'Fewer Constant Uploads once-line'
 Check ($text.Contains("`n    fewer_constant_uploads_logged = false;`n")) 'Fewer Constant Uploads once-flag reset at detach'
@@ -148,7 +149,7 @@ Check ($gc.Contains('game_code_row->label = "Faster Game CPU Code (restart)";') 
        -and $gc.Contains('game_code_row->is_visible = [] { return GameCodeRowShown(PluginRow::GAME_CODE); };') `
        -and $gc.Contains('.label = RESTART_NOW,') -and $gc.Contains('return row->is_visible() && twattila::attila64_plugin_link::GameCodePending();')) 'FasterGameCpuCode on the CPU page: (restart) label, shown by its row, restart note'
 Check ($gc.Contains("game_code_row->tooltip = `"Faster versions of some of the game's own CPU code (sprite soldiers), same results.\n`"`n                             `"+ Less CPU time in big battles. - Patches the game's code: if the game crashes, try it Off.`";")) 'FasterGameCpuCode port tooltip (what it does, then + and -)'
-Check ($text -match 'MirrorRestartValues\(loader_frame_cap_row != 0\.f, static_cast<int>\(shadow_map_size\),\s+engine_code_row != 0\.f\);') 'FasterGameCpuCode mirrored for the next start'
+Check ($text -match 'MirrorRestartValues\(loader_frame_cap_row != 0\.f, static_cast<int>\(shadow_map_size\),\s+SteadyShadowMaps\(rt_settings\), engine_code_row != 0\.f\);') 'FasterGameCpuCode mirrored for the next start'
 Check ((Read-Source 'graphics_page.hpp') -match '(?s)\.key = "FasterGameCpuCode",.{0,300}?\.label = "Faster Game CPU Code",') 'FasterGameCpuCode 32-bit label unchanged'
 # R-038 (the 64-bit port only): the big battle fix is the engine plugin's animation pages row, a row and key of its own
 # after the 32-bit row (which stays hidden on the port), its count mirrored for the next start, its restart note
@@ -199,7 +200,7 @@ $hon = Block '.key = "BattleHandOver",' "`n    });"
 Check ($hon.Contains('.binding = &battle_hand_over_row,') -and $hon.Contains('.default_value = BATTLE_HAND_OVER_DEFAULT,') `
        -and $hon.Contains('.measured = twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED,') `
        -and $hon.Contains(".tooltip = `"Hands a finished battle step to the frame sooner. Single player only.\n`"`n                   `"+ About 3% faster battles, same frame times. - Experimental: report crashes.`",")) 'BattleHandOver row: binding, default the plugin''s, measured flag, player tooltip'
-Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \? std::optional<bool>\(battle_hand_over_row != 0\.f\)\s+: std::nullopt\)\);') 'BattleHandOver written to the plugin (link Update) only once measured'
+Check ($text -match '\(twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED \? std::optional<bool>\(battle_hand_over_row != 0\.f\)\s+: std::nullopt\),\s+SteadyShadowMaps\(rt_settings\)\);') 'BattleHandOver written to the plugin (link Update) only once measured'
 # Sound Guard (R-012, d_sound_1208, the port only): a fix, on by default ([Attila64Plugin.Values] SoundGuard, absent = on); its
 # row masked out of KNOWN_ROWS (a refusal raises no note); the add-on never names the install section (coord ruling 12-09).
 Check ($link -match '(?s)inline constexpr uint32_t KNOWN_ROWS = [^;]*~plugin::RowBit\(plugin::ROW_SOUND_GUARD\)[^;]*;') 'the sound guard row out of KNOWN_ROWS'
@@ -221,12 +222,15 @@ $pieces = @(
 $blockText = Read-Source 'attila64_plugin\plugin_block.h'
 $pluginText = Read-Source 'attila64_plugin\main.cpp'
 # Load Soldiers Ahead, Cached Particle Count, Battle Step First, Soldier Pack on Several Cores, Early Soldier Sort and Faster
-# Soldier Part Copy on since they were measured in the game (R-1542): the plugin's default 1, the add-on's binding and row from
+# Soldier Part Copy on since they were measured in the game (R-1542), Pack Only Drawn Soldiers and Skip Mouse Picking Lists
+# since they were built (the same picture): the plugin's default 1, the add-on's binding and row from
 # it, what a missing key means the same.
 foreach ($row in @(@('SoldiersAhead', 'soldiers_ahead_row', 'SOLDIERS_AHEAD_DEFAULT', 'SOLDIERS_AHEAD_DEFAULT'),
                    @('CachedParticleCount', 'particle_count_row', 'PARTICLE_COUNT_ROW_DEFAULT', 'CACHED_PARTICLE_COUNT_DEFAULT'),
                    @('StepPiecesFirst', 'step_pieces_row', 'STEP_PIECES_ROW_DEFAULT', 'STEP_PIECES_FIRST_DEFAULT'),
                    @('PackRows', 'soldier_pack_row', 'SOLDIER_PACK_DEFAULT', 'PACK_ROWS_DEFAULT'),
+                   @('PackDrawnOnly', 'pack_drawn_only_row', 'PACK_DRAWN_ONLY_ROW_DEFAULT', 'PACK_DRAWN_ONLY_DEFAULT'),
+                   @('PickingLists', 'picking_lists_row', 'PICKING_LISTS_ROW_DEFAULT', 'PICKING_LISTS_DEFAULT'),
                    @('EarlySoldierSort', 'early_soldier_sort_row', 'EARLY_SOLDIER_SORT_ROW_DEFAULT', 'EARLY_SOLDIER_SORT_DEFAULT'),
                    @('PartCopyWide', 'part_copy_row', 'PART_COPY_DEFAULT', 'PART_COPY_DEFAULT'))) {
   $key, $binding, $default, $pluginDefault = $row

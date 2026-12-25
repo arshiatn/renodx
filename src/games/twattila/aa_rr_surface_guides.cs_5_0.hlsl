@@ -39,7 +39,7 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 normal = t_normal[id.xy];
   const float4 albedo = t_albedo[id.xy];
   const float3 world_normal = normalize(normal.xyz);
-  const float game_roughness = saturate(1.f - normal.w);
+  const float game_roughness = (g_reflection_squared_lobe != 0u) ? GlossRoughness(normal.w) : saturate(1.f - normal.w);
   const float linear_roughness =
       (game_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlphaOf(game_roughness, g_reflection_squared_lobe != 0u));
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;

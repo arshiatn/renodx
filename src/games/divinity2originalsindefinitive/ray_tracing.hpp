@@ -182,6 +182,10 @@ struct Bounce {
   std::array<twattila::dlaa_bridge::Texture, 2> resolved_positions;
   uint32_t resolved_index = 0;
   uint64_t resolved_frame = UINT64_MAX;
+  // `traced` holds the rays' last bounce, which a missed trace keeps on screen (TraceLightBounce's `traced_kept`).
+  bool traced_rays = false;
+  // Its history holds the paths' sky.
+  bool paths_sky = false;
   std::array<float, 16> previous_view_projection = {};
   // The scene and a view of it (another one when the game's texture changes).
   ComPtr<ID3D11Resource> scene;
@@ -350,6 +354,9 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   // The rows as Attila's (they need an upscaler), at 100%. Path-Traced Ambient for a host without rt_core's ambient cube
   // (tpa_'s route, Expeditions' 170aa2058): the host's own sky (rt_sky) and the rays' AO off under it (one AO method).
   twattila::rt_scene::Settings settings = twattila::rt_scene::SettingsOf(sliders, dlaa::sliders, lighting_rows.light_bounce_strength, 1.f);
+  // The guides hold the game's linear roughness (rt_guides.cs_5_0.hlsl): alpha its square, as the game's own lights and NVIDIA's [NV:
+  // DLSS-RR Integration Guide 310.9.16's appendix, EnvBRDFApprox2: alpha = roughness x roughness].
+  settings.reflection_squared_lobe = true;
   settings.path_ambient = sliders.path_ambient != 0.f && settings.path_tracing;
   settings.ambient_occlusion = settings.ambient_occlusion && !settings.path_ambient;
   dlaa::reflections = settings.reflections || settings.specular_occlusion;
@@ -364,23 +371,12 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   twattila::rt_scene::Update(settings);
   guides_written.store(false, std::memory_order_relaxed);
   const std::unique_lock lock(state.mutex);
+  // The bounce's textures let go while its rays are off (60 bytes a pixel: 0.5 GB at 4K and Full).
+  if (!settings.light_bounce) {
+    state.bounce = {};
+  }
   state.settings = settings;
   ++state.frame;
-}
-
-// The paths bring the sky this frame: Path-Traced Ambient on, the last light bounce's paths had learned the game's
-// light (rt_core's path_ambient_on) and this frame was traced (at LinearizeDepth, before the AO and the sky passes).
-inline bool PathsBringSky() {
-  {
-    const std::shared_lock lock(state.mutex);
-    if (!state.settings.path_ambient) return false;
-  }
-  {
-    auto& runtime = twattila::rt_scene::internal::runtime;
-    const std::unique_lock lock(runtime.mutex);
-    if (!runtime.path_ambient_on) return false;
-  }
-  return twattila::rt_scene::Visibilities()[0] != nullptr;
 }
 
 // The objects on the game's `device` (made again when it changes); false: not available.
@@ -589,7 +585,7 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
                          && divinity::game_switches::ShadowsOff(internal::SETTINGS_FOLDER);
   // Sampled over the whole screen: only where the rays' texture is the scene's size.
   const bool ambient_alone = settings.ambient_occlusion && visibilities[1] != nullptr && state.occlusion_frame != frame
-                             && bridge.width == scene_size[0] && bridge.height == scene_size[1] && !internal::PathsBringSky()
+                             && bridge.width == scene_size[0] && bridge.height == scene_size[1] && !twattila::rt_scene::PathsReplaceAmbient()
                              && divinity::game_switches::OcclusionOff(internal::SETTINGS_FOLDER);
   ComPtr<ID3D11Buffer> constants;
   native->PSGetConstantBuffers(0, 1, constants.GetAddressOf());
@@ -757,7 +753,7 @@ inline bool AmbientReplaced() {
 // view's only.
 inline bool SkipAmbientChain(reshade::api::command_list* cmd_list) {
   ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
-  return native != nullptr && internal::MainViewInput(native) && (AmbientReplaced() || internal::PathsBringSky());
+  return native != nullptr && internal::MainViewInput(native) && (AmbientReplaced() || twattila::rt_scene::PathsReplaceAmbient());
 }
 
 // The AO chain's blur (before it): the traced visibility into its target in its place, open (1) while the paths bring the
@@ -772,7 +768,7 @@ inline bool ReplaceAmbientBlur(reshade::api::command_list* cmd_list) {
   ComPtr<ID3D11RenderTargetView> target;
   native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
   if (!target) return false;
-  if (internal::PathsBringSky()) {
+  if (twattila::rt_scene::PathsReplaceAmbient()) {
     constexpr std::array<float, 4> OPEN = {1.f, 1.f, 1.f, 1.f};
     native->ClearRenderTargetView(target.Get(), OPEN.data());
     return true;
@@ -828,7 +824,7 @@ inline void OnAmbientPass(reshade::api::command_list* cmd_list, const internal::
       if (view != nullptr) view->Release();
     }
   }
-  if (!path_ambient || !internal::PathsBringSky()) return;
+  if (!twattila::rt_scene::PathsReplaceAmbient()) return;
   const std::unique_lock lock(internal::state.mutex);
   auto& bounce = internal::state.bounce;
   const auto& black = internal::state.objects.black_cube;
@@ -894,6 +890,7 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   if (bounce.size != size) {
     bounce.size = size;
     bounce.resolved_frame = UINT64_MAX;
+    bounce.traced_rays = false;
     if (!internal::MakeBounceTexture(device.Get(), size, DXGI_FORMAT_R11G11B10_FLOAT, &bounce.prepared, &bounce.prepared_rtv)
         || !internal::MakeBounceTexture(device.Get(), size, DXGI_FORMAT_R16G16B16A16_FLOAT, &bounce.traced)
         || !std::ranges::all_of(bounce.resolved, [&](auto& texture) {
@@ -924,9 +921,25 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   native->UpdateSubresource(objects.bounce_constants.Get(), 0, nullptr, &prepare_constants, 0, 0);
   ID3D11ShaderResourceView* scene_srv = bounce.scene_view.Get();
   internal::FullScreen(native, bounce.prepared_rtv.Get(), size, objects.bounce_prepare.Get(), std::span(&scene_srv, 1), objects.bounce_constants.Get());
-  if (!twattila::rt_scene::internal::TraceLightBounce(native, bounce.prepared.texture.Get(), size[0], size[1], scale, bounce.traced.texture.Get())) {
-    return;
+  // The passes before this one took the game's sky light out or left it in (PathsReplaceAmbient), so a missed trace keeps the last
+  // bounce with its sky, and the paths' first sky waits for the next frame's passes: this frame shows the last frame's bounce again
+  // (`held`, in: that one can be shown).
+  const bool history_stands = bounce.resolved_frame + 1 == frame && !twattila::camera_cut::frame_cut.load(std::memory_order_relaxed);
+  bool held = history_stands;
+  bounce.traced_rays = twattila::rt_scene::internal::TraceLightBounce(native, bounce.prepared.texture.Get(), size[0], size[1], scale,
+                                                                      bounce.traced.texture.Get(), bounce.traced_rays, &held);
+  if (!bounce.traced_rays) return;
+  bool paths_sky = false;
+  {
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    const std::shared_lock runtime_lock(runtime.mutex);
+    paths_sky = runtime.path_ambient_on;
   }
+  // The paths' sky came into the light or went out of it: the average starts again. [NV: RTXPT, whose
+  // plain average starts again when its distant light changes: AdvancedSampleUI.cpp:110, Sample.cpp:2154-2159.] Else it would
+  // bring the sky in over 24 frames, the game's already gone.
+  const bool history_continues = history_stands && paths_sky == bounce.paths_sky;
+  bounce.paths_sky = paths_sky;
   auto& bridge = twattila::dlaa_bridge::bridge;
   // One denoiser a signal: under Ray Reconstruction the raw rays, under NRD its result, nothing of ours over either [NV:
   // DLSS-RR Integration Guide 310.9.16 3.5 Sampling and Noise: samples independent spatially and temporally, the other
@@ -947,7 +960,7 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
         .view_projection = camera.view_projection,
         .sizes = sizes,
         .settings = {(denoised ? 1.f : internal::BOUNCE_FRAMES),
-                     (bounce.resolved_frame + 1 == frame && !twattila::camera_cut::frame_cut.load(std::memory_order_relaxed) ? 1.f : 0.f),
+                     (history_continues ? 1.f : 0.f),
                      static_cast<float>(scale)},
     };
     ComPtr<ID3D11DeviceContext1> native1;
@@ -965,6 +978,7 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   }
   bounce.resolved_index = current;
   bounce.resolved_frame = frame;
+  const uint32_t shown = (held ? previous : current);
   bounce.previous_view_projection = camera.view_projection;
   const Constants apply_constants = {
       .sizes = sizes,
@@ -973,7 +987,7 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
                camera.view[10], 0.f},
   };
   native->UpdateSubresource(objects.bounce_constants.Get(), 0, nullptr, &apply_constants, 0, 0);
-  const std::array<ID3D11ShaderResourceView*, 7> views = {bounce.resolved[current].srv.Get(), bounce.resolved_positions[current].srv.Get(),
+  const std::array<ID3D11ShaderResourceView*, 7> views = {bounce.resolved[shown].srv.Get(), bounce.resolved_positions[shown].srv.Get(),
                                                           bridge.rt_positions.srv.Get(), gbuffer[0].Get(),
                                                           gbuffer[1].Get(), gbuffer[2].Get(),
                                                           gbuffer[3].Get()};

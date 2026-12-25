@@ -115,7 +115,14 @@ inline screen_space_shadows::Settings SssSettings(const SssSliders& sliders) {
 // NVIDIA's shares, rounded [NV: DLSS Programming Guide 310.9.16 3.2.1]: where the upscaler runs before the tone mapper,
 // NGX's own sizes of the modes are drawn instead (DLSS_MODE_SIZES). Ultra Quality where NGX has no size for it, and Custom:
 // player choices [OURS: kept, ATN 12-19, 12-20].
-constexpr std::array<float, 6> DLSS_MODE_SCALES = {1.f, 0.77f, 2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f};
+constexpr std::array<float, 6> DLSS_MODE_SCALES = {
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_DLAA],
+    0.77f,
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_QUALITY],
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_BALANCED],
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_PERFORMANCE],
+    upscaler_feed::MODE_SHARES[dlaa_bridge::RENDER_SIZES_ULTRA_PERFORMANCE],
+};
 // The modes NGX is asked the sizes of, in DLSS_MODE_SCALES' order.
 constexpr std::array<dlaa_bridge::RenderSizesMode, DLSS_MODE_SCALES.size()> DLSS_MODE_SIZES = {
     dlaa_bridge::RENDER_SIZES_DLAA, dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY, dlaa_bridge::RENDER_SIZES_QUALITY,
@@ -760,8 +767,8 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
 
 // The reflections' settings (ssr_hiz.hpp; the game's shader_injection: ssr_hierarchical) for its Graphics section:
 // Reflection Method; with the resolve (shader_injection with ssr_rays: environment_specular_light's reflections),
-// Reflection Denoiser (`denoiser`) and Reflection Rays. `nvidia`: the method beside the game's is NVIDIA's (ssr_nvidia.hpp),
-// which has neither of those two.
+// Reflection Denoiser (`denoiser`) and Reflection Rays. `nvidia`: the methods beside the game's are NVIDIA's (ssr_nvidia.hpp),
+// which has neither of those two, and AMD's whole one (ssr_amd.hpp).
 template <typename Injection>
 inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* injection, float* denoiser = nullptr, bool nvidia = false) {
   std::vector<renodx::utils::settings::Setting*> settings = {
@@ -772,15 +779,15 @@ inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* inj
           .default_value = 1.f,
           .label = "Reflection Method",
           .section = GRAPHICS_SECTION,
-          .tooltip = (nvidia ? "NVIDIA: rough things reflect softly, smooth ones sharply. Game's: the original."
+          .tooltip = (nvidia ? "NVIDIA: rough things reflect softly, smooth ones sharply. AMD FidelityFX: steadied over\n"
+                               "frames. Game's: the original."
                              : "Hierarchical: exact reflections with no gaps, reaching across the screen, usually faster\n"
                                "(AMD FidelityFX's ray march). Game's: the original."),
-          .labels = {"Game's", (nvidia ? "NVIDIA" : "Hierarchical")},
+          .labels = (nvidia ? std::vector<std::string>{"Game's", "NVIDIA", "AMD FidelityFX"} : std::vector<std::string>{"Game's", "Hierarchical"}),
       },
   };
-  if (nvidia) return settings;
   if constexpr (requires { injection->ssr_rays; }) {
-    const auto hierarchical = [injection] { return injection->ssr_hierarchical != 0.f; };
+    const auto hierarchical = [injection, method = (nvidia ? 2.f : 1.f)] { return injection->ssr_hierarchical == method; };
     settings.insert(settings.end(), {
         new renodx::utils::settings::Setting{
             .key = "SSRDenoiser",
@@ -797,7 +804,7 @@ inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* inj
             .key = "ssr_rays",
             .binding = &injection->ssr_rays,
             .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-            .default_value = 0.f,
+            .default_value = (nvidia ? 2.f : 0.f),  // AMD's own default: one sample in 2 x 2 pixels
             .label = "Reflection Rays",
             .section = GRAPHICS_SECTION,
             .tooltip = "Half / Quarter trace that share of the pixels each frame, the rest filled in\n"
@@ -810,16 +817,21 @@ inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* inj
   return settings;
 }
 
+// The Rays row (0 every pixel, 1 half, 2 a quarter) as this frame traces. Effects at Output Resolution: the rays' share of pixels up
+// by the render scale's steps per area (Quality traces Half where 100% traces Quarter). `reconstructing`: every pixel.
+inline float ReflectionRays(float row, bool reconstructing) {
+  return reconstructing ? 0.f : std::clamp(row - frame_history::EffectSteps(2.f), 0.f, 2.f);
+}
+
 // Every present: the reflections' settings and which pixels trace this frame (ssr_frame, 0-3).
-// `nvidia`: SsrSettings', the hierarchical march stays off (the Rays row is not there). `reconstructing`
+// `nvidia`: SsrSettings', the hierarchical march stays off (the Rays row is AMD's: ReflectionRays). `reconstructing`
 // (Reconstructing): every pixel, its Rays row hidden; RR wants no checkerboard rendering (DLSS-RR integration guide p. 18, "practices to be avoided").
 template <typename Injection>
 inline void UpdateSsr(Injection* injection, float denoiser = 0.f, bool reconstructing = false, bool nvidia = false) {
   if constexpr (requires { injection->ssr_rays; }) {
     static uint64_t frame = 0;
-    // Effects at Output Resolution: the rays' share of pixels up by the render scale's steps per area (Quality traces
-    // Half where 100% traces Quarter), and the game's reflection blur x the render share (ssr00 / ssr01).
-    injection->ssr_traced = (reconstructing ? 0.f : std::clamp(injection->ssr_rays - frame_history::EffectSteps(2.f), 0.f, 2.f));
+    // Effects at Output Resolution also takes the game's reflection blur x the render share (ssr00 / ssr01).
+    injection->ssr_traced = nvidia ? 0.f : ReflectionRays(injection->ssr_rays, reconstructing);
     injection->effects_share = frame_history::effect_share.load(std::memory_order_relaxed);
     ssr_hiz::Update(injection->ssr_hierarchical != 0.f && !nvidia, denoiser != 0.f, static_cast<int>(injection->ssr_traced));
     injection->ssr_frame = static_cast<float>(++frame % 4);

@@ -122,6 +122,11 @@ inline void ClearSavedSunSoftness() {
     float saved = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedShadowSoftness", saved) && saved != 0.5f && saved != 0.8f;
   });
+  // 2: 0.75, the RT/PT preset's in Attila v2.0 to v2.5.7.
+  ClearSavedRows(2, {"RayTracedShadowSoftness"}, "SunSoftnessRevision", [](const std::string& preset) {
+    float saved = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedShadowSoftness", saved) && saved != 0.75f;
+  });
 }
 
 // Ray Reconstruction's list lost D and E (R-2360): a value saved for Off, NVIDIA's, D, E, F moved to its new place, once in

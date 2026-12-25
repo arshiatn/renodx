@@ -46,6 +46,7 @@
 #include "../../utils/vtable.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/frame_generation.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
@@ -103,6 +104,7 @@ bool generation_presenting = false;
 // The DX11 proxy stopped for good (its device removed, or not made: utils/device_proxy.hpp), until the game's next swap chain.
 bool proxy_stopped = false;
 bool replay_before_stop = false;  // the replay's row then
+bool replay_followed = false;     // this start follows the game's buffers and draws for the replay (its events registered)
 uint32_t generation_changes_logged = 0;
 
 void OnLogResource(reshade::api::device* device, const reshade::api::resource_desc& desc, const reshade::api::subresource_data*,
@@ -125,7 +127,11 @@ void OnLogResource(reshade::api::device* device, const reshade::api::resource_de
 void OnBridgeBindTargets(reshade::api::command_list* cmd_list, uint32_t count, const reshade::api::resource_view* targets,
                          reshade::api::resource_view depth_stencil) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return;
-  ruse::bridge::NoteTargets((count > 0) ? targets[0].handle : 0u, depth_stencil.handle);
+  const uint64_t render_target = ((count > 0) ? targets[0].handle : 0u);
+  if (render_target != ruse::bridge::state.render_target) {
+    ruse::ray_tracing::CloseSpriteLayers(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()));
+  }
+  ruse::bridge::NoteTargets(render_target, depth_stencil.handle);
 }
 
 void OnBridgeBindViewports(reshade::api::command_list* cmd_list, uint32_t first, uint32_t count, const reshade::api::viewport* viewports) {
@@ -172,7 +178,8 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
       shader = &*found;
     }
   }
-  ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0);
+  ruse::bridge::OnDraw(cmd_list, (shader != nullptr) ? shader->clip : 0, shader != nullptr);
+  ruse::ray_tracing::OnSpriteDraw(cmd_list);
   if (ruse::replay::state.enabled && scene_draw) {
     ruse::replay::Record(shader, index_count, first_index, vertex_offset);
   }
@@ -189,6 +196,7 @@ bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint
   if (ruse::ray_tracing::state.guides) {
     ruse::ray_tracing::OnGuideDraw(cmd_list);
   }
+  ruse::ray_tracing::OnSpriteDraw(cmd_list);
   return false;
 }
 
@@ -449,8 +457,12 @@ HRESULT STDMETHODCALLTYPE DrawNativeIndexed(
 // Not inside a present: ReShade's own draws there (overlay, effects) set every sampler state too, and a state block puts
 // the game's back without a call through here, so the record would keep ReShade's 0 for the game's bias.
 HRESULT STDMETHODCALLTYPE SetNativeSamplerState(IDirect3DDevice9* native, DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value) {
-  if (type == D3DSAMP_MIPMAPLODBIAS && native == hooked_device && presenting_host == nullptr) {
-    value = ruse::bridge::SamplerBias(sampler, value);
+  if (native == hooked_device && presenting_host == nullptr) {
+    if (type == D3DSAMP_MIPMAPLODBIAS) {
+      value = ruse::bridge::SamplerBias(sampler, value);
+    } else if (sampler == 0) {
+      ruse::bridge::NoteSampler0(type, value);
+    }
   }
   return original_set_sampler_state(native, sampler, type, value);
 }
@@ -551,6 +563,8 @@ void OnDestroyGameSwapchain(reshade::api::swapchain* swapchain, bool) {
     // The Reset puts the samplers back to D3D9's defaults; the hooks' end has just given the game its own values.
     ruse::bridge::state.game_sampler_bias = {};
     ruse::bridge::state.game_samplers_set = 0;
+    ruse::bridge::state.sampler_0 = decltype(ruse::bridge::state){}.sampler_0;
+    ruse::bridge::state.sampler_0_set = 0;
   }
   frame_latched = false;
 }
@@ -699,6 +713,7 @@ void OnPresentFrame(
       ruse::replay::state.enabled = replay_before_stop;
     }
   }
+  ruse::ray_tracing::CloseSpriteLayers(presenting_host);
   ruse::bridge::OnPresent(presenting_host);
   const float multiplier = generation_sliders.frame_generation;
   twattila::frame_generation::Update({
@@ -754,9 +769,10 @@ void OnPresentFrame(
     ruse::replay::Replay(ruse::bridge::state.camera_valid ? std::span<const float>(ruse::bridge::state.camera).subspan(16, 16)
                                                          : std::span<const float>());
   }
-  // With the rays the next frame's scene draws are recorded only for a try that takes them: no replay work while they
-  // don't trace.
-  ruse::replay::state.recording = !ruse::replay::state.rays || ruse::ray_tracing::SceneWanted();
+  // For the units' motion every frame; with the rays alone only for a try that takes them: no replay work while they don't
+  // trace.
+  ruse::replay::state.recording = ruse::replay::state.motion
+                                  || (ruse::replay::state.rays ? ruse::ray_tracing::SceneWanted() : ruse::replay::state.stream_out);
   native_gui_phase = false;
   skip_host_present = false;
   proxy_present_started = false;
@@ -938,8 +954,9 @@ void BuildRuntimeData() {
   // the display's size.
   for (const uint32_t post : {0x232EB5DFu, 0x2D5EFDE2u, 0x44550114u, 0x7E93D12Fu, 0xC3EBA3CAu, 0xFB692F37u, 0x0106B253u}) {
     custom_shaders[post].on_draw = [](reshade::api::command_list* cmd_list) {
-      ruse::bridge::state.hdr_param = ruse::bridge::state.pixel_registers[44];
-      ruse::bridge::OnFinalPost(cmd_list, renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list));
+      auto& bridge = ruse::bridge::state;
+      bridge.hdr_param = bridge.pixel_registers[44];
+      ruse::bridge::OnFinalPost(cmd_list, renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list), ruse::ray_tracing::state.camera_frame);
       return OnFrameShaderDraw(cmd_list);
     };
     custom_shaders[post].on_drawn = [](reshade::api::command_list* cmd_list) {
@@ -1405,7 +1422,8 @@ void ConfigureAddon() {
           .label = "No RT/PT (Recommended)",
           .section = RAYS_SECTION,
           .group = "rays-presets",
-          .tooltip = "Ray-traced shadows, ambient occlusion, light bounce and water reflections off (restart the game).",
+          .tooltip = "Ray-traced shadows and ambient occlusion off, light bounce and water reflections off (also the\n"
+                     "screen-space ones). Restart the game.",
           .on_change = [] {
             renodx::utils::settings::UpdateSettings(RAYS_OFF);
           },
@@ -1514,7 +1532,8 @@ void ConfigureAddon() {
           .tint = 0xFF5050,
           .is_visible = [mode] {
             const auto& bridge = ruse::bridge::state;
-            return bridge.enabled && mode->GetValue() != 0.f && bridge.width < bridge.display_width && bridge.frames_without_result >= 60;
+            return bridge.enabled && bridge.frames_without_camera < 60 && mode->GetValue() != 0.f
+                   && bridge.width < bridge.display_width && bridge.frames_without_result >= 60;
           },
       });
     }
@@ -1526,10 +1545,15 @@ void ConfigureAddon() {
     game_options.emplace_back(setting, GameOption{.option_keys = {"MainRTAA"}, .values = {1.f, 1.f, 1.f}, .needs_helper = true});
     settings.push_back(new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
-        .label = "No anti-aliasing and no ray tracing now: turn on the in-game HDR setting.",
+        .label = "No anti-aliasing and no ray tracing now: set the in-game shader quality above its lowest step\n"
+                 "and turn on the in-game HDR setting.",
         .section = AA_SECTION,
         .tint = 0xFF5050,
-        .is_visible = [] { return ruse::bridge::state.enabled && ruse::bridge::state.frames_without_bloom >= 60; },
+        .is_visible = [] {
+          const auto& bridge = ruse::bridge::state;
+          return bridge.enabled && bridge.game_samples == 0
+                 && (bridge.frames_without_bloom >= 60 || bridge.frames_without_camera >= 60);
+        },
     });
     settings.push_back(new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
@@ -1563,7 +1587,7 @@ void ConfigureAddon() {
                                    {
                                      const twattila::rt_scene::internal::CpuTime timed(
                                          ruse::ray_tracing::Timed(&ruse::ray_tracing::state.steps.evaluate));
-                                     ruse::bridge::Evaluate(cmd_list, __bridge_quad, __bridge_prepare, __bridge_writeback);
+                                     ruse::bridge::Evaluate(cmd_list, __bridge_quad, __bridge_prepare, __bridge_writeback, &ruse::replay::DrawObjectMotion);
                                    }
                                    ruse::bridge::StampPass(host, ruse::bridge::ANTI_ALIASED);
                                    ruse::ray_tracing::OnBloom(cmd_list);
@@ -1587,6 +1611,27 @@ void ConfigureAddon() {
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
     ruse::bridge::state.gpu_sync = ruse::bridge::state.enabled && setting->GetValue() != 0.f;
+  }
+  {
+    auto* setting = new renodx::utils::settings::Setting{
+        .key = "RuseAntiAliasingObjectMotion",
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Object Motion Vectors",
+        .section = AA_SECTION,
+        .tooltip = "Moving units tell the upscaler how they move, so they stay sharp.\n"
+                   "Off: a little faster in big battles, moving units can smear.\n"
+                   "Turning it on after a start with it off needs a restart.",
+        .labels = {"Off", "On"},
+        .is_enabled = [] { return ruse::bridge::state.enabled; },
+        .is_global = true,
+        // Live only where this start follows the game's buffers and draws (replay_followed).
+        .on_change_value = [](float, float current) { ruse::replay::state.motion = replay_followed && ruse::bridge::state.enabled && current != 0.f; },
+    };
+    renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
+    settings.push_back(setting);
+    ruse::replay::state.motion = ruse::bridge::state.enabled && setting->GetValue() != 0.f;
+    ruse::replay::state.enabled = ruse::replay::state.enabled || ruse::replay::state.motion;
   }
   // Frame generation and Reflex (live): Attila's rows and keys.
   const auto generating = [] { return ruse::bridge::state.enabled && generation_sliders.frame_generation != 0.f; };
@@ -1701,9 +1746,10 @@ void ConfigureAddon() {
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
-    ruse::replay::state.enabled = setting->GetValue() != 0.f;
-    ruse::replay::state.log_next = ruse::replay::state.enabled;
-    readable_depth_enabled = readable_depth_enabled || ruse::replay::state.enabled;
+    ruse::replay::state.stream_out = setting->GetValue() != 0.f;
+    ruse::replay::state.enabled = ruse::replay::state.enabled || ruse::replay::state.stream_out;
+    ruse::replay::state.log_next = ruse::replay::state.stream_out;
+    readable_depth_enabled = readable_depth_enabled || ruse::replay::state.stream_out;
   }
   {
     auto* setting = new renodx::utils::settings::Setting{
@@ -1741,7 +1787,7 @@ void ConfigureAddon() {
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
     // The object shaders with the rays' visibility in place of their shadow-map factor (each proved the game's with its
-    // alpha at 0, and free of the shadow map at 1).
+    // alpha at 1, and free of the shadow map at 0).
     ruse::ray_tracing::state.objects = ruse::ray_tracing::state.ground && setting->GetValue() != 0.f;
     if (ruse::ray_tracing::state.objects) {
       for (const auto& [hash, code] : ruse::ray_tracing::OBJECT_SHADOW_SHADERS) {
@@ -1759,8 +1805,9 @@ void ConfigureAddon() {
       .section = SHADOWS_SECTION,
       .tooltip = "On: the ray-traced shadows in place of the game's shadow maps (less GPU time).\n"
                  "The game's shadow maps still draw the forests' shadows.\n"
-                 "Off: both, the darker of the two (no shadow of the game's is lost).",
-      .is_enabled = [] { return ruse::ray_tracing::state.ground; },
+                 "Off: both, the darker of the two (no shadow of the game's is lost).\n"
+                 "Needs Ray-Traced Object Shadows.",
+      .is_enabled = [] { return ruse::ray_tracing::state.objects; },
   });
   // The map table: over this eye height the game's shadows (ATN reads the table's height from ReShade.log).
   settings.push_back(new renodx::utils::settings::Setting{
@@ -1793,9 +1840,10 @@ void ConfigureAddon() {
       .label = "Ground Debug View",
       .section = SHADOWS_SECTION,
       .tooltip = "Shows what the ground's shadow and ambient occlusion rows made this frame (black: shadowed or occluded;\n"
-                 "magenta: nothing made).",
+                 "magenta: nothing made). Ambient Occlusion: all black under the Path-Traced Light Bounce.\n"
+                 "Needs Anti-Aliasing at DLSS, FSR or XeSS.",
       .labels = {"Off", "Ground Shadow Mask", "Sun Visibility", "Ambient Occlusion"},
-      .is_enabled = [] { return ruse::ray_tracing::Shading(); },
+      .is_enabled = [] { return ruse::ray_tracing::Shading() && ruse::bridge::state.enabled; },
   });
   // Attila's row (live): the helper leaves out the moving replayed draws (the replay's compact ones, rt_core's units)
   // past the range (metres: bridge.hpp HELPER_METRES).
@@ -1808,7 +1856,7 @@ void ConfigureAddon() {
       .tooltip = "Units farther than this are left out of the ray tracing (their shadows there are a few pixels):\n"
                  "faster in big battles. 0 m: all units.",
       .min = 0.f,
-      .max = 600.f,
+      .max = 5000.f,
       .format = "%.0f m",
       .is_enabled = [] { return ruse::ray_tracing::state.ground; },
   });
@@ -1890,7 +1938,8 @@ void ConfigureAddon() {
         .tooltip = "GT-VBAO ambient occlusion on the ground: softly darker in hollows, at the foot of slopes and around buildings,\n"
                    "units and trees (costs GPU time). Without Anti-Aliasing at DLSS, FSR or XeSS: hollows and slopes alone.\n"
                    "The ray-traced ground ambient occlusion replaces it where it runs.\n"
-                   "Needs the in-game anti-aliasing at 1x. Restart after changing this setting.",
+                   "Needs the in-game anti-aliasing at 1x and shader quality above its lowest step.\n"
+                   "Restart after changing this setting.",
         .labels = {"Off", "On"},
         .is_global = true,
     };
@@ -1956,7 +2005,43 @@ void ConfigureAddon() {
       for (const auto& [hash, code] : ruse::ray_tracing::OBJECT_LIGHT_SHADERS) {
         custom_shaders[hash] = {.crc32 = hash, .code = code};
       }
+      // The sprites: their atlas's vertex shaders (and two models'), its second layer's pixel shaders and their own.
+      for (const std::span<const ruse::ray_tracing::PatchedShader> shaders :
+           {std::span<const ruse::ray_tracing::PatchedShader>(ruse::ray_tracing::UNIT_NORMAL_SHADERS),
+            std::span<const ruse::ray_tracing::PatchedShader>(ruse::ray_tracing::SPRITE_ATLAS_SHADERS),
+            std::span<const ruse::ray_tracing::PatchedShader>(ruse::ray_tracing::SPRITE_LIGHT_SHADERS)}) {
+        for (const auto& [hash, code] : shaders) {
+          custom_shaders[hash] = {.crc32 = hash, .code = code};
+        }
+      }
     } else if (ruse::ray_tracing::state.bounce) {
+      for (const auto& [hash, code] : ruse::ray_tracing::GROUND_LIGHT_SHADERS) {
+        custom_shaders[hash] = {.crc32 = hash, .code = code};
+      }
+    }
+  }
+  {
+    auto* setting = new renodx::utils::settings::Setting{
+        .key = "RuseKeepFlatLight",
+        .binding = &ruse::ray_tracing::state.flat_light,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Keep the Game's Flat Light (Experimental)",
+        .section = GI_SECTION,
+        .tooltip = "With the Path-Traced Ground Light Bounce: open ground stays as bright as the game shows it,\n"
+                   "shade gets less dark. Off: the paths' light alone, darker, NVIDIA's way.\n"
+                   "Ground ambient occlusion gets much weaker with it. Without the Ground Light Bounce: restart after changing it.",
+        .is_enabled = [] {
+          return ruse::ray_tracing::state.traced_bounce == 2 || ruse::ray_tracing::state.ambient || ruse::ray_tracing::state.vbao;
+        },
+        .is_global = true,
+    };
+    renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
+    settings.push_back(setting);
+    // The occlusion as light needs the light's shaders: over the ambient occlusion's, whose texel has no light.
+    ruse::ray_tracing::state.flat_occlusion = setting->GetValue() != 0.f && !ruse::ray_tracing::state.bounce
+                                              && (ruse::ray_tracing::state.ambient || ruse::ray_tracing::state.vbao);
+    if (ruse::ray_tracing::state.flat_occlusion) {
       for (const auto& [hash, code] : ruse::ray_tracing::GROUND_LIGHT_SHADERS) {
         custom_shaders[hash] = {.crc32 = hash, .code = code};
       }
@@ -2009,8 +2094,7 @@ void ConfigureAddon() {
                                       ChangeRenderSize(host, static_cast<UINT>(width), static_cast<UINT>(height));
                                     }
                                     ruse::bridge::StampPass(host, ruse::bridge::CAMERA_PASS);
-                                    std::memcpy(bridge.camera.data(), bridge.pixel_registers.data(), sizeof(bridge.camera));
-                                    bridge.camera_valid = true;
+                                    ruse::bridge::NoteCameraPass();
                                     ruse::ray_tracing::OnCameraPass();
                                     return true;
                                   }};
@@ -2050,20 +2134,6 @@ void ConfigureAddon() {
                    .is_global = true,
                },
                GameOption{.option_keys = {"ImposteurTextureSize"}, .values = {4096.f, 8192.f}},
-           },
-           std::pair{
-               new renodx::utils::settings::Setting{
-                   .key = "GraphicsSpriteAntiAliasing",
-                   .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-                   .default_value = 0.f,
-                   .label = "Sprite Anti-Aliasing",
-                   .section = GRAPHICS_2_SECTION,
-                   .tooltip = "Smoother edges on distant objects drawn as sprites and their shadows,\n"
-                              "at the game's highest scene anti-aliasing (8.5).",
-                   .labels = {"Game's", "8.5"},
-                   .is_global = true,
-               },
-               GameOption{.option_keys = {"ImposteurRTAA", "ImposteurShadowRTAA"}, .values = {8.5f}},
            },
            std::pair{
                new renodx::utils::settings::Setting{
@@ -2171,6 +2241,9 @@ void ConfigureAddon() {
            {"ground light", ruse::ray_tracing::GROUND_LIGHT_SHADERS},
            {"ground light with guides", ruse::ray_tracing::GROUND_LIGHT_GUIDE_SHADERS},
            {"object light with guides", ruse::ray_tracing::OBJECT_LIGHT_SHADERS},
+           {"normals for the sprites", ruse::ray_tracing::UNIT_NORMAL_SHADERS},
+           {"sprite atlas", ruse::ray_tracing::SPRITE_ATLAS_SHADERS},
+           {"sprite light", ruse::ray_tracing::SPRITE_LIGHT_SHADERS},
            {"water reflections", ruse::ray_tracing::WATER_REFLECTION_SHADERS},
            {"water reflections with guides", ruse::ray_tracing::WATER_REFLECTION_GUIDE_SHADERS},
        }) {
@@ -2246,6 +2319,7 @@ bool AttachAddon() {
     reshade::register_event<reshade::addon_event::destroy_device>(ruse::bridge::OnDestroyDevice);
   }
   if (ruse::replay::state.enabled) {
+    replay_followed = true;
     // Before the game's device: ReShade hooks the buffers' Lock / Unlock once an add-on asks for map / unmap.
     reshade::register_event<reshade::addon_event::map_buffer_region>(ruse::replay::OnMapBuffer);
     reshade::register_event<reshade::addon_event::unmap_buffer_region>(ruse::replay::OnUnmapBuffer);
@@ -2358,15 +2432,17 @@ void DetachAddon() {
 
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-ruse")) return false;
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-ruse", &settings)) return true;
   return AttachAddon();
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);
@@ -2377,8 +2453,9 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
 BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
-      if (!reshade::register_addon(h_module)) return FALSE;
-      addon_registered = true;
+      // Not FALSE when ReShade refuses it (an older file of this add-on runs): after a FALSE the CRT's thread_local cleanup faults
+      // in the loader (ntdll c0000005). AddonInit fails instead, and its line in the log names the older file.
+      addon_registered = reshade::register_addon(h_module);
       break;
 
     case DLL_PROCESS_DETACH:

@@ -15,6 +15,7 @@ This file is the root, always-on guidance for AI coding agents. Keep it short. P
 
 - `.agents/skills/AGENTS.md` - authoring and maintenance rules for project workflow skills.
 - `src/games/AGENTS.md` - game mod folders, shader naming, addon targets, and manual verification.
+- `src/games/twattila/AGENTS.md` - map of Attila and the shared Total War code, 32-bit-only files, lists every feature is written into.
 - `src/mods/AGENTS.md` - shared mod feature modules used by game-specific addons.
 - `src/shaders/AGENTS.md` - shared HLSL shader library files.
 - `src/utils/AGENTS.md` - shared C++ utility infrastructure and ReShade wrappers.

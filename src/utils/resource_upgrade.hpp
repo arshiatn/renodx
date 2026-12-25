@@ -357,7 +357,7 @@ inline uint32_t BufferBitDepthUpsizeRatio(const utils::resource::ResourceUpgrade
 
 // A texture the CPU reads (a staging or read-back one: a screenshot, a thumbnail, a cursor pick). The application copies
 // into it and maps it, so the copy has to land in the texture itself: it never gets a clone. DrawToEightBit and
-// DrawFromEightBit convert its copies with an upgraded texture: on D3D11, for the 8- and 10-bit formats and
+// DrawFromEightBit convert copies between it and an upgraded texture: on D3D11, for the 8- and 10-bit formats and
 // R11G11B10_FLOAT. On D3D9, D3D10 and D3D12 and for other formats they stay without a conversion (LogUnconvertedCopy).
 // Not told: Vulkan's host-visible images. ReShade names no heap for an image there (its memory is bound later), nor its
 // tiling, so one that matches a rule still gets a clone.
@@ -3287,21 +3287,22 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawToEightBit(reshade::api::comm
   return DrawConvertedCopy(cmd_list, data, (copy.keeps_samples ? &data->resolve_to_eight_bit : &data->to_eight_bit), copy);
 }
 
-// The mirror of DrawToEightBit: the application's copy out of a CPU-readable texture, which never gets a clone, into an
-// upgraded one (a picture that went through it or that the CPU wrote). The texels are read in the upgraded texture's
+// The mirror of DrawToEightBit: the application's copy out of a texture of its own format into an upgraded one: a
+// CPU-readable texture, which never gets a clone (a picture that went through it or that the CPU wrote), or a GPU one no
+// rule upgraded (a video frame, a loaded picture). read_source, read_desc: the source, or its clone. The texels are read in the upgraded texture's
 // original format, the same conversion the application's views applied (D3D11.3 functional spec 3.2.3.5, UNORM to FLOAT,
 // and 3.2.3.7, SRGB to FLOAT).
 static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawFromEightBit(
     reshade::api::command_list* cmd_list,
     reshade::api::resource source,
-    const reshade::api::resource_desc& source_desc,
+    reshade::api::resource read_source,
+    const reshade::api::resource_desc& read_desc,
     reshade::api::resource dest,
     const reshade::api::resource_desc& upgraded_desc,
     bool reads_first_subresource) {
   auto* device = cmd_list->get_device();
-  if (!HasConvertedCopy(device, upgraded_desc.texture.format, source_desc.texture.format)) return nullptr;
-  if (!IsCpuReadableTexture(device, source, source_desc)) return nullptr;
-  const auto original_format = FindOriginalFormat(dest, source_desc.texture.format);
+  if (!HasConvertedCopy(device, upgraded_desc.texture.format, read_desc.texture.format)) return nullptr;
+  const auto original_format = FindOriginalFormat(dest, read_desc.texture.format);
   if (original_format == reshade::api::format::unknown) return nullptr;
   auto* data = renodx::utils::data::Get<EightBitCopyData>(device);
   if (data == nullptr) return nullptr;
@@ -3313,8 +3314,8 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawFromEightBit(
           .name = "DrawFromEightBit",
           .source = source,
           .dest = dest,
-          .read_source = source,
-          .read_desc = source_desc,
+          .read_source = read_source,
+          .read_desc = read_desc,
           .dest_desc = upgraded_desc,
           .read_format = original_format,
           .target_format = reshade::api::format::r16g16b16a16_float,
@@ -3323,8 +3324,8 @@ static Microsoft::WRL::ComPtr<ID3D11Texture2D> DrawFromEightBit(
       });
 }
 
-// Names a copy between a CPU-readable texture and an upgraded one that neither draw above converts, with the formats it
-// would need: one warning a reason (a draw that failed has its own).
+// Names a copy between a CPU-readable texture and an upgraded one, or out of a GPU texture no rule upgraded into one, that
+// neither draw above converts, with the formats it would need: one warning a reason (a draw that failed has its own).
 static void LogUnconvertedCopy(
     reshade::api::device* device,
     reshade::api::resource source,
@@ -3339,14 +3340,15 @@ static void LogUnconvertedCopy(
   auto* logged = (is_d3d11 ? &logged_format : &logged_api);
   if (logged->load(std::memory_order_relaxed)) return;
   const bool is_read_back = IsCpuReadableTexture(device, dest, dest_desc);
-  if (!is_read_back && !IsCpuReadableTexture(device, source, source_desc)) return;
   const auto format = (is_read_back ? dest_desc : source_desc).texture.format;
-  if (HasConvertedCopy(device, (is_read_back ? source_format : dest_format), format)) return;
+  const auto upgraded_format = (is_read_back ? source_format : dest_format);
+  if (utils::resource::FormatToTypeless(upgraded_format) == utils::resource::FormatToTypeless(format)) return;
+  if (HasConvertedCopy(device, upgraded_format, format)) return;
   if (FindOriginalFormat((is_read_back ? source : dest), format) == reshade::api::format::unknown) return;
   if (logged->exchange(true)) return;
   std::stringstream s;
   s << "utils::resource::upgrade::LogUnconvertedCopy(";
-  s << "CPU-readable " << (is_read_back ? "destination" : "source") << ", ";
+  s << (is_read_back ? "CPU-readable destination" : "source without an upgrade") << ", ";
   s << source_format << " => " << dest_format;
   s << (is_d3d11 ? ", no conversion for these formats" : ", converted on Direct3D 11 alone");
   s << ")";
@@ -3568,7 +3570,7 @@ inline bool OnCopyResource(
           .keeps_samples = false,
       });
   if (converted == nullptr) {
-    converted = DrawFromEightBit(cmd_list, source, source_desc_new, dest, dest_desc_new, false);
+    converted = DrawFromEightBit(cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, false);
   }
   if (converted != nullptr) {
     cmd_list->copy_resource({reinterpret_cast<uintptr_t>(converted.Get())}, dest_new);
@@ -4867,7 +4869,7 @@ inline bool OnCopyTextureRegion(
           .keeps_samples = false,
       });
   if (converted == nullptr) {
-    converted = DrawFromEightBit(cmd_list, source, source_desc_new, dest, dest_desc_new, source_subresource == 0u);
+    converted = DrawFromEightBit(cmd_list, source, source_new, source_desc_new, dest, dest_desc_new, source_subresource == 0u);
   }
   if (converted != nullptr) {
     cmd_list->copy_texture_region(

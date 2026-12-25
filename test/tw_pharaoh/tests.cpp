@@ -47,10 +47,23 @@
 //    movement (or the height map) they're elsewhere.
 // 15. In-game Shadows Off (Pharaoh's 6 sun shaders without a shadow map, Troy's 6): the rays' and Bend's shadow at t49 takes the sun's
 //    light, unshadowed the game's picture. CONTROL: without the mark no patch (the add-ons before).
-// 16. In-game Shadows 1 (the baked map alone, 6 shaders of each game): under the rays the baked shadow is gone. CONTROL: the game's sampler.
+// 16. The baked map's sampler replaced: in-game Shadows 1 (the baked map alone, 6 shaders of each game) and each game's 12 with the
+//    per-frame atlas, each as the campaign compares the map (g_vBakedShadowmapParams.x below 0: 5 places through the directions' map) and as a
+//    battle does (5 others): under the rays the baked shadow is gone. CONTROL: the game's sampler. PLANTED FAULT: the campaign's 5 left
+//    at the game's sampler: seen as the campaign draws it, not as a battle does.
 // 17. Every made vertex shader of both games (made_shaders.py's list: the motion versions, the rays' captures, as the add-ons wire them)
 //    against the game's own: where it puts each vertex this frame and last frame, in metres, over 12 seeds of random vertices, maps and
 //    constants with the time running. The rows that differ on purpose are named with the reason. CONTROL: 1 cm on the vertex's place is seen.
+// 18. What Troy draws into its campaign map's baked far shadow map (six shadow shaders, trace_02's sun, camera and time; made-up tiles,
+//    props and plants in, across and out of the view) against the same meshes through the rays' captures: the main pass's twin and the
+//    out-of-view geometry shader. Bar: no texel of a 2048 x 2048 piece more than 1 step of D16 off. PLANTED FAULTS: a mesh out of the
+//    view missing (seen, and in its own shadow alone); the main pass's captures alone; the cut-out ones without their holes. Not
+//    covered: where the game puts the instances' rows, a hill drawn coarser in the main pass, the far trees' cards.
+// 19. The far trees' cards in the rays lean and come forward toward the sun as the game's do toward its camera (97C53219, CE5AA8D1, Troy's
+//    E25688ED, DF8EAF69; the shadow pass EB2A56A1, B320F789): the game's own shaders with the camera 100 km toward the sun, at 15, 45 and 75
+//    degrees and 4 headings, the campaign cards' start distance at two of them and the shroud over some of their feet; the battle cards' picture
+//    is the nearest of the game's two views. CONTROL: the upright card (the captures before), rt_sun with its sign turned and, for the
+//    picture, turned by 90 degrees are off.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -225,30 +238,34 @@ static std::vector<float> Run(const std::vector<char>& vertex_code, ID3D11Geomet
   return values;
 }
 
-// A vertex shader's output `semantic` (`semantic_index`) for each point of `vertices`, streamed out through a geometry shader made
-// from its own bytes; `textures` at t0...
+// A vertex shader's output `semantic` (`semantic_index`, its first `components`) for each point of `vertices`, 4 floats a point, streamed
+// out through a geometry shader made from its own bytes; `textures` at t0...
 static std::vector<float> StreamOut(const std::vector<char>& code, const char* semantic, const std::vector<float>& vertices,
                                     std::span<const ComPtr<ID3D11Buffer>> constants, UINT semantic_index = 0,
-                                    std::span<const ComPtr<ID3D11ShaderResourceView>> textures = {}) {
-  const D3D11_SO_DECLARATION_ENTRY entry = {.SemanticName = semantic, .SemanticIndex = semantic_index, .ComponentCount = 4};
+                                    std::span<const ComPtr<ID3D11ShaderResourceView>> textures = {}, UINT components = 4) {
+  // The second entry, without a name, is the gap up to 4 floats.
+  const std::array<D3D11_SO_DECLARATION_ENTRY, 2> entries = {{
+      {.SemanticName = semantic, .SemanticIndex = semantic_index, .ComponentCount = static_cast<BYTE>(components)},
+      {.ComponentCount = static_cast<BYTE>(4 - components)},
+  }};
   const UINT stride = 16;
   ComPtr<ID3D11GeometryShader> stream;
-  device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), &entry, 1, &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM,
-                                               nullptr, &stream);
+  device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), (components < 4) ? 2 : 1, &stride, 1,
+                                               D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &stream);
   return Run(code, stream.Get(), D3D11_PRIMITIVE_TOPOLOGY_POINTLIST, vertices, constants, nullptr, textures);
 }
 
 // Each triangle corner's SV_Position out of the geometry shader `geometry_code` over `vertices` drawn with `vertex_code`;
-// `main_view` at the geometry stage's b0.
+// `main_view` at the geometry stage's b0, `textures` at the vertex stage's t0...
 static std::vector<float> StreamOutThrough(const std::vector<char>& vertex_code, std::span<const uint8_t> geometry_code,
                                            const std::vector<float>& vertices, std::span<const ComPtr<ID3D11Buffer>> constants,
-                                           ID3D11Buffer* main_view) {
+                                           ID3D11Buffer* main_view, std::span<const ComPtr<ID3D11ShaderResourceView>> textures = {}) {
   const D3D11_SO_DECLARATION_ENTRY entry = {.SemanticName = "SV_Position", .ComponentCount = 4};
   const UINT stride = 16;
   ComPtr<ID3D11GeometryShader> geometry;
   device->CreateGeometryShaderWithStreamOutput(geometry_code.data(), geometry_code.size(), &entry, 1, &stride, 1,
                                                D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &geometry);
-  return Run(vertex_code, geometry.Get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, vertices, constants, main_view);
+  return Run(vertex_code, geometry.Get(), D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, vertices, constants, main_view, textures);
 }
 
 // A pattern's one place in `file` (nullptr: none or more than one).
@@ -1260,6 +1277,7 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
 
 #include "./patched_shaders.hpp"
 #include "./made_shaders.hpp"
+#include "./campaign_shadow_map.hpp"
 
 int main(int argc, char** argv) {
   if (argc < 3) {
@@ -1294,6 +1312,8 @@ int main(int argc, char** argv) {
   } else {
     std::printf("17 every made vertex shader: NOT RUN (no list: made_shaders.py)\n");
   }
+  campaign_shadow_map::Test(argv[1], (argc > 4) ? argv[4] : "");
+  TestCardLean(argv[1], argv[2], (argc > 4) ? argv[4] : "");
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }

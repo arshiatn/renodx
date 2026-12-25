@@ -5,12 +5,14 @@
 
 // The game's material at a ray hit (R-2386): the values its G-buffer writer would have stored there (MaterialDecode), then
 // NVIDIA's form of them (MaterialSurfaceOf), the texture level a ray reads (MaterialUnitLevel) and the rough shine
-// (MaterialShine*). [NV: RTXPT, Rtxpt/Shaders; Donut, include/donut/shaders] RTXPT's methods are written new here (its files'
+// (../material_shine.hlsli). [NV: RTXPT, Rtxpt/Shaders; Donut, include/donut/shaders] RTXPT's methods are written new here (its files'
 // licence does not allow a copy under this file's); the conversion is glTF's (MIT,
 // docs/licenses/GLTF_SPECULAR_GLOSSINESS_LICENSE.txt).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HLSLI_
 
+#include "../material_shine.hlsli"
+#include "../rr_specular.hlsli"
 #include "../rt_material_forms.h"
 #include "./rt_fire_weight.hlsli"
 
@@ -811,7 +813,7 @@ MaterialSurface MaterialConvert(float3 diffuse, float3 specular, float gloss) {
   surface.base_colour = saturate(lerp(from_diffuse, from_specular, surface.metalness * surface.metalness));
   surface.diffuse = surface.base_colour * (1.f - surface.metalness);
   surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
-  surface.roughness = 1.f - gloss;
+  surface.roughness = GlossRoughness(gloss);
   return surface;
 }
 
@@ -828,14 +830,15 @@ MaterialSurface MaterialSurfaceOf(uint form, MaterialDecoded decoded) {
   if ((form & MATERIAL_SKIN) == 0u && kind != MATERIAL_KIND_GRASS && kind != MATERIAL_KIND_FLOOR) {
     return MaterialConvert(decoded.colour, MaterialF0(form, decoded), decoded.gloss);
   }
-  // RTXPT's metal-rough branch: a plain dielectric keeps its colour whole. The floor and grass: Remix's legacy roughness 0.7 and
-  // metalness 0.1 [NV: rtx_materials.h:631-638].
+  // RTXPT's metal-rough branch: a plain dielectric keeps its colour whole. The floor and grass: Remix's legacy roughness 0.7
+  // (their gloss, 0.3, is 1 - it, no gloss map's) and metalness 0.1 [NV: rtx_materials.h:631-638].
+  const bool legacy = kind == MATERIAL_KIND_FLOOR || kind == MATERIAL_KIND_GRASS;
   MaterialSurface surface;
   surface.base_colour = decoded.colour;
-  surface.metalness = (kind == MATERIAL_KIND_FLOOR || kind == MATERIAL_KIND_GRASS) ? 0.1f : 0.f;
+  surface.metalness = legacy ? 0.1f : 0.f;
   surface.diffuse = surface.base_colour * (1.f - surface.metalness);
   surface.f0 = lerp(MATERIAL_DIELECTRIC, surface.base_colour, surface.metalness);
-  surface.roughness = 1.f - decoded.gloss;
+  surface.roughness = legacy ? (1.f - decoded.gloss) : GlossRoughness(decoded.gloss);
   return surface;
 }
 
@@ -934,63 +937,6 @@ float MaterialLevelBias(uint2 display, uint2 render) {
 float MaterialLimitLevel(float unit_level, float2 size, uint mips) {
   const float own = 0.5f * log2(size.x * size.y);
   return min(unit_level + own, max(float(mips) - 5.f, 0.f)) - own;
-}
-
-// ---- The rough shine (the unified's lobe and the mirrors')
-// RTXPT's GGX reflection [NV: BxDF.hlsli:245-372, Microfacet.hlsli]: height-correlated Smith, Schlick, x Turquin's factor for the
-// light that bounces twice between the facets; its directions from the bounded visible normals (Eto and Tokuyoshi 2023), with
-// their own density. All in the shading normal's frame (z along it); alpha = roughness x roughness, 0.0016 at least: under it
-// RTXPT takes a perfect mirror [NV: BxDF.hlsli:54, :742].
-static const float MATERIAL_SHINE_LEAST_COSINE = 1e-6f;
-
-float MaterialShineCap(float3 view, float alpha) {
-  const float s = 1.f + length(view.xy);
-  const float a = saturate(alpha);
-  return (1.f - a * a) * s * s / (s * s + a * a * view.z * view.z);
-}
-
-float MaterialFacets(float alpha, float n_dot_h) {
-  const float a = alpha * alpha;
-  const float d = (n_dot_h * a - n_dot_h) * n_dot_h + 1.f;
-  return a / (d * d * 3.14159265f);
-}
-
-float MaterialMasking(float alpha, float cosine) {
-  const float square = cosine * cosine;
-  return 0.5f * (sqrt(1.f + alpha * alpha * max(1.f - square, 0.f) / square) - 1.f);
-}
-
-// 1 + F0 x the energy the single bounce loses at this roughness and angle [NV: BxDF.hlsli:245-272; Turquin 2019].
-float3 MaterialShineBounces(float alpha, float n_dot_v, float3 f0) {
-  return 1.f + f0 * lerp(0.2f * alpha, 0.32f * alpha + 1.94f * alpha * alpha, n_dot_v);
-}
-
-// f x n.l.
-float3 MaterialShine(float3 view, float3 light, float alpha, float3 f0) {
-  if (min(view.z, light.z) < MATERIAL_SHINE_LEAST_COSINE) return 0.f;
-  const float3 facet = normalize(view + light);
-  const float3 fresnel = f0 + (1.f - f0) * pow(max(1.f - dot(view, facet), 0.f), 5.f);
-  const float masked = 1.f / (1.f + MaterialMasking(alpha, view.z) + MaterialMasking(alpha, light.z));
-  return MaterialShineBounces(alpha, view.z, f0) * fresnel * (MaterialFacets(alpha, facet.z) * masked * 0.25f / view.z);
-}
-
-float MaterialShineDensity(float3 view, float3 light, float alpha) {
-  if (min(view.z, light.z) < MATERIAL_SHINE_LEAST_COSINE) return 0.f;
-  const float2 stretched = alpha * view.xy;
-  const float t = sqrt(dot(stretched, stretched) + view.z * view.z);
-  return MaterialFacets(alpha, normalize(view + light).z) / (2.f * (MaterialShineCap(view, alpha) * view.z + t));
-}
-
-// A direction of the lobe; under the horizon (z < MATERIAL_SHINE_LEAST_COSINE) it carries nothing.
-float3 MaterialShineDirection(float3 view, float alpha, float2 random) {
-  const float3 stretched = normalize(float3(alpha * view.xy, view.z));
-  const float angle = 6.28318531f * random.x;
-  const float bottom = MaterialShineCap(view, alpha) * stretched.z;
-  const float z = (1.f - random.y) * (1.f + bottom) - bottom;
-  const float side = sqrt(saturate(1.f - z * z));
-  const float3 cap = stretched + float3(side * cos(angle), side * sin(angle), z);
-  const float3 facet = normalize(float3(alpha * cap.xy, cap.z));
-  return 2.f * dot(view, facet) * facet - view;
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_MATERIAL_HLSLI_

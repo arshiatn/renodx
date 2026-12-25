@@ -669,6 +669,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     light_data = static_cast<const twattila::dlaa_bridge::RtLight*>(MapViewOfFile(lights, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtLight) * twattila::dlaa_bridge::RT_LISTED_LIGHTS));
     CloseHandle(lights);
   }
+  // The placed draws' materials (v77; null: a host without them).
+  const twattila::dlaa_bridge::RtMaterialData* material_data = nullptr;
+  if (HANDLE materials = (version >= twattila::dlaa_bridge::MATERIALS_VERSION) ? OpenFileMappingW(FILE_MAP_READ, FALSE, (name + L"_materials").c_str()) : nullptr; materials != nullptr) {
+    material_data = static_cast<const twattila::dlaa_bridge::RtMaterialData*>(MapViewOfFile(materials, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtMaterialData)));
+    CloseHandle(materials);
+  }
 
   // A device on the game's GPU (again after a GPU reset removed it: every request waits and signals on it).
   ComPtr<IDXGIFactory4> factory;
@@ -818,8 +824,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const bool denoiser_changed = std::exchange(ao_denoiser_reset, false);
     const bool restir_pt_changed = std::exchange(restir_pt_reset, false);
+    if (restir_pt_changed && (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0) {
+      LogWithTime(std::format("[TW DLAA helper] The upscale's history starts again at frame {}: ReSTIR PT runs with {:X} (0: not).", shared->rt_frame, restir_pt).c_str());
+    }
     return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };
+  // A request failed in a scene that held memory for the hits' materials: the next scenes go without them, until an idle release (a later
+  // battle). The rays' own memory comes first, and that failure is none of the four.
+  bool hit_materials_left_out = false;
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
   // second removal leaves ray tracing off (ATN 2026-10-29: a hang, then three new devices lost at once, and Windows then
@@ -828,6 +840,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto new_scene = [&] {
     auto made = std::make_unique<twattila::dlaa_helper::RtScene12>();
     made->SetGameProcess(game_id);
+    if (hit_materials_left_out) {
+      made->LeaveOutHitMaterials();
+    }
     return made;
   };
   auto scene = new_scene();
@@ -1041,6 +1056,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::unique_ptr<twattila::dlaa_bridge::Shared> shared;
     std::vector<uint8_t> sets;
     std::shared_ptr<const LightList> lights;
+    twattila::dlaa_helper::MaterialTables materials;
   };
   struct RtWork {
     std::mutex mutex;
@@ -1076,6 +1092,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       frame_lights = std::make_shared<LightList>(light_data, light_data + std::min(from.rt_light_total, twattila::dlaa_bridge::RT_LISTED_LIGHTS));
     }
     return frame_lights;
+  };
+  // A trace request's materials, copied before its answer as the lights are: the worker records after it, when the add-on may write the
+  // next frame's. A material stays as it is under its number, so the records are one table that only grows (a new one when the add-on's
+  // starts again), which every request shares; the frame's surfaces are copied whole.
+  std::shared_ptr<twattila::dlaa_bridge::RtMaterial[]> material_records;
+  uint32_t material_records_generation = 0;
+  uint32_t material_records_count = 0;
+  const auto materials_of = [&](const twattila::dlaa_bridge::Shared& from) {
+    twattila::dlaa_helper::MaterialTables tables;
+    if (material_data == nullptr || from.rt_request != 1 || from.rt_surface_count == 0) return tables;
+    const uint32_t count = std::min(from.rt_material_count, twattila::dlaa_bridge::RT_MATERIALS);
+    if (material_records == nullptr || material_records_generation != from.rt_material_generation) {
+      material_records = std::make_shared<twattila::dlaa_bridge::RtMaterial[]>(twattila::dlaa_bridge::RT_MATERIALS);
+      material_records_generation = from.rt_material_generation;
+      material_records_count = 0;
+    }
+    if (count > material_records_count) {
+      std::copy(material_data->materials + material_records_count, material_data->materials + count, material_records.get() + material_records_count);
+      material_records_count = count;
+    }
+    tables.materials = material_records;
+    tables.surfaces.assign(material_data->surfaces, material_data->surfaces + std::min(from.rt_surface_count, twattila::dlaa_bridge::RT_SURFACES));
+    tables.places.resize(std::min(from.rt_place_row_count, twattila::dlaa_bridge::RT_CONSTANT_ROWS));
+    std::memcpy(tables.places.data(), material_data->places, tables.places.size() * twattila::dlaa_bridge::RT_CONSTANT_ROW_BYTES);
+    return tables;
   };
 #if defined(RENODX_RECORDER)
   // The bridge recorder (the recorder build; rt_d3d12.hpp SaveRecordingState): with RENODX_TW_RECORD=<folder> (relative: the
@@ -1195,9 +1236,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Set by a request that lost its scene (a removed device, a failed or timed-out request), on the worker or here: the
   // request loop's wait wakes for it (R-738, restart_lost_scene below).
   const HANDLE scene_lost = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets, const std::shared_ptr<const LightList>& lights) {
+  const auto run = [&](const twattila::dlaa_bridge::Shared& from, std::span<const uint8_t> sets, const std::shared_ptr<const LightList>& lights,
+                       twattila::dlaa_helper::MaterialTables materials) {
     bool ran = false;
     scene->UseLightList(lights);
+    if (from.rt_request == 1) {
+      scene->UseMaterials(std::move(materials));
+    }
     // The DI request (v35): answered also in a helper built without RTXDI (Di's no-op there), never run as a paths request.
     if (version >= 72 && from.rt_request == 5) {
       ran = scene->Late(from);
@@ -1241,6 +1286,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       shared->rt_dynamic_uvs = scene->DynamicUvs();
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
+    if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
+      shared->rt_volume_auto = scene->SmokeLightAuto();
+      std::atomic_ref(shared->rt_volume_frame).store(scene->SmokeLightFrame(), std::memory_order_release);
+    }
     if (version >= 32) {
       uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
@@ -1264,7 +1313,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       rt_work.pending.pop_front();
       rt_work.busy = true;
       lock.unlock();
-      const bool ran = run(*work.shared, work.sets, work.lights);
+      const bool ran = run(*work.shared, work.sets, work.lights, work.materials);
       publish();
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;
@@ -1303,6 +1352,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const bool stalled = !removed && scene->TimedOut();
     const auto stall = scene->LastStall();
+    const bool held_materials = !removed && !stalled && scene->HeldHitMaterials();
+    hit_materials_left_out = hit_materials_left_out || held_materials;
 #if defined(RENODX_RRG)
     ID3D12Device* const lost_device = scene->TellRayRegenerationLost();
 #endif
@@ -1342,6 +1393,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       return;
     }
+    if (held_materials) {
+      ReShadeLogMessage(nullptr, 0, std::format("[TW ray tracing] Started again after a failed request ({}), without the hits' materials.", why).c_str());
+      return;
+    }
     if (!removed) {
       ++scene_failures;
       if (scene_off()) {
@@ -1353,8 +1408,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     ReShadeLogMessage(nullptr, 0, (++scene_losses == 1)
                                       ? "[TW ray tracing] Started again on a new device, with GPU Micromap Baking and the Experimental Swaying "
-                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering, SHaRC Radiance Cache and ReSTIR PT paused until "
-                                        "the game restarts."
+                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering, SHaRC Radiance Cache, ReSTIR PT and Hit "
+                                        "Materials paused until the game restarts."
                                       : "[TW ray tracing] Off until the game restarts (a second GPU reset).");
   };
   // An idle release destroys its device on a thread of its own, off the request loop: ray tracing's scene (its device and
@@ -1899,6 +1954,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       release_beside(&scene_release, "[TW ray tracing] Off for 10 s: its memory released, beside the requests (it starts again when turned on)",
                      std::move(scene));
+      hit_materials_left_out = false;
       scene = new_scene();
       scene_tried = false;
       scene_open = false;
@@ -2460,6 +2516,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 71) keep({shared->fg_haze});
       if (version >= 72) keep({shared->rt_late_depth, shared->rt_late_surface, shared->rt_late_visibility, shared->rt_late_tint});
       if (version >= twattila::dlaa_bridge::RT_BODIES_VERSION) keep({shared->rt_bodies_texture});
+      if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
+        keep({shared->rt_volume_light[0], shared->rt_volume_light[1], shared->rt_volume_age[0], shared->rt_volume_age[1]});
+      }
+      if (version >= 76) keep({shared->specular_f0});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
@@ -2664,7 +2724,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 31) shared->rt_grass_range = 0.f;
         if (version >= 32) {
           shared->rt_di_flags &= ~twattila::dlaa_bridge::RT_DI_UNIFIED;
-          shared->rt_restir_flags &= ~twattila::dlaa_bridge::RT_RESTIR_UNIFIED;
+          shared->rt_restir_flags &= ~(twattila::dlaa_bridge::RT_RESTIR_UNIFIED | twattila::dlaa_bridge::RT_RESTIR_PT_BOUNCE);
+        }
+        if (version >= twattila::dlaa_bridge::MATERIALS_VERSION) {
+          shared->rt_surface_count = 0;
         }
       }
       if (kind(*shared) == 0) {
@@ -2677,6 +2740,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #if defined(RENODX_UNIFIED_PT_MODULE)
       if (kind(*shared) == 1 && version >= 32) {
         const uint32_t asked = scene->StartPt(*shared);
+#if defined(CONTROL_RESTART_EVERY_FRAME)  // tests only: the histories never last
+        restir_pt = ~asked;
+#endif
         if (asked != std::exchange(restir_pt, asked)) {
           restir_pt_reset = true;
         }
@@ -2719,7 +2785,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
-          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .lights = lights_of(*shared)});
+          rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .lights = lights_of(*shared), .materials = materials_of(*shared)});
           queued = true;
         }
       }
@@ -2744,7 +2810,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (replayable && scene_open) {
           twattila::dlaa_helper::WaitForGpu(fence.Get(), replay_wait, shared->value, 5000);
         }
-        evaluated = scene_open && run(*shared, new_sets(*shared), lights_of(*shared));
+        evaluated = scene_open && run(*shared, new_sets(*shared), lights_of(*shared), materials_of(*shared));
         if (evaluated) {
           note_trace();
         }

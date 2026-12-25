@@ -110,6 +110,8 @@ struct ShaderInjectData {
   // fixed set of points, 2 with random points in NVIDIA's form (Ray Reconstruction cleans them), 3 with every second disc of them
   // turned to the camera, as NVIDIA's sample (test key).
   float skin_curve;
+  // Sun Shadow Softness (appended; sun_shadow_pcss.hlsli): Ray Reconstruction's frame, from 1; 0 without it.
+  float shadow_noise_frame;
 };
 
 #define SI  shader_injection

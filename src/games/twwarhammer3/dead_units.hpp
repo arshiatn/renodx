@@ -30,7 +30,7 @@
 // takes its imposter model, where its unit has one (the game's variant packs hold them, the game's newer units too). A third
 // way in (file +0x306576f) brings a constant 1000000 instead: the full model at any slider. That
 // comiss and jae go through Detours to a stub that first multiplies a dead soldier's distance by the slider, then runs
-// them. The game's threads are stopped while the 6 bytes change, and one inside them is moved out (renodx::utils::detour).
+// them. The game's threads run on while the 6 bytes change (Hook).
 // Another build or another mod's bytes: nothing found, nothing written.
 // test/tw_warhammer3_dead_units runs the hook on the shipped code.
 namespace twwarhammer3::dead_units {
@@ -59,8 +59,12 @@ static uint8_t* stub = nullptr;  // while the hook is in (the memory stays after
 static std::atomic<float>* scale = nullptr;  // in the stub
 
 // The hook as Detours takes it: the pointer it moves to the trampoline is the stub's own slot.
+// CALLER_GUARANTEES_QUIESCENCE: no soldier is updated at the first presents nor once the game let its device go (the
+// detach). Stopping the threads instead can hang the game: Detours allocates after it stopped the first one, which may
+// hold the heap's lock.
 inline std::array<renodx::utils::detour::Function, 1> Hook() {
-  return {renodx::utils::detour::Function(reinterpret_cast<void**>(stub + TRAMPOLINE_OFFSET), static_cast<void*>(stub))};
+  return {renodx::utils::detour::Function(reinterpret_cast<void**>(stub + TRAMPOLINE_OFFSET), static_cast<void*>(stub),
+                                          renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE)};
 }
 
 inline std::string Install(const tw::engine_tweaks::Sections& sections) {

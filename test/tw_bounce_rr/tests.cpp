@@ -4,13 +4,15 @@
 // own, NRD's bounce yes / no, the rays: the bounce's / none / the sun shadows' alone):
 // - not requested: the size of 45f999336's formula, 2^clamp(resolution - steps, 0, 3);
 // - requested: a texel a render pixel (size 1), whatever the bridge evaluated (the gate's input is the request);
-// - the denoise flag Update's: the Denoiser row on, neither Ray Reconstruction evaluating nor NRD's bounce;
+// - the denoise flag Update's: the Denoiser row on, Ray Reconstruction not evaluating; and DenoiserSmooths: that flag, but
+//   not for a bounce of the rays (traced_rays) NRD cleaned;
 // - the ray-traced bounce off: the screen-space trace's size (Update's) in every case. With no other ray effect Configure
 //   drops the request; with the sun shadows' rays it keeps it, and SetRayTraced's early return must leave the size alone;
 // - `look` (ReShade.ini [Total War] LightBounceResolutionUnderRR=1, ATN's look key): every case the not-requested size.
 // The Checkerboard stays off while the rays trace, and where Ray Reconstruction evaluates (R-2142, ATN 12-18 Q11: none of our
-// history under it, whatever traces). run.ps1 also builds two mutants of rt_scene.hpp that must FAIL: the gate
-// without its Ray Reconstruction term (forced on), and the gate on the evaluated state (dlaa_bridge's `reconstructing`).
+// history under it, whatever traces). run.ps1 also builds four mutants that must FAIL: rt_scene.hpp's gate
+// without its Ray Reconstruction term (forced on) and on the evaluated state (dlaa_bridge's `reconstructing`),
+// light_bounce.hpp's DenoiserSmooths without NRD and with NRD whatever traced.
 // tests.exe [look]
 #include <windows.h>
 
@@ -90,20 +92,26 @@ int main(int argc, char** argv) {
               if (rays == BOUNCE) {
                 want_size = ((requested != 0 && !look_key) ? 1.f : old_size);
               }
-              const bool want_denoise = (evaluated == 0 && nrd == 0);
+              const bool want_denoise = (evaluated == 0);
+              auto& objects = bounce::internal::runtime.objects;
+              objects.traced_rays = true;
+              const bool smooths_rays = bounce::internal::DenoiserSmooths();
+              objects.traced_rays = false;
+              const bool smooths_screen = bounce::internal::DenoiserSmooths();
               const float want_checkerboard = ((rays == BOUNCE || evaluated != 0) ? 0.f : 1.f);
               // Configure's clamp: Ray Reconstruction only with a ray-traced effect to denoise.
               const bool want_request = (requested != 0 && rays != NONE);
               const bool pass = runtime.settings.scale == want_size && runtime.denoise == want_denoise
+                                && smooths_rays == (want_denoise && nrd == 0) && smooths_screen == want_denoise
                                 && runtime.settings.checkerboard == want_checkerboard
                                 && aa.ray_reconstruction == want_request;
               ++cases;
               if (!pass) {
                 ++failures;
                 std::printf("FAIL steps %d rays %d resolution %d requested %d evaluated %d nrd %d: size %g (want %g), "
-                            "denoise %d (want %d), checkerboard %g (want %g), request %d (want %d)\n",
+                            "denoise %d (want %d), smooths rays %d screen %d, checkerboard %g (want %g), request %d (want %d)\n",
                             steps, rays, resolution, requested, evaluated, nrd, runtime.settings.scale, want_size,
-                            runtime.denoise ? 1 : 0, want_denoise ? 1 : 0, runtime.settings.checkerboard,
+                            runtime.denoise ? 1 : 0, want_denoise ? 1 : 0, smooths_rays ? 1 : 0, smooths_screen ? 1 : 0, runtime.settings.checkerboard,
                             want_checkerboard, aa.ray_reconstruction ? 1 : 0, want_request ? 1 : 0);
               }
             }

@@ -1,4 +1,4 @@
-// Part 17 (tests.cpp, included there): every vertex shader the add-ons run in a game shader's place against that shader.
+// Parts 17 and 19 (tests.cpp, included there): every vertex shader the add-ons run in a game shader's place against that shader.
 
 // A texture of random values from 0 to 1, of a slice or an array (R32G32B32A32), or of random ids up to 1000. 512 texels: a noise, smooth, so
 // that the rounding of a texel's edge gives no other value.
@@ -58,8 +58,8 @@ static void TestEveryMade(const std::string& list) {
     const char* reason;
   };
   constexpr std::array<Exception, 6> EXCEPTIONS = {{
-      {"rt_capture_campaign_billboard", "", INFINITY, "its card turned to the sun, not the camera"},
-      {"rt_capture_far_tree", "", INFINITY, "its card turned to the sun, not the camera"},
+      {"rt_capture_campaign_billboard", "", INFINITY, "its card turned to the sun, not the camera, part 19"},
+      {"rt_capture_far_tree", "", INFINITY, "its card turned to the sun, not the camera, part 19"},
       {"rt_capture_rigid_standard_cut_out", "1C4B8681", 0.2, "the palms' sway left out"},
       {"rt_capture_rigid_standard_cut_out", "54D2CFBD", 0.2, "the trees' sway left out"},
       {"motion_grass_vfx_phar_fire_base_2455", "", 0.005, "a texel's edge of its noise"},
@@ -200,5 +200,175 @@ static void TestEveryMade(const std::string& list) {
     ++tested;
   }
   CHECK(tested > 100, "every made vertex shader: only %d in the list", tested);
+  wrap_sampler.Reset();
+}
+
+// Part 19: the cards of the rays' far trees lean and come forward toward the sun as the game's do toward its camera: the game's four card
+// shaders and the battle cards' shadow pass, seen by a camera so far toward the sun that every tree sees it in the sun's direction, against
+// our captures with that sun. The captures turn a card to the sun alone, so no other camera gives the same card.
+static void TestCardLean(const std::string& game_folder, const std::string& built_folder, const std::string& troy_built_folder) {
+  struct Card {
+    const char* game;
+    const char* capture;
+    float campaign_scale;  // the campaign cards' units in metres; 0: a battle card
+    bool troy;
+    UINT picture;  // a battle card's TEXCOORD that holds u, v and the view between two pictures
+  };
+  // A texture one texel high.
+  const auto texel_row = [](const std::vector<float>& values) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = static_cast<UINT>(values.size() / 4), .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = values.data(), .SysMemPitch = static_cast<UINT>(values.size() * 4)};
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    device->CreateTexture2D(&desc, &initial, &texture);
+    device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+    return view;
+  };
+  // The largest distance between two corners in metres; infinite where one is not finite or the lists' sizes differ. Campaign cards: without
+  // the corners whose foot (`feet`) is within 1 mm of the shroud's edge, every 5 m of x.
+  const auto farthest_corner = [](const std::vector<float>& game, const std::vector<float>& made, const std::vector<float>& feet) {
+    if (game.empty() || game.size() != made.size()) return static_cast<double>(INFINITY);
+    double farthest = 0.0;
+    for (size_t corner = 0; corner < game.size(); corner += 4) {
+      if (!feet.empty() && std::abs(std::remainder(feet[corner], 5.f)) < 1e-3f) continue;
+      const double off = std::hypot(static_cast<double>(game[corner]) - made[corner], static_cast<double>(game[corner + 1]) - made[corner + 1],
+                                    static_cast<double>(game[corner + 2]) - made[corner + 2]);
+      farthest = std::isfinite(off) ? std::max(farthest, off) : INFINITY;
+    }
+    return farthest;
+  };
+  // The largest error of a capture's u or v against the nearer of the two views the game blends (`views`: u, v, the view), but for the
+  // corners halfway between two.
+  const auto picture_error = [](const std::vector<float>& views, const std::vector<float>& made) {
+    if (views.empty() || views.size() != made.size()) return static_cast<double>(INFINITY);
+    double farthest = 0.0;
+    for (size_t corner = 0; corner < views.size(); corner += 4) {
+      const float view = views[corner + 2];
+      if (std::abs(view - std::floor(view) - 0.5f) < 1e-3f) continue;
+      uint32_t packed = 0;
+      std::memcpy(&packed, &made[corner + 3], 4);
+      const double off = std::hypot(static_cast<double>(HalfToFloat(packed & 0xFFFFu)) - (views[corner] + 0.25f * std::fmod(std::floor(view + 0.5f), 4.f)),
+                                    static_cast<double>(HalfToFloat(packed >> 16)) - views[corner + 1]);
+      farthest = std::isfinite(off) ? std::max(farthest, off) : INFINITY;
+    }
+    return farthest;
+  };
+  constexpr std::array<float, 3> ELEVATIONS = {15.f, 45.f, 75.f};
+  constexpr float CAMERA_DISTANCE = 1e5f;
+  constexpr double PICTURE_BAR = 0.001;
+  // The campaign's shroud: half of every 10 m of x is hidden.
+  const auto shroud = texel_row({1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f, 0.f});
+  const D3D11_SAMPLER_DESC wrap_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                        .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+  device->CreateSamplerState(&wrap_desc, &wrap_sampler);
+  for (const Card& card : {Card{"97C53219", "rt_capture_far_tree", 0.f, false, 1}, Card{"EB2A56A1", "rt_capture_far_tree", 0.f, false, 0},
+                           Card{"CE5AA8D1", "rt_capture_campaign_billboard", 0.47f, false, 0}, Card{"E25688ED", "rt_capture_far_tree", 0.f, true, 1},
+                           Card{"B320F789", "rt_capture_far_tree", 0.f, true, 0}, Card{"DF8EAF69", "rt_capture_campaign_billboard", 0.011f, true, 0}}) {
+    if (card.troy && troy_built_folder.empty()) {
+      std::printf("19 Troy's %s: NOT RUN (no folder of Troy's built csos given)\n", card.game);
+      continue;
+    }
+    const auto game = ReadFile((card.troy ? game_folder + "\\..\\..\\dump_shader_twtroy_pack\\cso" : game_folder) + "\\0x" + card.game + ".vs_5_0.cso");
+    const auto made = ReadFile((card.troy ? troy_built_folder : built_folder) + "\\" + card.capture + ".cso");
+    CHECK(!game.empty() && !made.empty(), "lean %s: its csos", card.game);
+    if (game.empty() || made.empty()) continue;
+    const bool campaign = card.campaign_scale > 0.f;
+    const double bar = campaign ? 0.02 : 0.01;
+    // Corners up to 3 m to a side and 10 m high, their trees within 2 m of the origin.
+    Random random;
+    std::vector<float> vertices;
+    for (int corner = 0; corner < 256; ++corner) {
+      const float turn = random(0.f, 6.2831853f);
+      const std::array<float, 4> place = {random(-2.f, 2.f), random(-2.f, 2.f), random(-2.f, 2.f), 1.f};
+      if (campaign) {
+        const float unit = 1.f / card.campaign_scale;
+        vertices.insert(vertices.end(), {random(-1.f, 1.f) * unit, random(0.f, 10.f) * unit, random(-1.f, 1.f) * unit, 0.f});  // POSITION0
+        vertices.insert(vertices.end(), {random(-3.f, 3.f) * unit, 0.f, 0.f, 0.f});                                            // POSITION1: to the side
+        vertices.insert(vertices.end(), {random(-5.f, 5.f) * unit, 0.f, 0.f, 0.f});                                            // POSITION2: the tilt
+        vertices.insert(vertices.end(), {random(0.f, 1.f), random(0.f, 1.f), 0.f, 0.f});                                       // TEXCOORD0
+        vertices.insert(vertices.end(), place.begin(), place.end());                                                           // POSITION3
+        vertices.insert(vertices.end(), {std::cos(turn), std::sin(turn), 0.f, 0.f});                                           // POSITION4
+        vertices.insert(vertices.end(), {1.f, 1.f, 1.f, 0.f});                                                                 // POSITION5: the tint
+      } else {
+        vertices.insert(vertices.end(), {random(-3.f, 3.f), random(0.f, 10.f), 0.f, 1.f});                     // POSITION0
+        vertices.insert(vertices.end(), {random(0.f, 0.25f), random(0.f, 1.f), 0.f, 0.f});                     // TEXCOORD0
+        vertices.insert(vertices.end(), place.begin(), place.end());                                           // TEXCOORD1, w: shown
+        vertices.insert(vertices.end(), {std::cos(turn), 0.f, std::sin(turn), random(0.7f, 1.4f)});            // TEXCOORD2: facing, size
+        vertices.insert(vertices.end(), {random(0.f, 1.f), 0.f, 0.f, 0.f});                                    // TEXCOORD3
+      }
+    }
+    // The campaign cards without width: their feet, where the game reads the shroud.
+    std::vector<float> narrow = campaign ? vertices : std::vector<float>();
+    for (size_t vertex = 0; vertex < narrow.size(); vertex += 28) narrow[vertex + 4] = 0.f;
+    int hidden = 0;
+    double picture = 0.0;
+    double picture_turned = INFINITY;
+    double error = 0.0;
+    std::array<double, ELEVATIONS.size()> upright;
+    upright.fill(INFINITY);
+    double turned = INFINITY;
+    for (size_t elevation = 0; elevation < ELEVATIONS.size(); ++elevation) {
+      for (const float heading : {20.f, 110.f, 200.f, 290.f}) {
+        const float up = std::sin(ELEVATIONS[elevation] * 0.017453293f);
+        const float across = std::cos(ELEVATIONS[elevation] * 0.017453293f);
+        const float level_x = std::sin(heading * 0.017453293f);
+        const float level_z = std::cos(heading * 0.017453293f);
+        const std::array<float, 3> sun = {across * level_x, up, across * level_z};
+        std::vector<ComPtr<ID3D11Buffer>> constants;
+        if (campaign) {
+          // The identity, but for the 0.004 the game takes off its depth; the shroud's edges every 5 m of x. At two of the four headings a
+          // start distance: at 75 degrees Pharaoh's camera (measured on the level) is inside it, Troy's (in 3D) is not.
+          const std::array<float, 24> values = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.004f, 0.f, 0.f, 0.f, 1.f,
+                                                sun[0] * CAMERA_DISTANCE, sun[1] * CAMERA_DISTANCE, sun[2] * CAMERA_DISTANCE,
+                                                (heading > 180.f) ? 4e9f : 0.f, 0.1f, 0.f, 0.5f, 0.f};
+          constants = {ConstantBuffer(values.data(), sizeof(values))};
+        } else {
+          auto camera = CAMERA;
+          for (size_t axis = 0; axis < 3; ++axis) camera[axis] = sun[axis] * CAMERA_DISTANCE;
+          for (size_t index = 0; index < 16; ++index) camera[36 + index] = (index % 5 == 0) ? 1.f : 0.f;  // view_projection
+          camera[54] = -level_x;  // inv_view c13.z, c15.z: the way the camera looks
+          camera[62] = -level_z;
+          const std::array<float, 24> tree = {};  // no cull distance, four faces
+          constants = {ConstantBuffer(camera.data(), sizeof(camera)), ConstantBuffer(tree.data(), sizeof(tree))};
+        }
+        const auto capture_under = [&](float x, float y, float z) {
+          const auto sun_texel = texel_row({x, y, z, 0.f});
+          const std::vector<ComPtr<ID3D11ShaderResourceView>> textures = {campaign ? shroud : sun_texel, sun_texel};
+          return StreamOut(made, "TEXCOORD", vertices, constants, 0, textures);
+        };
+        const auto want = StreamOut(game, "SV_Position", vertices, constants, 0, std::array{shroud});
+        const auto feet = campaign ? StreamOut(game, "SV_Position", narrow, constants, 0, std::array{shroud}) : std::vector<float>();
+        const auto card_now = capture_under(sun[0], sun[1], sun[2]);
+        error = std::max(error, farthest_corner(want, card_now, feet));
+        if (campaign) {
+          for (size_t corner = 0; elevation == 0 && corner < want.size(); corner += 4) hidden += (want[corner] == feet[corner] && want[corner + 2] == feet[corner + 2]);
+        } else {
+          const auto views = StreamOut(game, "TEXCOORD", vertices, constants, card.picture, {}, 3);
+          picture = std::max(picture, picture_error(views, card_now));
+          picture_turned = std::min(picture_turned, picture_error(views, capture_under(sun[2], sun[1], -sun[0])));
+        }
+        // CONTROL: a sun level with the trees gives the upright card (the captures before); rt_sun with its sign turned.
+        upright[elevation] = std::min(upright[elevation], farthest_corner(want, capture_under(level_x, 0.f, level_z), feet));
+        turned = std::min(turned, farthest_corner(want, capture_under(-sun[0], -sun[1], -sun[2]), feet));
+      }
+    }
+    CHECK(error <= bar, "lean %s: %s %g m off the game's card", card.game, card.capture, error);
+    CHECK(std::isfinite(upright[1]) && std::isfinite(upright[2]) && upright[1] > bar && upright[2] > bar, "lean %s: CONTROL the upright card not seen (%g, %g m)",
+          card.game, upright[1], upright[2]);
+    CHECK(std::isfinite(turned) && turned > bar, "lean %s: CONTROL rt_sun's sign turned not seen (%g m)", card.game, turned);
+    std::printf("19 %s %s: %s within %.2g m of the game's card (bar %g); CONTROL upright: %.2g, %.2g, %.2g m off at 15, 45, 75 degrees; rt_sun's sign turned: %.2g m\n",
+                card.troy ? "Troy" : "Pharaoh", card.game, card.capture, error, bar, upright[0], upright[1], upright[2], turned);
+    if (campaign) {
+      CHECK(hidden > 200 && hidden < 824, "lean %s: the shroud hides %d of 1024 corners", card.game, hidden);
+      std::printf("19 %s %s: the shroud hides %d of 1024 corners at 15 degrees\n", card.troy ? "Troy" : "Pharaoh", card.game, hidden);
+    } else {
+      CHECK(picture <= PICTURE_BAR, "lean %s: picture %g off the nearest view", card.game, picture);
+      CHECK(std::isfinite(picture_turned) && picture_turned > PICTURE_BAR, "lean %s: CONTROL the picture under a sun turned by 90 degrees not seen (%g)", card.game,
+            picture_turned);
+      std::printf("19 %s %s: its picture within %.2g of the nearest view (bar %g); CONTROL the sun turned by 90 degrees: %.2g\n", card.troy ? "Troy" : "Pharaoh",
+                  card.game, picture, PICTURE_BAR, picture_turned);
+    }
+  }
   wrap_sampler.Reset();
 }

@@ -28,6 +28,7 @@
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/rt_shadows.hpp"
+#include "../talesofarise_dlss/trace_motion.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/rt_core.hpp"
@@ -79,6 +80,16 @@ constexpr uint32_t VIEW_SCREEN_TO_WORLD = 44;
 constexpr uint32_t VIEW_PRE_VIEW_TRANSLATION = 62;
 constexpr uint32_t VIEW_SIZE = 122;
 constexpr uint32_t VIEW_ROWS = VIEW_SIZE + 1;
+// For the rays' motion: TranslatedWorldToClip c0-c3, PrevTranslatedWorldToClip c83-c86, PrevPreViewTranslation c105,
+// ClipToPrevClip c114-c117 (unjittered), TemporalAAJitter c118 (dlss_graphics.hpp's rows).
+constexpr trace_motion::ViewRows VIEW_MOTION_ROWS = {
+    .translated_world_to_clip = 0,
+    .pre_view_translation = VIEW_PRE_VIEW_TRANSLATION,
+    .previous_translated_world_to_clip = 83,
+    .previous_pre_view_translation = 105,
+    .clip_to_previous_clip = 114,
+    .temporal_aa_jitter = 118,
+};
 constexpr uint32_t SCREEN_TO_SHADOW = 28;
 constexpr double CENTIMETRES = 100.0;
 
@@ -190,15 +201,21 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->key_family = shader->hash ^ (start * 0x9E3779B1u);
     return true;
   };
+  // A single thing in the wind is captured every frame: captured once it would stand still.
+  const auto moves_by_time = [&] {
+    const auto* const layout = twattila::unreal_meshes::Find(shader->hash);
+    return layout != nullptr && !layout->instanced && layout->Moves();
+  };
   const auto depth_shader = std::ranges::find(rt_shadows::DEPTH_SHADERS, shader->hash, &rt_shadows::DepthShader::hash);
   if (depth_shader != rt_shadows::DEPTH_SHADERS.end()) {
-    shader->dynamic = depth_shader->dynamic;
+    shader->dynamic = depth_shader->dynamic || moves_by_time();
     return by_instances();
   }
   ComPtr<ID3D11PixelShader> pixel_shader;
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
   if (!pixel_shader || !twattila::rt_scene::SceneCoverage(native, shader)) return false;
-  shader->dynamic = std::ranges::find(rt_shadows::SKINNED_MASKED_SHADERS, shader->hash) != rt_shadows::SKINNED_MASKED_SHADERS.end();
+  shader->dynamic = std::ranges::find(rt_shadows::SKINNED_MASKED_SHADERS, shader->hash) != rt_shadows::SKINNED_MASKED_SHADERS.end()
+                    || moves_by_time();
   return by_instances();
 }
 
@@ -313,11 +330,14 @@ inline const twattila::rt_scene::Host HOST = {
     .leaf_cutoff = 0.3333f,
     .mask_uv_scales = true,
     .characters_dynamic = true,
+    .object_engine = &twattila::object_places::UNREAL_4_21,
+    .boxes_shader = __rt_object_boxes,
     // What was seen stays until it is seen gone (dlss_graphics.hpp Graphics::hidden_culling: the game then draws all that is in view).
     .keep_placed = true,
     .unreal = &UNREAL,
     // The lamp shader's diffuse: albedo x 1 / pi x the lamp's colour (038D003A).
     .local_light_scale = 0.31831f,
+    .clip_relative = true,
 };
 
 // A lamp as the rays get it: in metres, its colour with the shader's 1 / pi. A spot gives its shadow alone, as Warhammer II's: the rays don't
@@ -338,6 +358,7 @@ inline void Update(const twattila::rt_scene::Settings& settings) {
     internal::state.settings = settings;
     ++internal::state.frame;
   }
+  trace_motion::NextFrame();
   twattila::rt_scene::Update(settings);
 }
 
@@ -428,7 +449,10 @@ inline bool Trace(ID3D11DeviceContext* context) {
   // The frame's first write into the shared textures.
   twattila::dlaa_bridge::BeforeSharedWrites(context);
   twattila::rt_scene::WriteSun(context, toward_sun);
-  if (!twattila::rt_scene::Trace(context, depth.Get(), internal::ViewCamera(view))) return false;
+  trace_motion::Note(depth.Get(), view, internal::VIEW_MOTION_ROWS, render_size);
+  auto camera = internal::ViewCamera(view);
+  camera.relative_inverse = twattila::rt_scene::RelativeInverse(camera);
+  if (!twattila::rt_scene::Trace(context, depth.Get(), camera)) return false;
   {
     const std::unique_lock lock(state.mutex);
     state.traced_frame = frame;
@@ -581,6 +605,7 @@ constexpr auto OnLocalLight = []<typename Context>(Context& command) -> renodx::
 
 inline void Install() {
   twattila::rt_scene::InstallScene({}, HOST);
+  trace_motion::Install(__0x7A1E0D01);
   renodx::utils::command_action::Register(OnLocalLight, {.shader_hash = LOCAL_LIGHT_SHADER,
                                                        .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   twattila::light_bounce::SetRayTracedTrace(twattila::rt_scene::internal::TraceLightBounce);
@@ -589,6 +614,7 @@ inline void Install() {
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnLocalLight);
   twattila::light_bounce::SetRayTracedTrace(nullptr);
+  trace_motion::Uninstall();
   twattila::rt_scene::UninstallScene();
 }
 
@@ -607,6 +633,7 @@ inline void Release(reshade::api::device* device) {
     state.guide_shader.Reset();
     state.guide_constants.Reset();
   }
+  trace_motion::Release(device);
   twattila::rt_scene::OnDestroyDevice(device);
 }
 

@@ -223,13 +223,16 @@ $table = [ordered]@{
   'RysePost'    = @{ Folder = 'rysesonofrome'; Dump = 'dump_shader_ryse'; Shaders = '^post0[013]_'; Settings = 'screen_uv=1'
                      Registers = @{ '^post0[01]_' = 'PER_BATCH[3]=3840,2160,0.00013020834,0.00023148148'
                                     '^post03_' = 'PER_BATCH[2]=3840,2160,0.00013020834,0.00023148148' } }
-  # Divinity 1: the tone map (tw_divinity1's), bloom, god rays, UI, FXAA, SMAA, vignette.
+  # Divinity 1: the tone map (tw_divinity1's), bloom, depth of field, UI, SMAA's edges, vignette.
   'Divinity1'   = @{ Folder = 'divinityoriginalsinenhanced'; Dump = $Divinity1
-                     Shaders = '^(bloom|godsrays\d+|ui\d+)_|^0x(30A1D40D|35F39F1D|6AF33A9B|B7FC46C3|FB839D33|DDBCD866)\.' }
+                     Shaders = '^(tonemap|bloom|dof|ui|smaa|smaa_light|vignette)\d+_'
+                     Settings = 'bloom=1,vignette=1,depth_of_field=1' }
   # Divinity 2: PPApplyLUT, bloom, the UI and the sight / outline passes (Off keeps the game's levels; the modded modes'
   # UI-relative ones are its own), the fog and the vignette at their rows' 1 (the game's).
-  'Divinity2'   = @{ Folder = 'divinity2originalsindefinitive'; Dump = $Divinity2; Shaders = '^(t01|bloom00|ui00|outlines0[0-2]|fog0[01]|vignette0[01])_'
-                     Settings = 'vignette=1,fog_strength=1' }
+  # outlines03: its view z of 30 lies before some of the scene's depths and behind others.
+  'Divinity2'   = @{ Folder = 'divinity2originalsindefinitive'; Dump = $Divinity2; Shaders = '^(t01|bloom00|ui00|outlines0[0-3]|fog0[01]|vignette0[01])_'
+                     Settings = 'vignette=1,fog_strength=1'
+                     Inputs = @{ '^outlines03_' = 'TEXCOORD1=30,30,30,30' }; Registers = @{ '^outlines03_' = 'PerView[13]=100,1,3840,2160' } }
   # Its auto exposure's first downsample (autoexposure00, Modded Auto Exposure off) on the scene ramp with one +infinity
   # texel (t0~scene_inf): "Base" gives a 0 - 1 mask, which never reaches the game's log2 above 2, and the control's swap
   # lands on the non-finite guard (any infinity or NaN <-> a NaN in rgb), which only an infinity tells apart.

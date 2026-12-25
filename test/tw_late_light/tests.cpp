@@ -2,11 +2,15 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * Late light (src/games/twattila/late_light.hpp, R-2409 A4) on the card at 3840 x 2160: the battle's plane and river shaders as
+ * Late light (src/games/twattila/late_light.hpp, R-2409 A4) on the card at 3840 x 2160: the battle's plane and river shaders (R-2722:
+ * the placed water's and the two rivers' without a shadow map, and the battle sea's five) as
  * players get them (the game's code, then view_share, screen_space_shadows::Patch, the Water Caustics and the wave's normal, by the
  * add-on's own functions), drawn over a scene of this test's; the helper's answer is a texture of this test's. The bars were
  * written before the first run (R-2409 A4 section 5: C1 to C7, S1, S2); "2" runs in a full view and in Quality, 2560 x 1440 in
  * the top-left corner. Each has planted faults that must fail it.
+ * S4 (R-2722): the orders' picture on the sea keeps its brightness in the shadow.
+ * C9: no sea inside a ship: the game's stencil volumes and the sea's own test, in the states of the recorded frames.
+ * C10: full shadow is the game's own shader without a sun, and the fog in front of the water keeps its sun.
  *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | time
  * Then R1 to R4, the ropes, nets and sail edges (the solid group): its three builds, the game's own bytes, into an RGBA16F texture.
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
@@ -43,6 +47,7 @@
 inline uint64_t planted = 0;
 inline bool Planted(uint32_t fault) { return ((planted >> fault) & 1u) != 0u; }
 
+#include "../../src/games/twattila/forward_shadows.hpp"
 #include "../../src/games/twattila/late_light.hpp"
 #include "../../src/games/twattila/screen_space_shadows.hpp"
 #include "../../src/games/twattila/surface_export.hpp"
@@ -50,6 +55,7 @@ inline bool Planted(uint32_t fault) { return ((planted >> fault) & 1u) != 0u; }
 #include "../../src/games/twattila/water_effects.hpp"
 #include "../tw_device.hpp"
 #include "../tw_forward_shadows/captured_constants.h"
+#include "../tw_particle_history/mock_reshade.hpp"
 
 // What an add-on names itself (utils/settings.hpp).
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX Late Light Test";
@@ -76,27 +82,53 @@ constexpr std::array<View, 2> VIEWS = {FULL, QUALITY};
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 
-// addon.cpp's rows of WATER_SHADERS (run.ps1 checks the two lines).
-constexpr std::array<twattila::water_effects::WaterShader, 2> WATER = {{
+// addon.cpp's rows of WATER_SHADERS (run.ps1 checks the ten lines).
+constexpr std::array<twattila::water_effects::WaterShader, 10> WATER = {{
     {.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
     {.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
+    {.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
+    {.hash = 0x52228234, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
+    {.hash = 0x5CB9A865, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
+    {.hash = 0x2BD86A89, .lighting_slot = 2, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 3, .bend = twattila::water_effects::Bend::SEA},
+    {.hash = 0x108F6C71, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = twattila::water_effects::Bend::SEA},
+    {.hash = 0x301DB1B5, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
+    {.hash = 0x6583F5D8, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = twattila::water_effects::Bend::SEA},
+    {.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
 }};
 
-// One of the two waters: its builds, and a vertex shader with the game's output signature.
+// One of the waters: its builds, and a vertex shader with the game's output signature.
 struct Water {
   const char* name = "";
   uint32_t pixel_hash = 0;
   uint32_t vertex_hash = 0;
+  const char* target = "ps_5_0";
+  bool river = false;                     // the river's inputs, else the plane's
+  bool shadow_map = true;                 // false: no shadow map, its constants a slot lower
+  bool sea = false;                       // the battle sea's inputs; the game keeps its own bytes, with a shadow map too (forward_shadows.hpp LATE_WATER)
   std::vector<uint8_t> whole_light_code;  // the module's dark draw
   std::vector<uint8_t> caustics_code;     // a fault's: that one with our Water Caustics
+  std::vector<uint8_t> unruled_code;      // a fault's: the sea's without its rule of the sun's reads
+  std::vector<uint8_t> bright_code;       // a fault's: the first read of the sun's colour left bright
+  std::vector<uint8_t> fog_shadowed_code; // a fault's: the rivers' with the fog's sun shadowed too
   ComPtr<ID3D11PixelShader> today;        // what the game's draw has
   ComPtr<ID3D11PixelShader> whole_light;  // the reference's, with our Water Caustics
   std::vector<uint8_t> today_code;
   ComPtr<ID3D11VertexShader> vertex_shader;
 };
 enum : size_t { RIVER,
-                PLANE };
-std::array<Water, 2> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .vertex_hash = 0x07E1944B}, {.name = "plane", .pixel_hash = 0xC9FBACCB, .vertex_hash = 0xAFFFF9EC}}};
+                PLANE,
+                SEA = 5,
+                SEA_MEDIUM };
+std::array<Water, 10> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .vertex_hash = 0x07E1944B, .river = true},
+                                 {.name = "plane", .pixel_hash = 0xC9FBACCB, .vertex_hash = 0xAFFFF9EC},
+                                 {.name = "placed water", .pixel_hash = 0x2E69BF8E, .vertex_hash = 0x50CBD3EA, .target = "ps_4_0", .shadow_map = false},
+                                 {.name = "river, shadows off", .pixel_hash = 0x52228234, .vertex_hash = 0x07E1944B, .target = "ps_4_1", .river = true, .shadow_map = false},
+                                 {.name = "river, shadows off, 4.0", .pixel_hash = 0x5CB9A865, .vertex_hash = 0xBD34B0B5, .target = "ps_4_0", .river = true, .shadow_map = false},
+                                 {.name = "sea", .pixel_hash = 0x2BD86A89, .vertex_hash = 0xAB20418F, .sea = true},
+                                 {.name = "sea, medium", .pixel_hash = 0x108F6C71, .vertex_hash = 0xAB20418F, .shadow_map = false, .sea = true},
+                                 {.name = "sea, low", .pixel_hash = 0x301DB1B5, .vertex_hash = 0xAB20418F, .shadow_map = false, .sea = true},
+                                 {.name = "sea, shadows off", .pixel_hash = 0x6583F5D8, .vertex_hash = 0xAB20418F, .target = "ps_4_0", .shadow_map = false, .sea = true},
+                                 {.name = "sea, low, shadows off", .pixel_hash = 0x33758F15, .vertex_hash = 0xAB20418F, .target = "ps_4_0", .shadow_map = false, .sea = true}}};
 
 // The ropes' three builds (Shader Model 5, 4.1, 4.0): the game draws with its own bytes.
 struct Rope {
@@ -275,7 +307,9 @@ constexpr const char* VERTEX_SOURCE = R"(
 cbuffer camera : register(b0) { float4 rows[4]; }
 struct Out {
   float4 position : SV_Position;
-#if RIVER
+#if SEA
+  float3 colour : COLOR0; float4 world : TEXCOORD1; float4 overlay : TEXCOORD2; float4 orders : TEXCOORD3; float3 unread : TEXCOORD4; float4 waves : TEXCOORD5; float4 reach : TEXCOORD6;
+#elif RIVER
   float4 world : TEXCOORD0; float3 a : TEXCOORD2; float4 b : TEXCOORD4; float4 c : TEXCOORD5; float4 d : TEXCOORD6; float4 e : TEXCOORD1; float2 f : TEXCOORD7;
 #else
   float4 a : TEXCOORD0; float4 b : TEXCOORD1; float4 world : TEXCOORD3; float4 c : TEXCOORD4;
@@ -286,7 +320,10 @@ Out main(float3 at : POSITION) {
   o.position = float4(dot(rows[0], float4(at, 1)), dot(rows[1], float4(at, 1)), dot(rows[2], float4(at, 1)), dot(rows[3], float4(at, 1)));
   o.world = float4(at, o.position.w);
   const float4 uv = float4(at.xz * 0.11, at.zx * 0.07);
-#if RIVER
+#if SEA
+  // The two overlays' places: the shader fades them where y / w is over 0.4, and the water is ahead (z > 0).
+  o.colour = 1; o.overlay = o.orders = float4(at.x * 0.02, -at.z * 0.02, 0, 1); o.waves = uv; o.reach = o.position.wwww;
+#elif RIVER
   o.a = float3(uv.xy, 1); o.b = uv; o.c = uv * 1.3 + 0.2; o.d = uv * 0.7 + 0.4; o.e = uv + 0.6; o.f = uv.xy;
 #else
   o.a = uv; o.b = uv.zwxy * 1.3; o.c = uv;
@@ -304,8 +341,11 @@ struct Scene {
   Texture late_depth, late_surface, visibility, tint;  // the bridge's
   Texture answer_visibility, answer_tint;              // what the helper "traces"
   Texture bed_occlusion, bed_tint;                     // t49 and t50 of today
-  ComPtr<ID3D11Buffer> vertex_camera, camera_constants, shadow_constants, lighting, fog, wind, view_share;
+  ComPtr<ID3D11Buffer> vertex_camera, camera_constants, shadow_constants, lighting, fog, wind, ocean, view_share;
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> inputs;  // normal map, sky cube, refraction
+  // The sea's: its slopes, the foam's pictures, and the orders' picture in parts and over all of it.
+  ComPtr<ID3D11ShaderResourceView> swell, foam, orders, orders_whole;
+  ID3D11ShaderResourceView* bound_orders = nullptr;
   ComPtr<ID3D11ShaderResourceView> caustics;
   bool caustics_bound = false;  // they fade in the late shadow: a single draw can not show that, so the references go without them
   ComPtr<ID3D11SamplerState> linear, comparison;
@@ -313,6 +353,10 @@ struct Scene {
   ComPtr<ID3D11DepthStencilState> game_depth;
   ComPtr<ID3D11RasterizerState> rasterizer, cull_back;  // the river's and the plane's, as recorded
   ComPtr<ID3D11BlendState> blend;                       // null: off
+  // C9's: the seas' own test of the stencil (null: game_depth), the moving sea's targets 6 and 7, and what a frame draws before its waters.
+  ComPtr<ID3D11DepthStencilState> sea_depth;
+  std::array<Texture, 2> sea_motion;
+  std::function<void()> ship;
 };
 Scene scene;
 constexpr UINT STENCIL_REFERENCE = 5;
@@ -330,7 +374,10 @@ struct HostState {
                    NONE } answer = GIVEN;
   bool today_in_dark = false;     // a fault: the dark draw with today's build
   bool caustics_in_dark = false;  // a fault: with the caustics
-  bool fog_in_dark = false;       // a fault: the ropes' with the fog's sun shadowed
+  bool unruled_in_dark = false;   // a fault: the sea's without its rule
+  bool fog_in_dark = false;       // a fault: the ropes' or the rivers' with the fog's sun shadowed
+  bool bright_in_dark = false;    // a fault: one light read bright
+  ID3D11VertexShader* moving_vertex_shader = nullptr;  // a moving draw left its own bound: the game's to put back (object_motion.hpp)
   ID3D11ShaderResourceView* smoke = nullptr;
 };
 HostState host_state;
@@ -340,10 +387,18 @@ std::span<const uint8_t> HostWholeLight(uint32_t pixel_shader) {
     return host_state.today_in_dark ? rope->today_code : (host_state.fog_in_dark ? rope->fog_shadowed_code : rope->whole_light_code);
   }
   const auto& water = *std::ranges::find(waters, pixel_shader, &Water::pixel_hash);
+  if (host_state.unruled_in_dark) return water.unruled_code;
+  if (host_state.bright_in_dark) return water.bright_code;
+  if (host_state.fog_in_dark) return water.fog_shadowed_code;
   return host_state.today_in_dark ? water.today_code : (host_state.caustics_in_dark ? water.caustics_code : water.whole_light_code);
 }
 void HostBeforeSharedWrites(ID3D11DeviceContext*) { ++host_state.waits; }
+// As object_motion.hpp RestoreBindings: once, whoever asks first.
+void HostRestoreBindings(ID3D11DeviceContext* native) {
+  if (auto* const games = std::exchange(host_state.moving_vertex_shader, nullptr); games != nullptr) native->VSSetShader(games, nullptr, 0);
+}
 bool HostTrace(ID3D11DeviceContext* native, uint32_t layer) {
+  HostRestoreBindings(native);  // under NRD the request asks for the late surfaces' motion
   ++host_state.requests;
   host_state.requested_layer = layer;
   host_state.requested_size = host_state.frame.render_size;
@@ -405,24 +460,36 @@ void SetCamera(const Camera& camera) {
 void BindGame(const Water& water) {
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(scene.view.width), .Height = static_cast<float>(scene.view.height), .MaxDepth = 1.f};
   context->RSSetViewports(1, &viewport);
-  context->RSSetState((water.pixel_hash == waters[RIVER].pixel_hash ? scene.rasterizer : scene.cull_back).Get());
+  context->RSSetState((water.river ? scene.rasterizer : scene.cull_back).Get());
   const std::array<ID3D11RenderTargetView*, 4> targets = {scene.gbuffer[0].rtv.Get(), scene.gbuffer[1].rtv.Get(), scene.gbuffer[2].rtv.Get(), scene.light.rtv.Get()};
   context->OMSetRenderTargets(4, targets.data(), scene.depth.dsv.Get());
   context->OMSetDepthStencilState(scene.game_depth.Get(), STENCIL_REFERENCE);
+  if (water.sea && scene.sea_depth) {
+    const std::array<ID3D11RenderTargetView*, 8> moving = {targets[0], targets[1], targets[2], targets[3], nullptr, nullptr, scene.sea_motion[0].rtv.Get(), scene.sea_motion[1].rtv.Get()};
+    context->OMSetRenderTargets(8, moving.data(), scene.depth.dsv.Get());
+    context->OMSetDepthStencilState(scene.sea_depth.Get(), 0);
+  }
   context->OMSetBlendState(scene.blend.Get(), BLEND_FACTOR.data(), 0xFFFFFFFF);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->IASetInputLayout(scene.layout.Get());
   context->VSSetShader(water.vertex_shader.Get(), nullptr, 0);
   context->VSSetConstantBuffers(0, 1, scene.vertex_camera.GetAddressOf());
   context->GSSetShader(nullptr, nullptr, 0);
-  const std::array<ID3D11Buffer*, 5> constants = {scene.camera_constants.Get(), scene.shadow_constants.Get(), scene.lighting.Get(), scene.fog.Get(), scene.wind.Get()};
+  std::array<ID3D11Buffer*, 5> constants = {scene.camera_constants.Get(), scene.shadow_constants.Get(), scene.lighting.Get(), scene.fog.Get(), scene.wind.Get()};
+  if (!water.shadow_map) constants = {scene.camera_constants.Get(), scene.lighting.Get(), scene.fog.Get(), scene.wind.Get(), nullptr};
+  if (water.sea) constants[water.shadow_map ? 3 : 2] = scene.ocean.Get();
   context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
   context->PSSetConstantBuffers(12, 1, scene.view_share.GetAddressOf());
-  const std::array<ID3D11ShaderResourceView*, 6> views = {scene.inputs[0].Get(), scene.inputs[1].Get(), scene.inputs[2].Get(), scene.bed_depth.srv.Get(), water.pixel_hash == waters[RIVER].pixel_hash ? scene.inputs[1].Get() : nullptr, nullptr};
+  std::array<ID3D11ShaderResourceView*, 11> views = {scene.inputs[0].Get(), scene.inputs[1].Get(), scene.inputs[2].Get(), scene.bed_depth.srv.Get(), water.river ? scene.inputs[1].Get() : nullptr};
+  if (water.sea) {
+    views = {scene.inputs[0].Get(), scene.swell.Get(), scene.swell.Get(), scene.bed_depth.srv.Get(), scene.inputs[1].Get(), scene.inputs[2].Get(), nullptr, scene.bound_orders};
+    views[water.shadow_map ? 9 : 8] = scene.foam.Get();
+    views[water.shadow_map ? 10 : 9] = scene.inputs[2].Get();
+  }
   context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-  std::array<ID3D11SamplerState*, 6> samplers;
+  std::array<ID3D11SamplerState*, 11> samplers;
   samplers.fill(scene.linear.Get());
-  samplers[water.pixel_hash == waters[RIVER].pixel_hash ? 2 : 1] = scene.comparison.Get();
+  if (water.shadow_map) samplers[water.river ? 2 : 1] = scene.comparison.Get();
   context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
 }
 void BindMesh(const Mesh& mesh) {
@@ -438,6 +505,7 @@ void BindShadow(ID3D11ShaderResourceView* occlusion, ID3D11ShaderResourceView* t
 struct WaterDraw {
   size_t water = RIVER;
   const Mesh* mesh = nullptr;
+  std::function<void()> before;  // what the game draws between the water before and this one
 };
 // A fault's hands on a run: after the module took a draw, before the game's; after the game's; before the mix.
 struct Hooks {
@@ -453,21 +521,23 @@ void Clear() {
   for (const auto& target : scene.gbuffer) context->ClearRenderTargetView(target.rtv.Get(), GREY.data());
   context->ClearRenderTargetView(scene.light.rtv.Get(), GROUND.data());
   context->ClearDepthStencilView(scene.depth.dsv.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 0);
+  if (scene.ship) scene.ship();
 }
 
 // The waters through the module; the answer: how many it took.
 uint32_t DrawLate(std::span<const WaterDraw> draws, const Hooks& hooks = {}) {
   uint32_t taken_draws = 0;
   for (size_t at = 0; at < draws.size(); ++at) {
-    const auto& [index, mesh] = draws[at];
+    const auto& [index, mesh, before] = draws[at];
+    if (before) before();
     BindGame(waters[index]);
     BindMesh(*mesh);
     context->PSSetShader(waters[index].today.Get(), nullptr, 0);
     BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
     if (scene.caustics_bound) context->PSSetShaderResources(51, 1, scene.caustics.GetAddressOf());
-    const bool taken = late_light::internal::BeforeDraw(context.Get(), waters[index].pixel_hash, waters[index].vertex_hash);
-    if (taken && hooks.taken) hooks.taken(at);
     const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(mesh->indices.size()), .instance_count = 1};
+    const bool taken = late_light::internal::BeforeDraw(context.Get(), waters[index].pixel_hash, waters[index].vertex_hash, arguments);
+    if (taken && hooks.taken) hooks.taken(at);
     context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
     if (taken) {
       if (hooks.drawn) hooks.drawn(at);
@@ -482,7 +552,8 @@ uint32_t DrawLate(std::span<const WaterDraw> draws, const Hooks& hooks = {}) {
 // The waters drawn once with `build`, its t49 and t50: the reference.
 std::vector<uint32_t> Reference(std::span<const WaterDraw> draws, bool whole_light, ID3D11ShaderResourceView* occlusion, ID3D11ShaderResourceView* tint) {
   Clear();
-  for (const auto& [index, mesh] : draws) {
+  for (const auto& [index, mesh, before] : draws) {
+    if (before) before();
     BindGame(waters[index]);
     BindMesh(*mesh);
     context->PSSetShader((whole_light ? waters[index].whole_light : waters[index].today).Get(), nullptr, 0);
@@ -524,7 +595,9 @@ void MakeScene(const View& view) {
 
     // The plane's and river's own inputs: a normal map (its y and w read), a sky, what shows through the water, the caustics' tile.
     constexpr UINT TILE = 256;
-    std::vector<uint32_t> normals(size_t{TILE} * TILE), below(size_t{TILE} * TILE);
+    std::vector<uint32_t> normals(size_t{TILE} * TILE), below(size_t{TILE} * TILE), swell(size_t{TILE} * TILE), orders(size_t{TILE} * TILE);
+    // Its brightness here (8.26, from the sun's colour) x these codes is no whole step of the light's format, so S4's sums can not fall on two sides of one.
+    const std::vector<uint32_t> orders_whole(size_t{TILE} * TILE, 200u | (120u << 8) | (60u << 16) | 0xFF000000u);
     std::vector<float> caustic(size_t{TILE} * TILE);
     for (UINT y = 0; y < TILE; ++y) {
       for (UINT x = 0; x < TILE; ++x) {
@@ -532,6 +605,8 @@ void MakeScene(const View& view) {
         const auto code = [](double value) { return static_cast<uint32_t>(std::lround(127.5 + (value * 127.5))); };
         normals[(size_t{y} * TILE) + x] = (code(0.12 * std::sin((3 * u) + v)) << 8) | (code(0.12 * std::cos((2 * v) - u)) << 24);
         below[(size_t{y} * TILE) + x] = code(0.3 * std::sin(u)) | (code(0.4 * std::cos(v)) << 8) | (code(0.2 * std::sin(u + v)) << 16) | 0xFF000000u;
+        swell[(size_t{y} * TILE) + x] = code(0.05 * std::sin((2 * u) + v)) | (code(0.05 * std::cos(v - u)) << 8);
+        orders[(size_t{y} * TILE) + x] = (below[(size_t{y} * TILE) + x] & 0xFFFFFFu) | (code(std::sin(u) * std::cos(2 * v)) << 24);
         caustic[(size_t{y} * TILE) + x] = static_cast<float>(0.5 + (0.45 * std::sin(5 * u) * std::sin(4 * v)));
       }
     }
@@ -546,6 +621,10 @@ void MakeScene(const View& view) {
     };
     scene.inputs = {tile(DXGI_FORMAT_R8G8B8A8_UNORM, normals.data(), 1), tile(DXGI_FORMAT_R8G8B8A8_UNORM, below.data(), 6), tile(DXGI_FORMAT_R8G8B8A8_UNORM, below.data(), 1)};
     scene.caustics = tile(DXGI_FORMAT_R32_FLOAT, caustic.data(), 1);
+    scene.swell = tile(DXGI_FORMAT_R8G8B8A8_UNORM, swell.data(), 1);
+    scene.foam = tile(DXGI_FORMAT_R8G8B8A8_UNORM, below.data(), 2);
+    scene.orders = tile(DXGI_FORMAT_R8G8B8A8_UNORM, orders.data(), 1);
+    scene.orders_whole = tile(DXGI_FORMAT_R8G8B8A8_UNORM, orders_whole.data(), 1);
     const D3D11_SAMPLER_DESC linear = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
     D3D11_SAMPLER_DESC comparison = linear;
     comparison.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
@@ -577,9 +656,11 @@ void MakeScene(const View& view) {
     scene.shadow_constants = MakeBuffer<float>(std::array<float, 48 * 4>{}, D3D11_BIND_CONSTANT_BUFFER);
     scene.fog = MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 0.5f, 0.5f, 0.f, 100.f, 0.f, 0.5f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER);
     scene.wind = MakeBuffer<float>(std::array<float, 4>{}, D3D11_BIND_CONSTANT_BUFFER);
+    // OceanSharedConstants: the detail's scales and speeds, how fast the water hides its ground, the foam's two pictures and their mix.
+    scene.ocean = MakeBuffer<float>(std::array<float, 5 * 4>{0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 3.f, 5.f, 0.f, 0.f, 0.1f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.5f, 0.f}, D3D11_BIND_CONSTANT_BUFFER);
     const D3D11_INPUT_ELEMENT_DESC element = {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
     for (auto& water : waters) {
-      const auto code = Compile(std::format("#define RIVER {}\n{}", water.pixel_hash == waters[RIVER].pixel_hash ? 1 : 0, VERTEX_SOURCE), "vs_5_0");
+      const auto code = Compile(std::format("#define RIVER {}\n#define SEA {}\n{}", water.river ? 1 : 0, water.sea ? 1 : 0, VERTEX_SOURCE), "vs_5_0");
       device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &water.vertex_shader);
       if (!scene.layout) device->CreateInputLayout(&element, 1, code->GetBufferPointer(), code->GetBufferSize(), &scene.layout);
     }
@@ -592,7 +673,10 @@ void MakeScene(const View& view) {
       .depth_target = scene.late_depth.rtv.Get(), .depth = scene.late_depth.srv.Get(), .surface_target = scene.late_surface.rtv.Get(), .surface = scene.late_surface.srv.Get(), .visibility = scene.visibility.srv.Get(), .tint = scene.tint.srv.Get(), .tint_target = scene.tint.uav.Get(), .width = WIDTH, .height = HEIGHT};
   host_state.frame = {.number = host_state.frame.number + 1, .shadows_only = true, .traced = true, .occluded = true, .occlusion = scene.bed_occlusion.srv.Get(), .tint = scene.bed_tint.srv.Get(), .render_size = {view.width, view.height}, .textures = textures};
   scene.blend.Reset();
+  scene.sea_depth.Reset();
+  scene.ship = nullptr;
   scene.caustics_bound = false;
+  scene.bound_orders = scene.orders.Get();
   SetCamera(MakeCamera({0.0, 3.0, 0.0}, 0.2));
   // The bed, 1.5 m under the water: its depth, as the game's copy has it.
   static const Mesh bed = Grid({0, 0}, -1.5, 0.0, 1.0, 3000.0, 1.6);
@@ -640,6 +724,28 @@ Result Ends(const View& view, size_t water, const Hooks& hooks = {}) {
   }
   const double share = water_pixels == 0 ? 0.0 : 100.0 * static_cast<double>(sun_lit) / static_cast<double>(water_pixels);
   return {wrong_dark == 0 && wrong_lit == 0 && share >= 10.0, std::format("{} water pixels, {:.1f} % sun-lit; v 0: {} wrong, v 1: {} wrong", water_pixels, share, wrong_dark, wrong_lit)};
+}
+
+// S4: the orders' picture over the whole sea is no light (forward_shadows.hpp READ_RULES): v 0 = v 1 there, bit for bit; without
+// the picture at least 10 % of the same pixels differ.
+Result Orders(size_t water) {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
+  scene.bound_orders = scene.orders_whole.Get();
+  const auto shadowed = Late(draws, AllShadow);
+  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto lit = Late(draws, AllLit);
+  scene.bound_orders = nullptr;
+  const auto bare_shadowed = Late(draws, AllShadow);
+  const auto bare_lit = Late(draws, AllLit);
+  size_t water_pixels = 0, apart = 0, bare_apart = 0;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    if (!Drawn(dark[at])) continue;
+    ++water_pixels;
+    apart += shadowed[at] != lit[at] ? 1 : 0;
+    bare_apart += bare_shadowed[at] != bare_lit[at] ? 1 : 0;
+  }
+  return {apart == 0 && water_pixels > 1000000 && bare_apart * 10 >= water_pixels, std::format("{} water pixels, {} change with the shadow under the picture, {} without it", water_pixels, apart, bare_apart)};
 }
 
 // How far two pictures are, in codes, at the waters' pixels and outside them.
@@ -825,6 +931,108 @@ Result Thin(const Hooks& hooks = {}) {
   return {changed == 0 && pixels > 100000, std::format("{} solid pixels, {} changed", pixels, changed)};
 }
 
+ComPtr<ID3D11DepthStencilState> StencilState(D3D11_DEPTH_WRITE_MASK write, UINT8 read_mask, const D3D11_DEPTH_STENCILOP_DESC& front, const D3D11_DEPTH_STENCILOP_DESC& back) {
+  const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = TRUE, .DepthWriteMask = write, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL, .StencilEnable = TRUE, .StencilReadMask = read_mask, .StencilWriteMask = 0xFF, .FrontFace = front, .BackFace = back};
+  ComPtr<ID3D11DepthStencilState> made;
+  device->CreateDepthStencilState(&desc, &made);
+  return made;
+}
+// The seas from here on as recorded: drawn where the stencil is 0, their motion at targets 6 and 7.
+void SeaAsRecorded() {
+  for (auto& target : scene.sea_motion) {
+    if (!target.texture) target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET);
+  }
+  static const auto outside_bodies = StencilState(D3D11_DEPTH_WRITE_MASK_ALL, 0xFF, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_INCR, D3D11_COMPARISON_EQUAL}, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_ZERO, D3D11_COMPARISON_NEVER});
+  scene.sea_depth = outside_bodies;
+}
+
+// C9: the sea as the game draws it with ships near (states of the recorded frames, 10 of 56 with the sea): its depth alone, which
+// writes stencil 0; closed bodies that leave another number where the sea's surface lies inside them (written where the depth
+// test fails, on both sides); then placed water and the sea, which is drawn where the stencil is 0. At both ends each pixel is the
+// game's own draw's, inside a body (5 to 30 % of the view) the light that was there; nothing of the late surface lies in it; the
+// stencil and the moving sea's targets are as after the game's draws alone.
+// `behind`: the depth-only draw 2 depth steps farther than the sea's own, as another vertex shader may leave it.
+// `between`: the placed water first, then the depth-only draw and the bodies.
+Result Hull(const View& view, size_t water, bool behind = false, bool between = false) {
+  MakeScene(view);
+  SeaAsRecorded();
+  static const auto depth_alone = StencilState(D3D11_DEPTH_WRITE_MASK_ALL, 0, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_ALWAYS}, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS});
+  static const auto body = StencilState(D3D11_DEPTH_WRITE_MASK_ZERO, 0xFF, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_INCR, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS}, {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_DECR, D3D11_STENCIL_OP_KEEP, D3D11_COMPARISON_ALWAYS});
+  static const auto a_step_behind = [] {
+    D3D11_RASTERIZER_DESC desc = {};
+    scene.cull_back->GetDesc(&desc);
+    desc.DepthBias = 2;
+    ComPtr<ID3D11RasterizerState> made;
+    device->CreateRasterizerState(&desc, &made);
+    return made;
+  }();
+  static const Mesh ship = [] {
+    Mesh made;
+    for (uint32_t corner = 0; corner < 8; ++corner) made.vertices.push_back({(corner & 1u) != 0u ? 4.f : -4.f, (corner & 2u) != 0u ? 1.f : -1.f, (corner & 4u) != 0u ? 14.f : 6.f});
+    made.indices = {0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7};
+    made.vertex_buffer = MakeBuffer<std::array<float, 3>>(made.vertices, D3D11_BIND_VERTEX_BUFFER);
+    made.index_buffer = MakeBuffer<uint32_t>(made.indices, D3D11_BIND_INDEX_BUFFER);
+    return made;
+  }();
+  static const Mesh berth = Grid({9.0, 0.0}, 0.3, 0.0, 8.0, 25.0, 0.1);
+  scene.ship = [water, behind] {
+    BindGame(waters[water]);
+    // The G-buffer without the light, as recorded; the add-on tells the module of each bind.
+    const std::array<ID3D11RenderTargetView*, 3> targets = {scene.gbuffer[0].rtv.Get(), scene.gbuffer[1].rtv.Get(), scene.gbuffer[2].rtv.Get()};
+    context->OMSetRenderTargets(3, targets.data(), scene.depth.dsv.Get());
+    late_light::OnBind(context.Get());
+    context->PSSetShader(nullptr, nullptr, 0);
+    const auto draw = [](const Mesh& mesh, const ComPtr<ID3D11DepthStencilState>& state) {
+      BindMesh(mesh);
+      context->OMSetDepthStencilState(state.Get(), 0);
+      context->DrawIndexedInstanced(static_cast<UINT>(mesh.indices.size()), 1, 0, 0, 0);
+    };
+    if (behind) context->RSSetState(a_step_behind.Get());
+    draw(sea, depth_alone);
+    context->RSSetState(scene.rasterizer.Get());
+    draw(ship, body);
+  };
+  Clear();
+  const auto before = Read<uint32_t>(scene.depth.texture.Get());
+  const uint32_t ground = Read<uint32_t>(scene.light.texture.Get())[0];
+  constexpr size_t PLACED_WATER = 2;
+  std::array<WaterDraw, 2> draws = {{{PLACED_WATER, &berth}, {water, &sea}}};
+  if (between) draws[1].before = std::exchange(scene.ship, nullptr);
+  const Texture black = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+  constexpr std::array<float, 4> ONE = {1.f, 1.f, 1.f, 1.f};
+  context->ClearRenderTargetView(black.rtv.Get(), ONE.data());
+  size_t inside = 0, changed = 0, taken_inside = 0, wrong = 0, wrong_stencil = 0, water_pixels = 0;
+  bool frame_right = true;
+  for (const bool shadowed : {true, false}) {
+    host_state.requests = 0;
+    Hooks hooks;
+    hooks.before_mix = [&] {
+      std::array<ComPtr<ID3D11RenderTargetView>, 8> bound;
+      context->OMGetRenderTargets(8, bound[0].GetAddressOf(), nullptr);
+      frame_right = frame_right && bound[3] == scene.light.rtv && bound[6] == scene.sea_motion[0].rtv && bound[7] == scene.sea_motion[1].rtv;
+    };
+    const auto got = Late(draws, shadowed ? AllShadow : AllLit, hooks);
+    frame_right = frame_right && host_state.requests == 1 && late_light::LastReport().draws == draws.size();
+    const auto stencil = Read<uint32_t>(scene.depth.texture.Get());
+    const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+    const auto surface = Read<uint64_t>(scene.late_surface.texture.Get());
+    const auto want = Reference(draws, shadowed, shadowed ? black.srv.Get() : nullptr, nullptr);
+    const auto want_stencil = Read<uint32_t>(scene.depth.texture.Get());
+    for (size_t at = 0; at < PIXELS; ++at) {
+      wrong += got[at] != want[at] ? 1 : 0;
+      wrong_stencil += stencil[at] != want_stencil[at] ? 1 : 0;
+      water_pixels += Drawn(dark[at]) ? 1 : 0;
+      if ((before[at] >> 24) == 0) continue;
+      ++inside;
+      changed += got[at] != ground ? 1 : 0;
+      taken_inside += Drawn(dark[at]) || (surface[at] >> 48) != 0 ? 1 : 0;
+    }
+  }
+  const double share = 50.0 * static_cast<double>(inside) / (static_cast<double>(view.width) * view.height);
+  return {frame_right && share >= 5.0 && share <= 30.0 && changed == 0 && taken_inside == 0 && wrong == 0 && wrong_stencil == 0 && water_pixels > 2000000,
+          std::format("{:.1f} % of the view inside the body: {} changed, {} with a late surface; {} wrong, {} with another depth or stencil; {} water pixels; the frame {}", share, changed, taken_inside, wrong, wrong_stencil, water_pixels, frame_right ? "right" : "WRONG")};
+}
+
 // C4: the game blends at the light (0.7): as C2 against one blended draw; `layers` 2: a second water blended over the first.
 Result Blending(const Hooks& hooks = {}, size_t layers = 2) {
   MakeScene(FULL);
@@ -832,7 +1040,7 @@ Result Blending(const Hooks& hooks = {}, size_t layers = 2) {
   for (auto& target : desc.RenderTarget) target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
   desc.RenderTarget[3] = {TRUE, D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_INV_BLEND_FACTOR, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
   device->CreateBlendState(&desc, &scene.blend);
-  constexpr std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
+  const std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
   const std::span<const WaterDraw> draws = std::span(BOTH).first(layers);
   const auto got = Late(draws, Between, hooks);
   auto result = Within(got, BetweenReference(draws, Between), 2);
@@ -844,7 +1052,7 @@ Result Blending(const Hooks& hooks = {}, size_t layers = 2) {
 // game's own draw and the module's mix from them, in codes, and each pixel where those two lie more than 2 codes apart.
 // Told only: C4 judges.
 std::string BlendingAgainstFloats() {
-  constexpr std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
+  const std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
   static const Texture occlusion = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE), tint = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
   const auto got = Late(BOTH, Between);
   const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
@@ -854,7 +1062,7 @@ std::string BlendingAgainstFloats() {
   const Texture wide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
   Clear();
   context->ClearRenderTargetView(wide.rtv.Get(), GROUND.data());
-  for (const auto& [index, mesh] : BOTH) {
+  for (const auto& [index, mesh, before] : BOTH) {
     BindGame(waters[index]);
     BindMesh(*mesh);
     const std::array<ID3D11RenderTargetView*, 4> targets = {nullptr, nullptr, nullptr, wide.rtv.Get()};
@@ -1149,10 +1357,19 @@ Result Kept(const View& view) {
       context->OMSetRenderTargetsAndUnorderedAccessViews(4, targets.data(), scene.depth.dsv.Get(), 5, 1, written.uav.GetAddressOf(), nullptr);
     }
     const auto before = State();
-    const bool taken = late_light::internal::BeforeDraw(context.Get(), water.pixel_hash, water.vertex_hash);
+    const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(sea.indices.size()), .instance_count = 1};
+    const bool taken = late_light::internal::BeforeDraw(context.Get(), water.pixel_hash, water.vertex_hash, arguments);
+    if (where != nullptr) {
+      // At the game's own draw all but t49 and t50 is the game's.
+      std::array<ComPtr<ID3D11ShaderResourceView>, 2> lit;
+      context->PSGetShaderResources(49, 2, lit[0].GetAddressOf());
+      BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
+      compare("before it", before);
+      BindShadow(lit[0].Get(), lit[1].Get());
+    }
     context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
     if (taken) {
-      late_light::internal::AfterDraw(DrawIndexedArguments{.index_count = static_cast<uint32_t>(sea.indices.size()), .instance_count = 1});
+      late_light::internal::AfterDraw(arguments);
     } else {
       ++differences;
       text += "not taken; ";
@@ -1162,6 +1379,8 @@ Result Kept(const View& view) {
   Clear();
   draw(waters[RIVER], "river draw", false);
   draw(waters[PLANE], "plane draw with a view above the targets", true);
+  SeaAsRecorded();
+  draw(waters[SEA], "sea draw in its own states", false);
   late_light::OnReader(context.Get());
   // At each trigger the game's next pass is bound: other targets, the light buffer as a view at t6.
   for (const auto trigger : {late_light::Trigger::COPY, late_light::Trigger::BIND, late_light::Trigger::READER}) {
@@ -1202,15 +1421,33 @@ Result KeptShader() {
   context->GSSetShader(games.Get(), nullptr, 0);
   context->OMSetBlendState(nullptr, BLEND_FACTOR.data(), 0xFFFF0001);
   const auto before = State();
-  const bool taken = late_light::internal::BeforeDraw(context.Get(), waters[RIVER].pixel_hash, waters[RIVER].vertex_hash);
+  const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(sea.indices.size()), .instance_count = 1};
+  const bool taken = late_light::internal::BeforeDraw(context.Get(), waters[RIVER].pixel_hash, waters[RIVER].vertex_hash, arguments);
   context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
-  if (taken) late_light::internal::AfterDraw(DrawIndexedArguments{.index_count = static_cast<uint32_t>(sea.indices.size()), .instance_count = 1});
+  if (taken) late_light::internal::AfterDraw(arguments);
   const auto after = State();
   size_t apart = 0;
   for (size_t at = 0; at < before.size(); ++at) apart += before[at] != after[at] ? 1 : 0;
   late_light::OnReader(context.Get());
   context->ClearState();
   return {taken && apart == 0, std::format("{} words differ", apart)};
+}
+
+// S2 too: a moving draw's own vertex shader left bound behind the water (object_motion.hpp) does not come back with the mix.
+Result KeptMoving() {
+  MakeScene(FULL);
+  const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
+  Hooks hooks;
+  hooks.before_mix = [] {
+    context->VSSetShader(waters[SEA].vertex_shader.Get(), nullptr, 0);
+    host_state.moving_vertex_shader = waters[RIVER].vertex_shader.Get();
+  };
+  Late(draws, AllShadow, hooks);
+  ComPtr<ID3D11VertexShader> bound;
+  context->VSGetShader(&bound, nullptr, nullptr);
+  const bool right = bound == waters[RIVER].vertex_shader && host_state.moving_vertex_shader == nullptr;
+  context->ClearState();
+  return {right, right ? "the game's stands behind the mix" : "the moving draw's stands behind the mix"};
 }
 
 // S3, a frame's course. A second group of water after the mix stays today's.
@@ -1239,6 +1476,10 @@ Result Triggers() {
   BindGame(waters[RIVER]);
   late_light::OnBind(context.Get());
   const bool bind_ignored = late_light::Waiting();
+  const std::array<ID3D11RenderTargetView*, 3> bodies = {scene.gbuffer[0].rtv.Get(), scene.gbuffer[1].rtv.Get(), scene.gbuffer[2].rtv.Get()};
+  context->OMSetRenderTargets(3, bodies.data(), scene.depth.dsv.Get());
+  late_light::OnBind(context.Get());
+  const bool bodies_ignored = late_light::Waiting();
   late_light::OnCopy(context.Get(), scene.gbuffer[0].texture.Get());
   const bool copy_ignored = late_light::Waiting();
   late_light::OnCopy(context.Get(), scene.light.texture.Get());
@@ -1248,7 +1489,8 @@ Result Triggers() {
   late_light::OnPresent();
   const bool dropped = !late_light::Waiting();
   late_light::Release();
-  return {bind_ignored && copy_ignored && mixed && dropped, std::format("the same targets ignored {}, another copy ignored {}, the light's copy mixes {}, dropped at the present {}", bind_ignored, copy_ignored, mixed, dropped)};
+  return {bind_ignored && bodies_ignored && copy_ignored && mixed && dropped,
+          std::format("the same targets ignored {}, the ships' bodies {}, another copy {}, the light's copy mixes {}, dropped at the present {}", bind_ignored, bodies_ignored, copy_ignored, mixed, dropped)};
 }
 void BlendAt(size_t target, bool independent) {
   D3D11_BLEND_DESC desc = {.IndependentBlendEnable = independent};
@@ -1424,7 +1666,7 @@ Result Unchanged(const Condition& condition) {
   BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
   const auto before = State();
   context->Begin(query.Get());
-  const bool taken = late_light::internal::BeforeDraw(context.Get(), waters[RIVER].pixel_hash, condition.vertex_hash);
+  const bool taken = late_light::internal::BeforeDraw(context.Get(), waters[RIVER].pixel_hash, condition.vertex_hash, DrawIndexedArguments{.index_count = static_cast<uint32_t>(sea.indices.size()), .instance_count = 1});
   const bool bound_as_before = State() == before;
   context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
   context->End(query.Get());
@@ -1438,11 +1680,16 @@ Result Unchanged(const Condition& condition) {
   return {!taken && bound_as_before && host_state.requests == 0 && draws == 1.0, std::format("{}, {} draws, {} requests, t49 and all else {}", taken ? "TAKEN" : "today's", draws, host_state.requests, bound_as_before ? "as bound" : "CHANGED")};
 }
 
-// The game's own vertex shaders give the geometry shaders what they read: each input at the output's register, by name.
+// The game's own vertex shaders, and ours that stand for the sea's (addon.cpp's rows of AB20418F and F80C6EEE), give the geometry
+// shaders what they read: each input at the output's register, by name.
 Result Signatures(std::span<const std::filesystem::path> dumps) {
   size_t inputs = 0, wrong = 0;
-  for (const auto& known : late_light::internal::VERTEX_SHADERS) {
-    std::vector<uint8_t> code;
+  std::vector<std::pair<late_light::internal::LateVertexShader, std::vector<uint8_t>>> shaders;
+  for (const auto& known : late_light::internal::VERTEX_SHADERS) shaders.emplace_back(known, std::vector<uint8_t>{});
+  for (const std::span<const uint8_t> moving : {std::span<const uint8_t>(__motion_draw_ocean_sea), std::span<const uint8_t>(__motion_draw_ocean_tdd_sea)}) {
+    shaders.emplace_back(late_light::internal::LateVertexShader{.head = late_light::internal::Head::SEA}, std::vector<uint8_t>(moving.begin(), moving.end()));
+  }
+  for (auto& [known, code] : shaders) {
     for (const auto& folder : dumps) {
       for (const auto& entry : std::filesystem::directory_iterator(folder)) {
         if (entry.path().extension() != ".cso" || !entry.path().filename().string().starts_with(std::format("0x{:08X}.", known.hash))) continue;
@@ -1450,7 +1697,8 @@ Result Signatures(std::span<const std::filesystem::path> dumps) {
         code.assign(std::istreambuf_iterator<char>(file), {});
       }
     }
-    const std::span<const BYTE> surface = known.plane ? std::span<const BYTE>(__late_surface_plane_gs) : std::span<const BYTE>(__late_surface_river_gs);
+    const std::array<std::span<const BYTE>, 3> surfaces = {__late_surface_river_gs, __late_surface_plane_gs, __late_surface_sea_gs};
+    const std::span<const BYTE> surface = surfaces.at(static_cast<size_t>(known.head));
     ComPtr<ID3D11ShaderReflection> vertex, geometry;
     if (code.empty() || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&vertex))) || FAILED(D3DReflect(surface.data(), surface.size(), IID_PPV_ARGS(&geometry)))) return {false, std::format("{:08X} not read", known.hash)};
     D3D11_SHADER_DESC desc = {};
@@ -1462,27 +1710,80 @@ Result Signatures(std::span<const std::filesystem::path> dumps) {
       wrong += same ? 0 : 1;
     }
   }
-  return {wrong == 0 && inputs == 20, std::format("{} inputs of {} vertex shaders, {} wrong", inputs, late_light::internal::VERTEX_SHADERS.size(), wrong)};
+  return {wrong == 0 && inputs == 32, std::format("{} inputs of {} vertex shaders, {} wrong", inputs, shaders.size(), wrong)};
+}
+
+// The dark draw's build of `code` as the add-on makes it while the game creates the shader: view_share's callback, then
+// screen_space_shadows' (KeepWholeLight).
+std::vector<uint8_t> CreatedWholeLight(const std::vector<uint8_t>& code, uint32_t hash) {
+  mock::Device game_device;
+  reshade::api::shader_desc shader = {};
+  shader.code = code.data();
+  shader.code_size = code.size();
+  const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::pixel_shader, 1, &shader};
+  twattila::view_share::internal::OnCreatePipeline(&game_device, {0}, 1, &subobject);
+  twattila::screen_space_shadows::internal::OnCreatePipeline(&game_device, {0}, 1, &subobject);
+  const auto made = twattila::screen_space_shadows::WholeLight(hash);
+  return {made.begin(), made.end()};
 }
 
 bool MakeWaters(const std::filesystem::path& dumps) {
+  constexpr uint64_t OVERLAYS = 0b11000000;  // the seas' rows of RENDER_SCALE_READS (run.ps1 checks them)
+  // As forward_shadows::Install.
+  for (const auto& rule : twattila::forward_shadows::READ_RULES) {
+    if (!rule.nvidia.empty()) twattila::screen_space_shadows::SetForwardSunReads(rule.hashes, rule.nvidia);
+  }
+  twattila::screen_space_shadows::KeepWholeLight(twattila::forward_shadows::BATTLE_WATER);
+  twattila::screen_space_shadows::KeepWholeLight(twattila::forward_shadows::LATE_WATER);
   const std::vector<std::string> whole_textures(twattila::view_share::WHOLE_TEXTURES.begin(), twattila::view_share::WHOLE_TEXTURES.end());
+  twattila::view_share::internal::runtime.whole_textures = whole_textures;
   for (auto& water : waters) {
-    std::ifstream file(dumps / std::format("0x{:08X}.ps_5_0.cso", water.pixel_hash), std::ios::binary);
+    std::ifstream file(dumps / std::format("0x{:08X}.{}.cso", water.pixel_hash, water.target), std::ios::binary);
     std::vector<uint8_t> code(std::istreambuf_iterator<char>(file), {});
     if (code.empty()) return false;
-    // The add-on's chain: neither shader is in RENDER_SCALE_READS (run.ps1 checks it).
-    auto shared = twattila::view_share::internal::Patch(code, twattila::view_share::internal::Reflect(code, twattila::dxbc::Read(code), whole_textures), 0).code;
+    // The add-on's chain.
+    if (water.sea) twattila::view_share::internal::runtime.region_reads[water.pixel_hash] = {.region_slots = OVERLAYS};
+    auto shared = twattila::view_share::internal::Patch(code, twattila::view_share::internal::Reflect(code, twattila::dxbc::Read(code), whole_textures), water.sea ? OVERLAYS : 0).code;
     if (shared.empty()) shared = code;
     const auto& row = *std::ranges::find(WATER, water.pixel_hash, &twattila::water_effects::WaterShader::hash);
     for (const bool whole_light : {false, true}) {
-      const auto shadowed = twattila::screen_space_shadows::internal::Patch(shared, true, 1, true, true, whole_light);
+      // A water of LATE_WATER keeps its own bytes in the game: KeepWholeLight's build is the dark draw's alone.
+      const auto shadowed = whole_light ? CreatedWholeLight(code, water.pixel_hash)
+                                        : ((water.shadow_map && !water.sea) ? twattila::screen_space_shadows::internal::Patch(shared, true, 1, true, true) : shared);
       auto last = shadowed.empty() ? shadowed : twattila::water_effects::PatchWaterCaustics(shadowed, row);
       // The dark draw has no target for the wave's normal.
-      if (!last.empty() && !whole_light) last = twattila::water_effects::PatchWaveNormal(last, row.bend);
+      if (!last.empty() && !whole_light && row.bend != twattila::water_effects::Bend::NONE) last = twattila::water_effects::PatchWaveNormal(last, row.bend);
       if (last.empty() || FAILED(device->CreatePixelShader(last.data(), last.size(), nullptr, whole_light ? &water.whole_light : &water.today))) return false;
       (whole_light ? water.caustics_code : water.today_code) = std::move(last);
       if (whole_light) water.whole_light_code = shadowed;
+    }
+    if (water.sea) {
+      auto& runtime = twattila::screen_space_shadows::internal::runtime;
+      runtime.sun_reads.erase(water.pixel_hash);
+      runtime.whole_light_twins.erase(water.pixel_hash);
+      water.unruled_code = CreatedWholeLight(code, water.pixel_hash);
+      if (water.unruled_code.empty()) return false;
+    }
+    {
+      // The body's light bright, the others in shadow; behind them the rivers' fog, or the sea's foam and its picture of the orders.
+      using namespace twattila::forward_shadows;
+      static constexpr std::array<twattila::screen_space_shadows::SunRead, 5> FIRST_BRIGHT = {NO_LIGHT, ONCE, ONCE, ONCE, NO_LIGHT};
+      const bool fog = water.river;
+      auto& runtime = twattila::screen_space_shadows::internal::runtime;
+      runtime.sun_reads[water.pixel_hash] = std::span(FIRST_BRIGHT).first(water.sea ? 5 : (fog ? 4 : 3));
+      runtime.whole_light_twins.erase(water.pixel_hash);
+      water.bright_code = CreatedWholeLight(code, water.pixel_hash);
+      if (fog) {
+        // The patch knows the fog's read by the name of its constants: under another name it is one of the surface's.
+        auto unnamed = shared;
+        static constexpr std::string_view FOG_CONSTANTS = "fog_VS_PS";
+        for (auto at = unnamed.begin(); (at = std::search(at, unnamed.end(), FOG_CONSTANTS.begin(), FOG_CONSTANTS.end())) != unnamed.end();) *at = 'g';
+        water.fog_shadowed_code = twattila::screen_space_shadows::internal::Patch(unnamed, true, 1, true, true, true);
+      }
+      if (water.bright_code.empty() || (fog && water.fog_shadowed_code.empty())) {
+        std::printf("SETUP: %08X: a fault's build is not made (bright %zu, fog %zu bytes)\n", water.pixel_hash, water.bright_code.size(), water.fog_shadowed_code.size());
+        return false;
+      }
     }
   }
   return true;
@@ -1583,9 +1884,9 @@ RopePicture LateRope(const Rope& rope, int fog, Pattern pattern, const std::func
   host_state.requested_layer = UINT32_MAX;
   context->PSSetShader(rope.today.Get(), nullptr, 0);
   BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
-  const bool took = late_light::internal::BeforeDraw(context.Get(), rope.pixel_hash, ROPE_VERTEX_HASH);
-  if (took && taken) taken();
   const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(rope_scene.net.indices.size()), .instance_count = 1};
+  const bool took = late_light::internal::BeforeDraw(context.Get(), rope.pixel_hash, ROPE_VERTEX_HASH, arguments);
+  if (took && taken) taken();
   context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
   if (took) late_light::internal::AfterDraw(arguments);
   // The overlay's targets: the bind ends the group.
@@ -1634,6 +1935,34 @@ Result RopeShadow(const Rope& rope) {
   const auto surface = SameRope(LateRope(rope, 0, AllShadow), DrawnRope(rope.today.Get(), 0, false, nullptr, nullptr), 1);
   const auto fog = SameRope(LateRope(rope, 2, AllShadow), DrawnRope(rope.today.Get(), 2, true, nullptr, nullptr), 1);
   return {surface.pass && fog.pass, std::format("no sun: {}; fog: {}", surface.text, fog.text)};
+}
+// C10, the same of a water: in full shadow the game's own shader without the sun (no fog, no picture of the orders); behind nothing
+// but fog, which three rivers' builds have, the game's own picture. At most 1 code; the first with at least 10 % sun-lit pixels.
+Result NoSun(size_t water) {
+  MakeScene(FULL);
+  BindRope(0, true);  // makes the fogs and the light without a sun
+  const ComPtr<ID3D11Buffer> fog = scene.fog, lighting = scene.lighting;
+  const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
+  scene.bound_orders = nullptr;
+  scene.fog = rope_scene.fogs[0];
+  const auto dark = Late(draws, AllShadow);
+  const auto with_sun = Reference(draws, false, nullptr, nullptr);
+  scene.lighting = rope_scene.no_sun;
+  const auto without = Reference(draws, false, nullptr, nullptr);
+  scene.lighting = lighting;
+  auto result = Within(dark, without, 1);
+  size_t sun_lit = 0;
+  for (size_t at = 0; at < PIXELS; ++at) sun_lit += with_sun[at] != without[at] ? 1 : 0;
+  result.pass = result.pass && sun_lit * 10 >= PIXELS / 2;
+  result.text = std::format("no sun: {}, {} sun-lit", result.text, sun_lit);
+  if (waters[water].river) {
+    scene.fog = rope_scene.fogs[2];
+    const auto fogged = Within(Late(draws, AllShadow), Reference(draws, false, nullptr, nullptr), 1);
+    result.pass = result.pass && fogged.pass;
+    result.text += std::format("; fog: {}", fogged.text);
+  }
+  scene.fog = fog;
+  return result;
 }
 // R3 (L7): without an answer, and with one that traced nothing: the game's own picture, bit for bit, and the mix leaves what it
 // found. In a shader's first draws the driver may change its build of it (the game's own draw, twice: at most 2 codes apart in 3461
@@ -1780,11 +2109,11 @@ void RopeFaults() {
 void Bars(std::span<const std::filesystem::path> dumps) {
   Report("SIG", "the game's vertex shaders", Signatures(dumps), false);
   for (const View& view : VIEWS) {
-    for (const size_t water : {RIVER, PLANE}) Report("C1", std::format("{}, {}", view.name, waters[water].name), Ends(view, water), false);
+    for (size_t water = 0; water < waters.size(); ++water) Report("C1", std::format("{}, {}", view.name, waters[water].name), Ends(view, water), false);
   }
-  for (const size_t water : {RIVER, PLANE}) Report("C2", waters[water].name, Middle(water), false);
-  for (const size_t water : {RIVER, PLANE}) Report("C2", std::format("{}, the light in RGBA16F", waters[water].name), MiddleTwin(water), false);
-  for (const size_t water : {RIVER, PLANE}) Report("C2", std::format("{}, with caustics", waters[water].name), Caustics(water), false);
+  for (size_t water = 0; water < waters.size(); ++water) Report("C2", waters[water].name, Middle(water), false);
+  for (size_t water = 0; water < waters.size(); ++water) Report("C2", std::format("{}, the light in RGBA16F", waters[water].name), MiddleTwin(water), false);
+  for (size_t water = 0; water < waters.size(); ++water) Report("C2", std::format("{}, with caustics", waters[water].name), Caustics(water), false);
   for (const View& view : VIEWS) Report("C3", view.name, Over(view), false);
   Report("C3", "a depth that takes no view", Over(FULL, {}, false), false);
   Report("C3", "a solid sheet 8 depth steps before the water", Thin(), false);
@@ -1792,7 +2121,7 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   std::printf("%s\n", BlendingAgainstFloats().c_str());
   Report("C4", "blending 0.7, one water", Blending({}, 1), false);
   for (const View& view : VIEWS) {
-    for (const size_t water : {RIVER, PLANE}) {
+    for (const size_t water : {RIVER, PLANE, SEA, SEA_MEDIUM}) {
       Report("C5", std::format("{}, {}, at the origin", view.name, waters[water].name), Surface(view, water, {0.0, 0.0}), false);
       Report("C5", std::format("{}, {}, 1500 m from it", view.name, waters[water].name), Surface(view, water, {1060.66, 1060.66}), false);
     }
@@ -1802,9 +2131,15 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   Report("C6", "an answer without a traced pixel", NoAnswer(HostState::ALPHA_0), false);
   for (const View& view : VIEWS) Report("C7", view.name, RenderScale(view), false);
   Report("C8", "the smoke's shadow map over the water", Smoke(), false);
+  for (size_t water = SEA; water < waters.size(); ++water) Report("C9", std::format("{}, ships", waters[water].name), Hull(FULL, water), false);
+  Report("C9", "sea, ships, Quality", Hull(QUALITY, SEA), false);
+  Report("C9", "sea, ships, the depth-only draw 2 steps behind", Hull(FULL, SEA, true), false);
+  Report("C9", "placed water, then ships, then the sea", Hull(FULL, SEA, false, true), false);
+  for (size_t water = 0; water < waters.size(); ++water) Report("C10", waters[water].name, NoSun(water), false);
   for (const auto& condition : Conditions()) Report("S1", condition.name, Unchanged(condition), false);
   for (const View& view : VIEWS) Report("S2", view.name, Kept(view), false);
   Report("S2", "the game's sample mask and geometry shader", KeptShader(), false);
+  Report("S2", "a moving draw's bindings", KeptMoving(), false);
   Report("S3", "a second group after the mix", SecondGroup(), false);
   Report("S3", "which copies and binds end the late draws", Triggers(), false);
   Report("S3", "another blending in one frame", OtherBlend(), false);
@@ -1813,6 +2148,7 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   Report("S3", "a new resolution", NewSize(), false);
   Report("S3", "a new resolution and no water since", OldSize(), false);
   Report("S3", "no water for 600 frames", Unused(), false);
+  for (size_t water = SEA; water < waters.size(); ++water) Report("S4", waters[water].name, Orders(water), false);
   Ropes();
 }
 
@@ -1890,7 +2226,7 @@ void Faults() {
   with_caustics("C2", [] { return Caustics(RIVER); });
   plant("C1", "the dark draw in the bed's shadow", 29, [] { return Ends(FULL, RIVER); });
   combine("C1", "dark and lit exchanged", "((1.f - visibility) * shadow) + (visibility * light)", "(visibility * shadow) + ((1.f - visibility) * light)", ends);
-  for (const size_t water : {RIVER, PLANE}) {
+  for (size_t water = 0; water < waters.size(); ++water) {
     late_light::Release();
     host_state.today_in_dark = true;
     Report("C1", std::format("the dark draw with today's build, {}", waters[water].name), Ends(FULL, water), true);
@@ -1932,20 +2268,37 @@ void Faults() {
       "cbuffer late_light : register(b8) { float3 camera_position; uint blended; }\n"
       "void main(float4 position : SV_Position, float3 world : TEXCOORD0, out float depth : SV_Target0, out float4 surface : SV_Target1) { depth = position.z;\n"
       "const float3 normal = normalize(cross(ddx(world), ddy(world))); surface = float4(dot(normal, camera_position - world) < 0 ? -normal : normal, 1); }");
-  with("C5", "the normal by ddx / ddy, 1500 m from the origin", [&](size_t) { objects.river_surface = hand_on, objects.surface = by_derivatives; }, [](const Hooks& hooks) { return Surface(FULL, RIVER, {1060.66, 1060.66}, hooks); });
+  with("C5", "the normal by ddx / ddy, 1500 m from the origin", [&](size_t) { objects.surfaces[0] = hand_on, objects.surface = by_derivatives; }, [](const Hooks& hooks) { return Surface(FULL, RIVER, {1060.66, 1060.66}, hooks); });
   plant("C5", "the camera of no frame", 32, [] { return Surface(FULL, RIVER, {1060.66, 1060.66}); });
   plant("C5", "the plane with the river's geometry shader", 33, [] { return Surface(FULL, PLANE, {0.0, 0.0}); });
+  plant("C5", "the sea with the river's geometry shader", 33, [] { return Surface(FULL, SEA, {0.0, 0.0}); });
   const auto away = PixelShader(Changed("late_surface.ps_5_0.hlsl", "< 0.f ? -normal", "> 0.f ? -normal"));
   with("C5", "the normal turned away from the camera", [&](size_t) { objects.surface = away; }, [](const Hooks& hooks) { return Surface(FULL, RIVER, {0.0, 0.0}, hooks); });
   const auto reversed = Compile("#define LATE_PLANE 1\n" + Changed("late_surface.gs_5_0.hlsl", "surface.position = drawn[index].position;", "surface.position = drawn[2 - index].position;"), "gs_5_0");
   ComPtr<ID3D11GeometryShader> other_side;
   device->CreateGeometryShader(reversed->GetBufferPointer(), reversed->GetBufferSize(), nullptr, &other_side);
-  with("C5", "the triangle's corners in reverse, the plane", [&](size_t) { objects.plane_surface = other_side; }, [](const Hooks& hooks) { return Surface(FULL, PLANE, {0.0, 0.0}, hooks); });
+  with("C5", "the triangle's corners in reverse, the plane", [&](size_t) { objects.surfaces[1] = other_side; }, [](const Hooks& hooks) { return Surface(FULL, PLANE, {0.0, 0.0}, hooks); });
   combine("C6", "the bed's shadow without its filter", "(1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb)", "(1.f - bed_occlusion.Load(pixel))", [](const Hooks& hooks) { return Holes(FULL, hooks); });
   combine("C6", "an answer used where nothing was traced", "drawn > 0.f && tint.a > 0.5f", "drawn > 0.f", [](const Hooks& hooks) { return NoAnswer(HostState::ALPHA_0, hooks); });
   plant("C6", "the last frame's answer not cleared", 13, [] { return NoAnswer(HostState::NONE); });
   combine("C6", "the +INF test left out", "((late_flags & (LATE_BLENDED | LATE_SOLID)) != 0u) ? (drawn <= 0.f) : (shadow.r > 65504.f)", "drawn <= 0.f", [](const Hooks& hooks) { return Holes(FULL, hooks); });
   combine("C8", "the smoke left out", "visibility *= 1.f - late_smoke.Load(pixel);", "", Smoke);
+  plant("C9", "the sea's stencil test left out", 36, [] { return Hull(FULL, SEA); });
+  plant("C9", "the two draws write the stencil", 38, [] { return Hull(FULL, SEA); });
+  plant("C9", "the two draws ask for the same depth", 39, [] { return Hull(FULL, SEA, true); });
+  plant("C9", "the ships' bodies end the late draws", 40, [] { return Hull(FULL, SEA, false, true); });
+  for (size_t water = 0; water < waters.size(); ++water) {
+    late_light::Release();
+    host_state.bright_in_dark = true;
+    Report("C10", std::format("the first light read left bright, {}", waters[water].name), NoSun(water), true);
+    host_state.bright_in_dark = false;
+    late_light::Release();
+    if (!waters[water].river) continue;
+    host_state.fog_in_dark = true;
+    Report("C10", std::format("the fog's sun shadowed too, {}", waters[water].name), NoSun(water), true);
+    host_state.fog_in_dark = false;
+    late_light::Release();
+  }
   plant("C7", "the size test against the render size, Quality", 21, [] { return RenderScale(QUALITY); });
   twattila::frame_history::Target quality_size;
   with("C7", "`dark` of the render size, Quality", [&](size_t) {
@@ -1963,8 +2316,10 @@ void Faults() {
   plant("S2", "the constant buffer b8 not put back", 30, [] { return Kept(FULL); });
   plant("S2", "the sample mask not put back", 24, KeptShader);
   plant("S2", "the game's geometry shader not put back", 27, KeptShader);
+  plant("S2", "a moving draw's bindings kept over the mix", 37, KeptMoving);
   plant("S3", "a second group starts anew", 15, SecondGroup);
   plant("S3", "every bind ends the late draws", 17, Triggers);
+  plant("S3", "the ships' bodies end them", 40, Triggers);
   plant("S3", "the light's copy does not", 18, Triggers);
   plant("S3", "the present drops nothing", 26, Triggers);
   plant("S3", "another blending taken", 16, OtherBlend);
@@ -1973,6 +2328,12 @@ void Faults() {
   plant("S3", "the old size's textures wait for the next water", 31, OldSize);
   plant("S3", "only another size lets them go", 34, OldSize);
   plant("S3", "the textures kept without water", 35, Unused);
+  for (size_t water = SEA; water < waters.size(); ++water) {
+    host_state.unruled_in_dark = true;
+    Report("S4", std::format("{}: the rule left out", waters[water].name), Orders(water), true);
+    host_state.unruled_in_dark = false;
+    late_light::Release();
+  }
 }
 #endif
 
@@ -1992,9 +2353,9 @@ int main(int argc, char** argv) {
     std::printf("SETUP: no device\n");
     return 2;
   }
-  late_light::internal::host = {.frame = HostFrame, .whole_light = HostWholeLight, .before_shared_writes = HostBeforeSharedWrites, .trace = HostTrace, .smoke = HostSmoke};
+  late_light::internal::host = {.frame = HostFrame, .whole_light = HostWholeLight, .before_shared_writes = HostBeforeSharedWrites, .trace = HostTrace, .restore_bindings = HostRestoreBindings, .smoke = HostSmoke};
   if (!MakeWaters(dumps.front())) {
-    std::printf("SETUP: the two water shaders are not read, patched or made\n");
+    std::printf("SETUP: a water shader is not read, patched or made\n");
     return 2;
   }
   sea = Grid({0, 0}, 0.0, 0.05, 1.0, 2000.0, 1.6);

@@ -48,6 +48,7 @@
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/credits.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/screen_space_shadows.hpp"
 #include "../twattila/particle_layer.hpp"
 #include "../twattila/pass_timing.hpp"
@@ -104,6 +105,11 @@ bool IsPsychoV31Mode() {
   return shader_injection.hdr == 3.f;
 }
 
+// Output SDR: Peak, Paper White and UI are the display's white (shared.h OutputShaderInjection).
+bool IsHdrOutput() {
+  return shader_injection.swap_chain_encoding != 2.f;
+}
+
 bool IsPsychoV35Mode() {
   return shader_injection.hdr == 4.f;
 }
@@ -133,6 +139,7 @@ void ApplyResetPreset() {
       {"tonemapper", 1.f},
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
 
       // PsychoV30
       {"exposure", 1.f},
@@ -189,6 +196,9 @@ void ApplyResetPreset() {
       {"vfx_fire_brightness", 1.f},
       {"vfx_base_brightness", 1.f},
       {"sky_deband", 0.f},
+      {"VfxHalfResolution", 0.f},
+      {"VfxFullResolutionEdges", 1.f},
+      {"VfxParticleSmoothing", 0.f},
       {"filmgrain", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
@@ -631,8 +641,9 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
+        .is_enabled = IsHdrOutput,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -658,6 +669,7 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of the scene/game.",
         .min = 1.f,
         .max = 500.f,
+        .is_enabled = IsHdrOutput,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -671,6 +683,7 @@ void BuildRuntimeData() {
         .tooltip = "Brightness of UI and HUD in nits.",
         .min = 1.f,
         .max = 500.f,
+        .is_enabled = IsHdrOutput,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
@@ -1270,7 +1283,8 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Exposure Meter Fix",
         .section = "Extra",
-        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.",
+        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.\n"
+                   "Battles only: the campaign map doesn't use the meter.",
         .labels = {"Off", "On"},
     },
     // EXTRA EXPERIMENTAL//////////
@@ -1282,7 +1296,8 @@ void BuildRuntimeData() {
         .default_value = 0.0f,
         .label = "Modded Auto Exposure",
         .section = "Extra (Experimental)",
-        .tooltip = "Reduces the exposure influence of isolated highlights such as the sun, fire, and sparks without reducing their rendered brightness. Off is stock.",
+        .tooltip = "The sun, fires and sparks darken the rest of the picture less; they stay as bright themselves.\n"
+                   "Battles only: the campaign map doesn't use the meter.",
         .labels = {"Off (Stock)", "On (Protected)"},
         .is_enabled = IsHDRMode,
     },
@@ -1333,7 +1348,7 @@ void BuildRuntimeData() {
         .default_value = 0.f,
         .label = "Sky Debanding",
         .section = "Extra (Experimental)",
-        .tooltip = "Dithering to reduce sky's bandings.\n"
+        .tooltip = "Dithering to reduce banding in the battle sky (not the campaign map's).\n"
                    "Higher levels destroy more sky details while fixing banding.",
         .labels = {"Off", "Low", "Medium", "High"},
         .is_enabled = IsHDRMode,
@@ -1739,10 +1754,10 @@ constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renod
 // below: P1-P3 0 of 2,752,512 values, CONTROL P3c 1,486,680): the sun draws reading the per-frame atlas (g_tShadowBuffer_SM50 t3 through
 // sShadowBuffer_SM50 s2, its only reads of s2; six others read the kept baked map alone; the rest read no map and sample another texture with s2) take every comparison there as lit (an ALWAYS sampler) where the rays' shadow is
 // bound at t49, so their patched comparisons (screen_space_shadows.hpp Patch, each x the rays' visibility) give the rays'
-// shadow alone. The kept baked map (t1 by s1: what the game baked for the map, from about 200 m) goes the same way (ATN #30); the
-// game's stay the atlas's other readers (water, rivers, particles, the fog without Fog Shadows). The game's sampler is bound again after
-// the draw (finalize: the Light Bounce draws the sun draw itself and bypasses). Skip the Shadow Maps: rt_scene's
-// Ray-Traced Shadows Only skips the atlas's draws (its learned map is Host::cascade_target's, so never the baked one). WARP on
+// shadow alone. The kept baked map (t1 by s1: what the game baked for the map, from about 200 m) goes the same way (ATN #30) on the
+// campaign map while the rays hold what it holds (baked_held: AttachAddon); the game's stay the atlas's other readers (water,
+// rivers, particles, the fog without Fog Shadows). The game's sampler is bound again after the draw (finalize: the Light Bounce
+// draws the sun draw itself and bypasses). Skip the Shadow Maps: rt_scene's Ray-Traced Shadows Only skips the atlas's draws (its learned map is Host::cascade_target's, so never the baked one). WARP on
 // the game's bytes with the traces' constants: tools\tw\pharaoh\sun_test (P). The hook: twattila/sun_replace_maps.hpp.
 constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 18> ATLAS_SUN_SHADERS = {{
     {.hash = 0xF883F5B2, .baked_sampler_slot = 1},
@@ -2280,13 +2295,13 @@ constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
     // shadow pixel shaders' masks (6CA31B12 t0, 31718466 t2). No sprite soldiers: none drawn in any trace.
     // The cut-out ones carry [OURS OP-234: no opacity micromaps for now: they are streamed out through a geometry shader; NVIDIA bakes them for
     // moving meshes too (dxvk-remix rtx_opacity_micromap_manager.cpp:1106: only sprite sheets and scrolling textures are left out)].
-    {.hash = 0x67E28AF9, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
+    {.hash = 0x67E28AF9, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_farthest = true},
     // The campaign's ground in the shadow pass (in 12 to 13 of 13 traces), Troy's 0D70D820, 38232691 and 86308DEA: the tiles write the world
     // at TEXCOORD0; the tiles with a mesh of their own (FAB7BA95's formula to the letter) and the meshes without a height map (026CBC61's)
     // write SV_Position alone, so their main pass's capture version runs in their place.
-    {.hash = 0x0B28E4BC, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
-    {.hash = 0xBDC503B1, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
-    {.hash = 0x35D229C0, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
+    {.hash = 0x0B28E4BC, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_farthest = true},
+    {.hash = 0xBDC503B1, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true, .cascade_farthest = true},
+    {.hash = 0x35D229C0, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true, .cascade_farthest = true},
     {.hash = 0xDC5FE525, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_world_uv},
     // The campaign's mountains and the dynamic standards (their outputs DC5FE525's).
     {.hash = 0x5DC7A874, .dynamic = true, .cascade_keep = __rt_outside_view_world},
@@ -2608,6 +2623,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::rt_scene::Update(rt_settings);
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
+  aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   twpharaohdynasties::shadow_map::Set(SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
@@ -2664,7 +2680,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .reflections_tooltip = "Reflections on water. Need in-game Screen Space Reflections on.\n"
                            "Game's SSR: the original. DXR: from rays, also what is off screen or hidden (turn Water Reflections\n"
                            "on below). Needs an upscaler.",
-    .untraced_casters_tooltip = "The fixed ropes of ships, tents and buildings also cast ray-traced shadows.",
+    .untraced_casters_tooltip = "The fixed ropes of ships, tents and buildings also cast ray-traced shadows.\n"
+                                "Off: under ray-traced shadows they cast none.",
 };
 
 void ConfigureAddon() {
@@ -3062,9 +3079,9 @@ void ConfigureAddon() {
           .default_value = 0.f,
           .label = "Shadow Map Size",
           .section = "Graphics (Experimental)",
-          .tooltip = "Sharper sun shadows that flicker less, at the highest Shadows settings. More video memory\n"
-                     "(16384: 1 GB or more). Applies after a restart or after changing the game's Shadows option.",
-          .labels = {"6144 (Game's)", "8192", "12288", "16384"},
+          .tooltip = "Sharper sun shadows that flicker less, at the two highest Shadows settings (game: 6144 and 8192).\n"
+                     "More video memory (16384: 1 GB or more). Applies after a restart or after changing the game's Shadows option.",
+          .labels = {"Game's", "8192", "12288", "16384"},
       },
       // Taken into the rays' Shadows rows by graphics_page (as Attila's Two Shadow Cascades; Pharaoh's Medium has three).
       new renodx::utils::settings::Setting{
@@ -3276,6 +3293,7 @@ void ConfigureAddon() {
                                              // sheets are always thin here, and the unit banners (76225B91) cast nothing.
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .rays_hills_out_of_view = &rays_hills_out_of_view_row,
+                                             .hills_keep_far_shadows = true,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,
                                              .texts = &PAGE_TEXTS,
                                              .has_foliage_light = true,
@@ -3328,10 +3346,9 @@ bool AttachAddon() {
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 
-  // Rarer Objects in the Rays on: the rays always replace the game's shadow maps here, so its ropes would have no shadow.
+  // Rarer Objects in the Rays: on (its row's start value), as the rays always replace the game's shadow maps here.
   for (auto* setting : settings) {
     if (setting->key == "RayTracedUntracedCasters") {
-      setting->default_value = 1.f;
       setting->label = "Rarer Objects in the Rays";
     }
   }
@@ -3348,6 +3365,8 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(4, {"sky_deband"});
   twattila::graphics_page::ClearSavedRows(5, {"RayTracedUnitsOutOfView"});
   twattila::graphics_page::ClearSavedRows(6, {"filmgrain", "auto_exposure_meter_fix", "RayTracedUntracedCasters"});
+  // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
+  twattila::graphics_page::ClearSavedRows(7, {"RayTracedUntracedCasters"});
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
@@ -3392,7 +3411,13 @@ bool AttachAddon() {
   // The rays replace the atlas's sun shadow: also after the screen-space shadows' and before the Light Bounce's. Skip the
   // Shadow Maps through Ray-Traced Shadows Only (rt_settings.shadows_only, OnPresent).
   // The baked far map too (s1 sBakedShadowBuffer: in all 12 sun draws only its 10 comparisons of t1; ATN #30, "ours
-  // replaces the game's").
+  // replaces the game's"), by Troy's rule: on the campaign map, while the far trees' cards and the casters and hills out of view are in
+  // the rays (a battle keeps it: no trace shows what the game draws into it).
+  // The two highest in-game Shadows (6144 and 8192, or any Shadow Map Size: it changes these two alone) have the same squares, the last
+  // split 40 units; the setting below them (4096) has 30, and Three Shadow Cascades Under Rays leaves the last square out. Unlike at
+  // Troy's highest the last square ends before the baked map does (87 to 96 units from the camera at the nearest, the map counts to 150):
+  // farther out a hill outside the picture can miss its shadow, on at most 1.3 % of the far ground with 14 unit hills everywhere (14 traces).
+  twattila::sun_replace_maps::baked_held = [] { return twattila::rt_scene::CampaignFarShadowsHeld(6144, 16384); };
   twattila::sun_replace_maps::Install(ATLAS_SUN_SHADERS, &RAYS_REPLACE_MAPS);
   twattila::rt_scene::InstallShadowsOnly();
   // The frame trace (the data run): renodx_trace_now next to the exe traces the next frame, and FrameTrace's frame also
@@ -3613,15 +3638,17 @@ void DetachAddon() {
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   addon_module_handle = addon_module;
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-twpharaohdynasties")) return false;
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-twpharaohdynasties", &settings)) return true;
   return AttachAddon();
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);

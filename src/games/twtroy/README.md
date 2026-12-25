@@ -1,5 +1,17 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Second look at every setting (2026-12-24; built only, not run in game)
+
+- Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes then had no shadow under
+  ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
+- Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
+  one side, at in-game SSAO 1 or 2.
+- Fixed: after a camera cut our AO and Light Bounce start fresh with Anti-Aliasing Off, SMAA and CMAA2 too; they kept the old picture.
+- Fixed: **Peak** goes down to 100 nits (was 400): a display under 400 nits can be matched, and its value stays after a restart.
+- Changed: **Reset** also resets Particle Resolution, Full-Resolution Particle Edges, Smooth Half-Size Particles and Video Dithering.
+- Changed: **Shadow Map Size** rests under ray-traced shadows, where its row is hidden: up to about 1 GB of video memory less. The
+  shadows on water and in lit smoke then have the game's own size.
+
 ### Review fixes: HDR picture, smoke, photo mode, sky (2026-12-22; built only, not run in game)
 
 - Fixed: **HDR (Extended)** changed the normal tones too. Up to about two thirds of SDR white (Highlight Expansion on) or
@@ -26,6 +38,9 @@
 - Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
   their ray-traced shadow moves with them.
 - Fixed: **cliffs, a palace, a balcony and campaign settlements missing from the rays** (4 materials) cast ray-traced shadows.
+- Fixed: **shadows of far trees (the flat cards; Far Tree Shadows, off by default) under a high sun**: in battle they were too short in the rays and
+  changed clearly as a tree left the view; the cards lean toward the sun now as the game's own do. On the campaign map they lean
+  too (test\tw_pharaoh, part 19).
 - Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every dirt,
   blood, fire and fog-of-war variant (they were solid there); so do props and campaign trees outside the picture.
 - New: **soldiers and trees with the game's own holes in the rays**: hair, beards, fringes, fur and shield edges, and the
@@ -40,15 +55,27 @@
 - Fixed: **parts of the campaign's ground missing from the rays** (meshes of the map's own, 347B13ED): it blocks the
   ray-traced light and shadows now.
 - Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
+- Fixed: **the campaign's far shadows were darkened twice with ray-traced shadows**: past the middle distance the game's own
+  far shadow map lay on top of ours. With **Far Tree Shadows**, **Shadow Casters Out of View** and **Hills Out of View** on,
+  ours stand alone there, at the two highest in-game Shadows settings with any **Shadow Map Size** (at the second highest a hill
+  outside the picture can miss its shadow on the very farthest ground).
+- Not yet: battles keep the game's far shadow map on top of ours (from about 100 to 200 m on). So does the campaign with one of
+  the three rows off or a lower Shadows setting: the rays would miss shadows of far forests or of hills outside the picture.
+- Changed: **Hills Out of View** takes the ground outside the picture once a frame, not up to four times: less work for the rays.
 - Fixed: **some soldiers' ray-traced shadows** (26A41B7D, the models with four bones a vertex) had parts metres away: the rays now
   see them as the game draws them.
 
 To check in game: god rays and glow against a bright sky in HDR (Extended) and PsychoV35, DOF off and on; HDR (Extended)
 against Rendering Mode SDR; Smoke Shadows in a burning siege with MSAA; photo mode with Depth of Field 0 and 2; Shadow Map
-Size 16384 at the second highest Shadows setting (log: "shadow map size found").
+Size 16384 at the second highest Shadows setting (log: "shadow map size found"). Campaign map, zoomed out, a low sun, the three
+rows on: hills just outside the picture still throw their shadow into it, small trees just outside the picture's edge too, far
+forests have shadows, also those just outside the picture, and the ground past the middle distance is no darker than near the
+camera; the same at the second highest Shadows setting.
 
 ## Next release: notes draft
 
+- Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
+  game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
@@ -123,15 +150,12 @@ Size 16384 at the second highest Shadows setting (log: "shadow map size found").
   1000 / 203 nits. In the defaults and Reset; saved values stay until a preset.
 - Written, not on yet: Ray-Traced Water Reflections deciding one pass earlier (with the last frame's light) to also
   leave out the game's height pyramid (4 more passes). Off until its offline tests pass; nothing changes in game.
-- Not yet: the game's baked far shadow map (past ~200 m) still multiplies with ray-traced sun shadows. Replacing it
-  (as Pharaoh's) waits for a far-field check that the rays shadow terrain and buildings out there.
 - In game: RT/PT in a battle, Path-Traced AO: corners as with the paths before, no darker double shade. A burning battle at
   Recommended: fire orange / yellow as the game's SDR.
 - In game: in-game SSAO 1 and 2, each with Ray-Traced AO and with Path-Traced AO: no darker double shade in corners.
 - In game: RT/PT with Ray Reconstruction: grazing reflections on wet stone and metal keep their strength.
 - In game: Water Reflections: Time Each Pass as before (the early decision is off), ReShade.log's hooks line says
   "heights_part1 ... not hooked".
-- In game: far terrain and buildings past the per-frame maps with RT/PT: as before (the baked far map stays).
 
 ### Shared round 2 (2026-11-17; built only, not run in game)
 

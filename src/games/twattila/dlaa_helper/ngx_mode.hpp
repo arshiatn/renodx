@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +18,7 @@
 #include <nvsdk_ngx.h>
 
 #include "../dlaa_bridge.h"
+#include "../upscaler_feed.hpp"
 
 // The one choice of NVIDIA's mode for DLSS Super Resolution (talesofarise_dlss/ngx_backend.hpp) and Ray Reconstruction
 // (rr_d3d12.hpp), and NGX's render sizes it is made from (the addon gets the same ones: Shared::render_sizes).
@@ -65,6 +68,8 @@ struct NgxModeChoice {
 // DLSS-RR Integration Guide 3.2 (p. 13): Ray Reconstruction's query of its own, the same modes.
 // ours: a size that is no mode's optimal one (Ultra Quality's 77 % where NGX has no size for it, the Custom scales: the
 // player's pick stays) takes the closest mode; NVIDIA names none for it.
+// No sizes from NGX (`known` false: no feature is made): the closest upscaling mode by NVIDIA's shares (upscaler_feed.hpp
+// MODE_SHARES), for the rows that follow the mode the player picked, whatever upscales (rt_neeat_host.hpp NEEAT_PICKS).
 inline NgxModeChoice ChooseNgxMode(const NgxRenderSizes& sizes, uint32_t width, uint32_t height, uint32_t output_width, uint32_t output_height) {
   NgxModeChoice choice;
   const bool upscaling = width != output_width || height != output_height;
@@ -88,7 +93,41 @@ inline NgxModeChoice ChooseNgxMode(const NgxRenderSizes& sizes, uint32_t width, 
     choice = {.mode = mode, .known = true, .inside_range = inside_range};
     closest = distance;
   }
+  if (!choice.known && upscaling && output_width != 0) {
+    const float share = static_cast<float>(width) / static_cast<float>(output_width);
+    choice.mode = dlaa_bridge::RENDER_SIZES_QUALITY;
+    for (uint32_t mode = dlaa_bridge::RENDER_SIZES_BALANCED; mode < upscaler_feed::MODE_SHARES.size(); ++mode) {
+      if (std::abs(upscaler_feed::MODE_SHARES[mode] - share) < std::abs(upscaler_feed::MODE_SHARES[choice.mode] - share)) {
+        choice.mode = mode;
+      }
+    }
+  }
   return choice;
+}
+
+// The frame's mode, for the rows that follow it (rt_d3d12.hpp NeeatMode): by the sizes NGX gave for this display, Ray
+// Reconstruction's where the settings ask for it, else DLSS's; by NVIDIA's shares where it gave none (FSR and XeSS never
+// ask it, on any card; theirs is the paths' filter, their torches are not picked here): RTXPT's preset is the one its player
+// picks [NV: 303b408 SampleUI.cpp:54-83]. DLAA at full size, and for an add-on older than the sizes.
+inline uint32_t FrameNgxMode(const dlaa_bridge::Shared& shared, uint32_t version) {
+  if (version < 36) return dlaa_bridge::RENDER_SIZES_DLAA;
+  const std::array<uint32_t, 2> answered = {shared.render_sizes_output_width, shared.render_sizes_output_height};
+  // The display's size, told when it changes; an add-on that does not tell it: the one NGX's sizes are for.
+  const std::array<uint32_t, 2> display = (version >= 41 && shared.warm_output_width != 0)
+                                              ? std::array<uint32_t, 2>{shared.warm_output_width, shared.warm_output_height}
+                                              : answered;
+  const uint32_t known = shared.render_sizes_known & ((1u << dlaa_bridge::RENDER_SIZES_FEATURES) - 1u);
+  NgxRenderSizes sizes = {};
+  if (known != 0 && display == answered) {
+    const bool reconstruct = version >= 41 && (shared.warm_features & dlaa_bridge::WARM_RECONSTRUCTION) != 0;
+    const uint32_t wanted = (reconstruct ? dlaa_bridge::RENDER_SIZES_RR : dlaa_bridge::RENDER_SIZES_DLSS);
+    const uint32_t feature = ((known & (1u << wanted)) != 0) ? wanted : static_cast<uint32_t>(std::countr_zero(known));
+    std::ranges::copy(shared.render_sizes[feature], sizes.begin());
+    if (version >= 39) {
+      sizes[dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY] = shared.render_sizes_ultra_quality[feature];
+    }
+  }
+  return ChooseNgxMode(sizes, shared.rt_width, shared.rt_height, display[0], display[1]).mode;
 }
 
 // A created feature's mode and preset for the log, NVIDIA's optimal size and range beside the input.

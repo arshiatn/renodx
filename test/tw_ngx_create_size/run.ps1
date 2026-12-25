@@ -1,6 +1,8 @@
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Control, [switch]$ModeControl, [string]$Real = '')
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [switch]$Control, [switch]$ModeControl, [ValidateSet('', 'shares', 'display')][string]$Fault = '', [string]$Real = '')
 # -Control builds with CONTROL_DLSS_LM_CREATE_AT_OPTIMAL (the size choice before X38), -ModeControl with
 # CONTROL_NGX_MODE_FIRST_IN_RANGE (Ray Reconstruction's mode before R-2322b M3): the run must FAIL.
+# -Fault <name> (R-2995): a planted fault in a mirror of the headers (the worktree is never written), the run must FAIL: Balanced's
+# and Performance's shares swapped; the display's size the add-on tells not read.
 # -Real <folder>: that folder's nvngx_dlss.dll and nvngx_dlssd.dll answer and create every mode (amd64; the GPU).
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -16,7 +18,24 @@ $libraries = @()
 if ($Architecture -eq 'amd64') { $libraries = @("$repairRoot\external\DLSS\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib", 'd3d12.lib', 'dxgi.lib', 'advapi32.lib', 'shell32.lib') }
 if ($Control) { $defines += '/DCONTROL_DLSS_LM_CREATE_AT_OPTIMAL' }
 if ($ModeControl) { $defines += '/DCONTROL_NGX_MODE_FIRST_IN_RANGE' }
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @defines /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\DLSS\include" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:ngx_create_size.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib version.lib @libraries
+$includes = @()
+if ($Fault -ne '') {
+  $mirror = Join-Path $testBuild 'fault_src'
+  foreach ($folder in 'games\twattila', 'games\talesofarise_dlss', 'utils', 'mods') {
+    & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
+  }
+  $planted = @{
+    shares = @{ File = 'upscaler_feed.hpp'; Old = '2.f / 3.f, 0.58f, 0.5f, 1.f / 3.f}'; New = '2.f / 3.f, 0.5f, 0.58f, 1.f / 3.f}' }
+    display = @{ File = 'dlaa_helper\ngx_mode.hpp'; Old = '(version >= 41 && shared.warm_output_width != 0)'; New = '(false)' }
+  }[$Fault]
+  $file = Join-Path $mirror "src\games\twattila\$($planted.File)"
+  $text = [IO.File]::ReadAllText($file)
+  if (([regex]::Matches($text, [regex]::Escape($planted.Old))).Count -ne 1) { throw "${Fault}: its text is not there exactly once" }
+  [IO.File]::WriteAllText($file, $text.Replace($planted.Old, $planted.New))
+  $includes = @('/I', $mirror)
+}
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @defines @includes /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\DLSS\include" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:ngx_create_size.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib version.lib @libraries
 if ($LASTEXITCODE -ne 0) { throw 'NGX create size test compile failed' }
 & (Join-Path $testBuild 'ngx_create_size.exe')
 if ($LASTEXITCODE -ne 0) { throw 'NGX create size test failed' }

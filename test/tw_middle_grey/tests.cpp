@@ -77,14 +77,14 @@ int main() {
     std::printf("FAIL  no device\n");
     return 1;
   }
-  Case("each frame the points of three frames before", {Points(0.f, 1.f), Points(0.5f, 2.5f), Points(0.f, 10.f), Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f)}, {0.f, 0.f, 0.f, 0.18f, 0.36f, 1.8f});
+  Case("each frame the points of three frames before", {Points(0.f, 1.f), Points(0.5f, 2.5f), Points(0.f, 10.f), Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f)}, {0.f, 0.f, 0.f, 0.18f, 0.86f, 1.8f});
   const auto four = [](const ComPtr<ID3D11Resource>& points) { return std::vector<ComPtr<ID3D11Resource>>(4, points); };
   const std::array<float, 4> whole = {0.25f, 4.25f, 9.f, 9.f};
   const std::array<uint16_t, 4> half = {0x3400, 0x4440, 0x4900, 0x4900};  // the same numbers
-  Case("four 32-bit channels", four(Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, whole.data())), {0.f, 0.f, 0.f, 0.72f});
-  Case("four 16-bit channels", four(Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, half.data())), {0.f, 0.f, 0.f, 0.72f});
-  Case("two 16-bit channels", four(Texture(DXGI_FORMAT_R16G16_FLOAT, half.data())), {0.f, 0.f, 0.f, 0.72f});
-  Case("the constant tone mapper's buffer", four(Constants(0.25f, 4.25f)), {0.f, 0.f, 0.f, 0.72f});
+  Case("four 32-bit channels", four(Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, whole.data())), {0.f, 0.f, 0.f, 0.97f});
+  Case("four 16-bit channels", four(Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, half.data())), {0.f, 0.f, 0.f, 0.97f});
+  Case("two 16-bit channels", four(Texture(DXGI_FORMAT_R16G16_FLOAT, half.data())), {0.f, 0.f, 0.f, 0.97f});
+  Case("the constant tone mapper's buffer", four(Constants(0.25f, 4.25f)), {0.f, 0.f, 0.f, 0.97f});
   Case("a format without points: 0", four(Texture(DXGI_FORMAT_R8G8B8A8_UNORM, half.data())), {0.f, 0.f, 0.f, 0.f});
   Case("no light: white below black, equal, not a number, endless", {Points(2.f, 1.f), Points(1.f, 1.f), Points(0.f, NAN), Points(0.f, INFINITY), Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f)},
        {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.18f});

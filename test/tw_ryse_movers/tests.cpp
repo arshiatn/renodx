@@ -9,25 +9,20 @@
 //   one_buffer (an argument)  every object's matrix in ONE buffer at VS b1, written again (discard) before each draw, as the game
 //      does it (its table of one vertex constant buffer a slot and size): nothing in rt_core's key tells two objects of a mesh apart;
 //   without it  each object with a buffer of its own.
-// The helper is a stand-in with its two rules (dlaa_helper/rt_d3d12.hpp): a still mesh stays until it is
-// not drawn for RECENT_FRAMES (300) frames, one captured again under its key is replaced; dynamic ones are the frame's alone.
+// The helper's own shaders place what is sent (tw_rays_stand_in.hpp); dynamic captures are the frame's alone.
 // Judged each frame: the triangles in the rays' scene against those drawn (world corners within 5 mm).
 //   A  every drawn triangle is in the scene once, in every frame (none missing);
-//   B  nothing else is in it (no second caster, no frozen copy), but in the one frame an object starts to move;
-//   C  things that stand are captured once, not every frame (also where the vertex shader only declares the wave constants);
-//   D  RELEASE_FRAMES after its last motion a mesh is a still one again, where it stands now;
+//   B  nothing else is in it (no second caster, no frozen copy);
+//   C  a mesh that stands or moves is captured once, whatever its objects do (Host::object_engine; also where the vertex shader only
+//      declares the wave constants);
+//   D  a minute after the last motion still once;
 //   E  WavingVertexShader over the game's dumped vertex shaders: as the disassembly says which constants are read (<list>: hash and
 //      0 or 1 a line, made by the lane's waves.py from the disassembly's "[unused]" marks). Without the arguments: left out.
 //   F  the sun's casters (Shadow Casters Out of View): crates and soldiers drawn into two of the sun's maps after the picture, the first
 //      of each in the view: what is behind the camera is in the scene, once a map at most, what is in the view is the G-buffer's alone;
 //      the same with nothing but known still things in the picture (rt_core learns the frame's view from a capture).
-// In one_buffer A leaves out, and tells, one thing: of still objects with one mesh only the first drawn is captured. That needs the
-// object's place in the key (capture_key_1222, Host::object_engine): with it the exception (still_copy) goes and A holds for all.
-// Faults to plant (run.ps1 -Tree <a tree with the old file>; each must FAIL): the G-buffer's three targets alone (A), the fourth
-// target taken but its meshes forgotten when they stop (B), rt_core without the leaving copies (B), waves not looked for (A and B),
-// SceneDraw without every_draw (A, in one_buffer alone), without it for the casters (F, in one_buffer alone), without the frame's view
-// at its first G-buffer draw (F's second step, in both cells).
-// Told, no bar: an object that comes into view after another one with the same mesh was captured alone (rt_core's short key).
+// Faults to plant (run.ps1 -Tree <a tree with the old file>; each must FAIL): the G-buffer's three targets alone (A), HOST without its
+// object_engine (A and B), waves not looked for (A and B). The objects' places themselves: test/tw_object_places.
 // tests.exe [one_buffer] [<dump folder> <list>]
 #include <windows.h>
 #include <d3d11.h>
@@ -50,70 +45,10 @@
 
 #include "../tw_device.hpp"
 
-#include "src/games/twattila/dlaa_bridge.hpp"
+#include "kept_boxes.h"
+#include "place.h"
 
-// The helper's stand-in, in place of the two calls that would start and ask the real one.
-namespace twattila::dlaa_bridge {
-struct TestScene {
-  using Corner = std::array<float, 3>;
-  using Triangle = std::array<Corner, 3>;
-  struct Still {
-    uint64_t drawn = 0;
-    std::vector<Triangle> triangles;
-  };
-  std::map<uint64_t, Still> still;
-  std::vector<Triangle> moving;
-  uint64_t frame = 0;
-  uint32_t still_captures = 0;  // with triangles, ever
-};
-static TestScene test_scene;
-
-inline bool PrepareForTest(ID3D11Device*, UINT, UINT, bool, bool, DXGI_FORMAT, bool, uint32_t, uint32_t, uint32_t, bool, const PrepareOptions&) {
-  return true;
-}
-
-inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& request) {
-  ++test_scene.frame;
-  test_scene.moving.clear();
-  D3D11_TEXTURE2D_DESC desc = {};
-  bridge.rt_vertices.texture->GetDesc(&desc);
-  desc.Usage = D3D11_USAGE_STAGING;
-  desc.BindFlags = 0;
-  desc.MiscFlags = 0;
-  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  Microsoft::WRL::ComPtr<ID3D11Device> device;
-  Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
-  context->GetDevice(device.GetAddressOf());
-  if (FAILED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return false;
-  context->CopyResource(staging.Get(), bridge.rt_vertices.texture.Get());
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-  for (const RtCapture& capture : request.captures) {
-    std::vector<TestScene::Triangle> triangles;
-    for (uint32_t first = 0; first + 2 < capture.vertex_count; first += 3) {
-      TestScene::Triangle triangle;
-      for (uint32_t corner = 0; corner < 3; ++corner) {
-        const uint32_t vertex = capture.first_vertex + first + corner;
-        std::memcpy(triangle[corner].data(), static_cast<const uint8_t*>(mapped.pData) + (size_t{vertex / RT_TRANSFER_WIDTH} * mapped.RowPitch)
-                                                 + (size_t{vertex % RT_TRANSFER_WIDTH} * 16), 12);
-      }
-      const bool collapsed = triangle[0] == triangle[1] && triangle[1] == triangle[2];  // a caster's in the view
-      if (!std::isnan(triangle[0][0]) && !collapsed) triangles.push_back(triangle);
-    }
-    if ((capture.flags & RT_DYNAMIC) != 0) {
-      test_scene.moving.insert(test_scene.moving.end(), triangles.begin(), triangles.end());
-    } else {
-      if (!triangles.empty()) ++test_scene.still_captures;
-      test_scene.still[capture.key] = {.drawn = test_scene.frame, .triangles = std::move(triangles)};
-    }
-  }
-  context->Unmap(staging.Get(), 0);
-  for (const uint64_t key : request.drawn) {
-    if (const auto mesh = test_scene.still.find(key); mesh != test_scene.still.end()) mesh->second.drawn = test_scene.frame;
-  }
-  return true;
-}
-}  // namespace twattila::dlaa_bridge
+#include "../tw_rays_stand_in.hpp"
 
 #define Prepare PrepareForTest
 #define TraceScene TraceSceneForTest
@@ -131,6 +66,7 @@ using twattila::dlaa_bridge::test_scene;
 using twattila::dlaa_bridge::TestScene;
 
 static int failures = 0;
+static uint32_t still_ever = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 
 extern "C" __declspec(dllexport) const char* const NAME = "Ryse movers test";
@@ -202,6 +138,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   cmd_list.owner = &device;
+  twattila::dlaa_bridge::StartCard(PLACE, KEPT_BOXES);
   auto* context = cmd_list.native.Get();
 
   // A view 60 degrees wide from (0, -30, 6) along +y, z up.
@@ -214,10 +151,17 @@ int main(int argc, char** argv) {
                                                  (-eye[1] * depth_scale) - (near_plane * depth_scale), 0.f, 1.f, 0.f, -eye[1]};
   static core::Camera camera;
   camera = {.view_projection = view_projection, .inverse_view_projection = talesofarise::frame_generation::Inverse(view_projection), .position = eye};
+  camera.relative_inverse = core::RelativeInverse(camera);
   core::Host host = rays::HOST;
   host.capture_camera = [](ID3D11DeviceContext*, core::Camera* found) {
     *found = camera;
     return true;
+  };
+  // Two runs of one mesh have one key where the game writes their rows into the same place: every draw of them has to go in.
+  host.scene_draw = [](ID3D11DeviceContext* native, core::SceneShader* shader) {
+    const bool taken = rays::HOST.scene_draw(native, shader);
+    CHECK(!taken || shader->every_draw);
+    return taken;
   };
   core::InstallReplayedScene(host);
 
@@ -226,6 +170,11 @@ int main(int argc, char** argv) {
     const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
     ComPtr<ID3D11Buffer> buffer;
     if (FAILED(device.native->CreateBuffer(&desc, &initial, buffer.GetAddressOf()))) std::exit(2);
+    if (bind == D3D11_BIND_CONSTANT_BUFFER) {
+      const reshade::api::subresource_data given = {.data = const_cast<void*>(data)};
+      twattila::object_places::internal::OnInitResource(&device, reshade::api::resource_desc(bytes, reshade::api::memory_heap::gpu_only, reshade::api::resource_usage::constant_buffer), &given,
+                                                        reshade::api::resource_usage::constant_buffer, {reinterpret_cast<uint64_t>(buffer.Get())});
+    }
     return buffer;
   };
   const auto make_texture = [&](UINT width, UINT height, DXGI_FORMAT format, UINT bind) {
@@ -353,6 +302,8 @@ int main(int argc, char** argv) {
   {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
     if (FAILED(device.native->CreateBuffer(&desc, nullptr, shared_matrix.GetAddressOf()))) return 2;
+    twattila::object_places::internal::OnInitResource(&device, reshade::api::resource_desc(desc.ByteWidth, reshade::api::memory_heap::cpu_to_gpu, reshade::api::resource_usage::constant_buffer), nullptr,
+                                                      reshade::api::resource_usage::constant_buffer, {reinterpret_cast<uint64_t>(shared_matrix.Get())});
   }
 
   core::Settings settings = {.sun_shadows = true};
@@ -361,10 +312,8 @@ int main(int argc, char** argv) {
   struct Counts {
     uint32_t missing = 0;
     uint32_t extra = 0;
-    uint32_t still_copies = 0;  // missing too, one_buffer's told ones
     uint32_t casters = 0;       // F: missing
   };
-  std::array<bool, 7> moved_meshes = {};  // moving, or not yet still ones again (D)
   float time = 0.f;
   bool traced_all = true;
   std::string missing_names;
@@ -378,7 +327,6 @@ int main(int argc, char** argv) {
     context->UpdateSubresource(bone_buffer.Get(), 0, nullptr, bones.data(), 0, 0);
     std::vector<TestScene::Triangle> wanted;
     std::vector<const Object*> owners;
-    for (const auto& object : objects) moved_meshes[object.mesh] = moved_meshes[object.mesh] || object.moves;
     // Into the picture, or into one of the sun's maps.
     const auto draw_object = [&](const Object& object, ID3D11DepthStencilView* sun_map) {
       const Constants constants = matrix_of(object);
@@ -386,10 +334,13 @@ int main(int argc, char** argv) {
       if (one_buffer) {
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         if (FAILED(context->Map(matrix, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) std::exit(2);
+        twattila::object_places::internal::OnMapBuffer(&device, {reinterpret_cast<uint64_t>(matrix)}, 0, UINT64_MAX, reshade::api::map_access::write_discard, &mapped.pData);
         std::memcpy(mapped.pData, &constants, sizeof(constants));
+        twattila::object_places::internal::OnUnmapBuffer(&device, {reinterpret_cast<uint64_t>(matrix)});
         context->Unmap(matrix, 0);
       } else {
         context->UpdateSubresource(matrix, 0, nullptr, &constants, 0, 0);
+        twattila::object_places::internal::OnUpdateBuffer(&device, &constants, {reinterpret_cast<uint64_t>(matrix)}, 0, sizeof(constants));
       }
       size_t vertex_shader = (object.shader == RIGID && object.moves) ? static_cast<size_t>(RIGID_MOVING) : object.shader;
       if (sun_map != nullptr) {
@@ -444,10 +395,8 @@ int main(int argc, char** argv) {
       for (const auto& caster : casters) draw_object(caster, map.Get());
     }
     traced_all = core::Trace(context, nullptr, camera) && traced_all;
-    std::vector<TestScene::Triangle> scene = test_scene.moving;
-    for (const auto& [key, mesh] : test_scene.still) {
-      if (mesh.drawn + 300 >= test_scene.frame) scene.insert(scene.end(), mesh.triangles.begin(), mesh.triangles.end());
-    }
+    std::vector<TestScene::Triangle> scene = twattila::dlaa_bridge::SceneTriangles();
+    still_ever += test_scene.still_captures;
     const auto same = [](const TestScene::Triangle& left, const TestScene::Triangle& right) {
       for (size_t corner = 0; corner < 3; ++corner) {
         for (size_t axis = 0; axis < 3; ++axis) {
@@ -466,13 +415,7 @@ int main(int argc, char** argv) {
         continue;
       }
       const Object& owner = *owners[index];
-      const bool still_copy = one_buffer && owner.shader == RIGID && !moved_meshes[owner.mesh]
-                              && std::ranges::any_of(objects, [&](const Object& other) { return &other < &owner && other.drawn && other.mesh == owner.mesh; });
-      if (still_copy) {
-        ++counts.still_copies;
-      } else {
-        ++counts.missing;
-      }
+      ++counts.missing;
       if (missing_names.find(owner.name) == std::string::npos) missing_names += std::string(missing_names.empty() ? "" : ", ") + owner.name;
     }
     for (const auto& caster : casters) {
@@ -501,9 +444,8 @@ int main(int argc, char** argv) {
     for (uint32_t index = 0; index < count; ++index) {
       move();
       const Counts counts = frame();
-      if (counts.missing + counts.still_copies + counts.casters > worst.missing + worst.still_copies + worst.casters) names = missing_names;
+      if (counts.missing + counts.casters > worst.missing + worst.casters) names = missing_names;
       worst.missing = std::max(worst.missing, counts.missing);
-      worst.still_copies = std::max(worst.still_copies, counts.still_copies);
       worst.casters = std::max(worst.casters, counts.casters);
       if (index == 0) {
         first_extra = counts.extra;
@@ -511,7 +453,7 @@ int main(int argc, char** argv) {
         worst.extra = std::max(worst.extra, counts.extra);
       }
     }
-    std::printf("%-58s missing %3u (TOLD: still copies %2u), casters missing %2u, extra %3u (first frame %u)%s%s\n", what, worst.missing, worst.still_copies, worst.casters, worst.extra, first_extra, names.empty() ? "" : "; missing: ", names.c_str());
+    std::printf("%-58s missing %3u, casters missing %2u, extra %3u (first frame %u)%s%s\n", what, worst.missing, worst.casters, worst.extra, first_extra, names.empty() ? "" : "; missing: ", names.c_str());
     CHECK(worst.missing == 0);  // A
     CHECK(worst.casters == 0);  // F
     CHECK(worst.extra == 0);    // B
@@ -534,9 +476,9 @@ int main(int argc, char** argv) {
     step(&soldier, 0.1f);
     step(&second_soldier, 0.1f);
   });
-  const uint32_t captured_once = test_scene.still_captures;
-  std::printf("still captures so far %u (column, %s, door, wall)\n", captured_once, one_buffer ? "one crate" : "two crates");
-  CHECK(captured_once == (one_buffer ? 4u : 5u));  // C
+  const uint32_t captured_once = still_ever;
+  std::printf("still captures so far %u (column, crate, cart, door, wall)\n", captured_once);
+  CHECK(captured_once == 5);  // C
   frames("the crate is pushed, the door opens", 6, TRIANGLES * 3, [&] {
     step(&cart, 0.3f);
     step(&second_cart, 0.2f);
@@ -549,20 +491,19 @@ int main(int argc, char** argv) {
   frames("the door again", 4, 0, [&] { step(&door, 0.f); });
   door.moves = false;
   frames("and stopped", 4, 0, [] {});
-  CHECK(test_scene.still_captures == captured_once);  // C: the column and the wall still their first ones
+  CHECK(still_ever == captured_once);  // C: the column and the wall still their first ones
   // D: as if RELEASE_FRAMES had gone by since.
   {
     const std::unique_lock lock(rays::internal::state.mutex);
     rays::internal::state.frame += core::internal::RELEASE_FRAMES + 1;
   }
   rays::Update(settings);
-  moved_meshes = {};
   frames("a minute later", 5, 0, [] {});
-  const uint32_t still_again = test_scene.still_captures - captured_once;
+  const uint32_t still_again = still_ever - captured_once;
   frame();
   std::printf("captured as still ones again: %u (crates, carts, door); triangles captured a frame after: %zu (two flags, two soldiers)\n", still_again,
               test_scene.moving.size());
-  CHECK(still_again == (one_buffer ? 3u : 5u));
+  CHECK(still_again == 0);
   CHECK(test_scene.moving.size() == size_t{4 * TRIANGLES});
   CHECK(traced_all);
 
@@ -570,7 +511,8 @@ int main(int argc, char** argv) {
   objects[8].drawn = true;
   frame();
   const Counts late = frame();
-  std::printf("TOLD: a second wall of one mesh comes into view: %u triangles missing from the rays (%s)\n", late.missing + late.still_copies, missing_names.c_str());
+  CHECK(late.missing == 0);
+  std::printf("a second wall of one mesh comes into view: %u triangles missing from the rays (%s)\n", late.missing, missing_names.c_str());
 
   // F.
   casters = {
@@ -585,7 +527,6 @@ int main(int argc, char** argv) {
     const Constants constants = matrix_of(caster);
     caster.matrix = make_buffer(&constants, sizeof(constants), D3D11_BIND_CONSTANT_BUFFER);
   }
-  objects[8].drawn = false;  // the told wall
   settings.casters_out_of_view = true;
   rays::Update(settings);
   frames("casters behind the camera", 4, 0, [] {});

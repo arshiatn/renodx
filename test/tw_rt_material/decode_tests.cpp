@@ -8,7 +8,7 @@
 // D2 the alpha cuts where the game's shader cuts; the writers whose depth pre-pass cut them (CUT_BEFORE) have the form of the
 //    sibling that cuts; the game cuts something with every other writer that can.
 // D3 is RUNS: weather, snow, time, the editor's view without maps, fades.
-// D4 skin converts to metalness 0, F0 0.04 and its own gloss; grass and the floor to Remix's legacy surface.
+// D4 skin converts to metalness 0, F0 0.04 and its own gloss (roughness 1 - it as its map stores it, R-3030); grass and the floor to Remix's legacy surface.
 // D5 CONTROLS (Fault): each fails on every writer that has the part.
 // D6 what the G-buffer does not show: FireWeight of the inputs a hit hands on is the glow in the colour of D1, within 2/255 of the
 //    brightest one's; the fire map is read where FireUv of the form it hands on says; an instance dissolves and fades by its words.
@@ -946,6 +946,9 @@ static float Largest(const std::array<float, 3>& a, const std::array<float, 3>& 
   return largest;
 }
 
+// A gloss as its map stores it, of what the map's sRGB view reads there.
+static float StoredGloss(float gloss) { return (gloss <= 0.0031308f) ? (12.92f * gloss) : ((1.055f * std::pow(gloss, 1.f / 2.4f)) - 0.055f); }
+
 // Remix's legacy surface, of the floor and of grass [NV: rtx_materials.h:631-638]: roughness 0.7, metalness 0.1.
 static float LegacyOff(const Result& result) {
   std::array<float, 3> f0 = {};
@@ -998,7 +1001,7 @@ static Differences Compare(const Shader& shader, const std::vector<Truth>& truth
     }
     ++differences.texels;
     if (skin) {
-      differences.worst_metal = std::max({differences.worst_metal, std::abs(b.metalness), std::abs(b.roughness - (1.f - b.gloss)), Largest(b.surface_f0, {0.04f, 0.04f, 0.04f}),
+      differences.worst_metal = std::max({differences.worst_metal, std::abs(b.metalness), std::abs(b.roughness - (1.f - StoredGloss(b.gloss))), Largest(b.surface_f0, {0.04f, 0.04f, 0.04f}),
                                           Largest(b.base, b.colour)});
     }
     if (grass) differences.worst_metal = std::max({differences.worst_metal, Largest(b.f0, {}), LegacyOff(b)});

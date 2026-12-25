@@ -44,6 +44,7 @@
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/frame_trace.hpp"
 #include "../twattila/graphics_page.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/output_encoding.hpp"
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
@@ -820,8 +821,11 @@ void BuildRuntimeData() {
   for (const uint32_t hash : SMAA_EDGE_AND_WEIGHT_SHADERS) {
     custom_shaders[hash] = {.crc32 = hash, .on_draw = [](reshade::api::command_list*) { return !twromeremastered::dlaa::Evaluated(); }};
   }
+  // The two that cut the picture at 1 (AMD CAS) run our copies (cas.hlsli), so the entries keep their code.
   for (const uint32_t hash : UPSCALER_PIXEL_SHADERS) {
-    custom_shaders[hash] = {.crc32 = hash, .on_draw = [](reshade::api::command_list* cmd_list) { return !twromeremastered::dlaa::Upscale(cmd_list); }};
+    auto& upscaler = custom_shaders[hash];
+    upscaler.crc32 = hash;
+    upscaler.on_draw = [](reshade::api::command_list* cmd_list) { return !twromeremastered::dlaa::Upscale(cmd_list); };
   }
   for (const uint32_t hash : twromeremastered::ray_tracing::AO_APPLY_PIXEL_SHADERS) {
     custom_shaders[hash] = {.crc32 = hash,
@@ -1512,7 +1516,8 @@ void ConfigureAddon() {
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbgi = true, .bend = true, .smaa = true, .cmaa2 = true, .sssr = true,
                                                .detours = true}) +
-                   "\nUncharted 2 extended: Musa and DabVeed.",
+                   "\nUpscaler below 100% Resolution Scale: AMD FidelityFX CAS, Copyright (c) 2017-2019 Advanced Micro Devices, Inc., MIT License."
+                   "\nUC2 Extended by Musa and Jon.",
           .section = "About",
       },
       new renodx::utils::settings::Setting{
@@ -1708,15 +1713,17 @@ void DetachAddon() {
 
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-twromeremastered")) return false;
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-twromeremastered", &settings)) return true;
   return AttachAddon();
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   // After its users are unregistered (dlaa_bridge.hpp: never from DllMain).
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
@@ -1728,8 +1735,9 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
 BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
-      if (!reshade::register_addon(h_module)) return FALSE;
-      addon_registered = true;
+      // Not FALSE when ReShade refuses it (an older file of this add-on runs): after a FALSE the CRT's thread_local cleanup faults
+      // in the loader (ntdll c0000005). AddonInit fails instead, and its line in the log names the older file.
+      addon_registered = reshade::register_addon(h_module);
       break;
 
     case DLL_PROCESS_DETACH:

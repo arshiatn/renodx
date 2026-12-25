@@ -2,6 +2,7 @@
 // Decompiled from the game's C337D8E3 by 3Dmigoto v1.3.16 (tools/tw/wh2/par_w2_make_perms.py); WARP
 // tools/tw/warp_tests/par_w2/run_perms.sh.
 #include "../shared.h"
+#include "../../twattila/render_scale.hlsli"
 
 cbuffer camera : register(b0)
 {
@@ -71,7 +72,7 @@ void main(
   r0.zw = max(int2(0,0), (int2)r0.zw);
   r0.xy = min((int2)r0.zw, (int2)r0.xy);
   r0.zw = float2(0,0);
-  r0.z = gbuffer_channel_4_texture.Load(r0.xyz).x;
+  r0.z = gbuffer_channel_4_texture.Load(RenderShareTexel(r0.xyz)).x;  // RenoDX: after DLSS, the depth in its corner
   r0.xy = r1.xy * float2(2,-2) + float2(-1,1);
   r1.xyz = input_texture.SampleLevel(input_sampler_s, r1.xy, 0).xyz;
   o0.xyz = r1.xyz;

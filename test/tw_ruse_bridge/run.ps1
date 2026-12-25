@@ -10,7 +10,12 @@
 # ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2, -AntiAliasing H2 alone; -CompileOnly builds the exes alone,
 # -RunOnly runs them as built (no build slot held while a run waits for the GPU). -V35: the V35 fit (v35_fit.cpp) alone.
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
-# -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
+# with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
+# (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fault: the test built over the add-on's headers with one line
+# broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
+# back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6;
+# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -19,13 +24,17 @@ param(
   # -AntiAliasing's DLSS preset (N: NVIDIA's own choice); L and M darken a flat bright area by themselves below 100 %.
   [ValidateSet('K', 'M', 'L', 'N')][string]$Preset = 'L',
   [switch]$Replay,
-  # H2's anti-aliasing alone (tests 1 to 5 and 7): a shared ticket, no frame generation.
+  # H2's anti-aliasing and rays alone (tests 1 to 5, 7 and 12): a shared ticket, no frame generation.
   [switch]$AntiAliasing,
   [switch]$CompileOnly,
   [switch]$RunOnly,
   [switch]$Scale,
   [switch]$Pure,
   [switch]$Options,
+  [switch]$Light,
+  [switch]$Sprites,
+  [switch]$Motion,
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -96,17 +105,133 @@ if ($V35) {
 $tests = @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe'))
 if ($Scale) { $tests = @(, @('scale.cpp', 'ruse_scale.exe')) }
 if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
+if ($Light) { $tests = @(, @('bounce_sum.cpp', 'ruse_bounce_sum.exe')) }
+if ($Sprites) { $tests = @(, @('sprites.cpp', 'ruse_sprites.exe')) }
+if ($Motion) { $tests = @(, @('motion.cpp', 'ruse_motion.exe')) }
+$suffix = ''
+$faultInclude = @()
+if ($Fault) {
+  $suffix = "_$Fault"
+  $tests = @(, $(switch ($Fault) {
+        { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
+        { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
+        { $_ -in 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost' } { @('motion.cpp', "ruse_motion_$Fault.exe") }
+        default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
+      }))
+}
 if ($RunOnly) { $tests = @() }
+if ($Fault -and -not $RunOnly) {
+  # The add-on's headers with the line broken, before the tree's in the search order; what they include beside themselves, by the path from the root.
+  $from, $to = switch ($Fault) {
+    'replaced' { '(replaced ? 1u : 0u)', '0u' }
+    'sky' { 'cube[3] = 2.f;', 'cube[3] = 0.f;' }
+    'twice' { 'cube[3] = 2.f;', 'cube[3] = 1.f;' }
+    'bare' { 'const bool layer = hands_normal && ', 'const bool layer = false && hands_normal && ' }
+    'binding' { "  if (LightTexel()) {`n    BindTexel(host, 14", "  if (state.bounce) {`n    BindTexel(host, 14" }
+    'row' { 'if (state.flat_light != 0.f) {', 'if (state.flat_light != 0.f && state.traced_bounce != 2) {' }
+    'back' { '  if (sprites.bound && !sprite) {', '  if (false) {' }
+    'unlit' { '(state.sprites.good && Listed(SPRITE_LIGHT_SHADERS, pixel_shader))', 'Listed(SPRITE_LIGHT_SHADERS, pixel_shader)' }
+    'levels' { 'const bool levels = sprites.good && (', 'const bool levels = false && (' }
+    'gate' { 'const bool layer = hands_normal && ', 'const bool layer = SceneWanted() && hands_normal && ' }
+    'samples' { '!sprites.failed && atlas.MultiSampleType == D3DMULTISAMPLE_NONE;', '!sprites.failed;' }
+    'basic' { "      .reuse_balanced = 2,`n", '' }
+    'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
+    'maps' { 'state.replace_maps != 0.f && state.objects) {', 'state.replace_maps != 0.f) {' }
+    'swapped' { "const UINT now = redraw.first;`n      const UINT before = redraw.first + redraw.window;", "const UINT before = redraw.first;`n      const UINT now = redraw.first + redraw.window;" }
+    'shift' { '{.TopLeftX = 0.5f, .TopLeftY = 0.5f, ', '{' }
+    'raster' { 'bridge::JitteredRows(camera.scene_rows, bridge::DrawnJitter())', 'camera.scene_rows' }
+    'bones' { 'const float* matrix = matrix_of(draw, constants);', 'const float* matrix = draw.skinned ? constants.data() + draw.constants : matrix_of(draw, constants);' }
+    'ghost' { 'if (draw.identity != 0 && past_of_identity.try_emplace(draw.identity, pasts.size()).second) {', "if (draw.identity != 0) {`n      past_of_identity.try_emplace(draw.identity, pasts.size());" }
+    'inverse' { 'state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, inverse) &&', 'false &&' }
+    'game_rows' { 'rows_frame != UINT32_MAX && rows_frame + 1 == state.frame &&', 'false &&' }
+    'other_camera' { '<= 0.01)) return false;', '<= 1e30)) return false;' }
+    'lost' { 'state.motion_objects = {};', 'state.motion_objects = {.failed = state.motion_objects.failed};' }
+    # One walk in draw order: each draw its equal, else the nearest of its mesh not taken yet.
+    'walk' { "    if (same == past_of_identity.end()) {`n", @'
+    if (same == past_of_identity.end() || pasts[same->second].taken) {
+      Past* nearest = nullptr;
+      double nearest_distance = MATCH_REACH;
+      for (Past& candidate : pasts) {
+        if (candidate.taken || candidate.draw->mesh_key != draw.mesh_key || draw.shader->model < 0) continue;
+        const float* now = state.constants.data() + draw.constants + (draw.shader->model * 4);
+        const float* then = state.previous_constants.data() + candidate.draw->constants + (draw.shader->model * 4);
+        const double distance = std::hypot(double{now[3]} - then[3], double{now[7]} - then[7], double{now[11]} - then[11]);
+        if (distance > nearest_distance) continue;
+        nearest = &candidate;
+        nearest_distance = distance;
+      }
+      if (nearest != nullptr) {
+        nearest->taken = true;
+        units.push_back({.draw = &draw, .past = nearest->draw});
+        continue;
+      }
+
+'@.Replace("`r`n", "`n") }
+    'blended' { '(state.blended && !(state.motion && shader->model >= 0))', 'state.blended' }
+    'reach' { 'constexpr double MATCH_REACH = 1000.0;', 'constexpr double MATCH_REACH = 5000.0;' }
+    'camera' { '(camera_frame == state.frame ? 0 : ', '(false ? 0 : ' }
+  }
+  $faultRoot = Join-Path $testBuild "fault_$Fault"
+  New-Item -ItemType Directory -Force -Path (Join-Path $faultRoot 'src\games\ruse') | Out-Null
+  $places = 0
+  foreach ($header in 'ray_tracing.hpp', 'bridge.hpp', 'bridge_replay.hpp') {
+    $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot "src\games\ruse\$header")).Replace("`r`n", "`n")
+    $places += $source.Split([string[]]@($from), [System.StringSplitOptions]::None).Count - 1
+    $source = $source.Replace($from, $to).Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', '#include "src/games/ruse/')
+    [System.IO.File]::WriteAllText((Join-Path $faultRoot "src\games\ruse\$header"), $source)
+  }
+  if ($places -ne 1) { throw "The planted fault's line is in the add-on's headers $places times, not once: $from" }
+  $faultInclude = @('/I', $faultRoot)
+}
 $renderSize = @()
 if ($RenderWidth -gt 0) { $renderSize = @("/DRUSE_TEST_RENDER_WIDTH=$RenderWidth") }
 foreach ($test in $tests) {
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @renderSize -Wno-deprecated-declarations -Wno-unused-command-line-argument /I $repairRoot /I "$repairRoot\build\ruse.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" /I "$repairRoot\external\minhook\include" (Join-Path $testRoot $test[0]) "$repairRoot\external\minhook\src\buffer.c" "$repairRoot\external\minhook\src\hook.c" "$repairRoot\external\minhook\src\trampoline.c" "$repairRoot\external\minhook\src\hde\hde64.c" "/Fe:$($test[1])" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib gdi32.lib d3d9.lib d3d11.lib dxgi.lib d3dcompiler.lib opengl32.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @renderSize -Wno-deprecated-declarations -Wno-unused-command-line-argument @faultInclude /I $repairRoot /I "$repairRoot\build\ruse.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" /I "$repairRoot\external\minhook\include" (Join-Path $testRoot $test[0]) "$repairRoot\external\minhook\src\buffer.c" "$repairRoot\external\minhook\src\hook.c" "$repairRoot\external\minhook\src\trampoline.c" "$repairRoot\external\minhook\src\hde\hde64.c" "/Fe:$($test[1])" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib gdi32.lib d3d9.lib d3d11.lib dxgi.lib d3dcompiler.lib opengl32.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
   if ($LASTEXITCODE -ne 0) { throw "R.U.S.E. $($test[0]) compile failed" }
 }
 if ($CompileOnly) { return }
 if ($Options) {
   & (Join-Path $testBuild 'ruse_option_ini.exe') $testBuild
   if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. Option.ini test failed' }
+  return
+}
+
+if ($Light) {
+  # The planted faults' shaders from the generator, whose closed form must see each of them.
+  $made = Join-Path $testBuild 'light'
+  # Not $fault: that is the parameter $Fault, whose set holds none of these.
+  foreach ($planted in @('albedo', '0x02D5FDC4'), @('haze', '0x0653874F')) {
+    & py -I (Join-Path $scripts 'ru_scene_patches.py') (Split-Path $Census) (Join-Path $repairRoot 'src\games\ruse') $made `
+        '--only=GROUND_LIGHT_SHADERS,GROUND_LIGHT_GUIDE_SHADERS' "--hashes=$($planted[1])" "--fault=$($planted[0])"
+    if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $($planted[0])" }
+  }
+  Invoke-GpuJob 'tw_ruse_bridge ground light as light (seconds)' shared {
+    & (Join-Path $testBuild "ruse_bounce_sum$suffix.exe") $Census $made
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. ground light test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 1.5 -NeedRamGb 1.5
+  return
+}
+
+if ($Sprites) {
+  # The planted faults' shaders from the generator, whose own proof must see each of them.
+  $made = Join-Path $testBuild 'sprites'
+  foreach ($planted in 'albedo', 'alpha', 'half', 'rows', 'side') {
+    & py -I (Join-Path $scripts 'ru_scene_patches.py') (Split-Path $Census) (Join-Path $repairRoot 'src\games\ruse') $made `
+        '--only=UNIT_NORMAL_SHADERS,SPRITE_ATLAS_SHADERS,SPRITE_LIGHT_SHADERS' "--fault=$planted"
+    if ($LASTEXITCODE -ne 0) { throw "The generator's proof passes the planted fault $planted" }
+  }
+  Invoke-GpuJob 'tw_ruse_bridge sprites under the rays'' light' shared {
+    & (Join-Path $testBuild "ruse_sprites$suffix.exe") $Census $made
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. sprites test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 3 -NeedRamGb 2
+  return
+}
+
+if ($Motion) {
+  Invoke-GpuJob 'tw_ruse_bridge motion of units' shared {
+    & (Join-Path $testBuild "ruse_motion$suffix.exe") $Census
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. motion test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 3 -NeedRamGb 2
   return
 }
 
@@ -143,8 +268,12 @@ if (-not $helperGiven -and (Test-Path -LiteralPath $staleHelper)) {
   Remove-Item -LiteralPath $staleHelper -Force
 }
 foreach ($file in Get-ChildItem -LiteralPath $Helper -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.exe', '.dll' }) {
+  $there = Get-Item -LiteralPath (Join-Path $testBuild $file.Name) -ErrorAction SilentlyContinue
+  if ($there -and $there.Length -eq $file.Length -and $there.LastWriteTimeUtc -eq $file.LastWriteTimeUtc) { continue }  # the last run's copy
   Copy-Item -LiteralPath $file.FullName -Destination $testBuild -Force
 }
+# The Agility SDK's folder, which the helper looks for beside itself.
+if (Test-Path -LiteralPath (Join-Path $Helper 'D3D12')) { Copy-Item -LiteralPath (Join-Path $Helper 'D3D12') -Destination $testBuild -Recurse -Force }
 if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) {
   foreach ($name in 'nvngx_dlss.dll', 'nvngx_dlssd.dll', 'nvngx_dlssg.dll', 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll') {
     if (-not (Test-Path -LiteralPath (Join-Path $Helper $name))) { Copy-Item -LiteralPath (Join-Path $Ngx $name) -Destination $testBuild -Force }
@@ -159,10 +288,11 @@ if ($Scale) {
   return
 }
 if ($AntiAliasing) {
-  Invoke-GpuJob 'tw_ruse_bridge H2 anti-aliasing (GPU)' shared {
-    & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler aa $Preset
+  # The rays at 3840 x 2160 (12, 12b, 12d) beside the anti-aliasing: a guess with room, not measured.
+  Invoke-GpuJob 'tw_ruse_bridge H2 anti-aliasing and rays (GPU)' shared {
+    & (Join-Path $testBuild "ruse_bridge$suffix.exe") $Census $Upscaler aa $Preset
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. anti-aliasing test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
-  }
+  } -NeedVramGb 10 -NeedRamGb 6
   return
 }
 $bridge = {

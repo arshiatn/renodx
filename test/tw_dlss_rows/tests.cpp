@@ -10,6 +10,8 @@
 //    picked, its values DLSS's place and colour: before the tone mapper, after it linear, after it the root; FSR's place its own.
 // D5 a game without the DLSS Input row keeps the square root after the tone mapper.
 // D6 (12-24) Sharper Ground, which Attila 64 alone has: under Anti-Aliasing and Upscaling, always shown, above More Options.
+// D7 (12-24) whatever DLSS Input says, FSR, XeSS and FSR in a refused DLSS's place ask for the place before the tone mapper (they
+//    take it in a game whose readers of the lit scene are installed); DLSS only at Before.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -178,6 +180,18 @@ int main() {
     is_shown = is_shown && (*ground)->is_visible();
   }
   Check(is_shown && (*ground)->section == page::AA_SECTION && more != attila.end() && ground < more, "D6 Sharper Ground: under Anti-Aliasing and Upscaling, always shown, above More Options");
+  // D7.
+  bool is_placed = true;
+  for (const float input : {0.f, 1.f, 2.f}) {
+    for (const float method : {5.f, 6.f, 7.f}) {
+      is_placed = is_placed && feature::AaSettings({.method = method, .dlss_input = input}).before_tone_map == (method != 5.f || input == 0.f);
+    }
+    bridge_api::bridge.dlss_refused.store(true);
+    const aa::Settings refused = feature::AaSettings({.method = 5.f, .dlss_input = input});
+    bridge_api::bridge.dlss_refused.store(false);
+    is_placed = is_placed && refused.method == aa::Method::FSR && refused.before_tone_map;
+  }
+  Check(is_placed, "D7 FSR, XeSS and a refused DLSS: before the tone mapper at every DLSS Input; DLSS only at Before");
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

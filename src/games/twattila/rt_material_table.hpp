@@ -1,0 +1,578 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <d3d11_1.h>
+#include <dxgi.h>
+#include <wrl/client.h>
+
+#include "../../utils/log.hpp"
+#include "./dlaa_bridge.hpp"
+#include "./hit_texture_writes.hpp"
+#include "./rt_material.hpp"
+#include "./rt_material_forms.h"
+#include "./rt_material_inputs.hpp"
+#include "./vertex_fetch.hpp"
+
+// The materials of the draws that ray tracing places (rt_core.hpp Capture), on their way to the helper: one surface a draw [NV:
+// dxvk-remix rtx_accel_manager.cpp:1080, :1612] with its material's number, its constants, and in two more stream outputs what each
+// corner and each instance hands to the game's pixel shader [NV: KickstartRT docs/SDK_Reference.md:451: the vertex shader streams
+// into a buffer both sides share].
+//
+// How long a material lives: its record stays under its number until the scene is forgotten. Its textures' ids live by use, and a mesh in
+// the rays outlives its last draw by thousands of frames. So each known mesh keeps the numbers of every material it was drawn with (one
+// drawn with two keeps both), KeepAll holds their ids the moment it gets one, and the walk that holds the masks (rt_core.hpp KeepMasks,
+// every 64th frame) holds them after that. An id that is gone makes the mesh unknown: its next draw captures it again.
+namespace twattila::rt_material {
+
+using Microsoft::WRL::ComPtr;
+
+// A game vertex shader's capture and rows versions that write a hit's values too (rt_capture_values.hlsli). Empty: none.
+struct ValuesShaders {
+  uint32_t hash = 0;
+  Layout layout = Layout::NONE;
+  std::span<const uint8_t> capture;
+  std::span<const uint8_t> cut_out;
+  std::array<std::span<const uint8_t>, 2> rest;  // a tree's still copy: along the ground, upright
+  std::span<const uint8_t> rows;
+  std::span<const uint8_t> upright_rows;
+};
+
+// The frame's own constants (they change under a placement that stays): their words behind the surfaces' registers.
+struct FrameConstant {
+  Constant constant = {};
+  uint32_t word = 0;
+  uint32_t words = 1;
+};
+constexpr auto FRAME_CONSTANTS = std::to_array<FrameConstant>({
+    {Constant::TIME, dlaa_bridge::RT_FRAME_TIME, 1},
+    {Constant::WIND, dlaa_bridge::RT_FRAME_WIND, 2},
+    {Constant::SNOW, dlaa_bridge::RT_FRAME_SNOW, 1},
+    {Constant::WEATHER, dlaa_bridge::RT_FRAME_WEATHER, 1},
+    {Constant::RAIN_GLOSS, dlaa_bridge::RT_FRAME_RAIN_GLOSS, 1},
+    {Constant::RAIN_SPECULAR, dlaa_bridge::RT_FRAME_RAIN_SPECULAR, 1},
+});
+
+class Surfaces {
+ public:
+  struct Streamed {
+    ComPtr<ID3D11VertexShader> shader;
+    ComPtr<ID3D11GeometryShader> output;
+  };
+  struct Shaders {
+    Layout layout = Layout::NONE;
+    Streamed capture;
+    Streamed cut_out;
+    std::array<Streamed, 2> rest;
+    Streamed rows;
+    Streamed upright_rows;
+  };
+  struct Writer {
+    Map map;
+    bool listed = false;
+    bool inexact_logged = false;
+    uint32_t places_row = 0;
+    uint32_t views = 0;     // the pixel shader's first slots that hold all of its roles
+    uint32_t samplers = 0;
+    ComPtr<ID3D11Buffer> points;  // rt_surface_constants' b8
+  };
+  // One captured draw's: its surface in this frame's list + 1 (0: none), its material.
+  struct Draw {
+    uint32_t number = 0;
+    uint32_t material = 0;
+    const Writer* writer = nullptr;
+    uint32_t first_instance = dlaa_bridge::RT_NO_VALUES;
+
+    // RtPlacement::surface.
+    [[nodiscard]] uint32_t Word() const { return number != 0 ? (number | (first_instance << dlaa_bridge::RT_VALUES_FIRST_SHIFT)) : 0u; }
+  };
+  // What a known mesh keeps (rt_core.hpp Runtime::Known).
+  struct Held {
+    std::vector<uint32_t> materials;
+    bool corners = false;  // its corners' values went to the helper with it: without them its draws have no surface
+  };
+
+  // The row "Hit Materials".
+  float row = 0.f;
+
+  // Before the game makes its shaders.
+  void Install(std::span<const ValuesShaders> values, std::span<const uint8_t> constants_shader) {
+    rt_material::Install();
+    values_ = values;
+    constants_code_ = constants_shader;
+  }
+
+  // Whether this frame's draws carry their materials: `asked`: its request has paths or reflections. True once more after a pause: `*fresh`,
+  // what stands in the scene has no values and must come in again, as at a new battle's start.
+  bool Begin(ID3D11Device* device, bool asked, bool* fresh) {
+    const bool on = asked && row != 0.f && !values_.empty() && dlaa_bridge::bridge.material_data != nullptr && Prepare(device);
+    const uint32_t helper = dlaa_bridge::bridge.restarts;
+    *fresh = on && (!on_ || helper != helper_);
+    on_ = on;
+    helper_ = helper;
+    return on;
+  }
+  [[nodiscard]] bool On() const { return on_; }
+
+  // The scene is forgotten: no mesh holds a number any more.
+  void ForgetScene() {
+    records_.clear();
+    numbers_.clear();
+    ++material_generation_;
+    full_logged_ = false;
+    surfaces_full_logged_ = false;
+    EndFrame();
+  }
+
+  // The device is gone, with all that was made on it.
+  void ForgetDevice() {
+    on_ = false;
+    device_.Reset();
+    context1_.Reset();
+    vertex_values_.Reset();
+    instance_values_.Reset();
+    constants_.Reset();
+    constants_shader_ = {};
+    shaders_.clear();
+    writers_.clear();
+    place_rows_.clear();
+    ForgetScene();
+  }
+
+  // After the frame's request.
+  void EndFrame() {
+    surfaces_.clear();
+    capture_surfaces.clear();
+    capture_values.clear();
+    corners_ = 0;
+    instances_ = 0;
+    frame_written_ = 0;
+  }
+
+  [[nodiscard]] const Shaders* ShadersOf(uint32_t vertex_shader) const {
+    const auto found = shaders_.find(vertex_shader);
+    return found != shaders_.end() ? &found->second : nullptr;
+  }
+
+  [[nodiscard]] bool CornersFit(uint32_t corners) const { return corners_ + corners <= dlaa_bridge::RT_VERTEX_VALUES; }
+  [[nodiscard]] bool InstancesFit(uint32_t instances) const { return instances_ + instances <= dlaa_bridge::RT_INSTANCE_VALUES; }
+
+  // The first place of `count` more. The caller has asked whether they fit: D3D11 stops every target when one is full.
+  uint32_t TakeCorners(uint32_t count) { return std::exchange(corners_, corners_ + count); }
+  uint32_t TakeInstances(uint32_t count) { return std::exchange(instances_, instances_ + count); }
+
+  [[nodiscard]] ID3D11Buffer* VertexValues() const { return vertex_values_.Get(); }
+  [[nodiscard]] ID3D11Buffer* InstanceValues() const { return instance_values_.Get(); }
+
+  // The surface of the draw whose pixel shader (the game's hash) and state are bound, of a mesh kept in `layout`. None: that shader writes
+  // no material the rays know, or the frame's list is full.
+  Draw Take(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout) {
+    Writer* const writer = WriterOf(pixel_shader);
+    if (writer == nullptr) return {};
+    if (surfaces_.size() >= dlaa_bridge::RT_SURFACES) {
+      if (!std::exchange(surfaces_full_logged_, true)) {
+        renodx::utils::log::w(std::format("[Total War] Hit materials: more than {} placed draws in one frame: the others have no material this frame.", dlaa_bridge::RT_SURFACES));
+      }
+      return {};
+    }
+    uint32_t form = writer->map.form;
+    if ((form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR) {
+      ComPtr<ID3D11InputLayout> bound;
+      native->IAGetInputLayout(bound.GetAddressOf());
+      if (LayoutOf(writer->map.family) != layout || !ExactInputs(vertex_fetch::GameLayout(bound.Get()), layout)) {
+        form = MATERIAL_KIND_FLOOR;
+        if (!std::exchange(writer->inexact_logged, true)) {
+          renodx::utils::log::w(std::format("[Total War] Hit materials: pixel shader 0x{:08X} is drawn with a mesh of another layout or format: the rays take its colour map alone.",
+                                            pixel_shader));
+        }
+      }
+    }
+    const uint32_t material = MaterialOf(native, *writer, form);
+    const auto index = static_cast<uint32_t>(surfaces_.size());
+    surfaces_.push_back({.material = material,
+                         .constants_first = index * dlaa_bridge::RT_SURFACE_REGISTERS,
+                         .registers = (form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR ? writer->map.registers : 0u,
+                         .places_row = writer->places_row,
+                         .layout = static_cast<uint32_t>(layout)});
+    return {.number = index + 1, .material = material, .writer = writer};
+  }
+
+  // `held` drawn with `material` now: false, one of its textures is gone already.
+  [[nodiscard]] bool Hold(Held* held, uint32_t material) const {
+    if (std::ranges::find(held->materials, material) != held->materials.end()) return true;
+    held->materials.push_back(material);
+    return KeepAll(material);
+  }
+
+  [[nodiscard]] uint32_t MaterialOfWord(uint32_t word) const { return surfaces_[(word & dlaa_bridge::RT_SURFACE_NUMBER) - 1].material; }
+
+  // Holds the material's textures: false, one of them is gone.
+  [[nodiscard]] bool KeepAll(uint32_t material) const {
+    if (material >= records_.size()) return true;
+    bool kept = true;
+    for (const uint32_t texture : records_[material].textures) {
+      if (const uint32_t id = texture & MATERIAL_TEXTURE_NUMBER; id != HIT_TEXTURE_NONE && id != MATERIAL_TEXTURE_NUMBER) {
+        kept = hit_textures::pages.Keep(id) && kept;
+      }
+    }
+    return kept;
+  }
+
+  // Streams the draw's constants out, and copies those of the frame that no draw of it has brought yet. The game's topology is a point
+  // list already, no pixel shader is bound; the shaders and the stream output are left to the caller to put back.
+  void WriteConstants(ID3D11DeviceContext* native, const Draw& draw) {
+    if (draw.number == 0) return;
+    const Map& map = draw.writer->map;
+    if (const auto& surface = surfaces_[draw.number - 1]; surface.registers != 0) {
+      // [OURS OP-288: D3D11 keeps a draw's constants on the card, and a copy out of them stands between two draws: 140 such copies took
+      // 1.24 ms. Remix has D3D9's in its own memory (dxvk-remix d3d9_state.h:289).]
+      BoundConstants<9> game;
+      GetVertexConstants(native, &game);
+      for (uint32_t index = 0; index < map.range_count; ++index) {
+        BoundConstants<1> range;
+        if (context1_) {
+          context1_->PSGetConstantBuffers1(map.ranges[index].slot, 1, range.buffers.data(), range.first.data(), range.count.data());
+        } else {
+          native->PSGetConstantBuffers(map.ranges[index].slot, 1, range.buffers.data());
+        }
+        SetVertexConstants(native, index, range);
+      }
+      native->VSSetConstantBuffers(8, 1, draw.writer->points.GetAddressOf());
+      ID3D11Buffer* target = constants_.Get();
+      const UINT offset = surface.constants_first * 16;
+      native->VSSetShader(constants_shader_.shader.Get(), nullptr, 0);
+      native->GSSetShader(constants_shader_.output.Get(), nullptr, 0);
+      native->SOSetTargets(1, &target, &offset);
+      native->Draw(surface.registers, 0);
+      SetVertexConstants(native, 0, game);
+    }
+    if ((frame_written_ & ALL_FRAME_VALUES) == ALL_FRAME_VALUES) return;
+    for (size_t index = 0; index < FRAME_CONSTANTS.size(); ++index) {
+      const auto& [constant, word, words] = FRAME_CONSTANTS[index];
+      const auto& [slot, offset] = map.constants[static_cast<size_t>(constant)];
+      if ((frame_written_ & (1u << index)) != 0 || slot == NO_SLOT) continue;
+      BoundConstants<1> from;
+      if (context1_) {
+        context1_->PSGetConstantBuffers1(slot, 1, from.buffers.data(), from.first.data(), from.count.data());
+      } else {
+        native->PSGetConstantBuffers(slot, 1, from.buffers.data());
+      }
+      if (from.buffers[0] == nullptr) continue;
+      D3D11_BUFFER_DESC desc = {};
+      from.buffers[0]->GetDesc(&desc);
+      const UINT left = (from.first[0] * 16) + offset;
+      if (left + (words * 4) > desc.ByteWidth) continue;
+      native->SOSetTargets(0, nullptr, nullptr);
+      const D3D11_BOX bytes = {.left = left, .top = 0, .front = 0, .right = left + (words * 4), .bottom = 1, .back = 1};
+      native->CopySubresourceRegion(constants_.Get(), 0, (dlaa_bridge::RT_SURFACES * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES) + (word * 4), 0, 0, from.buffers[0], 0, &bytes);
+      frame_written_ |= 1u << index;
+    }
+  }
+
+  [[nodiscard]] dlaa_bridge::MaterialRequest Request() const {
+    if (!on_ || surfaces_.empty()) return {};
+    return {.vertex_values = handles_[0],
+            .instance_values = handles_[1],
+            .constants = handles_[2],
+            .values_generation = values_generation_,
+            .material_generation = material_generation_,
+            .materials = records_,
+            .places = place_rows_,
+            .surfaces = surfaces_,
+            .capture_surfaces = capture_surfaces,
+            .capture_values = capture_values};
+  }
+
+  // As the frame's captures (Shared::rt_capture_surfaces, rt_capture_values).
+  std::vector<uint32_t> capture_surfaces;
+  std::vector<uint32_t> capture_values;
+
+ private:
+  template <size_t N>
+  struct BoundConstants {
+    std::array<ID3D11Buffer*, N> buffers = {};
+    std::array<UINT, N> first = {};
+    std::array<UINT, N> count = {};
+
+    BoundConstants() = default;
+    BoundConstants(const BoundConstants&) = delete;
+    BoundConstants& operator=(const BoundConstants&) = delete;
+    ~BoundConstants() {
+      for (ID3D11Buffer* buffer : buffers) {
+        if (buffer != nullptr) {
+          buffer->Release();
+        }
+      }
+    }
+  };
+  struct RecordHash {
+    size_t operator()(const dlaa_bridge::RtMaterial& record) const {
+      std::array<uint64_t, sizeof(record) / 8> words;
+      std::memcpy(words.data(), &record, sizeof(record));
+      uint64_t hash = 0;
+      for (const uint64_t word : words) {
+        hash = (hash ^ word) * 0x9E3779B97F4A7C15ull;
+        hash ^= hash >> 32;
+      }
+      return static_cast<size_t>(hash);
+    }
+  };
+  struct RecordEqual {
+    bool operator()(const dlaa_bridge::RtMaterial& a, const dlaa_bridge::RtMaterial& b) const { return std::memcmp(&a, &b, sizeof(a)) == 0; }
+  };
+  static constexpr uint32_t ALL_FRAME_VALUES = (1u << FRAME_CONSTANTS.size()) - 1u;
+  // MATERIAL_MAP_*: the first 34 roles, then these.
+  static constexpr std::array<Role, 4> LAST_MAPS = {Role::TERRAIN_MIDDLE_COLOUR, Role::TERRAIN_MIDDLE_NORMAL, Role::TERRAIN_NEAR_COLOUR, Role::TERRAIN_FAR_DIFFUSE};
+
+  static constexpr Role RoleOf(size_t map) { return map < MATERIAL_MAP_MIDDLE_COLOUR ? static_cast<Role>(map) : LAST_MAPS[map - MATERIAL_MAP_MIDDLE_COLOUR]; }
+
+  void GetVertexConstants(ID3D11DeviceContext* native, BoundConstants<9>* bound) const {
+    if (context1_) {
+      context1_->VSGetConstantBuffers1(0, 9, bound->buffers.data(), bound->first.data(), bound->count.data());
+    } else {
+      native->VSGetConstantBuffers(0, 9, bound->buffers.data());
+    }
+  }
+
+  // Whole buffers, as this game binds them, through the call that does not need the offsets.
+  template <size_t N>
+  void SetVertexConstants(ID3D11DeviceContext* native, UINT slot, const BoundConstants<N>& bound) const {
+    if (context1_ && std::ranges::any_of(bound.first, [](UINT first) { return first != 0; })) {
+      context1_->VSSetConstantBuffers1(slot, N, bound.buffers.data(), bound.first.data(), bound.count.data());
+    } else {
+      native->VSSetConstantBuffers(slot, N, bound.buffers.data());
+    }
+  }
+
+  // The three shared buffers and the shaders, once a device. False: one could not be made, said once, the rays go on without materials.
+  bool Prepare(ID3D11Device* device) {
+    if (device_.Get() == device) return static_cast<bool>(constants_shader_.output);
+    ForgetDevice();
+    device_ = device;
+    ComPtr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(context.GetAddressOf());
+    context.As(&context1_);
+    HRESULT failure = S_OK;
+    const auto share = [&](UINT bytes, ComPtr<ID3D11Buffer>* buffer, uint64_t* shared) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE,
+                                      .MiscFlags = D3D11_RESOURCE_MISC_SHARED};
+      ComPtr<IDXGIResource> resource;
+      HANDLE handle = nullptr;
+      if (SUCCEEDED(failure)) failure = device->CreateBuffer(&desc, nullptr, buffer->GetAddressOf());
+      if (SUCCEEDED(failure)) failure = buffer->As(&resource);
+      if (SUCCEEDED(failure)) failure = resource->GetSharedHandle(&handle);
+      *shared = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle));
+    };
+    const auto stream = [&](std::span<const uint8_t> code, std::span<const D3D11_SO_DECLARATION_ENTRY> entries, std::span<const UINT> strides, Streamed* made) {
+      if (code.empty()) return;
+      if (SUCCEEDED(failure)) failure = device->CreateVertexShader(code.data(), code.size(), nullptr, made->shader.GetAddressOf());
+      if (SUCCEEDED(failure)) {
+        failure = device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), static_cast<UINT>(entries.size()), strides.data(),
+                                                               static_cast<UINT>(strides.size()), D3D11_SO_NO_RASTERIZED_STREAM, nullptr, made->output.GetAddressOf());
+      }
+    };
+    share(dlaa_bridge::RT_VERTEX_VALUES * dlaa_bridge::RT_VERTEX_VALUE_BYTES, &vertex_values_, &handles_[0]);
+    share(dlaa_bridge::RT_INSTANCE_VALUES * dlaa_bridge::RT_INSTANCE_VALUE_BYTES, &instance_values_, &handles_[1]);
+    share(dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES, &constants_, &handles_[2]);
+    ++values_generation_;
+    // Each version's first output is what the one without the values writes (rt_core.hpp PrepareDevice).
+    constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 3> CORNER = {{
+        {.SemanticName = "TEXCOORD", .SemanticIndex = 0, .ComponentCount = 4},
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 0, .ComponentCount = 4, .OutputSlot = 1},
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 1, .ComponentCount = 4, .OutputSlot = 1},
+    }};
+    constexpr std::array<UINT, 2> CORNER_STRIDES = {16, dlaa_bridge::RT_VERTEX_VALUE_BYTES};
+    constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 8> ROWS = {{
+        {.SemanticName = "TEXCOORD", .SemanticIndex = 0, .ComponentCount = 4},
+        {.SemanticName = "TEXCOORD", .SemanticIndex = 1, .ComponentCount = 4},
+        {.SemanticName = "TEXCOORD", .SemanticIndex = 2, .ComponentCount = 4},
+        {.SemanticName = "TEXCOORD", .SemanticIndex = 3, .ComponentCount = 4},
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 0, .ComponentCount = 4, .OutputSlot = 1},
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 1, .ComponentCount = 4, .OutputSlot = 1},
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 2, .ComponentCount = 4, .OutputSlot = 1},
+        {.SemanticName = "RT_VALUES", .SemanticIndex = 3, .ComponentCount = 4, .OutputSlot = 1},
+    }};
+    constexpr std::array<UINT, 2> ROWS_STRIDES = {64, dlaa_bridge::RT_INSTANCE_VALUE_BYTES};
+    for (const ValuesShaders& values : values_) {
+      Shaders& made = shaders_[values.hash];
+      made.layout = values.layout;
+      stream(values.capture, CORNER, CORNER_STRIDES, &made.capture);
+      stream(values.cut_out, CORNER, CORNER_STRIDES, &made.cut_out);
+      stream(values.rest[0], CORNER, CORNER_STRIDES, &made.rest[0]);
+      stream(values.rest[1], CORNER, CORNER_STRIDES, &made.rest[1]);
+      stream(values.rows, ROWS, ROWS_STRIDES, &made.rows);
+      stream(values.upright_rows, ROWS, ROWS_STRIDES, &made.upright_rows);
+    }
+    constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 1> REGISTER = {{{.SemanticName = "RT_CONSTANT", .SemanticIndex = 0, .ComponentCount = 4}}};
+    constexpr std::array<UINT, 1> REGISTER_STRIDE = {16};
+    stream(constants_code_, REGISTER, REGISTER_STRIDE, &constants_shader_);
+    if (FAILED(failure)) {
+      constants_shader_ = {};
+      renodx::utils::log::w(std::format("[Total War] Hit materials: a shared buffer or a stream output could not be made (0x{:08X}): the rays go on without them.",
+                                        static_cast<uint32_t>(failure)));
+    }
+    return SUCCEEDED(failure);
+  }
+
+  // The pixel shader's map with its row of places and its points, made at its first draw.
+  Writer* WriterOf(uint32_t pixel_shader) {
+    const auto [entry, added] = writers_.try_emplace(pixel_shader);
+    if (!added) return entry->second.get();
+    const auto listed = FindMap(pixel_shader);
+    const auto map = listed ? listed : FindUnlistedMap(pixel_shader);
+    // Water, terrain, sky and decals have no material of their own here (rt_material_form_table.hpp).
+    if (!map || (listed && LayoutOf(map->family) == Layout::NONE)) return nullptr;
+    auto writer = std::make_unique<Writer>(Writer{.map = *map, .listed = listed.has_value()});
+    std::array<uint8_t, dlaa_bridge::RT_CONSTANT_ROW_BYTES> places;
+    places.fill(NO_PLACE);
+    std::ranges::copy(map->places, places.begin());
+    const auto row = std::ranges::find(place_rows_, places);
+    writer->places_row = static_cast<uint32_t>(row - place_rows_.begin());
+    if (row == place_rows_.end()) {
+      if (place_rows_.size() >= dlaa_bridge::RT_CONSTANT_ROWS) return nullptr;
+      place_rows_.push_back(places);
+    }
+    for (size_t index = 0; index < MATERIAL_MAPS; ++index) {
+      const auto role = static_cast<size_t>(RoleOf(index));
+      if (map->textures[role] == NO_SLOT) continue;
+      writer->views = std::max(writer->views, map->textures[role] + 1u);
+      if (map->samplers[role] != NO_SLOT) {
+        writer->samplers = std::max(writer->samplers, map->samplers[role] + 1u);
+      }
+    }
+    if (map->registers != 0) {
+      std::array<std::array<uint32_t, 4>, dlaa_bridge::RT_SURFACE_REGISTERS> points = {};
+      uint32_t point = 0;
+      for (uint32_t range = 0; range < map->range_count; ++range) {
+        for (uint32_t index = 0; index < map->ranges[range].count; ++index) points[point++] = {range, map->ranges[range].first + index};
+      }
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(points), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = points.data()};
+      if (FAILED(device_->CreateBuffer(&desc, &data, writer->points.GetAddressOf()))) return nullptr;
+    }
+    entry->second = std::move(writer);
+    return entry->second.get();
+  }
+
+  // The number of the material that `writer`'s bound textures make under `form`: MATERIAL_KIND_FLOOR has its colour map alone.
+  uint32_t MaterialOf(ID3D11DeviceContext* native, const Writer& writer, uint32_t form) {
+    if (records_.empty()) {
+      records_.reserve(dlaa_bridge::RT_MATERIALS);
+      records_.push_back({.textures = {MATERIAL_TEXTURE_NUMBER}});  // 0: a full table's, the floor without a colour map
+    }
+    std::array<ID3D11ShaderResourceView*, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> views = {};
+    std::array<ID3D11SamplerState*, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT> samplers = {};
+    if (writer.views != 0) native->PSGetShaderResources(0, writer.views, views.data());
+    if (writer.samplers != 0) native->PSGetSamplers(0, writer.samplers, samplers.data());
+    dlaa_bridge::RtMaterial record = {.form = form};
+    const bool floor = (form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR;
+    for (size_t index = 0; index < (floor ? 1u : MATERIAL_MAPS); ++index) {
+      const auto role = static_cast<size_t>(RoleOf(index));
+      const uint8_t slot = writer.map.textures[role];
+      if (slot == NO_SLOT || views[slot] == nullptr) {
+        // 0 is an empty slot, which a hit reads as the game does: black. A floor whose shader has no colour map keeps the colour of a hit
+        // without textures (rt_material.hlsli MaterialMissing).
+        if (floor && slot == NO_SLOT) {
+          record.textures[index] = MATERIAL_TEXTURE_NUMBER;
+        }
+        continue;
+      }
+      const bool cuts = (form & MATERIAL_CUTS) != 0
+                        && (index == MATERIAL_MAP_DIFFUSE || index == MATERIAL_MAP_ALPHA_MASK || index == MATERIAL_MAP_ALPHA || index == MATERIAL_MAP_DISSOLVE
+                            || index == MATERIAL_MAP_BURNT);
+      const uint32_t id = hit_textures::pages.Use(views[slot], cuts ? hit_textures::DEFINE_KEEP_TOP : 0u);
+      D3D11_SAMPLER_DESC sampler = {};
+      if (const uint8_t sampler_slot = writer.map.samplers[role]; sampler_slot != NO_SLOT && samplers[sampler_slot] != nullptr) {
+        samplers[sampler_slot]->GetDesc(&sampler);
+      }
+      uint32_t layers = 0;
+      if (index == MATERIAL_MAP_DECAL_DIFFUSES || index == MATERIAL_MAP_DECAL_NORMALS) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
+        views[slot]->GetDesc(&desc);
+        if (desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY) layers = desc.Texture2DArray.ArraySize;
+      }
+      record.textures[index] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER, static_cast<uint32_t>(sampler.AddressU),
+                                                   static_cast<uint32_t>(sampler.AddressV), layers);
+    }
+    for (auto* view : views) {
+      if (view != nullptr) view->Release();
+    }
+    for (auto* sampler : samplers) {
+      if (sampler != nullptr) sampler->Release();
+    }
+    if (const auto known = numbers_.find(record); known != numbers_.end()) return known->second;
+    if (records_.size() >= dlaa_bridge::RT_MATERIALS) {
+      if (!std::exchange(full_logged_, true)) {
+        renodx::utils::log::w(std::format("[Total War] Hit materials: more than {} materials in one scene: the others have the colour of a hit without textures.", dlaa_bridge::RT_MATERIALS));
+      }
+      return 0;
+    }
+    // What a material reads together rises together [NV: dxvk-remix rtx_texture_manager.cpp:1103-1108]: with its colour map; a blend of
+    // textures has none, there with its first layer.
+    const auto number_of = [&record](size_t map) { return record.textures[map] & MATERIAL_TEXTURE_NUMBER; };
+    const auto there = [&](size_t map) { return number_of(map) != HIT_TEXTURE_NONE && number_of(map) != MATERIAL_TEXTURE_NUMBER; };
+    size_t lead = MATERIAL_MAP_DIFFUSE;
+    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {
+      lead = MATERIAL_MAP_BLEND_0;
+      while (lead < MATERIAL_MAP_BLEND_0 + 7 && !there(lead)) {
+        ++lead;
+      }
+    }
+    for (size_t index = 0; index < MATERIAL_MAPS && there(lead); ++index) {
+      if (index != lead && there(index)) {
+        hit_textures::pages.Relate(number_of(lead), number_of(index));
+      }
+    }
+    const auto number = static_cast<uint32_t>(records_.size());
+    records_.push_back(record);
+    numbers_.emplace(record, number);
+    return number;
+  }
+
+  std::span<const ValuesShaders> values_;
+  std::span<const uint8_t> constants_code_;
+  bool on_ = false;
+  uint32_t helper_ = 0;
+  ComPtr<ID3D11Device> device_;
+  ComPtr<ID3D11DeviceContext1> context1_;
+  ComPtr<ID3D11Buffer> vertex_values_;    // RT_VERTEX_VALUES corners of a frame's new meshes
+  ComPtr<ID3D11Buffer> instance_values_;  // RT_INSTANCE_VALUES instances of a frame's placed draws
+  ComPtr<ID3D11Buffer> constants_;        // a surface's registers each, then RT_FRAME_*
+  std::array<uint64_t, 3> handles_ = {};
+  uint32_t values_generation_ = 0;
+  Streamed constants_shader_;
+  std::unordered_map<uint32_t, Shaders> shaders_;  // by the game's vertex shader
+  std::unordered_map<uint32_t, std::unique_ptr<Writer>> writers_;  // by the game's pixel shader; null: it has no material
+  std::vector<std::array<uint8_t, dlaa_bridge::RT_CONSTANT_ROW_BYTES>> place_rows_;
+  std::vector<dlaa_bridge::RtMaterial> records_;
+  std::unordered_map<dlaa_bridge::RtMaterial, uint32_t, RecordHash, RecordEqual> numbers_;
+  uint32_t material_generation_ = 1;
+  bool full_logged_ = false;
+  bool surfaces_full_logged_ = false;
+  std::vector<dlaa_bridge::RtSurface> surfaces_;
+  uint32_t corners_ = 0;
+  uint32_t instances_ = 0;
+  uint32_t frame_written_ = 0;
+};
+
+// rt_core.hpp's runtime.mutex held for every call but Install and Uninstall.
+static Surfaces surfaces;
+
+}  // namespace twattila::rt_material

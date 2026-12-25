@@ -13,7 +13,7 @@
 // white point from auto exposure) -> gamma cb0[1].x -> LUT -> brightness -> vignette
 // -> 8-bit dither.
 // HDR 0: stock, then paper white.
-// HDR 1 (Extended): Musa's UC2 extended with its default pivot (third-derivative root,
+// HDR 1 (Extended): UC2 Extended (Musa / Jon) with its default pivot (third-derivative root,
 //        ~7% of white): stock Hable below, straight line above. LUT in a bounded proxy,
 //        user grading, Neutwo shoulder per channel above 1.0 only. Brighter than SDR above the pivot.
 // HDR 2 (Psycho): Hable replaced by PsychoV30 (like Pharaoh's ACES). Scene-linear with

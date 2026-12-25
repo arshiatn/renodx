@@ -27,8 +27,9 @@
 //    against the numbers of a few tables (LimitAt). CONTROL: the next operation's numbers.
 // 9. SamplersOf: the sampler each part 2 shader reads its mask with, against ClassifyCoverage's and the compiler's own listing. With
 //    --samplers <folder>: every pixel shader there, every texture it samples, against the listing, and the time it takes. The address modes of
-//    a mask at t4 read with s3 (MaskAddressModes) once the add-on saw the shader made (OnInitPixelShader): s3's. CONTROL: the shader
-//    forgotten (OnDestroyPipeline): s4's.
+//    a mask at t4 read with s3 (MaskAddressModes) once the add-on saw the shader made (OnInitPixelShader): s3's, also while a copy it never saw
+//    is bound for the draw (Warhammer III's motion): the game's shader answers. CONTROLS: the copy without the game's shader: s4's; the
+//    shader forgotten (OnDestroyPipeline): s4's.
 // 10. Every mesh in the rays keeps its mask (KeepMasks): a texture the game let go of, and 700 others come and gone, its id still its own, for a
 //    mesh drawn every frame by its short key and for one kept out of view. CONTROL: a mesh the walk does not know: its mask gone. A mask the
 //    game writes after its first capture (not before it: a loading): its mesh is captured again within 64 frames, once, with
@@ -1393,14 +1394,20 @@ void main(float4 position : SV_Position, float2 uv : TEXCOORD0, out float4 colou
     const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = const_cast<reshade::api::shader_desc*>(&shader_code)};
     const reshade::api::pipeline handle = {reinterpret_cast<uint64_t>(made.Get())};
     core::OnInitPixelShader(&game_device, {}, 1, &subobject, handle);
-    const uint32_t seen = core::MaskAddressModes(context.Get(), {}, 4);
+    const uint32_t seen = core::MaskAddressModes(context.Get(), {}, 4, handle.handle);
+    ComPtr<ID3D11PixelShader> copy;
+    CHECK(SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &copy)) && copy != made);
+    context->PSSetShader(copy.Get(), nullptr, 0);
+    const uint32_t under_a_copy = core::MaskAddressModes(context.Get(), {}, 4, handle.handle);
+    const uint32_t copy_alone = core::MaskAddressModes(context.Get(), {}, 4, 0);
+    context->PSSetShader(made.Get(), nullptr, 0);
     core::OnDestroyPipeline(&game_device, handle);
-    const uint32_t forgotten = core::MaskAddressModes(context.Get(), {}, 4);
+    const uint32_t forgotten = core::MaskAddressModes(context.Get(), {}, 4, handle.handle);
     const uint32_t clamped = twattila::rt_material::MaterialAddress(D3D11_TEXTURE_ADDRESS_CLAMP) | (twattila::rt_material::MaterialAddress(D3D11_TEXTURE_ADDRESS_WRAP) << 2);
     const uint32_t wrapped = twattila::rt_material::MaterialAddress(D3D11_TEXTURE_ADDRESS_WRAP) | (twattila::rt_material::MaterialAddress(D3D11_TEXTURE_ADDRESS_WRAP) << 2);
-    std::printf("part 9: %zu masks' samplers, %zu wrong; a mask at t4 read with s3: s%u, address modes %u of %u (CONTROL the shader not known: %u, s4's %u)\n", sources.size(), wrong,
-                three.mask_sampler, seen, clamped, forgotten, wrapped);
-    CHECK(wrong == 0 && seen == clamped && forgotten == wrapped && clamped != wrapped);
+    std::printf("part 9: %zu masks' samplers, %zu wrong; a mask at t4 read with s3: s%u, address modes %u of %u, under a copy of the shader %u (CONTROL the copy alone: %u, the shader not known: %u, s4's %u)\n", sources.size(), wrong,
+                three.mask_sampler, seen, clamped, under_a_copy, copy_alone, forgotten, wrapped);
+    CHECK(wrong == 0 && seen == clamped && under_a_copy == clamped && copy_alone == wrapped && forgotten == wrapped && clamped != wrapped);
   }
 
   // 10. The masks of what is in the rays.

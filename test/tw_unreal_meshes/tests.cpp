@@ -22,6 +22,9 @@
 //   A10 an instance with a zero matrix and one with a NaN: not in the scene, the others unchanged. Fault: the test left out.
 //   CUT what is out of the view and not drawn: kept by a turn of 60 degrees and by a way of 2.9 m, gone after 3.1 m [NV: dxvk-remix
 //       rtx_camera.cpp:126-128]. Faults: 25 m (test_fault 3); a turn that counts (test_fault 4).
+//   B11 placed groups (one of seven, one of a single instance) beside two things told by their matrix (Host::object_engine, object_places.hpp),
+//       in one request: each once where it stands; out of view and not drawn both kinds stay; a thing not drawn in view goes alone; a cut
+//       takes all; a frame without the bridge's textures (it could not make them) isn't traced. Fault: a group of one taken by its object's matrix (test_fault 6).
 //   S1  the game's shaders, views, constants (with their ranges) and stream targets are back after each Capture. Fault: b12 and b13
 //       put back without their ranges (test_fault 5).
 // tests.exe <folder with the games' .cso files>...
@@ -45,6 +48,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <span>
 #include <string>
 #include <thread>
@@ -59,6 +63,7 @@ inline int test_fault = 0;
 #include "test/tw_kept_casters/place_card.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
+#include <embed/rt_object_boxes.h>
 #include <embed/rt_unreal_rest.h>
 #include <embed/rt_unreal_rows.h>
 
@@ -75,6 +80,7 @@ inline int test_fault = 0;
 using Microsoft::WRL::ComPtr;
 namespace core = twattila::rt_scene;
 namespace meshes = twattila::unreal_meshes;
+namespace places = twattila::object_places;
 namespace action = renodx::utils::command_action;
 
 extern "C" __declspec(dllexport) const char* const NAME = "Unreal meshes test";
@@ -119,6 +125,16 @@ constexpr UINT WIDTH = 64;
 constexpr UINT HEIGHT = 36;
 constexpr Vector PRE_VIEW = {-123.0, 45.0, 67.0};  // centimetres
 constexpr float LARGEST = std::numeric_limits<float>::max();
+
+// Unreal 4.21's vertex shader of a thing with a matrix of its own: Primitive's rows 0-2 its axes, 3 its place; the View's row 62 to the camera.
+constexpr const char* THING_SHADER = R"(
+cbuffer View : register(b0) { float4 view[137]; }
+cbuffer Primitive : register(b1) { float4 primitive[35]; }
+float4 main(float3 position : ATTRIBUTE0) : SV_Position {
+  const float3 seen = (position.x * primitive[0].xyz + position.y * primitive[1].xyz + position.z * primitive[2].xyz) + (primitive[3].xyz + view[62].xyz);
+  return seen.x * view[0] + seen.y * view[1] + seen.z * view[2] + view[3];
+}
+)";
 
 // A shader the games draw, its View's row with the time, and its material's constants (row, channel) that hold the wind's strength.
 struct Drawn {
@@ -408,6 +424,64 @@ class Game {
     state_lost += (State() != before) ? 1 : 0;
   }
   size_t state_lost = 0;
+
+  // A thing with a matrix of its own (B11): `rows` its axes and place in metres. After Install with an engine.
+  struct Thing {
+    UINT mesh = 0;
+    place_card::Rows rows = {};
+    ComPtr<ID3D11Buffer> constants;
+  };
+  Thing MakeThing(UINT mesh, const place_card::Rows& rows) {
+    if (!thing_shader_) {
+      ComPtr<ID3DBlob> errors;
+      REQUIRE(SUCCEEDED(D3DCompile(THING_SHADER, std::strlen(THING_SHADER), nullptr, nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &thing_code_, &errors)));
+      REQUIRE(SUCCEEDED(device_->CreateVertexShader(thing_code_->GetBufferPointer(), thing_code_->GetBufferSize(), nullptr, &thing_shader_)));
+      const D3D11_INPUT_ELEMENT_DESC element = {"ATTRIBUTE", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
+      REQUIRE(SUCCEEDED(device_->CreateInputLayout(&element, 1, thing_code_->GetBufferPointer(), thing_code_->GetBufferSize(), &thing_input_)));
+      std::array<Float4, 137> view = {};
+      for (size_t axis = 0; axis < 4; ++axis) view[axis][axis] = 1.f;
+      view[62] = {static_cast<float>(PRE_VIEW[0]), static_cast<float>(PRE_VIEW[1]), static_cast<float>(PRE_VIEW[2]), 0.f};
+      thing_view_ = Buffer(view.data(), sizeof(view), D3D11_BIND_CONSTANT_BUFFER);
+    }
+    // As the game makes them, with ReShade's events.
+    reshade::api::shader_desc code = {.code = thing_code_->GetBufferPointer(), .code_size = thing_code_->GetBufferSize()};
+    const reshade::api::pipeline_subobject shader = {.type = reshade::api::pipeline_subobject_type::vertex_shader, .count = 1, .data = &code};
+    core::internal::OnInitPipeline(&proxy_, {}, 1, &shader, {reinterpret_cast<uint64_t>(thing_shader_.Get())});
+    reshade::api::input_element element = {.semantic = "ATTRIBUTE"};
+    const reshade::api::pipeline_subobject input = {.type = reshade::api::pipeline_subobject_type::input_layout, .count = 1, .data = &element};
+    places::internal::OnInitPipeline(&proxy_, {}, 1, &input, {reinterpret_cast<uint64_t>(thing_input_.Get())});
+    std::array<Float4, 35> primitive = {};
+    for (size_t row = 0; row < 3; ++row) {
+      for (size_t axis = 0; axis < 3; ++axis) primitive[axis][row] = rows[(row * 4) + axis];
+      primitive[3][row] = rows[(row * 4) + 3] * 100.f;
+    }
+    primitive[3][3] = 1.f;
+    Thing thing = {.mesh = mesh, .rows = rows, .constants = Buffer(primitive.data(), sizeof(primitive), D3D11_BIND_CONSTANT_BUFFER)};
+    const reshade::api::subresource_data initial = {.data = primitive.data()};
+    constexpr auto USAGE = reshade::api::resource_usage::constant_buffer;
+    places::internal::OnInitResource(&proxy_, reshade::api::resource_desc(sizeof(primitive), reshade::api::memory_heap::gpu_only, USAGE), &initial, USAGE,
+                                     {reinterpret_cast<uint64_t>(thing.constants.Get())});
+    return thing;
+  }
+  void Draw(const Thing& thing) {
+    constexpr UINT STRIDE = 12;
+    constexpr UINT OFFSET = 0;
+    const std::array<ID3D11Buffer*, 2> constants = {thing_view_.Get(), thing.constants.Get()};
+    context_->VSSetShader(thing_shader_.Get(), nullptr, 0);
+    context_->VSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+    context_->IASetInputLayout(thing_input_.Get());
+    context_->IASetVertexBuffers(0, 1, vertex_buffer_.GetAddressOf(), &STRIDE, &OFFSET);
+    context_->IASetIndexBuffer(index_buffer_.Get(), DXGI_FORMAT_R16_UINT, 0);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->OMSetRenderTargets(0, nullptr, depth_.Get());
+    const core::SceneShader shader = {.hash = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(thing_code_->GetBufferPointer()), thing_code_->GetBufferSize())};
+    const auto before = State();
+    action::CommandContext<action::DrawIndexedArguments> command = {
+        .cmd_list = &commands_, .arguments = {.index_count = TRIANGLES * 3, .instance_count = 1, .first_index = thing.mesh * TRIANGLES * 3}};
+    core::internal::Capture(command, shader);
+    state_lost += (State() != before) ? 1 : 0;
+  }
+
   // Draw's `scale`: u times cb2[3].y, v times cb2[3].z.
   const twattila::rt_scene::MaskTransform scaled_ = [] {
     twattila::rt_scene::MaskTransform transform;
@@ -417,8 +491,8 @@ class Game {
     return transform;
   }();
 
-  // The scene of `unreal`'s add-on from its start: nothing known on either side.
-  void Install(const core::Unreal& unreal) {
+  // The scene of `unreal`'s add-on from its start: nothing known on either side. `engine`: its other draws are things by their matrix, too.
+  void Install(const core::Unreal& unreal, const places::Engine* engine = nullptr) {
     unreal_ = unreal;
     auto& runtime = core::internal::runtime;
     if (installed_) {
@@ -439,14 +513,19 @@ class Game {
         .scene_draw = [](ID3D11DeviceContext*, core::SceneShader*) { return false; },
         .leaf_cutoff = 0.3333f,
         .mask_uv_scales = true,
+        .object_engine = engine,
+        .boxes_shader = (engine != nullptr ? std::span<const uint8_t>(__rt_object_boxes) : std::span<const uint8_t>{}),
         .keep_placed = true,
         .unreal = &unreal_,
+        .clip_relative = true,
     };
     // InstallScene's answers for a host with scene_draw and unreal (rt_core.hpp:7404-7415).
     core::internal::clip_captures = true;
     core::internal::world_captures = true;
+    places::SetEngine(engine);
     card_.Clear();
     scene_.clear();
+    listed_.clear();
     Present();
   }
   void Vertices(std::span<const BYTE> code) {
@@ -466,14 +545,30 @@ class Game {
     std::vector<Float4> texels;
     uint32_t scene_flags = 0;
     std::vector<place_card::Desc> scene;
+    std::vector<place_card::Rows> stands;  // as `scene`: where each stands, its transform times its mesh's build rows
   };
-  Sent Trace(const place_card::View& view, const Vector& position) {
+  static core::Camera CameraOf(const place_card::View& view, const Vector& position) {
     core::Camera camera = {.view_projection = view.rows,
                            .inverse_view_projection = {0.01f, 0.f, 0.f, static_cast<float>(-0.01 * PRE_VIEW[0]), 0.f, 0.01f, 0.f, static_cast<float>(-0.01 * PRE_VIEW[1]), 0.f, 0.f,
                                                        0.01f, static_cast<float>(-0.01 * PRE_VIEW[2]), 0.f, 0.f, 0.f, 1.f},
                            .position = {static_cast<float>(position[0]), static_cast<float>(position[1]), static_cast<float>(position[2])}};
+    camera.relative_inverse = camera.inverse_view_projection;  // the clip space is centimetres, w 1: nothing to divide by
+    return camera;
+  }
+  // As dlaa_bridge's Prepare leaves it when a set of textures could not be made (release_prepared): none there, no size, `ray_tracing` as it was.
+  [[nodiscard]] bool TracesWithoutTextures(const place_card::View& view, const Vector& position) {
+    auto& bridge = twattila::dlaa_bridge::bridge;
+    auto textures = std::exchange(bridge.rt_vertices, {});
+    const auto width = std::exchange(bridge.width, 0);
+    const bool traced = core::Trace(context_.Get(), nullptr, CameraOf(view, position));
+    bridge.rt_vertices = std::move(textures);
+    bridge.width = width;
+    Present();
+    return traced;
+  }
+  Sent Trace(const place_card::View& view, const Vector& position) {
     auto& runtime = core::internal::runtime;
-    core::Trace(context_.Get(), nullptr, camera);
+    core::Trace(context_.Get(), nullptr, CameraOf(view, position));
     {
       const std::unique_lock lock(runtime.mutex);
       REQUIRE(runtime.traced_frame == runtime.frame);
@@ -511,6 +606,12 @@ class Game {
       if (known == scene_.end()) continue;
       auto& draw = draws.try_emplace(placement.key, place_card::Draw{.mesh = &known->second, .bits = place_card::DRAWN}).first->second;
       if ((placement.flags & twattila::dlaa_bridge::RT_PLACE_WHOLE) != 0) draw.bits |= place_card::WHOLE;
+      if ((placement.flags & twattila::dlaa_bridge::RT_PLACE_LISTED) != 0) {
+        // As rt_d3d12.hpp has it: no other instance of this mesh, now and later.
+        draw.bits |= place_card::MOVING_NOW | place_card::MOVED;
+        draw.job_flags |= 64u;
+        listed_.insert(known->second.record);
+      }
       for (UINT instance = 0; instance < placement.instances; ++instance) {
         std::memcpy(draw.places.emplace_back().data(), &sent.texels[placement.first_vertex + (size_t{instance} * 4)], 48);
       }
@@ -520,8 +621,22 @@ class Game {
     // rt_d3d12.hpp:14513-14520.
     const uint32_t recent_frames = ((sent.scene_flags & twattila::dlaa_bridge::RT_SCENE_CAMERA_CUT) != 0) ? 0u : (shared.rt_kept_frames != 0 ? shared.rt_kept_frames : 300u);
     const uint32_t flags = ((sent.scene_flags & twattila::dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? place_card::OWN_MOTION : 0u;
-    card_.Frame(place_.Get(), ++helper_frame_, list, &view, recent_frames, flags);
+    std::map<uint32_t, uint32_t> bits;
+    for (const uint32_t record : listed_) bits[record] = place_card::MOVING_NOW;
+    card_.Frame(place_.Get(), ++helper_frame_, list, &view, recent_frames, flags, bits);
     sent.scene = card_.Scene();
+    for (const place_card::Desc& desc : sent.scene) {
+      const auto mesh = std::ranges::find_if(scene_, [&](const auto& entry) { return entry.second.record == desc.Record(); });
+      REQUIRE(mesh != scene_.end());
+      auto& stands = sent.stands.emplace_back();
+      for (size_t row = 0; row < 3; ++row) {
+        for (size_t column = 0; column < 4; ++column) {
+          float value = (column == 3 ? desc.rows[(row * 4) + 3] : 0.f);
+          for (size_t axis = 0; axis < 3; ++axis) value += desc.rows[(row * 4) + axis] * mesh->second.build[(axis * 4) + column];
+          stands[(row * 4) + column] = value;
+        }
+      }
+    }
     Present();
     return sent;
   }
@@ -595,8 +710,11 @@ class Game {
     bridge.height = HEIGHT;
     bridge.ray_tracing = true;
     D3D11_TEXTURE2D_DESC desc = {.Width = twattila::dlaa_bridge::RT_TRANSFER_WIDTH, .Height = TEXTURE_HEIGHT, .MipLevels = 1, .ArraySize = 1,
-                                 .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+                                 .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
+                                 .BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE};
     REQUIRE(SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, &vertices_)));
+    bridge.rt_vertices.texture = vertices_;  // the things' rows are written into it (WriteRows), their boxes read it
+    REQUIRE(SUCCEEDED(device_->CreateShaderResourceView(vertices_.Get(), nullptr, bridge.rt_vertices.srv.ReleaseAndGetAddressOf())));
     REQUIRE(SUCCEEDED(device_->CreateUnorderedAccessView(vertices_.Get(), nullptr, bridge.rt_vertices.uav.ReleaseAndGetAddressOf())));
     desc.Usage = D3D11_USAGE_STAGING;
     desc.BindFlags = 0;
@@ -638,6 +756,11 @@ class Game {
   ComPtr<ID3D12PipelineState> place_ = card_.Pipeline(PLACE);
   ComPtr<ID3D12PipelineState> boxes_ = card_.Pipeline(KEPT_BOXES);
   std::map<uint64_t, place_card::Mesh> scene_;
+  std::set<uint32_t> listed_;  // records of RT_PLACE_LISTED meshes
+  ComPtr<ID3DBlob> thing_code_;
+  ComPtr<ID3D11VertexShader> thing_shader_;
+  ComPtr<ID3D11InputLayout> thing_input_;
+  ComPtr<ID3D11Buffer> thing_view_;
   uint32_t helper_frame_ = 1000;
 };
 
@@ -709,6 +832,8 @@ int main(int argc, char** argv) {
     field[index].transform[0][3] = 0.f;
     field[index].origin = {-900.f + (100.f * static_cast<float>(index)), 3000.f, 0.f, 0.5f};
   }
+  std::vector<Vector> field_places;  // under `plain`: y up
+  for (const Instance& instance : field) field_places.push_back({instance.origin[0] * 0.01, instance.origin[2] * 0.01, instance.origin[1] * 0.01});
 #ifndef UNREAL_FAULTS
   // A1.
   {
@@ -853,12 +978,6 @@ int main(int argc, char** argv) {
   Fault("A2", by_swap > 1.0 / 4096.0, std::format("two scales swapped: {:.4f}", by_swap));
 
   // A3: the instances of [start, start + count) once each.
-  const auto expected_places = [&](std::span<const Instance> instances) {
-    std::vector<Vector> places;
-    for (const Instance& instance : instances) places.push_back({instance.origin[0] * 0.01, instance.origin[2] * 0.01, instance.origin[1] * 0.01});  // `plain`: y up
-    return places;
-  };
-  const auto field_places = expected_places(field);
   const auto each_once = [&](const std::vector<place_card::Desc>& scene, size_t first, size_t count) {
     bool once = scene.size() == count;
     for (size_t index = first; index < first + count; ++index) once = once && CopiesAt(scene, field_places[index]) == 1;
@@ -979,7 +1098,62 @@ int main(int argc, char** argv) {
     game.Trace(Endless(there, turn), there);
     return game.Trace(Endless(there, turn), there).scene.size();
   };
+  // B11: rocks 0 to 6 as one group and rock 9 as a group of one, two things of a third mesh between them. What was wrong first (empty: nothing).
+  const auto beside = [&]() -> std::string {
+    game.object = plain;
+    game.SetInstances(field);
+    game.Install(unreal, &places::UNREAL_4_21);
+    game.Tell(rock);
+    const std::array<Game::Thing, 2> things = {game.MakeThing(2, place_card::Place(-6.0, 2.0, 20.0)), game.MakeThing(2, place_card::Place(6.0, 0.5, 25.0, 0.6, 1.3))};
+    const auto wrong = [&](const Game::Sent& sent, const char* when, bool rocks, std::array<size_t, 2> expected) {
+      std::string note;
+      for (const size_t index : {0, 1, 2, 3, 4, 5, 6, 9}) {
+        if (const size_t copies = CopiesAt(sent.scene, field_places[index]); copies != (rocks ? 1u : 0u)) note += std::format(" rock {} x{}", index, copies);
+      }
+      for (size_t index = 0; index < things.size(); ++index) {
+        const auto copies = static_cast<size_t>(std::ranges::count_if(sent.stands, [&](const place_card::Rows& stands) {
+          for (size_t value = 0; value < stands.size(); ++value) {
+            if (!(std::abs(stands[value] - things[index].rows[value]) < 0.002f)) return false;
+          }
+          return true;
+        }));
+        if (copies != expected[index]) note += std::format(" thing {} x{}", index, copies);
+      }
+      if (const size_t all = (rocks ? 8 : 0) + expected[0] + expected[1]; sent.scene.size() != all) note += std::format(" {} instances for {}", sent.scene.size(), all);
+      return note.empty() ? note : when + (":" + note);
+    };
+    const auto rocks = [&] {
+      game.Draw(rock, 0, 0, 7, {}, rock.layout);
+      game.Draw(rock, 1, 9, 1, {}, rock.layout);
+    };
+    for (int frame = 0; frame < 6; ++frame) {
+      rocks();
+      for (const auto& thing : things) game.Draw(thing);
+      const auto sent = game.Trace(ahead, eye);
+      if (frame == 0 && sent.captures.size() != 3) return std::format("{} captures for 3 meshes", sent.captures.size());
+      if (frame != 0 && !sent.captures.empty()) return std::format("frame {}: captured again", frame);
+      if (std::string note = wrong(sent, "all drawn", true, {1, 1}); !note.empty()) return note;
+    }
+    for (int frame = 0; frame < 3; ++frame) {
+      if (std::string note = wrong(game.Trace(Endless(eye, 60.0), eye), "turned away", true, {1, 1}); !note.empty()) return note;
+    }
+    rocks();
+    game.Draw(things[0]);
+    if (std::string note = wrong(game.Trace(ahead, eye), "one thing not drawn in view", true, {1, 0}); !note.empty()) return note;
+    const Vector there = {eye[0] + 3.1, eye[1], eye[2]};
+    game.Trace(Endless(there, 60.0), there);
+    if (std::string note = wrong(game.Trace(Endless(there, 60.0), there), "after a cut", false, {0, 0}); !note.empty()) return note;
+    game.Install(unreal, &places::UNREAL_4_21);
+    game.Tell(rock);
+    rocks();
+    for (const auto& thing : things) game.Draw(thing);
+    return (game.TracesWithoutTextures(ahead, eye) ? "traced without the bridge's textures" : "");
+  };
 #ifndef UNREAL_FAULTS
+  {
+    const std::string note = beside();
+    Bar("B11", note.empty(), note.empty() ? "a group of 7, a group of 1 and two things in one request: each once, kept out of view, gone in view and at a cut; without the bridge's textures no trace" : note);
+  }
   const std::array<size_t, 3> wrong_steps = {levels(unreal, WALKING), levels(unreal, STANDING), levels(unreal, TURNING)};
   Bar("A4", wrong_steps == std::array<size_t, 3>{}, std::format("steps without exactly one level: walking {}, standing {}, turning {} of 201", wrong_steps[0], wrong_steps[1], wrong_steps[2]));
   core::Unreal both = unreal;
@@ -1005,6 +1179,9 @@ int main(int argc, char** argv) {
   kept(60.0, 0.0);
   Fault("S1", game.state_lost != lost_before, std::format("b12 and b13 without their ranges: {} captures left another state", game.state_lost - lost_before));
   game.state_lost = lost_before;
+  test_fault = 6;
+  const std::string taken = beside();
+  Fault("B11", !taken.empty(), "a group of one taken by its object's matrix: " + taken);
   test_fault = 2;
 #endif
   // A5.
