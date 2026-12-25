@@ -2796,7 +2796,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence,
                                           (version >= 36) ? shared->dlss_exposure_texture : 0u,
                                           (version >= 69) ? std::to_array(shared->fsr_masks) : std::array<uint64_t, twattila::dlaa_bridge::FSR_MASKS>{},
-                                          upscaler_exchanged);
+                                          std::exchange(upscaler_exchanged, false));
       }
       if (super_resolution_ran) {
         release_super_resolution("DLSS let go: FSR / XeSS took over", true);

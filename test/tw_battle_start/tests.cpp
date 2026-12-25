@@ -641,6 +641,7 @@ int RunCase(std::string_view name) {
     menus.width = 3840;
     menus.height = 2160;
     for (const uint32_t upscaler : {UPSCALER_FSR, UPSCALER_XESS}) {
+      const unsigned before = Lines(NEW_HISTORY);
       menus.upscaler = upscaler;
       menus.input = {2528, 1422};
       menus.EvaluateSoon(false, "the upscaler's first picture");
@@ -649,7 +650,7 @@ int RunCase(std::string_view name) {
         for (unsigned frame = 0; frame < 40; ++frame) all = menus.Evaluate(false) && bridge.shared->reset == 0 && all;
         return all;
       };
-      Check(play() && Lines(NEW_HISTORY) != 0, "the battle");
+      Check(play() && Lines(NEW_HISTORY) != before, "the battle");
       for (const std::array<UINT, 2>& size : {std::array<UINT, 2>{2608, 1467}, std::array<UINT, 2>{2227, 1253}, std::array<UINT, 2>{1920, 1080}, std::array<UINT, 2>{3840, 2160}}) {
         const unsigned histories = Lines(NEW_HISTORY);
         const unsigned sets = bridge.sets;
@@ -661,6 +662,12 @@ int RunCase(std::string_view name) {
         Check(own == 0 || upscaler == UPSCALER_XESS, "FSR goes on as it is");
         Check(Lines(NEW_HISTORY) == histories + own, "the history stays over an exchange");
       }
+      // Another device of the game's: a set without an empty one before it, so not an exchange's.
+      const unsigned exchanged = Lines(NEW_HISTORY);
+      menus.game = {};
+      MakeGame(&menus.game);
+      menus.EvaluateSoon(false, "another device");
+      Check(play() && Lines(NEW_HISTORY) == exchanged + 1, "a new history on another device's set");
       const unsigned histories = Lines(NEW_HISTORY);
       menus.upscaler = UPSCALER_DLSS;
       menus.EvaluateSoon(false, "DLSS in between");
@@ -670,18 +677,23 @@ int RunCase(std::string_view name) {
     }
     return end();
   }
-  if (name == "exchange_pictures") {
+  if (name == "exchange_pictures" || name == "exchange_pictures_fsr" || name == "exchange_pictures_xess") {
     // R-2535, T2 (INSF's bar, before any run): the same picture drawn into inputs of the render size and into the top left corner of the
     // display's: DLSS (preset K) and Ray Reconstruction (preset F), 2227 x 1253 to 3840 x 2160: at least 99.9 % of the pixels within 2 / 255
     // in every channel, no 16 x 16 block with more than 5 % outside; the same arm played twice inside the same bar. CONTROL: the picture one
-    // pixel to the left in its texture is outside it.
+    // pixel to the left in its texture is outside it. FSR and XeSS as DLSS (bars of 12-25 05:0x, before any run), a row each: FSR's exposure
+    // follows the real time between its frames, so its same arm twice may miss the bar, which then says nothing about the sizes.
     constexpr UINT DRAWN_WIDTH = 2227;
     constexpr UINT DRAWN_HEIGHT = 1253;
     constexpr unsigned PHASES = 16;
     constexpr unsigned FRAMES = 32;
     menus.width = 3840;
     menus.height = 2160;
-    menus.guides = true;
+    if (name != "exchange_pictures") {
+      menus.upscaler = (name == "exchange_pictures_fsr" ? UPSCALER_FSR : UPSCALER_XESS);
+    }
+    const bool nvidia = menus.upscaler == UPSCALER_DLSS;
+    menus.guides = nvidia;
     menus.reconstruction = &reconstruction_f;
     const size_t texels = size_t{DRAWN_WIDTH} * DRAWN_HEIGHT;
     const auto halton = [](unsigned index, unsigned base) {
@@ -737,11 +749,14 @@ int RunCase(std::string_view name) {
           const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = DRAWN_WIDTH, .bottom = DRAWN_HEIGHT - 1, .back = 1};
           context->UpdateSubresource(bridge.color.texture.Get(), 0, &box, colours[phase].data() + shift, DRAWN_WIDTH * 8, 0);
           context->UpdateSubresource(bridge.depth.texture.Get(), 0, &box, depth.data() + shift, DRAWN_WIDTH * 4, 0);
-          context->UpdateSubresource(bridge.diffuse_albedo.texture.Get(), 0, &box, albedo.data() + shift, DRAWN_WIDTH * 4, 0);
-          context->UpdateSubresource(bridge.specular_albedo.texture.Get(), 0, &box, specular.data() + shift, DRAWN_WIDTH * 4, 0);
-          context->UpdateSubresource(bridge.normals.texture.Get(), 0, &box, normals.data() + shift, DRAWN_WIDTH * 8, 0);
-          context->UpdateSubresource(bridge.roughness.texture.Get(), 0, &box, roughness.data() + shift, DRAWN_WIDTH, 0);
-          return bridge_api::Evaluate(context, DRAWN_WIDTH, DRAWN_HEIGHT, jitters[phase][0], jitters[phase][1], frame == 0, PRESET_K, reconstruct ? &reconstruction_f : nullptr);
+          if (nvidia) {
+            context->UpdateSubresource(bridge.diffuse_albedo.texture.Get(), 0, &box, albedo.data() + shift, DRAWN_WIDTH * 4, 0);
+            context->UpdateSubresource(bridge.specular_albedo.texture.Get(), 0, &box, specular.data() + shift, DRAWN_WIDTH * 4, 0);
+            context->UpdateSubresource(bridge.normals.texture.Get(), 0, &box, normals.data() + shift, DRAWN_WIDTH * 8, 0);
+            context->UpdateSubresource(bridge.roughness.texture.Get(), 0, &box, roughness.data() + shift, DRAWN_WIDTH, 0);
+          }
+          return bridge_api::Evaluate(context, DRAWN_WIDTH, DRAWN_HEIGHT, jitters[phase][0], jitters[phase][1], frame == 0, PRESET_K, reconstruct ? &reconstruction_f : nullptr,
+                                      nvidia ? nullptr : &PROJECTION);
         }) && all;
       }
       Check(all && bridge.input_width == input[0] && (!reconstruct || bridge.reconstructing), "every frame evaluated");
@@ -783,8 +798,9 @@ int RunCase(std::string_view name) {
     constexpr std::array<UINT, 2> WHOLE = {3840, 2160};
     constexpr std::array<UINT, 2> DRAWN = {DRAWN_WIDTH, DRAWN_HEIGHT};
     menus.input = WHOLE;
-    menus.EvaluateSoon(true, "Ray Reconstruction's first picture");
+    menus.EvaluateSoon(nvidia, "the first picture");
     for (const bool reconstruct : {false, true}) {
+      if (reconstruct && !nvidia) break;
       const auto in_corner = play(WHOLE, reconstruct, 0);
       const auto corner_again = play(WHOLE, reconstruct, 0);
       const auto sized = play(DRAWN, reconstruct, 0);
@@ -795,7 +811,7 @@ int RunCase(std::string_view name) {
       mean /= static_cast<double>(in_corner.size());
       const std::array found = {outside(in_corner, sized), outside(in_corner, corner_again), outside(sized, sized_again), outside(in_corner, shifted)};
       std::printf("RESULT exchange_pictures %s: outside 2 / 255 (all, worst block): %.5f %% %.1f %%; the display's twice %.5f %% %.1f %%, the render size's twice %.5f %% %.1f %%; one pixel off %.3f %% %.1f %%; mean %.3f\n",
-                  reconstruct ? "Ray Reconstruction F" : "DLSS K", found[0][0] * 100.0, found[0][1] * 100.0, found[1][0] * 100.0, found[1][1] * 100.0, found[2][0] * 100.0, found[2][1] * 100.0,
+                  reconstruct ? "Ray Reconstruction F" : (nvidia ? "DLSS K" : bridge.status.c_str()), found[0][0] * 100.0, found[0][1] * 100.0, found[1][0] * 100.0, found[1][1] * 100.0, found[2][0] * 100.0, found[2][1] * 100.0,
                   found[3][0] * 100.0, found[3][1] * 100.0, mean);
       Check(mean > 0.1 && mean < 1.0, "a picture");
       Check(inside_bar(found[1]) && inside_bar(found[2]), "the same arm twice");
