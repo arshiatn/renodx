@@ -56,8 +56,10 @@
 #include "./light_bounce.h"
 #include "./light_bounce_geometry.hlsli"
 #include "./light_bounce_history.hlsli"
-#if defined(LIGHT_BOUNCE_NRD)
+#if defined(LIGHT_BOUNCE_NRD) || defined(LIGHT_BOUNCE_OPEN)
 #include "./noise.hlsli"
+#endif
+#if defined(LIGHT_BOUNCE_NRD)
 #include "NRD.hlsli"
 
 static const float3 NRD_LUMINANCE = float3(0.25f, 0.5f, 0.25f);  // NRD.hlsli _NRD_LinearToYCoCg's Y
@@ -184,6 +186,10 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 #if defined(LIGHT_BOUNCE_NRD)
     const float3 noises = WhiteNoise(uint2(v0.xy), (uint)LB.frame);
     hit = 0.f;
+#elif defined(LIGHT_BOUNCE_OPEN)
+    // Ray Reconstruction (LB.frame below 0): white noise of frame -LB.frame, no pattern shared across the screen [NV: DLSS-RR Integration
+    // Guide 3.5]; else the filter's own sequence.
+    const float3 noises = (LB.frame < 0.f) ? WhiteNoise(uint2(v0.xy), (uint)-LB.frame) : BitmaskNoise(uint2(v0.xy), (uint)LB.frame);
 #else
     const float3 noises = BitmaskNoise(uint2(v0.xy), (uint)LB.frame);
 #endif
