@@ -3329,7 +3329,7 @@ class RtScene12 {
       why += std::format("{}{}: {}", why.empty() ? " (" : "; ", NEED_REASONS[reason], need_.why[reason].Text());
     }
     if (!why.empty()) {
-      why += ")";
+      why += std::format("; clusters of soldiers {}, grass {}, the rest {})", need_.missing[0].clusters, need_.missing[1].clusters, need_.missing[2].clusters);
     }
     std::string memory;
     for (const auto& [name, need, held] : NeedParts()) {
@@ -18739,6 +18739,25 @@ class RtScene12 {
     // what is resident stays].
     uint64_t owed_known_clusters = 0;
     uint64_t owed_known_blocks = 0;
+    // Who comes first where the room is short, of what nothing stands in for: the ground, walls and cloth (with the captures: ships' sails and
+    // ropes), then the soldiers one by one, then the grass. [NV: where a list is full, what is seen largest keeps its place and the smallest
+    // goes, NVIDIA-RTX/godot 49a825d render_raytracing.cpp:5270-5298, :5322-5333] [OURS OP-381: by kind; her solid angle needs each
+    // soldier's place, which only the card knows here.]
+    enum class Turn : uint8_t { REST,
+                                SOLDIERS,
+                                GRASS };
+    const auto turn_of = [](uint32_t flags) {
+      constexpr uint32_t DRAWN_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
+      if ((flags & DRAWN_GRASS) == DRAWN_GRASS) return Turn::GRASS;
+      return ((flags & dlaa_bridge::RT_UNIT) != 0) ? Turn::SOLDIERS : Turn::REST;
+    };
+    // Of the later draws, the first turn's: from triangles (the captures' among them) and from templates whose sizes are known. The others
+    // leave them their room, so the draws keep their order.
+    std::array<uint64_t, 2> owed_rest_clusters = {request_count.captured, 0};
+    uint64_t owed_rest_blocks = 0;
+    // The later soldiers': the run from triangles has the grass in front, and with the templates refused the soldiers come behind it.
+    std::array<uint64_t, 2> owed_soldier_clusters = {};
+    uint64_t built_last = 0;  // the clusters from triangles that come behind the soldiers: grass, and plants with a still copy
     for (uint32_t index = 0; index < compact_count; ++index) {
       const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
       if (draw_sets[index] == nullptr) continue;
@@ -18751,13 +18770,22 @@ class RtScene12 {
         SwayingMesh& mesh = swaying_meshes[draw.set];
         mesh.clusters += clusters;
         mesh.blocks += blocks;
+        built_last += (templated ? 0 : clusters);
       } else {
+        const Turn turn = turn_of(draw.flags);
         owed_clusters[templated ? 1 : 0] += clusters;
         owed_blocks += blocks;
         if (templated && set.places.settled) {
           owed_known_clusters += clusters;
           owed_known_blocks += blocks;
         }
+        if (turn == Turn::REST && (!templated || set.places.settled)) {
+          owed_rest_clusters[templated ? 1 : 0] += clusters;
+          owed_rest_blocks += blocks;
+        } else if (turn == Turn::SOLDIERS) {
+          owed_soldier_clusters[templated ? 1 : 0] += clusters;
+        }
+        built_last += ((turn == Turn::GRASS && !templated) ? clusters : 0);
       }
     }
     // clas_'s bytes, once a request: the clusters built from triangles lie in front, as many as are let in, then the templates' instances.
@@ -18782,8 +18810,8 @@ class RtScene12 {
         return (answered ? Align(info.resultDataMaxSizeInBytes, CLUSTER_BLOCK_BYTES) : UINT64_MAX);
       };
       // What the room lets in of the templates' draws whose sizes are known, in the draws' order below, behind `taken` clusters: a soldier
-      // who can't come in holds no bytes. The grass apart: where the room is short the captures come before it.
-      const auto let_in = [&](bool grass, uint64_t taken) {
+      // who can't come in holds no bytes.
+      const auto let_in = [&](Turn turn, uint64_t taken) {
         ClusterSum in;
         const uint64_t room = std::min(cluster_room_, planted_room);
         const uint64_t left = room - std::min(room, taken);
@@ -18793,16 +18821,18 @@ class RtScene12 {
           const ClusterSet& set = *draw_sets[index];
           const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
           const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-          if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass || !from_templates(set, asked) || !set.places.settled || has_still_copy(draw, set)) continue;
+          if (turn_of(draw.flags) != turn || !from_templates(set, asked) || !set.places.settled || has_still_copy(draw, set)) continue;
           const uint64_t instances = std::min<uint64_t>(draw.instances, (left - in.clusters) / set.clusters);
           in.clusters += instances * set.clusters;
           in.blocks += instances * set.places.blocks;
         }
         return in;
       };
-      const ClusterSum soldiers = let_in(false, 0);
-      // No more than they leave of the room, and than the scratch holds: the rest is left out whatever clas_ has.
-      auto built_asked = static_cast<uint32_t>(std::min<uint64_t>(built_wanted, cluster_room_ - soldiers.clusters));
+      const ClusterSum rest = let_in(Turn::REST, 0);
+      const auto built_first = static_cast<uint32_t>(std::min<uint64_t>(built_wanted - built_last, cluster_room_ - rest.clusters));
+      const ClusterSum soldiers = let_in(Turn::SOLDIERS, rest.clusters + built_first);
+      // No more than the scratch holds: what is past that or the room is left out whatever clas_ has.
+      auto built_asked = static_cast<uint32_t>(std::min<uint64_t>(built_wanted, cluster_room_ - rest.clusters - soldiers.clusters));
       if (built_asked != 0) {
         built_need = built_batch(built_asked);
         if (built_need == UINT64_MAX) {
@@ -18836,8 +18866,9 @@ class RtScene12 {
       clas_budget_.grown = 0;
       clas_budget_.all_steps = (room_opening && TestClasGrowth() != ClasGrowthTest::ONE) || TestClasGrowth() == ClasGrowthTest::ALL;
       // (Draws a full vertex or triangle pool leaves out further down are still in it.)
-      const ClusterSum grass = let_in(true, soldiers.clusters + built_asked);
-      const ClusterMemory memory = MemoryFor(request_count, {.clusters = soldiers.clusters + grass.clusters, .blocks = soldiers.blocks + grass.blocks}, built_asked,
+      const ClusterSum grass = let_in(Turn::GRASS, rest.clusters + soldiers.clusters + built_asked);
+      const ClusterMemory memory = MemoryFor(request_count,
+                                             {.clusters = rest.clusters + soldiers.clusters + grass.clusters, .blocks = rest.blocks + soldiers.blocks + grass.blocks}, built_asked,
                                              built_need, clusters_most, ((cluster_ahead_retry_.failures != 0) ? cluster_room_ : clusters_most),
                                              cluster_most_blocks_);
       // What nothing stands in for: its known bytes whole, for a set without sizes a step a request, both inside the request.
@@ -18940,11 +18971,18 @@ class RtScene12 {
       }
       // Both runs take their bytes from one memory and their clusters from one room, first come, first served, and what passes the end is left out [NV: vk_tessellated_clusters
       // 6cebbf7 cluster_classify_transient_lowtess.comp.glsl:283-335, :714-726; host renderer_raytrace_clusters_tess.cpp:372-377, :692-730].
-      // [OURS OP-381: the order; hers is the threads' chance] Soldiers from templates with known sizes, draws from triangles, captures, grass
+      // The order (Turn, OP-381): the ground, walls and cloth from templates with known sizes, draws from triangles, captures, soldiers, grass
       // without a still copy, sets without sizes (a load under way: vk_lod_clusters scene_streaming.cpp:2640-2653), plants with a still
       // copy: last who has something to stand in [NV: RTX Remix a437ee8 rtx_blas_build_budget.h:37-41].
-      const uint64_t placed_need = soldiers.blocks * CLUSTER_BLOCK_BYTES;
-      const uint64_t built_share = std::min(built_need, clas_budget_.mapped - std::min(placed_need, clas_budget_.mapped));
+      const uint64_t rest_need = rest.blocks * CLUSTER_BLOCK_BYTES;
+      const uint64_t after_rest = clas_budget_.mapped - std::min(rest_need, clas_budget_.mapped);
+      const uint64_t after_soldiers = after_rest - std::min(soldiers.blocks * CLUSTER_BLOCK_BYTES, after_rest);
+      // Grass and plants from triangles get what the soldiers leave.
+      uint64_t first_need = built_need;
+      if (built_first < built_asked) {
+        first_need = ((built_first != 0) ? built_batch(built_first) : 0);
+      }
+      const uint64_t built_share = std::min(built_need, std::max(after_soldiers, std::min(first_need, after_rest)));
       built_fit = clas_budget_.BuiltThatFit(clas_budget_.mapped - built_share, 0, built_asked, built_batch);
       if (built_fit == built_asked) {
         built_bytes = built_need;
@@ -19012,13 +19050,21 @@ class RtScene12 {
           need_.unposed_clusters += need.clusters;
         }
         const bool still_copy = has_still_copy(draw, set);
+        const Turn turn = turn_of(draw.flags);
         uint64_t* const run_owed = std::addressof(owed_clusters[templated_run ? 1 : 0]);
+        uint64_t* const run_owed_rest = std::addressof(owed_rest_clusters[templated_run ? 1 : 0]);
         if (!still_copy) {
           *run_owed -= need.clusters;
           owed_blocks -= blocks;
           if (templated_run && set.places.settled) {
             owed_known_clusters -= need.clusters;
             owed_known_blocks -= blocks;
+          }
+          if (turn == Turn::REST && (!templated_run || set.places.settled)) {
+            *run_owed_rest -= need.clusters;
+            owed_rest_blocks -= blocks;
+          } else if (turn == Turn::SOLDIERS) {
+            owed_soldier_clusters[templated_run ? 1 : 0] -= need.clusters;
           }
         }
         SwayingMesh* const mesh = (still_copy ? std::addressof(swaying_meshes[draw.set]) : nullptr);
@@ -19027,7 +19073,9 @@ class RtScene12 {
           promised_clusters -= need.clusters;
           promised_blocks -= blocks;
         }
-        const uint64_t owed = (still_copy ? promised_clusters + *run_owed : 0) + (mesh_first ? mesh->clusters - need.clusters : 0);
+        const uint64_t first_clusters =
+            ((turn == Turn::REST) ? 0 : *run_owed_rest) + ((turn == Turn::GRASS) ? owed_soldier_clusters[templated_run ? 1 : 0] : 0);
+        const uint64_t owed = (still_copy ? promised_clusters + *run_owed : first_clusters) + (mesh_first ? mesh->clusters - need.clusters : 0);
         const uint64_t run_clusters = templated_run ? compact_clusters : compact_clusters - templated_clusters;
         const uint64_t run_needs = run_clusters + need.clusters + owed;
         const uint64_t run_room = std::min(templated_run ? cluster_room_ - built_fit : built_fit, planted_room);
@@ -19055,10 +19103,11 @@ class RtScene12 {
         } else if (mesh != nullptr) {
           cluster_room = mesh->in && run_clusters + need.clusters <= run_room && clas_budget_.Fits(bytes_used, blocks * CLUSTER_BLOCK_BYTES, 0);
         } else if (templated_run) {
-          // Soldier by soldier, a set without sizes beside what the known ones still to come need. What the meshes let in were promised stays free:
-          // each went in only beside every soldier to come.
-          const uint64_t kept_clusters = (set.places.settled ? 0 : owed_known_clusters);
-          const uint64_t kept_blocks = (set.places.settled ? 0 : owed_known_blocks);
+          // Soldier by soldier, beside the ground, walls and cloth still to come (Turn); a set without sizes beside what all known ones still to
+          // come need. What the meshes let in were promised stays free: each went in only beside every soldier to come.
+          const uint64_t kept_clusters = (set.places.settled ? first_clusters : owed_known_clusters);
+          const uint64_t first_blocks = ((turn == Turn::REST) ? 0 : owed_rest_blocks);
+          const uint64_t kept_blocks = (set.places.settled ? first_blocks : owed_known_blocks);
           instances = clas_budget_.InstancesThatFit(bytes_used, uint64_t{set.places.blocks} * CLUSTER_BLOCK_BYTES, draw.instances, kept_blocks * CLUSTER_BLOCK_BYTES);
           instances = static_cast<uint32_t>(std::min<uint64_t>(instances, (run_room - std::min(run_clusters + kept_clusters, run_room)) / set.clusters));
           cluster_room = instances != 0;
@@ -19066,7 +19115,7 @@ class RtScene12 {
         }
         const NeedSum let_in = need_of(1, instances);
         const uint64_t triangles = let_in.triangles;
-        const NeedReason no_room = ((run_clusters + need.clusters > run_room) ? cluster_room_ < clusters_most : clas_budget_.mapped < clas_budget_.limit)
+        const NeedReason no_room = ((run_needs > run_room) ? cluster_room_ < clusters_most : clas_budget_.mapped < clas_budget_.limit)
                                        ? NEED_CLUSTER_ROOM
                                        : NEED_CLUSTER_ROOM_MOST;
         if (block_end > TRANSFER_VERTICES || !cluster_room || dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES || (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_)
