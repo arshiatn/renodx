@@ -559,7 +559,7 @@ size; then:
   alternating; the older one cleared when a frame has no mask). Particle mask is now Off / On / Test: whole screen
   (mask 1 everywhere: if the image gets rough, the preset follows the mask at all).
 - v83: ATN: the mask changed nothing, not even Test: whole screen: presets L / M ignore NVIDIA's bias current color
-  mask. The mask is removed again (0x7A1E0D01 and ngx_backend.hpp as in v80). Preset M is the default (L's label and
+  mask. The mask is removed again (0x7A1E0D01 and ngx_backend.hpp as in v80). Preset M is the default (L again since 2026-12-22; L's label and
   the overlay text say small fast particles can smear). Next idea, not done: particles after DLSS (skip Bandai's
   separate translucency composite ps 0x00438BF1 before the TAA, blend that buffer into DLSS's output, shifted by the
   jitter); debug19's DLAA trace also drew particles straight into the scene color (another path to check first).

@@ -138,8 +138,9 @@ shaders without a camera (the camera pass's quad) and see-through draws (blended
 sprites, smoke, the sky dome, map lines and text), whose shadows the game's shadow maps keep (Rays Replace
 Shadow Maps on: the forests' only).
 
-Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): path tracing's ReSTIR GI now uses
-RTXDI's Basic bias correction (no row here). About 0.2 ms heavier.
+Balanced ReSTIR Light is Ray Traced (built only, not run in game; no row here): path tracing's ReSTIR GI uses RTXDI's ray
+traced bias correction, as RTX Remix at its High and Ultra quality: bounce light right beside objects is no longer a little
+dark. A little heavier than Basic.
 
 ## Postprocess, effects, video and UI
 
