@@ -48,6 +48,20 @@ float2 BattleFogOf(float4 a, float4 b, float4 c, float way, float across, float 
   return float2(FogOfStrength(saturate(clear * clear * (3.f - 2.f * clear) * amount), c.z), amount);
 }
 
+// The stretch of a camera ray that can hold any of the game's fog (x from, y to, in the game's units, as BattleFogOf's; `level`
+// and `climb`: how far level and up a unit of the ray goes); x >= y: none. Outside it the curve moves by at most e^-12 [NV: dx12_forest_ray_tracing
+// fog_march_segment.h:62-117, Apache-2.0; hers from her fog's ceiling, here the distance fog's start and the height fog's top].
+float2 BattleFogStretch(float4 a, float4 b, float4 c, float way, float level, float eye_height, float climb) {
+  float2 stretch = float2(way, 0.f);
+  if (b.w > 0.f) stretch = float2(max(-b.z / b.y, 0.f), max(1.f / max(level * c.x, 1e-9f), (12.f - b.z) / b.y));
+  const float over = eye_height - a.w;
+  if (b.x > 0.f && (over < 0.f || climb < 0.f)) {
+    stretch.x = min(stretch.x, max(over, 0.f) / max(-climb, 1e-9f));
+    stretch.y = max(stretch.y, (climb > 0.f) ? -over / climb : way);
+  }
+  return clamp(stretch, 0.f, way);
+}
+
 #if !defined(BATTLE_FOG_CURVE_ONLY)  // battlefog00 and 01 (shader models 4.0, 4.1) want the curve alone; cube arrays start at 4.1
 // The light a ray brings from `hit` to `origin` (a point the camera sees) through the game's fog: dimmed, and the fog's own
 // light added, both without the fog's shadows; a ray that meets nothing takes none (the caller's) [NV: dx12_forest_ray_tracing
