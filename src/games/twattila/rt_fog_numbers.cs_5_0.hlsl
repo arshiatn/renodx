@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Attila's Fog in Reflections: before the game's battle fog draw (A6A0F887) its own numbers (its pixel stage's lighting and
-// fog buffers, bound here at b0 and b1) into the sun texture's texels 10 to 12 for the helper's reflections of the next
-// frame (rt_battle_fog.hlsli). battlefog00's own terms, worked out once instead of at every ray. Texel 13: the fog's own
+// Attila's Fog in Reflections and its real torches: before the game's battle fog draw (A6A0F887) its own numbers (its pixel
+// stage's lighting and fog buffers, bound here at b0 and b1) into the sun texture's texels 10 to 12 for the helper's rays of
+// the next frame (rt_battle_fog.hlsli). battlefog00's own terms, worked out once instead of at every ray. Texel 13: the fog's own
 // colour without the sun (Ray Reconstruction's guides through the fog). The one place these numbers are worked out: every
-// other reader of the game's fog takes them from the texels.
+// other reader of the game's fog takes them from the texels, and asks the mark in texel 12's w, never their age.
 #include "./rt_battle_fog.hlsli"
 
 cbuffer lighting_VS_PS : register(b0)

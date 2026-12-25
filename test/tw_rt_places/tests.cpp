@@ -42,6 +42,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -120,6 +121,7 @@ struct Scene {
   ComPtr<ID3D11Buffer> camera;
   ComPtr<ID3D11Texture2D> places;  // read back
   ComPtr<ID3D11Texture2D> sun;
+  ComPtr<ID3D11ShaderResourceView> depth;  // the last Judge's
 };
 
 bridge_api::Texture MakeTexture(ID3D11Device* device, DXGI_FORMAT format, UINT width, UINT height) {
@@ -212,6 +214,7 @@ std::optional<Verdict> Judge(Scene* scene, const DumpedCamera& dumped, const std
   ComPtr<ID3D11ShaderResourceView> depth_view;
   if (FAILED(scene->device->CreateTexture2D(&depth_desc, &depth_data, &depth)) || FAILED(scene->device->CreateShaderResourceView(depth.Get(), &view_desc, &depth_view))) return std::nullopt;
 
+  scene->depth = depth_view;
   core::Update({.sun_shadows = true});
   {
     const std::unique_lock lock(core::internal::runtime.mutex);
@@ -295,9 +298,64 @@ std::optional<Verdict> Judge(Scene* scene, const DumpedCamera& dumped, const std
   return verdict;
 }
 
+// F: the battle fog's mark (the sun texture's texel 12) after a trace whose last fog draw lies `age` frames back: it stays at 1, it is
+// gone from 2 on, also under a predicate of the game's that skips, and it is nobody's without a fog draw ever (Warhammer III's numbers).
+// Texels 10, 11 and 13 stay. After a Judge.
+// The mark ends before the request goes out: `fog_frame_at_request` is what the helper's side found while the asker waited.
+std::atomic<uint64_t> fog_frame_at_request = 0;
+std::string FogMark(Scene* scene) {
+  auto* context = scene->context.Get();
+  auto& runtime = core::internal::runtime;
+  auto& sun = bridge_api::bridge.rt_sun;
+  const D3D11_QUERY_DESC never_drawn = {.Query = D3D11_QUERY_OCCLUSION_PREDICATE};
+  ComPtr<ID3D11Predicate> skips;
+  if (FAILED(scene->device->CreatePredicate(&never_drawn, &skips))) return " no predicate";
+  context->Begin(skips.Get());
+  context->End(skips.Get());
+  constexpr uint64_t NEVER = UINT64_MAX;
+  std::string wrong;
+  for (const auto& [age, predicated, stays] : {std::tuple{uint64_t{1}, false, true}, {uint64_t{2}, false, false}, {uint64_t{2}, true, false}, {NEVER, false, true}}) {
+    std::array<float, 120> registers;
+    std::memcpy(registers.data(), CAMERAS[0].registers.data(), sizeof(registers));
+    {
+      const std::unique_lock lock(aa::runtime.mutex);
+      ++aa::runtime.frame;
+      aa::runtime.uploads.clear();
+      aa::runtime.jitter = {};
+    }
+    aa::JitterCamera(scene->camera.Get(), reinterpret_cast<std::byte*>(registers.data()));
+    const std::array<std::array<float, 4>, 4> planted = {{{1.f, 1.f, 1.f, 2.f}, {1.f, 1.f, 1.f, 2.f}, {1.f, 1.f, 1.f, 2.f}, {1.f, 1.f, 1.f, 2.f}}};
+    const D3D11_BOX box = {.left = 10, .top = 0, .front = 0, .right = 14, .bottom = 1, .back = 1};
+    context->UpdateSubresource(sun.texture.Get(), 0, &box, planted.data(), sizeof(planted), 0);
+    core::Update({.sun_shadows = true});
+    bool traced = false;
+    bool noted = false;
+    {
+      const std::unique_lock lock(runtime.mutex);
+      const uint64_t drawn = (age == NEVER ? NEVER : runtime.frame - age);
+      runtime.fog_numbers_frame = drawn;
+      if (predicated) context->SetPredication(skips.Get(), FALSE);
+      core::internal::Trace(context, scene->depth.Get(), scene->camera.Get());
+      context->SetPredication(nullptr, FALSE);
+      traced = runtime.traced_frame == runtime.frame;
+      noted = runtime.fog_numbers_frame == (stays ? drawn : NEVER) && fog_frame_at_request.load() == runtime.fog_numbers_frame;
+    }
+    context->CopyResource(scene->sun.Get(), sun.texture.Get());
+    D3D11_MAPPED_SUBRESOURCE read = {};
+    if (FAILED(context->Map(scene->sun.Get(), 0, D3D11_MAP_READ, 0, &read))) return " no read";
+    std::array<std::array<float, 4>, 4> got;
+    std::memcpy(got.data(), static_cast<const std::byte*>(read.pData) + (10 * 16), sizeof(got));
+    context->Unmap(scene->sun.Get(), 0);
+    auto wanted = planted;
+    if (!stays) wanted[2] = {};
+    if (!traced || !noted || got != wanted) wrong += std::format(" age {}{}{}", age == NEVER ? "none" : std::to_string(age), predicated ? " under a predicate" : "", traced ? "" : " (not traced)");
+  }
+  return wrong;
+}
+
 struct Mutant {
   int number;
-  const char* gates;     // each letter one gate: 1 2 3 S Z C
+  const char* gates;     // each letter one gate: 1 2 3 S Z C, or F alone
   bool jittered_only;    // its fault shows only with a jitter
   const char* what;
 };
@@ -351,6 +409,7 @@ int main() {
   std::atomic_bool helper_stop = false;
   std::thread helper([&] {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
+      fog_frame_at_request.store(core::internal::runtime.fog_numbers_frame);  // the asker waits
       shared->evaluated = 1;
       shared->done_value = shared->value;
       SetEvent(bridge.done);
@@ -380,6 +439,9 @@ int main() {
       failed += bad.empty() ? 0 : 1;
     }
   }
+  const std::string fog_wrong = FogMark(&scene);
+  std::printf("%s F the fog's mark ends one frame after its last draw, before the request%s%s\n", fog_wrong.empty() ? "PASS" : "FAIL", fog_wrong.empty() ? "" : "; wrong:", fog_wrong.c_str());
+  failed += fog_wrong.empty() ? 0 : 1;
 #define PLACES_MUTANT(number, gates, jittered_only, what) {number, gates, jittered_only, what},
   static constexpr Mutant MUTANTS[] = {PLACES_MUTANTS(PLACES_MUTANT)};
   // Three of the cameras (the last, near the map's origin, hardly shows them): a mutant has to fail all its gates at each.
@@ -388,6 +450,13 @@ int main() {
     uint32_t asked = 0;
     std::string text;
     tw_places_mutant = mutant.number;
+    if (std::string_view(mutant.gates) == "F") {
+      const std::string wrong = FogMark(&scene);
+      tw_places_mutant = 0;
+      std::printf("CONTROL %d %s: %s;%s\n", mutant.number, mutant.what, wrong.empty() ? "WRONG, not seen" : "fails F as it must", wrong.c_str());
+      failed += wrong.empty() ? 1 : 0;
+      continue;
+    }
     for (size_t camera = 0; camera < 3; ++camera) {
       for (const auto& jitter : JITTERS) {
         if (mutant.jittered_only && jitter == JITTERS[0]) continue;

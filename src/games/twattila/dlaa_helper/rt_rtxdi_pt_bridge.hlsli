@@ -474,7 +474,9 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
 #endif
     float chance;
     light_sample.position = LightPoint(surface.origin, torch.place.xyz, light_size, uv, true, chance);
-    light_sample.radiance = RealListedLightArriving(torch, surface.origin, surface.normal, light_sample.position, direction, light_distance);
+    // The fog on its way belongs to the sample: a shift works it out again for its own surface.
+    light_sample.radiance = RealListedLightArriving(torch, surface.origin, surface.normal, light_sample.position, direction, light_distance)
+                            * TorchFogLeft(true, light_sample.position, surface.origin);
   } else {
     light_sample.radiance = ListedLightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
   }

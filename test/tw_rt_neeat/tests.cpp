@@ -1323,7 +1323,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   };
   const auto [placed, places] = last_two(own_file);
   Report(placed, "5 the filter's two numbers: " + places);
-  const std::string short_camera = Faulty(paths, "rt_camera.hlsli", "no_room", {{"  float2 sharc_jitter; ", "  // float2 sharc_jitter; "}, {"\"../rr_specular.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rr_specular.hlsli")) + "\""}});
+  const std::string short_camera = Faulty(paths, "rt_camera.hlsli", "no_room", {{"  float2 sharc_jitter; ", "  // float2 sharc_jitter; "}, {"\"../rr_specular.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rr_specular.hlsli")) + "\""}, {"\"../rt_battle_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_battle_fog.hlsli")) + "\""}});
   const std::string short_shade = Faulty(paths, "rt_di_shade.hlsl", "no_room", {{"\"./rt_camera.hlsli\"", "\"" + short_camera + "\""}});
   const auto [misplaced, wrong_places] = last_two(Faulty(paths, "rt_neeat_first.hlsl", "no_room", {{"\"./rt_di_shade.hlsl\"", "\"" + short_shade + "\""}}));
   Report(!misplaced, "5 fault no_room_for_sharcs_numbers: " + wrong_places);

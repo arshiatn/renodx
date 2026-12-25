@@ -10,6 +10,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
 
 #include "../rr_specular.hlsli"  // ReflectAlphaOf, MIRROR_ROUGHNESS
+#include "../rt_battle_fog.hlsli"
 
 cbuffer Paths : register(b3) {
   float4 view_projection[4];           // this frame's camera registers: clip = (dot(position, [0]), ...)
@@ -73,6 +74,16 @@ float3 GlobalPlace(float3 place) {
 }
 float3 EyePlace(float3 place) {
   return (eye.w != 0.f) ? place - eye.xyz : place;
+}
+
+// The part of a real torch's light the game's fog leaves on its way from `lamp`, the picked point of it, to `place` (both from
+// the eye): on what the shadow ray lets through, light to surface, over the whole way [NV: dxvk-remix visibility.slangh:586-589].
+// What is left is the game's own curve's [OURS OP-032]. 1 for the game's light, and without the fog's numbers.
+float TorchFogLeft(bool real, float3 lamp, float3 place) {
+  const float4 c = sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)];
+  if (!real || c.w != BATTLE_FOG_MARK) return 1.f;
+  const float3 way = place - lamp;
+  return 1.f - BattleFogOf(sun[uint2(BATTLE_FOG_TEXEL, 0)], sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)], c, length(way), length(way.xz), GlobalPlace(place).y).x;
 }
 
 // A kept place (w 0: none) by `eyes_step`, its writer's eye less this frame's.

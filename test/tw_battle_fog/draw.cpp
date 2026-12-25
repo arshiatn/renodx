@@ -269,13 +269,22 @@ int main() {
   runtime.settings.reflection_fog = true;
   runtime.settings.reflections = false;
   CHECK(untouched(draw(11, misty)));
+  core::internal::torch_real_wanted.store(true);
+  bridge.reconstructing = true;
+  bridge.options.torch_di = true;
+  const Drawn for_torches = draw(12, misty);
+  CHECK(holds(for_torches, misty) && for_torches.kept);
+  bridge.options.torch_di = false;
+  CHECK(untouched(draw(13, misty)));
+  core::internal::torch_real_wanted.store(false);
+  bridge.reconstructing = false;
   runtime.settings.reflections = true;
-  std::puts("4 nothing is written while nobody reads it");
+  std::puts("4 real torches alone ask for the numbers; nothing is written while nobody reads it");
 
   // The shader made above stays: only the host's test keeps another game's texels.
   core::internal::host.fog_numbers = {};
   runtime.settings.fog_shadows = true;
-  const Drawn other_host = draw(12, misty);
+  const Drawn other_host = draw(14, misty);
   CHECK(untouched(other_host) && other_host.fog_bound && other_host.kept);
   std::puts("5 a host without the numbers' code: all sixteen texels stay");
   std::puts("PASS");

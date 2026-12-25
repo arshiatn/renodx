@@ -6,7 +6,8 @@
 // The game's fog along one leg of a light path that does not start at the camera (a reflection's ray from the water to the
 // hill it meets): what the helper's reflections put between a pixel and what its ray met (dlaa_helper/rt_path.hlsli), and what
 // the addon measures the fog's light against (twwarhammer3/rt_fog_learn.cs_5_0.hlsl). The numbers are the game's own, in the
-// sun texture's texels 9-13 (texel 9's w 0: none), so the helper holds no game's constants.
+// sun texture's texels 9-13 (texel 9's w 0: none; rt_battle_fog.hlsli's head has all the fogs' forms), so the helper holds no
+// game's constants.
 // The opacity is Warhammer III's fx_battlefog (34719E09) with the leg's start in the camera's place and its clear distances
 // shortened by what the light had travelled before the leg: the height fog's density (1 under `height_bottom`, falling to 0 at
 // `height_top`) summed along the leg's first (length - height clear distance) metres, or the constant fog past its clear
