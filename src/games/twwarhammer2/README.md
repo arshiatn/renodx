@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: below 100 % render scale (every DLSS mode but DLAA) the coloured overlays (borders, placement zones, selection marks)
+  could show as long stripes or at the wrong place on the ground, the rivers and the campaign map's sea. (Not run in game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side. (Not run in game.)
 - Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too), and in HDR it cut

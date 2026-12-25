@@ -83,6 +83,8 @@ ground past the middle distance is no darker than near the camera.
 
 ## Next release: notes draft
 
+- Fixed: below 100 % render scale (every DLSS mode but DLAA) the coloured overlays (borders, placement zones, selection marks)
+  could show as long stripes or at the wrong place on the ground. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
