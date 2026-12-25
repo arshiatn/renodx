@@ -2168,7 +2168,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   ComPtr<ID3D11ShaderResourceView> bound_animation_map;
   ID3D11ShaderResourceView* animation_map = nullptr;
   if (tabled && !by_place && !numbered) {
-    if (!objects.placement_key_uavs[0]) {
+    // The units' part (their bone pool and records, 148 MiB) only for a unit's draw that reads it: in Attila the soldiers have their
+    // numbers, and a naval battle's sails need the rest alone.
+    const bool placements_missing = !objects.placement_key_uavs[0];
+    const bool units_missing = shader.kind == MotionKind::UNIT && objects.unit_pixel_shader && !objects.bone_key_uavs[0];
+    if (placements_missing || units_missing) {
       const auto make = [&](DXGI_FORMAT format, UINT elements, UINT element_bytes, ComPtr<ID3D11ShaderResourceView>* srv,
                             ComPtr<ID3D11UnorderedAccessView>* uav) {
         const D3D11_BUFFER_DESC desc = {.ByteWidth = elements * element_bytes, .Usage = D3D11_USAGE_DEFAULT,
@@ -2183,28 +2187,28 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
                    || succeeded(device->CreateShaderResourceView(buffer.Get(), &srv_desc, srv->GetAddressOf())))
                && succeeded(device->CreateUnorderedAccessView(buffer.Get(), &uav_desc, uav->GetAddressOf()));
       };
-      // The units' bone pool only when the addon has units; full floats (half ones moved a still horse's armour by ~1 mm:
-      // DLSS shifted it every frame).
-      const bool units = static_cast<bool>(objects.unit_pixel_shader);
+      // The bone pool in full floats (half ones moved a still horse's armour by ~1 mm: DLSS shifted it every frame).
       bool made = true;
       for (size_t table = 0; table < 2 && made; ++table) {
-        made = make(DXGI_FORMAT_R32_UINT, PLACEMENT_CELLS * PLACEMENT_SLOTS, 4, &objects.placement_key_srvs[table],
-                    &objects.placement_key_uavs[table])
-               && make(DXGI_FORMAT_R32G32B32A32_UINT, PLACEMENT_CELLS * PLACEMENT_SLOTS * 4, 16, &objects.placement_srvs[table],
-                       &objects.placement_uavs[table])
-               && (!units
-                   || (make(DXGI_FORMAT_R32G32B32A32_FLOAT, BONE_SOLDIERS * BONE_TEXELS, 16, &objects.bone_srvs[table],
-                            &objects.bone_uavs[table])
-                       && make(DXGI_FORMAT_R32_UINT, BONE_SLOTS + 1, 4, &objects.bone_key_srvs[table], &objects.bone_key_uavs[table])
-                       && make(DXGI_FORMAT_R32_UINT, BONE_SLOTS, 4, &objects.bone_entry_srvs[table], &objects.bone_entry_uavs[table])))
-               && (!objects.capture_pixel_shader
-                   || make(DXGI_FORMAT_R32G32B32A32_FLOAT, DEFORMED_POSITIONS, 16, &objects.deformed_position_srvs[table],
-                           &objects.deformed_position_uavs[table]));
+        if (placements_missing) {
+          made = make(DXGI_FORMAT_R32_UINT, PLACEMENT_CELLS * PLACEMENT_SLOTS, 4, &objects.placement_key_srvs[table],
+                      &objects.placement_key_uavs[table])
+                 && make(DXGI_FORMAT_R32G32B32A32_UINT, PLACEMENT_CELLS * PLACEMENT_SLOTS * 4, 16, &objects.placement_srvs[table],
+                         &objects.placement_uavs[table])
+                 && (!objects.capture_pixel_shader
+                     || make(DXGI_FORMAT_R32G32B32A32_FLOAT, DEFORMED_POSITIONS, 16, &objects.deformed_position_srvs[table],
+                             &objects.deformed_position_uavs[table]));
+        }
+        if (made && units_missing) {
+          made = make(DXGI_FORMAT_R32G32B32A32_FLOAT, BONE_SOLDIERS * BONE_TEXELS, 16, &objects.bone_srvs[table], &objects.bone_uavs[table])
+                 && make(DXGI_FORMAT_R32_UINT, BONE_SLOTS + 1, 4, &objects.bone_key_srvs[table], &objects.bone_key_uavs[table])
+                 && make(DXGI_FORMAT_R32_UINT, BONE_SLOTS, 4, &objects.bone_entry_srvs[table], &objects.bone_entry_uavs[table]);
+        }
       }
-      if (made && objects.capture_pixel_shader) {
+      if (made && placements_missing && objects.capture_pixel_shader) {
         made = make(DXGI_FORMAT_R32G32B32A32_FLOAT, DEFORMED_DRAWS, 16, &objects.anchor_srv, &objects.anchor_uav);
       }
-      if (made && objects.unit_records_compute) {
+      if (made && units_missing && objects.unit_records_compute) {
         const D3D11_BUFFER_DESC records_desc = {.ByteWidth = UNIT_RECORDS * UNIT_RECORD_BYTES, .Usage = D3D11_USAGE_DEFAULT,
                                                 .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE};
         D3D11_SHADER_RESOURCE_VIEW_DESC records_view = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -2214,7 +2218,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
                && succeeded(device->CreateShaderResourceView(objects.unit_records.Get(), &records_view,
                                                              objects.unit_records_srv.GetAddressOf()));
       }
-      if (made && objects.rigid_compute && !has_word) {
+      if (made && placements_missing && objects.rigid_compute && !has_word) {
         const D3D11_BUFFER_DESC records_desc = {.ByteWidth = RIGID_RECORDS * RIGID_RECORD_BYTES, .Usage = D3D11_USAGE_DEFAULT,
                                                 .BindFlags = D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE};
         D3D11_SHADER_RESOURCE_VIEW_DESC records_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT,
@@ -2252,10 +2256,20 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         objects.rigid_records_srv.Reset();
         objects.rigid_flags_uav.Reset();
         objects.rigid_readbacks = {};
+        objects.placement_frame = UINT64_MAX;  // this frame's draws have nothing left to be recorded into
         release_targets();
         return false;
       }
-      objects.placement_frame = UINT64_MAX;
+      if (placements_missing) {
+        objects.placement_frame = UINT64_MAX;
+      } else {
+        // Made within a running frame, whose tables are cleared already: both start empty, last frame's too.
+        constexpr std::array<UINT, 4> EMPTY = {};
+        for (size_t table = 0; table < 2; ++table) {
+          native->ClearUnorderedAccessViewUint(objects.bone_key_uavs[table].Get(), EMPTY.data());
+          native->ClearUnorderedAccessViewUint(objects.bone_entry_uavs[table].Get(), EMPTY.data());
+        }
+      }
     }
     if (objects.placement_frame != frame) {
       objects.previous_placements = (objects.placement_frame + 1 == frame);

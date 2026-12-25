@@ -326,6 +326,9 @@ struct Bridge {
   bool reconstructing = false;
   // The last evaluation answered: `reconstructing` is known (else rt_core.hpp ReconstructionExpected goes by the chosen upscaler).
   bool reconstruction_answered = false;
+  // DropReconstruction since the last evaluation: the other requests ask for none either. The helper counts each request whose block still
+  // asks as a use, so the rays' would keep its memory for the session (main.cpp: rr_used).
+  bool reconstruction_dropped = false;
   bool rr_refused = false;  // the helper's last word on it (logged when it changes)
   // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;
   // read by the settings' thread too).
@@ -514,7 +517,7 @@ struct Bridge {
   size_t published_count = 0;
   bool published_read = false;
   // Prepare's textures that could not be made (short of video memory, likely), tried again at another size or device, or
-  // once `texture_retry_ms` (GetTickCount64) passed: the session's failures so far and the size that failed.
+  // once `texture_retry_ms` (GetTickCount64) passed: the failures since the last set that was made and the size that failed.
   uint32_t texture_failures = 0;
   uint64_t texture_retry_ms = 0;
   std::array<UINT, 2> texture_failed_size = {};
@@ -811,7 +814,10 @@ inline bool Start(ID3D11Device* device) {
     STARTUPINFOW startup = {.cb = sizeof(STARTUPINFOW)};
     if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr,
                         nullptr, &startup, &information)) {
-      return fail_start("DLAA: renodx-tw-dlaa64.exe not found next to the addon.");
+      const DWORD error = GetLastError();
+      return fail_start((error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                            ? std::string("DLAA: renodx-tw-dlaa64.exe not found next to the addon.")
+                            : std::format("DLAA: Windows did not start renodx-tw-dlaa64.exe (error {}; 5 or 225: a virus scanner blocks it).", error));
     }
   }
   bridge.process = information.hProcess;
@@ -1220,7 +1226,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
 
 // An empty set for the helper, read at once: the last set's handles and what it opened of them go there (DLSS's feature
 // too, the rest with its idle release). Nothing when the last set was empty or the helper is gone. While the helper
-// warms ahead, the game's goes unanswered: no request of the game's came yet (Request; after one, Release waits for the
+// starts or warms ahead, the game's goes unanswered: no request of the game's came yet (Request; after one, Release waits for the
 // warm-up's end), so the helper opened nothing of any set, and its answer would wait for the warm (an AA switch, a failed
 // Prepare: 20 s, then off, on a cold driver).
 inline void PublishEmptySet() {
@@ -1235,7 +1241,10 @@ inline void PublishEmptySet() {
   shared.value = 0;
   bridge.value = 0;
   Publish({});
-  if (std::atomic_ref(shared.ready).load(std::memory_order_acquire) == READY_WARMING && first_answer_ms == 0) return;
+  if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire);
+      (ready == 0 || ready == READY_WARMING) && first_answer_ms == 0) {
+    return;
+  }
   ResetEvent(bridge.done);
   SetEvent(bridge.request);
   Answer(20000, false);
@@ -1823,7 +1832,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
   // status and log, and what it was given went with it: nothing to close there. Otherwise its last set goes there too (it
   // would keep the set's textures for the session), and textures that could not be made are tried again at another size or
-  // in TEXTURE_RETRY_MS, TEXTURE_RETRIES times a session (Bridge::texture_failures).
+  // in TEXTURE_RETRY_MS, TEXTURE_RETRIES times in a row (Bridge::texture_failures).
   constexpr uint32_t TEXTURE_RETRIES = 3;
   constexpr uint64_t TEXTURE_RETRY_MS = 30000;
   const auto fail = [&](const char* status, bool retryable) {
@@ -1910,6 +1919,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.shared->fg_backend = fg_backend;
   internal::Publish(shared, std::span(transferred.data(), transferred_count));
   published = true;
+  bridge.texture_failures = 0;
   bridge.width = width;
   bridge.height = height;
   bridge.guides = guides;
@@ -2044,6 +2054,9 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   shared.value = bridge.value;
   shared.metres_per_unit = bridge.metres_per_unit;
   shared.render_sizes_request = 0;
+  if (bridge.reconstruction_dropped) {
+    shared.ray_reconstruction = 0;
+  }
   fill(&shared);
   if (traces) {
     if (const auto fill_pages = fill_trace.load(); fill_pages != nullptr) {
@@ -2538,6 +2551,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     shared->jitter_y = jitter_y;
     shared->reset = (std::exchange(bridge.reset_next[EVALUATE], false) || reset) ? 1u : 0u;
     shared->preset = preset;
+    bridge.reconstruction_dropped = false;
     shared->ray_reconstruction = (ray_reconstruction != nullptr && bridge.guides) ? 1u : 0u;
     if (shared->ray_reconstruction != 0) {
       shared->ray_reconstruction_preset = ray_reconstruction->preset;
@@ -2718,6 +2732,8 @@ inline void Screenshot(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffe
     const bool read = std::atomic_ref(shared->shot_read).load(std::memory_order_acquire) == shared->shot_serial;
     if (!read && GetTickCount64() < shot.handed_ms + 30000) return;
     if (!read) {
+      // Taken back first: Windows gives a closed number out again, so the helper must not open or close this one later.
+      std::atomic_ref(shared->shot_read).store(shared->shot_serial, std::memory_order_release);
       internal::CloseInHelper(std::span(&shot.in_helper, 1));
       renodx::utils::log::w("[Total War] HDR screenshot: the helper did not take it (an older helper?).");
     }
@@ -2759,6 +2775,7 @@ inline void Screenshot(ID3D11DeviceContext* context, ID3D11Texture2D* back_buffe
 inline void DropReconstruction() {
   bridge.reconstructing = false;
   bridge.reconstruction_answered = false;
+  bridge.reconstruction_dropped = true;
 }
 
 // A D3D11 device of the game's process is going away (ReShade's proxy or not): the bridge's objects with it when it is

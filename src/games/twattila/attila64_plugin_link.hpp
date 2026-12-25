@@ -249,9 +249,11 @@ static std::atomic_bool shadow_map_size_pending = false;
 static bool steady_shadow_maps_read = false;
 static std::optional<int> steady_shadow_maps_mirrored;
 // Two Shadow Cascades Under Rays' key: as this start read it (as the plugin's GetPrivateProfileIntW reads it: exactly
-// 1 writes), and as last read or written (a plain decimal number; other text: none, so the mirror writes it again).
+// 1 writes), as last read or written (a plain decimal number; other text: none, so the mirror writes it again), and
+// whether the next start's cascades differ from this one's.
 static std::optional<bool> shadow_cascades_at_start;
 static std::optional<int> shadow_cascades_mirrored;
+static std::atomic_bool shadow_cascades_pending = false;
 // Faster Game CPU Code the same way: the key as this start read it (as the plugin's GetPrivateProfileIntW reads it), the
 // key read since the lookup, the key as last read (a plain decimal number; other text: none, so the row writes it again)
 // or written, and whether the row differs from this start's.
@@ -638,6 +640,9 @@ inline bool SolFrameCapPending() {
 }
 inline bool ShadowMapSizePending() {
   return internal::shadow_map_size_pending.load(std::memory_order_relaxed);
+}
+inline bool ShadowCascadesPending() {
+  return internal::shadow_cascades_pending.load(std::memory_order_relaxed);
 }
 inline bool GameCodePending() {
   return internal::game_code_pending.load(std::memory_order_relaxed);
@@ -1148,14 +1153,16 @@ inline void MirrorShadowCascades(bool two_cascades) {
       internal::shadow_cascades_at_start = (key.plugin_read == 1);
     }
   }
-  const int key = ((two_cascades && (RowsOffered() & plugin::RowBit(plugin::ROW_SHADOW_MAP)) != 0) ? 1 : 0);
+  const bool offered = (RowsOffered() & plugin::RowBit(plugin::ROW_SHADOW_MAP)) != 0;
+  const int key = ((two_cascades && offered) ? 1 : 0);
+  const int key_at_start = ((*internal::shadow_cascades_at_start && !internal::StartNotDx11()) ? 1 : 0);
   if (internal::shadow_cascades_mirrored != key) {
     reshade::set_config_value(nullptr, internal::VALUES_SECTION.data(), internal::SHADOW_CASCADES_KEY.data(), key);
     internal::shadow_cascades_mirrored = key;
     renodx::utils::log::i(std::format("[Total War] 64-bit Attila: engine value {}: {:#x} at the next start (this start: {:#x})",
-                                      internal::SHADOW_CASCADES_KEY.data(), key,
-                                      ((*internal::shadow_cascades_at_start && !internal::StartNotDx11()) ? 1 : 0)));
+                                      internal::SHADOW_CASCADES_KEY.data(), key, key_at_start));
   }
+  internal::shadow_cascades_pending.store(offered && key != key_at_start, std::memory_order_relaxed);
 }
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: the animation cache's page count for
@@ -1338,6 +1345,7 @@ inline void Uninstall() {
   internal::steady_shadow_maps_read = false;
   internal::shadow_map_size_pending = false;
   internal::shadow_cascades_mirrored.reset();
+  internal::shadow_cascades_pending = false;
   internal::game_code_read = false;
   internal::game_code_mirrored.reset();
   internal::game_code_pending = false;

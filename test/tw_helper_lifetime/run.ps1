@@ -72,6 +72,9 @@ try {
       # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
       Invoke-LifetimeTest $realRoot @('--real', 'old') 15
       if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
+      # The upscaler turned Off while the rays go on (IdleTest).
+      Invoke-LifetimeTest $realRoot @('--idle') 5
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper upscaler-off regression failed' }
     }
     Invoke-LifetimeTest $realRoot @('--real', 'cards') 15
     if ($LASTEXITCODE -ne 0) { throw 'Real helper other-cards regression failed' }

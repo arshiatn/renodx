@@ -144,6 +144,16 @@
 //     without the clamp to 65504, which leaves an infinite channel infinite, not a number under a limit: both of which B22 must refuse.
 // W14 the picture before what is see-through is cut as the colour is: the same bits beside the see-through layers under a limit that
 //     cuts the battle's own light.
+// 12-25 (OLBR's review; bars before their data):
+// B28 a frame whose first interface draw finds no main camera (a loading screen's first) has the display's viewport from that draw
+//     on; one with a 3D part keeps the render size's.
+// B23 XeSS's Ultra Performance at 2560 x 1440: 864 x 486, at least a third [Intel: xess.h:265]; Custom at 25 % as picked.
+// B24 after the tone mapper, no result at 50 %: the corner stretched over the display (within 2 half-float steps), the game's target
+//     and viewport as it bound them, the next frame at 100 %.
+// B25 an upscaler's copy of the frame: none where the frame has a view; where it has none, made, and its light is the upscaler's input.
+// B26 storage that cannot be made: tried once in 30 s for one size and method, at once for another; the frame's viewport is the game's.
+// B27 the game's device goes before anti-aliasing made anything (Off, the camera watched): nothing of it held; the shared set stays, and
+//     what belongs to another device.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
@@ -3090,6 +3100,22 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       aa::OnTonemapDrawn(&commands);
     }
     CHECK("B4b", size() == SMALL_NGX_SIZES[bridge_ns::RENDER_SIZES_BALANCED] && size() != twattila::frame_history::AspectSize(SMALL_W, SMALL_H, 0.58f));
+    // B23.
+    for (const auto& [share, wanted] : {std::pair{1.f / 3.f, std::array<uint32_t, 2>{864, 486}},
+                                        std::pair{0.25f, twattila::frame_history::AspectSize(SMALL_W, SMALL_H, 0.25f)}}) {
+      aa::Settings xess = balanced;
+      xess.method = aa::Method::XESS;
+      xess.dlss_mode = std::nullopt;
+      xess.render_scale = share;
+      cold();
+      for (int index = 0; index < 6; ++index) {
+        present(xess);
+        sun_draw();
+        read(T00, small_scene.srv.Get(), small_output.rtv.Get());
+        aa::OnTonemapDrawn(&commands);
+      }
+      CHECK("B23", size() == wanted && runtime.render_width == wanted[0] && runtime.render_height == wanted[1]);
+    }
     mock_device.back_buffer.texture.width = W;
     mock_device.back_buffer.texture.height = H;
     std::swap(dsv, small_dsv);
@@ -3799,6 +3825,140 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
 
   // After B18 too, for the same reason.
   limit_bars();
+
+  // B28.
+  {
+    cold();
+    for (int index = 0; index < 4; ++index) frame(half, scene);
+    const auto interface_draw = [&] {
+      renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+          .cmd_list = &commands, .arguments = {.vertex_count = 6, .instance_count = 1}};
+      aa::internal::OnInterfaceDraw(command);
+    };
+    present(half);
+    game_viewport(FULL);
+    runtime.uploads.back().frame = runtime.frame;
+    interface_draw();
+    CHECK("B28", Covers(BoundViewport(), W / 2, H / 2) && aa::internal::scaling.load());
+    runtime.uploads.clear();
+    interface_draw();
+    CHECK("B28", Covers(BoundViewport(), W, H) && !aa::internal::scaling.load());
+    cold();
+  }
+
+  // B24, B25 and B26: DLSS after the tone mapper, whose output is `lit`.
+  aa::Settings after = half;
+  after.before_tone_map = false;
+  const auto after_frame = [&](const aa::Settings& settings, ID3D11RenderTargetView* lit, auto&& draw) {
+    present(settings);
+    sun_draw();
+    game_viewport(FULL);
+    draw();
+    context->OMSetRenderTargets(1, &lit, nullptr);
+    aa::OnTonemapDrawn(&commands);
+  };
+  const auto lit_draw = [&] { Clear(output, SCENE); };
+  {
+    cold();
+    for (int index = 0; index < 4; ++index) after_frame(after, output.rtv.Get(), lit_draw);
+    CHECK("B24", !evaluations.empty() && evaluations.back().width == W / 2 && evaluations.back().height == H / 2);
+    CHECK("B25", runtime.upscaled_frame == runtime.frame && !runtime.objects.color);
+    // The corner's light rises evenly, 9 beside it: what a stretch reads at a place is the light there.
+    const auto light = [](float x, float y) { return 1.f + (x / 4096.f) + (y / 8192.f); };
+    std::vector<HALF> texels(size_t{W} * H * 4, XMConvertFloatToHalf(9.f));
+    std::array<float, 2> jitter = {};
+    answer = Result::NONE;
+    after_frame(after, output.rtv.Get(), [&] {
+      jitter = {runtime.jitter[0], -runtime.jitter[1]};
+      for (UINT y = 0; y < H / 2; ++y) {
+        for (UINT x = 0; x < W / 2; ++x) std::fill_n(&texels[(size_t{y} * W + x) * 4], 4, XMConvertFloatToHalf(light(float(x) + 0.5f, float(y) + 0.5f)));
+      }
+      context->UpdateSubresource(output.texture.Get(), 0, nullptr, texels.data(), W * 8, 0);
+      CHECK("B24", runtime.render_width == W / 2 && Covers(BoundViewport(), W / 2, H / 2));
+    });
+    const Picture picture = {Read(output.texture.Get(), 8)};
+    float worst = 0.f;
+    for (UINT y = 3; y < H; y += 97) {
+      for (UINT x = 5; x < W; x += 61) {
+        const float truth = light(std::clamp(((float(x) + 0.5f) * 0.5f) + jitter[0], 0.5f, (float(W) * 0.5f) - 0.5f),
+                                  std::clamp(((float(y) + 0.5f) * 0.5f) + jitter[1], 0.5f, (float(H) * 0.5f) - 0.5f));
+        worst = std::max(worst, std::abs(picture.At(x, y, 1) - truth) / HalfStep(truth));
+      }
+    }
+    std::printf("  B24: jitter %.3f %.3f: the stretch after the tone mapper is at worst %.2f half-float steps off (bar 2)\n", jitter[0], jitter[1], worst);
+    ComPtr<ID3D11RenderTargetView> bound;
+    context->OMGetRenderTargets(1, bound.GetAddressOf(), nullptr);
+    CHECK("B24", worst <= 2.f && bound == output.rtv && Covers(BoundViewport(), W, H) && runtime.upscaled_frame != runtime.frame);
+    present(after);
+    CHECK("B24", runtime.render_width == W && runtime.render_height == H && !aa::internal::scaling.load());
+  }
+
+  // B25: a frame without a view.
+  {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    Target viewless;
+    device->CreateTexture2D(&desc, nullptr, viewless.texture.GetAddressOf());
+    device->CreateRenderTargetView(viewless.texture.Get(), nullptr, viewless.rtv.GetAddressOf());
+    aa::Settings whole = after;
+    whole.render_scale = 1.f;
+    whole.dlss_mode = bridge_ns::RENDER_SIZES_DLAA;
+    cold();
+    answer = Result::INPUT;
+    for (int index = 0; index < 4; ++index) after_frame(whole, viewless.rtv.Get(), [&] { Clear(viewless, SCENE); });
+    const Picture picture = {Read(viewless.texture.Get(), 8)};
+    CHECK("B25", runtime.upscaled_frame == runtime.frame && runtime.objects.color && runtime.objects.color_srv);
+    CHECK("B25", std::abs(picture.At(W - 1, H - 1, 0) - SCENE) <= 0.01f && std::abs(picture.At(9, 7, 2) - SCENE) <= 0.01f);
+    cold();
+  }
+
+  // B26: no texture is 20000 wide.
+  {
+    const size_t logged = log_lines.size();
+    const auto refusals = [&] { return logged_since(logged, "could not create its textures"); };
+    const auto prepare = [&](UINT width, UINT height) { return aa::internal::PrepareSize(device.Get(), width, height, aa::Method::DLAA); };
+    CHECK("B26", !prepare(20000, 100) && !prepare(20000, 100) && refusals() == 1 && !runtime.objects.result && runtime.objects.width == 0);
+    CHECK("B26", !prepare(20000, 200) && refusals() == 2);
+    runtime.objects.storage_retry_ms = 0;
+    CHECK("B26", !prepare(20000, 200) && refusals() == 3);
+    CHECK("B26", prepare(W, H) && runtime.objects.result);
+    for (int index = 0; index < 4; ++index) after_frame(after, output.rtv.Get(), lit_draw);
+    after_frame(after, output.rtv.Get(), [&] {
+      CHECK("B26", Covers(BoundViewport(), W / 2, H / 2));
+      aa::internal::ReleaseStorage();
+      runtime.objects.storage_refused = {W, H, static_cast<uint32_t>(aa::Method::DLAA)};
+      runtime.objects.storage_retry_ms = GetTickCount64() + 600000;
+    });
+    CHECK("B26", !runtime.objects.result && Covers(BoundViewport(), W, H));
+    runtime.objects.storage_refused = {};
+    cold();
+  }
+
+  // B27.
+  {
+    for (int index = 0; index < 4; ++index) frame(half, scene);
+    ComPtr<ID3D11Device> second;
+    D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, second.GetAddressOf(), nullptr, nullptr);
+    mock_device.native = second;
+    const auto hold = [&] {
+      runtime.scene_depth = depth;
+      runtime.guides_gbuffer[0] = scene.srv;
+      aa::internal::kept_depth.store(1);
+      aa::internal::depth_copy.store(1);
+      runtime.uploads.clear();
+      runtime.uploads.push_back({.buffer = camera.Get(), .camera = main_camera});
+      aa::OnDestroyDevice(&mock_device);
+    };
+    hold();
+    CHECK("B27", second && runtime.objects.device == device && runtime.scene_depth && runtime.guides_gbuffer[0] && aa::internal::kept_depth.load() == 1);
+    runtime.objects = {};
+    hold();
+    CHECK("B27", !runtime.scene_depth && !runtime.guides_gbuffer[0] && aa::internal::kept_depth.load() == 0 && aa::internal::depth_copy.load() == 0
+                     && runtime.uploads.empty());
+    CHECK("B27", bridge.width == W && bridge.color.texture);
+    mock_device.native = device;
+    cold();
+  }
 
   return finish();
 }

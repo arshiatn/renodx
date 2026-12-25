@@ -447,8 +447,8 @@ class ProxyFrameGeneration12 {
 #if defined(RENODX_XESS_FG)
     if (backend_ == dlaa_bridge::FG_BACKEND_XESS) {
       // Its switches first, then the frame's inputs [Intel: basic_sample.cpp:295, :1283-1329]. A refused one is asked again at
-      // the next present; an error that is not a wrong argument needs a new start [Intel: XeSS-FG guide "Error Handling"
-      // :1136-1137; xefg_swapchain.h:475-478].
+      // the next present; an error of either that is not a wrong argument needs a new start [Intel: XeSS-FG guide "Error
+      // Handling" :1136-1137; xefg_swapchain.h:475-478].
       const auto accepted = [&](xefg_swapchain_result_t result, const char* what) {
         if (result >= XEFG_SWAPCHAIN_RESULT_SUCCESS) return true;
         failure_ = std::format("{} (code {})", what, static_cast<int>(result));
@@ -482,9 +482,7 @@ class ProxyFrameGeneration12 {
               .pResource = resource,
               .incomingState = D3D12_RESOURCE_STATE_COPY_SOURCE,
           };
-          if (const xefg_swapchain_result_t tagged = xefg_.tag(xefg_context_, slot.list.Get(), frame, &data); tagged < XEFG_SWAPCHAIN_RESULT_SUCCESS) {
-            failure_ = std::format("its inputs failed (code {})", static_cast<int>(tagged));
-          }
+          accepted(xefg_.tag(xefg_context_, slot.list.Get(), frame, &data), "its inputs failed");
         };
         tag(XEFG_SWAPCHAIN_RES_DEPTH, depth_.Get(), shared->width, shared->height);
         tag(XEFG_SWAPCHAIN_RES_MOTION_VECTOR, motion, shared->width, shared->height);
@@ -513,9 +511,7 @@ class ProxyFrameGeneration12 {
           }
         }
         std::copy_n(shared->fg_view_to_clip, 16, constants.projectionMatrix);
-        if (const xefg_swapchain_result_t tagged = xefg_.constants(xefg_context_, frame, &constants); tagged < XEFG_SWAPCHAIN_RESULT_SUCCESS) {
-          failure_ = std::format("its camera failed (code {})", static_cast<int>(tagged));
-        }
+        accepted(xefg_.constants(xefg_context_, frame, &constants), "its camera failed");
       }
     }
 #endif

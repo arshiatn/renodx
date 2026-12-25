@@ -131,12 +131,13 @@ constexpr size_t CUSTOM_MODE = DLSS_MODE_SCALES.size();
 constexpr size_t AUTO_MODE = CUSTOM_MODE + 1;
 // Balanced: the torch shadows' light forms from their timed Length there (screen_space_lights.hpp).
 static_assert(DLSS_MODE_SCALES[3] == screen_space_lights::internal::BALANCED_SHARE);
-constexpr int MIN_CUSTOM_SCALE = 1;  // The lowest Custom where the game owns its scale (Warhammer III's row; whole at 1% in game).
+constexpr int MIN_CUSTOM_SCALE = 1;  // Custom's lowest (whole at 1% in Warhammer III).
 
 // An upscaler in the helper: DLSS, FSR or XeSS (only Attila's list has more than DLSS).
 inline bool Upscaling(const AaSliders& sliders) { return sliders.method >= 5.f; }
 
-// DLSS with Ray Reconstruction chosen (its rows shown, the steps it does not take hidden); not where DLSS could not start.
+// DLSS with Ray Reconstruction chosen: its own rows are shown. Whether it denoises now: dlaa_bridge::bridge.reconstructing (chosen, it does
+// not where nothing is ray-traced, its DLL is missing or refused it, or FSR runs in DLSS's place). Not where DLSS could not start.
 inline bool Reconstructing(const AaSliders& sliders) {
   return sliders.method == 5.f && sliders.ray_reconstruction != 0.f && !dlaa_bridge::DlssRefused();
 }
@@ -188,7 +189,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .frame_backend = std::array<uint32_t, 4>{dlaa_bridge::FG_BACKEND_AUTO, dlaa_bridge::FG_BACKEND_DLSS, dlaa_bridge::FG_BACKEND_FSR,
                                                dlaa_bridge::FG_BACKEND_XESS}[std::clamp(static_cast<int>(sliders.frame_backend), 0, 3)],
       .reflex = static_cast<uint32_t>(std::clamp(sliders.reflex, 0.f, 2.f)),
-      .frame_limit = static_cast<uint32_t>(std::clamp(sliders.frame_limit, 0.f, 240.f)),
+      .frame_limit = reflex::FrameLimit(sliders.frame_limit),
       .frame_preset = static_cast<uint32_t>(std::clamp(sliders.frame_preset, 0.f, 3.f)),
       .hud_recomposition = ((dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS ? sliders.hud_recomposition_xess : sliders.hud_recomposition) != 0.f),
       .frame_debug_view = static_cast<uint32_t>(std::clamp(sliders.frame_debug_view, 0.f, 2.f)),
@@ -553,8 +554,9 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .label = "DLSS Mode (Experimental)",
         .section = AA_SECTION,
         .tooltip = "DLAA: the game at your resolution. The others draw it smaller and DLSS upscales it (faster).",
-        .labels = {"DLAA (100%)", "Ultra Quality (77%)", "Quality (66.7%)", "Balanced (58%)", "Performance (50%)",
-                   "Ultra Performance (33.3%)", "Custom"},
+        // A slider's labels are formats: the sign twice.
+        .labels = {"DLAA (100%%)", "Ultra Quality (77%%)", "Quality (66.7%%)", "Balanced (58%%)", "Performance (50%%)",
+                   "Ultra Performance (33.3%%)", "Custom"},
         .is_enabled = [sliders] { return Upscaling(*sliders); },
     });
     settings->push_back(new renodx::utils::settings::Setting{
@@ -707,7 +709,7 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .section = AA_SECTION,
                                             .tooltip = "Caps the rendered frame rate with NVIDIA Reflex (frame generation multiplies it). A cap\n"
                                                        "the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                                                       "0: off.",
+                                                       "0: off. The lowest cap is 20.",
                                             .min = 0.f,
                                             .max = 240.f,
                                             .format = "%d fps",
@@ -821,14 +823,15 @@ inline std::vector<renodx::utils::settings::Setting*> SsrSettings(Injection* inj
 }
 
 // The Rays row (0 every pixel, 1 half, 2 a quarter) as this frame traces. Effects at Output Resolution: the rays' share of pixels up
-// by the render scale's steps per area (Quality traces Half where 100% traces Quarter). `reconstructing`: every pixel.
+// by the render scale's steps per area (Quality traces Half where 100% traces Quarter). `reconstructing` (Ray Reconstruction denoises
+// now): every pixel.
 inline float ReflectionRays(float row, bool reconstructing) {
   return reconstructing ? 0.f : std::clamp(row - frame_history::EffectSteps(2.f), 0.f, 2.f);
 }
 
 // Every present: the reflections' settings and which pixels trace this frame (ssr_frame, 0-3).
 // `nvidia`: SsrSettings', the hierarchical march stays off (the Rays row is AMD's: ReflectionRays). `reconstructing`
-// (Reconstructing): every pixel, its Rays row hidden; RR wants no checkerboard rendering (DLSS-RR integration guide p. 18, "practices to be avoided").
+// (as ReflectionRays'): every pixel, its Rays row hidden; RR wants no checkerboard rendering (DLSS-RR integration guide p. 18, "practices to be avoided").
 template <typename Injection>
 inline void UpdateSsr(Injection* injection, float denoiser = 0.f, bool reconstructing = false, bool nvidia = false) {
   if constexpr (requires { injection->ssr_rays; }) {

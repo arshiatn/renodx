@@ -16,6 +16,14 @@
 //    the four methods and no other reason beside it (without an upscaler either), no scene for a game's own Settings; with it no such
 //    line. DLSS refused: Ray Reconstruction counts as off,
 //    the page says why FSR runs. The rows of swaying copies (Mega Geometry's) under More Options on NVIDIA alone.
+// D9 (12-24, OLD25 S1) Grass Shadow Fix, NRD's: greyed while Ray Reconstruction denoises, not where it is only chosen (nothing ray-traced,
+//    its DLL missing, DLSS refused).
+// D10 (12-24, OLD25 S2) one Custom Render Scale, shown under Custom alone; the live slider of its key, which made the upscaler start again
+//    at each step of a pull, is not drawn.
+// D11 (12-24, OLD25 S4, OLD26 S1) no row the page forgot: Page::Finish puts those behind the last section's empty line, always open
+//    (a note without a key is no row: it shows by its own condition).
+// D12 (12-24, OLD25 S5) every label's percent sign twice: a slider's labels are formats, a lone sign is not shown.
+// D13 (12-24, OLD25 S6) Frame Rate Limit: 0 off, never below 20.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
 #include <windows.h>
@@ -64,6 +72,7 @@ static std::vector<Setting*> Rows(feature::AaSliders* sliders, page::Bindings bi
   feature::AppendSss(&settings, &shadows);
   feature::AppendAa(&settings, sliders, true, true);
   twattila::rt_scene::AppendSettings(&settings, &ray_sliders, sliders, true, true, feature::AA_SECTION, &strength);
+  settings.push_back(new Setting{.key = "ssao_sky", .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = twattila::lighting_settings::AO_SECTION});
   settings.push_back(new Setting{.key = "SharperGround", .binding = &sharper_ground, .value_type = renodx::utils::settings::SettingValueType::BOOLEAN, .section = feature::AA_SECTION});
   bindings.aa = sliders;
   bindings.sss = &shadows;
@@ -236,10 +245,12 @@ int main() {
   sliders.method = 5.f;
   sliders.ray_reconstruction = 1.f;
   const bool reconstructs = feature::Reconstructing(sliders);
+  bridge.reconstructing = reconstructs;  // as Update sets it, while the rays run
   const auto reasons_dlss = lines("DLSS can't start");
   const Setting* const denoiser = find(other_cards, "RayTracingDenoiser");
   const bool denoiser_before = denoiser != nullptr && denoiser->is_visible();
   bridge.dlss_refused = true;
+  bridge.reconstructing = feature::Reconstructing(sliders);
   Check(reconstructs && reasons_dlss == 0 && !feature::Reconstructing(sliders) && lines("DLSS can't start") == 1
             && denoiser != nullptr && !denoiser_before && denoiser->is_visible(),
         "D8 DLSS refused: Ray Reconstruction is off, the denoiser's row and one line on the page");
@@ -259,6 +270,48 @@ int main() {
     const Setting* const range = find(other_cards, "RayTracedGrassShadowRange");
     Check(as_expected && range != nullptr && range->is_visible(), std::string("D8 the swaying shadows' rows on ") + name);
   }
+  // D9.
+  const Setting* grass_fix = find(attila, "RayTracedGrassShadowFix");
+  sliders.method = 5.f;
+  sliders.ray_reconstruction = 2.f;
+  const bool fix_chosen = grass_fix != nullptr && grass_fix->is_enabled();
+  bridge.reconstructing = true;
+  const bool fix_running = grass_fix != nullptr && grass_fix->is_enabled();
+  bridge.reconstructing = false;
+  Check(fix_chosen && !fix_running, "D9 Grass Shadow Fix greyed while Ray Reconstruction denoises, not where it is only chosen");
+  // D10.
+  const auto scales_shown = [&](float dlss_mode) {
+    sliders.dlss_mode = dlss_mode;
+    return std::ranges::count_if(attila, [](const Setting* setting) { return setting->label == "Custom Render Scale" && setting->is_visible(); });
+  };
+  const Setting* live_scale = find(attila, "AntiAliasingRenderScale");
+  sliders.method = 5.f;
+  const auto under_custom = scales_shown(static_cast<float>(feature::CUSTOM_MODE));
+  const bool live_hidden = live_scale != nullptr && !live_scale->is_visible();
+  const auto under_quality = scales_shown(2.f);
+  sliders.dlss_mode = 0.f;
+  Check(under_custom == 1 && under_quality == 0 && live_hidden, "D10 one Custom Render Scale, applied when let go, under Custom alone");
+  // D11.
+  std::string forgotten;
+  for (auto setting = attila.rbegin(); setting != attila.rend(); ++setting) {
+    if ((*setting)->section != page::RT_SECTION) continue;
+    if ((*setting)->value_type == renodx::utils::settings::SettingValueType::TEXT && (*setting)->label.empty()) break;
+    if (!(*setting)->key.empty()) forgotten += " " + (*setting)->key;
+  }
+  Check(forgotten.empty(), "D11 no row left over behind the last section:" + (forgotten.empty() ? std::string(" none") : forgotten));
+  // D12.
+  std::string lone;
+  for (const Setting* setting : attila) {
+    for (const std::string& label : setting->labels) {
+      for (size_t at = label.find('%'); at != std::string::npos; at = label.find('%', at + 2)) {
+        if (at + 1 == label.size() || label[at + 1] != '%') lone += " " + label;
+      }
+    }
+  }
+  Check(lone.empty() && mode != nullptr && mode->labels[2] == "Quality (66.7%%)", "D12 every label's percent sign is shown:" + (lone.empty() ? std::string(" all") : lone));
+  // D13.
+  const auto limit = [](float value) { return feature::AaSettings({.frame_limit = value}).frame_limit; };
+  Check(limit(0.f) == 0u && limit(1.f) == 20u && limit(19.f) == 20u && limit(60.f) == 60u && limit(240.f) == 240u, "D13 Frame Rate Limit: 0 off, else at least 20");
   std::printf(failures == 0 ? "DLSS ROWS: ALL PASSED\n" : "DLSS ROWS: %d FAILED\n", failures);
   return failures;
 }

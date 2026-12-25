@@ -517,7 +517,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto scale_rows = [b] { return b.has_scale_rows && feature_settings::Upscaling(*b.aa); };
   // A rays' method's name ("Ray-Traced (DXR)"), its "Experimental" in it where they are untested (rays_tested).
   const auto rays_label = [&b](std::string label) {
-    if (!b.rays_tested) label.insert(label.size() - 1, ", Experimental");
+    if (b.rays_tested) return label;
+    if (label.ends_with(')')) {
+      label.insert(label.size() - 1, ", Experimental");
+    } else {
+      label += " (Experimental)";
+    }
     return label;
   };
   // A screen-space method's name ("GT-VBAO"), "(Experimental)" after it where they are untested (screen_space_tested).
@@ -529,6 +534,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto no_upscaler = [b] { return !feature_settings::Upscaling(*b.aa); };
   const auto dlss = [b] { return b.aa->method == 5.f; };
   const auto reconstructing = [b] { return feature_settings::Reconstructing(*b.aa); };
+  // Ray Reconstruction denoises now (feature_settings::Reconstructing): the other denoisers' rows do nothing.
+  const auto denoised = [] { return dlaa_bridge::bridge.reconstructing; };
   const auto nvidia = [] { return dlaa_bridge::OnNvidia(); };
   const auto frame_generation = [b] { return feature_settings::Upscaling(*b.aa) && b.aa->frame_generation != 0.f; };
   const auto dlss_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_DLSS; };
@@ -584,7 +591,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // Hidden (the row below draws it), but the saved value is clamped to these labels at each start.
       if (setting->key == "AntiAliasing") setting->labels = std::vector<std::string>(b.texts->aa_labels.begin(), b.texts->aa_labels.end());
       if (setting->key == "AntiAliasingDlssMode") {
-        setting->labels[0] = "Native (100%)";
+        setting->labels[0] = "Native (100%%)";
         if (b.has_dlss_auto) setting->labels.emplace_back("Auto");
         mode_labels = setting->labels;
       }
@@ -634,6 +641,30 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                          .is_visible = [b] { return (b.upscaler_status != nullptr) ? feature_settings::Upscaling(*b.aa) : b.aa->method >= 5.f; }});
     page.Add(Note("DLSS can't start: it needs GeForce RTX, a current driver and nvngx_dlss.dll. FSR runs instead.", section, WARNING_TINT,
                   [dlss] { return dlss() && dlaa_bridge::DlssRefused(); }));
+    // Custom's size. Its key's value changes only when the slider is let go: every new size makes the upscaler start again.
+    page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
+    const auto custom_scale = [&](std::function<bool()> shown) {
+      return new Setting{
+          .value_type = SettingValueType::CUSTOM,
+          .label = "Custom Render Scale",
+          .section = section,
+          .tooltip = "The size the game is drawn at (100%: your resolution), applied when you let go.\n"
+                     "Below 33% the upscalers' own modes end.",
+          .on_draw = [b] {
+            static int percent = 100;
+            static bool dragging = false;
+            if (!dragging) percent = static_cast<int>(b.aa->render_scale);
+            ImGui::SliderInt("Custom Render Scale", &percent, feature_settings::MIN_CUSTOM_SCALE, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+            dragging = ImGui::IsItemActive();
+            const bool let_go = ImGui::IsItemDeactivatedAfterEdit();
+            if (let_go) {
+              renodx::utils::settings::UpdateSettings({{"AntiAliasingRenderScale", static_cast<float>(percent)}});
+            }
+            return let_go;  // true: saved
+          },
+          .is_visible = std::move(shown),
+      };
+    };
     if (b.upscaling_mode != nullptr) {
       const auto mode_shown = [b, upscaling] { return upscaling() && b.upscaling_mode_found(); };
       page.Add(new Setting{
@@ -645,28 +676,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "The size the game draws at; the upscaler brings it up (faster). Works at once.\n"
                      "Game's: the in-game Resolution Scale. The others take over from that slider.",
-          .labels = {"Game's", "DLAA (100%)", "Ultra Quality (77%)", "Quality (66.7%)", "Balanced (58%)", "Performance (50%)",
-                     "Ultra Performance (33.3%)", "Custom"},
+          .labels = {"Game's", "DLAA (100%%)", "Ultra Quality (77%%)", "Quality (66.7%%)", "Balanced (58%%)", "Performance (50%%)",
+                     "Ultra Performance (33.3%%)", "Custom"},
           .is_visible = mode_shown,
       });
-      // Its key's value changes only when the slider is let go: every new size makes the upscaler start again.
-      page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = [] { return false; }});
-      page.Add(new Setting{
-          .value_type = SettingValueType::CUSTOM,
-          .label = "Custom Render Scale",
-          .section = section,
-          .tooltip = "The size the game is drawn at, applied when you let go.",
-          .on_draw = [b] {
-            static int percent = 100;
-            static bool dragging = false;
-            if (!dragging) percent = static_cast<int>(b.aa->render_scale);
-            ImGui::SliderInt("Custom Render Scale", &percent, feature_settings::MIN_CUSTOM_SCALE, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
-            dragging = ImGui::IsItemActive();
-            if (ImGui::IsItemDeactivatedAfterEdit()) renodx::utils::settings::UpdateSettings({{"AntiAliasingRenderScale", static_cast<float>(percent)}});
-            return false;
-          },
-          .is_visible = [b, mode_shown] { return mode_shown() && *b.upscaling_mode == 7.f; },
-      });
+      page.Add(custom_scale([b, mode_shown] { return mode_shown() && *b.upscaling_mode == 7.f; }));
     }
     if (b.below_100_detail != nullptr) {
       page.Add(new Setting{
@@ -742,8 +756,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .is_visible = scale_rows,
     });
     if (b.upscaling_mode == nullptr) {
-      page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = scale_rows,
-                 .tooltip = "The size the game is drawn at (100%: Native). Below 33% the upscalers' own modes end."});
+      page.Add(custom_scale([b, scale_rows] { return scale_rows() && feature_settings::DlssMode(*b.aa) == feature_settings::CUSTOM_MODE; }));
     }
     // Under the upscaling mode it goes with (ATN: players at Ultra Performance never found it at the page's end); the
     // presets leave it, as the rest of this section.
@@ -819,7 +832,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .shown = [nvidia] { return nvidia() || dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_XESS; },
                .tooltip = "Caps the rendered frame rate with NVIDIA Reflex or Xe Low Latency (frame generation multiplies it). A\n"
                           "cap the game always reaches keeps the frame rate steady: less VRR flicker on OLED displays.\n"
-                          "0: off."});
+                          "0: off. The lowest cap is 20."});
     page.Take({.match = "SharperGround", .section = section, .shown = always, .only_some_games = true});
     const auto cmaa = [b] { return b.aa->method == 2.f; };
     page.Add(MoreOptions(section, &more_aa, [b] { return feature_settings::Upscaling(*b.aa) || b.aa->method == 2.f; }));
@@ -926,6 +939,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "FrameGenerationHudRecompositionXess", .section = section, .shown = more(&more_aa, composing_generation)});
     page.Take({.match = "FrameGenerationPreset", .section = section, .shown = more(&more_aa, dlss_generation)});
     page.Keep("RayReconstructionBeforeToneMap");
+    page.Take({.match = "AntiAliasingReflectionDistanceHint", .section = section, .shown = more(&more_aa, reconstructing), .only_some_games = true});
     // With Ray Reconstruction, or by a row's own condition (WH3's FSR Reactive Particles).
     for (Setting* setting : b.rr_inputs) {
       setting->section = section;
@@ -1520,7 +1534,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .tooltip = "Faster grass shadows with NRD, their soft edges less exact.\n"
                    "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
         .labels = {"Off", "On"},
-        .is_enabled = [b, reconstructing] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !reconstructing(); },
+        .is_enabled = [b, denoised] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !denoised(); },
         .is_visible = more_rays,
     });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
@@ -1583,6 +1597,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     for (const auto* key : {"ssao_quality", "ssao_directions", "ssao_auto_thickness"}) {
       page.Take({.match = key, .section = section, .shown = more_gtvbao});
     }
+    page.Take({.match = "ssao_sky", .section = section, .shown = more_gtvbao, .only_some_games = true});
     page.Take({.match = "ssao_exact_depth", .section = section, .shown = more_gtvbao, .only_some_games = true});
     // Temporal Edge Fix: the games whose AO history is ao_filter.hpp's alone (lighting_settings.hpp).
     page.Take({.match = "ssao_temporal", .section = section, .shown = more_gtvbao});
@@ -1718,8 +1733,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     // Not in ReSTIR PT: Ray Reconstruction, which it needs, turns both off (light_bounce.hpp Update).
     page.Take({.match = "light_bounce_temporal", .section = section, .shown = unless_unified(more_on)});
     // Not where another denoiser has the light either: Ray Reconstruction, or the helper's NRD the rays'.
-    page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified([more_on, reconstructing, gi_traced, b] {
-                 return more_on() && !(light_bounce::NRD_BUILT && (reconstructing() || (gi_traced() && b.rt->denoiser != 0.f)));
+    page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified([more_on, denoised, gi_traced, b] {
+                 return more_on() && !(light_bounce::NRD_BUILT && (denoised() || (gi_traced() && b.rt->denoiser != 0.f)));
                })});
     // Not under Path-Traced: the paths' bounces and SHaRC carry the light (light_bounce.hpp SetRayTraced).
     page.Take({.match = "light_bounce_multi_bounce", .section = section,
@@ -1777,7 +1792,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     add_rays_notes(section, [b] { return ReflectionMethodOf(b) == REFLECTION_RAYS; });
     page.Take({.match = "ssr_quality", .section = section, .shown = [b] { return ReflectionMethodOf(b) != REFLECTION_RAYS; }, .label = "Quality", .only_some_games = true});
     // Every Pixel alone under Ray Reconstruction (feature_settings.hpp ReflectionRays): no row.
-    page.Take({.match = "ssr_rays", .section = section, .shown = [hierarchical, reconstructing] { return hierarchical() && !reconstructing(); },
+    page.Take({.match = "ssr_rays", .section = section, .shown = [hierarchical, denoised] { return hierarchical() && !denoised(); },
                .label = "Rays", .more_tooltip = finer_at_output, .only_some_games = true});
     page.Take({.match = "SSRDenoiser", .section = section, .shown = hierarchical, .label = "Denoiser", .only_some_games = true});
     if (b.has_reflections) {
@@ -1838,7 +1853,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                       : "Cleans the ray-traced shadows, AO and Light Bounce when DLSS Ray Reconstruction is off.\n"
                                         "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."),
         .labels = {"Built-in", "NRD"},
-        .is_visible = [more_rt_rows, reconstructing] { return more_rt_rows() && !reconstructing(); },
+        .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised(); },
     });
     if (b.river_mirror) {
       page.Add(new Setting{
@@ -1850,7 +1865,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "How much battle rivers and lakes mirror inside reflections and bounce light.\n"
                      "Game's: as the river you see. Real Water: mirrors less, shows more of its bed.",
-          .labels = {"Game's (15%)", "Real Water (2%)"},
+          .labels = {"Game's (15%%)", "Real Water (2%%)"},
           .is_visible = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (gi_traced() || reflections_are(REFLECTION_RAYS)()); },
       });
     }
@@ -1866,8 +1881,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .tooltip = "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.\n"
                    "Not at AO Rate Half Resolution.",
         .labels = {"Off", "On"},
-        .is_visible = [more_rt_rows, reconstructing, b] {
-          return more_rt_rows() && !reconstructing() && b.rt->denoiser != 0.f && b.rt->ambient_quarter != 2.f && AoMethodOf(b) == AO_RAYS;
+        .is_visible = [more_rt_rows, denoised, b] {
+          return more_rt_rows() && !denoised() && b.rt->denoiser != 0.f && b.rt->ambient_quarter != 2.f && AoMethodOf(b) == AO_RAYS;
         },
     });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});

@@ -1411,8 +1411,84 @@ int CardsTest() {
   return 0;
 }
 
+// The upscaler turned Off while the rays go on (OLD17 S1 + S2, 12-24), through the real helper with 2 s for its idle release: the traces of an
+// add-on that keeps its set (Ryse, Tales, Expeditions Rome, Shogun 2, Divinity 2) must not hold the upscaler's memory. Bars (before the
+// first run): with Ray Reconstruction still asked for, 5 s of traces let nothing of it go; after DropReconstruction it goes within 20 s.
+// DLSS alone goes within 20 s of traces too, but not in 5 s without any request, nor at the first trace after them (each frame asks for its
+// rays before DLSS), nor where the add-on says that it is still chosen.
+int IdleTest() {
+  Game game;
+  Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                                    game.device.GetAddressOf(), nullptr, game.context.GetAddressOf()))
+            && SUCCEEDED(game.device.As(&game.device5)) && SUCCEEDED(game.context.As(&game.context4))
+            && SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&game.tail))),
+        "the game's D3D11 device on the GPU");
+  const auto lines = [&](const char* text) {
+    const std::string log = ReadHelperLog();
+    size_t count = 0;
+    for (size_t found = log.find(text); found != std::string::npos; found = log.find(text, found + 1)) ++count;
+    return count;
+  };
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_IDLE_RELEASE_S", L"2");
+  bridge_api::first_answer_ms = END_LIMIT;
+  auto& bridge = bridge_api::bridge;
+  Check(bridge_api::Prepare(game.device.Get(), WIDTH, HEIGHT, true, true, DXGI_FORMAT_UNKNOWN, true, bridge_api::UPSCALER_DLSS), "the set published");
+  const auto get_past = [&] {
+    game.QueueTail();
+    Check(game.TailReached(), "the game's GPU gets past the helper's work");
+  };
+  const auto evaluate = [&](const bridge_api::RayReconstruction* reconstruction) {
+    Check(Reached([&] {
+            const bool evaluated = bridge_api::Evaluate(game.context.Get(), WIDTH, HEIGHT, 0.f, 0.f, true, 0, reconstruction);
+            get_past();
+            return evaluated;
+          }, bridge.process),
+          "the upscaler evaluated");
+  };
+  // Traces alone, one every 50 ms, for `ms` or until the log has one more line with `text`.
+  const auto trace = [&](DWORD ms, const char* text) {
+    const size_t before = lines(text);
+    const ULONGLONG started = GetTickCount64();
+    while (GetTickCount64() - started < ms && lines(text) == before) {
+      bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = WIDTH, .height = HEIGHT});
+      get_past();
+      Sleep(50);
+    }
+    std::printf("  \"%s\": %s after %llu ms of traces\n", text, (lines(text) == before ? "nothing" : "let go"), GetTickCount64() - started);
+    return lines(text) != before;
+  };
+  constexpr const char* RECONSTRUCTION_GONE = "Ray Reconstruction off for 10 s";
+  constexpr bridge_api::RayReconstruction RECONSTRUCTION = {.world_to_view = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                                                            .view_to_clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+  evaluate(&RECONSTRUCTION);
+  Check(!trace(5000, RECONSTRUCTION_GONE), "Ray Reconstruction stays while the last evaluation asked for it");
+  bridge_api::DropReconstruction();
+  Check(trace(20000, RECONSTRUCTION_GONE), "Ray Reconstruction let go although the rays go on");
+  evaluate(&RECONSTRUCTION);
+  constexpr const char* DLSS_GONE = "DLSS let go: off for 10 s while the rays go on";
+  evaluate(nullptr);
+  Sleep(5000);
+  Check(lines(DLSS_GONE) == 0, "DLSS stays while nothing at all is asked (a pause)");
+  bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = WIDTH, .height = HEIGHT});
+  get_past();
+  evaluate(nullptr);
+  Check(lines("DLSS let go") == 0, "DLSS stays at the first frame after a pause, whose rays are asked for before it");
+  Check(trace(20000, DLSS_GONE), "DLSS let go although the rays go on");
+  evaluate(nullptr);
+  bridge.shared->warm_features = bridge_api::WARM_DLSS;
+  std::atomic_ref(bridge.shared->warm_serial).store(bridge.shared->warm_serial + 1, std::memory_order_release);
+  Check(!trace(5000, DLSS_GONE), "DLSS stays where the add-on's settings still choose it");
+  bridge_api::Shutdown();
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_IDLE_RELEASE_S", nullptr);
+  std::puts("PASS: the upscaler turned Off while the rays go on: its memory goes, and it comes back");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (argc > 1 && std::strcmp(argv[1], "--idle") == 0) return IdleTest();
   if (argc > 1 && std::strcmp(argv[1], "--shot") == 0) return ShotTest();
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
   // --real [<cold starts> <warm starts> [<remakes>] [delayed]] (2 + 2; GA4: 20 + 20; remakes: each of 1534.2's three arms,
@@ -1536,6 +1612,35 @@ int main(int argc, char** argv) {
   CheckClosed();
   CloseHandle(test_job);
   std::puts("PASS: mapping/event collisions and resume/watcher failures rejected; a helper without a job runs and ends with the unload");
+
+  // An HDR screenshot the helper does not take in 30 s (the fake one never does): taken back, so that it never opens or closes the number
+  // of a handle that is closed there by then.
+  StartReady(game, "start for a screenshot not taken");
+  {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = 16, .Height = 16, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R10G10B10A2_UNORM,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> frame;
+    Check(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, frame.GetAddressOf())), "the screenshot's frame");
+    DWORD helper_before = 0;
+    DWORD helper_after = 0;
+    Check(GetProcessHandleCount(bridge.process, &helper_before), "helper handles before the screenshot");
+    bridge_api::Screenshot(game.context.Get(), frame.Get(), true);
+    game.context->Flush();
+    Check(Reached([&] {
+            bridge_api::Screenshot(game.context.Get(), frame.Get(), false);
+            return bridge.shot.in_helper != 0;
+          }, bridge.process),
+          "the screenshot handed over");
+    Check(bridge.shared->shot_read != bridge.shared->shot_serial, "the screenshot waits for the helper");
+    bridge.shot.handed_ms -= 30000;
+    bridge_api::Screenshot(game.context.Get(), frame.Get(), false);
+    Check(GetProcessHandleCount(bridge.process, &helper_after), "helper handles after the screenshot");
+    Check(!bridge.shot.texture && bridge.shared->shot_read == bridge.shared->shot_serial && helper_before == helper_after,
+          "a screenshot not taken is taken back and closed in the helper");
+  }
+  bridge_api::Shutdown();
+  CheckClosed();
+  std::puts("PASS: a screenshot the helper did not take is taken back");
 
   StartReady(game, "start for failed acknowledgement");
   bridge.pending = true;
@@ -2272,7 +2377,7 @@ int main(int argc, char** argv) {
   CheckClosed();
   std::puts("PASS: a cold opening goes on without the helper, its late answer, Release while opening, its deadline and the latch switch");
 
-  // Textures that could not be made: tried again at another size or after 30 s, three times a session, a line each. Last:
+  // Textures that could not be made: tried again at another size or after 30 s, three times in a row, a line each. Last:
   // a 32-bit process may find no room afterwards for a later case's 512 MB ray tracing texture.
   StartReady(game, "start texture retry test");
   {
@@ -2289,15 +2394,16 @@ int main(int argc, char** argv) {
     bridge.texture_retry_ms = GetTickCount64();
     Check(bridge_api::Prepare(device, 16, 16) && bridge.width == 16, "the same size again after the wait");
     Check(bridge_api::Prepare(device, 32, 32), "a set the next failure frees in the helper");
-    Check(!fail_texture(48) && bridge.texture_failures == 2 && bridge.shared->color == 0, "the next size tried, the helper's set freed");
-    Check(!fail_texture(64) && bridge.texture_failures == 3 && !bridge.failed, "the third try");
-    Check(!fail_texture(80) && bridge.texture_failures == 3 && bridge.failed, "then off for the session");
-    Check(warnings.load() == warnings_before_retry + 4, "one line for each failure");
+    Check(!fail_texture(48) && bridge.texture_failures == 1 && bridge.shared->color == 0, "the next size tried, the helper's set freed: counted anew after a set");
+    Check(!fail_texture(64) && bridge.texture_failures == 2 && !bridge.failed, "the second try in a row");
+    Check(!fail_texture(80) && bridge.texture_failures == 3 && !bridge.failed, "the third");
+    Check(!fail_texture(96) && bridge.texture_failures == 3 && bridge.failed, "then off for the session");
+    Check(warnings.load() == warnings_before_retry + 5, "one line for each failure");
   }
   bridge_api::Shutdown();
   CheckClosed();
   Check(bridge.texture_failures == 0, "a new session tries again");
-  std::puts("PASS: textures that could not be made are tried again three times a session, the helper's last set freed each time");
+  std::puts("PASS: textures that could not be made are tried again three times in a row, the helper's last set freed each time");
   stop_held = true;
   held_thread.join();
   Check(held_calls.empty() && game.device->GetDeviceRemovedReason() == S_OK, "no call left held, the game's device alive");

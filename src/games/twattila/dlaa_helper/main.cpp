@@ -353,8 +353,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // stderr into the log (a /SUBSYSTEM:WINDOWS exe has none): a failed assert's expression, file and line (below). The
   // play and resident modes hold this log shut (kept_log, above), so their stderr stays unset; they reopen log_file into
   // their own logs (below).
-  if (log_file != nullptr) {
-    _dup2(_fileno(log_file), 2);
+  // stderr has no file number here (_NO_CONSOLE_FILENO, -2) until it is opened once: a _dup2 to 2 alone never reaches it.
+  if (FILE* reopened = nullptr; log_file != nullptr && _wfreopen_s(&reopened, L"NUL", L"w", stderr) == 0) {
+    _dup2(_fileno(log_file), _fileno(stderr));
   }
   LogWithTime(std::format("[TW DLAA helper] Started (game {}; fresh helpers before it {}).", game_id, restarts).c_str());
   wcsncpy_s(dump_path.data(), dump_path.size(), (folder + L"\\renodx-tw-dlaa64.dmp").c_str(), _TRUNCATE);
@@ -837,7 +838,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
   // second removal leaves ray tracing off (ATN 2026-10-29: a hang, then three new devices lost at once, and Windows then
   // refused the helper new devices: frame generation's too). A request that could not be recorded takes a new scene too,
-  // nothing paused; the fourth leaves it off (whatever made it fail would come back each time).
+  // nothing paused; the fourth leaves it off (whatever made it fail would come back each time), those before a pause of
+  // STALL_MEMORY without one not counted.
   const auto new_scene = [&] {
     auto made = std::make_unique<twattila::dlaa_helper::RtScene12>();
     made->SetGameProcess(game_id);
@@ -926,6 +928,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   auto fg_used = rt_used;
   auto upscale_used = rt_used;
   const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used};
+  // The first ray request since DLSS's last evaluation, or since a gap in them (a loading screen, a pause); none: DLSS ran since.
+  std::optional<std::chrono::steady_clock::time_point> rays_without_dlss;
   // What was made ahead for the addon's settings (WARM_*) and no request has come since: not idle while they still ask for it
   // (the first battle can come minutes after the menu).
   uint32_t warm_unused = 0;
@@ -949,6 +953,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t scene_failures = 0;
   uint32_t scene_stalls = 0;
   auto scene_stalled = rt_used;
+  auto scene_failed = rt_used;
   const auto scene_off = [&] { return scene_losses >= 2 || scene_failures >= 4 || scene_stalls >= 4; };
   constexpr uint32_t PAUSED_TRACE_FLAGS = twattila::dlaa_bridge::RT_GPU_MICROMAPS | twattila::dlaa_bridge::RT_SWAY_IN_VIEW;
   constexpr uint32_t PAUSED_PATH_FLAGS = twattila::dlaa_bridge::RT_PATH_SER | twattila::dlaa_bridge::RT_PATH_SHARC;
@@ -1063,6 +1068,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<Work> pending;
+    // Blocks of requests that ran, for the next ones: a new 1.2 MB block for each cost 0.3 ms of fresh pages, a kept one's copy 0.02.
+    std::vector<std::unique_ptr<twattila::dlaa_bridge::Shared>> spare;
     std::array<bool, 5> ran = {};
     bool busy = false;
     bool stop = false;
@@ -1310,7 +1317,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     while (true) {
       rt_work.changed.wait(lock, [&] { return rt_work.stop || !rt_work.pending.empty(); });
       if (rt_work.pending.empty()) return;
-      const Work work = std::move(rt_work.pending.front());
+      Work work = std::move(rt_work.pending.front());
       rt_work.pending.pop_front();
       rt_work.busy = true;
       lock.unlock();
@@ -1318,6 +1325,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       publish();
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;
+      rt_work.spare.push_back(std::move(work.shared));
       rt_work.busy = false;
       rt_work.changed.notify_all();
     }
@@ -1399,6 +1407,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return;
     }
     if (!removed) {
+      if (const auto now = std::chrono::steady_clock::now(); now - std::exchange(scene_failed, now) > STALL_MEMORY) {
+        scene_failures = 0;
+      }
       ++scene_failures;
       if (scene_off()) {
         ReShadeLogMessage(nullptr, 0, std::format("[TW ray tracing] Off until the game restarts (a fourth failed request: {}).", why).c_str());
@@ -1877,10 +1888,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // Ray Reconstruction is what the settings ask for (v41; WARM_RECONSTRUCTION alone also follows the guides beside DLSS). An
   // addon that tells nothing keeps its 10 s: DLSS turned off there sends no request and no empty set (Ryse, Tales, Expeditions
   // Rome, Shogun 2, Divinity EE), so its last request would hold the memory for the session.
+  const auto chosen_features = [&]() -> uint32_t {
+    return (version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0) ? shared->warm_features : 0u;
+  };
   const auto reconstruction_chosen = [&] {
     using namespace twattila::dlaa_bridge;
-    return version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0
-           && (shared->warm_features & (WARM_RECONSTRUCTION | WARM_DLSS)) == WARM_RECONSTRUCTION;
+    return (chosen_features() & (WARM_RECONSTRUCTION | WARM_DLSS)) == WARM_RECONSTRUCTION;
   };
   // RENODX_TW_TEST_FREE_RECONSTRUCTION=1 (a test arm [OURS], R-2431): its feature (~0.65 GB) freed after IDLE_RELEASE too.
   std::array<wchar_t, 4> free_reconstruction = {};
@@ -2630,7 +2643,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (shared->rt_request != 0 && scene_idle && shared->ray_reconstruction != 0 && reconstruction_idle) {
       make_side_by_side(true, true, "Opened side by side (after 10 s idle)", true);
     }
+    // DLSS turned Off by a game that keeps its set: only rays asked for all that time say so. A frame asks for its rays before DLSS, so the
+    // first request after a gap says nothing.
+    bool dlss_left = false;
     if (shared->rt_request != 0) {
+      if (!rays_without_dlss || now - rt_used > std::chrono::seconds(1)) {
+        rays_without_dlss = now;
+      }
+      dlss_left = super_resolution_ran && now - *rays_without_dlss > IDLE_RELEASE && (chosen_features() & twattila::dlaa_bridge::WARM_DLSS) == 0;
       rt_used = now;
       if (scene_idle) {
         scene_idle = false;
@@ -2727,12 +2747,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // A GPU fault or hang removed its device (ATN 2026-10-28: a freeze, then no ray tracing until the game restarted): a
       // new device, made by restart_lost_scene above, opened on the addon's new set (it makes one at once: the fence the
       // lost device shared reads all ones, dlaa_bridge::Prepare).
-      // After a GPU reset the paused Experimental options stay off (the addon writes them again each request).
+      // After a GPU reset the paused Experimental options stay off (the addon writes them again each request). The ranges of the
+      // grass and of the units are no such option: the player's stay, 0 would put all grass into the rays.
       if (scene_losses != 0) {
         shared->rt_flags &= ~PAUSED_TRACE_FLAGS;
         if (version >= 8) shared->rt_path_flags &= ~PAUSED_PATH_FLAGS;
         if (version >= 18) shared->rt_sway_range = 0.f;
-        if (version >= 31) shared->rt_grass_range = 0.f;
         if (version >= 32) {
           shared->rt_di_flags &= ~twattila::dlaa_bridge::RT_DI_UNIFIED;
           shared->rt_restir_flags &= ~(twattila::dlaa_bridge::RT_RESTIR_UNIFIED | twattila::dlaa_bridge::RT_RESTIR_PT_BOUNCE);
@@ -2793,7 +2813,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const std::unique_lock lock(rt_work.mutex);
         pending_full = rt_work.pending.size() >= MAX_PENDING;
         if (rt_work.ran[kind(*shared)] && !pending_full && !replayable && !serial_requests) {
-          auto copy = std::make_unique<twattila::dlaa_bridge::Shared>();
+          if (rt_work.spare.empty()) {
+            rt_work.spare.push_back(std::make_unique<twattila::dlaa_bridge::Shared>());
+          }
+          auto copy = std::move(rt_work.spare.back());
+          rt_work.spare.pop_back();
           std::memcpy(copy.get(), shared, twattila::dlaa_bridge::SharedBytes(version));
           const auto sets = new_sets(*shared);
           rt_work.pending.push_back({.shared = std::move(copy), .sets = {sets.begin(), sets.end()}, .lights = lights_of(*shared), .materials = materials_of(*shared)});
@@ -2905,6 +2929,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       set_status(reconstruction->Status().c_str());
       answer_reconstruction_refused(reconstruction->Refuses(reconstruction_key()));
     } else if (fence) {
+      rays_without_dlss.reset();
       reconstruction->ReleaseFeature();
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
         return SUCCEEDED(device1->OpenSharedResource1(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(texture->GetAddressOf())));
@@ -2987,6 +3012,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // the made-again feature's flush held it ~91 ms).
     if (super_resolution_made_again) {
       release_super_resolution("its feature made again (the one before)", false);
+    }
+    if (dlss_left) {
+      release_super_resolution("off for 10 s while the rays go on", true);
     }
     take_shot();
     release_idle(last_request, false);

@@ -102,7 +102,9 @@
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
 #include "./test_hooks.hpp"
+#if defined(RENODX_TW_TRACED_GI_FORM)
 #include "./torch_di_host.hpp"
+#endif
 #include "./water_effects.hpp"
 #include "./water_light.hpp"
 #include "./worker_pool.hpp"
@@ -506,7 +508,7 @@ void BuildRuntimeData() {
         .value_type = renodx::utils::settings::SettingValueType::BUTTON,
         .label = "Recommended: no VFX boost",
         .group = "preset-line-1",
-        .tooltip = "PsychoV35 with less bloom and full Hue Clip Emulation; weapon fire and weather effects at the game's brightness.\n"
+        .tooltip = "PsychoV35 with less bloom; weapon fire and weather effects at the game's brightness.\n"
                    "Right for any display. Display calibration is preserved.",
         .on_change = []() { ApplyRecommendedPreset(); },
     },
@@ -2085,6 +2087,7 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x4657DA8A, .capture_shader = __rt_capture_campaign_tree, .rows_shader = __rt_rows_campaign_tree, .foliage = true, .still = true},
 }});
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
 // NRD's material ids (material_id.hpp InstallMarks). Not the ropes: thousands of draws at sea.
 constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShader::hash>(
     std::array<twattila::material_id::MarkedShader, 38>{{
@@ -2132,6 +2135,7 @@ constexpr auto MARKED_SHADERS = WithTwins<11, &twattila::material_id::MarkedShad
     {.hash = 0x1B9E7692, .mark = twattila::material_id::MARK_UNIT},
     {.hash = 0xE42AE09F, .mark = twattila::material_id::MARK_UNIT},
 }});
+#endif
 
 // The screen-space shadows' Light Through Banners: cloth and sails, the unit banners with Light Through All Banners (as the rays).
 constexpr std::array<twattila::screen_space_shadows::ThinShader, 6> THIN_SHADERS = {{
@@ -2514,12 +2518,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");
     }
   }
-  // A traced frame's full-ring line waits (its own work fills the ring).
-  if (queue->get_device()->get_api() == reshade::api::device_api::d3d11) {
-    auto* context = reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native());
-    const bool traced = twattila::frame_trace::Tracing()
-                        || twattila::frame_trace::MapTraceRecording();
-    twattila::buffer_pool::Update(context, !ATTILA64 && fewer_driver_waits_row != 0.f, traced);
+  if constexpr (!ATTILA64) {
+    // A traced frame's full-ring line waits (its own work fills the ring).
+    if (queue->get_device()->get_api() == reshade::api::device_api::d3d11) {
+      auto* context = reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native());
+      const bool traced = twattila::frame_trace::Tracing()
+                          || twattila::frame_trace::MapTraceRecording();
+      twattila::buffer_pool::Update(context, fewer_driver_waits_row != 0.f, traced);
+    }
   }
   talesofarise::pixel_trace::OnPresent(queue);
   if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
@@ -2556,13 +2562,13 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::smoke_map::Update(smoke_map_settings);
   // Ray Reconstruction is the only denoiser: the reflections' denoiser (and its history) off under it.
   twattila::feature_settings::UpdateSsr(&shader_injection, (twattila::dlaa_bridge::bridge.reconstructing || twattila::dlaa_bridge::bridge.nrd_reflections) ? 0.f : ssr_denoiser,
-                                        twattila::feature_settings::Reconstructing(aa_sliders), ATTILA64);
+                                        twattila::dlaa_bridge::bridge.reconstructing, ATTILA64);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   const auto reflection_method = static_cast<twattila::ssr_nvidia::Method>(shader_injection.ssr_hierarchical);
   // AMD's: 4, 2 or 1 of each 2 x 2 pixels; its denoiser off under Ray Reconstruction.
   twattila::ssr_nvidia::Update(
       reflection_method, shader_injection.ssr_quality,
-      {.samples_per_quad = 4u >> static_cast<uint32_t>(twattila::feature_settings::ReflectionRays(shader_injection.ssr_rays, twattila::feature_settings::Reconstructing(aa_sliders))),
+      {.samples_per_quad = 4u >> static_cast<uint32_t>(twattila::feature_settings::ReflectionRays(shader_injection.ssr_rays, twattila::dlaa_bridge::bridge.reconstructing)),
        .denoise = ssr_denoiser != 0.f && !twattila::dlaa_bridge::bridge.reconstructing,
        .units_per_metre = shader_injection.units_per_metre});
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
@@ -3184,12 +3190,9 @@ void ConfigureAddon() {
 #endif
   ui_mod_compatibility = shadow_size_locked ? 1 : 0;
   // Every Graphics (Experimental) setting at its default: the presets change some, the rest goes back (none left over).
-  // Not the ambient occlusion or the Light Bounce (their own sections); the tests too.
+  // Not the ambient occlusion, the Light Bounce or the reflections (Graphics 1 of 2's: its own buttons reset them); the
+  // tests too.
   std::vector<std::pair<std::string, float>> graphics_defaults = {
-      {"ssr_quality", 1.f},
-      {"ssr_hierarchical", 1.f},
-      {"ssr_rays", (ATTILA64 ? 2.f : 0.f)},
-      {"SSRDenoiser", 1.f},
       {"GraphicsUnitDetailSmall", 1.f},
       {"GraphicsUnitDetailMedium", 1.f},
       {"GraphicsUnitDetailLarge", 1.f},
@@ -3290,6 +3293,9 @@ void ConfigureAddon() {
                         {"GraphicsHandAnimation", 3.f},
                         {"GraphicsBuildingDetail", 4.f}});
   vanilla_units.insert(vanilla_units.end(), atn_settings.begin(), atn_settings.end());
+  // The room for the animations stays the player's: both presets raise Unit Animation, which fills it.
+  auto preset_defaults = graphics_defaults;
+  std::erase_if(preset_defaults, [](const auto& entry) { return entry.first == "GraphicsAnimationPages"; });
   auto* note = tw::engine_tweaks::Note();
   note->label += " Some apply only after loading a battle or a save.";
   constexpr const char* PRESETS_TEXT = "The two presets below are the settings I would use myself.";
@@ -3343,8 +3349,8 @@ void ConfigureAddon() {
           .group = "graphics-presets",
           .tooltip = "Unit Detail 0.69x, Dead Unit Detail 0.50x, Unit / Facial / Hand Animation 1.50x, Unit Variety and\n"
                      "Footstep Effects 3x, Building Detail 3x, Campaign Trees / Plants / Props 4x, Shadow Map Size 8192.\n"
-                     "The rest at its default.",
-          .on_change = preset(graphics_defaults, large_units),
+                     "The rest at its default, but for Big Battle Animation Room: that stays as you set it.",
+          .on_change = preset(preset_defaults, large_units),
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::BUTTON,
@@ -3353,15 +3359,15 @@ void ConfigureAddon() {
           .group = "graphics-presets",
           .tooltip = "Unit Detail 1.20x, Dead Unit Detail 0.85x, Unit / Facial / Hand Animation, Unit Variety and\n"
                      "Footstep Effects 3x, Building Detail 4x, Campaign Trees / Plants / Props 4x, Shadow Map Size 8192.\n"
-                     "The rest at its default.",
-          .on_change = preset(graphics_defaults, vanilla_units),
+                     "The rest at its default, but for Big Battle Animation Room: that stays as you set it.",
+          .on_change = preset(preset_defaults, vanilla_units),
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::BUTTON,
           .label = "Reset",
           .section = "Graphics (Experimental)",
           .group = "graphics-presets",
-          .tooltip = "Every graphics setting back to its default.",
+          .tooltip = "Every setting of this page back to its default.",
           .on_change = preset(graphics_defaults, {}),
       },
   });
@@ -3504,7 +3510,7 @@ void ConfigureAddon() {
           // plugin patches at its init only and checks the game's bytes itself (as Shadow Map Size above).
           .tooltip = std::string("With ray-traced shadows: the game prepares 2 shadow cascades, as at Shadows Medium, instead of 4.\n"
                                  "The rays shadow instead; faster in forests. ")
-                     + (ATTILA64 ? "Applies after a restart."
+                     + (ATTILA64 ? "Applies after a restart, turning the rays' shadows off too."
                                  : "On, off and the rays' shadows off apply after a restart\n"
                                    "or a change of the game's Shadows option. Locked by UI 4K Mod Compatibility."),
           .labels = {"Off", "On"},
@@ -4166,7 +4172,18 @@ void ConfigureAddon() {
                                  && twattila::attila64_plugin_link::ShadowMapSizePending();
                         },
                     });
-    // The animation pages row's restart note the same way (the plugin stores the count at the next start).
+    // Two Shadow Cascades Under Rays': its row hides without the rays' shadows, and just then the game's shadows still have this
+    // start's two cascades. So the note goes by the pending state alone and names the row.
+    const auto shadow_cascades_setting = std::ranges::find(settings, "RayTracedShadowCascades", &renodx::utils::settings::Setting::key);
+    settings.insert(std::next(shadow_cascades_setting),
+                    new renodx::utils::settings::Setting{
+                        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+                        .label = "Two Shadow Cascades Under Rays: restart the game now to apply the change!",
+                        .section = (*shadow_cascades_setting)->section,
+                        .tint = RESTART_TINT,
+                        .is_visible = [] { return twattila::attila64_plugin_link::ShadowCascadesPending(); },
+                    });
+    // The animation pages row's restart note the same way as Shadow Map Size's (the plugin stores the count at the next start).
     const auto animation_pages_setting =
         std::ranges::find(settings, "GraphicsAnimationPages", &renodx::utils::settings::Setting::key);
     settings.insert(std::next(animation_pages_setting),
@@ -5226,8 +5243,10 @@ bool AttachAddon() {
   }
 
   twattila::device_loss::Install();
-  // The game's constant buffers are known from their creation on (the row may come on later).
-  twattila::buffer_pool::Use();
+  if constexpr (!ATTILA64) {
+    // The game's constant buffers are known from their creation on (the row may come on later).
+    twattila::buffer_pool::Use();
+  }
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
@@ -5445,7 +5464,9 @@ bool AttachAddon() {
     // 64-bit only: the 32-bit add-on is frozen.
     twattila::view_share::SetTargetSizes(std::array<const char*, 1>{"g_page_touch_constants"});
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
+#endif
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
                                                         .wind_pixel_shader = __motion_wind_past,
@@ -5519,11 +5540,13 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     host.flushes_unit_captures = twattila::attila64_plugin_link::UnitFlushRunsHere;
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
+#if defined(RENODX_TW_TRACED_GI_FORM)
     // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
     host.torch_di_ask = twattila::torch_di_host::Ask;
     if (twattila::dlaa_bridge::RecorderAsked()) {
       host.record_surface = twattila::torch_di_host::RecordSurface;
     }
+#endif
     // With the page's `.unified` (the slider's place).
     twattila::rt_scene::internal::unified_installed = twattila::dlaa_bridge::RT_UNIFIED_PATHS;
   } else {
@@ -5593,9 +5616,9 @@ bool AttachAddon() {
   twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT_SHADERS);
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
-  if constexpr (ATTILA64) {
-    twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);
-  }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);
+#endif
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
   if constexpr (ATTILA64) {
@@ -5842,9 +5865,9 @@ void DetachAddon() {
 #endif
   renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
-  if constexpr (ATTILA64) {
-    twattila::torch_di_host::Uninstall();
-  }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::torch_di_host::Uninstall();
+#endif
   if constexpr (ATTILA64) {
     renodx::utils::command_action::Unregister(twattila::water_builds::OnWaterBuild);
     renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_builds::OnInitWater);

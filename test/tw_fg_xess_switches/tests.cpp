@@ -10,8 +10,11 @@
 // B  "enable" refused once with a device error: one new start, then it generates.
 // C  "enable" refused each time with a device error: one new start, then the helper gives XeSS up and says why.
 // D  "frames" refused once as a wrong argument: no new start, asked again at the next present and taken.
-// CONTROL (run.ps1 -Control, of the same block version): a helper before these rules fails in each of A, B, C and D.
-// tests.exe [child <A-D>]: exit code = the parts that failed as bits (A 1, B 2, C 4, D 8), 16 not run.
+// E  (12-24, before its first run) a frame's input ("tag") refused once with a device error: one new start, then it generates.
+// F  the same for a frame's camera ("constants").
+// CONTROL (run.ps1 -Control, of the same block version): a helper before these rules fails in each part; one that has the
+// switches' rules but not the inputs' in E and F alone (-ControlParts 48).
+// tests.exe [child <A-F>]: exit code = the parts that failed as bits (A 1, B 2, C 4, D 8, E 16, F 32), 64 not run.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
@@ -38,7 +41,7 @@ namespace {
 
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
-constexpr int NOT_RUN = 16;
+constexpr int NOT_RUN = 64;
 
 struct Call {
   std::string name;
@@ -169,6 +172,12 @@ int Child(char part) {
     const bool ran = run(100);
     check(ran && !lost && count("create", 0, "taken") == 2 && count("enable", 1, "refused") == 1 && count("enable", 1, "taken") == 1,
           "one new start (" + std::to_string(count("create", 0, "taken")) + " starts, 2), then switched on");
+  } else if (part == 'E' || part == 'F') {
+    const char* input = (part == 'E' ? "tag" : "constants");
+    const bool ran = run(100);
+    const auto refused = std::ranges::count_if(calls(), [&](const Call& call) { return call.name == input && call.answer == "refused"; });
+    check(ran && !lost && refused == 1 && count("create", 0, "taken") == 2 && count("enable", 1, "taken") == 2,
+          std::string(input) + " refused once: one new start (" + std::to_string(count("create", 0, "taken")) + " starts, 2), then switched on again");
   } else if (part == 'C') {
     run(100);
     check(lost && count("create", 0, "taken") == 2 && bridge_api::FrameGenerationStatus().find("also after a new start") != std::string::npos,
@@ -202,7 +211,8 @@ int main(int argc, char** argv) {
     wchar_t name;
     const wchar_t* refuse;  // -6: XEFG_SWAPCHAIN_RESULT_ERROR_DEVICE, -4: ..._INVALID_ARGUMENT
   };
-  constexpr Part PARTS[] = {{L'A', nullptr}, {L'B', L"enable -6 1"}, {L'C', L"enable -6 1000000"}, {L'D', L"frames -4 1"}};
+  constexpr Part PARTS[] = {{L'A', nullptr}, {L'B', L"enable -6 1"}, {L'C', L"enable -6 1000000"}, {L'D', L"frames -4 1"},
+                              {L'E', L"tag -6 1"}, {L'F', L"constants -6 1"}};
   int failed = 0;
   for (size_t index = 0; index < std::size(PARTS); ++index) {
     const std::wstring calls = folder + L"calls_" + PARTS[index].name + L".txt";
