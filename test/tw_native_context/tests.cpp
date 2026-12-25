@@ -747,10 +747,12 @@ int main() {
     };
     const auto address = [](const void* pointer) { return uint64_t{reinterpret_cast<uintptr_t>(pointer)}; };
     const uint64_t index_word = (uint64_t{DXGI_FORMAT_R16_UINT} << 32) | INDEX_OFFSET;
-    // v166's: the shader and its key family (none here), the arguments, the first vertex buffer, its stride and offset, the index buffer, its format and offset.
+    // The shader and its key family (none here), the arguments, every vertex buffer with its stride and offset, the index buffer, its format and offset.
     const auto short_key = [&](uint32_t hash, ID3D11Buffer* first) {
       return fnv({hash, core::SceneShader{}.key_family, arguments.index_count, arguments.instance_count, arguments.first_index,
-                  static_cast<uint32_t>(arguments.vertex_offset), arguments.first_instance, address(first), (uint64_t{STRIDES[0]} << 32) | OFFSETS[0], address(indices.Get()), index_word});
+                  static_cast<uint32_t>(arguments.vertex_offset), arguments.first_instance, address(first), (uint64_t{STRIDES[0]} << 32) | OFFSETS[0],
+                  address(instances.Get()), (uint64_t{STRIDES[1]} << 32) | OFFSETS[1], address(extra.Get()), (uint64_t{STRIDES[2]} << 32) | OFFSETS[2],
+                  address(indices.Get()), index_word});
     };
     // v166's: the shader, the arguments (a placed draw's instances 0), VS b1-b4 and their first constants, VS t0-t3, the
     // identity's vertex buffers with their strides and offsets (a placed draw's slot 0 alone), the index buffer, the mask's view,
@@ -828,6 +830,30 @@ int main() {
     bind(vertices.Get());
     capture(rows, full_key(rows.hash, vertices.Get(), true));
     const bool placed_keyed = last_key() == full_key(rows.hash, vertices.Get(), true);
+    // The same with a row that makes it a sheet (SceneShader::thin_row, Light Through All Banners): switched, the draw is another mesh, so
+    // it's captured again with its new flags; switched back, the first one. A sheet is asked of a draw with a colour target alone.
+    static float banners = 0.f;
+    const core::SceneShader banner = {.hash = 0x5EED0005, .rows_shader = ROWS, .thin_row = &banners};
+    const D3D11_TEXTURE2D_DESC colour_desc = {.Width = 4, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                              .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    ComPtr<ID3D11Texture2D> colour;
+    ComPtr<ID3D11RenderTargetView> colour_target;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&colour_desc, nullptr, colour.GetAddressOf()))
+          && SUCCEEDED(device->CreateRenderTargetView(colour.Get(), nullptr, colour_target.GetAddressOf())));
+    immediate->OMSetRenderTargets(1, colour_target.GetAddressOf(), nullptr);
+    std::array<uint64_t, 3> banner_keys = {};
+    for (size_t turn = 0; turn < banner_keys.size(); ++turn) {
+      banners = (turn == 1) ? 1.f : 0.f;
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.last_key = 0;
+      }
+      core::internal::Capture(command, banner);
+      banner_keys[turn] = last_key();
+    }
+    immediate->OMSetRenderTargets(0, nullptr, nullptr);
+    std::printf("5 a banner's row switched on: another mesh %d, back: the first one %d\n", banner_keys[1] != banner_keys[0], banner_keys[2] == banner_keys[0]);
+    CHECK(std::ranges::find(banner_keys, 0u) == banner_keys.end() && banner_keys[1] != banner_keys[0] && banner_keys[2] == banner_keys[0]);
     // Meshes with a cut-out version and their mask at t0: a static one's key takes the mask only where the game's shadow
     // pass alpha-tests its texture (looked up in the scene's lock), first not, then so; a placed one known, its texture
     // read once for that lookup and its atlas slice's (the state check reads it again each time).

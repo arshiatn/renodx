@@ -27,10 +27,12 @@ if ($Step -ne 'run') {
     $header = [IO.File]::ReadAllText((Join-Path $twattila 'rt_core.hpp'))
     $weight = ' && (!shader.sways || (plant != nullptr && plant->read && plant->sway > 0.f))'
     if (([regex]::Matches($header, [regex]::Escape($weight))).Count -ne 1) { throw "rt_core.hpp has no single '$weight'" }
+    $reserve = 'if (runtime.dynamic_vertices + block_texels + runtime.tessellated_reserved > MAX_DYNAMIC_VERTICES)'
+    if (([regex]::Matches($header, [regex]::Escape($reserve))).Count -ne 1) { throw "rt_core.hpp has no single '$reserve'" }
     $changed = Join-Path $OutDir 'weightless\src\games\twattila'
     New-Item -ItemType Directory -Force -Path $changed | Out-Null
     Copy-Item -Path (Join-Path $twattila '*.hpp'), (Join-Path $twattila '*.h') -Destination $changed -Force
-    [IO.File]::WriteAllText((Join-Path $changed 'rt_core.hpp'), $header.Replace($weight, ''))
+    [IO.File]::WriteAllText((Join-Path $changed 'rt_core.hpp'), $header.Replace($weight, '').Replace($reserve, $reserve.Replace(' + runtime.tessellated_reserved', '')))
     $builds = @(@{ Source = 'sway.cpp'; Exe = 'plant_sway.exe'; First = @() },
                 @{ Source = 'sway.cpp'; Exe = 'plant_sway_weightless.exe'; First = @('/I', (Join-Path $OutDir 'weightless'), '/I', $twattila) })
   }

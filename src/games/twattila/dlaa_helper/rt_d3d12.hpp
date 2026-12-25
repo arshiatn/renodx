@@ -3792,6 +3792,7 @@ class RtScene12 {
           .normal_offset = mesh.normal_offset, .uv_offset = mesh.uv_offset, .first_instance = mesh.first_instance,
           .flags = (mesh.terrain ? MESH_TERRAIN : 0u) | (mesh.foliage ? MESH_FOLIAGE : 0u) | (mesh.grass ? MESH_GRASS : 0u)
                    | (mesh.solid_cut_out ? MESH_CUT_OUT : 0u) | (mesh.placed ? MESH_PLACED : 0u) | (mesh.moved ? MESH_MOVED : 0u) | (mesh.drawn_again ? 0u : MESH_DRAWN_ONCE)
+                   | (mesh.listed ? MESH_LISTED : 0u)
                    | (micromaps != nullptr ? MESH_MICROMAPS : 0u),
           .transforms = static_cast<uint32_t>(mesh.transforms.size()),
       };
@@ -4475,7 +4476,7 @@ class RtScene12 {
               .normal_offset = record.normal_offset, .uv_offset = record.uv_offset, .terrain = (record.flags & MESH_TERRAIN) != 0,
               .foliage = (record.flags & MESH_FOLIAGE) != 0, .grass = (record.flags & MESH_GRASS) != 0, .solid_cut_out = (record.flags & MESH_CUT_OUT) != 0,
               .first_instance = record.first_instance, .placed = (record.flags & MESH_PLACED) != 0, .moved = (record.flags & MESH_MOVED) != 0,
-              .drawn_again = (record.flags & MESH_DRAWN_ONCE) == 0};
+              .drawn_again = (record.flags & MESH_DRAWN_ONCE) == 0, .listed = (record.flags & MESH_LISTED) != 0};
       mesh.transforms.resize(record.transforms);
       std::memcpy(mesh.transforms.data(), chunk.data() + sizeof(record), transforms_bytes);
       // Its mask and TRACE_SHEETS' RECORD_THIN from its record's RecordWord (the third word): a played static sheet is
@@ -11283,6 +11284,7 @@ class RtScene12 {
   static constexpr uint32_t PLACE_GRASS = 4;
   static constexpr uint32_t PLACE_CUT_OUT = 8;
   static constexpr uint32_t PLACE_THIN = 16;
+  static constexpr uint32_t PLACE_LISTED = 64;
   // Opacity micromaps (NVIDIA's OMM SDK): a leaf mesh's data at most (the SDK makes micromaps coarser to fit), its
   // triangles at most, the bakes on their way at most.
   static constexpr uint32_t MICROMAP_MESH_BYTES = 8u << 20;
@@ -12798,6 +12800,7 @@ class RtScene12 {
     bool placed = false;
     bool moved = false;  // ever drawn moving (rt_place's MOVED_KEPT_FRAMES)
     bool drawn_again = false;  // in a frame after its first
+    bool listed = false;  // RT_PLACE_LISTED once: none of its instances outlives its request
     uint64_t rested_frame = UINT64_MAX;  // named in the drawn list: drawn, its turn rested
 #if defined(RENODX_RECORDER)
     bool baked = false;  // its BLAS built with its micromaps' indices (R-1968's bake census)
@@ -16651,7 +16654,8 @@ class RtScene12 {
     uint32_t vertex_end = 0;
     for (uint32_t index = 0; index < capture_count; ++index) {
       const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
-      const uint32_t rows = (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) ? capture.instances * 4u : 0u;
+      // A listed thing's capture has no instance, but its build rows (rt_kept_boxes).
+      const uint32_t rows = (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) ? std::max(capture.instances, 1u) * 4u : 0u;
       vertex_end = std::max(vertex_end, capture.first_vertex + capture.vertex_count + rows);
     }
     for (uint32_t index = 0; index < placement_count; ++index) {
@@ -18880,7 +18884,7 @@ class RtScene12 {
       const bool drawn_known = (shared.rt_flags & dlaa_bridge::RT_DRAWN_PLACED) != 0 && drawn_count < dlaa_bridge::RT_DRAWN;
       for (const auto& [key, mesh] : meshes_) {
         if (mesh.placed) {
-          record_blas_[mesh.record] = mesh.blas.address | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
+          record_blas_[mesh.record] = mesh.blas.address | (mesh.listed ? 1u : 0u) | (mesh.grass ? 2u : 0u) | ((!drawn_known || mesh.drawn_frame == scene_frame) ? 4u : 0u) | (mesh.moved ? 16u : 0u)
                                       | (mesh.solid_cut_out ? 32u : 0u) | (mesh.drawn_again ? 0u : 64u) | (mesh.rested_frame == scene_frame ? 128u : 0u);
         }
       }
@@ -18903,6 +18907,11 @@ class RtScene12 {
           mesh.moved = true;
           record_blas_[mesh.record] |= 17u;
         }
+        const bool listed = (draw.flags & dlaa_bridge::RT_PLACE_LISTED) != 0;
+        if (listed) {
+          mesh.listed = true;
+          record_blas_[mesh.record] |= 1u;
+        }
         if ((draw.flags & dlaa_bridge::RT_PLACE_WHOLE) != 0) {
           record_blas_[mesh.record] |= 8u;
         }
@@ -18910,7 +18919,7 @@ class RtScene12 {
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
                                                  | ((sway_clustered && swaying_rows.contains(draw.first_vertex)) ? PLACE_HIDDEN : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u)
-                                                 | (mesh.thin ? PLACE_THIN : 0u),
+                                                 | (mesh.thin ? PLACE_THIN : 0u) | (listed ? PLACE_LISTED : 0u),
 #if defined(RENODX_PT_REUSE_TESTS)
                                              mesh.record, first_body,
                                              (bodies && std::ranges::find(built_placed, draw.key, &dlaa_bridge::RtPlacement::key) != built_placed.end()) ? BODY_RIGID_NEW : 0u,
@@ -22403,6 +22412,7 @@ class RtScene12 {
   static constexpr uint32_t MESH_PLACED = 16;
   static constexpr uint32_t MESH_MOVED = 32;
   static constexpr uint32_t MESH_DRAWN_ONCE = 128;  // unset in older recordings
+  static constexpr uint32_t MESH_LISTED = 256;
   static constexpr uint32_t MESH_MICROMAPS = 64;  // its BLAS built with its micromaps' indices (an array or special ones only)
   struct SetRecord {
     uint64_t key = 0;

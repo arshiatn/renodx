@@ -563,12 +563,14 @@ New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off)
 stone; some highlights get wider and softer.
 Fixed: soldiers, flags and carts out of view that look the same all keep their sun shadow (only one of them did), also while
 nothing in the picture moves (then none did).
-Merge note (internal, goes when done): no install and no release before capture_key_1222 is in and Ryse uses it
-(`Host::object_engine`). Until then of still things that look the same only the first one drawn is in the rays, and with Rays
-Replace Shadow Maps (on by default) the others cast no sun shadow.
+Fixed: of still things that look the same every one is in the rays (only the first one drawn was, and with Rays Replace Shadow
+Maps the others cast no sun shadow). While the rays run the game draws what a wall hides from the camera too (e_CoverageBuffer,
+e_OcclusionVolumes, e_TerrainOcclusionCulling, e_ShadowsLodBiasFixed at 0; the log says so), so that its shadow is there.
+Use the add-on and `renodx-tw-dlaa64.exe` of one download together: with an older helper things behind the camera can lose a
+twin's shadow, and shadows of things that are gone can stay for a while.
 Tests: `test/tw_ryse_permutations` (the built shaders against the game's bytes), `test/tw_ryse_tiled_lights` (the light
 limit's shaders, and their headers made again from the game's), `test/tw_ryse_movers` (what moves and waves in the rays'
-scene), `test/tw_ryse_sun_replace` (the clouds' shadow beside the rays'), `test/tw_scene_coverage` parts 7 and 8 (cut-outs).
+scene), `test/tw_object_places` (the list of things), `test/tw_ryse_sun_replace` (the clouds' shadow beside the rays'), `test/tw_scene_coverage` parts 7 and 8 (cut-outs).
 To check in game: metal and wet stone with Ray-Traced Reflections (sharper than before), the sun's shadows of things
 behind the camera, a cutscene and an execution with DLSS (no ghost of the last shot), the clouds' shadow passing over the ground
 (ReShade.log: "the clouds' shadow kept", with the game's blend), a door or cart in motion, flags in the sun.
