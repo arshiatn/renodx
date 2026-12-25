@@ -1969,6 +1969,8 @@ class RtScene12 {
         programs_.fetch_add(1);
       });
     };
+    // Beside them the sky map's bake, whose root signature is its own (one that fails: EnsureSkyMap tries again and says so).
+    const std::future<bool> sky_programs = std::async(std::launch::async, [this] { return MakeSkyPrograms(); });
     make_ahead();
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
     const bool dxr12_reported = dxr12_;
@@ -2263,8 +2265,6 @@ class RtScene12 {
       neeat_inputs_pipeline_.Reset();
     }
 #endif
-    // The sky map's bake (one that fails: EnsureSkyMap tries again and says so).
-    MakeSkyPrograms();
 #if defined(RENODX_RTXDI_GI)
     // The RTXDI GI contest's (REUSE_RTXDI_PACK: no ray tracing, one build; REUSE_RTXDI: the reuse's).
     if (!(MakePso(std::data(RT_REUSE_RTXDI_PACK), std::size(RT_REUSE_RTXDI_PACK), &reuse_rtxdi_pack_pipeline_)
