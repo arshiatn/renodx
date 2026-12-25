@@ -79,6 +79,7 @@ struct Tree {
   std::vector<trees::Attributes> attributes;
   std::vector<uint32_t> indices;
   std::vector<uint8_t> materials;
+  std::vector<uint8_t> corner_crowns;
 
   void Quad(const std::array<std::array<float, 3>, 4>& corners, uint8_t material) {
     constexpr uint32_t ONE = 0x3C00;                          // a half float's 1
@@ -91,6 +92,7 @@ struct Tree {
     }
     for (const uint32_t corner : {0u, 1u, 2u, 0u, 2u, 3u}) indices.push_back(first + corner);
     materials.insert(materials.end(), 2, material);
+    corner_crowns.insert(corner_crowns.end(), 6, 0);  // the leaves have one band
   }
 };
 
@@ -243,6 +245,7 @@ struct Host {
         put(tree.attributes);
         put(tree.indices);
         put(tree.materials);
+        put(tree.corner_crowns);
         std::atomic_ref(block->sent).fetch_add(1, std::memory_order_release);
         break;
       }

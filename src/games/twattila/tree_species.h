@@ -14,7 +14,7 @@
 
 namespace twattila::tree_species {
 
-constexpr uint32_t BLOCK_VERSION = 1;
+constexpr uint32_t BLOCK_VERSION = 2;
 constexpr uint32_t MAX_SPECIES = 512;  // a (tree, season); number 0: none
 constexpr uint32_t MAX_BARKS = 3;
 constexpr uint32_t MAX_BANDS = 14;      // of the leaves, by their crown value
@@ -39,8 +39,9 @@ struct Attributes {
 };
 
 // The mesh of one tree. Its data: `vertices` places (3 floats, metres, y up), as many Attributes, `indices` 32-bit indices (the
-// trunk's triangles first), a byte a triangle with its material: bark 0 to `barks` - 1, then the leaves' bands (NVIDIA's bake reads 32 bits
-// a triangle, ommlod_omm_bake.hlsl:738-742: the helper widens them).
+// trunk's triangles first), a byte a triangle with its material: bark 0 to `barks` - 1, then the leaves' bands, then three bytes a triangle: its
+// corners' crown values between the leaves' least (0) and most (255), 0 for bark (NVIDIA's bake reads 32 bits a triangle,
+// ommlod_omm_bake.hlsl:738-742: the helper puts the four bytes into them).
 struct Head {
   uint64_t tree = 0;  // of the file's bytes
   uint32_t species = 0;
@@ -55,7 +56,7 @@ struct Head {
   float leaf_cutoff = 0.5f;
   std::array<uint32_t, MAX_BARKS> bark_textures = {};
   std::array<float, MAX_BARKS + 1> uv_a_metre = {};  // bark 0 to 2, the leaves: the area's mean UV density [NV: forest_loader.cpp:661-751]
-  std::array<float, MAX_BANDS> band_crowns = {};     // each band's mean crown value
+  std::array<float, MAX_BANDS> band_crowns = {};     // the crown value in each band's middle
   uint32_t reserved = 0;
 };
 
@@ -76,7 +77,7 @@ static_assert(sizeof(Attributes) == 8 && sizeof(Head) == 152 && sizeof(Block) ==
 // The helper's mesh of a species' cards, beside the add-on's own keys (64-bit hashes).
 constexpr uint64_t CardMeshKey(uint32_t species) { return 0x5452454543415244ull ^ species; }
 
-constexpr uint32_t DataBytes(uint32_t vertices, uint32_t indices) { return (vertices * (12u + 8u)) + (indices * 4u) + (indices / 3u); }
+constexpr uint32_t DataBytes(uint32_t vertices, uint32_t indices) { return (vertices * (12u + 8u)) + (indices * 4u) + ((indices / 3u) * 4u); }
 
 inline std::wstring BlockName(uint32_t game_process) { return L"Local\\RenoDX_TW_DLAA_" + std::to_wstring(game_process) + L"_species"; }
 

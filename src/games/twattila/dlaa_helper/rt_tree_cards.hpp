@@ -158,7 +158,7 @@ class TreeCards {
     const auto push = [](ID3D12GraphicsCommandList* list, const void* data, uint32_t size, void* self) {
       auto& cards = *static_cast<TreeCards*>(self);
       Bake& bake = *cards.bake_;
-      const Leaves leaves = {.texture = bake.tree->head.leaf_texture, .cutoff = bake.tree->head.leaf_cutoff, .trunk_triangles = bake.tree->head.trunk_triangles};
+      const Leaves leaves = {.texture = bake.tree->head.leaf_texture, .cutoff = bake.tree->head.leaf_cutoff, .trunk_triangles = bake.tree->head.trunk_triangles, .leaf_materials = bake.tree->head.barks | (bake.tree->head.bands << 8)};
       const uint64_t at = bake.constants_at + (uint64_t{bake.constants_used++} * CONSTANTS_BYTES);
       std::memcpy(bake.upload_data + at, data, size);
       std::memcpy(bake.upload_data + at + size, &leaves, sizeof(leaves));
@@ -283,7 +283,7 @@ class TreeCards {
     uint32_t texture = 0;
     float cutoff = 0.f;
     uint32_t trunk_triangles = 0;
-    uint32_t reserved = 0;
+    uint32_t leaf_materials = 0;
   };
   struct Tree {
     tree_species::Head head;
@@ -620,7 +620,13 @@ class TreeCards {
     put(bake.positions_at, data, uint64_t{head.vertices} * 12);
     put(attributes_at, data + (uint64_t{head.vertices} * 12), uint64_t{head.vertices} * 8);
     put(bake.indices_at, indices, uint64_t{head.indices} * 4);
-    const std::vector<uint32_t> wide(materials, materials + triangles);  // a byte each in the block, 32 bits for the kernel
+    // The kernel's word a triangle: its material, and from bit 8 on its corners' crown values.
+    std::vector<uint32_t> wide(materials, materials + triangles);
+    const uint8_t* crowns = materials + triangles;
+    for (uint32_t triangle = 0; triangle < triangles; ++triangle) {
+      const uint8_t* of = crowns + (size_t{triangle} * 3);
+      wide[triangle] |= (uint32_t{of[0]} << 8) | (uint32_t{of[1]} << 16) | (uint32_t{of[2]} << 24);
+    }
     put(materials_at, wide.data(), uint64_t{triangles} * 4);
     put(group_offset_at, &group_offset, 4);
     put(targets_at, targets.data(), sizeof(targets));

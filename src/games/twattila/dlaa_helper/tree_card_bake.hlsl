@@ -15,8 +15,9 @@
  * limitations under the License.
  */
 
-// CHANGED FILE (RenoDX, 2026): NVIDIA's ommlod_omm_bake.hlsl of dx12_forest_ray_tracing 86e32b7 (ommlod 1.2.0) with two changes, each
-// marked "RenoDX": its three ray queries allow opacity micromaps, and a leaf's triangle counts only where its picture is solid.
+// CHANGED FILE (RenoDX, 2026): NVIDIA's ommlod_omm_bake.hlsl of dx12_forest_ray_tracing 86e32b7 (ommlod 1.2.0) with three changes, each
+// marked "RenoDX": its three ray queries allow opacity micromaps, a leaf's triangle counts only where its picture is solid, and a leaf's record
+// carries the band of its crown value at the hit in place of the triangle's material.
 //
 // GPU baking of Opacity Micro-Maps (OMMs) for plant proxy geometry,
 // Direct3D 12 (DXIL) twin of `ommlod_omm_bake.slang`.
@@ -152,7 +153,7 @@ struct TreeLeaves
   uint32_t texture;         // hit_textures.h id
   float    cutoff;
   uint32_t trunkTriangles;  // the triangles before the leaves'
-  uint32_t reserved;
+  uint32_t leafMaterials;   // the first leaf band's number | bands << 8
 };
 
 // ---------------------------------------------------------------------------
@@ -814,8 +815,23 @@ float3 transformPoint(float3x4 m, float3 p)
     sampleMaterialOffset = 0;
     if(matIdxOffset != 0)
     {
-      sampleMaterialOffset =
-          ommlodLoad<uint32_t>(matIdxOffset, sampleInstanceOffset + uint32_t(samplePrimitiveId)) - ommParams.baseMaterialIndex;
+      // RenoDX: the material in bits 0 to 7, the corners' crown values above it (rt_tree_cards.hpp).
+      const uint32_t material = ommlodLoad<uint32_t>(matIdxOffset, sampleInstanceOffset + uint32_t(samplePrimitiveId));
+      sampleMaterialOffset    = (material & 0xFF) - ommParams.baseMaterialIndex;
+      // RenoDX [OURS TEMP: the crown value is a corner's, and NVIDIA's record carries no corner's value but UV and normal]: a leaf's number is
+      // the band of its value at the hit, by the weights of the UV below.
+      const TreeLeaves leaves = g_constants.Load<TreeLeaves>(sizeof(ommlod_GpuOmmBakeConstants));
+      if(uint32_t(samplePrimitiveId) >= leaves.trunkTriangles)
+      {
+#if defined(TEST_CROWN_WEIGHTS_TURNED)  // tw_tree_cards' planted fault
+        const float3 weights = float3(sampleHitBary.x, sampleHitBary.y, 1.f - sampleHitBary.x - sampleHitBary.y);
+#else
+        const float3 weights = float3(1.f - sampleHitBary.x - sampleHitBary.y, sampleHitBary.x, sampleHitBary.y);
+#endif
+        const float    crown = dot(weights, float3((material >> uint3(8, 16, 24)) & 0xFF)) / 255.f;
+        const uint32_t bands = leaves.leafMaterials >> 8;
+        sampleMaterialOffset = (leaves.leafMaterials & 0xFF) + min(uint32_t(saturate(crown) * bands), bands - 1) - ommParams.baseMaterialIndex;
+      }
     }
 
     float3 p0 = ommlodLoad<VertexPosition>(vtxOffset, triangleIdx.x).position;
