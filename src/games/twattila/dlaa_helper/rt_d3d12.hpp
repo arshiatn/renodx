@@ -156,6 +156,7 @@
 #include "rt_path_ser_one.h"      // dxc -Fh (build.ps1)
 #include "rt_place.h"             // dxc -Fh (build.ps1)
 #include "rt_place_materials.h"   // dxc -Fh (build.ps1)
+#include "rt_material_twins.h"    // build.ps1 DxcMaterials' pairs
 #include "rt_material_draws.h"    // dxc -Fh (build.ps1)
 #include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
 #include "rt_tlas_instances.h"    // dxc -Fh (build.ps1)
@@ -1830,7 +1831,7 @@ class RtScene12 {
       const auto add_ahead = [&](std::span<const unsigned char> code) {
         made_ahead_.push_back({.code = code});
 #if defined(RENODX_NEEAT)
-        if (const auto twin = NeeatTwinOf(code.data()); !twin.empty()) {
+        if (const auto twin = TwinOf(NEEAT_TWINS, code.data()); !twin.empty()) {
           made_ahead_.push_back({.code = twin});
         }
 #endif
@@ -1984,6 +1985,7 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
       neeat_twins_.clear();
 #endif
+      material_twins_.clear();
       if (dxr12_reported) {
         make_ahead();  // the DXR 1.1 builds of all of them
       }
@@ -2566,7 +2568,7 @@ class RtScene12 {
     }
     descriptor_size_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     hit_textures_.MakeViews(device_.Get(), descriptors_.Get(), HIT_TEXTURES_FIRST);
-    hit_materials_.MakeViews(device_.Get(), descriptors_.Get(), HIT_MATERIALS);
+    hit_materials_.MakeViews(device_.Get(), descriptors_.Get(), HIT_MATERIALS, TABLES, DESCRIPTOR_COUNT);
     const auto buffer_view = [](DXGI_FORMAT format, UINT elements) {
       return D3D12_SHADER_RESOURCE_VIEW_DESC{.Format = format, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                              .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -6633,6 +6635,7 @@ class RtScene12 {
     uint64_t started_tick = 0;                                     // GetTickCount64 at the worker's start
     bool started = false;
     HRESULT failure = S_OK;  // the worker's last CreateComputePipelineState result (read after `making`: ordered)
+    std::string_view without = "the hybrid runs";  // what a failure leaves, for the log
   };
   // The primary in the lights' permutations at (light_ratio ? 2 : 0) + (torch_written ? 1 : 0), as rt_lights_di's; the torches'
   // first pick is rt_di_initial's pass after it, in the DI request (d_s8h_1211 2.3).
@@ -6796,8 +6799,8 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] {}'s {} pipelines are ready ({} ms after it was asked).", (slow_report_.empty() ? "" : "\n"), name,
                                     set->pipelines.size(), GetTickCount64() - set->started_tick);
       } else {
-        slow_report_ += std::format("{}[TW ray tracing] {}'s pipeline {} could not be made (0x{:08X}): the hybrid runs.", (slow_report_.empty() ? "" : "\n"), name,
-                                    set->kernels[failed - set->pipelines.begin()].stem, static_cast<uint32_t>(set->failure));
+        slow_report_ += std::format("{}[TW ray tracing] {}'s pipeline {} could not be made (0x{:08X}): {}.", (slow_report_.empty() ? "" : "\n"), name,
+                                    set->kernels[failed - set->pipelines.begin()].stem, static_cast<uint32_t>(set->failure), set->without);
         set->pipelines.clear();
       }
     }
@@ -6955,6 +6958,7 @@ class RtScene12 {
       bool unified_made = !unified_set_.pipelines.empty();
 #if defined(RENODX_UNIFIED_PT_MODULE)
       TakePipelines(&pt_set_, "ReSTIR PT", unified_asked && !GiTwinTest());
+      TakePipelines(&pt_material_set_, "ReSTIR PT with materials", unified_asked && !GiTwinTest() && hit_materials_.Made());
       unified_made = unified_made && (GiTwinTest() || !pt_set_.pipelines.empty());
 #endif
       // The frame's route (A9.2): the mode's word as it runs (its denoiser route and fallback bits); 0 where the hybrid runs
@@ -7344,7 +7348,7 @@ class RtScene12 {
     // RENODX_TW_TEST_UNIFIED_IDLE_GOES=1 (tests only, a planted fault): the idle scene goes all the same.
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_IDLE_GOES", nullptr, 0) != 0) return false;
 #endif
-    return std::ranges::any_of(std::initializer_list<const PipelineSet*>{&unified_set_, &pt_set_}, [](const PipelineSet* set) {
+    return std::ranges::any_of(std::initializer_list<const PipelineSet*>{&unified_set_, &pt_set_, &pt_material_set_}, [](const PipelineSet* set) {
       return set->making.valid() && set->making.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
     });
   }
@@ -7394,6 +7398,7 @@ class RtScene12 {
       pt_asked_frame_ = frame;
       pt_asked_hybrid_ = pt_hybrid;
       TakePipelines(&pt_set_, "ReSTIR PT", true);
+      TakePipelines(&pt_material_set_, "ReSTIR PT with materials", hit_materials_.Made());
     }
     if (pt_asked && !pt_hybrid) {
       requested |= dlaa_bridge::RT_PATH_REUSE | dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
@@ -8384,11 +8389,11 @@ class RtScene12 {
         constexpr bool neeat_paths = false;
 #endif
         // A pass that lights a hit: its build that picks the torches there as this request does.
-        const auto hits_build = [&](ID3D12PipelineState* own) -> ID3D12PipelineState* {
+        const auto torches_build = [&](ID3D12PipelineState* own) -> ID3D12PipelineState* {
 #if defined(RENODX_NEEAT)
           const auto found = neeat_twins_.find(own);
           if (!neeat_paths || found == neeat_twins_.end()) return own;
-          NeeatTwin& twin = found->second;
+          HitTwin& twin = found->second;
           if (!twin.state && !MakePso(twin.code.data(), twin.code.size(), &twin.state)) {
             // This pass's torches are missing or old for the one frame; the requests after it take the light grid at every hit.
             twin.state.Reset();
@@ -8405,6 +8410,8 @@ class RtScene12 {
           return own;
 #endif
         };
+        // And reads what it hits as this frame's scene has it.
+        const auto hits_build = [&](ID3D12PipelineState* own) { return WithMaterials(torches_build(own)); };
         // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
         // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight), and real torches (kind bit RT_LIGHT_REAL; a frame's have
         // one form) and NEE-AT's in every pass: they are spheres [NV: RTXPT PolymorphicLight.hlsli:107].
@@ -9553,7 +9560,12 @@ class RtScene12 {
           }
         }
 #endif
-        const bool ser = !unified_gi && !test_rows && (gi_rtxdi ? ser_paths->gi : ser_paths->general) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+        const bool ser_ready = !unified_gi && !test_rows && (gi_rtxdi ? ser_paths->gi : ser_paths->general) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
+        // Its libraries have no build that reads the materials: the compute ones, which have.
+        const bool ser = ser_ready && !hit_materials_.Made();
+        if (ser_ready && !ser && path_traced && !std::exchange(material_ser_said_, true)) {
+          slow_report_ += std::format("{}[TW ray tracing] Path Tracing SER: off while the hits read the game's materials: the paths' compute builds run.", (slow_report_.empty() ? "" : "\n"));
+        }
         // One ray a texel: its own build (the same picture in fewer registers).
         const ComPtr<ID3D12PipelineState>* path_build = std::addressof(path_pipeline_);
         if (sharc) {
@@ -9635,7 +9647,10 @@ class RtScene12 {
           const PtKernel final_shading = (lobes ? PT_FINAL : PT_FINAL_MATTE);
           const PtKernel select = (lobes ? PT_SELECT : PT_SELECT_MATTE);
           // No picture shows a frame without the shine that runs its code all the same: the log names what runs.
-          if (std::string ran = std::format("{} {} {}", PT_KERNELS[initial].stem, PT_KERNELS[temporal].stem, PT_KERNELS[spatial].stem); ran != pt_ran_) {
+          const PipelineSet& pt_kernels = ((hit_materials_.Made() && !pt_material_set_.pipelines.empty()) ? pt_material_set_ : pt_set_);
+          if (std::string ran = std::format("{} {} {}{}", PT_KERNELS[initial].stem, PT_KERNELS[temporal].stem, PT_KERNELS[spatial].stem,
+                                            (&pt_kernels == &pt_material_set_) ? " with materials" : "");
+              ran != pt_ran_) {
             slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT at frame {} runs {}.", (slow_report_.empty() ? "" : "\n"), frame, ran);
             pt_ran_ = std::move(ran);
           }
@@ -9679,7 +9694,7 @@ class RtScene12 {
             const PtKernel kernel = pass.kernel;
 #endif
             Mark(list, pass.name);
-            list->SetPipelineState(pt_set_.pipelines[kernel].Get());
+            list->SetPipelineState(pt_kernels.pipelines[kernel].Get());
             list->Dispatch((width + pass.group - 1) / pass.group, (height + pass.group - 1) / pass.group, 1);
             list->ResourceBarrier(1, &uav_barrier);
           }
@@ -10922,8 +10937,10 @@ class RtScene12 {
       unified_set_.making.wait();
     }
 #if defined(RENODX_UNIFIED_PT_MODULE)
-    if (pt_set_.making.valid()) {
-      pt_set_.making.wait();
+    for (PipelineSet* set : {&pt_set_, &pt_material_set_}) {
+      if (set->making.valid()) {
+        set->making.wait();
+      }
     }
 #endif
 #if defined(RENODX_OMM_SDK)
@@ -15132,10 +15149,10 @@ class RtScene12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC null_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       for (UINT slot = 0; slot < DESCRIPTOR_COUNT; ++slot) {
         if (slot >= REF_CANDIDATE_BATCH && slot <= REF_STATE) continue;  // the reference's own outputs (both tables, below)
+        if (slot >= HIT_MATERIALS && slot < HIT_MATERIALS + HitMaterialData::DESCRIPTORS) continue;  // the live ones (HitMaterialData::MakeViews)
         const bool written_slot = (slot >= SRV_COUNT && slot < LIGHT) || slot == BOUNCE || (slot >= CACHE_KEYS && slot < RENDER_MOTION)
                                   || (slot >= SMOKE_LIGHT_WRITTEN && slot < PT_NEIGHBOUR_PAIRS)
-                                  || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN)
-                                      && (slot < HIT_MATERIALS || slot >= HIT_MATERIALS + HitMaterialData::VIEWS_READ));
+                                  || (slot >= UNUSED_U113 && (slot < NEEAT_READ || slot >= NEEAT_WRITTEN));
         if (written_slot) {
           device_->CreateUnorderedAccessView(nullptr, nullptr, &null_written, Descriptor(DESCRIPTOR_COUNT + slot));
         } else {
@@ -15279,7 +15296,7 @@ class RtScene12 {
     list->SetComputeRootConstantBufferView(ROOT_LIGHTS, run.constants->GetGPUVirtualAddress() + PATHS_BYTES);
     const std::array<float, 20> parameters = {run.furnace[0], run.furnace[1], 0.f, 0.f, run.scale, static_cast<float>(first_row)};
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(parameters.size()), parameters.data(), 0);
-    grid_pass(((run.effect == ReferenceEffect::PATHS) ? run.paths : run.reflect).Get(),
+    grid_pass(WithMaterials(((run.effect == ReferenceEffect::PATHS) ? run.paths : run.reflect).Get()),
               {run.variant | ((run.scale != 1.f) ? REF_SCALED : 0u) | (run.direct ? REF_DIRECT : 0u)
                    | (run.light_disk ? REF_LIGHT_DISK : 0u) | (run.light ? REF_REFLECT_LIGHT : 0u) | (run.code_break << REF_BREAK_SHIFT)
                    | (run.mask_mode << REF_MASK_SHIFT)
@@ -19306,7 +19323,10 @@ class RtScene12 {
     if (hit_materials_.Made()) {
       // The camera's place in the world, as the game's shaders have it.
       hit_materials_.WriteFrame(list, slot_index, (instance_descs != slot->instances->GetGPUVirtualAddress()) ? std::optional(placed_last_) : std::nullopt,
-                                (eye_[3] != 0.f) ? std::array{eye_[0], eye_[1], eye_[2]} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{}));
+                                (eye_[3] != 0.f) ? std::array{eye_[0], eye_[1], eye_[2]} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{}),
+                                // rt_material.hlsli MaterialLevelBias. The output is the last upscaler request's (0: none yet).
+                                -1.f - (0.5f * (std::log2(static_cast<float>(std::max(shared.output_width, shared.rt_width)) / static_cast<float>(std::max(shared.rt_width, 1u)))
+                                                + std::log2(static_cast<float>(std::max(shared.output_height, shared.rt_height)) / static_cast<float>(std::max(shared.rt_height, 1u))))));
     }
 #if defined(RENODX_RECORDER)
     if (!drop_.asked.empty() && !drop_.applied && !drop_.said) {
@@ -22542,17 +22562,20 @@ class RtScene12 {
   }
 
   // A compute pipeline of the scene's root signature (init's and Grazing-Angle Reflections' twins on first use; the unified
-  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, and neeat_twins_ for a build that
-  // has a twin: none of the worker's); the RECORDER build keeps its DXIL. `result` (optional): CreateComputePipelineState's HRESULT,
+  // mode's on its worker, so it writes nothing but `state`, `result` and the locked use_code_, and neeat_twins_ and material_twins_ for a
+  // build that has a twin: none of the worker's); the RECORDER build keeps its DXIL. `result` (optional): CreateComputePipelineState's HRESULT,
   // for a caller that names it.
   bool MakePso(const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state, HRESULT* result = nullptr) {
     const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
     const auto note_neeat_twin = [&] {
 #if defined(RENODX_NEEAT)
-      if (const auto twin = NeeatTwinOf(code); !twin.empty()) {
-        neeat_twins_.insert_or_assign(state->Get(), NeeatTwin{.code = twin});
+      if (const auto twin = TwinOf(NEEAT_TWINS, code); !twin.empty()) {
+        neeat_twins_.insert_or_assign(state->Get(), HitTwin{.code = twin});
       }
 #endif
+      if (const auto twin = TwinOf(MATERIAL_TWINS, code); !twin.empty()) {
+        material_twins_.insert_or_assign(state->Get(), HitTwin{.code = twin});
+      }
     };
 #if defined(RENODX_RECORDER)
     // Initialize's builds in the player's list (UsePipelineList): each one's code noted, the one made ahead from the same
@@ -22596,13 +22619,27 @@ class RtScene12 {
     }
     return made;
   }
-#if defined(RENODX_NEEAT)
-  // The code of a build's twin whose hits pick the torches by NEE-AT (empty: it lights no hit).
-  static std::span<const unsigned char> NeeatTwinOf(const void* code) {
-    const auto twin = std::ranges::find_if(NEEAT_TWINS, [&](const auto& pair) { return pair.first.data() == code; });
-    return (twin != std::end(NEEAT_TWINS)) ? twin->second : std::span<const unsigned char>{};
+  // The code of a build's twin among build.ps1's pairs (empty: it has none there).
+  static std::span<const unsigned char> TwinOf(std::span<const std::pair<std::span<const unsigned char>, std::span<const unsigned char>>> twins, const void* code) {
+    const auto twin = std::ranges::find_if(twins, [&](const auto& pair) { return pair.first.data() == code; });
+    return (twin != twins.end()) ? twin->second : std::span<const unsigned char>{};
   }
-#endif
+  // `own`, or while the scene has the placed draws' materials its twin whose hits read them (build.ps1 DxcMaterials), made at its first
+  // need. Builds apart, as NVIDIA's sample compiles its passes anew for a material feature [NV: RTXPT 303b408 PTPipelineBaker.cpp:571].
+  ID3D12PipelineState* WithMaterials(ID3D12PipelineState* own) {
+    const auto found = material_twins_.find(own);
+    if (!hit_materials_.Made() || found == material_twins_.end()) return own;
+    HitTwin& twin = found->second;
+    if (!twin.state && !MakePso(twin.code.data(), twin.code.size(), &twin.state)) {
+      material_twins_.erase(found);
+      slow_report_ += std::format("{}[TW ray tracing] Hit materials: a build of the paths' hits failed: its hits keep the colours without textures.", (slow_report_.empty() ? "" : "\n"));
+      return own;
+    }
+    if (details_ && !std::exchange(material_hits_said_, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] Hit materials: the paths' hits read them: their own builds.", (slow_report_.empty() ? "" : "\n"));
+    }
+    return twin.state.Get();
+  }
 
   // The lock step: what the GPU's progress, the bake threads and the rooms' growth give a request is the requests' alone
   // (Trace waits for every earlier request and for them), under RENODX_TW_TEST_LOCKSTEP and, the recorder's, while a
@@ -25719,6 +25756,13 @@ class RtScene12 {
   bool torch_grid_refused_ = false;  // said once
   MaterialTables material_tables_;  // UseMaterials
   HitMaterialData hit_materials_;
+  struct HitTwin {
+    std::span<const unsigned char> code;
+    ComPtr<ID3D12PipelineState> state;  // made at the first need
+  };
+  std::unordered_map<ID3D12PipelineState*, HitTwin> material_twins_;  // WithMaterials
+  bool material_hits_said_ = false;
+  bool material_ser_said_ = false;
   bool hit_materials_refused_ = false;
   bool material_pools_refused_ = false;  // by the last trace: RefuseHitMaterials waits for its list
   bool blends_full_said_ = false;
@@ -25763,11 +25807,7 @@ class RtScene12 {
   // apart, not a branch: a frame without torches runs none of NEE-AT's code [NV: RTXPT 303b408a Rtxpt/Sample.cpp:1313-1326 PT_NEE_ENABLED].
   // A twin's pipeline is taken or made at its first need (Paths' hits_build; Initialize makes most ahead). One that failed, or the swapped
   // stems that have none (SwapStem): the hits keep the light grid.
-  struct NeeatTwin {
-    std::span<const unsigned char> code;
-    ComPtr<ID3D12PipelineState> state;
-  };
-  std::unordered_map<ID3D12PipelineState*, NeeatTwin> neeat_twins_;
+  std::unordered_map<ID3D12PipelineState*, HitTwin> neeat_twins_;
   std::set<std::string> neeat_swapped_;
   bool neeat_twin_failed_ = false;
   bool neeat_hits_said_ = false;
@@ -26096,6 +26136,20 @@ class RtScene12 {
   PipelineSet unified_set_ = {.kernels = std::vector<UnifiedKernel>(UNIFIED_KERNELS.begin(), UNIFIED_KERNELS.end())};
 #if defined(RENODX_UNIFIED_PT_MODULE)
   PipelineSet pt_set_ = {.kernels = std::vector<UnifiedKernel>(PT_KERNELS.begin(), PT_KERNELS.end())};  // ReSTIR PT's (PtKernel's order)
+  // The same whose paths' hits read the placed draws' materials, asked while the scene has them; until it is ready pt_set_ runs.
+  PipelineSet pt_material_set_ = {.kernels =
+                                      [] {
+                                        std::vector<UnifiedKernel> kernels(PT_KERNELS.begin(), PT_KERNELS.end());
+                                        for (UnifiedKernel& kernel : kernels) {
+                                          for (std::span<const uint8_t>* code : {&kernel.code, &kernel.code_omm}) {
+                                            if (const auto twin = TwinOf(PT_MATERIAL_TWINS, code->data()); !twin.empty()) {
+                                              *code = twin;
+                                            }
+                                          }
+                                        }
+                                        return kernels;
+                                      }(),
+                                  .without = "it runs without them"};
 #endif
   std::atomic<bool> unified_stop_ = false;  // the scene ends: their workers make no further one
   uint32_t unified_route_ = 0;   // this frame's (its trace request's), 0: the hybrid

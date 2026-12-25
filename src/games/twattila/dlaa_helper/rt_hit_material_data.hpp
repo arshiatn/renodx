@@ -82,12 +82,15 @@ class HitMaterialData {
     return made->entries && made->surfaces;
   }
 
-  // Empty views at rt_hit_materials.hlsli's registers, t0 to t23 and u0 to u5, from `first` in the caller's heap on.
-  void MakeViews(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT first) {
+  // Empty views at rt_hit_materials.hlsli's registers, t0 to t23 and u0 to u5, from `first` in the caller's heap on, and `tables` - 1
+  // times more, each `table_views` further: every table of the caller's holds the live ones.
+  void MakeViews(ID3D12Device* device, ID3D12DescriptorHeap* heap, UINT first, UINT tables, UINT table_views) {
     device_ = device;
     descriptor_size_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     first_ = heap->GetCPUDescriptorHandleForHeapStart();
     first_.ptr += uint64_t{first} * descriptor_size_;
+    tables_ = tables;
+    table_views_ = table_views;
     for (UINT view = 0; view < VIEWS_READ; ++view) Read(view, nullptr, 16, 1);
     for (UINT view = 0; view < VIEWS_WRITTEN; ++view) Written(view, nullptr, 16, 1);
   }
@@ -284,10 +287,13 @@ class HitMaterialData {
   void CornersCopied(ID3D12GraphicsCommandList* list) const { Barriers(list, std::array{corners_.Get()}, D3D12_RESOURCE_STATE_COPY_DEST, READ_STATE); }
 
   // The trace's HitFrame. `half`: where rt_place wrote this trace's entries; none: it did not run, no placed instance has one.
-  void WriteFrame(ID3D12GraphicsCommandList* list, size_t slot, std::optional<uint32_t> half, const std::array<float, 3>& camera) {
-    const Frame frame = {.entries_first = half ? *half * capacity_ : UINT32_MAX, .camera = camera};
+  // `level_bias`: rt_material.hlsli MaterialLevelBias.
+  void WriteFrame(ID3D12GraphicsCommandList* list, size_t slot, std::optional<uint32_t> half, const std::array<float, 3>& camera, float level_bias) {
+    const Frame frame = {.entries_first = half ? *half * capacity_ : UINT32_MAX, .camera = camera, .level_bias = level_bias};
     std::memcpy(uploads_[slot].data, &frame, sizeof(frame));
+    // Around the game's values, which the add-on's buffer has.
     list->CopyBufferRegion(frame_.Get(), 0, uploads_[slot].buffer.Get(), 0, offsetof(Frame, values));
+    list->CopyBufferRegion(frame_.Get(), offsetof(Frame, level_bias), uploads_[slot].buffer.Get(), offsetof(Frame, level_bias), sizeof(Frame) - offsetof(Frame, level_bias));
     if (shared_[2]) {
       list->CopyBufferRegion(frame_.Get(), offsetof(Frame, values), shared_[2].Get(), uint64_t{dlaa_bridge::RT_SURFACES} * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES,
                              sizeof(Frame::values));
@@ -307,7 +313,8 @@ class HitMaterialData {
     uint32_t entries_first = 0;
     std::array<float, 3> camera = {};
     std::array<float, dlaa_bridge::RT_FRAME_VALUES> values = {};
-    std::array<uint32_t, 5> padding = {};
+    float level_bias = 0.f;
+    std::array<uint32_t, 4> padding = {};
   };
   static_assert(sizeof(Frame) == 64);
   struct Upload {
@@ -329,11 +336,13 @@ class HitMaterialData {
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         .Buffer = {.NumElements = count, .StructureByteStride = stride, .Flags = stride != 0 ? D3D12_BUFFER_SRV_FLAG_NONE : D3D12_BUFFER_SRV_FLAG_RAW},
     };
-    device_->CreateShaderResourceView(resource, &view, Descriptor(shader_register));
+    for (UINT table = 0; table < tables_; ++table) device_->CreateShaderResourceView(resource, &view, Descriptor((table * table_views_) + shader_register));
   }
   void Written(UINT shader_register, ID3D12Resource* resource, UINT stride, UINT count) const {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = count, .StructureByteStride = stride}};
-    device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor(VIEWS_READ + shader_register));
+    for (UINT table = 0; table < tables_; ++table) {
+      device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor((table * table_views_) + VIEWS_READ + shader_register));
+    }
   }
 
   static void Barriers(ID3D12GraphicsCommandList* list, std::span<ID3D12Resource* const> resources, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
@@ -348,6 +357,8 @@ class HitMaterialData {
   ID3D12Device* device_ = nullptr;  // the caller's
   D3D12_CPU_DESCRIPTOR_HANDLE first_ = {};
   UINT descriptor_size_ = 0;
+  UINT tables_ = 0;
+  UINT table_views_ = 0;
   Room room_;  // t0 and u0, t21 and u4
   uint32_t capacity_ = 0;
   ComPtr<ID3D12Resource> corners_;    // t4

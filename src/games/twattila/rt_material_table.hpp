@@ -501,6 +501,10 @@ class Surfaces {
       D3D11_SAMPLER_DESC sampler = {};
       if (const uint8_t sampler_slot = writer.map.samplers[role]; sampler_slot != NO_SLOT && samplers[sampler_slot] != nullptr) {
         samplers[sampler_slot]->GetDesc(&sampler);
+        if ((sampler.AddressU == D3D11_TEXTURE_ADDRESS_BORDER) != (sampler.AddressV == D3D11_TEXTURE_ADDRESS_BORDER) && !std::exchange(border_logged_, true)) {
+          renodx::utils::log::w(std::format("[Total War] Hit materials: map {} of a material (form 0x{:X}) has a border on one axis alone: the rays clamp it there (said once).",
+                                            index, form));
+        }
       }
       uint32_t layers = 0;
       if (index == MATERIAL_MAP_DECAL_DIFFUSES || index == MATERIAL_MAP_DECAL_NORMALS) {
@@ -565,6 +569,7 @@ class Surfaces {
   std::unordered_map<dlaa_bridge::RtMaterial, uint32_t, RecordHash, RecordEqual> numbers_;
   uint32_t material_generation_ = 1;
   bool full_logged_ = false;
+  bool border_logged_ = false;
   bool surfaces_full_logged_ = false;
   std::vector<dlaa_bridge::RtSurface> surfaces_;
   uint32_t corners_ = 0;

@@ -48,7 +48,8 @@ struct HitReadAnswer {
   uint32_t entries_first = 0;  // the frame's
   std::array<float, 3> camera = {};
   std::array<float, dlaa_bridge::RT_FRAME_VALUES> frame_values = {};
-  std::array<uint32_t, 5> frame_padding = {};
+  float level_bias = 0.f;
+  std::array<uint32_t, 4> frame_padding = {};
   std::array<float, 4> texel = {};
   std::array<uint32_t, 4> texture = {};
   std::array<float, 4> fine = {};
