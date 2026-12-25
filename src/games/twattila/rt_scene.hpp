@@ -428,6 +428,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   aa->water_lobe = settings.far_water;
+  aa->vertex_rows = internal::VertexRows();
   aa->reflection_environment = settings.reflections_whole;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain);

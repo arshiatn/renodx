@@ -7,17 +7,18 @@
 // marked the clusters of the swaying instances it turned down (their arguments' last word, zero in any argument).
 // MODE_MASKS, MODE_FIRSTS, then MODE_KEPT (before the CLAS builds): the unmarked clusters' arguments (the captures' too)
 // packed into `written`, the instantiated ones from 0 (their places beside them into `addresses`) and the built ones from
-// `built_arguments`, counted where the builds read their counts; each cluster BLAS's first cluster stays (none goes empty). MODE_LISTS (after them): each kept CLAS's
-// address into its cluster BLAS's list (from its run's first place), counted in that BLAS's arguments.
+// `built_arguments`, counted where the builds read their counts. MODE_LISTS (after them): each kept CLAS's
+// address into its cluster BLAS's list (from its run's first place), counted in that BLAS's arguments. The mark alone decides: a run may end
+// empty, its BLAS over no clusters stays an instance [NV: RTXMG shaders/fill_blas_from_clas_args.hlsl:33, fill_instance_descs.hlsl:22-35;
+// DXR Raytracing2.md].
 // All in the clusters' own order, frame after frame: slots counted as the threads happened to run changed the BVH's order,
 // and a ray past MAX_CANDIDATES depends on which blades it met first (identical input, some pixels changed each frame).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_sway.h -Vn RT_SWAY.
 
 ByteAddressBuffer arguments : register(t8);  // MODE_KEPT: the clusters' arguments; MODE_LISTS: the kept ones
 RWByteAddressBuffer written : register(u6);  // MODE_KEPT: the kept arguments; MODE_LISTS: the cluster BLASes' lists
-// The cluster BLASes' arguments (16 bytes each: count, 0, list address), the CLAS counts (built, instantiated), each cluster
-// BLAS's first cluster's place among the kept; from GROUPS 16 bytes per 64 clusters: which are kept (two uints), the kept
-// before them (instantiated, built).
+// The cluster BLASes' arguments (16 bytes each: count, 0, list address), the CLAS counts (built, instantiated); from GROUPS 16 bytes per
+// 64 clusters: which are kept (two uints), the kept before them (instantiated, built).
 RWByteAddressBuffer counts : register(u7);
 // The CLASes' addresses, the instantiated ones' room first: theirs written in MODE_KEPT (an input of their build), all read in MODE_LISTS.
 RWByteAddressBuffer addresses : register(u8);
@@ -38,7 +39,6 @@ static const uint MODE_LISTS = 1u;
 static const uint MODE_MASKS = 2u;
 static const uint MODE_FIRSTS = 3u;  // a group of its own
 static const uint CLAS_COUNTS = 64u;
-static const uint RUN_PLACES = 72u;
 static const uint GROUPS = 96u;
 
 // MODE_FIRSTS: the kept clusters (instantiated, built) of each thread's run of groups.
@@ -98,7 +98,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint cluster = index; cluster < min(index + 64u, cluster_count); ++cluster) {
       const uint last_word = (cluster < templated_clusters) ? (cluster * 32u) + 28u : built_arguments + ((cluster - templated_clusters) * 64u) + 60u;
       const uint bit = cluster - index;
-      if (arguments.Load(last_word) == 0u || cluster == 0u || cluster == grass_first || cluster == grass_end || cluster == units_end) {
+      if (arguments.Load(last_word) == 0u) {
         kept[bit / 32u] |= 1u << (bit % 32u);
       }
     }
@@ -115,12 +115,6 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint2 before_it = kept & BitsBelow(bit) & ~BitsBelow(instantiated ? 0u : group_instantiated);
     const uint2 before_group = counts.Load2(group_place + 8u);
     const uint slot = (instantiated ? before_group.x : before_group.y) + countbits(before_it.x) + countbits(before_it.y);
-    const uint kept_place = instantiated ? slot : counts.Load(CLAS_COUNTS + 4u) + slot;
-    const uint4 run_firsts = uint4(0u, grass_first, grass_end, units_end);
-    [unroll]
-    for (uint blas = 0u; blas < 4u; ++blas) {
-      if (index == run_firsts[blas]) counts.Store(RUN_PLACES + (blas * 4u), kept_place);
-    }
     const uint to = instantiated ? slot * 32u : built_arguments + (slot * 64u);
     [unroll]
     for (uint part = 0u; part < 64u; part += 16u) {
@@ -141,8 +135,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint address = instantiated ? slot : templated_room + slot;
   const uint blas = (cluster < grass_first) ? 0u : (cluster < grass_end) ? 1u : (cluster < units_end) ? 2u : 3u;
   const uint run_first = (blas == 0u) ? 0u : (blas == 1u) ? grass_first : (blas == 2u) ? grass_end : units_end;
-  // Its place in the run: the kept clusters keep their order, a run together.
+  // Its place in the run: the kept clusters keep their order, a run together. The kept ones before the run, by the masks that still stand (the
+  // instantiated ones lie first in both).
   const uint kept_place = instantiated ? slot : counts.Load(CLAS_COUNTS + 4u) + slot;
+  const uint4 run_group = counts.Load4(GROUPS + (run_first / 64u) * 16u);
+  const uint2 run_before = run_group.xy & BitsBelow(run_first % 64u);
   counts.InterlockedAdd(blas * 16u, 1u);
-  written.Store2((run_first + kept_place - counts.Load(RUN_PLACES + (blas * 4u))) * 8u, addresses.Load2(address * 8u));
+  written.Store2((run_first + kept_place - (run_group.z + run_group.w + countbits(run_before.x) + countbits(run_before.y))) * 8u, addresses.Load2(address * 8u));
 }

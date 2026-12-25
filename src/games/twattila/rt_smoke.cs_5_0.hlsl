@@ -15,9 +15,14 @@
 // sun's and fog's rays up to 46 ms with 6 x 480 archers, ATN 2026-11-01); a second dispatch (y 0) empties those left
 // (a NaN x, which DXR skips). rt_smoke_least: past the room the smallest shadows give way (rt_core.hpp), fading in up to
 // twice that so that one crossing it does not pop.
+// With RT_SMOKE_PIECE (rt_smoke_piece.cs_5_0.hlsl): into a shared buffer that the helper copies them out of (rt_pieces.hpp).
 Buffer<float4> particles : register(t0);  // three a particle: centre (w its age), colour (w its opacity), size (xy; w emitter)
 Texture2D<float4> sun : register(t1);     // texel 0: toward the sun (w 0: none yet)
+#if defined(RT_SMOKE_PIECE)
+RWByteAddressBuffer vertices : register(u0);
+#else
 RWTexture2D<float4> vertices : register(u0);
+#endif
 RWBuffer<uint> quads_taken : register(u1);
 #include "./smoke_slices.hlsli"
 
@@ -33,7 +38,11 @@ static const float2 CORNERS[6] = {float2(-1.f, -1.f), float2(1.f, -1.f), float2(
 void WriteCorner(uint quad, uint corner, float4 vertex)
 {
   const uint texel = rt_smoke.x + quad * 6u + corner;
+#if defined(RT_SMOKE_PIECE)
+  vertices.Store4(texel * 16u, asuint(vertex));
+#else
   vertices[uint2(texel % rt_smoke.z, texel / rt_smoke.z)] = vertex;
+#endif
 }
 
 [numthreads(64, 1, 1)]

@@ -305,6 +305,13 @@ void TestPlaces() {
   table.Sweep(true, true);
   Check(kept == 1 && table.Waiting() == 0, "let go while the helper opens: kept until it answers, or its process has ended");
 
+  const uint32_t emptied = table.Emptied();
+  table.LetGoAll();
+  Check(table.Emptied() == emptied, "a list that goes before a frame's first place: nothing of the frame is lost");
+  Check(add(PIECE) && table.Next(10) == table.Next(20) && table.Take(10) == table.Next(0) - 10, "where a draw would go: asked, not taken");
+  table.LetGoAll();
+  Check(table.Emptied() == emptied + 1, "with places given it is told, once");
+
   Check(table.WantsRows() && table.TakeRows(4) == NO_PLACE, "no rows' buffer: none is given");
   table.UseRows(std::make_shared<uint64_t>(0), 8, 400);
   std::vector<uint32_t> asked(150, 4);  // 0.6 M texels into 0.4 M, by a thousand

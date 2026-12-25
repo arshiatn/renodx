@@ -34,7 +34,7 @@ static_assert(offsetof(Shared, rt_vertex_values) == 1170072 && offsetof(Shared, 
 static_assert(SharedBytes(78) == 1178312);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
-static_assert(SharedBytes(80) == 1248520 && offsetof(Shared, rt_pieces) == 1178320 && offsetof(Shared, rt_rows_buffer) == 1178816);
+static_assert(SharedBytes(93) == 1248520 && offsetof(Shared, rt_pieces) == 1178320 && offsetof(Shared, rt_rows_buffer) == 1178816);
 static_assert(offsetof(Shared, rt_piece_test) == 1178848 && offsetof(Shared, rt_piece_answer) == 1178884);
 static_assert(offsetof(Shared, rt_compact_rows) == 1178888 && offsetof(Shared, rt_capture_rows) == 1244424 && sizeof(RtPiece) == 16);
 static_assert(offsetof(Shared, rt_light_total) == 964976 && offsetof(Shared, rt_light_fill) == 964988);

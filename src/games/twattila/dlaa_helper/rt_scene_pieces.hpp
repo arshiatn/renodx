@@ -24,6 +24,7 @@ class ScenePieces {
  public:
   // The views' array (rt_scene_pieces.hlsli scene_pieces): the helper's own piece twice, then the list's.
   static constexpr uint32_t VIEWS = CORNER_PIECES;
+  static constexpr uint32_t ROWS_VIEW = VIEWS;  // for `write_view` alone: the rows' buffer's, a view of its own (t7)
   static_assert(VIEWS == dlaa_bridge::RT_FIRST_PIECE + dlaa_bridge::RT_PIECES && CORNER_STREAMED_PIECE == dlaa_bridge::RT_FIRST_PIECE
                 && CORNER_PIECE_SHIFT == dlaa_bridge::RT_PIECE_SHIFT && CORNER_IN_PIECE == dlaa_bridge::RT_PIECE_CORNER);
 
@@ -51,15 +52,18 @@ class ScenePieces {
       }
     };
     bool waited = false;
-    for (uint32_t index = 0; index < pieces_.size(); ++index) {
-      const dlaa_bridge::RtPiece& told = shared.rt_pieces[index];
-      if (told.number == pieces_[index].number) continue;
+    const auto take = [&](const dlaa_bridge::RtPiece& told, Piece* piece, uint32_t view) {
+      if (told.number == piece->number) return true;
       if (!waited && !wait()) return false;
       waited = true;
-      open(told, &pieces_[index]);
-      write_view(dlaa_bridge::RT_FIRST_PIECE + index);
+      open(told, piece);
+      write_view(view);
+      return true;
+    };
+    for (uint32_t index = 0; index < pieces_.size(); ++index) {
+      if (!take(shared.rt_pieces[index], &pieces_[index], dlaa_bridge::RT_FIRST_PIECE + index)) return false;
     }
-    if (shared.rt_rows_buffer.number != rows_.number) open(shared.rt_rows_buffer, &rows_);
+    if (!take(shared.rt_rows_buffer, &rows_, ROWS_VIEW)) return false;
     if (shared.rt_smoke_buffer.number != smoke_.number) open(shared.rt_smoke_buffer, &smoke_);
     return true;
   }
@@ -77,10 +81,12 @@ class ScenePieces {
     const Piece& held = pieces_[piece - dlaa_bridge::RT_FIRST_PIECE];
     return held.buffer && (place & dlaa_bridge::RT_PIECE_CORNER) + count <= held.corners;
   }
-  // With Holds.
+  // With Holds: the piece's buffer, and the place's address.
+  [[nodiscard]] ID3D12Resource* Buffer(uint32_t place) const {
+    return pieces_[(place >> dlaa_bridge::RT_PIECE_SHIFT) - dlaa_bridge::RT_FIRST_PIECE].buffer.Get();
+  }
   [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS Address(uint32_t place) const {
-    return pieces_[(place >> dlaa_bridge::RT_PIECE_SHIFT) - dlaa_bridge::RT_FIRST_PIECE].buffer->GetGPUVirtualAddress()
-           + (uint64_t{place & dlaa_bridge::RT_PIECE_CORNER} * 16);
+    return Buffer(place)->GetGPUVirtualAddress() + (uint64_t{place & dlaa_bridge::RT_PIECE_CORNER} * 16);
   }
   [[nodiscard]] const std::array<Piece, dlaa_bridge::RT_PIECES>& List() const { return pieces_; }
   [[nodiscard]] const Piece& Rows() const { return rows_; }

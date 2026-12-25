@@ -263,6 +263,8 @@ struct PrepareOptions {
   bool bounce = true;
   bool light_mask = true;
   bool tint = true;
+  // `bridge.rt_vertices`' rows, with ray tracing (0: none, the corners lie in the shared pieces: rt_pieces.hpp).
+  uint32_t vertex_rows = RT_TRANSFER_HEIGHT;
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -1515,6 +1517,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.water_lobe = options.water_lobe && ray_tracing;
   if (!ray_tracing) {
     options.volume_cells = {};
+    options.vertex_rows = 0;
   }
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
@@ -1753,7 +1756,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.normals, &shared.normals)
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.roughness, &shared.roughness)))
                     && (!ray_tracing
-                        || (make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_vertices, &shared.rt_vertices, RT_TRANSFER_WIDTH, RT_TRANSFER_HEIGHT)
+                        || ((options.vertex_rows == 0
+                             || make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_vertices, &shared.rt_vertices, RT_TRANSFER_WIDTH, options.vertex_rows))
                             && make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_positions, &shared.rt_positions)
                             && make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_sun, &shared.rt_sun, 16, 1, &sun_zeros)
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_visibility, &shared.rt_visibility)

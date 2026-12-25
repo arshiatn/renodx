@@ -68,14 +68,21 @@ class PieceTable {
     return last_reads_;
   }
 
-  // A draw's `count` corners, all in one piece: its number << RT_PIECE_SHIFT + the first corner's. NO_PLACE: no piece has the room.
-  uint32_t Take(uint32_t count) {
+  // Where a draw's `count` corners go next, all in one piece: its number << RT_PIECE_SHIFT + the first corner's. NO_PLACE: no piece has the room.
+  [[nodiscard]] uint32_t Next(uint32_t count) const {
     for (uint32_t index = 0; index < pieces_.size(); ++index) {
-      Piece& piece = pieces_[index];
+      const Piece& piece = pieces_[index];
       if (piece.number == 0 || piece.set != set_ || piece.corners - piece.used < count) continue;
-      return ((index + dlaa_bridge::RT_FIRST_PIECE) << dlaa_bridge::RT_PIECE_SHIFT) + std::exchange(piece.used, piece.used + count);
+      return ((index + dlaa_bridge::RT_FIRST_PIECE) << dlaa_bridge::RT_PIECE_SHIFT) + piece.used;
     }
     return NO_PLACE;
+  }
+  uint32_t Take(uint32_t count) {
+    const uint32_t place = Next(count);
+    if (place != NO_PLACE) {
+      pieces_[(place >> dlaa_bridge::RT_PIECE_SHIFT) - dlaa_bridge::RT_FIRST_PIECE].used += count;
+    }
+    return place;
   }
   // The last piece made for this set is over half full, or there is none yet.
   [[nodiscard]] bool WantsNext() const {
@@ -96,9 +103,10 @@ class PieceTable {
 
   // `texels` rows' texels, one behind the other. NO_PLACE: full.
   uint32_t TakeRows(uint32_t texels) {
-    if (rows_.number == 0 || rows_.corners - rows_.used < texels) return NO_PLACE;
+    if (!RowsFit(texels)) return NO_PLACE;
     return std::exchange(rows_.used, rows_.used + texels);
   }
+  [[nodiscard]] bool RowsFit(uint32_t texels) const { return rows_.corners - rows_.used >= texels; }
   [[nodiscard]] bool WantsRows() const { return rows_.number == 0 || rows_.used > rows_.corners / 2; }
   void UseRows(Buffer buffer, uint64_t handle, uint32_t texels) { Use(std::move(buffer), handle, texels, &rows_); }
   void UseSmoke(Buffer buffer, uint64_t handle, uint32_t corners) { Use(std::move(buffer), handle, corners, &smoke_); }
@@ -125,6 +133,7 @@ class PieceTable {
     *piece = {};
   }
   void LetGoAll() {
+    NoteEmptied();
     for (size_t place = 0; place < pieces_.size(); ++place) LetGo(&pieces_[place], place);
     LetGo(&rows_);
     LetGo(&smoke_);
@@ -137,6 +146,7 @@ class PieceTable {
   }
   // The device they belong to goes: no fence of it ends any more. The numbers go on.
   void Forget() {
+    NoteEmptied();
     pieces_ = {};
     rows_ = {};
     smoke_ = {};
@@ -160,6 +170,8 @@ class PieceTable {
   [[nodiscard]] const Piece& Smoke() const { return smoke_; }
   [[nodiscard]] const std::array<Piece, dlaa_bridge::RT_PIECES>& List() const { return pieces_; }
   [[nodiscard]] size_t Waiting() const { return let_go_.size(); }
+  // How often the whole list went with places given in its frame: those lie nowhere any more.
+  [[nodiscard]] uint32_t Emptied() const { return emptied_; }
 
  private:
   struct Gone {
@@ -175,6 +187,9 @@ class PieceTable {
     }
     return index;
   }
+  void NoteEmptied() {
+    if (rows_.used != 0 || std::ranges::any_of(pieces_, [&](const Piece& piece) { return piece.set == set_ && piece.used != 0; })) ++emptied_;
+  }
   void Use(Buffer buffer, uint64_t handle, uint32_t corners, Piece* piece) {
     LetGo(piece);
     *piece = {.buffer = std::move(buffer), .handle = handle, .corners = corners, .number = ++numbers_};
@@ -188,6 +203,7 @@ class PieceTable {
   bool writes_wait_ = false;
   uint32_t numbers_ = 0;
   uint32_t set_ = 0;
+  uint32_t emptied_ = 0;
 };
 
 // The table with the game's buffers, and the test at a device's start of whether the helper reads them at all: sharing buffers is documented
@@ -199,8 +215,8 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
 
   // Once a frame before its first draw, on the game's thread.
   void Begin(ID3D11Device* device) {
-    if (device_.Get() != device) {
-      ForgetDevice();
+    LeaveOthers(device);
+    if (!device_) {
       device_ = device;
       Ask();
     }
@@ -259,24 +275,33 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
     LookAhead((place == NO_PLACE) ? texels : 0);
     return place;
   }
-  // With SmokeGood: the smoke's own buffer, made at its first use. Null: refused.
-  ID3D11Buffer* SmokeBuffer() {
+  // With SmokeGood: the smoke's own buffer to be written, made at its first use. Null: refused.
+  ID3D11UnorderedAccessView* SmokeView() {
     if (Smoke().number == 0 && frame_ >= smoke_retry_frame_) {
-      if (Made made = Make(device_.Get(), SMOKE_CORNERS, D3D11_BIND_UNORDERED_ACCESS); made.buffer) {
+      smoke_view_.Reset();
+      const D3D11_UNORDERED_ACCESS_VIEW_DESC desc = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER,
+                                                     .Buffer = {.NumElements = SMOKE_CORNERS * 4, .Flags = D3D11_BUFFER_UAV_FLAG_RAW}};
+      if (Made made = Make(device_.Get(), SMOKE_CORNERS, D3D11_BIND_UNORDERED_ACCESS);
+          made.buffer && SUCCEEDED(device_->CreateUnorderedAccessView(made.buffer.Get(), &desc, smoke_view_.GetAddressOf()))) {
         UseSmoke(std::move(made.buffer), made.handle, made.corners);
       } else {
         smoke_retry_frame_ = frame_ + REFUSED_WAIT_FRAMES;
       }
     }
-    return Smoke().buffer.Get();
+    return (Smoke().number != 0) ? smoke_view_.Get() : nullptr;
   }
 
+  // The game made its device anew: the old one's buffers go.
+  void LeaveOthers(ID3D11Device* device) {
+    if (device_ && device_.Get() != device) ForgetDevice();
+  }
   // The device goes, or the helper with it: every buffer at once, and the test starts again.
   void ForgetDevice() {
     piece_ahead_ = {};
     rows_ahead_ = {};
     Forget();
     test_ = {};
+    smoke_view_.Reset();
     device_.Reset();
     word_ = Word::NOT_ASKED;
     smoke_good_ = false;
@@ -365,6 +390,10 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
   }
 
   void Ask() {
+    if (TestNumber("RENODX_TW_TEST_BRIDGE_VERSION", dlaa_bridge::VERSION) < dlaa_bridge::RT_PIECES_VERSION) {
+      Refuse("the helper reads the block as an older add-on's");  // and never gives a word
+      return;
+    }
     ComPtr<ID3D11DeviceContext> context;
     device_->GetImmediateContext(context.GetAddressOf());
     std::vector<uint32_t> words(dlaa_bridge::RT_PIECE_TEST_BYTES / sizeof(uint32_t));
@@ -398,6 +427,7 @@ class Pieces : public PieceTable<ComPtr<ID3D11Buffer>, ComPtr<ID3D11Fence>> {
   uint64_t frame_ = 0;
   std::future<Made> piece_ahead_;
   std::future<Made> rows_ahead_;
+  ComPtr<ID3D11UnorderedAccessView> smoke_view_;
   uint64_t piece_retry_frame_ = 0;
   uint64_t rows_retry_frame_ = 0;
   uint64_t smoke_retry_frame_ = 0;
