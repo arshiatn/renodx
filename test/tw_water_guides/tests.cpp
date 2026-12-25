@@ -56,6 +56,10 @@
 //    frame's reflection, against the place in double (the texel's centre + the way of the scene pixel it stands for): half
 //    size with a still camera (the texel's own centre), and one that slid 5 cm since the last frame, at 100 % and DLSS 50 %:
 //    99.9 % of the drawn texels within 0.01 of a texel, the worst within 0.1. At full size ssr_resolve.cs's places bit for bit.
+// B25 (12-25) the normal PatchWaveNormal writes is the wave's: every sea and lake that bends the bed's picture, Attila's six and Thrones'
+//    six, the game's own bytes drawn over random waves from high above (no mirrored ray is folded there). Truth: the G-buffer normal the
+//    same draw writes, between the view and the mirrored ray. x and z within 0.001 at >= 99.9 % of the pixels (12 bits: 0.00025); x and z
+//    more than 0.01 apart at >= 80 %, else VOID.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
@@ -65,10 +69,12 @@
 // M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
 // rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
 // wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
-// texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still).
+// texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still), M27 the first two letters
+// of the bend's swizzle whatever lanes it writes: x and x at Thrones' seas (B25).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
-// tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
+// tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame | seas <Thrones' .cso folder>]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
+// seas: B25 alone.
 #define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
 #include <windows.h>
 
@@ -1365,6 +1371,166 @@ Output main(uint id : SV_VertexID) {{
   return loaded;
 }
 
+// Thrones' seas and lakes that bend the bed's picture, as its table (twthronesofbritannia/addon.cpp WATER_SHADERS) will hold them.
+constexpr water::WaterOpacity THRONES_BATTLE = {.type = 4, .index = {0xBF13BB63, 0}, .component = 1, .component_only = true};
+constexpr water::WaterOpacity THRONES_CAMPAIGN = {.type = 4, .index = {0xC166D4CA, 0}};
+constexpr std::array<water::WaterShader, 6> THRONES_SEAS = {{
+    {.hash = 0xF7E011A4, .lighting_slot = 2, .world_input = 2, .refraction_slot = 6, .material_water = true, .opacity = THRONES_BATTLE, .bend = water::Bend::SEA},
+    {.hash = 0xA9724510, .lighting_slot = 1, .world_input = 2, .refraction_slot = 6, .material_water = true, .opacity = THRONES_BATTLE, .bend = water::Bend::SEA},
+    {.hash = 0xBF93E312, .lighting_slot = 1, .world_input = 2, .refraction_slot = 6, .material_water = true, .opacity = THRONES_BATTLE, .bend = water::Bend::SEA},
+    {.hash = 0xDE739661, .lighting_slot = 2, .world_input = 3, .refraction_slot = 6, .caustics = false, .material_water = true,
+     .opacity = {.type = 4, .index = {0xC166D4CA, 0}, .component = 2, .component_only = true}, .bend = water::Bend::SEA},
+    {.hash = 0x4229959B, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .material_water = true, .opacity = THRONES_CAMPAIGN, .bend = water::Bend::SEA},
+    {.hash = 0xF6DFFEBC, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .material_water = true, .opacity = THRONES_CAMPAIGN, .bend = water::Bend::SEA},
+}};
+
+// B25: one draw a sea, its inputs from the shader's own reflection data.
+void SeaNormals(const std::filesystem::path& attila_shaders, const std::filesystem::path& thrones_shaders) {
+  constexpr std::array<water::WaterShader, 6> ATTILA_SEAS = {{
+      {.hash = 0x2BD86A89, .world_input = 2},
+      {.hash = 0x108F6C71, .world_input = 2},
+      {.hash = 0x6583F5D8, .world_input = 2},
+      {.hash = 0x05A111E1, .world_input = 3},
+      {.hash = 0x197D701E, .world_input = 3},
+      {.hash = 0xE928D4B8, .world_input = 3},
+  }};
+  // The same numbers every run.
+  uint32_t seed = 25;
+  const auto random = [&] {
+    seed = seed * 1664525u + 1013904223u;
+    return static_cast<float>(seed >> 16) / 65535.f;
+  };
+  // Every map: near its middle, so that no wave is steep.
+  constexpr UINT SIDE = 256;
+  std::vector<uint32_t> texels(size_t{SIDE} * SIDE);
+  for (uint32_t& texel : texels) {
+    for (int channel = 0; channel < 4; ++channel) texel = (texel << 8) | static_cast<uint32_t>(118.f + 20.f * random());
+  }
+  const auto noise = ViewOf(Texture(SIDE, SIDE, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, texels.data()).Get());
+  D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                     .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> plain;
+  Must(device->CreateSamplerState(&sampler_desc, plain.GetAddressOf()), "a sampler");
+  sampler_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR;
+  sampler_desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+  ComPtr<ID3D11SamplerState> comparing;
+  Must(device->CreateSamplerState(&sampler_desc, comparing.GetAddressOf()), "a comparison sampler");
+  const auto normal_target = Texture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+  const auto albedo_target = Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+  std::array<ComPtr<ID3D11RenderTargetView>, 2> targets;
+  Must(device->CreateRenderTargetView(normal_target.Get(), nullptr, targets[0].GetAddressOf()), "the normal's target");
+  Must(device->CreateRenderTargetView(albedo_target.Get(), nullptr, targets[1].GetAddressOf()), "the albedo's target");
+
+  const auto judge = [&](const std::string& game, const std::filesystem::path& folder, const water::WaterShader& row) {
+    const std::vector<uint8_t> code = GameCode(folder, row.hash);
+    const std::vector<uint8_t> patched = water::PatchWaveNormal(code, water::Bend::SEA);
+    ComPtr<ID3D11ShaderReflection> reflection;
+    if (patched.empty() || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf())))) {
+      Bar(false, false, std::format("B25 {} {:08X}: {}", game, row.hash, code.empty() ? "no such file" : "not patched"));
+      return;
+    }
+    D3D11_SHADER_DESC shader_desc = {};
+    reflection->GetDesc(&shader_desc);
+
+    // The vertex shader: the flat sea, 600 m wide, at the world position's input; some place on the maps at every other.
+    std::string outputs;
+    std::string writes;
+    for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC input = {};
+      reflection->GetInputParameterDesc(index, &input);
+      if (input.SystemValueType == D3D_NAME_POSITION) continue;
+      const int lanes = std::popcount(static_cast<uint32_t>(input.Mask));
+      outputs += std::format("float{} i{} : {}{};", lanes, input.Register, input.SemanticName, input.SemanticIndex);
+      writes += std::format("o.i{} = ({}).{};", input.Register,
+                            input.Register == row.world_input ? std::string("float4(place.x * 600 - 300, 0, place.y * 600 - 300, 1)")
+                                                              : std::format("(place.xyyx + 1) * {}.1", 3 + input.Register),
+                            std::string("xyzw").substr(0, static_cast<size_t>(lanes)));
+    }
+    const std::string source = std::format(R"(
+struct Output {{ float4 p : SV_Position; {} }};
+Output main(uint id : SV_VertexID) {{
+  Output o;
+  const float2 place = float2((id << 1) & 2, id & 2);
+  o.p = float4(place * float2(2, -2) + float2(-1, 1), 0, 1);
+  {}
+  return o;
+}})", outputs, writes);
+    ComPtr<ID3DBlob> blob;
+    ComPtr<ID3DBlob> errors;
+    const HRESULT compiled = D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, blob.GetAddressOf(), errors.GetAddressOf());
+    if (FAILED(compiled) && errors) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+    Must(compiled, "the sea's vertex shader");
+    ComPtr<ID3D11VertexShader> vertex;
+    Must(device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, vertex.GetAddressOf()), "the sea's vertex shader");
+
+    context->ClearState();
+    for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
+      D3D11_SHADER_INPUT_BIND_DESC bound = {};
+      reflection->GetResourceBindingDesc(index, &bound);
+      const std::string_view name = bound.Name;
+      if (bound.Type == D3D_SIT_CBUFFER) {
+        D3D11_SHADER_BUFFER_DESC buffer_desc = {};
+        Must(reflection->GetConstantBufferByName(bound.Name)->GetDesc(&buffer_desc), "a constant buffer's size");
+        std::vector<float> values((size_t{buffer_desc.Size} + 15) / 16 * 4);
+        for (float& value : values) value = 0.2f + 0.6f * random();
+        // The camera's position, c0: 1 km above the sea.
+        if (name == "camera_VS_PS") std::ranges::copy(std::array{0.f, 1000.f, 0.f}, values.begin());
+        context->PSSetConstantBuffers(bound.BindPoint, 1, Constants(values.data(), static_cast<UINT>(values.size() * sizeof(float))).GetAddressOf());
+      } else if (bound.Type == D3D_SIT_SAMPLER) {
+        const auto& sampler = ((bound.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0 ? comparing : plain);
+        context->PSSetSamplers(bound.BindPoint, 1, sampler.GetAddressOf());
+      } else if (bound.Dimension == D3D_SRV_DIMENSION_TEXTURE2D && name.find("Shadow") == std::string_view::npos) {
+        context->PSSetShaderResources(bound.BindPoint, 1, noise.GetAddressOf());
+      }
+    }
+    const D3D11_VIEWPORT viewport = {.Width = W, .Height = H, .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(vertex.Get(), nullptr, 0);
+    context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets[0].GetAddressOf(), nullptr);
+
+    const auto draw = [&](const std::string& what, const std::vector<uint8_t>& bytes, bool must_fail) {
+      constexpr std::array<float, 4> NONE = {};
+      for (const auto& target : targets) context->ClearRenderTargetView(target.Get(), NONE.data());
+      context->PSSetShader(PixelShader(bytes.data(), bytes.size()).Get(), nullptr, 0);
+      context->Draw(3, 0);
+      const auto normals = Read<std::array<float, 4>>(normal_target.Get());
+      const auto albedos = Read<std::array<uint8_t, 4>>(albedo_target.Get());
+      size_t right = 0;
+      size_t apart = 0;
+      float worst = 0.f;
+      for (size_t at = 0; at < normals.size(); ++at) {
+        const Vec normal = Normal({normals[at][0] * 2. - 1., normals[at][1] * 2. - 1., normals[at][2] * 2. - 1.});
+        const auto& [high_x, high_z, low, reflectance] = albedos[at];
+        const float off = static_cast<float>(std::max(std::abs((high_x * 16 + (low >> 4) - 2048) / 2047. - normal[0]), std::abs((high_z * 16 + (low & 15) - 2048) / 2047. - normal[2])));
+        right += off <= 0.001f ? 1 : 0;
+        apart += std::abs(normal[0] - normal[2]) > 0.01 ? 1 : 0;
+        worst = std::max(worst, off);
+      }
+      const auto share = [&](size_t count) { return 100. * static_cast<double>(count) / static_cast<double>(normals.size()); };
+      const bool seen = share(apart) >= 80.;
+      Bar((right * 1000 >= normals.size() * 999 && seen) || (must_fail && !seen), must_fail,
+          std::format("{} {} {:08X}: the written normal is the wave's at {:.3f} % of the pixels, worst {:.5f}; x and z apart at {:.1f} %{}", what, game, row.hash, share(right), worst,
+                      share(apart), seen ? "" : " (VOID)"));
+    };
+    draw("B25", patched, false);
+
+    // mad rT.xy, rN, l(2047, 2047, 0, 0), ...: rN's two tokens stand before the immediate.
+    auto program = twattila::dxbc::Read(patched);
+    const auto scale = std::ranges::search(program.tokens, std::array<uint32_t, 2>{0x00004002, std::bit_cast<uint32_t>(2047.f)});
+    if (scale.empty()) {
+      Bar(false, false, std::format("M27 {} {:08X}: no line to change", game, row.hash));
+      return;
+    }
+    uint32_t& normal_token = *(scale.begin() - 2);
+    normal_token = (normal_token & ~0xFF0u) | ((((normal_token >> 4) & 3) * 0x55u) << 4);
+    draw("M27 x and x (B25)", twattila::dxbc::Write(patched, program), true);
+  };
+  for (const auto& row : ATTILA_SEAS) judge("Attila", attila_shaders, row);
+  for (const auto& row : THRONES_SEAS) judge("Thrones", thrones_shaders, row);
+  context->ClearState();
+}
+
 // Every compute slot the add-on's passes use, with something of the "game's" in it (B14).
 struct ComputeStage {
   ComPtr<ID3D11ComputeShader> shader;
@@ -2625,6 +2791,13 @@ int main(int argc, char** argv) {
 #ifdef TW_WATER_GUIDES_HELD
   if (argc > 5 && std::string(argv[4]) == "time") {
     GuidesTests(argv[3], std::max(std::atoi(argv[5]), 1));
+    return failures;
+  }
+#endif
+#ifdef TW_WATER_GUIDES_HELD
+  if (argc > 5 && std::string(argv[4]) == "seas") {
+    SeaNormals(argv[3], argv[5]);
+    std::printf("SEA NORMALS: %s (%d)\n", failures == 0 ? "ALL PASSED" : "FAILED", failures);
     return failures;
   }
 #endif

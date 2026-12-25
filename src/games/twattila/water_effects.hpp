@@ -606,11 +606,12 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
 }
 
 // Where a water shader (`bend`: RIVER or SEA) begins to bend the picture of the bed by its wave's normal, that normal there (a plain
-// temporary: two tokens; its xz in the first two of its swizzle) and its one write of o1, the water's albedo.
+// temporary) and its one write of o1, the water's albedo.
 struct WaveBend {
   size_t temps_at = 0;
   size_t at = 0;
-  size_t normal_at = 0;
+  uint32_t normal = 0;                      // its temporary
+  std::array<uint32_t, 2> components = {};  // of its x and z
   size_t colour_at = 0;
 };
 
@@ -653,9 +654,14 @@ inline std::optional<WaveBend> FindWaveBend(const std::vector<uint32_t>& tokens,
   if (found.temps_at == 0 || bends != 1 || found.at == 0 || colours != 1 || found.colour_at < found.at) return {};
   const size_t end = found.at + dxbc::Length(tokens, found.at);
   const size_t destination = dxbc::internal::FirstOperand(tokens, found.at);
-  dxbc::Operand operand;
-  found.normal_at = destination + dxbc::ParseOperand(tokens, destination, end, &operand);
-  if (dxbc::ParseOperand(tokens, found.normal_at, end, &operand) != 2 || operand.type != 0 || operand.mode != 1 || operand.modified) return {};
+  dxbc::Operand bent;
+  dxbc::Operand normal;
+  const size_t normal_at = destination + dxbc::ParseOperand(tokens, destination, end, &bent);
+  if (std::popcount(bent.select) != 2 || dxbc::ParseOperand(tokens, normal_at, end, &normal) != 2 || normal.type != 0 || normal.mode != 1 || normal.modified) return {};
+  found.normal = normal.index[0];
+  // A swizzle counts in the lanes the instruction writes alone (Thrones' seas: mul r3.zw, r6.xxxz and mul r5.yz, r0.xxzx).
+  const std::array<int, 2> lanes = {std::countr_zero(bent.select), std::bit_width(bent.select) - 1};
+  for (size_t index = 0; index < lanes.size(); ++index) found.components[index] = (normal.select >> (2 * lanes[index])) & 3;
   return found;
 }
 
@@ -673,8 +679,8 @@ inline std::vector<uint8_t> PatchWaveMap(std::span<const uint8_t> code, const Wa
     const auto bend = FindWaveBend(tokens, water.bend);
     if (!bend) return {};
     cut = bend->at;
-    normal = tokens[bend->normal_at + 1];
-    components = {(tokens[bend->normal_at] >> 4) & 3, (tokens[bend->normal_at] >> 6) & 3};
+    normal = bend->normal;
+    components = bend->components;
   }
   std::vector<uint32_t> ending;
   int nesting = 0;
@@ -729,10 +735,11 @@ inline std::vector<uint8_t> PatchWaveNormal(std::span<const uint8_t> code, Bend 
   if (tokens.empty()) return {};
   const auto found = FindWaveBend(tokens, bend);
   if (!found) return {};
-  const auto [temps_at, bend_at, normal_at, colour_at] = *found;
+  const auto [temps_at, bend_at, normal, components, colour_at] = *found;
   const uint32_t temp = tokens[temps_at + 1];
   const auto bits = [](float value) { return std::bit_cast<uint32_t>(value); };
-  std::vector<uint32_t> added = {dxbc::OP_MAD | (15u << 24), 0x00100032, temp, tokens[normal_at], tokens[normal_at + 1]};
+  const uint32_t swizzle = components[0] | (components[1] << 2) | (components[0] << 4) | (components[0] << 6);
+  std::vector<uint32_t> added = {dxbc::OP_MAD | (15u << 24), 0x00100032, temp, 0x00100006 | (swizzle << 4), normal};
   added.insert(added.end(), {
       0x00004002, bits(2047.f), bits(2047.f), 0u, 0u, 0x00004002, bits(2048.5f), bits(2048.5f), 0u, 0u,
       dxbc::OP_ROUND_NI | (5u << 24), 0x00100032, temp, 0x00100046, temp,
