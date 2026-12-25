@@ -2129,7 +2129,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // RTXPT's one point at the vertex (R-1974): posW from the triangle's vertices for everything here, its error scale and
     // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal`, for the sides and the caches, is
     // that face normal too (R-2365; RTXPT's faceNCorrected, PathTracerNEE.hlsli:180), not the pool's rounded one; without the hits'
-    // materials the shading's and the stored hit's as well ([OURS, existing: no vertex normals there]).
+    // materials the shading's and the stored hit's as well ([OURS OP-003: no vertex normals there]).
     const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
