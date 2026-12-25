@@ -46,9 +46,11 @@ namespace twattila::dlaa_bridge {
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
 // v77 (R-2386): the materials of the placed draws, at the block's end (rt_vertex_values) and in the mapping <name>_materials.
-constexpr uint32_t VERSION = 77;
+// v78 (R-2386; a placeholder until the merge gives the number): the ground's material at a ray's hit, at the block's end (rt_ground_sums).
+constexpr uint32_t VERSION = 78;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t GROUND_VERSION = 78;     // the same
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -343,7 +345,13 @@ constexpr uint32_t RT_INSTANCE_VALUE_BYTES = 64;
 constexpr uint32_t RT_INSTANCE_VALUES = 32u * 1024u * 1024u / RT_INSTANCE_VALUE_BYTES;
 static_assert(RT_INSTANCE_VALUES < RT_NO_VALUES);
 constexpr uint32_t RT_SURFACE_CONSTANT_BYTES = RT_SURFACE_REGISTERS * 16;
-constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = (RT_SURFACES + 1) * RT_SURFACE_CONSTANT_BYTES;
+// Behind the frame's values the ground's (rt_material_forms.h GROUND_CONSTANTS on), from v78.
+constexpr uint32_t RT_GROUND_CONSTANTS_FIRST = (RT_SURFACES + 1) * RT_SURFACE_CONSTANT_BYTES;
+constexpr uint32_t RT_GROUND_CONSTANT_BYTES = 2533 * 16;
+constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = RT_GROUND_CONSTANTS_FIRST + RT_GROUND_CONSTANT_BYTES;
+constexpr uint32_t RT_GROUND_SUMS = 3;
+constexpr uint32_t RT_GROUND_LEVELS = 8;
+constexpr uint32_t RT_GROUND_MAPS = 13;
 constexpr uint32_t RT_FRAME_TIME = 0;
 constexpr uint32_t RT_FRAME_WIND = 1;  // two
 constexpr uint32_t RT_FRAME_SNOW = 3;
@@ -1247,6 +1255,19 @@ struct Shared {
   // As rt_captures: a new placed mesh's own draw as RtPlacement::surface, and its first corner in the vertex values (RT_NO_CORNERS).
   uint32_t rt_capture_surfaces[RT_CAPTURES] = {};
   uint32_t rt_capture_values[RT_CAPTURES] = {};
+  // v78, the ground's material at a hit (rt_terrain_bake.hpp FrameOutput). The addon's: the sums' handles in a request that brings new ones
+  // (the helper takes them, writes 0 here and closes them), the number of those textures and their side in texels (0: this frame has no
+  // levels, the helper lets go of its own); the join's form + 1 (0: no join, no material), the whole-map layer's blends; the levels
+  // (centre x, z, half width, sign); the join's textures (PackMaterialTexture, TERRAIN_MAP_*).
+  uint64_t rt_ground_sums[RT_GROUND_SUMS] = {};
+  uint32_t rt_ground_generation = 0;
+  uint32_t rt_ground_size = 0;
+  uint32_t rt_ground_join = 0;
+  uint32_t rt_ground_blends = 0;
+  float rt_ground_levels[RT_GROUND_LEVELS][4] = {};
+  uint32_t rt_ground_maps[RT_GROUND_MAPS] = {};
+  // The helper's: the number of the textures it holds (0: none).
+  uint32_t rt_ground_held = 0;
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1259,7 +1280,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 77) return sizeof(Shared);
+  if (version >= 78) return sizeof(Shared);
+  if (version >= 77) return offsetof(Shared, rt_ground_sums);
   if (version >= 76) return offsetof(Shared, rt_vertex_values);
   if (version >= 75) return offsetof(Shared, specular_f0);
   if (version >= 74) return offsetof(Shared, rt_volume_light);
@@ -1345,7 +1367,9 @@ static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint3
               "v76 starts right after v75's block in both builds");
 static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
               "v77 starts right after v76's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
+static_assert(SharedBytes(77) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
+              "v78 starts right after v77's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_ground_held) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

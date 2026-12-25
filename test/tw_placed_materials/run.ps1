@@ -7,7 +7,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,counted,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,counted,ground,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -19,10 +19,10 @@ $Faults = @(
         'D3D11CalcSubresource(from.base_mip + mip - (mip > 0 && texture.define.id >= FIRST_ID ? 1u : 0u), from.first_layer + texture.layer, desc.MipLevels), &box);'),
       @('{part[0], part[1], mip, texture.layer,', '{part[0], part[1], mip - (mip > 0 && texture.define.id >= FIRST_ID ? 1u : 0u), texture.layer,')) },
   # A texture without a page is said to be an empty slot, and the other way round.
-  @{ Name = 'no_page'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER,', 'PackMaterialTexture(id,')) },
+  @{ Name = 'no_page'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('record.textures[index] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER,', 'record.textures[index] = PackMaterialTexture(id,')) },
   # The grass' fade is written where it is not the game's alone: the word of the frame before stays.
   # A frame without a placed draw says that the row is off.
-  @{ Name = 'row_silent'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (surfaces_.empty()) return {.values_generation = values_generation_};', 'if (surfaces_.empty()) return {};')) },
+  @{ Name = 'row_silent'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (surfaces_.empty()) return {.values_generation = values_generation_, .ground = ground_};', 'if (surfaces_.empty()) return {};')) },
   @{ Name = 'fade_kept'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);', 'if (fade != 0.f) native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);')) },
   @{ Name = 'empty_slot'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (floor && slot == NO_SLOT) {', 'if (slot != NO_SLOT) {')) }
 )
@@ -52,11 +52,16 @@ $HelperFaults = @(
   @{ Name = 'corners'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);',
       'float3(1.f - barycentrics.x - barycentrics.y, barycentrics.yx), place);')) },
   # A hit of last frame's scene reads this trace's entries.
-  @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) traced_now = false;`n", '')) },
+  @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) scene_now = false;`n", '')) },
   # The colour map's read is not counted; a decal's slice counts the array's first one.
   @{ Name = 'not_counted'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (IS_HIT_TEXTURE(colour_id)) CountHitTexture(colour_id, hit.level);', '')) },
   @{ Name = 'slice'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);',
       'MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(Texture(map, 0.f), unit_level);')) },
+  # The sea's bed read as ground; the game's constants a register on; the maps a place on; the sums kept when a frame has no levels.
+  @{ Name = 'sea_as_ground'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if ((record_flags & RECORD_SEA_FLOOR) != 0u) {', 'if (false) {')) },
+  @{ Name = 'ground_constants'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  uint first = GROUND_CONSTANTS;', '  uint first = GROUND_CONSTANTS + 1u;')) },
+  @{ Name = 'ground_maps'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('[map & 3u]; }', '[(map + 1u) & 3u]; }')) },
+  @{ Name = 'ground_kept'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('const uint32_t wanted = shared.rt_ground_size != 0 ? shared.rt_ground_generation : 0u;', 'const uint32_t wanted = shared.rt_ground_generation;')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )

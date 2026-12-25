@@ -134,8 +134,66 @@ class Surfaces {
   }
   [[nodiscard]] bool On() const { return on_; }
 
+  // The side of the ground's levels (rt_terrain_bake.hpp Use), from the budget that the helper has for the hits' textures: the largest that
+  // leaves room for a median battle frame's textures whole, never larger again within a scene. 0: this frame's rays ask for no materials.
+  // [OURS OP-458: RTX Remix has 4096 always (a setting) and does not count its levels (rtx_terrain_baker.h:131-144); with their depths they take 3,328 MiB,
+  // its whole texture budget for a card of 8 GiB is 1,024 MiB (rtx_texture_manager.cpp:1589-1665). From 16 GiB on it is her 4096.]
+  uint32_t GroundSize() {
+    const uint64_t budget = hit_textures::pages.Memory().first;
+    if (!on_ || budget == 0) {
+      ground_size_ = 0;
+      return 0;
+    }
+    constexpr uint64_t MIB = 1ull << 20;
+    const uint64_t textures = (hit_textures::pages.Route() == hit_textures::ROUTE_DECODED ? 2694 : 506) * MIB;
+    const auto fits = [&](uint32_t size) { return (uint64_t{size} * size * dlaa_bridge::RT_GROUND_LEVELS * ((8 * dlaa_bridge::RT_GROUND_SUMS) + 2)) + textures <= budget; };
+    const uint32_t largest = (fits(4096) ? 4096u : (fits(2048) ? 2048u : 1024u));
+    ground_size_ = (ground_size_ == 0 ? largest : std::min(ground_size_, largest));
+    return ground_size_;
+  }
+
+  // The ground's part of this frame's request, right before it: `ground` without its textures, which are `maps` (the game's views in
+  // TERRAIN_MAP_* order; null: not bound), and `constants`, copies of the game's in TERRAIN_CONSTANTS_* order (null: not bound).
+  void TakeGround(ID3D11DeviceContext* native, const dlaa_bridge::GroundRequest& ground, std::span<ID3D11Buffer* const> constants,
+                  std::span<ID3D11ShaderResourceView* const> maps) {
+    ground_ = {};
+    if (!on_ || !constants_ || ground.join == 0) return;
+    ground_ = ground;
+    for (size_t sum = 0; sum < ground.sums.size(); ++sum) ground_sums_[sum] = ground.sums[sum];
+    for (size_t map = 0; map < maps.size(); ++map) {
+      if (maps[map] == nullptr) continue;
+      // The whole map's blend is read by the texel, at its largest mip.
+      const uint32_t id = hit_textures::pages.Use(maps[map], map == GROUND_MAP_COUNT - 1 ? hit_textures::DEFINE_KEEP_TOP : 0u);
+      ground_.maps[map] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP,
+                                              LayersOf(maps[map]));
+    }
+    dlaa_bridge::BeforeSharedWrites(native);
+    UINT place = dlaa_bridge::RT_GROUND_CONSTANTS_FIRST;
+    for (size_t index = 0; index < constants.size(); ++index) {
+      const UINT bytes = GROUND_BUFFER_REGISTERS[index] * 16;
+      D3D11_BUFFER_DESC desc = {};
+      if (constants[index] != nullptr) {
+        constants[index]->GetDesc(&desc);
+      }
+      const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = std::min(desc.ByteWidth, bytes), .bottom = 1, .back = 1};
+      // What the game does not bind reads 0, not the last map's: once, until it binds it again.
+      if (const uint32_t bit = 1u << index; box.right < bytes && (ground_constants_ & bit) != 0) {
+        const std::vector<uint8_t> zeros(bytes);
+        const D3D11_BOX all = {.left = place, .top = 0, .front = 0, .right = place + bytes, .bottom = 1, .back = 1};
+        native->UpdateSubresource(constants_.Get(), 0, &all, zeros.data(), 0, 0);
+        ground_constants_ &= ~bit;
+      }
+      if (box.right != 0) {
+        native->CopySubresourceRegion(constants_.Get(), 0, place, 0, 0, constants[index], 0, &box);
+        ground_constants_ |= 1u << index;
+      }
+      place += bytes;
+    }
+  }
+
   // The scene is forgotten: no mesh holds a number any more.
   void ForgetScene() {
+    ground_size_ = 0;
     records_.clear();
     numbers_.clear();
     ++material_generation_;
@@ -152,6 +210,7 @@ class Surfaces {
     vertex_values_.Reset();
     instance_values_.Reset();
     constants_.Reset();
+    ground_constants_ = ~0u;  // the next buffer's bytes are not known
     constants_shader_ = {};
     shaders_.clear();
     writers_.clear();
@@ -167,6 +226,8 @@ class Surfaces {
     corners_ = 0;
     instances_ = 0;
     frame_written_ = 0;
+    ground_ = {};
+    ground_sums_ = {};
   }
 
   [[nodiscard]] const Shaders* ShadersOf(uint32_t vertex_shader) const {
@@ -302,7 +363,7 @@ class Surfaces {
   [[nodiscard]] dlaa_bridge::MaterialRequest Request() const {
     if (!on_) return {};
     // Nothing placed this frame: the number alone says that the row is on.
-    if (surfaces_.empty()) return {.values_generation = values_generation_};
+    if (surfaces_.empty()) return {.values_generation = values_generation_, .ground = ground_};
     return {.vertex_values = handles_[0],
             .instance_values = handles_[1],
             .constants = handles_[2],
@@ -312,7 +373,8 @@ class Surfaces {
             .places = place_rows_,
             .surfaces = surfaces_,
             .capture_surfaces = capture_surfaces,
-            .capture_values = capture_values};
+            .capture_values = capture_values,
+            .ground = ground_};
   }
 
   // As the frame's captures (Shared::rt_capture_surfaces, rt_capture_values).
@@ -358,6 +420,21 @@ class Surfaces {
   static constexpr std::array<Role, 4> LAST_MAPS = {Role::TERRAIN_MIDDLE_COLOUR, Role::TERRAIN_MIDDLE_NORMAL, Role::TERRAIN_NEAR_COLOUR, Role::TERRAIN_FAR_DIFFUSE};
 
   static constexpr Role RoleOf(size_t map) { return map < MATERIAL_MAP_MIDDLE_COLOUR ? static_cast<Role>(map) : LAST_MAPS[map - MATERIAL_MAP_MIDDLE_COLOUR]; }
+
+  // PackMaterialTexture's: 0 for a view that is no array's.
+  static uint32_t LayersOf(ID3D11ShaderResourceView* view) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
+    view->GetDesc(&desc);
+    if (desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2DARRAY) return 0;
+    // To the texture's end where the view says "all" (-1).
+    ComPtr<ID3D11Resource> resource;
+    ComPtr<ID3D11Texture2D> texture;
+    view->GetResource(resource.GetAddressOf());
+    if (FAILED(resource.As(&texture))) return 0;
+    D3D11_TEXTURE2D_DESC texture_desc = {};
+    texture->GetDesc(&texture_desc);
+    return std::min(desc.Texture2DArray.ArraySize, texture_desc.ArraySize - desc.Texture2DArray.FirstArraySlice);
+  }
 
   void GetVertexConstants(ID3D11DeviceContext* native, BoundConstants<9>* bound) const {
     if (context1_) {
@@ -522,12 +599,7 @@ class Surfaces {
                                             index, form));
         }
       }
-      uint32_t layers = 0;
-      if (index == MATERIAL_MAP_DECAL_DIFFUSES || index == MATERIAL_MAP_DECAL_NORMALS) {
-        D3D11_SHADER_RESOURCE_VIEW_DESC desc = {};
-        views[slot]->GetDesc(&desc);
-        if (desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY) layers = desc.Texture2DArray.ArraySize;
-      }
+      const uint32_t layers = (index == MATERIAL_MAP_DECAL_DIFFUSES || index == MATERIAL_MAP_DECAL_NORMALS) ? LayersOf(views[slot]) : 0u;
       record.textures[index] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER, static_cast<uint32_t>(sampler.AddressU),
                                                    static_cast<uint32_t>(sampler.AddressV), layers);
     }
@@ -591,6 +663,10 @@ class Surfaces {
   uint32_t corners_ = 0;
   uint32_t instances_ = 0;
   uint32_t frame_written_ = 0;
+  dlaa_bridge::GroundRequest ground_;  // this frame's
+  std::array<ComPtr<ID3D11Texture2D>, dlaa_bridge::RT_GROUND_SUMS> ground_sums_;  // its textures until the request is through
+  uint32_t ground_size_ = 0;
+  uint32_t ground_constants_ = ~0u;  // which of the ground's buffers stand in constants_ (a bit each), or may
 };
 
 // rt_core.hpp's runtime.mutex held for every call but Install and Uninstall.

@@ -40,11 +40,16 @@
 //            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface.
 //            Faults (run.ps1's, in the helper): roles, address, corners, last_scene.
 //   counted  40 s of a still view: every texture the hits read keeps its finest mip. Faults: not_counted, slice.
+// The ground (rt_terrain_join.hlsli at a hit):
+//   ground   tiles of ground, one of the sea's bed and a square that is neither, met in each of the join's twelve forms: colour, normal, gloss,
+//            reflectance and the third target as the same join gives them over the add-on's own textures; the levels let go of, sent again, new
+//            ones, a frame without the join. Faults: sea_as_ground, ground_constants, ground_maps, ground_kept.
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
 
 #include "../no_dialogs.hpp"
 
+#include <DirectXPackedVector.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
@@ -58,6 +63,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -194,6 +200,8 @@ class Scene {
   uint32_t frame = 1000;
   uint32_t kept_frames = twattila::kept_casters::KEPT_FOREVER;
   bool grass_whole = false;  // the caller has set Grass Height Distance
+  uint32_t sea_tile = TILES;             // the tile that is the sea's bed; before the first trace
+  std::function<void()> before_request;  // right before each trace's request
 
   void Open(const std::filesystem::path& shaders) {
     ComPtr<IDXGIFactory6> factory;
@@ -305,7 +313,8 @@ class Scene {
     };
     for (uint32_t tile = 0; tile < TILES; ++tile) {
       if (!tiles_captured_) {
-        captures.push_back({.key = 5000 + tile, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6, .flags = bridge_api::RT_TERRAIN});
+        captures.push_back({.key = 5000 + tile, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6,
+                            .flags = bridge_api::RT_TERRAIN | (tile == sea_tile ? bridge_api::RT_SEA_FLOOR : 0u)});
         square(1000.f + (3.f * static_cast<float>(tile)), 0.f, 0.f, 2.f);
       }
       if (tile < tiles) drawn.push_back(5000 + tile);
@@ -405,6 +414,7 @@ class Scene {
     vertices.resize((vertices.size() + bridge_api::RT_TRANSFER_WIDTH - 1) / bridge_api::RT_TRANSFER_WIDTH * bridge_api::RT_TRANSFER_WIDTH);
     const D3D11_BOX box = {0, 0, 0, bridge_api::RT_TRANSFER_WIDTH, static_cast<UINT>(vertices.size() / bridge_api::RT_TRANSFER_WIDTH), 1};
     context->UpdateSubresource(bridge_api::bridge.rt_vertices.texture.Get(), 0, &box, vertices.data(), bridge_api::RT_TRANSFER_WIDTH * 16, 0);
+    if (before_request) before_request();
     hit::pages.Write(context.Get());
     bridge_api::bridge.shared->output_width = WIDTH * 2;
     bridge_api::bridge.shared->output_height = HEIGHT * 2;
@@ -1144,6 +1154,350 @@ int CountedCell(Scene* scene, const std::filesystem::path& shaders) {
   std::printf("counted: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
+// The ground's hits against the same join (rt_terrain_join.hlsli, whose formulas test\tw_terrain_bake holds against the game's own) run by D3D11
+// over the add-on's own sums, constants and textures at the same places: what came through the bridge and the helper reads the same.
+class Ground {
+ public:
+  static constexpr uint32_t SIDE = 64;  // a level's
+  static constexpr uint32_t SLICES = 3;
+  static constexpr uint32_t RAYS_BY = 5;       // a tile, each way
+  static constexpr uint32_t SEA_TILE = 4;      // of the tiles that TraceCase draws
+  static constexpr uint32_t TILES_SHOWN = 5;
+  bridge_api::GroundRequest request;
+
+  void Make(Scene* scene) {
+    device_ = scene->device;
+    context_ = scene->context;
+    MakeSums(1);
+    // The maps: whole colours from texel to texel; the arrays' slices differ; the whole map's blend names layers 0 to 3.
+    for (uint32_t map = 0; map < maps_.size(); ++map) {
+      const bool is_array = map == 9 || map == 10;
+      const bool is_blend = map + 1 == maps_.size();
+      constexpr uint32_t TEXELS = 16;
+      constexpr uint32_t MIPS = 5;
+      const uint32_t layers = is_array ? 16u : 1u;
+      const uint32_t bytes = is_blend ? 1u : 4u;
+      std::vector<std::vector<uint8_t>> levels;
+      std::vector<D3D11_SUBRESOURCE_DATA> data;
+      for (uint32_t layer = 0; layer < layers; ++layer) {
+        for (uint32_t mip = 0; mip < MIPS; ++mip) {
+          const uint32_t side = TEXELS >> mip;
+          auto& level = levels.emplace_back(size_t{side} * side * bytes);
+          for (uint32_t at = 0; at < level.size(); ++at) {
+            const uint32_t noise = Noise((map * 1000003u) + (layer * 10007u) + (mip * 1009u) + at);
+            level[at] = static_cast<uint8_t>(is_blend ? noise % 4u : 40u + (noise % 176u));
+          }
+          data.push_back({.pSysMem = level.data(), .SysMemPitch = side * bytes});
+        }
+      }
+      const D3D11_TEXTURE2D_DESC desc = {.Width = TEXELS, .Height = TEXELS, .MipLevels = MIPS, .ArraySize = layers, .Format = is_blend ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
+                                         .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      ComPtr<ID3D11Texture2D> texture;
+      Check(device_->CreateTexture2D(&desc, data.data(), &texture), "a ground map");
+      const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {.MipLevels = MIPS, .ArraySize = layers}};
+      Check(device_->CreateShaderResourceView(texture.Get(), is_array ? &view : nullptr, &maps_[map]), "a ground map's view");
+    }
+    const std::string path = (std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl").string();
+    const D3D_SHADER_MACRO macros[] = {{"HITS", "1"}, {}};
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    if (const HRESULT result = D3DCompileFromFile(std::filesystem::path(path).c_str(), macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
+      End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "the join's probe does not compile", result);
+    }
+    Check(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &probe_), "the join's probe");
+    for (const bool wraps : {true, false}) {
+      const auto mode = wraps ? D3D11_TEXTURE_ADDRESS_WRAP : D3D11_TEXTURE_ADDRESS_CLAMP;
+      const D3D11_SAMPLER_DESC sampler = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = mode, .AddressV = mode, .AddressW = mode, .MaxLOD = D3D11_FLOAT32_MAX};
+      Check(device_->CreateSamplerState(&sampler, &samplers_[wraps ? 0 : 1]), "a sampler");
+    }
+  }
+
+  // New sums, as after a change of the levels' number.
+  void MakeSums(uint32_t generation) {
+    request.generation = generation;
+    request.size = SIDE;
+    request.levels = {{{1006.f, 1.f, 4.f, 1.f}, {1006.f, 1.f, 8.f, 1.f}, {1006.f, 1.f, 16.f, 1.f}}};
+    for (uint32_t sum = 0; sum < sums_.size(); ++sum) {
+      std::vector<std::vector<uint16_t>> levels;
+      std::vector<D3D11_SUBRESOURCE_DATA> data;
+      for (uint32_t slice = 0; slice < SLICES; ++slice) {
+        auto& level = levels.emplace_back(size_t{SIDE} * SIDE * 4);
+        for (uint32_t at = 0; at < level.size(); ++at) {
+          const uint32_t channel = at % 4;
+          // Blocks of 8 texels alike, so that the values stay far from the steps between them; every seventh block has nothing.
+          const uint32_t block = ((at / 4 % SIDE) / 8) + ((at / 4 / SIDE / 8) * 8);
+          const float noise = static_cast<float>(Noise((generation * 7919u) + (sum * 104729u) + (slice * 1299709u) + (block * 31u) + channel) % 1000u) * 0.001f;
+          float value = 0.2f + (0.6f * noise);
+          if (sum == 1 && channel != 1) {
+            value = noise - 0.5f;
+          }
+          if (channel == 3) {
+            value = 1.f + noise;
+          }
+          level[at] = DirectX::PackedVector::XMConvertFloatToHalf(block % 7 == 3 ? 0.f : value);
+        }
+        data.push_back({.pSysMem = level.data(), .SysMemPitch = SIDE * 8});
+      }
+      const D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = SLICES, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1},
+                                         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+                                         .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED};
+      Check(device_->CreateTexture2D(&desc, data.data(), sums_[sum].ReleaseAndGetAddressOf()), "a sum");
+      Check(device_->CreateShaderResourceView(sums_[sum].Get(), nullptr, sum_views_[sum].ReleaseAndGetAddressOf()), "a sum's view");
+      request.sums[sum] = sums_[sum].Get();
+    }
+  }
+
+  // The game's constants for one state of the weather.
+  void SetConstants(bool rains, bool snows) {
+    std::array<std::vector<std::array<float, 4>>, 7> values;
+    for (size_t index = 0; index < values.size(); ++index) values[index].resize(GROUND_BUFFER[index]);
+    values[0][0] = {1006.f, 12.f, -20.f, 0.f};
+    values[0][13] = {0.f, 0.f, 0.f, 0.f};
+    values[0][14] = {0.f, 0.f, -0.5f, 0.f};
+    values[0][15] = {0.f, 0.f, 0.866f, 0.f};
+    values[1][0] = {0.3f, 0.2f, 0.f, 0.f};
+    values[1][1] = {snows ? 0.8f : 0.f, std::bit_cast<float>(rains ? 1u : 0u), 0.f, 0.f};
+    values[1][2] = {0.f, 0.f, 0.3f, 0.2f};
+    values[1][3] = {0.4f, 0.f, 0.f, 0.f};
+    values[2][3] = {2400.f, 2000.f, 1900.f, 1700.f};
+    values[2][4] = {0.f, 2.f, 1.f, 1.f};
+    values[3][0] = {30.f, 3.1f, 0.f, 0.6f};
+    values[3][1] = {60.f, 1.7f, 0.5f, 0.f};
+    values[3][2] = {0.5f, 0.3f, 0.f, 0.f};
+    values[3][4] = {0.8f, 0.6f, 0.f, 0.f};
+    values[3][5] = {0.f, 10.f, 60.f, 0.f};
+    values[3][7] = {0.5f, 0.f, 200.f, 0.f};
+    for (size_t at = 1; at < 404; ++at) values[4][at][0] = 2.3f + (0.7f * static_cast<float>(at % 5));
+    values[4][404] = {2.f, 1.f, 0.f, 0.f};
+    for (size_t at = 0; at < values[5].size(); ++at) values[5][at][0] = static_cast<float>(at % 3);
+    for (size_t at = 0; at < values[6].size(); ++at) values[6][at][0] = static_cast<float>((at * 5) % 13);
+    for (size_t index = 0; index < values.size(); ++index) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values[index].size() * 16), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values[index].data()};
+      Check(device_->CreateBuffer(&desc, &data, constants_[index].ReleaseAndGetAddressOf()), "the ground's constants");
+    }
+  }
+
+  // As addon.cpp TakeGround, for the frame that is sent next.
+  void Give(Scene* scene) const {
+    bridge_api::GroundRequest given = request;
+    const uint32_t held = std::atomic_ref(bridge_api::bridge.shared->rt_ground_held).load(std::memory_order_acquire);
+    given.send_sums = given.size != 0 && held != given.generation;
+    std::array<ID3D11Buffer*, 7> constants;
+    std::array<ID3D11ShaderResourceView*, 13> maps;
+    std::ranges::transform(constants_, constants.begin(), [](const auto& buffer) { return buffer.Get(); });
+    std::ranges::transform(maps_, maps.begin(), [](const auto& view) { return view.Get(); });
+    scene->surfaces.TakeGround(scene->context.Get(), given, constants, maps);
+  }
+
+  // Straight down onto the tiles, the soldier's square last: that is no ground.
+  [[nodiscard]] static std::vector<helper::HitReadRay> Rays() {
+    std::vector<helper::HitReadRay> rays;
+    for (uint32_t ray = 0; ray < (TILES_SHOWN * RAYS_BY * RAYS_BY) + 1; ++ray) {
+      const uint32_t tile = ray / (RAYS_BY * RAYS_BY);
+      const float x = (tile == TILES_SHOWN ? 900.f : 1000.f + (3.f * static_cast<float>(tile))) + 0.23f + (0.37f * static_cast<float>(ray % RAYS_BY));
+      rays.push_back({.origin = {x, 1.f, 0.21f + (0.39f * static_cast<float>(ray / RAYS_BY % RAYS_BY))}, .reach = 2.f, .direction = {0.f, -1.f, 0.f}});
+    }
+    return rays;
+  }
+
+  // Three float4 a ray: colour and gloss; normal and reflectance; the third target.
+  [[nodiscard]] std::vector<std::array<float, 12>> Truth(std::span<const helper::HitReadRay> rays, bool has_levels) const {
+    struct Probe {
+      std::array<std::array<float, 4>, 8> levels = {};
+      std::array<std::array<float, 4>, 8> ranges = {};
+      std::array<uint32_t, 2> size = {};
+      float sum_size = 0.f;
+      uint32_t join = 0;
+      uint32_t rock_blends = 0;
+      uint32_t global_blends = 0;
+      uint32_t flags = 0;
+      float spread = 0.f;
+    } probe = {.join = request.join - 1, .global_blends = request.blends};
+    if (has_levels) {
+      probe.levels = request.levels;
+    }
+    std::vector<std::array<float, 4>> places;
+    for (size_t ray = 0; ray < rays.size(); ++ray) {
+      const bool sea = ray / (RAYS_BY * RAYS_BY) == SEA_TILE;
+      places.push_back({rays[ray].origin[0], 0.f, rays[ray].origin[2], sea ? -1e-5f : 1e-5f});
+    }
+    const auto make = [&](const void* data, size_t bytes, UINT bind, UINT stride, D3D11_USAGE usage) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(bytes), .Usage = usage, .BindFlags = bind, .CPUAccessFlags = usage == D3D11_USAGE_STAGING ? UINT{D3D11_CPU_ACCESS_READ} : 0u,
+                                      .MiscFlags = stride != 0 ? UINT{D3D11_RESOURCE_MISC_BUFFER_STRUCTURED} : 0u, .StructureByteStride = stride};
+      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+      ComPtr<ID3D11Buffer> buffer;
+      Check(device_->CreateBuffer(&desc, data != nullptr ? &initial : nullptr, &buffer), "a buffer of the probe's");
+      return buffer;
+    };
+    std::vector<std::array<float, 12>> answers(rays.size());
+    const size_t bytes = answers.size() * sizeof(answers[0]);
+    const auto probe_buffer = make(&probe, sizeof(probe), D3D11_BIND_CONSTANT_BUFFER, 0, D3D11_USAGE_DEFAULT);
+    const auto places_buffer = make(places.data(), places.size() * 16, D3D11_BIND_SHADER_RESOURCE, 16, D3D11_USAGE_DEFAULT);
+    const auto written = make(nullptr, bytes, D3D11_BIND_UNORDERED_ACCESS, 16, D3D11_USAGE_DEFAULT);
+    const auto read = make(nullptr, bytes, 0, 0, D3D11_USAGE_STAGING);
+    ComPtr<ID3D11ShaderResourceView> places_view;
+    ComPtr<ID3D11UnorderedAccessView> written_view;
+    Check(device_->CreateShaderResourceView(places_buffer.Get(), nullptr, &places_view), "the places");
+    Check(device_->CreateUnorderedAccessView(written.Get(), nullptr, &written_view), "the probe's answers");
+    std::array<ID3D11Buffer*, 8> buffers;
+    std::ranges::transform(constants_, buffers.begin(), [](const auto& buffer) { return buffer.Get(); });
+    buffers[7] = probe_buffer.Get();
+    // join_probe's t0 to t2 the sums, t3 to t11 the maps up to the snow's, then both arrays, the low normals and the whole map's blend.
+    std::array<ID3D11ShaderResourceView*, 16> views;
+    std::ranges::transform(sum_views_, views.begin(), [](const auto& view) { return view.Get(); });
+    std::ranges::transform(maps_, views.begin() + 3, [](const auto& view) { return view.Get(); });
+    context_->CSSetShader(probe_.Get(), nullptr, 0);
+    context_->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    context_->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    context_->CSSetShaderResources(32, 1, places_view.GetAddressOf());
+    const std::array<ID3D11SamplerState*, 2> samplers = {samplers_[0].Get(), samplers_[1].Get()};
+    context_->CSSetSamplers(0, 2, samplers.data());
+    context_->CSSetUnorderedAccessViews(3, 1, written_view.GetAddressOf(), nullptr);
+    context_->Dispatch(static_cast<UINT>(rays.size() + 63) / 64, 1, 1);
+    context_->ClearState();
+    context_->CopyResource(read.Get(), written.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Check(context_->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped), "the probe's answers");
+    std::memcpy(answers.data(), mapped.pData, bytes);
+    context_->Unmap(read.Get(), 0);
+    return answers;
+  }
+
+ private:
+  static constexpr std::array<uint32_t, 7> GROUND_BUFFER = material::GROUND_BUFFER_REGISTERS;
+  ComPtr<ID3D11Device> device_;
+  ComPtr<ID3D11DeviceContext> context_;
+  std::array<ComPtr<ID3D11Texture2D>, 3> sums_;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> sum_views_;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 13> maps_;
+  std::array<ComPtr<ID3D11Buffer>, 7> constants_;
+  std::array<ComPtr<ID3D11SamplerState>, 2> samplers_;  // wrapping, clamping
+  ComPtr<ID3D11ComputeShader> probe_;
+};
+
+// Bars, written before the first run: every value within one 8-bit code (1/255), the normal within half a degree, at every ray.
+int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr float VALUE_BAR = 1.f / 255.f;
+  constexpr float NORMAL_BAR = 0.5f;
+  constexpr uint32_t WAIT_FRAMES = 400;
+  constexpr uint32_t SENT_AGAIN_FRAMES = bridge_api::GROUND_RESEND_FRAMES + 8;
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 512, 10);
+  // Any placed draw: the helper makes the materials' room with the first one.
+  WriterCase wall;
+  bool found = false;
+  for (const auto& writer : material::WRITER_FORMS) {
+    std::string error;
+    if ((writer.form & MATERIAL_KIND) == MATERIAL_KIND_RIGID && wall.Make(&bench, shaders, writer, decode_bench::RUNS[0], 2.f, &error)) {
+      found = true;
+      break;
+    }
+    wall = {};
+  }
+  if (!found) End("no rigid writer");
+  Mesh mesh = {.key = 20000, .given = &wall.given};
+  Ground ground;
+  ground.Make(scene);
+  scene->before_request = [&] { ground.Give(scene); };
+  const auto rays = Ground::Rays();
+  const auto trace = [&] {
+    wall.DrawGame(scene, &bench, maps, nullptr, nullptr);
+    return TraceCase(scene, &wall, &mesh, &bench, maps, rays, false);
+  };
+  const auto held = [] { return std::atomic_ref(bridge_api::bridge.shared->rt_ground_held).load(std::memory_order_acquire); };
+  bool passed = true;
+  const auto say = [&](bool good, const std::string& what) {
+    std::printf("  %s: %s\n", good ? "ok" : "BAD", what.c_str());
+    passed = passed && good;
+  };
+  // The largest differences to the truth, of the ground's rays and the sea bed's apart. A ray without a material counts as 1 and 180.
+  struct Off {
+    std::array<float, 2> value = {};
+    std::array<float, 2> degrees = {};
+    std::array<float, 2> spread = {};  // of the truth's own red: a truth that is one colour shows nothing
+  };
+  const auto compare = [&](std::span<const helper::HitReadDecoded> answers, std::span<const std::array<float, 12>> truth) {
+    Off off;
+    std::array<std::array<float, 2>, 2> ends = {{{2.f, -1.f}, {2.f, -1.f}}};
+    for (size_t ray = 0; ray + 1 < rays.size(); ++ray) {
+      const size_t part = ray / (Ground::RAYS_BY * Ground::RAYS_BY) == Ground::SEA_TILE ? 1 : 0;
+      ends[part] = {std::min(ends[part][0], truth[ray][0]), std::max(ends[part][1], truth[ray][0])};
+      if ((answers[ray].state & helper::HIT_READ_THERE) == 0) {
+        off.value[part] = 1.f;
+        off.degrees[part] = 180.f;
+        continue;
+      }
+      // bench.hpp Result: colour, alpha, normal, gloss, specular, reflectance.
+      const auto& got = answers[ray].result;
+      const auto& want = truth[ray];
+      for (const auto& [ours, theirs] : {std::pair{0, 0}, {1, 1}, {2, 2}, {7, 3}, {11, 7}, {8, 8}, {9, 9}, {10, 10}}) {
+        const float difference = std::abs(got[ours] - want[theirs]);
+        off.value[part] = std::max(off.value[part], std::isfinite(difference) ? difference : 1.f);
+      }
+      const float cosine = (got[4] * want[4]) + (got[5] * want[5]) + (got[6] * want[6]);
+      off.degrees[part] = std::max(off.degrees[part], std::isfinite(cosine) ? std::acos(std::clamp(cosine, -1.f, 1.f)) * 57.29578f : 180.f);
+    }
+    for (size_t part = 0; part < 2; ++part) off.spread[part] = ends[part][1] - ends[part][0];
+    return off;
+  };
+  const auto judge = [&](const std::string& what, std::span<const helper::HitReadDecoded> answers, bool has_levels) {
+    const Off off = compare(answers, ground.Truth(rays, has_levels));
+    for (size_t part = 0; part < 2; ++part) {
+      say(off.value[part] <= VALUE_BAR && off.degrees[part] <= NORMAL_BAR && off.spread[part] > 4.f * VALUE_BAR,
+          std::format("{}, {}: {:.5f} off at most, normals {:.3f} degrees, the truth spans {:.3f}", what, part == 0 ? "the ground" : "the sea's bed", off.value[part], off.degrees[part], off.spread[part]));
+    }
+    say((answers.back().state & (helper::HIT_READ_MET | helper::HIT_READ_THERE)) == helper::HIT_READ_MET, what + ": what is no ground has no material");
+  };
+
+  // Every form of the join, the game's and the TDD mod's, dry, in rain and in snow; the whole-map layer under the sums once.
+  uint32_t state = 0;
+  for (uint32_t form = 0; form < 6; ++form) {
+    for (const uint32_t tdd : {0u, 8u}) {
+      ground.request.join = (form | tdd) + 1;
+      ground.request.blends = (form == 4 && tdd != 0) ? 0u : UINT32_MAX;
+      ground.SetConstants(state % 3 == 1, state % 3 == 2);
+      std::vector<helper::HitReadDecoded> answers;
+      // The first maps and sums are on their way, a form's own maps are asked for with it.
+      for (uint32_t frame = 0; frame < WAIT_FRAMES; ++frame) {
+        answers = trace();
+        const bool there = held() == ground.request.generation && std::ranges::all_of(std::span(answers).first(rays.size() - 1), [](const auto& answer) { return (answer.state & helper::HIT_READ_THERE) != 0; });
+        // One frame more: the hold is said after the frame that opened them.
+        if (there && frame != 0) break;
+        Sleep(5);
+      }
+      judge(std::format("form {}{}{}", form, tdd != 0 ? ", TDD" : "", state % 3 == 0 ? "" : (state % 3 == 1 ? ", rain" : ", snow")), answers, true);
+      ++state;
+    }
+  }
+
+  // Without a size the helper lets go of the sums, and the hits read the far maps; the same textures again: they are sent again.
+  ground.request.join = 1;
+  ground.request.blends = UINT32_MAX;
+  ground.SetConstants(false, false);
+  const uint32_t size = std::exchange(ground.request.size, 0u);
+  std::vector<helper::HitReadDecoded> answers;
+  for (uint32_t frame = 0; frame < 3; ++frame) answers = trace();
+  say(held() == 0, std::format("no levels: the helper holds sums {}", held()));
+  judge("no levels", answers, false);
+  ground.request.size = size;
+  for (uint32_t frame = 0; frame < SENT_AGAIN_FRAMES; ++frame) answers = trace();
+  say(held() == ground.request.generation, std::format("the same levels again: the helper holds sums {}", held()));
+  judge("the same levels again", answers, true);
+  // New textures under a new number.
+  ground.MakeSums(2);
+  for (uint32_t frame = 0; frame < SENT_AGAIN_FRAMES; ++frame) answers = trace();
+  say(held() == 2, std::format("new levels: the helper holds sums {}", held()));
+  judge("new levels", answers, true);
+  // A frame without the game's join: no ground has a material.
+  ground.request.join = 0;
+  answers = trace();
+  say(std::ranges::none_of(answers, [](const auto& answer) { return (answer.state & helper::HIT_READ_THERE) != 0; }), "no join: no material");
+  scene->before_request = nullptr;
+  std::printf("ground: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
 #endif
 
 }  // namespace
@@ -1151,9 +1505,9 @@ int CountedCell(Scene* scene, const std::filesystem::path& shaders) {
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 11> CELLS = {"decoded", "counted", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 12> CELLS = {"decoded", "counted", "ground", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
@@ -1173,6 +1527,11 @@ int main(int argc, char** arguments) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
   }
   static Scene scene;
+#if !defined(PLANTED_HEADERS)
+  if (cell == "ground") {
+    scene.sea_tile = Ground::SEA_TILE;
+  }
+#endif
   scene.Open(arguments[1]);
 
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
@@ -1182,8 +1541,8 @@ int main(int argc, char** arguments) {
   }
   ++scene.frame;
 #if !defined(PLANTED_HEADERS)
-  if (cell == "decoded" || cell == "counted") {
-    const int code = (cell == "decoded" ? DecodedCell(&scene, arguments[1]) : CountedCell(&scene, arguments[1]));
+  if (cell == "decoded" || cell == "counted" || cell == "ground") {
+    const int code = (cell == "decoded" ? DecodedCell(&scene, arguments[1]) : cell == "counted" ? CountedCell(&scene, arguments[1]) : GroundCell(&scene, arguments[1]));
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);

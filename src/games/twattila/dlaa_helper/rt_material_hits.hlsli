@@ -28,6 +28,79 @@ struct HitInputs {
 #include "./rt_hit_materials.hlsli"
 
 StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);
+Texture2DArray<float4> hit_ground_sums[3] : register(t9, space5);  // rt_terrain_bake.hpp's, a slice a level
+StructuredBuffer<uint4> hit_ground : register(t12, space5);        // GROUND_*
+
+// What rt_terrain_join.hlsli reads, at a hit: the game's own textures through the hits' table, its constants as the add-on copied them.
+#define TERRAIN_INPUTS GroundInputs
+struct GroundInputs {
+  uint unused;
+  float4 Constant(uint buffer, uint index);
+  float4 Sample(uint map, float3 place, float level);
+  float4 Load(uint map, uint2 texel);
+  float2 Size(uint map);
+  float4 SampleSum(uint sum, float3 place);
+  float4 Level(uint level);
+};
+#include "./rt_terrain_join.hlsli"
+
+// A map that the join asked for is bound in the game, but not on the card (yet): the hit has no material then.
+static bool ground_map_missing = false;
+
+uint GroundMap(uint map) { return hit_ground[GROUND_MAPS + (map >> 2u)][map & 3u]; }
+
+// Past a buffer's end: 0, as D3D reads it.
+float4 GroundInputs::Constant(uint buffer, uint index) {
+  static const uint REGISTERS[7] = {GROUND_CONSTANTS_CAMERA, GROUND_CONSTANTS_WEATHER, GROUND_CONSTANTS_HEIGHT, GROUND_CONSTANTS_SURFACE,
+                                    GROUND_CONSTANTS_ARRAY, GROUND_CONSTANTS_MAPPING, GROUND_CONSTANTS_GLOBAL};
+  uint first = GROUND_CONSTANTS;
+  for (uint before = 0u; before < buffer; ++before) first += REGISTERS[before];
+  return (index < REGISTERS[buffer]) ? asfloat(hit_ground[first + index]) : 0.f;
+}
+
+// Every read is counted, each slice as the texture of its own it is in the table: nothing relates the ground's maps to one that leads them, and
+// one that nobody counts falls to its smallest mips.
+float4 GroundInputs::Sample(uint map, float3 place, float level) {
+  const uint id = MaterialTexture(GroundMap(map), place.z);
+  uint descriptor;
+  float2 size;
+  uint mips;
+  float own_level;
+  bool held = false;
+  if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
+  if (!held) {
+    ground_map_missing = ground_map_missing || id != 0u;
+    return 0.f;
+  }
+  const float unit_level = level - (0.5f * log2(size.x * size.y));
+  CountHitTexture(id, unit_level);
+  return hit_texture_views[NonUniformResourceIndex(descriptor)].SampleLevel(alpha_sampler, place.xy,
+                                                                            max(own_level + MaterialLimitLevel(unit_level, size, mips), 0.f));
+}
+
+float4 GroundInputs::Load(uint map, uint2 texel) {
+  const uint id = MaterialTexture(GroundMap(map), 0.f);
+  const HitTextureEntry entry = hit_texture_table[IS_HIT_TEXTURE(id) ? id : HIT_TEXTURE_NONE];
+  if (entry.mips == 0u || entry.first_mip != 0u) {
+    ground_map_missing = ground_map_missing || id != 0u;
+    return 0.f;
+  }
+  return hit_texture_views[NonUniformResourceIndex(entry.descriptor)].Load(int3(texel, 0));
+}
+
+float2 GroundInputs::Size(uint map) {
+  const uint id = MaterialTexture(GroundMap(map), 0.f);
+  const uint size = hit_texture_table[IS_HIT_TEXTURE(id) ? id : HIT_TEXTURE_NONE].size;
+  return max(float2(size & 0xFFFFu, size >> 16u), 1.f);
+}
+
+float4 GroundInputs::SampleSum(uint sum, float3 place) {
+  if (sum == 0u) return hit_ground_sums[0].SampleLevel(mask_clamp, place, 0.f);
+  if (sum == 1u) return hit_ground_sums[1].SampleLevel(mask_clamp, place, 0.f);
+  return hit_ground_sums[2].SampleLevel(mask_clamp, place, 0.f);
+}
+
+float4 GroundInputs::Level(uint level) { return asfloat(hit_ground[GROUND_LEVELS + level]); }
 
 // `map`'s texture at an array's slice: its number, 0 (the game binds none) or MATERIAL_TEXTURE_NUMBER (the card has no copy).
 uint HitInputs::Texture(uint map, float slice) { return MaterialTexture(hit_materials[material].textures[map], slice); }
@@ -61,7 +134,7 @@ static MaterialDecoded hit_decoded;  // rt_hit_decoded.hlsl reads it
 #endif
 
 struct HitMaterial {
-  bool there;  // false: a surface that has none (water, moving things, what the add-on could not send): HitColour's colour, the triangle's normal
+  bool there;  // false: a surface that has none (water, moving things, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
   uint kind;   // MATERIAL_KIND_*
   float alpha;
   float fade;
@@ -84,11 +157,61 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   result.fade = 1.f;
   result.alpha = 1.f;
   const HitFrame frame = hit_frame[0];
-  bool traced_now = frame.entries_first != HIT_NO_ENTRIES;
+#if defined(SHARC_UPDATE)
+  // The cache's training reads a level coarser [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:59].
+  const float bias = frame.level_bias + 1.f;
+#else
+  const float bias = frame.level_bias;
+#endif
+  bool scene_now = true;
 #if defined(PT_LAST_SCENE_BUILD)
   // The entries are this trace's: a place in last frame's TLAS is another thing's here.
-  if (pt_asks_last) traced_now = false;
+  if (pt_asks_last) scene_now = false;
 #endif
+  const float3 place = GlobalPlace(surface_point.position);
+
+  // The ground, by its record's mark: it has no surface, its material is the game's own join of the sums drawn from above [NV: dxvk-remix
+  // a437ee8 rtx_terrain_baker.cpp:276-560], the bed of the sea its own texture. Without the game's join in this frame, or with a map that
+  // is not on the card: a surface without a material, as below.
+  const uint record_flags = SCENE_RECORD(record_index).z >> 16;
+  const uint2 ground = hit_ground[GROUND_FRAME].xy;
+  [branch] if (scene_now && ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND) {
+    const GroundInputs ground_inputs = (GroundInputs)0;
+    TerrainHit ground_hit;
+    ground_hit.world = place;
+    // The cone's width on the ground, as MaterialUnitLevel takes it.
+    ground_hit.footprint = cone_width * exp2(bias) / sqrt(max(abs(dot(ray, surface_point.face_normal)), 1e-6f));
+    ground_map_missing = false;
+    bool joined = true;
+    TerrainMaterial terrain = (TerrainMaterial)0;
+    [branch] if ((record_flags & RECORD_SEA_FLOOR) != 0u) {
+      joined = ReadTerrainSeaFloor(ground_inputs, ground_hit, terrain);
+    } else {
+      const TerrainSums sums = AddTerrainGlobalLayer(ground_inputs, ground_hit, ground.y, ReadTerrainSums(ground_inputs, place.xz));
+      terrain = JoinTerrain(ground_inputs, ground.x - 1u, sums, ground_hit);
+    }
+    [branch] if (joined && !ground_map_missing) {
+      result.there = true;
+      result.kind = MATERIAL_KIND_FLOOR;
+      result.surface = MaterialConvert(terrain.colour, terrain.reflectance * terrain.specular, terrain.gloss);
+      // Its front is its upper side.
+      const float3 up = surface_point.face_normal.y < 0.f ? -surface_point.face_normal : surface_point.face_normal;
+      result.normals = MaterialTurnNormals(surface_point.face_normal, up, terrain.normal, ray);
+#if defined(HIT_DECODED)
+      hit_decoded = (MaterialDecoded)0;
+      hit_decoded.colour = terrain.colour;
+      hit_decoded.alpha = 1.f;
+      hit_decoded.normal = terrain.normal;
+      hit_decoded.gloss = terrain.gloss;
+      hit_decoded.specular = terrain.specular;
+      hit_decoded.reflectance = terrain.reflectance;
+      hit_decoded.fade = 1.f;
+#endif
+      return result;
+    }
+  }
+
+  const bool traced_now = scene_now && frame.entries_first != HIT_NO_ENTRIES;
   HitEntry entry = (HitEntry)0;
   HitSurface surface = (HitSurface)0;
   [branch] if (traced_now) {
@@ -125,7 +248,6 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   }
   words.instance = entry.instance;
   words.placement = object_to_world;
-  const float3 place = GlobalPlace(surface_point.position);
   MaterialPoint hit = MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
 
   // One level for all textures of the material, by the cone against the flat triangle.
@@ -138,12 +260,6 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   const float2 first_uvs[2] = {uvs[1].xy - uvs[0].xy, uvs[2].xy - uvs[0].xy};
   const float2 second_uvs[2] = {uvs[1].zw - uvs[0].zw, uvs[2].zw - uvs[0].zw};
   const float2 grounds[2] = {edges[0].xz, edges[1].xz};
-#if defined(SHARC_UPDATE)
-  // The cache's training reads a level coarser [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:59].
-  const float bias = frame.level_bias + 1.f;
-#else
-  const float bias = frame.level_bias;
-#endif
   hit.level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, first_uvs, bias);
   if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, second_uvs, bias);
   hit.world_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, grounds, bias);

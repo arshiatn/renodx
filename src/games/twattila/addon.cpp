@@ -2219,6 +2219,37 @@ static_assert(std::ranges::all_of(TDD_TWINS, [](const ShaderTwin& pair) {
              || listed(CAMPAIGN_SHADERS, std::identity{}) || listed(GRASS_FADE_SHADERS, std::identity{}));
 }));
 
+#ifdef TWATTILA_HIT_MATERIALS
+// rt_core.hpp Host::take_ground.
+void TakeGround(ID3D11DeviceContext* context) {
+  namespace terrain = twattila::rt_terrain;
+  const auto* shared = twattila::dlaa_bridge::bridge.shared;
+  const uint32_t held = (shared != nullptr ? std::atomic_ref(const_cast<uint32_t&>(shared->rt_ground_held)).load(std::memory_order_acquire) : 0u);
+  const auto output = terrain::EndFrame({}, held != 0 && held == twattila::dlaa_bridge::bridge.ground_generation);
+  if (!output) {
+    twattila::rt_material::surfaces.TakeGround(context, {}, {}, {});
+    return;
+  }
+  twattila::dlaa_bridge::GroundRequest ground = {
+      .send_sums = output->send_sums,
+      .generation = output->generation,
+      .size = output->size,
+      .join = output->join + 1,
+      .blends = output->global_blends,
+  };
+  std::ranges::transform(output->sums, ground.sums.begin(), [](const auto& sum) { return sum.Get(); });
+  std::ranges::transform(output->levels, ground.levels.begin(), [](const terrain::Level& level) {
+    return std::array{level.centre_x, level.centre_z, level.half_width, level.sign};
+  });
+  std::array<ID3D11Buffer*, terrain::JOIN_CONSTANTS.size()> constants;
+  std::array<ID3D11ShaderResourceView*, terrain::JOIN_MAPS.size()> maps;
+  static_assert(maps.size() == twattila::dlaa_bridge::RT_GROUND_MAPS && terrain::LEVELS == twattila::dlaa_bridge::RT_GROUND_LEVELS);
+  std::ranges::transform(output->inputs.constants, constants.begin(), [](const auto& buffer) { return buffer.Get(); });
+  std::ranges::transform(output->inputs.maps, maps.begin(), [](const auto& view) { return view.Get(); });
+  twattila::rt_material::surfaces.TakeGround(context, ground, constants, maps);
+}
+#endif
+
 // Grass Dump (graphics_hooks.hpp): the grass draws' instance rows in the two frames after the dumped scrub update.
 constexpr std::array<uint32_t, 2> GRASS_VERTEX_SHADERS = {0xF3741248, 0x01FA9CDE};
 constexpr auto OnGrassDumpDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
@@ -5522,6 +5553,8 @@ bool AttachAddon() {
   host.sun_ao_whole_view = true;
 #ifdef TWATTILA_HIT_MATERIALS
   host.sea_floor_pixel_shaders = twattila::rt_terrain::SEA_FLOOR;
+  host.use_ground = [](uint32_t size) { twattila::rt_terrain::Use(size, size != 0); };
+  host.take_ground = TakeGround;
 #endif
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
   twattila::ao_readers::Install(AO_READERS);

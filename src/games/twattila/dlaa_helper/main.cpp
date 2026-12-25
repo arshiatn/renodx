@@ -1101,6 +1101,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   uint32_t material_records_count = 0;
   const auto materials_of = [&](const twattila::dlaa_bridge::Shared& from) {
     twattila::dlaa_helper::MaterialTables tables;
+    // The ground's sums are this process's from here on: 0 in the block says so (dlaa_bridge.hpp TraceScene closes what still stands there).
+    if (version >= twattila::dlaa_bridge::GROUND_VERSION && from.rt_request == 1) {
+      for (size_t sum = 0; sum < tables.ground_sums.size(); ++sum) {
+        tables.ground_sums[sum].reset(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(std::exchange(shared->rt_ground_sums[sum], 0))));
+      }
+    }
     if (material_data == nullptr || from.rt_request != 1 || from.rt_surface_count == 0) return tables;
     const uint32_t count = std::min(from.rt_material_count, twattila::dlaa_bridge::RT_MATERIALS);
     if (material_records == nullptr || material_records_generation != from.rt_material_generation) {
@@ -1290,6 +1296,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       shared->rt_volume_auto = scene->SmokeLightAuto();
       std::atomic_ref(shared->rt_volume_frame).store(scene->SmokeLightFrame(), std::memory_order_release);
     }
+    if (version >= twattila::dlaa_bridge::GROUND_VERSION) {
+      std::atomic_ref(shared->rt_ground_held).store(scene->GroundHeld(), std::memory_order_release);
+    }
     if (version >= 32) {
       uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
@@ -1309,11 +1318,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     while (true) {
       rt_work.changed.wait(lock, [&] { return rt_work.stop || !rt_work.pending.empty(); });
       if (rt_work.pending.empty()) return;
-      const Work work = std::move(rt_work.pending.front());
+      Work work = std::move(rt_work.pending.front());
       rt_work.pending.pop_front();
       rt_work.busy = true;
       lock.unlock();
-      const bool ran = run(*work.shared, work.sets, work.lights, work.materials);
+      const bool ran = run(*work.shared, work.sets, work.lights, std::move(work.materials));
       publish();
       lock.lock();
       rt_work.ran[kind(*work.shared)] = ran;

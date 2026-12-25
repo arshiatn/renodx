@@ -720,6 +720,10 @@ struct Host {
   std::span<const uint32_t> faded_pixel_shaders;
   // Pixel shaders (sorted) of the terrain's draws that are the sea's bed (dlaa_bridge.h RT_SEA_FLOOR).
   std::span<const uint32_t> sea_floor_pixel_shaders;
+  // The ground's material at the hits (rt_terrain_bake.hpp). At a frame's begin the side of its levels (0: none are asked for); right before
+  // the trace request what the frame drew into them, given to rt_material::surfaces. Null: the hits on the ground have no material.
+  void (*use_ground)(uint32_t size) = nullptr;
+  void (*take_ground)(ID3D11DeviceContext* native) = nullptr;
   // SceneShader::cascade_keep's draws. False: the main view's matrix put in at the shadow vertex shader's cb0[10-13] (Warhammer III), its
   // clip space streamed out. True (Pharaoh: its shadow vertex shaders keep their own view-projection at cb0[9-12] and write each corner's
   // world position to an output): the game's constants stay, the geometry shader takes the main view's matrix at its b0[10-13] and
@@ -6518,6 +6522,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                             static_cast<float>((drawn[3] - meant[3] - (camera.jitter_clip[0] * meant[15])) * render_size[0] * 0.5),
                             static_cast<float>((drawn[7] - meant[7] - (camera.jitter_clip[1] * meant[15])) * render_size[1] * -0.5)};
   }
+#ifdef TWATTILA_HIT_MATERIALS
+  if (host.take_ground != nullptr) {
+    host.take_ground(native);
+  }
+#endif
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -8446,6 +8455,9 @@ inline void Update(const Settings& settings) {
     runtime.scene_gone = true;
     runtime.things.Clear();
     runtime.mesh_ranges.clear();
+  }
+  if (internal::host.use_ground != nullptr) {
+    internal::host.use_ground(rt_material::surfaces.GroundSize());
   }
 #endif
   // Host::keep_placed: as long as there's room. Then the oldest meshes go, here and in the helper by the one number it's sent.

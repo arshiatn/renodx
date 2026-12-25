@@ -9,6 +9,7 @@
 #define SRC_GAMES_TWATTILA_RT_MATERIAL_FORMS_H_
 
 #ifdef __cplusplus
+#include <array>
 #include <cstdint>
 #endif
 
@@ -121,8 +122,32 @@
 #define MATERIAL_CONSTANT_BLEND_SCALES_BUFFER     19u
 #define MATERIAL_CONSTANT_HEIGHT_BUFFER           20u
 
+// The ground's at a hit (dlaa_helper/rt_terrain_join.hlsli): the registers of its buffer. The levels, a frame's words (the join's form + 1, 0:
+// the game drew none; the whole-map layer's blends), its textures in TERRAIN_MAP_* order as a material's (PackMaterialTexture), then the
+// game's constants, each buffer of TERRAIN_CONSTANTS_* as long as the join reads it. The add-on sends the last part as it is here.
+#define GROUND_LEVELS             0u  // 8
+#define GROUND_FRAME              8u
+#define GROUND_MAPS               9u  // 4
+#define GROUND_MAP_COUNT          13u
+#define GROUND_CONSTANTS          13u
+#define GROUND_CONSTANTS_CAMERA   30u  // camera_VS_PS
+#define GROUND_CONSTANTS_WEATHER  4u
+#define GROUND_CONSTANTS_HEIGHT   6u
+#define GROUND_CONSTANTS_SURFACE  8u
+#define GROUND_CONSTANTS_ARRAY    405u  // to g_sea_texture_index
+#define GROUND_CONSTANTS_MAPPING  2048u
+#define GROUND_CONSTANTS_GLOBAL   32u
+#define GROUND_CONSTANT_REGISTERS 2533u  // of all seven
+#define GROUND_REGISTERS          (GROUND_CONSTANTS + GROUND_CONSTANT_REGISTERS)
+
 #ifdef __cplusplus
 namespace twattila::rt_material {
+
+constexpr std::array<uint32_t, 7> GROUND_BUFFER_REGISTERS = {GROUND_CONSTANTS_CAMERA, GROUND_CONSTANTS_WEATHER, GROUND_CONSTANTS_HEIGHT, GROUND_CONSTANTS_SURFACE,
+                                                             GROUND_CONSTANTS_ARRAY, GROUND_CONSTANTS_MAPPING, GROUND_CONSTANTS_GLOBAL};
+static_assert(GROUND_CONSTANTS_CAMERA + GROUND_CONSTANTS_WEATHER + GROUND_CONSTANTS_HEIGHT + GROUND_CONSTANTS_SURFACE + GROUND_CONSTANTS_ARRAY
+                  + GROUND_CONSTANTS_MAPPING + GROUND_CONSTANTS_GLOBAL
+              == GROUND_CONSTANT_REGISTERS);
 
 // D3D's sampler when the game binds none clamps; mirror-once lies nearest to clamp.
 constexpr uint32_t MaterialAddress(uint32_t mode) { return mode >= 1u && mode <= 4u ? mode - 1u : 2u; }

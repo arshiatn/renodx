@@ -3083,6 +3083,8 @@ class RtScene12 {
   // Shared::rt_volume_auto and rt_volume_frame.
   [[nodiscard]] uint32_t SmokeLightAuto() const { return smoke_light_auto_; }
   [[nodiscard]] uint32_t SmokeLightFrame() const { return smoke_light_frame_; }
+  // Shared::rt_ground_held.
+  [[nodiscard]] uint32_t GroundHeld() const { return hit_materials_.GroundGeneration(); }
   // The profile's rows so far to its file (the game's end: main.cpp leaks the scene, so the stream's buffer would be lost).
   void FlushProfile() { profile_.flush(); }
   // PKG-F F0 (ours): the pools' high-water marks so far at `event` (what F2 maps): the vertex copy, the static normals,
@@ -16696,6 +16698,13 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n", changes);
       }
 #endif
+      if (version >= dlaa_bridge::GROUND_VERSION) {
+        if (!hit_materials_.OpenGround(shared, std::exchange(material_tables_.ground_sums, {}), [this] { return WaitFor(own_value_); })) {
+          slow_report_ += std::format("{}[TW ray tracing] Hit materials: the ground's levels could not be opened: its hits read the far maps.",
+                                      slow_report_.empty() ? "" : "\n");
+        }
+        hit_textures_.SetOtherBytes(hit_materials_.GroundBytes());
+      }
       hit_materials_.Begin(list, slot_index, shared, brings_materials ? std::exchange(material_tables_, {}) : MaterialTables{});
     }
     std::vector<std::array<uint32_t, 3>> corner_copies;  // of the new placed meshes: first corner, first triangle, triangles
@@ -19338,7 +19347,8 @@ class RtScene12 {
                                 (eye_[3] != 0.f) ? std::array{eye_[0], eye_[1], eye_[2]} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{}),
                                 // rt_material.hlsli MaterialLevelBias. The output is the last upscaler request's (0: none yet).
                                 -1.f - (0.5f * (std::log2(static_cast<float>(std::max(shared.output_width, shared.rt_width)) / static_cast<float>(std::max(shared.rt_width, 1u)))
-                                                + std::log2(static_cast<float>(std::max(shared.output_height, shared.rt_height)) / static_cast<float>(std::max(shared.rt_height, 1u))))));
+                                                + std::log2(static_cast<float>(std::max(shared.output_height, shared.rt_height)) / static_cast<float>(std::max(shared.rt_height, 1u))))),
+                                version >= dlaa_bridge::GROUND_VERSION ? &shared : nullptr);
     }
 #if defined(RENODX_RECORDER)
     if (!drop_.asked.empty() && !drop_.applied && !drop_.said) {
