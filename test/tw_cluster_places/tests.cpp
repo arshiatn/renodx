@@ -573,19 +573,21 @@ class Model {
     const uint64_t wanted = count.templated + built_wanted;
     const uint32_t limit = (fault_ == Fault::GROWN_PAST_LIMIT) ? CLUSTER_LIMIT : cluster_limit;
     const uint64_t needed_clusters = count.placed.clusters + built_wanted;  // nothing stands in for these
+    const auto frame_number = static_cast<uint32_t>(request_);
     while (!frame.room_refused && rooms.room < wanted) {
       const bool short_of_room = rooms.room < needed_clusters;
       if (frame.room_held && (!short_of_room || fault_ == Fault::ROOM_FROM_WORKER)) break;
       const bool needed_alone = short_of_room && !frame.opening && fault_ != Fault::ROOM_FOR_PLANTS_TOO;
-      const RoomQuestion question = AskForRoom(rooms.room, needed_alone ? needed_clusters : wanted, needed_clusters, limit, ahead_limit_);
+      const RoomQuestion question = AskForRoom(rooms.room, needed_alone ? needed_clusters : wanted, needed_clusters, limit, (ahead_retry_.Waits(frame_number) ? rooms.room : limit));
       if (question.asked <= rooms.room) break;
       if (question.asked > frame.room_most) {
         if (question.least <= rooms.room || question.asked == question.least || fault_ == Fault::ROOM_ASKED_ONCE) break;
-        ahead_limit_ = question.least;
+        ahead_retry_.Refused(frame_number);
         ++coverage.rooms_asked_again;
         continue;
       }
       rooms.room = question.asked;
+      ahead_retry_.failures = ((question.asked > question.least) ? 0 : ahead_retry_.failures);
       MapRooms();
     }
     if (rooms.room > cluster_limit) {
@@ -623,7 +625,8 @@ class Model {
                                            (fault_ == Fault::BYTES_PAST_LIMIT) ? UINT32_MAX : limit,
                                            (fault_ == Fault::BYTES_PAST_LIMIT)     ? UINT32_MAX
                                            : (fault_ == Fault::BYTES_PAST_REFUSAL) ? limit
-                                                                                   : std::max(rooms.room, std::min(limit, ahead_limit_)),
+                                           : (ahead_retry_.failures != 0)          ? rooms.room
+                                                                                   : limit,
                                            MOST_BLOCKS);
     const bool whole = all_steps_in_opening && fault_ != Fault::BYTES_FROM_WORKER;
     const uint64_t inside_for = ((fault_ == Fault::PLANTS_IN_FRAME) ? UINT64_MAX : memory.needed + memory.needed_waiting);
@@ -1026,7 +1029,7 @@ class Model {
   Fault fault_;
   uint64_t request_ = 0;
   uint64_t generations_ = 0;
-  uint32_t ahead_limit_ = CLUSTER_LIMIT;  // cluster_ahead_limit_
+  AllocationRetry ahead_retry_;  // cluster_ahead_retry_
   std::array<Slot, SLOTS> slots_;
   std::vector<uint8_t> template_taken_ = std::vector<uint8_t>(TEMPLATE_PLACES);
   std::vector<uint32_t> template_offsets_ = std::vector<uint32_t>(TEMPLATE_PLACES);
@@ -1219,53 +1222,51 @@ void TestNumbers() {
               && none.known == none.needed && none.waiting == 50 * MOST_BYTES,
           "memory: none for plants whose room was refused");
   }
-  // No memory for more than the room there is, asked until nothing is asked any more: each question must be a smaller one than the refused.
-  // Below the refused room: at most two. The two planted forms ask the same question again: the tier below the limit alone (above 16 GB), and
-  // below a limit of its own that starts above the card's.
+  // No memory for a growth: asked again after 60 frames, then 120, then drawn. The planted forms ask each frame, or never forget a refusal.
   {
-    constexpr std::array<uint32_t, 4> TIERS = {CLUSTER_LIMIT, CLUSTER_LIMIT / 4 * 3, CLUSTER_LIMIT / 4, CLUSTER_LIMIT / 8};
-    enum class Lowered : uint8_t { BELOW_REFUSED,
-                                   BELOW_LIMIT,
-                                   BELOW_OWN_LIMIT };
-    // The worker's: a room of 32,768 for 100,000 wanted.
-    const auto questions = [&](uint32_t card, Lowered lowered) {
-      uint32_t ahead = CLUSTER_LIMIT;
-      uint32_t asked = 0;
-      while (asked < 10) {
-        const uint32_t room = GrownRoom(32768, 100000, std::min(card, ahead));
-        if (room <= 32768) break;
-        ++asked;
-        const uint32_t own = ((lowered == Lowered::BELOW_OWN_LIMIT) ? ahead : std::min(ahead, card));
-        ahead = std::max(32768u, TierBelow(TIERS, ((lowered == Lowered::BELOW_REFUSED) ? std::min(own, room) : own)));
-      }
-      return asked;
+    enum class Form : uint8_t { WAITS,
+                                EACH_FRAME,
+                                COUNT_KEPT };
+    struct Told {
+      std::vector<uint32_t> asked;  // the frames that asked for a room
+      uint32_t drawn = 0;           // the first frame with room for all
+      AllocationRetry retry;
     };
-    Check(questions(TIERS[3], Lowered::BELOW_REFUSED) == 1 && questions(TIERS[2], Lowered::BELOW_REFUSED) == 2 && questions(TIERS[1], Lowered::BELOW_REFUSED) == 2
-              && questions(TIERS[0], Lowered::BELOW_REFUSED) == 2,
-          "room: a refused one is not asked for again");
-    Check(questions(TIERS[1], Lowered::BELOW_LIMIT) == 3 && questions(TIERS[0], Lowered::BELOW_LIMIT) == 4, "room: a tier over the refused room isn't seen");
-    Check(questions(TIERS[3], Lowered::BELOW_OWN_LIMIT) == 4, "room: a limit that starts above the card's isn't seen");
-    // The soldiers' inside the frame: a room of 172,032 for 200,000 needed. With a third to spare, exactly, then never again.
-    const auto questions_in_frame = [&](uint32_t card, Lowered lowered) {
-      uint32_t limit = card;
-      uint32_t ahead = card;
-      uint32_t asked = 0;
-      while (asked < 10) {
-        const RoomQuestion question = AskForRoom(172032, 200000, 200000, limit, ahead);
-        if (question.asked <= 172032) break;
-        ++asked;
-        if (question.least > 172032 && question.asked > question.least) {
-          ahead = question.least;
-        } else {
-          limit = std::max(172032u, TierBelow(TIERS, ((lowered == Lowered::BELOW_REFUSED) ? std::min(limit, question.asked) : limit)));
+    // `needed` of 100,000 wanted clusters have nothing to stand in for them. The first `refusals` tries for more than the room find no memory.
+    const auto told = [&](Form form, uint64_t needed, uint32_t refusals, uint32_t start, uint32_t frames) {
+      Told result = {.retry = {.frame = start}};
+      uint32_t room = 32768;
+      for (uint32_t frame = start; frame != start + frames; ++frame) {
+        const uint32_t limit = ((form != Form::EACH_FRAME && result.retry.Waits(frame)) ? room : CLUSTER_LIMIT);
+        const RoomQuestion question = AskForRoom(room, 100000, needed, limit, limit);
+        if (question.asked > room) {
+          result.asked.push_back(frame - start);
+          if (result.asked.size() <= refusals) {
+            result.retry.Refused(frame);
+          } else {
+            room = question.asked;
+            result.retry.failures = ((form == Form::COUNT_KEPT) ? result.retry.failures : 0);
+          }
+        }
+        if (room >= 100000 && result.drawn == 0) {
+          result.drawn = frame - start;
         }
       }
-      return asked;
+      return result;
     };
-    Check(questions_in_frame(TIERS[1], Lowered::BELOW_REFUSED) == 2 && questions_in_frame(TIERS[0], Lowered::BELOW_REFUSED) == 2,
-          "room: a refused one is not asked for again inside a frame");
-    Check(questions_in_frame(TIERS[1], Lowered::BELOW_LIMIT) == 3 && questions_in_frame(TIERS[0], Lowered::BELOW_LIMIT) == 4,
-          "room: a tier over the refused room isn't seen inside a frame");
+    const std::vector<uint32_t> twice = {0, 60, 180};
+    // Plants with a still copy, then soldiers, then over the frame number's end.
+    for (const auto [needed, start] : {std::pair{uint64_t{0}, 1u}, std::pair{uint64_t{100000}, 1u}, std::pair{uint64_t{0}, UINT32_MAX - 100}}) {
+      const Told waits = told(Form::WAITS, needed, 2, start, 400);
+      Check(waits.asked == twice && waits.drawn == 180 && waits.retry.failures == 0, "retry: refused twice, asked after 60 frames, then 120, then drawn");
+    }
+    Check(told(Form::EACH_FRAME, 0, 2, 1, 400).asked != twice, "retry: a question each frame isn't seen");
+    Check(told(Form::COUNT_KEPT, 0, 2, 1, 400).retry.failures != 0, "retry: a count that memory doesn't end isn't seen");
+    const Told never = told(Form::WAITS, 100000, UINT32_MAX, 1, 12000);
+    Check(never.asked == std::vector<uint32_t>{0, 60, 180, 420, 900, 1860, 3780, 7620, 11460} && never.drawn == 0, "retry: 3,840 frames at most");
+    // While what nothing stands in for waits, nothing is asked; while only the growth ahead of need waits, exactly what is needed.
+    Check(AskForRoom(172032, 571000, 200000, 172032, CLUSTER_LIMIT).asked == 172032 && asks(AskForRoom(172032, 200000, 200000, CLUSTER_LIMIT, 172032), 204800, 204800),
+          "retry: soldiers ask beside waiting plants");
   }
   {
     ClusterBudget inside = {.mapped = 512 * MB, .limit = 2048 * MB};
