@@ -250,6 +250,8 @@ int main() {
     bool applied_before = false;
     std::array<int, 2> place = {};  // the camera's, in pixels
     uint32_t scene_flags = shared.rt_scene_flags & ~bridge_ns::RT_SCENE_TRACE_MOTION;
+    // A frame no upscaler runs in first: the second run comes right after T6, whose last frame one ran in.
+    CHECK("setup", present(aa::Method::DLAA));
     for (size_t index = 0; index < SEQUENCE.size(); ++index) {
       const char kind = SEQUENCE[index];
       const int number = static_cast<int>(index);

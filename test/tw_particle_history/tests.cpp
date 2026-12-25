@@ -1267,7 +1267,10 @@ static void TestLayer() {
   // 11. Half and Quarter, a near box in front of the smoke: with and without Full-Resolution Particle Edges.
   for (const float resolution : {1.f, 2.f}) {
     const int scale = (resolution >= 2.f) ? 4 : 2;
-    constexpr std::array<int, 4> BOX = {22, 14, 43, 34};  // render pixels: left, top, right, bottom (exclusive)
+    // Render pixels: left, top, right, bottom (exclusive). The left and top on a layer texel's edge at both sizes: beside those the
+    // pixels drawn again are the wall's, where the smoke shows. (From 22, 14 Quarter drew only the box's own again: no smoke there,
+    // so the CONTROL below had nothing to lose.)
+    constexpr std::array<int, 4> BOX = {24, 16, 43, 34};
     // Smoke over the whole screen, an added glow on it.
     const std::array<Particle, 2> smoke = {{
         {{0, 0, 64, 48}, {0.8f, 0.6f, 0.4f, 0.6f}, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA},

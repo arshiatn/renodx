@@ -1352,7 +1352,13 @@ static void TestTorches() {
   many.push_back(many[17]);
   REQUIRE(LightFrames(frame, std::span<const LightInstance>(many), 8));
   const auto picked = ReadBuffer<std::array<float, 4>>(objects.lights.list.Get());
-  const auto score = [](const LightInstance& instance) { return tw_torch_score::Score(instance.colour, instance.light); };
+  // The score is of a place in the camera's axes: this camera looks 25 degrees down, 18 of the lights are behind it.
+  const auto score = [&view = frame.camera.view](const LightInstance& instance) {
+    const auto& l = instance.light;
+    std::array<float, 4> seen = {0.f, 0.f, 0.f, l[3]};
+    for (int axis = 0; axis < 3; ++axis) seen[axis] = (l[0] * view[0][axis]) + (l[1] * view[1][axis]) + (l[2] * view[2][axis]);
+    return tw_torch_score::Score(instance.colour, seen);
+  };
   std::vector<LightInstance> unique(many.begin(), many.end() - 1);
   std::ranges::stable_sort(unique, [&](const LightInstance& a, const LightInstance& b) { return score(a) > score(b); });
   std::memcpy(&count, &picked[lights::internal::LIST_LIGHTS][0], sizeof(count));
@@ -1380,9 +1386,14 @@ static void TestTorches() {
   });
   bool in_range = count == expected && dropped;
   for (uint32_t rank = 0; in_range && rank < expected; ++rank) in_range = ranged[rank] == within[rank].light;
-  std::printf("   range %.0f m: %u of %zu within it picked (of 100; some of the best 32 farther: %s), in order: %s\n", RANGE, count,
-              within.size(), dropped ? "yes" : "no", in_range ? "yes" : "NO");
+  // CONTROL: the order by a camera that looks along +z must be another, or the row would not see which way the pick takes for ahead.
+  std::vector<LightInstance> level = within;
+  std::ranges::stable_sort(level, std::ranges::greater{}, [](const LightInstance& instance) { return tw_torch_score::Score(instance.colour, instance.light); });
+  const bool turned = !std::ranges::equal(std::span(level).first(expected), std::span(within).first(expected), {}, &LightInstance::light, &LightInstance::light);
+  std::printf("   range %.0f m: %u of %zu within it picked (of 100; some of the best 32 farther: %s), in order: %s; CONTROL by a camera "
+              "along +z: %s\n", RANGE, count, within.size(), dropped ? "yes" : "no", in_range ? "yes" : "NO", turned ? "differs" : "THE SAME");
   CHECK(in_range);
+  CHECK(turned);
 }
 
 // A battle's light draws: 128 draws of 40 instances (5120, more than the 4096 the pick before R-2551 saw) at 9 to 60 m, every
