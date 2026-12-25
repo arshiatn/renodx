@@ -11,7 +11,8 @@
 // planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, a replayed sky counted twice, F0 read without
 // its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground, last frame's surface without its F0,
 // the hit distance of a pixel's own draw told for the path it took, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
-// also with what the mirrors show recorded, with the preset's neighbours and with matched ones. The kernels without the shine's code
+// also with matched neighbours, and with what the mirrors show recorded, with the preset's neighbours and with matched ones; the planted
+// fault there: a choice of neighbours that hangs on the pixels' own draws. The kernels without the shine's code
 // (PT_MATTE) give every bit of the whole ones' in a frame without it; planted fault: a frame with it runs them.
 //
 // Two programs. At 256 x 144 all of the above; two pixels side by side see their tile from ways far enough apart to show a fault of the
@@ -74,7 +75,9 @@ class ShineTest {
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_SHINE_PRESET_CUT"});
     // The same light with what the mirrors show recorded: the reuse then looks where the mirrors' pictures were.
     Judge({.name = "a closed room, the mirrors' records on", .room = true, .psr = true});
+    Judge({.name = "a closed room, matched neighbours", .room = true, .matched = true});
     Judge({.name = "a closed room, the records on, matched neighbours", .room = true, .psr = true, .matched = true});
+    Judge({.name = "a closed room, the records on, matched neighbours", .room = true, .mutant = "MUTANT_PSR_CHOICE_BY_DRAW", .psr = true, .matched = true});
     Judge({.name = "a closed room, the mirrors' records on", .room = true, .mutant = "MUTANT_F0_NO_GAMMA", .psr = true});
     NothingMet();
     MatteTakesNoShine();
@@ -280,7 +283,8 @@ class ShineTest {
     size_t none = 0;     // the distance 0, no light: every draw fell under the ground or the lobe's horizon, no ray left
     std::string first_wrong;
     double farthest = 0.;
-    const uint32_t most = at.mutant.empty() ? (LARGE_PICTURE ? 2048 : 640) : 16;
+    const uint32_t faulty = (at.mutant == "MUTANT_PSR_CHOICE_BY_DRAW") ? 64 : 16;  // a tenth of a faint tile's shine needs more of them
+    const uint32_t most = at.mutant.empty() ? (LARGE_PICTURE ? 2048 : 640) : faulty;
     uint32_t seeds = 0;
     std::vector<Row4> positions;  // the last camera's, the same for every seed
     while (seeds < most) {
@@ -415,6 +419,9 @@ class ShineTest {
         } else if (at.mutant == "MUTANT_SHINE_PRESET_CUT" && region == DARK) {
           ++looked_at;
           caught += (share < 0.5) ? 1 : 0;
+        } else if (at.mutant == "MUTANT_PSR_CHOICE_BY_DRAW" && shine && (region == 0 || region == STEEP)) {  // 0.903 and 0.908 before the cure
+          ++looked_at;
+          caught += (share + (3. * error) < 1. - LIMIT) ? 1 : 0;
         }
       }
     }
