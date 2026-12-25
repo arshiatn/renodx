@@ -51,9 +51,10 @@ Upscaling, frame generation and ray tracing (the full download)
   [OMM_THIRD_PARTY_LICENSES.txt]
 - NVIDIA MathLib (its sampling sequence also in this mod's shaders) and ShaderMake, which are part of NRD, MIT License.
   [MATHLIB_LICENSE.txt, SHADERMAKE_LICENSE.txt]
-- NVIDIA Falcor: the neighbor patterns for sharing light between pixels and the blue-noise masks of the sun
-  shadows and Ray-Traced AO, Copyright (c) 2020
-  NVIDIA Corporation, BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]
+- NVIDIA Falcor: the neighbor patterns for sharing light between pixels, Copyright (c) 2020 NVIDIA Corporation,
+  BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]
+- The blue-noise tables of the sun shadows and Ray-Traced AO: Heitz et al. 2019, from AMD FidelityFX SDK and SSSR,
+  Copyright (c) 2021 and 2024 Advanced Micro Devices, Inc., MIT License. [BLUE_NOISE_LICENSE.md]
 - NVIDIA Nsight Graphics SDK, Apache License 2.0. [NSIGHT_GRAPHICS_SDK_LICENSE.txt]
 - NVIDIA's RTXPT, NRD and RTX Remix projects showed how to put many of these parts together.
 - AMD FSR: Advanced Micro Devices, Inc., MIT License. [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]
@@ -127,7 +128,7 @@ Ray tracing:
 - Akenine-Moller et al. 2019: Strategies for Texture Level-of-Detail for Real-Time Ray Tracing (Ray Tracing Gems)
 - Akenine-Moller et al. 2021: Improved Shader and Texture Level-of-Detail using Ray Cones
 - Cigolle et al. 2014: A Survey of Efficient Representations for Independent Unit Vectors
-- Wolfe et al. 2022: Spatiotemporal Blue Noise Masks
+- Heitz et al. 2019: A Low-Discrepancy Sampler that Distributes Monte Carlo Errors as a Blue Noise in Screen Space
 CPU work in the 64-bit version:
 - Berger et al. 2000: Hoard: A Scalable Memory Allocator for Multithreaded Applications, and Leijen, Zorn, de Moura 2019:
   Mimalloc: Free List Sharding in Action (memory pools for many threads)

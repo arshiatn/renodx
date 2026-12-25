@@ -398,7 +398,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
   // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the Denoiser row alone: whether Ray
   // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
-  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd);
+  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
   // Smoke Shadows by rays, or by the smoke's map alone (its particles streamed): the fog takes its smoke from a map of its own.
@@ -3162,7 +3162,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Rays a Pixel: Shadows",
           .section = section,
-          .tooltip = "The sun's and the torches' and fires' shadows take the extra rays.",
+          .tooltip = "The torches' and fires' shadows take the extra rays, the sun's too\n"
+                     "with Ray Reconstruction or at Softness 0.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->output_rays != 0.f; },
       },

@@ -147,6 +147,7 @@ static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced fo
 // from NearestBlocker over at most GRASS_BLOCKER_CANDIDATES blades (fix 1a); neither, from NearestBlocker.
 static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
 static const uint GRASS_BLOCKER_FIRST = 134217728u;
+static const uint SUN_NOISE_STILL = 2048u;  // SIGMA without history: one slice of the blue noise for every frame [NV: NRD README.md:948]
 // REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [NV: NRD 8f54396
 // NRDSettings.h:216-226]: both ends of the pair must equal them, this constant (the Light Bounce's writers' scale) and
 // rt_d3d12.hpp's REBLUR settings (nrd_settings.hpp NrdRadianceSettings); another value at one end would split the writers'

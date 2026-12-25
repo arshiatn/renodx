@@ -52,8 +52,9 @@ $mutants = @(
   @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '!= 0u) ambient_signal[id.xy] = nrd_signal;', '!= 0u) ambient_signal[id.xy] = round(nrd_signal * 127.5f) / 127.5f;'),  # 8 bits
   @('quarter/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[pixel] = nrd_signal;', ''),
   @('quarter/sail_from_behind', 'rt_trace.cs_6_5.hlsl', 'ambient_signal[pixel] = nrd_signal;', 'ambient_signal[id.xy] = nrd_signal;'),  # its own pixel alone
-  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 7u);', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 3u);'),  # SIGMA's cycle
-  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 7u);', 'const uint3 texel = uint3(cell & 127u, frame & 7u);'),  # not moved by the bounce
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'const uint3 texel = uint3((cell + 1u) & 127u, 4u + (frame & 7u));', 'const uint3 texel = uint3((cell + 1u) & 127u, 4u + (frame & 3u));'),  # SIGMA's cycle
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'const uint3 texel = uint3((cell + 1u) & 127u, 4u + (frame & 7u));', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 7u);'),  # from the sun's slices on
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'const uint3 texel = uint3((cell + 1u) & 127u, 4u + (frame & 7u));', 'const uint3 texel = uint3(cell & 127u, 4u + (frame & 7u));'),  # not moved by the bounce
   @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', ', path)', ', 0u)'),  # every path the same numbers
   @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'NrdWeyl2D(rsqrt(float2(11.f, 13.f)), 1u)', '0.f'),
   @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '2u * ray + 1u, float2', '2u * ray, float2'),  # the specular paths'

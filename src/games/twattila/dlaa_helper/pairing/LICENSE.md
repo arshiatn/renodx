@@ -9,11 +9,7 @@ The eight PNGs in neighborCount1-stdev16.0, neighborCount1-stdev10.6, neighborCo
 unchanged copies from the same folder and commit, for the ReSTIR PT module's test arm with neighbours in pairs (R-2560,
 rt_pt_pair.hlsli; test\tw_rt_pt_reuse\make_patterns.py writes them as its buffer).
 
-Sun shadow blue noise (R-1819 #5): the 2Dx1D spatio-temporal blue-noise masks in blue_noise\ (bn_2Dx1D_128x128x64_*.png and
-bn_2Dx1D_*.png, unchanged copies of Falcor's data/bluenoise/2Dx1D, made with void and cluster as its readme says) are built
-into rt_blue_noise.h the same way. They are spatio-temporal blue-noise masks of the kind of Wolfe et al. 2022, "Spatiotemporal
-Blue Noise Masks". NVIDIA NRD-Sample's own form, the ranking and scrambling tables of Heitz et al. 2019, is not used. Credit:
-NVIDIA Falcor (the masks). All of them are under Falcor's licence, as in its LICENSE.md:
+All of them are under Falcor's licence, as in its LICENSE.md:
 
 Copyright (c) 2020, NVIDIA CORPORATION. All rights reserved.
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions

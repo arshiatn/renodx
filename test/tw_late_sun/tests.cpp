@@ -6,8 +6,8 @@
 //              of its lit ones 1; the ground's own answer there wrong on >= 20 % of the shadowed; tint's alpha 1 on it and 0
 //              elsewhere; another frame or another size: alpha 0 everywhere, and the fence answers.
 //   case=soft  the same surface as the ground's own (its places) and as the late one, the sun 1 degree wide, 32 still frames. The bar
-//              (H8): the two pictures within 1/255 (built-in, no filter under Ray Reconstruction) or 4/255 (NRD) on >= 99 % of
-//              the penumbra.
+//              (H8): the two pictures within 4/255 on >= 99 % of the penumbra (NRD's SIGMA, with its history or, at Built-in, without one:
+//              OP-066); under Ray Reconstruction, one ray and no filter, the same answer on >= 99.9 % of the surface.
 //   Where the ground is not the late surface's truth in its own frames (bed, start, idle), the truth is made first: the same frames with
 //              the ground at the late surface's own place and no late request. NRD turns its blur by the frame's number, one for all
 //              denoisers (R-2917), and no turn comes back later: so the late surface's frames get the truth's own numbers again. Both are
@@ -25,10 +25,17 @@
 //              ahead by more than 120 counts as so many frames without the sun's denoiser: it goes too, and is made again.
 // route=rr | nrd | builtin   view=2560 (the render size in the textures' corner; else 3840)   far=1 (1.5 km from the map's origin)
 //              And the ground under the late surface keeps the sun that comes through it: >= 99.5 % of its own shadow and light right.
+//   case=sigma steps=<letter><frames>,... (sigma.ps1 runs the rows and judges them): the camera still, the ground, water 2 m and ropes 4 m over it, both
+//              late layers asked in every frame with nothing waited for between them. A step's letter: H hard shadows, B the soft sun of
+//              Ray Tracing Denoiser at Built-in (SIGMA without history, OP-066), N at NRD, R under Ray Reconstruction. Each frame's textures
+//              as hashes. guides=<up | slope | away>: G-buffer guides sent, their normal up, a slope's, turned from the sun. jitter=: how a
+//              host hands its camera over (rt_core.hpp Camera), the rays' places as without. 1: the request's words name a jitter (the Total War
+//              games' shared anti-aliasing); rows: the rows hold it, the words are 0 (every other host but R.U.S.E.); half: no jitter, but the rows
+//              hold D3D9's half pixel, which the words take out (R.U.S.E.); half_drawn: that and a jitter. softness=<degrees> (else 1). dump=<file>: the last frame's ground, 8 bits a pixel.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
 // fault=bed (bed=1): the late depth is the bed's. It must fail.
 // fault=motion (move=1): the late request finds the ground's motion. It must fail.
-// fault=turn (bed=1 route=nrd): the late surface's frames are numbered 256 after the truth's: the same rays, other turns of NRD's blur. It must fail.
+// fault=turn (bed=1 route=nrd or builtin): the late surface's frames are numbered 256 after the truth's: the same rays, other turns of NRD's blur. It must fail.
 // fault=idle (idle=1): 467 traces in between, too few for the memory to go. It must fail.
 // fault=lost (start=apart): every second late request is missing, so its history begins again each time. It must fail.
 // fault=rows: the wiring's planted fault, the add-on's older rows (the world's, for the depth and not depth - 1). It must fail.
@@ -42,6 +49,7 @@
 #include <functional>
 #include <iterator>
 #include <numeric>
+#include <sstream>
 
 namespace {
 
@@ -50,6 +58,7 @@ constexpr UINT TEXTURE_HEIGHT = 2160;
 constexpr double NEAR_PLANE = 0.5;
 constexpr double FAR_PLANE = 5000.0;
 constexpr double PLATE_Y = 2.0;
+constexpr double ROPES_Y = 4.0;
 constexpr double CASTER_Y = 7.0;
 constexpr double EYE_Y = 6.0;
 
@@ -58,6 +67,12 @@ double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[
 
 bool HasWord(int argc, char** argv, std::string_view word) {
   return std::any_of(argv + 1, argv + argc, [&](const char* argument) { return argument == word; });
+}
+
+// What stands behind `name` ("steps=") in its argument; none: empty.
+std::string_view ValueOf(int argc, char** argv, std::string_view name) {
+  const auto found = std::find_if(argv + 1, argv + argc, [&](const char* argument) { return std::string_view(argument).starts_with(name); });
+  return (found == argv + argc) ? std::string_view() : std::string_view(*found).substr(name.size());
 }
 
 std::vector<uint8_t> ReadBack(const Game& game, ID3D11Texture2D* texture, UINT pixel_bytes) {
@@ -105,9 +120,11 @@ int main(int argc, char** argv) {
   const bool losing = HasWord(argc, argv, "fault=lost");
   const bool turned = HasWord(argc, argv, "fault=turn");
   const bool truth_first = bed || apart_start || idle;
+  const std::string_view steps = ValueOf(argc, argv, "steps=");  // case=sigma
+  const std::string_view guides = ValueOf(argc, argv, "guides=");
   const Vector eye = {(far_away ? 1500.0 : 0.0), EYE_Y, (far_away ? -1200.0 : 0.0)};  // the first frame's
   // The helper's lock step: NRD's frame time 16.66 ms, else the clock of this test's frames sets SIGMA's history.
-  if (truth_first) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
+  if (truth_first || !steps.empty()) SetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", L"1");
 
   Game game;
   Check(SUCCEEDED(D3D11CreateDevice(TestAdapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, game.device.GetAddressOf(),
@@ -117,7 +134,7 @@ int main(int argc, char** argv) {
         "the game's D3D11 device on the GPU");
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
-    return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed, true, DXGI_FORMAT_UNKNOWN, false, UPSCALER_DLSS, FG_BACKEND_DLSS,
+    return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, false, UPSCALER_DLSS, FG_BACKEND_DLSS,
                    0u, false, {.late_light = true});
   };
   Check(Reached([&] {
@@ -191,6 +208,9 @@ int main(int argc, char** argv) {
   std::vector<std::array<float, 4>> positions(PIXELS);
   std::vector<float> late_depth(PIXELS, 0.5f);
   std::vector<std::array<int16_t, 4>> late_surface(PIXELS, {0, 32767, 0, 32767});
+  // case=sigma's ropes: a strip each half metre, 2 cm wide.
+  std::vector<float> rope_depth(steps.empty() ? 0 : PIXELS, 0.5f);
+  std::vector<std::array<int16_t, 4>> rope_surface(steps.empty() ? 0 : PIXELS);
   std::vector<uint8_t> expected(PIXELS, 2);  // on the late surface: 0 shadowed, 1 lit
   std::vector<uint8_t> bed_expected(PIXELS, 2);  // on the ground under it
   // Pixels to where each surface was in the frame before: the ground's, the late surface's.
@@ -252,6 +272,14 @@ int main(int argc, char** argv) {
           const double bed_distance = (ground_y - EYE_Y) / way[1];
           bed_expected[pixel] = shadowed(view.eye[0] + (way[0] * bed_distance), ground_y, view.eye[2] + (way[2] * bed_distance)) ? 0 : 1;
         }
+        if (!steps.empty()) {
+          const double rope_distance = (ROPES_Y - EYE_Y) / way[1];
+          const double rope_x = way[0] * rope_distance;
+          if (depth_at(ROPES_Y) > 0.f && way[2] * rope_distance < 16.0 && (rope_x * 2.0) - std::floor(rope_x * 2.0) < 0.04) {
+            rope_depth[pixel] = depth_at(ROPES_Y);
+            rope_surface[pixel] = {0, 32767, 0, 32767};
+          }
+        }
         if (moving) {
           ground_motion[pixel] = (ground_depth > 0.f ? motion_at(ground_y) : HalfMotion{});
           late_motion[pixel] = (covered ? motion_at(PLATE_Y) : ground_motion[pixel]);
@@ -279,7 +307,10 @@ int main(int argc, char** argv) {
   const D3D11_BOX corner_box = {.right = static_cast<UINT>(corners.size()), .bottom = 1, .back = 1};
   game.context->UpdateSubresource(bridge.rt_vertices.texture.Get(), 0, &corner_box, corners.data(), RT_TRANSFER_WIDTH * 16, 0);
   std::vector<RtCapture> captures;
-  for (uint32_t first = 0; first < corners.size(); first += 6) captures.push_back({.key = 11 + first, .first_vertex = first, .vertex_count = 6, .flags = RT_DYNAMIC});
+  // The ground is terrain: a part's triangle over 200 m is garbage to the helper (rt_scene_data.hlsli MAX_PART) and left out.
+  for (uint32_t first = 0; first < corners.size(); first += 6) {
+    captures.push_back({.key = 11 + first, .first_vertex = first, .vertex_count = 6, .flags = RT_DYNAMIC | (first == 0 ? RT_TERRAIN : 0u)});
+  }
   const auto clear = [&](ID3D11Texture2D* texture, UINT pixel_bytes) {
     const std::vector<uint8_t> zeros(PIXELS * pixel_bytes);
     fill(texture, zeros.data(), TEXTURE_WIDTH * pixel_bytes);
@@ -294,14 +325,18 @@ int main(int argc, char** argv) {
     };
   }
   uint32_t frame = (apart_start ? 1 : 0);  // apart: the late surface's first frame has the number before the truth's first
+  // What the trace asks for; case=sigma changes it from step to step.
+  uint32_t route = (reconstructed ? RT_RECONSTRUCTED : 0u) | (by_nrd ? RT_NRD : 0u);
+  float softness = (soft ? 1.f : 0.f);
+  std::array<float, 2> jitter = {};
   const auto trace = [&] {
     Check(prepare(), "the set");
     ++frame;
     write_motion = [&] { fill(bridge.motion.texture.Get(), ground_motion.data(), TEXTURE_WIDTH * sizeof(HalfMotion)); };
-    return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | (reconstructed ? RT_RECONSTRUCTED : 0u) | (by_nrd ? RT_NRD : 0u),
-                                           .sun_softness = (soft ? 1.f : 0.f), .frame = frame, .width = width, .height = height, .captures = captures,
-                                           .view_projection = view.view_projection,
-                                           .eye = {static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f}});
+    return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_DETAILS | route, .sun_softness = softness, .frame = frame, .width = width, .height = height, .captures = captures,
+                                           .view_projection = view.view_projection, .jitter = jitter,
+                                           .eye = {static_cast<float>(view.eye[0]), static_cast<float>(view.eye[1]), static_cast<float>(view.eye[2]), 1.f},
+                                           .scene_flags = (guides.empty() ? 0u : RT_SCENE_AO_GUIDES)});
   };
   const auto late = [&](uint32_t of_frame, UINT of_width) {
     clear(bridge.rt_late_tint.texture.Get(), 4);
@@ -323,6 +358,113 @@ int main(int argc, char** argv) {
       if (with_late && !left_out) Check(late(frame, width), "the late request answered");
     }
   };
+  if (!steps.empty()) {
+    look(0, 0.0);
+    if (!guides.empty()) {
+      const std::array<float, 3> normal = (guides == "up") ? std::array{0.f, 1.f, 0.f} : ((guides == "slope") ? std::array{0.8f, 0.6f, 0.f} : std::array{-0.8f, 0.f, 0.6f});
+      const std::array<DirectX::PackedVector::HALF, 4> texel = {DirectX::PackedVector::XMConvertFloatToHalf(normal[0]), DirectX::PackedVector::XMConvertFloatToHalf(normal[1]),
+                                                                DirectX::PackedVector::XMConvertFloatToHalf(normal[2]), 0};
+      fill(bridge.normals.texture.Get(), std::vector(PIXELS, texel).data(), TEXTURE_WIDTH * sizeof(texel));
+    }
+    // The scene made by hard shadows, so that no denoiser stands yet; then the frame numbers every row shares.
+    Check(Reached(trace), "a frame traced");
+    for (uint32_t warm = 0; warm < settling; ++warm) Check(trace(), "a frame traced");
+    frame = 1023;
+    // The ground's, the water's and the ropes' textures of a frame, copied on the card behind each request.
+    std::array<std::array<ComPtr<ID3D11Texture2D>, 2>, 3> copies;
+    for (auto& [visibility, tint] : copies) {
+      for (const auto& [source, copy] : {std::pair{bridge.rt_visibility.texture.Get(), std::addressof(visibility)}, {bridge.rt_tint.texture.Get(), std::addressof(tint)}}) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        source->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.MiscFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        Check(SUCCEEDED(game.device->CreateTexture2D(&desc, nullptr, copy->GetAddressOf())), "a texture to read back");
+      }
+    }
+    const std::vector<uint8_t> no_tint(PIXELS * 4);
+    const std::string_view softness_word = ValueOf(argc, argv, "softness=");
+    const float asked_softness = softness_word.empty() ? 1.f : static_cast<float>(std::atof(std::string(softness_word).c_str()));
+    const std::string_view hand_over = ValueOf(argc, argv, "jitter=");
+    const std::array<float, 2> drawn = ((hand_over.empty() || hand_over == "half") ? std::array<float, 2>{} : std::array{0.375f, -0.125f});
+    jitter = drawn;
+    if (!hand_over.empty() && hand_over != "1") {
+      const float half_pixel = (hand_over.starts_with("half") ? 0.5f : 0.f);
+      const std::array<float, 2> to_clip = {2.f / static_cast<float>(width), -2.f / static_cast<float>(height)};
+      for (size_t axis = 0; axis < 2; ++axis) {
+        float shear = 0.f;
+        for (size_t column = 0; column < 4; ++column) {
+          float& moved = view.view_projection[(axis * 4) + column];
+          moved += (drawn[axis] + half_pixel) * to_clip[axis] * view.view_projection[12 + column];
+          if (column < 3) shear += moved * view.view_projection[12 + column];
+        }
+        // The jitter less what the rows hold (ruse\ray_tracing.hpp).
+        jitter[axis] = ((half_pixel != 0.f) ? drawn[axis] - (shear / to_clip[axis]) : 0.f);
+      }
+    }
+    std::istringstream list{std::string(steps)};
+    for (std::string step; std::getline(list, step, ',');) {
+      route = (step[0] == 'N') ? RT_NRD : ((step[0] == 'R') ? RT_RECONSTRUCTED : 0u);
+      softness = (step[0] == 'H') ? 0.f : asked_softness;
+      for (int left = std::atoi(step.c_str() + 1); left > 0; --left) {
+        Check(trace(), "a frame traced");
+        game.context->CopyResource(copies[0][0].Get(), bridge.rt_visibility.texture.Get());
+        game.context->CopyResource(copies[0][1].Get(), bridge.rt_tint.texture.Get());
+        for (const uint32_t layer : {RT_LATE_WATER, RT_LATE_SOLID}) {
+          const bool water = layer == RT_LATE_WATER;
+          fill(bridge.rt_late_depth.texture.Get(), (water ? late_depth : rope_depth).data(), TEXTURE_WIDTH * sizeof(late_depth[0]));
+          fill(bridge.rt_late_surface.texture.Get(), (water ? late_surface : rope_surface).data(), TEXTURE_WIDTH * sizeof(late_surface[0]));
+          fill(bridge.rt_late_tint.texture.Get(), no_tint.data(), TEXTURE_WIDTH * 4);
+          Check(TraceLate(game.context.Get(), {.frame = frame, .size = {width, height}, .inverse_view_projection = view.late_rows, .layer = layer}), "the late request answered");
+          game.context->CopyResource(copies[1 + layer][0].Get(), bridge.rt_late_visibility.texture.Get());
+          game.context->CopyResource(copies[1 + layer][1].Get(), bridge.rt_late_tint.texture.Get());
+        }
+        game.QueueTail();
+        Check(game.TailReached(), "the game's GPU gets past the late requests");
+        // A line a frame: of each surface its two textures' hashes (FNV-1a over 8 bytes at a time), its pixels, those without light, those partly lit.
+        std::printf("FRAME %u %c", frame, step[0]);
+        for (size_t surface = 0; surface < copies.size(); ++surface) {
+          std::array<std::vector<uint8_t>, 2> texels;
+          for (size_t kind = 0; kind < 2; ++kind) {
+            const size_t row_bytes = size_t{TEXTURE_WIDTH} * (kind == 0 ? 1 : 4);
+            D3D11_MAPPED_SUBRESOURCE mapped = {};
+            Check(SUCCEEDED(game.context->Map(copies[surface][kind].Get(), 0, D3D11_MAP_READ, 0, &mapped)), "read back");
+            texels[kind].resize(row_bytes * TEXTURE_HEIGHT);
+            for (UINT row = 0; row < TEXTURE_HEIGHT; ++row) {
+              std::memcpy(texels[kind].data() + (row * row_bytes), static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), row_bytes);
+            }
+            game.context->Unmap(copies[surface][kind].Get(), 0);
+            uint64_t hash = 14695981039346656037ull;
+            for (size_t at = 0; at < texels[kind].size(); at += sizeof(uint64_t)) {
+              uint64_t word = 0;
+              std::memcpy(&word, texels[kind].data() + at, sizeof(word));
+              hash = (hash ^ word) * 1099511628211ull;
+              hash ^= hash >> 32;
+            }
+            std::printf(" %016llx", static_cast<unsigned long long>(hash));
+          }
+          std::array<size_t, 3> counts = {};
+          for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+            if (surface == 0 ? (positions[pixel][3] <= 0.f) : (texels[1][(pixel * 4) + 3] != 255)) continue;
+            ++counts[0];
+            counts[1] += static_cast<size_t>(texels[0][pixel] == 0);
+            counts[2] += static_cast<size_t>(texels[0][pixel] > 4 && texels[0][pixel] < 251);
+          }
+          std::printf(" %zu/%zu/%zu", counts[0], counts[1], counts[2]);
+        }
+        std::printf(" |%s\n", TraceStatus().c_str());
+      }
+    }
+    if (const std::string dump(ValueOf(argc, argv, "dump=")); !dump.empty()) {
+      const std::vector<uint8_t> shown = ReadBack(game, bridge.rt_visibility.texture.Get(), 1);
+      std::ofstream(dump, std::ios::binary).write(reinterpret_cast<const char*>(shown.data()), static_cast<std::streamsize>(shown.size()));
+    }
+    Shutdown();
+    CheckClosed();
+    std::printf("PASS\n");
+    return 0;
+  }
   std::vector<uint8_t> truth;
   uint32_t truth_frame = 0;  // the number of its last frame, and of the late surface's
   if (truth_first) {
@@ -365,18 +507,18 @@ int main(int argc, char** argv) {
     size_t of_late = 0;
     int64_t sum = 0;
     std::array<size_t, 6> apart = {};  // more than 0, 4, 8, 16, 32, 64 of 255
-    const int bar = (by_nrd ? 4 : 1);
+    constexpr int BAR = 4;
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       if (expected[pixel] == 2 || ground[pixel] < 5 || ground[pixel] > 250) continue;
       ++penumbra;
       const int difference = int{visibility[pixel]} - int{ground[pixel]};
-      close += static_cast<size_t>(std::abs(difference) <= bar);
+      close += static_cast<size_t>(std::abs(difference) <= BAR);
       sum += difference;
       for (size_t step = 0; step < apart.size(); ++step) apart[step] += static_cast<size_t>(std::abs(difference) > (step == 0 ? 0 : 2 << step));
       of_late += static_cast<size_t>(visibility[pixel] >= 5 && visibility[pixel] <= 250);
     }
     std::printf("  soft: %zu penumbra pixels, %.3f %% within %d/255 of the ground's own, %.1f %% penumbra in both\n", penumbra,
-                100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(penumbra, 1)), bar,
+                100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(penumbra, 1)), BAR,
                 100.0 * static_cast<double>(of_late) / static_cast<double>(std::max<size_t>(penumbra, 1)));
     std::printf("  soft: %.3f / 255 brighter on the mean; over 0, 4, 8, 16, 32, 64: %zu %zu %zu %zu %zu %zu\n",
                 static_cast<double>(sum) / static_cast<double>(std::max<size_t>(penumbra, 1)), apart[0], apart[1], apart[2], apart[3], apart[4], apart[5]);

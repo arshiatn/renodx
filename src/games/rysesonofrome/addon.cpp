@@ -1628,7 +1628,8 @@ void BuildRuntimeData() {
       },
       ray_choice("RayTracingDenoiser", &rt_sliders.denoiser, "Ray tracing denoiser (Experimental)", {"Built-in", "NRD"},
                  "Cleans the ray-traced shadows, AO, Light Bounce and reflections (with an AA mode on, without Ray Reconstruction).\n"
-                 "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory."),
+                 "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
+                 "NRD: NVIDIA's denoisers for everything, steadier, uses more memory."),
       ray_choice("RayTracedFasterAo", &rt_sliders.faster_ao, "Faster AO (Experimental)", off_on,
                  "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
                  [] {
@@ -1642,7 +1643,7 @@ void BuildRuntimeData() {
                  "More rays for every rendered pixel, each from its own spot of it: less noise, finer shadow edges.\n"
                  "The cost grows with the rays. Match Output: as many rays on screen as at 100% (up to 8 a pixel)."),
       ray_choice("RayTracingRaysShadows", &rt_sliders.rays_shadows, "Rays a pixel: shadows", off_on,
-                 "The sun's shadows take the extra rays.", extra_rays),
+                 "The sun's shadows take the extra rays with Ray Reconstruction or at Softness 0.", extra_rays),
       ray_choice("RayTracingRaysAmbient", &rt_sliders.rays_ambient, "Rays a pixel: ray-traced AO", off_on,
                  "Ray-traced AO takes the extra rays.", extra_rays),
       ray_choice("RayTracingRaysReflections", &rt_sliders.rays_reflections, "Rays a pixel: reflections", off_on,

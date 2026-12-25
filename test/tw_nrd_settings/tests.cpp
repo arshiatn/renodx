@@ -497,6 +497,8 @@ bool TestSettings(const Helper& helper) {
       for (size_t axis = 0; axis < 3; ++axis) shadow.lightDirection[axis] = TOWARD[axis];  // :3729-3731
       shadow.maxStabilizedFrameNum = rate.shadow;             // :1783-1785, not held by a reset
       ExpectSame("sigma", twattila::NrdShadowSettings(fps, TOWARD), shadow);
+      shadow.maxStabilizedFrameNum = 0;  // Built-in: no history [NV: NRDSettings.h SigmaSettings], all else as above
+      ExpectSame("sigma without history", twattila::NrdShadowSettings(fps, TOWARD, false), shadow);
     }
   }
   // FullSample's 0.334 s: min(uint(0.334 fps + 0.5), 40), a sixth of it (2 at least) for the fast history.

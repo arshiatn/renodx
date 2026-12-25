@@ -66,7 +66,7 @@ Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Sha
 #endif
 Texture2D<unorm float> reflect_lobe_weight : register(t20);
 #if !defined(NRD_SAMPLER_ARMS)  // rt_nrd_sampler.hlsli's there
-Texture2DArray<float2> sun_blue_noise : register(t17);     // rt_sun.hlsli's masks (OcclusionNoise)
+Texture2DArray<float2> sun_blue_noise : register(t17);     // rt_sun.hlsli's (OcclusionNoise)
 #endif
 // ReSTIR GI (Ouyang et al. 2021, "ReSTIR GI: Path Resampling for Real-Time Path Tracing"): each bounce texel's paths
 // become a reservoir of one surface their first rays met (its position, normal and the light leaving it toward the
@@ -2782,11 +2782,20 @@ void PathTraceTexel(uint2 id) {
   const uint sky_set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u;
   Reservoir reservoir = (Reservoir)0;
   const uint2 untraced = uint2(id.x ^ 1u, id.y);  // with a checkerboard: its readers find this pixel's (rt_checkerboard.hlsli CheckerboardActive)
+  // An odd width's last column has its pair outside: there an untraced pixel takes the traced one to its left, as NRD does at the edge
+  // [NV: NRD 8f54396 REBLUR_PrePass.cs.hlsl:56-65]. NRD's other neighbour and its depth test (:61-62) are not here yet: R-3006b.
+  const uint2 beside = uint2(id.x + 1u, id.y);
+#if defined(CONTROL_LAST_COLUMN_LEFT)  // tests only: nobody writes it, an old frame's sky stays there
+  const bool serves_last_column = false;
+#else
+  const bool serves_last_column = bounce_field != 0u && (id.x & 1u) != 0u && beside.x + 1u == bounce_width;
+#endif
   if (position.w <= 0.f) {
     bounce[packed_id] = 0.f;
     if (reuse) StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, 0.f);
     if (sky_kept) own_sky[sky_set][id] = 0.f;
     if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = 0.f;
+    if (sky_kept && serves_last_column) own_sky[sky_set][beside] = 0.f;
     return;
   }
 #if defined(CONTROL_SUBSAMPLE)
@@ -2997,6 +3006,7 @@ void PathTraceTexel(uint2 id) {
 #undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
   if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = (positions[untraced].w > 0.f) ? float4(sky / samples * subsample_scale, 1.f) : 0.f;
+  if (sky_kept && serves_last_column) own_sky[sky_set][beside] = (positions[beside].w > 0.f) ? float4(sky / samples * subsample_scale, 1.f) : 0.f;
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD README.md:523 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
   // reuse writes the chosen sample's, ReuseTexel).
@@ -4402,16 +4412,15 @@ float2 WeylPoint(float2 start, uint index) {
 // A lobe sample's pair for NRD's specular occlusion: blue noise, "a must for REBLUR-based Ambient and Specular Occlusion
 // denoisers" [NV: NRD README.md:909], in NRD-Sample's form: 8 frames for occlusion, the pixel moved by the bounce (1), the
 // screen-constant shifts of its specular path (the even ones) [NV: RaytracingShared.hlsli:795-812, TraceOpaque.cs.hlsl:730,
-// :737]. [OURS: Falcor's masks, as SIGMA's (rt_sun_pixel.hlsli: their licence, the 8-bit values as bin centres); without
-// them (null) `white`.]
+// :737], from the texture's slices 4 to 11 (rt_nrd_blue_noise.hlsli); without it (null) `white`.
 float2 OcclusionNoise(uint2 pixel, uint sample, float2 white) {
   uint mask_width, mask_height, mask_slices;
   sun_blue_noise.GetDimensions(mask_width, mask_height, mask_slices);
   if (mask_width == 0u) return white;
 #if defined(NOISE_SEED_TERM)
-  const uint3 texel = uint3((pixel + 1u + noise_seed * uint2(37u, 61u)) & 127u, (frame + noise_seed) & 7u);
+  const uint3 texel = uint3((pixel + 1u + noise_seed * uint2(37u, 61u)) & 127u, 4u + ((frame + noise_seed) & 7u));
 #else
-  const uint3 texel = uint3((pixel + 1u) & 127u, frame & 7u);
+  const uint3 texel = uint3((pixel + 1u) & 127u, 4u + (frame & 7u));
 #endif
   return frac(sun_blue_noise[texel] * (255.f / 256.f) + (0.5f / 256.f) + WeylPoint(rsqrt(float2(5.f, 7.f)), 2u * sample)
               + WeylPoint(rsqrt(float2(11.f, 13.f)), 1u));
