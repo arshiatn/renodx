@@ -44,7 +44,8 @@ def main():
       "asked": cut(compact, r"else if [(]([^\n]+DRAW_UNIT[^\n]+)[)] [{]\n", "the shader's test"),
       "read": cut(compact, r"!InViewRange[(]asfloat[(]place[)], sway_view\[2\], (f16tof32[(][^)]+[)])[)][)];\n", "the shader's units range"),
       "sea": cut(core, r"[.]size = [{]render_size\[0\], render_size\[1\], (.+?),\n", "rt_positions' sea"),
-      "screen": cut(screen, r"settings[.]light_range = ([^;]+);", "the screen-space lights' range"),
+      "screen": cut(screen, r"settings[.]light_range = ([^;]+);", "the screen-space lights' range").replace(
+          "settings.units_per_metre", f"""({cut(screen, r"settings[.]units_per_metre = ([^;]+);", "the screen-space lights' scale")})"""),
       "units": cut(helper, r"static float UnitsPerMetre[(][^\n]+\n    return ([^;]+);", "UnitsPerMetre"),
       "bounce": cut(helper, r"const float bounce_range = (std::clamp[^;]+);", "the bounce's range"),
       "reflection": cut(helper, r"const float reflection_range = (std::clamp[^;]+);", "the reflections' range"),
