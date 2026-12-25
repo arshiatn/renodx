@@ -11,9 +11,10 @@
 // planted faults: the matte sky given to both lobes, a sharp draw into the sky left unjoined, a replayed sky counted twice, F0 read without
 // its gamma, the preset's cut on a dark tile, a shiny neighbour's sky taken by the matte ground, last frame's surface without its F0,
 // the hit distance of a pixel's own draw told for the path it took, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
-// also with matched neighbours, and with what the mirrors show recorded, with the preset's neighbours and with matched ones; the planted
-// fault there: a choice of neighbours that hangs on the pixels' own draws. The kernels without the shine's code
-// (PT_MATTE) give every bit of the whole ones' in a frame without it; planted fault: a frame with it runs them.
+// also with matched neighbours, and with what the mirrors show recorded: with the preset's neighbours under a moving eye, and with matched
+// ones; the planted fault there: a choice of neighbours that hangs on the pixels' own draws. Whom a mirror's pixels choose; planted fault:
+// never by what the mirror shows. The kernels without the shine's code (PT_MATTE) give every bit of the whole ones' in a frame without it;
+// planted fault: a frame with it runs them.
 //
 // Two programs. At 256 x 144 all of the above; two pixels side by side see their tile from ways far enough apart to show a fault of the
 // reuse between them (an unjoined draw: 1.05 there, 1.00 at 1280 x 720). At 1280 x 720 (PICTURE_LARGE) every tile's light, with 25 times
@@ -73,8 +74,10 @@ class ShineTest {
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_REPLAY_2"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_F0_NO_GAMMA"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_SHINE_PRESET_CUT"});
-    // The same light with what the mirrors show recorded: the reuse then looks where the mirrors' pictures were.
-    Judge({.name = "a closed room, the mirrors' records on", .room = true, .psr = true});
+    // The same light with what the mirrors show recorded: the reuse then looks where the mirrors' pictures were. The eye moves too, or a
+    // picture's place last frame is its mirror's own (a turn moves near and far alike). First without the records.
+    Judge({.name = "a closed room, the eye moving", .room = true, .moves = true});
+    Judge({.name = "a closed room, the mirrors' records on", .room = true, .psr = true, .moves = true});
     Judge({.name = "a closed room, matched neighbours", .room = true, .matched = true});
     Judge({.name = "a closed room, the records on, matched neighbours", .room = true, .psr = true, .matched = true});
     Judge({.name = "a closed room, the records on, matched neighbours", .room = true, .mutant = "MUTANT_PSR_CHOICE_BY_DRAW", .psr = true, .matched = true});
@@ -84,6 +87,7 @@ class ShineTest {
     KeepsItsHistory();
     TellsItsDistance();
     TellsWhatMirrorsShow();
+    ChoosesByWhatMirrorsShow();
     OntoItself();
     MatteKernels();
   }
@@ -112,6 +116,7 @@ class ShineTest {
     std::string mutant;
     bool psr = false;      // what the mirrors show recorded
     bool matched = false;  // Matched ReSTIR Neighbours
+    bool moves = false;    // the eye moves by 0.1 m a frame as it turns
   };
   // What a pixel sends of a light of 1 from everywhere above the ground.
   struct Sent {
@@ -208,7 +213,10 @@ class ShineTest {
     Check(worst < 1e-3, std::format("Shine, the test's own sums: 100 x 100 steps differ from 400 x 400 by at most {:.2e}", worst));
   }
 
-  static PictureCamera CameraAt(uint32_t frame) { return PictureCameraAt({0., 3., 0.}, 4.096 / PICTURE_WIDTH * (static_cast<double>(frame) - (FRAMES - 1)), -1.0); }
+  static PictureCamera CameraAt(uint32_t frame, bool moves = false) {
+    const double back = static_cast<double>(frame) - (FRAMES - 1);
+    return PictureCameraAt({moves ? 0.1 * back : 0., 3., 0.}, 4.096 / PICTURE_WIDTH * back, -1.0);
+  }
 
   // The scene of a case with the module's inputs bound.
   bool Fill(Picture* picture, const Case& at) const {
@@ -292,7 +300,7 @@ class ShineTest {
       Set(at, &chain);
       chain.Restart(first_index_ + (seeds * 8));
       for (uint32_t number = 0; number < FRAMES; ++number) {
-        if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Shine, " + at.name + ": the passes");
+        if (!chain.WholeFrame(CameraAt(number, at.moves))) return Check(false, "Shine, " + at.name + ": the passes");
       }
       const std::vector<Row4> bounce = picture.Bounce();
       const std::vector<Row4> reflection = picture.Reflection();
@@ -400,7 +408,8 @@ class ShineTest {
         const std::string text = std::format("{}Shine, {}, {}: its {} is {:.4f} of the right light +- {:.4f} (limit {}; {} pixels, {} times)", at.mutant.empty() ? "" : at.mutant + ": ", at.name, NameOf(region), shine ? "shine" : "matte part", share, error, LIMIT, seen.pixels, seeds);
         if (at.mutant.empty()) {
           if (shine && Faint(region)) {
-            Check(std::abs(share - 1.) <= LIMIT + (3. * error), text + ": within its noise, the limit is asked at 1280 x 720");
+            const bool plain = !at.psr && !at.matched && !at.moves;  // the cases of the larger picture
+            Check(std::abs(share - 1.) <= LIMIT + (3. * error), text + (plain ? ": within its noise, the limit is asked at 1280 x 720" : ": within its noise, the limit is asked of this case nowhere"));
           } else {
             Check(std::abs(share - 1.) <= LIMIT && error * 3. <= LIMIT, text);
           }
@@ -687,6 +696,49 @@ class ShineTest {
         constexpr std::array<const char*, 5> PLACES = {"motion", "depth", "hit distance", "normal", "colours"};
         Check(records >= 200 && off[at.seen_in] * 10 >= records, std::format("{} is seen in the {}: {}", at.mutants[0], PLACES[at.seen_in], text));
       }
+    }
+  }
+
+  // Matched ReSTIR Neighbours at the metal mirror (F0 1, roughness 0: no matte lobe): chosen by what it shows. Two of the room's walls
+  // stand square to each other, their likeness is 0: no pick inside the tile shows another wall than its pixel does. By the ground alone
+  // about 3 in 10 do (planted fault). The light can't tell: it is right with either choice.
+  void ChoosesByWhatMirrorsShow() const {
+    for (const std::string mutant : {"", "MUTANT_PSR_CHOICE_NEVER"}) {
+      const std::string title = "Shine, neighbours by what the mirror shows: ";
+      Picture picture(gpu_, repository_, include_);
+      const Case at = {.name = "the picks", .room = true, .mutant = mutant, .psr = true, .matched = true};
+      if (!Fill(&picture, at)) return Check(false, title + "the scene");
+      const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(&picture);
+      Chain chain(&picture);
+      Set(at, &chain);
+      chain.Restart(500'000);
+      for (uint32_t number = 0; number < FRAMES; ++number) {
+        if (!chain.WholeFrame(CameraAt(number))) return Check(false, title + "the passes");
+      }
+      const std::vector<Row4> positions = picture.Positions();
+      const std::vector<uint32_t> picks = picture.Picks();
+      const Row4& eye = chain.Now().eye;
+      // Which wall a pixel's mirror shows: 0 the ceiling, 1 a side, 2 the far one; 3 within 2 % of an edge.
+      const auto wall_of = [&](size_t pixel) -> size_t {
+        const Row4& from = positions[pixel];
+        const Vector way = {double{from[0]} - eye[0], double{eye[1]} - from[1], double{from[2]} - eye[2]};
+        const std::array<double, 3> walls = {6. / way[1], ((way[0] > 0. ? 8. : -8.) - from[0]) / way[0], (10. - from[2]) / way[2]};
+        std::array<double, 3> sorted = walls;
+        std::ranges::sort(sorted);
+        return (sorted[1] < sorted[0] * 1.02) ? 3 : static_cast<size_t>(std::ranges::min_element(walls) - walls.begin());
+      };
+      size_t inside = 0;
+      size_t others = 0;
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        const uint32_t pick = picks[pixel * 4];
+        if (RegionOf(positions[pixel]) != MIRROR || pick == 0xFFFFFFFFu) continue;
+        const size_t other = (size_t{pick >> 16} * PICTURE_WIDTH) + (pick & 0xFFFFu);
+        if (other >= PICTURE_PIXELS || RegionOf(positions[other]) != MIRROR || wall_of(pixel) == 3 || wall_of(other) == 3) continue;
+        ++inside;
+        others += (wall_of(pixel) != wall_of(other)) ? 1 : 0;
+      }
+      const std::string text = std::format("{}{} of {} picks inside the tile show another wall", title, others, inside);
+      Check(inside >= 500 && (mutant.empty() ? others * 1000 <= inside : others * 10 >= inside), mutant.empty() ? text : std::format("{} is seen: {}", mutant, text));
     }
   }
 

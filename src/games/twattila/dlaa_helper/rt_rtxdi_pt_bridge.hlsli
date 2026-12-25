@@ -752,6 +752,8 @@ bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out fl
   if (!RAB_IsSurfaceValid(surface)) return false;
 #if defined(MUTANT_PSR_CHOICE_BY_DRAW)
   if (PtPsrStands(uint2(pixel))) {  // tests only: FullSample's, every record
+#elif defined(MUTANT_PSR_CHOICE_NEVER)
+  if (false) {  // tests only: the mirror's own surface, always
 #else
   if (PtPsrStands(uint2(pixel)) && PtLobesOf(surface).matte <= 1e-5f) {
 #endif
