@@ -2057,6 +2057,13 @@
 - [ ] R-3363 (owner: coord): NEW: the week's finds for the other games stand in their port plans, for example film grain that may darken HDR in Rome II and Thrones.
 - [ ] R-3365 (owner: coord): NEW: small points of the test tools.
 - [ ] R-3360, R-3361, R-3366 to R-3371 (owner: coord): NEW, texts only in the plan: processor pieces that don't fly tonight or perhaps not, each with its first step after the session, and one reading job.
+- [x] 12-25 18:4x: ROUND 18:1x to 18:4x (owner: coord): the joint session is ready to fly. Two builds passed their whole test lists (52 of 52 and 57 of 57 parts; each red line came from the full PC and is green alone). The second one, with five late processor pieces more, flies; the first is the way out.
+- [x] ATN 18:42 (owner: coord): the other late processor pieces and the End Turn pieces do NOT fly tonight: the census takes them with their worst number, calculated again. One plain End Turn start comes after the eleven (yes 18:48).
+- [x] FOUND IN TIME by a reader (owner: coord): two of our checks would have refused in the real game although every test was green; cured in both builds, reproduced by two others.
+- [ ] R-3372 (owner: coord): ATN 18:27: every see-through and self-lit shader gets our ray light by its CLASS; recordings only decide the order. Design done: 1,992 of Attila's 2,006 and all 596 of The Dawnless Days, 14 hold no light. Second reader runs.
+- [ ] R-3373 (owner: coord; ATN for one question): NEW: own rays for see-through things as an experimental option; NVIDIA's own default (RTX Remix) stays the default. Design done, second reader runs, then the corrected answer to ATN.
+- [ ] R-3374 to R-3382 (owner: coord): ATN 18:30: in all 16 games nothing may be closed because no recording drew it. First search done (one reader): about 2,360 builds of unit and building shaders for HDR off in seven games, 51 kinds of objects missing in Warhammer III's rays, about 100 single shaders. A second reader before anything is coded.
+- [x] No find gets lost (owner: coord): ATN 18:34: every helper's finds get their plan row when the helper reports; a script looks for finds without a row and for open promises after each compaction. The strict form comes after the census.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
