@@ -40,11 +40,11 @@ float ExactLight(SurfacePoint hit, RAB_Surface surface, uint record) {
   hit.face_normal = surface.face_normal;
   return SumOf(RefEmitted(hit, surface.normal, record, surface.albedo, false, 0.5f, overflow));
 }
-// The surface a ray meets, its own base colour taken out for `surface`'s, and ContactShade. The camera must not see it (SeenLastFrame).
-float RouteLight(RayDesc ray, float hit_distance, RAB_Surface surface, uint2 pixel) {
+// The surface a ray meets, its own base colour taken out for `surface`'s. The camera must not see it (SeenLastFrame).
+float RouteLight(RayDesc ray, RAB_Surface surface, uint2 pixel) {
   uint overflow = 0u;
   const float3 came = RefRouteIncoming(ray.Origin, ray.Direction, ray.Direction, ray.TMax, pixel, 0u, overflow);
-  return SumOf(came / HitAlbedo(surface.position, surface.normal) * surface.albedo) / ContactShade(hit_distance);
+  return SumOf(came / HitAlbedo(surface.position, surface.normal) * surface.albedo);
 }
 #endif
 
@@ -99,7 +99,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_rows[first] = float4(1.f, sun_behind ? 1.f : 0.f, float(through), sheet.transmittance);
   picture_rows[first + 1u] = float4(BridgeLight(sheet), BridgeLight(solid), BridgeLight(turned), 0.f);
   picture_rows[first + 2u] = float4(PathsLight(sheet, pixel), PathsLight(solid, pixel), PathsLight(turned, pixel), 0.f);
-  picture_rows[first + 3u] = float4(ExactLight(hit, sheet, sheet_record), ExactLight(hit, solid, 0u), ExactLight(hit, turned, 0u), RouteLight(ray, query.CommittedRayT(), sheet, pixel));
+  picture_rows[first + 3u] = float4(ExactLight(hit, sheet, sheet_record), ExactLight(hit, solid, 0u), ExactLight(hit, turned, 0u), RouteLight(ray, sheet, pixel));
 #else
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) return;
