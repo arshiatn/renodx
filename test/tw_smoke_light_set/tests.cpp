@@ -7,7 +7,7 @@
 // values -> rt_scene::SettingsOf -> Configure -> dlaa_bridge::Prepare.
 // 1. the rule, on the processor: made at Game's Look, also with Path-Traced Torch Light; none at Real, without the torches, without
 //    their light in smoke, at Simple, and at Auto until the helper has said what Auto is; the row is open exactly where Ultra makes them;
-// 2. on the graphics card, frame by frame at 4K Ultra, the player switching: made, kept, given back at Real (Windows' count of this
+// 2. on the graphics card, frame by frame at 4K Ultra (and Low, Medium, Low), the player switching: made, kept, given back at Real (Windows' count of this
 //    process's video memory falls by the arrays), made again; the same for the torches; a graphics card reset (the fence at all ones)
 //    and another device make them anew, or none if it is Real then. Windows counts a texture from its first use by the card on: new
 //    arrays that nothing cleared are not in the count (run.ps1's mutant not_cleared).
@@ -26,6 +26,7 @@
 #include <cstring>
 #include <format>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #define RT_LIGHT_LIST 1  // Attila 64's: Torch Light's Real
@@ -51,12 +52,14 @@ namespace {
 namespace bridge_api = twattila::dlaa_bridge;
 namespace scene = twattila::rt_scene;
 using Microsoft::WRL::ComPtr;
-using Cells = std::array<uint32_t, 2>;
+using Cells = std::array<uint32_t, 3>;
 
-constexpr Cells RENDER_SIZE = {3840, 2160};
+constexpr std::array<uint32_t, 2> RENDER_SIZE = {3840, 2160};
 constexpr Cells NONE = {};
 constexpr float SIMPLE = 0.f;
 constexpr float AUTO = 1.f;
+constexpr float LOW = 2.f;
+constexpr float MEDIUM = 3.f;
 constexpr float ULTRA = 5.f;
 constexpr float REAL = 0.f;
 
@@ -90,7 +93,7 @@ void Rules() {
   const Cells ultra = bridge_api::VolumeCells(bridge_api::RT_VOLUME_ULTRA, RENDER_SIZE[0], RENDER_SIZE[1]);
   const auto row = [](const char* what, const Page& page, const Cells& wanted) {
     const Cells cells = CellsOf(page);
-    Check(cells == wanted, std::format("1 {}: {} x {} cells", what, cells[0], cells[1]));
+    Check(cells == wanted, std::format("1 {}: {} x {} x {} cells", what, cells[0], cells[1], cells[2]));
   };
   row("Ultra, the game's torches", {}, ultra);
   row("Ultra, Path-Traced Torch Light at Game's Look", Page::Paths(1.f), ultra);
@@ -181,7 +184,8 @@ void Switches() {
     return bridge_api::Prepare(device.device.Get(), 64, 36, false, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
                                {.volume_cells = CellsOf(page)});
   };
-  const auto made = [&](const Device& device) {
+  const Cells ultra = bridge_api::VolumeCells(bridge_api::RT_VOLUME_ULTRA, RENDER_SIZE[0], RENDER_SIZE[1]);
+  const auto made = [&](const Device& device, const Cells& cells = bridge_api::VolumeCells(bridge_api::RT_VOLUME_ULTRA, RENDER_SIZE[0], RENDER_SIZE[1])) {
     bool all = true;
     for (size_t set = 0; set < 2; ++set) {
       for (const auto& [texture, handle] : {std::pair{&bridge.rt_volume_light[set], bridge.shared->rt_volume_light[set]},
@@ -193,9 +197,8 @@ void Switches() {
         texture->texture->GetDesc(&desc);
         ComPtr<ID3D11Device> owner;
         texture->texture->GetDevice(owner.GetAddressOf());
-        const std::array<UINT, 3> wanted = (texture == &bridge.rt_volume_torches[set]) ? std::array<UINT, 3>{bridge_api::RT_SMOKE_TABLE_WIDTH, bridge_api::RT_SMOKE_TABLE_HEIGHT, 1}
-                                                                                       : std::array<UINT, 3>{960, 540, bridge_api::RT_VOLUME_SLICES};
-        all = all && std::array<UINT, 3>{desc.Width, desc.Height, desc.ArraySize} == wanted && owner == device.device;
+        const Cells wanted = (texture == &bridge.rt_volume_torches[set]) ? Cells{bridge_api::RT_SMOKE_TABLE_WIDTH, bridge_api::RT_SMOKE_TABLE_HEIGHT, 1} : cells;
+        all = all && Cells{desc.Width, desc.Height, desc.ArraySize} == wanted && owner == device.device;
       }
     }
     return all;
@@ -215,16 +218,17 @@ void Switches() {
 
   Check(frame(game, real) && none(), "2 a start at Real: none");
   const uint64_t without = game.Memory();
-  Check(frame(game, looks) && made(game), std::format("2 Game's Look: six arrays, 960 x 540 x {}, and two tables", bridge_api::RT_VOLUME_SLICES));
+  Check(frame(game, looks) && made(game), std::format("2 Game's Look: six arrays, {} x {} x {}, and two tables", ultra[0], ultra[1], ultra[2]));
   const uint64_t with = game.Memory();
   const uint32_t generation = bridge.shared->generation;
   ID3D11Texture2D* const kept = bridge.rt_volume_light[0].texture.Get();
   Check(frame(game, looks) && bridge.shared->generation == generation && bridge.rt_volume_light[0].texture.Get() == kept, "2 the next frame keeps them");
   Check(frame(game, real) && none() && bridge.shared->generation != generation, "2 switched to Real: given back");
   const uint64_t given_back = game.Memory();
-  constexpr uint64_t TEXELS_MB = ((uint64_t{960} * 540 * bridge_api::RT_VOLUME_SLICES * (8 + 1 + 2)) + (uint64_t{bridge_api::RT_SMOKE_TABLE_WIDTH} * bridge_api::RT_SMOKE_TABLE_HEIGHT * 16)) * 2 >> 20;
-  Check(with >= without + TEXELS_MB && given_back <= without + 8,
-        std::format("2 video memory: {} MB at Real, {} MB at Game's Look (+{}; the texels alone are {}), {} MB back at Real", without, with, with - without, TEXELS_MB, given_back));
+  constexpr uint64_t PROMISED_MB = 1024;  // the row's tooltip and README
+  const uint64_t texels_mb = (((uint64_t{ultra[0]} * ultra[1] * ultra[2] * (8 + 1 + 2)) + (uint64_t{bridge_api::RT_SMOKE_TABLE_WIDTH} * bridge_api::RT_SMOKE_TABLE_HEIGHT * 16)) * 2) >> 20;
+  Check(with >= without + texels_mb && with <= without + PROMISED_MB && given_back <= without + 8,
+        std::format("2 video memory: {} MB at Real, {} MB at Game's Look (+{}; the texels alone are {}), {} MB back at Real", without, with, with - without, texels_mb, given_back));
   Check(frame(game, looks) && made(game), "2 back at Game's Look: made again");
   Check(frame(game, no_torches) && none(), "2 the torches switched off: given back");
   Check(frame(game, looks) && made(game), "2 the torches on again: made again");
@@ -233,6 +237,14 @@ void Switches() {
   Check(frame(game, picked) && none(), "2 Auto before the helper's word: none");
   bridge.shared->rt_volume_auto = bridge_api::RT_VOLUME_ULTRA;
   Check(frame(game, picked) && made(game), "2 Auto once the helper said Ultra: made");
+
+  // Low and Medium have the same cells across and down, not the same slices.
+  for (const auto& [asked, quality, name] : {std::tuple{LOW, bridge_api::RT_VOLUME_LOW, "Low"}, std::tuple{MEDIUM, bridge_api::RT_VOLUME_MEDIUM, "Medium"},
+                                             std::tuple{LOW, bridge_api::RT_VOLUME_LOW, "Low again"}}) {
+    picked.rays.smoke_light = asked;
+    const Cells cells = bridge_api::VolumeCells(quality, RENDER_SIZE[0], RENDER_SIZE[1]);
+    Check(frame(game, picked) && made(game, cells), std::format("2 {}: made anew, {} x {} x {}", name, cells[0], cells[1], cells[2]));
+  }
 
   // A graphics card reset as the add-on sees it: the shared fence at all ones.
   const auto reset = [&] {

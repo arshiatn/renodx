@@ -35,7 +35,8 @@
 //    alone: at most .01 of it 4 to 6 m above it, standing;
 // 12. the ends: past the side the edge's share, behind the camera all, within .001; a table that is not whole: the listed lights times the
 //    share; without a store the listed lights' own light within a float's rounding; two runs the same bits; a place with 60 torches has all 60.
-// The bars know no count of slices: the processor's sum goes over the store's own cells (RT_VOLUME_SLICES).
+// All of it at High; 13. parts 10, 10b and 11 at Medium and at Ultra too, 10b at most 50 % and 15 % for a standing camera.
+// The bars of the walks know no count of slices: the processor's sum goes over the store's own cells (VolumeCells).
 // The rays to the nearest hit light the cells as the rays to any hit did: the same bits.
 // Planted faults: the age stored / 255 in the shipped formats: a read between the cells rounds it in every frame of the turn, so it runs
 // slow against an age in 16 bits; twice as coarse a step, 2.2 times as slow around one puff in a processor's model of the pass. Bar: 1.25 times. Judged by
@@ -114,11 +115,6 @@ void Report(bool passed, const std::string& what) {
 
 double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
 double Luminance(const Vector& colour) { return Dot(colour, {0.2126, 0.7152, 0.0722}); }
-
-Cells CellsAt(uint32_t quality) {
-  const std::array<uint32_t, 2> across = bridge::VolumeCells(quality, WIDTH, HEIGHT);
-  return {across[0], across[1], bridge::RT_VOLUME_SLICES};
-}
 
 std::string Text(const std::string& path) {
   std::ifstream stream(path, std::ios::binary);
@@ -241,7 +237,7 @@ std::vector<Torch> Torches(const std::string& file) {
 template <typename Place>
 std::vector<Vector> Puffs(const Town& town, double from, double to, uint32_t seed, const Place& near_torch) {
   const Camera camera = town.CameraAt(0.);
-  const Cells cells = CellsAt(bridge::RT_VOLUME_HIGH);
+  const Cells cells = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT);
   const Vector margin = {16. / cells[0], 16. / cells[1], 0.};
   std::mt19937 random(seed);
   std::vector<Vector> puffs;
@@ -287,7 +283,7 @@ Town MakeTown(const std::string& file) {
   // give each less than half of its light.
   std::mt19937 random(2);
   std::uniform_real_distribution<double> even(0., 1.);
-  const Cells cells = CellsAt(bridge::RT_VOLUME_HIGH);
+  const Cells cells = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT);
   const Vector margin = {16. / cells[0], 16. / cells[1], 0.};
   for (size_t puff = 0; puff < PUFFS; ++puff) {
     for (int attempt = 0;; ++attempt) {
@@ -708,7 +704,7 @@ class Store {
   // `format`: the light's; with 32-bit floats the pass stores its average as it is. `age_format`: its age's.
   Store(gpu::Device* device, const Town& town, const Paths& paths, DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT age_format = DXGI_FORMAT_R8_UNORM,
         uint32_t quality = bridge::RT_VOLUME_HIGH)
-      : gpu_(device), town_(town), paths_(paths), format_(format), age_format_(age_format), cells_(CellsAt(quality)), camera_(town.CameraAt(0.)) {
+      : gpu_(device), town_(town), paths_(paths), format_(format), age_format_(age_format), cells_(bridge::VolumeCells(quality, WIDTH, HEIGHT)), camera_(town.CameraAt(0.)) {
     all_format_ = (format_ == DXGI_FORMAT_R16G16B16A16_FLOAT) ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R32_FLOAT;
     const auto slices = static_cast<uint16_t>(cells_[2]);
     for (int set = 0; set < 2; ++set) {
@@ -1225,7 +1221,7 @@ int main(int argc, char** argv) {
   std::vector<double> depths;
   for (const Vector& puff : town.puffs) depths.push_back(town.CameraAt(0.).Seen(puff)[2]);
   const Town ground = MakeGround(town);
-  const Cells cells = CellsAt(bridge::RT_VOLUME_HIGH);
+  const Cells cells = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT);
   std::printf("%zu torches, %zu behind the wall; 64 puffs %.1f to %.1f m away\n", town.torches.size(), hidden, *std::ranges::min_element(depths), *std::ranges::max_element(depths));
   Grid(town);
 
@@ -1541,6 +1537,19 @@ int main(int argc, char** argv) {
     under.Run({.moving = FAST_FRAMES, .turn = FAST_TURN, .frames = FAST_FRAMES + 1});
     std::printf("INFO 11 the same in the frame a fast turn ends: at most %.4f\n", most_share());
   }
+
+  // Part 13.
+  const auto step_of = [&](uint32_t quality, const std::string& name, double shaded_bar) {
+    {
+      Store of(&gpu, town, paths, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM, quality);
+      standing(&of, name, shaded_bar, false);
+      ended(name, turned_fast(&of, "", 4), 0.);
+    }
+    Store open(&gpu, ground, paths, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM, quality);
+    over_ground(&open, name);
+  };
+  step_of(bridge::RT_VOLUME_MEDIUM, "Medium", 0.50);
+  step_of(bridge::RT_VOLUME_ULTRA, "Ultra", 0.15);
 
   constexpr uint32_t RESET_STEP = 40;
   const Got reset = store.Run({.frames = 160, .reset_step = RESET_STEP});

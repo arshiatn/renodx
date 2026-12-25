@@ -551,7 +551,7 @@ static bool SmokeDraw(Scene* scene) {
   }};
   const std::array<const void*, 5> none = {nullptr, nullptr, nullptr, nullptr, scene->game_sampler.Get()};
   const auto make = [&](bool made) {
-    bridge.options.volume_cells = made ? bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 2>{};
+    bridge.options.volume_cells = made ? bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 3>{};
     for (size_t set = 0; set < 2; ++set) {
       bridge.rt_volume_light[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT) : bridge_api::Texture{};
       bridge.rt_volume_age[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R8_UNORM) : bridge_api::Texture{};

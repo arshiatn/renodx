@@ -6485,7 +6485,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   std::ranges::transform(runtime.masks, mask_cutoffs.begin(), &Mask::cutoff);
   // Torch light for smoke into the set's arrays, made for this render size (Configure). In every frame: after the last torch the
   // store's light fades [NV: RTX Remix's volume pass always runs, dxvk-remix a437ee8 rtx_global_volumetrics.cpp:869-871].
-  const std::array<uint32_t, 2> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
+  const std::array<uint32_t, 3> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
                                                                              render_size[0], render_size[1]);
   const bool smoke_light_ask = StoresSmokeLight(runtime.settings) && runtime.eye[3] != 0.f
                                && objects.smoke_light_constants && dlaa_bridge::bridge.rt_volume_light[0].texture
@@ -6638,9 +6638,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       std::array<std::array<float, 4>, 3> rows;
       std::array<uint32_t, 4> cells;
     } view = {.state = {2u, 0u, 0u, request.frame},
-              .grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, dlaa_bridge::RT_VOLUME_SLICES,
-                       1.f / dlaa_bridge::RT_VOLUME_SLICES},
-              .cells = {smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES, 0u}};
+              .grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, static_cast<float>(smoke_light_cells[2]),
+                       1.f / static_cast<float>(smoke_light_cells[2])},
+              .cells = {smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2], 0u}};
     static_assert(sizeof(view) == 96, "objects.smoke_light_constants' bytes");
     for (size_t row = 0; row < view.rows.size(); ++row) {
       std::copy_n(request.view_projection.begin() + ((row == 2) ? 12 : (row * 4)), 4, view.rows[row].begin());

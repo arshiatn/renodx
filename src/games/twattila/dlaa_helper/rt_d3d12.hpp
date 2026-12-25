@@ -2891,8 +2891,8 @@ class RtScene12 {
     };
     device_->CreateShaderResourceView(smoke_map_.Get(), &smoke_slices_view, Descriptor(SMOKE_SLICES));
     device_->CreateShaderResourceView(smoke_views_.Get(), &float4_view, Descriptor(SMOKE_VIEWS));
-    // The two sets of torch light for smoke (v75, v78): all six arrays and both tables or none, and of our slices, which the add-on's
-    // readers count too. An add-on before v78 has no room for the torches: none for it.
+    // The two sets of torch light for smoke (v75, v78): all six arrays and both tables or none, the arrays all
+    // alike; whether their cells are this frame's step's, the trace sees. An add-on before v78 has no room for the torches: none for it.
     if (version >= dlaa_bridge::RT_SMOKE_TORCHES_VERSION) {
       for (size_t set = 0; set < 2; ++set) {
         if (shared.rt_volume_light[set] != 0) open(shared.rt_volume_light[set], &smoke_light_[set]);
@@ -2908,10 +2908,14 @@ class RtScene12 {
                                                          smoke_age_[1].Get(), smoke_all_[0].Get(), smoke_all_[1].Get()};
     bool smoke_arrays_fit = std::ranges::find(smoke_arrays, nullptr) == smoke_arrays.end() && smoke_torches_[0] && smoke_torches_[1];
     if (smoke_arrays_fit) {
-      smoke_arrays_fit = std::ranges::all_of(smoke_arrays, [](ID3D12Resource* array) { return array->GetDesc().DepthOrArraySize == dlaa_bridge::RT_VOLUME_SLICES; });
+      const D3D12_RESOURCE_DESC first = smoke_arrays[0]->GetDesc();
+      smoke_arrays_fit = std::ranges::all_of(smoke_arrays, [&](ID3D12Resource* array) {
+        const D3D12_RESOURCE_DESC desc = array->GetDesc();
+        return desc.Width == first.Width && desc.Height == first.Height && desc.DepthOrArraySize == first.DepthOrArraySize;
+      });
       if (!smoke_arrays_fit) {
-        slow_report_ += std::format("{}[TW ray tracing] Smoke light: the add-on's {} slices are not the helper's {}: the smoke keeps the brightest torches.",
-                                    (slow_report_.empty() ? "" : "\n"), smoke_light_[0]->GetDesc().DepthOrArraySize, dlaa_bridge::RT_VOLUME_SLICES);
+        slow_report_ += std::format("{}[TW ray tracing] Smoke light: the add-on's arrays are not of one size: the smoke keeps the brightest torches.",
+                                    (slow_report_.empty() ? "" : "\n"));
       }
     }
     if (!smoke_arrays_fit) {
@@ -2922,13 +2926,14 @@ class RtScene12 {
     }
     for (UINT set = 0; set < 2; ++set) {
       const auto views = [&](ID3D12Resource* sets, DXGI_FORMAT format, UINT read, UINT written) {
+        const UINT slices = (sets != nullptr) ? sets->GetDesc().DepthOrArraySize : 1u;
         const D3D12_SHADER_RESOURCE_VIEW_DESC read_view = {.Format = format,
                                                            .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                                                            .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                                           .Texture2DArray = {.MipLevels = 1, .ArraySize = dlaa_bridge::RT_VOLUME_SLICES}};
+                                                           .Texture2DArray = {.MipLevels = 1, .ArraySize = slices}};
         const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = format,
                                                                .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY,
-                                                               .Texture2DArray = {.ArraySize = dlaa_bridge::RT_VOLUME_SLICES}};
+                                                               .Texture2DArray = {.ArraySize = slices}};
         device_->CreateShaderResourceView(sets, &read_view, Descriptor(read + set));
         device_->CreateUnorderedAccessView(sets, nullptr, &written_view, Descriptor(written + set));
       };
@@ -4982,16 +4987,16 @@ class RtScene12 {
     }
     // RENODX_TW_PLAY_SMOKE_LIGHT=1 (tests, with RENODX_TW_PLAY_DI_FLAGS=0x400): the arrays of the torch light for smoke, which no
     // take holds, of the size Auto gives this card; PlayRecording's report tells what the last frame wrote. A number above 1: that
-    // many slices, an add-on of another count, whose arrays Open must refuse.
+    // many slices, an add-on of another count, whose arrays the trace must refuse.
     std::array<wchar_t, 8> smoke_light_asked = {};
     const bool smoke_light = GetEnvironmentVariableW(L"RENODX_TW_PLAY_SMOKE_LIGHT", smoke_light_asked.data(), static_cast<DWORD>(smoke_light_asked.size())) != 0;
     if (smoke_light) {
       std::array<uint32_t, 2> size = {};
       std::memcpy(&size[0], first.block.data() + offsetof(dlaa_bridge::Shared, rt_width), sizeof(size[0]));
       std::memcpy(&size[1], first.block.data() + offsetof(dlaa_bridge::Shared, rt_height), sizeof(size[1]));
-      const std::array<uint32_t, 2> cells = dlaa_bridge::VolumeCells(smoke_light_auto_, size[0], size[1]);
+      const std::array<uint32_t, 3> cells = dlaa_bridge::VolumeCells(smoke_light_auto_, size[0], size[1]);
       const uint32_t asked_slices = std::wcstoul(smoke_light_asked.data(), nullptr, 10);
-      const uint32_t slices = (asked_slices > 1) ? asked_slices : dlaa_bridge::RT_VOLUME_SLICES;
+      const uint32_t slices = (asked_slices > 1) ? asked_slices : cells[2];
       const auto make_two = [&](const char* name, DXGI_FORMAT format, uint32_t width, uint32_t height, uint32_t layers, std::array<uint64_t, 2>* handles) {
         const recording::TextureHeader shape = {.format = static_cast<uint32_t>(format), .width = width, .height = height, .slices = layers, .mips = 1};
         return make(std::format("volume_{}_0", name), shape, &(*handles)[0]) && make(std::format("volume_{}_1", name), shape, &(*handles)[1]);
@@ -19609,10 +19614,14 @@ class RtScene12 {
                                            && shared.rt_volume_quality <= dlaa_bridge::RT_VOLUME_ULTRA)
                                               ? shared.rt_volume_quality
                                               : smoke_light_auto_);
-    const std::array<uint32_t, 2> smoke_light_cells = dlaa_bridge::VolumeCells(smoke_light_quality, shared.rt_width, shared.rt_height);
+    const std::array<uint32_t, 3> smoke_light_cells = dlaa_bridge::VolumeCells(smoke_light_quality, shared.rt_width, shared.rt_height);
     const uint32_t smoke_light_set = frame & 1u;
-    const bool smoke_light = smoke_light_[0] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0
-                             && smoke_light_[0]->GetDesc().Width == smoke_light_cells[0] && smoke_light_[0]->GetDesc().Height == smoke_light_cells[1];
+    bool smoke_light = smoke_light_[0] && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE) != 0;
+    if (smoke_light) {
+      // The slices too: Low and Medium have the same cells across and down.
+      const D3D12_RESOURCE_DESC held = smoke_light_[0]->GetDesc();
+      smoke_light = held.Width == smoke_light_cells[0] && held.Height == smoke_light_cells[1] && held.DepthOrArraySize == smoke_light_cells[2];
+    }
     if (smoke_light) {
       textures.emplace_back(smoke_light_[smoke_light_set].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       textures.emplace_back(smoke_age_[smoke_light_set].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -20879,7 +20888,7 @@ class RtScene12 {
             const std::array<D3D12_RESOURCE_DESC, 9> made = {smoke_light_[0]->GetDesc(), smoke_light_[1]->GetDesc(), smoke_age_[0]->GetDesc(),
                                                              smoke_age_[1]->GetDesc(), smoke_all_[0]->GetDesc(), smoke_all_[1]->GetDesc(),
                                                              smoke_torches_[0]->GetDesc(), smoke_torches_[1]->GetDesc(), torch_grid_->GetDesc()};
-            const std::string line = std::format("{} x {} x {} cells, {} m, {} MB with the torches' grid, {} = {}", smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES,
+            const std::string line = std::format("{} x {} x {} cells, {} m, {} MB with the torches' grid, {} = {}", smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2],
                                                  dlaa_bridge::RT_VOLUME_RANGE, device_->GetResourceAllocationInfo(0, static_cast<UINT>(made.size()), made.data()).SizeInBytes >> 20,
                                                  (shared.rt_volume_quality == dlaa_bridge::RT_VOLUME_AUTO) ? "Auto" : "asked",
                                                  std::array{"", "Low", "Medium", "High", "Ultra"}[smoke_light_quality]);
@@ -20906,7 +20915,7 @@ class RtScene12 {
       if (grid && smoke_light_pipeline_) {
         const float near_plane = dlaa_bridge::VolumeNear(shared.rt_view_projection);
         const std::array<uint32_t, 8> pass = {
-            smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES,
+            smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2],
             smoke_light_set | ((goes_on && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) == 0) ? 2u : 0u),
             std::bit_cast<uint32_t>(static_cast<float>(eye_[0] - TorchGridCorner(eye_[0]))), std::bit_cast<uint32_t>(static_cast<float>(eye_[2] - TorchGridCorner(eye_[2]))),
             std::bit_cast<uint32_t>(near_plane), std::bit_cast<uint32_t>(dlaa_bridge::RT_VOLUME_RANGE)};
@@ -20920,7 +20929,7 @@ class RtScene12 {
         list->SetPipelineState(smoke_light_pipeline_.Get());
         list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(pass.size()), pass.data(), 0);
         list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(last.size()), last.data(), 0);
-        list->Dispatch((smoke_light_cells[0] + 15) / 16, (smoke_light_cells[1] + 7) / 8, dlaa_bridge::RT_VOLUME_SLICES);
+        list->Dispatch((smoke_light_cells[0] + 15) / 16, (smoke_light_cells[1] + 7) / 8, smoke_light_cells[2]);
         std::copy_n(shared.rt_view_projection, 16, smoke_light_rows_.begin());
         smoke_light_frame_ = frame;
         // The torches this set was lit by, out of the very buffers the pass read (a request that came first may have kept the list: then

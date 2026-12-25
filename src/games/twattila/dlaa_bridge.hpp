@@ -251,8 +251,8 @@ struct PrepareOptions {
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
   bool late_light = false;
   // `bridge.rt_volume_light` and the three after it (torch light for smoke), with ray tracing: the store's cells across and down
-  // (VolumeCells; 0: none).
-  std::array<uint32_t, 2> volume_cells = {};
+  // and its slices (VolumeCells; 0: none).
+  std::array<uint32_t, 3> volume_cells = {};
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -1780,14 +1780,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   }
   // Torch light for smoke: all eight or none, no set lost over them (the smoke then keeps the brightest torches).
   if (made && options.volume_cells[0] != 0) {
-    const auto [across, down] = options.volume_cells;
+    const auto [across, down, slices] = options.volume_cells;
     const size_t transferred_before = transferred_count;
     bool shared_all = true;
     for (size_t set = 0; set < 2; ++set) {
       shared_all = shared_all
-                   && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_volume_light[set], &shared.rt_volume_light[set], across, down, nullptr, RT_VOLUME_SLICES)
-                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, RT_VOLUME_SLICES)
-                   && make(DXGI_FORMAT_R16_FLOAT, &bridge.rt_volume_all[set], &shared.rt_volume_all[set], across, down, nullptr, RT_VOLUME_SLICES)
+                   && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_volume_light[set], &shared.rt_volume_light[set], across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R16_FLOAT, &bridge.rt_volume_all[set], &shared.rt_volume_all[set], across, down, nullptr, slices)
                    && make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_volume_torches[set], &shared.rt_volume_torches[set], RT_SMOKE_TABLE_WIDTH, RT_SMOKE_TABLE_HEIGHT);
     }
     if (!shared_all) {
@@ -1802,8 +1802,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       // The helper is not told of these: its handles alone would hold their memory for the session.
       internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
       transferred_count = transferred_before;
-      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down,
-                                        RT_VOLUME_SLICES));
+      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down, slices));
     } else {
       // New ones are cleared [NV: dxvk-remix rtx_resources.cpp:125-126]: a frame the helper leaves out must not show what the memory held.
       ComPtr<ID3D11DeviceContext> context;

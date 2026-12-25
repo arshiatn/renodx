@@ -192,14 +192,16 @@ constexpr uint32_t RT_VOLUME_LOW = 1;
 constexpr uint32_t RT_VOLUME_MEDIUM = 2;
 constexpr uint32_t RT_VOLUME_HIGH = 3;
 constexpr uint32_t RT_VOLUME_ULTRA = 4;
-// The store's slices [NV: the same .cpp:202-208, 48 in every quality step] and its reach behind the near plane in
-// metres [NV: a setting of each game (.h:106), to be raised where the store ends inside the picture; 800: Attila's smoke].
-constexpr uint32_t RT_VOLUME_SLICES = 48;
+// The store's reach behind the near plane in metres [NV: a setting of each game (.h:106), to be raised where the store ends inside the
+// picture; 800: Attila's smoke].
 constexpr float RT_VOLUME_RANGE = 800.f;
-// The store's cells across and down at `quality` (not Auto): one for 32, 16, 8 or 4 render pixels each way.
-constexpr std::array<uint32_t, 2> VolumeCells(uint32_t quality, uint32_t width, uint32_t height) {
-  const uint32_t pixels = 64u >> quality;
-  return {(width + pixels - 1) / pixels, (height + pixels - 1) / pixels};
+// The store's cells across and down and its slices at `quality` (not Auto): one cell for 32, 32, 16 or 8 render pixels each way. Low is RTX
+// Remix's own [NV: the same .cpp:202-208, 32, 16, 8 or 4 pixels, always 48 slices, over 20 m; .cpp:211 asks for a choice a game] [OURS
+// OP-444: over 800 m a slice of 48 is 17 to 33 m thick where Attila's smoke stands and lies through walls, so the steps above Low have
+// 256 slices and fewer cells across].
+constexpr std::array<uint32_t, 3> VolumeCells(uint32_t quality, uint32_t width, uint32_t height) {
+  const uint32_t pixels = (quality <= RT_VOLUME_MEDIUM) ? 32u : (64u >> (quality - 1));
+  return {(width + pixels - 1) / pixels, (height + pixels - 1) / pixels, (quality <= RT_VOLUME_LOW) ? 48u : 256u};
 }
 // Where the store begins, for the helper and the add-on alike: the near plane of a camera's registers (rows 0 to 3), the view depth
 // at which clip z = slope x w + offset reaches the near end of the depth range (0; reversed: 1). 0: none inside the store.
@@ -1232,7 +1234,7 @@ struct Shared {
   float rt_capture_cutoffs[RT_CAPTURES] = {};
   float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};
   // v75, torch light for smoke (RT_DI_LIGHT_VOLUME_SMOKE; dlaa_helper/rt_smoke_light.hlsl). The addon's: the two sets, texture arrays
-  // of VolumeCells x RT_VOLUME_SLICES: the light (RGBA16F: rgb the torches' as a white wall facing them shows it, a the sun's
+  // of VolumeCells' cells and slices: the light (RGBA16F: rgb the torches' as a white wall facing them shows it, a the sun's
   // share), its age in frames (R8_UNORM, a share of 128); 0: none. And the step asked (RT_VOLUME_*).
   uint64_t rt_volume_light[2] = {};
   uint64_t rt_volume_age[2] = {};
