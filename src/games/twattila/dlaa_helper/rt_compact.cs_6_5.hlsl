@@ -6,8 +6,7 @@
 // The Total War ray tracing's compact draws (bridge v16, dlaa_helper/rt_d3d12.hpp): the addon streamed each draw's
 // vertices once, in its cluster set's order (a block per instance). A group per cluster of a draw's instance: its first
 // thread writes the cluster's arguments (RTX Mega Geometry; geometry index: the cluster's), its record and the place of its
-// corners (rt_corner_places.h), a thread per triangle its normal and, for the set's micromap bake, the first instance's UVs
-// (rt_scene_data.hlsli). The first
+// corners (rt_corner_places.h), a thread per triangle, for the set's micromap bake, the first instance's UVs (rt_scene_data.hlsli). The first
 // `templated_clusters` clusters (draws' whose set has templates) are instantiated from their template with their vertices in the vertex buffer (32 bytes of
 // arguments each), at places of their own (8 bytes each, behind all the arguments that run has room for: its draw's address and its
 // set's blocks and offsets, R-2514); the others are built from their triangles' 8-bit indices in the set's pool (64 bytes each, after
@@ -35,7 +34,7 @@
 // triangles (three bytes each: vertices of their cluster).
 ByteAddressBuffer sets : register(t0);
 // RT_DRAW_ROWS per draw: its first cluster (of the request's), first vertex, its set's place in the pool (bytes) and clusters;
-// its block's vertices, its set's triangles, its normals' offset, its first instance's UVs' (NO_UVS: no bake reads them); its record's mask's
+// its block's vertices, its set's triangles, its first triangle's number (rt_corner_places.h), its first instance's UVs' offset (NO_UVS: no bake reads them); its record's mask's
 // id | flags << 16, its index for the garbage count, its bridge flags, its set's first template; a swaying placed
 // draw's instances' rows (four texels each; NO_ROWS: none), its alpha cut-off, with BODIES its first instance's record of the
 // add-on's (BODY_NONE: none) and its set's number; RT_DRAW_PLACE; RT_DRAW_MICROMAPS; behind them all RT_DRAW_HEAD.
@@ -216,10 +215,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint2 words = sets.Load2(address & ~3u);
     const uint shift = (address & 3u) * 8u;
     const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
-    const uint triangle_index = first_triangle + thread.x;
     const uint3 own = uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
-    if (WriteTriangle(thread.x, first_vertex + own, (kind.z & CAPTURE_TERRAIN) == 0u, kind.y, block.z + triangle_index,
-                      (instance == 0u && block.w != NO_UVS) ? block.w + triangle_index * 3u : NO_UVS, false)) {
+    if (WriteTriangle(thread.x, first_vertex + own, (kind.z & CAPTURE_TERRAIN) == 0u, kind.y, NO_SLOT,
+                      (instance == 0u && block.w != NO_UVS) ? block.w + (first_triangle + thread.x) * 3u : NO_UVS)) {
       InterlockedAdd(garbage_count, 1u);
       staged_list[thread.x] = own.x * 0x010101u;
     } else {

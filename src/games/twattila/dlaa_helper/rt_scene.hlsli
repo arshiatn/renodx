@@ -31,12 +31,11 @@ Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid),
 // The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's at previous_positions' slices; 0: none.
 Texture2D<uint> geo_normals : register(t30);
 Texture2DArray<uint> previous_geo_normals : register(t31);
-// Per record: a still mesh's UV offset in uv_pool (0xFFFFFFFF: none, or it moves: TriangleUvs), normal offset in normal_pool, its mask's
-// id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
+// Per record: a still mesh's UV offset in uv_pool (0xFFFFFFFF: none, or it moves: TriangleUvs), its first triangle (rt_corner_places.h), its
+// mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
 Buffer<uint4> records : register(t3);
 Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle) of the still alpha-tested meshes: the UV as two halves
-Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedral, two 16-bit snorms
-// A still mesh's triangles at 36 x their normal's slot: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
+// A still mesh's triangles at 36 x their number: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
 // record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
 // The scene's vertices as its structures were built from them, 16 bytes each: x, y, z, and a leaf's UV as two halves.
@@ -1117,9 +1116,23 @@ void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float
   }
 }
 
-// A hit triangle's normal (the record's pool, in its BLAS's space: WorldNormal), facing back along the ray.
+// The flat normal of a triangle's three corners in the world, by their order: SafeNormalize(cross) in object space, into the world
+// (WorldNormal), SafeNormalize again [NV: RTXPT DonutGeometryHelpers.hlsli:61-65, :193, :235]. Not normalize: a triangle without area
+// gives 0, no NaN (which cost RTXPT the card: :199-202).
+float3 FlatNormal(float3 v0, float3 v1, float3 v2, float3x4 object_to_world) {
+  const float3 object_cross = cross(v1 - v0, v2 - v0);
+  const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
+  const float3 world_normal = WorldNormal(object_normal, object_to_world);
+  return world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
+}
+
+// A hit triangle's normal, facing back along the ray.
 float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 object_to_world) {
-  const float3 normal = normalize(WorldNormal(OctahedralDecode(normal_pool[records[record_index].y + primitive]), object_to_world));
+  float3 v0;
+  float3 v1;
+  float3 v2;
+  TriangleCorners(record_index, primitive, v0, v1, v2);
+  const float3 normal = FlatNormal(v0, v1, v2, object_to_world);
   return (dot(normal, direction) > 0.f) ? -normal : normal;
 }
 
@@ -1127,10 +1140,9 @@ float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 o
 // (TriangleCorners: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
 // Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,
 // :161-164) through the instance's transform (PathTracerSurfaceBridgeDonut.hlsli:303); the error scale max(max |posW|,
-// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, into
-// the world (WorldNormal), SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
-// (:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero (SafeNormalize): its
-// starts are posW itself, as RTXPT's.
+// the vertices' per-axis max |v| through |M|) (:306-308); the face normal (FlatNormal) turned by its own dot with the ray
+// (DonutGeometryHelpers.hlsli:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero
+// (SafeNormalize): its starts are posW itself, as RTXPT's.
 struct SurfacePoint {
   float3 position;     // posW
   float error_scale;   // LeavingOrigin's (rounded up to bfloat16 there)
@@ -1151,10 +1163,7 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   const float3 extent = mul(abs((float3x3)object_to_world), max(abs(v0), max(abs(v1), abs(v2))));
   surface_point.error_scale = max(max(abs(surface_point.position.x), max(abs(surface_point.position.y), abs(surface_point.position.z))),
                                   max(extent.x, max(extent.y, extent.z)));
-  const float3 object_cross = cross(v1 - v0, v2 - v0);
-  const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
-  const float3 world_normal = WorldNormal(object_normal, object_to_world);
-  const float3 flat_normal = world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
+  const float3 flat_normal = FlatNormal(v0, v1, v2, object_to_world);
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
 #if defined(PT_BODY_POINTS)
   surface_point.turned = !(dot(-direction, flat_normal) >= 0.f);

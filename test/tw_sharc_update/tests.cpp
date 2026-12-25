@@ -1504,7 +1504,7 @@ int main(int argc, char** argv) {
   }
   if (parts.find('7') != std::string::npos) {
     // turned.hlsl: both normals of a hit under 10,000 turned instances, a third of them mirrored, against the normal of the
-    // triangle's corners in the world. Bar: at most 0.05 degrees (the pool's 16 bits: about 0.01). Fault: the transform itself.
+    // triangle's corners in the world. Bar: at most 0.05 degrees. Fault: the transform itself.
     std::mt19937 random(11);
     std::uniform_real_distribution<float> near_by(-1.f, 1.f);
     std::vector<Triangle> triangles(10000);
@@ -1517,7 +1517,6 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> records = gpu.Buffer(16);
     const std::array<uint32_t, 4> record = {};
     gpu.Write(records.Get(), record.data(), sizeof(record));
-    const ComPtr<ID3D12Resource> normals = gpu.Buffer(count * sizeof(uint32_t));
     const ComPtr<ID3D12Resource> angles = gpu.Buffer(count * sizeof(std::array<float, 2>));
     gpu.Finish();
     const auto worst_of = [&](const Changes& changes, bool even) {
@@ -1526,26 +1525,18 @@ int main(int argc, char** argv) {
       std::vector<std::string> flags = {"-T", "cs_6_6", "-I", helper};
       if (even) flags.insert(flags.end(), {"-D", "EVEN"});
       gpu::Pass turned = gpu.Compile(folder + "\\turned.hlsl", "main", flags);
-      flags.insert(flags.end(), {"-D", "ENCODE"});
-      gpu::Pass encode = gpu.Compile(folder + "\\turned.hlsl", "main", flags);
-      gpu.Bind(&encode, {{"position_pool", {.resource = pool.Get(), .elements = count * 9}},
-                         {"encoded_normals", {.resource = normals.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = count}}});
-      gpu.Set(&encode, "Settings", "width", count);
-      gpu.Dispatch(&encode, (count + 63) / 64, 1, 1);
-      gpu.Finish();
       gpu.Bind(&turned, {{"position_pool", {.resource = pool.Get(), .elements = count * 9}},
                          {"records", {.resource = records.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT}},
-                         {"normal_pool", {.resource = normals.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = count}},
                          {"angles", {.resource = angles.Get(), .elements = count, .stride = 8}}});
       gpu.Set(&turned, "Settings", "width", count);
       gpu.Dispatch(&turned, (count + 63) / 64, 1, 1);
       gpu.Finish();
       std::array<float, 2> worst = {};
       size_t judged = 0;
-      for (const auto& [pool_angle, corner_angle] : gpu.Read<std::array<float, 2>>(angles.Get(), count)) {
-        if (pool_angle < 0.f) continue;
+      for (const auto& [ray_angle, point_angle] : gpu.Read<std::array<float, 2>>(angles.Get(), count)) {
+        if (ray_angle < 0.f) continue;
         ++judged;
-        worst = {std::max(worst[0], pool_angle), std::max(worst[1], corner_angle)};
+        worst = {std::max(worst[0], ray_angle), std::max(worst[1], point_angle)};
       }
       if (judged < 9000) gpu::Fail(std::format("only {} triangles judged", judged));
       return worst;
@@ -1556,7 +1547,7 @@ int main(int argc, char** argv) {
     for (const bool even : {false, true}) {
       const auto worst = worst_of({}, even);
       Report(worst[0] <= DEGREES && worst[1] <= DEGREES,
-             std::format("a hit's normal, instances {}: the pool's at most {:.4f} degrees off, the corners' {:.4f}", even ? "of one scale" : "stretched 0.5 to 1.8", worst[0], worst[1]));
+             std::format("a hit's normal, instances {}: HitNormal's at most {:.4f} degrees off, HitSurfacePoint's {:.4f}", even ? "of one scale" : "stretched 0.5 to 1.8", worst[0], worst[1]));
     }
     const auto worst = worst_of(by_transform, false);
     Report(worst[0] > DEGREES && worst[1] > DEGREES, std::format("fault \"by the transform itself\" caught: {:.1f} and {:.1f} degrees off", worst[0], worst[1]));
