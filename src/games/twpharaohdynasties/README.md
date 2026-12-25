@@ -47,7 +47,7 @@
 - Changed: **the floating unit banners under Ray Reconstruction**: it is told how bright they are, as NVIDIA's path tracer does;
   it saw them as black surfaces before.
 - Fixed: **bare skin** takes the Light Bounce in its own colour (it was too dark and bluish), and Ray Reconstruction gets skin's
-  real surface.
+  real surface. (Not run in game.)
 - Fixed: the unit indicators' brightness (scaled as light, as Troy's), the menu's backdrop, and lens flare in Rendering Mode
   SDR. Rendering Mode SDR shows the game's own bloom.
 - Fixed: **Gamut Compression** (V31) blends between 0 and 1 instead of switching on.
