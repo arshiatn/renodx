@@ -21,6 +21,7 @@
 //    Bounce's) the G-buffer's where it holds one, elsewhere and without the flag the depth's. AMBIENT and SUN turn a normal of
 //    the surface's other side to the camera's (a sail or leaf seen from behind) [NV: NRD-Sample RaytracingShared.hlsli:591],
 //    not one bent past the edge (grass); BOUNCE and REFLECT hand it as the paths' rays took it.
+//    "open share": the trace's flags at Faster AO: the sun's normal is the G-buffer's, the ambient's the depth's, as its rays'.
 //    roughness: REFLECT the traced lobe's linear roughness, sqrt(alpha), at every guide value (below MIRROR_ROUGHNESS too).
 //    penumbra, translucency, radiance, hit distance: NRD's own packing worked out here [NV: NRD 8f54396 NRD.hlsli:438-445,
 //    :574-579, :800-876], at the campaign's A too (3 m of 25 m units).
@@ -85,6 +86,7 @@ constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance
 constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
 constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
 constexpr uint32_t PATH_AO_SIGNAL = 256u;              // rt_trace.cs_6_5.hlsl
+constexpr uint32_t PATH_AO_OPEN_SHARE = 512u;          // rt_trace.cs_6_5.hlsl
 constexpr uint32_t PATH_TINT = 1048576u;               // rt_camera.hlsli
 constexpr uint32_t NRD_AMBIENT = 8388608u;             // rt_scene.hlsli
 constexpr float SUN_CONE = 0.2f;                       // the tan of the sun's angular radius in part 6
@@ -701,10 +703,13 @@ int main(int argc, char** argv) {
                                                         {"ambient_view_z", ambient_view_z_texture.Get()},
                                                         {"ambient_normal_roughness", ambient_normal_texture.Get()}};
   const bool pair_alone = argc > 4 && std::strcmp(argv[4], "pair") == 0;
-  for (const uint32_t path_flags : {PATH_GUIDES | PATH_AO_SIGNAL, 0u}) {
+  for (const uint32_t path_flags : {PATH_GUIDES | PATH_AO_SIGNAL, PATH_GUIDES | PATH_AO_OPEN_SHARE, 0u}) {
     if (pair_alone) break;
-    const bool guides = path_flags != 0u;
-    const std::string with = guides ? "" : "no flags ";
+    const bool guides = (path_flags & PATH_GUIDES) != 0u;
+    const bool open_share = (path_flags & PATH_AO_OPEN_SHARE) != 0u;
+    const std::string with = open_share ? "open share " : (guides ? "" : "no flags ");
+    const bool ambient_guides = guides && !open_share;
+    const bool traced_signal = (path_flags & PATH_AO_SIGNAL) != 0u;
     // The ambient's signal holds the trace's own before the front runs.
     const ComPtr<ID3D12Resource> alone = filled(DXGI_FORMAT_R16_FLOAT, lane_trace_signal.data(), 2);
     const ComPtr<ID3D12Resource> beside = filled(DXGI_FORMAT_R16_FLOAT, lane_trace_signal.data(), 2);
@@ -715,8 +720,8 @@ int main(int argc, char** argv) {
     const Result ambient = run({L"NRD_FRONT_AMBIENT"}, inputs, Signal::OCCLUSION, true, path_flags);
     CHECK(ambient.ran);
     expect_depth(with + "AMBIENT.view_z", ambient.view_z);
-    expect_normal(with + "AMBIENT.normal", ambient.normal_roughness, guides, true);
-    CHECK(expect_ambient(with + "AMBIENT.signal", alone.Get(), guides));
+    expect_normal(with + "AMBIENT.normal", ambient.normal_roughness, ambient_guides, true);
+    CHECK(expect_ambient(with + "AMBIENT.signal", alone.Get(), traced_signal));
     const Result sun_alone = run({L"NRD_FRONT_SUN"}, inputs, Signal::COLOUR, true, path_flags);
     CHECK(sun_alone.ran);
     expect_depth(with + "SUN.view_z", sun_alone.view_z);
@@ -736,9 +741,10 @@ int main(int argc, char** argv) {
     expect_depth(with + "SUN_AMBIENT.view_z", both.view_z);
     expect_depth(with + "SUN_AMBIENT.ambient_view_z", ambient_view);
     expect_normal(with + "SUN_AMBIENT.normal", both.normal_roughness, guides, true);
-    expect_normal(with + "SUN_AMBIENT.ambient_normal", ambient_normals, guides, true);
-    CHECK(expect_ambient(with + "SUN_AMBIENT.signal", beside.Get(), guides));
+    expect_normal(with + "SUN_AMBIENT.ambient_normal", ambient_normals, ambient_guides, true);
+    CHECK(expect_ambient(with + "SUN_AMBIENT.signal", beside.Get(), traced_signal));
     CHECK(expect_sun(with + "SUN_AMBIENT", false));
+    if (open_share) continue;  // the trace's bit: the other fronts' requests never hold it
     const float reblur_a = guides ? 0.12f : 0.f;  // the campaign's 3 m; none sent: 3
     std::map<std::string, ID3D12Resource*> bounce_lane = lane_inputs;
     const Result bounce_result = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);

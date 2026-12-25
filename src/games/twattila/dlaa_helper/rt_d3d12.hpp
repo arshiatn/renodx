@@ -19710,8 +19710,9 @@ class RtScene12 {
                                           | (lights_kept && last_frame && !cut && lights_frame_ + 1 == frame && traced_mode == lights_mode_traced_ ? PATH_LIGHT_HISTORY : 0u)
                                           | (ambient_parity_ != 0 ? PATH_AMBIENT_PARITY : 0u) | (tint ? PATH_TINT : 0u)
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
-                                          // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
-                                          | ((nrd_guides && (ao_hit_distance || rrg_runs || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) ? PATH_GUIDES : 0u)
+                                          // The sun's part and every denoiser's normal are the G-buffer's wherever this frame's are held, whatever the AO's rate [NV:
+                                          // NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:452, :491]; the AO's rays ask for their own route (rt_trace.cs_6_5.hlsl).
+                                          | (nrd_guides ? PATH_GUIDES : 0u)
 #if defined(CONTROL_NRD_FLAT_REACH)
                                           | (ao_nrd_range ? PATH_AO_NRD_PARAMETERS : 0u)
 #else

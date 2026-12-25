@@ -183,7 +183,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     // [OURS: a leaf's or a blade's pixel is known by a ray across it, asked once and only at the first draw that needs the
     // answer: NVIDIA reads its material's flag, the G-buffer holds none. The start past the card is this one's start mirrored
     // at the pixel's place: the cards have no thickness of their own.]
-    const float3 guide = ((path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
+    // Only this route tests the draws below the surface: without it the rays stay around the depth's normal.
+    const float3 guide = (nrd_hit_distance && (path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
     const float3 ray_normal = NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz);
     bool leaf_asked = false;
     bool leaf = false;

@@ -7,8 +7,8 @@
 # ticket, not no lock), at most -AtOnce of them at a time. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself), and they run one after the other.
 # -Out: the test program's folder (default: testbin\tw_nrd_front\<worktree>).
-# -NoMutants: the shader as it is only. -From <n>: the mutants from the n-th on (0 first), to go on after a run that was ended. -Only <row>:
-# one row's mutants.
+# -NoMutants: the shader as it is only. -From <n>: the mutants from the n-th on (0 first), to go on after a run that was ended. -Only <row,row>:
+# these rows' mutants.
 # -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
 param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile, [string]$Out = '', [int]$From = 0, [string]$Only = '', [int]$AtOnce = 6)
 $ErrorActionPreference = 'Stop'
@@ -55,7 +55,11 @@ $mutants = @(
   @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
-  @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
+  @('SUN_AMBIENT.ambient_normal', ': packed_normal_roughness;', ': NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
+  # Faster AO (R-3047): its rays' normal is the depth's, the sun's the G-buffer's all the same.
+  @('open share AMBIENT.normal', '(path_flags & (PATH_GUIDES | PATH_AO_OPEN_SHARE)) == PATH_GUIDES', '(path_flags & PATH_GUIDES) != 0u'),
+  @('open share SUN_AMBIENT.ambient_normal', '((path_flags & PATH_AO_OPEN_SHARE) != 0u) ? NRD_FrontEnd', '(false) ? NRD_FrontEnd'),
+  @('open share SUN.normal', "#if defined(NRD_FRONT_SUN)`nbool GuidesHeld()", "#if 0`nbool GuidesHeld()"),  # the sun's hangs on the AO's route
   @('no flags AMBIENT.normal', "#else`n  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;`n#endif", "#else`n  const float4 guide_texel = guide_normals[pixel];`n#endif"),
   @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, 0.f)'),  # no pixel says what it is
   @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'),  # skin's bit left in
@@ -123,7 +127,7 @@ $mutants = @(
   @('BOUNCE_FINISH.field2.refused', 'signal[packed_id] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[packed_id].rgb', 'signal[packed_id] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb'),
   @('PAIR_FINISH.layout', "cbuffer Pair : register(b0, space1)", "cbuffer Pair : register(b0)", 'rt_nrd_finish.hlsl')
 )
-if ($Only) { $mutants = @($mutants | Where-Object { $_[0] -eq $Only }) }  # one row's mutants
+if ($Only) { $mutants = @($mutants | Where-Object { $_[0] -in $Only.Split(',') }) }  # these rows' mutants
 . (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
 $exe = Join-Path $testBuild 'nrd_front.exe'
 $given = @($repairRoot, $Bin, $Nrd)
