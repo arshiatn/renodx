@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <tuple>
 #include <optional>
 #include <set>
 #include <string>
@@ -514,6 +515,7 @@ struct World {
   std::vector<reshade::api::color_space> color_spaces;  // accepted, in order
   int refused = 0;
 
+  std::map<HMONITOR, uint32_t> bits;  // a colour; 0 (none named): Windows does not say
   void SetHdr(bool on) {
     hdr[monitor] = on;
     ++displays;
@@ -521,6 +523,7 @@ struct World {
 };
 static World world;
 static float sdr_linear_output = 0.f;
+static float sdr_dither = 0.f;
 static float shown_peak = 0.f;
 
 static output::WindowsHdr Ask(HWND, Microsoft::WRL::ComPtr<IDXGIFactory1>*) {
@@ -533,7 +536,8 @@ static output::WindowsHdr Ask(HWND, Microsoft::WRL::ComPtr<IDXGIFactory1>*) {
     world.hdr[world.monitor] = !world.hdr[world.monitor];
   }
   const bool on = world.hdr[world.monitor];
-  return {.known = true, .on = on, .on_elsewhere = !on && (world.hdr[FIRST_MONITOR] || world.hdr[SECOND_MONITOR]), .peak_nits = world.peak[world.monitor]};
+  return {.known = true, .on = on, .on_elsewhere = !on && (world.hdr[FIRST_MONITOR] || world.hdr[SECOND_MONITOR]), .peak_nits = world.peak[world.monitor],
+          .bits_per_color = world.bits[world.monitor]};
 }
 
 struct ChainDevice : mock::Device {
@@ -618,6 +622,7 @@ static void StartFollowing(int output_setting) {
   Start(output_setting);
   output::config.follow_display = true;
   output::config.sdr_linear_output = &sdr_linear_output;
+  output::config.sdr_dither = &sdr_dither;
   output::config.display_peak = [](float nits) { shown_peak = nits; };
   output::follow_calls = {
       .now_ms = [] { return world.now_us / 1000; },
@@ -1215,6 +1220,64 @@ static int FollowMinimised() {
   return 0;
 }
 
+// 16: the SDR dither: on for an SDR output on a display that takes 8 bits a colour and nowhere else, by a new chain's answer and the
+// followed one's; another display, Windows HDR and an answer that does not come move it.
+static int SdrDither() {
+  Fresh();
+  StartFollowing(output::AUTO);
+  output::config.follow_display = false;
+  sdr_dither = 1.f;
+  output::Apply(output::SDR);
+  CHECK(sdr_dither == 0.f);  // the display not known yet
+  for (const auto& [windows_hdr, setting, dither] : {
+           std::tuple{output::WindowsHdr{.known = true, .on = false, .bits_per_color = 8}, output::AUTO, 1.f},
+           std::tuple{output::WindowsHdr{.known = true, .on = false, .bits_per_color = 8}, output::SDR, 1.f},
+           std::tuple{output::WindowsHdr{.known = true, .on = false, .bits_per_color = 0}, output::AUTO, 0.f},
+           std::tuple{output::WindowsHdr{.known = true, .on = false, .bits_per_color = 6}, output::AUTO, 0.f},
+           std::tuple{output::WindowsHdr{.known = true, .on = false, .bits_per_color = 10}, output::AUTO, 0.f},
+           std::tuple{output::WindowsHdr{.known = true, .on = true, .bits_per_color = 8}, output::AUTO, 0.f},
+           std::tuple{output::WindowsHdr{.known = true, .on = true, .bits_per_color = 8}, output::SDR, 0.f},
+           std::tuple{output::WindowsHdr{.known = false, .on = false, .bits_per_color = 8}, output::AUTO, 0.f},
+           std::tuple{output::WindowsHdr{.known = true, .on = false, .on_elsewhere = true, .bits_per_color = 8}, output::HDR10, 0.f},
+       }) {
+    output::config.setting = setting;
+    sdr_dither = 0.5f;
+    output::Decide(windows_hdr);
+    CHECK(sdr_dither == dither);
+  }
+  for (const int setting : {output::AUTO, output::SCRGB}) {  // a 10-bit chain, a float one
+    Fresh();
+    StartFollowing(setting);
+    world.bits = {{FIRST_MONITOR, 8u}, {SECOND_MONITOR, 10u}};
+    world.hdr[SECOND_MONITOR] = false;
+    Chain chain;
+    Make(&chain);
+    Present(&chain, 2.);
+    CHECK(shader_encoding != static_cast<float>(output::SDR) && sdr_dither == 0.f);
+    world.SetHdr(false);
+    Present(&chain, 2.);
+    CHECK(shader_encoding == static_cast<float>(output::SDR) && sdr_dither == 1.f);
+    world.monitor = SECOND_MONITOR;
+    Present(&chain, 2.);
+    CHECK(shader_encoding == static_cast<float>(output::SDR) && sdr_dither == 0.f);
+    world.monitor = FIRST_MONITOR;
+    Present(&chain, 2.);
+    CHECK(sdr_dither == 1.f);
+    world.answers = false;
+    ++world.displays;
+    Present(&chain, 2.);
+    CHECK(sdr_dither == 0.f);
+    world.answers = true;
+    Present(&chain, 20.);
+    CHECK(sdr_dither == 1.f);
+    world.SetHdr(true);
+    Present(&chain, 2.);
+    CHECK(sdr_dither == 0.f);
+  }
+  std::printf("PASS SDR dither: an SDR output on a display of 8 bits a colour, nowhere else\n");
+  return 0;
+}
+
 // 11: without the flag (every other game) nothing is asked, set or kept.
 static int FollowOff() {
   Fresh();
@@ -1422,7 +1485,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   const int follow_failures = FollowSwitch() + FollowDisplays() + FollowNoAnswer() + FollowRefused() + FollowRefusedAtStart() + FollowOtherChains() + FollowBesideOthers() + FollowToolWindow() + FollowFactory() + FollowQuestions()
-                              + FollowPresets() + FollowMinimised() + FollowOff();
+                              + FollowPresets() + FollowMinimised() + SdrDither() + FollowOff();
   if (follow_failures != 0) {
     std::printf("%d Follow rows failed\n", follow_failures);
     return 1;
