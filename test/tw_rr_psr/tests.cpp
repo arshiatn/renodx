@@ -10,8 +10,12 @@
 // The add-on's shared motion is never written. The two colour guides in both their formats, R8G8B8A8_UNORM and R11G11B10_FLOAT. Then the
 // planes' life: none in the first ten frames, another scene's, none again, handles that do not open, 50 times off and on with the process'
 // handles and the card's memory flat.
-// Two programs more, each with a planted fault that the check it names must see: CONTROL_PSR_FRAME_BEFORE (the frame's number of one
-// frame earlier: nothing painted) and CONTROL_PSR_NONE_IS_A_FAULT (no planes yet taken for a fault: nothing painted after the ten frames).
+// And the water's third layer: 10,000 texels against RTXPT's sum of three layers in doubles, from the sum of two that the add-on's late guides
+// hold, in eight bits.
+// Four programs more, each with a planted fault that the check it names must see: CONTROL_PSR_FRAME_BEFORE (the frame's number of one
+// frame earlier: nothing painted), CONTROL_PSR_NONE_IS_A_FAULT (no planes yet taken for a fault: nothing painted after the ten frames), and
+// the shader's MUTANT_WATER_KEPT (the formula: the water keeps the share its mirrored layer takes) and MUTANT_WATER_COLOURS_TURNED (the
+// wiring: that layer's two colours taken for each other).
 // usage: rr_psr.exe
 
 #include <windows.h>
@@ -180,6 +184,7 @@ struct Planes {
   std::vector<std::array<float, 4>> normal;  // the roughness in w
   std::vector<uint32_t> albedo, specular;
 
+  Planes() = default;
   // rt_pt_psr.hlsli's formats (rt_d3d12.hpp PT_PSR_FORMATS). By pixel, in turns: this frame's record four times, another frame's, water's.
   Planes(Card* card, uint32_t frame, uint32_t seed) {
     const auto stamp = static_cast<float>((frame % 8388608u) + 1u);
@@ -192,6 +197,10 @@ struct Planes {
       albedo.push_back(Random(&seed) * 257u);
       specular.push_back(Random(&seed) * 263u);
     }
+    Upload(card);
+  }
+
+  void Upload(Card* card) {
     constexpr std::array<DXGI_FORMAT, PsrShare::COUNT> FORMATS = {DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32_UINT};
     for (size_t plane = 0; plane < textures.size(); ++plane) textures[plane] = card->Texture(FORMATS[plane], true);
     Bytes halves;
@@ -330,6 +339,152 @@ class Guides {
                                         {DXGI_FORMAT_R8G8B8A8_UNORM, 4}}};
 };
 
+// Water with its record (minus the stamp; rt_pt_water.hlsl): the guides hold RTXPT's sum of the water and its bed, the planes what the water
+// mirrors; out must come RTXPT's sum of the three.
+// src: spec:rtxpt@303b408:Rtxpt/ProcessingPasses/DenoisingGuidesBaker.hlsl:392-408 (0.2 of a layer's light, 0.01 each, 0.05 the first).
+void Water(Card* card, DXGI_FORMAT colours) {
+  constexpr uint32_t FRAME = 700;
+  constexpr float STAMP = 701.f;
+  constexpr double WATER_ROUGHNESS = 0.0300061;
+  constexpr size_t PIXELS = size_t{WIDTH} * HEIGHT;
+  const bool eight_bits = colours == DXGI_FORMAT_R8G8B8A8_UNORM;
+  // A texel of `colours`: its three parts.
+  const auto parts_of = [&](const Bytes& bytes, size_t pixel) {
+    std::array<double, 3> parts = {};
+    if (eight_bits) {
+      for (size_t part = 0; part < 3; ++part) parts[part] = bytes[(pixel * 4) + part] / 255.;
+      return parts;
+    }
+    DirectX::PackedVector::XMFLOAT3PK packed;
+    std::memcpy(&packed.v, &bytes[pixel * 4], 4);
+    DirectX::XMFLOAT3 value;
+    DirectX::XMStoreFloat3(&value, DirectX::PackedVector::XMLoadFloat3PK(&packed));
+    return std::array<double, 3>{value.x, value.y, value.z};
+  };
+  uint32_t seed = 17;
+  const auto random = [&] { return static_cast<double>(Random(&seed) % 65536u) / 65535.; };
+  const std::array<ComPtr<ID3D12Resource>, 5> guides = {card->Texture(DXGI_FORMAT_R32G32_FLOAT, false), card->Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, false), card->Texture(DXGI_FORMAT_R8_UNORM, false),
+                                                        card->Texture(colours, false), card->Texture(colours, false)};
+  constexpr std::array<uint32_t, 5> TEXELS = {8, 8, 1, 4, 4};
+  size_t judged = 0;
+  size_t wrong = 0;
+  size_t others = 0;
+  size_t changed = 0;  // of the texels that are not to be painted, and of the motion and the normals
+  double worst = 0.;
+  for (uint32_t round = 0; round < 11; ++round) {
+    Planes planes;
+    struct Layers {
+      double through = 0.;
+      double share = 0.;
+      std::array<double, 3> water, bed_diffuse, bed_specular, seen_diffuse, seen_specular;
+      double bed_roughness = 0.;
+      double seen_roughness = 0.;
+    };
+    std::vector<Layers> layers(PIXELS);
+    std::array<Bytes, 5> before;
+    for (size_t guide = 0; guide < guides.size(); ++guide) before[guide].resize(PIXELS * TEXELS[guide]);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      Layers& at = layers[pixel];
+      at.through = random();
+      at.share = random();
+      if (at.through + at.share > 1.) {
+        at.through = 1. - at.through;
+        at.share = 1. - at.share;
+      }
+      at.share = static_cast<float>(at.share);
+      const bool sky = pixel % 8 == 7;  // the water mirrors the sky
+      const auto half = [](double value) { return static_cast<double>(DirectX::PackedVector::XMConvertHalfToFloat(DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(value)))); };
+      const auto plane = [&](std::array<double, 3>* colour) {  // 11, 11 and 10 bits
+        std::array<uint32_t, 3> bits = {};
+        constexpr std::array<double, 3> MOST = {2047., 2047., 1023.};
+        for (size_t part = 0; part < 3; ++part) {
+          bits[part] = sky ? 0u : static_cast<uint32_t>((random() * MOST[part]) + 0.5);
+          (*colour)[part] = bits[part] / MOST[part];
+        }
+        return bits[0] | (bits[1] << 11) | (bits[2] << 22);
+      };
+      for (size_t part = 0; part < 3; ++part) {
+        at.water[part] = half(random());
+        at.bed_diffuse[part] = random();
+        at.bed_specular[part] = random();
+      }
+      at.bed_roughness = random();
+      at.seen_roughness = sky ? 0. : half(random());
+      // Water with a record, thrice in turn; then water of another frame, a surface of the game's and what was drawn since, which stay.
+      constexpr std::array<float, 6> MARKS = {-1.f, -1.f, -1.f, -1.f, 0.f, -2.f};
+      const size_t kind = (pixel / 3) % 6;
+      planes.motion.push_back({static_cast<float>(at.share), 0.f, 0.f, kind == 3 ? 1.f - STAMP : -STAMP});
+      planes.normal.push_back({static_cast<float>(at.water[0]), static_cast<float>(at.water[1]), static_cast<float>(at.water[2]), static_cast<float>(at.seen_roughness)});
+      planes.albedo.push_back(plane(&at.seen_diffuse));
+      planes.specular.push_back(plane(&at.seen_specular));
+      const double bed = ((0.2 * at.through) + 0.01) / 0.27;
+      const std::array<float, 2> motion = {static_cast<float>(random()), static_cast<float>(random())};
+      std::memcpy(&before[0][pixel * 8], motion.data(), 8);
+      std::array<uint16_t, 4> normal = {};
+      for (size_t part = 0; part < 4; ++part) normal[part] = DirectX::PackedVector::XMConvertFloatToHalf(part == 3 ? MARKS[kind] : static_cast<float>(random()));
+      std::memcpy(&before[1][pixel * 8], normal.data(), 8);
+      before[2][pixel] = static_cast<uint8_t>((((1. - bed) * WATER_ROUGHNESS) + (bed * at.bed_roughness)) * 255. + 0.5);
+      for (const bool specular : {false, true}) {
+        std::array<double, 3> sum = {};
+        for (size_t part = 0; part < 3; ++part) sum[part] = specular ? ((1. - bed) * at.water[part]) + (bed * at.bed_specular[part]) : bed * at.bed_diffuse[part];
+        uint8_t* const to = &before[specular ? 4 : 3][pixel * 4];
+        if (eight_bits) {
+          for (size_t part = 0; part < 3; ++part) to[part] = static_cast<uint8_t>((sum[part] * 255.) + 0.5);
+          to[3] = 255;
+        } else {
+          DirectX::PackedVector::XMFLOAT3PK packed;
+          DirectX::PackedVector::XMStoreFloat3PK(&packed, DirectX::XMVectorSet(static_cast<float>(sum[0]), static_cast<float>(sum[1]), static_cast<float>(sum[2]), 0.f));
+          std::memcpy(to, &packed.v, 4);
+        }
+      }
+    }
+    planes.Upload(card);
+    for (size_t guide = 0; guide < guides.size(); ++guide) card->Fill(guides[guide].Get(), before[guide], TEXELS[guide]);
+    PsrShare share;
+    share.Set(planes.Handles(card));
+    RrPsr psr;
+    psr.Open(card->Device(), &share);
+    psr.Record(card->Device(), card->List(), 0, FRAME, RECT_WIDTH, RECT_HEIGHT,
+               {.motion = guides[0].Get(), .normals = guides[1].Get(), .roughness = guides[2].Get(), .diffuse_albedo = guides[3].Get(), .specular_albedo = guides[4].Get()});
+    if (!card->Execute()) return Check(false, "the water's third layer: the card");
+    std::array<Bytes, 5> after;
+    for (size_t guide = 0; guide < guides.size(); ++guide) after[guide] = card->Read(guides[guide].Get(), TEXELS[guide]);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      const auto kept = [&](size_t guide) { return std::memcmp(&after[guide][pixel * TEXELS[guide]], &before[guide][pixel * TEXELS[guide]], TEXELS[guide]) == 0; };
+      changed += (kept(0) && kept(1)) ? 0 : 1;
+      if ((pixel / 3) % 6 > 2 || pixel % WIDTH >= RECT_WIDTH || pixel / WIDTH >= RECT_HEIGHT) {
+        ++others;
+        changed += (kept(2) && kept(3) && kept(4)) ? 0 : 1;
+        continue;
+      }
+      const Layers& at = layers[pixel];
+      const auto sum = [&](double water, double bed, double seen) {
+        return ((((0.2 * (1. - at.through - at.share)) + 0.06) * water) + (((0.2 * at.through) + 0.01) * bed) + (((0.2 * at.share) + 0.01) * seen)) / 0.28;
+      };
+      // At most 1.25 of eight bits' steps off: 0.5 the guide's own, 0.48 the sum of two's, 0.09 the halves'. In R11G11B10_FLOAT a step of the
+      // format for each of the two, and 0.1 of eight bits' for the rest.
+      bool right = std::abs((after[2][pixel] / 255.) - sum(WATER_ROUGHNESS, at.bed_roughness, at.seen_roughness)) <= 1.25 / 255.;
+      worst = std::max(worst, std::abs(after[2][pixel] - (255. * sum(WATER_ROUGHNESS, at.bed_roughness, at.seen_roughness))));
+      for (const bool specular : {false, true}) {
+        const std::array<double, 3> given = parts_of(before[specular ? 4 : 3], pixel);
+        const std::array<double, 3> found = parts_of(after[specular ? 4 : 3], pixel);
+        for (size_t part = 0; part < 3; ++part) {
+          const double truth = specular ? sum(at.water[part], at.bed_specular[part], at.seen_specular[part]) : sum(0., at.bed_diffuse[part], at.seen_diffuse[part]);
+          const auto step = [&](double value) { return std::ldexp(1., std::max(std::ilogb(std::max(value, 1e-9)), -14) - (part == 2 ? 5 : 6)); };
+          const double off = std::abs(found[part] - truth);
+          right = right && off <= (eight_bits ? 1.25 / 255. : step(given[part]) + step(std::max(truth, found[part])) + (0.1 / 255.));
+          worst = eight_bits ? std::max(worst, off * 255.) : worst;
+        }
+      }
+      ++judged;
+      wrong += right ? 0 : 1;
+    }
+  }
+  const std::string name = eight_bits ? "R8G8B8A8_UNORM" : "R11G11B10_FLOAT";
+  Check(judged >= 10000 && wrong == 0, std::format("the water's third layer, {}: {} of {} texels off RTXPT's sum (the worst by {:.2f} of eight bits' steps, limit 1.25)", name, wrong, judged, worst));
+  Check(others >= 1000 && changed == 0, std::format("the water's third layer, {}: {} texels changed that keep their guides, of {} and of every motion and normal", name, changed, others));
+}
+
 void Run(Card* card) {
   constexpr uint32_t FRAME = 500;
   constexpr uint32_t LATE = 8388608u + 41u;  // the stamp begins again
@@ -408,6 +563,8 @@ int main() {
     return 1;
   }
   Run(&card);
+  Water(&card, DXGI_FORMAT_R8G8B8A8_UNORM);
+  Water(&card, DXGI_FORMAT_R11G11B10_FLOAT);
   const uint64_t said = card.DebugMessages();
   Check(said == 0, std::format("the debug layer{}: {} messages", card.HasDebugLayer() ? "" : " (not on this PC)", said));
   std::printf("%d FAIL\n", failures);

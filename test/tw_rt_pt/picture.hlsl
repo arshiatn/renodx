@@ -91,6 +91,21 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     if (turned) picture_normals[pixel] = float4(0.5f, 0.8660254f, 0.f, 0.f);
   }
 #endif
+#if defined(PICTURE_WATER)
+  // The water's strip on the ground (water.hpp), F0 0.02 and 0.15, over a smooth stone (2) or a black one (1); or in its place polished
+  // metal (0). Behind it shiny land, the rest matte.
+  picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
+  picture_roughness[pixel] = 0.5f;
+  if (surface_point.face_normal.y > 0.99f && abs(position.y) < 0.001f) {
+    if (abs(position.x) < 3.25f && position.z >= 0.3f && position.z < 5.5f) {
+      if (PICTURE_WATER != 2) picture_albedo[pixel] = float4(0.f, 0.f, 0.f, 1.f);
+      picture_roughness[pixel] = 0.f;
+      picture_f0[pixel] = (PICTURE_WATER == 0) ? float4(1.f, 1.f, 1.f, 0.f) : float4((((position.x < 0.f) ? 43.f : 108.f) / 255.f).xxx, 1.f);
+    } else if (position.z >= 5.5f) {
+      picture_f0[pixel] = float4((59.f / 255.f).xxx, 0.f);
+    }
+  }
+#endif
 #if defined(PICTURE_EVEN_HITS)
   // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:
   // every edge pixel the mean, the one of the hits on the screen.

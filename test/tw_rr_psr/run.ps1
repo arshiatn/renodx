@@ -1,5 +1,5 @@
 # The hand-over of what the mirrors show to Ray Reconstruction (tests.cpp), on the graphics card under a shared ticket of the maintainer's
-# GPU lock where there is one: the test, then its two planted faults, each of which must fail at the check it names.
+# GPU lock where there is one: the test, then its four planted faults, each of which must fail at the check it names.
 # -Bin: the folder of dxc.exe (the repository's bin; a worktree without one: the main checkout's). -Out: the programs' folder.
 # -BuildOnly: the programs only; -RunOnly: the tests with the programs as they are (a build slot is not held while the run waits).
 param([string]$Bin = '', [string]$Out = '', [switch]$BuildOnly, [switch]$RunOnly)
@@ -11,15 +11,22 @@ if ($Out -eq '') { $Out = Join-Path (Join-Path $env:USERPROFILE '.claude\project
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 Set-Location -LiteralPath $Out
 $programs = @(@{ Name = 'rr_psr'; Define = @(); Line = '' },
+              @{ Name = 'rr_psr_water_kept'; Define = @(); Shader = 'MUTANT_WATER_KEPT'; Line = "FAIL the water's third layer, R8G8B8A8_UNORM: " },
+              @{ Name = 'rr_psr_water_turned'; Define = @(); Shader = 'MUTANT_WATER_COLOURS_TURNED'; Line = "FAIL the water's third layer, R8G8B8A8_UNORM: " },
               @{ Name = 'rr_psr_frame_before'; Define = @('/DCONTROL_PSR_FRAME_BEFORE'); Line = 'FAIL the planes after them' },
               @{ Name = 'rr_psr_none_is_a_fault'; Define = @('/DCONTROL_PSR_NONE_IS_A_FAULT'); Line = 'FAIL the planes after them' })
 if (-not $RunOnly) {
-  & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_0 -E main -O3 -Fh (Join-Path $Out 'rr_psr.h') -Vn RR_PSR (Join-Path $root 'src\games\twattila\dlaa_helper\rr_psr.hlsl') | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw 'rr_psr.hlsl compile failed' }
+  # A program's own shader header, before anything else's.
+  foreach ($program in $programs) {
+    $made = New-Item -ItemType Directory -Force -Path (Join-Path $Out "$($program.Name)_shader")
+    $shader = if ($program.Shader) { '-D', $program.Shader } else { @() }
+    & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_0 -E main -O3 @shader -Fh (Join-Path $made 'rr_psr.h') -Vn RR_PSR (Join-Path $root 'src\games\twattila\dlaa_helper\rr_psr.hlsl') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "rr_psr.hlsl compile failed ($($program.Name))" }
+  }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   foreach ($program in $programs) {
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX @($program.Define) /I $Out /I "$root\external\reshade" `
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX @($program.Define) /I "$Out\$($program.Name)_shader" /I "$root\external\reshade" `
       "$PSScriptRoot\tests.cpp" "/Fe:$($program.Name).exe" "/Fo:$($program.Name).obj" /link d3d12.lib dxgi.lib dxguid.lib
     if ($LASTEXITCODE -ne 0) { throw "Mirror guides test compile failed ($($program.Name))" }
   }
@@ -37,4 +44,5 @@ foreach ($program in $programs) {
     throw "planted fault not seen: $($program.Name)"
   }
 }
-'MIRROR GUIDES: the hand-over PASS, both planted faults seen'
+'MIRROR GUIDES: the hand-over PASS, all four planted faults seen'
+$global:LASTEXITCODE = 0  # the last program's was its planted fault's
