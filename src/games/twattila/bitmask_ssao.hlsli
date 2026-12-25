@@ -278,7 +278,8 @@ float4 BitmaskAmbientOcclusion(float4 v0)
             if (SI.ssao_exact_depth != 0.f) {
               const float2 place = sample_uv * depth_size - 0.5f;
               const int2 base = int2(floor(place));
-              const int2 last = int2(depth_size) - 1;
+              // The picture's last texel: below 100% an older picture's depth lies past it.
+              const int2 last = int2(levels.picture) - 1;
               const float4 depths = float4(gbuffer_channel_4_sampler.Load(int3(clamp(base, 0, last), 0)).x,
                                            gbuffer_channel_4_sampler.Load(int3(clamp(base + int2(1, 0), 0, last), 0)).x,
                                            gbuffer_channel_4_sampler.Load(int3(clamp(base + int2(0, 1), 0, last), 0)).x,

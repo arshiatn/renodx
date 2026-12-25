@@ -26,9 +26,8 @@ DepthLevels DepthLevelsBound(uint2 picture) {
 }
 
 // Level `level` (1 or more) at `texel` (in the depth's texels): the depth texel it kept there, and its depth. Held on the
-// level's last texel in the picture, in the level's own texels [NV: RTXPT 303b408 GTAOPass.hlsl:101, 124]. The picture's size
-// rounded down where RTXPT rounds up (AORenderer.cpp:190): its levels have the picture's size, here a texel across the
-// picture's edge may have kept an older picture's depth from past it.
+// level's last whole texel in the picture, in the level's own texels [NV: RTXPT 303b408 GTAOPass.hlsl:101, 124; its level ends
+// there too: SSRPasses.hlsl:97-104]: a texel across the picture's edge may have kept an older picture's depth from past it.
 uint2 DepthLevelLoad(DepthLevels levels, uint level, float2 texel, out float depth) {
   const uint2 last = max(levels.picture >> level, 1u) - 1u;
   const uint2 value = t_depth_levels.Load(int3(min(uint2(max(texel, 0.f)) >> level, last), level - 1u));

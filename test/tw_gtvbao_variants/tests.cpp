@@ -5,8 +5,9 @@
 // error past ATN's 10 % over V0's) listed with its error over V0's, information only.
 // On the GPU at 3840 x 2160 (R-631; R-614: the RTX 5090 is the gate, WARP passed what the 5090 did not), each frame's
 // pictures compared as they are drawn (no frame kept: a 4K frame is 33 MB).
-// 1. V0 unchanged: the tree's V0 bytes = the base's (run.ps1 -Base: its bitmask.hlsli / bitmask_ssao.hlsli served in
-//    place of the tree's).
+// 1. V0 unchanged: the tree's V0 bytes = the base's (run.ps1 -Base: its bitmask.hlsli / bitmask_ssao.hlsli /
+//    depth_levels.hlsli served in place of the tree's). The bytes changed with the levels' and Exact Depth Samples' last
+//    texel (OP-425): -Base from that commit on.
 // 2. Walls, box and poles (warp_tests/ao/gtvbao_test.cpp's scene, radius 1 m, thickness 0.15, Quality 2, Directions 2),
 //    Auto Thickness off and on: per variant, 32 noise frames: mean AO, mean |error| against a CPU reference (512 cosine
 //    rays marched against the same depth, on every 32nd pixel each way: 8160 of them), mean |delta| against V0, and

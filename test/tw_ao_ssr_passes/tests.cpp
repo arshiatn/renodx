@@ -1000,32 +1000,36 @@ void TestTargets(mock::CommandList* cmd_list) {
         "8 Temporal Smoothing off: the histories alone go: %s; Ray Reconstruction at Full: %d textures before, %d after its Update, %d after its draw (bar 4, 0, 0); %d refusals said (0)",
         histories_gone ? "yes" : "NO", static_cast<int>(before), static_cast<int>(after), static_cast<int>(there()), refused);
 
-  // Boxes of 48 x 48 pixels, 9 to 11 m away, in the view; past it one wall, then a nearer one.
-  present(false, 1.f, false, false, RENDER);
-  std::array<std::vector<float>, 2> pictures;
-  for (size_t picture = 0; picture < pictures.size(); ++picture) {
-    std::vector<float> depths(size_t{WIDTH} * HEIGHT, (picture == 0) ? 1.f / 10.f : 1.f / 9.2f);
-    for (size_t index = 0; index < depths.size(); ++index) {
-      const size_t x = index % WIDTH, y = index / WIDTH;
-      if (x < RENDER[0] && y < RENDER[1]) {
-        depths[index] = 1.f / (9.f + 0.25f * static_cast<float>(((x / 48) * 5 + (y / 48) * 3) % 9));
+  // Boxes of 48 x 48 pixels, 9 to 11 m away, in the view; past it one wall, then a nearer one. Without and with Exact Depth Samples.
+  for (const float exact : {0.f, 1.f}) {
+    settings.ssao_exact_depth = exact;
+    present(false, 1.f, false, false, RENDER);
+    std::array<std::vector<float>, 2> pictures;
+    for (size_t picture = 0; picture < pictures.size(); ++picture) {
+      std::vector<float> depths(size_t{WIDTH} * HEIGHT, (picture == 0) ? 1.f / 10.f : 1.f / 9.2f);
+      for (size_t index = 0; index < depths.size(); ++index) {
+        const size_t x = index % WIDTH, y = index / WIDTH;
+        if (x < RENDER[0] && y < RENDER[1]) {
+          depths[index] = 1.f / (9.f + 0.25f * static_cast<float>(((x / 48) * 5 + (y / 48) * 3) % 9));
+        }
+      }
+      const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, 1, depths.data());
+      const Texture into = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET);
+      draw(RENDER, false, into, depth.srv.Get());
+      pictures[picture] = ReadTexels<float>(into.texture.Get());
+    }
+    size_t apart = 0, dark = 0;
+    for (UINT y = 0; y < RENDER[1]; ++y) {
+      for (UINT x = 0; x < RENDER[0]; ++x) {
+        const size_t index = size_t{y} * WIDTH + x;
+        apart += std::memcmp(&pictures[0][index], &pictures[1][index], 4) != 0;
+        dark += pictures[0][index] < 0.95f;
       }
     }
-    const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, 1, depths.data());
-    const Texture into = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET);
-    draw(RENDER, false, into, depth.srv.Get());
-    pictures[picture] = ReadTexels<float>(into.texture.Get());
+    Check(apart == 0 && dark > size_t{RENDER[0]} * RENDER[1] / 10,
+          "8 two depths that differ past the view alone, Exact Depth Samples %s: the AO of %zu of its %u pixels differs (bar 0), %zu are below 0.95 (bar a tenth)",
+          (exact != 0.f) ? "on" : "off", apart, RENDER[0] * RENDER[1], dark);
   }
-  size_t apart = 0, dark = 0;
-  for (UINT y = 0; y < RENDER[1]; ++y) {
-    for (UINT x = 0; x < RENDER[0]; ++x) {
-      const size_t index = size_t{y} * WIDTH + x;
-      apart += std::memcmp(&pictures[0][index], &pictures[1][index], 4) != 0;
-      dark += pictures[0][index] < 0.95f;
-    }
-  }
-  Check(apart == 0 && dark > size_t{RENDER[0]} * RENDER[1] / 10, "8 two depths that differ past the view alone: the AO of %zu of its %u pixels differs (bar 0), %zu are below 0.95 (bar a tenth)",
-        apart, RENDER[0] * RENDER[1], dark);
   bridge.reconstructing = false;
   twattila::frame_history::render_width = 0;
   twattila::frame_history::render_height = 0;
