@@ -70,6 +70,7 @@
 #include "./buffer_pool.hpp"
 #include "./cpu_sets.hpp"
 #include "./device_loss.hpp"
+#include "./display_peak.hpp"
 #include "./draw_dispatch.hpp"
 #include "./effect_update.hpp"
 #include "./engine_code.hpp"
@@ -429,11 +430,12 @@ void BuildRuntimeData() {
         .can_reset = false,
         .label = "Peak",
         .section = "General",
-        .tooltip = "Maximum brightness output in nits.",
+        .tooltip = "Maximum brightness output in nits. Starts at your display's own peak.",
         .min = 100.f,
         .max = 10000.f,
         // .format = "%.2f",
         // .parse = [](float value) { return value / 80.f; },
+        .on_change_value = &twattila::display_peak::OnChange,
         .is_visible = IsHdrOutput,
     },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
@@ -2393,23 +2395,12 @@ inline bool OnUpdateOverlay(reshade::api::device* device, const reshade::api::su
 
 // Lifecycle /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// Peak's Reset value: the display's. The player's Peak stays as it is.
-void SetPeakReset(float peak_nits) {
-  for (auto& setting : settings) {
-    if (setting->binding != &shader_injection.peak_white_nits) continue;
-    setting->default_value = peak_nits;
-    setting->max = std::max(peak_nits, setting->max);
-    setting->can_reset = true;
-    break;
-  }
-}
-
 void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   if constexpr (ATTILA64) {
     // A resized chain still names the output of its start (Microsoft: stale once the display changed): Follow's value stays.
     if (resize || StandsDown(swapchain->get_device())) return;
   }
-  SetPeakReset(renodx::utils::swapchain::GetPeakNits(swapchain).value_or(1000.f));
+  twattila::display_peak::Follow(renodx::utils::swapchain::GetPeakNits(swapchain));
 
   // settings[3]->default_value = renodx::utils::swapchain::ComputeReferenceWhite(peak.value());
 }
@@ -3853,7 +3844,8 @@ void ConfigureAddon() {
         .recommended_preset = &ApplyRecommendedPreset,
         .follow_display = ATTILA64,
         .sdr_linear_output = &shader_injection.sdr_linear_output,
-        .display_peak = &SetPeakReset,
+        .display_peak = [](float nits) { twattila::display_peak::Follow(nits); },
+        .peak_key = twattila::display_peak::KEY,
     });
     settings.push_back(setting);
   }
@@ -5244,7 +5236,8 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(2, {"PackRows", "EarlySoldierSort", "PartCopyWide"}, "BattleRowsRevision");
   }
 
-  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
+  twattila::display_peak::LoadOwner();
+  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr, &twattila::display_peak::OnPresetChanged);
 
   if (!exit_job_drain_on) {
     renodx::utils::log::i("[Total War] Exit Job Drain: off (RENODX_TW_EXIT_DRAIN=0)");
