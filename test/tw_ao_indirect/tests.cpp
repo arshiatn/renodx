@@ -15,6 +15,7 @@
 // - R7 The reflection pass with NVIDIA's reflections in the march's place (ssr_nvidia.hpp took the draw), at full and at half size:
 //   nothing at t46, neither the rays' AO nor GT-VBAO: the pass's own factor carries it to the game's second blur
 //   (DeferredLightingCombine.hlsl:82-87's order). CONTROL: the same cells with that row off: the AO at t46.
+// - T5 The game's device goes: the torches' texel and its sampler go with it, and no hold on the device stays.
 // - B1 AmbientDenoisedElsewhere (the game's blurs left out) exactly with Ray Reconstruction, with NRD that ran, and at Half
 //   Resolution that ran, over Rate x Denoiser x the helper's word; never with the row off. B2 at Half Resolution or
 //   with NRD, without rays (no trace this frame or the last): the blurs stay.
@@ -491,6 +492,11 @@ int main(int argc, char** argv) {
   Judge(!twattila::dlaa_bridge::AmbientDenoisedElsewhere(), "B3 the second frame without rays: the game's blurs are back");
   bridge.shared = nullptr;
   Judge(wrong == 0, std::format("B1 the game's blurs left out: {} of {} cells off the rule ({} of them Half Resolution alone)", wrong, judged, half_wrong));
+#if !defined(TEST_OLD_CODE) && !defined(TEST_BEFORE_DRAWN_AO)
+  const bool held = runtime.torch_open_device == device && runtime.torch_open && runtime.torch_open_sampler;
+  core::OnDestroyDevice(&device_proxy);
+  Judge(held && !runtime.torch_open_device && !runtime.torch_open && !runtime.torch_open_sampler, "T5 the device goes: nothing of the torches' held on it");
+#endif
   std::printf(failures == 0 ? "AO INDIRECT PASS\n" : "AO INDIRECT: %d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }

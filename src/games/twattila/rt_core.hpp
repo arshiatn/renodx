@@ -8444,11 +8444,6 @@ inline void Update(const Settings& settings) {
     runtime.things.Clear();
     runtime.mesh_ranges.clear();
   }
-  if (internal::runtime.torch_open_device.Get() == native) {
-    internal::runtime.torch_open.Reset();
-    internal::runtime.torch_open_sampler.Reset();
-    internal::runtime.torch_open_device.Reset();
-  }
 #endif
   // Host::keep_placed: as long as there's room. Then the oldest meshes go, here and in the helper by the one number it's sent.
   if (keep_placed) {
@@ -9034,6 +9029,11 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (internal::runtime.ambient_kept_device.Get() == native) {
     internal::runtime.ambient_kept.Reset();
     internal::runtime.ambient_kept_device.Reset();
+  }
+  if (internal::runtime.torch_open_device.Get() == native) {
+    internal::runtime.torch_open.Reset();
+    internal::runtime.torch_open_sampler.Reset();
+    internal::runtime.torch_open_device.Reset();
   }
 #endif
   internal::runtime.indirect_arguments_buffer.Reset();

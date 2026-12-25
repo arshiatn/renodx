@@ -133,13 +133,13 @@ if ($Whole -and -not $RunOnly) {
     $text = [System.IO.File]::ReadAllText((Join-Path $twattila "shaders\reflections_blur_$($blur[1]).ps_4_0.hlsl")).Replace("`r`n", "`n")
     Build-Shader $blur[0] 'ps_4_0' $text
     # The pixels without light left in the taps; the rays' light read as if the view filled the texture; the occlusion on it.
-    $faults = @(@('empty', '#include "../rt_reflection_blur.hlsli"', $blurInclude.Replace('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')),
+    $plants = @(@('empty', '#include "../rt_reflection_blur.hlsli"', $blurInclude.Replace('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')),
                 @('share', 'rt_reflection.Load(int3(', 'rt_reflection.Load(int3(2.f * '))
-    if ($blur[0] -eq 'y_half') { $faults += , @('occlusion', "    r3.y = 1.f;`n", '') }
-    foreach ($fault in $faults) {
-      $faulty = $text.Replace($fault[1], $fault[2])
-      if ($faulty -eq $text -or ($fault[0] -eq 'empty' -and $fault[2] -eq $blurInclude)) { throw "Not there: $($blur[0]) $($fault[0])" }
-      Build-Shader "$($blur[0]).$($fault[0])" 'ps_4_0' $faulty
+    if ($blur[0] -eq 'y_half') { $plants += , @('occlusion', "    r3.y = 1.f;`n", '') }
+    foreach ($plant in $plants) {
+      $faulty = $text.Replace($plant[1], $plant[2])
+      if ($faulty -eq $text -or ($plant[0] -eq 'empty' -and $plant[2] -eq $blurInclude)) { throw "Not there: $($blur[0]) $($plant[0])" }
+      Build-Shader "$($blur[0]).$($plant[0])" 'ps_4_0' $faulty
     }
   }
 }
