@@ -1964,6 +1964,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::rt_scene::Settings rt_settings = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength);
   // The rays' AO in place of the game's SSAO, never multiplied into it (the first trace, a dropout's first frame back).
   rt_settings.ambient_alone = true;
+  // The guides hold the G-buffer's linear roughness (aa_rr_guides): alpha its square [NV: DLSS-RR Integration Guide 310.9.16 3.4.4 and
+  // its appendix, EnvBRDFApprox2: alpha = roughness x roughness].
+  rt_settings.reflection_squared_lobe = true;
   bitmask_ao = shader_injection.ssao_mode >= 1.f && !rt_settings.ambient_occlusion && !rt_settings.path_ambient;
   bitmask_blur_last_frame = std::exchange(bitmask_blur_drawn, false);
   // GT-VBAO's Temporal Smoothing (its noise moving each frame) and Denoiser (twattila/ao_filter.hpp).

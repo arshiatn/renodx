@@ -90,6 +90,20 @@ function Test-StaticBars([string]$Root) {
   if (-not $match.Success -or $keeps.Count -ne 3 -or @($keeps | Where-Object { $_ -ne $match.Groups[1].Value }).Count -ne 0) {
     $failed += "helper pin: PATH_KEEP_LIGHT_FRAMES $($match.Groups[1].Value), the helper's keeps: $($keeps -join ', ') (want 3: the own sky's history, the light kept, its age; each that value)"
   }
+  # R-1652: the games whose own passes call TraceLightBounce (tests.cpp part 7 plays their two orders).
+  $once = { param($file, $lines, $texts) foreach ($text in $texts) { $found = & $count $lines ([regex]::Escape($text)); if ($found -ne 1) { "S7 $file '$text' lines: $found (want 1)" } } }
+  foreach ($game in 'divinity2originalsindefinitive', 'divinityoriginalsinenhanced') {
+    $lines = & $code (Join-Path $games "$game\ray_tracing.hpp")
+    $failed += @(& $once $game $lines @('bounce.traced_rays, &held)', 'bounce.resolved[shown]', 'bounce.resolved_positions[shown]', '(history_continues ? 1.f : 0.f)', '(held ? previous : current)',
+                                       'history_stands && paths_sky == bounce.paths_sky', 'bounce.traced_rays = false;'))
+    if ((& $count $lines 'PathsBringSky') -ne 0) { $failed += "S7 $game PathsBringSky: want none" }
+  }
+  $lines = & $code (Join-Path $games 'expeditionsrome\ray_tracing.hpp')
+  $failed += @(& $once 'expeditionsrome' $lines @('(history_continues ? 1.f : 0.f)', 'paths_sky = runtime.path_ambient_on', 'state.resolved_index = current',
+                                                'state.resolved_frame + 1 == frame && paths_sky == state.resolved_sky'))
+  $sky = @($lines | Select-String -SimpleMatch 'paths_sky = runtime.path_ambient_on' | ForEach-Object { $_.LineNumber })
+  $resolve = @($lines | Select-String -SimpleMatch 'state.resolved_index = current' | ForEach-Object { $_.LineNumber })
+  if ($sky.Count -ne 1 -or $resolve.Count -ne 1 -or $sky[0] -ge $resolve[0]) { $failed += 'S7 expeditionsrome: the paths'' sky is asked for before the resolve' }
   return $failed
 }
 
@@ -215,6 +229,11 @@ $mutantList = @(
      Old = '(objects.directional && !objects.traced_rays)'; New = '(objects.directional && ray_traced == nullptr)' },
   @{ Name = 'M47'; File = 'twattila\light_bounce.hpp'; Kills = 'P6'
      Old = '(objects.directional && !objects.traced_rays)'; New = 'objects.directional' },
+  # R-1652: a held bounce shows the frame before's resolve in both Divinity games; Expeditions' average starts again with the sky.
+  @{ Name = 'M48'; File = 'divinity2originalsindefinitive\ray_tracing.hpp'; Kills = 'S7'; Old = 'bounce.resolved[shown]'; New = 'bounce.resolved[current]' },
+  @{ Name = 'M49'; File = 'divinityoriginalsinenhanced\ray_tracing.hpp'; Kills = 'S7'; Old = 'bounce.resolved[shown]'; New = 'bounce.resolved[current]' },
+  @{ Name = 'M50'; File = 'expeditionsrome\ray_tracing.hpp'; Kills = 'S7'; Old = '(history_continues ? 1.f : 0.f)'; New = '(state.resolved_frame + 1 == frame ? 1.f : 0.f)' },
+  @{ Name = 'M51'; File = 'expeditionsrome\ray_tracing.hpp'; Kills = 'S7'; Old = ' && paths_sky == state.resolved_sky'; New = '' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },

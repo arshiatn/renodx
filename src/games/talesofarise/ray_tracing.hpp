@@ -28,6 +28,7 @@
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/rt_shadows.hpp"
+#include "../talesofarise_dlss/trace_motion.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/rt_core.hpp"
@@ -79,6 +80,16 @@ constexpr uint32_t VIEW_SCREEN_TO_WORLD = 44;
 constexpr uint32_t VIEW_PRE_VIEW_TRANSLATION = 62;
 constexpr uint32_t VIEW_SIZE = 122;
 constexpr uint32_t VIEW_ROWS = VIEW_SIZE + 1;
+// For the rays' motion: TranslatedWorldToClip c0-c3, PrevTranslatedWorldToClip c83-c86, PrevPreViewTranslation c105,
+// ClipToPrevClip c114-c117 (unjittered), TemporalAAJitter c118 (dlss_graphics.hpp's rows).
+constexpr trace_motion::ViewRows VIEW_MOTION_ROWS = {
+    .translated_world_to_clip = 0,
+    .pre_view_translation = VIEW_PRE_VIEW_TRANSLATION,
+    .previous_translated_world_to_clip = 83,
+    .previous_pre_view_translation = 105,
+    .clip_to_previous_clip = 114,
+    .temporal_aa_jitter = 118,
+};
 constexpr uint32_t SCREEN_TO_SHADOW = 28;
 constexpr double CENTIMETRES = 100.0;
 
@@ -338,6 +349,7 @@ inline void Update(const twattila::rt_scene::Settings& settings) {
     internal::state.settings = settings;
     ++internal::state.frame;
   }
+  trace_motion::NextFrame();
   twattila::rt_scene::Update(settings);
 }
 
@@ -428,6 +440,7 @@ inline bool Trace(ID3D11DeviceContext* context) {
   // The frame's first write into the shared textures.
   twattila::dlaa_bridge::BeforeSharedWrites(context);
   twattila::rt_scene::WriteSun(context, toward_sun);
+  trace_motion::Note(depth.Get(), view, internal::VIEW_MOTION_ROWS, render_size);
   if (!twattila::rt_scene::Trace(context, depth.Get(), internal::ViewCamera(view))) return false;
   {
     const std::unique_lock lock(state.mutex);
@@ -581,6 +594,7 @@ constexpr auto OnLocalLight = []<typename Context>(Context& command) -> renodx::
 
 inline void Install() {
   twattila::rt_scene::InstallScene({}, HOST);
+  trace_motion::Install(__0x7A1E0D01);
   renodx::utils::command_action::Register(OnLocalLight, {.shader_hash = LOCAL_LIGHT_SHADER,
                                                        .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   twattila::light_bounce::SetRayTracedTrace(twattila::rt_scene::internal::TraceLightBounce);
@@ -589,6 +603,7 @@ inline void Install() {
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnLocalLight);
   twattila::light_bounce::SetRayTracedTrace(nullptr);
+  trace_motion::Uninstall();
   twattila::rt_scene::UninstallScene();
 }
 
@@ -607,6 +622,7 @@ inline void Release(reshade::api::device* device) {
     state.guide_shader.Reset();
     state.guide_constants.Reset();
   }
+  trace_motion::Release(device);
   twattila::rt_scene::OnDestroyDevice(device);
 }
 

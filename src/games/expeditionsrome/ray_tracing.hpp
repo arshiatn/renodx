@@ -31,6 +31,7 @@
 #include "../twattila/rt_core.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
+#include "../talesofarise_dlss/trace_motion.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "./contact_shadows.hpp"
 #include "./sun_light.hpp"
@@ -83,6 +84,17 @@ constexpr uint32_t VIEW_LIGHT_OUTPUT_SCALE = 129;
 constexpr uint32_t VIEW_SKY_LIGHT_COLOR = 162;
 constexpr uint32_t VIEW_SKY_IRRADIANCE = 163;
 constexpr uint32_t VIEW_ROWS = VIEW_SKY_IRRADIANCE + 7;
+// For the rays' motion: TranslatedWorldToClip c0-c3, PreViewTranslation c66, PrevTranslatedWorldToClip c87-c90,
+// PrevPreViewTranslation c109, ClipToPrevClip c118-c121 (unjittered), TemporalAAJitter c122 (dlss_graphics.hpp checks the
+// last against the temporal pass's).
+constexpr talesofarise::dlss::trace_motion::ViewRows VIEW_MOTION_ROWS = {
+    .translated_world_to_clip = 0,
+    .pre_view_translation = 66,
+    .previous_translated_world_to_clip = 87,
+    .previous_pre_view_translation = 109,
+    .clip_to_previous_clip = 118,
+    .temporal_aa_jitter = 122,
+};
 // The sky light passes and the slot their Path-Traced Ambient switch reads (shared.h ExrPathAmbient).
 constexpr std::array<uint32_t, 3> SKY_LIGHT_SHADERS = {0x6C9A1DD0, 0x62008428, 0x5E77BB26};
 constexpr UINT PATH_AMBIENT_SLOT = 120;
@@ -158,6 +170,7 @@ struct State {
   uint64_t shadowed_frame = UINT64_MAX;  // the rays' sun shadows' last draw
   // Path-Traced Ambient: the last frame the light bounce added the paths' sky, and the sky light passes' switch (1 x 1).
   uint64_t sky_frame = UINT64_MAX;
+  bool resolved_sky = false;  // the resolve's history holds the paths' sky
   ComPtr<ID3D11ShaderResourceView> path_ambient_switch;
   std::array<float, 16> view_projection = {};
   std::array<float, 16> previous_view_projection = {};
@@ -414,6 +427,7 @@ inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array
     const std::unique_lock lock(state.mutex);
     state.guides_frame = frame;
   }
+  talesofarise::dlss::trace_motion::Note(inputs[0], view, VIEW_MOTION_ROWS, state.render_size);
   if (!twattila::rt_scene::Trace(context, inputs[0], camera)) return false;
   state.view_projection = view_projection;
   return true;
@@ -478,6 +492,19 @@ void OnSunLit(Context& command, const void*) {
                                             state.traced.texture.Get())) {
     return;
   }
+  // Path-Traced Ambient: this bounce brought the paths' sky (rt_core's path_ambient_on, once they learned the game's
+  // light): this frame's sky light passes leave Unreal's diffuse sky light out (OnSkyLight).
+  bool paths_sky = false;
+  if (state.sky_given) {
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    const std::shared_lock runtime_lock(runtime.mutex);
+    paths_sky = runtime.path_ambient_on;
+  }
+  // That sky came into the light or went out of it: the average starts again. [NV: RTXPT, whose
+  // plain average starts again when its distant light changes: AdvancedSampleUI.cpp:110, Sample.cpp:2154-2159.] Else it would
+  // bring the sky in over 24 frames, the game's already gone.
+  const bool history_continues = state.resolved_frame + 1 == frame && paths_sky == state.resolved_sky;
+  state.resolved_sky = paths_sky;
   auto& bridge = twattila::dlaa_bridge::bridge;
   // This frame's bounce alone, without our average over frames, under Ray Reconstruction, which takes it raw [NV: DLSS-RR
   // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally], and after NRD,
@@ -497,7 +524,7 @@ void OnSunLit(Context& command, const void*) {
         .previous_view_projection = state.previous_view_projection,
         .view_projection = state.view_projection,
         .sizes = sizes,
-        .settings = {(one_denoiser ? 1.f : BOUNCE_FRAMES), (state.resolved_frame + 1 == frame) ? 1.f : 0.f,
+        .settings = {(one_denoiser ? 1.f : BOUNCE_FRAMES), (history_continues ? 1.f : 0.f),
                      static_cast<float>(scale)},
     };
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
@@ -530,14 +557,6 @@ void OnSunLit(Context& command, const void*) {
   const std::array<ID3D11ShaderResourceView*, 6> views = {state.resolved[current].srv.Get(), state.resolved_positions[current].srv.Get(),
                                                           bridge.rt_positions.srv.Get(), gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()};
   FullScreen(context1.Get(), target.Get(), state.add.Get(), state.apply.Get(), views, constant_buffers);
-  // Path-Traced Ambient: this bounce brought the paths' sky (rt_core's path_ambient_on, once they learned the game's
-  // light): this frame's sky light passes leave Unreal's diffuse sky light out (OnSkyLight).
-  bool paths_sky = false;
-  if (state.sky_given) {
-    auto& runtime = twattila::rt_scene::internal::runtime;
-    const std::unique_lock runtime_lock(runtime.mutex);
-    paths_sky = runtime.path_ambient_on;
-  }
   if (paths_sky) {
     const std::unique_lock lock(state.mutex);
     state.sky_frame = frame;
@@ -868,6 +887,7 @@ inline void Update(const twattila::rt_scene::Settings& settings, float bounce_st
     internal::state.bounce_strength = bounce_strength;
     ++internal::state.frame;
   }
+  talesofarise::dlss::trace_motion::NextFrame();
   twattila::rt_scene::Update(settings);
 }
 
@@ -892,6 +912,7 @@ inline void KeepColor(ID3D11DeviceContext* context, ID3D11Texture2D* color) {
 // Before the contact shadows' callback on the same draw (it rebinds the light's constants).
 inline void Install() {
   twattila::rt_scene::InstallScene({}, HOST);
+  talesofarise::dlss::trace_motion::Install(__0xB69D8215);
   renodx::utils::command_action::Register(internal::OnLightRectangle, {.shader_hash = sun_light::LIGHT_RECTANGLE_SHADER,
                                                                        .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   renodx::utils::command_action::Register(internal::OnBasePassAo, {.shader_hash = internal::BASE_PASS_AO_SHADER,
@@ -922,6 +943,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnSunCapsules);
   renodx::utils::command_action::Unregister(internal::OnCapsuleTiles);
   renodx::utils::command_action::Unregister(internal::OnSkyLight);
+  talesofarise::dlss::trace_motion::Uninstall();
   twattila::rt_scene::UninstallScene();
 }
 
@@ -949,6 +971,7 @@ inline void Release(reshade::api::device* device) {
     state.path_ambient_switch.Reset();
     state.failed = false;
   }
+  talesofarise::dlss::trace_motion::Release(device);
   twattila::rt_scene::OnDestroyDevice(device);
   twattila::dlaa_bridge::OnDestroyDevice(reinterpret_cast<ID3D11Device*>(device->get_native()));
 }

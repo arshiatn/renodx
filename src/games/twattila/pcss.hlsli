@@ -8,8 +8,7 @@
 // receiver and softer the farther it is. Three steps: the blockers' average depth around the receiver within the widest
 // penumbra (texels the comparison sampler finds in shadow: no assumption about the map's depth direction), the
 // penumbra the sun's size makes across the gap between them and the receiver, then a comparison filter that wide.
-// Samples on a Vogel disk, turned by `rotation`: PcssRotation, or under Ray Reconstruction PcssReconstructedRotation (no
-// caller yet: the ports of the games that use this file).
+// Samples on a Vogel disk, turned by `rotation`: PcssRotation, or under Ray Reconstruction PcssReconstructedRotation.
 #ifndef SRC_GAMES_TWATTILA_PCSS_HLSLI_
 #define SRC_GAMES_TWATTILA_PCSS_HLSLI_
 
@@ -57,7 +56,7 @@ float PcssShadow(Texture2D shadow_map, SamplerComparisonState comparison, float3
 
 // A per-pixel turn for the disks (interleaved gradient noise, J. Jimenez 2014), moved by `frame`. Without Ray
 // Reconstruction frame 0 is right: DLSS and TAA smear a pattern that moves every frame, and the paper's disk stands still
-// too. Ryse and Shogun 2 still pass a moving frame: theirs to change with their ports.
+// too.
 float PcssRotation(float2 pixel, float frame)
 {
   return 6.2831853f * frac(52.9829189f * frac(dot(pixel + 5.588238f * frame, float2(0.06711056f, 0.00583715f))));
