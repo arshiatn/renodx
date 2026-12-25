@@ -735,6 +735,10 @@ struct Player {
     if (broken_index != 0) indices.front() = broken_index;
     put(indices.data(), indices.size() * 4);
     put(tree.materials.data(), tree.materials.size());
+    put(tree.corner_crowns.data(), tree.corner_crowns.size());
+    if (data != block->data.data() + trees::DataBytes(tree.head.vertices, tree.head.indices)) {
+      Need(false, "a tree's bytes in the block are as many as the helper reads");  // else it bakes from what the last tree left there
+    }
     ++block->sent;
   }
   // One request; `runs` false: its list is made and never sent.
@@ -867,6 +871,7 @@ struct Apart {
   std::string text;
 };
 Apart LightApart(const Baked& ours, const Baked& reference) {
+  if (ours.levels != reference.levels) return {.text = "cards of other levels"};  // other fragments: a read past the smaller one's
   std::array<double, 2> sum = {};
   size_t records = 0;
   size_t other = 0;
@@ -898,6 +903,10 @@ Apart LightApart(const Baked& ours, const Baked& reference) {
 bool Crowns(const Subject& subject, const Baked& ours, const Baked& reference, const Met& met, uint32_t off) {
   const trees::Tree& tree = subject.tree;
   if (tree.head.bands == 0) return true;
+  if (ours.levels != reference.levels) {
+    Check(false, std::format("{}: crown value corner by corner: cards of other levels", subject.name));
+    return false;
+  }
   struct Band {
     size_t records = 0;
     double exact = 0.0;
@@ -1149,10 +1158,15 @@ void Bake(Card* card, const std::vector<Subject>& subjects, const std::string& f
       return;
     }
     for (uint32_t index = 0; index < subjects.size(); ++index) {
-      const auto& bits = once.opacity[index + 1];
+      Baked baked;
+      const bool there = once.Take(index + 1, references[index].cards, &baked);
+      size_t bits = 0;
       size_t closed = 0;
-      for (const uint8_t byte : bits) closed += std::popcount(byte);
-      Check(!bits.empty() && closed == bits.size() * 8, std::format("{}: no ray meets a triangle twice: {} of {} did", subjects[index].name, (bits.size() * 8) - closed, bits.size() * 8));
+      for (const auto& of_card : baked.opacity) {  // the three cards' own: the class rounds their room up to 256 bytes, which no ray fills
+        bits += of_card.size() * 8;
+        for (const uint8_t byte : of_card) closed += std::popcount(byte);
+      }
+      Check(there && closed == bits, std::format("{}: no ray meets a triangle twice: {} of {} did", subjects[index].name, bits - closed, bits));
     }
   }
   std::fflush(stdout);
