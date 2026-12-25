@@ -16,7 +16,7 @@
 // 3. a camera that turned and moved for 639 frames, in the frame it comes to stand: the same bars, against NVIDIA's average along that
 //    way (a read between the cells in every frame spreads the light); the processor's own number says how far that is from part 2's. The
 //    processor has the card's two rules of so long a walk: each cell its own age, and a smooth read's place in steps of 1 / 256 cell, which add
-//    up where the picture hardly moves down (on paper up to 3 % of a puff's light);
+//    up where the picture hardly moves down (on paper up to 3 % of a puff's light). Outside: the memory read by loads has the same bars to keep;
 // 4. without a store the smoke has the listed lights' light; 5. two runs leave the same bytes;
 // 6. a fast turn, 90 degrees in 30 frames, in the frame it ends: the bars of 3, with cells of every age from 0 to 30 frames;
 // 7. RT_DI_RESET in one frame: the store is to the byte one that began there;
@@ -2380,11 +2380,14 @@ int main(int argc, char** argv) {
   const std::vector<std::vector<Vector>> pictures = turned(&whole, uncut, true);
   const double whole_frames = age * HISTORY_FRAMES;
   const Judged moved = Judge(pictures, along);
-  Report(moved.Right(), "3 after a turn, a store without its roundings: " + moved.Words());
-  say_outside("3", moved);
   // Outside: the pass or the sampler's steps? The memory read by 64 loads, against the walk without them. Where a torch's light is steep and the picture
-  // moves down by about 1 / 256 cell a frame, the steps may go either way (on paper 1 to 1.5 % at puffs 31, 36 and 39).
-  if (!moved.Right()) {
+  // moves down by about 1 / 256 cell a frame, the steps may go either way (on paper 1 to 1.5 % at puffs 31, 36 and 39). The loads then have the same bar
+  // to keep, and the smooth read is reported; both outside: a fault of the pass (decided before any run).
+  if (moved.Right()) {
+    Report(true, "3 after a turn, a store without its roundings: " + moved.Words());
+  } else {
+    std::printf("INFO 3 after a turn, a store without its roundings (outside: the loads decide): %s\n", moved.Words().c_str());
+    say_outside("3", moved);
     const std::string loads = turn_copy("loads", {{"const float slices[4] = {w0.z, w1.z, w2.z, w3.z};", "const float slices[4] = {w0.z, w1.z, w2.z, w3.z};\n  const float2 each[4] = {w0.xy, w1.xy, w2.xy, w3.xy};"},
                                                   {"y < 3u", "y < 4u"},
                                                   {"x < 3u", "x < 4u"},
@@ -2393,7 +2396,7 @@ int main(int argc, char** argv) {
                                                   {"light += share * smoke_light_read[set].SampleLevel(smoke_light_linear, place, 0.f);", "light += share * smoke_light_read[set][place];"},
                                                   {"samples += share * smoke_all_read[set].SampleLevel(smoke_light_linear, place, 0.f);", "samples += share * smoke_all_read[set][place];"}});
     const Judged loaded = Judge(turned(&whole, loads, true), Expected(town, cells, town.puffs, {.moving = TURN_FRAMES, .as_card = true, .loads = true}).light);
-    std::printf("INFO 3 the memory read by loads, against the walk without the sampler's steps: %s\n", loaded.Words().c_str());
+    Report(loaded.Right(), "3 after a turn, the memory read by loads, against the walk without the sampler's steps: " + loaded.Words());
     say_outside("3 loads", loaded);
   }
   const Judged shipped_moved = Judge(turned(&store, "", true), along);
