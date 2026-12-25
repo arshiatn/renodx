@@ -20,7 +20,8 @@
 //    ReGIR twins' torch light is judged in plays alone (tools\tw's references), the _omm twins too: this program's device has no
 //    shader model 6.9.
 // 3. The key of a surface point met by two rays: the update's and the reader's.
-// 4. The start pixels over 128 frames (rt_sharc_host.hpp), and the host's own numbers, last camera and clears (rt_d3d12.hpp's text).
+// 4. The start pixels over 128 frames and the grid held at a number of records (rt_sharc_host.hpp), the shader's count of them, and the
+//    host's own numbers, last camera and clears (rt_d3d12.hpp's text).
 // 5. The reader (rt_sharc_path.hlsli): known light in the ball with a voxel's answer drawn by a coin, the update's own voxels read
 //    by the shipped gates, both gates ray by ray.
 // 6. The frames a voxel keeps and lasts, the light it takes over when the camera has moved, a turned, moved, off-axis camera at
@@ -47,8 +48,10 @@
 #include <iterator>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -326,6 +329,7 @@ class Cache {
   Cache(gpu::Device* gpu, const Scene* scene, const Lamps& lamps, bool wide = false) : gpu_(gpu), scene_(scene), lamps_(lamps), strides_({8, 16, wide ? 24u : 16u}) {
     for (size_t index = 0; index < buffers_.size(); ++index) buffers_[index] = gpu->Buffer(uint64_t{ENTRIES} * strides_[index]);
     zero_ = gpu->Buffer(uint64_t{ENTRIES} * strides_[2]);
+    count_ = gpu->Buffer(sizeof(uint32_t));
     sun_ = gpu->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
     const std::array<std::array<float, 4>, 5> kept = {{{lamps.sky, lamps.sky, lamps.sky, 1.f}, {lamps.sun, lamps.sun, lamps.sun, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
     kept_ = gpu->Buffer(sizeof(kept));
@@ -363,6 +367,7 @@ class Cache {
     tables_ = {{"sharc_keys", {.resource = buffers_[0].Get(), .elements = ENTRIES, .stride = 8}},
                {"sharc_accumulated", {.resource = buffers_[1].Get(), .elements = ENTRIES, .stride = 16}},
                {"sharc_resolved", {.resource = buffers_[2].Get(), .elements = ENTRIES, .stride = strides_[2]}},
+               {"sharc_records", {.resource = count_.Get(), .elements = 1, .stride = 4}},
                {"position_pool", {.resource = scene_->positions.Get(), .elements = scene_->words}},
                {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2}},
                {"light_kept", {.resource = kept_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 5}},
@@ -379,7 +384,6 @@ class Cache {
       gpu_->Set(pass, "Paths", "sharc_last_camera", picture_.last_camera);
       gpu_->Set(pass, "Paths", "sharc_frames", numbers.frames);
       gpu_->Set(pass, "Paths", "sharc_stale_frames", 64u);
-      gpu_->Set(pass, "Paths", "sharc_downscale", 4u);
       gpu_->Set(pass, "Paths", "sharc_flags", numbers.flags);
       gpu_->Set(pass, "Paths", "sharc_too_bright", numbers.too_bright);
       gpu_->Set(pass, "Paths", "sharc_radiance_scale", 1000.f);
@@ -420,9 +424,12 @@ class Cache {
     gpu_->Execute();
   }
   void Frame(uint32_t frame, bool resolve = true, bool update = true) {
-    const SharcGrid grid = SharcGridOf(frame, {picture_.width, picture_.height}, 4);
+    const std::array<uint32_t, 2> blocks = counted_blocks_.value_or(std::array{(picture_.width + 3) / 4, (picture_.height + 3) / 4});
+    const SharcGrid grid = SharcGridOf(frame, {picture_.width, picture_.height}, blocks);
+    gpu_->list->CopyBufferRegion(count_.Get(), 0, zero_.Get(), 0, sizeof(uint32_t));
     for (gpu::Pass* pass : {update_, resolve_}) {
       gpu_->Set(pass, "Settings", "frame", frame);
+      gpu_->Set(pass, "Paths", "sharc_grid", SharcGridWord(blocks, counted_blocks_ ? 2u : 4u, counted_blocks_.has_value()));
       gpu_->Set(pass, "Paths", "sharc_jitter", grid.jitter);
       gpu_->Set(pass, "Own", "own_grid", std::array<float, 4>{grid.jitter[0], grid.jitter[1], 4.f, picture_.scale});
       gpu_->Set(pass, "Own", "own_seed", frame);
@@ -431,6 +438,10 @@ class Cache {
     if (resolve) gpu_->Dispatch(resolve_, ENTRIES / 256, 1, 1);
     gpu_->Execute();
   }
+  // The next frames' grid as at a number of records a frame (2 hits after the first, counted); none: a path a 4 x 4 block.
+  void Hold(const std::optional<std::array<uint32_t, 2>>& blocks) { counted_blocks_ = blocks; }
+  // What the shader counted in the last frame.
+  uint32_t Counted() { return gpu_->Read<uint32_t>(count_.Get(), 1)[0]; }
   // Every voxel's resolved light and samples.
   Voxels Read() {
     const std::vector<uint64_t> keys = gpu_->Read<uint64_t>(buffers_[0].Get(), ENTRIES);
@@ -470,6 +481,8 @@ class Cache {
   ComPtr<ID3D12Resource> sun_;
   ComPtr<ID3D12Resource> kept_;
   ComPtr<ID3D12Resource> records_;
+  ComPtr<ID3D12Resource> count_;
+  std::optional<std::array<uint32_t, 2>> counted_blocks_;
   gpu::Views tables_;
   gpu::Pass* update_ = nullptr;
   gpu::Pass* resolve_ = nullptr;
@@ -837,8 +850,8 @@ int main(int argc, char** argv) {
         {"depth 1", {}, 'F', 0.594 / 0.773, with(REMIX, [](Numbers* numbers) { numbers->depth = 1; })},
         {"depth 3 / 2 in Remix's place", {}, 'F', 0.822 / 0.773, with(REMIX, [](Numbers* numbers) { numbers->depth = 3; })},
         {"a last ray added", {}, 'F', 0.812 / 0.773, with(REMIX, [](Numbers* numbers) { numbers->flags |= SHARC_LAST_RAY; })},
-        {"one hit too few", {{"SHARC_BOUNCES = 4u;", "SHARC_BOUNCES = 3u;"}}, 'F', 0.715 / 0.773},
-        {"one hit too many", {{"SHARC_BOUNCES = 4u;", "SHARC_BOUNCES = 5u;"}}, 'F', 0.809 / 0.773},
+        {"one hit too few", {{"SHARC_BOUNCES = (sharc_grid >> 26u) & 7u;", "SHARC_BOUNCES = 3u;"}}, 'F', 0.715 / 0.773},
+        {"one hit too many", {{"SHARC_BOUNCES = (sharc_grid >> 26u) & 7u;", "SHARC_BOUNCES = 5u;"}}, 'F', 0.809 / 0.773},
         {"the limit at 10 means", {}, 'L', 12.1 / 117.1, with(REMIX, [](Numbers* numbers) { numbers->too_bright = 10.f; })},
         {"the limit without the path's weight", {{"SharcLuma(light * state.sampleWeights[0])", "SharcLuma(light)"}}, 'L', 58.8 / 117.1},
         {"no limit", {}, 'L', 584.0 / 117.1, with(REMIX, [](Numbers* numbers) { numbers->too_bright = 0.f; })},
@@ -1261,7 +1274,7 @@ int main(int argc, char** argv) {
       std::array<int, 16> starts = {};
       bool inside = true;
       for (uint32_t each = 0; each < 128; ++each) {
-        const SharcGrid grid = SharcGridOf(each, {WIDTH, HEIGHT}, 4);
+        const SharcGrid grid = SharcGridOf(each, {WIDTH, HEIGHT}, {(WIDTH + 3) / 4, (HEIGHT + 3) / 4});
         const std::array<float, 2> place = {(still ? 0.f : grid.jitter[0]) * 4.f, (still ? 0.f : grid.jitter[1]) * 4.f};
         inside = inside && place[0] < 4.f && place[1] < 4.f && grid.blocks[0] == 960 && grid.blocks[1] == 540;
         ++starts[(static_cast<size_t>(place[1]) * 4) + static_cast<size_t>(place[0])];
@@ -1273,6 +1286,87 @@ int main(int argc, char** argv) {
       } else {
         Report(inside && least >= 3 && most <= 15, text);
       }
+    }
+    // The grid at a number of records a frame, in a made-up picture whose paths add `a_path` records each (from frame 200 on `later`). Bars
+    // from RTX Remix's rule by hand (12-25, before the first run): it settles where 0.98 x the count is the number asked and both sides'
+    // rounding up changes nothing more: 1.0254 at 65,536, 1.0327 at 32,768.
+    {
+      constexpr uint32_t AGE = 3;  // rt_d3d12.hpp SLOTS
+      constexpr uint32_t FRAMES = 400;
+      using Blocks = std::array<uint32_t, 2>;
+      struct Play {
+        std::vector<Blocks> blocks;
+        std::vector<uint32_t> records;
+      };
+      const auto play = [&](const Blocks& size, uint32_t target, double a_path, double later, const std::function<uint32_t(uint32_t, const Play&)>& told) {
+        SharcTarget held;
+        Play result;
+        for (uint32_t each = 0; each < FRAMES; ++each) {
+          result.blocks.push_back(held.Blocks(each, size, target, told(each, result), AGE));
+          result.records.push_back(static_cast<uint32_t>(result.blocks.back()[0] * result.blocks.back()[1] * (each < 200 ? a_path : later)));
+        }
+        return result;
+      };
+      const auto late = [&](uint32_t each, const Play& so_far) { return (each >= AGE) ? so_far.records[each - AGE] : 0u; };
+      const auto settled = [&](const Play& result, uint32_t from, uint32_t target) {
+        const double share = static_cast<double>(result.records[from + 199]) / target;
+        const bool still = std::all_of(result.blocks.begin() + from + 150, result.blocks.begin() + from + 200, [&](const Blocks& blocks) { return blocks == result.blocks[from + 199]; });
+        return std::pair{still && share >= 1.0 && share <= 1.04, share};
+      };
+      for (const auto& [target, start, small] : {std::tuple{65536u, Blocks{279, 157}, Blocks{160, 90}}, {32768u, Blocks{198, 111}, Blocks{160, 90}}}) {
+        const Play full = play({3840, 2160}, target, 3.0, 1.6, late);
+        const auto [first, first_share] = settled(full, 0, target);
+        const auto [second, second_share] = settled(full, 200, target);
+        const bool inside = std::ranges::all_of(full.blocks, [&](const Blocks& blocks) { return blocks[0] <= start[0] && blocks[1] <= start[1]; });
+        Report(first && second && inside && full.blocks[0] == start && play({160, 90}, target, 3.0, 3.0, [](uint32_t, const Play&) { return 0u; }).blocks[0] == small,
+               std::format("{} records a frame from {} x {} paths on: {:.4f} of them at 3 a path, {:.4f} at 1.6", target, full.blocks[0][0], full.blocks[0][1], first_share, second_share));
+        const Play sky = play({3840, 2160}, target, 1.2, 1.2, late);
+        Report(std::ranges::all_of(sky.blocks, [&](const Blocks& blocks) { return blocks == start; }) && sky.records.back() < target,
+               std::format("a view into the sky: never past the first grid ({:.4f} of {})", static_cast<double>(sky.records.back()) / target, target));
+        const Play paths = play({3840, 2160}, target, 3.0, 3.0, [&](uint32_t each, const Play& so_far) { return late(each, so_far) / 3; });
+        Report(!settled(paths, 0, target).first, std::format("fault \"paths counted for records\" caught: {:.4f} of {}", settled(paths, 0, target).second, target));
+        // Two plays whose counts arrive after 1 to 3 frames, each in its own way: the same grids only by the fixed count.
+        const auto newest = [&](uint32_t turn) {
+          return [&, turn](uint32_t each, const Play& so_far) {
+            const uint32_t age = 1 + (((each * 7) + (turn * 5)) % 3);
+            return (each >= age) ? so_far.records[each - age] : 0u;
+          };
+        };
+        Report(play({3840, 2160}, target, 3.0, 1.6, late).blocks == full.blocks && play({3840, 2160}, target, 3.0, 1.6, newest(0)).blocks != play({3840, 2160}, target, 3.0, 1.6, newest(1)).blocks,
+               std::format("two plays at {}: the same grids; fault \"the newest count that arrived\" caught", target));
+        // What starts it again: another size, another number, a frame left out, a frame without a count, an emptied cache.
+        for (const char what : {'n', 's', 't', 'f', 'c', 'e'}) {
+          SharcTarget held;
+          for (uint32_t each = 0; each < 200; ++each) held.Blocks(each, {3840, 2160}, target, late(each, full), AGE);
+          if (what == 'e') held.Restart();
+          const Blocks next = held.Blocks((what == 'f') ? 201 : 200, (what == 's') ? Blocks{3840, 2158} : Blocks{3840, 2160}, (what == 't') ? target / 2 : target,
+                                          (what == 'c') ? 0u : late(200, full), AGE);
+          const Blocks fresh = SharcTarget{}.Blocks(0, (what == 's') ? Blocks{3840, 2158} : Blocks{3840, 2160}, (what == 't') ? target / 2 : target, 0, AGE);
+          Report((next == fresh) == (what != 'n'), std::format("{} at {}: {} x {}", what == 'n' ? "a frame like the last goes on" : std::format("'{}' starts again", what), target, next[0], next[1]));
+        }
+      }
+    }
+    // The shader's count in the closed ball, where every path has all its hits: 3 a path, and the voxels hold as many samples.
+    {
+      constexpr std::array<uint32_t, 2> PATHS = {279, 157};
+      gpu::Pass paths_alone = update_of({{"      if ((sharc_grid >> 31u) != 0u) {\n", "      if ((sharc_grid >> 31u) != 0u && vertex == 0u) {\n"}}, REMIX.depth, true);
+      for (const bool fault : {false, true}) {
+        closed_cache.Start(fault ? &paths_alone : &shipped, &resolve, room_a, REMIX);
+        closed_cache.Hold(PATHS);
+        closed_cache.Clear();
+        closed_cache.Frame(frame++, false);
+        const double counted = closed_cache.Counted();
+        const double samples = closed_cache.Handed().samples;
+        const double known = 3.0 * PATHS[0] * PATHS[1];
+        const bool right = counted >= samples && counted <= samples * 1.001 && std::abs((counted / known) - 1.0) <= 0.001;
+        const std::string text = std::format("{:.0f} records counted, {:.0f} samples in the voxels, known {:.0f}", counted, samples, known);
+        Report(right != fault, fault ? "fault \"the shader counts paths\" caught: " + text : text);
+      }
+      closed_cache.Hold({});
+      closed_cache.Start(&shipped, &resolve, room_a, REMIX);
+      closed_cache.Clear();
+      closed_cache.Frame(frame++, false);
+      Report(closed_cache.Counted() == 0, "a path a 4 x 4 block: nothing counted");
     }
     // The host's text: what it must say, and a fault each of which must be seen.
     struct Rule {
@@ -1296,7 +1390,6 @@ int main(int argc, char** argv) {
          "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale,\n"
          "                                    .frames = constants.sharc_frames,\n"
          "                                    .stale_frames = constants.sharc_stale_frames,\n"
-         "                                    .downscale = constants.sharc_downscale,\n"
          "                                    .flags = constants.sharc_flags,\n"
          "                                    .too_bright = constants.sharc_too_bright,\n"
          "                                    .radiance_scale = constants.sharc_radiance_scale,\n"
@@ -1306,6 +1399,14 @@ int main(int argc, char** argv) {
          "            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n",
          "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale};\n            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n"},
         {"all of them compared", "bool operator==(const SharcFill&) const = default;", "bool operator==(const SharcFill& other) const { return scene_scale == other.scene_scale; }"},
+        {"a changed grid or number of records empties nothing", "    uint32_t stale_frames = 0;\n    uint32_t flags = 0;  // rt_sharc_bits.h\n",
+         "    uint32_t stale_frames = 0;\n    uint32_t downscale = 0;\n    uint32_t flags = 0;  // rt_sharc_bits.h\n"},
+        {"at a number of records 2 hits after the first, counted", "SharcGridWord(sharc_blocks, (sharc_target != 0) ? 2u : 4u, sharc_target != 0);",
+         "SharcGridWord(sharc_blocks, 4u, sharc_target != 0);"},
+        {"always the count of the same number of frames ago", "          const uint32_t counted = frame - static_cast<uint32_t>(SLOTS);\n", "          const uint32_t counted = sharc_newest_;\n"},
+        {"of that frame", "(sharc_records_frames_[place] == counted && !timed_out_) ? sharc_records_data_[place] : 0u;", "sharc_records_data_[place];"},
+        {"an emptied cache starts the grid again", "    sharc_frame_ = UINT32_MAX;\n    sharc_target_.Restart();\n  }\n", "    sharc_frame_ = UINT32_MAX;\n  }\n"},
+        {"every play starts it again", "    sharc_fill_ = objects.sharc_fill;\n    sharc_target_.Restart();\n    sharc_records_frames_ = {};\n", "    sharc_fill_ = objects.sharc_fill;\n"},
         {"a camera cut empties it", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n        ClearSharc();\n", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n"},
         {"a new buffer starts empty", "sharc_buffers_[index].Get() != kept) {\n            ClearSharc();\n", "sharc_buffers_[index].Get() != kept) {\n"},
         {"the resolve waits for the update", "            list->ResourceBarrier(1, &uav_barrier);\n            list->SetPipelineState(sharc_resolve_pipeline_.Get());\n",
@@ -1464,7 +1565,7 @@ int main(int argc, char** argv) {
     };
     const std::vector<Looked> looks = {
         {nullptr, {}, {}, -1},
-        {"start pixels past the picture's edge", {{"(size / ceil(size / sharc_downscale))", "float(sharc_downscale)"}}, {}, 0},
+        {"start pixels past the picture's edge", {{"(float2(cell) + sharc_jitter) * block)", "(float2(cell) + sharc_jitter) * 4.f)"}}, {}, 0},
         // Not here: the picture upside down. Its even start pixels then cover the same picture, so the cache is the same.
         {"twice the picture", {{"* 2.f - 1.f) * float2(1.f, -1.f);", "* 4.f - 2.f) * float2(1.f, -1.f);"}}, {}, 1},
         {"the paths start at the world's origin", {{"  float3 origin = camera;\n", "  float3 origin = 0.f;\n"}}, {}, 1},

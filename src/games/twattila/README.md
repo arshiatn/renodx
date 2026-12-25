@@ -8,6 +8,9 @@
   rows. Your upscaler and DLSS Preset stay as they are. A saved level follows this mod's later versions; rows you changed yourself stay.
   (Not run in game.)
 - New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. (Not run in game.)
+- New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
+  RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
+  default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
@@ -154,7 +157,8 @@
 ## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)
 
 - Under the presets **Reset**, **No RT/PT** and **RT/PT**: the row's levels are the tables in `rays_preset.hpp` (`LEVEL_TABLES`), its rule for
-  saved levels is `graphics_page.hpp` `RunLevelRule`. A default of a row in a table changes through a new table, not through `ClearSavedRows`.
+  saved levels is `graphics_page.hpp` `RunLevelRule`. Radiance Cache Updates: `dlaa_helper/rt_sharc_host.hpp` `SharcTarget`, RTX Remix's grid
+  that follows the number of records (`test/tw_sharc_update` part 4). A default of a row in a table changes through a new table, not through `ClearSavedRows`.
   Test: `test/tw_quality_levels`.
 
 ## Dev, trees in the wind (2026-12-22; 64-bit; built only, not installed, not run in game)

@@ -52,7 +52,7 @@ bool SceneRules(const std::string& scene) {
   const std::string_view row = std::string_view(scene).substr(key, next - key);
   return row.find(".default_value = 0.f,") != std::string_view::npos && row.find(".labels = {\"2\", \"3\"},") != std::string_view::npos
          && row.find("sliders->sharc != 0.f") != std::string_view::npos && Count(scene, SLIDER) == 1 && Count(scene, INTO_SETTINGS) == 1
-         && Count(scene, READY) == 3;
+         && Count(scene, READY) == 4;
 }
 
 bool CoreRules(const std::string& core) {

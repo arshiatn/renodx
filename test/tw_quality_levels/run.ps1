@@ -24,7 +24,7 @@ foreach ($line in '.quality_levels = ATTILA64,',
 
 # N: the mutant's number; Gate: the index in tests.cpp's GATES that has to fail; Edit: the line as it ships unless mutant N runs.
 $mutants = @(
-  # 1's fault is in tests.cpp's table; this line is any one of its file.
+  # 1's and 26's faults are in tests.cpp's tables; this line is any one of its file.
   @{ N = 1; Gate = 0; File = 'rays_preset.hpp'; What = 'a key misspelt'; Anchor = 'enum QualityLevel : int {'; Edit = 'enum QualityLevel : int {' },
   @{ N = 2; Gate = 2; File = 'graphics_page.hpp'; What = 'Effects at Output Resolution left off'; Anchor = 'if (undoes_low || level == LEVEL_HIGH) {'
      Edit = 'if ((undoes_low || level == LEVEL_HIGH) && tw_level_mutant != 2) {' },
@@ -75,7 +75,16 @@ $mutants = @(
   @{ N = 24; Gate = 1; File = 'graphics_page.hpp'; What = 'the row live with nothing ray-traced'; Anchor = 'return ray_traced() || level_state.Chosen() == LEVEL_LOW; };'
      Edit = 'return ray_traced() || level_state.Chosen() == LEVEL_LOW || tw_level_mutant == 24; };' },
   @{ N = 25; Gate = 0; File = 'rt_scene.hpp'; What = 'a saved 0 read as 1 bounce'; Anchor = "at the first surface, fastest.`",`n          .min = 0.f,"
-     Edit = "at the first surface, fastest.`",`n          .min = (tw_level_mutant == 25 ? 1.f : 0.f)," }
+     Edit = "at the first surface, fastest.`",`n          .min = (tw_level_mutant == 25 ? 1.f : 0.f)," },
+  @{ N = 26; Gate = 4; File = 'rays_preset.hpp'; What = 'an RT/PT saved before the levels not known'; Anchor = 'struct LevelTable {'; Edit = 'struct LevelTable {' },
+  @{ N = 27; Gate = 1; File = 'graphics_page.hpp'; What = 'the light cache''s row taken to act without the cache'; Anchor = 'rt_scene::SHARC_READY && b.rt->sharc != 0.f'
+     Edit = 'rt_scene::SHARC_READY && (b.rt->sharc != 0.f || tw_level_mutant == 27)' },
+  @{ N = 28; Gate = 1; File = 'graphics_page.hpp'; What = 'or under ReSTIR PT without traced reflections'; Anchor = '(!restir_pt || (rays_reflect && level != LEVEL_LOW));'
+     Edit = '(!restir_pt || (rays_reflect && level != LEVEL_LOW) || tw_level_mutant == 28);' },
+  @{ N = 29; Gate = 3; File = 'graphics_page.hpp'; What = 'a row that does nothing asked without a level'; Anchor = 'FitsRow(b, row, level) || !RowActs(b, row.key, level);'
+     Edit = 'FitsRow(b, row, level) || (tw_level_mutant != 29 && !RowActs(b, row.key, level));' },
+  @{ N = 30; Gate = 0; File = 'rt_scene.hpp'; What = 'the two numbers of records turned round'; Anchor = 'std::array{32768u, 65536u, 0u}'
+     Edit = 'std::array{(tw_level_mutant == 30 ? 65536u : 32768u), (tw_level_mutant == 30 ? 32768u : 65536u), 0u}' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

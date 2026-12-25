@@ -1018,7 +1018,7 @@ static bool NvidiaDefaults(Scene* scene) {
   const bool reset = as_wanted("Reset", own);
   press("RT/PT");
   const bool preset = as_wanted("RT/PT", own)
-                      && as_wanted("RT/PT", {{"RayTracedLightCount", 2.f}, {"RayTracedReflectionReuse", 0.f}, {"RayTracedTorchDi", 0.f}});
+                      && as_wanted("RT/PT", {{"RayTracedSharcUpdates", 1.f}, {"RayTracedLightCount", 2.f}, {"RayTracedReflectionReuse", 0.f}, {"RayTracedTorchDi", 0.f}});
   // What the helper gets of the button, once the paths bring the sky: the torches on what a path meets with it.
   scene->settings = core::SettingsOf(rows.rays, rows.aa, 1.f);
   std::optional<Words> bounce;

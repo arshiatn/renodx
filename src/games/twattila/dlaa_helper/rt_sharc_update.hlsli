@@ -18,17 +18,22 @@
 #include SHARC_ROOM  // tests only (test/tw_sharc_update): a room of known own light, colour and sky, by formula
 #endif
 
-static const uint SHARC_BOUNCES = 4u;        // hits after the start, the last one stored too [NV: RXi:954, :967]
+// Hits after the start, the last one stored too [NV: RXi:954, :967]: 4 with a path a 4 x 4 block, 2 at a number of records a frame, as her
+// levels' light bounces are [NV: path_state.slangh:251-263, rtx_options.cpp:433, :491, :513].
+static const uint SHARC_BOUNCES = (sharc_grid >> 26u) & 7u;
+
+// This frame's records, for the host's SharcTarget (rt_sharc_host.hpp): counted where sharc_grid's last bit asks.
+RWStructuredBuffer<uint> sharc_records : register(u186);
 
 // The render pixel whose path updates the cache from block `cell` this frame: Remix's lattice, one jitter a frame for every
 // block, the host's [NV: RXg:33-38]; SHARC_RANDOM_PIXEL: a random one of each block.
 uint2 SharcUpdatePixel(uint2 cell) {
+  const float2 block = float2(width, height) / float2(sharc_grid & 0x1FFFu, (sharc_grid >> 13u) & 0x1FFFu);
   if ((sharc_flags & SHARC_RANDOM_PIXEL) != 0u) {
     const float2 random = float2(Random(uint4(cell, frame, DIM_SHARC_PICK)), Random(uint4(cell, frame, DIM_SHARC_PICK + 1u)));
-    return cell * sharc_downscale + min(uint2(random * sharc_downscale), sharc_downscale - 1u);
+    return uint2((float2(cell) + random) * block);
   }
-  const float2 size = float2(width, height);
-  return uint2((float2(cell) + sharc_jitter) * (size / ceil(size / sharc_downscale)));
+  return uint2((float2(cell) + sharc_jitter) * block);
 }
 
 // Light handed back to the surface met before (none: as it is): at most sharc_too_bright means of its voxel (0, or a voxel
@@ -166,6 +171,11 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     if (writes) {
       const float3 handed = SharcLimited(state, own);
       const SharcHitData hit = MakeSharcHit(position, normal, whole ? 0.f : handed, SharcDemodulation(colour));
+      if ((sharc_grid >> 31u) != 0u) {
+        // Every surface before it is added, one atomic a wave [NV: RXu:143-159, :307-311].
+        const uint adding = WaveActiveCountBits(true);
+        if (WaveIsFirstLane()) InterlockedAdd(sharc_records[0], adding);
+      }
       if (!SharcUpdateHit(sharc, state, hit, whole ? handed : 0.f, Random(uint4(seed, DIM_SHARC_HIT + vertex * 2u)))) break;
       SharcSetThroughput(state, colour);
     }

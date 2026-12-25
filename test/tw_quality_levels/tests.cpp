@@ -87,6 +87,7 @@ constexpr const char* REFLECTIONS = "RayTracedReflections";
 constexpr const char* BALANCED = "RayTracedReuseBalanced";
 constexpr const char* BOUNCES = "PathTracingBounces";
 constexpr const char* SHADOWS = "RayTracedSunShadows";
+constexpr const char* UPDATES = "RayTracedSharcUpdates";
 constexpr const char* JOINED = "RayTracedSharcDepth";  // the row that joins in the made-up newer table; no shipped table has it
 
 // The page of one start of the game on `vendor`'s card, the saved slot read as settings::Use does.
@@ -205,6 +206,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {BALANCED, {2.f, 1.f, 2.f, 2.f}},
     {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
+    {UPDATES, {0.f, 0.f, 1.f, 2.f}},
 });
 #else
 constexpr std::array WANTED = std::to_array<Wanted>({
@@ -215,6 +217,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {BALANCED, {1.f, 1.f, 2.f, 2.f}},
     {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
+    {UPDATES, {0.f, 0.f, 1.f, 2.f}},
 });
 #endif
 
@@ -249,14 +252,16 @@ static bool WhatIsWritten() {
     game.reset();
     game = std::make_unique<Game>(NVIDIA);
     EXPECT(game->Values() == after && game->Shown() == shown);
-    EXPECT(core::SettingsOf(game->rays, game->aa, 1.f).path_bounces == static_cast<uint32_t>(after.at(BOUNCES)));
+    const core::Settings asked = core::SettingsOf(game->rays, game->aa, 1.f);
+    EXPECT(asked.path_bounces == static_cast<uint32_t>(after.at(BOUNCES)));
+    EXPECT(asked.sharc_records == (std::array{32768u, 32768u, 65536u, 0u}[level - 1]));
   }
   return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------- G2
 static bool WhatIsOffered() {
-  enum class Traced : uint8_t { BUTTON, RESTIR_PT, SUN_ALONE };
+  enum class Traced : uint8_t { BUTTON, NO_CACHE, RESTIR_PT, SUN_ALONE };
   struct State {
     uint32_t vendor;
     float method;
@@ -265,9 +270,11 @@ static bool WhatIsOffered() {
     Levels offered;
   };
   const std::array states = std::to_array<State>({
-      {NVIDIA, DLSS, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}},
-      {NVIDIA, DLSS, PERFORMANCE, Traced::BUTTON, {LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}},
-      {NVIDIA, DLSS, NATIVE, Traced::RESTIR_PT, {LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}},
+      {NVIDIA, DLSS, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
+      {NVIDIA, DLSS, PERFORMANCE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
+      {NVIDIA, DLSS, NATIVE, Traced::NO_CACHE, {LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}},
+      {AMD, FSR, NATIVE, Traced::NO_CACHE, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
+      {NVIDIA, DLSS, NATIVE, Traced::RESTIR_PT, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {AMD, FSR, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {INTEL, XESS, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {NVIDIA, FSR, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
@@ -287,6 +294,7 @@ static bool WhatIsOffered() {
     }
     const page::Bindings& b = *page::level_state.page;
     if (state.traced == Traced::RESTIR_PT) page::ChooseGi(b, page::GI_UNIFIED);
+    if (state.traced == Traced::NO_CACHE) game.Set("RayTracedSharc", 0.f);
     EXPECT(page::OfferedLevels(b) == state.offered);
     // The answer is about the levels, not about today's rows: the same from Low.
     if (state.offered.front() == LEVEL_LOW) {
@@ -301,10 +309,17 @@ static bool WhatIsOffered() {
   EXPECT(!game.Row()->is_enabled() && game.Row()->is_visible() && game.Row()->tooltip.starts_with("Turn ray tracing on first"));
   game.Press("RT/PT");
   EXPECT(game.Row()->is_enabled() && game.Row()->is_visible() && game.Row()->tooltip.starts_with("How much"));
+  game.Set("RayTracedSharc", 0.f);
   page::WriteLevel(*page::level_state.page, LEVEL_MEDIUM);
   EXPECT(game.Shown() == "Medium" && drawn_last == 3);
   game.Move(LEVEL_HIGH);
   EXPECT(game.Shown() == "High" && drawn_last == 2);
+  // ReSTIR PT's paths read no light cache: with the reflections from the screen its row does nothing.
+  game.Press("RT/PT");
+  game.Set("RayTracedSharc", 1.f);
+  page::ChooseGi(*page::level_state.page, page::GI_UNIFIED);
+  page::ChooseReflections(page::REFLECTION_HIERARCHICAL);
+  EXPECT(page::OfferedLevels(*page::level_state.page) == (Levels{LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}));
   return true;
 }
 
@@ -419,7 +434,8 @@ static bool WhatIsShown() {
     other.Move(LEVEL_ULTRA);
     EXPECT(other.Value(REFLECTIONS) == 0.f && other.Value("ssr_hierarchical") == 2.f && other.Shown() == "Ultra");
   }
-  // Ray-traced sun shadows alone: no level is saved, High shows; Low leaves the game's reflections, High turns none on.
+  // Ray-traced sun shadows alone: no level is saved, High shows (the light cache's row stands at its own default, not High's, and does
+  // nothing); Low leaves the game's reflections, High turns none on.
   NewFile(NVIDIA);
   const Game alone(NVIDIA);
   alone.Press("RT/PT");
@@ -456,6 +472,23 @@ static bool SavedLevels() {
       renodx::utils::settings::preset_index = 1;
     }
   } restore{shipped};
+  // The shipped tables: a slot saved by a build without the levels, RT/PT pressed, is High and gets the row that is new; a file that names
+  // that row keeps it.
+  for (const bool named : {false, true}) {
+    NewFile(NVIDIA);
+    {
+      const Game game(NVIDIA);
+      game.Press("RT/PT");
+      game.Set(UPDATES, 2.f);
+      Save();
+    }
+    for (const char* key : {page::LEVEL_KEY, page::LEVEL_TABLE_KEY}) Forget(key);
+    if (!named) Forget(UPDATES);
+    const Game game(NVIDIA);
+    page::RunLevelRule();
+    EXPECT(game.Value(page::LEVEL_KEY) == (named ? LEVEL_NONE : LEVEL_HIGH) && game.Value(UPDATES) == (named ? 2.f : 1.f));
+    EXPECT(game.Value(page::LEVEL_TABLE_KEY) == static_cast<float>(shipped.front().number) && game.Shown() == (named ? "Custom" : "High"));
+  }
   // A start of the old build that ends with a saved slot; `joined`: that build knew no such row.
   const auto old_start = [&](const auto& steps) {
     page::LEVEL_TABLES = old_build;
@@ -729,6 +762,8 @@ int main() {
       std::ranges::find(rows, std::string_view(BALANCED), &page::LevelRow::key)->key = "RayTracedReuseBalance";
       page::LEVEL_TABLES.front().rows = rows;
     }
+    // 26: the rows from before the levels forgotten.
+    if (mutant.number == 26) page::LEVEL_TABLES.pop_back();
     tw_level_mutant = mutant.number;
     const bool caught = !GATES[mutant.gate].passes();
     tw_level_mutant = 0;

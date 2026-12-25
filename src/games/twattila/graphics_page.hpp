@@ -359,19 +359,21 @@ struct LevelState {
 };
 static LevelState level_state;
 
-// Whether the settings stand as `level` of `table` writes them. A row the game or the card lacks is not asked. Ray Reconstruction:
-// both of its steps are on, and at Low it is ReSTIR PT's to have (WriteLevel). Reflections at Low alone: above it their method is
-// the player's.
+// Whether a row stands as `level` writes it. One the game or the card lacks is not asked. Ray Reconstruction: both of its steps are
+// on, and at Low it is ReSTIR PT's to have (WriteLevel). Reflections at Low alone: above it their method is the player's.
+inline bool FitsRow(const Bindings& b, const LevelRow& row, int level) {
+  const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
+  if (setting == nullptr) return true;
+  const float wanted = row.values[level - 1];
+  if (row.key == RECONSTRUCTION_ROW) {
+    return !dlaa_bridge::OnNvidia() || (wanted == 0.f && GiMethodOf(b) == GI_UNIFIED) || (wanted != 0.f) == (setting->GetValue() != 0.f);
+  }
+  return (row.key == REFLECTIONS_ROW && level != LEVEL_LOW) || setting->GetValue() == wanted;
+}
+
+// Whether the settings stand as `level` of `table` writes them.
 inline bool FitsLevel(const Bindings& b, const LevelTable& table, int level) {
-  return std::ranges::all_of(table.rows, [&](const LevelRow& row) {
-    const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
-    if (setting == nullptr) return true;
-    const float wanted = row.values[level - 1];
-    if (row.key == RECONSTRUCTION_ROW) {
-      return !dlaa_bridge::OnNvidia() || (wanted == 0.f && GiMethodOf(b) == GI_UNIFIED) || (wanted != 0.f) == (setting->GetValue() != 0.f);
-    }
-    return (row.key == REFLECTIONS_ROW && level != LEVEL_LOW) || setting->GetValue() == wanted;
-  });
+  return std::ranges::all_of(table.rows, [&](const LevelRow& row) { return FitsRow(b, row, level); });
 }
 
 // The newest table's rows for `level`, the level and the table's number.
@@ -404,31 +406,36 @@ inline void WriteLevel(const Bindings& b, int level) {
   renodx::utils::settings::UpdateSettings(values);
 }
 
-// Whether two levels differ in a row that does something, asked of what each of them would make of the page: at Low, without Ray
-// Reconstruction, today's page would offer a Medium that is High again once chosen.
-inline bool LevelsDiffer(const Bindings& b, int left, int right) {
+// Whether a row does something, asked of what `level` would make of the page: at Low, without Ray Reconstruction, today's page would
+// offer a Medium that is High again once chosen.
+inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   const int gi = GiMethodOf(b);
   const bool rays_reflect = ReflectionMethodOf(b) == REFLECTION_RAYS || level_state.Chosen() == LEVEL_LOW;
   const bool can_reconstruct = dlaa_bridge::OnNvidia() && b.aa->method == 5.f && !dlaa_bridge::DlssRefused() && !dlaa_bridge::bridge.rr_refused;
-  const auto& rows = LEVEL_TABLES.front().rows;
-  const auto acts = [&](std::string_view key, int level) {
-    const float reconstruction = std::ranges::find(rows, RECONSTRUCTION_ROW, &LevelRow::key)->values[level - 1];
-    const bool reconstructs = can_reconstruct && (reconstruction != 0.f || gi == GI_UNIFIED);
-    const bool restir_pt = gi == GI_UNIFIED
-                           && rt_scene::UnifiedOn(*b.rt, AoMethodOf(b) == AO_PATHS && !screen_space_shadows::AmbientNotAsExpected(), reconstructs);
-    if (key == RECONSTRUCTION_ROW) {
-      return can_reconstruct
-             && (ShadowMethodOf(b) == SHADOW_RAYS || AoMethodOf(b) >= AO_RAYS || gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
-    }
-    if (key == "RayTracedLightBounceResolution") return gi >= GI_RAYS && !reconstructs && !restir_pt;
-    if (key == "AntiAliasingEffectsAtOutput") return feature_settings::Upscaling(*b.aa) && feature_settings::RenderScale(*b.aa) < 1.f;
-    if (key == REFLECTIONS_ROW) return rays_reflect;
-    if (key == "RayTracedReuseBalanced") return gi >= GI_PATHS && !reconstructs && !restir_pt;
-    if (key == "PathTracingBounces") return gi >= GI_PATHS && !restir_pt;
-    return key == "PathTracedUnifiedQuality" && restir_pt;
-  };
-  return std::ranges::any_of(rows, [&](const LevelRow& row) {
-    return row.values[left - 1] != row.values[right - 1] && (acts(row.key, left) || acts(row.key, right));
+  const float reconstruction = std::ranges::find(LEVEL_TABLES.front().rows, RECONSTRUCTION_ROW, &LevelRow::key)->values[level - 1];
+  const bool reconstructs = can_reconstruct && (reconstruction != 0.f || gi == GI_UNIFIED);
+  const bool restir_pt = gi == GI_UNIFIED
+                         && rt_scene::UnifiedOn(*b.rt, AoMethodOf(b) == AO_PATHS && !screen_space_shadows::AmbientNotAsExpected(), reconstructs);
+  if (key == RECONSTRUCTION_ROW) {
+    return can_reconstruct
+           && (ShadowMethodOf(b) == SHADOW_RAYS || AoMethodOf(b) >= AO_RAYS || gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
+  }
+  if (key == "RayTracedLightBounceResolution") return gi >= GI_RAYS && !reconstructs && !restir_pt;
+  if (key == "AntiAliasingEffectsAtOutput") return feature_settings::Upscaling(*b.aa) && feature_settings::RenderScale(*b.aa) < 1.f;
+  if (key == REFLECTIONS_ROW) return rays_reflect;
+  if (key == "RayTracedReuseBalanced") return gi >= GI_PATHS && !reconstructs && !restir_pt;
+  if (key == "PathTracingBounces") return gi >= GI_PATHS && !restir_pt;
+  if (key == "RayTracedSharcUpdates") {
+    // ReSTIR PT's paths read no cache, only the reflections do.
+    return gi >= GI_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f && (!restir_pt || (rays_reflect && level != LEVEL_LOW));
+  }
+  return key == "PathTracedUnifiedQuality" && restir_pt;
+}
+
+// Whether two levels differ in a row that does something at one of them.
+inline bool LevelsDiffer(const Bindings& b, int left, int right) {
+  return std::ranges::any_of(LEVEL_TABLES.front().rows, [&](const LevelRow& row) {
+    return row.values[left - 1] != row.values[right - 1] && (RowActs(b, row.key, left) || RowActs(b, row.key, right));
   });
 }
 
@@ -441,10 +448,13 @@ inline std::vector<int> OfferedLevels(const Bindings& b) {
   return levels;
 }
 
-// The level the page stands at: the saved one while its rows fit it; without one the offered level that fits. LEVEL_NONE: Custom.
+// The level the page stands at: the saved one while its rows fit it; without one the offered level whose rows fit, those that do
+// something: ray-traced sun shadows alone are High's whatever the light cache's row says. LEVEL_NONE: Custom.
 inline int CurrentLevel(const Bindings& b, const std::vector<int>& offered) {
-  const auto fits = [&b](int level) { return FitsLevel(b, LEVEL_TABLES.front(), level); };
-  if (const int saved = level_state.Chosen(); saved != LEVEL_NONE) return fits(saved) ? saved : LEVEL_NONE;
+  if (const int saved = level_state.Chosen(); saved != LEVEL_NONE) return FitsLevel(b, LEVEL_TABLES.front(), saved) ? saved : LEVEL_NONE;
+  const auto fits = [&b](int level) {
+    return std::ranges::all_of(LEVEL_TABLES.front().rows, [&](const LevelRow& row) { return FitsRow(b, row, level) || !RowActs(b, row.key, level); });
+  };
   // High first: a page with nothing of the levels on it but defaults is High's.
   if (fits(LEVEL_HIGH)) return LEVEL_HIGH;
   const auto found = std::ranges::find_if(offered, fits);
@@ -1256,11 +1266,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                ? "How much ray tracing costs and shows. High: the RT/PT button.\n"
                                  "Low: for slower cards such as an RTX 3060: reflections from the screen, coarser bounced light, no Ray Reconstruction.\n"
                                  "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
+                                 "Medium: close to High, bounced light follows changes a little later.\n"
                                  "Ultra: one more light bounce, slower.\n"
                                  "Your upscaler and DLSS Preset stay as they are."
                                : "How much ray tracing costs and shows. High: the RT/PT button.\n"
                                  "Low: for slower cards such as an RTX 3060: reflections from the screen.\n"
                                  "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
+                                 "Medium: close to High, bounced light follows changes a little later.\n"
                                  "Ultra: one more light bounce, slower.\n"
                                  "Your upscaler and DLSS Preset stay as they are.";
         return true;
@@ -1863,8 +1875,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedReuseLean", "RayTracedReuseNear",
-                            "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates", "RayTracedReuseLean",
+                            "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
       page.Keep(key);
     }
   } else {
@@ -2008,6 +2020,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .more_tooltip = (b.unified ? "\nWith ReSTIR PT: reflections only." : ""), .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
+    page.Take({.match = "RayTracedSharcUpdates", .section = section, .shown = more_paths, .label = "Radiance Cache Updates", .dxr12 = true});
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_reuse});

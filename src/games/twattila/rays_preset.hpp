@@ -75,6 +75,7 @@ inline const Values RAYS_PRESET = {
     {"RayTracedReuseBalanced", 2.f},
 #if defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedSharc", 1.f},  // NVIDIA's default, as the row's (rt_scene.hpp SHARC_DEFAULT)
+    {"RayTracedSharcUpdates", 1.f},  // RTX Remix's High (ATN 12-17); the row's own default is its Ultra
     {"RayTracedPathTorchLight", 1.f},  // NVIDIA's too (rt_scene.hpp PATH_TORCH_LIGHT_DEFAULT)
 #endif
     {"RayTracedLightBounce", 2.f},
@@ -133,11 +134,14 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     {"RayTracedReuseBalanced", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 1.f : 2.f, 1.f, 2.f, 2.f}},  // [NV: dxvk-remix rtx_options.cpp:440, :502, :521]
     {"PathTracingBounces", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXPT SampleUI.cpp:54-81], one less than hers: the surfaces past the first
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXDI FullSample UserInterface.cpp:366-426]
+    {"RayTracedSharcUpdates", {0.f, 0.f, 1.f, 2.f}},  // [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.cpp:104-131], hers has no Low
 });
 
 // Every released table stays, the newest first: a saved level is held against the one it was written with (graphics_page.hpp
 // RunLevelRule). A number stands for a release, not for a commit. The default of a row in here changes through a new table, never
-// through ClearSavedRows: that runs first and turns a saved level into Custom.
-inline constexpr std::array LEVEL_TABLES = {LevelTable{.number = 1, .rows = LEVEL_ROWS_1}};
+// through ClearSavedRows: that runs first and turns a saved level into Custom. The last, 0: the rows that stood before the levels, as the
+// RT/PT button wrote them then, so that its saved picture is taken for High and gets the row that is new.
+inline constexpr std::array LEVEL_TABLES = {LevelTable{.number = 1, .rows = LEVEL_ROWS_1},
+                                            LevelTable{.number = 0, .rows = std::span(LEVEL_ROWS_1).first(LEVEL_ROWS_1.size() - 1)}};
 
 }  // namespace twattila::graphics_page
