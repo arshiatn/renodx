@@ -3185,7 +3185,7 @@ class RtScene12 {
     // The GPU times right after the label: the bridge's line holds 255 characters, a battle's counts run past them.
     const size_t label = status_.find("): ");
     if (label == std::string::npos) return status_ + cpu_timings_;
-    const bool room_refused = cluster_needed_retry_.failures != 0 || cluster_ahead_retry_.failures != 0;
+    const bool room_refused = clusters_crowded_ && (cluster_needed_retry_.failures != 0 || cluster_ahead_retry_.failures != 0);
     return std::format("{}{}{}{}{}{}{}", status_.substr(0, label + 3), room_note_,
                        (room_refused ? std::format("No memory: {} clusters at most for now | ", cluster_room_) : std::string()), gpu_timings_,
                        gpu_timings_.empty() ? "" : " | ", status_.substr(label + 3), cpu_timings_);
@@ -14008,7 +14008,7 @@ class RtScene12 {
     uint32_t heaps = 0;  // reserved: the heaps the worker makes for its new tiles
     PoolHeapsMade new_heaps;  // the pickup's, a refused room's too
     bool refused = false;     // no memory for all of it: the worker's room is given back for its size and its heaps alone
-    bool exact = false;       // the worker's second try after a refusal: for what was wanted, nothing to spare
+    bool exact = false;       // the worker's second try after a refusal (SecondRoom), not a room ahead of need
   };
   // The CPU writes the CLASes' arguments through a pointer at it.
   static_assert(CLUSTER_ARGS_OFFSET % alignof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS) == 0);
@@ -16841,14 +16841,15 @@ class RtScene12 {
     // first profile; half again what it wanted grew it 12 times as the grass came into view, the second; twice the room
     // again 524 K for 186 K, the third), made on a worker and put in at the first request after.
     // No memory for a room of `asked` clusters: the room stays, and what asked waits (AllocationRetry), growths ahead of need and what nothing
-    // stands in for each on its own. Ahead of need the worker asks once more at once, for exactly what is wanted, if that is less: a smaller
-    // size after a refused one, never under what is asked [NV: RTX Remix a437ee8 dxvk_memory.cpp:666-667]. False: the device was removed.
+    // stands in for each on its own. Ahead of need the worker asks once more at once, for what is wanted and what lets plants sway again
+    // (SecondRoom), if that is less: a smaller size after a refused one, never under what is wanted [NV: RTX Remix a437ee8
+    // dxvk_memory.cpp:666-667]. False: the device was removed.
     const auto room_refused = [&](AllocationRetry* retry, uint32_t asked) {
       if (RefusedByRemoval("Mega Geometry's room was being made")) return false;
       retry->Refused(frame, cluster_room_, asked);
       const bool ahead = retry == std::addressof(cluster_ahead_retry_);
       if (ahead) {
-        const uint32_t exact = ExactRoom(clusters_wanted_, cluster_limit_);
+        const uint32_t exact = SecondRoom(clusters_wanted_, cluster_limit_);
         cluster_exact_next_ = exact > cluster_room_ && exact < asked;
       }
       slow_report_ += std::format("{}[TW ray tracing] No memory for a room of {} clusters{}: {} stay, asked again in {} frames.", (slow_report_.empty() ? "" : "\n"),
@@ -16857,8 +16858,8 @@ class RtScene12 {
     };
     // The most a growth may ask for now: while it waits nothing more, but smaller rooms for what nothing stands in for.
     const auto room_limit = [&](const AllocationRetry& retry) {
-      if (!retry.Waits(frame)) return cluster_limit_;
-      return (std::addressof(retry) == std::addressof(cluster_needed_retry_)) ? std::max(cluster_room_, retry.most) : cluster_room_;
+      const bool ahead = std::addressof(retry) == std::addressof(cluster_ahead_retry_);
+      return (ahead && retry.Waits(frame)) ? cluster_room_ : retry.Limit(frame, cluster_room_, cluster_limit_);
     };
     if (Lockstep() && cluster_growing_.valid()) {
       cluster_growing_.wait();
@@ -16867,10 +16868,7 @@ class RtScene12 {
     // GPU is past this request.
     // `spare`: with room to spare, what a growth ahead of need asks for.
     const auto room_grown = [&](std::string_view how, bool spare) {
-      // A room given during the wait is only a part of what was asked.
-      if (!cluster_needed_retry_.Waits(frame)) {
-        cluster_needed_retry_.failures = 0;
-      }
+      cluster_needed_retry_.Given(frame);
       if (spare) {
         cluster_ahead_retry_.failures = 0;
       }
@@ -16950,12 +16948,12 @@ class RtScene12 {
         refused();
       }
     };
-    // In the opening the request grows the room itself (below); only the second try for exactly what is wanted is the worker's there too.
+    // In the opening the request grows the room itself (below); only the second try (SecondRoom) is the worker's there too.
     if (clusters_ && clusters_crowded_ && (!room_opening || cluster_exact_next_) && !cluster_growing_.valid()) {
       auto made = std::make_unique<ClusterRoom>();
       made->exact = std::exchange(cluster_exact_next_, false);
       const uint32_t needed_limit = room_limit(cluster_needed_retry_);
-      if (const uint32_t room = (made->exact ? ExactRoom(clusters_wanted_, needed_limit)
+      if (const uint32_t room = (made->exact ? SecondRoom(clusters_wanted_, needed_limit)
                                              : GrownRoom(cluster_room_, clusters_wanted_, std::min(needed_limit, room_limit(cluster_ahead_retry_))));
           room > cluster_room_) {
         if (SizeClusterRoom(room, made.get())) {
@@ -25383,7 +25381,7 @@ class RtScene12 {
   // A refused growth of the room: for what nothing stands in for, and ahead of need or for plants with a still copy.
   AllocationRetry cluster_needed_retry_;
   AllocationRetry cluster_ahead_retry_;
-  bool cluster_exact_next_ = false;  // the worker's next room: exactly what is wanted, whatever cluster_ahead_retry_ waits for
+  bool cluster_exact_next_ = false;  // the worker's next room: the second try's (SecondRoom), whatever cluster_ahead_retry_ waits for
   uint32_t cluster_room_ = MAX_CLUSTERS;   // room for them now (ClusterRoom: grown while a frame fills 3/4 of it)
   bool clusters_crowded_ = false;          // the last request asked for more than 3/4 of it
   // The driver refused the cluster BLASes' batched build: one call each (RENODX_TW_TEST_CLUSTER_BLASES_APART: from the
