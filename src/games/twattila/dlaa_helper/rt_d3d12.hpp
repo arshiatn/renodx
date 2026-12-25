@@ -559,6 +559,7 @@
 #include "rt_burn.h"          // dxc -Fh (build.ps1, recorder builds)
 #include "rt_compact_drop.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_drop.h"          // dxc -Fh (build.ps1, recorder builds)
+#include "rt_face_fill.h"     // dxc -Fh (build.ps1, recorder builds)
 #include "rt_material_draws_check.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_moments.h"       // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
@@ -2532,6 +2533,8 @@ class RtScene12 {
       }
       if (!drop_.on) drop_.refused = "not a list of mask:<hex>, box:<6 numbers>, outside:<c>, far:<metres> joined by +, or no room for it";
     }
+    // A recording from before the draws gave their triangles' normals takes them from the scene (rt_face_fill.hlsl).
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_FACE_FROM_SCENE", nullptr, 0) != 0) MakePso(std::data(RT_FACE_FILL), std::size(RT_FACE_FILL), &face_fill_pipeline_);
     PlayStamp("pipelines");
 #endif
     std::string gpu_baker = "no micromaps";
@@ -2786,6 +2789,22 @@ class RtScene12 {
     if (version >= 43 && shared.rt_geo_normal != 0 && open(shared.rt_geo_normal, &geo_normals_)) {
       device_->CreateShaderResourceView(geo_normals_.Get(), &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
     }
+#if defined(RENODX_RECORDER)
+    faces_from_scene_ = false;
+    if (!geo_normals_ && positions_ && face_fill_pipeline_) {
+      D3D12_RESOURCE_DESC desc = positions_->GetDesc();
+      desc.MipLevels = 1;
+      desc.Format = DXGI_FORMAT_R32_UINT;
+      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      faces_from_scene_ = SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                                     IID_PPV_ARGS(geo_normals_.GetAddressOf())));
+      if (faces_from_scene_) {
+        device_->CreateShaderResourceView(geo_normals_.Get(), &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
+        Written(geo_normals_.Get(), DXGI_FORMAT_R32_UINT, UNUSED_U113);
+      }
+    }
+#endif
     // Late light's (v72): the surfaces in, the sun on them out; all four or none.
     if (version >= 72 && shared.rt_late_tint != 0) {
       if (open(shared.rt_late_depth, &late_depth_) && open(shared.rt_late_surface, &late_surface_) && open(shared.rt_late_visibility, &late_visibility_)
@@ -20674,6 +20693,17 @@ class RtScene12 {
     // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, the addon's only under Ray Reconstruction): the
     // lights' dispatch (rt_lights, or the mode's primary) with LIGHTS_GRADIENT_NOISE.
     const bool gradient_noise = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE) != 0;
+#if defined(RENODX_RECORDER)
+    if (faces_from_scene_) {  // before the first pass that reads them
+      Mark(list, L"test: the drawn triangles' normals");
+      const D3D12_RESOURCE_BARRIER to_written = Transition(geo_normals_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      const D3D12_RESOURCE_BARRIER to_read = Transition(geo_normals_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &to_written);
+      list->SetPipelineState(face_fill_pipeline_.Get());
+      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+      list->ResourceBarrier(1, &to_read);
+    }
+#endif
     if (unified_primary) {
       // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks.
       // The profile's sun slot times it all, the ambient slot 0 (no AO in the mode).
@@ -25293,6 +25323,10 @@ class RtScene12 {
   std::atomic<uint64_t> programs_ = 0;  // ProgramsReady: asked << 32 | finished
   std::atomic<bool> device_ready_ = false;
   ComPtr<ID3D12PipelineState> trace_pipeline_;
+#if defined(RENODX_RECORDER)
+  ComPtr<ID3D12PipelineState> face_fill_pipeline_;  // RENODX_TW_TEST_FACE_FROM_SCENE's (rt_face_fill.hlsl)
+  bool faces_from_scene_ = false;                   // geo_normals_ is the helper's own, filled by it
+#endif
   ComPtr<ID3D12PipelineState> trace_ao_hit_pipeline_;  // NRD Hit Distance AO's (rt_trace_ao_hit)
 #if defined(RENODX_RRG)
   // AMD FSR Ray Regeneration (R-2413; null: a card without it). A place's context and the camera of its last request.
