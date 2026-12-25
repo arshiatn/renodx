@@ -12,7 +12,7 @@
 # -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
 # -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -Light: the ground light added as light (bounce_sum.cpp)
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
-# (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise.
+# (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fences: GPU Sync's hand-overs (fences.cpp), likewise.
 # -Camera: the rays' and the replay's camera (camera.cpp), numbers alone, no GPU. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
 # back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6;
@@ -35,6 +35,7 @@ param(
   [switch]$Light,
   [switch]$Sprites,
   [switch]$Motion,
+  [switch]$Fences,
   [switch]$Camera,
   [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
@@ -110,6 +111,7 @@ if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
 if ($Light) { $tests = @(, @('bounce_sum.cpp', 'ruse_bounce_sum.exe')) }
 if ($Sprites) { $tests = @(, @('sprites.cpp', 'ruse_sprites.exe')) }
 if ($Motion) { $tests = @(, @('motion.cpp', 'ruse_motion.exe')) }
+if ($Fences) { $tests = @(, @('fences.cpp', 'ruse_fences.exe')) }
 if ($Camera) { $tests = @(, @('camera.cpp', 'ruse_camera.exe')) }
 $suffix = ''
 $faultInclude = @()
@@ -204,6 +206,14 @@ if ($Options) {
 if ($Camera) {
   & (Join-Path $testBuild "ruse_camera$suffix.exe")
   if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. camera test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  return
+}
+
+if ($Fences) {
+  Invoke-GpuJob 'tw_ruse_bridge GPU Sync hand-overs (seconds)' shared {
+    & (Join-Path $testBuild 'ruse_fences.exe')
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. GPU Sync test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 1.5 -NeedRamGb 1
   return
 }
 

@@ -273,13 +273,36 @@ inline void WaitProxy(ID3D11Device* proxy, ID3D11DeviceContext* context) {
   }
 }
 
-// W3 with the GPU Sync row: the destination's GPU waits for the source's writes (a KMT fence each way), else (no fences,
-// or a signal or wait refused) the CPU drains the source's queue. D3D9 to the proxy's D3D11 (HandToProxy) and back.
+// GPU Sync off for the rest of the start: gpu_fence refused its use (it throws), and no caller of a hand-over catches.
+inline void StopGpuSync(IDirect3DDevice9* host, ID3D11DeviceContext* context, const std::exception& error) {
+  reshade::log::message(reshade::log::level::warning,
+                        (std::string("[R.U.S.E.] Anti-aliasing: GPU sync stopped (") + error.what() + "): the CPU waits").c_str());
+  // gpu_fence's rule: no fence goes while a queue may still use it.
+  ComPtr<ID3D11Device> proxy;
+  context->GetDevice(proxy.GetAddressOf());
+  WaitProxy(proxy.Get(), context);
+  WaitHost(host);
+  state.host_fence.reset();
+  state.proxy_fence.reset();
+}
+
+// W3 with the GPU Sync row: the destination's GPU waits for the source's writes (a KMT fence each way) [NV: KickstartRT
+// SDK_Reference.md:390-431: its two devices' queues wait on fences, the CPU never], else (no fences, or a signal or wait refused)
+// the CPU drains the source's queue. D3D9 to the proxy's D3D11 (HandToProxy) and back.
 inline void HandToProxy(IDirect3DDevice9* host, ID3D11DeviceContext* context) {
   ComPtr<IDirect3DDevice9Ex> host_ex;
-  if (state.host_fence != nullptr && SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))) {
-    const uint64_t value = renodx::utils::gpu_fence::QueueSignal(host_ex.Get(), state.host_fence.get());
-    if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(context, state.host_fence.get(), value)) return;
+  ComPtr<IDirect3DQuery9> query;
+  // D3D9's work so far goes to the card first (GetData's flush, no wait): the signal enters the queue at once, past what the
+  // runtime still holds back (gpu_fence.hpp QueueSignal), and D3D11 would read an earlier frame's writes.
+  if (state.host_fence != nullptr && SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))
+      && SUCCEEDED(host->CreateQuery(D3DQUERYTYPE_EVENT, query.GetAddressOf())) && SUCCEEDED(query->Issue(D3DISSUE_END))
+      && SUCCEEDED(query->GetData(nullptr, 0, D3DGETDATA_FLUSH))) {
+    try {
+      const uint64_t value = renodx::utils::gpu_fence::QueueSignal(host_ex.Get(), state.host_fence.get());
+      if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(context, state.host_fence.get(), value)) return;
+    } catch (const std::exception& error) {
+      StopGpuSync(host, context, error);
+    }
   }
   WaitHost(host);
 }
@@ -287,8 +310,15 @@ inline void HandToProxy(IDirect3DDevice9* host, ID3D11DeviceContext* context) {
 inline void HandToHost(ID3D11Device* proxy, ID3D11DeviceContext* context, IDirect3DDevice9* host) {
   ComPtr<IDirect3DDevice9Ex> host_ex;
   if (state.proxy_fence != nullptr && SUCCEEDED(host->QueryInterface(IID_PPV_ARGS(host_ex.GetAddressOf())))) {
-    const uint64_t value = renodx::utils::gpu_fence::QueueSignal(context, state.proxy_fence.get());
-    if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(host_ex.Get(), state.proxy_fence.get(), value)) return;
+    try {
+      const uint64_t value = renodx::utils::gpu_fence::QueueSignal(context, state.proxy_fence.get());
+      // As the helper's requests (dlaa_bridge.hpp): the D3D9 queue waits for this signal, and the present waits for that queue on
+      // the CPU (Wait for Each Frame Copy). One D3D11 still held back would never come.
+      context->Flush();
+      if (value != renodx::utils::gpu_fence::NO_SIGNAL && renodx::utils::gpu_fence::QueueWait(host_ex.Get(), state.proxy_fence.get(), value)) return;
+    } catch (const std::exception& error) {
+      StopGpuSync(host, context, error);
+    }
   }
   WaitProxy(proxy, context);
 }
