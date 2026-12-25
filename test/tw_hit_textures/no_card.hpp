@@ -29,6 +29,7 @@ namespace no_card {
 struct Card {
   uint64_t bytes = 0;
   uint64_t others = 0;  // in use beside the heaps
+  uint64_t budget = 0;  // what Windows lets this process use, 0: the whole card
   std::atomic<uint64_t> heap_bytes = 0;
   std::atomic<uint32_t> heaps = 0;  // alive
   std::atomic<uint32_t> heaps_made = 0;
@@ -324,7 +325,7 @@ struct Adapter final : Counted<IDXGIAdapter3> {
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE QueryVideoMemoryInfo(UINT, DXGI_MEMORY_SEGMENT_GROUP, DXGI_QUERY_VIDEO_MEMORY_INFO* info) override {
-    *info = {.Budget = card->bytes, .CurrentUsage = card->others + card->heap_bytes};
+    *info = {.Budget = (card->budget != 0 ? card->budget : card->bytes), .CurrentUsage = card->others + card->heap_bytes};
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return {}; }

@@ -11,7 +11,7 @@ off, at least 20 of them; ties do not count as caught."""
 import collections, mmap, os, pathlib, re, shutil, struct, sys
 import numpy
 
-CLUSTER_RECORDS = 16384 + 3 * 1024  # rt_d3d12.hpp: the static records, then three slots' captures
+LISTED_RECORDS = 16384 + 3 * 1024  # rt_d3d12.hpp: the static records, then three slots' captures; the clusters' own pools lie past them
 FAR, MOST_TIES, FEWEST_CLUSTER_HITS, FEWEST_MEN, FEWEST_PLANTED = 1e-4, 100, 5000, 20000, 20
 RT_UNIT = 2048
 Hit = collections.namedtuple("Hit", "kind id t geometry primitive front")
@@ -141,7 +141,7 @@ def compare(a, b):
     off, at_one = set(), collections.defaultdict(set)
     for label, x in a.items():
         y = b[label]
-        cluster = x.kind == "hit" and x.id + x.geometry >= CLUSTER_RECORDS
+        cluster = x.kind == "hit" and x.id + x.geometry >= LISTED_RECORDS
         clusters += cluster
         men += cluster and label.startswith("man_")
         if cluster and label.startswith("one_"):

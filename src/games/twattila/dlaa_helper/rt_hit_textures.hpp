@@ -25,6 +25,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -59,6 +60,11 @@ enum class HitTextureFault : uint32_t {
   HEAPS_KEPT,
   NO_ALIASING_BARRIER,  // only where the lists are never run
   ANY_REQUESTS_LIST,
+  SHARED_TWICE,
+  OTHERS_LEFT_OUT,
+  SPARE_LEFT_OUT,
+  WINDOWS_LEFT_OUT,
+  CARD_ALWAYS_ASKED,
 };
 // Milliseconds of a scope, handed to `done`.
 template <typename Done>
@@ -369,6 +375,10 @@ class HitTextures {
   [[nodiscard]] bool Live() const { return block_ != nullptr && taken_ != 0; }
   // What the budget pays beside the textures and this class's own (the terrain's levels: W8).
   void SetOtherBytes(uint64_t bytes) { other_bytes_ = bytes; }
+  // `ask`: the bytes free on the card at that moment, whoever has the rest; nullopt where nobody says. Before the first Record.
+  void SetCardFree(std::function<std::optional<uint64_t>()> ask) { card_free_ = std::move(ask); }
+  // The size of the game's textures this process has open: Windows counts them in both.
+  void SetSharedBytes(uint64_t bytes) { shared_bytes_ = bytes; }
   // What the budget is held against: the textures' own bytes [RX rtx_texture_manager.cpp:1652-1661 usedByCategory: what is
   // assigned, not the chunks it lies in], a texture's old and new one while both live, and the buffers and pages.
   [[nodiscard]] uint64_t Used() const {
@@ -700,9 +710,9 @@ class HitTextures {
     worker_wakes_.notify_one();
   }
 
-  // Four fifths of the card are taken with `more` on it [RX dxvk_memory.cpp:902-913 shouldFreeEmptyChunks] [OURS: Remix counts
+  // Four fifths of the card are taken with `more` on it [RX dxvk_memory.cpp:902-913 shouldFreeEmptyChunks] [OURS OP-133: Remix counts
   // what its own allocator holds (:912), which in the game's process is the game's textures too; here the game's use is another
-  // process's and comes with its list, so both processes' whole use is counted].
+  // process's, so all that is taken on the card is counted: Budget].
   [[nodiscard]] bool ShortWith(uint64_t more) const { return card_used_ + more > card_limit_; }
 
   // Empty chunks go to the worker: all but one of each kind, and that one too where `more` would leave memory short
@@ -1281,8 +1291,11 @@ class HitTextures {
   }
 
   // Remix's default [RX rtx_texture_manager.cpp:1607-1685; rtx_options.h:1172-1186]: half of (what is free + our own), capped
-  // by the card's size, at least 32 MiB. Free: what is left of this process's budget, or of the card after this process and
-  // the game, the smaller [OURS: two processes; Windows gives each its own budget, whatever the other one uses].
+  // by the card's size, at least 32 MiB; asked in every list, as there before every run of the policy [RX :1461]. Free: what is
+  // left of this process's budget by Windows, as there, or on the card, the smaller [OURS OP-133: two processes; Windows gives
+  // each its own budget, whatever the other one uses]. The card's own number holds every texture once and the other programs'
+  // too; it is asked at most once a second, and until the next answer both processes' own numbers say what changed. Without
+  // one: both processes' use, the textures both have open once; other programs are not seen there.
   void Budget(uint64_t game_bytes) {
     constexpr uint64_t MIB = 1ull << 20;
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
@@ -1300,8 +1313,43 @@ class HitTextures {
     }
 #endif
     // The room in our own heaps is free memory too [RX rtx_texture_manager.cpp:1633-1639 remixFreeMemMib].
-    const uint64_t taken = info.CurrentUsage - std::min(info.CurrentUsage, heaps_bytes_ - stored_bytes_);
-    const uint64_t free = std::min(info.Budget - std::min(info.Budget, taken), card - std::min(card, taken + game_bytes));
+    uint64_t spare = heaps_bytes_ - stored_bytes_;
+    uint64_t in_both = shared_bytes_;
+    for (uint32_t kind = 0; kind < hit_textures::PAGE_KINDS; ++kind) {
+      in_both += (pages_[kind] ? page_bytes_[kind] : 0);
+    }
+    in_both = std::min(game_bytes, in_both);
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (fault_ == HitTextureFault::SPARE_LEFT_OUT) {
+      spare = 0;
+    }
+    if (fault_ == HitTextureFault::CARD_ALWAYS_ASKED) {
+      card_next_ = {};
+    }
+    if (fault_ == HitTextureFault::SHARED_TWICE) {
+      in_both = 0;
+    }
+#endif
+    const uint64_t both_use = info.CurrentUsage + game_bytes - in_both;
+    if (const auto now = std::chrono::steady_clock::now(); card_free_ && now >= card_next_) {
+      card_next_ = now + std::chrono::seconds(1);
+      const std::optional<uint64_t> on_card = card_free_();
+      beside_both_ = (on_card ? std::optional(static_cast<int64_t>(card - std::min(card, *on_card)) - static_cast<int64_t>(both_use)) : std::nullopt);
+    }
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (fault_ == HitTextureFault::OTHERS_LEFT_OUT) {
+      beside_both_.reset();
+    }
+#endif
+    card_used_ = (beside_both_ ? static_cast<uint64_t>(std::clamp<int64_t>(static_cast<int64_t>(both_use) + *beside_both_, 0, static_cast<int64_t>(card))) : both_use);
+    uint64_t left_by_windows = info.Budget - std::min(info.Budget, info.CurrentUsage - std::min(info.CurrentUsage, spare));
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    if (fault_ == HitTextureFault::WINDOWS_LEFT_OUT) {
+      left_by_windows = UINT64_MAX;
+    }
+#endif
+    const uint64_t left_on_card = card - std::min(card, card_used_ - std::min(card_used_, spare));
+    const uint64_t free = std::min(left_by_windows, left_on_card);
     constexpr std::array<std::array<uint64_t, 2>, 6> LIMITS = {{{6, 512}, {8, 1024}, {10, 2048}, {12, 3072}, {16, 4096}, {24, 6144}}};  // GiB, MiB
     const auto limit = std::ranges::find_if(LIMITS, [&](const auto& row) { return card <= ((row[0] * 1024) + 512) * MIB; });
     budget_ = std::max(std::min((free + Used()) / 2, (limit != LIMITS.end()) ? (*limit)[1] * MIB : card / 4), 32 * MIB);
@@ -1310,7 +1358,6 @@ class HitTextures {
       budget_ = test_budget_;
     }
 #endif
-    card_used_ = info.CurrentUsage + game_bytes;
     card_limit_ = card / 5 * 4;
   }
 
@@ -1780,7 +1827,11 @@ class HitTextures {
   uint64_t stored_bytes_ = 0;       // the textures', the retired ones too
   uint64_t retired_bytes_ = 0;      // of those
   uint64_t heaps_bytes_ = 0;        // their heaps, whole
-  uint64_t card_used_ = 0;          // this process and the game
+  std::function<std::optional<uint64_t>()> card_free_;
+  std::chrono::steady_clock::time_point card_next_;  // not asked before
+  std::optional<int64_t> beside_both_;               // what its last answer had beside both processes' use; none: nobody says
+  uint64_t shared_bytes_ = 0;
+  uint64_t card_used_ = 0;          // by all programs; where nobody says, by this process and the game
   uint64_t card_limit_ = UINT64_MAX;  // memory is short above it
 
   // One list's.

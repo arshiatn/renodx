@@ -53,8 +53,8 @@ constexpr uint32_t MeaningOf(std::string_view name) {
 
 // The fields that say what the recorded scene is (its records, rooms and the device's choices). No first value stands in
 // for one of these.
-constexpr std::array<std::string_view, 14> NEEDED_FIELDS = {
-    "builds", "set_generation", "units_record", "units_masked", "clusters", "dxr12", "cluster_room", "built_limit", "cluster_limit", "template_bytes",
+constexpr std::array<std::string_view, 13> NEEDED_FIELDS = {
+    "builds", "set_generation", "units_record", "units_masked", "clusters", "dxr12", "cluster_room", "cluster_limit", "template_bytes",
     "dynamic_uvs", "placed_last", "placed_capacity", "placed_written"};
 constexpr std::array<std::string_view, 1> GROWING_FIELDS = {"previous_lights"};
 

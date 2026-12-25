@@ -6315,7 +6315,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.light_kinds.clear();
   runtime.air_apart = false;
   // Smoke Light's store lights the smoke in a frame without one torch drawn too: b9 brings its strength.
-  if (runtime.settings.local_lights && (!runtime.lights_last.empty() || (torch_real && listed) || StoresSmokeLight(runtime.settings))) {
+  if (runtime.settings.local_lights && dlaa_bridge::bridge.options.light_mask && (!runtime.lights_last.empty() || (torch_real && listed) || StoresSmokeLight(runtime.settings))) {
     const auto distance_squared = [&](const LocalLight& light) {
       const float x = light.light[0] - camera.position[0];
       const float y = light.light[1] - camera.position[1];
@@ -6517,7 +6517,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                // Half with Quarter's bit: older helpers ignore RT_SCENE_AO_HALF and run Quarter [OURS-11].
                | ((runtime.settings.ambient_quarter || runtime.settings.ambient_half) ? dlaa_bridge::RT_AMBIENT_QUARTER : 0u)
                | (lights_asked ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u)
-               | (runtime.settings.coloured_shadows ? (dlaa_bridge::RT_LEAF_LIGHT | dlaa_bridge::RT_COLOURED_SHADOWS) : 0u)
+               | ((runtime.settings.coloured_shadows && dlaa_bridge::bridge.options.tint) ? (dlaa_bridge::RT_LEAF_LIGHT | dlaa_bridge::RT_COLOURED_SHADOWS) : 0u)
                | (runtime.settings.fog_shadows ? dlaa_bridge::RT_FOG_SHADOWS : 0u)
                | ((runtime.settings.fog_shadows && lights && runtime.settings.light_glow > 0.f) ? dlaa_bridge::RT_FOG_LIGHTS : 0u)
                | (runtime.settings.micromaps ? dlaa_bridge::RT_MICROMAPS : 0u)

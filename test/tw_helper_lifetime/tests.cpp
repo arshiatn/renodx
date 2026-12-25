@@ -1551,6 +1551,28 @@ int main(int argc, char** argv) {
   bridge_api::Release(true);
   Check(di_handles() == std::array{false, false, false} && !bridge.rt_light_surface.texture && !bridge.rt_di_light[0].texture,
         "the empty set clears Path-Traced Torch Light's handles and lets its textures go");
+  // The textures one effect alone fills (PrepareOptions::bounce, light_mask, tint): a host that does not name them has all four, each
+  // option takes its own out and none else, a set with all of them again has them again.
+  const auto effect_set = [&](bool bounce, bool light_mask, bool tint) {
+    return bridge_api::Prepare(device, 32, 32, true, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
+                               {.bounce = bounce, .light_mask = light_mask, .tint = tint})
+           && bridge.shared->rt_vertices != 0 && bridge.shared->rt_positions != 0 && bridge.shared->rt_sun != 0 && bridge.shared->rt_visibility != 0
+           && bridge.shared->rt_ambient != 0 && bridge.shared->rt_fog != 0 && bridge.shared->rt_fog_lights != 0;
+  };
+  const auto effect_handles = [&] {
+    const std::array handles = {bridge.shared->rt_light != 0, bridge.shared->rt_bounce != 0, bridge.shared->rt_light_mask != 0, bridge.shared->rt_tint != 0};
+    const std::array textures = {bridge.rt_light.texture != nullptr, bridge.rt_bounce.texture != nullptr, bridge.rt_light_mask.texture != nullptr,
+                                 bridge.rt_tint.texture != nullptr};
+    Check(handles == textures, "a texture and its handle come and go together");
+    return handles;
+  };
+  Check(bridge_api::Prepare(device, 32, 32, true, true) && effect_handles() == std::array{true, true, true, true}, "a host that names none has all four");
+  Check(effect_set(false, true, true) && effect_handles() == std::array{false, false, true, true}, "no Light Bounce, no reflections: neither light nor bounce");
+  Check(effect_set(true, false, true) && effect_handles() == std::array{true, true, false, true}, "no local lights: no light mask");
+  Check(effect_set(true, true, false) && effect_handles() == std::array{true, true, true, false}, "no Coloured Shadows: no tint");
+  Check(effect_set(false, false, false) && effect_handles() == std::array{false, false, false, false}, "sun shadows and AO alone: none of the four");
+  Check(effect_set(true, true, true) && effect_handles() == std::array{true, true, true, true}, "all four again");
+  bridge_api::Release(true);
   bridge_api::Shutdown();
   CheckClosed();
   std::puts("PASS: Prepare publishes complete sets field by field; the helper's own fields survive a Prepare they straddle");

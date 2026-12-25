@@ -6,8 +6,8 @@
 // The Total War ray tracing's swaying copies left out (rt_sway.hlsli, dlaa_helper/rt_d3d12.hpp): rt_compact.cs_6_5.hlsl
 // marked the clusters of the swaying instances it turned down (their arguments' last word, zero in any argument).
 // MODE_MASKS, MODE_FIRSTS, then MODE_KEPT (before the CLAS builds): the unmarked clusters' arguments (the captures' too)
-// packed into `written`, the instantiated ones from 0 and the built ones from `built_arguments`, counted where the builds
-// read their counts; each cluster BLAS's first cluster stays (none goes empty). MODE_LISTS (after them): each kept CLAS's
+// packed into `written`, the instantiated ones from 0 (their places beside them into `addresses`) and the built ones from
+// `built_arguments`, counted where the builds read their counts; each cluster BLAS's first cluster stays (none goes empty). MODE_LISTS (after them): each kept CLAS's
 // address into its cluster BLAS's list (from its run's first place), counted in that BLAS's arguments.
 // All in the clusters' own order, frame after frame: slots counted as the threads happened to run changed the BVH's order,
 // and a ray past MAX_CANDIDATES depends on which blades it met first (identical input, some pixels changed each frame).
@@ -19,17 +19,18 @@ RWByteAddressBuffer written : register(u6);  // MODE_KEPT: the kept arguments; M
 // BLAS's first cluster's place among the kept; from GROUPS 16 bytes per 64 clusters: which are kept (two uints), the kept
 // before them (instantiated, built).
 RWByteAddressBuffer counts : register(u7);
-RWByteAddressBuffer addresses : register(u8);  // MODE_LISTS: the CLASes' addresses (the instantiated ones' room first)
+// The CLASes' addresses, the instantiated ones' room first: theirs written in MODE_KEPT (an input of their build), all read in MODE_LISTS.
+RWByteAddressBuffer addresses : register(u8);
 
 cbuffer Dispatch : register(b1) {
   uint mode;
   uint cluster_count;
   uint templated_clusters;  // the first, instantiated
-  uint built_arguments;     // where the built ones' arguments start (bytes: the instantiated ones' room x 32)
-  uint grass_first;         // the cluster BLASes' runs: the rest's, the grass's, the rest's, the smoke's
+  uint built_arguments;     // where the built ones' arguments start (bytes; rt_cluster_places.hpp ArgumentsLayout)
+  uint grass_first;         // the cluster BLASes' runs: the rest's, the grass's, the rest's
   uint grass_end;
   uint units_end;
-  uint dispatch_padding;
+  uint templated_room;      // the clusters the instantiated run has room for
 };
 
 static const uint MODE_KEPT = 0u;
@@ -127,6 +128,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       // The mark cleared.
       written.Store4(to + part, arguments.Load4(from + part) & uint4(~0u, ~0u, ~0u, (part + 16u == bytes) ? 0u : ~0u));
     }
+    if (instantiated) {
+      addresses.Store2(slot * 8u, arguments.Load2(templated_room * 32u + index * 8u));
+    }
     return;
   }
   // MODE_LISTS: the kept argument here (the instantiated ones', then the built ones' from templated_clusters), its
@@ -134,7 +138,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint slot = instantiated ? index : index - templated_clusters;
   if (slot >= counts.Load(count_place)) return;
   const uint cluster = arguments.Load(instantiated ? slot * 32u : built_arguments + (slot * 64u));
-  const uint address = instantiated ? slot : (built_arguments / 32u) + slot;
+  const uint address = instantiated ? slot : templated_room + slot;
   const uint blas = (cluster < grass_first) ? 0u : (cluster < grass_end) ? 1u : (cluster < units_end) ? 2u : 3u;
   const uint run_first = (blas == 0u) ? 0u : (blas == 1u) ? grass_first : (blas == 2u) ? grass_end : units_end;
   // Its place in the run: the kept clusters keep their order, a run together.

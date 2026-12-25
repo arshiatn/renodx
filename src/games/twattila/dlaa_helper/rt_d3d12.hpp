@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <d3d12.h>
+#include <dxcore_interface.h>
 #include <dxgi1_6.h>
 #include <psapi.h>
 #include <wrl/client.h>
@@ -60,6 +61,7 @@
 #include "./rt_body_pairs.hpp"
 #include "./rt_camera.hpp"
 #include "./rt_cluster_places.hpp"
+#include "./rt_compact_draws.h"
 #include "./rt_corner_places.h"
 #include "./rt_hit_material_data.hpp"
 #include "./rt_hit_textures.hpp"
@@ -627,14 +629,31 @@ inline bool MemoryMapOn() {
 // or below 3: the 3rd, as the switch removed before it took a number, so older jobs remove where they did. Tales of
 // Arise's add-on (talesofarise_dlss rt_shadows.hpp) reads the same switch as presence only (its own device at its 3rd
 // trace): with n > 3 in a Tales run the two devices go at different traces.
-inline uint32_t TestRemovalTrace() {
-  static const uint32_t trace = [] {
-    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) == 0) return 0u;
+// RENODX_TW_TEST_REMOVAL=heap:<n> (R-668 A1): removed as the process asks for its n-th pool heap instead (PoolHeaps), so
+// that a mapping is refused by a removed device. Anything but a decimal number from 1 after "heap:": neither, `ignored`
+// (one line on the ready report). Not for a Tales run (above).
+struct TestRemovalValues {
+  uint32_t trace = 0;
+  uint32_t heap = 0;
+  bool ignored = false;
+};
+inline const TestRemovalValues& TestRemoval() {
+  static const TestRemovalValues values = [] {
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", nullptr, 0) == 0) return TestRemovalValues{};
     std::array<wchar_t, 16> value = {};
+    // 16 or more: the size the value needs, nothing written (an old job's long text: the 3rd trace).
     GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", value.data(), static_cast<DWORD>(value.size()));
-    return std::max(static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10)), 3u);
+    constexpr std::wstring_view HEAP = L"heap:";
+    if (std::wstring_view(value.data()).starts_with(HEAP)) {
+      const wchar_t* digits = value.data() + HEAP.size();
+      wchar_t* rest = nullptr;
+      const unsigned long heap = std::wcstoul(digits, &rest, 10);
+      if (*digits < L'0' || *digits > L'9' || *rest != L'\0' || heap == 0) return TestRemovalValues{.ignored = true};
+      return TestRemovalValues{.heap = static_cast<uint32_t>(heap)};
+    }
+    return TestRemovalValues{.trace = std::max(static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10)), 3u)};
   }();
-  return trace;
+  return values;
 }
 inline constexpr double GB = 1024.0 * 1024.0 * 1024.0;  // the memory lines' unit (main.cpp's low memory line too)
 inline std::string MemoryLine(IDXGIAdapter3* adapter, std::string_view event) {
@@ -797,6 +816,7 @@ class RtScene12 {
     if (device_) return true;
     folder_ = folder;
     adapter->QueryInterface(IID_PPV_ARGS(memory_adapter_.ReleaseAndGetAddressOf()));
+    hit_textures_.SetCardFree([this] { return CardFree(); });
     // Where a start's time goes (PKG-A S1), said on the ready line: the device, the rooms (slots, pools, the placed and
     // cluster rooms), the pipelines and the micromap bakers (the OMM SDK's CPU bakers and its GPU pipelines).
     using Clock = std::chrono::steady_clock;
@@ -809,6 +829,18 @@ class RtScene12 {
     DXGI_ADAPTER_DESC1 adapter_identity = {};
     adapter->GetDesc1(&adapter_identity);
     warp_ = (adapter_identity.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+    // CardFree's adapter, where this Windows counts every program's memory on it. By hand: an older Windows 10 has no such file.
+    card_bytes_ = adapter_identity.DedicatedVideoMemory;
+    usage_adapter_.Reset();
+    if (const HMODULE dxcore = LoadLibraryExW(L"dxcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); dxcore != nullptr) {
+      const auto create = reinterpret_cast<HRESULT(WINAPI*)(REFIID, void**)>(GetProcAddress(dxcore, "DXCoreCreateAdapterFactory"));
+      ComPtr<IDXCoreAdapterFactory> factory;
+      if (create == nullptr || FAILED(create(IID_PPV_ARGS(factory.GetAddressOf())))
+          || FAILED(factory->GetAdapterByLuid(adapter_identity.AdapterLuid, IID_PPV_ARGS(usage_adapter_.GetAddressOf())))
+          || !usage_adapter_->IsQueryStateSupported(DXCoreAdapterState::AdapterMemoryUsageBytes)) {
+        usage_adapter_.Reset();
+      }
+    }
     if (std::array<char, 16> fake = {}; GetEnvironmentVariableA("RENODX_TW_FAKE_VENDOR", fake.data(), static_cast<DWORD>(fake.size())) != 0) {
       adapter_identity.VendorId = std::strtoul(fake.data(), nullptr, 16);
     }
@@ -1211,7 +1243,7 @@ class RtScene12 {
       if (FAILED(made)) return Fail(std::format("Ray tracing: no D3D12 command lists (0x{:08X})", static_cast<uint32_t>(made)));
       slot.list->SetName(std::format(L"slot {}", &slot - slots_.data()).c_str());
     }
-    // PKG-F F2: the five fixed pools (the vertex copy, UVs, normals, templates, sets) reserved at today's sizes (the same
+    // PKG-F F2: the fixed pools (the vertex copy, records, UVs, normals, positions, templates, sets) reserved at today's sizes (the same
     // addresses, views and indices), their tiles mapped as their use grows (MapPools). Tiled resources tier 2 or better,
     // else committed as before: from tier 2 a read of a tile not mapped yet returns 0 and a write to one is dropped (tier
     // 1: undefined), so a pass reaching past a pool's mapped prefix stays defined. Src: Microsoft's D3D12 docs
@@ -1282,6 +1314,17 @@ class RtScene12 {
           matched = gpus[index];
         }
       }
+      // CardFree's second way, for a Windows that does not say it [NV: nvpro_core2 nvgpu_monitor\nvml_monitor.cpp:463-467].
+      nvml_memory_info_ = nullptr;
+      if (NvU32 bus = 0, place = 0; !usage_adapter_ && matched && NvAPI_GPU_GetBusId(*matched, &bus) == NVAPI_OK && NvAPI_GPU_GetBusSlotId(*matched, &place) == NVAPI_OK) {
+        if (const HMODULE nvml = LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32); nvml != nullptr) {
+          const auto initialize = reinterpret_cast<int (*)()>(GetProcAddress(nvml, "nvmlInit_v2"));
+          const auto find = reinterpret_cast<int (*)(const char*, void**)>(GetProcAddress(nvml, "nvmlDeviceGetHandleByPciBusId_v2"));
+          if (initialize != nullptr && find != nullptr && initialize() == 0 && find(std::format("00000000:{:02X}:{:02X}.0", bus, place).c_str(), &nvml_device_) == 0) {
+            nvml_memory_info_ = reinterpret_cast<int (*)(void*, NvmlMemory*)>(GetProcAddress(nvml, "nvmlDeviceGetMemoryInfo"));
+          }
+        }
+      }
       NV_GPU_TYPE gpu_type = NV_SYSTEM_TYPE_GPU_UNKNOWN;
       if (matched && NvAPI_GPU_GetGPUType(*matched, &gpu_type) != NVAPI_OK) {
         gpu_type = NV_SYSTEM_TYPE_GPU_UNKNOWN;
@@ -1309,8 +1352,7 @@ class RtScene12 {
     if (!rtx_spark && video_memory <= (size_t{8} << 30)) {
       smoke_light_auto_ = std::min(std::max(smoke_light_auto_ - 1, dlaa_bridge::RT_VOLUME_LOW), dlaa_bridge::RT_VOLUME_MEDIUM);
     }
-    records_ = Buffer(uint64_t{RECORD_COUNT} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                      D3D12_RESOURCE_STATE_COMMON);
+    records_ = PoolBuffer(uint64_t{RECORD_COUNT} * 16, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     uvs_ = PoolBuffer(uint64_t{uv_pool_} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     normals_ = PoolBuffer(uint64_t{NORMAL_POOL} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     // R-1974: each still triangle's three BLAS input vertices (36 bytes) at its normal's slot, for RTXPT's start at path hits, and behind
@@ -1328,7 +1370,7 @@ class RtScene12 {
       return Fail("Ray tracing: D3D12 buffers failed");
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
-    // Mega Geometry: the CLASes (placed by the driver, their addresses in clas_addresses_), the units' cluster BLAS (at
+    // Mega Geometry: the CLASes (their addresses in clas_addresses_: the instantiated ones' are ours, the built run's the driver's), the units' cluster BLAS (at
     // cluster_blases_, their addresses in cluster_destination_), the scratch and the arguments, all with room for a frame's
     // clusters (ClusterRoom); the sequential 8-bit indices; a slot's captures' arguments and records written by the CPU
     // (cluster_data), its compact draws' table and new sets (compact_data); the sets' pool. A cluster has at most
@@ -1353,8 +1395,7 @@ class RtScene12 {
                        : (video_memory > (size_t{20} << 30)) ? CLUSTER_TIERS[1]
                        : (video_memory > (size_t{12} << 30)) ? CLUSTER_TIERS[2]
                                                              : CLUSTER_TIERS[3];
-      // Of the room a quarter built from triangles (the captures', the compact draws' whose set has no templates yet), the
-      // rest instantiated.
+      // The clusters built from triangles: the captures', and the compact draws' whose set has no templates yet.
       clas_inputs_ = {
           .flags = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE,
           .type = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_BUILD_CLAS_FROM_TRIANGLES,
@@ -1398,7 +1439,8 @@ class RtScene12 {
       instantiate_inputs_ = {
           .flags = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE,
           .type = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_INSTANTIATE_CLUSTER_TEMPLATES,
-          .mode = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_MODE_IMPLICIT_DESTINATIONS,
+          // Each cluster told its place [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:351-374, :842-851, :975-976].
+          .mode = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_MODE_EXPLICIT_DESTINATIONS,
       };
       instantiate_inputs_.trianglesDesc = {
           .vertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
@@ -1437,37 +1479,19 @@ class RtScene12 {
         one_template.maxArgCount = 1;
         auto one_instance = instantiate_inputs_;
         one_instance.maxArgCount = 1;
-        one_instance.mode = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_MODE_EXPLICIT_DESTINATIONS;
         ClusterRoom made;
         // Committed: GPUs over 20 GB start at 262,144 (~2.5 GB): ATN's battle start grew it four times (32 K to 320 K,
         // 2026-11-01), the swaying grass that did not fit left out meanwhile (its shadows flickered). Reserved (PKG-F F3):
         // every GPU starts at CLUSTER_ROOM, and a request in the set's opening maps what it needs before its build.
         const uint32_t room =
             ((cluster_limit_ > CLUSTER_TIERS[2] && !tiled_pools_) ? CLUSTER_TIERS[2] : std::min(cluster_limit_, CLUSTER_ROOM));
-        // Templates off (R-058, refused earlier this session or the test switch): all of it built from triangles.
-        if (!ClusterRequirements(one_template, &template_info) || !ClusterRequirements(one_instance, &instance_info)
-            || !SizeClusterRoom(room, (TemplatesOff() ? room : room / 4), &made)) {
+        if (!ClusterRequirements(one_template, &template_info) || !ClusterRequirements(one_instance, &instance_info) || !SizeClusterRoom(room, &made)) {
           return false;
         }
-        // Reserved: the 8 buffers for every room up to the limit (a run's CLASes and arguments at the whole limit each, so
-        // any split fits; address space only, ours).
+        // Reserved: the 7 buffers for every room up to the limit (address space only, ours).
         if (tiled_pools_) {
           ClusterRoom most;
-          auto clas_most = clas_inputs_;
-          clas_most.maxArgCount = cluster_limit_;
-          auto instantiate_most = instantiate_inputs_;
-          instantiate_most.maxArgCount = cluster_limit_;
-          NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO clas_info = {};
-          NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO instantiate_info = {};
-          if (!SizeClusterRoom(cluster_limit_, cluster_limit_ / 4, &most) || !ClusterRequirements(clas_most, &clas_info)
-              || !ClusterRequirements(instantiate_most, &instantiate_info)) {
-            return false;
-          }
-          most.bytes[0] = Align(instantiate_info.resultDataMaxSizeInBytes, NVAPI_D3D12_RAYTRACING_CLAS_BYTE_ALIGNMENT)
-                          + clas_info.resultDataMaxSizeInBytes;
-          most.bytes[1] =
-              std::max({most.bytes[1], clas_info.scratchDataSizeInBytes, instantiate_info.scratchDataSizeInBytes});
-          most.bytes[3] = uint64_t{cluster_limit_} * 64;
+          if (!SizeClusterRoom(cluster_limit_, &most)) return false;
           const std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> members = ClusterRoomMembers();
           for (size_t index = 0; index < members.size(); ++index) {
             // Whole map steps: the next reserved buffer then starts on one where the driver places them one behind the other.
@@ -1477,6 +1501,7 @@ class RtScene12 {
             if (IsAskedClusterBuffer(index)) LifeMade("clusters", members[index]->Get());
             pool_regions_[POOL_ROOM + index] = {.buffer = members[index]->Get(), .room = bytes};
           }
+          clas_budget_ = {.limit = pool_regions_[POOL_ROOM].room};
           cluster_reserved_ = cluster_limit_;
         }
         return MakeClusterRoom(&made) && UseClusterRoom(&made);
@@ -1504,7 +1529,7 @@ class RtScene12 {
         written_sizes = written_sizes || TestClasPlaces() != ClasPlacesTest::OFF;
 #endif
         if (written_sizes) {
-          // Its own limit: cluster_limit_ falls live and is the recording's in a play.
+          // Its own limit: cluster_limit_ is the recording's in a play.
           cluster_sizes_room_ = cluster_limit_;
           const uint64_t sizes_bytes = (uint64_t{cluster_sizes_room_} + TEMPLATE_BUILDS) * 4;
           cluster_sizes_ = ClusterBuffer(sizes_bytes, D3D12_RESOURCE_STATE_COMMON);
@@ -1518,8 +1543,16 @@ class RtScene12 {
             if (TestClasPlaces() == ClasPlacesTest::OFF) continue;
             slot.arguments_written = Buffer(uint64_t{cluster_sizes_room_} * 32, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
             if (!slot.arguments_written || FAILED(slot.arguments_written->Map(0, nullptr, reinterpret_cast<void**>(&slot.arguments_data)))) return false;
+            slot.places_written = Buffer(uint64_t{cluster_sizes_room_} * 8, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+            if (!slot.places_written || FAILED(slot.places_written->Map(0, nullptr, reinterpret_cast<void**>(&slot.places_data)))) return false;
 #endif
           }
+#if defined(RENODX_RECORDER)
+          if (TestClasPlaces() != ClasPlacesTest::OFF) {
+            check_places_ = ClusterBuffer(uint64_t{MAX_CLUSTERS} * 8, D3D12_RESOURCE_STATE_COMMON);
+            if (!check_places_) return false;
+          }
+#endif
         }
 #if defined(RENODX_RECORDER)
         for (Slot& slot : slots_) {
@@ -1537,8 +1570,9 @@ class RtScene12 {
         template_geometry_ = Buffer(uint64_t{dlaa_bridge::RT_CLUSTER_TRIANGLES} * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE,
                                     D3D12_RESOURCE_STATE_COMMON);
         template_sizes_ = ClusterBuffer(uint64_t{TEMPLATE_BUILDS} * 4, D3D12_RESOURCE_STATE_COMMON);
+        template_offsets_ = (template_bytes_ != 0) ? ClusterBuffer(TEMPLATE_POOL_BYTES / template_bytes_ * 4, D3D12_RESOURCE_STATE_COMMON) : nullptr;
         clusters_ = cluster_destination_ && cluster_indices_ && set_pool_ && templates_ && template_destinations_ && template_geometry_
-                    && template_sizes_ && template_bytes_ != 0;
+                    && template_sizes_ && template_offsets_;
       }
       for (Slot& slot : slots_) {
         if (!clusters_) break;
@@ -1547,7 +1581,20 @@ class RtScene12 {
         clusters_ = slot.compact && SUCCEEDED(slot.compact->Map(0, nullptr, reinterpret_cast<void**>(&slot.compact_data)))
                     && MakeClusterUpload(&slot, CLUSTER_STEP);
         slot.template_sizes = Buffer(uint64_t{TEMPLATE_BUILDS} * 4, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-        clusters_ = clusters_ && slot.template_sizes && SUCCEEDED(slot.template_sizes->Map(0, nullptr, reinterpret_cast<void**>(&slot.template_sizes_data)));
+        clusters_ = clusters_ && slot.template_sizes && SUCCEEDED(slot.template_sizes->Map(0, nullptr, reinterpret_cast<void**>(&slot.template_sizes_data)))
+                    && SUCCEEDED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(slot.sets_allocator.ReleaseAndGetAddressOf())));
+      }
+      if (clusters_) {
+        if (sets_event_ == nullptr) {
+          sets_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        }
+        clusters_ = sets_event_ != nullptr && SUCCEEDED(device_->CreateFence(sets_value_, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(sets_fence_.ReleaseAndGetAddressOf())))
+                    && SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, slots_[0].sets_allocator.Get(), nullptr,
+                                                            IID_PPV_ARGS(sets_list_.ReleaseAndGetAddressOf())))
+                    && SUCCEEDED(sets_list_->Close());
+        if (clusters_) {
+          sets_list_->SetName(L"new sets");
+        }
       }
       free_set_units_.free = {{0, set_pool_units}};
       if (clusters_) free_templates_.free = {{0, static_cast<uint32_t>(TEMPLATE_POOL_BYTES / template_bytes_)}};
@@ -1617,10 +1664,15 @@ class RtScene12 {
     pool_regions_[POOL_TEMPLATES] = {.buffer = templates_.Get(), .room = TEMPLATE_POOL_BYTES};
     pool_regions_[POOL_SETS] = {.buffer = set_pool_.Get(), .room = uint64_t{SET_POOL_BYTES} + 16};
     pool_regions_[POOL_STATIC_POSITIONS] = {.buffer = position_pool_.Get(), .room = CORNER_PLACES_OFFSET};
-    pool_regions_[POOL_CORNER_PLACES] = {.buffer = position_pool_.Get(), .base = CORNER_PLACES_OFFSET, .room = CORNER_PLACES_BYTES};
+    pool_regions_[POOL_RECORDS] = {.buffer = records_.Get(), .room = uint64_t{CLUSTER_RECORDS} * 16};
+    pool_regions_[POOL_CORNER_PLACES] = {.buffer = position_pool_.Get(), .base = CORNER_PLACES_OFFSET, .room = uint64_t{CLUSTER_RECORDS} * 8};
     for (size_t slot = 0; slot < SLOTS; ++slot) {
       pool_regions_[POOL_DYNAMIC_NORMALS + slot] = {.buffer = normals_.Get(), .base = (uint64_t{STATIC_TRIANGLES} + (slot * DYNAMIC_TRIANGLES)) * 4,
                                                     .room = uint64_t{DYNAMIC_TRIANGLES} * 4};
+      const uint64_t first_record = CLUSTER_RECORDS + (slot * MAX_CLUSTERS);
+      pool_regions_[POOL_CLUSTER_RECORDS + slot] = {.buffer = records_.Get(), .base = first_record * 16, .room = uint64_t{MAX_CLUSTERS} * 16};
+      pool_regions_[POOL_CLUSTER_PLACES + slot] = {.buffer = position_pool_.Get(), .base = CORNER_PLACES_OFFSET + (first_record * 8),
+                                                   .room = uint64_t{MAX_CLUSTERS} * 8};
       pool_regions_[POOL_DYNAMIC_UVS + slot] = {.buffer = uvs_.Get(), .base = (uint64_t{STATIC_UVS} + (slot * dynamic_uvs_)) * 4, .room = uint64_t{dynamic_uvs_} * 4};
     }
     // Their buffers come with the first materials (OpenHitMaterials).
@@ -1629,9 +1681,9 @@ class RtScene12 {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     // Every pool tile at the open: a recording's resources are written before its first request, and its dumps and
     // digests read the pools whole (the same bytes as committed pools). Mega Geometry's room is rebuilt each request
-    // (mapped for its room, UseClusterRoom). [OURS, R-1974 M2: the position pool stays out and is mapped by use as in the
-    // player (the request's pools, the recording loader's fill), so a lab or recorder process holds what ships; positions
-    // are never recorded, dumped or digested.]
+    // (mapped for its room, UseClusterRoom). Ours (R-1974 M2): the position pool and the clusters' records stay out and are
+    // mapped by use as in the player (the request's pools, the recording loader's fill), so a lab or recorder process holds
+    // what ships; neither is ever recorded, dumped or digested.
     std::array<PoolWant, POOL_STATIC_POSITIONS> whole_pools = {};
     for (size_t region = 0; region < POOL_STATIC_POSITIONS; ++region) {
       whole_pools[region] = {.region = region, .end = pool_regions_[region].room};
@@ -2636,9 +2688,9 @@ class RtScene12 {
                                                                         : "; leaf micromaps: NVIDIA OMM SDK (CPU; GPU off: " + gpu_baker + ")")
                                                       : std::string(),
                           sdk,
-                          clusters_ ? std::format("; Mega Geometry: room for {} clusters a frame, up to {} ({} from templates of {} bytes), {} MB",
-                                                  cluster_room_, cluster_limit_, cluster_room_ - built_limit_, template_bytes_,
-                                                  (cluster_bytes_ + TEMPLATE_POOL_BYTES) >> 20)
+                          clusters_ ? std::format("; Mega Geometry: room for {} clusters a frame, up to {} (templates of {} bytes), {} MB",
+                                                  cluster_room_, cluster_limit_, template_bytes_,
+                                                  ClusterBytes() >> 20)
                                     : std::string());
     slow_report_ = "[TW ray tracing] " + status_
                    + (info_queue_ ? std::format(" (D3D12 debug layer on{}).",
@@ -2696,6 +2748,9 @@ class RtScene12 {
     if (TestPoolHeaps().ignored) {
       slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_POOL_HEAPS ignored (not <first>[,<most>] in decimal, first <= 24, most <= 64).";
     }
+    if (TestRemoval().ignored) {
+      slow_report_ += "\n[TW ray tracing] Test: RENODX_TW_TEST_REMOVAL ignored (heap:<n>: a decimal number from 1).";
+    }
     if (const TemplatesRefusedTest& refused_test = TestTemplatesRefused(); refused_test.from != UINT32_MAX) {
       slow_report_ += std::format("\n[TW ray tracing] Test: RENODX_TW_TEST_TEMPLATES_REFUSED={}{}", (refused_test.sizes ? "sizes:" : (refused_test.once ? "once:" : "")),
                                   refused_test.from);
@@ -2752,8 +2807,18 @@ class RtScene12 {
     Close();
     if (!device_) return false;
     room_requests_ = 0;
+    opening_waits_ = true;
+    clas_budget_.refused = false;
+    // A refused room of clusters is asked for again: the memory may be free by now.
+    cluster_needed_retry_ = {};
+    cluster_ahead_retry_ = {};
+    cluster_exact_next_ = false;
+    uint64_t opened_bytes = 0;
     const auto open = [&](uint64_t handle, ComPtr<ID3D12Resource>* resource) {
-      return SUCCEEDED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(resource->GetAddressOf())));
+      if (FAILED(device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), IID_PPV_ARGS(resource->GetAddressOf())))) return false;
+      const D3D12_RESOURCE_DESC desc = (*resource)->GetDesc();
+      opened_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+      return true;
     };
     if (!open(shared.rt_vertices, &vertices_) || !open(shared.rt_positions, &positions_) || !open(shared.rt_sun, &sun_)
         || !open(shared.rt_visibility, &visibility_) || !open(shared.rt_ambient, &ambient_)
@@ -2958,6 +3023,7 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(ambient_.Get(), nullptr, &unorm_view, Descriptor(AMBIENT));
     // The soft shadows' rays are made at their first use (EnsureSunRays): a null view until then, so the descriptor is valid.
     device_->CreateUnorderedAccessView(nullptr, nullptr, &SUN_RAYS_VIEW, Descriptor(SUN_RAYS));
+    hit_textures_.SetSharedBytes(opened_bytes);
     return true;
   }
 
@@ -3134,14 +3200,18 @@ class RtScene12 {
                                     pool_map_calls_)
                       : std::string("committed"));
     const uint64_t static_positions = static_normals * 9;  // 36 bytes a triangle to the normals' 4
+    const std::span<const PoolRegion> places_regions = std::span(pool_regions_).subspan(POOL_CORNER_PLACES, 1 + SLOTS);
+    const uint64_t places = std::accumulate(places_regions.begin(), places_regions.end(), uint64_t{0}, [this](uint64_t sum, const PoolRegion& region) {
+      return sum + (tiled_pools_ ? region.mapped : region.room);
+    });
     return std::format(
         "[TW ray tracing] Pools at {}: vertices {} of {} MB; normals {} of {} MB (static {}, a slot's share {} MB); UVs {} of {} MB "
         "(static {}, a slot's share {} MB); positions {} of {} MB (static {}, places {} MB); {}.",
         event, (uint64_t{vertex_peak_} * 16) / MB, (uint64_t{TRANSFER_VERTICES} * 16) / MB,
         (static_normals + (uint64_t{SLOTS} * dynamic_triangles_peak_ * 4)) / MB, (uint64_t{NORMAL_POOL} * 4) / MB, static_normals / MB,
         (uint64_t{dynamic_triangles_peak_} * 4) / MB, (static_uvs + (uint64_t{SLOTS} * dynamic_uvs_peak_ * 4)) / MB, (uint64_t{uv_pool_} * 4) / MB,
-        static_uvs / MB, (uint64_t{dynamic_uvs_peak_} * 4) / MB, (static_positions + CORNER_PLACES_BYTES) / MB,
-        (CORNER_PLACES_OFFSET + CORNER_PLACES_BYTES) / MB, static_positions / MB, CORNER_PLACES_BYTES / MB, mapped);
+        static_uvs / MB, (uint64_t{dynamic_uvs_peak_} * 4) / MB, (static_positions + places) / MB,
+        (CORNER_PLACES_OFFSET + CORNER_PLACES_BYTES) / MB, static_positions / MB, places / MB, mapped);
   }
 
   // A trace request's need (SceneNeed): `event` says why the line is written.
@@ -3179,7 +3249,7 @@ class RtScene12 {
     return std::format(
         "[TW ray tracing] Need at {} (request {}): asked {}. Missing {}{}. Standing still {}; {} captures without their mask. {} of {} sets without a first "
         "pose ({} of the clusters asked). Ranges: units {}, grass {}, "
-        "sway {}. {} of {} compact draws, {} of {} captures. Clusters {} from templates, {} built; room {} ({} of it built), at most {}. The templates' clusters at their asked sizes: {:.1f} MB, {} clusters "
+        "sway {}. {} of {} compact draws, {} of {} captures. Clusters {} from templates, {} built; room {}, at most {}. The templates' clusters at their asked sizes: {:.1f} MB, {} clusters "
         "still wait for theirs. Need / held MB: {}. "
         "Heaps {} MB, {} MB of it not mapped. Sets {:.1f} %, templates {:.1f} % of their pools. Placed things {} written, {:.1f} % of the limit {}, room {}. "
         "Helper {} of {} MB video memory.",
@@ -3187,7 +3257,7 @@ class RtScene12 {
         std::ranges::count_if(sets_, [](const auto& entry) { return entry.second.positions == UINT64_MAX; }), sets_.size(), need_.unposed_clusters,
         range(need_.units_range), range(need_.grass_range),
         range(need_.sway_range), need_.compact_draws, dlaa_bridge::RT_COMPACT_DRAWS, need_.captures, dlaa_bridge::RT_CAPTURES, need_.templated_clusters,
-        need_.built_clusters, cluster_room_, built_limit_, cluster_limit_, static_cast<double>(need_.asked_blocks * CLUSTER_BLOCK_BYTES) / MB,
+        need_.built_clusters, cluster_room_, cluster_limit_, static_cast<double>(need_.asked_blocks * CLUSTER_BLOCK_BYTES) / MB,
         need_.unsized_clusters, memory, (pool_heaps_.size() * POOL_HEAP_TILES * POOL_TILE_BYTES) >> 20,
         (FreePoolTiles() * POOL_TILE_BYTES) >> 20, used(free_set_units_, SET_POOL_BYTES / 16),
         used(free_templates_, clusters_ ? TEMPLATE_POOL_BYTES / template_bytes_ : 0), placed_written_,
@@ -3209,13 +3279,16 @@ class RtScene12 {
     // The GPU times right after the label: the bridge's line holds 255 characters, a battle's counts run past them.
     const size_t label = status_.find("): ");
     if (label == std::string::npos) return status_ + cpu_timings_;
-    return std::format("{}{}{}{}{}{}", status_.substr(0, label + 3), room_note_, gpu_timings_, gpu_timings_.empty() ? "" : " | ", status_.substr(label + 3), cpu_timings_);
+    const bool room_refused = clusters_crowded_ && (cluster_needed_retry_.failures != 0 || cluster_ahead_retry_.failures != 0);
+    return std::format("{}{}{}{}{}{}{}", status_.substr(0, label + 3), room_note_,
+                       (room_refused ? std::format("No memory: {} clusters at most for now | ", cluster_room_) : std::string()), gpu_timings_,
+                       gpu_timings_.empty() ? "" : " | ", status_.substr(label + 3), cpu_timings_);
   }
   // A GPU fault or hang (Windows' timeout detection) removed the device: nothing runs on it again.
   [[nodiscard]] HRESULT RemovedReason() const { return device_ ? device_->GetDeviceRemovedReason() : S_OK; }
   [[nodiscard]] bool Removed() const { return FAILED(RemovedReason()); }
   // The GPU harness's RENODX_TW_TEST_REMOVAL: the device removed as a GPU hang removes it.
-  void TestRemove() {
+  void TestRemove() const {
     if (ComPtr<ID3D12Device5> device5; SUCCEEDED(device_.As(&device5))) {
       device5->RemoveDevice();
     }
@@ -3424,11 +3497,9 @@ class RtScene12 {
         std::pair{"clusters", &RtScene12::clusters_},
         std::pair{"dxr12", &RtScene12::dxr12_},
         std::pair{"cluster_room", &RtScene12::cluster_room_},
-        std::pair{"built_limit", &RtScene12::built_limit_},
         std::pair{"cluster_limit", &RtScene12::cluster_limit_},
         std::pair{"clusters_crowded", &RtScene12::clusters_crowded_},
-        std::pair{"templated_wanted", &RtScene12::templated_wanted_},
-        std::pair{"built_wanted", &RtScene12::built_wanted_},
+        std::pair{"clusters_wanted", &RtScene12::clusters_wanted_},
         std::pair{"set_drops", &RtScene12::set_drops_},
         std::pair{"template_bytes", &RtScene12::template_bytes_},
         std::pair{"dynamic_uvs", &RtScene12::dynamic_uvs_},
@@ -3506,7 +3577,7 @@ class RtScene12 {
     constexpr std::array<const char*, 3> SLICES = {"copied_slice", "previous_positions_slice", "trace_positions_slice"};
     return std::array{
         ResourceRow{.name = "records", .member = [](RtScene12* scene) { return std::addressof(scene->records_); }, .state = READ,
-                    .bytes = uint64_t{CLUSTER_RECORDS} * 16, .index = {"units_record"}},
+                    .bytes = uint64_t{LISTED_RECORDS} * 16, .index = {"units_record"}},
         ResourceRow{.name = "uvs", .member = [](RtScene12* scene) { return std::addressof(scene->uvs_); }, .state = READ, .bytes = uint64_t{STATIC_UVS} * 4,
                     .index = {"dynamic_uvs"}},
         ResourceRow{.name = "normals", .member = [](RtScene12* scene) { return std::addressof(scene->normals_); }, .state = READ,
@@ -3716,6 +3787,7 @@ class RtScene12 {
         nvapi("templates", [](RtScene12* scene) { return std::addressof(scene->templates_); }),
         nvapi("template_destinations", [](RtScene12* scene) { return std::addressof(scene->template_destinations_); }),
         nvapi("template_sizes", [](RtScene12* scene) { return std::addressof(scene->template_sizes_); }),
+        buffer("template_offsets", [](RtScene12* scene) { return std::addressof(scene->template_offsets_); }),
         nvapi("template_geometry", [](RtScene12* scene) { return std::addressof(scene->template_geometry_); }),
         nvapi("sway_arguments", [](RtScene12* scene) { return std::addressof(scene->sway_arguments_); }),
         nvapi("sway_lists", [](RtScene12* scene) { return std::addressof(scene->sway_lists_); }),
@@ -4004,18 +4076,13 @@ class RtScene12 {
     uint32_t recorded_uvs = 0;
     uint32_t recorded_capacity = 0;
     uint32_t recorded_room = 0;
-    uint32_t recorded_built = 0;
     recorded("clusters", &recorded_clusters);
     recorded("dxr12", &recorded_dxr12);
     recorded("template_bytes", &recorded_template_bytes);
     recorded("dynamic_uvs", &recorded_uvs);
     recorded("placed_capacity", &recorded_capacity);
     recorded("cluster_room", &recorded_room);
-    recorded("built_limit", &recorded_built);
-    if (recorded_room > TestClusterLimit()) {
-      recorded_room = TestClusterLimit();
-      recorded_built = std::min(recorded_built, recorded_room / 4);
-    }
+    recorded_room = std::min(recorded_room, TestClusterLimit());
     if (recorded_clusters != clusters_ || recorded_dxr12 != dxr12_ || recorded_template_bytes != template_bytes_ || recorded_uvs != dynamic_uvs_) {
       *why = std::format("recorded on another device: Mega Geometry {} / {}, DXR 1.2 {} / {}, template bytes {} / {}, alpha-tested corners {} / {} (recording / here)",
                          recorded_clusters, clusters_, recorded_dxr12, dxr12_, recorded_template_bytes, template_bytes_, recorded_uvs, dynamic_uvs_);
@@ -4040,8 +4107,8 @@ class RtScene12 {
                          cluster_reserved_);
       return false;
     }
-    if (ClusterRoom room; clusters_ && (recorded_room != cluster_room_ || recorded_built != built_limit_)) {
-      if (!SizeClusterRoom(recorded_room, recorded_built, &room) || !MakeClusterRoom(&room) || !UseClusterRoom(&room)) {
+    if (ClusterRoom room; clusters_ && recorded_room != cluster_room_) {
+      if (!SizeClusterRoom(recorded_room, &room) || !MakeClusterRoom(&room) || !UseClusterRoom(&room)) {
         *why = "no memory for the clusters' room";
         return false;
       }
@@ -4072,9 +4139,12 @@ class RtScene12 {
       if (!resources.contains(resource.name) || *resource.member) continue;
       bool made = false;
       recording::BufferHeader grown = {};
+      recording::TextureHeader texture = {};
       switch (resource.made_by) {
         case MADE_BY_HISTORY:
-          made = EnsureHistory(resource.history, 0);
+          // At the size it was recorded at: the bounce's grid, or whole.
+          std::memcpy(&texture, resources[resource.name].data(), std::min(sizeof(texture), resources[resource.name].size()));
+          made = EnsureHistory(resource.history, 0, static_cast<uint32_t>((positions_->GetDesc().Width + std::max(texture.width, 1u) - 1) / std::max(texture.width, 1u)));
           break;
         case MADE_BY_CACHE:
           made = EnsureCache();
@@ -4109,7 +4179,6 @@ class RtScene12 {
     // would build clusters into tiles never mapped.
     if (clusters_) {
       cluster_room_ = recorded_room;
-      built_limit_ = recorded_built;
       cluster_limit_ = std::min({cluster_limit_, TestClusterLimit(), tiled_pools_ ? cluster_reserved_ : UINT32_MAX});
     }
     if (!unread.empty()) {
@@ -4752,10 +4821,12 @@ class RtScene12 {
           CopyClusterSizes(list, &upload_slot, {.templates = template_builds});
         }
         template_builds = 0;
-        const bool done = built == NVAPI_OK && flush();
+        const bool done = built == NVAPI_OK && flush() && list != nullptr;
         if (done) {
           TakeTemplateSizes(&upload_slot);
           ReadClusterSizes(&upload_slot);
+          // This batch's alone: all of them are more than the upload holds.
+          CopyTemplateOffsets(list, &upload_slot);
         }
         return done;
       };
@@ -5936,7 +6007,9 @@ class RtScene12 {
     pt_frame_ = UINT32_MAX;
     pt_unasked_ = 0;  // the frame numbers go back: the next trace finds no request of its last frame
     ComPtr<ID3D12Resource> zero;
-    if (reuse_surface_[2] && !Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &zero, D3D12_RESOURCE_STATE_COPY_SOURCE)) {
+    if (reuse_surface_[2]
+        && !Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &zero, D3D12_RESOURCE_STATE_COPY_SOURCE, 1, 0,
+                    {static_cast<UINT>(reuse_surface_[2]->GetDesc().Width), reuse_surface_[2]->GetDesc().Height})) {
       *why = "the kept ray starts' zero texture could not be made";
       return false;
     }
@@ -6118,7 +6191,7 @@ class RtScene12 {
     for (Slot& slot : slots_) TakeJournalReads(&slot);
     const size_t bakes = MicromapsUnderWay();
 #if defined(RENODX_NVAPI_CLUSTERS)
-    const bool growing = placed_growing_.valid() || cluster_growing_.valid();
+    const bool growing = placed_growing_.valid() || cluster_growing_.valid() || clas_growing_.valid();
 #else
     const bool growing = placed_growing_.valid();
 #endif
@@ -6922,10 +6995,10 @@ class RtScene12 {
     if (!visibility_) return false;
     TakeEye(shared, version);
     // The GPU harness's RENODX_TW_TEST_REMOVAL=<n>: main.cpp removed the device before the process's n-th trace
-    // (TestRemove, TestRemovalTrace). RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late
+    // (TestRemove, TestRemoval). RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late
     // worker (R-1539's A/A lever).
     static uint32_t test_traces = 0;
-    if (++test_traces == TestRemovalTrace()) {
+    if (++test_traces == TestRemoval().trace) {
       if (std::array<wchar_t, 16> lag = {};
           GetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL_LAG_MS", lag.data(), static_cast<DWORD>(lag.size())) != 0) {
         const DWORD lag_ms = std::wcstoul(lag.data(), nullptr, 10);
@@ -8310,7 +8383,7 @@ class RtScene12 {
         constexpr bool gi_memory = true;
 #endif
         const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && !pt_module && !pt_alone && gi_memory
-                           && EnsureHistory(HISTORY_REUSE, frame);
+                           && EnsureHistory(HISTORY_REUSE, frame, std::max(shared.rt_bounce_scale, 1u));
         const bool light_was_kept = path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame;
         if (path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0) {
           flags |= PATH_AMBIENT;
@@ -8354,7 +8427,7 @@ class RtScene12 {
         // Path-Traced Ambient's own sky at the bounce texels, with the game's sun light (rt_path.hlsli ScreenSky): this frame's
         // paths write set sky_parity_ (turned after them); the light the screen's surfaces send back reads the other, the
         // last paths', at these texels (sky_size, sky_history above).
-        const bool sky_written = path_traced && (flags & PATH_AMBIENT) != 0 && (flags & PATH_SUN_LIGHT) != 0 && EnsureHistory(HISTORY_SKY, frame);
+        const bool sky_written = path_traced && (flags & PATH_AMBIENT) != 0 && (flags & PATH_SUN_LIGHT) != 0 && EnsureHistory(HISTORY_SKY, frame, std::max(shared.rt_bounce_scale, 1u));
         if (own_sky_[0] && (flags & PATH_SUN_LIGHT) != 0) {
           if (sky_parity_ != 0) flags |= PATH_SKY_PARITY;
           if (sky_history) flags |= PATH_SKY_HISTORY;
@@ -8389,7 +8462,7 @@ class RtScene12 {
         }
         list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
         const bool lights_possible = reuse_lights_pipeline_ && path_traced && reuse && light_count != 0;
-        const bool ratio_written = lights_possible && lights_asked == 3u && EnsureHistory(HISTORY_RATIO, frame);
+        const bool ratio_written = lights_possible && lights_asked == 3u && EnsureHistory(HISTORY_RATIO, frame, std::max(shared.rt_bounce_scale, 1u));
         const uint32_t lights_mode = (lights_possible && (lights_asked != 3u || ratio_written)) ? lights_asked : 0u;
         // Ours (design 2.9a): mode 1 carries its lights only when this frame's trace left them dark: not under Path-Traced
         // Torch Light (its DI pixels' light DI's, the others' exact bits), nor the frame it is first asked, after a bounce
@@ -10931,6 +11004,7 @@ class RtScene12 {
     }
 #endif
     if (event_ != nullptr) CloseHandle(event_);
+    if (sets_event_ != nullptr) CloseHandle(sets_event_);
     for (auto& baking : micromap_baking_) {
       if (baking.valid()) baking.wait();
     }
@@ -10938,6 +11012,7 @@ class RtScene12 {
     if (pool_heaps_coming_.valid()) pool_heaps_coming_.wait();
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (cluster_growing_.valid()) cluster_growing_.wait();
+    if (clas_growing_.valid()) clas_growing_.wait();
 #endif
     // The unified mode's and ReSTIR PT's pipeline workers use the device: done before the scene's device goes (a removed device held by
     // a running worker would block the next scene's, A10.2). Side by side, so one pipeline's time.
@@ -11030,7 +11105,6 @@ class RtScene12 {
   // Mega Geometry's most a frame by the GPU's memory (~9.3 GB at all of it), a failed room's next.
   static constexpr std::array<uint32_t, 4> CLUSTER_TIERS = {MAX_CLUSTERS, MAX_CLUSTERS / 4 * 3, MAX_CLUSTERS / 4, MAX_CLUSTERS / 8};
   static constexpr uint32_t CLUSTER_ROOM = 32768;  // Mega Geometry's room for a frame's clusters at first (~300 MB)
-  static constexpr uint32_t CLUSTER_STEP = 8192;   // its runs grow in steps of this
   // RENODX_TW_TEST_CLUSTER_ROOM=<clusters>[~<more>][:<request>[=<later>]] (GPU harness): each run's compact draws find room for that
   // many clusters alone, every second request for <more> more, from request <request> on for <later> (none: the real room).
   static uint32_t TestClusterRoom(uint64_t request) {
@@ -11077,7 +11151,7 @@ class RtScene12 {
   static constexpr uint32_t TEMPLATE_BUILDS = 16384;
   static constexpr uint64_t TEMPLATE_POOL_BYTES = 128ull << 20;  // ~43,000 templates of 3 KB (a battle: ~700 sets)
   // PKG-F F2: the pools' 64 KiB tiles, their heaps (64 MiB, G13's) and the opening's reserve (pkgf_design 5: a first heap
-  // a pool); the pools' regions (MapPools: the static parts, then each slot's dynamic share of the normals and UVs).
+  // a pool); the pools' regions (MapPools: the static parts, then each slot's dynamic share).
   static constexpr uint64_t POOL_TILE_BYTES = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
   static constexpr uint32_t POOL_HEAP_TILES = 1024;
   static constexpr uint32_t FIRST_POOL_HEAPS = 5;
@@ -11090,12 +11164,15 @@ class RtScene12 {
     POOL_SETS,
     POOL_DYNAMIC_NORMALS,
     POOL_DYNAMIC_UVS = POOL_DYNAMIC_NORMALS + SLOTS,
-    POOL_STATIC_POSITIONS = POOL_DYNAMIC_UVS + SLOTS,  // R-1974: the position pool (never mapped whole at the open)
-    POOL_CORNER_PLACES,  // behind them in the same buffer: mapped whole by the first request
-    POOL_STATIC_CORNERS,  // the hits' materials (HitMaterialData): the still triangles' corners,
-    POOL_BLENDS,          // the blends of textures' constants
-    POOL_ROOM,  // PKG-F F3: Mega Geometry's room, its 8 buffers in ClusterRoom's order
-    POOL_REGIONS = POOL_ROOM + 8,
+    POOL_RECORDS = POOL_DYNAMIC_UVS + SLOTS,  // the listed ones (LISTED_RECORDS)
+    POOL_STATIC_POSITIONS,  // R-1974: the position pool (from here on never mapped whole at the open)
+    POOL_CORNER_PLACES,     // behind them in the same buffer: the listed records' places, then each slot's clusters'
+    POOL_CLUSTER_PLACES,
+    POOL_CLUSTER_RECORDS = POOL_CLUSTER_PLACES + SLOTS,  // each slot's clusters'
+    POOL_STATIC_CORNERS = POOL_CLUSTER_RECORDS + SLOTS,  // the hits' materials (HitMaterialData): the still triangles' corners,
+    POOL_BLENDS,                                         // the blends of textures' constants
+    POOL_ROOM,  // PKG-F F3: Mega Geometry's room, its 7 buffers in ClusterRoom's order
+    POOL_REGIONS = POOL_ROOM + 7,
   };
   // A region MapPools maps up to `end`.
   struct PoolWant {
@@ -11143,7 +11220,7 @@ class RtScene12 {
   struct SceneNeed {
     std::array<NeedSum, NEED_KINDS.size()> asked;
     std::array<NeedSum, NEED_KINDS.size()> missing;
-    // In as clusters, by their cluster BLAS (CLUSTER_BLASES' first three): missing too when Mega Geometry refuses the build.
+    // In as clusters, by their cluster BLAS (CLUSTER_BLASES): missing too when Mega Geometry refuses the build.
     std::array<std::array<NeedSum, NEED_KINDS.size()>, 3> clustered;
     std::array<NeedSum, NEED_REASONS.size()> why;
     NeedSum standing;  // swaying draws whose still copy shows in their place: neither in nor missing
@@ -11153,12 +11230,15 @@ class RtScene12 {
     uint32_t captures = 0;
     uint64_t templated_clusters = 0;
     uint64_t built_clusters = 0;
-    uint64_t asked_blocks = 0;  // the instances' clusters whose size the driver has told, in CLUSTER_BLOCK_BYTES
-    uint64_t unsized_clusters = 0;  // the others: at the driver's most until their size is back
+    // Of all asked for, let in or not (RequestCount): the clusters from triangles as the driver answers for them in one batch, the
+    // templates' instances whose size it has told in CLUSTER_BLOCK_BYTES, the others, at its most until their size is back.
+    uint64_t built_bytes = 0;
+    uint64_t asked_blocks = 0;
+    uint64_t unsized_clusters = 0;
     float units_range = 0.f;  // metres, 0: none (cut on the GPU, not counted here)
     float grass_range = 0.f;
     float sway_range = 0.f;
-    std::array<PoolWant, 11> pools;
+    std::array<PoolWant, 14> pools;
   };
   struct NeedPart {
     std::string_view name;
@@ -11166,18 +11246,18 @@ class RtScene12 {
     uint64_t held = 0;
   };
   // The last request's need and what is held, a pool and a part of Mega Geometry's room each.
-  [[nodiscard]] std::array<NeedPart, 11> NeedParts() const {
-    std::array<NeedPart, 11> parts = {{{"vertices"}, {"normals"}, {"UVs"}, {"positions"}, {"templates"}, {"sets"}, {"CLASes"}, {"cluster scratch"},
-                                       {"cluster addresses"}, {"cluster arguments"}, {"cluster structures"}}};
+  [[nodiscard]] std::array<NeedPart, 12> NeedParts() const {
+    std::array<NeedPart, 12> parts = {{{"vertices"}, {"normals"}, {"UVs"}, {"positions"}, {"templates"}, {"sets"}, {"CLASes"}, {"cluster scratch"},
+                                       {"cluster addresses"}, {"cluster arguments"}, {"cluster structures"}, {"records"}}};
     // The pools' static parts and, NO_SHARES or not, the first of the slots' shares: a request's need is every slot's.
     constexpr size_t NO_SHARES = POOL_REGIONS;
-    constexpr std::array<std::pair<size_t, size_t>, 6> POOLS = {{{POOL_VERTICES, NO_SHARES}, {POOL_STATIC_NORMALS, POOL_DYNAMIC_NORMALS},
-                                                                 {POOL_STATIC_UVS, POOL_DYNAMIC_UVS}, {POOL_STATIC_POSITIONS, NO_SHARES},
-                                                                 {POOL_TEMPLATES, NO_SHARES}, {POOL_SETS, NO_SHARES}}};
-    for (size_t index = 0; index < POOLS.size(); ++index) {
-      const auto [whole, shares] = POOLS[index];
+    constexpr std::array<std::array<size_t, 3>, 8> POOLS = {{{0, POOL_VERTICES, NO_SHARES}, {1, POOL_STATIC_NORMALS, POOL_DYNAMIC_NORMALS},
+                                                             {2, POOL_STATIC_UVS, POOL_DYNAMIC_UVS}, {3, POOL_STATIC_POSITIONS, NO_SHARES},
+                                                             {3, POOL_CORNER_PLACES, POOL_CLUSTER_PLACES}, {4, POOL_TEMPLATES, NO_SHARES},
+                                                             {5, POOL_SETS, NO_SHARES}, {11, POOL_RECORDS, POOL_CLUSTER_RECORDS}}};
+    for (const auto& [index, whole, shares] : POOLS) {
       const auto held = [&](size_t region) { return tiled_pools_ ? pool_regions_[region].mapped : pool_regions_[region].room; };
-      parts[index].held = held(whole);
+      parts[index].held += held(whole);
       for (size_t slot = 0; shares != NO_SHARES && slot < SLOTS; ++slot) {
         parts[index].held += held(shares + slot);
       }
@@ -11189,16 +11269,12 @@ class RtScene12 {
         }
       }
     }
-    parts[3].need += CORNER_PLACES_BYTES;
-    parts[3].held += tiled_pools_ ? pool_regions_[POOL_CORNER_PLACES].mapped : CORNER_PLACES_BYTES;
     if (!clusters_) return parts;
     const uint64_t clusters = need_.templated_clusters + need_.built_clusters;
-    const uint64_t templated_room = cluster_room_ - built_limit_;
-    parts[6].need = ((templated_room != 0) ? instantiated_bytes_ * need_.templated_clusters / templated_room : 0)
-                    + ((built_limit_ != 0) ? (cluster_room_bytes_[0] - instantiated_bytes_) * need_.built_clusters / built_limit_ : 0);
+    parts[6].need = need_.built_bytes + ((need_.asked_blocks + (need_.unsized_clusters * cluster_most_blocks_)) * CLUSTER_BLOCK_BYTES);
     parts[7].need = cluster_room_bytes_[1] * clusters / cluster_room_;
     parts[8].need = clusters * 8;
-    parts[9].need = (need_.templated_clusters * 32) + (need_.built_clusters * 64);
+    parts[9].need = (need_.templated_clusters * 40) + (need_.built_clusters * 64);  // ArgumentsLayout's
     for (size_t index = 0; index < cluster_room_bytes_.size(); ++index) {
       NeedPart& part = parts[6 + std::min<size_t>(index, 4)];
       part.held += tiled_pools_ ? pool_regions_[POOL_ROOM + index].mapped : cluster_room_bytes_[index];
@@ -11214,24 +11290,28 @@ class RtScene12 {
   static constexpr uint64_t BLAS_OWN_BYTES = BLAS_CHUNK_BYTES / 4;
   static constexpr uint32_t BUILD_POOL = 0;
   static constexpr uint32_t KEPT_POOL = 1;
-  static constexpr uint64_t COMPACT_SETS_OFFSET = uint64_t{dlaa_bridge::RT_COMPACT_DRAWS} * 64;
+  static_assert(RT_DRAW_ROOM == dlaa_bridge::RT_COMPACT_DRAWS);
+  static constexpr uint64_t COMPACT_SETS_OFFSET = (((uint64_t{RT_DRAW_HEAD} + RT_DRAW_HEAD_ROWS) * 16) + 255) / 256 * 256;
   static constexpr uint64_t COMPACT_TEMPLATE_ARGS_OFFSET = COMPACT_SETS_OFFSET + dlaa_bridge::RT_CLUSTER_DATA_BYTES;
   static constexpr uint64_t COMPACT_TEMPLATE_DESTINATIONS_OFFSET = COMPACT_TEMPLATE_ARGS_OFFSET + uint64_t{TEMPLATE_BUILDS} * 72;
   static constexpr uint64_t COMPACT_TEMPLATE_COUNT_OFFSET = COMPACT_TEMPLATE_DESTINATIONS_OFFSET + uint64_t{TEMPLATE_BUILDS} * 8;
   static constexpr uint64_t COMPACT_SIZE_ARGS_OFFSET = COMPACT_TEMPLATE_COUNT_OFFSET + 16;  // SizeArguments, a new template each
-  static constexpr uint64_t COMPACT_UPLOAD_BYTES = COMPACT_SIZE_ARGS_OFFSET + uint64_t{TEMPLATE_BUILDS} * 32;
+  // CopyTemplateOffsets' words, for a slot's answers and a request's new sets.
+  static constexpr uint64_t COMPACT_PLACES_OFFSET = COMPACT_SIZE_ARGS_OFFSET + uint64_t{TEMPLATE_BUILDS} * 32;
+  static constexpr uint64_t COMPACT_UPLOAD_BYTES = COMPACT_PLACES_OFFSET + uint64_t{TEMPLATE_BUILDS} * 2 * 4;
   // A slot's upload buffer for the captures' clusters (PKG-F F5: sized by the captured clusters written, made again
-  // when a request's outgrow it: MakeClusterUpload): the cluster BLASes' arguments (16 bytes each: the rest's before and
-  // after the grass's, the grass's, the smoke's), the CLAS counts (built from triangles, from templates), the BLASes'
+  // when a request's outgrow it: MakeClusterUpload): the cluster BLASes' arguments (16 bytes each: the rest's before the
+  // grass's, the grass's, the rest's after it, room for a fourth: CLUSTER_RUNS), the CLAS counts (built from triangles, from templates), the BLASes'
   // destinations, the indices (0-255), then by capture (the CPU writes the captures' alone: the compact draws' are the
   // compact pass's) the CLASes' arguments (64 bytes each, copied into cluster_args_ after the compact draws' built from
   // triangles), their records' places (8 each, rt_corner_places.h) and the records (16 each), both copied after the compact
   // draws' in their pools (ClusterPlacesOffset, ClusterRecordsOffset). Ours: the fixed part first, so only these two offsets
   // follow the capacity.
-  static constexpr size_t CLUSTER_BLASES = 4;
+  static constexpr size_t CLUSTER_BLASES = 3;
+  static constexpr size_t CLUSTER_RUNS = 4;  // rt_sway.cs_6_5.hlsl's, its last one stays empty
   static_assert(POOL_REGIONS - POOL_ROOM == 4 + CLUSTER_BLASES);
   static constexpr uint64_t CLUSTER_BLAS_ARGS_OFFSET = 0;
-  static constexpr uint64_t CLUSTER_COUNT_OFFSET = CLUSTER_BLAS_ARGS_OFFSET + (CLUSTER_BLASES * 16);
+  static constexpr uint64_t CLUSTER_COUNT_OFFSET = CLUSTER_BLAS_ARGS_OFFSET + (CLUSTER_RUNS * 16);
   // rt_sway.hlsli's flags; sway_counts_'s bytes (the cluster BLASes' arguments and the CLAS counts, as in that upload, then
   // rt_sway's own: its GROUPS, 16 bytes per 64 clusters).
   static constexpr uint32_t SWAY_CUT = 1;
@@ -11248,11 +11328,10 @@ class RtScene12 {
   // The partitioned TLAS: an instance per static record and per instanced mesh's instance, then the units' BLAS or each
   // cluster BLAS (MAX_INSTANCES + its index), this many a partition; a slot's upload buffer: the write arguments (104
   // bytes each), then the operation (room for 64 bytes) and its count.
-  static constexpr uint32_t PTLAS_INSTANCES = MAX_INSTANCES + CLUSTER_BLASES;
-  // The smoke's place (its cluster BLAS's, the 4th), which never enters the partitioned TLAS: the smoke's desc sits past
+  // The smoke's place, behind the cluster BLASes', which never enters the partitioned TLAS: the smoke's desc sits past
   // instance_count. R-1867 [OURS: the PTLAS buffers keep their size]: the drawn grass's instance takes it there.
-  static constexpr uint32_t SMOKE_PLACE = MAX_INSTANCES + 3;
-  static_assert(SMOKE_PLACE < PTLAS_INSTANCES);
+  static constexpr uint32_t SMOKE_PLACE = MAX_INSTANCES + CLUSTER_BLASES;
+  static constexpr uint32_t PTLAS_INSTANCES = SMOKE_PLACE + 1;
   static constexpr uint32_t PTLAS_PARTITION_SIZE = 256;
   static constexpr uint64_t PTLAS_WRITES_OFFSET = 0;
   static constexpr uint64_t PTLAS_OPS_OFFSET = uint64_t{PTLAS_INSTANCES} * 104;
@@ -11265,7 +11344,9 @@ class RtScene12 {
   // records' BLAS addresses in its upload buffer; the dedupe table's keys.
   static constexpr UINT PLACE_JOBS = dlaa_bridge::RT_CAPTURES + dlaa_bridge::RT_PLACEMENTS;
   static constexpr uint64_t PLACE_TABLE_BYTES = uint64_t{STATIC_RECORDS} * 8;
-  static constexpr UINT CLUSTER_RECORDS = STATIC_RECORDS + SLOTS * dlaa_bridge::RT_CAPTURES;
+  static constexpr UINT LISTED_RECORDS = STATIC_RECORDS + SLOTS * dlaa_bridge::RT_CAPTURES;  // all but the clusters'
+  // The first cluster's: past unused ones, so that each slot's clusters begin on a map step in the records and in their places.
+  static constexpr UINT CLUSTER_RECORDS = 1u << 18;
   static constexpr UINT RECORD_COUNT = CLUSTER_RECORDS + SLOTS * MAX_CLUSTERS;
 #if defined(RENODX_RTXDI_DI)
   // How the torches' memory reuses the last frame. Its last scene is not kept yet (R-2520): RTX Remix's form without one. With it
@@ -11287,6 +11368,9 @@ class RtScene12 {
   // tile mapped again would move its neighbour's bytes to other memory).
   static_assert((uint64_t{STATIC_TRIANGLES} * 4) % POOL_MAP_STEP_BYTES == 0 && (uint64_t{DYNAMIC_TRIANGLES} * 4) % POOL_MAP_STEP_BYTES == 0);
   static_assert(CORNER_PLACES_OFFSET % POOL_MAP_STEP_BYTES == 0);
+  static_assert(LISTED_RECORDS <= CLUSTER_RECORDS && (uint64_t{CLUSTER_RECORDS} * 8) % POOL_MAP_STEP_BYTES == 0
+                && (uint64_t{MAX_CLUSTERS} * 8) % POOL_MAP_STEP_BYTES == 0);
+  static_assert(RECORD_COUNT <= 1u << 24);  // an instance's InstanceID
   static_assert((uint64_t{STATIC_UVS} * 4) % POOL_MAP_STEP_BYTES == 0);
   static_assert((uint64_t{DYNAMIC_UVS} * 4) % POOL_MAP_STEP_BYTES == 0 && (uint64_t{DYNAMIC_UVS / 2} * 4) % POOL_MAP_STEP_BYTES == 0
                 && (uint64_t{DYNAMIC_UVS / 4} * 4) % POOL_MAP_STEP_BYTES == 0);
@@ -12015,7 +12099,7 @@ class RtScene12 {
     ROOT_SMOKE,   // t15: the smoke's TLAS (rt_scene.hlsli smoke_scene)
     ROOT_SCRATCH,  // u0 space1: a pass's own scratch (rt_place's dedupe: PlacedRoom::scratch; the cache fill's owners;
                    // the scene data's and the compact draws' position pool, rt_scene_data.hlsli position_pool_written)
-    ROOT_POSITIONS,  // t18: the position pool (rt_scene.hlsli position_pool)
+    ROOT_POSITIONS,  // t18: the position pool (rt_scene.hlsli position_pool); rt_compact's: template_offsets_
 #if defined(NRD_SAMPLER_ARMS)
     ROOT_NRD_SAMPLER,  // b5: R-1931's lab sampler constants (rt_nrd_sampler.hpp NrdSamplerConstants)
 #else
@@ -12036,6 +12120,22 @@ class RtScene12 {
     D3D12_GPU_DESCRIPTOR_HANDLE hit_textures = descriptors_->GetGPUDescriptorHandleForHeapStart();
     hit_textures.ptr += uint64_t{HIT_TEXTURES_FIRST} * descriptor_size_;
     list->SetComputeRootDescriptorTable(ROOT_HIT_TEXTURES, hit_textures);
+  }
+  // The bytes free on the card now, whoever has the rest: this process, the game, any other program [MS: dxcore_interface.h
+  // DXCoreAdapterState::AdapterMemoryUsageBytes; NV: nvml.h nvmlDeviceGetMemoryInfo]; nullopt: neither says. Not NVAPI's
+  // NvAPI_GPU_GetMemoryInfoEx: each call keeps two handles until the process ends.
+  [[nodiscard]] std::optional<uint64_t> CardFree() const {
+    if (usage_adapter_) {
+      const DXCoreMemoryQueryInput dedicated = {.physicalAdapterIndex = 0, .memoryType = DXCoreMemoryType::Dedicated};
+      DXCoreMemoryUsage usage = {};
+      if (SUCCEEDED(usage_adapter_->QueryState(DXCoreAdapterState::AdapterMemoryUsageBytes, &dedicated, &usage))) {
+        return card_bytes_ - std::min(card_bytes_, usage.resident);
+      }
+    }
+#if defined(RENODX_NVAPI_CLUSTERS)
+    if (NvmlMemory memory = {}; nvml_memory_info_ != nullptr && nvml_memory_info_(nvml_device_, &memory) == 0) return memory.free;
+#endif
+    return std::nullopt;
   }
   // In every list that reads hits, before its first one: the textures of the game's that `request` (Shared::value) brings.
   void ReadHitTextures(ID3D12GraphicsCommandList2* list, uint64_t request) {
@@ -12160,6 +12260,9 @@ class RtScene12 {
     uint32_t instances = 0;
     ClusterPlaces places;
     std::vector<uint32_t> sizes;
+    uint32_t template_first = 0;
+    uint64_t template_request = 0;
+    uint64_t place = 0;  // its first cluster's, in bytes from clas_'s start
   };
   // The corners a template build was told to read (their first byte in set_pool_) and what must be there.
   struct ToldPose {
@@ -12207,6 +12310,7 @@ class RtScene12 {
     ComPtr<ID3D12Resource> template_sizes;  // its request's new templates' instances' sizes (AskTemplateSizes) and whose they are
     uint32_t* template_sizes_data = nullptr;
     std::vector<SizeRequest> sizes_asked;
+    ComPtr<ID3D12CommandAllocator> sets_allocator;  // sets_list_'s in its request
     ComPtr<ID3D12Resource> sizes_written;  // RENODX_TW_TEST_CLUSTER_SIZES: cluster_sizes_' words, then sway_counts_' two
     uint32_t* sizes_data = nullptr;
     ClusterSizeCounts size_counts;
@@ -12216,7 +12320,12 @@ class RtScene12 {
     std::vector<ToldPose> told_poses;
     ComPtr<ID3D12Resource> arguments_written;  // RENODX_TW_TEST_CLAS_PLACES: the instantiated clusters' arguments, in sizes_data's order
     uint32_t* arguments_data = nullptr;
+    ComPtr<ID3D12Resource> places_written;  // their places (check_places_), in the same order
+    uint64_t* places_data = nullptr;
     std::vector<SizedDraw> sized_draws;
+    uint64_t sized_base = 0;    // clas_'s start in places_data
+    uint64_t sized_mapped = 0;  // its request's budget, and the run built from triangles
+    uint64_t sized_built = 0;
 #endif
     uint32_t* left_out_data = nullptr;
     // own_fence_'s value of the trace whose placed instances' counter left_out_readback holds, not read yet (0: none),
@@ -13100,6 +13209,8 @@ class RtScene12 {
     uint64_t template_request = 0;
 #if defined(RENODX_RECORDER)
     std::vector<uint32_t> asked_sizes;  // RENODX_TW_TEST_CLAS_PLACES: the driver's answers in bytes
+    std::string_view offsets_writer;    // the step log's name for what template_offsets_ holds of it: none, worst or sized,
+    uint64_t offsets_request = 0;       // of the templates this request built
 #endif
     uint64_t generation = 0;  // which set this is under its key (a bake for an older one is dropped)
     // Its opacity micromaps (alpha-tested sets, grass: baked once like the leaves'): the array and the upload holding a
@@ -13424,13 +13535,15 @@ class RtScene12 {
     return buffer;
   }
 
-  // RENODX_TW_TEST_POOL_HEAPS=<first>[,<most>] (GPU harness): the opening's reserve of <first> heaps (FIRST_POOL_HEAPS
-  // when unset), and CreateHeap refused (E_OUTOFMEMORY) once the process asked for <most> pool heaps (no limit when unset).
+  // RENODX_TW_TEST_POOL_HEAPS=<first>[,<most>[,<again>]] (GPU harness): the opening's reserve of <first> heaps (FIRST_POOL_HEAPS
+  // when unset), and CreateHeap refused (E_OUTOFMEMORY) once the process asked for <most> pool heaps (no limit when unset), given
+  // again from the <again>-th asked on (refused ones count).
   // Only decimal numbers, <first> at most 24 and <most> at most 64 (ours: a typo must not reserve GBs); else the
   // defaults, `ignored` (one line on the ready report).
   struct TestPoolHeapsValues {
     uint32_t first = FIRST_POOL_HEAPS;
     uint32_t most = UINT32_MAX;
+    uint32_t again = UINT32_MAX;
     bool ignored = false;
   };
   static TestPoolHeapsValues TestPoolHeaps() {
@@ -13449,8 +13562,14 @@ class RtScene12 {
         most = std::wcstoul(most_start, &rest, 10);
         if (rest == most_start || most > 64) return TestPoolHeapsValues{.ignored = true};
       }
+      unsigned long again = UINT32_MAX;
+      if (*rest == L',') {
+        const wchar_t* again_start = rest + 1;
+        again = std::wcstoul(again_start, &rest, 10);
+        if (rest == again_start || most == UINT32_MAX || again <= most) return TestPoolHeapsValues{.ignored = true};
+      }
       if (*rest != L'\0' || first > 24) return TestPoolHeapsValues{.ignored = true};
-      return TestPoolHeapsValues{.first = static_cast<uint32_t>(first), .most = static_cast<uint32_t>(most)};
+      return TestPoolHeapsValues{.first = static_cast<uint32_t>(first), .most = static_cast<uint32_t>(most), .again = static_cast<uint32_t>(again)};
     }();
     return values;
   }
@@ -13462,6 +13581,7 @@ class RtScene12 {
     std::vector<ComPtr<ID3D12Heap>> heaps;
     HRESULT refused = S_OK;
   };
+  // RENODX_TW_TEST_REMOVAL=heap:<n>: the device goes as the process asks for its n-th one.
   PoolHeapsMade PoolHeaps(uint32_t count) const {
     const D3D12_HEAP_DESC desc = {.SizeInBytes = uint64_t{POOL_HEAP_TILES} * POOL_TILE_BYTES, .Properties = {.Type = D3D12_HEAP_TYPE_DEFAULT},
                                   .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS};
@@ -13469,7 +13589,11 @@ class RtScene12 {
     PoolHeapsMade made;
     for (uint32_t index = 0; index < count; ++index) {
       ComPtr<ID3D12Heap> heap;
-      if (test_heaps_asked.fetch_add(1, std::memory_order_relaxed) >= TestPoolHeaps().most) {
+      const uint32_t asked = test_heaps_asked.fetch_add(1, std::memory_order_relaxed);
+      if (asked + 1 == TestRemoval().heap) {
+        TestRemove();
+      }
+      if (asked >= TestPoolHeaps().most && asked + 1 < TestPoolHeaps().again) {
         made.refused = E_OUTOFMEMORY;
       } else {
         made.refused = device_->CreateHeap(&desc, IID_PPV_ARGS(heap.GetAddressOf()));
@@ -13485,6 +13609,18 @@ class RtScene12 {
     if (ranges.free.empty()) return size;
     const auto& [offset, count] = *ranges.free.rbegin();
     return (offset + count == size) ? offset : size;
+  }
+
+  // Asked at a refusal: a removed device refuses everything, which says nothing about its memory (no limit is lowered then,
+  // main.cpp makes a new scene). One line a scene. False: the device lives, the memory is short.
+  [[nodiscard]] bool RefusedByRemoval(std::string_view during) {
+    const HRESULT reason = RemovedReason();
+    if (SUCCEEDED(reason)) return false;
+    if (!std::exchange(removal_said_, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] The device was removed (0x{:08X}) while {}.", (slow_report_.empty() ? "" : "\n"),
+                                  static_cast<uint32_t>(reason), during);
+    }
+    return true;
   }
 
   // The made heaps' tiles not mapped yet.
@@ -13504,10 +13640,10 @@ class RtScene12 {
   };
   // The tiles MapPools maps for a region (PoolRegionIndex) up to `end` (bytes from its base): from the first past its
   // mapped prefix to the end in steps of POOL_MAP_STEP_BYTES (a growing share, units coming into view, maps every few
-  // requests, not each one); none when the prefix reaches `end`.
+  // requests, not each one); none when the prefix reaches `end`. Never past the region's room (MapPools refuses an `end`
+  // there: an assert would end the shipped helper).
   PoolTileRun PoolTilesFor(size_t index, uint64_t end) const {
     const PoolRegion& region = pool_regions_[index];
-    assert(end <= region.room);
     if (region.buffer == nullptr || end <= region.mapped) return {};
     const uint64_t stepped = std::min(Align(end, POOL_MAP_STEP_BYTES), region.room);
     const uint64_t first = (region.base + region.mapped) / POOL_TILE_BYTES;
@@ -13522,8 +13658,10 @@ class RtScene12 {
   // the 5090: 1,024 tiles in one range 0.3 ms, in 1,024 calls 80 ms). Nothing is unmapped while the scene lives (the pools
   // keep their high-water marks). Heaps come from the worker; a request waits only when it needs more than are made (one
   // line each, `what` names the regions: "the pools", "Mega Geometry's room"). False: no memory for them (the region
-  // stays as it was; the line says CreateHeap's first failure).
-  [[nodiscard]] bool MapPools(std::span<const PoolWant> wanted, std::string_view what) {
+  // stays as it was; the line says CreateHeap's first failure) or a removed device (its own line), or an end past what is
+  // reserved. `spare_tiles` must be free behind them too: what grows on its own leaves the pools, mapped later in the same
+  // request and without which the scene is lost, their next heap (R-668 A2).
+  [[nodiscard]] bool MapPools(std::span<const PoolWant> wanted, std::string_view what, uint64_t spare_tiles = 0) {
     if (!tiled_pools_) return true;
     struct Run {
       PoolRegion* region;
@@ -13533,12 +13671,18 @@ class RtScene12 {
     std::vector<Run> runs;
     uint64_t tiles = 0;
     for (const auto& [index, end] : wanted) {
+      if (end > pool_regions_[index].room) {
+        slow_report_ += std::format("{}[TW ray tracing] More asked than reserved: {} bytes of the {} of region {} ({}).", (slow_report_.empty() ? "" : "\n"),
+                                    end, pool_regions_[index].room, index, what);
+        return false;
+      }
       if (const auto [first, count, taken] = PoolTilesFor(index, end); count != 0) {
         runs.push_back({.region = &pool_regions_[index], .first = first, .tiles = count});
         tiles += taken;
       }
     }
     if (runs.empty()) return true;
+    const uint64_t tiles_needed = tiles + spare_tiles;
     const uint64_t heaps_begun = (pool_tiles_ + POOL_HEAP_TILES - 1) / POOL_HEAP_TILES;
     HRESULT refused = S_OK;
     const auto take = [&](PoolHeapsMade made) {
@@ -13548,19 +13692,22 @@ class RtScene12 {
     if (pool_heaps_coming_.valid() && pool_heaps_coming_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
       take(pool_heaps_coming_.get());
     }
-    if (FreePoolTiles() < tiles) {
+    if (FreePoolTiles() < tiles_needed) {
       const auto waited_from = std::chrono::steady_clock::now();
       if (pool_heaps_coming_.valid()) {
         take(pool_heaps_coming_.get());
       }
-      if (FreePoolTiles() < tiles) {
-        take(PoolHeaps(PoolHeapsFor(tiles)));
+      if (FreePoolTiles() < tiles_needed) {
+        take(PoolHeaps(PoolHeapsFor(tiles_needed)));
       }
       const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waited_from;
-      if (FreePoolTiles() < tiles) {
-        slow_report_ += std::format("{}[TW ray tracing] No memory for the next {} MB of {} (CreateHeap 0x{:08X}).",
-                                    (slow_report_.empty() ? "" : "\n"), (tiles * POOL_TILE_BYTES) >> 20, what,
-                                    static_cast<uint32_t>(refused));
+      if (FreePoolTiles() < tiles_needed) {
+        if (!RefusedByRemoval(std::format("{} MB of {} were being mapped", (tiles * POOL_TILE_BYTES) >> 20, what))) {
+          slow_report_ += std::format("{}[TW ray tracing] No memory for the next {} MB of {}{} (CreateHeap 0x{:08X}).",
+                                      (slow_report_.empty() ? "" : "\n"), (tiles * POOL_TILE_BYTES) >> 20, what,
+                                      ((spare_tiles != 0) ? std::format(" and {} MB kept for the pools", (spare_tiles * POOL_TILE_BYTES) >> 20) : std::string()),
+                                      static_cast<uint32_t>(refused));
+        }
         return false;
       }
       slow_report_ += std::format("{}[TW ray tracing] Waited {:.1f} ms for memory: the next {} MB of {}.",
@@ -13650,13 +13797,53 @@ class RtScene12 {
   }
   static inline std::atomic<uint32_t> buffers_made_ = 0;
 
-  // RENODX_TW_TEST_ROOM=<count> (GPU harness): no memory for a room over that many placed instances or clusters.
-  static uint32_t TestRoomLimit() {
-    static const uint32_t limit = [] {
-      std::array<wchar_t, 16> value = {};
-      return (GetEnvironmentVariableW(L"RENODX_TW_TEST_ROOM", value.data(), static_cast<DWORD>(value.size())) != 0) ? static_cast<uint32_t>(_wtoi(value.data())) : UINT32_MAX;
+  // RENODX_TW_TEST_ROOM=<count>[,<tries>] (GPU harness): no memory for a room over that many clusters (with <tries>: only for the first
+  // so many), or over that many placed instances once the first room (MAX_INSTANCES) stands: without that one nothing starts.
+  struct TestRoomValues {
+    uint32_t most = UINT32_MAX;
+    uint32_t tries = UINT32_MAX;
+  };
+  static TestRoomValues TestRoom() {
+    static const TestRoomValues values = [] {
+      std::array<wchar_t, 32> value = {};
+      const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_TEST_ROOM", value.data(), static_cast<DWORD>(value.size()));
+      if (length == 0 || length >= value.size()) return TestRoomValues{};
+      wchar_t* rest = nullptr;
+      const auto most = static_cast<uint32_t>(std::wcstoul(value.data(), &rest, 10));
+      return TestRoomValues{.most = most, .tries = ((*rest == L',') ? static_cast<uint32_t>(std::wcstoul(rest + 1, nullptr, 10)) : UINT32_MAX)};
     }();
-    return limit;
+    return values;
+  }
+
+  // RENODX_TW_TEST_CLAS_GROWTH=one | all (GPU harness): clas_ grows one step a request, in the set's opening and for what nothing stands
+  // in for too, or by all its steps after it too. RENODX_TW_TEST_CLAS_PAUSE=<requests>: so many between two tries after a refused one (none: the next request asks).
+  enum class ClasGrowthTest { OFF, ONE, ALL };
+  static ClasGrowthTest TestClasGrowth() {
+    static const ClasGrowthTest test = [] {
+      std::array<wchar_t, 8> text = {};
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_CLAS_GROWTH", text.data(), static_cast<DWORD>(text.size()));
+      const std::wstring_view value = text.data();
+      if (value == L"one") return ClasGrowthTest::ONE;
+      return (value == L"all") ? ClasGrowthTest::ALL : ClasGrowthTest::OFF;
+    }();
+    return test;
+  }
+  static uint32_t TestClasPause() {
+    static const uint32_t requests = [] {
+      std::array<wchar_t, 16> value = {};
+      return (GetEnvironmentVariableW(L"RENODX_TW_TEST_CLAS_PAUSE", value.data(), static_cast<DWORD>(value.size())) != 0) ? static_cast<uint32_t>(_wtoi(value.data())) : 0u;
+    }();
+    return requests;
+  }
+
+  // How long a request of the set's opening waits for its new templates' sizes [NV: RTX Remix a437ee8 rtx_dlfg.cpp:1096, :1299, 1 s "instead
+  // of hanging forever", then on without the answer]. A late answer still counts when the slot comes round, and the opening's later
+  // requests don't wait (opening_waits_). A play waits as long as for any request: the same places every time.
+  static constexpr DWORD OPENING_WAIT_MS = 1000;
+  // RENODX_TW_TEST_SIZES_LATER=1 (GPU harness): it does not wait, as when no answer comes in time.
+  static bool TestSizesLater() {
+    static const bool on = GetEnvironmentVariableW(L"RENODX_TW_TEST_SIZES_LATER", nullptr, 0) != 0;
+    return on;
   }
 
   // RENODX_TW_TEST_CLUSTER_LIMIT=<clusters> (GPU harness and plays): Mega Geometry's most clusters a frame, where that is less than
@@ -13725,7 +13912,7 @@ class RtScene12 {
 
   // Its buffers (any thread). False: no memory for them.
   bool MakePlacedRoom(uint32_t capacity, PlacedRoom* made, bool with_materials = false) const {
-    if (capacity > TestRoomLimit()) return false;
+    if (capacity > std::max(TestRoom().most, MAX_INSTANCES)) return false;
     // The TLAS and its scratch hold either flag's build (the larger prebuild): TLAS Build can change between requests
     // (Record: "TLAS").
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
@@ -13864,8 +14051,10 @@ class RtScene12 {
   }
 
 #if defined(RENODX_RECORDER)
-  // RENODX_TW_TEST_CLAS_PLACES (GPU harness and plays): check holds every instantiated cluster's real size against the asked one and the
-  // places summed from those, a log line a request; halved the same with the asked sizes halved, which must fail.
+  // RENODX_TW_TEST_CLAS_PLACES (GPU harness and plays): check leaves the places to the driver (IMPLICIT), has the shaders write theirs
+  // beside (check_places_, as if clas_ began at CHECK_PLACES_BASE) and holds them and every instantiated cluster's real size against
+  // the asked ones, a log line a request, with one request's steps (TellStep); halved the same with the asked sizes halved, which must
+  // fail. A build with RENODX_TW_PLACES_ONLY (planted faults: a cluster at a wrong place can hang the card) has nothing but this.
   enum class ClasPlacesTest { OFF, CHECK, HALVED };
   static ClasPlacesTest TestClasPlaces() {
     static const ClasPlacesTest test = [] {
@@ -13873,11 +14062,34 @@ class RtScene12 {
       GetEnvironmentVariableW(L"RENODX_TW_TEST_CLAS_PLACES", text.data(), static_cast<DWORD>(text.size()));
       const std::wstring_view value = text.data();
       if (value == L"check") return ClasPlacesTest::CHECK;
+#if defined(RENODX_TW_PLACES_ONLY)
+      return (value == L"halved") ? ClasPlacesTest::HALVED : ClasPlacesTest::CHECK;
+#else
       return (value == L"halved") ? ClasPlacesTest::HALVED : ClasPlacesTest::OFF;
+#endif
     }();
     return test;
   }
+#elif defined(RENODX_TW_PLACES_ONLY)
+#error RENODX_TW_PLACES_ONLY needs a recorder build
 #endif
+  static constexpr uint64_t CHECK_PLACES_BASE = 0x2'FFFF'F000;  // the first instance's place: 4 KB behind it lie 4 GB
+  // The check switch: the places are only compared, so clas_ keeps the driver's own room.
+  static bool ChecksPlaces() {
+#if defined(RENODX_RECORDER)
+    return TestClasPlaces() != ClasPlacesTest::OFF;
+#else
+    return false;
+#endif
+  }
+  // A line of the step log rt_cluster_places.hpp describes, in the one request that tells it; `request` is part of the writer's name.
+  void TellStep(StepKind kind, std::string_view buffer, uint64_t first = 0, uint64_t bytes = 0, std::string_view writer = "-", uint64_t request = 0) {
+#if defined(RENODX_RECORDER)
+    if (!telling_steps_) return;
+    slow_report_ += "\n" + StepLine({.kind = kind, .buffer = std::string(buffer), .first = first, .end = first + bytes,
+                                     .writer = (request != 0) ? std::format("{}:{}", writer, request) : std::string(writer)});
+#endif
+  }
 
   // RENODX_TW_TEST_CLUSTER_SIZES: where an operation writes its results' sizes from the `first` word on (nvapi.h:21281, allowed in every
   // mode); none without the test, or with a room past the one the words were made for.
@@ -13893,8 +14105,13 @@ class RtScene12 {
       const auto to_read = Transition(arguments, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
       list->ResourceBarrier(1, &to_read);
       list->CopyBufferRegion(slot->arguments_written.Get(), 0, arguments, 0, uint64_t{counts.templated} * 32);
-      const auto read = Transition(arguments, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-      list->ResourceBarrier(1, &read);
+      const std::array<D3D12_RESOURCE_BARRIER, 2> read = {
+          Transition(arguments, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+          Transition(check_places_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)};
+      list->ResourceBarrier(static_cast<UINT>(read.size()), read.data());
+      list->CopyBufferRegion(slot->places_written.Get(), 0, check_places_.Get(), 0, uint64_t{counts.templated} * 8);
+      const auto places_read = Transition(check_places_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      list->ResourceBarrier(1, &places_read);
     }
 #endif
     counts.written = cluster_room_ <= cluster_sizes_room_;
@@ -13914,7 +14131,7 @@ class RtScene12 {
     if (counts.swayed) {
       const auto to_read = Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
       list->ResourceBarrier(1, &to_read);
-      list->CopyBufferRegion(slot->sizes_written.Get(), (uint64_t{cluster_sizes_room_} + TEMPLATE_BUILDS) * 4, sway_counts_.Get(), CLUSTER_BLASES * 16, 8);
+      list->CopyBufferRegion(slot->sizes_written.Get(), (uint64_t{cluster_sizes_room_} + TEMPLATE_BUILDS) * 4, sway_counts_.Get(), CLUSTER_RUNS * 16, 8);
       const auto read = Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(1, &read);
     }
@@ -13947,11 +14164,14 @@ class RtScene12 {
     if (TestClasPlaces() != ClasPlacesTest::OFF && counts.templated != 0) {
       const uint32_t count = (counts.swayed ? std::min(kept[1], counts.templated) : counts.templated);
       const std::vector<SizedDraw> draws = std::exchange(slot->sized_draws, {});
-      std::vector<uint64_t> first_blocks;
-      uint64_t blocks = 0;
+      uint64_t end = slot->sized_built;
+      size_t across = SIZE_MAX;  // the draw that lies across 4 GB: the only one whose places need the shader's carry
       for (const SizedDraw& draw : draws) {
-        first_blocks.push_back(blocks);
-        blocks += uint64_t{draw.places.blocks} * draw.instances;
+        const uint64_t draw_end = draw.place + (uint64_t{draw.places.blocks} * draw.instances * CLUSTER_BLOCK_BYTES);
+        end = std::max(end, draw_end);
+        if (((slot->sized_base + draw.place) >> 32) != ((slot->sized_base + draw_end - 1) >> 32)) {
+          across = static_cast<size_t>(std::addressof(draw) - draws.data());
+        }
       }
       std::vector<uint64_t> places;
       std::vector<uint32_t> asked;
@@ -13960,6 +14180,7 @@ class RtScene12 {
       uint64_t real_bytes = 0;
       uint32_t waiting = 0;
       uint32_t unknown = 0;
+      uint32_t elsewhere = 0;  // the shaders' place is not the processor's
       std::vector<uint32_t> real;
       for (uint32_t index = 0; index < count; ++index) {
         const uint32_t cluster = slot->arguments_data[uint64_t{index} * 8];  // the cluster id: its number in the request (rt_compact)
@@ -13976,21 +14197,37 @@ class RtScene12 {
         waiting += (draw->places.asked ? 0u : 1u);
         asked.push_back((TestClasPlaces() == ClasPlacesTest::HALVED) ? size / 2 : size);
         real.push_back(slot->sizes_data[index]);
-        places.push_back((first_blocks[draw - draws.begin()] + (uint64_t{draw->places.blocks} * instance) + draw->places.first_blocks[local]) * CLUSTER_BLOCK_BYTES);
+        places.push_back(slot->places_data[index] - slot->sized_base);
+        const uint64_t summed = draw->place + (((uint64_t{draw->places.blocks} * instance) + draw->places.first_blocks[local]) * CLUSTER_BLOCK_BYTES);
+        elsewhere += (places.back() != summed) ? 1u : 0u;
         clusters.push_back(cluster);
         asked_bytes += asked.back();
         real_bytes += real.back();
       }
-      const PlaceFaults faults = ComparePlaces(places, real, asked, blocks * CLUSTER_BLOCK_BYTES);
-      const bool failed = count == 0 || unknown != 0 || faults.first_cluster != UINT32_MAX;
+      if (slot->sized_built != 0) {  // the run built from triangles, from the start
+        places.push_back(0);
+        real.push_back(static_cast<uint32_t>(std::min<uint64_t>(slot->sized_built, UINT32_MAX)));
+        asked.push_back(real.back());
+        clusters.push_back(UINT32_MAX);
+      }
+      const PlaceFaults faults = ComparePlaces(places, real, asked, slot->sized_mapped);
+      const bool failed = count == 0 || unknown != 0 || elsewhere != 0 || faults.first_cluster != UINT32_MAX;
       std::string first;
       if (faults.first_cluster != UINT32_MAX) {
         first = std::format("; first cluster {}: real {}, asked {}", clusters[faults.first_cluster], real[faults.first_cluster], asked[faults.first_cluster]);
       }
       slow_report_ += std::format("\n[TW ray tracing] Test: asked cluster sizes {}: {} clusters, {} of them at the most ({} bytes); real {} bytes, asked {} bytes, "
-                                  "places {} bytes; {} of no draw, {} past their asked size, {} overlapping, {} past the end, {} between blocks{}.",
-                                  failed ? "FAIL" : "ok", count, waiting, cluster_most_blocks_ * CLUSTER_BLOCK_BYTES, real_bytes, asked_bytes, blocks * CLUSTER_BLOCK_BYTES,
-                                  unknown, faults.too_large, faults.overlapping, faults.past_budget, faults.misaligned, first);
+                                  "places {} of {} bytes, {} of them built from triangles; {} of no draw, {} past their asked size, {} overlapping, {} past the end, {} between blocks, {} not at the summed "
+                                  "place{}; {}{}.",
+                                  failed ? "FAIL" : "ok", count, waiting, cluster_most_blocks_ * CLUSTER_BLOCK_BYTES, real_bytes, asked_bytes, end, slot->sized_mapped, slot->sized_built,
+                                  unknown, faults.too_large, faults.overlapping, faults.past_budget, faults.misaligned, elsewhere, first,
+                                  (across == SIZE_MAX) ? std::string("no draw lies across 4 GB") : std::format("draw {} of {} lies across 4 GB", across, draws.size()),
+#if defined(RENODX_TW_PLACES_ONLY)
+                                  " (a RENODX_TW_PLACES_ONLY build)"
+#else
+                                  ""
+#endif
+      );
     }
 #endif
   }
@@ -13999,6 +14236,7 @@ class RtScene12 {
   // the returned entry).
   SizeRequest NewTemplates(uint64_t key, ClusterSet* set) {
     set->places = WorstPlaces(set->clusters, cluster_most_blocks_);
+    places_changed_.push_back(key);
     set->template_request = own_value_ + 1;
     return {.set = key, .template_first = set->template_first, .count = set->clusters, .template_request = set->template_request};
   }
@@ -14010,9 +14248,9 @@ class RtScene12 {
   }
   // The most bytes an instance of each template the list has just built can take, whatever its corners: asked without any, behind the
   // build and its barrier [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:801-839]. `requests` in the order the slot's
-  // template arguments have. NVIDIA submits and waits, at load: a set comes with its first draw here, and the game's frame would stand
-  // still. So it is read when a scene request takes the slot again (TakeTemplateSizes), a frame later with three requests a frame, else
-  // three, and counts at its most until then [NV: vk_lod_clusters scene_streaming.cpp:2640-2653, what is under way at its most].
+  // template arguments have. NVIDIA submits and waits, at load: so does the set's opening (Record). After it a set comes with its first
+  // draw, and the game's frame would stand still: it is read when a scene request takes the slot again (TakeTemplateSizes), a frame later
+  // with three requests a frame, else three, and counts at its most until then [NV: vk_lod_clusters scene_streaming.cpp:2640-2653, what is under way at its most].
   // Never the same question for clusters built from triangles: with empty buffers it hung an RTX 5090.
   void AskTemplateSizes(ID3D12GraphicsCommandList4* list, Slot* slot, std::vector<SizeRequest> requests) {
     slot->sizes_asked.clear();
@@ -14021,7 +14259,7 @@ class RtScene12 {
     uint32_t templates = 0;
     for (const SizeRequest& request : requests) {
       for (uint32_t cluster = 0; cluster < request.count; ++cluster) {
-        // Both numbers the largest the driver was told of: cluster_limit_ falls live and is the recording's in a play.
+        // Both numbers the largest the driver was told of: cluster_limit_ is the recording's in a play.
         const std::array<uint32_t, 8> arguments = SizeArguments(templates_->GetGPUVirtualAddress() + (uint64_t{request.template_first + cluster} * template_bytes_),
                                                                 instantiate_inputs_.trianglesDesc.maxGeometryIndexValue + 1);
         static_assert(sizeof(arguments) == sizeof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_INSTANTIATE_TEMPLATE_ARGS));
@@ -14054,6 +14292,9 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n", static_cast<int>(asked), (refused_by_test ? " (test)" : ""), templates,
                                     cluster_most_blocks_ * CLUSTER_BLOCK_BYTES);
       }
+      for (const SizeRequest& request : requests) {
+        if (const auto found = sets_.find(request.set); found != sets_.end()) found->second.places.settled = true;
+      }
       return;
     }
     // The next cluster call writes the same scratch.
@@ -14061,6 +14302,8 @@ class RtScene12 {
         D3D12_RESOURCE_BARRIER{.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV},
         Transition(template_sizes_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)};
     list->ResourceBarrier(static_cast<UINT>(written.size()), written.data());
+    TellStep(StepKind::WRITE, "cluster_scratch", 0, cluster_room_bytes_[1], "question");
+    TellStep(StepKind::WAIT, STEP_ALL);
     list->CopyBufferRegion(slot->template_sizes.Get(), 0, template_sizes_.Get(), 0, uint64_t{templates} * 4);
     const auto copied = Transition(template_sizes_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     list->ResourceBarrier(1, &copied);
@@ -14077,18 +14320,56 @@ class RtScene12 {
       if (!request.Matches(set.template_first, set.clusters, set.template_request)) return;
       if (std::optional<ClusterPlaces> places = SumPlaces(sizes, cluster_most_blocks_)) {
         set.places = std::move(*places);
+        places_changed_.push_back(request.set);
 #if defined(RENODX_RECORDER)
         if (TestClasPlaces() != ClasPlacesTest::OFF) {
           set.asked_sizes.assign(sizes.begin(), sizes.end());
         }
 #endif
-      } else if ((cluster_refusals_said_ & 64) == 0) {
+        return;
+      }
+      set.places.settled = true;
+      if ((cluster_refusals_said_ & 64) == 0) {
         cluster_refusals_said_ |= 64;
         const auto [smallest, largest] = std::ranges::minmax_element(sizes);
         slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: the sizes told for set {:016X} can't be right ({} to {} bytes, at most {}): it counts at its most.",
                                     slow_report_.empty() ? "" : "\n", request.set, *smallest, *largest, cluster_most_blocks_ * CLUSTER_BLOCK_BYTES);
       }
     });
+  }
+
+  // template_offsets_, for every set whose places changed. In every list that changes one, behind the last change and in front of the
+  // compact pass, whether or not anything is drawn: the draws are placed by the processor's sums, so an offset of older sizes would put a
+  // cluster into the next one's place.
+  void CopyTemplateOffsets(ID3D12GraphicsCommandList* list, Slot* slot) {
+    std::vector<uint64_t> changed = std::exchange(places_changed_, {});
+    std::ranges::sort(changed);
+    changed.erase(std::ranges::unique(changed).begin(), changed.end());
+    std::erase_if(changed, [this](uint64_t key) {
+      const auto found = sets_.find(key);
+      return found == sets_.end() || found->second.template_first == UINT32_MAX;
+    });
+    if (changed.empty()) return;
+    const auto to_copy = Transition(template_offsets_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->ResourceBarrier(1, &to_copy);
+    TellStep(StepKind::WAIT, "template_offsets");
+    uint64_t upload = COMPACT_PLACES_OFFSET;
+    for (const uint64_t key : changed) {
+      ClusterSet& set = sets_.at(key);
+      const std::span<const uint32_t> blocks = set.places.first_blocks;
+      assert(upload + blocks.size_bytes() <= COMPACT_UPLOAD_BYTES);
+      std::memcpy(slot->compact_data + upload, blocks.data(), blocks.size_bytes());
+      list->CopyBufferRegion(template_offsets_.Get(), uint64_t{set.template_first} * 4, slot->compact.Get(), upload, blocks.size_bytes());
+      upload += blocks.size_bytes();
+#if defined(RENODX_RECORDER)
+      set.offsets_writer = set.places.asked ? "sized" : "worst";
+      set.offsets_request = set.template_request;
+      TellStep(StepKind::COPY, "template_offsets", uint64_t{set.template_first} * 4, blocks.size_bytes(), set.offsets_writer, set.offsets_request);
+#endif
+    }
+    const auto copied = Transition(template_offsets_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    list->ResourceBarrier(1, &copied);
+    TellStep(StepKind::WAIT, "template_offsets");
   }
 
   bool ClusterRequirements(const NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS& inputs,
@@ -14101,12 +14382,25 @@ class RtScene12 {
     return NvAPI_D3D12_GetRaytracingMultiIndirectClusterOperationRequirementsInfo(device_.Get(), &params) == NVAPI_OK;
   }
 
-  // Room for `room` clusters a frame (a quarter of them built from triangles, the rest instantiated from templates): its
-  // operations' inputs and its buffers: the CLASes (the instantiated first), the cluster BLASes (the units', the smoke's),
-  // the scratch, the CLASes' addresses and arguments (32 and 64 bytes likewise). A bigger one is made on a worker while
+  // For all of an instantiation's clusters: the query's EXPLICIT answer is for one (RoomBytes). At least what the driver wants to place
+  // them itself, as the check switch lets it.
+  bool InstancesRequirements(const NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS& inputs,
+                             NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO* info) const {
+    auto placed_by_driver = inputs;
+    placed_by_driver.mode = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_MODE_IMPLICIT_DESTINATIONS;
+    NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO whole = {};
+    if (!ClusterRequirements(inputs, info) || !ClusterRequirements(placed_by_driver, &whole)) return false;
+    info->resultDataMaxSizeInBytes = std::max(RoomBytes(info->resultDataMaxSizeInBytes, inputs.maxArgCount), whole.resultDataMaxSizeInBytes);
+    info->scratchDataSizeInBytes = std::max(info->scratchDataSizeInBytes, whole.scratchDataSizeInBytes);
+    return true;
+  }
+
+  // Room for `room` clusters a frame, instantiated from templates and built from triangles in one count (ArgumentsLayout): its
+  // operations' inputs and its buffers: the CLASes (ClusterStarts' runs; reserved, clas_budget_ maps them by their real sizes), the cluster BLASes (the units', the smoke's),
+  // the scratch, the CLASes' addresses and arguments (ArgumentsLayout). A bigger one is made on a worker while
   // the scene grows (its CreateCommittedResource calls, up to GBs, stalled the request's thread: hitches panning over the
   // map, ATN 2026-10-29) and put in at a request's start.
-  // PKG-F F3: with tiled pools the 8 buffers are reserved once (Initialize) for every room up to the limit, and a room is
+  // PKG-F F3: with tiled pools the 7 buffers are reserved once (Initialize) for every room up to the limit, and a room is
   // their prefixes mapped (pool_regions_' POOL_ROOM ones): a bigger room maps more tiles and switches to its inputs, so
   // no second room is held beside the first (pkgf_census T2: a growth held both). The worker makes only the heaps for
   // its new tiles (G13: CreateHeap ~1.2 ms per 64 MiB, kept off the request's thread). Src: DirectX-Specs Raytracing.md
@@ -14116,7 +14410,6 @@ class RtScene12 {
   // never reserve them: the mapping is ours.
   struct ClusterRoom {
     uint32_t room = 0;
-    uint32_t built = 0;  // of it
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS clas_inputs = {};
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS instantiate_inputs = {};
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS blas_inputs = {};
@@ -14125,7 +14418,9 @@ class RtScene12 {
     std::array<uint64_t, 4 + CLUSTER_BLASES> bytes = {};
     std::array<ComPtr<ID3D12Resource>, 4 + CLUSTER_BLASES> buffers;  // committed only
     uint32_t heaps = 0;  // reserved: the heaps the worker makes for its new tiles
-    PoolHeapsMade new_heaps;
+    PoolHeapsMade new_heaps;  // the pickup's, a refused room's too
+    bool refused = false;     // no memory for all of it: the worker's room is given back for its size and its heaps alone
+    bool exact = false;       // the worker's second try after a refusal (SecondRoom), not a room ahead of need
   };
   // The CPU writes the CLASes' arguments through a pointer at it.
   static_assert(CLUSTER_ARGS_OFFSET % alignof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS) == 0);
@@ -14133,11 +14428,11 @@ class RtScene12 {
       D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_COMMON,
       D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON,
       D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+      D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
   };
-  static_assert(CLUSTER_BLASES == 4);  // CLUSTER_ROOM_STATES' last four
+  static_assert(CLUSTER_BLASES == 3);  // CLUSTER_ROOM_STATES' last three
 
-  // The room's 8 members in ClusterRoom's order.
+  // The room's 7 members in ClusterRoom's order.
   std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> ClusterRoomMembers() {
     std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> members = {std::addressof(clas_), std::addressof(cluster_scratch_),
                                                                        std::addressof(clas_addresses_),
@@ -14146,15 +14441,14 @@ class RtScene12 {
     return members;
   }
 
-  // Its inputs and buffers' bytes (the operations' requirements, on the request's thread) for `room` clusters a frame, of
-  // them `built` from triangles. False: none.
-  bool SizeClusterRoom(uint32_t room, uint32_t built, ClusterRoom* made) const {
+  // Its inputs and buffers' bytes (the operations' requirements, on the request's thread) for `room` clusters a frame, each run's for all
+  // of them [NV: vk_tessellated_clusters 6cebbf7 renderer_raytrace_clusters_tess.cpp:676, :710]. False: none.
+  bool SizeClusterRoom(uint32_t room, ClusterRoom* made) const {
     made->room = room;
-    made->built = built;
     made->clas_inputs = clas_inputs_;
-    made->clas_inputs.maxArgCount = built;
+    made->clas_inputs.maxArgCount = room;
     made->instantiate_inputs = instantiate_inputs_;
-    made->instantiate_inputs.maxArgCount = room - built;
+    made->instantiate_inputs.maxArgCount = room;
     made->blas_inputs = cluster_blas_inputs_;
     made->blas_inputs.clasDesc = {.maxTotalClasCount = room, .maxClasCountPerArg = room};
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO clas_info = {};
@@ -14162,10 +14456,8 @@ class RtScene12 {
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO templates_info = {};
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO instantiate_info = {};
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO question_info = {};
-    // A room all built (templates off, R-058) never instantiates: no query with maxArgCount 0, no bytes for it. [OURS]
     if (!ClusterRequirements(made->clas_inputs, &clas_info) || !ClusterRequirements(made->blas_inputs, &blas_info)
-        || !ClusterRequirements(template_inputs_, &templates_info)
-        || (room != built && !ClusterRequirements(made->instantiate_inputs, &instantiate_info))) {
+        || !ClusterRequirements(template_inputs_, &templates_info) || !InstancesRequirements(made->instantiate_inputs, &instantiate_info)) {
       return false;
     }
     // None for the question: it is not asked (AskTemplateSizes), the clusters stay at their most.
@@ -14173,12 +14465,15 @@ class RtScene12 {
       question_info = {};
     }
     made->instantiated_bytes = Align(instantiate_info.resultDataMaxSizeInBytes, NVAPI_D3D12_RAYTRACING_CLAS_BYTE_ALIGNMENT);
+    // Both runs' CLASes lie in one memory (ClusterBudget). The check switch's driver places each run itself, so there it holds both whole,
+    // and so does a reserved buffer's address space.
+    const bool both_whole = tiled_pools_ || ChecksPlaces();
     made->bytes = {
-        made->instantiated_bytes + clas_info.resultDataMaxSizeInBytes,
+        both_whole ? made->instantiated_bytes + clas_info.resultDataMaxSizeInBytes : std::max(made->instantiated_bytes, clas_info.resultDataMaxSizeInBytes),
         std::max({clas_info.scratchDataSizeInBytes, blas_info.scratchDataSizeInBytes, templates_info.scratchDataSizeInBytes,
                   instantiate_info.scratchDataSizeInBytes, question_info.scratchDataSizeInBytes}),
-        uint64_t{room} * 8,
-        (uint64_t{room - built} * 32) + (uint64_t{built} * 64),
+        uint64_t{room} * 8 * 2,  // each run's, as its arguments
+        ArgumentsLayout{.room = room}.Bytes(),
     };
     std::fill(made->bytes.begin() + 4, made->bytes.end(), blas_info.resultDataMaxSizeInBytes);
     return true;
@@ -14186,10 +14481,12 @@ class RtScene12 {
 
   // Its buffers, or with tiled pools the heaps for its new tiles (any thread). False: no memory for them.
   bool MakeClusterRoom(ClusterRoom* made) const {
-    if (made->room > TestRoomLimit()) return false;
+    static std::atomic<uint32_t> test_rooms_refused = 0;
+    if (made->room > TestRoom().most && test_rooms_refused.fetch_add(1, std::memory_order_relaxed) < TestRoom().tries) return false;
     if (tiled_pools_) {
       made->new_heaps = PoolHeaps(made->heaps);
-      return SUCCEEDED(made->new_heaps.refused);
+      made->refused = FAILED(made->new_heaps.refused);
+      return !made->refused;
     }
     for (size_t index = 0; index < made->buffers.size(); ++index) {
       made->buffers[index] = ClusterBuffer(made->bytes[index], CLUSTER_ROOM_STATES[index]);
@@ -14198,20 +14495,20 @@ class RtScene12 {
     return true;
   }
 
-  // ClusterRoomMembers a scene's rays read: the clusters and their structures but the smoke's (its own top level is no scene's).
-  static constexpr bool IsAskedClusterBuffer(size_t index) { return index == 0 || (index >= 4 && index != 4 + 3); }
+  // ClusterRoomMembers a scene's rays read: the clusters and their structures.
+  static constexpr bool IsAskedClusterBuffer(size_t index) { return index == 0 || index >= 4; }
 
   // In place of the room before: its tiles mapped (before the lists recorded after this run), else its buffers (the old
   // ones released once the GPU is past this request, those its rays read once no request can ask them). False: no memory
-  // for its tiles (the room stays as it was).
+  // for its tiles and a heap more, the pools' (the room stays as it was).
   [[nodiscard]] bool UseClusterRoom(ClusterRoom* made) {
     if (tiled_pools_) {
-      for (ComPtr<ID3D12Heap>& heap : made->new_heaps.heaps) pool_heaps_.push_back(std::move(heap));
       std::array<PoolWant, 4 + CLUSTER_BLASES> wanted = {};
+      // clas_ is mapped by clas_budget_ alone.
       for (size_t index = 0; index < wanted.size(); ++index) {
-        wanted[index] = {.region = POOL_ROOM + index, .end = made->bytes[index]};
+        wanted[index] = {.region = POOL_ROOM + index, .end = ((index != 0 || ChecksPlaces()) ? made->bytes[index] : 0)};
       }
-      if (!MapPools(wanted, "Mega Geometry's room")) return false;
+      if (!MapPools(wanted, "Mega Geometry's room", POOL_HEAP_TILES)) return false;
     } else {
       const std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> room = ClusterRoomMembers();
       for (size_t index = 0; index < room.size(); ++index) {
@@ -14224,16 +14521,21 @@ class RtScene12 {
         *room[index] = std::move(made->buffers[index]);
         if (asked) LifeMade("clusters", room[index]->Get());
       }
+      clas_budget_.limit = made->bytes[0];
+      clas_budget_.mapped = clas_budget_.limit;
     }
     clas_inputs_ = made->clas_inputs;
     instantiate_inputs_ = made->instantiate_inputs;
     cluster_blas_inputs_ = made->blas_inputs;
     instantiated_bytes_ = made->instantiated_bytes;
     cluster_room_ = made->room;
-    built_limit_ = made->built;
     cluster_room_bytes_ = made->bytes;
-    cluster_bytes_ = std::accumulate(made->bytes.begin(), made->bytes.end(), uint64_t{0});
     return true;
+  }
+
+  // The room's buffers and the templates' pool (the status).
+  [[nodiscard]] uint64_t ClusterBytes() const {
+    return std::accumulate(cluster_room_bytes_.begin() + 1, cluster_room_bytes_.end(), clas_budget_.mapped) + TEMPLATE_POOL_BYTES;
   }
 
   // PKG-F F5: a slot's upload buffer for `captures` captured clusters (ClusterUploadBytes; before: 80 MiB for
@@ -14256,7 +14558,7 @@ class RtScene12 {
     return true;
   }
 
-  // The cluster room's 8 buffers in MB (PKG-F F0's room lines; ours): the CLASes, the scratch, the CLASes' addresses and
+  // The cluster room's 7 buffers in MB (PKG-F F0's room lines; ours): the CLASes, the scratch, the CLASes' addresses and
   // arguments, each cluster BLAS (the room's bytes: a reserved buffer is bigger), the slots' upload buffers (PKG-F F5).
   [[nodiscard]] std::string ClusterRoomBuffers() const {
     std::string blases;
@@ -14268,7 +14570,7 @@ class RtScene12 {
       uploads += std::format("{}{:.2f}", (uploads.empty() ? "" : " + "), static_cast<double>(ClusterUploadBytes(slot.cluster_captures)) / (1 << 20));
     }
     return std::format("CLASes {} MB, scratch {} MB, addresses {} MB, arguments {} MB, cluster BLASes {} MB, slot uploads {} MB",
-                       cluster_room_bytes_[0] >> 20, cluster_room_bytes_[1] >> 20, cluster_room_bytes_[2] >> 20,
+                       clas_budget_.mapped >> 20, cluster_room_bytes_[1] >> 20, cluster_room_bytes_[2] >> 20,
                        cluster_room_bytes_[3] >> 20, blases, uploads);
   }
 #endif
@@ -15001,7 +15303,7 @@ class RtScene12 {
       state_op(REF_OP_DIGEST_BEGIN, 0, 0);
       list->SetPipelineState(run.digest.Get());
       // Instance descs (64 bytes) one a thread; records four a thread.
-      const std::array<std::pair<D3D12_GPU_VIRTUAL_ADDRESS, uint32_t>, 2> lanes = {{{call.instance_descs, call.instances}, {records_->GetGPUVirtualAddress(), (CLUSTER_RECORDS + 3) / 4}}};
+      const std::array<std::pair<D3D12_GPU_VIRTUAL_ADDRESS, uint32_t>, 2> lanes = {{{call.instance_descs, call.instances}, {records_->GetGPUVirtualAddress(), (LISTED_RECORDS + 3) / 4}}};
       for (uint32_t lane = 0; lane < lanes.size(); ++lane) {
         const auto& [address, elements] = lanes[lane];
         if (elements == 0) continue;
@@ -15738,9 +16040,41 @@ class RtScene12 {
   }
 
   // An effect's history (textures of its own at the textures' size, ~1.3 GB at 4K for all four), made when it is first
-  // used and kept marked by `frame`; false: it could not be made.
-  bool EnsureHistory(History kind, uint32_t frame) {
+  // used and kept marked by `frame`; false: it could not be made. `scale`: the render pixels a side of a bounce texel, for the kinds on the
+  // Light Bounce's grid (ReSTIR GI's, the own sky, the torch shadow ratio), whose texels all lie in that grid; 0: as it is.
+  bool EnsureHistory(History kind, uint32_t frame, uint32_t scale = 1) {
     history_used_[kind] = frame;
+    // Made for another Light Bounce Resolution: made again below, without a history.
+    ID3D12Resource* const on_grid = (kind == HISTORY_REUSE)   ? reuse_samples_[0].Get()
+                                    : (kind == HISTORY_SKY)   ? own_sky_[0].Get()
+                                    : (kind == HISTORY_RATIO) ? light_ratio_[0].Get()
+                                                              : nullptr;
+    if (on_grid != nullptr && scale != 0) {
+      const uint64_t held = on_grid->GetDesc().Width;
+      const uint64_t wanted = (positions_->GetDesc().Width + scale - 1) / scale;
+#if defined(RENODX_RECORDER)
+      // A recording from when they were made whole keeps its history: its texels lie in the same corner.
+      const bool other_size = (playback_.requests.empty() ? held != wanted : held < wanted);
+#else
+      const bool other_size = held != wanted;
+#endif
+      if (other_size) {
+        if (!WaitFor(own_value_)) return false;  // one table for every slot
+        const auto drop = [&](std::initializer_list<ComPtr<ID3D12Resource>*> textures, std::initializer_list<UINT> views) {
+          for (ComPtr<ID3D12Resource>* texture : textures) texture->Reset();
+          for (const UINT view : views) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, view);
+        };
+        if (kind == HISTORY_REUSE) {
+          drop({std::addressof(reuse_samples_[0]), std::addressof(reuse_samples_[1]), std::addressof(reuse_data_[0]), std::addressof(reuse_data_[1]),
+                std::addressof(reuse_surface_[0]), std::addressof(reuse_surface_[1]), std::addressof(reuse_surface_[2])},
+               {REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL, SURFACE_ORIGINS, SURFACE_ORIGINS + 1});
+        } else if (kind == HISTORY_SKY) {
+          drop({std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
+        } else {
+          drop({std::addressof(light_ratio_[0]), std::addressof(light_ratio_[1])}, {LIGHT_RATIO, LIGHT_RATIO + 1});
+        }
+      }
+    }
     switch (kind) {
       case HISTORY_PATHS:
         // Last frame's positions and this frame's (copied for the next): two slices, taking the copy in turn.
@@ -15775,10 +16109,11 @@ class RtScene12 {
         {
           bool made = true;
           for (UINT set = 0; set < 2; ++set) {
-            made = made && Texture(RESERVOIR_POINTS, &reuse_samples_[set]) && Texture(RESERVOIR_DATA, &reuse_data_[set]);
+            made = made && Texture(RESERVOIR_POINTS, &reuse_samples_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)
+                   && Texture(RESERVOIR_DATA, &reuse_data_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale);
           }
           for (ComPtr<ID3D12Resource>& surface : reuse_surface_) {
-            made = made && Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &surface);
+            made = made && Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &surface, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale);
           }
           if (!made) {
             reuse_samples_ = {};
@@ -15808,7 +16143,7 @@ class RtScene12 {
         // Path-Traced Ambient's own sky, two sets (~130 MB at 4K).
         if (own_sky_[0]) return true;
         for (UINT set = 0; set < 2; ++set) {
-          if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &own_sky_[set])) {
+          if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &own_sky_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)) {
             own_sky_ = {};
             return false;
           }
@@ -15820,7 +16155,7 @@ class RtScene12 {
         // Torch and Fire Shadows from the Light Bounce's shadow ratio, two sets (~130 MB at 4K, Full).
         if (light_ratio_[0]) return true;
         for (UINT set = 0; set < 2; ++set) {
-          if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &light_ratio_[set])) {
+          if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &light_ratio_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)) {
             light_ratio_ = {};
             return false;
           }
@@ -16122,8 +16457,7 @@ class RtScene12 {
     // memory: nothing new from the last 512 + 384 MiB, one line in the log [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209,
     // .h:57-62]. Remix asks Windows' budget alone, for it is the only big process; here the game's memory is another process's and
     // that budget does not see it (20,958 MB "left" with 7,297 MB free on the card, RTX 5090), so the card's own number counts too
-    // [NV: nvapi_lite_common.h NvAPI_GPU_GetMemoryInfoEx]. Without NVAPI (AMD, Intel; NRD asks ReSTIR PT there too) only Windows'
-    // budget is read, which does not see the game's memory: R-2801 step 7 cures it before ReSTIR PT is the default there.
+    // (CardFree).
     const uint64_t pixels = uint64_t{width} * height;
     const uint64_t needed = (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
                             + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
@@ -16136,21 +16470,9 @@ class RtScene12 {
           memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
         room = video.Budget - std::min(video.CurrentUsage, video.Budget);
       }
-#if defined(RENODX_NVAPI_CLUSTERS)
-      std::array<NvLogicalGpuHandle, NVAPI_MAX_LOGICAL_GPUS> gpus = {};
-      if (NvU32 count = 0; NvAPI_Initialize() == NVAPI_OK && NvAPI_EnumLogicalGPUs(gpus.data(), &count) == NVAPI_OK) {
-        const LUID own_adapter = device_->GetAdapterLuid();
-        for (const NvLogicalGpuHandle gpu : std::span(gpus).first(count)) {
-          LUID adapter = {};
-          NV_LOGICAL_GPU_DATA data = {.version = NV_LOGICAL_GPU_DATA_VER, .pOSAdapterId = &adapter};
-          NV_GPU_MEMORY_INFO_EX card = {.version = NV_GPU_MEMORY_INFO_EX_VER};
-          if (NvAPI_GPU_GetLogicalGpuInfo(gpu, &data) == NVAPI_OK && adapter.LowPart == own_adapter.LowPart && adapter.HighPart == own_adapter.HighPart
-              && NvAPI_GPU_GetMemoryInfoEx(data.physicalGpuHandles[0], &card) == NVAPI_OK) {
-            room = std::min<uint64_t>(room, card.curAvailableDedicatedVideoMemory);
-          }
-        }
+      if (const std::optional<uint64_t> on_card = CardFree()) {
+        room = std::min(room, *on_card);
       }
-#endif
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB> (tests only): no more than that free on the card.
       if (std::array<wchar_t, 16> value = {};
@@ -16504,7 +16826,7 @@ class RtScene12 {
         Transition(records_last_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
     };
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    list->CopyBufferRegion(records_last_.Get(), 0, records_.Get(), 0, uint64_t{CLUSTER_RECORDS} * 16);
+    list->CopyBufferRegion(records_last_.Get(), 0, records_.Get(), 0, uint64_t{LISTED_RECORDS} * 16);
     if (const auto [first, count] = cluster_records_used_; count != 0) {
       list->CopyBufferRegion(records_last_.Get(), uint64_t{first} * 16, records_.Get(), uint64_t{first} * 16, uint64_t{count} * 16);
     }
@@ -16662,7 +16984,7 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] Room for {} placed instances now ({} written; {}).\n{}", (slow_report_.empty() ? "" : "\n"),
                                     placed_capacity_, placed_written_, PlacedRoomBuffers(), MemoryLine(memory_adapter_.Get(), "a placed room growth"));
         need_event_ = "a placed room growth";
-      } else {
+      } else if (!RefusedByRemoval("the placed instances' room was being made")) {
         placed_limit_ = std::max(placed_capacity_, placed_limit_ / 2);
         room_note_ = std::format("No memory: {} placed instances at most | ", placed_limit_);
         slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), room_note_.substr(0, room_note_.size() - 3));
@@ -16832,8 +17154,7 @@ class RtScene12 {
     bool smoke_built = false;      // the smoke's BLAS (SMOKE_INSTANCE)
     bool sun_cards_built = false;  // the sun's cards' (SUN_CARDS_INSTANCE)
     uint32_t sun_cards_count = 0;  // their captures, whose records come before the smoke's
-    bool smoke_clustered = false;  // or its cluster BLAS
-    std::array<bool, CLUSTER_BLASES> cluster_built = {};  // the cluster BLASes built (units_clustered: the first three's)
+    std::array<bool, CLUSTER_BLASES> cluster_built = {};  // the cluster BLASes built (units_clustered: any)
     uint32_t smoke_record = 0;     // its first capture's (or cluster's) record
     uint32_t clusters_built = 0;
     uint32_t templated_built = 0;  // of them instantiated from templates
@@ -16960,84 +17281,104 @@ class RtScene12 {
       }
 #endif
     }
-    if (!set_copies.empty()) {
-      const auto to_copy = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-      list->ResourceBarrier(1, &to_copy);
-      for (const auto& [from, to, bytes] : set_copies) list->CopyBufferRegion(set_pool_.Get(), to, slot->compact.Get(), from, bytes);
-      const auto copied = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-      list->ResourceBarrier(1, &copied);
-    }
-    // R-058: read once a request (a refusal in this one takes effect from the next).
-    const bool templates_off = TemplatesOff().load();
+    // R-058: read once a request, and again behind the opening's own list; a refusal further on takes effect from the next request.
+    bool templates_off = TemplatesOff().load();
 #if defined(RENODX_NVAPI_CLUSTERS)
-    // The last request's clusters filled 3/4 of a run's room or more: that run's room half again what it was or a third
+    // The last request's clusters filled 3/4 of the room or more: the room half again what it was or a third
     // more than it wanted, so it is under 3/4 after (a quarter more grew it once more: 827 K clusters for 400 K, 7.6 GB in
     // the harness; in steps of CLUSTER_STEP; doubling the whole room made 524 K clusters for 166 K, 4.8 GB, ATN's
     // first profile; half again what it wanted grew it 12 times as the grass came into view, the second; twice the room
-    // again 524 K for 186 K, the third), made on a worker and put in at the first request after (no memory for it: the
-    // tier below, the room stays).
-    const auto clusters_tier_below = [&] {
-      const auto below = std::ranges::find_if(CLUSTER_TIERS, [&](uint32_t tier) { return tier < cluster_limit_; });
-      cluster_limit_ = std::max(cluster_room_, (below != CLUSTER_TIERS.end()) ? *below : cluster_room_);
-      room_note_ = std::format("No memory: {} clusters at most | ", cluster_limit_);
-      slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), room_note_.substr(0, room_note_.size() - 3));
+    // again 524 K for 186 K, the third), made on a worker and put in at the first request after.
+    // No memory for a room of `asked` clusters: the room stays, and what asked waits (AllocationRetry), growths ahead of need and what nothing
+    // stands in for each on its own. Ahead of need the worker asks once more at once, for what is wanted and what lets plants sway again
+    // (SecondRoom), if that is less: a smaller size after a refused one, never under what is wanted [NV: RTX Remix a437ee8
+    // dxvk_memory.cpp:666-667]. False: the device was removed.
+    const auto room_refused = [&](AllocationRetry* retry, uint32_t asked) {
+      if (RefusedByRemoval("Mega Geometry's room was being made")) return false;
+      retry->Refused(frame, cluster_room_, asked);
+      const bool ahead = retry == std::addressof(cluster_ahead_retry_);
+      if (ahead) {
+        const uint32_t exact = SecondRoom(clusters_wanted_, cluster_limit_);
+        cluster_exact_next_ = exact > cluster_room_ && exact < asked;
+      }
+      slow_report_ += std::format("{}[TW ray tracing] No memory for a room of {} clusters{}: {} stay, asked again in {} frames.", (slow_report_.empty() ? "" : "\n"),
+                                  asked, (ahead ? " ahead of need" : ""), cluster_room_, retry->frame - frame);
+      return true;
+    };
+    // The most a growth may ask for now: while it waits nothing more, but smaller rooms for what nothing stands in for.
+    const auto room_limit = [&](const AllocationRetry& retry) {
+      const bool ahead = std::addressof(retry) == std::addressof(cluster_ahead_retry_);
+      return (ahead && retry.Waits(frame)) ? cluster_room_ : retry.Limit(frame, cluster_room_, cluster_limit_);
     };
     if (Lockstep() && cluster_growing_.valid()) {
       cluster_growing_.wait();
     }
     // PKG-F F0: a growth's line always (before: with details only); a committed room's old one is still held until the
     // GPU is past this request.
-    const auto say_room_grown = [&](std::string_view how) {
+    // `spare`: with room to spare, what a growth ahead of need asks for.
+    const auto room_grown = [&](std::string_view how, bool spare) {
+      cluster_needed_retry_.Given(frame);
+      if (spare) {
+        cluster_ahead_retry_.failures = 0;
+      }
       slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: room for {} clusters a frame now{} ({} MB: {}).\n{}",
                                   (slow_report_.empty() ? "" : "\n"), cluster_room_, how,
-                                  (cluster_bytes_ + TEMPLATE_POOL_BYTES) >> 20, ClusterRoomBuffers(),
+                                  ClusterBytes() >> 20, ClusterRoomBuffers(),
                                   MemoryLine(memory_adapter_.Get(), "a Mega Geometry room growth"));
       need_event_ = "a Mega Geometry room growth";
     };
-    if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    // The worker's room (waited for where it is still being made). No memory for it: a request may still ask for what nothing stands in for.
+    const auto put_in_grown_room = [&] {
       const std::unique_ptr<ClusterRoom> made = cluster_growing_.get();
-      if (made && (made->built < built_limit_ || (!templates_off && made->room - made->built < cluster_room_ - built_limit_))) {
-        // A run grew past it inside a request meanwhile (grow_now): not put in (it would shrink that run), its heaps kept
-        // for the next tiles. Templates off: the templated part holds nothing, so it may shrink.
-        for (ComPtr<ID3D12Heap>& heap : made->new_heaps.heaps) pool_heaps_.push_back(std::move(heap));
-      } else if (made && UseClusterRoom(made.get())) {
-        say_room_grown(std::format(", made on the worker, put in at request {}", own_value_ + 1));
-      } else {
-        clusters_tier_below();
+      // Its heaps first, whatever becomes of the room: the pools' next tiles come from them. A moved-out heap left in the
+      // list would count as free tiles (cleared).
+      for (ComPtr<ID3D12Heap>& heap : made->new_heaps.heaps) pool_heaps_.push_back(std::move(heap));
+      made->new_heaps.heaps.clear();
+      // The room grew past it inside a request meanwhile (grow_now): not put in.
+      if (!made->refused && made->room <= cluster_room_) return;
+      if (!made->refused && UseClusterRoom(made.get())) {
+        room_grown(std::format(", made on the worker, put in at request {}", own_value_ + 1), !made->exact);
+        return;
       }
-    }
-    const auto grown = [](uint32_t room, uint64_t wanted) {
-      if (wanted * 4 <= uint64_t{room} * 3) return room;
-      const uint64_t step = std::max<uint64_t>(uint64_t{room} * 3 / 2, wanted * 4 / 3);
-      return static_cast<uint32_t>(std::min<uint64_t>((step + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, MAX_CLUSTERS));
+      // The second try's refusal: the first one's wait goes on.
+      if (!made->exact) {
+        room_refused(&cluster_ahead_retry_, made->room);
+      }
     };
-    // The tiles a reserved room's mapping takes past the room mapped now (MapPools' steps).
+    if (cluster_growing_.valid() && cluster_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      put_in_grown_room();
+    }
+    // The tiles a reserved room's mapping takes past the room mapped now (MapPools' steps); clas_'s are clas_budget_'s.
     const auto room_tiles = [&](const ClusterRoom& made) {
       uint64_t tiles = 0;
-      for (size_t index = 0; index < made.bytes.size(); ++index) {
+      for (size_t index = (ChecksPlaces() ? 0 : 1); index < made.bytes.size(); ++index) {
         tiles += PoolTilesFor(POOL_ROOM + index, made.bytes[index]).taken;
       }
       return tiles;
     };
     // PKG-F F3 step 3: in the set's opening a reserved room grows inside the request, before anything that reads its
     // layout is recorded, its tiles mapped at once (a wait for heaps is allowed there: pkgf_design 5): nothing is left out
-    // (the 11-01 battle start). After it a growth maps inside the request only when the made heaps cover its tiles and
-    // the heap MapPools keeps ahead, mapping only (no CreateHeap inside a request after the opening, so no new hitch
-    // class); else it is left to the worker (one line a request). Not with a committed room (its buffers would change
-    // under work already recorded).
+    // (the 11-01 battle start). After it the same for what has nothing to stand in (soldiers, captures, grass without a still
+    // copy): its memory is made inside the frame [NV: RTX Remix a437ee8 rtx_accel_manager.cpp:1303; vk_lod_clusters 5da505b
+    // scene_streaming.cpp:550, :2660-2666]. A growth only plants with a still copy need maps inside the request when the made heaps
+    // cover its tiles and the heap MapPools keeps ahead, else it is left to the worker (one line a request), as Remix's
+    // replacements wait and show their original meshes (rtx_scene_manager.cpp:971-989). Not with a committed room (its buffers
+    // would change under work already recorded).
     const bool room_opening = tiled_pools_ && room_requests_ < RoomOpeningRequests();
-    // False once this request left a growth to the worker or a growth failed (no second try: each may make heaps and wait).
+    // False once this request left a growth to the worker or a growth failed (no second try: each may make heaps and wait), but for what
+    // nothing stands in for: it asks once more, for its own clusters alone.
     bool room_grows_now = tiled_pools_ && clusters_;
-    const auto grow_now = [&](uint32_t templated, uint32_t built) {
+    const auto grow_now = [&](const RoomQuestion& question, bool heaps_waited_for) {
+      const bool spare = question.asked > question.least;
+      const auto refused = [&] {
+        room_grows_now = room_refused((spare ? &cluster_ahead_retry_ : &cluster_needed_retry_), question.asked) && spare && question.least > cluster_room_;
+      };
       ClusterRoom made;
-      if (!SizeClusterRoom(templated + built, built, &made)) {
-        // Asked again under the next lower limit; none left (with templates off the limit can stay above the room kept): no second try.
-        const uint32_t limit_asked = cluster_limit_;
-        clusters_tier_below();
-        room_grows_now = cluster_limit_ < limit_asked;
+      if (!SizeClusterRoom(question.asked, &made)) {
+        refused();
         return;
       }
-      if (const uint64_t tiles = room_tiles(made); !room_opening && tiles + POOL_HEAP_TILES > FreePoolTiles()) {
+      if (const uint64_t tiles = room_tiles(made); !heaps_waited_for && tiles + POOL_HEAP_TILES > FreePoolTiles()) {
         room_grows_now = false;
         slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: room for {} clusters left to the worker at request {} "
                                     "({} MB of tiles, {} MB free in the heaps made, one heap of it kept ahead).",
@@ -17048,41 +17389,39 @@ class RtScene12 {
       const auto mapping_from = std::chrono::steady_clock::now();
       if (MakeClusterRoom(&made) && UseClusterRoom(&made)) {
         const std::chrono::duration<double, std::milli> mapping = std::chrono::steady_clock::now() - mapping_from;
-        say_room_grown(std::format(", mapped before the build ({}) at request {} in {:.2f} ms",
-                                   (room_opening ? "the set's opening" : "after the opening, heaps already made"),
-                                   own_value_ + 1, mapping.count()));
+        const std::string_view after_opening = (heaps_waited_for ? "after the opening, nothing stands in" : "after the opening, heaps already made");
+        room_grown(std::format(", mapped before the build ({}) at request {} in {:.2f} ms", (room_opening ? "the set's opening" : after_opening),
+                               own_value_ + 1, mapping.count()),
+                   spare);
       } else {
-        room_grows_now = false;
-        clusters_tier_below();
+        refused();
       }
     };
-    // The templated part a growth keeps: none with templates off (R-058: it holds no clusters, so the next growth makes the
-    // room all built; the room stranded at the flip would else cap the built run). [OURS]
-    const auto templated_room_kept = [&] { return (templates_off ? 0u : cluster_room_ - built_limit_); };
-    if (clusters_ && clusters_crowded_ && !room_opening && !cluster_growing_.valid() && templated_room_kept() + built_limit_ < cluster_limit_) {
-      // Within the GPU's limit neither run's room shrinks (but a templated one with templates off).
-      const uint32_t templated = std::min(grown(templated_room_kept(), templated_wanted_), cluster_limit_ - built_limit_);
-      const uint32_t built = std::min(grown(built_limit_, built_wanted_), cluster_limit_ - templated);
+    // In the opening the request grows the room itself (below); only the second try (SecondRoom) is the worker's there too.
+    if (clusters_ && clusters_crowded_ && (!room_opening || cluster_exact_next_) && !cluster_growing_.valid()) {
       auto made = std::make_unique<ClusterRoom>();
-      if (templated + built > cluster_room_ || (templates_off && built > built_limit_)) {
-        if (SizeClusterRoom(templated + built, built, made.get())) {
+      made->exact = std::exchange(cluster_exact_next_, false);
+      const uint32_t needed_limit = room_limit(cluster_needed_retry_);
+      if (const uint32_t room = (made->exact ? SecondRoom(clusters_wanted_, needed_limit)
+                                             : GrownRoom(cluster_room_, clusters_wanted_, std::min(needed_limit, room_limit(cluster_ahead_retry_))));
+          room > cluster_room_) {
+        if (SizeClusterRoom(room, made.get())) {
           // Reserved: the heaps for its tiles past the free ones and those already coming, and for the heap MapPools keeps
           // ahead (else the pools' next mapping after its pickup makes that heap inside the request and waits).
           if (tiled_pools_) {
-            made->heaps = PoolHeapsFor(room_tiles(*made) + POOL_HEAP_TILES);
+            cluster_growing_tiles_ = room_tiles(*made);
+            made->heaps = PoolHeapsFor(cluster_growing_tiles_ + POOL_HEAP_TILES);
+            cluster_growing_heaps_ = made->heaps;
           }
           cluster_growing_ = std::async(std::launch::async, [this, made = std::move(made)]() mutable -> std::unique_ptr<ClusterRoom> {
-            if (!MakeClusterRoom(made.get())) return nullptr;
+            made->refused = !MakeClusterRoom(made.get());
             return std::move(made);
           });
-        } else {
-          clusters_tier_below();
+        } else if (!made->exact) {
+          room_refused(&cluster_ahead_retry_, room);
         }
       }
     }
-    clusters_crowded_ = false;
-    templated_wanted_ = 0;
-    built_wanted_ = 0;
 #endif
     need_.compact_draws = compact_count;
     need_.captures = capture_count;
@@ -17105,7 +17444,7 @@ class RtScene12 {
     std::vector<uint32_t> compact_flags;
     // In four runs: the draws instantiated from their set's templates (a set's made at its first draw while there is room;
     // the pool full, the templates of the sets this request does not use are given back), the grass's last, then those
-    // built from triangles (no templates yet; with the captures' clusters at most built_limit_), the grass's first: the
+    // built from triangles (no templates yet; the captures' clusters behind them), the grass's first: the
     // grass's clusters together (their own cluster BLAS, GRASS_INSTANCE). The table in that order: the compact pass finds a
     // cluster's draw by its first cluster.
     // Swaying Shadows Range / Off-Screen Sway (v18, rt_sway.hlsli): the compact pass leaves out the swaying copies of the
@@ -17134,17 +17473,6 @@ class RtScene12 {
 #else
     constexpr bool drops_far = false;
 #endif
-    uint32_t sway_flags = 0;
-    if (sway_pipeline_ && version >= 18
-        && (shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)
-        && GrowBuffer(std::addressof(sway_arguments_), cluster_room_bytes_[3])
-        && GrowBuffer(std::addressof(sway_lists_), cluster_room_bytes_[2])
-        && GrowBuffer(std::addressof(sway_counts_), SWAY_COUNTS_BYTES)) {
-      sway_flags = SWAY_CUT | (((shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0) ? SWAY_IN_VIEW : 0u);
-      need_.units_range = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<DirectX::PackedVector::HALF>(units_range));
-      need_.grass_range = grass_range;
-      need_.sway_range = shared.rt_sway_range;
-    }
     // The swaying draws with a still copy here (a placed mesh, hidden while its swaying copy is in the scene), by their rows.
     std::unordered_set<uint32_t> sway_rows;
     for (uint32_t index = 0; index < placement_count; ++index) {
@@ -17158,6 +17486,13 @@ class RtScene12 {
     }
     const auto has_still_copy = [&sway_rows](const dlaa_bridge::RtCompactDraw& draw, const ClusterSet& set) {
       return (draw.flags & dlaa_bridge::RT_INSTANCED) != 0 && sway_rows.contains(draw.first_vertex + (set.vertices * draw.instances));
+    };
+    // Which run a draw is in. Templates off (R-058): every draw built from triangles, held templates too (a refused instantiate keeps them).
+    const auto from_templates = [&templates_off](const ClusterSet& set, bool asked) {
+      return !templates_off && set.template_first != UINT32_MAX && set.template_masked == asked;
+    };
+    const auto cluster_triangles_of = [](uint32_t capture_flags) {
+      return ((capture_flags & dlaa_bridge::RT_SCATTERED) != 0) ? 2u : CLUSTER_TRIANGLES;
     };
     // The clusters' room short, a swaying draw stands still (its still copy shown, swaying_rows without it): nothing leaves the
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
@@ -17175,25 +17510,12 @@ class RtScene12 {
     // alone would count as standing still again the request after, and sway one request in STILL_REQUESTS + 1).
     struct SwayingMesh {
       uint64_t clusters = 0;  // all its draws'
+      uint64_t blocks = 0;    // and in clas_, those instantiated from templates
       uint32_t roomy_requests = 0;
       bool asked = false;
       bool in = false;
     };
     std::unordered_map<uint64_t, SwayingMesh> swaying_meshes;
-    uint64_t promised_clusters = 0;  // the later draws' of the meshes let in
-    uint64_t owed_clusters = 0;
-    for (uint32_t index = 0; index < compact_count; ++index) {
-      const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-      const auto found = sets_.find(draw.set);
-      constexpr uint32_t MASKED_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
-      if (found == sets_.end()) continue;
-      const uint64_t clusters = uint64_t{found->second.clusters} * draw.instances;
-      if (has_still_copy(draw, found->second)) {
-        swaying_meshes[draw.set].clusters += clusters;
-      } else if ((draw.flags & MASKED_GRASS) != MASKED_GRASS) {
-        owed_clusters += clusters;
-      }
-    }
     const uint32_t planted_room = TestClusterRoom(own_value_ + 1);
     uint32_t templated_clusters = 0;  // the first two runs'
     uint32_t grass_first = 0;         // the grass's clusters
@@ -17250,241 +17572,128 @@ class RtScene12 {
       static std::atomic<bool> once_spent = false;  // process-wide, as Trace's RENODX_TW_TEST_REMOVAL count
       return !once_spent.exchange(true);
     };
-    // A template call refused: templates off for the process; the run's demand moves to the built run, so the next growth
-    // sizes it (the templated part then goes, templated_room_kept).
-    const auto turn_templates_off = [&] {
-      TemplatesOff().store(true);
-      built_wanted_ += std::exchange(templated_wanted_, 0);
-    };
 #endif
-    for (const auto [templated_run, grass_run] : {std::pair{true, false}, std::pair{true, true}, std::pair{false, true}, std::pair{false, false}}) {
-      if (templated_run && grass_run) grass_first = compact_clusters;
+    // Each draw's set, null: not here. From here on the request neither adds a set nor drops one, and a set stays where it is.
+    std::vector<ClusterSet*> draw_sets(compact_count);
+    for (uint32_t index = 0; index < compact_count; ++index) {
+      if (const auto found = sets_.find(shared.rt_compact[index].set); found != sets_.end()) {
+        draw_sets[index] = std::addressof(found->second);
+      }
+    }
+#if defined(RENODX_NVAPI_CLUSTERS)
+    // The templates given out before anything is counted, in the draws' order below (the grass's last), so that the count knows each
+    // draw's run and a new set's worst size.
+    for (const bool grass_run : {false, true}) {
+      if (templates_off) break;
       for (uint32_t index = 0; index < compact_count; ++index) {
         const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
-        const auto found = sets_.find(draw.set);
-        if (found == sets_.end() || draw.instances == 0) {
-          if (templated_run && !grass_run && draw.instances != 0) {  // once, not in each of the four runs
-            const NeedSum unknown = {.draws = 1};
-            need_.asked[need_kind(draw.flags)] += unknown;
-            need_missing(draw.flags, NEED_NO_SET, unknown);
-          }
-          continue;
-        }
-        ClusterSet& set = found->second;
+        if (draw_sets[index] == nullptr || draw.instances == 0) continue;
+        ClusterSet& set = *draw_sets[index];
         const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
+        if (set.template_first != UINT32_MAX || template_builds + set.clusters > TEMPLATE_BUILDS) continue;
         const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);  // RECORDS_ASKED
-#if defined(RENODX_NVAPI_CLUSTERS)
         uint32_t first_template = 0;
-        if (templated_run && !templates_off && set.template_first == UINT32_MAX && template_builds + set.clusters <= TEMPLATE_BUILDS) {
-          if (free_templates_.Take(set.clusters, &first_template)) {
-            set.template_first = first_template;
-            set.template_masked = asked;
-            new_templated_sets.push_back(&set);
-            size_requests.push_back(NewTemplates(draw.set, &set));
-            for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
-              const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
-              // Built whole, then stored once: a bitfield store would read the write-combined upload memory, which Microsoft's Map
-              // remarks say to avoid (reads work but are prohibitively slow).
-              NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
-                  .triangleCount = desc_triangles,
-                  .vertexCount = desc_vertices,
-                  .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
-                  .baseGeometryIndexAndFlags = static_cast<NvU32>(
-                      asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
-                            : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
-                  .indexBufferStride = 1,
-                  .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
-                  .geometryIndexAndFlagsBufferStride = 4,
-                  .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
-                  // Its first pose as a hint for the template [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:659-660]; it is not
-                  // stored (nvapi.h:21220).
-                  .vertexBuffer = (set.positions != UINT64_MAX) ? set_pool_->GetGPUVirtualAddress() + set.positions + (uint64_t{desc_vertex} * 12) : 0,
-                  .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
-              };
-              if (masked && set.micromaps) {
-                arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
-                arg.opacityMicromapIndexBufferStride = 4;
-                arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
-                arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
-              }
+        if (free_templates_.Take(set.clusters, &first_template)) {
+          set.template_first = first_template;
+          set.template_masked = asked;
+          new_templated_sets.push_back(&set);
+          size_requests.push_back(NewTemplates(draw.set, &set));
+          for (uint32_t cluster = 0; cluster < set.clusters; ++cluster) {
+            const auto& [desc_vertex, desc_vertices, desc_triangle, desc_triangles] = set.descs[cluster];
+            // Built whole, then stored once: a bitfield store would read the write-combined upload memory, which Microsoft's Map
+            // remarks say to avoid (reads work but are prohibitively slow).
+            NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS arg = {
+                .triangleCount = desc_triangles,
+                .vertexCount = desc_vertices,
+                .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_8BIT,
+                .baseGeometryIndexAndFlags = static_cast<NvU32>(
+                    asked ? NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION
+                          : NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+                .indexBufferStride = 1,
+                .vertexBufferStride = static_cast<NvU16>((set.positions != UINT64_MAX) ? 12 : 0),
+                .geometryIndexAndFlagsBufferStride = 4,
+                .indexBuffer = set_pool_->GetGPUVirtualAddress() + ((uint64_t{set.offset} + set.clusters) * 16) + (uint64_t{desc_triangle} * 3),
+                // Its first pose as a hint for the template [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:659-660]; it is not
+                // stored (nvapi.h:21220).
+                .vertexBuffer = (set.positions != UINT64_MAX) ? set_pool_->GetGPUVirtualAddress() + set.positions + (uint64_t{desc_vertex} * 12) : 0,
+                .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
+            };
+            if (masked && set.micromaps) {
+              arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
+              arg.opacityMicromapIndexBufferStride = 4;
+              arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
+              arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
+            }
 #if defined(RENODX_RECORDER)
-              if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
-                const auto first_corner = set_poses_.at(draw.set).begin() + desc_vertex;
-                slot->told_poses.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
-                                            .expected = {first_corner, first_corner + desc_vertices}});
-              }
-#endif
-              template_args[template_builds] = arg;
-              template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{first_template + cluster} * template_bytes_);
-              ++template_builds;
+            if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
+              const auto first_corner = set_poses_.at(draw.set).begin() + desc_vertex;
+              slot->told_poses.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
+                                          .expected = {first_corner, first_corner + desc_vertices}});
             }
-          } else if (!templates_dropped) {
-            const std::unordered_set<uint64_t> used = used_sets();
-            for (auto& [key, other] : sets_) {
-              if (other.template_first == UINT32_MAX || used.contains(key)) continue;
-              pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = other.template_first, .templates = other.clusters});
-              other.template_first = UINT32_MAX;
-            }
-            templates_dropped = true;
-          }
-        }
 #endif
-        // Templates off (R-058): every draw built from triangles, held templates too (a refused instantiate keeps them).
-        if ((!templates_off && set.template_first != UINT32_MAX && set.template_masked == asked) != templated_run) continue;
-        const uint64_t clusters = uint64_t{set.clusters} * draw.instances;
-        const uint64_t triangles = uint64_t{set.triangles} * draw.instances;
-        const uint64_t block_end = uint64_t{draw.first_vertex} + (uint64_t{set.vertices} * draw.instances);
-        const NeedSum need = {.draws = 1, .triangles = triangles, .corners = uint64_t{set.vertices} * draw.instances, .clusters = clusters};
-        need_.asked[need_kind(draw.flags)] += need;
-        if (set.positions == UINT64_MAX) {
-          need_.unposed_clusters += clusters;
-        }
-        const bool still_copy = has_still_copy(draw, set);
-        if (!still_copy && !grass_run) {
-          owed_clusters -= clusters;
-        }
-        SwayingMesh* const mesh = (still_copy ? std::addressof(swaying_meshes[draw.set]) : nullptr);
-        const bool mesh_first = mesh != nullptr && !mesh->asked;
-        if (mesh != nullptr && mesh->in) {
-          promised_clusters -= clusters;
-        }
-        // The templated grass comes after its run's other draws: nothing is owed there.
-        const uint64_t owed = (still_copy ? promised_clusters + ((templated_run && grass_run) ? 0 : owed_clusters) : 0)
-                              + (mesh_first ? mesh->clusters - clusters : 0);
-        const uint64_t run_clusters = templated_run ? compact_clusters : compact_clusters - templated_clusters;
-        const uint64_t run_needs = run_clusters + clusters + owed;
-#if defined(RENODX_NVAPI_CLUSTERS)
-        // Inside the request (grow_now): the run's room grown to hold this draw (nothing recorded reads its layout yet).
-        while (room_grows_now && run_needs > (templated_run ? templated_room_kept() : built_limit_)
-               && templated_room_kept() + built_limit_ < cluster_limit_) {
-          // For what is only owed yet step by step (grown): a room refused as a whole would leave none of the steps under it.
-          const uint32_t templated_room = templated_room_kept();
-          const uint32_t room = templated_run ? templated_room : built_limit_;
-          const uint64_t wanted = std::max(run_clusters + clusters, std::min<uint64_t>(run_needs, room));
-          if (templated_run) {
-            grow_now(std::min(grown(room, wanted), cluster_limit_ - built_limit_),
-                     built_limit_);
-          } else {
-            grow_now(templated_room,
-                     std::min(grown(room, wanted), cluster_limit_ - templated_room));
+            template_args[template_builds] = arg;
+            template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{first_template + cluster} * template_bytes_);
+            ++template_builds;
           }
-        }
-#endif
-        const uint64_t run_room = std::min(templated_run ? cluster_room_ - built_limit_ : built_limit_, planted_room);
-        bool cluster_room = run_needs <= run_room;
-        if (mesh_first) {
-          if (const auto stood = stood_still.find(draw.set); stood != stood_still.end()) {
-            mesh->roomy_requests = (run_needs + (run_room / 16) <= run_room) ? stood->second + 1 : 0;
-            cluster_room = mesh->roomy_requests >= STILL_REQUESTS;
+        } else if (!templates_dropped) {
+          const std::unordered_set<uint64_t> used = used_sets();
+          for (auto& [key, other] : sets_) {
+            if (other.template_first == UINT32_MAX || used.contains(key)) continue;
+            pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = other.template_first, .templates = other.clusters});
+            other.template_first = UINT32_MAX;
           }
-          mesh->asked = true;
-          mesh->in = cluster_room;
-          if (cluster_room) {
-            promised_clusters += mesh->clusters - clusters;
-          }
-        } else if (mesh != nullptr) {
-          cluster_room = cluster_room && mesh->in;
+          templates_dropped = true;
         }
-        uint64_t& run_wanted = templated_run ? templated_wanted_ : built_wanted_;
-        run_wanted += clusters;
-        clusters_crowded_ = clusters_crowded_ || (run_wanted + owed) * 4 > run_room * 3;
-        if (block_end > TRANSFER_VERTICES || !cluster_room || dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES || (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_)
-            || cluster_vertices + (uint64_t{set.vertices} * draw.instances) > TRANSFER_VERTICES) {
-          if (still_copy) {
-            still_sets_[draw.set] = mesh->roomy_requests;
-            ++standing_still;
-            need_.standing += need;
-          } else if (block_end > TRANSFER_VERTICES) {
-            need_missing(draw.flags, NEED_VERTICES, need);
-          } else if (!cluster_room) {
-            need_missing(draw.flags, (cluster_room_ < cluster_limit_) ? NEED_CLUSTER_ROOM : NEED_CLUSTER_ROOM_MOST, need);
-          } else if (dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES) {
-            need_missing(draw.flags, NEED_TRIANGLES, need);
-          } else {
-            need_missing(draw.flags, (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_) ? NEED_UVS : NEED_VERTICES, need);
-          }
-          continue;
-        }
-        const size_t rest_blas = (templated_run ? 0 : 2);
-        need_.clustered[grass_run ? 1 : rest_blas][need_kind(draw.flags)] += need;
-        if (still_copy) {
-          swaying_rows.insert(static_cast<uint32_t>(block_end));
-        }
-        cluster_vertices += uint64_t{set.vertices} * draw.instances;
-        const float cutoff = cutoff_of(shared.rt_compact_cutoffs[index]);
-        const std::array<uint32_t, 16> entry = {
-            compact_clusters, draw.first_vertex, set.offset * 16, set.clusters,
-            set.vertices, set.triangles, STATIC_TRIANGLES + (static_cast<uint32_t>(slot_index) * DYNAMIC_TRIANGLES) + dynamic_triangles_used,
-            masked ? STATIC_UVS + (static_cast<uint32_t>(slot_index) * dynamic_uvs_) + dynamic_uvs_used : UINT32_MAX,
-            RecordWord(draw.slice, RecordFlags({.flags = draw.flags | dlaa_bridge::RT_DYNAMIC}, masked, version)), capture_count + compact_drawn,
-            draw.flags,
-            templated_run ? set.template_first : 0u,
-            (sway_flags != 0 && still_copy) ? static_cast<uint32_t>(block_end) : UINT32_MAX,
-            masked ? std::bit_cast<uint32_t>(cutoff) : 0u,
-#if defined(RENODX_PT_REUSE_TESTS)
-            bodies ? body_records.compact[index] : 0u, bodies ? static_cast<uint32_t>(set.generation) : 0u,
-#else
-            0u, 0u,
-#endif
-        };
-        std::memcpy(slot->compact_data + (uint64_t{compact_drawn} * 64), entry.data(), sizeof(entry));
-        sheets_met_ = sheets_met_ || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-        // A mask not whole yet: asked again at the set's next draw.
-        // Not cloth's: an opaque micro-triangle commits without a candidate (DXR spec, Opacity micromaps), so a cut-out sheet
-        // would block the sun instead of passing its share (rt_sun.hlsli SunRay).
-        if (masked && (draw.flags & dlaa_bridge::RT_THIN) == 0 && set_micromap_room != 0 && !set.micromaps_tried && set.triangles <= MICROMAP_TRIANGLES && MaskBakes(draw.slice)) {
-          set.micromaps_tried = true;
-          --set_micromap_room;
-          set_micromap_reads.push_back({.key = draw.set, .build = set.generation, .triangles = set.triangles, .uv_offset = entry[7],
-                                        .mask = draw.slice, .set = true, .grass = (draw.flags & dlaa_bridge::RT_GRASS) != 0,
-                                        .cutoff = cutoff, .gpu = gpu_bakes});
-        }
-        if (templated_run) {
-          if (set.places.asked) {
-            need_.asked_blocks += uint64_t{set.places.blocks} * draw.instances;
-          } else {
-            need_.unsized_clusters += clusters;
-          }
-#if defined(RENODX_RECORDER) && defined(RENODX_NVAPI_CLUSTERS)
-          if (TestClasPlaces() != ClasPlacesTest::OFF) {
-            slot->sized_draws.push_back({.first_cluster = compact_clusters, .instances = draw.instances, .places = set.places, .sizes = set.asked_sizes});
-          }
-#endif
-        }
-        compact_keys.push_back(draw.set);
-        compact_flags.push_back(draw.flags);
-        ++compact_drawn;
-        compact_clusters += static_cast<uint32_t>(clusters);
-        dynamic_triangles_used += static_cast<uint32_t>(triangles);
-        if (masked) dynamic_uvs_used += static_cast<uint32_t>(triangles * 3);
-        compact_masked = compact_masked || (asked && !grass_run);
-        dynamic_triangles += triangles;
-        if (masked) grass_triangles += triangles;
-        if ((draw.flags & dlaa_bridge::RT_TERRAIN) != 0) terrain_triangles += triangles;
-        vertex_end = std::max(vertex_end, static_cast<uint32_t>(block_end));
       }
-      if (templated_run) templated_clusters = compact_clusters;
-      if (!templated_run && grass_run) grass_end = compact_clusters;
     }
-    if (TestClusterRoom(0) != UINT32_MAX) {
-      slow_report_ += std::format("{}[TW ray tracing] Test: request {}, room for {} clusters a run: {} asked, {} in; {} of {} swaying draws in.",
-                                  (slow_report_.empty() ? "" : "\n"), own_value_ + 1, std::min(planted_room, cluster_room_), templated_wanted_ + built_wanted_, compact_clusters,
-                                  swaying_rows.size(), swaying_rows.size() + standing_still);
+#endif
+    // The parts of the two pools handed out so far (first fit: every range lies under it; a set's word past its end too: SET_POOL_BYTES).
+    const auto templates_end = [&] {
+      return (clusters_ ? uint64_t{TakenEnd(free_templates_, static_cast<uint32_t>(TEMPLATE_POOL_BYTES / template_bytes_))} * template_bytes_ : 0);
+    };
+    const auto sets_end = [&] { return (uint64_t{TakenEnd(free_set_units_, SET_POOL_BYTES / 16)} * 16) + 16; };
+    const auto skip_for_pools = [&] {
+      return skip(Removed() ? "Ray tracing: its device was removed" : "Ray tracing: no memory for its pools");
+    };
+    // In the set's opening the new sets go in a list of their own, run and waited for before the clusters are counted, so that a battle's
+    // first requests count them at their real sizes [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:836-851, :900-903: she asks,
+    // submits, waits, then makes the room; RTXMG cluster_tessellator.cpp:1330 -> :441, :545 in a running frame too]. It runs in front of
+    // the queue's wait for the game's frame (Trace) and reads nothing of that. After the opening they go in the request's own list: no
+    // frame of a battle waits.
+    ID3D12GraphicsCommandList4* sets_list = list;
+    bool asked_ahead = false;
+#if defined(RENODX_NVAPI_CLUSTERS)
+#if defined(RENODX_RECORDER)
+    telling_steps_ = false;
+#endif
+    if (room_opening && template_builds != 0) {
+      // Mapped now, not with the request's other pools: this list writes them.
+      const std::array<PoolWant, 2> wanted = {{{.region = POOL_TEMPLATES, .end = templates_end()}, {.region = POOL_SETS, .end = sets_end()}}};
+      if (!MapPools(wanted, "the new sets")) return skip_for_pools();
+      asked_ahead = SUCCEEDED(slot->sets_allocator->Reset()) && SUCCEEDED(sets_list_->Reset(slot->sets_allocator.Get(), nullptr));
+      if (asked_ahead) {
+        sets_list = sets_list_.Get();
+      }
+    }
+#endif
+    if (!set_copies.empty()) {
+      const auto to_copy = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+      sets_list->ResourceBarrier(1, &to_copy);
+      for (const auto& [from, to, bytes] : set_copies) sets_list->CopyBufferRegion(set_pool_.Get(), to, slot->compact.Get(), from, bytes);
+      const auto copied = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      sets_list->ResourceBarrier(1, &copied);
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
-    if (standing_still != 0) {
-      say_refused(16, std::format("room for {} clusters a frame, {} asked: {} of {} swaying draws stand still in the rays.", cluster_room_,
-                               templated_wanted_ + built_wanted_, standing_still, swaying_rows.size() + standing_still));
-    }
-    // The new templates, built from the sets' triangles (their places copied where the build reads them).
-    if (template_builds != 0) {
+    // The new templates, built from the sets' triangles (their places copied where the build reads them), and the question for their
+    // sizes. False: refused; the new sets give theirs back, and no template is built or instantiated from the next request on.
+    const auto build_templates = [&] {
       std::memcpy(slot->compact_data + COMPACT_TEMPLATE_COUNT_OFFSET, &template_builds, sizeof(template_builds));
       const auto to_copy = Transition(template_destinations_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
-      list->ResourceBarrier(1, &to_copy);
-      list->CopyBufferRegion(template_destinations_.Get(), 0, slot->compact.Get(), COMPACT_TEMPLATE_DESTINATIONS_OFFSET, uint64_t{template_builds} * 8);
+      sets_list->ResourceBarrier(1, &to_copy);
+      sets_list->CopyBufferRegion(template_destinations_.Get(), 0, slot->compact.Get(), COMPACT_TEMPLATE_DESTINATIONS_OFFSET, uint64_t{template_builds} * 8);
       const auto copied = Transition(template_destinations_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-      list->ResourceBarrier(1, &copied);
+      sets_list->ResourceBarrier(1, &copied);
       const uint64_t upload = slot->compact->GetGPUVirtualAddress();
       const NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_DESC templates_desc = {
           .inputs = template_inputs_,
@@ -17499,29 +17708,604 @@ class RtScene12 {
       };
       const NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS templates_params = {
           .version = NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_VER, .pDesc = &templates_desc};
-      Mark(list, L"templates");
+      if (!asked_ahead) {
+        Mark(list, L"templates");
+      }
       const bool refused_by_test = test_refuses();
       NvAPI_Status templates_built = NVAPI_INVALID_ARGUMENT;
       if (!refused_by_test) {
-        templates_built = NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(list, &templates_params);
+        templates_built = NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(sets_list, &templates_params);
       }
       const D3D12_RESOURCE_BARRIER built_templates = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
-      list->ResourceBarrier(1, &built_templates);
+      sets_list->ResourceBarrier(1, &built_templates);
+      TellStep(StepKind::WRITE, "cluster_scratch", 0, cluster_room_bytes_[1], "templates");
+      for (const ClusterSet* set : new_templated_sets) {
+        TellStep(StepKind::WRITE, STEP_TEMPLATES, uint64_t{set->template_first} * template_bytes_, uint64_t{set->clusters} * template_bytes_, "templates", set->template_request);
+      }
+      TellStep(StepKind::WAIT, STEP_ALL);
       if (templates_built == NVAPI_OK) {
-        AskTemplateSizes(list, slot, std::move(size_requests));
+        AskTemplateSizes(sets_list, slot, std::move(size_requests));
+        return true;
+      }
+      if (!Removed()) {  // a removed device says nothing about templates: the next scene has them again
+        TemplatesOff().store(true);
+        say_refused(1, std::format("the templates' build was refused (NvAPI {}{}; {} templates of {} sets): units and grass {}built from triangles (no more templates "
+                                   "this session).",
+                                   static_cast<int>(templates_built), (refused_by_test ? " (test)" : ""), template_builds, new_templated_sets.size(),
+                                   (asked_ahead ? "" : "not traced this frame, then ")));
+      }
+      for (ClusterSet* set : new_templated_sets) {
+        pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = set->template_first, .templates = set->clusters});
+        set->template_first = UINT32_MAX;
+      }
+      return false;
+    };
+    if (asked_ahead) {
+      const bool templates_built = build_templates();
+      if (const HRESULT closed = sets_list->Close(); FAILED(closed)) {
+        return skip(std::format("Ray tracing: the new sets' list was refused (0x{:08X})", static_cast<uint32_t>(closed)));
+      }
+      ID3D12CommandList* const lists[] = {sets_list};
+      queue_->ExecuteCommandLists(1, lists);
+      queue_->Signal(sets_fence_.Get(), ++sets_value_);
+      if (!templates_built) {
+        if (Removed()) return skip_for_pools();
+        // Nothing holds them yet, so this request's draws are built from triangles already.
+        templates_off = true;
+      } else if (!slot->sizes_asked.empty() && opening_waits_ && !TestSizesLater()) {
+        const auto waited_from = std::chrono::steady_clock::now();
+        const bool answered = WaitForGpu(sets_fence_.Get(), sets_event_, sets_value_, (Lockstep() ? FENCE_TIMEOUT : OPENING_WAIT_MS));
+        const std::chrono::duration<double, std::milli> waited = std::chrono::steady_clock::now() - waited_from;
+        if (Removed()) return skip_for_pools();
+        opening_waits_ = answered;
+        if (answered) {
+          TakeTemplateSizes(slot);
+        }
+        // Late: the slot's list stays, taken when the slot comes round.
+        slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: {} the sizes of {} new templates at request {}, {:.2f} ms waited (the set's opening).",
+                                    (slow_report_.empty() ? "" : "\n"), (answered ? "asked for" : "no answer in time for"), template_builds, own_value_ + 1, waited.count());
+      }
+    }
+#endif
+    // The request's clusters, all of them, then the rooms, then the places (RequestCount). No template is given out from here on.
+    const auto count_request = [&] {
+      RequestCount count;
+      for (uint32_t index = 0; index < compact_count; ++index) {
+        const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+        if (draw_sets[index] == nullptr) continue;
+        const ClusterSet& set = *draw_sets[index];
+        const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
+        const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
+        count.AddDraw(set.places, uint64_t{set.clusters} * draw.instances, draw.instances, from_templates(set, asked), has_still_copy(draw, set));
+        count.masked_triangles += (masked ? uint64_t{set.triangles} * draw.instances : 0);
+      }
+      for (uint32_t index = 0; index < capture_count; ++index) {
+        const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
+        if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) continue;
+        const bool masked = (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0;
+        count.masked_triangles += (masked ? capture.vertex_count / 3 : 0);
+        // Smoke and the cards only the sun meets have BLASes of their own (CapturePart).
+        if ((capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY)) != 0) continue;
+        count.AddCapture(capture.vertex_count / 3, cluster_triangles_of(capture.flags), masked && (capture.flags & dlaa_bridge::RT_GRASS) != 0, dynamic_uvs_);
+      }
+      return count;
+    };
+    const RequestCount request_count = count_request();
+    const uint64_t built_wanted = request_count.built + request_count.captured;
+    clusters_wanted_ = request_count.templated + built_wanted;
+#if defined(RENODX_NVAPI_CLUSTERS)
+    // Inside the request (grow_now): nothing recorded reads the room's layout yet. After the opening first for what nothing stands in for
+    // alone; the plants' part is the worker's, and its refusal is not the soldiers'.
+    const uint32_t room_before = cluster_room_;
+    const auto room_from = std::chrono::steady_clock::now();
+    const uint64_t needed_clusters = request_count.placed.clusters + built_wanted;
+    while (room_grows_now && cluster_room_ < clusters_wanted_) {
+      const bool heaps_waited_for = room_opening || cluster_room_ < needed_clusters;
+      if (heaps_waited_for && cluster_growing_.valid()) {
+        put_in_grown_room();
+        continue;
+      }
+      const RoomQuestion question = AskForRoom(cluster_room_, ((heaps_waited_for && !room_opening) ? needed_clusters : clusters_wanted_), needed_clusters,
+                                               room_limit(cluster_needed_retry_), room_limit(cluster_ahead_retry_));
+      if (question.asked <= cluster_room_) break;
+      grow_now(question, heaps_waited_for);
+    }
+    const std::chrono::duration<double, std::milli> room_took = std::chrono::steady_clock::now() - room_from;
+#endif
+    clusters_crowded_ = clusters_wanted_ * 4 > uint64_t{cluster_room_} * 3;
+    // The most that can come in until a refused growth finds memory: the room.
+    const uint32_t clusters_most = ((cluster_needed_retry_.failures != 0) ? cluster_room_ : cluster_limit_);
+    // The later draws' of the meshes let in, and those without a still copy to come (built from triangles, with the captures' behind them;
+    // from templates): clusters, and blocks in clas_.
+    uint64_t promised_clusters = 0;
+    uint64_t promised_blocks = 0;
+    std::array<uint64_t, 2> owed_clusters = {request_count.captured, 0};
+    uint64_t owed_blocks = 0;
+    // Of these, from templates whose sizes are known: a new set, counted at the driver's most meanwhile, takes no place of theirs [NV:
+    // vk_lod_clusters 5da505b scene_streaming.cpp:2640-2653, docs/streaming.md:41-48: a load under way counts at its most and isn't drawn,
+    // what is resident stays].
+    uint64_t owed_known_clusters = 0;
+    uint64_t owed_known_blocks = 0;
+    for (uint32_t index = 0; index < compact_count; ++index) {
+      const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+      if (draw_sets[index] == nullptr) continue;
+      const ClusterSet& set = *draw_sets[index];
+      const bool asked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0 || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
+      const bool templated = from_templates(set, asked);
+      const uint64_t clusters = uint64_t{set.clusters} * draw.instances;
+      const uint64_t blocks = (templated ? uint64_t{set.places.blocks} * draw.instances : 0);
+      if (has_still_copy(draw, set)) {
+        SwayingMesh& mesh = swaying_meshes[draw.set];
+        mesh.clusters += clusters;
+        mesh.blocks += blocks;
       } else {
-        // Refused: this request instantiates none (its CLASes would read unwritten templates; the compact table already
-        // holds the templated run) and the new sets give theirs back; templates off from the next request.
-        templates_refused = true;
-        turn_templates_off();
-        say_refused(1, std::format("the templates' build was refused (NvAPI {}{}; {} templates of {} sets): units and grass not traced this frame, "
-                                   "then built from triangles (no more templates this session).",
-                                   static_cast<int>(templates_built), (refused_by_test ? " (test)" : ""), template_builds, new_templated_sets.size()));
-        for (ClusterSet* set : new_templated_sets) {
-          pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = set->template_first, .templates = set->clusters});
-          set->template_first = UINT32_MAX;
+        owed_clusters[templated ? 1 : 0] += clusters;
+        owed_blocks += blocks;
+        if (templated && set.places.settled) {
+          owed_known_clusters += clusters;
+          owed_known_blocks += blocks;
         }
       }
+    }
+    // clas_'s bytes, once a request: the clusters built from triangles lie in front, as many as are let in, then the templates' instances.
+    uint32_t built_fit = 0;
+    uint64_t built_need = 0;
+    uint64_t built_bytes = 0;
+    need_.asked_blocks = request_count.placed.known + request_count.swaying.known;
+    need_.unsized_clusters = request_count.placed.waiting_clusters + request_count.swaying.waiting_clusters;
+#if defined(RENODX_NVAPI_CLUSTERS)
+    // The run's inputs, for the question and the build alike. Only a set without templates has clusters of more triangles than the
+    // captures'.
+    auto built_inputs = clas_inputs_;
+    if (request_count.built == 0) {
+      built_inputs.trianglesDesc.maxTriangleCountPerArg = CLUSTER_TRIANGLES;
+    }
+    if (clusters_) {
+      const auto built_batch = [&](uint32_t count) {
+        auto inputs = built_inputs;
+        inputs.maxArgCount = count;
+        NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO info = {};
+        const bool answered = ClusterRequirements(inputs, &info) && info.scratchDataSizeInBytes <= cluster_room_bytes_[1];
+        return (answered ? Align(info.resultDataMaxSizeInBytes, CLUSTER_BLOCK_BYTES) : UINT64_MAX);
+      };
+      // What the room lets in of the templates' draws whose sizes are known, in the draws' order below, behind `taken` clusters: a soldier
+      // who can't come in holds no bytes. The grass apart: where the room is short the captures come before it.
+      const auto let_in = [&](bool grass, uint64_t taken) {
+        ClusterSum in;
+        const uint64_t room = std::min(cluster_room_, planted_room);
+        const uint64_t left = room - std::min(room, taken);
+        for (uint32_t index = 0; index < compact_count; ++index) {
+          const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+          if (draw_sets[index] == nullptr) continue;
+          const ClusterSet& set = *draw_sets[index];
+          const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
+          const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
+          if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass || !from_templates(set, asked) || !set.places.settled || has_still_copy(draw, set)) continue;
+          const uint64_t instances = std::min<uint64_t>(draw.instances, (left - in.clusters) / set.clusters);
+          in.clusters += instances * set.clusters;
+          in.blocks += instances * set.places.blocks;
+        }
+        return in;
+      };
+      const ClusterSum soldiers = let_in(false, 0);
+      // No more than they leave of the room, and than the scratch holds: the rest is left out whatever clas_ has.
+      auto built_asked = static_cast<uint32_t>(std::min<uint64_t>(built_wanted, cluster_room_ - soldiers.clusters));
+      if (built_asked != 0) {
+        built_need = built_batch(built_asked);
+        if (built_need == UINT64_MAX) {
+          built_asked = ClusterBudget{.mapped = UINT64_MAX - 1}.BuiltThatFit(0, 0, built_asked, built_batch);
+          built_need = ((built_asked != 0) ? built_batch(built_asked) : 0);
+        }
+      }
+      need_.built_bytes = built_need;
+
+      // The worker's heaps, and those MapPools had made ahead (it takes them only while it maps).
+      const auto take_heaps = [&](std::future<PoolHeapsMade>* coming) {
+        PoolHeapsMade made = coming->get();
+        for (ComPtr<ID3D12Heap>& heap : made.heaps) pool_heaps_.push_back(std::move(heap));
+        return made.refused;
+      };
+      const auto arrived = [&](const std::future<PoolHeapsMade>& coming) {
+        return coming.valid() && (Lockstep() || coming.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+      };
+      const auto say_no_memory = [&](HRESULT refused) {
+        clas_tried_ = own_value_ + 1;
+        if (RefusedByRemoval("memory for Mega Geometry's clusters was being made")) return;
+        say_refused(128, std::format("no memory for more than {} MB of clusters now (CreateHeap 0x{:08X}): asked again until there is some.",
+                                     clas_budget_.mapped >> 20, static_cast<uint32_t>(refused)));
+      };
+      if (arrived(pool_heaps_coming_)) take_heaps(&pool_heaps_coming_);
+      if (arrived(clas_growing_)) {
+        const HRESULT refused = take_heaps(&clas_growing_);
+        clas_budget_.refused = FAILED(refused);
+        if (FAILED(refused)) say_no_memory(refused);
+      }
+      clas_budget_.grown = 0;
+      clas_budget_.all_steps = (room_opening && TestClasGrowth() != ClasGrowthTest::ONE) || TestClasGrowth() == ClasGrowthTest::ALL;
+      // (Draws a full vertex or triangle pool leaves out further down are still in it.)
+      const ClusterSum grass = let_in(true, soldiers.clusters + built_asked);
+      const ClusterMemory memory = MemoryFor(request_count, {.clusters = soldiers.clusters + grass.clusters, .blocks = soldiers.blocks + grass.blocks}, built_asked,
+                                             built_need, clusters_most, ((cluster_ahead_retry_.failures != 0) ? cluster_room_ : clusters_most),
+                                             cluster_most_blocks_);
+      // What nothing stands in for: its known bytes whole, for a set without sizes a step a request, both inside the request.
+      const bool one_step = TestClasGrowth() == ClasGrowthTest::ONE;
+      const uint64_t target = clas_budget_.Target(memory.known, memory.waiting, one_step ? 0 : memory.needed);
+      if (const uint64_t steps = clas_budget_.StepsTo(target); steps != 0) {
+        // What the pools and a room on the worker may still take in this request comes first: without the pools the scene is lost. Every
+        // slot's share, as the next requests take the other slots'.
+        uint64_t triangles = 0;
+        uint64_t still_triangles = 0;
+        uint64_t still_corners = 0;  // alpha-tested
+        uint64_t vertices = vertex_end;
+        for (uint32_t index = 0; index < compact_count; ++index) {
+          const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+          if (draw_sets[index] == nullptr) continue;
+          const ClusterSet& set = *draw_sets[index];
+          triangles += uint64_t{set.triangles} * draw.instances;
+          vertices = std::max(vertices, uint64_t{draw.first_vertex} + (uint64_t{set.vertices} * draw.instances));
+        }
+        for (uint32_t index = 0; index < capture_count; ++index) {
+          const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
+          const uint64_t capture_triangles = capture.vertex_count / 3;
+          if ((capture.flags & dlaa_bridge::RT_DYNAMIC) != 0) {
+            triangles += capture_triangles;
+          } else {
+            still_triangles += capture_triangles;
+            still_corners += (((capture.flags & dlaa_bridge::RT_FOLIAGE) != 0) ? capture_triangles * 3 : 0);
+          }
+        }
+        uint64_t tiles_ahead = 0;
+        const auto add_pool = [&](size_t region, uint64_t end) {
+          tiles_ahead += PoolTilesFor(region, std::min(end, pool_regions_[region].room)).taken;
+        };
+        const uint64_t normals_end = TakenEnd(free_triangles_, STATIC_TRIANGLES) + still_triangles;
+        add_pool(POOL_VERTICES, Align(vertices, dlaa_bridge::RT_TRANSFER_WIDTH) * 16);
+        add_pool(POOL_STATIC_NORMALS, normals_end * 4);
+        add_pool(POOL_STATIC_POSITIONS, normals_end * 36);
+        add_pool(POOL_STATIC_UVS, (TakenEnd(free_uvs_, STATIC_UVS) + still_corners) * 4);
+        add_pool(POOL_TEMPLATES, templates_end());
+        add_pool(POOL_SETS, sets_end());
+        add_pool(POOL_RECORDS, uint64_t{LISTED_RECORDS} * 16);
+        add_pool(POOL_CORNER_PLACES, uint64_t{LISTED_RECORDS} * 8);
+        add_pool(POOL_STATIC_CORNERS, normals_end * HitMaterialData::CORNER_BYTES);
+        add_pool(POOL_BLENDS, hit_materials_.BlendBytes());
+        for (size_t slot_share = 0; slot_share < SLOTS; ++slot_share) {
+          add_pool(POOL_DYNAMIC_NORMALS + slot_share, triangles * 4);
+          add_pool(POOL_DYNAMIC_UVS + slot_share, request_count.masked_triangles * 12);
+          add_pool(POOL_CLUSTER_RECORDS + slot_share, clusters_wanted_ * 16);
+          add_pool(POOL_CLUSTER_PLACES + slot_share, clusters_wanted_ * 8);
+        }
+        constexpr uint64_t STEP_TILES = ClusterBudget::STEP_BYTES / POOL_TILE_BYTES;
+        // Inside the request the heaps a room on the worker brings are not made a second time.
+        const bool inside = clas_budget_.GrowsInside(room_opening, one_step ? 0 : memory.needed + memory.needed_waiting);
+        const uint64_t room_tiles_ahead = (cluster_growing_.valid() ? cluster_growing_tiles_ : 0);
+        const uint64_t room_brings = ((inside && cluster_growing_.valid()) ? uint64_t{cluster_growing_heaps_} * POOL_HEAP_TILES : 0);
+        const uint64_t tiles_kept = TilesKept(tiles_ahead, room_tiles_ahead, room_brings);
+        const uint64_t tiles = tiles_kept + (steps * STEP_TILES);
+        const auto growing_from = std::chrono::steady_clock::now();
+        uint64_t given = steps;
+        size_t heaps_made = 0;
+        HRESULT refused = S_OK;
+        if (ChecksPlaces()) {
+          // No-op: the budget is only compared with, the whole room stays mapped (UseClusterRoom).
+        } else if (inside) {
+          // A wait for heaps is allowed (grow_now). As many whole steps as the card gave beside the pools'.
+          if (FreePoolTiles() < tiles && clas_growing_.valid()) refused = take_heaps(&clas_growing_);
+          if (FreePoolTiles() < tiles && pool_heaps_coming_.valid()) refused = take_heaps(&pool_heaps_coming_);
+          if (FreePoolTiles() < tiles) {
+            PoolHeapsMade made = PoolHeaps(PoolHeapsFor(tiles));
+            heaps_made = made.heaps.size();
+            for (ComPtr<ID3D12Heap>& heap : made.heaps) pool_heaps_.push_back(std::move(heap));
+            refused = made.refused;
+          }
+          given = std::min(steps, (FreePoolTiles() - std::min(FreePoolTiles(), tiles_kept)) / STEP_TILES);
+        } else if (FreePoolTiles() < tiles + POOL_HEAP_TILES) {
+          // One heap of the free ones stays the pools' next (MapPools keeps it ahead).
+          given = 0;
+          const uint32_t heaps_needed = PoolHeapsFor(tiles + POOL_HEAP_TILES);
+          const uint32_t heaps = heaps_needed - std::min(heaps_needed, (cluster_growing_.valid() ? cluster_growing_heaps_ : 0u));
+          if (heaps != 0 && !clas_growing_.valid() && (!clas_budget_.refused || own_value_ + 1 >= clas_tried_ + TestClasPause())) {
+            clas_growing_ = std::async(std::launch::async, [this, heaps] { return PoolHeaps(heaps); });
+          }
+        }
+        if (given != 0 && !ChecksPlaces()) {
+          const std::array<PoolWant, 1> wanted = {{{.region = POOL_ROOM, .end = std::min(target, clas_budget_.mapped + (given * ClusterBudget::STEP_BYTES))}}};
+          if (!MapPools(wanted, "Mega Geometry's clusters")) {
+            given = 0;
+          }
+        }
+        if (inside || given != 0) {
+          clas_budget_.TakeSteps(target, given);
+          if (clas_budget_.refused) say_no_memory(refused);
+        }
+        if (given != 0) {
+          cluster_refusals_said_ &= ~128u;
+          const std::chrono::duration<double, std::milli> growing = std::chrono::steady_clock::now() - growing_from;
+          slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: {} MB for the clusters now, of {} at most, at request {} ({:.1f} MB known, {:.1f} MB at most for the "
+                                      "{} still without a size; {:.2f} ms in the request, {} heaps made in it{}).",
+                                      (slow_report_.empty() ? "" : "\n"), clas_budget_.mapped >> 20, clas_budget_.limit >> 20, own_value_ + 1,
+                                      static_cast<double>(memory.known) / (1 << 20), static_cast<double>(memory.waiting) / (1 << 20), need_.unsized_clusters, growing.count(),
+                                      heaps_made, ((room_brings != 0) ? std::format(", {} more coming with a room", cluster_growing_heaps_) : std::string()));
+        }
+      } else {
+        // Nothing is short: a refusal from before, the plants' maybe, doesn't leave the next soldiers to the worker.
+        clas_budget_.refused = false;
+      }
+      // Both runs take their bytes from one memory and their clusters from one room, first come, first served, and what passes the end is left out [NV: vk_tessellated_clusters
+      // 6cebbf7 cluster_classify_transient_lowtess.comp.glsl:283-335, :714-726; host renderer_raytrace_clusters_tess.cpp:372-377, :692-730].
+      // [OURS OP-381: the order; hers is the threads' chance] Soldiers from templates with known sizes, draws from triangles, captures, grass
+      // without a still copy, sets without sizes (a load under way: vk_lod_clusters scene_streaming.cpp:2640-2653), plants with a still
+      // copy: last who has something to stand in [NV: RTX Remix a437ee8 rtx_blas_build_budget.h:37-41].
+      const uint64_t placed_need = soldiers.blocks * CLUSTER_BLOCK_BYTES;
+      const uint64_t built_share = std::min(built_need, clas_budget_.mapped - std::min(placed_need, clas_budget_.mapped));
+      built_fit = clas_budget_.BuiltThatFit(clas_budget_.mapped - built_share, 0, built_asked, built_batch);
+      if (built_fit == built_asked) {
+        built_bytes = built_need;
+      } else if (built_fit != 0) {
+        built_bytes = built_batch(built_fit);
+      }
+      built_inputs.maxArgCount = built_fit;
+    }
+#endif
+    // The templates' instances so far, in blocks: the two runs behind the one from triangles.
+    uint64_t other_blocks = 0;
+    uint64_t unit_blocks = 0;
+    struct PlacedDraw {
+      size_t entry = 0;
+      uint64_t first_block = 0;  // in its run
+      bool unit = false;
+    };
+    std::vector<PlacedDraw> placed_draws;
+    bool soldiers_left_out = false;  // a draw from templates without a still copy, or some of its instances: no plant takes the gap
+    // The sway's copies of the arguments and the CLASes' addresses, at the room just grown.
+    uint32_t sway_flags = 0;
+    if (sway_pipeline_ && version >= 18
+        && (shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)
+        && GrowBuffer(std::addressof(sway_arguments_), cluster_room_bytes_[3])
+        && GrowBuffer(std::addressof(sway_lists_), uint64_t{cluster_room_} * 8)
+        && GrowBuffer(std::addressof(sway_counts_), SWAY_COUNTS_BYTES)) {
+      sway_flags = SWAY_CUT | (((shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0) ? SWAY_IN_VIEW : 0u);
+      need_.units_range = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<DirectX::PackedVector::HALF>(units_range));
+      need_.grass_range = grass_range;
+      need_.sway_range = shared.rt_sway_range;
+    }
+#if defined(RENODX_NVAPI_CLUSTERS)
+    if (cluster_room_ != room_before) {
+      slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: the room grew from {} to {} clusters, {:.2f} ms of request {}.", (slow_report_.empty() ? "" : "\n"),
+                                  room_before, cluster_room_, room_took.count(), own_value_ + 1);
+    }
+#endif
+    std::vector<std::array<uint32_t, RT_DRAW_ROWS * 4>> entries;  // the draws' table, stored whole behind the loop
+    for (const auto [templated_run, grass_run] : {std::pair{true, false}, std::pair{true, true}, std::pair{false, true}, std::pair{false, false}}) {
+      if (templated_run && grass_run) grass_first = compact_clusters;
+      for (uint32_t index = 0; index < compact_count; ++index) {
+        const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+        if (draw_sets[index] == nullptr || draw.instances == 0) {
+          if (templated_run && !grass_run && draw.instances != 0) {  // once, not in each of the four runs
+            const NeedSum unknown = {.draws = 1};
+            need_.asked[need_kind(draw.flags)] += unknown;
+            need_missing(draw.flags, NEED_NO_SET, unknown);
+          }
+          continue;
+        }
+        ClusterSet& set = *draw_sets[index];
+        const bool masked = (draw.flags & dlaa_bridge::RT_FOLIAGE) != 0;
+        if ((masked && (draw.flags & dlaa_bridge::RT_GRASS) != 0) != grass_run) continue;
+        const bool asked = masked || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);  // RECORDS_ASKED
+        if (from_templates(set, asked) != templated_run) continue;
+        const auto need_of = [&set](uint32_t draws, uint64_t instances) {
+          return NeedSum{.draws = draws, .triangles = set.triangles * instances, .corners = set.vertices * instances, .clusters = set.clusters * instances};
+        };
+        const NeedSum need = need_of(1, draw.instances);
+        const uint64_t blocks = (templated_run ? uint64_t{set.places.blocks} * draw.instances : 0);
+        const uint64_t block_end = uint64_t{draw.first_vertex} + need.corners;
+        need_.asked[need_kind(draw.flags)] += need;
+        if (set.positions == UINT64_MAX) {
+          need_.unposed_clusters += need.clusters;
+        }
+        const bool still_copy = has_still_copy(draw, set);
+        uint64_t* const run_owed = std::addressof(owed_clusters[templated_run ? 1 : 0]);
+        if (!still_copy) {
+          *run_owed -= need.clusters;
+          owed_blocks -= blocks;
+          if (templated_run && set.places.settled) {
+            owed_known_clusters -= need.clusters;
+            owed_known_blocks -= blocks;
+          }
+        }
+        SwayingMesh* const mesh = (still_copy ? std::addressof(swaying_meshes[draw.set]) : nullptr);
+        const bool mesh_first = mesh != nullptr && !mesh->asked;
+        if (mesh != nullptr && mesh->in) {
+          promised_clusters -= need.clusters;
+          promised_blocks -= blocks;
+        }
+        const uint64_t owed = (still_copy ? promised_clusters + *run_owed : 0) + (mesh_first ? mesh->clusters - need.clusters : 0);
+        const uint64_t run_clusters = templated_run ? compact_clusters : compact_clusters - templated_clusters;
+        const uint64_t run_needs = run_clusters + need.clusters + owed;
+        const uint64_t run_room = std::min(templated_run ? cluster_room_ - built_fit : built_fit, planted_room);
+        const uint64_t bytes_used = StartsOf(0, built_bytes, other_blocks, unit_blocks).end;
+        bool cluster_room = run_needs <= run_room;
+        uint32_t instances = draw.instances;  // let in
+        if (mesh_first) {
+          // The bytes that stay free beside a swaying mesh: the others' to come, and what the clusters from triangles got less than they need.
+          const uint64_t bytes_kept = ((promised_blocks + owed_blocks) * CLUSTER_BLOCK_BYTES) + (built_need - built_bytes);
+          const auto mesh_fits = [&](uint64_t to_spare) {
+            return !templated_run || (!soldiers_left_out && clas_budget_.Fits(bytes_used, mesh->blocks * CLUSTER_BLOCK_BYTES, bytes_kept + to_spare));
+          };
+          cluster_room = cluster_room && mesh_fits(0);
+          if (const auto stood = stood_still.find(draw.set); stood != stood_still.end()) {
+            const bool roomy = run_needs + (run_room / 16) <= run_room && mesh_fits(std::min(clas_budget_.mapped / 16, ClusterBudget::STEP_BYTES));
+            mesh->roomy_requests = (roomy ? stood->second + 1 : 0);
+            cluster_room = mesh->roomy_requests >= STILL_REQUESTS;
+          }
+          mesh->asked = true;
+          mesh->in = cluster_room;
+          if (cluster_room) {
+            promised_clusters += mesh->clusters - need.clusters;
+            promised_blocks += mesh->blocks - blocks;
+          }
+        } else if (mesh != nullptr) {
+          cluster_room = mesh->in && run_clusters + need.clusters <= run_room && clas_budget_.Fits(bytes_used, blocks * CLUSTER_BLOCK_BYTES, 0);
+        } else if (templated_run) {
+          // Soldier by soldier, a set without sizes beside what the known ones still to come need. What the meshes let in were promised stays free:
+          // each went in only beside every soldier to come.
+          const uint64_t kept_clusters = (set.places.settled ? 0 : owed_known_clusters);
+          const uint64_t kept_blocks = (set.places.settled ? 0 : owed_known_blocks);
+          instances = clas_budget_.InstancesThatFit(bytes_used, uint64_t{set.places.blocks} * CLUSTER_BLOCK_BYTES, draw.instances, kept_blocks * CLUSTER_BLOCK_BYTES);
+          instances = static_cast<uint32_t>(std::min<uint64_t>(instances, (run_room - std::min(run_clusters + kept_clusters, run_room)) / set.clusters));
+          cluster_room = instances != 0;
+          soldiers_left_out = soldiers_left_out || instances != draw.instances;
+        }
+        const NeedSum let_in = need_of(1, instances);
+        const uint64_t triangles = let_in.triangles;
+        const NeedReason no_room = ((run_clusters + need.clusters > run_room) ? cluster_room_ < clusters_most : clas_budget_.mapped < clas_budget_.limit)
+                                       ? NEED_CLUSTER_ROOM
+                                       : NEED_CLUSTER_ROOM_MOST;
+        if (block_end > TRANSFER_VERTICES || !cluster_room || dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES || (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_)
+            || cluster_vertices + let_in.corners > TRANSFER_VERTICES) {
+          if (still_copy) {
+            still_sets_[draw.set] = mesh->roomy_requests;
+            ++standing_still;
+            need_.standing += need;
+          } else if (block_end > TRANSFER_VERTICES) {
+            need_missing(draw.flags, NEED_VERTICES, need);
+          } else if (!cluster_room) {
+            need_missing(draw.flags, no_room, need);
+          } else if (dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES) {
+            need_missing(draw.flags, NEED_TRIANGLES, need);
+          } else {
+            need_missing(draw.flags, (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_) ? NEED_UVS : NEED_VERTICES, need);
+          }
+          continue;
+        }
+        const size_t rest_blas = (templated_run ? 0 : 2);
+        need_.clustered[grass_run ? 1 : rest_blas][need_kind(draw.flags)] += let_in;
+        if (instances != draw.instances) {
+          need_missing(draw.flags, no_room, need_of(0, draw.instances - instances));
+        }
+        if (still_copy) {
+          swaying_rows.insert(static_cast<uint32_t>(block_end));
+        }
+        cluster_vertices += let_in.corners;
+        const float cutoff = cutoff_of(shared.rt_compact_cutoffs[index]);
+        if (templated_run) {
+          const bool unit = (draw.flags & dlaa_bridge::RT_UNIT) != 0;
+          uint64_t* const run_blocks = (unit ? &unit_blocks : &other_blocks);
+          placed_draws.push_back({.entry = entries.size(), .first_block = *run_blocks, .unit = unit});
+          *run_blocks += uint64_t{set.places.blocks} * instances;
+        }
+        const std::array<uint32_t, RT_DRAW_ROWS * 4>& entry = entries.emplace_back(std::array<uint32_t, RT_DRAW_ROWS * 4>{
+            compact_clusters, draw.first_vertex, set.offset * 16, set.clusters,
+            set.vertices, set.triangles, STATIC_TRIANGLES + (static_cast<uint32_t>(slot_index) * DYNAMIC_TRIANGLES) + dynamic_triangles_used,
+            masked ? STATIC_UVS + (static_cast<uint32_t>(slot_index) * dynamic_uvs_) + dynamic_uvs_used : UINT32_MAX,
+            RecordWord(draw.slice, RecordFlags({.flags = draw.flags | dlaa_bridge::RT_DYNAMIC}, masked, version)), capture_count + compact_drawn,
+            draw.flags,
+            templated_run ? set.template_first : 0u,
+            (sway_flags != 0 && still_copy) ? static_cast<uint32_t>(block_end) : UINT32_MAX,
+            masked ? std::bit_cast<uint32_t>(cutoff) : 0u,
+#if defined(RENODX_PT_REUSE_TESTS)
+            bodies ? body_records.compact[index] : 0u, bodies ? static_cast<uint32_t>(set.generation) : 0u,
+#else
+            0u, 0u,
+#endif
+            0u, 0u, templated_run ? set.places.blocks : 0u, 0u,  // its place: behind the loop
+        });
+        sheets_met_ = sheets_met_ || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
+        // A mask not whole yet: asked again at the set's next draw.
+        // Not cloth's: an opaque micro-triangle commits without a candidate (DXR spec, Opacity micromaps), so a cut-out sheet
+        // would block the sun instead of passing its share (rt_sun.hlsli SunRay).
+        if (masked && (draw.flags & dlaa_bridge::RT_THIN) == 0 && set_micromap_room != 0 && !set.micromaps_tried && set.triangles <= MICROMAP_TRIANGLES && MaskBakes(draw.slice)) {
+          set.micromaps_tried = true;
+          --set_micromap_room;
+          set_micromap_reads.push_back({.key = draw.set, .build = set.generation, .triangles = set.triangles, .uv_offset = entry[7],
+                                        .mask = draw.slice, .set = true, .grass = (draw.flags & dlaa_bridge::RT_GRASS) != 0,
+                                        .cutoff = cutoff, .gpu = gpu_bakes});
+        }
+#if defined(RENODX_RECORDER) && defined(RENODX_NVAPI_CLUSTERS)
+        if (templated_run && TestClasPlaces() != ClasPlacesTest::OFF) {
+          slot->sized_draws.push_back({.first_cluster = compact_clusters, .instances = instances, .places = set.places, .sizes = set.asked_sizes,
+                                       .template_first = set.template_first, .template_request = set.template_request});
+        }
+#endif
+        compact_keys.push_back(draw.set);
+        compact_flags.push_back(draw.flags);
+        ++compact_drawn;
+        compact_clusters += static_cast<uint32_t>(let_in.clusters);
+        dynamic_triangles_used += static_cast<uint32_t>(triangles);
+        if (masked) dynamic_uvs_used += static_cast<uint32_t>(triangles * 3);
+        compact_masked = compact_masked || (asked && !grass_run);
+        dynamic_triangles += triangles;
+        if (masked) grass_triangles += triangles;
+        if ((draw.flags & dlaa_bridge::RT_TERRAIN) != 0) terrain_triangles += triangles;
+        vertex_end = std::max(vertex_end, static_cast<uint32_t>(block_end));
+      }
+      if (templated_run) templated_clusters = compact_clusters;
+      if (!templated_run && grass_run) grass_end = compact_clusters;
+    }
+#if defined(RENODX_NVAPI_CLUSTERS)
+    // Every run's length is known now: the draws' places. The check's lie as if the first instance's were at CHECK_PLACES_BASE.
+    const ClusterStarts clas_starts = StartsOf(0, built_bytes, other_blocks, unit_blocks);
+    const uint64_t clas_address = (placed_draws.empty() ? 0 : (check_places_ ? CHECK_PLACES_BASE - clas_starts.others : clas_->GetGPUVirtualAddress()));
+    const auto place_of = [&](const PlacedDraw& draw) {
+      return (draw.unit ? clas_starts.units : clas_starts.others) + (draw.first_block * CLUSTER_BLOCK_BYTES);
+    };
+    for (const PlacedDraw& draw : placed_draws) {
+      const uint64_t address = clas_address + place_of(draw);
+      entries[draw.entry][16] = static_cast<uint32_t>(address);
+      entries[draw.entry][17] = static_cast<uint32_t>(address >> 32);
+    }
+#if defined(RENODX_RECORDER)
+    assert(clas_starts.end <= clas_budget_.mapped);
+    for (size_t index = 0; index < slot->sized_draws.size(); ++index) {
+      slot->sized_draws[index].place = place_of(placed_draws[index]);
+    }
+    slot->sized_base = clas_address;
+    slot->sized_mapped = clas_budget_.mapped;
+    slot->sized_built = built_bytes;
+#endif
+#endif
+    std::memcpy(slot->compact_data, entries.data(), entries.size() * sizeof(entries[0]));
+#if defined(RENODX_RECORDER)
+    assert(templated_clusters <= request_count.templated && compact_clusters - templated_clusters <= request_count.built);
+#endif
+    if (TestClusterRoom(0) != UINT32_MAX) {
+      slow_report_ += std::format("{}[TW ray tracing] Test: request {}, room for {} clusters a run: {} asked, {} in; {} of {} swaying draws in.",
+                                  (slow_report_.empty() ? "" : "\n"), own_value_ + 1, std::min(planted_room, cluster_room_), request_count.templated + request_count.built, compact_clusters,
+                                  swaying_rows.size(), swaying_rows.size() + standing_still);
+    }
+#if defined(RENODX_NVAPI_CLUSTERS)
+    if (standing_still != 0) {
+      say_refused(16, std::format("room for {} clusters a frame, {} asked: {} of {} swaying draws stand still in the rays.", cluster_room_,
+                               clusters_wanted_, standing_still, swaying_rows.size() + standing_still));
+    }
+#if defined(RENODX_RECORDER)
+    // The step log: the fourth request with template instances, from what it finds.
+    telling_steps_ = TestClasPlaces() == ClasPlacesTest::CHECK && templated_clusters != 0 && ++placed_requests_ == 4;
+    if (telling_steps_) {
+      TellStep(StepKind::MAP, STEP_CLAS, 0, cluster_room_bytes_[0]);
+      TellStep(StepKind::MAP, "cluster_scratch", 0, cluster_room_bytes_[1]);
+      TellStep(StepKind::MAP, "clas_addresses", 0, cluster_room_bytes_[2]);
+      TellStep(StepKind::MAP, "check_places", 0, uint64_t{MAX_CLUSTERS} * 8);
+      TellStep(StepKind::MAP, "cluster_args", 0, cluster_room_bytes_[3]);
+      TellStep(StepKind::MAP, "sway_args", 0, cluster_room_bytes_[3]);
+      TellStep(StepKind::MAP, "template_offsets", 0, template_offsets_->GetDesc().Width);
+      TellStep(StepKind::MAP, STEP_TEMPLATES, 0, TEMPLATE_POOL_BYTES);
+      for (const auto& [key, set] : sets_) {
+        if (set.template_first == UINT32_MAX || (set.template_request == own_value_ + 1 && !asked_ahead)) continue;
+        TellStep(StepKind::WRITE, STEP_TEMPLATES, uint64_t{set.template_first} * template_bytes_, uint64_t{set.clusters} * template_bytes_, "templates", set.template_request);
+        if (set.offsets_writer.empty()) continue;
+        TellStep(StepKind::WRITE, "template_offsets", uint64_t{set.template_first} * 4, uint64_t{set.clusters} * 4, set.offsets_writer, set.offsets_request);
+      }
+      TellStep(StepKind::WAIT, STEP_ALL);
+    }
+#endif
+    if (template_builds != 0 && !asked_ahead) {
+      // Refused here, this request instantiates none (its CLASes would read unwritten templates; the compact table already holds the
+      // templated run).
+      templates_refused = !build_templates();
+    }
+    if (clusters_) {
+      CopyTemplateOffsets(list, slot);
     }
 #if defined(RENODX_RECORDER)
     if (!slot->told_poses.empty()) {
@@ -17763,6 +18547,9 @@ class RtScene12 {
       // The compact draws' clusters: their arguments and records, their triangles' normals and UVs (a group a cluster, in
       // rows of 65535).
       if (compact_drawn != 0) {
+        const ArgumentsLayout arguments_layout = {.room = cluster_room_};
+        const std::array<uint32_t, 4> head = {arguments_layout.room};
+        std::memcpy(slot->compact_data + (uint64_t{RT_DRAW_HEAD} * 16), head.data(), sizeof(head));
         const uint64_t vertices_address = vertex_buffer_->GetGPUVirtualAddress();
         const uint64_t sets_address = set_pool_->GetGPUVirtualAddress();
         const std::array<uint32_t, 8> compact_dispatch = {
@@ -17795,7 +18582,7 @@ class RtScene12 {
         const uint64_t templates_address = templates_->GetGPUVirtualAddress();
         const std::array<uint32_t, 8> templates_dispatch = {
             static_cast<uint32_t>(templates_address), static_cast<uint32_t>(templates_address >> 32), template_bytes_, templated_clusters,
-            (cluster_room_ - built_limit_) * 32, sway_flags | (units_range << 16), std::bit_cast<uint32_t>(shared.rt_sway_range), std::bit_cast<uint32_t>(grass_range),
+            static_cast<uint32_t>(arguments_layout.Built()), sway_flags | (units_range << 16), std::bit_cast<uint32_t>(shared.rt_sway_range), std::bit_cast<uint32_t>(grass_range),
         };
         list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(templates_dispatch.size()), templates_dispatch.data(), 0);
         // The sway's view: the view-projection's rows 0, 1 and 3.
@@ -17804,9 +18591,22 @@ class RtScene12 {
         list->SetComputeRootShaderResourceView(ROOT_SCENE, sets_address);
         list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->compact->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, cluster_args_->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(ROOT_POSITIONS, template_offsets_->GetGPUVirtualAddress());
         list->Dispatch(std::min(compact_clusters, 65535u), (compact_clusters + 65534) / 65535, 1);
         const auto arguments_written = Transition(cluster_args_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         list->ResourceBarrier(1, &arguments_written);
+        list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
+#if defined(RENODX_RECORDER)
+        TellStep(StepKind::WAIT, "cluster_args");
+        for (const SizedDraw& draw : slot->sized_draws) {
+          TellStep(StepKind::READ, "template_offsets", uint64_t{draw.template_first} * 4, draw.places.first_blocks.size() * 4, draw.places.asked ? "sized" : "worst",
+                   draw.template_request);
+        }
+        TellStep(StepKind::WRITE, "cluster_args", 0, uint64_t{templated_clusters} * 32, "compact", own_value_ + 1);
+        TellStep(StepKind::WRITE, "cluster_args", arguments_layout.Places(), uint64_t{templated_clusters} * 8, "compact", own_value_ + 1);
+        TellStep(StepKind::WRITE, "cluster_args", arguments_layout.Built(), uint64_t{compact_clusters - templated_clusters} * 64, "compact", own_value_ + 1);
+        TellStep(StepKind::WAIT, "cluster_args");
+#endif
         list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
         list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, tlas_scratch_->GetGPUVirtualAddress());
       }
@@ -18389,46 +19189,29 @@ class RtScene12 {
       // theirs), built with one cluster BLAS from them all; each cluster a geometry whose record points at its normals.
       if (clusters_ && (!unit_sources.empty() || compact_clusters != 0)) {
         uint32_t cluster_count = compact_clusters;
-        const auto cluster_triangles_of = [](uint32_t capture_flags) {
-          return ((capture_flags & dlaa_bridge::RT_SCATTERED) != 0) ? 2u : CLUSTER_TRIANGLES;
-        };
         uint64_t captured_wanted = 0;
         for (size_t source = 0; source < unit_count; ++source) {
           const uint32_t unit_triangles = unit_sources[source].triangles;
           const uint32_t cluster_triangles = cluster_triangles_of(unit_sources[source].capture_flags);
           captured_wanted += (unit_triangles + cluster_triangles - 1) / cluster_triangles;
         }
-        built_wanted_ += captured_wanted;
-        // Inside the request (grow_now): the built run's room grown to hold the captures too (the compact pass recorded the
-        // templated run's layout, which stays).
-        if (const uint64_t built_wanted = (compact_clusters - templated_clusters) + captured_wanted;
-            room_grows_now && built_wanted > built_limit_ && cluster_room_ < cluster_limit_) {
-          const uint32_t templated_room = cluster_room_ - built_limit_;
-          grow_now(templated_room, std::min(grown(built_limit_, built_wanted), cluster_limit_ - templated_room));
-        }
+#if defined(RENODX_RECORDER)
+        assert(request_count.built + captured_wanted <= built_wanted || TemplatesOff().load());
+#endif
         // The set's RoomOpeningRequests()-th request with clusters ends its opening (PKG-F F0: one line).
         if (tiled_pools_ && room_requests_ < RoomOpeningRequests()) {
           ++room_requests_;
           if (room_requests_ == RoomOpeningRequests()) {
             slow_report_ += std::format("{}[TW ray tracing] Mega Geometry: the set's opening ended at request {}, its {}th "
-                                        "with clusters (a room grows on the worker now, or inside a request from heaps "
-                                        "already made).",
+                                        "with clusters (from now on only what swaying plants need waits for the worker).",
                                         (slow_report_.empty() ? "" : "\n"), own_value_ + 1, room_requests_);
           }
         }
-        // The sway's copies of the arguments and the CLASes' addresses follow a room grown in this request (before the
-        // cluster BLASes' arguments take sway_lists_' address).
-        if (sway_flags != 0
-            && (!GrowBuffer(std::addressof(sway_arguments_), cluster_room_bytes_[3])
-                || !GrowBuffer(std::addressof(sway_lists_), cluster_room_bytes_[2]))) {
-          return skip("Ray tracing: the sway's buffers could not grow with the Mega Geometry room");
-        }
-        // PKG-F F5: the captured clusters this request writes, after the last change to them (the captures, the built
-        // run's room grown above, a worker's room put in at the start), its slot's upload made again first when they
+        // PKG-F F5: the captured clusters this request writes, its slot's upload made again first when they
         // outgrow it, for twice them within the limit. Here on the request's thread alone, before anything of this
         // request writes or reads it; its old one released once the GPU is past this request.
         const uint64_t built_compact = compact_clusters - templated_clusters;
-        const auto captures_written = static_cast<uint32_t>(std::min<uint64_t>(captured_wanted, built_limit_ - built_compact));
+        const auto captures_written = static_cast<uint32_t>(std::min<uint64_t>(captured_wanted, built_fit - built_compact));
         if (captures_written > slot->cluster_captures) {
           const auto making_from = std::chrono::steady_clock::now();
           if (!MakeClusterUpload(slot, std::max(captures_written, std::min(captures_written * 2, cluster_limit_)))) {
@@ -18453,7 +19236,7 @@ class RtScene12 {
           const bool asked = (record_flags & RECORDS_ASKED) != 0;
           const uint32_t cluster_triangles = cluster_triangles_of(capture_flags);
           const uint32_t source_clusters = cluster_count;
-          for (uint32_t first = 0; first < unit_triangles && cluster_count - templated_clusters < built_limit_; first += cluster_triangles) {
+          for (uint32_t first = 0; first < unit_triangles && cluster_count - templated_clusters < built_fit; first += cluster_triangles) {
             const uint32_t count = std::min(cluster_triangles, unit_triangles - first);
             assert(cluster_count - compact_clusters < slot->cluster_captures);
             // Built whole, then stored once: a bitfield store would read the write-combined upload memory, which Microsoft's Map
@@ -18488,12 +19271,9 @@ class RtScene12 {
         }
         need_.templated_clusters = templated_clusters;
         need_.built_clusters = cluster_count - templated_clusters;
-        const uint32_t units_end = cluster_count;  // the smoke's run stays empty (its own BLAS)
-        if ((cluster_count - templated_clusters) * 4 >= built_limit_ * 3) {
-          clusters_crowded_ = true;
-        }
-        // The cluster BLASes' runs of the CLASes' addresses (CLUSTER_BLASES: the rest's before and after the grass's, the
-        // grass's, the smoke's; without grass the rest's one).
+        const uint32_t units_end = cluster_count;  // rt_sway's fourth run stays empty (CLUSTER_RUNS)
+        // The cluster BLASes' runs of the CLASes' addresses (CLUSTER_BLASES: the rest's before the grass's, the grass's, the rest's
+        // after it; without grass the rest's one).
         if (grass_first == grass_end) {
           grass_first = units_end;
           grass_end = units_end;
@@ -18502,7 +19282,7 @@ class RtScene12 {
           }
         }
         const std::array<std::pair<uint32_t, uint32_t>, CLUSTER_BLASES> blas_runs = {
-            {{0u, grass_first}, {grass_first, grass_end}, {grass_end, units_end}, {units_end, cluster_count}}};
+            {{0u, grass_first}, {grass_first, grass_end}, {grass_end, units_end}}};
         // With the sway (rt_sway) the counts start at 0 in sway_counts_ and the lists are sway_lists_'s: an argument for each
         // cluster BLAS in its place (rt_sway counts each run's there). Without it the non-empty runs' only, packed, their
         // count after the destinations (no zero-cluster argument in the batched build).
@@ -18510,6 +19290,7 @@ class RtScene12 {
         std::array<uint64_t, CLUSTER_BLASES> destinations = {};
         std::array<size_t, CLUSTER_BLASES> arg_blases = {};  // each argument's cluster BLAS
         uint32_t blas_arg_count = 0;
+        std::memset(data + CLUSTER_BLAS_ARGS_OFFSET, 0, CLUSTER_RUNS * 16);
         for (size_t blas = 0; blas < CLUSTER_BLASES; ++blas) {
           const uint32_t run_clusters = blas_runs[blas].second - blas_runs[blas].first;
           if (!sway && run_clusters == 0) continue;
@@ -18525,6 +19306,7 @@ class RtScene12 {
         std::memcpy(data + CLUSTER_COUNT_OFFSET, clas_counts.data(), sizeof(clas_counts));
         std::memcpy(data + CLUSTER_DESTINATION_OFFSET, destinations.data(), sizeof(destinations));
         std::memcpy(data + CLUSTER_BLAS_COUNT_OFFSET, &blas_arg_count, sizeof(blas_arg_count));
+        const ArgumentsLayout arguments_layout = {.room = cluster_room_};
         // The captures' clusters' arguments and records, the BLAS's destination (and once the indices) copied where the
         // builds read them.
         const uint64_t captured = cluster_count - compact_clusters;
@@ -18540,8 +19322,10 @@ class RtScene12 {
                                  records_offset, captured * 16);
           list->CopyBufferRegion(position_pool_.Get(), CORNER_PLACES_OFFSET + ((uint64_t{first_cluster_record} + compact_clusters) * 8), slot->clusters.Get(),
                                  places_offset, captured * 8);
-          list->CopyBufferRegion(cluster_args_.Get(), (uint64_t{cluster_room_ - built_limit_} * 32) + (built_compact * 64), slot->clusters.Get(),
-                                 CLUSTER_ARGS_OFFSET, captured * 64);
+          list->CopyBufferRegion(cluster_args_.Get(), arguments_layout.Built() + (built_compact * 64), slot->clusters.Get(), CLUSTER_ARGS_OFFSET, captured * 64);
+          TellStep(StepKind::WAIT, "cluster_args");
+          TellStep(StepKind::COPY, "cluster_args", arguments_layout.Built() + (built_compact * 64), captured * 64, "captures", own_value_ + 1);
+          TellStep(StepKind::WAIT, "cluster_args");
         }
         list->CopyBufferRegion(cluster_destination_.Get(), 0, slot->clusters.Get(), CLUSTER_DESTINATION_OFFSET, CLUSTER_BLASES * 8);
         if (!cluster_indices_written_) list->CopyBufferRegion(cluster_indices_.Get(), 0, slot->clusters.Get(), CLUSTER_INDICES_OFFSET, 256);
@@ -18552,50 +19336,85 @@ class RtScene12 {
         }
         list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
         const uint64_t upload = slot->clusters->GetGPUVirtualAddress();
-        const uint32_t templated_room = cluster_room_ - built_limit_;
-        const auto sway_pass = [&](uint32_t mode, ID3D12Resource* read, ID3D12Resource* written) {
-          const std::array<uint32_t, 8> sway_dispatch = {mode, cluster_count, templated_clusters, templated_room * 32, grass_first, grass_end, units_end, 0u};
+        // Where the template instances' places stand, an input of their call: the addresses themselves, from their start.
+        ID3D12Resource* const given_places = (check_places_ ? check_places_ : clas_addresses_).Get();
+        const std::string_view given_places_name = check_places_ ? "check_places" : "clas_addresses";
+        const auto sway_pass = [&](uint32_t mode, ID3D12Resource* read, ID3D12Resource* written, ID3D12Resource* addresses) {
+          const std::array<uint32_t, 8> sway_dispatch = {
+              mode, cluster_count, templated_clusters, static_cast<uint32_t>(arguments_layout.Built()), grass_first, grass_end, units_end, arguments_layout.room};
           list->SetComputeRootSignature(root_signature_.Get());
           list->SetPipelineState(sway_pipeline_.Get());
           list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(sway_dispatch.size()), sway_dispatch.data(), 0);
           list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, read->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, written->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sway_counts_->GetGPUVirtualAddress());
-          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, clas_addresses_->GetGPUVirtualAddress());
+          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, addresses->GetGPUVirtualAddress());
           list->Dispatch(mode == 3 ? 1 : (cluster_count + 63) / 64, 1, 1);
         };
+        const auto tell_arguments_read = [&](std::string_view buffer, bool swayed) {
+          TellStep(StepKind::READ, buffer, 0, uint64_t{templated_clusters} * 32, swayed ? "sway" : "compact", own_value_ + 1);
+          if (!swayed) TellStep(StepKind::READ, buffer, arguments_layout.Places(), uint64_t{templated_clusters} * 8, "compact", own_value_ + 1);
+        };
+        const auto tell_built_read = [&](std::string_view buffer, bool swayed) {
+          TellStep(StepKind::READ, buffer, arguments_layout.Built(), built_compact * 64, swayed ? "sway" : "compact", own_value_ + 1);
+          TellStep(StepKind::READ, buffer, arguments_layout.Built() + (built_compact * 64), captured * 64, swayed ? "sway" : "captures", own_value_ + 1);
+        };
         // The sway's kept clusters: their arguments packed into sway_arguments_ and counted (its counts from 0, the cluster
-        // BLASes' list addresses: the upload's).
+        // BLASes' list addresses: the upload's), the template instances' places beside them.
         if (sway) {
           Mark(list, L"sway");
           std::array<D3D12_RESOURCE_BARRIER, 2> to_pack = {
               Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
               Transition(sway_arguments_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)};
           list->ResourceBarrier(static_cast<UINT>(to_pack.size()), to_pack.data());
-          list->CopyBufferRegion(sway_counts_.Get(), 0, slot->clusters.Get(), CLUSTER_BLAS_ARGS_OFFSET, (CLUSTER_BLASES * 16) + 8);
+          list->CopyBufferRegion(sway_counts_.Get(), 0, slot->clusters.Get(), CLUSTER_BLAS_ARGS_OFFSET, (CLUSTER_RUNS * 16) + 8);
           const auto counting = Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           list->ResourceBarrier(1, &counting);
           // Which are kept, the kept before each group, then their arguments (rt_sway's MODE_MASKS, MODE_FIRSTS, MODE_KEPT).
           for (const uint32_t mode : {2u, 3u, 0u}) {
-            sway_pass(mode, cluster_args_.Get(), sway_arguments_.Get());
+            sway_pass(mode, cluster_args_.Get(), sway_arguments_.Get(), given_places);
             list->ResourceBarrier(1, &uav_barrier);
           }
+          tell_arguments_read("cluster_args", false);
+          tell_built_read("cluster_args", false);
+          TellStep(StepKind::WAIT, "sway_args");
+          TellStep(StepKind::WRITE, "sway_args", 0, uint64_t{templated_clusters} * 32, "sway", own_value_ + 1);
+          TellStep(StepKind::WRITE, "sway_args", arguments_layout.Built(), (built_compact + captured) * 64, "sway", own_value_ + 1);
+          TellStep(StepKind::WRITE, given_places_name, 0, uint64_t{templated_clusters} * 8, "places", own_value_ + 1);
+          TellStep(StepKind::WAIT, STEP_ALL);
+          TellStep(StepKind::WAIT, "sway_args");
           to_pack = {Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
                      Transition(sway_arguments_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)};
           list->ResourceBarrier(static_cast<UINT>(to_pack.size()), to_pack.data());
+        } else if (templated_clusters != 0) {
+          std::array<D3D12_RESOURCE_BARRIER, 2> to_places = {
+              Transition(cluster_args_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+              Transition(given_places, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST)};
+          list->ResourceBarrier(static_cast<UINT>(to_places.size()), to_places.data());
+          list->CopyBufferRegion(given_places, 0, cluster_args_.Get(), arguments_layout.Places(), uint64_t{templated_clusters} * 8);
+          for (auto& barrier : to_places) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+          list->ResourceBarrier(static_cast<UINT>(to_places.size()), to_places.data());
+          TellStep(StepKind::READ, "cluster_args", arguments_layout.Places(), uint64_t{templated_clusters} * 8, "compact", own_value_ + 1);
+          TellStep(StepKind::WAIT, given_places_name);
+          TellStep(StepKind::COPY, given_places_name, 0, uint64_t{templated_clusters} * 8, "places", own_value_ + 1);
+          TellStep(StepKind::WAIT, given_places_name);
         }
         LifeWritten("clusters", clas_.Get());
         for (size_t blas = 0; blas < CLUSTER_BLASES; ++blas) {
           if (IsAskedClusterBuffer(4 + blas)) LifeWritten("clusters", cluster_blases_[blas].Get());
         }
-        // The instantiated CLASes into the first batch (their addresses first), those built from triangles after (with the
+        // The instantiated CLASes at their places (their addresses first), then those built from triangles, in front of them in clas_ (with the
         // sway: the kept ones, by its counts, the built ones' addresses after the instantiated ones' room).
         const uint64_t arguments = (sway ? sway_arguments_ : cluster_args_)->GetGPUVirtualAddress();
-        const uint64_t counts = sway ? sway_counts_->GetGPUVirtualAddress() + (CLUSTER_BLASES * 16) : upload + CLUSTER_COUNT_OFFSET;
+        const uint64_t counts = sway ? sway_counts_->GetGPUVirtualAddress() + (CLUSTER_RUNS * 16) : upload + CLUSTER_COUNT_OFFSET;
+        auto instantiate_inputs = instantiate_inputs_;
+        if (check_places_) {
+          instantiate_inputs.mode = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_MODE_IMPLICIT_DESTINATIONS;
+        }
         const NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_DESC instantiate_desc = {
-            .inputs = instantiate_inputs_,
+            .inputs = instantiate_inputs,
             .addressResolutionFlags = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_ADDRESS_RESOLUTION_FLAG_NONE,
-            .batchResultData = clas_->GetGPUVirtualAddress(),
+            .batchResultData = check_places_ ? clas_->GetGPUVirtualAddress() : 0,
             .batchScratchData = cluster_scratch_->GetGPUVirtualAddress(),
             .destinationAddressArray = {.StartAddress = clas_addresses_->GetGPUVirtualAddress(), .StrideInBytes = 8},
             .resultSizeArray = ClusterSizes(0),
@@ -18604,14 +19423,15 @@ class RtScene12 {
             .indirectArgCount = counts + 4,
         };
         const NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_DESC clas_desc = {
-            .inputs = clas_inputs_,
+            .inputs = built_inputs,
             .addressResolutionFlags = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_ADDRESS_RESOLUTION_FLAG_NONE,
-            .batchResultData = clas_->GetGPUVirtualAddress() + instantiated_bytes_,
+            // The check's instances are placed by the driver, from the start.
+            .batchResultData = clas_->GetGPUVirtualAddress() + (check_places_ ? instantiated_bytes_ : clas_starts.built),
             .batchScratchData = cluster_scratch_->GetGPUVirtualAddress(),
-            .destinationAddressArray = {.StartAddress = clas_addresses_->GetGPUVirtualAddress() + (uint64_t{sway ? templated_room : templated_clusters} * 8),
+            .destinationAddressArray = {.StartAddress = clas_addresses_->GetGPUVirtualAddress() + (uint64_t{sway ? arguments_layout.room : templated_clusters} * 8),
                                         .StrideInBytes = 8},
             .resultSizeArray = ClusterSizes(templated_clusters),
-            .indirectArgArray = {.StartAddress = arguments + (uint64_t{templated_room} * 32),
+            .indirectArgArray = {.StartAddress = arguments + arguments_layout.Built(),
                                  .StrideInBytes = sizeof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS)},
             .indirectArgCount = counts,
         };
@@ -18641,9 +19461,20 @@ class RtScene12 {
             instantiated = NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(list, &instantiate_params);
           }
           list->ResourceBarrier(1, &uav_barrier);
+#if defined(RENODX_RECORDER)
+          tell_arguments_read(sway ? "sway_args" : "cluster_args", sway);
+          TellStep(StepKind::READ, given_places_name, 0, uint64_t{templated_clusters} * 8, "places", own_value_ + 1);
+          for (const SizedDraw& draw : slot->sized_draws) {
+            TellStep(StepKind::READ, STEP_TEMPLATES, uint64_t{draw.template_first} * template_bytes_, draw.places.first_blocks.size() * template_bytes_, "templates", draw.template_request);
+          }
+          TellStep(StepKind::WRITE, "cluster_scratch", 0, cluster_room_bytes_[1], "instances");
+          TellStep(StepKind::WRITE, STEP_CLAS, 0, instantiated_bytes_, "instances");
+          TellStep(StepKind::WRITE, "clas_addresses", 0, uint64_t{templated_clusters} * 8, "instances", own_value_ + 1);
+          TellStep(StepKind::WAIT, STEP_ALL);
+#endif
           clas_built = (instantiated == NVAPI_OK);
-          if (!clas_built) {
-            turn_templates_off();
+          if (!clas_built && !Removed()) {
+            TemplatesOff().store(true);
             say_refused(2, std::format("the CLAS instantiate was refused (NvAPI {}{}; {} clusters, {} from templates): units and grass not traced this frame, "
                                        "then built from triangles (no more templates this session).",
                                        static_cast<int>(instantiated), (refused_by_test ? " (test)" : ""), cluster_count, templated_clusters));
@@ -18652,6 +19483,14 @@ class RtScene12 {
         if (clas_built && cluster_count != templated_clusters) {
           const NvAPI_Status clas_status = NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(list, &clas_params);
           list->ResourceBarrier(1, &uav_barrier);
+          const uint64_t built_addresses = uint64_t{sway ? arguments_layout.room : templated_clusters} * 8;
+          tell_built_read(sway ? "sway_args" : "cluster_args", sway);
+          TellStep(StepKind::WRITE, "cluster_scratch", 0, cluster_room_bytes_[1], "built");
+          TellStep(StepKind::WRITE, STEP_CLAS, instantiated_bytes_, cluster_room_bytes_[0] - instantiated_bytes_, "built");
+          TellStep(StepKind::WRITE, "clas_addresses", built_addresses, (built_compact + captured) * 8, "built", own_value_ + 1);
+          TellStep(StepKind::WAIT, STEP_ALL);
+          TellStep(StepKind::READ, STEP_CLAS, instantiated_bytes_, cluster_room_bytes_[0] - instantiated_bytes_, "built");
+          TellStep(StepKind::READ, "clas_addresses", built_addresses, (built_compact + captured) * 8, "built", own_value_ + 1);
           clas_built = (clas_status == NVAPI_OK);
           if (!clas_built) {
             say_refused(4, std::format("the CLAS build was refused (NvAPI {}; {} clusters, {} from templates): units and grass not traced this frame.",
@@ -18662,7 +19501,7 @@ class RtScene12 {
         if (sway) {
           const auto counting = Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
           list->ResourceBarrier(1, &counting);
-          sway_pass(1, sway_arguments_.Get(), sway_lists_.Get());
+          sway_pass(1, sway_arguments_.Get(), sway_lists_.Get(), clas_addresses_.Get());
           const std::array<D3D12_RESOURCE_BARRIER, 2> counted = {
               Transition(sway_counts_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE), uav_barrier};
           list->ResourceBarrier(static_cast<UINT>(counted.size()), counted.data());
@@ -18690,6 +19529,10 @@ class RtScene12 {
               .version = NVAPI_RAYTRACING_EXECUTE_MULTI_INDIRECT_CLUSTER_OPERATION_PARAMS_VER, .pDesc = &run_desc};
           return NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation(list, &run_params);
         };
+        if (clas_built && templated_clusters != 0) {
+          TellStep(StepKind::READ, STEP_CLAS, 0, instantiated_bytes_, "instances");
+          TellStep(StepKind::READ, "clas_addresses", 0, uint64_t{templated_clusters} * 8, "instances", own_value_ + 1);
+        }
         if (clas_built && cluster_count != 0 && !cluster_blases_apart_) {
           if (const NvAPI_Status batched = build_blases(0, blas_arg_count); batched == NVAPI_OK) {
             for (uint32_t arg = 0; arg < blas_arg_count; ++arg) cluster_built[arg_blases[arg]] = true;
@@ -18726,7 +19569,6 @@ class RtScene12 {
         units_clustered = cluster_built[0] || cluster_built[1] || cluster_built[2];
         sway_clustered = std::ranges::all_of(std::array<size_t, 3>{0, 1, 2},
                                              [&](size_t blas) { return cluster_built[blas] || blas_runs[blas].second == blas_runs[blas].first; });
-        smoke_clustered = cluster_built[3];
         Stamp(list, slot_index * STAMPS + 5);
         slot_clustered_[slot_index] = true;
         clusters_built = cluster_count;
@@ -19012,18 +19854,15 @@ class RtScene12 {
     // its rays (rt_scene.hlsli SmokeTransmittance) walked the scene's TLAS too, ~150 K placed instances in ATN's archer
     // battle (2026-11-01), and its overlapping particles widened the scene's for every ray. Its desc is past instance_count,
     // so its place (SMOKE_PLACE) never enters the partitioned TLAS.
-    const bool smoke_there = smoke_built || smoke_clustered;
-    const bool smoke_scene = (smoke_there || sun_cards_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 2;
-    const UINT smoke_instances = (smoke_there ? 1u : 0u) + (sun_cards_built ? 1u : 0u);
+    const bool smoke_scene = (smoke_built || sun_cards_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 2;
+    const UINT smoke_instances = (smoke_built ? 1u : 0u) + (sun_cards_built ? 1u : 0u);
     if (smoke_scene) {
       UINT smoke_desc = MAX_INSTANCES - smoke_instances;
-      // Mega Geometry's cluster BLAS (smoke_clustered) holds both: its records start at the cards'.
       if (sun_cards_built) {
         AddInstance(slot, &smoke_desc, sun_cards_blas_->GetGPUVirtualAddress(), smoke_record, true, nullptr, SMOKE_PLACE, SUN_CARDS_INSTANCE);
       }
-      if (smoke_there) {
-        AddInstance(slot, &smoke_desc, (smoke_clustered ? cluster_blases_[3] : smoke_blas_)->GetGPUVirtualAddress(),
-                    smoke_record + (smoke_clustered ? 0u : sun_cards_count), true, nullptr, SMOKE_PLACE, SMOKE_INSTANCE);
+      if (smoke_built) {
+        AddInstance(slot, &smoke_desc, smoke_blas_->GetGPUVirtualAddress(), smoke_record + sun_cards_count, true, nullptr, SMOKE_PLACE, SMOKE_INSTANCE);
       }
       // Their triangles are at their places in the world: from the eye by their rows.
       for (UINT index = MAX_INSTANCES - smoke_instances; eye_[3] != 0.f && index < MAX_INSTANCES; ++index) {
@@ -19740,7 +20579,8 @@ class RtScene12 {
     // filter) makes them only at its set's first traced frame, before its first answer, and ExpireHistory gives them back
     // once unused. No memory for them: hard shadows (the trace without its soft rays) until the next set tries again.
     const bool soft_asked = (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0 && softness > 0.01f;
-    if (soft_asked && !reconstructed && !sun_rays_refused_ && !EnsureSunRays(frame)) {
+    if (soft_asked && !reconstructed && !sun_rays_refused_ && !EnsureSunRays(frame)
+        && !RefusedByRemoval("the soft shadows' rays were being made")) {
       sun_rays_refused_ = true;
       slow_report_ += std::format("{}[TW ray tracing] No memory for the soft shadows' rays: hard shadows until the next set.", slow_report_.empty() ? "" : "\n");
     }
@@ -19749,18 +20589,19 @@ class RtScene12 {
     // request's own counts): the vertex copy's rows, the static parts up to their allocators' high-water marks (first fit:
     // every range handed out lies under them; a set's word past its end too: SET_POOL_BYTES) and this slot's dynamic share.
     const uint64_t vertex_rows = (uint64_t{vertex_end} + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH;
-    const uint64_t templates_end =
-        (clusters_ ? (uint64_t{TakenEnd(free_templates_, static_cast<uint32_t>(TEMPLATE_POOL_BYTES / template_bytes_))} * template_bytes_) : 0);
-    const std::array<PoolWant, 11> pools_used = {{
+    const std::array<PoolWant, 14> pools_used = {{
         {.region = POOL_VERTICES, .end = vertex_rows * dlaa_bridge::RT_TRANSFER_WIDTH * 16},
         {.region = POOL_STATIC_NORMALS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 4},
         {.region = POOL_DYNAMIC_NORMALS + slot_index, .end = uint64_t{dynamic_triangles_used} * 4},
         {.region = POOL_STATIC_UVS, .end = uint64_t{TakenEnd(free_uvs_, STATIC_UVS)} * 4},
         {.region = POOL_DYNAMIC_UVS + slot_index, .end = uint64_t{dynamic_uvs_used} * 4},
-        {.region = POOL_TEMPLATES, .end = templates_end},
-        {.region = POOL_SETS, .end = (uint64_t{TakenEnd(free_set_units_, SET_POOL_BYTES / 16)} * 16) + 16},
+        {.region = POOL_TEMPLATES, .end = templates_end()},
+        {.region = POOL_SETS, .end = sets_end()},
         {.region = POOL_STATIC_POSITIONS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 36},
-        {.region = POOL_CORNER_PLACES, .end = CORNER_PLACES_BYTES},
+        {.region = POOL_RECORDS, .end = uint64_t{LISTED_RECORDS} * 16},
+        {.region = POOL_CLUSTER_RECORDS + slot_index, .end = uint64_t{cluster_records_used_[1]} * 16},
+        {.region = POOL_CORNER_PLACES, .end = uint64_t{LISTED_RECORDS} * 8},
+        {.region = POOL_CLUSTER_PLACES + slot_index, .end = uint64_t{cluster_records_used_[1]} * 8},
         {.region = POOL_STATIC_CORNERS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES},
         {.region = POOL_BLENDS, .end = hit_materials_.BlendBytes()},
     }};
@@ -19783,7 +20624,7 @@ class RtScene12 {
     // next scene goes without them (main.cpp hit_materials_left_out).
     constexpr size_t MATERIAL_POOLS = 2;
     const std::span<const PoolWant> pools(pools_used);
-    if (no_room || !MapPools(pools.first(pools.size() - MATERIAL_POOLS), "the pools")) return skip("Ray tracing: no memory for its pools");
+    if (no_room || !MapPools(pools.first(pools.size() - MATERIAL_POOLS), "the pools")) return skip_for_pools();
     if (hit_materials_.Made() && (no_material_room || !MapPools(pools.last(MATERIAL_POOLS), "the hits' materials"))) {
       hit_materials_.NoEntries(slot_index);
       material_pools_refused_ = true;
@@ -19837,6 +20678,7 @@ class RtScene12 {
         check(POOL_STATIC_POSITIONS, "positions");
         check(POOL_TEMPLATES, "templates");
         check(POOL_SETS, "sets");
+        check(POOL_RECORDS, "records");
         for (size_t region = POOL_ROOM; region < POOL_REGIONS; ++region) {
           check(region, std::format("cluster room {}", region - POOL_ROOM));
         }
@@ -20006,7 +20848,7 @@ class RtScene12 {
     const bool lights_asked = local_lights && lights_bounce_pipeline_ && ((shared.rt_flags & dlaa_bridge::RT_LIGHTS_IN_BOUNCE) != 0 || LightsInBounceTest() != 0);
     const bool light_ratio = lights_asked && ((shared.rt_flags & dlaa_bridge::RT_LIGHT_RATIO) != 0 || LightsInBounceTest() == 3u);
     const bool lights_in_bounce = light_ratio || (lights_asked && reuse_lights_mode_ != 0 && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 >= frame);
-    const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
+    const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame, 0) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
     // Its pixels the ratio can't serve traced, their own bits (the addon's light shaders read them: RT_SCENE_LIGHT_BITS).
     const bool ratio_bits = light_ratio && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_BITS) != 0 || LightsInBounceTest() == 3u);
     // Grass Shadow Fix (R-876 fix 1b; rt_trace.cs_6_5.hlsl, under NRD only): the grass ray's blocker distance from the first
@@ -22811,7 +23653,7 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
   // RENODX_TW_PLAY_BODIES' file: the soldiers in the rays and the TLAS's instances by what the table knows of last frame's scene
   // (`same`: with the number they had), then the pixels by what their shown bounce point lies on. `draws`: rt_compact's entries.
-  static void WriteBodyCounts(const std::vector<Readback>& reads, std::span<const std::array<uint32_t, 16>> draws, uint32_t instances, uint32_t list,
+  static void WriteBodyCounts(const std::vector<Readback>& reads, std::span<const std::array<uint32_t, RT_DRAW_ROWS * 4>> draws, uint32_t instances, uint32_t list,
                               const std::filesystem::path& path) {
     std::vector<std::span<const uint32_t>> words;  // the table, the answers, this scene's instances, last scene's, the reservoirs
     for (const Readback& read : reads) {
@@ -24786,7 +25628,7 @@ class RtScene12 {
     // RENODX_TW_PLAY_BODIES=1: beside each kept Light Bounce of ReSTIR PT with bodies, bodies_<stem>.txt: how much of the scene the
     // table knows, and on what the shown bounce points lie (WriteBodyCounts).
     static const bool count_bodies = GetEnvironmentVariableW(L"RENODX_TW_PLAY_BODIES", nullptr, 0) != 0;
-    std::vector<std::array<uint32_t, 16>> compact_draws;
+    std::vector<std::array<uint32_t, RT_DRAW_ROWS * 4>> compact_draws;
     if (count_bodies && outputs_kept && request == 2 && pt_frame_ == frame && pt_bodies_) {
       const uint64_t slice = PtSizesOf(pt_size_[0], pt_size_[1]).slice_reservoirs * uint64_t{PT_RESERVOIR_BYTES};
       CopyToReadback(list, "body_map", body_table_.map.Get(), COMMON, digest_reads.get());
@@ -25062,6 +25904,7 @@ class RtScene12 {
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
   // triangle's (one in 10 s).
   std::string slow_report_;
+  bool removal_said_ = false;  // RefusedByRemoval's line
   uint32_t slow_reports_ = 0;
   std::string garbage_example_;
   uint64_t garbage_example_time_ = 0;
@@ -25083,7 +25926,7 @@ class RtScene12 {
   uint32_t placed_rule_traces_ = 0;           // traces until the log line after a change (0: said)
   bool placed_recorded_ = false;              // the trace being recorded copies its counter into its slot's readback
   std::future<std::unique_ptr<PlacedRoom>> placed_growing_;
-  std::string room_note_;  // the status's: a room that found no memory
+  std::string room_note_;  // the status's: a limit that stays lower, its room found no memory
   ComPtr<ID3D12PipelineState> place_pipeline_;
   ComPtr<ID3D12PipelineState> kept_boxes_pipeline_;
   ComPtr<ID3D12PipelineState> tlas_instances_pipeline_;
@@ -25100,29 +25943,33 @@ class RtScene12 {
   DynamicBlas units_;                                          // the units' without Mega Geometry
   std::array<DynamicBlas, DRAWN_GRASS_VERSIONS> drawn_grass_;  // grass captured as drawn, both paths (R-1867), by layout
   uint32_t drawn_grass_release_frames_ = RELEASE_FRAMES;       // unused frames before a version goes (Initialize)
-  // The smoke's BLAS (built each request; Mega Geometry's in cluster_blases_[3]).
+  // The smoke's BLAS (built each request).
   ComPtr<ID3D12Resource> smoke_blas_;
   uint64_t smoke_bytes_ = 0;
   ComPtr<ID3D12Resource> sun_cards_blas_;  // the sprite soldiers and far trees only the sun meets (RT_SUN_ONLY)
   uint64_t sun_cards_bytes_ = 0;
   bool clusters_ = false;  // Mega Geometry's cluster operations for the units
   uint32_t cluster_limit_ = MAX_CLUSTERS;  // the most a frame (CLUSTER_TIERS)
+  // A refused growth of the room: for what nothing stands in for, and ahead of need or for plants with a still copy.
+  AllocationRetry cluster_needed_retry_;
+  AllocationRetry cluster_ahead_retry_;
+  bool cluster_exact_next_ = false;  // the worker's next room: the second try's (SecondRoom), whatever cluster_ahead_retry_ waits for
   uint32_t cluster_room_ = MAX_CLUSTERS;   // room for them now (ClusterRoom: grown while a frame fills 3/4 of it)
-  bool clusters_crowded_ = false;          // the last request's clusters filled 3/4 of a run's room or more
+  bool clusters_crowded_ = false;          // the last request asked for more than 3/4 of it
   // The driver refused the cluster BLASes' batched build: one call each (RENODX_TW_TEST_CLUSTER_BLASES_APART: from the
   // start, the GPU harness's check of that path).
   bool cluster_blases_apart_ = GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_BLASES_APART", nullptr, 0) != 0;
   // Record's refused Mega Geometry calls already in the log: templates 1, CLAS instantiate 2, CLAS build 4, a BLAS 8; plants
   // standing still for want of room 16.
   uint32_t cluster_refusals_said_ = 0;
-  uint64_t templated_wanted_ = 0;          // and the clusters its runs wanted (fitting or not)
-  uint64_t built_wanted_ = 0;
-  uint32_t built_limit_ = MAX_CLUSTERS;    // of the room built from triangles (the rest instantiated from templates)
-  uint64_t cluster_bytes_ = 0;             // the room's CLASes, cluster BLAS, scratch and arguments (the status)
+  uint64_t clusters_wanted_ = 0;  // the clusters the last request asked for, both runs' (fitting or not: RequestCount)
+  ClusterBudget clas_budget_;  // clas_'s bytes, at most what it has reserved
+  uint64_t clas_tried_ = 0;  // the request the last refused heaps for it came back at
   std::array<uint64_t, 4 + CLUSTER_BLASES> cluster_room_bytes_ = {};  // each of its buffers' (ClusterRoom::bytes)
   // The requests with clusters since Open (up to RoomOpeningRequests()): under it (the set's opening) a reserved room
   // grows before the request's build, heaps made there if needed (PKG-F F3 step 3).
   uint32_t room_requests_ = 0;
+  bool opening_waits_ = true;  // for new templates' sizes, until an answer came too late in this opening
   uint32_t cluster_reserved_ = 0;  // reserved: the limit the room's buffers hold (Initialize's cluster_limit_)
   uint32_t dynamic_uvs_ = DYNAMIC_UVS;     // a request's alpha-tested corners (by the GPU's memory)
   uint32_t uv_pool_ = STATIC_UVS + (SLOTS * DYNAMIC_UVS);
@@ -25132,6 +25979,9 @@ class RtScene12 {
   NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS template_inputs_ = {};
   NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS instantiate_inputs_ = {};
   std::future<std::unique_ptr<ClusterRoom>> cluster_growing_;  // a bigger room being made (a worker's)
+  uint64_t cluster_growing_tiles_ = 0;                         // the tiles its mapping will take
+  uint32_t cluster_growing_heaps_ = 0;                         // the heaps its worker makes for them
+  std::future<PoolHeapsMade> clas_growing_;                    // the heaps of clas_budget_'s next step
 #endif
   ComPtr<ID3D12Resource> clas_;
   ComPtr<ID3D12Resource> clas_addresses_;
@@ -25150,6 +26000,20 @@ class RtScene12 {
   ComPtr<ID3D12Resource> templates_;
   ComPtr<ID3D12Resource> template_destinations_;
   ComPtr<ID3D12Resource> template_sizes_;  // AskTemplateSizes' answers, copied to the slot's
+  // The opening's list of new sets (Record), its fence (never own_fence_: its next value is the request's own) and event.
+  ComPtr<ID3D12GraphicsCommandList4> sets_list_;
+  ComPtr<ID3D12Fence> sets_fence_;
+  uint64_t sets_value_ = 0;
+  HANDLE sets_event_ = nullptr;
+  // A word a template's place: its cluster's first block in an instance of its set (ClusterPlaces), read by rt_compact, resting in
+  // NON_PIXEL_SHADER_RESOURCE; and the sets whose words changed since they were copied there.
+  ComPtr<ID3D12Resource> template_offsets_;
+  std::vector<uint64_t> places_changed_;
+  ComPtr<ID3D12Resource> check_places_;  // RENODX_TW_TEST_CLAS_PLACES: the places, instead of in clas_addresses_
+#if defined(RENODX_RECORDER)
+  bool telling_steps_ = false;    // TellStep
+  uint32_t placed_requests_ = 0;  // the requests with template instances so far
+#endif
   uint32_t cluster_most_blocks_ = 0;       // the most a template's instance can take, in CLUSTER_BLOCK_BYTES
   // Zero geometry indices for a template's triangles: an instantiation's geometry index offset is only applied to a
   // template built with them (without, the instantiated triangles' geometry index, their record, came out wrong).
@@ -25170,7 +26034,7 @@ class RtScene12 {
   uint32_t set_drops_ = 0;
   ComPtr<ID3D12PipelineState> compact_pipeline_;
   // Swaying Shadows Range / Off-Screen Sway (rt_sway.cs_6_5.hlsl; null: unavailable): the kept clusters' arguments
-  // (cluster_args_'s size, resting in NON_PIXEL_SHADER_RESOURCE), the cluster BLASes' lists (clas_addresses_'s size, in
+  // (cluster_args_'s size, resting in NON_PIXEL_SHADER_RESOURCE), the cluster BLASes' lists (8 bytes a cluster of the room, in
   // UNORDERED_ACCESS), their arguments and the CLAS counts (SWAY_COUNTS_BYTES, resting in NON_PIXEL_SHADER_RESOURCE).
   ComPtr<ID3D12PipelineState> sway_pipeline_;
   ComPtr<ID3D12Resource> sway_arguments_;
@@ -26074,6 +26938,18 @@ class RtScene12 {
   // PKG-F F0: the memory lines' adapter (this process's video memory), the pools' high-water marks (vertices, a slot's
   // dynamic normals and UVs) and whether this set's first trace said them.
   ComPtr<IDXGIAdapter3> memory_adapter_;
+  // CardFree's: that adapter where Windows counts every program's memory on it, else NVIDIA's management library (nvml.h nvmlMemory_t).
+  ComPtr<IDXCoreAdapter> usage_adapter_;
+  uint64_t card_bytes_ = 0;
+#if defined(RENODX_NVAPI_CLUSTERS)
+  struct NvmlMemory {
+    unsigned long long total = 0;
+    unsigned long long free = 0;
+    unsigned long long used = 0;
+  };
+  int (*nvml_memory_info_)(void* device, NvmlMemory* memory) = nullptr;
+  void* nvml_device_ = nullptr;
+#endif
   // The game's textures the hits read: the add-on's pages, found by its process.
   uint32_t game_process_ = 0;
   HitTextures hit_textures_;

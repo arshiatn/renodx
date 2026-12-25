@@ -508,7 +508,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const bool serial_requests = GetEnvironmentVariableW(L"RENODX_TW_SERIAL_REQUESTS", nullptr, 0) != 0
                                || GetEnvironmentVariableW(L"RENODX_TW_TEST_LOCKSTEP", nullptr, 0) != 0;
   // RENODX_TW_TEST_REMOVAL=<n> (the GPU harness's): ray tracing's device removed at the n-th trace request (counted below).
-  const uint32_t test_removal_trace = twattila::dlaa_helper::TestRemovalTrace();
+  const uint32_t test_removal_trace = twattila::dlaa_helper::TestRemoval().trace;
   uint32_t test_traces = 0;
   // RENODX_TW_FENCE_WAIT_MS (a test switch, R-708 F1, gpu_completion.hpp): here, after the play and resident modes
   // returned above (neither reads it).

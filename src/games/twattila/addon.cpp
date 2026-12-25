@@ -2604,6 +2604,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     aa_settings.late_guides = true;
     // The water's own sun shadow (late_light.hpp): its textures in the bridge.
     aa_settings.late_light = rt_settings.shadows_only;
+    aa_settings.bounce_textures = rt_settings.light_bounce || rt_settings.reflections;
+    aa_settings.light_mask = rt_settings.local_lights;
+    aa_settings.tint = rt_settings.coloured_shadows;
   }
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);

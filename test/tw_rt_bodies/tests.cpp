@@ -31,6 +31,7 @@
 
 #include "../../src/games/twattila/dlaa_helper/rt_body_map.h"
 #include "../../src/games/twattila/dlaa_helper/rt_body_pairs.hpp"
+#include "../../src/games/twattila/dlaa_helper/rt_compact_draws.h"
 #include "../tw_rt_pt/check.hpp"
 #include "../tw_rt_pt/gpu.hpp"
 
@@ -171,7 +172,7 @@ class Scene {
     // The add-on's records and answers: a number a soldier and a thing, in the order they are drawn.
     std::vector<uint32_t> answers(size_t{BODY_ANSWERS_WIDTH} * BODY_ANSWERS_HEIGHT, UNKNOWN);
     std::fill(answers.begin() + (size_t{BODY_ANSWERS_RIGID_ROW} * BODY_ANSWERS_WIDTH), answers.end(), FREE);
-    std::vector<std::array<uint32_t, 16>> draws;
+    std::vector<std::array<uint32_t, RT_DRAW_ROWS * 4>> draws;  // built from triangles: no places
     std::vector<std::array<float, 4>> vertices;
     uint32_t clusters = 0;
     for (const Unit& unit : frame.units) {
@@ -267,11 +268,12 @@ class Scene {
     };
     static_assert(sizeof(Templates) == 80);
     const ComPtr<ID3D12Resource> set_data = gpu_->Upload(sets_.data(), sets_.size() * 4);
-    const ComPtr<ID3D12Resource> draw_data = gpu_->Upload(draws.data(), draws.size() * 64);
+    const ComPtr<ID3D12Resource> draw_data = gpu_->Upload(draws.data(), draws.size() * sizeof(draws[0]));
     const ComPtr<ID3D12Resource> arguments = gpu_->Writable(uint64_t{clusters} * 64);
     std::map<std::string, Bound> bound = {
         {"sets", {.resource = set_data.Get(), .elements = static_cast<UINT>(sets_.size())}},
-        {"draws", {.resource = draw_data.Get(), .elements = static_cast<UINT>(draws.size() * 4), .stride = 16}},
+        {"draws", {.resource = draw_data.Get(), .elements = static_cast<UINT>(draws.size() * RT_DRAW_ROWS), .stride = 16}},
+        {"template_offsets", {.resource = set_data.Get(), .elements = static_cast<UINT>(sets_.size())}},
         {"vertices_written", {.resource = vertices_.Get(), .elements = ROOM * 4}},
         {"cluster_args", {.resource = arguments.Get(), .elements = clusters * 16}},
         {"body_map_out", MapView()},
