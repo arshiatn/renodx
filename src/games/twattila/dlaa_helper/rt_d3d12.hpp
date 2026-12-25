@@ -4020,9 +4020,12 @@ class RtScene12 {
       if (!resources.contains(resource.name) || *resource.member) continue;
       bool made = false;
       recording::BufferHeader grown = {};
+      recording::TextureHeader texture = {};
       switch (resource.made_by) {
         case MADE_BY_HISTORY:
-          made = EnsureHistory(resource.history, 0);
+          // At the size it was recorded at: the bounce's grid, or whole.
+          std::memcpy(&texture, resources[resource.name].data(), std::min(sizeof(texture), resources[resource.name].size()));
+          made = EnsureHistory(resource.history, 0, static_cast<uint32_t>((positions_->GetDesc().Width + std::max(texture.width, 1u) - 1) / std::max(texture.width, 1u)));
           break;
         case MADE_BY_CACHE:
           made = EnsureCache();
@@ -5879,7 +5882,9 @@ class RtScene12 {
     gi_frame_ = UINT32_MAX;  // RTXDI's reservoirs, not recorded either: no history, as after the load
     pt_frame_ = UINT32_MAX;
     ComPtr<ID3D12Resource> zero;
-    if (reuse_surface_[2] && !Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &zero, D3D12_RESOURCE_STATE_COPY_SOURCE)) {
+    if (reuse_surface_[2]
+        && !Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &zero, D3D12_RESOURCE_STATE_COPY_SOURCE, 1, 0,
+                    {static_cast<UINT>(reuse_surface_[2]->GetDesc().Width), reuse_surface_[2]->GetDesc().Height})) {
       *why = "the kept ray starts' zero texture could not be made";
       return false;
     }
@@ -8179,7 +8184,7 @@ class RtScene12 {
         constexpr bool gi_memory = true;
 #endif
         const bool reuse = path_traced && (requested & dlaa_bridge::RT_PATH_REUSE) != 0 && !reuse_off && !pt_module && !pt_alone && gi_memory
-                           && EnsureHistory(HISTORY_REUSE, frame);
+                           && EnsureHistory(HISTORY_REUSE, frame, std::max(shared.rt_bounce_scale, 1u));
         const bool light_was_kept = path_ambient_frame_ != UINT32_MAX && path_ambient_frame_ + 2 >= frame;
         if (path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0) {
           flags |= PATH_AMBIENT;
@@ -8223,7 +8228,7 @@ class RtScene12 {
         // Path-Traced Ambient's own sky at the bounce texels, with the game's sun light (rt_path.hlsli ScreenSky): this frame's
         // paths write set sky_parity_ (turned after them); the light the screen's surfaces send back reads the other, the
         // last paths', at these texels (sky_size, sky_history above).
-        const bool sky_written = path_traced && (flags & PATH_AMBIENT) != 0 && (flags & PATH_SUN_LIGHT) != 0 && EnsureHistory(HISTORY_SKY, frame);
+        const bool sky_written = path_traced && (flags & PATH_AMBIENT) != 0 && (flags & PATH_SUN_LIGHT) != 0 && EnsureHistory(HISTORY_SKY, frame, std::max(shared.rt_bounce_scale, 1u));
         if (own_sky_[0] && (flags & PATH_SUN_LIGHT) != 0) {
           if (sky_parity_ != 0) flags |= PATH_SKY_PARITY;
           if (sky_history) flags |= PATH_SKY_HISTORY;
@@ -8258,7 +8263,7 @@ class RtScene12 {
         }
         list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
         const bool lights_possible = reuse_lights_pipeline_ && path_traced && reuse && light_count != 0;
-        const bool ratio_written = lights_possible && lights_asked == 3u && EnsureHistory(HISTORY_RATIO, frame);
+        const bool ratio_written = lights_possible && lights_asked == 3u && EnsureHistory(HISTORY_RATIO, frame, std::max(shared.rt_bounce_scale, 1u));
         const uint32_t lights_mode = (lights_possible && (lights_asked != 3u || ratio_written)) ? lights_asked : 0u;
         // Ours (design 2.9a): mode 1 carries its lights only when this frame's trace left them dark: not under Path-Traced
         // Torch Light (its DI pixels' light DI's, the others' exact bits), nor the frame it is first asked, after a bounce
@@ -15587,9 +15592,41 @@ class RtScene12 {
   }
 
   // An effect's history (textures of its own at the textures' size, ~1.3 GB at 4K for all four), made when it is first
-  // used and kept marked by `frame`; false: it could not be made.
-  bool EnsureHistory(History kind, uint32_t frame) {
+  // used and kept marked by `frame`; false: it could not be made. `scale`: the render pixels a side of a bounce texel, for the kinds on the
+  // Light Bounce's grid (ReSTIR GI's, the own sky, the torch shadow ratio), whose texels all lie in that grid; 0: as it is.
+  bool EnsureHistory(History kind, uint32_t frame, uint32_t scale = 1) {
     history_used_[kind] = frame;
+    // Made for another Light Bounce Resolution: made again below, without a history.
+    ID3D12Resource* const on_grid = (kind == HISTORY_REUSE)   ? reuse_samples_[0].Get()
+                                    : (kind == HISTORY_SKY)   ? own_sky_[0].Get()
+                                    : (kind == HISTORY_RATIO) ? light_ratio_[0].Get()
+                                                              : nullptr;
+    if (on_grid != nullptr && scale != 0) {
+      const uint64_t held = on_grid->GetDesc().Width;
+      const uint64_t wanted = (positions_->GetDesc().Width + scale - 1) / scale;
+#if defined(RENODX_RECORDER)
+      // A recording from when they were made whole keeps its history: its texels lie in the same corner.
+      const bool other_size = (playback_.requests.empty() ? held != wanted : held < wanted);
+#else
+      const bool other_size = held != wanted;
+#endif
+      if (other_size) {
+        if (!WaitFor(own_value_)) return false;  // one table for every slot
+        const auto drop = [&](std::initializer_list<ComPtr<ID3D12Resource>*> textures, std::initializer_list<UINT> views) {
+          for (ComPtr<ID3D12Resource>* texture : textures) texture->Reset();
+          for (const UINT view : views) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, view);
+        };
+        if (kind == HISTORY_REUSE) {
+          drop({std::addressof(reuse_samples_[0]), std::addressof(reuse_samples_[1]), std::addressof(reuse_data_[0]), std::addressof(reuse_data_[1]),
+                std::addressof(reuse_surface_[0]), std::addressof(reuse_surface_[1]), std::addressof(reuse_surface_[2])},
+               {REUSE_SAMPLES, REUSE_SAMPLES + 1, REUSE_DATA, REUSE_DATA + 1, SURFACE_ORIGIN, SURFACE_NORMAL, SURFACE_ORIGINS, SURFACE_ORIGINS + 1});
+        } else if (kind == HISTORY_SKY) {
+          drop({std::addressof(own_sky_[0]), std::addressof(own_sky_[1])}, {OWN_SKY, OWN_SKY + 1});
+        } else {
+          drop({std::addressof(light_ratio_[0]), std::addressof(light_ratio_[1])}, {LIGHT_RATIO, LIGHT_RATIO + 1});
+        }
+      }
+    }
     switch (kind) {
       case HISTORY_PATHS:
         // Last frame's positions and this frame's (copied for the next): two slices, taking the copy in turn.
@@ -15624,10 +15661,11 @@ class RtScene12 {
         {
           bool made = true;
           for (UINT set = 0; set < 2; ++set) {
-            made = made && Texture(RESERVOIR_POINTS, &reuse_samples_[set]) && Texture(RESERVOIR_DATA, &reuse_data_[set]);
+            made = made && Texture(RESERVOIR_POINTS, &reuse_samples_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)
+                   && Texture(RESERVOIR_DATA, &reuse_data_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale);
           }
           for (ComPtr<ID3D12Resource>& surface : reuse_surface_) {
-            made = made && Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &surface);
+            made = made && Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, &surface, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale);
           }
           if (!made) {
             reuse_samples_ = {};
@@ -15657,7 +15695,7 @@ class RtScene12 {
         // Path-Traced Ambient's own sky, two sets (~130 MB at 4K).
         if (own_sky_[0]) return true;
         for (UINT set = 0; set < 2; ++set) {
-          if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &own_sky_[set])) {
+          if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &own_sky_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)) {
             own_sky_ = {};
             return false;
           }
@@ -15669,7 +15707,7 @@ class RtScene12 {
         // Torch and Fire Shadows from the Light Bounce's shadow ratio, two sets (~130 MB at 4K, Full).
         if (light_ratio_[0]) return true;
         for (UINT set = 0; set < 2; ++set) {
-          if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &light_ratio_[set])) {
+          if (!Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &light_ratio_[set], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale)) {
             light_ratio_ = {};
             return false;
           }
@@ -20222,7 +20260,7 @@ class RtScene12 {
     const bool lights_asked = local_lights && lights_bounce_pipeline_ && ((shared.rt_flags & dlaa_bridge::RT_LIGHTS_IN_BOUNCE) != 0 || LightsInBounceTest() != 0);
     const bool light_ratio = lights_asked && ((shared.rt_flags & dlaa_bridge::RT_LIGHT_RATIO) != 0 || LightsInBounceTest() == 3u);
     const bool lights_in_bounce = light_ratio || (lights_asked && reuse_lights_mode_ != 0 && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 >= frame);
-    const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
+    const bool ratio_kept = light_ratio && light_ratio_[0] && EnsureHistory(HISTORY_RATIO, frame, 0) && ratio_frame_ != UINT32_MAX && ratio_frame_ + 1 == frame;
     // Its pixels the ratio can't serve traced, their own bits (the addon's light shaders read them: RT_SCENE_LIGHT_BITS).
     const bool ratio_bits = light_ratio && ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_BITS) != 0 || LightsInBounceTest() == 3u);
     // Grass Shadow Fix (R-876 fix 1b; rt_trace.cs_6_5.hlsl, under NRD only): the grass ray's blocker distance from the first
