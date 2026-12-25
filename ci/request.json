@@ -1,18 +1,13 @@
 {
- "commit": "c7dcb5f7a98da461850901708096392ef812e29e",
- "epoch": 1798156863,
- "asked": 1798157316,
+ "commit": "df83d5844935b662e3183c7c6c8fe26527091c55",
+ "epoch": 1798157472,
+ "asked": 1798157522,
  "jobs": [
   {
-   "target": "tests",
+   "target": "divinity2originalsindefinitive",
    "arch": "x64"
   }
  ],
- "rows": [
-  "bridge_bits",
-  "bridge_layout",
-  "bridge_old_block",
-  "addon_rows"
- ],
+ "rows": [],
  "plants": []
 }
