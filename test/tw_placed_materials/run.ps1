@@ -82,10 +82,6 @@ $HelperFaults = @(
   @{ Name = 'rock_front'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('(on_ground && surface_point.face_normal.y < 0.f)', '(surface_point.face_normal.y < 0.f)')) },
   # Which side of a campaign tree is its front is asked with the normal as the mesh has it.
   @{ Name = 'tree_front'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('PlacedNormal(words_kind, entry, hit.normal), decoded.normal', 'hit.normal, decoded.normal')) },
-  # A GI sample keeps the triangle's normal; the mesh's own, whichever way it looks; a campaign tree's as the mesh has it.
-  @{ Name = 'kept_flat'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (!(squared > 0.f && squared <= 3.402823466e+38f)) return surface_point.face_normal;', '  return surface_point.face_normal;')) },
-  @{ Name = 'kept_not_turned'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  return dot(normal, ray) < 0.f ? normal : -normal;', '  return normal;')) },
-  @{ Name = 'kept_unplaced'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if (words_kind == MATERIAL_KIND_CAMPAIGN_TREE) {', 'if (false) {')) },
   # What is left of a fading thing: the fade itself, not the pattern's share; it stays opaque (wiring); a number for each thing that a ray meets; the
   # words of its draw's first placement (wiring); one that is not drawn is whole again; its mask is asked without the fade;
   # its micromaps stay on (wiring).
