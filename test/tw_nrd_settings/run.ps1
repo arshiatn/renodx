@@ -147,7 +147,7 @@ $mutants = @(
   @('sigma.maxStabilizedFrameNum', 'nrd::SIGMA_MAX_HISTORY_FRAME_NUM', '5u'),
   @('sigma.lightDirection', '{toward_sun[0], toward_sun[1], toward_sun[2]}', '{-toward_sun[0], -toward_sun[1], -toward_sun[2]}'),
   @('sigma.planeDistanceSensitivity', '.lightDirection = {toward_sun[0], toward_sun[1], toward_sun[2]},', '.lightDirection = {toward_sun[0], toward_sun[1], toward_sun[2]}, .planeDistanceSensitivity = 0.05f,'),
-  @('sigma.checkerboardMode', 'nrd::SIGMA_MAX_HISTORY_FRAME_NUM),', 'nrd::SIGMA_MAX_HISTORY_FRAME_NUM), .checkerboardMode = nrd::CheckerboardMode::WHITE,'),
+  @('sigma.checkerboardMode', 'nrd::SIGMA_MAX_HISTORY_FRAME_NUM) : 0u),', 'nrd::SIGMA_MAX_HISTORY_FRAME_NUM) : 0u), .checkerboardMode = nrd::CheckerboardMode::WHITE,'),
   @('occlusion.convergenceSettings.b', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.convergenceSettings.b = 1.f;'),
   @('occlusion.minHitDistanceWeight', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.minHitDistanceWeight = 0.2f;'),
   @('occlusion.fireflySuppressorMinRelativeScale', 'settings.historyFixFrameNum = 2;', 'settings.historyFixFrameNum = 2; settings.fireflySuppressorMinRelativeScale = 3.f;'),

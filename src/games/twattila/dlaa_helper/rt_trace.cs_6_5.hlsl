@@ -7,7 +7,7 @@
 // (rt_scene.hpp: static terrain, buildings and props, tree trunks, leaves with their opacity masks, the units of the
 // frame), per pixel from its world position: the sun's visibility (one ray toward the sun: 0 blocked, 1 lit; 1 for the
 // sky, planar surfaces facing away and frames without a sun; for soft shadows also the blocker's distance into
-// sun_rays, which rt_soft.cs_6_5.hlsl turns into penumbras) and the ambient visibility (cosine-weighted rays around the
+// sun_rays, which NRD's SIGMA turns into penumbras) and the ambient visibility (cosine-weighted rays around the
 // normal, as far as the range: the share that escapes, in NRD_AO_HIT_DISTANCE's builds for NRD their mean normalized hit
 // distance; at a quarter rate
 // one pixel of each 2 x 2 block, another each frame, traces for the block: the frame's, or the next of its surfaces where
@@ -63,8 +63,8 @@ float KeptAmbient(uint2 pixel, float3 world, float ambient_now) {
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
   const float4 position = positions[id.xy];
-  // Soft sun shadows: the rays' penumbras filtered (rt_soft), or under Ray Reconstruction one ray toward a point of the
-  // sun's disk (it denoises them), or with NRD that ray and its blocker's distance too (rt_nrd_front).
+  // Soft sun shadows: one ray toward a point of the sun's disk, under Ray Reconstruction (it denoises them) or with NRD's SIGMA,
+  // that ray's blocker's distance too then (rt_nrd_front).
   const bool filtered = sun_cone > 0.f && (flags & RECONSTRUCTED) == 0u;
   const bool on_disk = sun_cone > 0.f && ((flags & NRD_SUN) != 0u || !filtered);
   if (position.w <= 0.f) {
@@ -183,7 +183,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     // [OURS: a leaf's or a blade's pixel is known by a ray across it, asked once and only at the first draw that needs the
     // answer: NVIDIA reads its material's flag, the G-buffer holds none. The start past the card is this one's start mirrored
     // at the pixel's place: the cards have no thickness of their own.]
-    // Only this route tests the draws below the surface: without it the rays stay around the depth's normal.
+    // Only this route tests the draws below the surface: without it the rays stay around the depth's normal,
+    // the built-in AO's too: the guides are there for the sun's SIGMA then.
     const float3 guide = (nrd_hit_distance && (path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
     const float3 ray_normal = NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz);
     bool leaf_asked = false;

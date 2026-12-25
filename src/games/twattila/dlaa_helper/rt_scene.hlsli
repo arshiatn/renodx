@@ -148,6 +148,7 @@ static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced fo
 // from NearestBlocker over at most GRASS_BLOCKER_CANDIDATES blades (fix 1a); neither, from NearestBlocker.
 static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
 static const uint GRASS_BLOCKER_FIRST = 134217728u;
+static const uint SUN_NOISE_STILL = 2048u;  // SIGMA without history: one slice of the blue noise for every frame [NV: NRD README.md:948]
 // REBLUR's hit distance parameters (A, B, C) as nrd::ReblurHitDistanceParameters' defaults [NV: NRD 8f54396
 // NRDSettings.h:216-226]: both ends of the pair must equal them, this constant (the Light Bounce's writers' scale) and
 // rt_d3d12.hpp's REBLUR settings (nrd_settings.hpp NrdRadianceSettings); another value at one end would split the writers'
@@ -302,7 +303,9 @@ bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 // blocks its light [NV: RTXDI FullSample RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:25]. Attila's torches stand in
 // no mesh of their own (their stand ends 0.64 m below the lamp, what is nearer is a wall); one to three lamps in a hundred of a town
 // sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
-static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
+// A ray that shades [NV: the same, :84], and every ray toward a kept sample's surface: 0.001 is under the hit distance's own error on a
+// large triangle (rt_gi_bridge.hlsli GI_VISIBILITY_END).
+static const float SHADE_RAY_OFFSET = 0.01f;
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
 // A light nearer than two offsets gets a ray of no length and is seen: NVIDIA's same text holds the end at the offset, where its
 // rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
@@ -1512,7 +1515,7 @@ static const uint DIM_REGIR_BUILD = 36u << 12;       // rt_regir_presample: a Re
 static const uint DIM_DI_INITIAL = 37u << 12;   // rt_di_initial: its candidates and the pick
 static const uint DIM_DI_TEMPORAL = 38u << 12;  // rt_di_temporal
 static const uint DIM_DI_SPATIAL = 39u << 12;   // rt_di_spatial
-// 40u << 12: free.
+static const uint DIM_KEPT_SKY_SEARCH = 40u << 12;  // rt_path.hlsli ScreenSky: its search's start (lanes the pixel, frame)
 static const uint DIM_SUBSAMPLE = 41u << 12;  // PathTraceTexel's CONTROL_SUBSAMPLE coin (U0r, unified_pt.md A2.3 row 20)
 // The unified mode's GI (U3, A2.3: the next free kinds; its -D UNIFIED_PT twins only):
 // ReuseNeighbourTexel's paired transform a frame (lanes 0, 0, frame: one for every texel; item 4).

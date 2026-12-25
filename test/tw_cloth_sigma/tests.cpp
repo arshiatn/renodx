@@ -35,7 +35,17 @@
 //    That holds right of and below the picture's middle alone, where the fault's value is asked (249 +- 1). Elsewhere MirrorUv's 1 - |1 - ..|
 //    rounds the tap's place, `uv != mirrorUv` is true though nothing was mirrored, and most taps weigh 1 [NV: Common.hlsli:314-320,
 //    SIGMA_Blur.cs.hlsl:269]: 1.6 % lost, one step of the 8 bits less, 251 (printed).
-// tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth, or skin]
+// `built_in`, a part of its own: the sun at Ray Tracing Denoiser's Built-in, SIGMA without history (OP-066), by the edge of the board's shadow
+// in the picture's middle and of a second board's in its corner. The bars are the brief's, from before the first run (12-24).
+// Arms: `history` (as at NRD), `turn` and `still` without one, the blue noise's 4 frames in turn or its first in every frame (SUN_NOISE_STILL).
+// T2 the passes NRD hands out behind the first frame: 4 without history (Classify, Smooth, Blur, Post-blur), 6 with it.
+// T3 a sun half a degree wide: the largest error of a column's mean no more than `history`'s x 1.25 + 0.01.
+// T4 shadow edges with half widths of 16 and 32 pixels: the way from 10 to 90 % light 90 to 115 % of the exact one's; the trace's own
+//    cone x 0.59 (CONTROL_PIXEL_FLOOR: what the filter before SIGMA took off for a pixel) must fail it.
+// T6 ground whose guides' normal is turned from the sun: SIGMA's penumbra 0 at every pixel; the guides dropped must fail it.
+// Told, no bar: error and frame-to-frame change where the light is partly shaded, half widths 1 to 16 pixels, and on strips 1 to 3 pixels
+// wide with sky beside them (ropes) at a half width of 8.
+// tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth, or skin | built_in]
 #include <windows.h>
 
 #include <d3d12.h>
@@ -51,6 +61,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -85,6 +96,7 @@ constexpr Rect BOARD = {5.25f, 7.25f, -1.f, 2.f};
 constexpr Rect BODY = {-5.425f, -3.425f, -3.2f, -2.4f};  // the part skin's
 constexpr Rect BODY_RIGHT = {0.400926f, 0.934259f, -3.733333f, -3.437037f};  // a second one: in its shadow columns 2008 to 2152, rows 2008 to 2088
 constexpr float BODY_HEIGHT = 0.1f;
+constexpr Rect CORNER_BOARD = {12.15f, 14.1f, 3.2f, 5.5f};  // as high; its shadow lies in the picture's upper right corner
 constexpr std::array<uint8_t, 4> FLAG_COLOUR = {204, 51, 26, 255};
 constexpr float THIN_TRANSMITTANCE = 0.35f;  // rt_scene.hlsli's
 constexpr std::array<float, 3> FLAG_LIGHT = {THIN_TRANSMITTANCE, THIN_TRANSMITTANCE * 51.f / 204.f, THIN_TRANSMITTANCE * 26.f / 204.f};
@@ -93,6 +105,7 @@ constexpr uint32_t FLAGS = 1u | 16u | (1u << 25) | (1u << 30) | 2097152u;  // SU
 constexpr uint32_t PATH_FLAGS = 1048576u | 2097152u;                       // PATH_TINT, PATH_TINT_GUIDES
 constexpr uint32_t PATH_GUIDES = 64u;
 constexpr float GUIDE_SKIN = 4.f;  // material_id.hlsli
+constexpr uint32_t SUN_NOISE_STILL = 2048u;
 constexpr uint32_t RECORD_THIN = 2u;
 constexpr float FP16_MAX = 65504.f;  // NRD_FP16_MAX
 constexpr uint32_t MASK = 128;       // the blue noise: 4 frames of 128 x 128
@@ -140,7 +153,8 @@ int main(int argc, char** argv) {
   const std::string folder = argv[1];
   const std::string dxc_folder = argv[2];
   const bool skin_part = argc > 3 && std::strcmp(argv[3], "skin") == 0;
-  const std::string pictures = (argc > 3 && !skin_part) ? argv[3] : "";
+  const bool built_in_part = argc > 3 && std::strcmp(argv[3], "built_in") == 0;
+  const std::string pictures = (argc > 3 && !skin_part && !built_in_part) ? argv[3] : "";
   CHECK(LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) != nullptr);
   const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
   CHECK(dxc_module != nullptr);
@@ -239,7 +253,7 @@ int main(int argc, char** argv) {
     return texels;
   };
 
-  // The scene: the solids (the ground, the board, the body), then the flag.
+  // The scene: the solids (the ground, the boards, the bodies), then the flag.
   std::vector<std::array<float, 3>> vertices;
   const auto quad = [&](const Rect& rect, float height) {
     const std::array<std::array<float, 3>, 4> corners = {{{rect.left, height, rect.low}, {rect.right, height, rect.low}, {rect.right, height, rect.high}, {rect.left, height, rect.high}}};
@@ -247,6 +261,7 @@ int main(int argc, char** argv) {
   };
   quad({-30.f, 30.f, -30.f, 30.f}, 0.f);
   quad(BOARD, BOARD_HEIGHT);
+  quad(CORNER_BOARD, BOARD_HEIGHT);
   if (skin_part) {
     quad(BODY, BODY_HEIGHT);
     quad(BODY_RIGHT, BODY_HEIGHT);
@@ -499,7 +514,7 @@ int main(int argc, char** argv) {
     return dispatch(&chain->trace, WIDTH, HEIGHT) && dispatch(&chain->front, WIDTH, HEIGHT);
   };
   const auto denoise_frame = [&](Chain* chain, uint32_t frame) {
-    const nrd::SigmaSettings settings = twattila::NrdShadowSettings(60.f, TOWARD_SUN);
+    const nrd::SigmaSettings settings = twattila::NrdShadowSettings(60.f, TOWARD_SUN, chain->sigma.keeps_history);
     if (!chain->sigma.Run(list.Get(), 0, VIEW, {}, {}, frame, false, WIDTH, HEIGHT, 1.f, &settings, nullptr)) return false;
     chain->sigma.Finish(list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, visibility.Get(), DXGI_FORMAT_R8_UNORM, tint.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
     return execute();
@@ -654,6 +669,244 @@ int main(int argc, char** argv) {
     return (failures == 0) ? 0 : 1;
   }
 
+  // The exact light in a region, the sun's disk `cone` wide (the tangent of its angular radius).
+  Pass truth;
+  CHECK(make_pass("truth", &truth));
+  const ComPtr<ID3D12Resource> exact = texture(512, 512, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  CHECK(bind_pass(&truth, {{"scene", truth_tlas.Get()}, {"expected", exact.Get()}}));
+  constexpr std::array<float, 2> PICTURE_SIZE = {WIDTH, HEIGHT};
+  set(&truth, "Truth", "toward_sun", TOWARD_SUN.data(), 12);
+  set(&truth, "Truth", "flag_light", FLAG_LIGHT.data(), 12);
+  set(&truth, "Truth", "picture", PICTURE_SIZE.data(), 8);
+  set(&truth, "Truth", "half_view", HALF_VIEW.data(), 8);
+  const auto find_truth = [&](Region* region, float cone) {
+    if (region->width > 512 || region->height > 512) return false;
+    const std::array<uint32_t, 2> corner = {region->x, region->y};
+    const std::array<uint32_t, 2> size = {region->width, region->height};
+    set(&truth, "Truth", "cone", &cone, 4);
+    set(&truth, "Truth", "corner", corner.data(), 8);
+    set(&truth, "Truth", "size", size.data(), 8);
+    if (!dispatch(&truth, region->width, region->height)) return false;
+    const std::vector<uint8_t> texels = read(exact.Get(), 16);
+    region->truth.clear();
+    for (uint32_t y = 0; y < region->height && !texels.empty(); ++y) {
+      const auto* row = reinterpret_cast<const std::array<float, 4>*>(texels.data()) + (size_t{y} * 512);
+      region->truth.insert(region->truth.end(), row, row + region->width);
+    }
+    return !texels.empty();
+  };
+
+  if (built_in_part) {
+    // T2, by NRD itself: no picture.
+    const auto passes_of = [&](bool history) {
+      const nrd::DenoiserDesc denoiser = {.identifier = 0, .denoiser = nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY};
+      const nrd::InstanceCreationDesc creation = {.denoisers = &denoiser, .denoisersNum = 1};
+      nrd::Instance* instance = nullptr;
+      if (nrd::CreateInstance(creation, instance) != nrd::Result::SUCCESS) return 0u;
+      const nrd::SigmaSettings settings = twattila::NrdShadowSettings(60.f, TOWARD_SUN, history);
+      const nrd::DispatchDesc* dispatches = nullptr;
+      uint32_t count = 0;
+      twattila::NrdView last = {};
+      for (uint32_t frame = 0; frame < 3; ++frame) {
+        nrd::CommonSettings common = {};
+        twattila::NrdView view = {};
+        twattila::NrdCamera(VIEW, {}, {}, WIDTH, HEIGHT, (frame == 0) ? nullptr : &last, &view, &common);
+        twattila::NrdCommon({.textures = {WIDTH, HEIGHT}, .rect = {WIDTH, HEIGHT}, .last_rect = {WIDTH, HEIGHT}, .index = frame, .since_reset = frame, .fixed_ms = Nrd12::STEADY_FRAME_MS}, &common);
+        last = view;
+        if (nrd::SetCommonSettings(*instance, common) != nrd::Result::SUCCESS || nrd::SetDenoiserSettings(*instance, denoiser.identifier, &settings) != nrd::Result::SUCCESS
+            || nrd::GetComputeDispatches(*instance, &denoiser.identifier, 1, dispatches, count) != nrd::Result::SUCCESS) {
+          count = 0;
+        }
+      }
+      nrd::DestroyInstance(*instance);
+      return count;
+    };
+    const std::array<uint32_t, 2> passes = {passes_of(false), passes_of(true)};
+    std::printf("SIGMA's passes: %u without history, %u with it\n", passes[0], passes[1]);
+    say(passes[0] == 4, "T2 without history no Copy and no Temporal Stabilization");
+    say(passes[1] == 6, "T2 PLANTED FAULT the history left on: seen");
+
+    std::array<Region, 2> edges = {RegionOf("middle", {-1.2f, 0.2f, BOARD.high - 0.25f, BOARD.high + 0.25f}, false),
+                                   RegionOf("corner", {5.7f, 6.9f, CORNER_BOARD.low - 0.25f, CORNER_BOARD.low + 0.25f}, false)};
+    constexpr float PIXEL = 2.f * HALF_VIEW[1] / HEIGHT;
+    const auto cone_of = [](float half_width) { return half_width * PIXEL * TOWARD_SUN[1] / BOARD_HEIGHT; };  // the shadow's edge, half its soft part in pixels
+    // Guides of one normal over the whole picture.
+    const auto guides_of = [&](const std::array<float, 3>& normal) {
+      const std::array<uint16_t, 4> texel = {DirectX::PackedVector::XMConvertFloatToHalf(normal[0]), DirectX::PackedVector::XMConvertFloatToHalf(normal[1]),
+                                             DirectX::PackedVector::XMConvertFloatToHalf(normal[2]), 0};
+      ComPtr<ID3D12Resource> made = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      if (!fill(made.Get(), std::vector<std::array<uint16_t, 4>>(position_texels.size(), texel).data(), 8)) made.Reset();
+      return made;
+    };
+    const ComPtr<ID3D12Resource> guides_up = guides_of({0.f, 1.f, 0.f});
+    const ComPtr<ID3D12Resource> guides_away = guides_of({-0.8f, 0.f, 0.6f});
+    CHECK(guides_up != nullptr && guides_away != nullptr);
+
+    struct Soft {
+      const char* name;
+      bool history;
+      bool still;
+    };
+    constexpr std::array<Soft, 3> SOFT = {{{"history", true, false}, {"turn", false, false}, {"still", false, true}}};
+    struct Measured {
+      double largest = 0.0;  // of |a column's mean - the exact one's|
+      double error = 0.0;    // root mean square, a pixel in a frame, where the exact light lies between 0.02 and 0.98
+      double change = 0.0;   // the same of what a pixel changes from frame to frame
+      double width = 0.0;    // from 10 to 90 % light, by the exact edge's
+    };
+    // `strip`: 0 the ground, else strips so many pixels wide down the picture, 16 apart, sky between them.
+    const auto measure = [&](const Soft& soft, float cone, float traced_cone, uint32_t strip, std::array<Measured, 2>* measured) {
+      for (Region& edge : edges) CHECK(find_truth(&edge, cone));
+      Chain chain;
+      if (make_chain(&chain, "trace", "front", (strip != 0) ? guides_up.Get() : nullptr) != 0) return 2;
+      if (strip != 0) {
+        std::vector<std::array<float, 4>> strips = position_texels;
+        for (size_t texel = 0; texel < strips.size(); ++texel) {
+          if ((texel % WIDTH) % 16 >= strip) strips[texel] = {};
+        }
+        CHECK(fill(positions.Get(), strips.data(), 16));
+      }
+      chain.sigma.keeps_history = soft.history;
+      const uint32_t flags = FLAGS | (soft.still ? SUN_NOISE_STILL : 0u);
+      for (Pass* pass : {&chain.trace, &chain.front}) {
+        set(pass, "Settings", "flags", &flags, 4);
+        set(pass, "Settings", "sun_cone", &traced_cone, 4);
+      }
+      constexpr uint32_t SHOWN_FRAMES = 32;  // 8 rounds of the 4 patterns
+      std::array<std::vector<double>, 2> profiles;
+      std::array<std::vector<uint8_t>, 2> last;
+      std::array<std::array<double, 4>, 2> squares = {};  // error, its count, change, its count
+      const auto shows = [&](uint32_t x) { return strip == 0 || x % 16 < strip; };
+      for (size_t index = 0; index < edges.size(); ++index) profiles[index].resize(edges[index].height);
+      for (uint32_t frame = 0; frame < WARM_FRAMES + SHOWN_FRAMES; ++frame) {
+        CHECK(trace_frame(&chain, frame) && denoise_frame(&chain, frame));
+        if (frame < WARM_FRAMES) continue;
+        const std::vector<uint8_t> shown = read(visibility.Get(), 1);
+        CHECK(!shown.empty());
+        for (size_t index = 0; index < edges.size(); ++index) {
+          const Region& edge = edges[index];
+          std::vector<uint8_t> now(edge.truth.size());
+          for (uint32_t y = 0; y < edge.height; ++y) {
+            for (uint32_t x = 0; x < edge.width; ++x) {
+              if (!shows(edge.x + x)) continue;
+              const size_t own = (size_t{y} * edge.width) + x;
+              now[own] = shown[((size_t{edge.y} + y) * WIDTH) + edge.x + x];
+              const double apart = (now[own] / 255.0) - edge.truth[own][0];
+              profiles[index][y] += apart;
+              if (edge.truth[own][0] < 0.02f || edge.truth[own][0] > 0.98f) continue;
+              squares[index][0] += apart * apart;
+              squares[index][1] += 1.0;
+              if (last[index].empty()) continue;
+              const double change = (now[own] - last[index][own]) / 255.0;
+              squares[index][2] += change * change;
+              squares[index][3] += 1.0;
+            }
+          }
+          last[index] = std::move(now);
+        }
+      }
+      if (strip != 0) CHECK(fill(positions.Get(), position_texels.data(), 16));
+      for (size_t index = 0; index < edges.size(); ++index) {
+        const Region& edge = edges[index];
+        uint32_t columns = 0;
+        for (uint32_t x = 0; x < edge.width; ++x) columns += shows(edge.x + x) ? 1 : 0;
+        std::array<std::vector<double>, 2> lines;  // the exact light along the edge's profile, the shown one
+        for (uint32_t y = 0; y < edge.height; ++y) {
+          double line = 0.0;
+          for (uint32_t x = 0; x < edge.width; ++x) line += shows(edge.x + x) ? edge.truth[(size_t{y} * edge.width) + x][0] : 0.0;
+          lines[0].push_back(line / columns);
+          lines[1].push_back(lines[0].back() + (profiles[index][y] / (static_cast<double>(columns) * SHOWN_FRAMES)));
+          (*measured)[index].largest = std::max((*measured)[index].largest, std::abs(lines[1].back() - lines[0].back()));
+        }
+        const auto width_of = [](std::vector<double> line) {
+          if (line.front() < line.back()) std::ranges::reverse(line);  // from the light into the shadow
+          for (size_t at = 1; at < line.size(); ++at) line[at] = std::min(line[at], line[at - 1]);
+          const auto place_of = [&](double light) {
+            const size_t behind = std::ranges::find_if(line, [&](double value) { return value <= light; }) - line.begin();
+            if (behind == 0 || behind == line.size()) return -1000.0;  // no such edge
+            return static_cast<double>(behind) - ((light - line[behind]) / (line[behind - 1] - line[behind]));
+          };
+          return place_of(0.1) - place_of(0.9);
+        };
+        CHECK(squares[index][1] > 0.0 && squares[index][3] > 0.0);
+        (*measured)[index].error = std::sqrt(squares[index][0] / squares[index][1]);
+        (*measured)[index].change = std::sqrt(squares[index][2] / squares[index][3]);
+        (*measured)[index].width = width_of(lines[1]) / width_of(lines[0]);
+      }
+      return 0;
+    };
+    const auto tell = [&](const char* what, float half_width, const char* arm, const std::array<Measured, 2>& measured) {
+      for (size_t index = 0; index < edges.size(); ++index) {
+        std::printf("%-6s half width %4.1f pixels, %-7s %s: largest error of a column's mean %.4f; a pixel in a frame: error %4.1f %%, change %4.1f %%; 10 to 90 %% %5.1f %% of the exact way\n", what,
+                    half_width, arm, edges[index].name, measured[index].largest, 100.0 * measured[index].error, 100.0 * measured[index].change, 100.0 * measured[index].width);
+      }
+    };
+
+    const float own_half_width = SUN_CONE / cone_of(1.f);
+    std::array<std::array<Measured, 2>, 3> sun = {};
+    for (size_t arm = 0; arm < SOFT.size(); ++arm) {
+      if (measure(SOFT[arm], SUN_CONE, SUN_CONE, 0, &sun[arm]) != 0) return 2;
+      tell("T3", own_half_width, SOFT[arm].name, sun[arm]);
+    }
+    for (size_t arm = 1; arm < SOFT.size(); ++arm) {
+      say(sun[arm][0].largest <= (sun[0][0].largest * 1.25) + 0.01 && sun[arm][1].largest <= (sun[0][1].largest * 1.25) + 0.01, (arm == 1) ? "T3 the edge by the noise in turn" : "T3 the edge by the still noise");
+    }
+    constexpr float PIXEL_FLOOR = 0.0005902f / 0.0010001425f;
+    const auto right_width = [](const std::array<Measured, 2>& measured) {
+      return std::ranges::all_of(measured, [](const Measured& edge) { return edge.width >= 0.9 && edge.width <= 1.15; });
+    };
+    bool widths_hold = true;
+    bool floors_seen = true;
+    for (const float half_width : {1.f, 2.f, 4.f, 16.f, 32.f}) {
+      for (const Soft& soft : SOFT) {
+        std::array<Measured, 2> measured = {};
+        if (measure(soft, cone_of(half_width), cone_of(half_width), 0, &measured) != 0) return 2;
+        tell("edge", half_width, soft.name, measured);
+        if (half_width < 16.f || soft.history) continue;
+        widths_hold = widths_hold && right_width(measured);
+        measured = {};
+        if (measure(soft, cone_of(half_width), cone_of(half_width) * PIXEL_FLOOR, 0, &measured) != 0) return 2;
+        tell("floor", half_width, soft.name, measured);
+        floors_seen = floors_seen && std::ranges::all_of(measured, [](const Measured& edge) { return edge.width < 0.9; });
+      }
+    }
+    say(widths_hold, "T4 the soft edge is as wide as the sun makes it");
+    say(floors_seen, "T4 PLANTED FAULT a pixel taken off the sun's cone: seen");
+    for (const uint32_t strip : {1u, 2u, 3u}) {
+      for (const Soft& soft : SOFT) {
+        std::array<Measured, 2> measured = {};
+        if (measure(soft, cone_of(8.f), cone_of(8.f), strip, &measured) != 0) return 2;
+        tell(std::format("rope {}", strip).c_str(), 8.f, soft.name, measured);
+      }
+    }
+
+    // T6: the ground (the flag is cloth, which the sun shines through).
+    std::array<size_t, 2> not_dark = {};
+    size_t ground = 0;
+    for (size_t arm = 0; arm < 2; ++arm) {
+      Chain chain;
+      if (make_chain(&chain, "trace", "front", guides_away.Get()) != 0) return 2;
+      if (arm == 1) {
+        for (Pass* pass : {&chain.trace, &chain.front}) set(pass, "Paths", "path_flags", &PATH_FLAGS, 4);
+      }
+      CHECK(trace_frame(&chain, 0));
+      const std::vector<uint8_t> distances = read(chain.penumbra, 2, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      CHECK(!distances.empty());
+      for (size_t texel = 0; texel < position_texels.size(); ++texel) {
+        if (position_texels[texel][1] > 0.f) continue;
+        uint16_t distance = 0;
+        std::memcpy(&distance, distances.data() + (texel * 2), 2);
+        ground += (arm == 0) ? 1 : 0;
+        not_dark[arm] += (distance != 0) ? 1 : 0;
+      }
+    }
+    std::printf("turned from the sun: %zu of %zu pixels with a penumbra, %zu without the guides\n", not_dark[0], ground, not_dark[1]);
+    say(ground > 1000000 && not_dark[0] == 0, "T6 ground turned from the sun has penumbra 0");
+    say(not_dark[1] == ground, "T6 PLANTED FAULT the guides dropped: seen");
+    std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
+    return (failures == 0) ? 0 : 1;
+  }
+
   // The shadows' edges on the ground, by how far the sun's slope moves each.
   constexpr float SLOPE = TOWARD_SUN[0] / TOWARD_SUN[1];
   constexpr float FLAG_EDGE = FLAG.left - (FLAG_HEIGHT * SLOPE);
@@ -663,32 +916,7 @@ int main(int argc, char** argv) {
       RegionOf("OPEN", {-1.2f, 0.2f, BOARD.high - 0.25f, BOARD.high + 0.25f}, false),
       RegionOf("PICTURE", {FLAG_EDGE - 0.75f, FLAG_EDGE + 0.75f, BOARD.low - 0.42f, BOARD.low + 0.42f}, false),
   };
-  {
-    Pass truth;
-    CHECK(make_pass("truth", &truth));
-    const ComPtr<ID3D12Resource> expected = texture(512, 512, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    CHECK(bind_pass(&truth, {{"scene", truth_tlas.Get()}, {"expected", expected.Get()}}));
-    constexpr std::array<float, 2> PICTURE_SIZE = {WIDTH, HEIGHT};
-    set(&truth, "Truth", "toward_sun", TOWARD_SUN.data(), 12);
-    set(&truth, "Truth", "cone", &SUN_CONE, 4);
-    set(&truth, "Truth", "flag_light", FLAG_LIGHT.data(), 12);
-    set(&truth, "Truth", "picture", PICTURE_SIZE.data(), 8);
-    set(&truth, "Truth", "half_view", HALF_VIEW.data(), 8);
-    for (Region& region : regions) {
-      CHECK(region.width <= 512 && region.height <= 512);
-      const std::array<uint32_t, 2> corner = {region.x, region.y};
-      const std::array<uint32_t, 2> size = {region.width, region.height};
-      set(&truth, "Truth", "corner", corner.data(), 8);
-      set(&truth, "Truth", "size", size.data(), 8);
-      CHECK(dispatch(&truth, region.width, region.height));
-      const std::vector<uint8_t> texels = read(expected.Get(), 16);
-      CHECK(!texels.empty());
-      for (uint32_t y = 0; y < region.height; ++y) {
-        const auto* row = reinterpret_cast<const std::array<float, 4>*>(texels.data()) + (size_t{y} * 512);
-        region.truth.insert(region.truth.end(), row, row + region.width);
-      }
-    }
-  }
+  for (Region& region : regions) CHECK(find_truth(&region, SUN_CONE));
 
   // An arm's profiles and noise in each region.
   struct Measured {

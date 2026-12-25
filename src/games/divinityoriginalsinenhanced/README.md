@@ -116,7 +116,7 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   result open (1): the paths bring the sky's light and its shade. The forward surfaces (blood, ooze, fire, electrified)
   keep the game's ambient. The paths' sky is the helper's six-colour cube: exact facing the six axes, up to |sky -
   ground| / 8 off between them (R1: 0.094 of 0.81 in blue at 30 degrees above the horizon). Not yet: reflections.
-- Sun shadows under NRD (SIGMA) take the helper's new default, NVIDIA Falcor's blue-noise masks, as in Attila; the older
+- Sun shadows under NRD (SIGMA) take the helper's blue noise, the tables of Heitz et al. 2019, as in Attila; the older
   gradient samples: ReShade.ini `[Total War] SigmaSunNoise=1` (the helper's section name in every game).
 - Ray-Traced Light Bounce Resolution Half / Quarter under DLSS Ray Reconstruction trace Full (2026-12-13; built only, not
   run in game), as NVIDIA's Ray Reconstruction guide asks (a sample in every pixel) and as Attila's: Full's cost. Without

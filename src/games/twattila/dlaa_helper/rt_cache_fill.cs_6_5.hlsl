@@ -86,8 +86,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (position.w <= 0.f || !LightKnown(light_there)) return;
   const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);
   // Path-Traced Ambient took the game's ambient away from the screen's light: with the game's sun light its light of no
-  // view (rt_path.hlsli SeenDiffuseLight) as the paths' hits take it, else the base colour x the kept shade in the
-  // ambient's place, unless the light holds it already (LightHoldsSky).
+  // view (rt_path.hlsli SeenDiffuseLight) as the paths' hits take it, else the base colour x that ambient (AmbientAt),
+  // unless the light holds it already (LightHoldsSky).
   const bool sun_light_given = SunLightGiven();
   // The cell a ray's hit on this surface asks.
   const float4 place = StartPlace(position);
@@ -95,7 +95,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (sun_light_given) {
     cell_light = SeenDiffuseLight(pixel, place.xyz, normal, base, uint4(cell, frame, DIM_CACHE_LIGHTS));
   } else {
-    cell_light = light_there + (((path_flags & PATH_KEEP_LIGHT) != 0u && !LightHoldsSky()) ? base * KeptShade() : 0.f);
+    cell_light = light_there + (((path_flags & PATH_KEEP_LIGHT) != 0u && !LightHoldsSky()) ? base * AmbientAt(normal) : 0.f);
   }
   const bool claimed = CacheAddInWave(place.xyz, normal, cell_light, entry);
   if ((path_flags & PATH_GUIDES) == 0u) return;

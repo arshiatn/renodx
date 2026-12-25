@@ -288,7 +288,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
   view_z[id.xy] = depth;
 #if defined(LATE_SURFACE)
-  // The add-on writes the water into the guides before its request; behind a rope they hold the ground.
+  // The add-on writes the water into the guides before its request, with NRD's history alone; behind a rope they hold the ground.
   const float4 guide_texel = (late_layer != LATE_SOLID && GuidesHeld()) ? guide_normals[pixel] : 0.f;
 #else
   const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;

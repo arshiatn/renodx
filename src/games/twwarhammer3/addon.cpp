@@ -2729,7 +2729,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .gi_tooltip_end = "\nOn, it replaces the game's own bounce light; the sky's light stays the game's. Off: the game's.",
     .coloured_shadows_tooltip = "Some sunlight passes through capture flags, in their colour.\n"
                                 "The colour needs Ray Reconstruction or Path Tracing.",
-    .rays_a_pixel_shadows_tooltip = "The sun's shadows take the extra rays.",
+    .rays_a_pixel_shadows_tooltip = "The sun's shadows take the extra rays with Ray Reconstruction or at Softness 0.",
     .object_motion_tooltip = "Flags, glowing weapons and swaying props tell the upscaler how they move.\nOff: the game's own.",
     .effects_at_output_tooltip = "While the upscaler renders below 100%, Light Bounce, ray-traced AO's rate and Bend's shadow softness\n"
                                  "keep their 100% detail, and at half or below the water's reflections too. Looks better, can cost some performance.",

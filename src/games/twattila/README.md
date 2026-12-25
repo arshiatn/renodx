@@ -7,6 +7,9 @@
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Changed: with Ray Tracing Denoiser at Built-in, soft sun shadows are cleaned by NVIDIA's SIGMA, without its memory of older
+  frames (`maxStabilizedFrameNum` 0; `rt_soft` is gone): as wide as the sun makes them, at 4K too. Grass Shadow Fix works there
+  too. (Not run in game.)
 - Changed: **Modded Auto Exposure** (Extra, off by default; a saved On stays On) meters the picture as NVIDIA's tone mapper does:
   fire, sparks and sun glints darken the whole picture less, and nothing gets darker than in the game. Nights with fire stay as
   bright as without it. By day, views without much sky get up to about twice as bright, also against the old form of this row.
@@ -530,16 +533,15 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 
 ## Dev, sun shadows and light reuse (2026-12-12; built only, not installed, not run in game)
 
-- Changed: **sun shadows without Ray Reconstruction** (NRD SIGMA) take NVIDIA Falcor's spatio-temporal blue-noise
-  masks (an option NRD's README names), on NRD-Sample's 4 frames: less flicker in still shots (-13 %), more fixed grain
-  (+79 %). The older gradient samples stay for a look compare: ReShade.ini `[Total War] SigmaSunNoise=1` (read when the
+- Changed: **sun shadows without Ray Reconstruction** (NRD SIGMA) take NRD-Sample's blue noise, the tables of Heitz et
+  al. 2019, on its 4 frames. The older gradient samples stay for a look compare: ReShade.ini `[Total War] SigmaSunNoise=1` (read when the
   ray tracing starts).
 - Changed: **Path-Traced Torch Light** and the hybrid's indirect light take RTXDI's boiling filter (on by default in
   RTXDI), which removes rare bright pixels that keep coming back.
 - Changed: **Own Sky Rays under DLSS Ray Reconstruction or NRD** use white noise, as NVIDIA's guides ask; with the
   built-in denoiser and FSR Ray Regeneration nothing changes.
-- Credits: the blue-noise masks are NVIDIA Falcor's (Copyright (c) 2020 NVIDIA Corporation, BSD 3-Clause License; its
-  text ships as `FALCOR_PAIRING_LICENSE.md`).
+- Credits: the blue-noise tables are Heitz et al. 2019's, from AMD FidelityFX SSSR (Copyright (c) 2021 Advanced Micro
+  Devices, Inc., MIT License).
 
 ## Dev, Bounce History Check and Faster AO (2026-12-11; built only, not installed, not run in game)
 

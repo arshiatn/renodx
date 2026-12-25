@@ -2418,7 +2418,8 @@ void BuildRuntimeData() {
       // With a ray-traced effect on.
       ray_choice("RayTracingDenoiser", &rt_sliders.denoiser, 1.f, "Ray tracing denoiser (Experimental)", {"Built-in", "NRD"},
                  "Cleans the ray-traced shadows, AO, Global Illumination and reflections (with the helper's upscaler).\n"
-                 "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory.",
+                 "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
+                 "NRD: NVIDIA's denoisers for everything, steadier, uses more memory.",
                  {}, [any_rays] { return any_rays() && HelperUpscaling() && !DlssRayReconstruction(); }),
       ray_choice("RayTracedLeafMicromaps", &rt_sliders.micromaps, 0.f, "Leaf micromaps (Experimental)", off_on,
                  "Faster ray-traced shadows through leaves: their cut-outs are baked once (NVIDIA Opacity Micro-Map SDK).", {}, any_rays),
@@ -2437,7 +2438,8 @@ void BuildRuntimeData() {
                  "The cost grows with the rays. Match Output: as many rays on screen as at 100% (up to 8 a pixel).",
                  {}, any_rays),
       ray_choice("RayTracingRaysShadows", &rt_sliders.rays_shadows, 1.f, "Rays a pixel: shadows", off_on,
-                 "The sun's and the torches' and fires' shadows take the extra rays.", {}, extra_rays),
+                 "The torches' and fires' shadows take the extra rays, the sun's too\n"
+                 "with Ray Reconstruction or at Softness 0.", {}, extra_rays),
       ray_choice("RayTracingRaysAmbient", &rt_sliders.rays_ambient, 1.f, "Rays a pixel: ray-traced AO", off_on, "Ray-traced AO takes the extra rays.",
                  {}, extra_rays),
       ray_choice("RayTracingRaysReflections", &rt_sliders.rays_reflections, 1.f, "Rays a pixel: reflections", off_on,

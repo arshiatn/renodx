@@ -1,11 +1,12 @@
 # The sun through cloth under NRD's SIGMA (tests.cpp, R-2916): the helper's trace, front and finish on the graphics card at 4K, with
 # NRD (build\downloads\nrd\NRD_8f54396, as build.ps1's). Its planted fault, NRD-Sample's own form, is an arm of the one run. amd64.
-# Then -Part skin: the sun's rays on skin turned from the sun, its planted faults arms of that run too (both parts by default).
+# Then -Part skin: the sun's rays on skin turned from the sun, and -Part built_in: SIGMA without history, the sun at Built-in; their planted
+# faults are arms of those runs (all parts by default).
 # The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 # -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the run. -Pictures: a folder for the pictures.
 # -Out: the folder of the programs, one a worktree by default.
 param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Pictures = '', [string]$Out = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile,
-      [ValidateSet('both', 'cloth', 'skin')][string]$Part = 'both')
+      [ValidateSet('all', 'cloth', 'skin', 'built_in')][string]$Part = 'all')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $helper = Join-Path $root 'src\games\twattila\dlaa_helper'
@@ -38,27 +39,10 @@ if (-not $NoCompile) {
     & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_5 -E main -O3 -I "$Nrd\Shaders" @defines -Fo "$testBuild\$($shader[0]).cso" $shader[1]
     if ($LASTEXITCODE -ne 0) { throw "$($shader[0]) failed" }
   }
-  # SIGMA's sun-disk masks as rt_d3d12.hpp uploads them, the four slices its cycle reads: R the 128 x 128 one, G the 64 x 64 one tiled.
-  Add-Type -AssemblyName PresentationCore
-  $read = {
-    param([string]$name, [int]$size)
-    $stream = [IO.File]::OpenRead("$helper\blue_noise\$name.png")
-    try {
-      $bytes = [byte[]]::new($size * $size)
-      [System.Windows.Media.Imaging.PngBitmapDecoder]::new($stream, 'PreservePixelFormat', 'OnLoad').Frames[0].CopyPixels($bytes, $size, 0)
-      , $bytes
-    } finally { $stream.Dispose() }
-  }
+  # The sun's four slices of the blue noise rt_d3d12.hpp uploads.
+  $noise = [IO.File]::ReadAllBytes("$helper\blue_noise\sobol_128x128x12.bin")
   $mask = [byte[]]::new(128 * 128 * 4 * 2)
-  foreach ($z in 0..3) {
-    $large = & $read "bn_2Dx1D_128x128x64_$z" 128
-    $small = & $read "bn_2Dx1D_$z" 64
-    for ($texel = 0; $texel -lt 128 * 128; ++$texel) {
-      $at = ($z * 128 * 128 + $texel) * 2
-      $mask[$at] = $large[$texel]
-      $mask[$at + 1] = $small[((($texel -shr 7) -band 63) * 64) + ($texel -band 63)]
-    }
-  }
+  [Array]::Copy($noise, $mask, $mask.Length)
   [IO.File]::WriteAllBytes("$testBuild\mask.bin", $mask)
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -80,13 +64,17 @@ if ($NoLock) {
 }
 try {
   if ($Pictures -ne '') { New-Item -ItemType Directory -Force -Path $Pictures | Out-Null }
-  if ($Part -ne 'skin') {
+  if ($Part -in 'all', 'cloth') {
     & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin $Pictures
     if ($LASTEXITCODE -ne 0) { throw 'Cloth under SIGMA: test failed' }
   }
-  if ($Part -ne 'cloth') {
+  if ($Part -in 'all', 'skin') {
     & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin skin
     if ($LASTEXITCODE -ne 0) { throw 'Skin turned from the sun under SIGMA: test failed' }
+  }
+  if ($Part -in 'all', 'built_in') {
+    & (Join-Path $testBuild 'cloth_sigma.exe') $testBuild $Bin built_in
+    if ($LASTEXITCODE -ne 0) { throw 'SIGMA without history: test failed' }
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

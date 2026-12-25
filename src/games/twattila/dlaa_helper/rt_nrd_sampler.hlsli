@@ -37,7 +37,7 @@ cbuffer NrdSampler : register(b5) {
   uint4 nrd_sampler_draws[(NRD_DRAWS * NRD_DRAW_WORDS) / 4];  // a record a draw (rt_nrd_sampler_arms.h NRD_DRAW_*)
 };
 
-// SIGMA's sun-disk masks (rt_sun.hlsli's declaration, here in the lab builds: every site's M arm reads them; t17 is a
+// The blue noise of NRD's rays (rt_sun.hlsli's declaration, here in the lab builds: every site's M arm reads them; t17 is a
 // range of the one root signature, which the paths' dispatches bind too, rt_d3d12.hpp).
 Texture2DArray<float2> sun_blue_noise : register(t17);
 #include "./rt_nrd_blue_noise.hlsli"
@@ -143,7 +143,8 @@ static float2 NrdLanePoint(uint site, uint draw, bool denoised, uint2 cell, uint
     case NRD_ARM_W:
       return float2(Random(uint4(sampled_cell, t, white_dim)), Random(uint4(sampled_cell, t, white_dim + 1u)));
     case NRD_ARM_M: {
-      // NRD-Sample's form on Falcor's masks [OURS-1]: GetBlueNoise's bin centres at pixelPos + bounceIndex, frame & (S - 1)
+      // NRD-Sample's form (slices 0 to 3 the sun's table, 4 to 11 the others'): GetBlueNoise's bin centres at
+      // pixelPos + bounceIndex, frame & (S - 1)
       // [NV: NRD-Sample Shaders/RaytracingShared.hlsli:764-775, :805-807], the 8-bit read as the sun's today
       // (rt_sun_pixel.hlsli; with NOISE_SEED_TERM its screen-constant tile offset and slice). The sun: NRD-Sample's own
       // call, no offset, no shift [NV: TraceOpaque.cs.hlsl:656-659], in the helper's roles (DiskPoint: radius from x)
@@ -156,7 +157,7 @@ static float2 NrdLanePoint(uint site, uint draw, bool denoised, uint2 cell, uint
       // CosineDirection(normal, 1 - y, x)]; the helper's GgxVisibleNormal already takes VNDF::GetRay's (azimuth 2 pi x,
       // z = 1 - y (1 + b) [NV: ml.hlsli:2570-2598]).
       const uint bounce_index = (site == NRD_SITE_SUN) ? 0u : (1u + draw);
-      const uint3 texel = uint3((sampled_cell + bounce_index + seed * uint2(37u, 61u)) & 127u, (t + seed) & cycle_mask);
+      const uint3 texel = uint3((sampled_cell + bounce_index + seed * uint2(37u, 61u)) & 127u, ((site == NRD_SITE_SUN) ? 0u : 4u) + ((t + seed) & cycle_mask));
       const float2 u0 = sun_blue_noise[texel] * (255.f / 256.f) + (0.5f / 256.f);
       if (site == NRD_SITE_SUN) return u0;
       const uint path_index = (site == NRD_SITE_REFLECT) ? (2u * k) : (2u * k + 1u);

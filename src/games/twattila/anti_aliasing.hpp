@@ -3959,8 +3959,8 @@ inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* d
                          && depth_texture == internal::depth_copy.load(std::memory_order_relaxed);
   if (!same_view && !from_copy) {
     if (!std::exchange(runtime.logged_trace_guides, true)) {
-      renodx::utils::log::i("[Total War] Ray tracing: the trace's depth is not the kept G-buffer's: Half Resolution (NVIDIA) and "
-                            "NRD take the depth's normal until a sun light draw keeps it again.");
+      renodx::utils::log::i("[Total War] Ray tracing: the trace's depth is not the kept G-buffer's: Half Resolution (NVIDIA), "
+                            "NRD and the soft sun shadows take the depth's normal until a sun light draw keeps it again.");
     }
     return;
   }
@@ -3997,7 +3997,7 @@ inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* d
 inline void ArmGuidesCheck() {
   const std::unique_lock lock(internal::runtime.mutex);
   if (!internal::runtime.settings.trace_guides) {
-    renodx::utils::log::i("[Total War] G-1: needs Ray-Traced AO at Half Resolution (NVIDIA), or the NRD denoiser.");
+    renodx::utils::log::i("[Total War] G-1: needs Ray-Traced AO at Half Resolution (NVIDIA), the NRD denoiser or soft sun shadows.");
     return;
   }
   internal::runtime.guides_check_armed = true;
