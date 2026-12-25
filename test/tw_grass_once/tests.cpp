@@ -11,8 +11,10 @@
 // Exit 0: every bar holds; 1: one fails; 2: arguments, files, the device.
 // The bars, written before the first run:
 //   G1  after the depth pass and the colour pass of all the frame's grass the depth and the three targets are the game's, bit for bit.
-//       Where they are not (a blade's other side has its corners in another order: the card's rounding): the game's own draws are made with each
-//       triangle's corners begun one further on, and ours may be no further off than that: at most 1.25 times its texels, no more steps in any channel.
+//       Where they are not (a blade's other side has its corners the other way round: the card's rounding): the game's own draws are made with each
+//       triangle's corners the other way round, its other faces culled and one stencil rule for both, and ours may be no further off than that: at
+//       most 1.25 times its texels, no more steps in any channel. (12-25, before the first run of both faces' one stencil: the triangles begun one
+//       corner further on changed no texel in three frames, they are the same way round.)
 //   G2  the game's colour draws over our depth, as Object Motion's second draw of a grass draw has it, give our colour, bit for bit, or as G1.
 //   G3  every mesh has a list, of exactly half its indices.
 //   G4  everything bound for the draw and its arguments are the game's again after it; nothing changes where a mesh has no list or was written into, in another
@@ -176,7 +178,7 @@ struct OtherLists {
   uint32_t count = 0;  // of the list with each blade once
   ComPtr<ID3D11Buffer> once;
   ComPtr<ID3D11Buffer> without_one;
-  ComPtr<ID3D11Buffer> turned;  // the game's, each triangle begun at its next corner
+  ComPtr<ID3D11Buffer> turned;  // the game's, each triangle's corners the other way round
 };
 
 enum Arm : size_t { OURS, TURNED, OVER_OURS, CULLED, COLOUR_CULLED, BLADE_MISSING, FIRST_KEPT, STENCIL_KEPT, ARMS };
@@ -203,6 +205,7 @@ static int JudgeFrame(const fs::path& folder) {
   std::map<uint64_t, OtherLists> lists;
   std::map<ID3D11Buffer*, std::vector<uint8_t>> buffers;
   std::map<ID3D11RasterizerState*, ComPtr<ID3D11RasterizerState>> both_faces;
+  std::map<ID3D11RasterizerState*, ComPtr<ID3D11RasterizerState>> other_faces;  // the front ones culled
   std::map<ID3D11DepthStencilState*, ComPtr<ID3D11DepthStencilState>> one_stencil;  // the back faces' test the front faces'
   size_t depth_draws = 0;
   size_t colour_draws = 0;
@@ -253,7 +256,7 @@ static int JudgeFrame(const fs::path& folder) {
                                                        layout->second.second_normal);
     OtherLists made = {.count = static_cast<uint32_t>(picture.size())};
     Indices turned = indices;
-    for (size_t index = 0; index < turned.size(); ++index) turned[index] = indices[(index - (index % 3)) + ((index + 1) % 3)];
+    for (size_t index = 0; index < turned.size(); ++index) turned[index] = indices[(index - (index % 3)) + ((3 - (index % 3)) % 3)];
     made.turned = draw_arms::MakeBuffer(turned.data(), turned.size() * 4, D3D11_BIND_INDEX_BUFFER);
     if (picture.size() > 3) {
       made.once = draw_arms::MakeBuffer(picture.data(), picture.size() * 4, D3D11_BIND_INDEX_BUFFER);
@@ -337,11 +340,14 @@ static int JudgeFrame(const fs::path& folder) {
              }
              const OtherLists& other = lists.at(key);
              auto& culls_none = both_faces[bound.rasterizer.Get()];
+             auto& culls_front = other_faces[bound.rasterizer.Get()];
              if (!culls_none) {
                D3D11_RASTERIZER_DESC desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_BACK, .DepthClipEnable = TRUE};
                if (bound.rasterizer) bound.rasterizer->GetDesc(&desc);
                desc.CullMode = D3D11_CULL_NONE;
                device->CreateRasterizerState(&desc, culls_none.GetAddressOf());
+               desc.CullMode = D3D11_CULL_FRONT;
+               device->CreateRasterizerState(&desc, culls_front.GetAddressOf());
              }
              auto& both_tested = one_stencil[bound.depth_state.Get()];
              if (!both_tested && bound.depth_state) {
@@ -373,7 +379,7 @@ static int JudgeFrame(const fs::path& folder) {
                } else if (arm == TURNED) {
                  Arguments from_first = game;
                  from_first.first_index = 0;
-                 DrawOther(other.turned.Get(), nullptr, nullptr, from_first);
+                 DrawOther(other.turned.Get(), culls_front.Get(), both_tested.Get(), from_first);
                } else if (arm == CULLED || (arm == COLOUR_CULLED && colour)) {
                  DrawOther(other.once.Get(), nullptr, nullptr, listed);
                } else if (arm == BLADE_MISSING) {
@@ -413,7 +419,7 @@ static int JudgeFrame(const fs::path& folder) {
   };
   const auto ours = pictures_of(arms[OURS].depth.Get(), arms[OURS].targets);
   const auto turned = apart_of(theirs, pictures_of(arms[TURNED].depth.Get(), arms[TURNED].targets));
-  std::printf("  the game's own draws with their triangles begun elsewhere: %s\n", said(turned).c_str());
+  std::printf("  the game's own draws with their triangles the other way round: %s\n", said(turned).c_str());
   const auto held = [&](const std::vector<Apart>& apart) {
     bool each = true;
     for (size_t index = 0; index < apart.size(); ++index) {
@@ -423,7 +429,7 @@ static int JudgeFrame(const fs::path& folder) {
   };
   const auto judge = [&](const std::string& what, const std::vector<Apart>& apart) {
     const bool exact = std::ranges::all_of(apart, [](const Apart& each) { return each.texels == 0; });
-    Check(held(apart), what + (exact ? ", bit for bit" : ", no further off than the game's draws with their triangles begun elsewhere"), said(apart));
+    Check(held(apart), what + (exact ? ", bit for bit" : ", no further off than the game's draws with their triangles the other way round"), said(apart));
   };
   judge("G1 our depth and colour are the game's", apart_of(theirs, ours));
   judge("G2 the game's colour draws over our depth are ours", apart_of(ours, pictures_of(arms[OVER_OURS].depth.Get(), arms[OVER_OURS].targets)));
