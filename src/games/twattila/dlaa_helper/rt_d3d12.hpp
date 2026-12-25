@@ -13500,7 +13500,8 @@ class RtScene12 {
   }
   static inline std::atomic<uint32_t> buffers_made_ = 0;
 
-  // RENODX_TW_TEST_ROOM=<count> (GPU harness): no memory for a room over that many placed instances or clusters.
+  // RENODX_TW_TEST_ROOM=<count> (GPU harness): no memory for a room over that many clusters, or over that many placed instances
+  // once the first room (MAX_INSTANCES) stands: without that one nothing starts.
   static uint32_t TestRoomLimit() {
     static const uint32_t limit = [] {
       std::array<wchar_t, 16> value = {};
@@ -13605,7 +13606,7 @@ class RtScene12 {
 
   // Its buffers (any thread). False: no memory for them.
   bool MakePlacedRoom(uint32_t capacity, PlacedRoom* made) const {
-    if (capacity > TestRoomLimit()) return false;
+    if (capacity > std::max(TestRoomLimit(), MAX_INSTANCES)) return false;
     // The TLAS and its scratch hold either flag's build (the larger prebuild): TLAS Build can change between requests
     // (Record: "TLAS").
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
