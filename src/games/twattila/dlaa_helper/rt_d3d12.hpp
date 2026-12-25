@@ -780,8 +780,8 @@ class RtScene12 {
 #endif
   // The add-on's process (its hit textures' block; 0: none), before Initialize.
   void SetGameProcess(uint32_t process) { game_process_ = process; }
-  // The device on the game's GPU, with DXR 1.1 (1.2 through the Agility SDK in `folder`\D3D12 when the driver has shader
-  // model 6.9); false: unavailable (the status says why).
+  // The device on the game's GPU, with DXR 1.1 (1.2 through the Agility SDK in `folder`\D3D12, `folder` the exe's, when the
+  // driver has shader model 6.9); false: unavailable (the status says why).
   // `details` (the addon's Log Details at the device's start): DRED, below. `any_gpu`: another vendor's GPU too (FSR or XeSS
   // chosen, which only Attila's list has: its own denoisers then; no other driver has run this yet, so Experimental);
   // not for good: a later set with it starts here. RENODX_TW_FAKE_VENDOR (tests): another vendor's.
@@ -847,7 +847,7 @@ class RtScene12 {
     };
     if (std::filesystem::exists(folder / L"D3D12" / L"D3D12Core.dll")
         && SUCCEEDED(D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf())))
-        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AgilitySdkPath(folder).c_str(), IID_PPV_ARGS(factory.GetAddressOf())))) {
+        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AGILITY_SDK_PATH, IID_PPV_ARGS(factory.GetAddressOf())))) {
       factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
       if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
           SUCCEEDED(factory->GetConfigurationInterface(DRED_CONFIGURATION, IID_PPV_ARGS(settings.GetAddressOf())))) {

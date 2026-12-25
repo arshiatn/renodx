@@ -1337,7 +1337,7 @@ int ShotTest() {
 // removed device's answer for the card's (run.ps1 -ControlCardsHelper: that check must fail).
 int CardsTest() {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
-  // As in a game, whose working folder the helper inherits: not the helper's own (gpu_completion.hpp AgilitySdkPath's relative form).
+  // As in a game, whose working folder the helper inherits: not the helper's own (gpu_completion.hpp AGILITY_SDK_PATH is relative to the exe).
   std::array<wchar_t, MAX_PATH> windows = {};
   Check(GetWindowsDirectoryW(windows.data(), MAX_PATH) != 0 && SetCurrentDirectoryW(windows.data()), "a working folder that is not the helper's");
   Game game;
@@ -1470,17 +1470,7 @@ int main(int argc, char** argv) {
           && share_calls == 1, "CreateSharedHandle reaches slot 7 and still shares");
     CloseHandle(probe_handle);
   }
-  // The Agility SDK's folder in the PC's code page: one it can not spell is named from the exe, no exception (main's handler would end the helper).
-  const auto agility = [](const wchar_t* folder) -> std::string {
-    try {
-      return twattila::dlaa_helper::AgilitySdkPath(folder);
-    } catch (const std::exception&) {
-      return "threw";
-    }
-  };
-  Check(agility(L"D:\\Games") == "D:\\Games\\D3D12\\", "the Agility SDK's folder");
-  Check(agility(L"D:\\\u6E38") == ".\\D3D12\\" || GetACP() == CP_UTF8, "a folder the code page can not spell: the Agility SDK from the exe's");
-  // The same folder as text, in UTF-8 on every PC; an unpaired surrogate is no exception either.
+  // A folder the PC's code page can not spell, as text: UTF-8 on every PC; an unpaired surrogate is no exception either.
   const auto as_text = [](const wchar_t* folder) -> std::string {
     try {
       return renodx::utils::path::ToUtf8(folder);

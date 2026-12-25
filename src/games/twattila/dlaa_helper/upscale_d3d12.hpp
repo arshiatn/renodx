@@ -17,7 +17,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <filesystem>
 #include <format>
 #include <limits>
 #include <mutex>
@@ -88,7 +87,7 @@ class Upscaler12 {
       ComPtr<ID3D12Device> newer;
       HRESULT made = D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf()));
       if (SUCCEEDED(made)) {
-        made = configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AgilitySdkPath(folder).c_str(), IID_PPV_ARGS(factory.GetAddressOf()));
+        made = configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AGILITY_SDK_PATH, IID_PPV_ARGS(factory.GetAddressOf()));
       }
       if (SUCCEEDED(made)) {
         made = factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
