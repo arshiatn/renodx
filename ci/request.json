@@ -1,7 +1,7 @@
 {
- "commit": "b3f5a0c0c9d59b82e320f09b805a948d9115df0b",
- "epoch": 1798169185,
- "asked": 1798172421,
+ "commit": "826914c671dd86baa184f2a97a0a87017efaa565",
+ "epoch": 1798173172,
+ "asked": 1798173891,
  "jobs": [
   {
    "target": "divinity2originalsindefinitive",
@@ -61,6 +61,10 @@
   },
   {
    "target": "twwarhammer3",
+   "arch": "x64"
+  },
+  {
+   "target": "twattila",
    "arch": "x64"
   }
  ],
