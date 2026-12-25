@@ -49,6 +49,8 @@
 // B19 (12-22) PatchWaveNormal on all 15 water shaders, with and without the caustics' patch: made by the device; the lines
 //    added before the bend, the temps and o1's last write apart, the disassembly is the game's line for line; the four that
 //    bend nothing are refused.
+// B30 (12-25) the campaign's shroud: after the reflection pass it writes a depth of its own, nearer, into the game's copy of the depth (the
+//    pass's), not into the frame's: no byte of any guide changes under it, water, armour and sky.
 // B20 a frame without a water draw and without a rope draw: the late pass does not run, and its run would change no byte; a
 //    water draw (under Water Only too, which keeps no bed) or a rope draw alone brings it. B21 at DLSS 50 % the bed's three
 //    guides are kept over the render size alone (B11 judges what is read there).
@@ -76,7 +78,7 @@
 // wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
 // texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still), M27 the late pass without
 // LATE_BENT (B25), M29 the river's form for a sea (B27),
-// M28 the sea's share from the river's constants (B28).
+// M28 the sea's share from the river's constants (B28), M30 any other depth than the pass's taken for a thing drawn since (B30).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
@@ -2485,9 +2487,32 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     frame(since);
     report("B10 drawn after the reflection pass", judge(read_guides(), expected), under[SKY] > 1000 && under[WATER] > 1000 && under[SOLID] > 1000 && finite_hits() > 10000,
            std::format("over sky {}, water {}, armour {}", under[SKY], under[WATER], under[SOLID]), false);
-    late_mutant("depth != pass_depth[id.xy]", "false");
+    late_mutant("depth < pass_depth[id.xy]", "false");
     frame(since);
     report("M11 what was drawn since left out (B10)", judge(read_guides(), expected), true, "", true);
+    runtime.objects.rr_late_guides = late_shader;
+  }
+
+  // B30: a rectangle of the pass's copy at 2 m, over water, armour and sky.
+  {
+    constexpr D3D11_BOX SHROUD = {.left = 1300, .top = 500, .front = 0, .right = 2900, .bottom = 1700, .back = 1};
+    const std::vector<uint32_t> nearer(size_t{SHROUD.right - SHROUD.left} * (SHROUD.bottom - SHROUD.top), 0x7FFFFFu | (1u << 24));
+    std::array<size_t, 3> under = {};
+    for (UINT y = SHROUD.top; y < SHROUD.bottom; ++y) {
+      for (UINT x = SHROUD.left; x < SHROUD.right; ++x) ++under[scene.kind[size_t{y} * W + x]];
+    }
+    const auto shroud_row = [&](const std::string& name, bool must_fail) {
+      frame({.settings = settings, .after = [&] {
+               context->UpdateSubresource(depth_copy.Get(), 0, &SHROUD, nearer.data(), (SHROUD.right - SHROUD.left) * 4, 0);
+             }});
+      const Guides given = read_guides();
+      context->CopyResource(depth_copy.Get(), gbuffer[3].Get());  // the judge reads the water's depth there
+      report(name, judge(given, {.scene = &scene}), under[SKY] > 1000 && under[WATER] > 1000 && under[SOLID] > 1000,
+             std::format("over sky {}, water {}, armour {}", under[SKY], under[WATER], under[SOLID]), must_fail);
+    };
+    shroud_row("B30 the shroud's depth in the pass's copy", false);
+    late_mutant("depth < pass_depth[id.xy]", "depth != pass_depth[id.xy]");
+    shroud_row("M30 any other depth taken for a thing drawn since (B30)", true);
     runtime.objects.rr_late_guides = late_shader;
   }
 
@@ -2501,7 +2526,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
                            if (what == Drawn::NOTHING_BUT_MARKED) runtime.late_draw_frame = runtime.frame;
                            if (what != Drawn::ROPES) return;
                            renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
-                               .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .matched_shader_hash = 0xDF98CBDF};
+                               .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .matched_shader_hash = 0x897B04AF};
                            aa::OnLateDepthDraw(command);
                          }};
       options.settings.water_guide = aa::WATER_GUIDE_WATER_ONLY;

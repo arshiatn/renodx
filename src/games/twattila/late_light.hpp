@@ -124,7 +124,8 @@ struct Report {
   bool answered = false;
 };
 
-// Ropes, nets and sail edges, and its Shader Model 4 twins: the one solid thing the game draws into the main view after its light.
+// Ropes, nets and sail edges, and its Shader Model 4 twins: solid, drawn into the main view after its light. Parts of soldiers are too (the
+// other ps30_alpha_overlay* builds, 0xAE3909C8 on the campaign map): they keep today's light.
 constexpr std::array<uint32_t, 3> SOLID_PIXEL_SHADERS = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C};
 
 // Whether the solid things take it: RENODX_TW_FORWARD_LIGHT=1, off until its bars have passed under each denoiser.
