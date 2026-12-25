@@ -592,6 +592,15 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> lane_rough_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_rough.data(), 4);
   const ComPtr<ID3D12Resource> lane_rays_texture = filled(DXGI_FORMAT_R32G32_FLOAT, lane_rays.data(), 8);
   const ComPtr<ID3D12Resource> lane_light_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_light.data(), 16);
+  // The Light Bounce as the paths leave it: the camera's distance in w. And with texels between that have no base colour: light 0, w 0.
+  const auto colourless = [](size_t index) { return index % 5u == 2u; };
+  std::vector<std::array<float, 4>> lane_bounce = lane_light;
+  for (size_t index = 0; index < lane_bounce.size(); ++index) lane_bounce[index][3] = positions[index][3];
+  const ComPtr<ID3D12Resource> lane_bounce_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_bounce.data(), 16);
+  for (size_t index = 0; index < lane_bounce.size(); ++index) {
+    if (colourless(index)) lane_bounce[index] = {};
+  }
+  const ComPtr<ID3D12Resource> lane_colourless_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_bounce.data(), 16);
   const ComPtr<ID3D12Resource> lane_hit_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_hit.data(), 4);
   const ComPtr<ID3D12Resource> lane_ambient_texture = filled(DXGI_FORMAT_R8_UNORM, lane_ambient.data(), 1);
   const ComPtr<ID3D12Resource> lane_tint_texture = filled(DXGI_FORMAT_R8G8B8A8_UNORM, lane_tint.data(), 4);
@@ -832,8 +841,17 @@ int main(int argc, char** argv) {
     if (open_share) continue;  // the trace's bit: the other fronts' requests never hold it
     const float reblur_a = guides ? 0.12f : 0.f;  // the campaign's 3 m; none sent: 3
     std::map<std::string, ID3D12Resource*> bounce_lane = lane_inputs;
+    bounce_lane["bounce"] = lane_colourless_texture.Get();
+    const Result bounce_colourless = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    bounce_lane["bounce"] = lane_bounce_texture.Get();
     const Result bounce_result = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
-    CHECK(bounce_result.ran);
+    CHECK(bounce_result.ran && bounce_colourless.ran);
+    // A texel without a base colour lies beyond NRD's range with light 0; the ones between are as without it.
+    expect(with + "BOUNCE.colourless", [&](size_t index) {
+      if (colourless(index)) return bounce_colourless.view_z[index] != SKY_VIEW_Z || bounce_colourless.signal[index] != std::array<float, 4>{};
+      return bounce_colourless.view_z[index] != bounce_result.view_z[index] || bounce_colourless.signal[index] != bounce_result.signal[index]
+             || bounce_colourless.normal_roughness[index] != bounce_result.normal_roughness[index];
+    });
     expect_depth(with + "BOUNCE.view_z", bounce_result.view_z);
     expect_normal(with + "BOUNCE.normal", bounce_result.normal_roughness, guides, false);
     expect_radiance(with + "BOUNCE", bounce_result, guides ? 0.12f : 3.f, [](size_t) { return 1.f; });

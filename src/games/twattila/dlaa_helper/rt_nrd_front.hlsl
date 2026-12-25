@@ -252,6 +252,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool left_out = traced.a < 0.f;
 #elif defined(NRD_FRONT_REFLECT_OCCLUSION)
   const bool left_out = reflection[id.xy].a > 0.f;
+#elif defined(NRD_FRONT_BOUNCE) && !defined(CONTROL_PT_NRD_BLACK)  // the control: tests only
+  // ReSTIR PT leaves light 0 and w 0 where the base colour is 0 (water, bare metal: rt_pt_final.hlsl), and rt_nrd_finish.hlsl leaves
+  // such a pixel as it is. Beyond the denoising range its 0 does not reach its neighbours: NVIDIA's way for a pixel that needs no
+  // denoising ("the data in such areas won't contribute to the final result") [NV: NRD 8f54396 README.md:880; RTXPT 303b408
+  // PostProcess.hlsl:234-236, a pixel without data].
+  const bool left_out = traced_texel && position.w > 0.f && bounce[packed_id].w <= 0.f;
 #else
   static const bool left_out = false;
 #endif
