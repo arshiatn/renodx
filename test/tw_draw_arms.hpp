@@ -209,7 +209,7 @@ static ComPtr<ID3D11Buffer> MakeBuffer(const void* data, size_t bytes, UINT bind
   return buffer;
 }
 
-// Texels apart, and the most one channel is apart in steps of its format (the float formats of the scene's light; others: 0).
+// Texels apart, and the most one channel is apart in steps of its format (the formats of the scene's light, the G-buffer and the depth; others: 0).
 struct Apart {
   size_t texels = 0;
   uint32_t steps = 0;
@@ -236,6 +236,14 @@ static Apart Compare(const Picture& one, const Picture& other) {
       steps(words[0] & 0x7FFu, words[1] & 0x7FFu);
       steps((words[0] >> 11) & 0x7FFu, (words[1] >> 11) & 0x7FFu);
       steps(words[0] >> 22, words[1] >> 22);
+    } else if (one.format == DXGI_FORMAT_R24G8_TYPELESS || one.format == DXGI_FORMAT_D24_UNORM_S8_UINT) {
+      std::array<uint32_t, 2> words = {};
+      std::memcpy(&words[0], &one.bytes[at], texel);
+      std::memcpy(&words[1], &other.bytes[at], texel);
+      steps(words[0] & 0xFFFFFFu, words[1] & 0xFFFFFFu);
+    } else if (one.format == DXGI_FORMAT_R8G8B8A8_TYPELESS || one.format == DXGI_FORMAT_R8G8B8A8_UNORM || one.format == DXGI_FORMAT_B8G8R8A8_UNORM
+               || one.format == DXGI_FORMAT_B8G8R8A8_TYPELESS) {
+      for (size_t channel = 0; channel < texel; ++channel) steps(one.bytes[at + channel], other.bytes[at + channel]);
     }
   }
   return apart;

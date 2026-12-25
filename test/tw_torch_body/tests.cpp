@@ -227,7 +227,7 @@ struct Small {
 };
 
 static Small MakeSmall() {
-  Small small;
+  Small stage;
   const std::string camera = CAMERA_HLSL;
   const auto whole = Compile(WHOLE_SCREEN, "vs_4_0");
   const auto pixels = Compile(camera + LIGHT_PIXELS, "ps_4_0");
@@ -244,45 +244,45 @@ static Small MakeSmall() {
   const D3D11_SHADER_RESOURCE_VIEW_DESC read_desc = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
                                                      .Texture2D = {.MipLevels = 1}};
   bool made = !whole.empty() && !pixels.empty() && !depth.empty()
-              && SUCCEEDED(device->CreateVertexShader(whole.data(), whole.size(), nullptr, small.whole_screen.GetAddressOf()))
-              && SUCCEEDED(device->CreatePixelShader(pixels.data(), pixels.size(), nullptr, small.light_pixels.GetAddressOf()))
-              && SUCCEEDED(device->CreatePixelShader(depth.data(), depth.size(), nullptr, small.scene_depth.GetAddressOf()))
-              && SUCCEEDED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), whole.data(), whole.size(), small.layout.GetAddressOf()))
-              && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, small.depth.GetAddressOf()))
-              && SUCCEEDED(device->CreateDepthStencilView(small.depth.Get(), &depth_desc, small.depth_write.GetAddressOf()))
-              && SUCCEEDED(device->CreateShaderResourceView(small.depth.Get(), &read_desc, small.depth_view.GetAddressOf()));
+              && SUCCEEDED(device->CreateVertexShader(whole.data(), whole.size(), nullptr, stage.whole_screen.GetAddressOf()))
+              && SUCCEEDED(device->CreatePixelShader(pixels.data(), pixels.size(), nullptr, stage.light_pixels.GetAddressOf()))
+              && SUCCEEDED(device->CreatePixelShader(depth.data(), depth.size(), nullptr, stage.scene_depth.GetAddressOf()))
+              && SUCCEEDED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), whole.data(), whole.size(), stage.layout.GetAddressOf()))
+              && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, stage.depth.GetAddressOf()))
+              && SUCCEEDED(device->CreateDepthStencilView(stage.depth.Get(), &depth_desc, stage.depth_write.GetAddressOf()))
+              && SUCCEEDED(device->CreateShaderResourceView(stage.depth.Get(), &read_desc, stage.depth_view.GetAddressOf()));
   depth_desc.Flags = D3D11_DSV_READ_ONLY_DEPTH;
   desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
   desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-  made = made && SUCCEEDED(device->CreateDepthStencilView(small.depth.Get(), &depth_desc, small.depth_read.GetAddressOf()))
-         && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, small.target.GetAddressOf()))
-         && SUCCEEDED(device->CreateRenderTargetView(small.target.Get(), nullptr, small.target_view.GetAddressOf()));
+  made = made && SUCCEEDED(device->CreateDepthStencilView(stage.depth.Get(), &depth_desc, stage.depth_read.GetAddressOf()))
+         && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, stage.target.GetAddressOf()))
+         && SUCCEEDED(device->CreateRenderTargetView(stage.target.Get(), nullptr, stage.target_view.GetAddressOf()));
   // The game's own states at its light draws (recorded).
   D3D11_RASTERIZER_DESC raster = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_FRONT, .DepthClipEnable = TRUE};
-  made = made && SUCCEEDED(device->CreateRasterizerState(&raster, small.cull_front.GetAddressOf()));
+  made = made && SUCCEEDED(device->CreateRasterizerState(&raster, stage.cull_front.GetAddressOf()));
   raster.CullMode = D3D11_CULL_NONE;
   D3D11_DEPTH_STENCIL_DESC state = {.DepthEnable = FALSE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS, .StencilEnable = TRUE,
                                     .StencilReadMask = 3, .StencilWriteMask = 1};
   state.FrontFace = {.StencilFailOp = D3D11_STENCIL_OP_KEEP, .StencilDepthFailOp = D3D11_STENCIL_OP_KEEP, .StencilPassOp = D3D11_STENCIL_OP_KEEP,
                      .StencilFunc = D3D11_COMPARISON_EQUAL};
   state.BackFace = state.FrontFace;
-  made = made && SUCCEEDED(device->CreateRasterizerState(&raster, small.cull_none.GetAddressOf()))
-         && SUCCEEDED(device->CreateDepthStencilState(&state, small.game_state.GetAddressOf()));
+  made = made && SUCCEEDED(device->CreateRasterizerState(&raster, stage.cull_none.GetAddressOf()))
+         && SUCCEEDED(device->CreateDepthStencilState(&state, stage.game_state.GetAddressOf()));
   state.DepthEnable = TRUE;
   state.DepthFunc = D3D11_COMPARISON_ALWAYS;
   state.StencilEnable = FALSE;
   D3D11_BLEND_DESC blend = {};
   blend.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
                            .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = 7};
-  made = made && SUCCEEDED(device->CreateDepthStencilState(&state, small.fill_state.GetAddressOf())) && SUCCEEDED(device->CreateBlendState(&blend, small.add.GetAddressOf()));
+  made = made && SUCCEEDED(device->CreateDepthStencilState(&state, stage.fill_state.GetAddressOf())) && SUCCEEDED(device->CreateBlendState(&blend, stage.add.GetAddressOf()));
   if (!made) throw std::runtime_error("the small scene could not be made");
-  small.camera = draw_arms::MakeBuffer(Camera().data(), sizeof(Camera), D3D11_BIND_CONSTANT_BUFFER);
-  small.lights = draw_arms::MakeBuffer(std::array<Light, BALLS>().data(), sizeof(Light) * BALLS, D3D11_BIND_VERTEX_BUFFER);
+  stage.camera = draw_arms::MakeBuffer(Camera().data(), sizeof(Camera), D3D11_BIND_CONSTANT_BUFFER);
+  stage.lights = draw_arms::MakeBuffer(std::array<Light, BALLS>().data(), sizeof(Light) * BALLS, D3D11_BIND_VERTEX_BUFFER);
   constexpr std::array<uint16_t, 3> INDICES = {0, 1, 2};  // the game's ball in name: our draw reads none of it
-  small.indices = draw_arms::MakeBuffer(INDICES.data(), sizeof(INDICES), D3D11_BIND_INDEX_BUFFER);
-  scene::internal::point_light_layouts[reinterpret_cast<uintptr_t>(small.layout.Get())] = {{.semantic_index = 1, .slot = 1, .offset = 0},
+  stage.indices = draw_arms::MakeBuffer(INDICES.data(), sizeof(INDICES), D3D11_BIND_INDEX_BUFFER);
+  scene::internal::point_light_layouts[reinterpret_cast<uintptr_t>(stage.layout.Get())] = {{.semantic_index = 1, .slot = 1, .offset = 0},
                                                                                             {.semantic_index = 2, .slot = 1, .offset = 16}};
-  return small;
+  return stage;
 }
 
 static float Between(std::mt19937* random, float low, float high) {
@@ -355,48 +355,48 @@ static Round MakeRound(uint32_t seed) {
 }
 
 // The game's light draw of the small scene, bound.
-static void BindLights(const Small& small) {
+static void BindLights(const Small& stage) {
   constexpr UINT STRIDE = sizeof(Light);
   constexpr UINT OFFSET = 0;
   const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
   context->ClearState();
   context->RSSetViewports(1, &viewport);
-  context->IASetInputLayout(small.layout.Get());
-  context->IASetVertexBuffers(1, 1, small.lights.GetAddressOf(), &STRIDE, &OFFSET);
-  context->IASetIndexBuffer(small.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+  context->IASetInputLayout(stage.layout.Get());
+  context->IASetVertexBuffers(1, 1, stage.lights.GetAddressOf(), &STRIDE, &OFFSET);
+  context->IASetIndexBuffer(stage.indices.Get(), DXGI_FORMAT_R16_UINT, 0);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  context->VSSetShader(small.whole_screen.Get(), nullptr, 0);
-  context->VSSetConstantBuffers(0, 1, small.camera.GetAddressOf());
-  context->PSSetConstantBuffers(0, 1, small.camera.GetAddressOf());
-  context->PSSetShader(small.light_pixels.Get(), nullptr, 0);
-  context->RSSetState(small.cull_front.Get());
-  context->OMSetBlendState(small.add.Get(), nullptr, UINT_MAX);
-  context->OMSetDepthStencilState(small.game_state.Get(), 1);
-  context->OMSetRenderTargets(1, small.target_view.GetAddressOf(), small.depth_read.Get());
-  context->PSSetShaderResources(3, 1, small.depth_view.GetAddressOf());
+  context->VSSetShader(stage.whole_screen.Get(), nullptr, 0);
+  context->VSSetConstantBuffers(0, 1, stage.camera.GetAddressOf());
+  context->PSSetConstantBuffers(0, 1, stage.camera.GetAddressOf());
+  context->PSSetShader(stage.light_pixels.Get(), nullptr, 0);
+  context->RSSetState(stage.cull_front.Get());
+  context->OMSetBlendState(stage.add.Get(), nullptr, UINT_MAX);
+  context->OMSetDepthStencilState(stage.game_state.Get(), 1);
+  context->OMSetRenderTargets(1, stage.target_view.GetAddressOf(), stage.depth_read.Get());
+  context->PSSetShaderResources(3, 1, stage.depth_view.GetAddressOf());
 }
 
-static void FillDepth(const Small& small) {
+static void FillDepth(const Small& stage) {
   const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
   context->ClearState();
-  context->ClearDepthStencilView(small.depth_write.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 1);
+  context->ClearDepthStencilView(stage.depth_write.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 1);
   context->RSSetViewports(1, &viewport);
-  context->RSSetState(small.cull_none.Get());
+  context->RSSetState(stage.cull_none.Get());
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  context->VSSetShader(small.whole_screen.Get(), nullptr, 0);
-  context->PSSetShader(small.scene_depth.Get(), nullptr, 0);
-  context->PSSetConstantBuffers(0, 1, small.camera.GetAddressOf());
-  context->OMSetDepthStencilState(small.fill_state.Get(), 0);
-  context->OMSetRenderTargets(0, nullptr, small.depth_write.Get());
-  context->IASetInputLayout(small.layout.Get());
+  context->VSSetShader(stage.whole_screen.Get(), nullptr, 0);
+  context->PSSetShader(stage.scene_depth.Get(), nullptr, 0);
+  context->PSSetConstantBuffers(0, 1, stage.camera.GetAddressOf());
+  context->OMSetDepthStencilState(stage.fill_state.Get(), 0);
+  context->OMSetRenderTargets(0, nullptr, stage.depth_write.Get());
+  context->IASetInputLayout(stage.layout.Get());
   constexpr UINT STRIDE = sizeof(Light);
   constexpr UINT OFFSET = 0;
-  context->IASetVertexBuffers(1, 1, small.lights.GetAddressOf(), &STRIDE, &OFFSET);
+  context->IASetVertexBuffers(1, 1, stage.lights.GetAddressOf(), &STRIDE, &OFFSET);
   context->Draw(3, 0);
 }
 
 static int SmallScene(const std::string& source) {
-  const auto small = MakeSmall();
+  const auto stage = MakeSmall();
   const auto faults = MakeFaults(source);
   draw_arms::GameList list;
   constexpr std::array<float, 4> BLACK = {};
@@ -410,19 +410,19 @@ static int SmallScene(const std::string& source) {
   std::vector<size_t> planted(faults.size());
   for (uint32_t seed = 0; seed < ROUNDS; ++seed) {
     const Round round = MakeRound(seed + 1);
-    context->UpdateSubresource(small.camera.Get(), 0, nullptr, round.camera.data(), 0, 0);
-    context->UpdateSubresource(small.lights.Get(), 0, nullptr, round.lights.data(), 0, 0);
-    FillDepth(small);
-    const Picture depth = draw_arms::ReadPicture(small.depth.Get());
-    BindLights(small);
-    context->ClearRenderTargetView(small.target_view.Get(), BLACK.data());
-    context->RSSetState(small.cull_none.Get());
+    context->UpdateSubresource(stage.camera.Get(), 0, nullptr, round.camera.data(), 0, 0);
+    context->UpdateSubresource(stage.lights.Get(), 0, nullptr, round.lights.data(), 0, 0);
+    FillDepth(stage);
+    const Picture depth = draw_arms::ReadPicture(stage.depth.Get());
+    BindLights(stage);
+    context->ClearRenderTargetView(stage.target_view.Get(), BLACK.data());
+    context->RSSetState(stage.cull_none.Get());
     whole_pixels += draw_arms::Counted([] { context->DrawInstanced(3, BALLS, 0, 0); }).PSInvocations;
-    const Picture truth = draw_arms::ReadPicture(small.target.Get());
-    context->RSSetState(small.cull_front.Get());
-    context->ClearRenderTargetView(small.target_view.Get(), BLACK.data());
+    const Picture truth = draw_arms::ReadPicture(stage.target.Get());
+    context->RSSetState(stage.cull_front.Get());
+    context->ClearRenderTargetView(stage.target_view.Get(), BLACK.data());
     const OursDrawn ours = DrawOurs(&list, scene::POINT_LIGHT_SHADERS[0], GAME);
-    const Picture ours_picture = draw_arms::ReadPicture(small.target.Get());
+    const Picture ours_picture = draw_arms::ReadPicture(stage.target.Get());
     our_pixels += ours.counts.PSInvocations;
     put_back = put_back && ours.changed && ours.restored && ours.state_right;
     const Apart difference = draw_arms::Compare(truth, ours_picture);
@@ -430,12 +430,12 @@ static int SmallScene(const std::string& source) {
     apart += difference.texels;
     rounds_right += (difference.texels == 0 ? 1 : 0);
     lit += draw_arms::Compare(truth, {.format = truth.format, .width = truth.width, .bytes = std::vector<uint8_t>(truth.bytes.size())}).texels;
-    Check(draw_arms::Compare(depth, draw_arms::ReadPicture(small.depth.Get())).texels == 0, std::format("round {}: the depth and the stencil are as they were", seed + 1));
+    Check(draw_arms::Compare(depth, draw_arms::ReadPicture(stage.depth.Get())).texels == 0, std::format("round {}: the depth and the stencil are as they were", seed + 1));
     for (size_t index = 0; index < faults.size(); ++index) {
       if (faults[index].other_reference) continue;  // the whole screen has one stencil here
-      context->ClearRenderTargetView(small.target_view.Get(), BLACK.data());
+      context->ClearRenderTargetView(stage.target_view.Get(), BLACK.data());
       DrawFault(faults[index], {.slot = 1, .colour = 0, .position = 16}, GAME);
-      planted[index] += draw_arms::Compare(truth, draw_arms::ReadPicture(small.target.Get())).texels;
+      planted[index] += draw_arms::Compare(truth, draw_arms::ReadPicture(stage.target.Get())).texels;
     }
     if (seed == 0) CheckOurs("small", ours, GAME);
   }
@@ -451,7 +451,7 @@ static int SmallScene(const std::string& source) {
 
   // T5: what is not the game's light draw.
   const auto refused = [&](const char* what, Refusal expected, const std::function<void()>& change) {
-    BindLights(small);
+    BindLights(stage);
     change();
     const Bound before = Now();
     Arguments arguments = GAME;
@@ -464,7 +464,7 @@ static int SmallScene(const std::string& source) {
           std::string(body::internal::REFUSALS[static_cast<size_t>(got)]));
   };
   D3D11_DEPTH_STENCIL_DESC desc = {};
-  small.game_state->GetDesc(&desc);
+  stage.game_state->GetDesc(&desc);
   const auto state_with = [&](const std::function<void(D3D11_DEPTH_STENCIL_DESC* desc)>& change) {
     D3D11_DEPTH_STENCIL_DESC changed = desc;
     change(&changed);
@@ -474,19 +474,19 @@ static int SmallScene(const std::string& source) {
   };
   const auto tested = state_with([](auto* changed) { changed->DepthEnable = TRUE; });
   const auto stencil_written = state_with([](auto* changed) { changed->BackFace.StencilPassOp = D3D11_STENCIL_OP_REPLACE; });
-  const auto other = draw_arms::Kept(small.depth.Get());
+  const auto other = draw_arms::Kept(stage.depth.Get());
   ComPtr<ID3D11DepthStencilView> other_view;
   constexpr D3D11_DEPTH_STENCIL_VIEW_DESC OTHER = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
   device->CreateDepthStencilView(other.Get(), &OTHER, other_view.GetAddressOf());
   refused("another input layout", Refusal::LAYOUT, [] { context->IASetInputLayout(nullptr); });
   refused("a strip", Refusal::TOPOLOGY, [] { context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP); });
-  refused("both faces drawn", Refusal::RASTERIZER, [&] { context->RSSetState(small.cull_none.Get()); });
+  refused("both faces drawn", Refusal::RASTERIZER, [&] { context->RSSetState(stage.cull_none.Get()); });
   refused("the default rasterizer state", Refusal::RASTERIZER, [] { context->RSSetState(nullptr); });
   refused("a depth test of the game's own", Refusal::DEPTH_STATE, [&] { context->OMSetDepthStencilState(tested.Get(), 1); });
   refused("a stencil that is written", Refusal::DEPTH_STATE, [&] { context->OMSetDepthStencilState(stencil_written.Get(), 1); });
   refused("no depth-stencil state", Refusal::DEPTH_STATE, [] { context->OMSetDepthStencilState(nullptr, 0); });
-  refused("another depth", Refusal::OTHER_DEPTH, [&] { context->OMSetRenderTargets(1, small.target_view.GetAddressOf(), other_view.Get()); });
-  refused("no depth", Refusal::OTHER_DEPTH, [&] { context->OMSetRenderTargets(1, small.target_view.GetAddressOf(), nullptr); });
+  refused("another depth", Refusal::OTHER_DEPTH, [&] { context->OMSetRenderTargets(1, stage.target_view.GetAddressOf(), other_view.Get()); });
+  refused("no depth", Refusal::OTHER_DEPTH, [&] { context->OMSetRenderTargets(1, stage.target_view.GetAddressOf(), nullptr); });
   refused("a shader of ours that could not be made", Refusal::OBJECTS, [] {
     const std::unique_lock lock(body::internal::state.mutex);
     body::internal::state.objects.vertex_shader.Reset();
@@ -496,7 +496,7 @@ static int SmallScene(const std::string& source) {
     body::internal::state.objects = {};
   }
   // Another vertex shader, and the row off: the hook leaves the draw alone.
-  BindLights(small);
+  BindLights(stage);
   const Bound before = Now();
   for (const bool off : {false, true}) {
     list.Bind(off ? body::BALL_VERTEX_SHADER : 0x12345678u, scene::POINT_LIGHT_SHADERS[0]);
@@ -621,8 +621,8 @@ static int JudgeFrame(const std::string& source, const fs::path& folder) {
 
 int main(int argc, char** argv) try {
   const std::vector<std::string> arguments(argv + 1, argv + argc);
-  const bool small = arguments.size() == 3 && arguments[2] == "--small";
-  if (arguments.size() < 3 || arguments[0] != "--shader" || (!small && (arguments.size() != 4 || arguments[2] != "--frame"))) {
+  const bool small_part = arguments.size() == 3 && arguments[2] == "--small";
+  if (arguments.size() < 3 || arguments[0] != "--shader" || (!small_part && (arguments.size() != 4 || arguments[2] != "--frame"))) {
     std::printf("torch_body.exe --shader <torch_body.vs_4_0.hlsl> (--small | --frame <folder>)\n");
     return 2;
   }
@@ -633,7 +633,7 @@ int main(int argc, char** argv) try {
   twattila::torch_body::internal::row = &torch_test::row_on;
   const auto file = ReadFile(arguments[1]);
   const std::string source(file.begin(), file.end());
-  const int code = (small ? torch_test::SmallScene(source) : torch_test::JudgeFrame(source, arguments[3]));
+  const int code = (small_part ? torch_test::SmallScene(source) : torch_test::JudgeFrame(source, arguments[3]));
   if (code == 2 && failures == 0) return 2;
   std::printf("TW TORCH BODY %s: %s (%d failures, %.1f GB at most)\n", arguments[2].c_str(), (code == 0 ? "PASS" : "FAILED"), failures, tw_test::PrivateGb(true));
   return code == 0 ? 0 : 1;
