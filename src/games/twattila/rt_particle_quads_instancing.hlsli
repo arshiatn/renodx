@@ -23,7 +23,7 @@
 //   Its soft edge (0x200000: against the scene's depth) depends on the view: left out. Only lit emitters cast (0x80000:
 //   the pixel shader's sun lighting); fire's glow is the texture's colour above its alpha, so it casts nothing. A
 //   particle around the camera (haze kept there) casts none, nor one the vertex shader drew as a mesh (TEXCOORD0's y
-//   without 0x200000, its draw flags' quad bit).
+//   without 0x200000, its draw flags' quad bit). Nor do rain, snow, sparks and debris (OnSheet).
 // The input is the vertex shader's whole output signature (fxc /dumpbin of the game's bytes).
 // The lit pixel shader's diffuse array, its sampler and its emitters' constants (EMITTER_CONSTANTS_PS) as they reach this
 // shader (SmokePixelShader's shifts applied): RT_PARTICLE_DIFFUSE, RT_PARTICLE_SAMPLER, RT_PARTICLE_EMITTERS,
@@ -87,6 +87,31 @@ Texture2DArray<float4> diffuse : register(RT_PARTICLE_DIFFUSE);
 StructuredBuffer<EmitterConstants> emitters : register(RT_PARTICLE_EMITTERS);
 SamplerState diffuse_sampler : register(RT_PARTICLE_SAMPLER);
 
+// The two pictures the games draw rain and snow from, with sparks, embers and debris: glow_cells_A_diffuse and
+// *_campaign_misc_diffuse. They cast no smoke shadow, as Attila's diffuse slice 1 (smoke_slices.hlsli).
+// [NV: RTX Remix a437ee8: effects are sorted by a list of the game's own pictures, each known by its content (rtx_options.h:206
+// particleTextures, rtx_types.cpp:396-412, the hash d3d9_common_texture.cpp:677-687); a blended effect on that list stops no
+// sun or lamp ray (rtx_instance_manager.cpp:1427-1438, RtxdiApplicationBridge.slangh:1462-1464).]
+// [OURS OP-490: how much of the content is compared. Hers is a hash of all of mip 0, made as the game uploads it; here the
+// picture is a slice on the card (2 to 87 slices, another place each battle), its mip 0 goes with lower texture settings and the
+// games packed it differently. So five texels' alpha (of 255) of the 4 x 4 mip: in Warhammer I / II, Troy and Pharaoh the sheets
+// lie within 3.6 of these numbers, every other square BC3 effect picture at least 13 away. A sheet a mod changed casts as smoke does.]
+struct SheetTexel {
+  int2 place;
+  float alpha;
+};
+static const SheetTexel GLOW_CELLS[5] = {{int2(0, 0), 0.5f}, {int2(2, 2), 22.f}, {int2(3, 2), 50.f}, {int2(1, 3), 30.f}, {int2(3, 3), 10.3f}};
+static const SheetTexel CAMPAIGN_MISC[5] = {{int2(0, 0), 93.f}, {int2(1, 0), 17.6f}, {int2(2, 0), 2.f}, {int2(3, 0), 24.f}, {int2(0, 1), 24.f}};
+
+bool OnSheet(SheetTexel sheet[5], uint slice, uint level) {
+  float furthest = 0.f;
+  [unroll]
+  for (uint index = 0u; index < 5u; ++index) {
+    furthest = max(furthest, abs(diffuse.Load(int4(sheet[index].place, slice, level)).w * 255.f - sheet[index].alpha));
+  }
+  return furthest < 8.f;
+}
+
 [maxvertexcount(1)]
 void main(triangle Corner corners[3], uint primitive : SV_PrimitiveID, inout PointStream<Record> records) {
   if ((primitive & 1u) != 0u) return;
@@ -129,6 +154,7 @@ void main(triangle Corner corners[3], uint primitive : SV_PrimitiveID, inout Poi
   const Corner particle = corners[0];
   const EmitterConstants emitter = emitters[particle.emitter.x];
   float alpha = particle.colour.w;
+  bool rain_or_snow = false;
   if ((emitter.behaviour & 0x10000u) != 0u) {
     uint width = 0u;
     uint height = 0u;
@@ -136,6 +162,8 @@ void main(triangle Corner corners[3], uint primitive : SV_PrimitiveID, inout Poi
     diffuse.GetDimensions(width, height, slices);
     const float2 texels = float2(width, height);
     const float slice = (float)emitter.diffuse;
+    const uint level = firstbithigh(max(width, 4u)) - 2u;  // 4 texels wide
+    rain_or_snow = OnSheet(GLOW_CELLS, emitter.diffuse, level) || OnSheet(CAMPAIGN_MISC, emitter.diffuse, level);
     const float4 cell = diffuse.SampleLevel(diffuse_sampler, float3(uvs.xy, slice), MipLevel(uv_x.xy, uv_y.xy, per_pixel, texels));
     const float4 next_cell = diffuse.SampleLevel(diffuse_sampler, float3(uvs.zw, slice), MipLevel(uv_x.zw, uv_y.zw, per_pixel, texels));
     const float texture_alpha = lerp(cell.w, next_cell.w, particle.uv_next.z);
@@ -159,7 +187,7 @@ void main(triangle Corner corners[3], uint primitive : SV_PrimitiveID, inout Poi
 
   Record record;
   record.centre = float4(placed ? centre : asfloat(0x7FC00000u).xxx, particle.world.w);
-  record.colour = float4(particle.colour.xyz, (placed && lit && !around_camera) ? alpha : 0.f);
+  record.colour = float4(particle.colour.xyz, (placed && lit && !around_camera && !rain_or_snow) ? alpha : 0.f);
   record.size = float3(placed ? size : float2(0.f, 0.f), 1.f);
   record.emitter = float4((float)particle.emitter.x, 0.f, 0.f, 0.f);
   records.Append(record);

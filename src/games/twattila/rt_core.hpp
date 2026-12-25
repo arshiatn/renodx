@@ -456,7 +456,7 @@ struct SmokeVertexShader {
   // smoke_slices.hlsli): Attila's and Thrones' A7F257B5 / A3966664. false: its cb3 is another buffer or none, the slot
   // holding another draw's (fxc /dumpbin: Pharaoh 109B79CE and Troy F5CE48CC cb0 / cb1, Rome II's three cb0, Shogun 2
   // BEA3F2D4 scripted_effect_info_constants_VS, Warhammer I / II cb0-cb2), so the behaviours stay zero and the test sees
-  // neither slice.
+  // neither slice (rt_particle_quads_instancing.hlsli leaves the rain and snow sheets out itself, by their pictures).
   bool behaviours_at_cb3 = false;
   // What the game's geometry shader makes a particle's card and picture of is streamed too (ParticleCards): particle_vfx_main's
   // outputs alone, without a quad shader.

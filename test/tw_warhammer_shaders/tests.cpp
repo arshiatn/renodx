@@ -267,6 +267,12 @@
 //    0.3 m away (a spot light's shaft stays); the falloff the table says, from the light at three reaches; and the instances' semantics
 //    rt_scene reads, against the game's vertex shaders. WARHAMMER_SHADERS_LIGHT_ROOT: another tree for the tables and our light shaders
 //    (planted faults).
+// 42. Rain and snow cast no smoke shadow (both games' rt_particle_quads, the built headers): five quads, each with its own slice of a
+//    64 x 64 diffuse array whose 4 x 4 mip has the games' own alphas: Warhammer II's glow_cells_A, dust, *_campaign_misc,
+//    Warhammer I's glow_cells_A, bubble_variants (the nearest other picture). The emitters name the slices from the last to the
+//    first. The sheets' records have opacity 0, dust's and the bubbles' the picture's own (0.2159); every record keeps its centre
+//    and size. CONTROLS (the source with one planted fault each): the bar at 0, the mip one too small, the emitter's number read
+//    as its slice.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -309,6 +315,12 @@ namespace pharaoh {
 }  // namespace pharaoh
 #include "../../src/games/twwarhammer/rt_outside_view_colour_world_gs.h"
 #include "../../src/games/twpharaohdynasties/rt_outside_view_world_gs.h"
+namespace quads_wh1 {
+#include "../../src/games/twwarhammer/rt_particle_quads_gs.h"
+}  // namespace quads_wh1
+namespace quads_wh2 {
+#include "../../src/games/twwarhammer2/rt_particle_quads_gs.h"
+}  // namespace quads_wh2
 
 using Microsoft::WRL::ComPtr;
 
@@ -6360,6 +6372,133 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
               game_name.c_str(), listed, bare, patched, created, drawn, identical, shares, reflected);
 }
 
+// 42.
+static void TestRainAndSnow(const std::string& games, const std::string& game, std::span<const uint8_t> built, UINT diffuse_slot, UINT emitter_slot,
+                            UINT sampler_slot) {
+  constexpr UINT SLICES = 5;
+  constexpr UINT SIZE = 64;
+  constexpr UINT LEVELS = 7;
+  constexpr UINT SHEET_LEVEL = 4;  // 4 x 4
+  constexpr std::array<std::array<uint8_t, 16>, SLICES> ALPHAS = {{
+      {0, 0, 3, 3, 0, 0, 0, 3, 0, 0, 23, 52, 0, 32, 3, 13},                      // glow_cells_A, Warhammer II
+      {39, 40, 40, 41, 44, 45, 45, 46, 46, 45, 45, 44, 41, 40, 40, 39},          // dust_v1_anim
+      {94, 21, 3, 21, 21, 21, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0},                     // wh_campaign_misc, Warhammer II
+      {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 21, 48, 1, 28, 1, 8},                       // glow_cells_A, Warhammer I
+      {8, 8, 28, 28, 48, 42, 55, 48, 48, 42, 35, 35, 55, 48, 21, 21},            // bubble_variants
+  }};
+  constexpr std::array<bool, SLICES> CASTS = {false, true, false, false, true};
+  const D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = LEVELS, .ArraySize = SLICES, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                     .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  std::vector<std::vector<uint32_t>> texels;
+  std::vector<D3D11_SUBRESOURCE_DATA> initial;
+  for (UINT slice = 0; slice < SLICES; ++slice) {
+    for (UINT level = 0; level < LEVELS; ++level) {
+      const UINT width = SIZE >> level;
+      auto& mip = texels.emplace_back(static_cast<size_t>(width) * width, 0x80FFFFFFu);
+      if (level == SHEET_LEVEL) {
+        for (size_t index = 0; index < mip.size(); ++index) mip[index] = 0xFFFFFFu | (static_cast<uint32_t>(ALPHAS[slice][index]) << 24);
+      }
+      initial.push_back({.pSysMem = mip.data(), .SysMemPitch = width * 4});
+    }
+  }
+  ComPtr<ID3D11Texture2D> texture;
+  device->CreateTexture2D(&desc, initial.data(), texture.GetAddressOf());
+  ComPtr<ID3D11ShaderResourceView> diffuse;
+  device->CreateShaderResourceView(texture.Get(), nullptr, diffuse.GetAddressOf());
+  // EMITTER_CONSTANTS_PS: 20 values; textured and lit; the slices from the last to the first.
+  std::array<std::array<uint32_t, 20>, SLICES> emitters = {};
+  for (UINT emitter = 0; emitter < SLICES; ++emitter) {
+    emitters[emitter][0] = 0x10000u | 0x80000u;
+    emitters[emitter][1] = SLICES - 1 - emitter;
+  }
+  const D3D11_BUFFER_DESC emitter_desc = {.ByteWidth = sizeof(emitters), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                          .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = sizeof(emitters[0])};
+  const D3D11_SUBRESOURCE_DATA emitter_data = {.pSysMem = emitters.data()};
+  ComPtr<ID3D11Buffer> emitter_buffer;
+  device->CreateBuffer(&emitter_desc, &emitter_data, emitter_buffer.GetAddressOf());
+  ComPtr<ID3D11ShaderResourceView> emitter_view;
+  device->CreateShaderResourceView(emitter_buffer.Get(), nullptr, emitter_view.GetAddressOf());
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                           .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf());
+  // The camera far away, looking along +z: w is the world's z.
+  std::array<Float4, 32> camera = {};
+  camera[0] = {0.f, 0.f, -10000.f, 0.f};
+  camera[12] = {0.f, 0.f, 1.f, 0.f};
+  camera[15] = {0.f, 0.f, 1.f, 0.f};
+  camera[27] = {1920.f, 1080.f, 1.f / 1920.f, 1.f / 1080.f};
+  camera[29] = {1920.f, 1080.f, 0.f, 0.f};
+  camera[31] = {1920.f, 1080.f, 0.f, 0.f};
+  const auto camera_buffer = Constants(camera.data(), sizeof(camera));
+  // Quads of 2 x 2 m, 50 m away, 10 m apart, about 38 x 22 pixels: their samples take mips 1 and 2.
+  const auto vertex = CompileText(R"(
+struct Corner {
+  float4 position : SV_POSITION; float4 colour : COLOR; uint4 emitter : TEXCOORD0; float4 uv : TEXCOORD1; float4 size : TEXCOORD2;
+  float3 uv_next : TEXCOORD3; float4 world : TEXCOORD4; float4 frame_x : TEXCOORD5; float4 frame_y : TEXCOORD6; float4 frame_z : TEXCOORD7;
+  float3 corner : TEXCOORD8;
+};
+Corner main(float4 place : PLACE) {
+  Corner corner = (Corner)0;
+  corner.world = float4((10.f * place.z) + (2.f * place.x), 2.f * place.y, 50.f, 0.5f);
+  corner.position = float4(corner.world.xy, 25.f, 50.f + place.w);
+  corner.colour = 1.f;
+  corner.emitter = uint4((uint)place.z, 0x200000u, 0u, 0u);
+  corner.uv = float4(place.xy + 0.5f, 0.f, 0.f);
+  corner.uv_next = float3(place.xy + 0.5f, 0.f);
+  corner.corner = float3(place.xy, 0.f);
+  return corner;
+})",
+                                  "rain_and_snow", "main", "vs_5_0");
+  std::vector<float> vertices;
+  for (UINT quad = 0; quad < SLICES; ++quad) {
+    for (const auto& [x, y] : std::array<std::array<float, 2>, 6>{{{-0.5f, -0.5f}, {0.5f, -0.5f}, {-0.5f, 0.5f}, {-0.5f, 0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f}}}) {
+      vertices.insert(vertices.end(), {x, y, static_cast<float>(quad), 0.f});
+    }
+  }
+  const std::span vertex_code(static_cast<const uint8_t*>(vertex->GetBufferPointer()), vertex->GetBufferSize());
+  constexpr std::array<Streamed, 4> OUTPUTS = {{{"SV_POSITION", 0, 4}, {"COLOR", 0, 4}, {"TEXCOORD", 3, 3}, {"TEXCOORD", 0, 1}}};
+  constexpr size_t RECORD = 12;
+  // The quads whose record is wrong.
+  const auto wrong = [&](std::span<const uint8_t> geometry) {
+    context->GSSetShaderResources(diffuse_slot, 1, diffuse.GetAddressOf());
+    context->GSSetShaderResources(emitter_slot, 1, emitter_view.GetAddressOf());
+    context->GSSetSamplers(sampler_slot, 1, sampler.GetAddressOf());
+    const std::array<ID3D11Buffer*, 1> constants = {camera_buffer.Get()};
+    const auto records = StreamOut(vertex_code, vertex_code, OUTPUTS, vertices, constants, nullptr, geometry);
+    int off = 0;
+    for (UINT quad = 0; quad < SLICES; ++quad) {
+      if (records.size() < (quad + 1) * RECORD) return static_cast<int>(SLICES) + 1;
+      const float* record = &records[quad * RECORD];
+      const float opacity = CASTS[SLICES - 1 - quad] ? std::pow(((128.f / 255.f) + 0.055f) / 1.055f, 2.4f) : 0.f;
+      off += (std::fabs(record[0] - (10.f * static_cast<float>(quad))) < 1e-3f && std::fabs(record[1]) < 1e-3f && std::fabs(record[2] - 50.f) < 1e-3f
+              && std::fabs(record[7] - opacity) < 1e-3f && std::fabs(record[8] - 2.f) < 1e-3f && std::fabs(record[9] - 2.f) < 1e-3f
+              && record[11] == static_cast<float>(quad))
+                 ? 0
+                 : 1;
+    }
+    return off;
+  };
+  const int off = wrong(built);
+  CHECK(off == 0, "%s: rain and snow: %d of %u records wrong (was rt_particle_quads_gs.h built again?)", game.c_str(), off, SLICES);
+  // The source as one text (its own include from the shared folder), with one planted fault.
+  const std::string path = std::format("{}/{}/rt_particle_quads.gs_5_0.hlsl", games, game);
+  const std::string shared = Without(ReadText(games + "/twattila/rt_particle_quads_instancing.hlsli"), "\"./rt_particle_quads.hlsli\"",
+                                     "\"../twattila/rt_particle_quads.hlsli\"");
+  const auto planted = [&](const std::string& from, const std::string& to) {
+    const auto code = CompileText(Without(ReadText(path), "#include \"../twattila/rt_particle_quads_instancing.hlsli\"", Without(shared, from, to)), path,
+                                  "main", "gs_5_0");
+    return wrong({static_cast<const uint8_t*>(code->GetBufferPointer()), code->GetBufferSize()});
+  };
+  const int no_bar = planted("return furthest < 8.f;", "return furthest < 0.f;");
+  const int other_mip = planted("firstbithigh(max(width, 4u)) - 2u", "firstbithigh(max(width, 4u)) - 1u");
+  const int other_slice = planted("OnSheet(GLOW_CELLS, emitter.diffuse, level)", "OnSheet(GLOW_CELLS, particle.emitter.x, level)");
+  CHECK(no_bar == 3 && other_mip == 3 && other_slice > 0, "%s: rain and snow CONTROLS: bar 0 %d, other mip %d, other slice %d records wrong", game.c_str(), no_bar,
+        other_mip, other_slice);
+  std::printf("%s: rain and snow: %d of %u records wrong; CONTROLS: bar 0 %d, other mip %d, other slice %d\n", game.c_str(), off, SLICES, no_bar, other_mip,
+              other_slice);
+}
+
 int main(int argc, char** argv) {
   if (argc < 7) {
     std::printf("tests <repo root> <the game's shader dump folder> <Warhammer II's shader dump folder> <Pharaoh's> <Troy's> <Rome II's>\n");
@@ -6452,6 +6591,10 @@ int main(int argc, char** argv) {
          TestLightBuilds(argv[1], "twwarhammer", argv[2], 32, 8, 10, 12);
          TestLightBuilds(argv[1], "twwarhammer2", argv[3], 24, 8, 8, 8);
        }},
+      {42, [&] {
+         TestRainAndSnow(games, "twwarhammer", quads_wh1::__rt_particle_quads, 2, 5, 3);
+         TestRainAndSnow(games, "twwarhammer2", quads_wh2::__rt_particle_quads, 5, 8, 4);
+       }},
   };
   int ran = 0;
   for (const auto& [number, part] : parts) {
@@ -6460,7 +6603,7 @@ int main(int argc, char** argv) {
       ++ran;
     }
   }
-  CHECK(ran == (only.empty() ? 41 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
+  CHECK(ran == (only.empty() ? 42 : static_cast<int>(only.size())), "WARHAMMER_SHADERS_PARTS: %d parts ran", ran);
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
   return failures == 0 ? 0 : 1;
 }

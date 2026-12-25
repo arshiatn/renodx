@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: **Smoke Shadows**: rain, snow and sparks cast none any more (a blizzard laid dark blotches on the ground). (Not run in
+  game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side. (Not run in game.)
 - Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too), and in HDR it cut
