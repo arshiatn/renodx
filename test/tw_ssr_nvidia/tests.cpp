@@ -26,8 +26,10 @@
 // P8 no false hit beside the start: flat water to 600 m with waves in its normal: at most 1 % of its rays end within 2 pixels.
 // P9 the shine at a hit, in closed form: the light with it less the light without = the cube's colour x the pass's factor x the
 //    specular colour within 1e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
+// P10 the rays' whole reflections with no chain (OnWholeReflections): the first blur gives the rays' own light, every bit, where their mark is 1 and the game's
+//    blur where it is 0; full and half size.
 // Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection;
-// P8 the start on the surface (over 20 %); P9 the specular colour left out.
+// P8 the start on the surface (over 20 %); P9 the specular colour left out; P10 the game's blur alone.
 // tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time]
 // time: no bar; the GPU time of the three passes and their shares (a report, beside whatever else runs).
 #define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
@@ -1002,6 +1004,42 @@ void TestBlurs() {
         objects.game_blurs[second] = Pixel(planted->GetBufferPointer(), planted->GetBufferSize());
         judge(true, ", the pass's occlusion on the reflection");
         objects.game_blurs[second] = ours;
+      }
+
+      NewFrame();
+      std::vector<std::array<float, 4>> whole(size_t{W} * H);
+      for (size_t index = 0; index < whole.size(); ++index) {
+        whole[index] = {(next() % 32u) / 4.f, (next() % 32u) / 4.f, (next() % 32u) / 4.f, ((index / 16) % 3 == 0) ? 0.f : 1.f};
+      }
+      const Surface rays = MakeSurface(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, whole.data(), 16);
+      const bool ready = nv::BlursReady(context.Get());
+      context->PSSetShaderResources(2, 1, gbuffer_material.srv.GetAddressOf());
+      context->PSSetShaderResources(47, 1, rays.srv.GetAddressOf());
+      nv::OnWholeReflections(&commands);
+      Unbind();
+      draw(0, false, small_b, pass.view);
+      const auto blurred = Read<uint32_t>(small_b.srv.Get());
+      for (const bool hooked : {true, false}) {
+        draw(0, hooked, small_a, pass.view);
+        const auto rounded = Read<uint32_t>(small_a.srv.Get());
+        draw(0, hooked, exact, pass.view);
+        const auto shown = Read<std::array<float, 4>>(exact.srv.Get());
+        std::array<size_t, 2> different = {};
+        std::array<size_t, 2> judged = {};
+        for (UINT y = 0; y < pass.view[1]; ++y) {
+          for (UINT x = 0; x < pass.view[0]; ++x) {
+            const size_t index = size_t{y} * W + x;
+            const size_t from = half_size ? (size_t{std::min(y * 2 + (x & 1), view[1] - 1)} * W + std::min(x * 2 + (y & 1), view[0] - 1)) : index;
+            const auto& ray = whole[from];
+            const size_t marked = (ray[3] != 0.f) ? 1 : 0;
+            ++judged[marked];
+            different[marked] += (marked != 0) ? ((shown[index][0] != ray[0] || shown[index][1] != ray[1] || shown[index][2] != ray[2]) ? 1 : 0)
+                                               : ((rounded[index] != blurred[index]) ? 1 : 0);
+          }
+        }
+        Bar(ready && different[0] == 0 && different[1] == 0 && std::ranges::min(judged) > 100000, !hooked,
+            std::format("P10 {}{}: {} of {} pixels are not the rays' light, {} of {} not the game's blur", where, hooked ? "" : ", the game's blur alone", different[1], judged[1],
+                        different[0], judged[0]));
       }
     }
   }
