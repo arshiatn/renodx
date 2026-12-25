@@ -87,21 +87,31 @@ constexpr uint32_t FOG_SHADER = 0xEDA7F8A1;
 // targets all nine whose only test is the hole the game opens around a hero whom a wall hides from the camera
 // (SeeThroughEnabled: a noise at t0, at the UV times 2): walls, houses, props (R1 T1: 143 of 256 G-buffer draws). [OURS, until the
 // helper's sun rays know the hole: a ray sees the whole wall. The game's own sun shadow has the same hole (its caster
-// 0x58807078 cuts by the same test) and lights the hero there; here the hero stands in the wall's shade.] And the terrain's two
-// paint layers (9F3282C6, E3C31E31), as in Divinity 2: they and the base are one surface.
-constexpr std::array<uint32_t, 11> WHOLE_PIXEL_SHADERS = {0x170D2429, 0x32738CC8, 0x37F8C0BC, 0x4F777ADD, 0x50408725, 0x85FA87E8,
-                                                          0x9F3282C6, 0xCA10D80A, 0xE3C31E31, 0xEAA24392, 0xFE61CDE9};
+// 0x58807078 cuts by the same test) and lights the hero there; here the hero stands in the wall's shade.] And the terrain's
+// eight painted layers (036C798D, 1AAEF168, 40AE9E59, 6D385994, 9F3282C6, E3C31E31, FDCA34D3 and lava, 4AACE280), as in Divinity 2: they
+// lie on triangles the base draws too, by its position code. RTX Remix's form: a terrain's layers become one material with no alpha
+// test and no opacity micromap (dxvk-remix documentation/TerrainSystem.md:3, src/dxvk/rtx_render/rtx_context.cpp:3067-3071,
+// rtx_opacity_micromap_manager.cpp:1058).
+constexpr std::array<uint32_t, 17> WHOLE_PIXEL_SHADERS = {0x036C798D, 0x170D2429, 0x1AAEF168, 0x32738CC8, 0x37F8C0BC, 0x40AE9E59,
+                                                          0x4AACE280, 0x4F777ADD, 0x50408725, 0x6D385994, 0x85FA87E8, 0x9F3282C6,
+                                                          0xCA10D80A, 0xE3C31E31, 0xEAA24392, 0xFDCA34D3, 0xFE61CDE9};
 static_assert(std::ranges::is_sorted(WHOLE_PIXEL_SHADERS));
 // Trees and bushes with that noise at t0 and their own cut-out at t1 (the colour map's alpha at TEXCOORD0, below 0.5
 // thrown away: the helper's cut-off).
 constexpr std::array<uint32_t, 5> TREE_PIXEL_SHADERS = {0x097A874C, 0x5621F159, 0x71A85F2F, 0x8A3C56F7, 0xBC4B5A8C};
 static_assert(std::ranges::is_sorted(TREE_PIXEL_SHADERS));
 // Overlays laid on other surfaces, no part of the rays' scene, as Divinity 2's OVERLAY_PIXEL_SHADERS (sorted): the surfaces (Surface_*: water,
-// blood, fire, ooze, electrified ones), decals and ground marks, and effects of liquids, shields and noise. rt_core's SceneCoverage reads
-// their fades as solid (a card's shadow).
-constexpr std::array<uint32_t, 19> OVERLAY_PIXEL_SHADERS = {0x02814AD2, 0x0EA094EF, 0x0F2A09E6, 0x30A9FAA1, 0x31F37F45, 0x42C776AD, 0x454994B5,
-                                                            0x50D72657, 0x50DE332C, 0x5822F234, 0x73BC6AE8, 0x80D228E3, 0x844CAE6C, 0x8C669CCC,
-                                                            0x903A46FD, 0x954312FC, 0x99503511, 0xB576868C, 0xD9AECC99};
+// blood, oil, ice, lava, fire, ooze, electrified ones), decals and ground marks, and effects of liquids, shields and noise. rt_core's
+// SceneCoverage reads their fades as solid, some as cut-outs (a card's shadow). RTX Remix's form: a list made per game names them (by texture there), their
+// draws are not ray traced (rtx.ignoreTextures) or lie in a structure no shadow ray asks (rtx.decalTextures; dxvk-remix
+// src/dxvk/rtx_render/rtx_options.h:177, :222, rtx_instance_manager.cpp:1426-1438); RTXMG's shadow rays pass through blended decals too
+// (demo/shaders/rtxmg_demo_path_tracer.hlsl:1466, :1492-1494). 30A9FAA1, the only one in a trace, writes no depth: SceneDraw leaves it out by
+// that too.
+constexpr std::array<uint32_t, 31> OVERLAY_PIXEL_SHADERS = {0x02814AD2, 0x0EA094EF, 0x0F2A09E6, 0x1AC7A5C0, 0x30A9FAA1, 0x31F37F45, 0x42C776AD,
+                                                            0x44B8DF14, 0x454994B5, 0x50D72657, 0x50DE332C, 0x5822F234, 0x73BC6AE8, 0x7D70A678,
+                                                            0x80D228E3, 0x844CAE6C, 0x8C669CCC, 0x8E9C1E68, 0x903A46FD, 0x954312FC, 0x99503511,
+                                                            0x9C45131E, 0xAAB47310, 0xAF95D15F, 0xB576868C, 0xB956C103, 0xD9AECC99, 0xDD5313F5,
+                                                            0xEDDEF80B, 0xEE2D927A, 0xEFFA93CA};
 static_assert(std::ranges::is_sorted(OVERLAY_PIXEL_SHADERS));
 
 namespace internal {

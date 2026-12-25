@@ -394,7 +394,7 @@ int main(int argc, char** argv) {
   const Matrix there = Placed(352.5, 2.0, 315.0, 1.7);
 
   // 1.
-  REQUIRE(rays::WHOLE_PIXEL_SHADERS.size() == 11);
+  REQUIRE(rays::WHOLE_PIXEL_SHADERS.size() == 17);
   {
     size_t whole = 0;
     for (const uint32_t hash : rays::WHOLE_PIXEL_SHADERS) {
