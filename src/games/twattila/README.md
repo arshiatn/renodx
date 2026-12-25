@@ -53,6 +53,9 @@
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
   its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
+- New (64-bit, off by default): **Grass in Ray Tracing (Experimental)**: at Every Ray grass also blocks torch and fire light, in fog and
+  smoke too, and ambient light at any distance, not only the sun and the closest shade. Needs Swaying Grass Shadows for the whole view.
+  Bounced light and reflections still pass it. (Not run in game.)
 - New (64-bit, Experimental): Light Bounce's **Denoiser** can be **NRD**, NVIDIA's own, for the light traced on the screen (not the
   ray-traced one, not under Ray Reconstruction). It runs in the add-on, without our helper. It knows how soldiers move only with TAA,
   DLAA or an upscaler (DLSS, FSR, XeSS). Built-in stays the default. The 64-bit add-on now holds NVIDIA's NRD, as the helper does

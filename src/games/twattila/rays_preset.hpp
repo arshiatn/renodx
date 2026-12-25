@@ -72,6 +72,7 @@ inline const Values RAYS_PRESET = {
     {"RayTracedReuseBalanced", 2.f},
 #if defined(RENODX_TW_TRACED_GI_FORM)
     {"RayTracedSharc", 1.f},  // NVIDIA's default, as the row's (rt_scene.hpp SHARC_DEFAULT)
+    {"RayTracedGrassEveryRay", 0.f},  // Every Ray is NVIDIA's; it waits for the proof that no blade shades itself (R-2509)
     {"RayTracedPathTorchLight", 1.f},  // NVIDIA's too (rt_scene.hpp PATH_TORCH_LIGHT_DEFAULT)
 #endif
     {"RayTracedLightBounce", 2.f},

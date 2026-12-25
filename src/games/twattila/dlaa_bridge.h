@@ -722,6 +722,12 @@ constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
 // too, NVIDIA's at once (:563). At a jump of the camera everything stays, where NVIDIA drops all it does not see (:549, :565):
 // it is the same battle; a new one is told by the loading screen.] Without it (Warhammer III's kept meshes) the old rules.
 constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
+// Grass in Ray Tracing at Every Ray (R-2509; older helpers ignore it): the frame's rays without colour (torches, also in fog and
+// smoke, the AO, a reflection's blocked or not) meet the blades as everything else, and no short ray of the AO's own asks them
+// (dlaa_helper/rt_scene.hlsli SceneRays). Without it they are met by the sun's rays and that short one alone. The add-on sends it
+// only where every blade in view is traced as it is drawn (rt_core.hpp GrassInEveryRay). It holds for every ray of the frame: a
+// Light Bounce or reflections request reads its frame's trace's.
+constexpr uint32_t RT_SCENE_GRASS_EVERY_RAY = 1u << 21;
 // The camera moved more than 3 m since the last traced frame in a host of Unreal's (rt_core Host::unreal; older helpers ignore it):
 // a placed instance this frame does not draw is gone, seen or not, where the Total War games keep it (RT_SCENE_OWN_MOTION) [NV:
 // dxvk-remix rtx_draw_call_tracker.cpp:549, its cut rtx_camera.cpp:126-128]. A mesh captured as drawn stays its 300 frames.

@@ -131,6 +131,7 @@ struct Sliders {
   float leaf_light = 0.f;
   float coloured_shadows = 1.f;    // Attila (its sun light shaders' colour)
   float grass_sway = 1.f;          // placed grass's swaying copies (Attila)
+  float grass_every_ray = 0.f;     // Grass in Ray Tracing (Attila 64): 0 Sun and Contact, 1 Every Ray
   float sway_range = 0.f;          // metres (0: everywhere)
   float sway_off_screen = 1.f;
   float fast_leaves = 0.f;
@@ -324,6 +325,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
 #endif
       .coloured_shadows = sliders.coloured_shadows != 0.f && internal::ambient_cube != 0 && internal::ThinInScene(),
       .grass_sway = sliders.grass_sway != 0.f,
+      .grass_every_ray = sliders.grass_every_ray != 0.f,
       .sway_range = sliders.sway_range,
       .sway_off_screen = sliders.sway_off_screen != 0.f,
       .fast_leaves = sliders.fast_leaves != 0.f,
@@ -3300,6 +3302,21 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
           .is_visible = grass_placed,
       },
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedGrassEveryRay",
+          .binding = &sliders->grass_every_ray,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Grass in Ray Tracing (Experimental)",
+          .section = section,
+          .tooltip = "Grass blocks light in all ray tracing. Sun and Contact: only sunlight and close shade, faster.\n"
+                     "Every Ray needs Swaying Grass Shadows, for the whole view (Swaying Shadows Range 0 m).",
+          .labels = {"Sun and Contact", "Every Ray"},
+          .is_enabled = [sliders, dlaa_on] { return dlaa_on() && sliders->grass_sway != 0.f && sliders->sway_range <= 0.f; },
+          .is_visible = grass_placed,
+      },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedSwayRange",
           .binding = &sliders->sway_range,
