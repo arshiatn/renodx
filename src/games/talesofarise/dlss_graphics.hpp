@@ -2233,10 +2233,16 @@ void DrawSparkMotion(Command& command, const void*) {
   context->PSSetShader(spark_motion.pixel_shader.Get(), nullptr, 0);
   context->PSSetConstantBuffers(1, 1, &view_buffer);
   context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-  context->OMSetRenderTargetsAndUnorderedAccessViews(1, &motion_target, depth.Get(), D3D11_KEEP_UNORDERED_ACCESS_VIEWS, 0, nullptr, nullptr);
+  context->OMSetRenderTargetsAndUnorderedAccessViews(1, &motion_target, depth.Get(), 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
   DrawNative(context, command);
-  context->OMSetRenderTargetsAndUnorderedAccessViews(static_cast<UINT>(targets.views.size()), targets.views.data(), depth.Get(),
-                                                     D3D11_KEEP_UNORDERED_ACCESS_VIEWS, 0, nullptr, nullptr);
+  // Up to the last one bound: the game's unordered views come after its targets in the same slots.
+  UINT target_count = 0;
+  for (UINT index = 0; index < targets.views.size(); ++index) {
+    if (targets.views[index] != nullptr) {
+      target_count = index + 1;
+    }
+  }
+  context->OMSetRenderTargetsAndUnorderedAccessViews(target_count, targets.views.data(), depth.Get(), 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
   context->OMSetBlendState(game_blend.Get(), blend_factor.data(), sample_mask);
   ID3D11Buffer* game_buffer = game_pixel_constants.Get();
   // A whole-buffer binding reads back as offset 0 and 4096 constants, more than a small buffer holds.

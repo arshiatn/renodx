@@ -291,14 +291,14 @@ void DrawMotion(Context& command, const void*) {
   context->PSSetShader(state.pixel_shader.Get(), nullptr, 0);
   context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
   context->OMSetDepthStencilState(state.depth_state.Get(), 0);
-  context->OMSetRenderTargetsAndUnorderedAccessViews(1, state.target.GetAddressOf(), depth_view.Get(), D3D11_KEEP_UNORDERED_ACCESS_VIEWS, 0, nullptr, nullptr);
+  context->OMSetRenderTargetsAndUnorderedAccessViews(1, state.target.GetAddressOf(), depth_view.Get(), 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
   const auto& arguments = command.arguments;
   if constexpr (requires { arguments.index_count; }) {
     context->DrawIndexedInstanced(arguments.index_count, arguments.instance_count, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
   } else {
     context->DrawInstanced(arguments.vertex_count, arguments.instance_count, arguments.first_vertex, arguments.first_instance);
   }
-  context->OMSetRenderTargetsAndUnorderedAccessViews(target_count, targets.data(), depth_view.Get(), D3D11_KEEP_UNORDERED_ACCESS_VIEWS, 0, nullptr, nullptr);
+  context->OMSetRenderTargetsAndUnorderedAccessViews(target_count, targets.data(), depth_view.Get(), 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
   context->OMSetDepthStencilState(game_depth_state.Get(), stencil);
   context->OMSetBlendState(game_blend.Get(), blend_factor.data(), sample_mask);
   context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);

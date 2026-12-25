@@ -10,7 +10,8 @@
  *              same sprite once more at the full size into the scene.
  *  below 100%: one picture of the render size, put on the scene by ps 0x00438BF1 (its t0).
  * Bars: every pixel the sprite lights has its 9 pixels to 0.02 and the mask, every other pixel the camera's (none) and no mask; one
- * motion picture in both frames, of the sprite picture's size, made once; the game's bindings back after each draw.
+ * motion picture in both frames, of the sprite picture's size, made once; the game's bindings back after each draw, an unordered
+ * view behind its target with them.
  * The controls (N, not here): t0 read for both composites, the motion in pixels of view[122], the scene's second draw kept.
  * Built and run by test/tw_tales_unit; -Tests spark_passes.
  */
@@ -200,6 +201,7 @@ int main() {
       const Picture motion_out = make(test.scene, DXGI_FORMAT_R32G32_FLOAT);
       const Picture colour_out = make(test.scene, DXGI_FORMAT_R16G16B16A16_FLOAT);
       const Picture mask_out = make(test.scene, DXGI_FORMAT_R32_FLOAT);
+      const Picture side = make({4, 4}, DXGI_FORMAT_R32_FLOAT);
       const auto composite = pixel(std::string("#define HALF_SIZE ") + (test.slot == 1 ? "true" : "false") + COMPOSITE);
 
       // The View: the world is the NDC, the jitter in its projection; the camera stands.
@@ -256,7 +258,7 @@ int main() {
       const auto draw = [&](auto& callback, uint32_t hash, UINT vertex_count, const Picture& target, const Size& size) {
         const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(size[0]), .Height = static_cast<float>(size[1]), .MaxDepth = 1.f};
         context->RSSetViewports(1, &viewport);
-        context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+        context->OMSetRenderTargetsAndUnorderedAccessViews(1, target.rtv.GetAddressOf(), nullptr, 1, 1, side.uav.GetAddressOf(), nullptr);
         renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
             .cmd_list = &command_list,
             .arguments = {.vertex_count = vertex_count, .instance_count = 1},
@@ -277,15 +279,17 @@ int main() {
         ComPtr<ID3D11PixelShader> pixel_after;
         ComPtr<ID3D11BlendState> blend_after;
         ComPtr<ID3D11RenderTargetView> target_after;
+        ComPtr<ID3D11UnorderedAccessView> side_after;
         ComPtr<ID3D11Buffer> constants_after;
         context->VSGetShader(vertex_after.GetAddressOf(), nullptr, nullptr);
         context->PSGetShader(pixel_after.GetAddressOf(), nullptr, nullptr);
         context->OMGetBlendState(blend_after.GetAddressOf(), nullptr, nullptr);
-        context->OMGetRenderTargets(1, target_after.GetAddressOf(), nullptr);
+        context->OMGetRenderTargetsAndUnorderedAccessViews(1, target_after.GetAddressOf(), nullptr, 1, 1, side_after.GetAddressOf());
         context->PSGetConstantBuffers(1, 1, constants_after.GetAddressOf());
         expect(vertex_after == vertex_before && pixel_after == pixel_before && blend_after == blend_before && target_after == target.rtv
                    && constants_after == pixel_constants,
                label + "the game's bindings are back");
+        expect(side_after == side.uav, label + "the game's unordered view is gone");
       };
       const auto draw_sprite = [&](const Picture& target, const Size& size, ID3D11BlendState* blend) {
         constexpr UINT STRIDE = sizeof(Vertex);
