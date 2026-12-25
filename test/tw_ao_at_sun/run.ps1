@@ -9,7 +9,7 @@
 # -Revision: that commit's addon.cpp text (the one before the change: it has to fail).
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([ValidateSet('twattila', 'twrome2', 'twthronesofbritannia')][string]$Game = 'twattila', [string]$Revision = '', [string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
-  [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out')][string]$Fault = '',
+  [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader')][string]$Fault = '',
   [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
     (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
 $ErrorActionPreference = 'Stop'
@@ -31,6 +31,8 @@ $faults = @{
   torch = @{ File = 'addon.cpp'; Old = '\{\.shader_hash = 0x485F33D7, \.ao_slot = 7\},'; New = '{.shader_hash = 0x6426B042, .ao_slot = 4},'; Fails = 'T14' }
   # One of The Dawnless Days' cut-outs not listed.
   cut_out = @{ File = 'addon.cpp'; Old = '0x0056B78C, '; New = ''; Fails = "T13 the dump's \d+ rigid" }
+  # The half-size reflection pass below 100 % left out of the readers.
+  half_reader = @{ File = 'ao_readers.hpp'; Old = 'MainOrHalfViewport\(native\)'; New = 'MainViewport(native)'; Fails = 'T10 the environment pass at half size' }
 }
 if ($Fault -and $Game -ne 'twattila') { throw 'tw_ao_at_sun: the faults are for Attila alone' }
 if ($Fault) {

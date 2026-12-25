@@ -155,6 +155,17 @@ inline bool MainViewport(ID3D11DeviceContext* context) {
          && viewport.Height == static_cast<float>(render_height.load(std::memory_order_relaxed));
 }
 
+// That view's draw, or a pass over it at half its size (the reflections' at the game's lower step: its g_buffers_scale).
+inline bool MainOrHalfViewport(ID3D11DeviceContext* context) {
+  if (MainViewport(context)) return true;
+  if (tonemapped.load(std::memory_order_relaxed)) return false;
+  D3D11_VIEWPORT viewport = {};
+  UINT count = 1;
+  context->RSGetViewports(&count, &viewport);
+  return count != 0 && std::abs((viewport.Width * 2.f) - static_cast<float>(render_width.load(std::memory_order_relaxed))) <= 2.f
+         && std::abs((viewport.Height * 2.f) - static_cast<float>(render_height.load(std::memory_order_relaxed))) <= 2.f;
+}
+
 // This frame's 3D size for a display of `width` x `height`.
 inline std::array<UINT, 2> RenderSize(UINT width, UINT height) {
   const uint32_t scaled_width = render_width.load(std::memory_order_relaxed);

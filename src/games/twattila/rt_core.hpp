@@ -136,7 +136,7 @@ struct Settings {
   // (Host::trace_guides writes the guides before the request) [NV: RTXPT 1.9.0 Shaders/IntroSample/RTAOTrace.hlsl:66].
   bool ambient_half = false;
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  // The rays' AO on the sky's and the bounced light alone (rt_scene.hpp OnTorchAmbientDraw, OnReflectionDraw).
+  // Our AO (the rays' or GT-VBAO) on the sky's light alone (rt_scene.hpp OnTorchAmbientDraw, BindAmbientOnEnvironment).
   bool ambient_indirect_alone = false;
 #endif
   bool ambient_alone = true;     // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
@@ -1841,6 +1841,10 @@ struct Runtime {
   // `objects`: it is drawn with no ray row on too.
   ComPtr<ID3D11ShaderResourceView> ambient_kept;
   ComPtr<ID3D11Device> ambient_kept_device;
+  // A torch's draw without AO (rt_scene.hpp OnTorchAmbientDraw), with and without the rays: a texel of 1 and its sampler.
+  ComPtr<ID3D11ShaderResourceView> torch_open;
+  ComPtr<ID3D11SamplerState> torch_open_sampler;
+  ComPtr<ID3D11Device> torch_open_device;
 #endif
   ComPtr<ID3D11Buffer> ambient_game_lighting;  // the game's, put back after the draw at ambient_slot
   UINT ambient_slot = 0;
@@ -8439,6 +8443,11 @@ inline void Update(const Settings& settings) {
     runtime.scene_gone = true;
     runtime.things.Clear();
     runtime.mesh_ranges.clear();
+  }
+  if (internal::runtime.torch_open_device.Get() == native) {
+    internal::runtime.torch_open.Reset();
+    internal::runtime.torch_open_sampler.Reset();
+    internal::runtime.torch_open_device.Reset();
   }
 #endif
   // Host::keep_placed: as long as there's room. Then the oldest meshes go, here and in the helper by the one number it's sent.

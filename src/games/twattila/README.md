@@ -43,9 +43,10 @@
 - New (64-bit): **Reflection Method** also has **AMD FidelityFX**, for whoever likes it better: AMD's whole method (FidelityFX SDK
   1.1.4), reflections steadied over frames. It has its own **Rays** (Quarter: AMD's default) and **Denoiser** rows; with Ray
   Reconstruction that one does the denoising. NVIDIA's stays the default. (Not run in game.)
-- New (64-bit): **Ray-Traced AO Darkens** (Ambient Occlusion's **Darkens**). NVIDIA's, the default: only light from the sky and
-  light that bounced gets darker. Game's Look: torch light and reflections too, as before. Reflections on the game's lowest
-  shader level keep the game's look.
+- New (64-bit): Ambient Occlusion's **Darkens**, for GT-VBAO and RTAO. NVIDIA's, the default: only light from the sky gets darker.
+  Game's Look: torch light and reflections too, as before.
+- Fixed (64-bit): with DLSS, FSR or XeSS below 100% and in-game Screen Space Reflections at the lower step, reflections had none
+  of the add-on's ambient occlusion. (Not run in game.)
 - Changed: **Coloured Shadows** work alone: with ray-traced sun shadows a third of the sunlight passes each layer of cloth, a
   sail or a banner, in its colour (the colour needs Ray Reconstruction or Path Tracing). Two layers let through less than one, so
   a banner's emblem casts a darker shadow. **Light Through Leaves** is gone: leaves block the sun's rays, so the shade under

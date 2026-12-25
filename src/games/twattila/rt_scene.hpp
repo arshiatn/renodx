@@ -174,7 +174,7 @@ struct Sliders {
   float ambient_rays = AMBIENT_RAYS_DEFAULT;
   float ambient_quarter = AMBIENT_RATE_DEFAULT;  // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
 #if defined(RENODX_TW_TRACED_GI_FORM)
-  float ambient_form = 1.f;        // What the rays' AO darkens: 0 as the game's own, 1 NVIDIA's (the sky's and bounced light alone)
+  float ambient_form = 1.f;        // What our AO (the rays' or GT-VBAO) darkens: 0 as the game's own, 1 NVIDIA's (the sky's light alone)
 #endif
   float fog_shadows = 0.f;  // the fog's (games whose fog InstallFogShadows hooks)
   float local_lights = 1.f;  // with Ray-Traced Shadows; a row only where the game's light draws aren't proven yet
@@ -465,6 +465,34 @@ static struct {
 } torch_ambient_kept;
 #endif
 static ComPtr<ID3D11UnorderedAccessView> hit_distance_target;  // that draw's (OnReflectionDraw)
+
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Our AO (the rays', else GT-VBAO) on the marched reflections' environment alone, not on what a reflection met [NV: RTXPT 1.9.0
+// IntroSample/DeferredLightingCombine.hlsl:82-87]: at t46, where BindReflections left it empty, as the specular occlusion (every build of the
+// game's reflection pass dims its environment by it and leaves its own AO out). The main view's pass, at the scene's size or at half of it
+// (its g_buffers_scale). The rays' also where the sun draws read it (OnSunDraw: the in-game SSAO off). Only where the pass itself mixes
+// what was met into its picture (the game's march, before the game's blurs); not with ssr_nvidia.hpp's (PrepareReflectionDraw).
+inline void BindAmbientOnEnvironment(ID3D11DeviceContext* native) {
+  if (!frame_history::MainOrHalfViewport(native)) return;
+  ComPtr<ID3D11ShaderResourceView> specular_occlusion;
+  native->PSGetShaderResources(46, 1, specular_occlusion.GetAddressOf());
+  if (specular_occlusion) return;
+  {
+    const std::shared_lock lock(runtime.mutex);
+    if (!runtime.settings.ambient_indirect_alone) return;
+    ID3D11ShaderResourceView* const traced =
+        ((runtime.ambient_frame == runtime.frame || runtime.combined_frame == runtime.frame) ? TracedAmbient() : nullptr);
+    if (traced != nullptr) {
+      native->PSSetShaderResources(46, 1, &traced);
+      return;
+    }
+  }
+  // Without this module's lock: it takes the AO pass's own.
+  if (const auto drawn = ao_pass::GtvbaoView(native); drawn) {
+    native->PSSetShaderResources(46, 1, drawn.GetAddressOf());
+  }
+}
+#endif
 // The game has sprite soldiers in its scene shaders (Sprite Soldier Shadows shown).
 static bool sprite_shadows_installed = false;
 static bool far_tree_shadows_installed = false;
@@ -493,29 +521,6 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
     const std::unique_lock lock(internal::runtime.mutex);
     water_traced = internal::runtime.water_traced;
   }
-#if defined(RENODX_TW_TRACED_GI_FORM)
-  // The rays' AO on the marched reflections' environment alone, not on what a reflection met [NV: RTXPT 1.9.0
-  // IntroSample/DeferredLightingCombine.hlsl:82-87]: at t46, as the specular occlusion (ssr00, ssr01: its environment dimmed, the pass's
-  // own AO left out; the Shader Model 4 builds don't read it). The rays' reflections take none already. The main view's pass, at the
-  // scene's size or at half of it (its g_buffers_scale).
-  if (auto* native = internal::NativeContext(cmd_list); native != nullptr && !reflected) {
-    D3D11_VIEWPORT viewport = {};
-    UINT viewport_count = 1;
-    native->RSGetViewports(&viewport_count, &viewport);
-    const bool half_size = viewport_count != 0 && !frame_history::tonemapped.load(std::memory_order_relaxed)
-                           && std::abs((viewport.Width * 2.f) - static_cast<float>(frame_history::render_width.load(std::memory_order_relaxed))) <= 2.f
-                           && std::abs((viewport.Height * 2.f) - static_cast<float>(frame_history::render_height.load(std::memory_order_relaxed))) <= 2.f;
-    auto& runtime = internal::runtime;
-    const std::shared_lock lock(runtime.mutex);
-    ComPtr<ID3D11ShaderResourceView> specular_occlusion;
-    native->PSGetShaderResources(46, 1, specular_occlusion.GetAddressOf());
-    if ((half_size || frame_history::MainViewport(native)) && runtime.settings.ambient_indirect_alone && runtime.ambient_frame == runtime.frame
-        && !specular_occlusion) {
-      ID3D11ShaderResourceView* const ambient = internal::TracedAmbient();
-      native->PSSetShaderResources(46, 1, &ambient);
-    }
-  }
-#endif
   internal::pass_reflected = reflected;
   // OnReflectionDrawn's target, where the march's hits become Ray Reconstruction's distances (they need its shader).
   const auto& bridge = dlaa_bridge::bridge;
@@ -523,7 +528,15 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
 #if defined(RENODX_TW_TRACED_GI_FORM)
   if (screen_chain && !(reflected && water_traced)
       && ssr_nvidia::OnReflectionDraw(cmd_list, internal::hit_distance_target != nullptr)) {
+    // The AO stays in the pass's factor: the game's second blur dims the blurred environment by it at the pixel and lays what was met over
+    // that [NV: RTXPT 1.9.0 IntroSample/DeferredLightingCombine.hlsl:82-87: the environment at its rough mip x the pixel's AO, then the
+    // lerp]. At t46 it would be inside that blur.
     return true;
+  }
+  // The game's march mixes what it met into the picture before the blurs: the AO goes on the environment before it. (The rays'
+  // reflections take no AO already.)
+  if (auto* native = internal::NativeContext(cmd_list); native != nullptr && !reflected) {
+    internal::BindAmbientOnEnvironment(native);
   }
 #endif
   return ssr_hiz::OnReflectionDraw(cmd_list, ssr_hiz::internal::DEPTH_SLOT, !(reflected && water_traced),
@@ -533,6 +546,21 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
 inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
   return PrepareReflectionDraw(cmd_list, false);
 }
+
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// The same pass under the game's MSAA (no rays, no march of ours there): GT-VBAO on its environment alone, unbound after its draws.
+inline bool OnMultisampledReflectionDraw(reshade::api::command_list* cmd_list) {
+  BindReflections(cmd_list, false, false);
+  if (auto* native = internal::NativeContext(cmd_list); native != nullptr) {
+    internal::BindAmbientOnEnvironment(native);
+  }
+  return true;
+}
+
+inline void OnMultisampledReflectionDrawn(reshade::api::command_list* cmd_list) {
+  BindReflections(cmd_list, false, false);
+}
+#endif
 
 // After its draws: the views unbound, the screen-space march's resolve when it ran, and its hits as Ray Reconstruction's
 // specular hit distance (the rays' own kept where they reflect).
@@ -1646,17 +1674,28 @@ constexpr auto OnMultiBounceDraw = []<typename T, typename Context>(Context& com
 #endif
 
 namespace internal {
-// objects.ambient_off, a texel of 1, made once; false: not made. Under the lock.
-inline bool MakeOpenAmbient() {
-  auto& objects = runtime.objects;
-  if (objects.ambient_off) return true;
+// A texture of one texel of 1, its view; null: not made.
+inline ComPtr<ID3D11ShaderResourceView> MakeOnes(ID3D11Device* device) {
   constexpr float ONE = 1.f;
   const D3D11_TEXTURE2D_DESC one = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
                                     .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
   const D3D11_SUBRESOURCE_DATA data = {.pSysMem = &ONE, .SysMemPitch = 4};
   ComPtr<ID3D11Texture2D> texture;
-  return SUCCEEDED(objects.device->CreateTexture2D(&one, &data, texture.GetAddressOf()))
-         && SUCCEEDED(objects.device->CreateShaderResourceView(texture.Get(), nullptr, objects.ambient_off.GetAddressOf()));
+  ComPtr<ID3D11ShaderResourceView> view;
+  if (FAILED(device->CreateTexture2D(&one, &data, texture.GetAddressOf()))
+      || FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf()))) {
+    return {};
+  }
+  return view;
+}
+
+// objects.ambient_off made once; false: not made. Under the lock.
+inline bool MakeOpenAmbient() {
+  auto& objects = runtime.objects;
+  if (!objects.ambient_off) {
+    objects.ambient_off = MakeOnes(objects.device.Get());
+  }
+  return objects.ambient_off != nullptr;
 }
 }  // namespace internal
 
@@ -2158,25 +2197,39 @@ constexpr std::array<uint32_t, 20> TORCH_AO_SHADERS = {
     0x6426B042, 0x89FF812E, 0x593989DE, 0xB8F368CF, 0xC15B836C, 0xC499C463, 0x2F02F050, 0xEA5A7C4F, 0xD0F7E8B9, 0xA932AFD8,
     0x181545DF, 0xA7D5B0B1, 0x463D51CA, 0x194C988B, 0xD18997A5, 0xB5C224DF, 0xD17728DD, 0x490DFC4B, 0xE48A600D, 0x5C3798EA};
 
-// Such a light's draw with the rays' AO in the game's target this frame: a texel of 1 in its place, so the AO darkens the
-// sky's and the bounced light alone [NV: RTXPT 1.9.0 IntroSample/DeferredLightingCombine.hlsl:135-137, IntroSample.cpp:165-173: direct
+// Such a light's draw with our AO (the rays' or GT-VBAO) in the game's target this frame: a texel of 1 in its place, so the AO darkens the
+// sky's light alone [NV: RTXPT 1.9.0 IntroSample/DeferredLightingCombine.hlsl:135-137, IntroSample.cpp:165-173: direct
 // light takes none]. [OURS: a view at the game's draw; RTXPT owns its lighting pass and leaves the factor out.] The game's view and
 // sampler back in a finalize callback: a later callback can draw the light itself (bypass). Clamped: a border would mix in.
 constexpr auto OnTorchAmbientDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   constexpr UINT AO_SLOT = 4;
   constexpr UINT AO_SAMPLER = 0;
-  if (!internal::active.load(std::memory_order_relaxed)) return {};
+  // Before this module's lock: it takes the AO pass's own. GT-VBAO needs no rays and no upscaler.
+  const bool drawn_ao = ao_pass::GtvbaoThisFrame();
+  if (!drawn_ao && !internal::active.load(std::memory_order_relaxed)) return {};
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !frame_history::MainViewport(native)) return {};
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
-  auto& objects = runtime.objects;
-  if (!runtime.settings.ambient_indirect_alone || runtime.ambient_frame != runtime.frame || !objects.device || !internal::MakeOpenAmbient()) return {};
+  if (!runtime.settings.ambient_indirect_alone || (!drawn_ao && runtime.ambient_frame != runtime.frame)) return {};
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  if (runtime.torch_open_device != device) {
+    constexpr D3D11_SAMPLER_DESC CLAMP = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                          .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+    runtime.torch_open_device = device;
+    runtime.torch_open_sampler.Reset();
+    runtime.torch_open = internal::MakeOnes(device.Get());
+    if (FAILED(device->CreateSamplerState(&CLAMP, runtime.torch_open_sampler.GetAddressOf()))) {
+      runtime.torch_open.Reset();
+    }
+  }
+  if (!runtime.torch_open) return {};
   auto& kept = internal::torch_ambient_kept;
   native->PSGetShaderResources(AO_SLOT, 1, kept.view.ReleaseAndGetAddressOf());
   native->PSGetSamplers(AO_SAMPLER, 1, kept.sampler.ReleaseAndGetAddressOf());
-  native->PSSetShaderResources(AO_SLOT, 1, objects.ambient_off.GetAddressOf());
-  native->PSSetSamplers(AO_SAMPLER, 1, objects.linear_clamp.GetAddressOf());
+  native->PSSetShaderResources(AO_SLOT, 1, runtime.torch_open.GetAddressOf());
+  native->PSSetSamplers(AO_SAMPLER, 1, runtime.torch_open_sampler.GetAddressOf());
   return {.finalize_callback = [](Context& drawn, const void*) {
     auto& game = internal::torch_ambient_kept;
     if (auto* drawn_native = internal::NativeContext(drawn.cmd_list); drawn_native != nullptr) {
@@ -3470,12 +3523,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .binding = &sliders->ambient_form,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
           .default_value = 1.f,
-          .label = "Ray-Traced AO Darkens",
+          .label = "Ambient Occlusion Darkens",
           .section = section,
-          .tooltip = "NVIDIA's: only light from the sky and light that bounced.\n"
+          .tooltip = "For GT-VBAO and RTAO.\n"
+                     "NVIDIA's: only light from the sky.\n"
                      "Game's Look: torch light and reflections too, as the game's own ambient occlusion does.",
           .labels = {"Game's Look", "NVIDIA's"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
       },
 #endif
       new renodx::utils::settings::Setting{
