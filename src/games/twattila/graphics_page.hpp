@@ -23,6 +23,7 @@
 #include "./credits.hpp"
 #include "./feature_settings.hpp"
 #include "./lighting_settings.hpp"
+#include "./ray_regeneration.hpp"
 #include "./rays_preset.hpp"
 #include "./rt_scene.hpp"
 #include "./settings_pages.hpp"
@@ -538,6 +539,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Ray Reconstruction denoises now (feature_settings::Reconstructing): the other denoisers' rows do nothing.
   const auto denoised = [] { return dlaa_bridge::bridge.reconstructing; };
   const auto nvidia = [] { return dlaa_bridge::OnNvidia(); };
+  const auto denoiser = [b] { return ray_regeneration::Chosen(b.rt->denoiser, b.rt->denoiser_fsr); };
   const auto frame_generation = [b] { return feature_settings::Upscaling(*b.aa) && b.aa->frame_generation != 0.f; };
   const auto dlss_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() == dlaa_bridge::FG_BACKEND_DLSS; };
   const auto composing_generation = [frame_generation] { return frame_generation() && dlaa_bridge::FrameGenerationBackend() != dlaa_bridge::FG_BACKEND_FSR; };
@@ -1526,7 +1528,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedSwayRange", .section = section, .shown = sway_rows, .label = "Swaying Shadows Range"});
     page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = sway_rows, .label = "Off-Screen Sway"});
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
-    // R-876 fix 1b: only SIGMA's soft sun shadows (NRD's and Built-in's) search the grass for the nearest blade (greyed elsewhere: nothing to fix).
+    // R-876 fix 1b: only a denoiser's soft sun shadows (SIGMA's, at NRD and at Built-in, and AMD's) search the grass for the nearest blade (greyed elsewhere:
+    // nothing to fix).
     page.Add(new Setting{
         .key = "RayTracedGrassShadowFix",
         .binding = &b.rt->grass_shadow_fix,
@@ -1736,8 +1739,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     // Not in ReSTIR PT: Ray Reconstruction, which it needs, turns both off (light_bounce.hpp Update).
     page.Take({.match = "light_bounce_temporal", .section = section, .shown = unless_unified(more_on)});
     // Not where another denoiser has the light either: Ray Reconstruction, or the helper's NRD the rays'.
-    page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified([more_on, denoised, gi_traced, b] {
-                 return more_on() && !(light_bounce::NRD_BUILT && (denoised() || (gi_traced() && b.rt->denoiser != 0.f)));
+    page.Take({.match = "light_bounce_denoise", .section = section, .shown = unless_unified([more_on, denoised, gi_traced, denoiser] {
+                 return more_on() && !(light_bounce::NRD_BUILT && (denoised() || (gi_traced() && denoiser() != ray_regeneration::DENOISER_BUILT_IN)));
                })});
     // Not under Path-Traced: the paths' bounces and SHaRC carry the light (light_bounce.hpp SetRayTraced).
     page.Take({.match = "light_bounce_multi_bounce", .section = section,
@@ -1858,8 +1861,23 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                         "Built-in: the mod's own filters, soft sun shadows by NVIDIA's.\n"
                                         "NRD: NVIDIA's denoisers for everything, steadier, uses more memory."),
         .labels = {"Built-in", "NRD"},
-        .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised(); },
+        .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && !ray_regeneration::Offered(); },
     });
+    // The same row on an AMD card that can run AMD's denoiser, its default there: a second one, for a row has one default and the
+    // other cards keep theirs. Its key: ray_regeneration.hpp; it has none yet when Defaults reads the page, so no preset
+    // button brings AMD's back after its code stopped the helper.
+    ray_regeneration::row = new Setting{
+        .binding = &b.rt->denoiser_fsr,
+        .value_type = SettingValueType::INTEGER,
+        .default_value = static_cast<float>(ray_regeneration::DENOISER_RAY_REGENERATION),
+        .label = "Ray Tracing Denoiser",
+        .section = section,
+        .tooltip = "Cleans the ray-traced light. AMD FSR Ray Regeneration: AMD's denoiser for Radeon RX 9000 and newer.\n"
+                   "New and not tested on a real AMD card yet: pick NRD if anything looks wrong.",
+        .labels = {"Built-in", "NRD", "AMD FSR Ray Regeneration"},
+        .is_visible = [more_rt_rows, denoised] { return more_rt_rows() && !denoised() && ray_regeneration::Offered(); },
+    };
+    page.Add(ray_regeneration::row);
     if (b.river_mirror) {
       page.Add(new Setting{
           .key = "RayTracedRiverMirror",
@@ -1886,8 +1904,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .tooltip = "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.\n"
                    "Not at AO Rate Half Resolution.",
         .labels = {"Off", "On"},
-        .is_visible = [more_rt_rows, denoised, b] {
-          return more_rt_rows() && !denoised() && b.rt->denoiser != 0.f && b.rt->ambient_quarter != 2.f && AoMethodOf(b) == AO_RAYS;
+        .is_visible = [more_rt_rows, denoised, denoiser, b] {
+          return more_rt_rows() && !denoised() && denoiser() != ray_regeneration::DENOISER_BUILT_IN && b.rt->ambient_quarter != 2.f && AoMethodOf(b) == AO_RAYS;
         },
     });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});

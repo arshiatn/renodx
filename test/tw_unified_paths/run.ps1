@@ -198,7 +198,16 @@ $mutants = @(
      Anchor = 'return torches_work() && b.rt->light_count != 3.f'
      Edit = 'return torches_work() && (tw_unified_mutant != 97 || b.rt->sun_shadows != 0.f) && b.rt->light_count != 3.f' },
   @{ N = 96; Gate = 17; File = 'light_bounce.hpp'; What = 'noise that stands still under Ray Reconstruction'
-     Anchor = '(temporal || dlaa_bridge::bridge.reconstructing)'; Edit = '(temporal || (dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 96))' }
+     Anchor = '(temporal || dlaa_bridge::bridge.reconstructing)'; Edit = '(temporal || (dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 96))' },
+  @{ N = 100; Gate = 18; File = 'rt_core.hpp'; What = 'AMD''s denoiser not asked for'; Anchor = '(runtime.settings.ray_regeneration ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u)'
+     Edit = '((runtime.settings.ray_regeneration && tw_unified_mutant != 100) || tw_unified_mutant == 101 ? dlaa_bridge::RT_SCENE_RAY_REGENERATION : 0u)' },
+  # 101's edit is mutant 100's line.
+  @{ N = 101; Gate = 18; File = 'rt_core.hpp'; What = 'AMD''s denoiser asked for at NRD'; Anchor = '.lobe_guide = runtime.settings.ray_regeneration &&'
+     Edit = '.lobe_guide = runtime.settings.ray_regeneration && tw_unified_mutant != 102 &&' },
+  @{ N = 102; Gate = 18; File = 'dlaa_bridge.hpp'; What = 'the guides'' roughness not said without the reflections'; Anchor = 'if (request.lobe_guide) {'
+     Edit = 'if (request.lobe_guide) {' },
+  @{ N = 103; Gate = 18; File = 'rt_core.hpp'; What = 'the row''s frame left out of the present'; Anchor = '  ray_regeneration::Update();'
+     Edit = '  if (tw_unified_mutant != 103) ray_regeneration::Update();' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

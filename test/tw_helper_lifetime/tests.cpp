@@ -14,7 +14,9 @@
 #include <cstring>
 #include <cwchar>
 #include <deque>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -1701,6 +1703,33 @@ int main(int argc, char** argv) {
     bridge_api::Shutdown();
     CheckClosed();
   }
+
+  // A helper that ends while the game runs, inside AMD's Ray Regeneration or not (R-2413): the watcher writes the first into the
+  // marker beside the helper, and the add-on's own end after it wipes no call.
+  for (const bool inside : {false, true}) {
+    const std::filesystem::path path = bridge_api::internal::RayRegenerationMarker(bridge_api::internal::HelperPath());
+    std::filesystem::remove(path);
+    StartReady(game, "start for an end in AMD's code");
+    {
+      std::string error;
+      twattila::dlaa_helper::RrgMarker marker;
+      Check(marker.Open(path, 1, 1, 1, &error), "the marker");
+      marker.Raise(twattila::dlaa_helper::RrgStep::DISPATCH);
+    }
+    bridge.shared->rt_di_ok = (inside ? bridge_api::RT_DI_OK_RAY_REGENERATION_INSIDE : 0u);
+    const unsigned exits_before_end = exit_lines.load();
+    Check(TerminateProcess(bridge.process, 1) != FALSE, "the helper ends");
+    Check(ExitLogged(exits_before_end, "exit code 0x00000001", false), "its end is logged");
+    Check(Reached([&] { return bridge.watchdog.failed.load(); }), "the watcher takes the end over");
+    bridge_api::Shutdown();
+    CheckClosed();
+    twattila::dlaa_helper::RrgMarkerFile left = {};
+    std::ifstream(path, std::ios::binary).read(reinterpret_cast<char*>(&left), sizeof(left));
+    Check(left.faulted == (inside ? 1u : 0u) && left.running[static_cast<size_t>(twattila::dlaa_helper::RrgStep::DISPATCH)] == 1,
+          "an end inside AMD's code stands in the marker, another end does not, the call stays in both");
+    std::filesystem::remove(path);
+  }
+  std::puts("PASS: a helper that ends inside AMD's Ray Regeneration is marked by the watcher");
   std::puts("PASS: a helper that ends while Prepare transfers a set shows as the stopped helper, with one log line");
 
   // Prepare owns the set's handles and settings only. What the helper writes while Prepare makes the set stays.

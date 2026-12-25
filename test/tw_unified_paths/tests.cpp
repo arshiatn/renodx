@@ -35,6 +35,9 @@
 //    (other_games_defaults.hpp).
 // T15 The screen-space Light Bounce's noise: new each frame while Ray Reconstruction denoises it, Temporal Smoothing on or off; without
 //    it, Off stands still as the row says.
+// T16 AMD FSR Ray Regeneration (R-2413): its bit in every trace of the setting, the Light Bounce after it reading the same word, the
+//    reflections' lobe word with the trace; the rays off and on again send no trace without it; without the setting no bit of it. The
+//    present gives the page's row its key on an AMD card.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -129,6 +132,7 @@ struct Words {
   uint32_t paths = 0;
   uint32_t restir = 0;
   uint32_t scene = 0;
+  uint32_t reflections = 0;
   float sun_softness = 0.f;
 };
 static std::mutex words_mutex;
@@ -1135,12 +1139,50 @@ static bool OtherGames(Scene* /*scene*/) {
   return true;
 }
 
+static bool RayRegeneration(Scene* scene) {
+  core::internal::host.lobe_roughness_guide = true;
+  bridge_api::bridge.shared->rt_reflection_flags = 0;
+  const auto frame = [scene](bool asked) {
+    scene->settings.ray_regeneration = asked;
+    return BounceFrame(scene, {});
+  };
+  const Bounced without = frame(false);
+  EXPECT(without.trace.has_value() && (without.trace->scene & bridge_api::RT_SCENE_RAY_REGENERATION) == 0u && without.trace->reflections == 0u);
+  for (int count = 0; count < 3; ++count) {
+    const Bounced with = frame(true);
+    EXPECT(with.trace.has_value() && with.trace->scene == (without.trace->scene | bridge_api::RT_SCENE_RAY_REGENERATION));
+    EXPECT(with.trace->reflections == bridge_api::RT_REFLECTION_LOBE_GUIDE);
+    EXPECT(with.bounce.has_value() && (with.bounce->scene & bridge_api::RT_SCENE_RAY_REGENERATION) != 0u);
+  }
+  // The rays off: nothing the helper could take for the row moved away.
+  const core::Settings rays = scene->settings;
+  scene->settings = {.ray_regeneration = true};
+  for (int count = 0; count < 5; ++count) {
+    Present(scene);
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    EXPECT(!Asked(1).has_value());
+  }
+  scene->settings = rays;
+  const Bounced again = frame(true);
+  EXPECT(again.trace.has_value() && (again.trace->scene & bridge_api::RT_SCENE_RAY_REGENERATION) != 0u);
+  // The row moved away: the next trace says so.
+  const Bounced away = frame(false);
+  EXPECT(away.trace.has_value() && (away.trace->scene & bridge_api::RT_SCENE_RAY_REGENERATION) == 0u);
+  PageRows& rows = Page(true, true);
+  EXPECT(twattila::ray_regeneration::row != nullptr && twattila::ray_regeneration::row->key.empty());
+  bridge_api::gpu_vendor.store(twattila::ray_regeneration::AMD_VENDOR);
+  Present(scene);
+  bridge_api::gpu_vendor.store(0);
+  EXPECT(twattila::ray_regeneration::row->key == twattila::ray_regeneration::KEY && rows.rays.denoiser_fsr == 2.f);
+  return true;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 18> GATES = {{
+static constexpr std::array<Gate, 19> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1159,6 +1201,7 @@ static constexpr std::array<Gate, 18> GATES = {{
     {"T14 the other games' defaults", OtherGames, !ATTILA64},
     {"T11 again, for the edits of Attila 64's own lines", Sharing, ATTILA64},
     {"T15 the screen-space bounce's noise", BounceNoise},
+    {"T16 AMD FSR Ray Regeneration's words", RayRegeneration},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -1235,7 +1278,7 @@ int main(int count, char** /*arguments*/) {
       const uint32_t kind = shared->rt_request;
       {
         const std::unique_lock lock(words_mutex);
-        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags,
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)

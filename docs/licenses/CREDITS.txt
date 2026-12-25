@@ -62,7 +62,8 @@ Upscaling, frame generation and ray tracing (the full download)
   [NVIDIA_MDL_SDK_LICENSE.txt]. Changed by this mod.
 - NVIDIA Nsight Graphics SDK, Apache License 2.0. [NSIGHT_GRAPHICS_SDK_LICENSE.txt]
 - NVIDIA's RTXPT, NRD and RTX Remix projects showed how to put many of these parts together.
-- AMD FSR: Advanced Micro Devices, Inc., MIT License. [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]
+- AMD FSR (Upscaling, Frame Generation, Ray Regeneration): Advanced Micro Devices, Inc., MIT License.
+  [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]
 - Intel XeSS, XeSS Frame Generation and Xe Low Latency: Copyright (C) 2025 Intel Corporation, Intel Simplified Software
   License. [XESS_SDK_LICENSE.txt, XESS_THIRD_PARTY_PROGRAMS.txt]
 - DirectX 12 Agility SDK: Microsoft Corporation. [AGILITY_SDK_LICENSE.txt]
