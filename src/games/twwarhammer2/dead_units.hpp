@@ -33,7 +33,7 @@
 // - Warhammer (Warhammer.exe, file +0x575694): Attila's form, a function (+0x597b70) with this one call: the soldier in
 //   rsi, its flags at +0x138 (read at +0x5755ed). The stub takes the call's place: it calls the game's function, scales
 //   what it returned, then goes back behind the call.
-// The game's threads are stopped while the bytes change, and one inside them is moved out (renodx::utils::detour).
+// The game's threads run on while the bytes change (Hook).
 // Another build or another mod's bytes: nothing found, nothing written. test/tw_dead_units runs both on the shipped code.
 namespace twwarhammer2::dead_units {
 
@@ -90,8 +90,12 @@ static std::atomic<float>* scale = nullptr;  // in the stub
 static bool searched = false;
 
 // The hook as Detours takes it: the pointer it moves to the trampoline is the stub's own slot.
+// CALLER_GUARANTEES_QUIESCENCE: no soldier is updated at the first presents nor once the game let its device go (the
+// detach). Stopping the threads instead can hang the game: Detours allocates after it stopped the first one, which may
+// hold the heap's lock.
 inline std::array<renodx::utils::detour::Function, 1> Hook() {
-  return {renodx::utils::detour::Function(reinterpret_cast<void**>(stub + TRAMPOLINE_OFFSET), static_cast<void*>(stub))};
+  return {renodx::utils::detour::Function(reinterpret_cast<void**>(stub + TRAMPOLINE_OFFSET), static_cast<void*>(stub),
+                                          renodx::utils::detour::ThreadPolicy::CALLER_GUARANTEES_QUIESCENCE)};
 }
 
 inline std::string Install(const tw::engine_tweaks::Sections& sections, const Game& game) {

@@ -1719,6 +1719,13 @@ static void OnPresent(
     }
 
     const HRESULT copy_hr = native->StretchRect(src_surface, nullptr, dst_surface, nullptr, D3DTEXF_NONE);
+    // GetSurfaceLevel's references are the textures' own: kept, a Reset could never free them.
+    if (src_surface != src_res) {
+      src_surface->Release();
+    }
+    if (dst_surface != dst_res) {
+      dst_surface->Release();
+    }
     if (FAILED(copy_hr)) {
       std::stringstream s;
       s << "utils::device_proxy::OnPresent(copy handoff->host_shared StretchRect failed: hr=0x";
