@@ -1343,8 +1343,8 @@ int main(int argc, char** argv) {
          "    internal::Trace(native, depth.Get(), camera.Get());\n  }\n"},
         {"the paths ask for it, ReSTIR PT's only for the reflections", "| ((runtime.settings.sharc && (runtime.settings.reflections || !runtime.unified_runs))\n",
          "| ((runtime.settings.sharc && runtime.settings.reflections)\n"},
-        {"a new scene gives the buffers back", "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",
-         "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n"},
+        {"a new scene gives the buffers back", "set.bytes_hash = 0;\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",
+         "set.bytes_hash = 0;\n"},
     };
     const auto broken = [&](const std::string& text) {
       std::string names;
