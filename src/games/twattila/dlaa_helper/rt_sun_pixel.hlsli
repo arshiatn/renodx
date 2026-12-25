@@ -35,6 +35,10 @@
   float3 normal = depth_normal;
   const float offset = SurfaceOffset(position.w);
   const bool sun_part = (flags & SUN_SHADOWS) != 0u && (flags & PART_AMBIENT) == 0u && toward_sun.w != 0.f;
+#if !defined(LATE_SURFACE)  // geo_normals holds what lies under this surface
+  // His own card of the sun's, which stands turned away from the drawn one, shades no pixel of his: at Sun Only too, without CARDS_MET.
+  if (sun_part && geo_normals[id.xy] == TEXEL_FLAT_SOLDIER) start_card = SoldierCardAt(position, position.xyz - sun[uint2(1, 0)].xyz);
+#endif
   // By the depth's normal such a surface turned to the sun and away pixel by pixel, frame by frame: whole facets of
   // round towers flickered between lit and shadowed, near and far (ATN's debug33-34). Exact where the depth's normal is
   // noise: every frame's jitter and the depth's steps turn that by a degree or more. The sun's part only (the AO pass,
@@ -363,5 +367,6 @@
   visibility[id.xy] = float(origin_hash & 0xFFu) / 255.f;
 #endif
   sun_cards_only = false;
+  start_card = NO_CARD;
 #undef SUN_TRACED
 #undef GRASS_SEARCH_AGAIN

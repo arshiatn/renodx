@@ -10,7 +10,8 @@
 //   T1   the box's hit against the two triangles: the same yes / no 99.99 %, distance 1 mm, place in the picture 1 / 1000, the hit's place 1 mm,
 //        its normal's dot 0.999. T1b: each line there and back, the same answer.
 //   T1c  mirrored in water, the sun on his side and on the other: the picture where the mirror's ray meets him is the drawn one, never turned round.
-//   T2   one man, his own pixels' rays to the open: at least 0.999. T3 the same from a ray's hit on him, by the paths' and by the reference's rays.
+//   T2   one man, his own pixels' rays to the open: at least 0.999; his pixels' rays to the sun past his own card of the sun's, which are the
+//        boxes' at Sun Only: the same, and a man 3 m nearer to the sun blocks as with the true name. T3 the same from a ray's hit on him, by the paths' and by the reference's rays.
 //   T4   points stored on a card from random sides, asked from elsewhere through ReSTIR GI's and ReSTIR PT's own callbacks: all seen; a wall between: none.
 //   T5   a man 1 m behind another, one 0.42 m beside, the ground at his feet, at 90, 540 and 1,700 m: named right (behind, beside: 99 %; the ground:
 //        none, all); the man behind still blocks. T5b overlapping men: the rays answer as with the true name, 99 %.
@@ -176,6 +177,7 @@ constexpr uint32_t NEAREST = 0;
 constexpr uint32_t BLOCKED = 1;
 constexpr uint32_t TOWARD = 2;
 constexpr uint32_t AGAIN = 3;
+constexpr uint32_t SUN = 4;
 constexpr uint32_t NO_CARD = 0xFFFFFFFFu;
 constexpr uint32_t KNOWN = 0xFFFFFFFEu;
 constexpr uint32_t FIRST_WORD = 600;  // the soldiers' first picture word (a card's name is its first word)
@@ -215,6 +217,7 @@ class Cards {
   std::string fault_define;       // a test switch of the shipped files, for the next worlds
   std::optional<Fault> fault;     // a text of theirs changed
   bool cards_met = true;
+  bool sun_cards = false;  // the sun's own cards too (smoke_scene), and SMOKE_MET
   std::vector<std::array<uint32_t, 16>> descs;  // the last Build's
 
   // The level: the walls, then a box a man by the shipped pass.
@@ -299,6 +302,19 @@ class Cards {
     level_descs_ = gpu_->Upload(written.data(), written.size());
     level_ = Structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
                         .NumDescs = first + count, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = level_descs_->GetGPUVirtualAddress()});
+    if (sun_cards) {
+      sun_cards_ = Bottom({.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                           .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT, .VertexCount = count * 6,
+                                         .VertexBuffer = {.StartAddress = corners_->GetGPUVirtualAddress() + (uint64_t{FIRST_WORD} * sizeof(Row4)), .StrideInBytes = sizeof(Row4)}}});
+      D3D12_RAYTRACING_INSTANCE_DESC all = {.InstanceID = 1, .InstanceMask = 0x01, .Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE, .AccelerationStructure = sun_cards_->GetGPUVirtualAddress()};
+      for (size_t axis = 0; axis < 3; ++axis) {
+        all.Transform[axis][axis] = 1.f;
+        all.Transform[axis][3] = static_cast<float>(-eye_[axis]);
+      }
+      sun_descs_ = gpu_->Upload(&all, sizeof(all));
+      sun_level_ = Structure({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+                              .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = sun_descs_->GetGPUVirtualAddress()});
+    }
     FillPixels(world);
   }
 
@@ -311,7 +327,7 @@ class Cards {
     std::vector<std::string> defines;
     if (!caller.empty()) defines.push_back(caller);
     if (caller == "ASK_PT") defines.insert(defines.end(), {"UNIFIED_PT", "PATH_REGIR"});
-    std::array<uint32_t, 12> settings = {0, cards_met ? 2048u : 0u};
+    std::array<uint32_t, 12> settings = {0, (cards_met ? 2048u : 0u) | (sun_cards ? 262144u : 0u)};
     settings[4] = PIXELS_ACROSS;
     settings[5] = rows_;
     // The camera's rows: any with this near plane; the places' w is their distance.
@@ -333,6 +349,7 @@ class Cards {
     const uint32_t groups = (count + 63) / 64;
     const std::map<std::string, Bound> bound = {
         {"scene", {level_.Get()}},
+        {"smoke_scene", {sun_cards ? sun_level_.Get() : nullptr}},
         {"records", {records_.Get(), DXGI_FORMAT_R32G32B32A32_UINT, 2}},
         {"uv_pool", {words_.Get(), DXGI_FORMAT_R32_UINT, static_cast<UINT>(words_->GetDesc().Width / 4)}},
         {"scene_vertices", {corners_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, static_cast<UINT>(corners_->GetDesc().Width / 16)}},
@@ -418,7 +435,7 @@ class Cards {
   Vector eye_ = {};
   uint32_t rows_ = 1;
   ComPtr<ID3D12Resource> corners_, words_, records_, picture_, table_, box_, box_corners_, wall_vertices_, walls_, instances_, level_descs_, level_;
-  ComPtr<ID3D12Resource> positions_, marks_, sun_;
+  ComPtr<ID3D12Resource> positions_, marks_, sun_, sun_cards_, sun_descs_, sun_level_;
 };
 
 double Percent(size_t part, size_t whole) { return 100.0 * static_cast<double>(part) / static_cast<double>(std::max<size_t>(whole, 1)); }
@@ -739,6 +756,50 @@ void TestOwn(Cards* cards) {
   Bar(lost < 99.0, std::format("T3  PLANTED the hit's card not kept is found: {:.1f} %", lost));
 }
 
+// At Sun Only and at Every Ray: his pixels' rays to the sun past his own card of the sun's.
+void TestSunOwn(Cards* cards) {
+  cards->sun_cards = true;
+  for (const bool every_ray : {false, true}) {
+    cards->cards_met = every_ray;
+    for (const bool against : {false, true}) {
+      World world = OneMan();
+      const Vector way = Along(world.men[0].middle, -1.0, world.camera);
+      world.toward_sun = Unit(against ? Vector{way[0] + 200.0, 250.0, way[2]} : Vector{-way[0] + 200.0, 250.0, -way[2]});
+      const Vector sun = Unit(world.toward_sun);
+      AddPixels(&world, RAYS, 1);
+      const auto shaded = [&](uint32_t card) {
+        std::vector<Ask> asks(world.pixels.size());
+        std::vector<Vector> origins(asks.size());
+        for (size_t index = 0; index < asks.size(); ++index) {
+          asks[index] = OfPixel(index);
+          asks[index].kind = SUN;
+          asks[index].reach = 1e4f;
+          asks[index].direction = Single(sun);
+          asks[index].card = card;
+          origins[index] = world.pixels[index].place;
+        }
+        const std::vector<Answer> answers = cards->Send(asks, origins);
+        return Percent(std::ranges::count(answers, 1u, &Answer::status), answers.size()) + (std::ranges::count(answers, 3u, &Answer::status) * 1000.0);
+      };
+      const std::string where = std::format("{}, {}, the sun {}", cards->Form(), every_ray ? "Every Ray" : "Sun Only", against ? "against the camera" : "behind it");
+      cards->Build(world);
+      const double own = shaded(KNOWN);
+      Bar(own <= 0.1, std::format("T2s {}: {:.3f} % of his own pixels in the shade of his own card", where, own));
+      cards->fault_define = "MUTANT_SUN_CARD_OWN";
+      const double planted = shaded(KNOWN);
+      cards->fault_define.clear();
+      Bar(planted > 1.0, std::format("T2s PLANTED his own card asked is found: {:.1f} %", planted));
+      world.men.push_back({.middle = Along(world.men[0].middle, 3.0, sun)});
+      cards->Build(world);
+      const double other = shaded(KNOWN);
+      const double told = shaded(NameOf(0));
+      Bar(other > 1.0 && std::abs(other - told) <= 0.1, std::format("T2s {}: a man 3 m nearer to the sun shades {:.2f} % of him, with the true name {:.2f} %", where, other, told));
+    }
+  }
+  cards->cards_met = true;
+  cards->sun_cards = false;
+}
+
 void TestKept(Cards* cards) {
   World world = Troop(64, 20.0, 200.0);
   world.picture = false;
@@ -1045,6 +1106,7 @@ int main(int argc, char** argv) {
     TestSides(&cards, Troop(100, 20.0, 300.0), "made men");
     TestPlantedShape(&cards);
     TestOwn(&cards);
+    TestSunOwn(&cards);
     TestKept(&cards);
     TestNames(&cards);
     TestLines(&cards);

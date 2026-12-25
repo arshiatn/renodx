@@ -453,7 +453,8 @@ constexpr uint32_t RT_OWN_CUTOFF = 1024;
 constexpr uint32_t RT_UNIT = 2048;
 // With RT_SUN_ONLY: soldiers as cards that stand upright, six corners a card: A (-, -), B (-, +), C (+, +), A, C, D (+, -) along the
 // card's side and up. Bit 0 of A's x as a float's bits: the man lies on the ground (his card stands beside his place; that bit alone,
-// at most 0.03 mm). Under RT_SCENE_SPRITES_EVERY_RAY every ray meets them, turned to it (older helpers ignore it).
+// at most 0.03 mm). Under RT_SCENE_SPRITES_EVERY_RAY every ray meets them, turned to it; without it they only tell a pixel's sun rays
+// whose card is its own (older helpers ignore it).
 constexpr uint32_t RT_STANDING_CARDS = 65536;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;

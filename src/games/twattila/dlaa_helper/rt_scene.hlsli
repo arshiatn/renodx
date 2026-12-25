@@ -528,6 +528,14 @@ bool CardMet(float3x4 object_to_world, float3 direction, float3 origin, float3 w
 }
 
 uint CardName(uint record_index, uint number) { return records[record_index].x + 6u * number; }
+// Whether a triangle of the sun's own cards (smoke_scene) is of the card the ray starts on: the two of a card share its six words.
+bool OfStartCard(uint record_index, uint primitive) {
+#if defined(MUTANT_SUN_CARD_OWN)
+  return false;  // tests only
+#else
+  return start_card != NO_CARD && records[record_index].x + 3u * primitive - start_card < 6u;
+#endif
+}
 
 // Whether the picture is solid at the card's `at`. The six words of a card: corners A (-, -), B (-, +), C (+, +), then A C D.
 bool CardPasses(uint record_index, uint card, float2 at) {
@@ -716,7 +724,8 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
           if (transmittance <= dark) query.Abort();
         }
       }
-    } else if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
+    } else if (!OfStartCard(query.CandidateInstanceID() + query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex())
+               && (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query))) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
       query.CommitNonOpaqueTriangleHit();
       if (!nearest || cards > MAX_CANDIDATES) query.Abort();
@@ -751,6 +760,7 @@ bool SunCardsBlock(float3 origin, float3 direction, float range) {
   query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   uint cards = 0u;
   while (query.Proceed()) {
+    if (OfStartCard(query.CandidateInstanceID() + query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex())) continue;
     if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) query.CommitNonOpaqueTriangleHit();
   }
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;

@@ -4401,7 +4401,7 @@ void Capture(Context& command, const SceneShader& shader) {
                          // Sprite soldiers and far trees let no light through where a path meets them, as grass.
                          | ((shader.grass || shader.sun_facing) ? dlaa_bridge::RT_GRASS : 0u)
                          | (shader.sun_facing ? dlaa_bridge::RT_SUN_ONLY : 0u) | (shader.far_tree ? dlaa_bridge::RT_SCATTERED : 0u)
-                         | ((shader.standing_cards && runtime.settings.sprite_every_ray) ? dlaa_bridge::RT_STANDING_CARDS : 0u)
+                         | (shader.standing_cards ? dlaa_bridge::RT_STANDING_CARDS : 0u)
                          // A rigid mesh the game's shadow pass alpha-tests too (a fence, a thatched house): as leaves a house let a
                          // quarter of the sun through.
                          | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u);

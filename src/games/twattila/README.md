@@ -18,6 +18,8 @@
   mirror behind him shows his front picture turned round; soldiers the game does not draw are not in the rays; far soldiers who lie on
   the ground only throw sun shadows; one whose picture is not loaded yet may be missing for some frames; a man who walks can shade his
   own stored light for a few frames. (Not run in game.)
+- Fixed (64-bit): a flat far soldier no longer lies in his own ray-traced sun shadow: far armies are brighter. Those who lie on the ground
+  still do. It needs Object Motion. (Not run in game.)
 - Fixed: bare skin: the soft edge of a ray-traced or screen-space shadow is no longer too dark where light shines through. (Not run in game.)
 - Fixed: with soft ray-traced sun shadows under NRD or AMD Ray Regeneration, the light on faces and arms was cut off just where they
   turn away from the sun. It goes on there now, except where the body itself is in the way. (Not run in game.)

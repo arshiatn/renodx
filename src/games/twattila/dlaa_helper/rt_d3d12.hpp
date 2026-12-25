@@ -17211,11 +17211,12 @@ class RtScene12 {
     uint32_t dynamic_uvs_used = 0;
     uint64_t cluster_vertices = 0;  // the units' CLASes' (at most TRANSFER_VERTICES: clas_inputs_)
     // The sprite soldiers' captures whose cards get a box each behind the scene's instances (rt_cards.hlsl): their corners' first, their
-    // cards, their record. Room for them is kept before the placed ones' end is worked out [NV: dxvk-remix rtx_accel_manager.cpp
+    // cards, their record. Without RT_SCENE_SPRITES_EVERY_RAY only the short ray that names a pixel's man meets them (rt_start_place.hlsli
+    // SoldierCardAt), for his sun. Room for them is kept before the placed ones' end is worked out [NV: dxvk-remix rtx_accel_manager.cpp
     // 1932-1957, as large as the frame's billboards]; at most an eighth of it.
     std::vector<std::array<uint32_t, 3>> card_runs;
     uint32_t card_descs = 0;
-    const bool cards_asked = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SPRITES_EVERY_RAY) != 0 && geo_normals_ != nullptr;
+    const bool cards_in_rays = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SPRITES_EVERY_RAY) != 0 && geo_normals_ != nullptr;
     uint32_t compact_drawn = 0;
     uint32_t compact_clusters = 0;
     bool compact_masked = false;
@@ -17838,7 +17839,7 @@ class RtScene12 {
           placement.record = unit_record++;
         }
       }
-      if (cards_asked && ptlas_ == nullptr) {
+      if (geo_normals_ != nullptr && ptlas_ == nullptr) {
         for (uint32_t index = 0; index < capture_count; ++index) {
           const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
           const Placement& placement = placements[index];
@@ -17852,13 +17853,13 @@ class RtScene12 {
           card_descs += taken;
           if (taken != cards) {
             need_missing(capture.flags, NEED_CARD_ROOM, {.draws = 1, .triangles = (cards - taken) * 2, .corners = uint64_t{cards - taken} * 6});
-            if (!std::exchange(cards_room_said_, true)) {
+            if (cards_in_rays && !std::exchange(cards_room_said_, true)) {
               slow_report_ += std::format("{}[TW ray tracing] Room for {} sprite soldiers in every ray: the others are in the sun's shadow alone.",
                                           (slow_report_.empty() ? "" : "\n"), placed_capacity_ / 8);
             }
           }
         }
-      } else if (cards_asked && !std::exchange(cards_room_said_, true)) {
+      } else if (cards_in_rays && !std::exchange(cards_room_said_, true)) {
         slow_report_ += std::format("{}[TW ray tracing] The partitioned TLAS takes no sprite soldiers' boxes.", (slow_report_.empty() ? "" : "\n"));
       }
       // Each capture's first triangle in the scene data's count (captures start anywhere: placed draws' rows are four
@@ -19691,7 +19692,7 @@ class RtScene12 {
 #endif
     }
     card_descs_ = card_descs;
-    cards_met_ = cards_placed != 0;
+    cards_met_ = cards_in_rays && cards_placed != 0;
     if (smoke_scene) {
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC smoke_build = {
           .DestAccelerationStructureData = smoke_tlas_->GetGPUVirtualAddress(),

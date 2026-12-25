@@ -51,6 +51,7 @@ struct Answer {
 static const uint KIND_NEAREST = 0u;
 static const uint KIND_BLOCKED = 1u;
 static const uint KIND_TOWARD = 2u;
+static const uint KIND_SUN = 4u;    // the sun's own cards alone (smoke_scene)
 static const uint KIND_AGAIN = 3u;  // the nearest hit, then from it toward `stored_normal` (a direction here) to the open
 static const uint KNOWN = 0xFFFFFFFEu;
 
@@ -104,6 +105,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread 
     DrawnFace known = face;
     KnowSoldier(known);
     answer.name = known.soldier - 1u;
+    if (ask.kind == KIND_SUN && face.soldier != 0u) {
+      const float4 position = positions[ask.pixel];
+      answer.name = SoldierCardAt(position, position.xyz - sun[uint2(1, 0)].xyz);
+    }
   }
 #endif
   start_card = (ask.card == KNOWN) ? answer.name : ask.card;
@@ -157,6 +162,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint thread 
     answer.status = Occluded(ask.origin, ask.direction, ask.reach, NO_GRASS_SMOKE) ? 1u : 0u;
     // The trace pass's form with the far cap says the same.
     if ((OCCLUDED_KIND_A(ask.origin, ask.direction, ask.reach, NO_GRASS_SMOKE) ? 1u : 0u) != answer.status) answer.status = 3u;
+#endif
+#if !defined(ASK_REFERENCE)
+  } else if (ask.kind == KIND_SUN) {
+    answer.status = SunCardsBlock(ask.origin, ask.direction, ask.reach) ? 1u : 0u;
+    if ((SmokeTransmittance(ask.origin, ask.direction, ask.reach) == 0.f ? 1u : 0u) != answer.status) answer.status = 3u;
 #endif
   } else {
     answer.status = KeptPointSeen(ask.origin, face, ask.origin + ask.direction * ask.reach, ask.stored_normal) ? 0u : 1u;
