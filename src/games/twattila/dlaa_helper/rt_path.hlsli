@@ -3561,10 +3561,10 @@ void ProbeTexel(uint2 id) {
 // helper's notices, credits.hpp, carry NVIDIA's sentence) on this frame's reservoirs between the paths and ReuseTexel, in
 // place: a texel whose light x W stands far above its 8 x 8 group's mean (RTXDI's GI weight) is emptied, so neither its
 // neighbours, its own bounce, next frame's history nor Reflection Reuse see it. Every wave size (rt_pt_boiling.hlsli).
-// REUSE_TEST_BOIL_PLANT (tests): the middle texel's W x 100 first. BOIL_PLANT_WHOLE (the reference build's rt_reuse_boil_plant and, for the
-// unified mode's twin, rt_reuse_boil_unified_plant; the host takes it for REUSE_TEST_BOIL_PLANT): x 100 left an empty
-// reservoir empty (the T39 scenes' bounce is
-// mostly the sky's, their reservoirs W 0 / M 0: R-1819), so it plants a whole one instead: the middle texel's surface
+// REUSE_TEST_BOIL_PLANT (tests): the middle texel's W x 100 first. BOIL_PLANT_WHOLE (the reference build's
+// rt_reuse_boil_plant and, for the unified mode's twin, rt_reuse_boil_unified_plant; the host takes it for
+// REUSE_TEST_BOIL_PLANT): x 100 left an empty reservoir empty (the T39 scenes' bounce is mostly the sky's, their
+// reservoirs W 0 / M 0: R-1819), so it plants a whole one instead: the middle texel's surface
 // gets a sample straight off it (light 1, M 1) at 10000 x its group's mean weight, and every other empty surface texel of
 // its 8 x 8 group enters the filter's mean at weight 1 (its input only, never stored), so the filter must drop the plant
 // when at least 42 of the group's 64 texels are surfaces or hold a non-zero weight (k >= 41 others: P (k - 40) > 41 S).

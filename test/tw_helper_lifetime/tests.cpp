@@ -1466,6 +1466,16 @@ int main(int argc, char** argv) {
           && share_calls == 1, "CreateSharedHandle reaches slot 7 and still shares");
     CloseHandle(probe_handle);
   }
+  // The Agility SDK's folder in the PC's code page: one it can not spell gives none, no exception (main's handler would end the helper).
+  const auto agility = [](const wchar_t* folder) -> std::string {
+    try {
+      return twattila::dlaa_helper::AgilitySdkPath(folder);
+    } catch (const std::exception&) {
+      return "threw";
+    }
+  };
+  Check(agility(L"D:\\Games") == "D:\\Games\\D3D12\\", "the Agility SDK's folder");
+  Check(agility(L"D:\\\u6E38").empty() || GetACP() == CP_UTF8, "a folder the code page can not spell: no Agility SDK");
   std::atomic<bool> stop_held = false;
   std::thread held_thread(RunHeldCalls, &stop_held);
 
