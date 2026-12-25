@@ -73,7 +73,9 @@ $mutants = @(
      Anchor = 'values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));'
      Edit = 'if (tw_level_mutant != 23) values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));' },
   @{ N = 24; Gate = 1; File = 'graphics_page.hpp'; What = 'the row live with nothing ray-traced'; Anchor = 'return ray_traced() || level_state.Chosen() == LEVEL_LOW; };'
-     Edit = 'return ray_traced() || level_state.Chosen() == LEVEL_LOW || tw_level_mutant == 24; };' }
+     Edit = 'return ray_traced() || level_state.Chosen() == LEVEL_LOW || tw_level_mutant == 24; };' },
+  @{ N = 25; Gate = 0; File = 'rt_scene.hpp'; What = 'a saved 0 read as 1 bounce'; Anchor = "at the first surface, fastest.`",`n          .min = 0.f,"
+     Edit = "at the first surface, fastest.`",`n          .min = (tw_level_mutant == 25 ? 1.f : 0.f)," }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

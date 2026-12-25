@@ -1153,6 +1153,11 @@ int main(int argc, char** argv) {
       }
     }
     judge(&open_cache, &coin_reader, {.ambient = false}, known_light(0, false), 0.005, "", "the first ray's sky the game's");
+    {
+      // Bounces 0 (R-3238) is a number, not "not asked": no light made fresh at the second surface, the voxel's still counts there.
+      gpu::Pass raised = reader_of(coin, false, false, {{"#define PATH_BOUNCES path_bounces", "#define PATH_BOUNCES max(path_bounces, 1u)"}});
+      judge(&open_cache, &raised, {}, known_light(0, true), 0.005, "0 bounces taken as 1", "0 bounces, first colour 1");
+    }
     const auto coin_fault = [&](const std::string& name, const Changes& changes, const Read& read) {
       gpu::Pass reader = reader_of(also(coin, changes), false);
       judge(&open_cache, &reader, read, known_light(read.bounces, read.ambient), 0.005, name, std::format("{} bounces, first colour {}", read.bounces, read.first_colour));

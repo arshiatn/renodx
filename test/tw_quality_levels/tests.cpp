@@ -203,7 +203,7 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {EFFECTS, {1.f, 1.f, 1.f, 1.f}},
     {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}},
     {BALANCED, {2.f, 1.f, 2.f, 2.f}},
-    {BOUNCES, {1.f, 1.f, 1.f, 2.f}},
+    {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
 });
 #else
@@ -213,28 +213,28 @@ constexpr std::array WANTED = std::to_array<Wanted>({
     {EFFECTS, {0.f, 1.f, 1.f, 1.f}},
     {REFLECTIONS, {0.f, 1.f, 1.f, 1.f}},
     {BALANCED, {1.f, 1.f, 2.f, 2.f}},
-    {BOUNCES, {1.f, 1.f, 1.f, 2.f}},
+    {BOUNCES, {0.f, 1.f, 1.f, 2.f}},
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},
 });
 #endif
 
 static bool WhatIsWritten() {
   NewFile(NVIDIA);
-  const Game game(NVIDIA);
+  auto game = std::make_unique<Game>(NVIDIA);
   const auto& newest = page::LEVEL_TABLES.front();
   EXPECT(newest.rows.size() == WANTED.size());
   for (const Wanted& wanted : WANTED) {
     EXPECT(std::ranges::any_of(newest.rows, [&](const page::LevelRow& row) { return row.key == wanted.key && row.values == wanted.values; }));
-    EXPECT(std::ranges::any_of(game.settings, [&](const Setting* setting) { return setting->key == wanted.key; }));
+    EXPECT(std::ranges::any_of(game->settings, [&](const Setting* setting) { return setting->key == wanted.key; }));
     for (const auto& [key, value] : page::RAYS_PRESET) {
       EXPECT(key != wanted.key || value == wanted.values[LEVEL_HIGH - 1]);
     }
   }
   for (const int level : {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}) {
-    game.Press("RT/PT");
-    const auto before = game.Values();
+    game->Press("RT/PT");
+    const auto before = game->Values();
     page::WriteLevel(*page::level_state.page, level);
-    const auto after = game.Values();
+    const auto after = game->Values();
     std::set<std::string> rows = {page::LEVEL_KEY, page::LEVEL_TABLE_KEY, "ssr_hierarchical"};
     for (const Wanted& wanted : WANTED) {
       EXPECT(after.at(wanted.key) == wanted.values[level - 1]);
@@ -243,6 +243,13 @@ static bool WhatIsWritten() {
     EXPECT(after.at(page::LEVEL_KEY) == static_cast<float>(level) && after.at(page::LEVEL_TABLE_KEY) == static_cast<float>(newest.number));
     // Nothing else moves: not the upscaler, its mode, DLSS Preset or a method.
     for (const auto& [key, value] : before) EXPECT(rows.contains(key) || after.at(key) == value);
+    // The next start reads the same rows, and the helper is asked for the same bounces: 0 is a number like the others.
+    const std::string shown = game->Shown();
+    Save();
+    game.reset();
+    game = std::make_unique<Game>(NVIDIA);
+    EXPECT(game->Values() == after && game->Shown() == shown);
+    EXPECT(core::SettingsOf(game->rays, game->aa, 1.f).path_bounces == static_cast<uint32_t>(after.at(BOUNCES)));
   }
   return true;
 }
@@ -394,6 +401,7 @@ static bool WhatIsShown() {
     EXPECT(first->Shown() == "Custom");
     Save();
     if (restart) {
+      first.reset();
       first = std::make_unique<Game>(NVIDIA);
       page::RunLevelRule();
       EXPECT(first->Shown() == "Custom");

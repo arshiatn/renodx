@@ -7,6 +7,7 @@
   (ReSTIR PT)). Ultra adds a light bounce. A level shows only where it changes something on your card, "Custom" when you changed one of its
   rows. Your upscaler and DLSS Preset stay as they are. A saved level follows this mod's later versions; rows you changed yourself stay.
   (Not run in game.)
+- New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines

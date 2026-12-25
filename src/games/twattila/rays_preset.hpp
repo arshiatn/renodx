@@ -131,7 +131,7 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
     {"AntiAliasingEffectsAtOutput", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 1.f, 1.f, 1.f, 1.f}},  // on, it takes the half size back
     {REFLECTIONS_ROW, {0.f, 1.f, 1.f, 1.f}},  // graphics_page.hpp WriteLevel: only where they are rays, back only from Low
     {"RayTracedReuseBalanced", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 1.f : 2.f, 1.f, 2.f, 2.f}},  // [NV: dxvk-remix rtx_options.cpp:440, :502, :521]
-    {"PathTracingBounces", {1.f, 1.f, 1.f, 2.f}},  // [NV: RTXPT SampleUI.cpp:54-81], one less than hers: the surfaces past the first
+    {"PathTracingBounces", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXPT SampleUI.cpp:54-81], one less than hers: the surfaces past the first
     {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXDI FullSample UserInterface.cpp:366-426]
 });
 
