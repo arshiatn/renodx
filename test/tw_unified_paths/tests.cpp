@@ -44,6 +44,8 @@
 //    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words.
 // T20 (Attila 64) It is refused (no room, by time, after a GPU reset): the player's rows and resolution are back, stay, and it is asked again
 //    where it may run now: a new scene, another quality, room again, running after all.
+// T21 (Attila 64) The denoiser and the row changed in a running battle: 12 frames later each state's words are those of a battle that began
+//    in it, and no frame asks the helper for ReSTIR PT where the settings do not.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -1603,12 +1605,62 @@ static bool BouncePtRefused(Scene* scene) {
   return true;
 }
 
+// NRD, Ray Reconstruction, NRD, Built-in, NRD, the row off, NRD, one after the other without a restart, for both values of a saved ReSTIR PT.
+static bool BouncePtSwitched(Scene* scene) {
+  struct State {
+    const char* name;
+    float reconstruction;
+    float denoiser;
+    float bounce_pt;
+  };
+  constexpr std::array<State, 4> STATES = {{
+      {.name = "NRD", .reconstruction = 0.f, .denoiser = 1.f, .bounce_pt = 1.f},
+      {.name = "Ray Reconstruction", .reconstruction = 1.f, .denoiser = 1.f, .bounce_pt = 1.f},
+      {.name = "Built-in", .reconstruction = 0.f, .denoiser = 0.f, .bounce_pt = 1.f},
+      {.name = "NRD, the row off", .reconstruction = 0.f, .denoiser = 1.f, .bounce_pt = 0.f},
+  }};
+  bool right = true;
+  for (const float unified : {0.f, 1.f}) {
+    BouncePlayer player;
+    player.sliders.unified = unified;
+    const auto choose = [&](const State& state) {
+      player.aa_sliders.ray_reconstruction = state.reconstruction;
+      player.sliders.denoiser = state.denoiser;
+      player.sliders.bounce_pt = state.bounce_pt;
+    };
+    std::array<Bounced, STATES.size()> steady;
+    for (size_t index = 0; index < STATES.size(); ++index) {
+      choose(STATES[index]);
+      steady[index] = player.Steady(scene, STATES[index].bounce_pt);
+      EXPECT(steady[index].trace.has_value() && steady[index].bounce.has_value() && (index == 0 || steady[index].bounce != steady[0].bounce));
+    }
+    EXPECT((steady[0].bounce->restir & bridge_api::RT_RESTIR_PT_BOUNCE) != 0u);
+    Restart(scene);
+    for (const size_t index : {0, 1, 0, 2, 0, 3, 0}) {
+      choose(STATES[index]);
+      Bounced shown;
+      bool stray = false;
+      for (int frame = 0; frame < 12; ++frame) {
+        shown = player.Frame(scene);
+        stray |= shown.bounce.has_value() && (shown.bounce->restir & bridge_api::RT_RESTIR_PT_BOUNCE) != 0u && !scene->settings.bounce_pt;
+      }
+      if (!stray && shown.trace == steady[index].trace && shown.bounce == steady[index].bounce) continue;
+      right = false;
+      if (tw_unified_mutant != 0) return false;
+      std::printf("  a saved ReSTIR PT %g, to %s: %s\n", unified, STATES[index].name, stray ? "ReSTIR PT asked where the settings do not" : "other words than a battle's that began so");
+      PrintWords("trace", shown.trace, steady[index].trace);
+      PrintWords("bounce", shown.bounce, steady[index].bounce);
+    }
+  }
+  return right;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 26> GATES = {{
+static constexpr std::array<Gate, 27> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1635,6 +1687,7 @@ static constexpr std::array<Gate, 26> GATES = {{
     {"T6 again, for the edits of the other games' own lines", Slider, !ATTILA64},
     {"T19 the Light Bounce alone by ReSTIR PT: its words", WithTorches<BouncePtWords>, ATTILA64},
     {"T20 refused: the player's rows come back", WithTorches<BouncePtRefused>, ATTILA64},
+    {"T21 the denoiser changed in a running battle", WithTorches<BouncePtSwitched>, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {

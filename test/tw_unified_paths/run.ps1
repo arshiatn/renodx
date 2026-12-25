@@ -224,6 +224,9 @@ $mutants = @(
      Edit = '} else if (runtime.bounce_pt_short && !runtime.unified_no_room && tw_unified_mutant != 102) {' },
   @{ N = 103; Gate = 25; File = 'rt_core.hpp'; What = 'refused by time taken for want of room'; Anchor = 'runtime.bounce_pt_short = runtime.unified_no_room;'
      Edit = 'runtime.bounce_pt_short = runtime.unified_no_room || tw_unified_mutant == 103;' },
+  # Gate 26: Attila 64's program alone.
+  @{ N = 104; Gate = 26; File = 'rt_core.hpp'; What = 'once asked, asked under every denoiser'; Anchor = '((counts && runtime.settings.bounce_pt) ? runtime.frame : UINT64_MAX);'
+     Edit = '((counts && (runtime.settings.bounce_pt || (tw_unified_mutant == 104 && runtime.bounce_pt_ask_frame != UINT64_MAX))) ? runtime.frame : UINT64_MAX);' },
   # 110 to 112: the row ReSTIR PT with NRD (113 to 115: kept for its default).
   @{ N = 110; Gate = 5; File = 'rt_core.hpp'; What = 'the page silent about the Light Bounce alone'; Anchor = '&& !asked(runtime.bounce_pt_ask_frame)) return'
      Edit = '&& (!asked(runtime.bounce_pt_ask_frame) || tw_unified_mutant == 110)) return' },
