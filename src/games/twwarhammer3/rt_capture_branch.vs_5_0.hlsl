@@ -191,7 +191,7 @@ void main(
   r2.z = 0;
   r2.w = r3.x;
   r1.xyzw = r2.yzyz + -r2.zxzx;
-  r5.xyzw = time_in_sec + r0.zzzz;
+  r5.xyzw = float4(time_in_sec, prev_time_in_sec, prev_time_in_sec, prev_time_in_sec) + r0.zzzz;
   r6.xyzw = float4(0.314159274,0.942477822,1.57079637,2.1991148) * r5.xxxx;
   r6.xyzw = cos(r6.xyzw);
   r0.zw = r6.xx * r6.yx;
