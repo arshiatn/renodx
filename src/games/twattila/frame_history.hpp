@@ -84,13 +84,15 @@ inline std::atomic<uint32_t> render_height = 0;
 inline std::atomic<float> effect_share = 1.f;
 // Frames left of the campaign map: its border, shroud and sea draws set it (Attila's addon), each present takes one.
 inline std::atomic<uint32_t> campaign_frames = 0;
-// The game's rt_scene::Host::campaign_metre (its installs set it): a metre in the campaign map's world units.
+// The game's rt_scene::Host::campaign_metre and campaign_figure_metre (its installs set them): a metre in the campaign
+// map's world units, for the map's things and for the people and animals on it.
 inline std::atomic<float> campaign_metre = 1.f;
+inline std::atomic<float> campaign_figure_metre = 1.f;
 
-// The motion shaders' word for the frame's world (motion.hlsli PlacementScale): the campaign map's units in a metre, a float's
-// bits; 0: a battle.
-inline uint32_t PlacementWord() {
-  return (campaign_frames.load(std::memory_order_relaxed) != 0 ? std::bit_cast<uint32_t>(campaign_metre.load(std::memory_order_relaxed)) : 0u);
+// The motion shaders' word for the frame's world (motion.hlsli PlacementScale): the campaign map's units in a metre (`metre`: one
+// of the two above), a float's bits; 0: a battle.
+inline uint32_t PlacementWord(const std::atomic<float>& metre) {
+  return (campaign_frames.load(std::memory_order_relaxed) != 0 ? std::bit_cast<uint32_t>(metre.load(std::memory_order_relaxed)) : 0u);
 }
 
 // The steps of 2 between full and `effect_share` (nearest; 0 at 1): what a divisor of 2^n drops by; `dimensions` 2 for

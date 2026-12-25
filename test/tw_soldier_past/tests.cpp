@@ -1330,6 +1330,7 @@ int PlayBars(const Battle& scene, const std::vector<Battle>& recorded) {
   bars.Row("rows", tight, small_world, Within(99., 0.5));
   bars.Row("rows", tight, small_world, Within(99., 0.5), YES_OR_NO);
   bars.Row("rows", tight, With(charge, ", campaign, 0.04 units a metre", [](Case* to) { to->campaign = 0.04f; }), Within(99., 0.5));
+  bars.Row("rows", tight, With(charge, ", campaign, figures at life size", [](Case* to) { to->campaign = 1.f; }), Within(99., 0.5));
   bars.Row("rows", tight, With(charge, ", a camera cut", [](Case* to) { to->cut = true; }), [](const Score& score) { return score.known[0] == 0; });
   bars.Row("rows", tight, With(charge, ", the first frame", [](Case* to) { to->first = true; }), [](const Score& score) { return score.known[0] == 0; });
   bars.Row("rows", tight, With(numbered(charge), ", no table the frame before", [](Case* to) { to->gap = true; }),

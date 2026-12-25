@@ -3461,6 +3461,8 @@ bool AttachAddon() {
   // battle model of one shape agree (median 0.096 units a metre as placed; pyramids and walls 0.013 to 0.022, rocks and
   // cliffs 0.06 to 0.19: the map has no one scale).
   rt_host.campaign_metre = 0.1f;
+  // Its people and animals are drawn far larger than its houses: the program's own scale for them is 0.66 of life size.
+  rt_host.campaign_figure_metre = 0.66f;
   rt_host.campaign_sea_level = false;
   // No ambient occlusion pass: ssao01 D42C3523 binds only its own constants (ssao2_PS at b0, the linear depth at t0), no
   // camera, so the trace and the rays' AO stay at the sun draws (their t_ssao at ao_slot).

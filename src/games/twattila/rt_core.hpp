@@ -673,6 +673,9 @@ struct Host {
   // A metre in the campaign map's world units, for the rays' ranges, the camera-distance cut-offs and the lights' radius
   // (frame_history::campaign_frames; 1: as in a battle).
   float campaign_metre = 1.f;
+  // The same for the people and animals the campaign map draws, for the search of their last places alone (object_motion.hpp): they
+  // stand far larger there than its houses and trees, at life size where nothing else is said.
+  float campaign_figure_metre = 1.f;
   // The game's input layout back where a feature's draw left its own bound (object_motion.hpp RestoreInputLayout): before a capture,
   // whose vertex shaders read the game's. Null: none does.
   void (*game_input_layout)(ID3D11DeviceContext* native) = nullptr;
@@ -8064,6 +8067,7 @@ inline void InstallReplayedScene(const Host& host) {
   internal::scene_shaders = {};
   internal::host = host;
   frame_history::campaign_metre.store(host.campaign_metre, std::memory_order_relaxed);
+  frame_history::campaign_figure_metre.store(host.campaign_figure_metre, std::memory_order_relaxed);
   internal::clip_captures = true;
   internal::world_captures = false;
 }
@@ -8108,6 +8112,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
   internal::scene_shaders = shaders;
   internal::host = host;
   frame_history::campaign_metre.store(host.campaign_metre, std::memory_order_relaxed);
+  frame_history::campaign_figure_metre.store(host.campaign_figure_metre, std::memory_order_relaxed);
   // A bench's A/B arm (read once here).
   if (std::array<char, 2> value = {}; host.scene_release
       && GetEnvironmentVariableA("RENODX_TW_SCENE_RELEASE", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0') {

@@ -53,6 +53,9 @@
 //           view not read again after note_camera; may_know always true (each kind); the ocean without a past with the textures mixed;
 //           the cloth's anchors read while its capture's writes are bound, or their view not set again for a second draw
 //           (both ways no cloth had a past before 12-20).
+//   T-FIGURE a man on a campaign map of 0.04 units a metre, himself at life size (Rome II, Thrones), who walks 0.0233 units a
+//           frame (1.4 m/s at 60 fps), through the other games' look-up: his own motion within 1e-2 px from the second frame.
+//           CONTROLS: his search at the map's metre too (0.02 units); that in the draw alone, in the records alone (run.ps1).
 //   T-WORD32 (ruling V27) the motion in 32 bits: a flat face at ~500 px a frame within 1e-3 px, in the draw.
 //           CONTROL: the in-draw motion target in 16 bits (object_motion.hpp, run.ps1 half_motion).
 //   T-SLOW (ruling V17) a hull turning 0.3 degrees a second, a moored hull swinging through its turning points, a thing sliding
@@ -1804,16 +1807,18 @@ static void TestKinds() {
     bool other_texture = false;  // the ocean's second texture is another one from here on
   };
   constexpr UINT PAGE = 256;
-  const auto run = [](const Row& row, const std::vector<Step>& steps) {
-    Host host = MakeHost(row, true, true);
+  // `past`: by place, with the word; else the other games' look-up, which writes no word. `stride`: a soldier's and a cloth's a frame.
+  const auto run = [](const Row& row, const std::vector<Step>& steps, const std::string& test = "T-WORD", bool past = true, double stride = 0.05,
+                      const std::string& control = control_header) {
+    Host host = MakeHost(row, past, true);
     Start(&host, row);
     std::vector<float> vertex(size_t{host.vertex_stride} / 4 * 3);
     for (size_t index = 0; index < vertex.size(); ++index) vertex[index] = 0.3f + (0.1f * static_cast<float>(index % 4));
     for (size_t of = 0; of < 3; ++of) vertex[(((of * host.vertex_stride) + host.vertex_offsets.at("POSITION0")) / 4) + 3] = 1.f;
     const Rows rows = At(1.0, 1.0, 0.0);
-    // A soldier walks 0.05 m a frame (its rows, its bones from the page's start), the CPU moves a cloth's vertices as far.
+    // A soldier walks (its rows, its bones from the page's start), the CPU moves a cloth's vertices as far.
     const auto walk = [&](size_t time) {
-      const Rows placed = At(1.0 + (0.05 * static_cast<double>(time)), 1.0, 0.0);
+      const Rows placed = At(1.0 + (stride * static_cast<double>(time)), 1.0, 0.0);
       for (size_t of = 0; of < 3; ++of) {
         const auto value = [&](const std::string& semantic) { return &vertex[((of * host.vertex_stride) + host.vertex_offsets.at(semantic)) / 4]; };
         if (row.kind == om::MotionKind::UNIT) {
@@ -1898,7 +1903,7 @@ static void TestKinds() {
       std::memcpy(motion.data(), ReadBuffer(motions.Get(), 32).data(), 32);
       const bool known = motion[2] > 0.f;
       words += (known ? 'K' : (motion[2] < 0.f ? '?' : '-'));
-      words_right = words_right && known == step.known && motion[2] != 0.f;
+      words_right = words_right && (known == step.known || !past) && motion[2] != 0.f;
       for (size_t axis = 0; axis < 2; ++axis) {
         const double scale = (axis == 0 ? 0.5 * WIDTH : -0.5 * HEIGHT);
         const auto& before = (step.known ? then : camera_alone);
@@ -1914,7 +1919,7 @@ static void TestKinds() {
     if (!good) std::printf("     written / expected, x then y a frame:%s\n", errors.c_str());
     std::string named;
     for (const Step& step : steps) named += (named.empty() ? "" : ", ") + step.name;
-    Check(control_header.empty() ? good : !good, (control_header.empty() ? "T-WORD " : "CONTROL T-WORD " + control_header + " must fail: ") + row.name,
+    Check(control.empty() ? good : !good, (control.empty() ? test + " " : "CONTROL " + test + " " + control + " must fail: ") + row.name,
           std::format("{} ({}), the value's largest error {:.2e} px (bar 1e-2), the camera's alone up to {:.2f} px off where known", words, named, largest, apart));
   };
   const std::vector<Step> steps = {{"a first frame"}, {"a past", true}, {"a past", true}, {"a cut", false, true}, {"the frame after it", true}, {"a past", true}};
@@ -1926,6 +1931,22 @@ static void TestKinds() {
   ocean.push_back({"the frame after it", true});
   const bool cloth_alone = control_header == "anchors_bound" || control_header == "views_kept";
   const bool ocean_alone = control_header == "mixed_textures";
+  const bool figure_alone = control_header.starts_with("figure_");
+  if (control_header.empty() || figure_alone) {
+    const std::vector<Step> walk = {{"a first frame"}, {"a past", true}, {"a past", true}, {"a past", true}};
+    twattila::frame_history::campaign_frames.store(1000000);
+    twattila::frame_history::campaign_metre.store(0.04f);
+    twattila::frame_history::campaign_figure_metre.store(1.f);
+    run(SOLDIER, walk, "T-FIGURE", false, 0.0233);
+    if (!figure_alone) {
+      twattila::frame_history::campaign_figure_metre.store(0.04f);
+      run(SOLDIER, walk, "T-FIGURE", false, 0.0233, "the map's metre for him too");
+    }
+    twattila::frame_history::campaign_frames.store(0);
+    twattila::frame_history::campaign_metre.store(1.f);
+    twattila::frame_history::campaign_figure_metre.store(1.f);
+  }
+  if (figure_alone) return;
   if (!cloth_alone && !ocean_alone) {
     run(LEAF, wind);
     run(SOLDIER, steps);

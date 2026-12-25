@@ -1634,7 +1634,7 @@ inline void DispatchPast(ID3D11DeviceContext* native, PastPhase phase, UINT coun
       .count = count,
       .phase = static_cast<uint32_t>(phase),
       .has_past = (past.previous ? 1u : 0u),
-      .campaign = frame_history::PlacementWord(),
+      .campaign = frame_history::PlacementWord(frame_history::campaign_metre),
       .last_cell = past.cells.count - 1,
       .time_step = past.time_step,
       .counts_at = past.draw_capacity,
@@ -2623,7 +2623,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   MotionConstants constants = view.constants;
   // A draw with numbers has its mesh and page in its entry (soldier_motion::Draw): the same constants for all.
   constants.unit = {(numbered ? 0u : mesh_key), ((has_word ? may_know : objects.previous_placements) ? 1u : 0u),
-                    frame_history::PlacementWord(), draw_word};
+                    frame_history::PlacementWord((shader.kind == MotionKind::UNIT ? frame_history::campaign_figure_metre : frame_history::campaign_metre)),
+                    draw_word};
   constants.draw = draw_range;
   if (has_word) {
     // Both cameras' rows for places from the eye: their last elements what they give there (motion_past.hlsli MotionClip).
@@ -3797,7 +3798,7 @@ inline void RecordUnits(ID3D11DeviceContext* native) {
   unit_records_pending.store(false, std::memory_order_relaxed);
   if (objects.unit_record_draws_recorded >= draws.size()) return;
   const size_t current = objects.placement_index;
-  const uint32_t campaign = frame_history::PlacementWord();
+  const uint32_t campaign = frame_history::PlacementWord(frame_history::campaign_figure_metre);
   const std::array<ID3D11UnorderedAccessView*, 6> unit_outputs = {
       nullptr, objects.placement_key_uavs[current].Get(), objects.placement_uavs[current].Get(), objects.bone_uavs[current].Get(),
       objects.bone_key_uavs[current].Get(), objects.bone_entry_uavs[current].Get()};
@@ -4146,7 +4147,7 @@ inline void Resolve(ID3D11DeviceContext* native, uint64_t frame) {
     FinishPasts(native);
   }
   if (rigid_records) {
-    const std::array<uint32_t, 4> rigid = {objects.rigid_record_count, (objects.previous_placements ? 1u : 0u), frame_history::PlacementWord(), 0u};
+    const std::array<uint32_t, 4> rigid = {objects.rigid_record_count, (objects.previous_placements ? 1u : 0u), frame_history::PlacementWord(frame_history::campaign_metre), 0u};
     native->UpdateSubresource(objects.rigid_constants.Get(), 0, nullptr, rigid.data(), 0, 0);
     constexpr std::array<UINT, 4> EMPTY = {};
     native->ClearUnorderedAccessViewUint(objects.rigid_flags_uav.Get(), EMPTY.data());
