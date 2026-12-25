@@ -14,10 +14,10 @@
 //    HARNESS_SKY's coloured cube and one brighter on +x (a sun side). Today: E_cos[cube] / Q16[cube], the cosine mean over
 //    SkyCalibration's 16 fixed directions; E_cos in closed form ((1 + n_a^2) / 8 +- n_a / 4 of each face, checked by a
 //    stratified integral). Exact: 1. 3b (fixed values in either mode): with half the paths (a checkerboard's field 1 or 2) one frame
-//    writes every pixel's kept sky, 42 and 43 wide: a traced one its own, an untraced one which of its two neighbours in the row stand
-//    at its depth (NRD's test: steps of 0.15 to 0.9 m, a slanted strip, a strip of sky, a lone column). ScreenSky (screen_sky.cs_6_5.hlsl)
-//    then gives each the mean of those, the open sky without any. CONTROLS: CONTROL_LAST_COLUMN_LEFT (nobody writes the last column),
-//    CONTROL_KEPT_SKY_ANY_DEPTH (no depth test), CONTROL_KEPT_SKY_SIDES (left and right mixed up where they are read).
+//    writes every pixel's kept sky, 42 and 43 wide: a traced one its own, an untraced one 0. The next frame's ScreenSky
+//    (screen_sky.cs_6_5.hlsl) takes at every surface a traced pixel's by RTXDI's search: the traced one beside an untraced pixel on
+//    RTXDI's side, else one of its places two pixels out, always of the surface's own depth. CONTROLS: the last column not written, no
+//    step to a traced pixel, the step to the other side, no depth test.
 // 4. The fog's sky texels (dlaa_helper/rt_fog.cs_6_5.hlsl with FOG_LIGHTS): the same view all sky, then all a wall 1000 m
 //    away (past FOG_RANGE), a roof shading part of each march from the sun and two lights. Today: a sky texel sun 1, no
 //    glow. Exact: the wall's values (the same march), within the storage's rounding.
@@ -105,16 +105,18 @@
 //    over ground no ray meets, so a ray's light is the roof's base colour x the sky below it. The sky at a surface off the
 //    screen is the game's ambient at its normal in a request without PATH_AMBIENT too, the same bytes as with it, and the shade
 //    learned from the screen does not move it. A pixel whose every draw fell below the horizon keeps last frame's light
-//    whole. An Inf a ray brings back leaves last frame's light; in the whole form (the game's environment in the rays) it is no light, share 1
-//    and its hit distance under NRD (CONTROL: share 0 and distance -1, as if no ray had been traced).
+//    whole. An Inf a ray brings back is no light, the share that met stays: the light times the share is last frame's x 4 / 5, the share
+//    .5 x 4 / 5 + 1 / 5 (CONTROL: share 0 in that frame); in the whole form (the game's environment in the rays) share 1 and its hit
+//    distance under NRD (CONTROL: share 0 and distance -1, as if no ray had been traced).
 // 20. A bounce texel's surface (TexelSurface): the bits of the form that loaded every neighbour, on flat and wavy ground, with a
 //    normal in the guide and without, places from the eye and from the map's origin. CONTROL: no texel planar.
 // 21. ReuseTexel: a plate 0.5 m before a kept sample 100 m up shades it (CONTROL: a ray that ends at 99 % of the way passes it by), and
 //    the torches' kept shadow share is of the texel's own surface (CONTROL: taken across an edge by the reprojected pixel).
 // 22. Path-Traced Ambient's light in the radiance cache (rt_cache_fill, rt_cache_resolve, without the game's sun light): a cell's
 //    ambient is the game's at the surface's own normal, on ground and walls. CONTROL: the kept shade, one for all normals.
-// 23. The kept sky of a surface on screen (ScreenSky through screen_sky.cs_6_5.hlsl) is of its bounce texel's own surface, else the open sky
-//    (CONTROL: taken across an edge by the reprojected pixel).
+// 23. The kept sky of a surface on screen (ScreenSky through screen_sky.cs_6_5.hlsl) at two pixels a bounce texel: of a texel of its own
+//    surface where every second column of texels shows another one, of the reprojected texel untested where all of them do.
+//    CONTROLS: the reprojected texel alone (the open sky), no depth test (the other surface's).
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -1857,8 +1859,7 @@ int main(int argc, char** argv) {
     std::printf("sky: E_cos closed form within 1e-4 of the stratified integral at the five axis normals\n");
     conclude("3 Path-Traced Ambient's sky on open surfaces", sky_verdict, true);
 
-    // 3b: a wall facing the camera along x, in strips: a step within NRD's threshold (0.2 m at 100 m here), one past it, a slanted strip
-    // whose threshold takes both its edges, a strip of sky and a lone column.
+    // 3b: a wall facing the camera along x, in strips of two depths, two pixels wide or more, and a column of sky.
     {
       constexpr uint32_t KEPT_WIDTH = 64;
       constexpr uint32_t DOWN = 21;
@@ -1869,29 +1870,34 @@ int main(int argc, char** argv) {
       const std::array<std::array<float, 4>, 4> to_wall = {{{0.f, 0.f, 10.f, 0.f}, {0.f, 20.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 1.f}, {-1.f, 0.f, 0.f, 0.f}}};
       const auto depth_of = [](uint32_t x) {
         if (x == 32) return 0.0;  // the sky
-        if (x == 36) return 98.0;
-        return (x < 10) ? 100.0 : ((x < 20) ? 99.85 : ((x < 26) ? 99.5 : 98.9));
+        return ((x >= 10 && x < 20) || (x >= 22 && x < 26) || (x >= 33 && x < 37)) ? 80.0 : 100.0;
       };
-      const auto normal_of = [](uint32_t x) { return (x >= 20 && x < 26) ? Vec3{0.2, std::sqrt(0.96), 0.0} : Vec3{1.0, 0.0, 0.0}; };
       ComPtr<ID3D12Resource> kept_texture = texture(KEPT_WIDTH, DOWN, DXGI_FORMAT_R16G16B16A16_FLOAT);
       ComPtr<ID3D12Resource> found_texture = texture(KEPT_WIDTH, DOWN, DXGI_FORMAT_R32G32B32A32_FLOAT);
       ComPtr<ID3D12Resource> wall_texture = texture(KEPT_WIDTH, DOWN, DXGI_FORMAT_R32G32B32A32_FLOAT);
       ComPtr<ID3D12Resource> wall_normals_texture = texture(KEPT_WIDTH, DOWN, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      using HalfTexel = std::array<uint16_t, 4>;
       const uint16_t old_light = DirectX::PackedVector::XMConvertFloatToHalf(7.f);
-      const std::array<uint16_t, 4> old_texel = {old_light, old_light, old_light, DirectX::PackedVector::XMConvertFloatToHalf(0.5f)};
-      const std::vector<std::array<uint16_t, 4>> old_sky(size_t{KEPT_WIDTH} * DOWN, old_texel);
+      const std::vector<HalfTexel> old_sky(size_t{KEPT_WIDTH} * DOWN, {old_light, old_light, old_light, DirectX::PackedVector::XMConvertFloatToHalf(0.5f)});
       struct Arm {
-        const wchar_t* writer;  // its control, or none
-        const wchar_t* reader;
         const char* name;
+        bool writer;  // the change is the paths', else the reader's
+        Change change;
       };
-      const std::array<Arm, 4> arms = {{{nullptr, nullptr, ""},
-                                        {L"CONTROL_LAST_COLUMN_LEFT", nullptr, " CONTROL without the last column"},
-                                        {L"CONTROL_KEPT_SKY_ANY_DEPTH", nullptr, " CONTROL without the depth test"},
-                                        {nullptr, L"CONTROL_KEPT_SKY_SIDES", " CONTROL left and right mixed up"}}};
-      for (const Arm& arm : arms) {
+      const std::array<Arm, 5> arms = {
+          {{"", false, {"rt_path.hlsli", {}}},
+           {" CONTROL without the last column", true, {"rt_path.hlsli", {{"    if ((id.x & 1u) != 0u && id.x + 2u == bounce_width) own_sky[sky_set][uint2(id.x + 1u, id.y)] = 0.f;\n", ""}}}},
+           {" CONTROL no step to a traced pixel", false, {"rt_path.hlsli", {{"if (bounce_field != 0u && CheckerboardTraced(uint2(texel), bounce_field)) texel.x", "if (false) texel.x"}}}},
+           {" CONTROL the step to the other side", false, {"rt_path.hlsli", {{"texel.x += (bounce_field == 1u) ? -1 : 1;", "texel.x += (bounce_field == 1u) ? 1 : -1;"}}}},
+           {" CONTROL without the depth test", false, {"rt_path.hlsli", {{"if (fallback || HistoryDepthMatches(", "if (true || HistoryDepthMatches("}}}}}};
+      for (size_t arm = 0; arm < arms.size(); ++arm) {
         Pass half_paths;
-        CHECK(make_pass(L"rt_path.cs_6_5.hlsl", (arm.writer != nullptr) ? std::vector<std::wstring>{arm.writer} : std::vector<std::wstring>{}, &half_paths));
+        changes->change = arms[arm].writer ? &arms[arm].change : nullptr;
+        CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {}, &half_paths));
+        Pass reader;
+        changes->change = arms[arm].writer ? nullptr : &arms[arm].change;
+        CHECK(make_pass(L"..\\..\\..\\..\\test\\tw_rt_open_sky\\screen_sky.cs_6_5.hlsl", {}, &reader));
+        changes->change = nullptr;
         bind_pass(&half_paths, {{"scene", scene.tlas.Get()},
                                 {"position_pool", scene.vertices.Get()},
                                 {"positions", wall_texture.Get()},
@@ -1909,38 +1915,32 @@ int main(int argc, char** argv) {
         set_float(&half_paths, "Paths", "bounce_range", 10.f);
         set_float(&half_paths, "Paths", "sky_range", 10.f);
         set_constant(&half_paths, "Paths", "view_projection", to_wall.data(), sizeof(to_wall));
-        Pass reader;
-        CHECK(make_pass(L"..\\..\\..\\..\\test\\tw_rt_open_sky\\screen_sky.cs_6_5.hlsl",
-                        (arm.reader != nullptr) ? std::vector<std::wstring>{arm.reader} : std::vector<std::wstring>{}, &reader));
         bind_pass(&reader, {{"positions", wall_texture.Get()},
                             {"previous_positions", wall_texture.Get()},
                             {"sun", sun_texture.Get()},
                             {"own_sky", kept_texture.Get()},
                             {"screen_sky", found_texture.Get()}});
         set_uint(&reader, "Settings", "height", DOWN);
+        set_uint(&reader, "Settings", "frame", 2);
         set_uint(&reader, "Paths", "bounce_height", DOWN);
         set_uint(&reader, "Paths", "bounce_scale", 1);
+        set_uint(&reader, "Paths", "path_flags", PATH_KEEP_CUBE | PATH_HISTORY_VALID | PATH_SKY_HISTORY | PATH_SKY_PARITY);
         set_constant(&reader, "Paths", "previous_view_projection", to_wall.data(), sizeof(to_wall));
         uint32_t marks_wrong = 0;
         uint32_t marks_wrong_outside_last = 0;
         uint32_t last_untraced = 0;
-        uint32_t light_wrong = 0;
-        std::array<uint32_t, 4> kinds = {};  // untraced surfaces by their mark
+        uint32_t beside = 0;    // untraced surfaces whose traced pixel on RTXDI's side stands at their depth
+        uint32_t searched = 0;  // the others, away from the top and the bottom, where some of the places lie outside
+        uint32_t wrong = 0;     // of the traced ones and those two
         for (const uint32_t across : {42u, 43u}) {
           std::vector<std::array<float, 4>> wall(size_t{KEPT_WIDTH} * DOWN, {0.f, 0.f, 0.f, 0.f});
-          std::vector<std::array<float, 4>> wall_normals(wall.size(), {0.f, 0.f, 0.f, 0.f});
-          std::vector<double> slant(wall.size());  // n.v
+          std::vector<std::array<float, 4>> wall_normals(wall.size(), {1.f, 0.f, 0.f, 0.f});
           for (uint32_t y = 0; y < DOWN; ++y) {
             for (uint32_t x = 0; x < across; ++x) {
               const double depth = depth_of(x);
               if (depth == 0.0) continue;
-              const size_t index = size_t{y} * KEPT_WIDTH + x;
               const Vec3 at = {-depth, (1.0 - 2.0 * (y + 0.5) / DOWN) * depth / 20.0, (2.0 * (x + 0.5) / across - 1.0) * depth / 10.0};
-              const double away = std::sqrt(Dot(at, at));
-              const Vec3 n = normal_of(x);
-              slant[index] = std::abs(Dot(n, at)) / away;
-              wall[index] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(away)};
-              wall_normals[index] = {static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z), 0.f};
+              wall[size_t{y} * KEPT_WIDTH + x] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(at, at)))};
             }
           }
           fill(wall_texture.Get(), wall.data(), 16);
@@ -1954,61 +1954,69 @@ int main(int argc, char** argv) {
             set_uint(&half_paths, "Paths", "bounce_field", field);
             CHECK(dispatch(&half_paths, (across + 1) / 2, DOWN));
             const std::vector<uint8_t> kept = read(kept_texture.Get(), 8);
-            set_uint(&reader, "Settings", "width", across);
-            set_uint(&reader, "Paths", "bounce_width", across);
-            set_uint(&reader, "Paths", "path_flags", PATH_KEEP_CUBE | PATH_HISTORY_VALID | PATH_SKY_HISTORY | PATH_SKY_PARITY);
-            CHECK(dispatch(&reader, across, DOWN));
-            const std::vector<uint8_t> found = read(found_texture.Get(), 16);
-            set_uint(&reader, "Paths", "path_flags", PATH_KEEP_CUBE);  // no history: the open sky
-            CHECK(dispatch(&reader, across, DOWN));
-            const std::vector<uint8_t> open = read(found_texture.Get(), 16);
+            // The marks as the paths wrote them; in place of the light each pixel's own place, so that the reader's answer names it.
+            std::vector<HalfTexel> named(old_sky.size());
             for (uint32_t y = 0; y < DOWN; ++y) {
               for (uint32_t x = 0; x < across; ++x) {
                 const size_t index = size_t{y} * KEPT_WIDTH + x;
-                const double depth = depth_of(x);
                 const bool traced = ((x + y) & 1u) == (field & 1u);
-                // NRD's threshold: 0.02 of the smaller side (21 pixels, 2 / (21 * 20) of the depth each), over n.v.
-                const double threshold = depth * 0.1 * std::min(1.0, 0.02 / std::max(0.05, slant[index]));
-                const auto counts = [&](uint32_t other) { return depth_of(other) != 0.0 && std::abs(depth_of(other) - depth) <= threshold; };
-                const bool left = !traced && depth != 0.0 && x > 0 && counts(x - 1);
-                const bool right = !traced && depth != 0.0 && x + 1 < across && counts(x + 1);
-                const double wanted = traced ? ((depth != 0.0) ? 1.0 : 0.0) : -((left ? 1.0 : 0.0) + (right ? 2.0 : 0.0));
                 const bool last = !traced && across % 2 == 1 && x + 1 == across;
                 last_untraced += last ? 1 : 0;
-                if (!traced && depth != 0.0) ++kinds[(left ? 1 : 0) + (right ? 2 : 0)];
-                if (half_at(kept, index * 4 + 3) != wanted) {
+                const double mark = half_at(kept, index * 4 + 3);
+                if (mark != ((traced && depth_of(x) != 0.0) ? 1.0 : 0.0)) {
                   ++marks_wrong;
                   marks_wrong_outside_last += last ? 0 : 1;
                 }
+                named[index] = {DirectX::PackedVector::XMConvertFloatToHalf(x + 1.f), DirectX::PackedVector::XMConvertFloatToHalf(y + 1.f), 0,
+                                DirectX::PackedVector::XMConvertFloatToHalf(static_cast<float>(mark))};
+              }
+            }
+            fill(kept_texture.Get(), named.data(), 8);
+            CHECK(execute());
+            set_uint(&reader, "Settings", "width", across);
+            set_uint(&reader, "Paths", "bounce_width", across);
+            set_uint(&reader, "Paths", "bounce_field", 3 - field);
+            CHECK(dispatch(&reader, across, DOWN));
+            const std::vector<uint8_t> found = read(found_texture.Get(), 16);
+            // The traced pixel a place leads to: itself, or the one to its left where this frame's field is 1, to its right where it is 2.
+            const auto traced_at = [&](int x, int y) {
+              return std::array<int, 2>{(((x + y) & 1) == static_cast<int>(field & 1u)) ? x : ((field == 2) ? x - 1 : x + 1), y};
+            };
+            for (int y = 0; y < static_cast<int>(DOWN); ++y) {
+              for (int x = 0; x < static_cast<int>(across); ++x) {
+                const double depth = depth_of(x);
                 if (depth == 0.0) continue;
-                for (size_t channel = 0; channel < 3; ++channel) {
-                  float value;
-                  float expected;
-                  std::memcpy(&value, found.data() + index * 16 + channel * 4, 4);
-                  std::memcpy(&expected, open.data() + index * 16 + channel * 4, 4);
-                  if (traced) {
-                    expected = static_cast<float>(half_at(kept, index * 4 + channel));
-                  } else if (left || right) {
-                    const double sum = (left ? half_at(kept, (index - 1) * 4 + channel) : 0.0) + (right ? half_at(kept, (index + 1) * 4 + channel) : 0.0);
-                    expected = static_cast<float>(sum / ((left ? 1.0 : 0.0) + (right ? 1.0 : 0.0)));
+                const auto of_depth = [&](const std::array<int, 2>& at) {
+                  return at[0] >= 0 && at[0] < static_cast<int>(across) && at[1] >= 0 && at[1] < static_cast<int>(DOWN) && depth_of(at[0]) == depth;
+                };
+                std::array<float, 3> value;
+                std::memcpy(value.data(), found.data() + (size_t(y) * KEPT_WIDTH + x) * 16, sizeof(value));
+                const auto is = [&](const std::array<int, 2>& at) { return value == std::array<float, 3>{at[0] + 1.f, at[1] + 1.f, 0.f}; };
+                const std::array<int, 2> first = traced_at(x, y);
+                if (of_depth(first)) {
+                  beside += (first[0] != x) ? 1 : 0;
+                  wrong += is(first) ? 0 : 1;
+                } else if (y >= 2 && y + 2 < static_cast<int>(DOWN)) {
+                  ++searched;
+                  bool answered = false;
+                  for (const int down : {-2, 0, 2}) {
+                    for (const int side : {-2, 0, 2}) {
+                      const std::array<int, 2> place = traced_at(x + side, y + down);
+                      answered = answered || (of_depth(place) && is(place));
+                    }
                   }
-                  if (std::abs(value - expected) > 1e-6f * std::abs(expected)) {
-                    ++light_wrong;
-                    break;
-                  }
+                  wrong += answered ? 0 : 1;
                 }
               }
             }
           }
         }
-        const bool every_kind = kinds[0] > 0 && kinds[1] > 0 && kinds[2] > 0 && kinds[3] > 0;
-        bool holds = every_kind && last_untraced == DOWN && marks_wrong == 0 && light_wrong == 0;
-        if (arm.writer == arms[1].writer && arm.writer != nullptr) holds = every_kind && marks_wrong == last_untraced && marks_wrong_outside_last == 0;
-        if (arm.writer == arms[2].writer && arm.writer != nullptr) holds = every_kind && marks_wrong > 0 && light_wrong > 0;
-        if (arm.reader != nullptr) holds = every_kind && marks_wrong == 0 && light_wrong > 0;
-        std::printf("%s 3b half the paths' kept sky%s: %u marks wrong (%u past the last column, %u untraced there), %u pixels with another light; "
-                    "untraced surfaces with no neighbour %u, the left %u, the right %u, both %u\n",
-                    holds ? "PASS" : "FAIL", arm.name, marks_wrong, marks_wrong_outside_last, last_untraced, light_wrong, kinds[0], kinds[1], kinds[2], kinds[3]);
+        const bool scene_holds = beside > 0 && searched > 0 && last_untraced == DOWN;
+        bool holds = scene_holds && marks_wrong == 0 && ((wrong == 0) == (arm == 0));
+        if (arms[arm].writer) holds = scene_holds && marks_wrong == last_untraced && marks_wrong_outside_last == 0 && wrong == 0;
+        std::printf("%s 3b half the paths' kept sky%s: %u marks wrong (%u outside the last column, %u untraced in it), %u pixels with another place's light; "
+                    "untraced surfaces: %u by the pixel beside them, %u by the search\n",
+                    holds ? "PASS" : "FAIL", arms[arm].name, marks_wrong, marks_wrong_outside_last, last_untraced, wrong, beside, searched);
         if (!holds) ++failures;
       }
     }
@@ -3679,21 +3687,20 @@ int main(int argc, char** argv) {
       };
       Pass reflect;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &reflect));
-      const std::string INF_LINE = "  if (!all(isfinite(current))) current = float4(0.f, 0.f, 0.f, whole ? 1.f : 0.f);\n";
+      const std::string INF_LINE = "  if (!all(isfinite(current.rgb))) current.rgb = 0.f;\n";
       const std::array<Change, 3> changed = {{{"rt_path.hlsli",
                                                {{"if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) != 0u && scale.w > 0.f)", "if ((path_flags & PATH_AMBIENT) != 0u && scale.w > 0.f)"},
                                                 {"if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) == 0u || sun", "if ((path_flags & PATH_AMBIENT) == 0u || sun"}}},
                                               {"rt_path.hlsli", {{"    if (weights <= 0.f) current.rgb = previous.rgb;\n", ""}}},
-                                              {"rt_path.hlsli", {{INF_LINE, ""}}}}};
+                                              {"rt_path.hlsli", {{INF_LINE, "  if (!all(isfinite(current.rgb))) current = 0.f;\n"}}}}};
       std::array<Pass, 3> controls;
       for (size_t index = 0; index < controls.size(); ++index) {
         changes->change = &changed[index];
         CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &controls[index]));
       }
-      const Change no_ray_traced = {"rt_path.hlsli", {{INF_LINE, "  if (!all(isfinite(current))) current = 0.f;\n"}}};
       std::array<Pass, 2> whole_form;  // the helper's, CONTROL
       for (size_t index = 0; index < whole_form.size(); ++index) {
-        changes->change = (index == 0) ? nullptr : &no_ray_traced;
+        changes->change = (index == 0) ? nullptr : &changed[2];
         CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &whole_form[index]));
       }
       changes->change = nullptr;
@@ -3733,26 +3740,56 @@ int main(int argc, char** argv) {
       }
 
       // The history: pixels no ray left, then pixels whose ray brought an Inf.
-      const auto kept_whole = [&](const std::vector<uint8_t>& texels, bool no_ray, size_t* asked) {
-        size_t whole = 0;
-        *asked = 0;
-        for (size_t pixel = 0; pixel < places.size(); ++pixel) {
-          if (no_ray && half_at(texels, (places.size() + pixel) * 4 + 3) != 0.0) continue;
-          ++*asked;
-          whole += (half_at(texels, pixel * 4) == BEFORE[0] && half_at(texels, pixel * 4 + 1) == BEFORE[1] && half_at(texels, pixel * 4 + 2) == BEFORE[2]) ? 1 : 0;
-        }
-        return whole;
-      };
       constexpr uint32_t WITH_HISTORY = PATH_KEEP_LIGHT | PATH_HISTORY_VALID | PATH_SPECULAR_HISTORY | PATH_SQUARED_LOBE;
-      for (const bool no_ray : {true, false}) {
-        ID3D12Resource* const lights = no_ray ? kept.Get() : kept_inf.Get();
-        size_t asked = 0;
-        size_t control_asked = 0;
-        const size_t whole = kept_whole(reflections(&reflect, lights, WITH_HISTORY, 1), no_ray, &asked);
-        const size_t control = kept_whole(reflections(&controls[no_ray ? 1 : 2], lights, WITH_HISTORY, 1), no_ray, &control_asked);
-        const bool holds = asked > places.size() / 1000 && whole == asked && control_asked == asked && control < asked / 2;
-        std::printf("%s 19 %s: last frame's light whole at %zu of %zu pixels; CONTROL %zu\n", holds ? "PASS" : "FAIL",
-                    no_ray ? "every draw below the horizon" : "an Inf in what a ray brings back", whole, asked, control);
+      {
+        std::array<size_t, 2> asked = {};
+        std::array<size_t, 2> whole = {};
+        for (size_t index = 0; index < asked.size(); ++index) {
+          const std::vector<uint8_t> texels = reflections((index == 0) ? &reflect : &controls[1], kept.Get(), WITH_HISTORY, 1);
+          CHECK(!texels.empty());
+          for (size_t pixel = 0; pixel < places.size(); ++pixel) {
+            if (half_at(texels, (places.size() + pixel) * 4 + 3) != 0.0) continue;
+            ++asked[index];
+            whole[index] += (half_at(texels, pixel * 4) == BEFORE[0] && half_at(texels, pixel * 4 + 1) == BEFORE[1] && half_at(texels, pixel * 4 + 2) == BEFORE[2]) ? 1 : 0;
+          }
+        }
+        const bool holds = asked[0] > places.size() / 1000 && whole[0] == asked[0] && asked[1] == asked[0] && whole[1] < asked[0] / 2;
+        std::printf("%s 19 every draw below the horizon: last frame's light whole at %zu of %zu pixels; CONTROL %zu\n", holds ? "PASS" : "FAIL", whole[0], asked[0], whole[1]);
+        if (!holds) ++failures;
+      }
+      {
+        // Of the pixels with a ray (the fifth frame): the light times the share last frame's x 4 / 5, the share that met .5 x 4 / 5 + 1 / 5;
+        // without the frame's share .5 x 4 / 5, as where the ray passed the roof's edge 5 km away (fewer than one in 1,000).
+        struct Count {
+          size_t asked = 0;
+          size_t light = 0;
+          size_t share = 0;
+          size_t no_share = 0;
+        };
+        std::array<Count, 2> counts;
+        for (size_t index = 0; index < counts.size(); ++index) {
+          const std::vector<uint8_t> texels = reflections((index == 0) ? &reflect : &controls[2], kept_inf.Get(), WITH_HISTORY, 1);
+          CHECK(!texels.empty());
+          Count& count = counts[index];
+          for (size_t pixel = 0; pixel < places.size(); ++pixel) {
+            if (half_at(texels, (places.size() + pixel) * 4 + 3) == 0.0) continue;
+            ++count.asked;
+            const double share = half_at(texels, pixel * 4 + 3);
+            bool light = true;
+            for (size_t channel = 0; channel < 3; ++channel) {
+              const double wanted = BEFORE[channel] * BEFORE[3] * 0.8;
+              light = light && std::abs(half_at(texels, pixel * 4 + channel) * share - wanted) <= wanted / 1024.0;  // two halves' rounding
+            }
+            count.light += light ? 1 : 0;
+            count.share += (std::abs(share - 0.6) <= 0.6 / 2048.0) ? 1 : 0;
+            count.no_share += (std::abs(share - 0.4) <= 0.4 / 2048.0) ? 1 : 0;
+          }
+        }
+        const auto& [ours, control] = counts;
+        const bool holds = ours.asked > places.size() / 2 && ours.light == ours.asked && ours.share + ours.no_share == ours.asked && ours.no_share * 1000 < ours.asked
+                           && control.asked == ours.asked && control.no_share == control.asked;
+        std::printf("%s 19 an Inf in what a ray brings back: of %zu pixels light x share last frame's x 4 / 5 at %zu, share .6 at %zu, .4 at %zu; CONTROL share .4 at %zu\n",
+                    holds ? "PASS" : "FAIL", ours.asked, ours.light, ours.share, ours.no_share, control.no_share);
         if (!holds) ++failures;
       }
 
@@ -4001,23 +4038,26 @@ int main(int argc, char** argv) {
       }
     }
 
-    // 23. 21's picture, a pixel to the right since last frame: every pixel of the even rows showed the same ground then, in a bounce texel
-    // whose middle pixel (odd both ways) showed that ground too, or a surface 10 m under it.
+    // 23. 21's picture, a pixel to the right since last frame: every pixel of the even rows showed the same ground then. The bounce texels'
+    // middle pixels (odd both ways) showed it too, or, in every second column of texels or in all, a surface 10 m under it.
     {
       staging.clear();
-      const Change across_edge = {"rt_path.hlsli",
-                                  {{"    if (HistoryDepthMatches(KeptPosition(min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), world)) {\n", "    {\n"}}};
-      const std::wstring file = L"..\\..\\..\\..\\test\\tw_rt_open_sky\\screen_sky.cs_6_5.hlsl";
-      std::array<Pass, 2> passes;
+      const std::array<Change, 2> changed = {{{"rt_path.hlsli", {{"tap < 6u && kept.w <= 0.f", "tap < 1u && kept.w <= 0.f"}}},
+                                              {"rt_path.hlsli", {{"if (fallback || HistoryDepthMatches(", "if (true || HistoryDepthMatches("}}}}};
+      std::array<Pass, 3> passes;  // the helper's, the reprojected texel alone, no depth test
       for (size_t index = 0; index < passes.size(); ++index) {
-        changes->change = (index == 0) ? nullptr : &across_edge;
-        CHECK(make_pass(file.c_str(), {}, &passes[index]));
+        changes->change = (index == 0) ? nullptr : &changed[index - 1];
+        CHECK(make_pass(L"..\\..\\..\\..\\test\\tw_rt_open_sky\\screen_sky.cs_6_5.hlsl", {}, &passes[index]));
       }
       changes->change = nullptr;
       Matrix moved = down;
       for (size_t component = 0; component < 4; ++component) moved[0][component] += 2.f / WIDTH * moved[3][component];
-      constexpr std::array<float, 4> KEPT = {0.25f, 0.5f, 0.75f, 1.f};
-      const Texels kept_sky(places.size(), KEPT);
+      constexpr uint32_t TEXELS_ACROSS = WIDTH / 2;
+      constexpr uint32_t TEXELS_DOWN = HEIGHT / 2;
+      // The even columns' sky, the odd ones'.
+      constexpr std::array<std::array<float, 4>, 2> KEPT = {{{0.25f, 0.5f, 0.75f, 1.f}, {0.75f, 0.25f, 0.5f, 1.f}}};
+      Texels kept_sky(places.size());
+      for (size_t index = 0; index < kept_sky.size(); ++index) kept_sky[index] = KEPT[index % WIDTH % 2];
       const ComPtr<ID3D12Resource> previous = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       const ComPtr<ID3D12Resource> own_sky = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       const ComPtr<ID3D12Resource> sky = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -4025,21 +4065,31 @@ int main(int argc, char** argv) {
       fill(sun_texture.Get(), sun.data(), 16);
       fill(own_sky.Get(), kept_sky.data(), 16);
       CHECK(execute());
-      // The pixels with the kept sky, with the open one.
-      const auto skies = [&](Pass* pass, bool other_surface) -> std::optional<std::array<size_t, 2>> {
+      enum class Lower { NONE, ODD_COLUMNS, ALL };
+      struct Count {
+        size_t all = 0;
+        size_t own_texel = 0;  // the reprojected texel's sky
+        std::array<size_t, 2> kept = {};
+        size_t open = 0;
+      };
+      const auto skies = [&](Pass* pass, Lower lower) -> std::optional<Count> {
         Texels last = places;
         for (size_t index = 0; index < last.size(); ++index) {
           const size_t x = index % WIDTH;
           if (x > 0) last[index] = places[index - 1];
-          if (other_surface && x % 2 == 1 && index / WIDTH % 2 == 1) last[index] = {2.f * places[index][0], -CAMERA_HEIGHT, 2.f * places[index][2], 2.f * places[index][3]};
+          const bool middle = x % 2 == 1 && index / WIDTH % 2 == 1;
+          if (middle && (lower == Lower::ALL || (lower == Lower::ODD_COLUMNS && x / 2 % 2 == 1))) {
+            last[index] = {2.f * places[index][0], -CAMERA_HEIGHT, 2.f * places[index][2], 2.f * places[index][3]};
+          }
         }
         fill(previous.Get(), last.data(), 16);
         execute();
         bind_pass(pass, {{"positions", positions.Get()}, {"previous_positions", previous.Get()}, {"sun", sun_texture.Get()}, {"own_sky", own_sky.Get()}, {"screen_sky", sky.Get()}});
         set_uint(pass, "Settings", "width", WIDTH);
         set_uint(pass, "Settings", "height", HEIGHT);
-        set_uint(pass, "Paths", "bounce_width", WIDTH / 2);
-        set_uint(pass, "Paths", "bounce_height", HEIGHT / 2);
+        set_uint(pass, "Settings", "frame", 1);
+        set_uint(pass, "Paths", "bounce_width", TEXELS_ACROSS);
+        set_uint(pass, "Paths", "bounce_height", TEXELS_DOWN);
         set_uint(pass, "Paths", "bounce_scale", 2);
         set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_AMBIENT | PATH_HISTORY_VALID | PATH_SKY_HISTORY);
         set_constant(pass, "Paths", "previous_view_projection", moved.data(), sizeof(moved));
@@ -4047,26 +4097,36 @@ int main(int argc, char** argv) {
         const std::vector<uint8_t> bytes = read(sky.Get(), 16);
         Texels texels(places.size());
         std::memcpy(texels.data(), bytes.data(), bytes.size());
-        std::array<size_t, 2> count = {};
+        Count count;
         for (uint32_t y = 0; y < HEIGHT; y += 2) {
-          for (uint32_t x = 0; x + 1 < WIDTH; ++x) {  // the last column was off the picture
+          for (uint32_t x = 0; x + 1 < WIDTH; ++x) {
+            const uint32_t column = (x + 1) / 2;
+            if (column < 2 || column + 2 >= TEXELS_ACROSS || y / 2 < 2 || y / 2 + 2 >= TEXELS_DOWN) continue;  // some places outside
             const std::array<float, 4>& texel = texels[size_t{y} * WIDTH + x];
             bool open = true;
             for (size_t channel = 0; channel < 3; ++channel) open = open && std::abs(texel[channel] / ambient_at(5, channel) - 1.0) < 1e-4;
-            count[0] += (texel == KEPT) ? 1 : 0;
-            count[1] += open ? 1 : 0;
+            ++count.all;
+            count.own_texel += (texel == KEPT[column % 2]) ? 1 : 0;
+            count.kept[0] += (texel == KEPT[0]) ? 1 : 0;
+            count.kept[1] += (texel == KEPT[1]) ? 1 : 0;
+            count.open += open ? 1 : 0;
           }
         }
         return count;
       };
-      const size_t all = size_t{WIDTH - 1} * (HEIGHT / 2);
-      const std::optional<std::array<size_t, 2>> other = skies(&passes[0], true);
-      const std::optional<std::array<size_t, 2>> own = skies(&passes[0], false);
-      const std::optional<std::array<size_t, 2>> control = skies(&passes[1], true);
-      CHECK(other && own && control);
-      const bool holds = (*other)[1] == all && (*own)[0] == all && (*control)[0] == all;
-      std::printf("%s 23 the kept sky: the open sky at %zu of %zu pixels whose texel showed another surface, the kept one at %zu on their own; CONTROL kept at %zu\n",
-                  holds ? "PASS" : "FAIL", (*other)[1], all, (*own)[0], (*control)[0]);
+      const std::optional<Count> ground = skies(&passes[0], Lower::NONE);
+      const std::optional<Count> edges = skies(&passes[0], Lower::ODD_COLUMNS);
+      const std::optional<Count> other = skies(&passes[0], Lower::ALL);
+      const std::optional<Count> one_place = skies(&passes[1], Lower::ODD_COLUMNS);
+      const std::optional<Count> no_test = skies(&passes[2], Lower::ODD_COLUMNS);
+      CHECK(ground && edges && other && one_place && no_test);
+      // Bars: every pixel. The controls: at the pixels whose own texel is an odd one, half of them.
+      const size_t half = ground->kept[1];
+      const bool holds = ground->own_texel == ground->all && half * 2 > ground->all * 9 / 10 && edges->kept[0] == edges->all && other->own_texel == other->all
+                         && one_place->open == half && one_place->kept[0] + half == one_place->all && no_test->kept[1] == half && no_test->open == 0;
+      std::printf("%s 23 the kept sky, %zu pixels: their own texel's at %zu; every second column another surface: the ground's at %zu, the other's at %zu, the open one at %zu; "
+                  "every texel another surface: their own texel's at %zu, the open one at %zu; CONTROL one place: open at %zu; CONTROL no depth test: the other's at %zu\n",
+                  holds ? "PASS" : "FAIL", ground->all, ground->own_texel, edges->kept[0], edges->kept[1], edges->open, other->own_texel, other->open, one_place->open, no_test->kept[1]);
       if (!holds) ++failures;
     }
   }

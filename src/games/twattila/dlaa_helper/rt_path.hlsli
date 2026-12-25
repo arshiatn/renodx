@@ -1537,54 +1537,38 @@ bool HistoryDepthMatches(float4 held, float3 world) {
   return held.w > 0.f && abs(seen - expected) <= 0.1f * max(seen, expected);
 }
 
-// What an untraced pixel of a checkerboard keeps in own_sky in place of a sky of its own: which of its two neighbours in the row
-// stand at its depth, so that ScreenSky takes their mean, as NRD fills its picture [NV: NRD 8f54396 REBLUR_PrePass.cs.hlsl:52-66;
-// its threshold, 2 % of the picture's smaller side at the pixel's depth, more on a slanted surface: Common.hlsli:63, :265-276,
-// :605-610]. Written while the neighbours are being traced, so the light is taken where it is read. 0: none of them, or no surface
-// here (NRD's sum of 0: the pixel knows nothing).
-static const uint KEPT_SKY_LEFT = 1u;
-static const uint KEPT_SKY_RIGHT = 2u;
-
-float4 KeptSkyNeighbours(uint2 pixel) {
-  const float4 position = positions[pixel];
-  if (position.w <= 0.f) return 0.f;
-  const float view_z = ClipOf(position.xyz, view_projection).w;
-  const float n_dot_v = abs(dot(PixelNormal(pixel, position), normalize(Camera() - position.xyz)));
-#if defined(CONTROL_KEPT_SKY_ANY_DEPTH)  // tests only
-  const float threshold = 1e30f;
-#else
-  const float threshold = 4.f * QuarterPixel(position.xyz) * float(min(width, height)) * saturate(0.02f / max(0.05f, n_dot_v));
-#endif
-  const float4 left = positions[uint2(max(pixel.x, 1u) - 1u, pixel.y)];
-  const float4 right = positions[uint2(min(pixel.x + 1u, bounce_width - 1u), pixel.y)];
-  uint named = 0u;
-  if (pixel.x > 0u && left.w > 0.f && abs(ClipOf(left.xyz, view_projection).w - view_z) <= threshold) named |= KEPT_SKY_LEFT;
-  if (pixel.x + 1u < bounce_width && right.w > 0.f && abs(ClipOf(right.xyz, view_projection).w - view_z) <= threshold) named |= KEPT_SKY_RIGHT;
-  return float4(0.f, 0.f, 0.f, -float(named));
-}
+// RTXDI's temporal tap offsets by index (GI\TemporalResampling.hlsli :25-29's pattern "0 4 3 / 6 x 7 / 2 5 1", the
+// values of RTXDI_CalculateTemporalResamplingOffset at radius 1, :30-42).
+static const int2 HISTORY_TAP_OFFSETS[8] = { int2(-1, -1), int2(1, 1), int2(-1, 1), int2(1, -1),
+                                             int2(0, -1), int2(0, 1), int2(-1, 0), int2(1, 0) };
 
 // Path-Traced Ambient's sky arriving at a surface the screen shows (`world`, facing `normal`): the last paths' own there
-// (own_sky at its bounce texel where last frame saw it), else the open sky as the game's ambient (or the learned shade
-// without the game's cube).
+// (own_sky where last frame saw it), else the open sky as the game's ambient (or the learned shade without the game's cube).
+// Which texel: RTXDI's search [NV: RTXDI-Library GI/TemporalResampling.hlsli:59-133]: the reprojected one, then four around it from a
+// random start, the first that kept a sky and whose own surface (its middle pixel's, TexelSurface) is at this depth; none: the
+// reprojected one untested (its fallback, :70, :105-107; at the reprojected place, not at this frame's pixel: RTXDI weighs what it
+// finds anew for the surface, :149-157, this sky is taken as it is). With a checkerboard twice as far, and from a pixel last frame did
+// not trace to the traced one beside it (:59, :95, Utils/Checkerboard.hlsli:32-33).
 float3 ScreenSky(float3 world, float3 normal) {
   uint2 previous_pixel;
   if ((path_flags & PATH_SKY_HISTORY) != 0u && SeenLastFrame(world, previous_pixel)) {
-    const uint2 texel = min(previous_pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u);
-    // That texel's own surface, its middle pixel's (TexelSurface).
-    if (HistoryDepthMatches(KeptPosition(min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), world)) {
-      const uint set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u;
-      float4 kept = own_sky[set][texel];
-      if (kept.w < 0.f) {  // an untraced pixel of a checkerboard: the mean of the neighbours KeptSkyNeighbours named
-        uint named = uint(-kept.w);
-#if defined(CONTROL_KEPT_SKY_SIDES)  // tests only: left and right mixed up
-        named = (named >> 1u) | ((named & 1u) << 1u);
-#endif
-        kept = 0.f;
-        if ((named & KEPT_SKY_LEFT) != 0u) kept += own_sky[set][uint2(texel.x - 1u, texel.y)];
-        if ((named & KEPT_SKY_RIGHT) != 0u) kept += own_sky[set][uint2(texel.x + 1u, texel.y)];
+    const uint set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u;
+    const int2 reprojected = int2(previous_pixel / bounce_scale);
+    const int radius = (bounce_field == 0u) ? 1 : 2;
+    const uint search_start = uint(Random(uint4(previous_pixel, frame, DIM_KEPT_SKY_SEARCH)) * 8.f);
+    float4 kept = 0.f;
+    [loop]
+    for (uint tap = 0u; tap < 6u && kept.w <= 0.f; ++tap) {
+      const bool fallback = tap == 5u;
+      int2 texel = reprojected + ((tap == 0u || fallback) ? int2(0, 0) : HISTORY_TAP_OFFSETS[(search_start + tap) & 7u] * radius);
+      // The pixels this frame traces are the ones last frame did not.
+      if (bounce_field != 0u && CheckerboardTraced(uint2(texel), bounce_field)) texel.x += (bounce_field == 1u) ? -1 : 1;
+      if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) continue;
+      if (fallback || HistoryDepthMatches(KeptPosition(min(uint2(texel) * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), world)) {
+        kept = own_sky[set][texel];
       }
-      if (kept.w > 0.f) return kept.rgb / kept.w;
     }
+    if (kept.w > 0.f) return kept.rgb;
   }
   return AmbientAt(normal);
 }
@@ -2797,12 +2781,6 @@ int2 PermutedHistoryTexel(int2 texel) {
 #endif
 }
 #endif
-#if defined(UNIFIED_RTXDI_TEMPORAL_SEARCH)
-// RTXDI's temporal tap offsets by index (GI\TemporalResampling.hlsli :25-29's pattern "0 4 3 / 6 x 7 / 2 5 1", the
-// values of RTXDI_CalculateTemporalResamplingOffset at radius 1, :30-42).
-static const int2 HISTORY_TAP_OFFSETS[8] = { int2(-1, -1), int2(1, 1), int2(-1, 1), int2(1, -1),
-                                             int2(0, -1), int2(0, 1), int2(-1, 0), int2(1, 0) };
-#endif
 
 void PathTraceTexel(uint2 id) {
   // Every second pixel: the threads lie as the reservoirs, half as wide [NV: ReservoirAddressing.hlsli:24-32]; the raw light and its hit
@@ -2827,16 +2805,12 @@ void PathTraceTexel(uint2 id) {
   const bool sky_kept = (path_flags & (PATH_AMBIENT | PATH_SUN_LIGHT)) == (PATH_AMBIENT | PATH_SUN_LIGHT);
   const uint sky_set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u;
   Reservoir reservoir = (Reservoir)0;
-  const uint2 untraced = uint2(id.x ^ 1u, id.y);  // with a checkerboard: its readers find this pixel's (rt_checkerboard.hlsli CheckerboardActive)
-  // An odd width's last column has its pair outside: there the traced pixel to its left writes for it.
-  const uint2 beside = uint2(id.x + 1u, id.y);
-#if defined(CONTROL_LAST_COLUMN_LEFT)  // tests only: nobody writes it, an old frame's sky stays there
-  const bool serves_last_column = false;
-#else
-  const bool serves_last_column = bounce_field != 0u && (id.x & 1u) != 0u && beside.x + 1u == bounce_width;
-#endif
-  if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = KeptSkyNeighbours(untraced);
-  if (sky_kept && serves_last_column) own_sky[sky_set][beside] = KeptSkyNeighbours(beside);
+  // With a checkerboard the untraced pixels keep no sky (ScreenSky asks the traced ones): each traced one writes for its pair in the row,
+  // and at an odd width, where the last column's pair is outside, the one to its left for that column.
+  if (sky_kept && bounce_field != 0u) {
+    own_sky[sky_set][uint2(id.x ^ 1u, id.y)] = 0.f;
+    if ((id.x & 1u) != 0u && id.x + 2u == bounce_width) own_sky[sky_set][uint2(id.x + 1u, id.y)] = 0.f;
+  }
   if (position.w <= 0.f) {
     bounce[packed_id] = 0.f;
     if (reuse) StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, 0.f);
@@ -5084,9 +5058,8 @@ void ReflectPixel(uint2 id) {
   if (whole) {
     current = (traced && lobe > 0.f) ? float4(gathered / lobe, 1.f) : 0.f;
   }
-  // The game's light buffer can hold an Inf, and the history would keep it: no light then [NV: RTXPT GIFinalShading.hlsl:116]. The split's share
-  // goes too (last frame's light stays whole); the whole form's stays 1, 0 would say that no ray was traced.
-  if (!all(isfinite(current))) current = float4(0.f, 0.f, 0.f, whole ? 1.f : 0.f);
+  // The game's light buffer can hold an Inf, and the history would keep it: no light then, the share stays [NV: RTXPT GIFinalShading.hlsl:116].
+  if (!all(isfinite(current.rgb))) current.rgb = 0.f;
   // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
   // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1. `bounded`: one frame's may read above
   // 1 (at most 1.63 a draw: GgxSampleWeight x cap_share over the table, at roughness 1 head-on) and is not clamped, or its
