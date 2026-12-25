@@ -3299,7 +3299,8 @@ static void TestSteadyLeaves(const std::string& pack) {
     CHECK(drawn, "ps %08X: refused", drawing.hash);
     if (!drawn) continue;
     const auto share_cut = static_cast<double>(std::ranges::count(first_cut, true)) / PIXELS;
-    const size_t game_moving = apart(cut(draw(game, 0, true)), cut(draw(game, 5, true)));
+    // Two jitters with another noise: its number is round(4096 x jitter in clip units), at this size the same for JITTERS 0 and 5.
+    const size_t game_moving = apart(cut(draw(game, 0, true)), cut(draw(game, 1, true)));
     const std::vector<uint8_t> noisy = EditProgram(shipped, noisy_side_for_both);
     const size_t noisy_apart = apart(cut(draw((drawing.tested && !noisy.empty() ? dxbc::AddLastCameraTest(noisy) : noisy), 0, true)), first_cut);
     std::printf("leaf, ps %08X%s: %.1f %% of the pixels cut, %zu change under 8 jitters, %zu words not those without the TAA\n", drawing.hash, (drawing.tested ? " with the test on last frame's w" : ""), 100.0 * share_cut,
