@@ -69,11 +69,10 @@ class LastSceneLight {
         Check(Whole(older, 1), std::format("T-1: paths traced anew before, 1e-6:{}", Told(older)));
       }
       if (spheres) {
-        // Any other point is another light for nearly every path; a lost draw only for those of the second of two equal picks, or of the
-        // second of a cell's two candidates, which are as like each other.
+        // Any other point is another light for nearly every path; a lost draw is a point no try had.
         const Count lamp = first[NAMES[0]];
         const double share = static_cast<double>(lamp.off) / static_cast<double>(std::max<uint64_t>(lamp.count, 1));
-        const bool as_forecast = good ? share <= 0.001 : (fault == "MUTANT_POINT_DRAW_LOST") ? (share >= 0.3 && share <= 0.7) : share >= 0.9;
+        const bool as_forecast = good ? share <= 0.001 : share >= 0.9;
         Check(lamp.count >= 1'000 && as_forecast, std::format("T-1 spheres{} {}: {:.2f} % of {} paths at a lamp have other light, {} of them none", cells ? ", torch cells' picks," : "", fault, 100. * share, lamp.count, gone));
       }
     }
@@ -205,6 +204,10 @@ class LastSceneLight {
     }
     if (fault.starts_with("MUTANT")) {
       form.module_defines.emplace_back("LAB_KEPT_WAY_TRACED");
+    }
+    // T-1 needs the paths' true age: the spatial pass starts a neighbour's path at 0 again, though earlier frames have lit it anew.
+    if (view.name.starts_with("last_still")) {
+      form.module_defines.emplace_back("MUTANT_KEEP_AGE");
     }
     return stage_->Play(view, form, start, frames, [](uint32_t, Chain*) { return true; }, [&](uint32_t number, Chain*) {
       if (number < JUDGED_FROM) return true;
