@@ -23,7 +23,8 @@
 //            kept at once.
 //   late     at most 1 ms of the frame's thread's own time for any step; by the clock in the middle one of long's groups. long runs three times with the same
 //            meshes, each from nothing: what our work costs comes each time, what other programs cost a step (their cycles in this core's caches) does not: a
-//            group of presents counts by its middle run.
+//            group of presents counts by its middle run. Behind the 2,000 presents of each run one group more, its meshes so far out in their buffer that the
+//            pool is made anew (2,000 presents of the game's sizes never fill its first step): that step is held to the same bar.
 //   unknown  the check's shaders not there, its own indices refused, a device that is lost in each phase of the check (D3D11On12 over a D3D12 device removed for good) and behind it, no
 //            ID3D11DeviceContext1, a Map that says the device is lost: P for good, one line, no crash.
 //   kin      (processor) the game's own soldier meshes (RENODX_TW_SOLDIER_MESHES, run.ps1): each triangle's first corner its number, its corners the game's
@@ -1005,9 +1006,9 @@ static void TestLong() {
     ComPtr<ID3D11Buffer> buffer;
     std::vector<pi::Draw> draws;
   };
-  std::array<Group, GROUPS> groups;
+  std::array<Group, GROUPS + 1> groups;  // the last one: the pool is made anew for it
   for (Group& group : groups) {
-    std::vector<uint16_t> values;
+    std::vector<uint16_t> values(&group == &groups.back() ? pi::internal::POOL_STEP : 0u);
     for (size_t range = 0; range < RANGES; ++range) {
       const UINT count = 3 * std::uniform_int_distribution<UINT>(20, 700)(random);
       std::uniform_int_distribution<uint32_t> vertex(0, std::uniform_int_distribution<uint32_t>(2, 900)(random));
@@ -1020,8 +1021,9 @@ static void TestLong() {
   const auto& state = pi::internal::state;
   bool wanted = true;
   double longest = 0.0;
-  std::array<std::vector<double>, PRESENTS / PRESENTS_A_GROUP> groups_own;  // each run's longest step in a group of presents
-  std::vector<double> groups_longest;                                       // the same by the clock, all runs'
+  std::array<std::vector<double>, (PRESENTS / PRESENTS_A_GROUP) + 1> groups_own;  // each run's longest step in a group of presents
+  std::vector<double> groups_longest;                                             // the same by the clock, all runs'
+  size_t runs_grown = 0;
   size_t not_ready = 0;
   size_t refused = 0;
   uint64_t most_kept = 0;
@@ -1034,8 +1036,10 @@ static void TestLong() {
       Check(false, "T-PROVOKING long", "no K before it: " + Forms(rig.forms));
       return;
     }
-    for (uint64_t present = 0; present < PRESENTS; ++present) {
-      const Group& group = groups[(present / PRESENTS_A_GROUP) % GROUPS];
+    const uint64_t first_capacity = state.pool.capacity;
+    for (uint64_t present = 0; present < PRESENTS + PRESENTS_A_GROUP; ++present) {
+      const bool far_out = present >= PRESENTS;
+      const Group& group = (far_out ? groups.back() : groups[(present / PRESENTS_A_GROUP) % GROUPS]);
       size_t missing = 0;
       for (const auto& draw : group.draws) missing += (pi::Find(draw) ? 0u : 1u);
       if (present % PRESENTS_A_GROUP == PRESENTS_A_GROUP - 1) not_ready += missing;
@@ -1057,12 +1061,14 @@ static void TestLong() {
         kept += (range.index_place ? key.count : 0u);
         if (range.order_place) kept_order += state.table.taken.at(*range.order_place) - *range.order_place;
       }
+      if (far_out) continue;  // a place in the pool is never before the game's own
       most_kept = std::max(most_kept, kept);
       most_kept_order = std::max(most_kept_order, kept_order);
       for (const auto& [first, end] : state.pool.taken) pool_end = std::max(pool_end, end);
       for (const auto& [first, end] : state.table.taken) table_end = std::max(table_end, end);
     }
     wanted = wanted && pi::Wanted();
+    runs_grown += (state.pool.capacity > first_capacity ? 1u : 0u);
   }
   Check(wanted && not_ready == 0 && refused == 0 && pool_end <= 2 * most_kept && table_end <= 2 * most_kept_order, "T-PROVOKING long",
         std::format("{} not ready at a group's end, {} refused; pool to {} for {} kept at once, table to {} for {}", not_ready, refused, pool_end, most_kept, table_end, most_kept_order));
@@ -1070,9 +1076,9 @@ static void TestLong() {
   const double middle = tw_test::Times(groups_longest).median;
   double own = 0.0;
   for (const std::vector<double>& group_own : groups_own) own = std::max(own, tw_test::Times(group_own).median);
-  Check(own <= 1.0 && middle <= 1.0, "T-PROVOKING late: 40 new meshes at once",
-        std::format("{:.3f} ms of its own the longest step ({:.3f} in one run of the {}); by the clock {:.3f} in the middle group, {:.3f} in the worst", own, longest, RUNS, middle,
-                    std::ranges::max(groups_longest)));
+  Check(own <= 1.0 && middle <= 1.0 && runs_grown == RUNS, "T-PROVOKING late: 40 new meshes at once",
+        std::format("{:.3f} ms of its own the longest step ({:.3f} in one run of the {}), {:.3f} where the pool is made anew (in {} runs); by the clock {:.3f} in the middle group, {:.3f} in the worst",
+                    own, longest, RUNS, tw_test::Times(groups_own.back()).median, runs_grown, middle, std::ranges::max(groups_longest)));
 }
 
 static void TestUnknown() {
