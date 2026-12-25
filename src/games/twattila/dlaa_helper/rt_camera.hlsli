@@ -229,7 +229,7 @@ static const uint PATH_SQUARED_LOBE = 536870912u;  // reflections: alpha = rough
 // Light Bounce's PATH_PERMUTE: another request's word.
 static const uint PATH_REFLECT_ENVIRONMENT = 65536u;
 
-// A reflection's lobe by the G-buffer's roughness (1 - gloss), and MIRROR_ROUGHNESS: rr_specular.hlsli, the formula the
+// A reflection's lobe by the G-buffer's roughness, and MIRROR_ROUGHNESS: rr_specular.hlsli, the formula the
 // add-ons' Ray Reconstruction roughness guide takes too.
 float ReflectAlpha(float roughness) {
   return ReflectAlphaOf(roughness, (path_flags & PATH_SQUARED_LOBE) != 0u);

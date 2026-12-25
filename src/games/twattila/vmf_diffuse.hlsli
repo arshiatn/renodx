@@ -52,7 +52,7 @@ VmfAngles VmfAnglesOf(float n_dot_l, float n_dot_v, float l_dot_v) {
   return angles;
 }
 
-// The paper's r from a guide's linear roughness `rho` (1 - gloss) and the Diffuse Roughness slider (0-1): at slider 1
+// The paper's r from a guide's linear roughness `rho` and the Diffuse Roughness slider (0-1): at slider 1
 // the vMF's alpha is the game's specular alpha rho^2 (Eq. 2, alpha = -log(1 - sqrt(r)); design 2.4); r <= 0.3996.
 float VmfRoughness(float rho, float slider) {
   const float edge = 1.f - exp(-rho * rho);

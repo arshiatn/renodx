@@ -16,8 +16,20 @@ static const float MIRROR_ROUGHNESS = 0.05f;  // smoother reflections are traced
 // R-2541 moves this one there.
 static const float LEAST_REFLECT_ALPHA = 0.0064f;
 
-// A reflection's GGX alpha by the G-buffer's roughness (1 - gloss): GGX as wide as the game's own lights' highlight on it
-// (a Gaussian whose share within 0.5 degrees is gloss^2); `squared_lobe` (Squared Lobe): roughness^2. The helper's
+// The roughness of the gloss in Attila's G-buffer (channel 1's w): 1 - the gloss as its texture stores it [NV: RTXPT
+// PathTracerSurfaceBridgeDonut.hlsli:115, the texture's alpha, which no view decodes]. The game reads its gloss maps' red
+// through an sRGB view and writes it on as it comes, so it is encoded again here. The width is near the game's own
+// reflections: its sun reads the environment cube at level (1 - w) x 8. Never for a game whose sun takes 1 - w itself as the
+// roughness (Warhammer I, II and III, Troy, Pharaoh, Shogun 2). A w that comes from no map (the ground's table, a vertex
+// colour, blood, rain) goes the same way: the game's lights read every w alike.
+float GlossRoughness(float gloss) {
+  const float value = saturate(gloss);
+  return 1.f - ((value <= 0.0031308f) ? (12.92f * value) : (1.055f * pow(value, 1.f / 2.4f) - 0.055f));
+}
+
+// A reflection's GGX alpha by the G-buffer's roughness. By default that is 1 - w, and the lobe GGX as wide as the game's own
+// lights' highlight on it (a Gaussian whose share within 0.5 degrees is w^2); with `squared_lobe` (Squared Lobe) it is
+// GlossRoughness (another game's G-buffer: its own roughness), and alpha its square. The helper's
 // reflections' rays, NRD's guide (rt_nrd_front.hlsl) and Ray Reconstruction's roughness guide (aa_rr_guides) all.
 float ReflectAlphaOf(float roughness, bool squared_lobe) {
   if (squared_lobe) return max(roughness * roughness, LEAST_REFLECT_ALPHA);

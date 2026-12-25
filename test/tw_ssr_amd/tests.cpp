@@ -637,7 +637,7 @@ void TestOverlay() {
   const auto& picture = Ours().radiance[amd::internal::state.now];
   const auto [width, height] = picture.size;
   // The G-buffer: stripes smoother and rougher than the threshold, water; the picture: noise, on two texels of three.
-  constexpr std::array<uint32_t, 4> GLOSS = {255 - 255 * 2 / 5, 255 - 255 / 2, 255, 40};
+  constexpr std::array<uint32_t, 4> GLOSS = {81, 55, 255, 40};  // roughness 0.4, 0.5, a mirror: 1 - the gloss as its texture stores it
   std::vector<uint32_t> normal(size_t{W} * H), material(size_t{W} * H);
   uint32_t noise = 1;
   const auto next = [&noise] { return (noise = noise * 1664525u + 1013904223u) >> 16; };

@@ -15,7 +15,8 @@
 // P2 the chain against her blur, level by level on its own input: within 1e-4 of its size (at least 1), light x 1 and x 64;
 //    the host's own chain the same within its format (2e-3).
 // P3 the second blur, full and half size, 100 % and 67 %, no ray tracing objects: over a chain whose levels are numbered and
-//    ramped, 16 roughnesses and water: the level roughness x last (half size: one less, at least 0) within 0.02, the ramp
+//    ramped, 16 roughnesses (1 - the gloss as its texture stores it: R-3030) and water: the level roughness x last (half size:
+//    one less, at least 0) within 0.02, the ramp
 //    within half a texel of 1 / width of its level, the factor the pass's own without its occlusion within 1 %; with no
 //    confidence both blurs byte for byte the game's shaders; half size: what the pass leaves out (the sky) as without the chain.
 // P5 20 switches on and off, a new size, the device's end: no reference of ours left on the device; a chain that can not be
@@ -27,7 +28,8 @@
 // P8 no false hit beside the start: flat water to 600 m with waves in its normal: at most 1 % of its rays end within 2 pixels.
 // P9 the shine at a hit, in closed form: the light with it less the light without = the cube's colour x the pass's factor x the
 //    specular colour within 1e-3 of its size on 99.9 %; the same bits without it where the stencil is 3.
-// Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection;
+// Must fail, each printed as "arm": P1 the ray's depth at the cell's near edge; P3 the pass's occlusion on the reflection, the
+// gloss as the G-buffer holds it for the stored one (roughness 1 - w);
 // P6 the march's lengths left out from 0.25 on, 65504 without a ray at every roughness; P8 the start on the surface (over 20 %);
 // P9 the specular colour left out.
 // tests.exe <repo root> <reference.py's out folder> <the game's .cso folder> [time]
@@ -35,6 +37,10 @@
 #include "./pass.hpp"
 
 namespace {
+
+// A gloss as its map stores it, of what the map's sRGB view reads there (the G-buffer's), and the way back.
+double StoredGloss(double gloss) { return (gloss <= 0.0031308) ? (12.92 * gloss) : ((1.055 * std::pow(gloss, 1. / 2.4)) - 0.055); }
+double ReadGloss(double stored) { return (stored <= 0.04045) ? (stored / 12.92) : std::pow((stored + 0.055) / 1.055, 2.4); }
 
 // What the march adds the environment at a hit from: the pass's reflectance (in w), cube, map and stencil, its b1 and b2. Null: none
 // added (no stencil), as the cells that read the hit's pixel out of the light need it.
@@ -400,7 +406,7 @@ void TestBlurs() {
       // The G-buffer the blurs read: a band a roughness, noise in the normals and the specular colour; the pass's targets: noise.
       std::vector<uint32_t> normal(size_t{W} * H), colour(size_t{W} * H), material(size_t{W} * H);
       const auto band_of = [&](UINT y) { return std::min(static_cast<int>(y * BANDS / view[1]), BANDS - 1); };
-      const auto gloss_of = [](int band) { return 255u - static_cast<uint32_t>(band) * 17u; };  // roughness band / 15
+      const auto gloss_of = [](int band) { return static_cast<uint32_t>(std::lround(255. * ReadGloss(1. - (band / 15.)))); };  // roughness about band / 15
       uint32_t noise = 1;
       const auto next = [&noise] { return (noise = noise * 1664525u + 1013904223u) >> 24; };
       for (UINT y = 0; y < H; ++y) {
@@ -531,7 +537,7 @@ void TestBlurs() {
         size_t left_out_changed = 0;
         for (UINT y = 0; y < view[1]; ++y) {
           const int band = band_of(y);
-          const float roughness = (band == BANDS - 1) ? 0.0300061f : (1.f - gloss_of(band) / 255.f);
+          const float roughness = (band == BANDS - 1) ? 0.0300061f : static_cast<float>(1. - StoredGloss(gloss_of(band) / 255.));
           const double level = std::clamp(double{roughness} * last - (half_size ? 1. : 0.), 0., static_cast<double>(objects.chain.level_views.size() - 1));
           const double texel = 1. / std::max(objects.chain.size[0] >> static_cast<UINT>(std::ceil(level)), 1u);
           for (UINT x = 0; x < view[0]; ++x) {
@@ -579,6 +585,14 @@ void TestBlurs() {
                                        : Compile("src/games/twattila/shaders/reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl", "ps_4_0", {{"chain.rgb * (mark.x * r2.xyz)", "chain.rgb * (r3.y * r2.xyz)"}});
         objects.game_blurs[second] = Pixel(planted->GetBufferPointer(), planted->GetBufferSize());
         judge(true, ", the pass's occlusion on the reflection");
+        const std::string call = half_size ? "SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w, material)"
+                                           : "SsrNvidiaRoughness(gbuffer_channel_1_sampler.Load(pixel).w, gbuffer_channel_3_sampler.Load(pixel).w)";
+        const std::string gloss = half_size ? "gbuffer_channel_1_sampler.Load(int3(v0.xy, 0)).w" : "gbuffer_channel_1_sampler.Load(pixel).w";
+        const std::string marks = half_size ? "material" : "gbuffer_channel_3_sampler.Load(pixel).w";
+        const auto decoded = Compile(half_size ? "src/games/twattila/shaders/reflections_blur_y_half_0x81D33CEF.ps_4_0.hlsl" : "src/games/twattila/shaders/reflections_blur_y_0xEAF8F13B.ps_4_0.hlsl",
+                                     "ps_4_0", {{call, "(SsrNvidiaWater(" + marks + ") ? SSR_NVIDIA_WATER_ROUGHNESS : (1.f - " + gloss + "))"}});
+        objects.game_blurs[second] = Pixel(decoded->GetBufferPointer(), decoded->GetBufferSize());
+        judge(true, ", the gloss as the G-buffer holds it");
         objects.game_blurs[second] = ours;
       }
     }
@@ -867,7 +881,7 @@ void TestShine() {
         if (ray[1] >= 0. || -10. / ray[1] * ray[2] >= 60.) continue;  // the floor's alone
         // Mirrored on the floor (y up), then met by the wall (its normal -z): the ray and its mirrored one differ in z.
         const double facing = std::max((ray[0] * ray[0] + ray[1] * ray[1] - ray[2] * ray[2]) / (size * size), 0.);
-        const double rise = std::sqrt(std::cos(1.53938043 * 0.1)) * std::pow(facing, 10.);
+        const double rise = std::sqrt(std::cos(1.53938043 * (1. - ReadGloss(0.9)))) * std::pow(facing, 10.);  // the game's own takes 1 - w
         const double factor = 0.005 + (0.3 - 0.005) * rise;
         least = std::min(least, factor);
         most = std::max(most, factor);
