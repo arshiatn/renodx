@@ -266,6 +266,66 @@ static int PeakFollowsDisplay() {
   return 0;
 }
 
+// An update of the add-on between two starts (12-25, OLD51 S2): a row it brings, one it no longer has: no change of the player's, Auto still
+// switches; a row the player changed ends it as before. And the state add-ons before 12-25 wrote (a hash of every row) counts once more.
+static int NewerAddon() {
+  float added = 0.f;
+  settings::Setting row = {.key = "new_row", .binding = &added, .default_value = 0.5f, .max = 1.f};
+  const settings::Settings shipped = rows;
+  for (const bool player_changed : {false, true}) {
+    Fresh();
+    rows = shipped;
+    Start();
+    output::Decide(HDR_OFF);
+    CHECK(sdr_applied == 1 && State() == "sdr rows");
+    if (player_changed) {
+      PlayerSets("bloom", 0.5f);
+    }
+    rows.push_back(&row);
+    Start();
+    CHECK(added == 0.5f);
+    output::Decide(HDR_ON);
+    CHECK(recommended_applied == (player_changed ? 0 : 1) && State() == (player_changed ? "off" : "hdr rows"));
+    if (player_changed) continue;
+    // Its row moved after that preset, which kept it: a change; gone with the next add-on: none.
+    rows = shipped;
+    std::erase_if(rows, [](const settings::Setting* setting) { return setting->key == "video_autohdr"; });
+    Start();
+    output::Decide(HDR_OFF);
+    CHECK(sdr_applied == 2 && State() == "sdr rows");
+  }
+  rows = shipped;
+  for (const bool player_changed : {false, true}) {
+    Fresh();
+    Start();
+    output::Decide(HDR_OFF);
+    // That add-on's file: "sdr <FNV-1a of each row's key with its 0 and its value>", no kept rows.
+    uint32_t hash = 2166136261u;
+    for (const auto* setting : rows) {
+      if (setting->is_global || setting->key == output::Config{}.peak_key) continue;
+      const float value = setting->GetValue();
+      std::string bytes = setting->key + '\0';
+      bytes.append(reinterpret_cast<const char*>(&value), sizeof(value));
+      for (const char byte : bytes) hash = (hash ^ static_cast<uint8_t>(byte)) * 16777619u;
+    }
+    std::erase_if(ini, [](const auto& entry) { return entry.first.first == settings::global_name + output::PRESET_ROWS_SECTION; });
+    char state[16];
+    std::snprintf(state, sizeof(state), "sdr %08x", hash);
+    settings::WriteGlobalString(output::PRESET_SWITCH_KEY, state);
+    if (player_changed) {
+      PlayerSets("bloom", 0.5f);
+    }
+    Start();
+    output::Decide(HDR_OFF);
+    CHECK(sdr_applied == 1 && State() == (player_changed ? "off" : "sdr rows"));
+    Start();
+    output::Decide(HDR_ON);
+    CHECK(recommended_applied == (player_changed ? 0 : 1));
+  }
+  std::printf("PASS an update that adds or drops a row does not end Auto's switch; the state before 12-25 counts once more\n");
+  return 0;
+}
+
 static int OtherStarts() {
   // A player with saved rows from before (no key): never a preset.
   Fresh();
@@ -1227,7 +1287,7 @@ int main(int argc, char** argv) {
     std::printf("control: %s\n", (result == 0) ? "passed (the test cannot see the missing mark)" : "failed as it must");
     return result;
   }
-  if (SdrFirstStart() != 0 || HdrFirstStart() != 0 || PlayerChanged() != 0 || PeakFollowsDisplay() != 0 || OtherStarts() != 0 || FirstStartKeys() != 0
+  if (SdrFirstStart() != 0 || HdrFirstStart() != 0 || PlayerChanged() != 0 || PeakFollowsDisplay() != 0 || NewerAddon() != 0 || OtherStarts() != 0 || FirstStartKeys() != 0
       || NotConfigured() != 0 || GameOwnedOutput() != 0 || DefaultHdr() != 0 || RyseConfig() != 0) {
     return 1;
   }

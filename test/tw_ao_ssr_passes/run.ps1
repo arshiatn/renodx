@@ -4,12 +4,23 @@
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket). -NoLock: the caller already holds the GPU lock
 # (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Lock = '', [switch]$NoLock, [string]$Include = '')
+# -Step build / run: one half (the build queue's part, the GPU lock's part). -Mutants: the planted faults instead, each a build of its own with
+# one place changed (clang's file overlay; no file of this tree is written); each must fail a line of its part.
+param([string]$Lock = '', [switch]$NoLock, [string]$Include = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_ao_ssr_passes'
 $external = Join-Path $repairRoot 'external'
 if (-not $Include) { $Include = Join-Path $repairRoot 'build\twattila.include' }
+# Name, the part that must fail, file, the text (once in it), its replacement: the textures of the target's size, kept under Ray
+# Reconstruction, made again at each view's draw; a level's texel past the view taken as it is (a shader file: ao_bitmask built from it).
+$faults = @(
+  @('T1', 8, 'ao_pass.hpp', 'const auto render_size = frame_history::RenderSize(target_desc.Width, target_desc.Height);',
+    'const std::array<UINT, 2> render_size = {target_desc.Width, target_desc.Height};'),
+  @('T2', 8, 'ao_pass.hpp', 'if (had_targets && !runtime.own_targets) {', 'if (false) {'),
+  @('T3', 8, 'ao_pass.hpp', 'std::max({objects.width, objects.main_size[0], ', 'std::max({objects.main_size[0], '),
+  @('T4', 8, 'bitmask_ssao.hlsli', 'if (any(source_uv * AoViewScale() >= 1.f))', 'if (false)', 'ao_bitmask'))
+$programs = @(if ($Mutants) { $faults } else { , @('', 0, '', '', '') })
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 # Test programs only in the maintainer's excluded folder, one a worktree.
@@ -17,8 +28,35 @@ $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw
 $testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\tests.cpp" /Fe:ao_ssr_passes.exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'AO and reflection passes test compile failed' }
+foreach ($program in $programs) {
+  if ($Step -eq 'run') { break }
+  $name, $part, $file, $from, $to, $shader = $program
+  $overlay = @()
+  if ($name) {
+    $source = Join-Path $repairRoot "src\games\twattila\$file"
+    $text = [IO.File]::ReadAllText($source) -replace "`r`n", "`n"
+    if (([regex]::Matches($text, [regex]::Escape($from))).Count -ne 1) { throw "$name`: its text is not in $file once" }
+    $changed = Join-Path $testBuild "$name.hpp"
+    if ($shader) {
+      & robocopy (Join-Path $repairRoot 'src\games\twattila') "$testBuild\$name\src\games\twattila" *.hlsl *.hlsli *.h /S /NFL /NDL /NJH /NJS /NP | Out-Null
+      & robocopy (Join-Path $repairRoot 'src\shaders') "$testBuild\$name\src\shaders" /S /NFL /NDL /NJH /NJS /NP | Out-Null
+      [IO.File]::WriteAllText("$testBuild\$name\src\games\twattila\$file", $text.Replace($from, $to))
+      & (Join-Path $repairRoot 'bin\fxc.exe') "$testBuild\$name\src\games\twattila\$shader.ps_5_0.hlsl" -T ps_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /Qstrip_reflect -E main -Fo "$testBuild\$name.cso" | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
+      $source = Join-Path $Include "embed\$shader.h"
+      $code = [IO.File]::ReadAllBytes("$testBuild\$name.cso") -join ', '
+      [IO.File]::WriteAllText($changed, "#pragma once`n#include <cstdint>`n#include <span>`ninline constexpr std::uint8_t __${shader}_base[] = {`n$code};`ninline constexpr std::span<const std::uint8_t> __$shader{__${shader}_base};`n")
+    } else {
+      [IO.File]::WriteAllText($changed, $text.Replace($from, $to))
+    }
+    [IO.File]::WriteAllText("$testBuild\$name.yaml", (ConvertTo-Json @{ version = 0; 'case-sensitive' = 'false'; 'use-external-names' = $false
+      roots = @(@{ name = $source; type = 'file'; 'external-contents' = $changed }) } -Depth 5))
+    $overlay = @('-Xclang', '-ivfsoverlay', '-Xclang', "$testBuild\$name.yaml")
+  }
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @overlay --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\tests.cpp" "/Fo:ao_ssr_passes$name.obj" "/Fe:ao_ssr_passes$name.exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw "AO and reflection passes test compile failed $name" }
+}
+if ($Step -eq 'build') { exit 0 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {
@@ -31,8 +69,18 @@ if ($NoLock) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild 'ao_ssr_passes.exe')
-  if ($LASTEXITCODE -ne 0) { throw 'AO and reflection passes test failed' }
+  foreach ($program in $programs) {
+    $lines = @(& (Join-Path $testBuild "ao_ssr_passes$($program[0]).exe"))
+    $code = $LASTEXITCODE
+    if (-not $program[0]) {
+      $lines
+      if ($code -ne 0) { throw 'AO and reflection passes test failed' }
+      continue
+    }
+    $caught = @($lines | Where-Object { $_ -match "^FAIL $($program[1]) " })
+    if ($code -eq 0 -or -not $caught.Count) { throw "planted fault $($program[0]) not caught (exit $code)" }
+    "CAUGHT $($program[0]): $($caught[0])"
+  }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
 }

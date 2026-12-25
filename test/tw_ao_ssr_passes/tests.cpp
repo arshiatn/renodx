@@ -35,6 +35,11 @@
 //    through JitterCamera and noted: its rows are the noted camera's with the jitter added in float32, bit for bit; b11
 //    holds the rows from this frame's eye (RowsFromEye's of both frames' rows, the inverse of the uploaded rows, the last
 //    eye from this one), bit for bit; an eye that is not a number: GAME.
+// 8. (12-25, OLD38, OLD50 S1; written before its data) The AO pass's own textures at 58 % (2224 x 1251 in 3840 x 2160): the 3D image's size
+//    over the AO scale (2224 x 1251; 1668 x 939 at 4/3), not the target's. Another view of the whole target makes them its size once: the
+//    same textures over the next two frames of both views; another 3D size makes them that size again. Temporal Smoothing off lets the
+//    histories go, Ray Reconstruction at Full all of them, in Update, before any draw. And the AO of the view is bit for bit the same over
+//    two depths that differ past the view alone (depth_levels.hpp's last blocks take their texels there).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -874,6 +879,151 @@ void TestHistory(mock::CommandList* cmd_list) {
   runtime.settings = nullptr;
 }
 
+// 8. The AO pass's own textures and what it reads of the depth, below 100 %.
+void TestTargets(mock::CommandList* cmd_list) {
+  using Size = std::array<UINT, 2>;
+  constexpr Size SCREEN = {WIDTH, HEIGHT}, RENDER = {2224, 1251}, LOWER = {2224, 1240};
+  const AoScene scene;
+  const Texture target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+  ShaderInjectData settings = {};
+  settings.ssao_mode = settings.ssao_strength = 1.f;
+  settings.ssao_radius = 2.f;
+  settings.units_per_metre = 1.f;
+  settings.ssao_thickness = 0.1f;
+  auto& runtime = ao::internal::runtime;
+  auto& objects = runtime.objects;
+  objects = {};
+  runtime.settings = &settings;
+  runtime.settings_size = sizeof(settings);
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  const ao::AmbientOcclusionDraw smoothed = {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .upsample = __ao_upsample, .resolve = __ao_resolve,
+                                             .denoise = __ao_denoise, .frame_offset = offsetof(ShaderInjectData, ssao_frame)};
+  const auto present = [&](bool temporal, float scale, bool denoise, bool reconstructing, const Size& render) {
+    bridge.reconstructing = reconstructing;
+    settings.ssao_scale = scale;
+    settings.ssao_temporal = temporal ? 1.f : 0.f;
+    settings.ssao_denoise = denoise ? 1.f : 0.f;
+    settings.ssao_frame = ao::Update(true, temporal, scale, denoise);
+    twattila::frame_history::render_width = render[0];
+    twattila::frame_history::render_height = render[1];
+  };
+  // One AO draw of a view of `view` pixels (`other`: not the main one's).
+  const auto draw = [&](const Size& view, bool other, const Texture& into, ID3D11ShaderResourceView* depth = nullptr) {
+    scene.Bind();
+    std::vector<float> camera(36 * 4);
+    const std::vector<uint8_t> bytes = ReadBuffer(scene.camera.Get());
+    std::memcpy(camera.data(), bytes.data(), std::min(bytes.size(), camera.size() * 4));
+    const std::array<float, 4> viewport_size = {static_cast<float>(view[0]), static_cast<float>(view[1]), 1.f / static_cast<float>(view[0]), 1.f / static_cast<float>(view[1])};
+    std::ranges::copy(viewport_size, camera.begin() + (29 * 4));
+    const ComPtr<ID3D11Buffer> constants = MakeConstants(camera);
+    context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+    if (depth != nullptr) {
+      context->PSSetShaderResources(0, 1, &depth);
+    }
+    const D3D11_VIEWPORT viewport = {.Width = viewport_size[0], .Height = viewport_size[1], .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(1, into.rtv.GetAddressOf(), nullptr);
+    twattila::frame_history::tonemapped = other;
+    action::CommandContext<action::DrawArguments> command = {.cmd_list = cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &smoothed};
+    const auto result = ao::OnAmbientOcclusionDraw.template operator()<ao::AmbientOcclusionDraw>(command);
+    context->Draw(3, 0);
+    if (result.post_callback != nullptr) {
+      result.post_callback(command, result.post_data);
+    }
+    twattila::frame_history::tonemapped = false;
+  };
+  const auto all = [&] { return std::array<const twattila::frame_history::Target*, 4>{&objects.raw, &objects.history[0], &objects.history[1], &objects.denoised}; };
+  // How many of the four textures have another size than `wanted`, or are not there.
+  const auto other_size = [&](const Size& wanted) {
+    return std::ranges::count_if(all(), [&](const twattila::frame_history::Target* made) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      if (made->texture) made->texture->GetDesc(&desc);
+      return Size{desc.Width, desc.Height} != wanted;
+    });
+  };
+  const auto textures = [&] {
+    std::array<ID3D11Texture2D*, 4> made = {};
+    std::ranges::transform(all(), made.begin(), [](const twattila::frame_history::Target* one) { return one->texture.Get(); });
+    return made;
+  };
+  const auto there = [&] { return std::ranges::count_if(all(), [](const twattila::frame_history::Target* made) { return made->texture || made->rtv || made->srv; }); };
+
+  log_lines.clear();
+  present(true, 1.f, true, false, RENDER);
+  draw(RENDER, false, target);
+  const auto wrong_full = other_size(RENDER);
+  present(true, 4.f / 3.f, true, false, RENDER);
+  draw(RENDER, false, target);
+  const auto wrong_scaled = other_size({1668, 939});
+  Check(wrong_full == 0 && wrong_scaled == 0, "8 the AO's textures at 58 %%: %d of 4 not 2224 x 1251, at 4/3 %d not 1668 x 939 (bar 0, 0)", static_cast<int>(wrong_full),
+        static_cast<int>(wrong_scaled));
+
+  present(true, 1.f, true, false, RENDER);
+  draw(RENDER, false, target);
+  draw(SCREEN, true, target);
+  const auto wrong_other = other_size(SCREEN);
+  const auto kept = textures();
+  size_t made_again = 0;
+  for (int frame = 0; frame < 2; ++frame) {
+    present(true, 1.f, true, false, RENDER);
+    draw(RENDER, false, target);
+    made_again += textures() != kept;
+    draw(SCREEN, true, target);
+    made_again += textures() != kept;
+  }
+  present(true, 1.f, true, false, LOWER);
+  draw(LOWER, false, target);
+  const auto wrong_lower = other_size(LOWER);
+  Check(wrong_other == 0 && made_again == 0 && wrong_lower == 0,
+        "8 another view of 3840 x 2160: %d of 4 not that size; made again at %zu of the next 4 draws; at the next 3D size %d not 2224 x 1240 (bar 0 each)",
+        static_cast<int>(wrong_other), made_again, static_cast<int>(wrong_lower));
+
+  present(false, 1.f, true, false, LOWER);
+  const bool histories_gone = !objects.history[0].texture && !objects.history[1].texture && objects.raw.texture && objects.denoised.texture;
+  present(true, 1.f, true, false, LOWER);
+  draw(LOWER, false, target);
+  const auto before = there();
+  present(true, 1.f, true, true, LOWER);
+  const auto after = there();
+  draw(LOWER, false, target);
+  const auto refused = static_cast<int>(std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("could not make") != std::string::npos; }));
+  Check(histories_gone && before == 4 && after == 0 && there() == 0 && refused == 0,
+        "8 Temporal Smoothing off: the histories alone go: %s; Ray Reconstruction at Full: %d textures before, %d after its Update, %d after its draw (bar 4, 0, 0); %d refusals said (0)",
+        histories_gone ? "yes" : "NO", static_cast<int>(before), static_cast<int>(after), static_cast<int>(there()), refused);
+
+  // Boxes of 48 x 48 pixels, 9 to 11 m away, in the view; past it one wall, then a nearer one.
+  present(false, 1.f, false, false, RENDER);
+  std::array<std::vector<float>, 2> pictures;
+  for (size_t picture = 0; picture < pictures.size(); ++picture) {
+    std::vector<float> depths(size_t{WIDTH} * HEIGHT, (picture == 0) ? 1.f / 10.f : 1.f / 9.2f);
+    for (size_t index = 0; index < depths.size(); ++index) {
+      const size_t x = index % WIDTH, y = index / WIDTH;
+      if (x < RENDER[0] && y < RENDER[1]) {
+        depths[index] = 1.f / (9.f + 0.25f * static_cast<float>(((x / 48) * 5 + (y / 48) * 3) % 9));
+      }
+    }
+    const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, 1, depths.data());
+    const Texture into = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET);
+    draw(RENDER, false, into, depth.srv.Get());
+    pictures[picture] = ReadTexels<float>(into.texture.Get());
+  }
+  size_t apart = 0, dark = 0;
+  for (UINT y = 0; y < RENDER[1]; ++y) {
+    for (UINT x = 0; x < RENDER[0]; ++x) {
+      const size_t index = size_t{y} * WIDTH + x;
+      apart += std::memcmp(&pictures[0][index], &pictures[1][index], 4) != 0;
+      dark += pictures[0][index] < 0.95f;
+    }
+  }
+  Check(apart == 0 && dark > size_t{RENDER[0]} * RENDER[1] / 10, "8 two depths that differ past the view alone: the AO of %zu of its %u pixels differs (bar 0), %zu are below 0.95 (bar a tenth)",
+        apart, RENDER[0] * RENDER[1], dark);
+  bridge.reconstructing = false;
+  twattila::frame_history::render_width = 0;
+  twattila::frame_history::render_height = 0;
+  objects = {};
+  runtime.settings = nullptr;
+}
+
 // B4's table: the rows Update gets, what 3.1 says, and what the raw shader's own test does with the same settings.
 void TestUpdateTable() {
   const AoScene scene;
@@ -1013,6 +1163,7 @@ int main() {
   TestFilter(&cmd_list, &game_device);
   TestAmbientOcclusion(&cmd_list);
   TestHistory(&cmd_list);
+  TestTargets(&cmd_list);
   TestUpdateTable();
   TestReplacedHbao();
   context->ClearState();
