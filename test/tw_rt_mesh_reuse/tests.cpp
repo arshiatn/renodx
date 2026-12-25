@@ -106,6 +106,7 @@ constexpr GUID END_NOTICE = {0x2B7C9E10, 0x51F3, 0x4D8A, {0x9C, 0x11, 0x6E, 0x02
 
 std::atomic<bool> helper_stop = false;
 std::atomic<bool> helper_traces = true;  // false: it answers without a trace
+std::atomic<uint32_t> helper_untraced = 0;  // the requests it answered so
 
 }  // namespace
 
@@ -165,6 +166,7 @@ int main() {
   std::thread helper([&] {
     while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
       shared.evaluated = (helper_traces.load() ? 1u : 0u);
+      helper_untraced += 1u - shared.evaluated;
       shared.done_value = shared.value;
       SetEvent(bridge.done);
     }
@@ -246,13 +248,18 @@ int main() {
     size_t late_captures = 0;
     size_t known_captures = 0;
     // Ray tracing's programs still being made (the helper's scene_status): more requests than the wait has lists, none of them traced.
+    // A mesh of their own: without a draw the core has no objects yet, and no request goes out.
+    const auto start_vertices = buffer_of(D3D11_BIND_VERTEX_BUFFER);
+    const auto start_indices = buffer_of(D3D11_BIND_INDEX_BUFFER);
     helper_traces.store(false);
     strcpy_s(shared.rt_status, "Ray tracing starts: 1 of 2 programs ready");
     for (uint32_t request = 0; request < 2 * hit::PROBE_LISTS; ++request) {
       ambient_present();
       hit::pages.Use(mask.Get(), hit::DEFINE_KEEP_TOP);
+      draw(start_vertices, start_indices);
       REQUIRE(!trace());
     }
+    REQUIRE(helper_untraced.load() == 2 * hit::PROBE_LISTS);
     helper_traces.store(true);
     shared.rt_status[0] = '\0';
     bridge.reset_next = {};

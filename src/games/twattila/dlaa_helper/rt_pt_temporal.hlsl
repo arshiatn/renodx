@@ -13,13 +13,25 @@
 // edge, in the reservoirs' last block) gets an empty reservoir.
 #if defined(PT_BODY_POINTS)
 #define PT_LAST_NUMBERS  // last frame's reservoirs hold last frame's numbers of the bodies (rt_pt_reservoir.hlsli)
+#if PT_BODY_POINTS == 3
+#define PT_LAST_SCENE_BUILD  // rt_scene.hlsli: this pass's rays may ask last frame's scene
+#endif
 #endif
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/PT/BoilingFilter.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 #include "Rtxdi/PT/DuplicationMap.hlsli"
+#if defined(PT_LAST_SCENE_BUILD)
+#include "./rt_pt_last_scene.hlsli"
+#define RTXDI_ComputeHybridShift   PtTemporalShift
+#define RTXDI_FinalizePTResampling PtTemporalEnd
+#endif
 #include "Rtxdi/PT/TemporalResampling.hlsli"
+#if defined(PT_LAST_SCENE_BUILD)
+#undef RTXDI_ComputeHybridShift
+#undef RTXDI_FinalizePTResampling
+#endif
 #include "Rtxdi/Utils/RandomSamplerPerPassSeeds.hlsli"
 
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
@@ -40,6 +52,9 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       g_Const.restirPT.temporalResampling, parameters, g_Const.restirPT.hybridShift, g_Const.restirPT.reconnection, g_Const.runtime,
       g_Const.restirPT.reservoirBuffer, RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_TEMPORAL_RESAMPLING_RANDOM_SEED),
       g_Const.restirPT.bufferIndices, kept_previous, user_data);
+#if !defined(MUTANT_DISTANCE_OF_THE_DRAW)
+  if (PT_SHINE_ON && kept_previous) specular_hit_distance[pixel] = PtMovedDistance(surface, reservoir, user_data);
+#endif
   if (g_Const.restirPT.boilingFilter.enableBoilingFilter) {
     RTXDI_PTBoilingFilter(local_index, g_Const.restirPT.boilingFilter.boilingFilterStrength, reservoir);
   }

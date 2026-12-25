@@ -35,3 +35,4 @@ $code = $LASTEXITCODE
 $text
 if ($code -ne 1 -or -not ($text -match '^FAIL A: bias ')) { throw "Control: exit $code. It must run and fail a row A, or the test does not see the bias replace the game value" }
 'Control failed as it must.'
+exit 0  # the last planted fault ended its program with an error, as it must

@@ -29,3 +29,4 @@ if ($Source -ne '') {
 } elseif ($code -ne 0) {
   throw "FG error stop test: exit $code (1 failed, 2 not run)"
 }
+exit 0  # the last planted fault ended its program with an error, as it must

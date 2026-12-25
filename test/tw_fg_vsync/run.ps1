@@ -31,3 +31,4 @@ if ($LASTEXITCODE -ne 0) { throw 'FG V-Sync test failed' }
 $planted = & (Join-Path $Out 'fg_vsync_planted.exe')
 if ($LASTEXITCODE -eq 0) { throw 'FAIL: the planted fault was not caught' }
 "PASS: the planted fault is caught ($(@($planted)[-1]))"
+exit 0  # the last planted fault ended its program with an error, as it must

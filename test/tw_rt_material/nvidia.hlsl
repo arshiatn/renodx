@@ -284,14 +284,16 @@ void Shine(uint3 id : SV_DispatchThreadID) {
   const float3 view = Hemisphere(state);
   const float roughness = lerp(0.05f, 1.f, Random(state));
   const float alpha = max(roughness * roughness, kMinGGXAlpha);
-  const float3 f0 = Random3(state);
+  // From F0 0.02 up, where the far end is RTXPT's 1; one pair in 64 with F0 0, which sends nothing (MaterialShineFresnel).
+  const bool dull = (id.x & 63u) == 63u;
+  const float3 f0 = dull ? 0.f : lerp(0.02f, 1.f, Random3(state));
   // Half of the pairs near the mirrored direction, where a smooth surface's light is.
   float3 light = Hemisphere(state);
   if ((id.x & 1u) != 0u) light = normalize(float3(-view.xy, view.z) + 0.6f * alpha * Sphere(state));
   light.z = max(abs(light.z), 0.001f);
   light = normalize(light);
   SpecularReflectionMicrofacet lobe = NvidiaShine(alpha, f0);
-  const float3 value = lobe.eval(view, light);
+  const float3 value = dull ? 0.f : lobe.eval(view, light);
   const float chance = lobe.evalPdf(view, light);
   const uint at = id.x * 4u;
   test_results[at] = Largest(MaterialShine(view, light, alpha, f0), value) / max(max(value.r, max(value.g, value.b)), 1.f);

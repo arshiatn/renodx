@@ -23,8 +23,26 @@ RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone
 // levels, clusters and micromap arrays live as long as it is asked (rays read the arrays: DXR Raytracing.md:4478); vertex
 // and index buffers need not.
 #define scene_previous smoke_scene
-#if defined(LAST_SCENE_PASS)
-Buffer<uint4> records_last : register(t48);  // `records` as the last trace left them (rt_d3d12.hpp KeepLastRecords; no pass reads them now)
+#if defined(LAST_SCENE_PASS) || defined(PT_LAST_SCENE_BUILD)
+Buffer<uint4> records_last : register(t48);  // `records` as the last trace left them (rt_d3d12.hpp KeepLastRecords; no pass of a player's helper reads them now)
+#endif
+// The temporal pass of ReSTIR PT asks last frame's scene whole (-D PT_BODY_POINTS=3, PT_LAST_SCENE): its hits are read, by its own
+// records and corners. The corners of what cannot change its shape are today's.
+#if defined(PT_LAST_SCENE_BUILD)
+#if defined(SMOKE_READ)
+#error "PT_LAST_SCENE_BUILD: the smoke's address holds last frame's scene"
+#endif
+// 36 bytes a triangle at its normal's slot past PLACED_TRIANGLES, as position_pool has a still mesh's: the corners that last frame's
+// scene had where a thing can change its shape. The host has to write them out of last frame's vertices (step C6h).
+ByteAddressBuffer corners_last : register(t49);
+#if !defined(PLACED_TRIANGLES)
+#define PLACED_TRIANGLES CORNER_STATIC_TRIANGLES
+#endif
+static bool pt_asks_last = false;
+static float3 pt_last_step = 0.f;  // from the eye that scene stands from to today's
+#if !defined(PT_NOTE)
+#define PT_NOTE(what, value)  // tests only: test\tw_rt_pt_reuse\last_scene.hlsl keeps `value` as `what`
+#endif
 #endif
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
@@ -40,6 +58,28 @@ Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedra
 ByteAddressBuffer position_pool : register(t18);
 Buffer<float4> scene_vertices : register(t7);    // the scene's vertices as its structures were built from them (w: a leaf's UV as two halves)
 ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
+// The scene a path asks: today's, or last frame's while pt_asks_last. Its record `index` and its rays; its
+// corners behind TriangleCorners. Macros, so that every other build keeps its bytes.
+#if defined(PT_LAST_SCENE_BUILD)
+uint4 SceneRecord(uint index) {
+  if (pt_asks_last) return records_last[index];
+  return records[index];
+}
+#define SCENE_RECORD(index) SceneRecord(index)
+#define SCENE_TRACE(query, ray_flags, instances, ray)                              \
+  if (pt_asks_last) {                                                              \
+    PT_NOTE(rays_last, 1u)                                                         \
+    RayDesc query##_last = (ray);                                                  \
+    query##_last.Origin -= pt_last_step;                                           \
+    query.TraceRayInline(scene_previous, (ray_flags), (instances), query##_last);  \
+  } else {                                                                         \
+    PT_NOTE(rays_today, 1u)                                                        \
+    query.TraceRayInline(scene, (ray_flags), (instances), (ray));                  \
+  }
+#else
+#define SCENE_RECORD(index) records[index]
+#define SCENE_TRACE(query, ray_flags, instances, ray) query.TraceRayInline(scene, (ray_flags), (instances), (ray));
+#endif
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
 // A mask's other address modes, linear too (rt_d3d12.hpp's static samplers): U or V clamped, both, both a border of 0.
 SamplerState mask_clamp_u : register(s2);
@@ -221,6 +261,19 @@ static const uint NO_LISTED_LIGHT = 0xFFFFFFFFu;
 ListedLight ListedLightOf(uint index, bool last) {
   return lights_all[(last ? LISTED_ROOM - listed_first : listed_first) + index];
 }
+// The torch `index` of the list of the scene a path asks, its place from today's eye.
+#if defined(PT_LAST_SCENE_BUILD)
+ListedLight SceneTorch(uint index) {
+  ListedLight torch = ListedLightOf(index, pt_asks_last);
+  if (pt_asks_last) torch.place.xyz += pt_last_step;
+  return torch;
+}
+#define SCENE_TORCH(index) SceneTorch(index)
+#define SCENE_TORCHES (pt_asks_last ? listed_lights_last : listed_lights)
+#else
+#define SCENE_TORCH(index) ListedLightOf(index, false)
+#define SCENE_TORCHES listed_lights
+#endif
 // The number of this trace's torch `index` in the last trace's list (`to_last`), or of that list's torch in this one's.
 uint OtherListed(uint index, bool to_last) {
   if (index >= (to_last ? listed_lights : listed_lights_last)) return NO_LISTED_LIGHT;
@@ -320,7 +373,7 @@ float3 LightArriving(uint index, float3 surface, float3 normal, out float3 direc
 #if defined(PATH_REGIR)
 // Torch `index` of the whole list.
 float3 ListedLightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
-  const ListedLight torch = ListedLightOf(index, false);
+  const ListedLight torch = SCENE_TORCH(index);
   const bool linear_falloff = (torch.kind & LIGHT_LINEAR) != 0u;
   if ((torch.kind & TORCH_REAL) != 0u) {
     return RealLightArriving(torch.place, torch.colour, linear_falloff, surface, normal, torch.place.xyz, direction, light_distance);
@@ -370,7 +423,7 @@ void SceneRayFlags() {
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
-  const uint4 record = records[record_index];
+  const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
   const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
@@ -594,7 +647,7 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
   ray.TMin = 0.f;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, scene_ray_flags, instances, ray);
+  SCENE_TRACE(query, scene_ray_flags, instances, ray)
   uint candidates = 0u;
   while (query.Proceed()) {
     if (++candidates > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
@@ -611,7 +664,7 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 // Leaves rays take OCCLUDED_REACHING instead of Occluded's rule (D-3).
 #define TRACE_NEAREST(query, ray, instances)                                                       \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                            \
-  query.TraceRayInline(scene, scene_ray_flags, (instances), (ray));                                  \
+  SCENE_TRACE(query, scene_ray_flags, instances, ray)                                                \
   {                                                                                                  \
     uint trace_candidates = 0u;                                                                      \
     while (query.Proceed()) {                                                                        \
@@ -625,7 +678,7 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 // with the nearest passed so far. TRACE_NEAREST_PASSED.
 #define TRACE_TESTED(query, ray, ray_flags, instances, candidates)        \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                 \
-  query.TraceRayInline(scene, (ray_flags), (instances), (ray));           \
+  SCENE_TRACE(query, ray_flags, instances, ray)                           \
   {                                                                       \
     uint tested_candidates = 0u;                                          \
     while (query.Proceed()) {                                             \
@@ -707,7 +760,7 @@ static const bool TRACE_NEAREST_CONTINUES = true;
 #endif
 #define REACHING_LOOP(query, query_flags, ray, ray_flags, instances, near_cap, far_cap, continues)          \
   SCENE_QUERY(query_flags) query;                                                                           \
-  query.TraceRayInline(scene, (ray_flags), (instances), (ray));                                             \
+  SCENE_TRACE(query, ray_flags, instances, ray)                                                             \
   {                                                                                                         \
     uint reaching_candidates = 0u;                                                                          \
     while (query.Proceed()) {                                                                               \
@@ -719,7 +772,7 @@ static const bool TRACE_NEAREST_CONTINUES = true;
       }                                                                                                     \
     }                                                                                                       \
     if ((continues) && reaching_candidates > (far_cap) && query.CommittedStatus() == COMMITTED_NOTHING) {   \
-      query.TraceRayInline(scene, (ray_flags) | RAY_FLAG_CULL_NON_OPAQUE, (instances), (ray));              \
+      SCENE_TRACE(query, (ray_flags) | RAY_FLAG_CULL_NON_OPAQUE, instances, ray)                            \
       query.Proceed();                                                                                      \
     }                                                                                                       \
   }
@@ -1076,6 +1129,31 @@ void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float
   }
 }
 
+// The same of the scene a path asks (SCENE_RECORD).
+#if defined(PT_LAST_SCENE_BUILD)
+void SceneCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
+  if (pt_asks_last) {
+    const uint slot = records_last[record_index].y + primitive;
+    float3x3 corners;
+    if (slot >= PLACED_TRIANGLES) {
+      const uint at = (slot - PLACED_TRIANGLES) * 36u;
+      corners = float3x3(asfloat(corners_last.Load3(at)), asfloat(corners_last.Load3(at + 12u)), asfloat(corners_last.Load3(at + 24u)));
+    } else {
+      const uint at = slot * 36u;
+      corners = float3x3(asfloat(position_pool.Load3(at)), asfloat(position_pool.Load3(at + 12u)), asfloat(position_pool.Load3(at + 24u)));
+    }
+    v0 = corners[0];
+    v1 = corners[1];
+    v2 = corners[2];
+  } else {
+    TriangleCorners(record_index, primitive, v0, v1, v2);
+  }
+}
+#define SCENE_CORNERS(record_index, primitive, v0, v1, v2) SceneCorners(record_index, primitive, v0, v1, v2)
+#else
+#define SCENE_CORNERS(record_index, primitive, v0, v1, v2) TriangleCorners(record_index, primitive, v0, v1, v2)
+#endif
+
 // A hit triangle's normal (the record's pool, in its BLAS's space: WorldNormal), facing back along the ray.
 float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 object_to_world) {
   const float3 normal = normalize(WorldNormal(OctahedralDecode(normal_pool[records[record_index].y + primitive]), object_to_world));
@@ -1103,7 +1181,7 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   float3 v0;
   float3 v1;
   float3 v2;
-  TriangleCorners(record_index, primitive, v0, v1, v2);
+  SCENE_CORNERS(record_index, primitive, v0, v1, v2);
   const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
   SurfacePoint surface_point;
   surface_point.position = mul(object_to_world, float4(object_position, 1.f));
@@ -1117,6 +1195,9 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
 #if defined(PT_BODY_POINTS)
   surface_point.turned = !(dot(-direction, flat_normal) >= 0.f);
+#endif
+#if defined(PT_LAST_SCENE_BUILD)
+  if (pt_asks_last) surface_point.position += pt_last_step;
 #endif
   return surface_point;
 }
@@ -1208,6 +1289,38 @@ bool PlanarOf(float4 position, float3 normal, Neighbours neighbours) {
     if (neighbour.w <= 0.f || abs(dot(to_neighbour, normal)) > 0.2f * length(to_neighbour)) return false;
   }
   return true;
+}
+
+// Whether the depth's normal is a real plane's (water, the ground): at concave corners it mixes two faces. The neighbours on the
+// surface only (the sky and those past a depth edge left out, 10 % of the depth): water beside a wading unit, a hull or the horizon
+// still has its plane. None without a neighbour on each axis (a tree's tip before the sky; at the screen's edge one is the pixel
+// itself); `near_sides`: without one on the surface itself on each axis: between the blades of grass, ropes and spears the plane was
+// built across the gap. [OURS OP-283: NVIDIA's plane is the triangle's normal, which the G-buffer has not; ends with R-2381 / R-2725.]
+bool PlaneTrusted(float4 position, float3 surface_normal, Neighbours neighbours, bool near_sides) {
+  bool trusted = true;
+  bool2 beside = false;
+  const float4 sides[4] = {neighbours.left, neighbours.right, neighbours.above, neighbours.below};
+  [unroll]
+  for (uint side = 0u; side < 4u; ++side) {
+    const float3 to_neighbour = sides[side].xyz - position.xyz;
+    beside[side / 2u] = beside[side / 2u] || (sides[side].w > 0.f && any(to_neighbour != 0.f));
+    if (sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w
+        && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) {
+      trusted = false;
+    }
+  }
+  trusted = trusted && all(beside);
+  if (near_sides) {
+    // Of its own, not a term above: the split's builds keep their bytes.
+    bool2 near = false;
+    [unroll]
+    for (uint near_side = 0u; near_side < 4u; ++near_side) {
+      near[near_side / 2u] = near[near_side / 2u]
+                             || (sides[near_side].w > 0.f && any(sides[near_side].xyz != position.xyz) && abs(sides[near_side].w - position.w) <= 0.1f * position.w);
+    }
+    trusted = trusted && all(near);
+  }
+  return trusted;
 }
 
 // PlanarOf's with each neighbour loaded only when the one before passed.

@@ -29,12 +29,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   RAB_Material material;
   const float value = float(id.x) / 255.f;
   material.diffuse_albedo = float3(value, 1.f - value, value);
-  material.specular_f0 = float3(1.f - value, value, 1.f - value);
+  const float reverse = float(255u - id.x) / 255.f;
+  material.specular_f0 = PtLinearF0(float3(reverse, value, reverse));  // the guide's own codes
   material.roughness = value;
   const RAB_Material copy = PtUnpackMaterial(PtPackMaterial(material));
-  const float reverse = float(255u - id.x) / 255.f;
   result.x = (all(asuint(copy.diffuse_albedo) == asuint(float3(value, reverse, value)))
-              && all(asuint(copy.specular_f0) == asuint(float3(reverse, value, reverse))) && asuint(copy.roughness) == asuint(value))
+              && all(asuint(copy.specular_f0) == asuint(PtLinearF0(float3(reverse, value, reverse)))) && asuint(copy.roughness) == asuint(value))
                  ? 1u
                  : 0u;
 #elif defined(UNIT_MOTION)

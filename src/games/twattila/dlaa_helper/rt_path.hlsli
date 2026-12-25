@@ -24,6 +24,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
 
 #include "./rt_scene.hlsli"
+#include "./rt_lobe_normal.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_checkerboard.hlsli"
 #include "../rt_leg_fog.hlsli"
@@ -60,6 +61,9 @@ RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the
 // PATH_REFLECT_ENVIRONMENT: the cube the game's reflection pass reads, this frame's copy, and the mean weight of a lobe's
 // samples (rt_lobe_weight.py).
 TextureCube<float3> environment : register(t19);
+#if !defined(UNIFIED_PT)  // rt_pt_common.hlsli's there
+Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0
+#endif
 Texture2D<unorm float> reflect_lobe_weight : register(t20);
 #if !defined(NRD_SAMPLER_ARMS)  // rt_nrd_sampler.hlsli's there
 Texture2DArray<float2> sun_blue_noise : register(t17);     // rt_sun.hlsli's masks (OcclusionNoise)
@@ -1174,7 +1178,8 @@ void ConeReaches(float ray_length, inout PathCone cone) {
 #error PATH_NEEAT needs PATH_REGIR: the whole list and RTXDI's random numbers
 #endif
 #include "./rt_neeat.hlsli"
-#define TORCH_NEEAT (TORCH_LIGHT_IN_PATHS && (lights_in_bounce & LIGHTS_NEEAT) != 0u)
+// Builds apart, not a branch (rt_d3d12.hpp neeat_twins_): with both ways to pick in one build a day's paths, which pick no torch, took 16 %
+// longer [NV: RTXPT compiles its light picking in or out, Sample.cpp:1313 PT_NEE_ENABLED].
 // Where a surface stands in its path, for NEE-AT's pick there: PathRadiance and SHaRC's update keep it.
 struct PathPlace {
   uint2 pixel;        // the render pixel the path belongs to: its votes and its tile's list
@@ -1461,9 +1466,10 @@ float3 TorchLightSent(float3 light) {
 float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, uint4 light_seed) {
   float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);
 #if defined(PATH_NEEAT)
-  if (TORCH_NEEAT && UnseenLocalLights()) return emitted + albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
-#endif
+  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
+#else
   if (UnseenLocalLights()) emitted += TorchLightSent(albedo * HitTorchLight(surface, normal, light_seed));
+#endif
   return emitted;
 }
 
@@ -1548,8 +1554,8 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
     return light_leaving + albedo * SEEN_TORCH_LIGHT(surface, normal, light_seed);
 #else
 #if defined(PATH_NEEAT)
-    if (TORCH_NEEAT) return light_leaving + albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
-#endif
+    return light_leaving + albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
+#else
 #if defined(PATH_REGIR)
     // ours: T1 (PT DI step 3, design 4): a screen hit takes rt_lights' torch light at its pixel (that tile's listed
     // lights' LightArriving times rt_lights' kept visibility bits, its own temporal reuse), no ray; probe seen / unseen
@@ -1558,6 +1564,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
     if (traced.a > 0.f) return light_leaving + albedo * traced.rgb;
 #endif
     light_leaving += TorchLightSent(albedo * TorchLight(surface, normal, light_seed));
+#endif
 #endif
   }
   return light_leaving;
@@ -1595,7 +1602,7 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
       // path did (REUSE_TEST_SEEN_LIGHTS_FRAME, tests: keyed by the frame too). NVIDIA's adaptive light sampling: by the frame
       // always, its lists are new each frame [NV: RTXPT PathTracer\PathTracerNEE.hlsli, the sample's index in every seed].
 #if defined(PATH_NEEAT)
-      const bool by_frame = TORCH_NEEAT || (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;
+      const bool by_frame = true;
 #else
       const bool by_frame = (reuse_tests & REUSE_TEST_SEEN_LIGHTS_FRAME) != 0u;
 #endif
@@ -1721,7 +1728,9 @@ static const uint PROBE_REFERENCE_BOUNCES = 6u;
 static const float PROBE_GRAZING = 0.01f;
 static uint probe_left = 0u;       // the furnace path: 0 stayed in the box, 1 left it, 2 left it after a grazing hit
 static bool probe_grazed = false;  // a furnace hit of the path's within PROBE_GRAZING of its surface
-#if !defined(MUTANT_BRIDGE_PROBE_ONLY)
+#if defined(PT_TEST_FURNACE)
+static bool probe_running = true;  // the module's own passes in the furnace (test\tw_rt_pt, part shine)
+#elif !defined(MUTANT_BRIDGE_PROBE_ONLY)
 static bool probe_running = false;
 #endif
 static bool probe_seen = false;  // the first surface's light came by the screen's route
@@ -3471,12 +3480,10 @@ void ProbeTexel(uint2 id) {
       for (uint ray = 0u; ray < rays; ++ray) {
         const uint4 ray_seed = uint4(id, frame, DIM_PROBE_LIGHTS + ray * 2u);
 #if defined(PATH_NEEAT)
-        if (TORCH_NEEAT) {
-          value += base * NeeatTorchLight(surface, normal, base, ray_seed);
-          continue;
-        }
-#endif
+        value += base * NeeatTorchLight(surface, normal, base, ray_seed);
+#else
         value += base * TorchLight(surface, normal, ray_seed);
+#endif
       }
       value /= rays;
     }
@@ -4556,12 +4563,23 @@ void ReflectReservoirTexel(uint2 id) {
 // Reflections and specular occlusion of a render pixel (accumulated by world position).
 void ReflectPixel(uint2 id) {
   if (id.x >= width || id.y >= height) return;
+#if !defined(UNIFIED_PT)
+  // Until the water's own pass (step W): the paths' pixels are done, the sky's too; the water's mark is specular_f0's alpha.
+  if ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && specular_f0_guide[id].a < 0.5f) return;
+#endif
   // Its screen loads at once (LoadNeighbours).
   const float4 position = positions[id];
   const float3 guide = GuideNormal(id);
   const float raw_roughness = ((path_flags & PATH_GUIDES) != 0u) ? guide_roughness[id] : 0.f;
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const bool whole_outputs = REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_WHOLE) != 0u;
+  // With the game's environment (PATH_REFLECT_ENVIRONMENT; not with Own ReSTIR below, whose light is the met surfaces'
+  // alone: the host) a ray that meets nothing brings it, and a pixel is the sum of weight x light over its draws x the
+  // lobe's mean weight (LobeMeanWeight), its share 1 [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794, RaytracingShared.hlsli
+  // :958-967; RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-114]. Not over the sum of the weights, the split's form:
+  // at one ray that is the plain light, so the brightness moved with the number of rays (up to 4 % at alpha 0.04-0.1, 10 %
+  // at 0.55 where bright and dark split the lobe). Without it (older hosts, no cube) the split below, as it was [OURS].
+  const bool whole = REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
   if (position.w <= 0.f || (path_flags & PATH_GUIDES) == 0u) {
     if (whole_outputs) {
 #if !defined(MUTANT_REFLECT_WHOLE_SKY)
@@ -4576,33 +4594,49 @@ void ReflectPixel(uint2 id) {
     if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(0.f, 0.f, 0.f, SKY_HIT_DISTANCE);
     return;
   }
-  const float3 view = normalize(Camera() - position.xyz);
-  const float3 normal = ViewFacingNormal(PixelNormalOf(id, position, guide, neighbours), view);
-  const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
-  // Only where the depth's plane is a real one (water, the ground): at concave corners the depth's normal mixes two faces,
-  // and a ray toward the wall folded off it came back open (the reference: concave edges 1.35x its open share, traced
-  // reflections leaking at the bases of walls). The neighbours on its surface only (the sky and those past a depth edge
-  // left out, ReuseTexel's 10 %): water beside a wading unit, a hull or the horizon still folds (ATN's debug36).
-  // Nor is there a plane without a neighbour on each axis (a tree's tip before the sky; at the screen's edge one is the pixel itself).
-  bool fold = true;
-  bool2 beside = false;
-  const float4 sides[4] = {neighbours.left, neighbours.right, neighbours.above, neighbours.below};
-  [unroll]
-  for (uint side = 0u; side < 4u; ++side) {
-    const float3 to_neighbour = sides[side].xyz - position.xyz;
-    beside[side / 2u] = beside[side / 2u] || (sides[side].w > 0.f && any(to_neighbour != 0.f));
-    if (sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w
-        && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) {
-      fold = false;
+  // Whole, a pixel whose material does not shine (the add-on's mark, alpha 1; 0 from hosts without it, -1 on water) gets no ray:
+  // its light is multiplied by 0. Share 1: neither the game's environment nor its blur shows; the denoisers leave it out.
+  if (whole && guide_normals[id].a >= 1.f) {
+    if (whole_outputs) {
+      reflection[id] = float4(0.f, 0.f, 0.f, 1.f);
+      StoreOpen(id, 1.f);
+    } else {
+      specular_accumulated[id] = 0.f;
+      specular_meta[id] = float2(1.f, 0.f);
     }
+    if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = 0.f;
+    if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(0.f, 0.f, 0.f, -1.f);
+    return;
   }
-  fold = fold && all(beside);
+  const float3 view = normalize(Camera() - position.xyz);
+  const float3 pixel_normal = PixelNormalOf(id, position, guide, neighbours);
+  const float3 facing_normal = ViewFacingNormal(pixel_normal, view);
+  const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
+  // Only where the depth's plane is a real one: at concave corners a ray toward the wall folded off a mixed normal came back open
+  // (the reference: concave edges 1.35x its open share, traced reflections leaking at the bases of walls; ATN's debug36).
+  const bool fold = PlaneTrusted(position, surface_normal, neighbours, whole);
+  // Whole, the lobe's normal is bent until its mirror leaves the plane (rt_lobe_normal.hlsli); the ray still starts along the
+  // surface's own, never the repaired one [NV: RTXPT ShadingData.hlsli:129-135 faceNCorrected].
+  const float3 plane = fold ? surface_normal : 0.f;
+#if defined(CONTROL_REFLECT_FOLD)
+  const float3 normal = facing_normal;  // tests: neither bend nor pull, and a draw under the plane folded back up, as before
+  const bool plane_ends = false;
+#else
+  const float3 normal = whole ? LobeNormal(pixel_normal, plane, view) : facing_normal;
+  const bool plane_ends = whole;
+#endif
+  const float3 leaving = (whole && fold) ? plane : facing_normal;
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float3 origin = BounceOrigin(StartPlace(position), normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]);
+  const float3 origin = BounceOrigin(StartPlace(position), leaving, PlanarOf(position, leaving, neighbours), view_projection[1], view_projection[3]);
   const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = ReflectAlpha(roughness);
   const bool mirror = roughness < MIRROR_ROUGHNESS;
+  // Whole, a ray at every roughness [NV: RTXPT RTReflections.hlsl:27-78]. CONTROL_REFLECT_LIMIT (tests): the split's limit left in.
+#if defined(CONTROL_REFLECT_LIMIT)
   const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
+#else
+  const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && (whole || roughness <= ROUGH_LIMIT);
+#endif
   const bool occlusion = (path_flags & PATH_SPECULAR_OCCLUSION) != 0u && !traced;
 #if defined(REFLECT_ONE_SAMPLE)
   // Its build for a request of one sample a pixel (rt_reflect_one): the loop's sums and the lobe's basis are not kept across
@@ -4613,13 +4647,6 @@ void ReflectPixel(uint2 id) {
 #endif
   const float3x3 basis = Basis(normal);
   const float3 view_local = float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v);
-  // With the game's environment (PATH_REFLECT_ENVIRONMENT; not with Own ReSTIR below, whose light is the met surfaces'
-  // alone: the host) a ray that meets nothing brings it, and a pixel is the sum of weight x light over its draws x the
-  // lobe's mean weight (LobeMeanWeight), its share 1 [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794, RaytracingShared.hlsli
-  // :958-967; RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-114]. Not over the sum of the weights, the split's form:
-  // at one ray that is the plain light, so the brightness moved with the number of rays (up to 4 % at alpha 0.04-0.1, 10 %
-  // at 0.55 where bright and dark split the lobe). Without it (older hosts, no cube) the split below, as it was [OURS].
-  const bool whole = REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
   // A request without history (PATH_REFLECT_WHOLE) or with the environment draws as NVIDIA does: the bounded cap
   // (GgxVisibleNormal), one draw a sample, a draw still below the horizon counted with nothing [NV: RTXPT
   // Rtxpt\Shaders\PathTracer\BSDFs\BxDF.hlsli:340-356 `return false`; NRD-Sample RaytracingShared.hlsli:913, NoL 0], each kept
@@ -4646,7 +4673,13 @@ void ReflectPixel(uint2 id) {
   const bool nrd_occlusion = whole && occlusion && (path_flags & PATH_NRD) != 0u;
   float3 gathered = 0.f;
   float weights = 0.f;
-  float nearest = SKY_HIT_DISTANCE;  // of the samples that met a surface (NRD's NRD_FrontEnd_SpecHitDistAveraging)
+  // Of the samples that met a surface (NRD's NRD_FrontEnd_SpecHitDistAveraging). Whole, 0 until a ray is traced: a pixel whose
+  // draws all fell under its surface sent none [NV: RTXPT PathTracerBridgeDonut.hlsli:279]. CONTROL_REFLECT_HIT_SKY (tests): 65504.
+#if defined(CONTROL_REFLECT_HIT_SKY)
+  float nearest = SKY_HIT_DISTANCE;
+#else
+  float nearest = whole ? 0.f : SKY_HIT_DISTANCE;
+#endif
   uint met = 0u;
   // The shares (met, open) are of the samples' G2 / G1 weights, the lobe's own (0 below the horizon: the lobe has none
   // there). Of the sample count they were the lobe's share above the horizon: an open plane's specular occlusion 0.965 to
@@ -4701,6 +4734,8 @@ void ReflectPixel(uint2 id) {
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
     // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.
+    // Whole, a draw under the plane counts with nothing [NV: RTXDI FullSample RAB_Surface.hlsli:316], as one under the lobe's horizon.
+    if (plane_ends && dot(plane, direction) < 0.f) continue;
     const bool folded = fold && dot(direction, surface_normal) < 0.f;
     if (fold) {
       direction -= 2.f * min(dot(direction, surface_normal), 0.f) * surface_normal;
@@ -4735,9 +4770,10 @@ void ReflectPixel(uint2 id) {
         gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * (weight * own_share);
 #endif
         weights += weight;
-        nearest = min(nearest, first_distance);
+        nearest = (whole && nearest == 0.f) ? first_distance : min(nearest, first_distance);
         ++met;
       } else if (whole) {
+        if (nearest == 0.f) nearest = SKY_HIT_DISTANCE;
         // No fog on it: the game adds none. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
         // counted in red and green. MUTANT_REFLECT_MIRROR_ENVIRONMENT (tests): read along the mirror direction.
 #if defined(CONTROL_REFLECT_HORIZON)

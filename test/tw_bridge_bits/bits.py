@@ -16,7 +16,7 @@ BRIDGE = "src/games/twattila/dlaa_bridge.h"
 HELPER = "src/games/twattila/dlaa_helper/rt_d3d12.hpp"
 PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "rt_restir_flags"),
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
-          ("RT_LATE_", "enum:late_layer"),
+          ("RT_LATE_", "enum:late_layer"), ("RT_VOLUME_", "enum:volume_quality"),
           ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("FG_BACKEND_", "enum:fg_backend"),  ("FSR_INPUT_", "fsr_inputs"),
           ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features"),
           ("RT_MASK_", "mask_word")]
@@ -26,7 +26,8 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIG
              "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT", "RT_NO_BODY", "RT_BODIES_VERSION",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
-             "RT_DYNAMIC_UVS", "MASKS_VERSION", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS", "RT_SET_POSES_VERSION"}
+             "RT_DYNAMIC_UVS", "MASKS_VERSION", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS", "RT_SET_POSES_VERSION",
+             "RT_VOLUME_ANSWER_FRAMES", "RT_VOLUME_VERSION", "RT_VOLUME_SLICES"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2,
           "LIGHTS_NEEAT_CANDIDATES_SHIFT": 3, "LIGHTS_NEEAT_RAYS_SHIFT": 2,
           "RT_MASK_CHANNEL_SHIFT": 2, "RT_MASK_ADDRESS_U_SHIFT": 2, "RT_MASK_ADDRESS_V_SHIFT": 2}  # a shift and its field's width in bits
@@ -35,9 +36,9 @@ FIELD_MASKS = {"RT_MASK_ID"}  # a field given by its bits
 RESERVED = {"rt_di_ok": {4: "column lists", 8: "smoke shadows", 64: "guided paths",
                          2048: "short history", 4096: "fog volume",
                          8192: "fog volume array", 1 << 31: "control"},
-            "rt_di_flags": {256: "smoke fallback", 1024: "fog smoke", 2048: "before the bounce",
+            "rt_di_flags": {256: "smoke fallback", 2048: "before the bounce",
                             4096: "NRD torches", 8192: "fog volume"},
-            "rt_nrd_off": {16: "reflections whole", 32: "pair"}}
+            "rt_nrd_off": {32: "pair"}}
 HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRACE_PART_SUN": "rt_flags",
                 "TRACE_PART_AMBIENT": "rt_flags", "LIGHTS_GRADIENT_NOISE": "rt_flags", "TRACE_SHEETS": "rt_flags",
                 "TRACE_TEST_GRASS_BLOCKER_CAP": "rt_flags", "TRACE_GRASS_BLOCKER_FIRST": "rt_flags",
@@ -46,7 +47,8 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
                 "LIGHTS_SHORT_RANGE": "lights_in_bounce", "LIGHTS_RECONSTRUCTED": "lights_in_bounce",
                 "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce",
-                "LIGHTS_NEEAT": "lights_in_bounce", "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
+                "LIGHTS_SHINE_IN_PATHS": "lights_in_bounce",
+                "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
                 "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
 BASELINE = [

@@ -180,3 +180,4 @@ foreach ($name in $arms.Keys) {
 }
 $results
 if ($failed) { throw "View filter arms failed: $($failed -join ', ')" }
+exit 0  # the last planted fault ended its program with an error, as it must

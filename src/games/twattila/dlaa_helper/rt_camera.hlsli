@@ -85,9 +85,8 @@ static const uint LIGHTS_IN_PATHS = 128u;
 // A paths request's too (PATH_REGIR builds, rt_scene.hlsli): its ReGIR cells built (u76), and torch_irradiance (u75)
 // this frame's (rt_lights' twins write it).
 static const uint LIGHTS_REGIR = 512u;
-// With LIGHTS_REGIR, and no cells built then: NEE-AT picks the torches at the paths' hits (rt_neeat.hlsli; the PATH_NEEAT builds, every
-// one a request with it can run), from the lists this frame's trace made. The torches looked at for a ray, 3 bits, and the rays a surface, 2.
-static const uint LIGHTS_NEEAT = 1u << 21;
+// NEE-AT picks the torches at the paths' hits (rt_neeat.hlsli; a request with it runs the PATH_NEEAT builds, no cells built then), from the
+// lists this frame's trace made. The torches looked at for a ray, 3 bits, and the rays a surface, 2.
 static const uint LIGHTS_NEEAT_CANDIDATES_SHIFT = 16u;
 static const uint LIGHTS_NEEAT_RAYS_SHIFT = 19u;
 static const uint LIGHTS_TORCH_IRRADIANCE = 1024u;
@@ -102,6 +101,8 @@ static const uint LIGHTS_RECONSTRUCTED = 8192u;
 // A trace's with Torch and Fire Lights "All": the first surfaces' torches are RTXDI's picks from the whole list's cells
 // (rt_di_initial.hlsli), no tile's list bounds them.
 static const uint LIGHTS_ALL = 32768u;
+// A reflections request's: ReSTIR PT's paths brought this frame's shine and hit distances (PT_LOBES), of all but the water.
+static const uint LIGHTS_SHINE_IN_PATHS = 1u << 24;
 // A reflections request's (every build): the roughness guide holds the traced lobe's linear roughness (dlaa_bridge.h
 // RT_REFLECTION_LOBE_GUIDE; GuideRoughness below).
 static const uint LIGHTS_LOBE_GUIDE = 16384u;

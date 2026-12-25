@@ -169,6 +169,8 @@ struct Settings {
   // The smoke's maps for the fog in the set (dlaa_bridge PrepareOptions::fog_smoke; rt_scene.hpp Configure).
   bool fog_smoke = false;
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
+  // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
+  std::array<uint32_t, 2> volume_cells = {};
   // The upscaler on the lit scene before the tone mapper, just before the first pass that reads it, so the game's bloom,
   // automatic exposure and tone mapper all read its result at the display's size [NV: DLSS Programming Guide 310.9.16
   // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
@@ -1952,7 +1954,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .geo_normal = object_motion::KnowsPast(),
        .fog_smoke = settings.fog_smoke,
        .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty(),
-       .late_light = settings.late_light});
+       .late_light = settings.late_light,
+       .volume_cells = settings.volume_cells});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = {};
@@ -2475,6 +2478,19 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   }
   objects.motion_joined = joined;
   return true;
+}
+
+// WriteMotion from the texture of `depth_view` where it has the format of the sun light draws' depth (else CopyDepth would
+// make its copy again twice a frame). With runtime.mutex held.
+inline bool WriteMotionOf(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_view, ID3D11UnorderedAccessView* motion) {
+  ComPtr<ID3D11Resource> resource;
+  depth_view->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> depth;
+  D3D11_TEXTURE2D_DESC depth_desc = {};
+  if (SUCCEEDED(resource.As(&depth))) depth->GetDesc(&depth_desc);
+  D3D11_TEXTURE2D_DESC scene_desc = {};
+  if (runtime.scene_depth) runtime.scene_depth->GetDesc(&scene_desc);
+  return depth && depth_desc.Format == scene_desc.Format && WriteMotion(native, depth.Get(), motion);
 }
 
 // True (dlaa_bridge::RT_SCENE_TRACE_MOTION, R-1022): the bridge's motion is this frame's against last frame's camera. Not
@@ -3875,15 +3891,7 @@ inline void RewriteGuidesFrom(ID3D11DeviceContext* native, const std::array<ID3D
       // host that shares it. In the sun light draws' depth's format only (runtime.scene_depth), or CopyDepth would
       // make its copy again twice a frame (here and in Apply): Faded gives NVIDIA's then. No camera cut test here
       // (WriteMotion's): a cut's one frame takes the Constant end on the water while Ray Reconstruction resets.
-      ComPtr<ID3D11Resource> resource;
-      depth_view->GetResource(resource.GetAddressOf());
-      ComPtr<ID3D11Texture2D> depth;
-      D3D11_TEXTURE2D_DESC depth_desc = {};
-      if (SUCCEEDED(resource.As(&depth))) depth->GetDesc(&depth_desc);
-      D3D11_TEXTURE2D_DESC scene_desc = {};
-      if (runtime.scene_depth) runtime.scene_depth->GetDesc(&scene_desc);
-      if (target.texture && depth && depth_desc.Format == scene_desc.Format
-          && internal::WriteMotion(native, depth.Get(), target.uav.Get())) {
+      if (target.texture && internal::WriteMotionOf(native, depth_view, target.uav.Get())) {
         water_motion_view = target.srv.Get();
       }
     }
@@ -3915,6 +3923,14 @@ inline void WriteLateGuides(ID3D11DeviceContext* native, bool guides) {
   }
   if (!guides) return;
   RewriteGuidesFrom(native, {views[0].Get(), views[1].Get(), views[2].Get()}, views[3].Get());
+}
+
+// This frame's motion at the reflection pass, of the depth-stencil it reads its stencil from (`depth_stencil`: the water is in
+// it), in pixels to where each was in the last frame, into `motion` (two channels, the render size). False: not written
+// (no upscaler runs, or its camera is not known yet).
+inline bool WriteReflectionMotion(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_stencil, ID3D11UnorderedAccessView* motion) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  return internal::WriteMotionOf(native, depth_stencil, motion);
 }
 
 // A draw of a host's shaders that write depth after its reflection pass (Settings::late_guides).

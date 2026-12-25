@@ -32,6 +32,9 @@
 - New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
   ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
   Reflection Denoiser are gone with the method they belonged to. (Not run in game.)
+- New (64-bit): **Reflection Method** also has **AMD FidelityFX**, for whoever likes it better: AMD's whole method (FidelityFX SDK
+  1.1.4), reflections steadied over frames. It has its own **Rays** (Quarter: AMD's default) and **Denoiser** rows; with Ray
+  Reconstruction that one does the denoising. NVIDIA's stays the default. (Not run in game.)
 - New (64-bit): **Ray-Traced AO Darkens** (Ambient Occlusion's **Darkens**). NVIDIA's, the default: only light from the sky and
   light that bounced gets darker. Game's Look: torch light and reflections too, as before. Reflections on the game's lowest
   shader level keep the game's look.
@@ -56,6 +59,8 @@
   its rays end 2 cm before the flame, NVIDIA's ray end (they ended half a metre before it). What is left comes from **Torch and
   Fire Shadow Softness** (0.25 m: the flame reaches through the wall; 0.04 m: almost nothing). A few lamps the game put inside a
   wall or beam get darker. (Not run in game.)
+- Fixed: with **Torch and Fire Shadow Range** above 0 m, torches past it still light smoke and dust; the setting now chooses
+  shadows only. (Not run in game.)
 - Fixed: **Ray-Traced Smoke Shadows** count every puff of smoke and dust on a ray, as many as Ray-Traced Smoke Shadow Quality has
   room for (they stopped after 8 to 64 puffs, in fog after 2: holes and flicker in thick smoke). Fog takes the smoke's shade too. One
   puff's shadow is as thin as its picture now; it was three to four times too thick. Smoke no longer dims the glow of fires in
@@ -360,6 +365,13 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   After a camera cut it starts its light again, so nothing of the old view stays in the new one.
 - Fixed: where two torch lights stand at one place, each now has its own ray-traced shadow. Before, both took the same
   one, so a few spots only the wider light reaches had no shadow.
+- New (64-bit, off by default): **Stronger Torch Light on Smoke (Experimental)**: torches and fires light smoke and dust as
+  strongly as in NVIDIA's RTX Remix. Most smoke gets 11 times more torch light than before, the smoke of some fires a tenth
+  less. Needs Torch and Fire Light in Fog and Smoke above 0.
+- New (64-bit, off by default): **Smoke Light (Experimental)**: every torch and fire near smoke and dust lights them, and walls
+  shade that light, as in NVIDIA's RTX Remix. Until now only the 32 brightest did, through walls too (still so at Simple). Low to
+  Ultra: how finely; Auto picks by graphics card. Ultra needs up to 510 MB of graphics memory. With real torches on, smoke stays at
+  Simple.
 
 ## Dev, object motion (2026-12-20; built only, not installed, not run in game)
 

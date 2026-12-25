@@ -203,3 +203,4 @@ if ($failed.Count) {
   throw 'TRACE GUIDES: failed'
 }
 'TRACE GUIDES: ALL PASSED (this tree, the control, the base; T5 equal, C5 discriminates)'
+exit 0  # the last planted fault ended its program with an error, as it must
