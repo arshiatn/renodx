@@ -1072,18 +1072,53 @@ bool LightReaches(float3 surface, float3 direction, float light_distance) {
 #endif
 }
 
+// The share of a light sample that a surface gives back on the side it arrives from: a leaf or sheet gives back what it does not let
+// through, as for the rays' own light, so that both see one material [NV: RTXPT PathTracer/BSDFs/BxDF.hlsli:845-846, :884, :895:
+// (1 - diffTrans) in front and diffTrans behind, for a light sample as for a draw].
+float FrontShare(float transmittance) {
+#if defined(MUTANT_LEAF_WHOLE_FRONT)
+  return 1.f;  // tests only
+#else
+  return 1.f - transmittance;
+#endif
+}
+
+// The side of a surface that a light at `place` lies on: its normal there, and the `share` of the light's sample it gives back,
+// FrontShare in front, `transmittance` behind [NV: RTXPT PathTracer/BSDFs/BxDF.hlsli:215-222, :845-846].
+float3 LitSide(float3 surface, float3 normal, float transmittance, float3 place, out float share) {
+  const bool behind = transmittance > 0.f && dot(normal, place - surface) < 0.f;
+  share = behind ? transmittance : FrontShare(transmittance);
+#if defined(MUTANT_LEAF_BACK_DARK)
+  if (behind) share = 0.f;  // tests only
+#endif
+  return behind ? -normal : normal;
+}
+
+// Where a light sample's shadow ray toward `direction` leaves a surface: its `surface` point, or the one `behind` it for a light at the
+// back of a leaf or sheet, which would block its own light else [NV: RTXPT PathTracer/PathTracerNEE.hlsli:173-189: the light's side, by
+// the shading normal].
+float3 LitFrom(float3 surface, float3 behind, float3 normal, float transmittance, float3 direction) {
+#if defined(MUTANT_LEAF_TORCH_START)
+  return surface;  // tests only
+#else
+  return (transmittance > 0.f && dot(normal, direction) < 0.f) ? behind : surface;
+#endif
+}
+
 // One of the first 32 local lights picked for a surface the screen never saw by what it would give (LightArriving: its
 // colour, its shader's falloff, its angle; reservoir sampling with one number `u`); `total` the weights' sum.
 // MUTANT_BRIDGE_PATHRADIANCE_LOCAL_PICK (tests only, unified builds): the picked light x 1.001.
 // [OURS until R-1942 8.1 G2 / U6f: the first 32 in importance order, the request's old light list size]
-LightPick PickLocalLight(float3 surface, float3 normal, float u, out float total) {
+LightPick PickLocalLight(float3 surface, float3 normal, float u, out float total, float transmittance = 0.f) {
   total = 0.f;
   LightPick pick = (LightPick)0;
   [loop]
   for (uint index = 0u; index < min(light_count, 32u); ++index) {
     float3 direction;
     float light_distance;
-    const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
+    float share;
+    const float3 side = LitSide(surface, normal, transmittance, lights[index].xyz, share);
+    const float3 arriving = LightArriving(index, surface, side, direction, light_distance) * share;
     const float weight = Luminance(arriving);
     if (weight <= 0.f) continue;
     total += weight;
@@ -1107,10 +1142,10 @@ LightPick PickLocalLight(float3 surface, float3 normal, float u, out float total
 
 // The local lights' light on a surface the screen never saw: PickLocalLight's light weighted back by its odds, if a ray
 // reaches it.
-float3 LocalLight(float3 surface, float3 normal, float u) {
+float3 LocalLight(float3 surface, float3 normal, float u, float transmittance, float3 behind) {
   float total;
-  const LightPick pick = PickLocalLight(surface, normal, u, total);
-  if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
+  const LightPick pick = PickLocalLight(surface, normal, u, total, transmittance);
+  if (pick.weight <= 0.f || !LightReaches(LitFrom(surface, behind, normal, transmittance, pick.direction), pick.direction, pick.light_distance)) return 0.f;
   return pick.arriving * (total / pick.weight);
 }
 
@@ -1134,7 +1169,7 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
   const float4 centre = sun[uint2(0, 0)];
   const float3 toward_sun = (visibility >= 0.f) ? centre.xyz : SunLightPoint(centre.xyz, disk);
   const float n_dot_l = dot(normal, toward_sun);
-  const float sun_share = (n_dot_l > 0.f) ? n_dot_l : (-n_dot_l * transmittance);
+  const float sun_share = (n_dot_l > 0.f) ? (n_dot_l * FrontShare(transmittance)) : (-n_dot_l * transmittance);
   if (centre.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
   if (visibility >= 0.f) return albedo * light_kept[1].rgb * (sun_share * visibility);
   if (!SunReaches(surface, behind, normal, toward_sun)) return 0.f;
@@ -1162,10 +1197,10 @@ static const uint LOCAL_LIGHT_PICKS = 2u;
 
 // The local lights' light on a surface: LOCAL_LIGHT_PICKS of them picked by `seed`, Random's lanes (a pick's dimension +
 // its number), each weighted by its share.
-float3 LocalLights(float3 surface, float3 normal, uint4 seed) {
+float3 LocalLights(float3 surface, float3 normal, uint4 seed, float transmittance = 0.f, float3 behind = 0.f) {
   float3 sum = 0.f;
   [unroll]
-  for (uint pick = 0u; pick < LOCAL_LIGHT_PICKS; ++pick) sum += LocalLight(surface, normal, Random(seed + uint4(0u, 0u, 0u, pick)));
+  for (uint pick = 0u; pick < LOCAL_LIGHT_PICKS; ++pick) sum += LocalLight(surface, normal, Random(seed + uint4(0u, 0u, 0u, pick)), transmittance, behind);
   return (1.f / LOCAL_LIGHT_PICKS) * sum;
 }
 
@@ -1290,7 +1325,7 @@ uint TorchPointWord(inout RTXDI_RandomSamplerState rng) {
 // a candidate; RTXPT PathTracer\PathTracerNEE.hlsli:118-122], and the pick is that point: one RTXDI keeps, in 16 bits a side.
 // MUTANT_BRIDGE_PATHRADIANCE_TORCH_PICK (tests only, unified builds): the picked light x 1.001.
 LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, float3 normal, inout RTXDI_RandomSamplerState rng,
-                         inout RTXDI_RandomSamplerState point_rng) {
+                         inout RTXDI_RandomSamplerState point_rng, float transmittance = 0.f) {
   RTXDI_DIReservoir kept = RTXDI_EmptyDIReservoir();
   LightPick pick = (LightPick)0;
   [loop]
@@ -1308,15 +1343,18 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
     if (weight > 0.f) {
       const ListedLight torch = ListedLightOf(index, false);
+      float share;
       if ((torch.kind & TORCH_REAL) != 0u) {
         at.uvData = TorchPointWord(point_rng);
         float chance;
-        arriving = RealListedLightArriving(torch, surface, normal,
-                                           LightPoint(surface, torch.place.xyz, light_size, RTXDI_SampledLightData_GetUVDataFloat2(at), true, chance),
-                                           direction, light_distance);
+        const float3 light_point = LightPoint(surface, torch.place.xyz, light_size, RTXDI_SampledLightData_GetUVDataFloat2(at), true, chance);
+        const float3 side = LitSide(surface, normal, transmittance, light_point, share);
+        arriving = RealListedLightArriving(torch, surface, side, light_point, direction, light_distance);
       } else {
-        arriving = ListedLightArriving(index, surface, normal, direction, light_distance);
+        const float3 side = LitSide(surface, normal, transmittance, torch.place.xyz, share);
+        arriving = ListedLightArriving(index, surface, side, direction, light_distance);
       }
+      arriving *= share;
     }
     if (RTXDI_StreamSample(kept, index, 0.f, RTXDI_GetNextRandom(rng), Luminance(arriving), weight / (float)TORCH_CANDIDATES)) {
       pick.index = index;
@@ -1334,18 +1372,18 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
   return pick;
 }
 
-float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
+float3 TorchLight(float3 surface, float3 normal, uint4 seed, float transmittance = 0.f, float3 behind = 0.f) {
   if (TORCH_REGIR) {
     RTXDI_RandomSamplerState rng = RabSampler(seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
     const RAB_Surface at = {surface, normal};
     const RTXDI_LocalLightSelectionContext cell =
         RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
     RTXDI_RandomSamplerState point_rng = RabSampler(seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT));
-    const LightPick pick = PickTorchLight(cell, surface, normal, rng, point_rng);
-    if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
+    const LightPick pick = PickTorchLight(cell, surface, normal, rng, point_rng, transmittance);
+    if (pick.weight <= 0.f || !LightReaches(LitFrom(surface, behind, normal, transmittance, pick.direction), pick.direction, pick.light_distance)) return 0.f;
     return pick.arriving * pick.weight;
   }
-  return LocalLights(surface, normal, seed);
+  return LocalLights(surface, normal, seed, transmittance, behind);
 }
 #else
 #define TorchLight LocalLights
@@ -1361,7 +1399,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
 // TorchLight, those builds' bytes.
 #if defined(SHARC)
 #include "./rt_light_point.hlsli"
-float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
+float3 HitTorchLight(float3 surface, float3 normal, uint4 seed, float transmittance, float3 behind) {
 #if SHARC_UPDATE
   const uint picks = 1u;
 #else
@@ -1382,7 +1420,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
       const RTXDI_LocalLightSelectionContext cell =
           RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
       RTXDI_RandomSamplerState point_rng = RabSampler(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT));
-      pick = PickTorchLight(cell, surface, normal, rng, point_rng);
+      pick = PickTorchLight(cell, surface, normal, rng, point_rng, transmittance);
       weight = pick.weight;
       const ListedLight torch = ListedLightOf(pick.index, false);
       place = torch.place.xyz;
@@ -1391,14 +1429,14 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
 #endif
     {
       float total;
-      pick = PickLocalLight(surface, normal, Random(own_seed), total);
+      pick = PickLocalLight(surface, normal, Random(own_seed), total, transmittance);
       weight = total / max(pick.weight, 1e-30f);
       place = lights[pick.index].xyz;
       real = LightReal(pick.index);
     }
     if (pick.weight <= 0.f) continue;
     if (real) {
-      if (LightReaches(surface, pick.direction, pick.light_distance)) sum += pick.arriving * weight;
+      if (LightReaches(LitFrom(surface, behind, normal, transmittance, pick.direction), pick.direction, pick.light_distance)) sum += pick.arriving * weight;
       continue;
     }
     float chance;
@@ -1406,7 +1444,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
                                  Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT + TORCH_KIND_SHIFT)));
     const float3 to_point = LightPoint(surface, place, light_size, random, false, chance) - surface;
     const float point_distance = length(to_point);
-    if (LightReaches(surface, to_point / point_distance, point_distance)) sum += pick.arriving * weight;
+    if (LightReaches(LitFrom(surface, behind, normal, transmittance, to_point), to_point / point_distance, point_distance)) sum += pick.arriving * weight;
   }
   return sum / picks;
 }
@@ -1422,6 +1460,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
 struct HitTorches {
   float3 position;
   float3 normal;
+  float transmittance;
   float3 LightAt(uint light, float2 random, out float3 light_point, out float point_chance) {
     light_point = 0.f;
     point_chance = 1.f;
@@ -1431,13 +1470,15 @@ struct HitTorches {
     light_point = LightPoint(position, torch.place.xyz, light_size, random, real, point_chance);
     float3 direction;
     float light_distance;
-    if (real) return RealListedLightArriving(torch, position, normal, light_point, direction, light_distance);
-    return ListedLightArriving(light, position, normal, direction, light_distance);
+    float share;
+    const float3 side = LitSide(position, normal, transmittance, real ? light_point : torch.place.xyz, share);
+    if (real) return RealListedLightArriving(torch, position, side, light_point, direction, light_distance) * share;
+    return ListedLightArriving(light, position, side, direction, light_distance) * share;
   }
 };
-float3 NeeatTorchLight(float3 surface, float3 normal, float3 albedo, uint4 seed) {
+float3 NeeatTorchLight(float3 surface, float3 normal, float3 albedo, uint4 seed, float transmittance = 0.f, float3 behind = 0.f) {
   RTXDI_RandomSamplerState rng = RabSampler(seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
-  const HitTorches torches = {surface, normal};
+  const HitTorches torches = {surface, normal, transmittance};
   const LightSampler light_sampler =
       NeeatSampler(path_place.pixel, LightSampler::IsScreenSpaceCoherentHeuristic(neeat_control, path_place.cone.width, path_place.cone.travelled));
   const NeeatPath path = {albedo, Average(path_place.colour * path_place.throughput), path_place.cone.firefly_k};
@@ -1448,7 +1489,7 @@ float3 NeeatTorchLight(float3 surface, float3 normal, float3 albedo, uint4 seed)
     if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
     const float3 to_light = pick.light_point - surface;
     const float light_distance = length(to_light);
-    if (LightReaches(surface, to_light / max(light_distance, 1e-6f), light_distance)) light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
+    if (LightReaches(LitFrom(surface, behind, normal, transmittance, to_light), to_light / max(light_distance, 1e-6f), light_distance)) light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
   }
   return light;
 }
@@ -1499,13 +1540,13 @@ float3 HitSunLight(float3 surface, float3 behind, float3 normal, float3 albedo, 
 }
 
 // The light a surface the screen never saw sends back (its base colour lit): the sun's (HitSunLight) and, where
-// UnseenLocalLights, the local lights' (TorchLight by `light_seed`).
+// UnseenLocalLights, the local lights' (TorchLight by `light_seed`), from the front or through a leaf or sheet (LitSide).
 float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, uint4 light_seed) {
   float3 emitted = HitSunLight(surface, behind, normal, albedo, transmittance, -1.f, light_seed);
 #if defined(PATH_NEEAT)
-  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
+  if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);
 #else
-  if (UnseenLocalLights()) emitted += TorchLightSent(albedo * HitTorchLight(surface, normal, light_seed));
+  if (UnseenLocalLights()) emitted += TorchLightSent(albedo * HitTorchLight(surface, normal, light_seed, transmittance, behind));
 #endif
   return emitted;
 }
@@ -2218,8 +2259,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // as often).
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
     // The vertex's NEE rays (UnseenLight's sun and torch shadow rays, TMin 0) start at NVIDIA's start on the light's face
-    // side: along the face normal, and along its negative toward a sun behind a leaf or a sheet (SunLit picks by N.L with
-    // the shading normal; LightArriving gives no light from behind). src: RTXPT 1.9.0 PathTracer/PathTracerNEE.hlsli:173-188
+    // side: along the face normal, and along its negative toward a light behind a leaf or a sheet (SunLit and LitFrom pick by
+    // N.L with the shading normal). src: RTXPT 1.9.0 PathTracer/PathTracerNEE.hlsli:173-188
     // ComputeVisibilityRay: ComputeRayOrigin(posW, faceNCorrected x sign(N.L), PosErrorScale()), TMin 0, the next ray's
     // start (LeavingOrigin, rt_scene.hlsli). [OURS: the lights' falloff, angle and ReGIR cell are taken at the start, not
     // at posW (PathTracerNEE.hlsli:120, :135): 4 fp32 ulps of the error scale from posW, the size of its own rounding, so

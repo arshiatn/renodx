@@ -36,9 +36,9 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
   using twattila::dlaa_helper::PtConstants;
   using twattila::dlaa_helper::PtFrame;
   constexpr double MET_NOTHING = 65504.;
-  // Where a ray from `from` along `direction` meets the scene, as its distance from `surface`; `near_edge`: within a millimetre of a
-  // wall's end, where the triangle test may say either.
-  const auto distance_of = [](const Row4& surface, const Row4& from, const Row4& direction, bool* near_edge) {
+  // The length of a ray from `from` along `direction` to the scene [NV: RTXDI FullSample PSRUtils.hlsli:198-201 committedRayT];
+  // `near_edge`: within a millimetre of a wall's end, where the triangle test may say either.
+  const auto distance_of = [](const Row4& from, const Row4& direction, bool* near_edge) {
     double nearest = std::numeric_limits<double>::infinity();
     std::array<double, 3> place = {};
     const auto plane = [&](size_t axis, const std::array<std::array<double, 2>, 3>& sides) {
@@ -63,7 +63,7 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
     plane(0, {{{}, {0., 12.}, {0., 60.}}});
     plane(2, {{{-60., 0.}, {0., 12.}, {}}});
     if (!std::isfinite(nearest)) return MET_NOTHING;
-    return std::hypot(place[0] - surface[0], place[1] - surface[1], place[2] - surface[2]);
+    return std::hypot(place[0] - from[0], place[1] - from[1], place[2] - from[2]);
   };
 
   Picture picture(gpu, repository, include);
@@ -91,7 +91,7 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
     const std::vector<Stored> plain = picture.Reservoirs(slot);
     const std::vector<Row4> plain_sky = picture.OwnSky();
     // PT_MATTE is no fault: the pass of the frames without the shine's code must tell the same.
-    for (const std::string mutant : {"", "PT_MATTE", sky_first ? "MUTANT_LAST_DISTANCE" : "MUTANT_MISS_FAR"}) {
+    for (const std::string mutant : {"", "PT_MATTE", "CONTROL_SURFACE_PLACE", sky_first ? "MUTANT_LAST_DISTANCE" : "MUTANT_MISS_FAR"}) {
       const std::vector<std::string> defines = mutant.empty() ? std::vector<std::string>{"PT_NRD", count} : std::vector<std::string>{"PT_NRD", count, mutant};
       if (!run("rt_pt_initial.hlsl", defines)) return Check(false, "N-1: the pass for NRD");
       const std::vector<Stored> stored = picture.Reservoirs(slot);
@@ -113,7 +113,7 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
         double expected = MET_NOTHING;
         bool near_edge = false;
         for (uint32_t path = 0; path < paths && expected == MET_NOTHING && !colourless; ++path) {
-          expected = distance_of(row[0], row[1], row[2 + path], &near_edge);
+          expected = distance_of(row[1], row[2 + path], &near_edge);
           by_later_path += (path != 0 && expected != MET_NOTHING) ? 1 : 0;
         }
         if (near_edge) {
@@ -140,6 +140,8 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
       if (!planted) {
         Check(off == 0 && judged >= 20000 && nothing >= 500 && skipped * 50 <= judged && (paths == 1 || by_later_path >= 500), "N-1: " + text + examples);
         Check(same, std::format("N-2: {}{} first path{}: the reservoirs and the kept sky are the plain kernel's, byte for byte", mutant.empty() ? "" : "without the shine's code, ", paths, (paths == 1) ? "" : "s"));
+      } else if (mutant == "CONTROL_SURFACE_PLACE") {
+        Check(off * 10 >= judged, "N-1 control, from the surface point, not the ray's start: " + text);
       } else if (paths != 1 || !sky_first) {
         Check(off * 10 >= judged, std::format("N-1 control, {}: ", sky_first ? "the last path's distance" : "the farthest where nothing was met") + text);
       }
