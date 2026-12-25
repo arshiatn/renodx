@@ -619,7 +619,8 @@ inline reshade::api::resource CloneResource(utils::resource::ResourceInfo* resou
   new_desc.usage = static_cast<reshade::api::resource_usage>(
       static_cast<uint32_t>(desc.usage)
       | (target->usage_set & ~target->usage_unset));
-  if (new_desc.heap == reshade::api::memory_heap::custom) {
+  if (new_desc.heap == reshade::api::memory_heap::custom
+      || new_desc.heap == utils::resource::MEMORY_HEAP_GPU_UPLOAD) {
     new_desc.heap = reshade::api::memory_heap::gpu_only;
   }
 
