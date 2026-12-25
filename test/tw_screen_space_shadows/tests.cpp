@@ -82,7 +82,7 @@
 // 20. The depth copy below 100% render scale (--rendered-depth: that alone): it writes the 8 x 8 groups the rendered part covers,
 //     each of its pixels the scene's depth, and leaves the rest of the texture as it was; whatever the rest holds (three depths, a
 //     different one a run), the occlusion, Softer's and the torches' bits are the same, with rays that leave the picture on each
-//     side (TestRenderedDepth).
+//     side (TestRenderedDepth). At 278 x 157, and at 280 x 160: whole groups, so no written texel lies past the picture's edge.
 // --time: on the hardware GPU at 3840 x 2160, each row's GPU time (median of 30 frames; Resolution 3/4, 1/2 and 1/4 of
 // rows off, Coloured Shadows and Softer too), sss_bend at 100% to 33% render scale (O-SS5's A' against C, gate G1),
 // torches near and far, the CPU time of a later light draw, and a battle's light draws with today's sss_lights and
@@ -6487,19 +6487,17 @@ static void TimeOwner(const std::string& before_folder) {
 }
 
 #ifndef SSS_ROW_BEFORE
-static void TestRenderedDepth() {
-  std::printf("20. the depth copy below 100%%\n");
+static void TestRenderedDepth(UINT render_width, UINT render_height) {
+  std::printf("20. the depth copy below 100%%, %u x %u\n", render_width, render_height);
   MakeDevice();
   constexpr UINT WIDTH = 480;
   constexpr UINT HEIGHT = 270;
-  constexpr UINT RENDER_WIDTH = 278;
-  constexpr UINT RENDER_HEIGHT = 157;
-  constexpr UINT WRITTEN_WIDTH = 280;  // whole groups
-  constexpr UINT WRITTEN_HEIGHT = 160;
+  const UINT written_width = (render_width + 7) / 8 * 8;  // whole groups
+  const UINT written_height = (render_height + 7) / 8 * 8;
   auto& objects = sss::internal::runtime.objects;
   const std::vector<Box> boxes = SkipBoxScene();
   const std::vector<LightInstance> torches = SkipTorches();
-  const Camera camera = MakeCamera(RENDER_WIDTH, RENDER_HEIGHT);
+  const Camera camera = MakeCamera(render_width, render_height);
   sss::Settings softer = Defaults();
   softer.sun_disk = 0.5f;
   sss::Settings half = Defaults();
@@ -6522,10 +6520,10 @@ static void TestRenderedDepth() {
                                       {.name = "torches 32", .sun = BOX_SUN, .lights = 32}}};
   constexpr std::array<float, 3> LEFT_OVER = {1.f, 0.f, 0.995f};  // the sky, the near plane, a wall in the scene's range
   REQUIRE(sss::internal::Prepare(device.Get(), WIDTH, HEIGHT));
-  twattila::frame_history::render_width = RENDER_WIDTH;
-  twattila::frame_history::render_height = RENDER_HEIGHT;
+  twattila::frame_history::render_width = render_width;
+  twattila::frame_history::render_height = render_height;
   for (const auto& test : cases) {
-    const Frame frame = ScaledFrame(WIDTH, HEIGHT, RENDER_WIDTH, RENDER_HEIGHT, boxes, test.sun);
+    const Frame frame = ScaledFrame(WIDTH, HEIGHT, render_width, render_height, boxes, test.sun);
     const std::vector<float> scene = ReadView<float>(frame.depth.srv.Get());
     std::array<std::vector<std::vector<uint8_t>>, LEFT_OVER.size()> occlusions;
     std::array<std::vector<std::vector<uint32_t>>, LEFT_OVER.size()> lit;
@@ -6545,9 +6543,9 @@ static void TestRenderedDepth() {
       for (UINT y = 0; y < HEIGHT; ++y) {
         for (UINT x = 0; x < WIDTH; ++x) {
           const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
-          if (x < RENDER_WIDTH && y < RENDER_HEIGHT) {
+          if (x < render_width && y < render_height) {
             wrong_rendered += (depth[pixel] == scene[pixel]) ? 0 : 1;
-          } else if (x >= WRITTEN_WIDTH || y >= WRITTEN_HEIGHT) {
+          } else if (x >= written_width || y >= written_height) {
             wrong_rest += (depth[pixel] == LEFT_OVER[side]) ? 0 : 1;
           }
         }
@@ -6664,7 +6662,8 @@ int main(int argc, char** argv) {
     return failures == 0 ? 0 : 1;
   }
   if (mode == "--rendered-depth") {
-    TestRenderedDepth();
+    TestRenderedDepth(278, 157);
+    TestRenderedDepth(280, 160);
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
@@ -6709,7 +6708,8 @@ int main(int argc, char** argv) {
     TestBlockSkip(argv[1], SkipForm::BEFORE_SMALL);
     TestBlockSkipShogun2(argv[1], SkipForm::BEFORE_SMALL);
     TestResolution(argv[1]);
-    TestRenderedDepth();
+    TestRenderedDepth(278, 157);
+    TestRenderedDepth(280, 160);
   }
   if (mode == "--time" || mode == "--time-only") Time(argv[1]);
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
