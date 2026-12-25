@@ -1,5 +1,11 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### The finished picture's copy on ReShade 6.9 (2026-12-25; built only, not run in game)
+
+- Fixed: **on ReShade 6.9 and newer the game's copies of its finished picture get the add-on's 16-bit one again.** ReShade now
+  names a target box for every copy with a source box, and the add-on took each of those for a copy to another place and left it to
+  the game's 8-bit picture. `test/tw_warhammer3_copy_box`.
+
 ### Ray Reconstruction's Depth of Field Guide under heat haze (2026-12-24; built only, not run in game)
 
 - Fixed: **the guide holds the blur alone.** The game's first depth of field pass also moves the picture by the heat haze over fires;
