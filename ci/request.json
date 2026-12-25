@@ -1,32 +1,8 @@
 {
- "commit": "8ff0a78c13c23cc524bcd6d130a453b188a4aefc",
- "epoch": 1798164770,
- "asked": 1798178596,
+ "commit": "d3528d253e08eb5bcf5145cf62a2395e07ec777a",
+ "epoch": 1798178286,
+ "asked": 1798178756,
  "jobs": [
-  {
-   "target": "twpharaohdynasties",
-   "arch": "x64"
-  },
-  {
-   "target": "twrome2",
-   "arch": "x64"
-  },
-  {
-   "target": "twthronesofbritannia",
-   "arch": "x64"
-  },
-  {
-   "target": "twtroy",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer",
-   "arch": "x64"
-  },
-  {
-   "target": "twwarhammer2",
-   "arch": "x64"
-  },
   {
    "target": "twattila",
    "arch": "x64"
