@@ -66,7 +66,7 @@ try {
   }
   & $newExe $repairRoot (Join-Path $OutDir 'base_cso') $GameShaders | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { $failed += "tests.exe: exit $LASTEXITCODE" }
-  # B25: Attila's seas and Thrones' (its pack's .cso dump beside Attila's).
+  # B25, B26: Attila's seas and Thrones' (its pack's .cso dump beside Attila's).
   & $newExe $repairRoot (Join-Path $OutDir 'base_cso') $GameShaders 'seas' ($GameShaders -replace 'twattila', 'twthronesofbritannia') | Tee-Object -FilePath (Join-Path $OutDir 'last_seas.txt')
   if ($LASTEXITCODE -ne 0) { $failed += "tests.exe seas: exit $LASTEXITCODE" }
   $new = @(& $newExe 'off' | Where-Object { $_ -match '^OFF ' })

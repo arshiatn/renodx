@@ -965,11 +965,14 @@ inline bool OnCreateWater(reshade::api::device* device, reshade::api::pipeline_l
     const auto scaled = view_share::OriginalHash(desc->code);
     const uint32_t hash = scaled.value_or(renodx::utils::hash::ComputeCRC32(code.data(), code.size()));
     const auto water = std::ranges::find(water_shaders, hash, &WaterShader::hash);
-    if (water == water_shaders.end() || water->material_water || (!water->caustics && water->bend == Bend::NONE)) continue;
+    if (water == water_shaders.end()) continue;
+    // A material water's caustics are patched in at its draw (OnWaterDraw), from the bytes made here (OnInitMaterialWater).
+    const bool with_caustics = water->caustics && !water->material_water;
+    if (!with_caustics && water->bend == Bend::NONE) continue;
     const std::unique_lock lock(water_mutex);
     auto [entry, added] = water_patched.try_emplace(hash);
     if (added) {
-      if (water->caustics) {
+      if (with_caustics) {
         entry->second = (light_from_waves ? PatchWaterLight(code, *water) : PatchWaterCaustics(code, *water));
         renodx::utils::log::i(std::format("[Total War] Water Caustics: water shader {:08X} {}", hash,
                                           entry->second.empty() ? "not as expected, left as it is." : "patched."));

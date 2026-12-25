@@ -60,6 +60,9 @@
 //    six, the game's own bytes drawn over random waves from high above (no mirrored ray is folded there). Truth: the G-buffer normal the
 //    same draw writes, between the view and the mirrored ray. x and z within 0.001 at >= 99.9 % of the pixels (12 bits: 0.00025); x and z
 //    more than 0.01 apart at >= 80 %, else VOID.
+// B26 (12-25) Thrones' six again as its material waters (Water Clarity's own copy at the draw): OnCreateWater hands the game the shader with
+//    the normal and without the caustics; the copy OnWaterDraw makes of those bytes keeps the normal's lines and is made by the device. A
+//    row without `bend` (Thrones' table before its port) stays the game's own bytes.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
@@ -74,7 +77,7 @@
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame | seas <Thrones' .cso folder>]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
-// seas: B25 alone.
+// seas: B25 and B26 alone.
 #define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
 #include <windows.h>
 
@@ -98,6 +101,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <regex>
 #include <span>
 #include <sstream>
@@ -1384,7 +1388,7 @@ constexpr std::array<water::WaterShader, 6> THRONES_SEAS = {{
     {.hash = 0xF6DFFEBC, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .material_water = true, .opacity = THRONES_CAMPAIGN, .bend = water::Bend::SEA},
 }};
 
-// B25: one draw a sea, its inputs from the shader's own reflection data.
+// B26, then B25: one draw a sea, its inputs from the shader's own reflection data.
 void SeaNormals(const std::filesystem::path& attila_shaders, const std::filesystem::path& thrones_shaders) {
   constexpr std::array<water::WaterShader, 6> ATTILA_SEAS = {{
       {.hash = 0x2BD86A89, .world_input = 2},
@@ -1394,6 +1398,39 @@ void SeaNormals(const std::filesystem::path& attila_shaders, const std::filesyst
       {.hash = 0x197D701E, .world_input = 3},
       {.hash = 0xE928D4B8, .world_input = 3},
   }};
+  for (const bool with_bend : {false, true}) {
+    auto rows = THRONES_SEAS;
+    if (!with_bend) std::ranges::fill(rows | std::views::transform(&water::WaterShader::bend), water::Bend::NONE);
+    water::water_shaders = rows;
+    for (const auto& row : rows) {
+      const std::vector<uint8_t> code = GameCode(thrones_shaders, row.hash);
+      reshade::api::shader_desc shader = {.code = code.data(), .code_size = code.size()};
+      const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::pixel_shader, .count = 1, .data = &shader};
+      const bool replaced = water::OnCreateWater(&mock_device, {}, 1, &subobject);
+      if (!with_bend) {
+        Bar(!replaced && shader.code == code.data(), false, std::format("B26 Thrones {:08X} without `bend`: the game's own bytes", row.hash));
+        continue;
+      }
+      const auto* bytes = static_cast<const uint8_t*>(shader.code);
+      const std::vector<uint8_t> created(bytes, bytes + shader.code_size);
+      // As OnWaterDraw makes its copy.
+      std::vector<uint8_t> copy = water::PatchWaterAbsorption((row.caustics ? water::PatchWaterCaustics(created, row) : created), row.opacity);
+      int sites = 0;
+      if (auto lined = water::PatchWaterScaleLine(copy, &sites); !lined.empty()) copy = std::move(lined);
+      ComPtr<ID3D11PixelShader> made;
+      const bool runs = !copy.empty() && SUCCEEDED(device->CreatePixelShader(copy.data(), copy.size(), nullptr, made.GetAddressOf()));
+      // From mad rT.xy, rN, l(2047 ...) to mul o1.z: 73 tokens.
+      const auto lines_of = [](const std::vector<uint8_t>& from) {
+        const auto tokens = twattila::dxbc::Read(from).tokens;
+        const auto scale = std::ranges::search(tokens, std::array<uint32_t, 2>{0x00004002, std::bit_cast<uint32_t>(2047.f)});
+        return (scale.empty() ? std::vector<uint32_t>() : std::vector<uint32_t>(scale.begin() - 5, scale.begin() + 68));
+      };
+      const auto written = lines_of(created);
+      Bar(replaced && created == water::PatchWaveNormal(code, row.bend) && runs && !written.empty() && written == lines_of(copy), false,
+          std::format("B26 Thrones {:08X}: created with the normal {}, the draw's copy made {}, the same lines in it {}", row.hash, replaced, runs, !written.empty() && written == lines_of(copy)));
+    }
+    water::water_shaders = {};
+  }
   // The same numbers every run.
   uint32_t seed = 25;
   const auto random = [&] {
