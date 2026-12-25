@@ -14,6 +14,8 @@
 // 4. Longer lists, a night battle's 9,580 lights among them, the brightest light drawn last: the pick is the CPU's of the whole list, and does not change
 //    with the draws' order. CONTROL: the shader before picks from the first 4096.
 // 5. Each of 9,580 places in turn holds the brightest light: it is listed first, 9,580 of 9,580. CONTROL: 4096 before.
+// run.ps1 also reads the pick's compiled code: between thread 0's writes of the lights and the other threads' reads of them a
+// barrier with device memory (a card that keeps a group's writes in one cache shows no difference). CONTROL: the base's has none.
 // tests.exe <folder of the csos>
 
 #include <d3d11.h>
