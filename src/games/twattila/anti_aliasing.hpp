@@ -1625,8 +1625,10 @@ inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method me
   const UINT pixels = width * height;
   constexpr std::array<UINT, 16> ZEROS = {};
   auto& storage = objects.cmaa2_storage;
+  // An upscaler reads the frame itself (Apply): no copy of it.
   bool made =
-      texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.color, nullptr, &objects.color_srv)
+      (Upscales(method)
+       || texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.color, nullptr, &objects.color_srv))
       && texture(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.result, &objects.result_uav,
                  &objects.result_srv);
   if (method == Method::SMAA || method == Method::SMAA_T2X) {
@@ -1967,7 +1969,7 @@ inline void KeepWarpHistory(ID3D11DeviceContext* native, ID3D11Texture2D* source
   }
   if (!objects.warp_history) {
     D3D11_TEXTURE2D_DESC history_desc = {};
-    objects.color->GetDesc(&history_desc);
+    objects.result->GetDesc(&history_desc);
     ComPtr<ID3D11Device> device;
     native->GetDevice(device.GetAddressOf());
     if (FAILED(device->CreateTexture2D(&history_desc, nullptr, objects.warp_history.GetAddressOf()))
@@ -2141,6 +2143,18 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     }
   }
   if (!targets_off) {
+    if (!objects.color) {
+      // An upscaler reads the frame itself; the copy only where that has no view.
+      D3D11_TEXTURE2D_DESC copy_desc = {};
+      objects.result->GetDesc(&copy_desc);
+      copy_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      if (FAILED(device->CreateTexture2D(&copy_desc, nullptr, objects.color.GetAddressOf()))
+          || FAILED(device->CreateShaderResourceView(objects.color.Get(), nullptr, objects.color_srv.GetAddressOf()))) {
+        objects.color.Reset();
+        return;
+      }
+      frame_view = objects.color_srv.Get();
+    }
     native->CopyResource(objects.color.Get(), target);
   }
   // Rigid objects: which meshes move (object_motion.hpp); the frame's motion targets for DLAA's and TAA's motion (none
