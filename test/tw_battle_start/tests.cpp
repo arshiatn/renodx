@@ -551,7 +551,7 @@ int RunCase(std::string_view name) {
     // R-2535, 3840 x 2160: the inputs' size changes in a battle. Bars, written before its data (12-25): every frame evaluated and traced, the
     // helper's process the same, NGX never shut down; the game's video memory moves by the textures' calculated bytes +- 16 MiB; from an
     // exchange's first step to its first answer both programs together hold at most the larger one's steady amount + 32 MiB, with the
-    // game's card busy for some 50 ms with an old texture. With frame generation: its window's set opened once.
+    // game's card busy for some 50 ms with an old texture. With frame generation: it goes on in every new set.
     const bool generation = name == "exchange_generation";
     menus.width = 3840;
     menus.height = 2160;
@@ -642,13 +642,14 @@ int RunCase(std::string_view name) {
     Check(bridge.sets == sets_before + 6 && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "one set a change, the same helper");
     Check(Lines("another anti-aliasing") == 0 && Lines("another set follows") == 6, "DLSS stays over an exchange");
     std::printf("  DLSS's feature made again %u times\n", Lines("its feature made again"));
-    Check(!generation || Lines("Frame generation (DLSS) opened in") == 1, "frame generation's own things stay");
+    // The helper says it once a set: the first and the six changes.
+    Check(!generation || Lines("Frame generation (DLSS) opened in") == 7, "frame generation goes on in every new set");
     return end();
   }
   if (name == "exchange_smoke") {
     // 3840 x 2160 with frame generation: nothing but Smoke Light's cells changes in a battle: on (on Auto once the helper's first trace
     // names a step), another step, off. Bars, written before its data (12-25): every frame evaluated and traced, one set a change, the
-    // helper's process the same, frame generation's window opened once and its two frames the same ones.
+    // helper's process the same, the rays and frame generation go on in every new set, its two frames the same ones.
     menus.width = 3840;
     menus.height = 2160;
     menus.rays = true;
@@ -665,6 +666,8 @@ int RunCase(std::string_view name) {
       return all;
     };
     Check(frames(), "the battle without Smoke Light");
+    for (const auto started = Clock::now(); Lines(RAYS_OPENED) == 0 && MsSince(started) < 60000.0;) Check(frames(), "the battle while the rays are made");
+    Check(Lines(RAYS_OPENED) == 1, "the rays are there before the first change");
     const DWORD helper_id = GetProcessId(bridge.process);
     unsigned sets = bridge.sets;
     for (const std::array<uint32_t, 2>& cells : {bridge_api::VolumeCells(bridge_api::RT_VOLUME_MEDIUM, 1920, 1080), bridge_api::VolumeCells(bridge_api::RT_VOLUME_HIGH, 1920, 1080),
@@ -678,7 +681,9 @@ int RunCase(std::string_view name) {
       Check(frames(), "the battle goes on");
     }
     Check(bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
-    Check(Lines("Frame generation (DLSS) opened in") == 1, "frame generation's own things stay");
+    // The helper says both once a set: the first and the three changes.
+    Check(Lines(RAYS_OPENED) == 4, "the rays go on in every new set");
+    Check(Lines("Frame generation (DLSS) opened in") == 4, "frame generation goes on in every new set");
     return end();
   }
   constexpr uint32_t PRESET_K = 11;
