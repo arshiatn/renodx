@@ -366,6 +366,9 @@ std::array<Reflected, 2> Reflect(const Scene& scene, Route route, int fault) {
   rays::enabled = false;
   rays::reflections = true;
   rays::path_reorder = route == Route::REORDERED;
+  // The rays' random numbers follow the frame's number, which Release keeps: every run starts at the same one, so a fault's shares are
+  // the plain run's. Not 0: "the frame after none" (UINT64_MAX) is 0.
+  rays::internal::state.frame = 1;
   std::array<Reflected, 2> results;
   for (UINT frame = 0; frame <= 202; ++frame) {
     DrawAndTrace(scene, true, nullptr);
