@@ -84,7 +84,11 @@ $mutants = @(
   @{ N = 29; Gate = 3; File = 'graphics_page.hpp'; What = 'a row that does nothing asked without a level'; Anchor = 'FitsRow(b, row, level) || !RowActs(b, row.key, level);'
      Edit = 'FitsRow(b, row, level) || (tw_level_mutant != 29 && !RowActs(b, row.key, level));' },
   @{ N = 30; Gate = 0; File = 'rt_scene.hpp'; What = 'the two numbers of records turned round'; Anchor = 'std::array{32768u, 65536u, 0u}'
-     Edit = 'std::array{(tw_level_mutant == 30 ? 65536u : 32768u), (tw_level_mutant == 30 ? 32768u : 65536u), 0u}' }
+     Edit = 'std::array{(tw_level_mutant == 30 ? 65536u : 32768u), (tw_level_mutant == 30 ? 32768u : 65536u), 0u}' },
+  @{ N = 31; Gate = 3; File = 'graphics_page.hpp'; What = 'the places made anew under a held mouse'; Anchor = 'if (!held) {'
+     Edit = 'if (!held || tw_level_mutant == 31 || (tw_level_mutant == 32 && std::ranges::find(places, current) == places.end())) {' },
+  # 32's edit is mutant 31's line.
+  @{ N = 32; Gate = 3; File = 'graphics_page.hpp'; What = 'or once something else changed the rows'; Anchor = 'inline std::vector<int> OfferedLevels('; Edit = 'inline std::vector<int> OfferedLevels(' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

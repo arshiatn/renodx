@@ -139,9 +139,10 @@ inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
 
 // Every released table stays, the newest first: a saved level is held against the one it was written with (graphics_page.hpp
 // RunLevelRule). A number stands for a release, not for a commit. The default of a row in here changes through a new table, never
-// through ClearSavedRows: that runs first and turns a saved level into Custom. The last, 0: the rows that stood before the levels, as the
-// RT/PT button wrote them then, so that its saved picture is taken for High and gets the row that is new.
+// through ClearSavedRows: that runs first and turns a saved level into Custom (only a value that no table holds may go that way). The
+// last, 0: the seven rows that stood before the levels, as the RT/PT button wrote them then, so that its saved picture is taken for High
+// and gets what is new: a new row goes behind them.
 inline constexpr std::array LEVEL_TABLES = {LevelTable{.number = 1, .rows = LEVEL_ROWS_1},
-                                            LevelTable{.number = 0, .rows = std::span(LEVEL_ROWS_1).first(LEVEL_ROWS_1.size() - 1)}};
+                                            LevelTable{.number = 0, .rows = std::span(LEVEL_ROWS_1).first(7)}};
 
 }  // namespace twattila::graphics_page

@@ -160,6 +160,7 @@ struct Game {
 static std::string drawn_label;
 static int drawn_last = 0;
 static int move_to = -1;
+static double mouse = -1.;  // where a held mouse stands on the slider, a share of its width; below 0: not held
 
 std::string Game::Shown() const {
   move_to = -1;
@@ -433,6 +434,33 @@ static bool WhatIsShown() {
     EXPECT(other.Shown() == "High");
     other.Move(LEVEL_ULTRA);
     EXPECT(other.Value(REFLECTIONS) == 0.f && other.Value("ssr_hierarchical") == 2.f && other.Shown() == "Ultra");
+  }
+  // A click on a level holds the mouse for some draws. From Custom, whose place goes with the first of them, it stays that level.
+  for (const auto& [level, name] : {std::pair{LEVEL_LOW, "Low"}, std::pair{LEVEL_MEDIUM, "Medium"}, std::pair{LEVEL_HIGH, "High"}, std::pair{LEVEL_ULTRA, "Ultra"}}) {
+    for (const double share : {0.05, 0.5, 0.95}) {
+      NewFile(NVIDIA);
+      const Game clicked(NVIDIA);
+      clicked.Press("RT/PT");
+      clicked.Set(BOUNCES, 0.f);
+      EXPECT(clicked.Shown() == "Custom" && drawn_last == 4);
+      mouse = (level - 1 + share) / 5.;
+      for (int draw = 0; draw < 3; ++draw) clicked.Row()->on_draw();
+      mouse = -1.;
+      EXPECT(clicked.Shown() == name && clicked.Shown() == name && drawn_last == 3);
+    }
+  }
+  // The rows changed under a held mouse (a slot read again): the spot stays High, no other level is written.
+  {
+    NewFile(NVIDIA);
+    const Game changed(NVIDIA);
+    changed.Press("RT/PT");
+    EXPECT(changed.Shown() == "High" && drawn_last == 3);
+    mouse = 0.65;  // the third of four places; of five it would be the fourth
+    changed.Row()->on_draw();
+    changed.Set(BOUNCES, 0.f);
+    for (int draw = 0; draw < 2; ++draw) changed.Row()->on_draw();
+    mouse = -1.;
+    EXPECT(changed.Shown() == "High" && changed.Value(BOUNCES) == 1.f);
   }
   // Ray-traced sun shadows alone: no level is saved, High shows (the light cache's row stands at its own default, not High's, and does
   // nothing); Low leaves the game's reflections, High turns none on.
@@ -731,10 +759,13 @@ int main() {
   drawn.SliderInt = [](const char*, int* value, int, int last, const char* format, ImGuiSliderFlags) {
     drawn_label = format;
     drawn_last = last;
-    if (move_to < 0 || move_to > last || move_to == *value) return false;
-    *value = move_to;
+    // As ImGui's own: a held mouse sets the place at every draw (imgui_widgets.cpp SliderBehaviorT, whole numbers).
+    const int place = (mouse >= 0.) ? static_cast<int>(mouse * (last + 1)) : move_to;
+    if (place < 0 || place > last || place == *value) return false;
+    *value = place;
     return true;
   };
+  drawn.IsItemActive = [] { return mouse >= 0.; };
   imgui_function_table_instance() = &drawn;
   int failures = 0;
   for (size_t index = 0; index < GATES.size(); ++index) {

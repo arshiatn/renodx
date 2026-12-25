@@ -1289,7 +1289,7 @@ int main(int argc, char** argv) {
     }
     // The grid at a number of records a frame, in a made-up picture whose paths add `a_path` records each (from frame 200 on `later`). Bars
     // from RTX Remix's rule by hand (12-25, before the first run): it settles where 0.98 x the count is the number asked and both sides'
-    // rounding up changes nothing more: 1.0254 at 65,536, 1.0327 at 32,768.
+    // rounding up changes nothing more: at 3 a path 1.0254 at 65,536, 1.0327 at 32,768; at most 1.0381 (fewer a path, 5:4 pictures too).
     {
       constexpr uint32_t AGE = 3;  // rt_d3d12.hpp SLOTS
       constexpr uint32_t FRAMES = 400;

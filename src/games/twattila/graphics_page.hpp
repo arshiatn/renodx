@@ -1243,18 +1243,25 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "RT/PT Quality",
           .section = section,
           .is_enabled = live,
-          .on_draw = [b, live] {
+          .on_draw = [b, live, places = std::vector<int>(), held = false]() mutable {
             constexpr std::array<const char*, 5> NAMES = {"Custom", "Low", "Medium", "High", "Ultra"};
-            std::vector<int> places = OfferedLevels(b);
-            const int current = CurrentLevel(b, places);
-            if (current == LEVEL_NONE) {
-              places.push_back(LEVEL_NONE);
-            } else if (std::ranges::find(places, current) == places.end()) {
-              places.insert(std::ranges::upper_bound(places, current), current);
+            std::vector<int> offered = OfferedLevels(b);
+            const int current = CurrentLevel(b, offered);
+            // The places stay while the slider is held: ImGui sets it from the mouse at every draw, and in a list made anew (Custom, its
+            // last place, ended by the click; the rows changed by something else) the same spot would be another level.
+            if (!held) {
+              places = std::move(offered);
+              if (current == LEVEL_NONE) {
+                places.push_back(LEVEL_NONE);
+              } else if (std::ranges::find(places, current) == places.end()) {
+                places.insert(std::ranges::upper_bound(places, current), current);
+              }
             }
+            // Not among the held places: one past the last, drawn at the end.
             int place = static_cast<int>(std::ranges::find(places, current) - places.begin());
-            const bool changed = ImGui::SliderInt("RT/PT Quality", &place, 0, static_cast<int>(places.size()) - 1, live() ? NAMES[places[place]] : "Off",
+            const bool changed = ImGui::SliderInt("RT/PT Quality", &place, 0, static_cast<int>(places.size()) - 1, live() ? NAMES[current] : "Off",
                                                   ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+            held = ImGui::IsItemActive();
             if (!changed || places[place] == LEVEL_NONE) return false;
             WriteLevel(b, places[place]);
             return true;
