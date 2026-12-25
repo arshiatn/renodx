@@ -2199,9 +2199,10 @@ constexpr std::array<uint32_t, 20> TORCH_AO_SHADERS = {
 
 // Such a light's draw with our AO (the rays' or GT-VBAO) in the game's target this frame: a texel of 1 in its place, so the AO darkens the
 // sky's light alone [NV: RTXPT 1.9.0 IntroSample/DeferredLightingCombine.hlsl:135-137, IntroSample.cpp:165-173: direct
-// light takes none]. [OURS: a view at the game's draw; RTXPT owns its lighting pass and leaves the factor out.] Darkens' "Game's Look"
-// keeps the game's own picture; where that was left white for the Light Bounce's march (ao_pass::LeftWhite), its open share stands there. The game's view and
+// light takes none]. [OURS: a view at the game's draw; RTXPT owns its lighting pass and leaves the factor out.] The game's view and
 // sampler back in a finalize callback: a later callback can draw the light itself (bypass). Clamped: a border would mix in.
+// Darkens' "Game's Look" keeps the game's own picture; where that was left white for the Light Bounce's march (ao_pass::LeftWhite), its
+// open share stands there.
 constexpr auto OnTorchAmbientDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   constexpr UINT AO_SLOT = 4;
   constexpr UINT AO_SAMPLER = 0;
