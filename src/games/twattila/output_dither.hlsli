@@ -31,16 +31,18 @@ float3 OutputDither(uint2 pixel, float3 display_color) {
   return DitherTriangle(pixel) * saturate(min(display_color, 1.f - display_color) * 255.f);
 }
 
-// NVIDIA's dither in front of a store into an 8-bit picture, nvpro_core2 (nvshaders/tonemap_functions.h.slang:430-461, ae972e7; on by
+// NVIDIA's dither in front of a store into an 8-bit picture, nvpro_core2 (nvshaders/tonemap_functions.h.slang:430-456, ae972e7; on by
 // default there), in HLSL, changed by us: the store's own rounding is done here too, for a chain with more bits than its display (two
-// roundings in a row would move the mean). Copyright (c) 2022-2026 NVIDIA CORPORATION. SPDX-License-Identifier: Apache-2.0.
+// roundings in a row would move the mean) [as libplacebo's dithering.c, floor(scale * color + bias) / scale]. Copyright (c) 2022-2026
+// NVIDIA CORPORATION. SPDX-License-Identifier: Apache-2.0.
 // `signal`: 0 to 1, encoded as the display takes it. One noise for the three colours, the same in every frame.
 float3 DitheredStore8Bit(uint2 pixel, float3 signal) {
   float noise = frac(dot(float2(pixel), float2(0.245122331f, 0.430159704f)));  // the R2 sequence
   noise = 0.5f - (2.f * abs(noise - 0.5f));                                    // uniform in -0.5 to 0.5
   const float triangular = sign(noise) * (1.f - sqrt(1.f - (2.f * abs(noise))));
   const bool3 beside_an_end = (signal < 0.5f / 255.f) || (signal > 1.f - (0.5f / 255.f));
-  // The very middle of two codes, where Direct3D's store may go either way, goes to the nearer end: black stays black, white white.
+  // The very middle of two codes, where Direct3D's store may go either way, goes to the nearer end: black stays black, white white
+  // [Direct3D 11.3, FLOAT -> UNORM: 0.6 of a step is allowed; libplacebo keeps black by a clamp].
   const float3 half_code = (signal < 0.5f) ? 0.4995f : 0.5f;
   signal += (beside_an_end ? noise : triangular) / 255.f;
   return floor((saturate(signal) * 255.f) + half_code) / 255.f;

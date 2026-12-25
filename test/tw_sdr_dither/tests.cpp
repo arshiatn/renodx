@@ -212,7 +212,7 @@ ShaderInjectData Settings(float encoding, bool row, bool display_8_bit, bool gam
 uint32_t Rounded(uint32_t texel, size_t channel) { return static_cast<uint32_t>(((((texel >> (channel * 10)) & 1023u) / 1023.0) * 255.0) + 0.5); }
 uint32_t Cut(uint32_t texel, size_t channel) { return ((texel >> (channel * 10)) & 1023u) >> 2; }
 
-// NVIDIA's lines, nvpro_core2 nvshaders/tonemap_functions.h.slang:430-461 (ae972e7), and the store behind them (tonemapper.slang: into an
+// NVIDIA's lines, nvpro_core2 nvshaders/tonemap_functions.h.slang:430-456 (ae972e7), and the store behind them (tonemapper.slang: into an
 // 8-bit image) as the target. Copyright (c) 2022-2026 NVIDIA CORPORATION. SPDX-License-Identifier: Apache-2.0. Changed: HLSL's names.
 constexpr char NVIDIA[] = R"(
   Texture2D t0 : register(t0);

@@ -1363,7 +1363,7 @@ void BuildRuntimeData() {
         .tooltip = "Hides the last color steps in skies and walls with a very fine, still grain.\n"
                    "Only for SDR output on an 8-bit display.",
         .labels = {"Off", "On"},
-        .is_enabled = [] { return !IsHdrOutput(); },
+        .is_enabled = [] { return shader_injection.sdr_display_8_bit != 0.f; },
     },
     new renodx::utils::settings::Setting{
         .key = "VfxHalfResolution",
