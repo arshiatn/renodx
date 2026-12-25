@@ -65,7 +65,6 @@ constexpr double SMOKE_TORCH_LEVEL = 0.886226925;  // rt_smoke_light.hlsli
 constexpr float DIFFUSE_SCALE = 0.004f;
 constexpr uint32_t HISTORY_FRAMES = 128;  // rt_smoke_light.hlsli
 constexpr double HISTORY_OFFSET = 5.;
-constexpr double HISTORY_MOVE = 0.05;
 constexpr double BRIGHTEST = 1000.;  // the light x the sun's diffuse scale
 constexpr uint32_t TURN_FRAMES = 639;
 constexpr double TURN = 0.0025;  // radians a frame, about a cell
@@ -253,7 +252,7 @@ Town MakeTown(const std::string& file) {
 // What the reader's mean over frames and pixels must be: the light of every torch, over the cells its smooth read and its move of 5
 // cells reach, and those the store's own average mixes in. The average is followed back in time: from a cell either the frame's own point
 // (with the weight that frame has) or, by the shares of the smooth read, a cell of the frame before, which is where the cell's middle was
-// then, moved by up to 0.025 cells. `moving`: frames the camera turned before it stood (Town::CameraAt), by `turn` each; the store began
+// then. `moving`: frames the camera turned before it stood (Town::CameraAt), by `turn` each; the store began
 // with the turn. `limit`: a point whose torches together, shadowed or not, are brighter has its light scaled down to it.
 std::vector<Vector> Expected(const Town& town, uint32_t moving, double turn = TURN, double limit = 1e30) {
   const std::array<uint32_t, 2> across = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT);
@@ -309,8 +308,7 @@ std::vector<Vector> Expected(const Town& town, uint32_t moving, double turn = TU
       Vector cell = pick(at);
       uint32_t before = 0;
       while (before < born && even() >= weights[before]) {
-        Vector last = seen_by(before + 1, place_of(before, {cell[0] + 0.5, cell[1] + 0.5, cell[2] + 0.5}));
-        for (size_t axis = 0; axis < 2; ++axis) last[axis] += (even() - 0.5) * HISTORY_MOVE;
+        const Vector last = seen_by(before + 1, place_of(before, {cell[0] + 0.5, cell[1] + 0.5, cell[2] + 0.5}));
         if (!inside(last)) break;
         cell = pick(last);
         ++before;
@@ -876,7 +874,7 @@ int main(int argc, char** argv) {
   const Judged fast_judged = Judge(fast, along_fast);
   Report(fast_judged.Right(), "6 after a fast turn: " + fast_judged.Words());
   for (const std::string& line : fast_judged.lines) std::printf("INFO 6 outside: %s\n", line.c_str());
-  const std::string edge = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "edge_history", {{"if (all(last > 0.f) && all(last < 1.f)) {", "last = clamp(last, 1e-6f, 1.f - 1e-6f);\n    {"}});
+  const std::string edge = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "edge_history", {{"const float3 last = ", "float3 last = "}, {"if (all(last > 0.f) && all(last < 1.f)) {", "last = clamp(last, 1e-6f, 1.f - 1e-6f);\n    {"}});
   const Judged edge_judged = Judge(turned_fast(edge), along_fast);
   Report(!edge_judged.Right(), "fault, a new cell takes the history at the picture's edge: " + edge_judged.Words());
   std::printf("INFO 6 the fast turn's own softness, the store against a camera that always stood: %s\n", Judge(fast, expected).Words().c_str());

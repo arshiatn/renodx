@@ -5,7 +5,7 @@
 
 // Torch light for smoke, a store of light in space (bridge v75; rt_d3d12.hpp RecordSmokeLight): a thread a cell. In each frame the
 // light at one random point of the cell, with one shadow ray, averaged over 128 frames [NV: RTX Remix a437ee8 volumetrics/
-// volume_integrate.slangh:80-127 the point, and its volume integrator's weight, move and limit]. Every torch that reaches the point's
+// volume_integrate.slangh:80-127 the point, and its volume integrator's weight and limit]. Every torch that reaches the point's
 // piece of ground is added up, none is left to chance [NV: dx12_forest_ray_tracing 86e32b7 froxel_sampling.h:141-191: a pick there
 // reads as salt and pepper]; the ray goes to one of them, picked by its share of the sum, whose answer stands for all [Lin, Wyman,
 // Yuksel 2021, "Fast Volume Rendering with Spatiotemporal Reservoir Resampling": the visibility alone is sampled].
@@ -42,12 +42,10 @@ static const uint TORCH_GRID_CELLS = 160u;    // rt_light_list.hpp
 static const float TORCH_GRID_CELL = 16.f;    // metres
 
 static const float SMOKE_HISTORY_OFFSET = 5.f;     // [NV: its volume_integrator historyAgeOffset]
-static const float SMOKE_HISTORY_MOVE = 0.05f;     // cells [NV: the same, calculateJitteredFroxelUvw]
 static const float SMOKE_BRIGHTEST = 1000.f;       // [NV: rtx_global_volumetrics.h froxelFireflyFilteringLuminanceThreshold]
 
 static const uint DIM_SMOKE_LIGHT_POINT = 51u << 12;
 static const uint DIM_SMOKE_LIGHT_PICK = 52u << 12;
-static const uint DIM_SMOKE_LIGHT_LAST = 53u << 12;
 
 // The game's own light of `torch` at `distance` metres, without a surface's angle.
 float TorchFalloff(ListedLight torch, float light_distance) {
@@ -106,11 +104,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint set = smoke_pass & 1u;
   float age = 0.f;
   if ((smoke_pass & 2u) != 0u) {
-    // Where the cell's middle was in the last frame's store, moved a little at random so no pattern of the picks stays.
-    const uint2 last_random = Pcg4d(uint4(cell_seed, frame, DIM_SMOKE_LIGHT_LAST)).xy >> 8u;
-    float3 last = SmokeCellOf(SmokeCellPlace((float3(id) + 0.5f) / cells, camera, view_projection[0], view_projection[1], view_projection[3], smoke_near, smoke_range),
-                              smoke_last_rows[0], smoke_last_rows[1], smoke_last_rows[2], smoke_last_near, smoke_range);
-    last.xy += ((float2)last_random * exp2(-24.f) - 0.5f) * SMOKE_HISTORY_MOVE / cells.xy;
+    // Where the cell's middle was in the last frame's store. RTX Remix also moves it by up to 0.025 cells "to break up lumpy signal caused
+    // by restir" [NV: RTXDI remix branch volume_integrator.slangh:98]; this store has no ReSTIR, each cell picks anew in every frame.
+    const float3 last = SmokeCellOf(SmokeCellPlace((float3(id) + 0.5f) / cells, camera, view_projection[0], view_projection[1], view_projection[3], smoke_near, smoke_range),
+                                    smoke_last_rows[0], smoke_last_rows[1], smoke_last_rows[2], smoke_last_near, smoke_range);
     if (all(last > 0.f) && all(last < 1.f)) {
       const float3 kept = SmokeLightOf(1u - set, last, cells.z, age).rgb;
       age = min(age + 1.f, (float)SMOKE_HISTORY_FRAMES);
