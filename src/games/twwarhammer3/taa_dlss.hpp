@@ -277,6 +277,7 @@ struct State {
   uint64_t rr_before_dof_frame = UINT64_MAX;
   uint64_t fsr_masks_frame = UINT64_MAX;  // FSR's masks written, at the depth of field, for this render size
   std::array<UINT, 2> fsr_masks_size = {};
+  uint64_t depth_of_field_frame = UINT64_MAX;  // the pass that ends with a blurred picture ran
   uint64_t gbuffer_material_frame = UINT64_MAX;
   uint64_t moving_surface_frame = UINT64_MAX;
   uint32_t rr_extra_logged = 0;
@@ -944,13 +945,13 @@ inline bool Resolve(ID3D11DeviceContext* native) {
                                           rr_extra_written, ColorBeforeNote()));
       }
     }
-    // FSR's masks: made at the depth of field (OnSeeThroughDone); without that pass, or in the first frame of a render size, here, for
-    // the particles alone. The settings stay as they are for what follows: FSR takes no square root.
+    // FSR's masks: made at the depth of field (OnSeeThroughDone). Without that pass here: the TAA's colour has no blur in it then. In the
+    // first frame of a render size here too, for the particles alone. The settings stay as they are for what follows: FSR takes no square root.
     bool fsr_masks = masks_asked && state.fsr_masks_frame == state.frame && state.fsr_masks_size == std::array<UINT, 2>{render_width, render_height}
                      && bridge.fsr_masks[twattila::dlaa_bridge::FSR_MASK_COMPOSITION].texture == masks_made;
     if (masks_asked && !fsr_masks && state.rr_particles_frame == state.frame && state.rr_before_particles_frame == state.frame
         && state.objects.rr_particles.srv && state.objects.rr_before_particles.srv) {
-      DispatchFsrMasks(context1.Get(), nullptr, render_width, render_height);
+      DispatchFsrMasks(context1.Get(), (state.depth_of_field_frame != state.frame ? inputs[4] : nullptr), render_width, render_height);
       fsr_masks = true;
     }
     if (!after) {
@@ -1613,6 +1614,7 @@ constexpr auto OnSeeThroughDone = []<typename Context>(Context& command) -> reno
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
   const std::unique_lock lock(state.mutex);
+  state.depth_of_field_frame = state.frame;
   if (!FsrMasks() || state.rr_particles_frame != state.frame || state.rr_before_particles_frame != state.frame) return {};
   ComPtr<ID3D11ShaderResourceView> scene;
   native->CSGetShaderResources(3, 1, scene.GetAddressOf());

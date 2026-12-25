@@ -9,7 +9,8 @@
 // The two pictures are the ones AMD's sample compares, before the first and behind the last see-through draw (fsrapirendermodule.cpp
 // PreTransCallback, PostTransCallback, SDK 2.4.0): right behind the fog, and what the depth of field reads. The upscaler's own colour
 // has that blur in it, which would mark every blurred thing; AMD places it behind the upscaler (super-resolution-upscaler.md:216-224).
-// Without the depth of field's pass the second is made here: the particles over the first (43606BB8: before x T + light).
+// Without the depth of field's pass the second is the upscaler's own colour. In the first frame of a render size it is made here: the
+// particles over the first (43606BB8: before x T + light).
 // For a solid surface whose texture moves (water, lava): composition 1, nothing for the reactive mask, as AMD's sample writes them
 // [REF: FidelityFX SDK 2.4.0, AnimatedTexture.hlsl:124-128; super-resolution-upscaler.md:115, :176]: its motion is right, what it shows changes.
 Texture2D<float4> t_particles : register(t0);  // rgb their light, a the share T of the picture they leave (1: none)

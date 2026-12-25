@@ -28,7 +28,7 @@
 //    composite (a waterfall), in its last a see-through 0.25 behind the composite (an outline): both marked too, 0.5543 and 0.4157
 //    where no particle covers more. Each pixel of the render size within one step of 255, nothing written beside it, whatever the fog
 //    has before its light and the depth of field makes of the colour before the upscaler. Without the depth of field's pass the
-//    particles alone; with the fog's extinction behind its light the colour before is the composite's. Said to be written in just
+//    same, from the colour before the upscaler, which has no blur then; with the fog's extinction behind its light the colour before is the composite's. Said to be written in just
 //    those frames: not without a composite, nor for a version that takes no mask (both copies given back), nor with DLSS. The
 //    composite's and the depth of field's state is as before our hooks. Three planted shaders miss: without the 0.8, without the tone
 //    mapper's scale, both masks swapped.
@@ -748,7 +748,7 @@ static void Masks() {
       CHECK("L8", followed.post_callback == nullptr && bound == scene.colour.srv && !bound_output);
       context->ClearState();
     }
-    Fill(scene.colour.uav, .9f);  // what no mask may be made of
+    if (passes.depth_of_field) Fill(scene.colour.uav, .9f);  // the blurred picture: what no mask may be made of
     const std::array<ID3D11ShaderResourceView*, 5> sources = {scene.depth.srv.Get(), nullptr, scene.velocity.srv.Get(), nullptr, scene.colour.srv.Get()};
     const std::array<ID3D11UnorderedAccessView*, 3> outputs = {flags.uav.Get(), scene.target.uav.Get(), resolved_depth.uav.Get()};
     context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
@@ -793,7 +793,6 @@ static void Masks() {
     return count;
   };
   constexpr Want COVER = {{{0.f, .6f, .1f}, {0.f, .6f, .1f}, {0.f, .6f, .1f}}};
-  constexpr Want PARTICLES = {{{0.f, .6f, .8f}, {0.f, .6f, .8f}, {0.f, .6f, .8f}}};
   // 0.8 x sqrt(3) x: (0.6 - 0.2), (0.5 - 0.2); the fire over the waterfall is cut to 1: 0.8 x 1.
   constexpr Want WANT = {{{0.f, .6f, .8f}, {.5543f, .6f, .8f}, {.4157f, .6f, .4157f}}};
   // The waterfall in both pictures: only what covers it is marked, the fire by 0.8 x sqrt(3) x (1 - 0.6).
@@ -815,16 +814,17 @@ static void Masks() {
     CHECK("L8", first && first_wrong == 0);
     CHECK("L8", second && second_wrong == 0);
     const bool no_field = play(Method::FSR, half, {.depth_of_field = false});
-    const size_t no_field_wrong = wrong(half, PARTICLES);
+    const size_t no_field_wrong = wrong(half, WANT);
     const bool late = play(Method::FSR, half, {.extinction_last = true});
     const size_t late_wrong = wrong(half, LATE);
     std::printf("L8 %s: without the depth of field's pass written %d, %zu off; with the extinction last %d, %zu off (want 1 0 1 0)\n", scale, no_field ? 1 : 0, no_field_wrong, late ? 1 : 0, late_wrong);
     CHECK("L8", no_field && no_field_wrong == 0);
     CHECK("L8", late && late_wrong == 0);
-    play(Method::FSR, half, {.lava = Lava::HIDDEN});
-    const size_t hidden_wrong = wrong(half, WANT, {.lava = false});
+    // Not drawn first: the texture still holds the lava of the frame before.
     play(Method::FSR, half, {.lava = Lava::NONE});
     const size_t no_lava_wrong = wrong(half, WANT, {.lava = false});
+    play(Method::FSR, half, {.lava = Lava::HIDDEN});
+    const size_t hidden_wrong = wrong(half, WANT, {.lava = false});
     play(Method::FSR, half, {.sun = false});
     const size_t no_material_wrong = wrong(half, WANT, {.water = false});
     std::printf("L8 %s: water and lava: the lava hidden %zu off, not drawn %zu off, no material %zu off (want 0 0 0)\n", scale, hidden_wrong, no_lava_wrong, no_material_wrong);
