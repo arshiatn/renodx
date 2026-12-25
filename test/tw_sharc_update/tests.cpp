@@ -897,7 +897,7 @@ int main(int argc, char** argv) {
     std::vector<std::pair<const char*, gpu::Pass>> torch_faults;
     torch_faults.push_back(lit_fault("the torch a point, not a sphere", "rt_path.hlsli", "= LightPoint(surface, place, light_size, random, ", "= LightPoint(surface, place, 0.f, random, "));
     std::vector<std::pair<const char*, gpu::Pass>> outside_faults;
-    outside_faults.push_back(lit_fault("the sun left out", "rt_path.hlsli", "float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f, HitSunDisk(light_seed));", "float3 emitted = 0.f;"));
+    outside_faults.push_back(lit_fault("the sun left out", "rt_path.hlsli", "float3 emitted = HitSunLight(surface, behind, normal, albedo, transmittance, -1.f, light_seed);", "float3 emitted = 0.f;"));
     outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "index < min(light_count, 32u)", "index < min(light_count, 1u)"));
     outside_faults.push_back(lit_fault("a torch's odds not put back", "rt_path.hlsli", "weight = total / max(pick.weight, 1e-30f);", "weight = 1.f;"));
     const std::string update_file = "rt_sharc_update.hlsli";

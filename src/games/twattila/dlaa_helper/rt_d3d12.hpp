@@ -8971,10 +8971,11 @@ class RtScene12 {
           slow_report_ += std::format("{}[TW ray tracing] ReSTIR GI in RTXDI's passes: {}.", (slow_report_.empty() ? "" : "\n"), GI_MODES[gi_mode]);
         }
 #if defined(RENODX_NEEAT)
-        if (neeat_paths) {
-          constants.neeat_firefly_threshold = neeat_thresholds_[0];
-          constants.neeat_firefly_training = neeat_thresholds_[1];
-        }
+        // Not by NEE-AT's lists: the sky and the sun a path meets are filtered without a torch in sight too [NV: RTXPT
+        // Rtxpt\Sample.cpp:2271 in every frame].
+        const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));
+        constants.neeat_firefly_threshold = firefly.paths;
+        constants.neeat_firefly_training = firefly.training;
 #endif
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
@@ -12658,6 +12659,21 @@ class RtScene12 {
     return made;
   }
 
+  // The scene's middle grey the add-on sent (NeeatView::middle_grey; 0: none yet, no firefly filter).
+  // RENODX_TW_TEST_MIDDLE_GREY=<value> (tests): in its place; 0: no firefly filter.
+  static float MiddleGrey(const dlaa_bridge::Shared& shared, uint32_t version) {
+#if defined(RENODX_RECORDER)
+    static const std::optional<float> test_grey = [] {
+      std::array<char, 32> value = {};
+      return (GetEnvironmentVariableA("RENODX_TW_TEST_MIDDLE_GREY", value.data(), static_cast<DWORD>(value.size())) != 0)
+                 ? std::optional(std::strtof(value.data(), nullptr))
+                 : std::nullopt;
+    }();
+    if (test_grey) return *test_grey;
+#endif
+    return (version >= 46 ? shared.rt_middle_grey : 0.f);
+  }
+
   // The frame's row of rt_neeat_host.hpp NEEAT_PICKS: NVIDIA's mode for its size (ngx_mode.hpp FrameNgxMode).
   // RENODX_TW_TEST_DLSS_MODE=<RENDER_SIZES_*> (tests): that row.
   uint32_t NeeatMode(const dlaa_bridge::Shared& shared, uint32_t version) const {
@@ -12716,24 +12732,14 @@ class RtScene12 {
                       .height = shared.rt_height,
                       .lights = listed_lights_,
                       .camera = ((eye_[3] != 0.f) ? std::array<float, 3>{} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{})),
-                      .middle_grey = (version >= 46 ? shared.rt_middle_grey : 0.f)};
+                      .middle_grey = MiddleGrey(shared, version)};
     std::memcpy(view.view_projection.data(), rows.data(), sizeof(rows));
     // The clip depth at the camera itself: -near x far / (far - near), or that above 0 where the near plane is 1.
     view.reversed_depth = (rows[8] * view.camera[0]) + (rows[9] * view.camera[1]) + (rows[10] * view.camera[2]) + rows[11] > 0.f;
-#if defined(RENODX_RECORDER)
-    // RENODX_TW_TEST_MIDDLE_GREY=<value> (tests): in place of the add-on's; 0: no firefly filter.
-    static const std::optional<float> test_grey = [] {
-      std::array<char, 32> value = {};
-      return (GetEnvironmentVariableA("RENODX_TW_TEST_MIDDLE_GREY", value.data(), static_cast<DWORD>(value.size())) != 0)
-                 ? std::optional(std::strtof(value.data(), nullptr))
-                 : std::nullopt;
-    }();
-    view.middle_grey = test_grey.value_or(view.middle_grey);
-#endif
     const NeeatFrame lists = neeat_.state.Begin(view, NeeatSettings{});
     std::memcpy(slot->neeat_data, &lists.control, sizeof(lists.control));
-    neeat_thresholds_ = {lists.firefly_threshold, lists.firefly_training};
-    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), neeat_thresholds_.data(), sizeof(neeat_thresholds_));
+    const std::array<float, 2> thresholds = {lists.firefly_threshold, lists.firefly_training};
+    std::memcpy(slot->paths_data + offsetof(PathConstants, neeat_firefly_threshold), thresholds.data(), sizeof(thresholds));
     Mark(list, L"NEE-AT lists");
     ID3D12Resource* const motion = NamedMotion(shared);
     D3D12_RESOURCE_BARRIER motion_read = Transition(motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -25760,7 +25766,6 @@ class RtScene12 {
   uint32_t neeat_frame_ = UINT32_MAX;
   uint32_t neeat_wanted_frame_ = UINT32_MAX;
   NeeatPickCounts neeat_picks_ = {};
-  std::array<float, 2> neeat_thresholds_ = {};
   // The builds that light a hit, by the light grid's: their twins that pick the torches there by NEE-AT alone (build.ps1 DxcHits). Builds
   // apart, not a branch: a frame without torches runs none of NEE-AT's code [NV: RTXPT 303b408a Rtxpt/Sample.cpp:1313-1326 PT_NEE_ENABLED].
   // A twin's pipeline is taken or made at its first need (Paths' hits_build; Initialize makes most ahead). One that failed, or the swapped

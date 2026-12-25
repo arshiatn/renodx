@@ -401,6 +401,12 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  aa->middle_grey = settings.path_tracing || settings.reflections || aa->torch_di;
+#else
+  // middle_grey.hpp reads the tone mapper's points in Attila's order: another game's stay unread until it knows theirs.
+  aa->middle_grey = aa->torch_di;
+#endif
   // Smoke Shadows by rays, or by the smoke's map alone (its particles streamed): the fog takes its smoke from a map of its own.
   // None at Rays: Maximum, whose fog takes the rays too.
   aa->fog_smoke = settings.fog_shadows && ((settings.smoke_shadows && settings.smoke_quality < SMOKE_QUALITY_MAXIMUM) || settings.stream_particles)
