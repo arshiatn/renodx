@@ -638,10 +638,25 @@ int main(int argc, char** argv) {
             const std::vector<Float4> picture = game.Draw(now, surfaces, cascades, map, 1.f - share);
             for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
               ++compared;
+              // Any apart: the driver may fuse once the saturate is gone. Then both patches again without refactoringAllowed: 0 apart
+              // there, at most one 16-bit float step as shipped (rule of 12-25, before the first run).
               if (std::memcmp(&old_picture[pixel], &picture[pixel], sizeof(Float4)) != 0) ++apart;
             }
           }
-          if (ambient) continue;  // K 4 with the sun's own light alone in the picture
+          if (ambient) {  // beside the game's ambient light: K 4 adds 4 times what K 1 adds
+            const std::vector<Float4> none = game.Draw(now, surfaces, cascades, map, 1.f);
+            const std::vector<Float4> one = game.Draw(now, surfaces, cascades, map);
+            const std::vector<Float4> four = game.Draw(now, surfaces, cascades, map, -3.f);
+            for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+              if (pixel == NO_NORMAL) continue;
+              for (int channel = 0; channel < 3; ++channel) {
+                const double step = double(one[pixel][channel]) - double(none[pixel][channel]);
+                const double off = std::abs(double(four[pixel][channel]) - double(none[pixel][channel]) - (4.0 * step));
+                if (!(off <= 1e-4 * std::max(4.0 * std::abs(step), std::abs(double(none[pixel][channel]))))) ++not_four;
+              }
+            }
+            continue;
+          }
           const std::vector<Float4> once = game.Draw(now, surfaces, cascades, map);
           const std::vector<Float4> four = game.Draw(now, surfaces, cascades, map, -3.f);
           const std::vector<Float4> old_four = game.Draw(before, surfaces, cascades, map, -3.f);

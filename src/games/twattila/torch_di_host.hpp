@@ -319,6 +319,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 // After rt_scene::InstallSunDraws and before screen_space_shadows::Install (OnFirstSunDraw).
 inline void InstallFirstSunDraw(std::span<const light_bounce::SunDraw> sun_draws) {
   for (const light_bounce::SunDraw& draw : sun_draws) {
+    if (draw.mirror_view) continue;
     renodx::utils::command_action::Register(
         OnFirstSunDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
   }

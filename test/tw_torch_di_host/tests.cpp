@@ -9,6 +9,7 @@
 
 #include <windows.h>
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
@@ -24,12 +25,15 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "../tw_device.hpp"
 #define RT_LIGHT_LIST 1  // Attila 64's: Torch and Fire Lights "All"
 #define RENODX_TW_TRACED_GI_FORM  // and its light buffer's twin
+#include "src/games/twattila/rays_preset.hpp"
+#include "src/games/twattila/smoke_map.hpp"
 #include "src/games/twattila/torch_di_host.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
@@ -68,8 +72,10 @@ constexpr uint32_t LIGHTS = 6;
 constexpr uint32_t SUN = 0xC64DB947;
 constexpr uint32_t LOWDEF_SUN = 0x9A79AB20;
 constexpr uint32_t UNLIT_SUN = 0xD54F2D3F;
-static constexpr std::array<twattila::light_bounce::SunDraw, 2> SUN_DRAWS = {{{.shader_hash = SUN, .standard = true},
-                                                                              {.shader_hash = LOWDEF_SUN, .standard = true, .low_definition = true}}};
+constexpr uint32_t MIRROR_SUN = 0x9ECED7F8;
+static constexpr std::array<twattila::light_bounce::SunDraw, 3> SUN_DRAWS = {{{.shader_hash = SUN, .standard = true},
+                                                                              {.shader_hash = LOWDEF_SUN, .standard = true, .low_definition = true},
+                                                                              {.shader_hash = MIRROR_SUN, .standard = true, .mirror_view = true}}};
 
 // What the stand-in helper was asked.
 struct Request {
@@ -208,6 +214,9 @@ struct FrameIn {
   bool sun_low_definition = false;  // one of the low-definition sun draws besides
   bool unified = false;           // unified path tracing chosen,
   bool unified_runs = true;       // and the helper's last answer has it running
+  bool smoke_map = false;         // the RT / PT preset's Smoke Shadows: the smoke's shadow map
+  bool coloured = false;          // Coloured Shadows
+  bool sun_runs = false;          // the helper's last answer has the sun among the lights
   bool masks_wait = false;        // the cut-out masks still on their way: the trace goes out, its picture is not shown
 };
 struct FrameOut {
@@ -235,7 +244,11 @@ struct FrameOut {
   size_t asked_at_sun = 0;                    // the light requests after the first sun draw
   bool share_at_sun = false;                  // a high-definition sun draw's occlusion is the share out of the memory,
   bool share_elsewhere = false;               // any other reader's is
+  uint32_t tint_at_sun = 0;                   // the same two readers' colour at t50: TINT_TRACE, TINT_SHARE; 0: none
+  uint32_t tint_elsewhere = 0;
 };
+constexpr uint32_t TINT_TRACE = 1;
+constexpr uint32_t TINT_SHARE = 2;
 static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   auto& runtime = core::internal::runtime;
   auto& bridge = bridge_api::bridge;
@@ -249,7 +262,16 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   scene->settings.path_tracing = in.ratio || in.unified;
   scene->settings.unified = in.unified;
   tw_host_masks_wait = in.masks_wait;
-  std::atomic_ref(bridge.shared->rt_di_ok).store(in.unified_runs ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u);
+  std::atomic_ref(bridge.shared->rt_di_ok).store((in.unified_runs ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (in.sun_runs ? bridge_api::RT_DI_OK_SUN : 0u));
+  scene->settings.coloured_shadows = in.coloured;
+  if (in.smoke_map) {
+    const auto preset = [](std::string_view row) {
+      return std::ranges::find(twattila::graphics_page::RAYS_PRESET, row, &std::pair<std::string, float>::first)->second;
+    };
+    scene->settings.smoke_shadows = preset("RayTracedSmokeShadows") != 0.f;
+    scene->settings.smoke_quality = static_cast<uint32_t>(preset("RayTracedSmokeQuality"));
+    core::SmokeMapStrength(&scene->settings, 0.f);
+  }
   scene->settings.light_ratio = in.ratio;
   scene->settings.all_lights = in.all;
   scene->settings.torch_real = in.real;
@@ -328,9 +350,17 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
       out.asked_at_sun = light_requests();
       if (tw_host_sun_in_memory) {
         const auto& objects = runtime.objects;
+        const auto tint = [&]() -> uint32_t {
+          ComPtr<ID3D11ShaderResourceView> bound;
+          context->PSGetShaderResources(50, 1, &bound);
+          if (bound == nullptr) return 0;
+          return (bound == bridge.rt_sun_share_tint.srv) ? TINT_SHARE : ((bound == bridge.rt_tint.srv) ? TINT_TRACE : UINT32_MAX);
+        };
         const auto* at_sun = core::Occlusion(context, nullptr, true);
         out.share_at_sun = at_sun != nullptr && at_sun == objects.sun_occlusion_srv.Get();
+        out.tint_at_sun = tint();
         const auto* elsewhere = core::Occlusion(context, nullptr);
+        out.tint_elsewhere = tint();
         out.share_elsewhere = elsewhere != nullptr && elsewhere == objects.sun_occlusion_srv.Get();
       }
     }
@@ -445,6 +475,7 @@ static void Restart(Scene* scene) {
     runtime.di_frame = UINT64_MAX;
     runtime.sun_ask_frame = UINT64_MAX;
     runtime.sun_share_frame = UINT64_MAX;
+    runtime.sun_ok = false;
     runtime.unified_runs = false;
     runtime.lights_back_frame = UINT64_MAX;
     runtime.trace_depth.Reset();
@@ -1071,6 +1102,7 @@ struct SunInMemorySet {
     bridge.options.sun_share = true;
     bridge.rt_sun_share = MakeTexture(scene->device.Get(), DXGI_FORMAT_R16G16_FLOAT);
     bridge.rt_sun_share_tint = MakeTexture(scene->device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+    bridge.rt_tint = MakeTexture(scene->device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
     tw_host_sun_in_memory = true;
   }
   ~SunInMemorySet() {
@@ -1078,6 +1110,7 @@ struct SunInMemorySet {
     bridge.options.sun_share = false;
     bridge.rt_sun_share = {};
     bridge.rt_sun_share_tint = {};
+    bridge.rt_tint = {};
     tw_host_sun_in_memory = false;
   }
   SunInMemorySet(const SunInMemorySet&) = delete;
@@ -1125,9 +1158,9 @@ static bool SunAsks(Scene* scene) {
     if (right || tw_host_mutant != 0) return;
     const Request* const trace = Asked(frame, 1);
     const Request* const request = Asked(frame, 4);
-    std::printf("  the sun, %s: trace %x, request %x (%zu, %zu at the first sun draw), composite %d, share %d, elsewhere %d\n", what,
+    std::printf("  the sun, %s: trace %x, request %x (%zu, %zu at the first sun draw), composite %d, share %d, elsewhere %d, colours %u and %u\n", what,
                 (trace != nullptr) ? trace->di_flags : NONE, (request != nullptr) ? request->di_flags : NONE, Kinds(frame, 4), frame.asked_at_sun,
-                frame.composited, frame.share_at_sun, frame.share_elsewhere);
+                frame.composited, frame.share_at_sun, frame.share_elsewhere, frame.tint_at_sun, frame.tint_elsewhere);
   };
   const SunInMemorySet set(scene);
   for (const Row& row : rows) {
@@ -1154,6 +1187,31 @@ static bool SunAsks(Scene* scene) {
   expect(Kinds(first, 4) == 0, "the first frame", first);
   const FrameOut second = RunFrame(scene, day);
   expect(Kinds(second, 4) == 1 && second.share_at_sun, "the second frame", second);
+  // The same second frame with the preset's own Smoke Shadows: their shadow map on, both requests with the sun.
+  Restart(scene);
+  const FrameIn smoky = with(day, [](FrameIn* frame) { frame->smoke_map = true; });
+  RunFrame(scene, smoky);
+  const FrameOut mapped = RunFrame(scene, smoky);
+  const auto has_sun = [&](uint32_t kind) { return Asked(mapped, kind) != nullptr && (Asked(mapped, kind)->di_flags & BOTH) == BOTH; };
+  expect(scene->settings.stream_particles && has_sun(1) && has_sun(4) && mapped.share_at_sun && !mapped.share_elsewhere, "the smoke's shadow map on", mapped);
+  // Coloured Shadows: the share's own colour at the high-definition sun draws once the helper says that the sun runs; where it refuses
+  // the sun, and for every other reader, the exact ray's.
+  for (const bool runs : {true, false}) {
+    Restart(scene);
+    const FrameIn coloured = with(day, [runs](FrameIn* frame) {
+      frame->coloured = true;
+      frame->sun_runs = runs;
+    });
+    RunFrame(scene, coloured);
+    RunFrame(scene, coloured);
+    const FrameOut frame = RunFrame(scene, coloured);
+    expect(frame.share_at_sun && frame.tint_at_sun == (runs ? TINT_SHARE : TINT_TRACE) && frame.tint_elsewhere == TINT_TRACE,
+           runs ? "Coloured Shadows" : "Coloured Shadows, the sun refused", frame);
+  }
+  // Again without them, two frames on.
+  Restart(scene);
+  RunFrame(scene, day);
+  RunFrame(scene, day);
   // No trace: no check, though this frame's would fail; the next frame that traces asks as before.
   const auto& state = host::internal::state;
   const uint64_t failures = state.check_failures;
@@ -1219,7 +1277,109 @@ static bool SunShareUnderPredicate(Scene* scene) {
   return ok;
 }
 
-static constexpr std::array<Gate, 25> GATES = {{
+// The smoke's shadow map on the share (smoke_map.hpp Occlusion): the high-definition sun draws take 1 - K x T, below 0 too, every other
+// reader 1 - V x T, whichever asks first in the frame. The module's own passes, but the two that place and fill the map: one map around
+// the whole view, half of the sun through it (T 0.5), K 4 and V 0.25.
+static bool SmokeMapOnShare(Scene* scene) {
+  namespace smoke = twattila::smoke_map;
+  constexpr std::string_view WHOLE_VIEW = R"(
+struct SmokeView { float3 right; float radius; float3 up; float texel; float3 toward_sun; float start; float2 corner; float2 padding; };
+RWStructuredBuffer<SmokeView> view : register(u0);
+[numthreads(1, 1, 1)] void main() {
+  const SmokeView whole = {float3(1, 0, 0), 1000, float3(0, 1, 0), 1, float3(0, 0, 1), 1000, float2(-1000, -1000), float2(0, 0)};
+  for (uint map = 0; map < 4; ++map) view[map] = whole;
+})";
+  constexpr std::string_view HALF_THROUGH = R"(
+RWTexture2DArray<uint> slices : register(u0);
+[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+  uint3 size; slices.GetDimensions(size.x, size.y, size.z);
+  for (uint layer = id.z; layer < size.z; layer += 4) slices[uint3(id.xy, layer)] = 0x80008000u;
+})";
+  constexpr int MINUS_ONE = 0xBC00;       // as a 16-bit float, 1 - 4 x 0.5
+  constexpr int SEVEN_EIGHTHS = 57343;    // of 65535, 1 - 0.25 x 0.5
+  auto* device = scene->device.Get();
+  auto* context = scene->context.Get();
+  auto& runtime = core::internal::runtime;
+  const auto& occlusions = runtime.objects;
+  auto& maps = smoke::internal::runtime.objects;
+  const SunInMemorySet set(scene);
+  const FrameIn day = {.draws = {}, .none_drawn = true, .sun_draws = 1, .unified = true};
+  RunFrame(scene, day);
+  RunFrame(scene, day);
+  if (occlusions.sun_occlusion == nullptr || occlusions.occlusion_uav == nullptr) return false;
+  context->ClearUnorderedAccessViewFloat(occlusions.occlusion_uav.Get(), std::array{0.75f, 0.75f, 0.75f, 0.75f}.data());
+  context->ClearUnorderedAccessViewFloat(occlusions.sun_occlusion_uav.Get(), std::array{-3.f, -3.f, -3.f, -3.f}.data());
+  const auto depth = MakeTexture(device, DXGI_FORMAT_R32_FLOAT);
+  context->ClearUnorderedAccessViewFloat(depth.uav.Get(), std::array{0.5f, 0.5f, 0.5f, 0.5f}.data());
+  // The camera's rows from the screen to the world (c21 to c24): as they are. One particle, of no size.
+  std::array<std::array<float, 4>, 30> rows = {};
+  for (size_t axis = 0; axis < 4; ++axis) rows[21 + axis][axis] = 1.f;
+  const D3D11_BUFFER_DESC camera_desc = {.ByteWidth = sizeof(rows), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_SUBRESOURCE_DATA camera_data = {.pSysMem = rows.data()};
+  ComPtr<ID3D11Buffer> camera;
+  const std::array<float, 12> particle = {};
+  const D3D11_BUFFER_DESC particle_desc = {.ByteWidth = sizeof(particle), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA particle_data = {.pSysMem = particle.data()};
+  const CD3D11_SHADER_RESOURCE_VIEW_DESC particle_view(D3D11_SRV_DIMENSION_BUFFER, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 3);
+  ComPtr<ID3D11Buffer> particles;
+  ComPtr<ID3D11ShaderResourceView> particles_read;
+  if (FAILED(device->CreateBuffer(&camera_desc, &camera_data, &camera)) || FAILED(device->CreateBuffer(&particle_desc, &particle_data, &particles))
+      || FAILED(device->CreateShaderResourceView(particles.Get(), &particle_view, &particles_read))) {
+    return false;
+  }
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.particle_stream.srv = particles_read;
+    runtime.particles = 1;
+    runtime.particles_frame = runtime.frame;
+  }
+  const auto at = [&](ID3D11ShaderResourceView* occlusion) {
+    context->PSSetConstantBuffers(SUN_DRAWS[0].camera_slot, 1, camera.GetAddressOf());
+    context->PSSetConstantBuffers(SUN_DRAWS[0].lighting_slot, 1, camera.GetAddressOf());
+    return smoke::Occlusion(context, occlusion, SUN_DRAWS[0], depth.srv.Get());
+  };
+  auto* const exact = occlusions.occlusion_srv.Get();
+  auto* const share = occlusions.sun_occlusion_srv.Get();
+  smoke::Uninstall();
+  smoke::SetShareShader(__smoke_map_apply_share);
+  smoke::Update({.strength = 1.f, .quality = 1.f});
+  bool ok = at(exact) != nullptr;  // the module's objects
+  for (const auto& [code, shader] : {std::pair{WHOLE_VIEW, std::addressof(maps.setup)}, std::pair{HALF_THROUGH, std::addressof(maps.carry)}}) {
+    ComPtr<ID3DBlob> built;
+    ok = ok && SUCCEEDED(D3DCompile(code.data(), code.size(), nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0, &built, nullptr))
+         && SUCCEEDED(device->CreateComputeShader(built->GetBufferPointer(), built->GetBufferSize(), nullptr, shader->ReleaseAndGetAddressOf()));
+  }
+  const auto word = [&](ID3D11ShaderResourceView* view) {
+    ComPtr<ID3D11Resource> resource;
+    view->GetResource(&resource);
+    ComPtr<ID3D11Texture2D> texture;
+    resource.As(&texture);
+    return static_cast<int>(FirstWord(scene, texture.Get()) & 0xFFFFu);
+  };
+  for (const bool share_first : {true, false}) {
+    if (!ok) break;
+    smoke::Update({.strength = 1.f, .quality = 1.f});
+    auto* const first = at(share_first ? share : exact);
+    auto* const second = at(share_first ? exact : share);
+    auto* const on_share = (share_first ? first : second);
+    auto* const on_exact = (share_first ? second : first);
+    ok = on_share != nullptr && on_exact != nullptr && on_share == maps.share_srv.Get() && on_exact == maps.dimmed_srv.Get() && at(share) == on_share
+         && smoke::Dimmed() == on_exact;
+    if (!ok) break;
+    const int dark = word(on_share);
+    const int plain = word(on_exact);
+    ok = std::abs(dark - MINUS_ONE) <= 2 && std::abs(plain - SEVEN_EIGHTHS) <= 4;
+    if (!ok && tw_host_mutant == 0) std::printf("  the smoke's map, %s first: the share %04x, the exact ray's %d\n", share_first ? "the share" : "the exact ray's", dark, plain);
+  }
+  context->ClearState();
+  smoke::Uninstall();
+  const std::unique_lock lock(runtime.mutex);
+  runtime.particle_stream = {};
+  runtime.particles = 0;
+  return ok;
+}
+
+static constexpr std::array<Gate, 26> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -1245,6 +1405,7 @@ static constexpr std::array<Gate, 25> GATES = {{
     {"the smoke's draw around a switch and a lost helper device", SmokeDraw},
     {"the sun in the torches' memory: who asks, when, and who reads its share", SunAsks},
     {"sun draws the game's predicate skips: our passes run; the share as an occlusion", SunShareUnderPredicate},
+    {"the smoke's shadow map on the sun's share and on the exact ray's", SmokeMapOnShare},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.
@@ -1407,6 +1568,18 @@ int main() {
     failed += order_unseen ? 1 : 0;
     action::Unregister(host::OnLightDraw);
     host::Install(SUN_DRAWS);
+    // The torches' memory is asked at the picture's own sun draws, never at the water mirror's.
+    const auto first_sun = [](uint32_t hash) {
+      size_t callbacks = 0;
+      action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(hash, [&](const auto& entry) {
+        callbacks = static_cast<size_t>(std::ranges::count(entry.second, &action::internal::CALLBACK_IDENTITY<std::remove_cvref_t<decltype(host::OnFirstSunDraw)>>,
+                                                           &action::internal::CallbackRegistration::callback));
+      });
+      return callbacks;
+    };
+    const bool mirror_left_out = first_sun(SUN) == 1 && first_sun(LOWDEF_SUN) == 1 && first_sun(MIRROR_SUN) == 0;
+    std::printf("%s the water mirror's sun draw asks for nothing\n", mirror_left_out ? "PASS" : "FAIL");
+    failed += mirror_left_out ? 0 : 1;
     // The add-on's end: no callback and no object of ours left; with the callbacks or the objects left, this fails.
     Restart(&scene);
     RunFrame(&scene, {});

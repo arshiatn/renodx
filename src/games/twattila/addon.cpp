@@ -1584,12 +1584,12 @@ constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1, .ao_slot = 4, .shadowless = true},
     {.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5},
     {.shader_hash = 0x9A79AB20, .standard = true, .ao_slot = 5, .low_definition = true},
-    {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1},
+    {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1, .mirror_view = true},
     {.shader_hash = 0xB01BD600, .standard = true, .ao_slot = 4, .low_definition = true},
     {.shader_hash = 0xB6DA03C5, .standard = true, .ao_slot = 4, .low_definition = true},
     {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4},
     {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1, .ao_slot = 4, .shadowless = true, .low_definition = true},
-    {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1, .low_definition = true},
+    {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1, .low_definition = true, .mirror_view = true},
     {.shader_hash = 0xE7BAB48E, .standard = true, .ao_slot = 4},
     {.shader_hash = 0xFAD02810, .standard = true, .ao_slot = 5, .low_definition = true},
     {.shader_hash = 0xFE8DFAA1, .standard = true, .ao_slot = 5},
@@ -5576,6 +5576,7 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     twattila::smoke_map::SetCardShaders(
         {.list = __smoke_cards_list, .vertex = __smoke_cards_splat_vs, .geometry = __smoke_cards_splat_gs, .pixel = __smoke_cards_splat});
+    twattila::smoke_map::SetShareShader(__smoke_map_apply_share);
   }
   // Ray-Traced Shadows Only: the sun's shadow map's casters skipped (the map the sun draws read); the forward passes that
   // read it (near grass, particles) take the rays' shadows instead.

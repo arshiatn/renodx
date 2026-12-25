@@ -786,7 +786,10 @@ namespace internal {
 // 2. the question for room before the sun's memory is made;
 // 3. the first surface's sky in the same memory: the sun alone costs the memory and four passes by day for one light and gives no
 //    better picture than the exact ray;
-// 4. the shared textures and the torches' memory at the render size.
+// 4. the shared textures and the torches' memory at the render size;
+// 5. the proof through the real helper (brief A3, C4), with the RT / PT preset's own rows too (the smoke's shadow map, Coloured Shadows):
+//    the sun draws' mean light within 0.5 % of the exact rays', the memory given back within 16 MB, the card's idle time from the trace's
+//    end to the light request's start read; and where the helper refuses the sun, today's sun whole, its colour too (Occlusion).
 // RENODX_TW_TEST_SUN_IN_MEMORY=1 (a test switch): on without them.
 constexpr bool SUN_IN_MEMORY = false;
 inline bool SunInMemory() {
@@ -6558,9 +6561,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.unified_late_logged = true;
   }
   // The sun in the torches' memory: only where the unified mode ran last (a card without room for it, or one paused after a reset, has a
-  // hybrid frame). Not where the smoke's map dims the sun (SmokeMapStrength): the sun draws take that mask then. Where torches of the
-  // list are there and did not ask, neither does the sun: b9 would tell the game's light shaders of a mask the helper leaves empty.
-  const bool sun_wanted = SunInMemory() && unified_ask && runtime.unified_runs && runtime.settings.sun_shadows && !runtime.settings.stream_particles
+  // hybrid frame). Where torches of the list are there and did not ask, neither does the sun: b9 would tell the game's light shaders of a
+  // mask the helper leaves empty.
+  const bool sun_wanted = SunInMemory() && unified_ask && runtime.unified_runs && runtime.settings.sun_shadows
                           && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
                           && dlaa_bridge::bridge.options.sun_share && host.torch_sun_ask != nullptr && host.torch_sun_ask(runtime.frame);
   const bool sun_ask = sun_wanted && (di_ask || (runtime.lights.empty() && !(torch_real && listed)));
@@ -7661,10 +7664,13 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   // Coloured Shadows' filter at t50 (screen_space_shadows' TINT_SLOT) with this frame's trace, else none.
   ID3D11ShaderResourceView* tint = nullptr;
   if (runtime.settings.coloured_shadows && runtime.traced_frame == runtime.frame) {
-    tint = (share ? bridge.rt_sun_share_tint.srv.Get() : bridge.rt_tint.srv.Get());
+    // The share's own colour once the helper says that it writes the share; until then, and where it refuses the sun, the exact ray's.
+    tint = ((share && runtime.sun_ok) ? bridge.rt_sun_share_tint.srv.Get() : bridge.rt_tint.srv.Get());
   }
   native->PSSetShaderResources(50, 1, &tint);
   if (!runtime.settings.sun_shadows || runtime.traced_frame != runtime.frame) return nullptr;
+  // Beside a share too: water, particles and the forward passes read it, and `occlusion_frame` keeps the shadow map's casters skipped
+  // (rt_scene.hpp SunOcclusion, CastersSkipped).
   if (runtime.occlusion_frame != runtime.frame) {
     if (!internal::MakeOcclusion(DXGI_FORMAT_R8_UNORM, &objects.occlusion, &objects.occlusion_srv, &objects.occlusion_uav)) return nullptr;
     // Not bound for the pixel shaders while written.

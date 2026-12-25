@@ -155,7 +155,17 @@ $mutants = @(
   @{ N = 76; Gate = 23; File = 'rt_core.hpp'; What = 'an older frame''s share at the sun draws'; Anchor = 'screen_space == nullptr && runtime.sun_share_frame == runtime.frame;'
      Edit = 'screen_space == nullptr && (runtime.sun_share_frame == runtime.frame || (tw_host_mutant == 76 && objects.sun_occlusion_srv != nullptr));' },
   @{ N = 77; Gate = 23; File = 'rt_core.hpp'; What = 'every reader gets the share'; Anchor = 'const bool share = high_definition &&'
-     Edit = 'const bool share = (high_definition || tw_host_mutant == 77) &&' }
+     Edit = 'const bool share = (high_definition || tw_host_mutant == 77) &&' },
+  @{ N = 78; Gate = 23; File = 'rt_core.hpp'; What = 'no sun beside the smoke''s shadow map'; Anchor = '&& dlaa_bridge::bridge.options.sun_share && host.torch_sun_ask != nullptr'
+     Edit = '&& dlaa_bridge::bridge.options.sun_share && (tw_host_mutant != 78 || !runtime.settings.stream_particles) && host.torch_sun_ask != nullptr' },
+  @{ N = 79; Gate = 23; File = 'rt_core.hpp'; What = 'the share''s colour where the helper refuses the sun'; Anchor = '(share && runtime.sun_ok)'
+     Edit = '(share && (runtime.sun_ok || tw_host_mutant == 79))' },
+  @{ N = 80; Gate = 25; File = 'smoke_map.hpp'; What = 'the smoke on the share cut at 0'; Anchor = '                                DXGI_FORMAT_R16_FLOAT)) {'
+     Edit = '                                (tw_host_mutant == 80 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R16_FLOAT))) {' },
+  @{ N = 81; Gate = 25; File = 'smoke_map.hpp'; What = 'every reader''s smoke on the share'; Anchor = '(exact ? exact.Get() : occlusion);'
+     Edit = '((exact && tw_host_mutant != 81) ? exact.Get() : occlusion);' },
+  @{ N = 82; Gate = 25; File = 'smoke_map.hpp'; What = 'no share after a draw without it'; Anchor = '    if (exact) return dimmed_share();'
+     Edit = '    if (exact && tw_host_mutant != 82) return dimmed_share();' }
 )
 # Not mutants: what the tests hold still, off unless a gate says so.
 $switches = @(

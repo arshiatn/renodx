@@ -1548,7 +1548,18 @@ int main(int argc, char** argv) {
   SetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", L"1");
   Check(torch_di_set() && di_handles() == std::array{false, true, true}, "RENODX_TW_DI_NO_SURFACE=1: no light surface, both DI textures");
   SetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", nullptr);
+  // The sun's share out of the torches' memory and its colour (PrepareOptions::sun_share, sun_share_tint): with those textures alone.
+  const auto share_set = [&](bool torch_di) {
+    return bridge_api::Prepare(device, 32, 32, true, true, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
+                               {.torch_di = torch_di, .sun_share = true, .sun_share_tint = true});
+  };
+  const auto share_handles = [&] { return std::array{bridge.shared->rt_sun_share != 0, bridge.shared->rt_sun_share_tint != 0}; };
+  Check(share_set(true) && share_handles() == std::array{true, true}, "the sun's share and its colour published with Path-Traced Torch Light's set");
+  Check(share_set(false) && share_handles() == std::array{false, false}, "no share of the sun without Path-Traced Torch Light");
+  Check(share_set(true) && share_handles() == std::array{true, true}, "the sun's share published again");
   bridge_api::Release(true);
+  Check(share_handles() == std::array{false, false} && !bridge.rt_sun_share.texture && !bridge.rt_sun_share_tint.texture,
+        "the empty set clears the sun's share and its colour");
   Check(di_handles() == std::array{false, false, false} && !bridge.rt_light_surface.texture && !bridge.rt_di_light[0].texture,
         "the empty set clears Path-Traced Torch Light's handles and lets its textures go");
   bridge_api::Shutdown();
