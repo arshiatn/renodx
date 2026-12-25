@@ -24,6 +24,7 @@ struct TestInputs {
   float4 Sample(uint map, float3 place, float unit_level);
   float4 BlendScale(uint index) { return 0.f; }
   float4 BlendConstant(uint index) { return 0.f; }
+  float ShroudSight(float2 uv) { return 1.f; }
 };
 #define MATERIAL_INPUTS TestInputs
 #include "../../src/games/twattila/dlaa_helper/rt_material.hlsli"

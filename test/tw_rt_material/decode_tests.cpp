@@ -17,12 +17,16 @@
 // D8 each map is read at the level of its own place: the area it covers as the hit moves. CONTROL: the first UV's level for all.
 // D9 grass over its ground: the game's blend of a blade onto it (source alpha, on the roots the G-buffer keeps), with the weight its own
 //    shader wrote, at Grass Height Distance 1 and 2, within 2/255. CONTROLS: the plain colours blended; the distance's word left 0; g_alpha 0.
+// D10 the campaign's fog of war: every writer with s_shroud, D1's cases once more with the game's own switch on, its map a ramp to the far
+//    corner or from it, a world a little smaller than the triangle: the middle, each of the four edges and outside. The same bars. The
+//    writers with the map are those with MATERIAL_SHROUD and no other. CONTROLS: without the bit; without the inset; a map that wraps;
+//    the factor before the snow (another build of decode.hlsl).
 // B1, B3 (run.ps1 -Old, -New): two trees' decode.hlsl, both compiled with /Gis, give the same numbers for every case, to the bit, the normal
 //    within 1e-6; and a layer whose factor is 0 is not read in the new one. Faults: each in the new tree's rt_material.hlsli.
 // L3 the address modes: a texture through the sampler that the four bits beside its number name (address.hlsl), and through the
 //    game's own, from UV -2 to 3, within 1/255. CONTROLS: a clamped texture read with wrap; U and V the other way round. A decal
 //    array's layer by MaterialTexture is the one D3D reads, slices from -2 to 14 of 5. CONTROL: not held to the last.
-// decode_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders> <decode.cso> <address.cso> [a writer's hash or 0] [<old.cso> <new.cso>]
+// decode_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders> <decode.cso> <address.cso> <the build with the factor before the snow> [a writer's hash or 0] [<old.cso> <new.cso>]
 #include "../tw_device.hpp"
 
 #include "../tw_hit_materials/truth.hpp"
@@ -321,7 +325,7 @@ static void CheckAddresses(ID3D11Device* device, ID3D11DeviceContext* context, c
 }
 
 int main(int argc, char** argv) {
-  if (argc < 5) return 2;
+  if (argc < 6) return 2;
   const std::filesystem::path packs = argv[1];
   const std::filesystem::path dump = argv[2];
   ComPtr<ID3D11Device> device;
@@ -340,17 +344,29 @@ int main(int argc, char** argv) {
     return 1;
   }
   // (One writer alone, by its hash: for a look at its differences.)
-  const uint32_t only = (argc > 5 ? static_cast<uint32_t>(std::strtoul(argv[5], nullptr, 16)) : 0);
+  const uint32_t only = (argc > 6 ? static_cast<uint32_t>(std::strtoul(argv[6], nullptr, 16)) : 0);
   std::array<ComPtr<ID3D11ComputeShader>, 2> pair;  // B1
-  if (argc > 7) {
+  if (argc > 8) {
     for (size_t i = 0; i < pair.size(); ++i) {
-      const auto kernel = Load(argv[6 + i]);
+      const auto kernel = Load(argv[7 + i]);
       if (FAILED(device->CreateComputeShader(kernel.data(), kernel.size(), nullptr, pair[i].GetAddressOf()))) {
         std::printf("FAIL the pair's kernels\n");
         return 1;
       }
     }
   }
+  ComPtr<ID3D11ComputeShader> early;  // D10
+  if (const auto kernel = Load(argv[5]); FAILED(device->CreateComputeShader(kernel.data(), kernel.size(), nullptr, early.GetAddressOf()))) {
+    std::printf("FAIL the kernel with the factor before the snow\n");
+    return 1;
+  }
+  size_t shrouded = 0;
+  size_t shroud_wrong = 0;
+  size_t shroud_unlike = 0;  // writers whose bit and whose map do not go together
+  std::array<size_t, 6> shroud_texels = {};  // in the world, then in the ramp at x0, z0, x1, z1, then outside
+  constexpr std::array<const char*, 4> SHROUD_CONTROLS = {"without the bit", "without the inset", "a map that wraps", "the factor before the snow"};
+  std::array<size_t, SHROUD_CONTROLS.size()> shroud_tried = {};
+  std::array<size_t, SHROUD_CONTROLS.size()> shroud_caught = {};
   size_t pair_cases = 0;
   size_t pair_apart = 0;
   size_t fire_reads = 0;  // B3: right numbers of reads
@@ -583,6 +599,73 @@ int main(int argc, char** argv) {
         caught[f] = double(faulty.wrong + faulty.cut_wrong) > LEFT_OUT * double(truth::TEXELS);
       }
     }
+    const bool has_shroud = shader.shroud_texture < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+    if (has_shroud != ((form & MATERIAL_SHROUD) != 0)) {
+      ++shroud_unlike;
+      std::printf("  0x%08X form %06X: %s\n", hash, form, has_shroud ? "reads s_shroud, without MATERIAL_SHROUD" : "MATERIAL_SHROUD, without s_shroud");
+    }
+    if (has_shroud) {
+      ++shrouded;
+      Differences foggy;
+      std::array<size_t, SHROUD_CONTROLS.size()> off = {};
+      const bool snows = (form & MATERIAL_SNOW) != 0;
+      for (size_t r = 0; r < RUNS.size(); ++r) {
+        Run run = RUNS[r];
+        run.shroud = 1 + static_cast<uint32_t>((r / 2) % 2);
+        std::mt19937 rng((static_cast<uint32_t>(r + 1) * 15485863u) ^ hash);
+        const Case made = MakeCase(shader.layout, run, &rng);
+        const auto constants = Bench::MakeConstants(shader, run, made, &rng);
+        const Parameters parameters = Bench::MakeParameters(shader, made, constants);
+        std::array<Floats, 96> values = {};
+        if (!Bench::MakeValues(shader, made, parameters, &values, &error)) break;  // (told above)
+        bench.BindShroud(shader, run.shroud);
+        bench.DrawTruth(0, values, shader, constants, 0, 0);
+        for (uint32_t i = 0; i < MOVED; ++i) bench.DrawTruth(i + 1, values, shader, constants, (i & 1) == 0 ? 1 : -1, i / 2);
+        const auto truth = bench.ReadTruth(0, shader.skin);
+        std::array<std::vector<Truth>, MOVED> moved;
+        for (size_t i = 0; i < MOVED; ++i) moved[i] = bench.ReadTruth(i + 1, shader.skin);
+        const auto left_out = LeftOut(shader, truth, moved);
+        const Differences differences = Compare(shader, truth, left_out, bench.Decode(parameters));
+        foggy.Add(differences);
+        if (differences.wrong != 0 && shroud_wrong < 4) {
+          std::printf("  0x%08X run %zu in the fog of war: %zu of %zu texels, colour %.3f off\n", hash, r, differences.wrong, differences.texels, differences.worst[0]);
+        }
+        for (size_t i = 0; i < truth.size(); ++i) {
+          if (!truth[i].written || left_out[i] != 0) continue;
+          const double u = (static_cast<double>(i % truth::SIDE) + 0.5) / 128;
+          const double v = (static_cast<double>(i / truth::SIDE) + 0.5) / 128;
+          size_t where = 0;
+          for (size_t axis = 0; axis < 2; ++axis) {
+            const size_t of = axis * 2;
+            const double place = ((1 - u - v) * made.places[0][of]) + (u * made.places[1][of]) + (v * made.places[2][of]);
+            const double inset = parameters.shroud_inset[axis];
+            const double at = ((place - parameters.shroud_bounds[axis]) / (parameters.shroud_bounds[axis + 2] - parameters.shroud_bounds[axis]) * (1 - (2 * inset))) + inset;
+            if (at <= -0.01 || at >= 1.01) {
+              where = 5;
+            } else if ((at < 0 || at > 1) && where == 0) {
+              where = 1 + axis + (at > 1 ? 2 : 0);
+            }
+          }
+          ++shroud_texels[where];
+        }
+        for (size_t control = 0; control < off.size(); ++control) {
+          Parameters other = parameters;
+          switch (control) {
+            case 0:  other.form &= ~MATERIAL_SHROUD; break;
+            case 1:  other.shroud_inset = {}; break;
+            case 2:  other.shroud_wraps = 1; break;
+            default: break;
+          }
+          off[control] += Compare(shader, truth, left_out, bench.Decode(other, control == 3 ? early.Get() : nullptr)).wrong;
+        }
+      }
+      shroud_wrong += (foggy.wrong != 0 || foggy.cut_wrong != 0 || foggy.texels == 0 || double(foggy.left_out) > LEFT_OUT * double(RUNS.size() * truth::TEXELS) ? 1 : 0);
+      for (size_t control = 0; control < off.size(); ++control) {
+        if (control == 3 && !snows) continue;
+        ++shroud_tried[control];
+        shroud_caught[control] += (off[control] != 0 ? 1 : 0);
+      }
+    }
     for (size_t f = 1; f < caught.size(); ++f) {
       tried[f] += (applied[f] ? 1 : 0);
       if (applied[f] && !caught[f]) missed[f].push_back(hash);
@@ -642,6 +725,15 @@ int main(int argc, char** argv) {
   Check((laid_texels > 0 || only != 0) && laid_off <= COLOUR_BAR, std::format("D9 {} texels of grass laid over the ground as the game's blend does: {:.4f} off at most", laid_texels, laid_off));
   Check(std::ranges::all_of(laid_controls, [](float off) { return off > COLOUR_BAR; }) || only != 0,
         std::format("D9 controls, plain colours {:.3f}, the distance's word 0 {:.3f}, g_alpha 0 {:.3f} off", laid_controls[0], laid_controls[1], laid_controls[2]));
+  Check(shroud_unlike == 0, std::format("D10 the writers that read the fog of war are those with MATERIAL_SHROUD: {} are not", shroud_unlike));
+  Check((shrouded > 0 && std::ranges::all_of(shroud_texels, [](size_t texels) { return texels > 0; })) || only != 0,
+        std::format("D10 {} writers in the fog of war: {} texels in the world, {} {} {} {} at its edges x0 z0 x1 z1, {} outside", shrouded, shroud_texels[0], shroud_texels[1], shroud_texels[2],
+                    shroud_texels[3], shroud_texels[4], shroud_texels[5]));
+  Check(shroud_wrong == 0, std::format("D10 their colour as the game's own shader has it: not in {} writers", shroud_wrong));
+  for (size_t control = 0; control < SHROUD_CONTROLS.size(); ++control) {
+    Check(shroud_caught[control] == shroud_tried[control] && (shroud_tried[control] != 0 || only != 0),
+          std::format("D10 control, {}: fails on {} of {} writers", SHROUD_CONTROLS[control], shroud_caught[control], shroud_tried[control]));
+  }
   if (pair[0]) {
     Check(pair_cases > 0 && pair_apart == 0, std::format("B1 {} cases by the old tree and the new one: {} apart", pair_cases, pair_apart));
     Check((fire_reads > 0 && fire_reads_wrong == 0) || only != 0, std::format("B3 0x066ED02C reads 5 maps where it does not burn (7 before), 7 at burn .3: otherwise {} times", fire_reads_wrong));

@@ -45,16 +45,25 @@ cbuffer Parameters : register(b0) {
   float4 blend_constant[17];
   float2 grass_alpha;
   float grass_fade;
+  float padding;
+  float4 shroud_bounds;
+  float2 shroud_inset;
+  float shroud;
+  uint shroud_wraps;
 };
 
 // Every role's texture: slices 0 to 37 by MATERIAL_MAP_*, then the two decal arrays' 16 each.
 Texture2DArray<float4> maps : register(t0);
 SamplerState game_sampler : register(s0);
+Texture2D<float4> shroud_map : register(t1);  // the game's own: A8
+SamplerState shroud_clamp : register(s1);
+SamplerState shroud_wrap : register(s2);
 
 struct TestInputs {
   float4 Sample(uint map, float3 place, float unit_level);
   float4 BlendScale(uint index) { return blend_scale[index]; }
   float4 BlendConstant(uint index) { return blend_constant[index]; }
+  float ShroudSight(float2 uv) { return (shroud_wraps != 0u) ? shroud_map.SampleLevel(shroud_wrap, uv, 0.f).w : shroud_map.SampleLevel(shroud_clamp, uv, 0.f).w; }
 };
 
 #include "../../src/games/twattila/dlaa_helper/rt_material.hlsli"
@@ -127,6 +136,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   frame.rain_gloss = rain_gloss;
   frame.rain_specular = rain_specular;
   frame.grass_fade = grass_fade;
+  frame.shroud.enabled = shroud > 0.5f;
+  frame.shroud.bounds = shroud_bounds;
+  frame.shroud.inset = shroud_inset;
 
   MaterialDraw draw;
   draw.unlit = unlit != 0u;

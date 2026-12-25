@@ -18,6 +18,7 @@ struct HitInputs {
   float4 Sample(uint map, float3 place, float unit_level);
   float4 BlendScale(uint index);
   float4 BlendConstant(uint index);
+  float ShroudSight(float2 uv);
   uint Texture(uint map, float slice);
 };
 
@@ -41,6 +42,7 @@ struct GroundInputs {
   float2 Size(uint map);
   float4 SampleSum(uint sum, float3 place);
   float4 Level(uint level);
+  float ShroudSight(float2 uv);
 };
 #include "./rt_terrain_join.hlsli"
 
@@ -51,8 +53,8 @@ uint GroundMap(uint map) { return hit_ground[GROUND_MAPS + (map >> 2u)][map & 3u
 
 // Past a buffer's end: 0, as D3D reads it.
 float4 GroundInputs::Constant(uint buffer, uint index) {
-  static const uint REGISTERS[7] = {GROUND_CONSTANTS_CAMERA, GROUND_CONSTANTS_WEATHER, GROUND_CONSTANTS_HEIGHT, GROUND_CONSTANTS_SURFACE,
-                                    GROUND_CONSTANTS_ARRAY, GROUND_CONSTANTS_MAPPING, GROUND_CONSTANTS_GLOBAL};
+  static const uint REGISTERS[8] = {GROUND_CONSTANTS_CAMERA, GROUND_CONSTANTS_WEATHER, GROUND_CONSTANTS_HEIGHT, GROUND_CONSTANTS_SURFACE,
+                                    GROUND_CONSTANTS_ARRAY, GROUND_CONSTANTS_MAPPING, GROUND_CONSTANTS_GLOBAL, GROUND_CONSTANTS_SHROUD};
   uint first = GROUND_CONSTANTS;
   for (uint before = 0u; before < buffer; ++before) first += REGISTERS[before];
   return (index < REGISTERS[buffer]) ? asfloat(hit_ground[first + index]) : 0.f;
@@ -100,6 +102,20 @@ float4 GroundInputs::SampleSum(uint sum, float3 place) {
 }
 
 float4 GroundInputs::Level(uint level) { return asfloat(hit_ground[GROUND_LEVELS + level]); }
+
+// The campaign's fog of war at a hit (rt_shroud.hlsli): clamped, where the join's other maps wrap. In sight until the card has the map.
+float HitShroud(float2 uv) {
+  const uint id = MaterialTexture(GroundMap(TERRAIN_MAP_SHROUD), 0.f);
+  uint descriptor;
+  float2 size;
+  uint mips;
+  float own_level;
+  bool held = false;
+  if (IS_HIT_TEXTURE(id)) held = HeldHitTexture(id, descriptor, size, mips, own_level);
+  return held ? hit_texture_views[NonUniformResourceIndex(descriptor)].SampleLevel(mask_clamp, uv, 0.f).x : 1.f;
+}
+float GroundInputs::ShroudSight(float2 uv) { return HitShroud(uv); }
+float HitInputs::ShroudSight(float2 uv) { return HitShroud(uv); }
 
 // `map`'s texture at an array's slice: its number, 0 (the game binds none) or MATERIAL_TEXTURE_NUMBER (the card has no copy).
 uint HitInputs::Texture(uint map, float slice) { return MaterialTexture(hit_materials[material].textures[map], slice); }
@@ -312,9 +328,11 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     // Its stand-in is looked up only where a map that takes it is not on the card.
     static const uint STANDS_IN[3] = {MATERIAL_MAP_DIFFUSE, MATERIAL_MAP_BURNT, MATERIAL_MAP_FAR_DIFFUSE};
     bool missing = false;
+    bool has_own_colour = true;
     for (i = 0u; i < 3u; ++i) {
       const uint id = inputs.Texture(STANDS_IN[i], 0.f);
       missing = missing || (id != 0u && (id == MATERIAL_TEXTURE_NUMBER || hit_texture_table[id].mips == 0u));
+      if (i == 0u) has_own_colour = !missing;
     }
     [branch] if (missing) inputs.stand_in = HitAlbedo(surface_point.position, surface_point.face_normal);
 
@@ -327,6 +345,9 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     now.rain_gloss = frame.rain_gloss;
     now.rain_specular = frame.rain_specular;
     now.grass_fade = frame.grass_fade;
+    // By the join's numbers: without one in this frame they are an older frame's. HitAlbedo's colour is the picture's, with the fog of war in it.
+    now.shroud = (Shroud)0;
+    if ((form & MATERIAL_SHROUD) != 0u && ground.x != 0u && has_own_colour) now.shroud = ReadShroud((GroundInputs)0);
     const MaterialDecoded decoded = MaterialDecode(inputs, form, HitMaterialDraw(surface, form), now, hit);
 #if defined(HIT_DECODED)
     hit_decoded = decoded;

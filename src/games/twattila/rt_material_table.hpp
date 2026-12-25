@@ -178,13 +178,20 @@ class Surfaces {
     for (size_t sum = 0; sum < ground.sums.size(); ++sum) ground_sums_[sum] = ground.sums[sum];
     for (size_t map = 0; map < maps.size(); ++map) {
       if (maps[map] == nullptr) continue;
-      // No hit counts what it reads of them. The whole map's blend is read by the texel, at its largest mip.
-      const uint32_t id = hit_textures::pages.Use(maps[map], map == GROUND_MAP_COUNT - 1 ? hit_textures::DEFINE_KEEP_TOP : hit_textures::DEFINE_EVERY_MIP);
-      if (id == HIT_TEXTURE_NONE && !std::exchange(ground_map_logged_, true)) {
-        renodx::utils::log::w(std::format("[Total War] Hit materials: map {} of the ground's can not cross: ground that reads it has the colour of a hit without textures (said once).", map));
+      // No hit counts what it reads of them. The whole map's blend is read by the texel, at its largest mip, the fog of war at that mip too.
+      uint32_t flags = hit_textures::DEFINE_EVERY_MIP;
+      if (map == GROUND_MAP_GLOBAL_BLEND) {
+        flags = hit_textures::DEFINE_KEEP_TOP;
+      } else if (map == GROUND_MAP_SHROUD) {
+        flags = hit_textures::DEFINE_KEEP_TOP | hit_textures::DEFINE_ONE_CHANNEL;
       }
-      ground_.maps[map] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP,
-                                              LayersOf(maps[map]));
+      const uint32_t id = hit_textures::pages.Use(maps[map], flags);
+      if (id == HIT_TEXTURE_NONE && !std::exchange(ground_map_logged_, true)) {
+        renodx::utils::log::w(std::format("[Total War] Hit materials: map {} of the ground's can not cross: {} (said once).", map,
+                                          map == GROUND_MAP_SHROUD ? "no hit is in the campaign's fog of war" : "ground that reads it has the colour of a hit without textures"));
+      }
+      const uint32_t address = (map == GROUND_MAP_SHROUD ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP);
+      ground_.maps[map] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER, address, address, LayersOf(maps[map]));
     }
     dlaa_bridge::BeforeSharedWrites(native);
     UINT place = dlaa_bridge::RT_GROUND_CONSTANTS_FIRST;

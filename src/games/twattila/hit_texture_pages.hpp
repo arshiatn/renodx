@@ -553,10 +553,11 @@ class PageWriter {
     ++pages_serial_;
     for (uint32_t kind = 0; kind < PAGE_KINDS; ++kind) {
       if (!OnRoute(kind, route_)) continue;
-      const bool decoded = route_ == ROUTE_DECODED;
+      // By the decode pass: all pages of route (b), on route (a) an A8 texture's (CopyMip).
+      const bool written = route_ == ROUTE_DECODED || kind == PAGE_DECODED_R8;
       const D3D11_TEXTURE2D_DESC desc = {.Width = PAGES[kind].width, .Height = PAGES[kind].height, .MipLevels = 1, .ArraySize = 1, .Format = PAGES[kind].format,
                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
-                                         .BindFlags = D3D11_BIND_SHADER_RESOURCE | (decoded ? static_cast<UINT>(D3D11_BIND_UNORDERED_ACCESS) : 0u),
+                                         .BindFlags = D3D11_BIND_SHADER_RESOURCE | (written ? static_cast<UINT>(D3D11_BIND_UNORDERED_ACCESS) : 0u),
                                          .MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED};
       // The two typeless pages by their own format on either route: a view of a typeless one can't be made.
       const DXGI_FORMAT read_format = (kind == PAGE_DECODED_R8 ? DXGI_FORMAT_R8_UINT : (kind == PAGE_DECODED_RGBA8 ? DXGI_FORMAT_R8G8B8A8_UINT : desc.Format));
@@ -566,7 +567,7 @@ class PageWriter {
       Microsoft::WRL::ComPtr<IDXGIResource1> resource;
       const bool made = SUCCEEDED(device_->CreateTexture2D(&desc, nullptr, page.texture.GetAddressOf()))
                         && SUCCEEDED(device_->CreateShaderResourceView(page.texture.Get(), &srv, page.srv.GetAddressOf()))
-                        && (!decoded || SUCCEEDED(device_->CreateUnorderedAccessView(page.texture.Get(), &uav, page.uav.GetAddressOf())))
+                        && (!written || SUCCEEDED(device_->CreateUnorderedAccessView(page.texture.Get(), &uav, page.uav.GetAddressOf())))
                         && SUCCEEDED(page.texture.As(&resource))
                         && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
                                                                   PageName(GetCurrentProcessId(), pages_serial_, kind).c_str(), &page_handles_[kind]));
@@ -704,7 +705,9 @@ class PageWriter {
     const uint32_t width = texture.define.size & 0xFFFFu;
     const uint32_t height = texture.define.size >> 16u;
     const uint32_t unit_texels = PAGES[kind].unit_texels;
-    if (route_ == ROUTE_BYTES) {
+    const auto format = static_cast<DXGI_FORMAT>(texture.define.view_format);
+    // A copy out of A8 into the R8 page would be dropped without a word: another format group.
+    if (route_ == ROUTE_BYTES && format != DXGI_FORMAT_A8_UNORM) {
       const D3D11_BOX box = {part[0] * unit_texels, part[1] * unit_texels, 0, std::min((part[0] + size.width) * unit_texels, Side(width, mip)),
                              std::min((part[1] + size.height) * unit_texels, Side(height, mip)), 1};
       Microsoft::WRL::ComPtr<ID3D11Resource> source;
@@ -718,9 +721,8 @@ class PageWriter {
                                       D3D11CalcSubresource(from.base_mip + mip, from.first_layer + texture.layer, desc.MipLevels), (whole ? nullptr : &box));
       return;
     }
-    const bool srgb = IsSrgb(static_cast<DXGI_FORMAT>(texture.define.view_format));
     Dispatch((texture.array_view ? DECODE_ARRAY : DECODE), texture.views.front().Get(), pages_[kind].uav.Get(),
-             {part[0], part[1], mip, texture.layer, place[0], place[1], size.width, size.height, (srgb ? 1u : 0u)}, size);
+             {part[0], part[1], mip, texture.layer, place[0], place[1], size.width, size.height, (IsSrgb(format) ? 1u : 0u) | (format == DXGI_FORMAT_A8_UNORM ? 2u : 0u)}, size);
   }
 
   enum Pass : uint32_t { DECODE, DECODE_ARRAY, HASH, HASH_UNORM, PASSES };

@@ -33,6 +33,8 @@
 //            texture 4 : 1 holds the mip its reads ask for; one drawn solid and then as a cut-out, and one whose twin of the
 //            same bytes is a cut-out, hold mip 0; the same again with a fresh manager.
 //   channels, channels_a  route (b), and an R8 texture on (a): read as one channel first, as a colour later: every byte right.
+//   alpha, alpha_b  A8_UNORM textures, one of the size of the campaign's fog of war, on both routes: a hit reads the alpha in x, every byte
+//            of it, again after the game wrote them anew. Faults in the headers' text (run.ps1): alpha_copied, alpha_colour.
 //   release  40 textures at mip 2 asked for mip 0 and all let go of in the next frame, 8 frames later the same bytes again and 16 more
 //            textures: each at its mip 0 with the right bytes, nothing left on its way.
 //   relate_lost  the list that brought a colour texture, its normal map and their relation is never read: the normal map follows
@@ -1156,6 +1158,23 @@ void Channels(Game* game, bool decoded) {
   Settle(game, {&texture});
   std::printf("  route %u: %u mips compared, %llu wrong bytes\n", game->writer.Route(), test->compared_mips, test->wrong_bytes);
   game->Bar("bytes", test->wrong_bytes == 0 && test->compared_mips == 10);
+  game->Bar("the route", game->writer.Route() == (decoded ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
+}
+
+void Alpha(Game* game, bool decoded) {
+  auto* test = game->test;
+  test->budget = 2ull << 30;
+  if (decoded) game->writer.test_refused_route_ = hit::ROUTE_BYTES;
+  std::array<GameTexture, 2> textures = {game->Make({DXGI_FORMAT_A8_UNORM, 1485, 1240, 1}, 0), game->Make({DXGI_FORMAT_A8_UNORM, 64, 64, 7}, 1)};
+  for (GameTexture& texture : textures) texture.flags = hit::DEFINE_KEEP_TOP | hit::DEFINE_ONE_CHANNEL;
+  for (const char* what : {"as made", "written anew"}) {
+    if (what[0] == 'w') {
+      for (GameTexture& texture : textures) game->WriteAnew(&texture);
+    }
+    Settle(game, {&textures[0], &textures[1]});
+    std::printf("  route %u, %s: %u mips compared, %llu wrong bytes\n", game->writer.Route(), what, test->compared_mips, test->wrong_bytes);
+    game->Bar(what, test->wrong_bytes == 0 && test->compared_mips == 8);
+  }
   game->Bar("the route", game->writer.Route() == (decoded ? hit::ROUTE_DECODED : hit::ROUTE_BYTES));
 }
 
@@ -2469,7 +2488,7 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "alpha", "alpha_b", "keep", "route_off", "masks", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
                              "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set"}) {
       std::puts(cell);
     }
@@ -2526,6 +2545,8 @@ int main(int count, char** arguments) {
     Channels(game.get(), true);
   } else if (cell == "channels_a") {
     Channels(game.get(), false);
+  } else if (cell == "alpha" || cell == "alpha_b") {
+    Alpha(game.get(), cell == "alpha_b");
   } else if (cell == "keep") {
     Keep(game.get());
   } else if (cell == "route_off") {

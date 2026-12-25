@@ -12,7 +12,8 @@ cbuffer Array : register(b4) { float4 array_constants[404]; }
 #endif
 cbuffer Mapping : register(b5) { float4 mapping[2048]; }
 cbuffer GlobalMapping : register(b6) { float4 global_mapping[32]; }
-cbuffer Probe : register(b7) {
+cbuffer ShroudPs : register(b7) { float4 shroud_ps[5]; }
+cbuffer Probe : register(b8) {
   float4 probe_levels[8];
   float4 probe_ranges[8];  // x: the depth's top, y: its height
   uint2 probe_size;
@@ -40,6 +41,7 @@ Texture2D<float> linear_depth : register(t27);
 Texture2D<float4> surfaces : register(t28);  // the geometric normal, the class
 Texture2D<float4> rock_targets[3] : register(t29);
 StructuredBuffer<float4> places : register(t32);
+Texture2D<float4> shroud_map : register(t33);  // the game's own: the sight in its alpha
 SamplerState wrapped : register(s0);
 SamplerState clamped : register(s1);
 
@@ -58,7 +60,8 @@ struct Inputs {
       case 3u: return surface[index];
       case 4u: return array_constants[index];
       case 5u: return mapping[index];
-      default: return global_mapping[index];
+      case 6u: return global_mapping[index];
+      default: return shroud_ps[index];
     }
   }
   float4 Sample(uint map, float3 place, float level) {
@@ -103,6 +106,7 @@ struct Inputs {
     return level_sums[2].SampleLevel(clamped, place, 0.f);
   }
   float4 Level(uint level) { return probe_levels[level]; }
+  float ShroudSight(float2 uv) { return shroud_map.SampleLevel(clamped, uv, 0.f).w; }
 };
 #define TERRAIN_INPUTS Inputs
 #include "../../src/games/twattila/dlaa_helper/rt_terrain_join.hlsli"

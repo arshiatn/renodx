@@ -1125,7 +1125,7 @@ class HitTextures {
         const auto family = hit_textures::FamilyOf(view);
         texture.kind = family.kind;
         texture.typeless = family.typeless;
-        texture.view = view;
+        texture.view = (view == DXGI_FORMAT_A8_UNORM ? DXGI_FORMAT_R8_UNORM : view);
       } else if ((define.flags & hit_textures::DEFINE_ONE_CHANNEL) != 0) {
         texture.kind = hit_textures::PAGE_DECODED_R8;
         texture.typeless = DXGI_FORMAT_R8_TYPELESS;

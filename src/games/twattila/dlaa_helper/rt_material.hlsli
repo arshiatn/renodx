@@ -15,6 +15,7 @@
 #include "../rr_specular.hlsli"
 #include "../rt_material_forms.h"
 #include "./rt_fire_weight.hlsli"
+#include "./rt_shroud.hlsli"
 
 // Nothing is bound here. The includer defines MATERIAL_INPUTS, a struct's name (fxc has no templates, and the test compiles
 // this with it), before it includes this file, and the struct's methods after it. They read its own bindings:
@@ -24,6 +25,7 @@
 //                                           (MATERIAL_FINEST: its finest). Where there is nothing to read: MaterialMissing
 //   float4 BlendScale(uint index);          a register of the texture-blend families' constants: texture_scale,
 //   float4 BlendConstant(uint index);       texture_blend_PS
+//   float ShroudSight(float2 uv);           the campaign's fog of war (s_shroud), clamped, its largest mip; 1: no map
 
 // The frame's: they change under a placement that stays (never kept with a draw).
 struct MaterialFrame {
@@ -35,6 +37,7 @@ struct MaterialFrame {
   float rain_gloss;  // TDD's
   float rain_specular;
   float grass_fade;  // 1 / Grass Height Distance - 1 (../grass_fade.hpp)
+  Shroud shroud;
 };
 
 // The draw's (rt_material.hpp's constants).
@@ -300,6 +303,13 @@ float3 MaterialSnowDetail(MATERIAL_INPUTS inputs, MaterialFrame frame, MaterialP
   return MaterialUnit(MaterialSnowNormal(inputs, hit, 0.07f) + 2.f * length(frame.wind) * MaterialSnowNormal(inputs, hit, 0.0005f));
 }
 
+// The campaign's fog of war (MATERIAL_SHROUD).
+float3 MaterialShroud(MATERIAL_INPUTS inputs, uint form, MaterialFrame frame, float3 place, float3 colour) {
+  [branch] if ((form & MATERIAL_SHROUD) == 0u || !frame.shroud.enabled) return colour;
+  const float2 uv = ShroudPlace(frame.shroud, place.xz);
+  return ShroudColour(uv, inputs.ShroudSight(uv), colour);
+}
+
 // The campaign's highlight of a chosen army and its grey of a passed one.
 float3 MaterialCampaign(float3 colour, float highlight, float grey) {
   colour = saturate(lerp(colour, 0.2f + 5.f * colour, highlight));
@@ -471,6 +481,8 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
       world = MaterialUnit(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min(cover, 1.f - world.y)));
     }
   }
+
+  colour = MaterialShroud(inputs, form, frame, hit.place, colour);  // over the snow, under the campaign's colours
 
   if ((form & MATERIAL_BODY) != 0u && (form & MATERIAL_FACTION) != 0u) colour = lerp(colour, draw.faction[3], hit.instance[1].w);
   if (unit && (form & MATERIAL_BODY) == 0u) {
@@ -742,7 +754,7 @@ MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, Material
     decoded.normal = 0.f;
     decoded.colour = MaterialCampaign(lerp(diffuse.rgb, pow(saturate(hit.colour.rgb), draw.gamma), hit.colour.a), hit.uv.z, hit.uv.w);
   } else if (kind == MATERIAL_KIND_CAMPAIGN_PLANT) {
-    decoded.colour /= max(diffuse.a, MATERIAL_LEAST_ALPHA);
+    decoded.colour = MaterialShroud(inputs, form, frame, hit.place, decoded.colour / max(diffuse.a, MATERIAL_LEAST_ALPHA));
     decoded.specular = 0.f;
   } else {
     const float pattern = pow(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 10.001f, 0.f), MaterialScaledLevel(hit.level, 10.001f)).x, 2.2f);

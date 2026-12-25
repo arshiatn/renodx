@@ -49,6 +49,12 @@
 //            footprint is worked out here.
 //            Faults: sea_as_ground, ground_constants, ground_maps, ground_kept, sea_slice, ground_slope, ground_bias, ground_mips, record_word;
 //            sea_join (the add-on's).
+//            Then in the campaign's fog of war (rt_shroud.hlsli), its map a ramp, rays on each of its world's four edges, inside and outside: the
+//            ground as the join of tw_terrain_bake, the bed as the game's own shader too. Faults: shroud_inset, shroud_wrap; shroud_alpha,
+//            shroud_constants (the add-on's).
+//   shroud   things with MATERIAL_SHROUD on ground in the fog of war: as the game's own shader draws them in it; without it in a frame whose join was
+//            not drawn, after one that had it; with a colour map that is not on the card once, not twice (the colour in its place is the picture's).
+//            Faults: shroud_no_join, shroud_twice.
 //   rock     a triangle of the rocks' own writer over the ground's sums, by its depth draw's place in the frame and its material draw later: as the
 //            same join gives it over the game's own three targets there, also where the two passes share the mesh's instances out otherwise;
 //            without the material draw it is the ground, without the join it has no material.
@@ -102,9 +108,7 @@
 #include "src/games/twattila/kept_casters.hpp"
 #include "src/games/twattila/rt_material_table.hpp"
 
-#if !defined(PLANTED_HEADERS)  // (a planted header stands beside the tree's, which this one includes)
 #include "../tw_rt_material/bench.hpp"
-#endif
 
 extern "C" __declspec(dllexport) const char* const NAME = "TW placed materials test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
@@ -911,7 +915,6 @@ struct Bars {
   uint32_t most_wrong = 0;  // in one frame
   std::array<uint32_t, 4> colour_maps = {};  // right hits whose texel was asked: a linear colour map, an sRGB one, none bound, one without a page
 };
-#if !defined(PLANTED_HEADERS)
 // ---------------------------------------------------------------- the game's own writers at a path's hit (decoded, counted)
 
 // Smooth textures, one a role and 16 slices for the arrays: a filter's or a UV's rounding moves them by less than a code, a wrong place, map
@@ -991,6 +994,11 @@ struct WriterCase {
   uint32_t turn = 0;
   uint32_t form = 0;  // as the add-on sends it
 
+  // The campaign's fog of war, and a colour map in the place of its own: bound where the writer reads them.
+  ID3D11ShaderResourceView* shroud = nullptr;
+  ID3D11SamplerState* shroud_sampler = nullptr;
+  ID3D11ShaderResourceView* colour = nullptr;
+
   bool no_alpha = false;  // before Make: the corners' colour (rt_material_inputs.hpp's layout RIGID, word 4) has alpha 0
   std::vector<std::pair<size_t, float>> own_words;  // before Make: words of its instance in place of the case's
   // False: a writer that this cell leaves out (`error`: why, where it should not be).
@@ -1068,6 +1076,13 @@ struct WriterCase {
     decode_bench::Shader again;
     if (!bench->Bind(given.hash, shader.form, code, &again, &error)) End(error);
     maps.Bind(scene->context.Get(), shader.map, turn);
+    if (shroud != nullptr) {
+      scene->context->PSSetShaderResources(shader.shroud_texture, 1, &shroud);
+      scene->context->PSSetSamplers(shader.shroud_sampler, 1, &shroud_sampler);
+    }
+    if (colour != nullptr) {
+      scene->context->PSSetShaderResources(shader.map.Slot(material::Role::DIFFUSE), 1, &colour);
+    }
     if (truth != nullptr) {
       for (uint32_t i = 0; i < decode_bench::MOVED; ++i) bench->DrawTruth(i + 1, values, shader, constants, (i & 1) == 0 ? 1 : -1, i / 2);
     }
@@ -1252,6 +1267,11 @@ class Ground {
   static constexpr uint32_t NO_GROUND = 2;     // Rays' last: the soldier's square, the leaf's
   bridge_api::GroundRequest request;
   bool sea_was_drawn = true;
+  // The campaign's fog of war, as shroud_PS has it.
+  struct Fog {
+    std::array<float, 4> bounds;
+    std::array<float, 2> inset;
+  };
 
   void Make(Scene* scene) {
     device_ = scene->device;
@@ -1279,11 +1299,12 @@ class Ground {
     constexpr uint32_t STEP = 45;
     for (uint32_t map = 0; map < maps_.size(); ++map) {
       const bool is_array = map == 9 || map == 10;
-      const bool is_blend = map + 1 == maps_.size();
-      const uint32_t texels = (by_mip ? 256u : 16u);
-      const uint32_t mips = (by_mip ? 9u : 5u);
+      const bool is_blend = map == GROUND_MAP_GLOBAL_BLEND;
+      const bool is_shroud = map == GROUND_MAP_SHROUD;  // a ramp to the far corner
+      const uint32_t texels = (is_shroud ? 64u : by_mip ? 256u : 16u);
+      const uint32_t mips = (is_shroud ? 1u : by_mip ? 9u : 5u);
       const uint32_t layers = is_array ? 16u : 1u;
-      const uint32_t bytes = is_blend ? 1u : 4u;
+      const uint32_t bytes = is_blend || is_shroud ? 1u : 4u;
       std::vector<std::vector<uint8_t>> levels;
       std::vector<D3D11_SUBRESOURCE_DATA> data;
       for (uint32_t layer = 0; layer < layers; ++layer) {
@@ -1293,12 +1314,12 @@ class Ground {
           for (uint32_t at = 0; at < level.size(); ++at) {
             const uint32_t noise = Noise((map * 1000003u) + (layer * 10007u) + (mip * 1009u) + at);
             const uint32_t colour = (by_mip ? 30u + (STEP * std::min(mip, 4u)) + (noise % 24u) : 40u + (noise % 176u));
-            level[at] = static_cast<uint8_t>(is_blend ? noise % 4u : colour);
+            level[at] = static_cast<uint8_t>(is_shroud ? 60u + (195u * ((at % side) + (at / side)) / (2u * (side - 1u))) : is_blend ? noise % 4u : colour);
           }
           data.push_back({.pSysMem = level.data(), .SysMemPitch = side * bytes});
         }
       }
-      const D3D11_TEXTURE2D_DESC desc = {.Width = texels, .Height = texels, .MipLevels = mips, .ArraySize = layers, .Format = is_blend ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
+      const D3D11_TEXTURE2D_DESC desc = {.Width = texels, .Height = texels, .MipLevels = mips, .ArraySize = layers, .Format = is_shroud ? DXGI_FORMAT_A8_UNORM : is_blend ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
       ComPtr<ID3D11Texture2D> texture;
       Check(device_->CreateTexture2D(&desc, data.data(), &texture), "a ground map");
@@ -1343,8 +1364,8 @@ class Ground {
   }
 
   // The game's constants for one state of the weather.
-  void SetConstants(bool rains, bool snows) {
-    std::array<std::vector<std::array<float, 4>>, 7> values;
+  void SetConstants(bool rains, bool snows, const Fog* fog = nullptr) {
+    std::array<std::vector<std::array<float, 4>>, GROUND_BUFFER.size()> values;
     for (size_t index = 0; index < values.size(); ++index) values[index].resize(GROUND_BUFFER[index]);
     values[0][0] = {1006.f, 12.f, -20.f, 0.f};
     values[0][13] = {0.f, 0.f, 0.f, 0.f};
@@ -1367,6 +1388,11 @@ class Ground {
     values[4][404] = {0.f, 0.f, 0.f, 0.f};
     for (size_t at = 0; at < values[5].size(); ++at) values[5][at][0] = static_cast<float>(at % 3);
     for (size_t at = 0; at < values[6].size(); ++at) values[6][at][0] = static_cast<float>((at * 5) % 13);
+    if (fog != nullptr) {
+      values[7][0][0] = 1.f;
+      values[7][1] = fog->bounds;
+      values[7][4] = {fog->inset[0], fog->inset[1], 0.f, 0.f};
+    }
     for (size_t index = 0; index < values.size(); ++index) {
       const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values[index].size() * 16), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values[index].data()};
@@ -1382,12 +1408,15 @@ class Ground {
     bridge_api::GroundRequest given = request;
     const uint32_t held = std::atomic_ref(bridge_api::bridge.shared->rt_ground_held).load(std::memory_order_acquire);
     given.send_sums = given.size != 0 && held != given.generation;
-    std::array<ID3D11Buffer*, 7> constants;
-    std::array<ID3D11ShaderResourceView*, 13> maps;
+    std::array<ID3D11Buffer*, GROUND_BUFFER.size()> constants;
+    std::array<ID3D11ShaderResourceView*, GROUND_MAP_COUNT> maps;
     std::ranges::transform(constants_, constants.begin(), [](const auto& buffer) { return buffer.Get(); });
     std::ranges::transform(maps_, maps.begin(), [](const auto& view) { return view.Get(); });
     scene->surfaces.TakeGround(scene->context.Get(), given, constants, sea_was_drawn ? sea_constants_.Get() : nullptr, maps);
   }
+
+  [[nodiscard]] ID3D11ShaderResourceView* ShroudMap() const { return maps_[GROUND_MAP_SHROUD].Get(); }
+  [[nodiscard]] ID3D11SamplerState* Clamping() const { return samplers_[1].Get(); }
 
   // A place a ray meets and the width of its cone on the ground in metres, negative on the sea's bed.
   using Place = std::array<float, 4>;
@@ -1494,11 +1523,6 @@ class Ground {
     ComPtr<ID3D11ShaderResourceView> places_view;
     Check(device_->CreateBuffer(&places_desc, &places_data, &places_buffer), "the bed's places");
     Check(device_->CreateShaderResourceView(places_buffer.Get(), nullptr, &places_view), "the bed's places");
-    constexpr std::array<float, 20> NO_SHROUD = {};
-    constexpr D3D11_BUFFER_DESC SHROUD_DESC = {.ByteWidth = sizeof(NO_SHROUD), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA shroud_data = {.pSysMem = NO_SHROUD.data()};
-    ComPtr<ID3D11Buffer> shroud;
-    Check(device_->CreateBuffer(&SHROUD_DESC, &shroud_data, &shroud), "the shroud's constants");
     std::array<ComPtr<ID3D11Texture2D>, 3> textures;
     std::array<ComPtr<ID3D11RenderTargetView>, 3> targets;
     D3D11_TEXTURE2D_DESC desc = {.Width = count * 2, .Height = 2, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
@@ -1517,8 +1541,10 @@ class Ground {
     context_->VSSetShader(sea_corners_.Get(), nullptr, 0);
     context_->VSSetShaderResources(0, 1, places_view.GetAddressOf());
     context_->PSSetShader(sea_shader_.Get(), nullptr, 0);
-    const std::array<ID3D11Buffer*, 3> buffers = {constants_[0].Get(), shroud.Get(), sea_constants_.Get()};
+    const std::array<ID3D11Buffer*, 3> buffers = {constants_[0].Get(), constants_[7].Get(), sea_constants_.Get()};
     context_->PSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    context_->PSSetShaderResources(0, 1, maps_[GROUND_MAP_SHROUD].GetAddressOf());
+    context_->PSSetSamplers(0, 1, samplers_[1].GetAddressOf());
     context_->PSSetShaderResources(1, 1, maps_[9].GetAddressOf());
     context_->PSSetSamplers(1, 1, samplers_[0].GetAddressOf());
     context_->DrawInstanced(4, count, 0, 0);
@@ -1586,18 +1612,19 @@ class Ground {
     ComPtr<ID3D11UnorderedAccessView> written_view;
     Check(device_->CreateShaderResourceView(places_buffer.Get(), nullptr, &places_view), "the places");
     Check(device_->CreateUnorderedAccessView(written.Get(), nullptr, &written_view), "the probe's answers");
-    std::array<ID3D11Buffer*, 8> buffers;
+    std::array<ID3D11Buffer*, GROUND_BUFFER.size() + 1> buffers;
     std::ranges::transform(constants_, buffers.begin(), [](const auto& buffer) { return buffer.Get(); });
     buffers[4] = sea_constants_.Get();  // the join's own but for the sea's number
-    buffers[7] = probe_buffer.Get();
-    // join_probe's t0 to t2 the sums, t3 to t11 the maps up to the snow's, then both arrays, the low normals and the whole map's blend.
+    buffers.back() = probe_buffer.Get();
+    // join_probe's t0 to t2 the sums, t3 to t11 the maps up to the snow's, then both arrays, the low normals and the whole map's blend; t33 the fog of war's.
     std::array<ID3D11ShaderResourceView*, 16> views;
     std::ranges::transform(sum_views_, views.begin(), [](const auto& view) { return view.Get(); });
-    std::ranges::transform(maps_, views.begin() + 3, [](const auto& view) { return view.Get(); });
+    std::ranges::transform(std::span(maps_).first(GROUND_MAP_SHROUD), views.begin() + 3, [](const auto& view) { return view.Get(); });
     context_->CSSetShader(probe_.Get(), nullptr, 0);
     context_->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
     context_->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
     context_->CSSetShaderResources(32, 1, places_view.GetAddressOf());
+    context_->CSSetShaderResources(33, 1, maps_[GROUND_MAP_SHROUD].GetAddressOf());
     for (UINT target = 0; rock != nullptr && target < 3; ++target) {
       const D3D11_TEXTURE2D_DESC desc = {.Width = static_cast<UINT>(places.size()), .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
                                          .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
@@ -1622,13 +1649,13 @@ class Ground {
   }
 
  private:
-  static constexpr std::array<uint32_t, 7> GROUND_BUFFER = material::GROUND_BUFFER_REGISTERS;
+  static constexpr auto GROUND_BUFFER = material::GROUND_BUFFER_REGISTERS;
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext> context_;
   std::array<ComPtr<ID3D11Texture2D>, 3> sums_;
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> sum_views_;
-  std::array<ComPtr<ID3D11ShaderResourceView>, 13> maps_;
-  std::array<ComPtr<ID3D11Buffer>, 7> constants_;
+  std::array<ComPtr<ID3D11ShaderResourceView>, GROUND_MAP_COUNT> maps_;
+  std::array<ComPtr<ID3D11Buffer>, GROUND_BUFFER.size()> constants_;
   ComPtr<ID3D11Buffer> sea_constants_;  // the array's, as the sea bed's own draw has them
   ComPtr<ID3D11PixelShader> sea_shader_;
   ComPtr<ID3D11VertexShader> sea_corners_;
@@ -1741,6 +1768,35 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
     }
   }
 
+  // In the campaign's fog of war. Its world and inset put the first and last rows of rays .4 of an edge's ramp outside it, along z, and the second
+  // and the last column but one, along x; the first and last columns see nothing at all.
+  constexpr Ground::Fog FOG = {.bounds = {1001.44321f, 0.370952f, 1015.49679f, 1.609048f}, .inset = {0.05f, 0.1f}};
+  ground.request.blends = UINT32_MAX;
+  for (uint32_t form = 0; form < 6; ++form) {
+    for (const bool snows : {false, true}) {
+      ground.request.join = form + 1;
+      ground.SetConstants(false, snows);
+      const auto clear = ground.Truth(cast.places, true);
+      ground.SetConstants(false, snows, &FOG);
+      const auto truth = ground.Truth(cast.places, true);
+      std::vector<helper::HitReadDecoded> answers;
+      for (uint32_t frame = 0; frame < WAIT_FRAMES; ++frame) {
+        answers = trace();
+        // (Its map comes with the first of these: until then every hit is in sight.)
+        if (const Off off = compare(answers, truth); std::max(off.value[0], off.value[1]) <= VALUE_BAR) break;
+        Sleep(5);
+      }
+      judge(std::format("form {}{}, fog of war", form, snows ? ", snow" : ""), answers, true);
+      if (form != 0 || snows) continue;
+      std::array<size_t, 3> seen = {};  // not at all, partly, nearly whole
+      for (size_t ray = 0; ray < truth.size(); ++ray) {
+        const float share = truth[ray][0] / clear[ray][0];
+        ++seen[share < 0.001f ? 0 : share < 0.8f ? 1 : 2];
+      }
+      say(std::ranges::all_of(seen, [](size_t rays) { return rays != 0; }), std::format("the fog of war's rays: {} in the dark, {} between, {} in sight", seen[0], seen[1], seen[2]));
+    }
+  }
+
   // Without a size the helper lets go of the sums, and the hits read the far maps; the same textures again: they are sent again.
   ground.request.join = 1;
   ground.request.blends = UINT32_MAX;
@@ -1788,6 +1844,133 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
   say(std::ranges::none_of(answers, is_there), "no join: no material");
   scene->before_request = nullptr;
   std::printf("ground: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
+
+// Bars, written before the first run: tw_rt_material's against the game's own shader; the two answers without a colour map within 1/255.
+int ShroudCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr uint32_t WALLS = 6;
+  constexpr uint32_t PLANTS = 2;
+  constexpr uint32_t WAIT_FRAMES = 400;
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 64, 1);
+  scene->kept_frames = 1;
+  Ground ground;
+  ground.Make(scene);
+  scene->before_request = [&] { ground.Give(scene); };
+  constexpr std::array<uint16_t, 4> TEXEL = {0x3800, 0x3800, 0x3800, 0x3C00};
+  constexpr D3D11_TEXTURE2D_DESC NO_PAGE_DESC = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .SampleDesc = {.Count = 1},
+                                                 .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA texel = {.pSysMem = TEXEL.data(), .SysMemPitch = sizeof(TEXEL)};
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> no_page;
+  Check(scene->device->CreateTexture2D(&NO_PAGE_DESC, &texel, &texture), "a texture that no page takes");
+  Check(scene->device->CreateShaderResourceView(texture.Get(), nullptr, &no_page), "a texture that no page takes");
+  bool passed = true;
+  const auto say = [&](bool good, const std::string& what) {
+    std::printf("  %s: %s\n", good ? "ok" : "BAD", what.c_str());
+    passed = passed && good;
+  };
+  uint32_t walls = 0;
+  uint32_t plants = 0;
+  uint64_t key = 20000;
+  for (const auto& writer : material::WRITER_FORMS) {
+    const bool plant = (writer.form & MATERIAL_KIND) == MATERIAL_KIND_CAMPAIGN_PLANT;
+    if ((writer.form & MATERIAL_SHROUD) == 0 || (plant ? plants == PLANTS : walls == WALLS)) continue;
+    WriterCase one;
+    std::string error;
+    // Every second wall with snow on it and chosen by the player.
+    if (!one.Make(&bench, shaders, writer, decode_bench::RUNS[walls % 2 != 0 && !plant ? 2 : 0], {}, &error)) {
+      if (!error.empty()) End(error);
+      continue;
+    }
+    (plant ? plants : walls) += 1;
+    const Ground::Fog fog = {.bounds = decode_bench::ShroudBounds(one.made), .inset = {0.02f, 0.03f}};
+    one.shroud = ground.ShroudMap();
+    one.shroud_sampler = ground.Clamping();
+    const auto set = [&](std::string_view name, std::span<const float> values) {
+      const auto& variable = one.shader.variables.find(name)->second;
+      std::memcpy(&one.constants[variable.slot][variable.offset / 4], values.data(), values.size_bytes());
+    };
+    set("g_campaign_world_bounds", fog.bounds);
+    set("g_uv_offset", fog.inset);
+    std::array<std::vector<decode_bench::Truth>, 2> truth;  // without the fog of war, in it
+    std::array<std::vector<uint8_t>, 2> left_out;
+    for (const size_t on : {0, 1}) {
+      set("g_shroud_enabled", std::array{static_cast<float>(on)});
+      one.DrawGame(scene, &bench, maps, &truth[on], &left_out[on]);
+    }
+    const auto rays = one.Rays();
+    Mesh mesh = {.key = ++key, .given = &one.given};
+    std::vector<helper::HitReadDecoded> answers;
+    decode_bench::Differences off;
+    uint32_t strange = 0;
+    const auto is_as_drawn = [&](size_t on, uint32_t frames) {
+      for (uint32_t frame = 0; frame < frames; ++frame) {
+        if (frame != 0) Sleep(5);
+        one.DrawGame(scene, &bench, maps, nullptr, nullptr);
+        answers = TraceCase(scene, &one, &mesh, &bench, maps, rays, true);
+        strange = 0;
+        std::vector<decode_bench::Truth> there;
+        std::vector<uint8_t> out;
+        std::vector<decode_bench::Result> results;
+        for (uint32_t ray = 0; ray < rays.size(); ++ray) {
+          strange += (answers[ray].state & helper::HIT_READ_THERE) == 0 || answers[ray].form != one.form ? 1 : 0;
+          there.push_back(truth[on][WriterCase::TexelOf(ray)]);
+          out.push_back(left_out[on][WriterCase::TexelOf(ray)]);
+          results.push_back(std::bit_cast<decode_bench::Result>(answers[ray].result));
+        }
+        off = decode_bench::Compare(one.shader, there, out, results);
+        if (strange + off.wrong + off.cut_wrong == 0 && off.texels != 0) return true;
+      }
+      return false;
+    };
+    size_t darker = 0;
+    size_t brighter = 0;
+    for (uint32_t ray = 0; ray < rays.size(); ++ray) {
+      const float change = truth[1][WriterCase::TexelOf(ray)].colour[1] - truth[0][WriterCase::TexelOf(ray)].colour[1];
+      darker += change < -4.f * decode_bench::COLOUR_BAR ? 1 : 0;
+      brighter += change > 4.f * decode_bench::COLOUR_BAR ? 1 : 0;
+    }
+    say(darker > rays.size() / 10 && brighter == 0, std::format("0x{:08X}: the game's own shader is darker in the fog of war at {} of {} rays, brighter at {}", writer.hash, darker, rays.size(), brighter));
+    const auto judge = [&](size_t on, uint32_t frames, const char* what) {
+      const bool good = is_as_drawn(on, frames);
+      say(good, std::format("0x{:08X}, {}: {} strange, {} of {} wrong, colour {:.3f} off", writer.hash, what, strange, off.wrong, off.texels, off.worst[0]));
+    };
+    ground.request.join = 1;
+    ground.SetConstants(false, false, &fog);
+    judge(1, WAIT_FRAMES, "in the fog of war");
+    ground.request.join = 0;
+    judge(0, 1, "in the next frame, which has no join");
+    ground.request.join = 1;
+    judge(1, 1, "in the fog of war again");
+    if (plant) continue;
+    // Without its own colour: the one in its place is the same in the fog of war and out of it.
+    one.colour = no_page.Get();
+    Mesh bare = {.key = ++key, .given = &one.given};
+    const auto colours = [&](const Ground::Fog* in) {
+      ground.SetConstants(false, false, in);
+      one.DrawGame(scene, &bench, maps, nullptr, nullptr);
+      return TraceCase(scene, &one, &bare, &bench, maps, rays, false);
+    };
+    colours(&fog);  // (a new material's textures are asked for by its first frame)
+    const auto in_fog = colours(&fog);
+    const auto in_sight = colours(nullptr);
+    float apart = 0;
+    float brightest = 0;
+    for (uint32_t ray = 0; ray < rays.size(); ++ray) {
+      const bool there = (in_fog[ray].state & in_sight[ray].state & helper::HIT_READ_THERE) != 0;
+      for (size_t c = 0; c < 3; ++c) {
+        apart = std::max(apart, there ? std::abs(in_fog[ray].result[c] - in_sight[ray].result[c]) : 1.f);
+        brightest = std::max(brightest, in_sight[ray].result[c]);
+      }
+    }
+    say(apart <= 1.f / 255.f && brightest > 0.05f, std::format("0x{:08X} without its colour map: the fog of war changes its colour by {:.4f}, at most {:.3f}", writer.hash, apart, brightest));
+  }
+  say(walls == WALLS && plants != 0, std::format("{} walls and {} plants", walls, plants));
+  scene->before_request = nullptr;
+  std::printf("shroud: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
 
@@ -2302,16 +2485,15 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
   std::printf("rock: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 15> CELLS = {"decoded", "counted", "ground", "rock", "curved", "fade", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 16> CELLS = {"decoded", "counted", "ground", "shroud", "rock", "curved", "fade", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | rock | curved | fade | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | shroud | rock | curved | fade | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
@@ -2331,13 +2513,11 @@ int main(int argc, char** arguments) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
   }
   static Scene scene;
-#if !defined(PLANTED_HEADERS)
   if (cell == "ground") {
     scene.sea_tile = Ground::SEA_TILE;
     scene.steep_tile = Ground::STEEP_TILE;
     scene.shows_leaf = true;
   }
-#endif
   scene.Open(arguments[1]);
 
   // The scene without a placed mesh first: its tiles and its soldier have no surface either.
@@ -2346,15 +2526,13 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
-#if !defined(PLANTED_HEADERS)
-  if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "rock" || cell == "curved" || cell == "fade") {
-    const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : &FadeCell);
+  if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "shroud" || cell == "rock" || cell == "curved" || cell == "fade") {
+    const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "shroud" ? &ShroudCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : &FadeCell);
     const int code = run(&scene, arguments[1]);
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);
   }
-#endif
   if (refuses && !grows) {
     scene.frame = REFUSED_FROM - REFUSED_AFTER;
   }

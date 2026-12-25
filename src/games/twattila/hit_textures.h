@@ -94,6 +94,8 @@ constexpr Family FamilyOf(DXGI_FORMAT view) {
     case DXGI_FORMAT_R8G8B8A8_UNORM:
     case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return {PAGE_DECODED_RGBA8, DXGI_FORMAT_R8G8B8A8_TYPELESS};
     case DXGI_FORMAT_R8_UNORM:            return {PAGE_DECODED_R8, DXGI_FORMAT_R8_TYPELESS};
+    // Through the decode pass on either route, its alpha read as .x: D3D11 copies within one format group alone.
+    case DXGI_FORMAT_A8_UNORM:            return {PAGE_DECODED_R8, DXGI_FORMAT_R8_TYPELESS};
     default:                              return {};
   }
 }

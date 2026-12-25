@@ -47,10 +47,12 @@ namespace twattila::dlaa_bridge {
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
 // v77 (R-2386): the materials of the placed draws, at the block's end (rt_vertex_values) and in the mapping <name>_materials.
 // v78 (R-2386; a placeholder until the merge gives the number): the ground's material at a ray's hit, at the block's end (rt_ground_sums).
-constexpr uint32_t VERSION = 78;
+// v80 (R-2670; a placeholder too, 79 is another branch's): the campaign's fog of war for the ground's part, whose maps
+// (rt_ground_maps) and constants are one longer where they stand. No add-on with v78's ground was released: a helper takes none from it.
+constexpr uint32_t VERSION = 80;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
-constexpr uint32_t GROUND_VERSION = 78;     // the same
+constexpr uint32_t GROUND_VERSION = 80;     // the same: its form since the fog of war
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -348,11 +350,11 @@ static_assert(RT_INSTANCE_VALUES < RT_NO_VALUES);
 constexpr uint32_t RT_SURFACE_CONSTANT_BYTES = RT_SURFACE_REGISTERS * 16;
 // Behind the frame's values the ground's (rt_material_forms.h GROUND_CONSTANTS on), from v78.
 constexpr uint32_t RT_GROUND_CONSTANTS_FIRST = (RT_SURFACES + 1) * RT_SURFACE_CONSTANT_BYTES;
-constexpr uint32_t RT_GROUND_CONSTANT_BYTES = 2533 * 16;
+constexpr uint32_t RT_GROUND_CONSTANT_BYTES = 2538 * 16;
 constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = RT_GROUND_CONSTANTS_FIRST + RT_GROUND_CONSTANT_BYTES;
 constexpr uint32_t RT_GROUND_SUMS = 3;
 constexpr uint32_t RT_GROUND_LEVELS = 8;
-constexpr uint32_t RT_GROUND_MAPS = 13;
+constexpr uint32_t RT_GROUND_MAPS = 14;
 constexpr uint32_t RT_GROUND_REFUSED = 0xFFFFFFFFu;  // Shared::rt_ground_held: this scene's hits read no materials, levels are of no use
 constexpr uint32_t RT_FRAME_TIME = 0;
 constexpr uint32_t RT_FRAME_WIND = 1;  // two
@@ -1270,6 +1272,7 @@ struct Shared {
   uint32_t rt_ground_maps[RT_GROUND_MAPS] = {};
   // The helper's: the number of the textures it holds (0: none; RT_GROUND_REFUSED).
   uint32_t rt_ground_held = 0;
+  uint32_t rt_ground_padding = 0;  // the block ends on 8 bytes
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1282,7 +1285,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 78) return sizeof(Shared);
+  if (version >= 80) return sizeof(Shared);
+  if (version >= 78) return offsetof(Shared, rt_ground_held);  // the size it had with one map less; v79: no bytes
   if (version >= 77) return offsetof(Shared, rt_ground_sums);
   if (version >= 76) return offsetof(Shared, rt_vertex_values);
   if (version >= 75) return offsetof(Shared, specular_f0);
@@ -1371,7 +1375,9 @@ static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t
               "v77 starts right after v76's block in both builds");
 static_assert(SharedBytes(77) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
               "v78 starts right after v77's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_ground_held) + sizeof(uint32_t),
+static_assert(SharedBytes(78) == offsetof(Shared, rt_ground_maps) + ((RT_GROUND_MAPS - 1) * sizeof(uint32_t)) + sizeof(Shared::rt_ground_held),
+              "v78's block had one map less in front of rt_ground_held");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_ground_padding) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

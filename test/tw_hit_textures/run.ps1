@@ -16,9 +16,12 @@ $out = [IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
 $Faults = @(
   # Formula: Remix's 8 textures that follow one.
-  @{ Name = 'eight'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'RELATED_PER_TEXTURE = 16;'; To = 'RELATED_PER_TEXTURE = 8;' },
+  @{ Name = 'eight'; Cell = 'related'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'RELATED_PER_TEXTURE = 16;'; To = 'RELATED_PER_TEXTURE = 8;' },
   # Wiring: a blend of textures is said to follow its colour map, which it has not.
-  @{ Name = 'colour_leads'; File = 'rt_material_table.hpp'; From = '    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {'; To = '    if (false) {' }
+  @{ Name = 'colour_leads'; Cell = 'related'; File = 'rt_material_table.hpp'; From = '    if ((form & MATERIAL_KIND) == MATERIAL_KIND_BLEND) {'; To = '    if (false) {' },
+  # An A8 texture copied into an R8 page, which D3D11 leaves out; its colour channels, which are 0, in place of its alpha.
+  @{ Name = 'alpha_copied'; Cell = 'alpha'; File = 'hit_texture_pages.hpp'; From = 'if (route_ == ROUTE_BYTES && format != DXGI_FORMAT_A8_UNORM) {'; To = 'if (route_ == ROUTE_BYTES) {' },
+  @{ Name = 'alpha_colour'; Cell = 'alpha_b'; File = 'hit_texture_pages.hpp'; From = '(format == DXGI_FORMAT_A8_UNORM ? 2u : 0u)'; To = '0u' }
 )
 if ($Step -eq 'build') {
   $ErrorActionPreference = 'Continue'
@@ -63,7 +66,7 @@ $failed = 0
 if ($Validate) { $env:RENODX_TW_TEST_VALIDATE = '1' }
 try {
   Set-Location -LiteralPath $out
-  foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list; $Faults | ForEach-Object { "related@$($_.Name)" } })) {
+  foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list; $Faults | ForEach-Object { "$($_.Cell)@$($_.Name)" } })) {
     $asked, $planted = $cell -split '@'
     $process = Start-Process -FilePath $(if ($planted) { "$out\$planted\hit_textures.exe" } else { "$out\hit_textures.exe" }) -ArgumentList $asked -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
     $null = $process.Handle

@@ -39,6 +39,20 @@ if ($Step -ne 'run') {
       & (Join-Path $Bin 'fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fo "$kernel.cso" (Join-Path $testRoot "$kernel.hlsl")
       if ($LASTEXITCODE -ne 0) { throw "Hit material test shader failed: $kernel.hlsl" }
     }
+    # D10's control: the fog of war's factor before the snow.
+    $copy = Join-Path $OutDir 'planted_early'
+    foreach ($folder in 'src\games\twattila', 'test\tw_rt_material') { New-Item -ItemType Directory -Force -Path (Join-Path $copy $folder) | Out-Null }
+    foreach ($file in 'src\games\twattila\rt_material_forms.h', 'test\tw_rt_material\decode.hlsl') { Copy-Item -Force (Join-Path $repoRoot $file) (Join-Path $copy $file) }
+    Copy-Item -Recurse -Force (Join-Path $repoRoot 'src\games\twattila\dlaa_helper') (Join-Path $copy 'src\games\twattila')
+    Copy-Item -Force (Join-Path $repoRoot 'src\games\twattila\*.hlsli') (Join-Path $copy 'src\games\twattila')
+    $path = Join-Path $copy 'src\games\twattila\dlaa_helper\rt_material.hlsli'
+    $text = [IO.File]::ReadAllText($path).Replace("`r`n", "`n")
+    $factor = "  colour = MaterialShroud(inputs, form, frame, hit.place, colour);"
+    $snow = "  if ((form & MATERIAL_SNOW) != 0u && hit.instance[1].w > 0.f && frame.snow > 0.f) {`n"
+    foreach ($piece in $factor, $snow) { if ($text.Split([string[]]@($piece), 'None').Count -ne 2) { throw "not once in rt_material.hlsli: $piece" } }
+    [IO.File]::WriteAllText($path, $text.Replace($factor, '').Replace($snow, "$factor`n$snow"))
+    & (Join-Path $Bin 'fxc.exe') /nologo /T cs_5_0 /E main /O3 /Fo 'decode_early.cso' (Join-Path $copy 'test\tw_rt_material\decode.hlsl')
+    if ($LASTEXITCODE -ne 0) { throw 'Hit material test shader failed: the factor before the snow' }
   }
   if ($Old) {
     # Without rearranged sums: a test between two equal ones may end them a last bit apart.
@@ -83,7 +97,7 @@ function Invoke-Part([string]$Exe, [string[]]$Arguments, [string]$Output) {
 try {
   $failed = @()
   if ($Parts -match 'D') {
-    $arguments = @((Join-Path $Census 'packs'), $GameShaders, (Join-Path $OutDir 'decode.cso'), (Join-Path $OutDir 'address.cso'))
+    $arguments = @((Join-Path $Census 'packs'), $GameShaders, (Join-Path $OutDir 'decode.cso'), (Join-Path $OutDir 'address.cso'), (Join-Path $OutDir 'decode_early.cso'))
     if ($Only -ne '' -or $Old) { $arguments += $(if ($Only -ne '') { $Only } else { '0' }) }
     if ($Old) { $arguments += (Join-Path $OutDir "decode_old$PairFault.cso"), (Join-Path $OutDir "decode_new$PairFault.cso") }
     if (-not (Invoke-Part 'rt_material_decode.exe' $arguments 'last_run_decode.txt')) { $failed += 'the decode' }
