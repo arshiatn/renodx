@@ -735,15 +735,21 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   return surface;
 }
 
+// Whether what the pixel's mirror shows stands for the pixel in the reuse: which neighbours it takes, and where it looks for its path of
+// last frame. Only where the mirror is the surface's one lobe, as RTXPT lets a mirror stand for what it shows (spec:rtxpt@303b408:Rtxpt/
+// Shaders/PathTracer/PathTracerDenoisingLayersHandleHit.hlsli:131-133, :181-186; its reuse goes by the motion that surface leaves, :284-316,
+// Rtxpt/RTXDI/TemporalResampling.hlsl:63). Beside a matte lobe the pixel's own draw decides whether there is a record, and a choice may
+// hang only on what no draw changes [Junkins et al. 2026, Compatibility-Guided Neighbor Selection for ReSTIR, 4.3]. With every record,
+// RTXDI FullSample's, polished stone lost a tenth of its shine to its matte part by the neighbours, and under a moving eye a 25th by last
+// frame's place: only from the picture's place can a mirror's path be made again as it was, and only its own few draws looked there
+// (test\tw_rt_pt shine).
+bool PtPictureStands(uint2 pixel, RAB_Surface surface) { return PtPsrStands(pixel) && PtLobesOf(surface).matte <= 1e-5f; }
+
 // Compatibility-guided neighbour selection's G-buffer read (Matched ReSTIR Neighbours, Q10 (c)): false off the screen
 // or on the sky.
-// src: spec:rtxdi@fdbd9b3:Doc/ShaderAPI-RestirPT.md:89 RAB_GetNeighborSelectionSurface. A mirror's is what it shows, at the point of the
-// pixel's view ray with that depth: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/GenerateInitialSamples.hlsl:83-89,
-// RtxdiApplicationBridge/RAB_NeighborSelection.hlsli:21-31. But only where the mirror is the surface's one lobe, as RTXPT lets a mirror
-// stand for what it shows (spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/PathTracerDenoisingLayersHandleHit.hlsli:131-133, :181-186). Beside
-// a matte lobe the pixel's own draw decides whether there is a record, and a choice may hang only on what no draw changes [Junkins et al.
-// 2026, Compatibility-Guided Neighbor Selection for ReSTIR, 4.3]: with every record, FullSample's, polished stone lost a tenth of its
-// shine to its matte part (test\tw_rt_pt shine).
+// src: spec:rtxdi@fdbd9b3:Doc/ShaderAPI-RestirPT.md:89 RAB_GetNeighborSelectionSurface. A mirror's is what it shows (PtPictureStands), at
+// the point of the pixel's view ray with that depth: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/
+// GenerateInitialSamples.hlsl:83-89, RtxdiApplicationBridge/RAB_NeighborSelection.hlsli:21-31.
 bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out float3 world_position, out float view_depth) {
   const RAB_Surface surface = RAB_GetGBufferSurface(pixel, false);
   world_normal = surface.normal;
@@ -755,7 +761,7 @@ bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out fl
 #elif defined(MUTANT_PSR_CHOICE_NEVER)
   if (false) {  // tests only: the mirror's own surface, always
 #else
-  if (PtPsrStands(uint2(pixel)) && PtLobesOf(surface).matte <= 1e-5f) {
+  if (PtPictureStands(uint2(pixel), surface)) {
 #endif
     const float3 eye = EyePlace(PT_EYE);
     world_normal = pt_psr_normal[pixel].xyz;
@@ -1242,10 +1248,14 @@ float PtMovedDistance(RAB_Surface surface, RTXDI_PTReservoir reservoir, RAB_Path
   return PtEndsInSky(reservoir) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), PT_LEAVING_PLACE(surface));
 }
 
-// Where the pixel's picture was last frame: a mirror's is what it shows, else the surface's own.
+// Where the pixel's picture was last frame: a mirror's is what it shows (PtPictureStands), else the surface's own.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:35-42, ComputeSmoothedDuplicationMap.hlsl:48.
 float3 PtShownMotion(uint2 pixel, RAB_Surface surface) {
-  if (PtPsrStands(pixel)) return pt_psr_motion[pixel].xyz;
+#if defined(MUTANT_PSR_SEARCH_BY_DRAW)
+  if (PtPsrStands(pixel)) return pt_psr_motion[pixel].xyz;  // tests only: FullSample's, every record
+#elif !defined(MUTANT_PSR_SEARCH_NEVER)
+  if (PtPictureStands(pixel, surface)) return pt_psr_motion[pixel].xyz;
+#endif
   return PtMotion(pixel, surface.position, surface.view_depth);
 }
 

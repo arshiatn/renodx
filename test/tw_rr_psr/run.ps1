@@ -38,3 +38,4 @@ foreach ($program in $programs) {
   }
 }
 'MIRROR GUIDES: the hand-over PASS, both planted faults seen'
+exit 0  # the last planted fault ended its program with an error, as it must
