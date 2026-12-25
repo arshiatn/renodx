@@ -34,13 +34,24 @@ static void TestValueOwners() {
     const std::vector<char> bytes = ReadFile(folder + "..\\" + game + "\\more_tests.h");
     const std::string text(bytes.begin(), bytes.end());
     CHECK(text.find("\"GraphicsTest_UNIT_AURA_COLOUR\"") != std::string::npos, "%s: more_tests.h's rows not read", game);
-    for (const char* name : {"ALL_UNITS_VISIBLE", "enable_battle_visibility_view_fog_of_war", "CAMPAIGN_DISPLAY_SHROUD_ENABLED",
-                             "campaign_shroud_display_suppress", "campaign_agent_locomotion_speed", "combat_witness_kill_without_animation",
-                             "MIN_TRAVEL_DISTANCE_FOR_UNIT_APPROACHING", "SOFT_COLLISION_OBJECT_DEAD_MASS_MODIFIER", "RELEASE_ANIMALS_ON",
-                             "RELEASE_ANIMALS_RANGE", "tower_reveal_units_range_mod", "BUILDING_FIRE_PROPAGATION",
-                             "building_fire_propagation_obb_additional_distance", "START_EVERY_BUILDING_ON_FIRE", "ESCALATION_BUILDINGS_ON_FIRE",
-                             "can_pillagers_manually_target_buildings_with_fire_torch", "can_raiders_manually_target_buildings_with_fire_torch",
-                             "grass_burnt_colour", "campaign_name_province_outline_colour", "campaign_name_realm_outline_colour"}) {
+    for (const char* name : {"ALL_UNITS_VISIBLE", "CAMPAIGN_DISPLAY_SHROUD_ENABLED", "campaign_shroud_display_suppress",
+                             "campaign_agent_locomotion_speed", "combat_witness_kill_without_animation",
+                             "MIN_TRAVEL_DISTANCE_FOR_UNIT_APPROACHING", "SOFT_COLLISION_OBJECT_DEAD_MASS_MODIFIER",
+                             "RELEASE_ANIMALS_ON", "RELEASE_ANIMALS_RANGE", "tower_reveal_units_range_mod",
+                             "heroes_visibility_in_grid_min_cell_size", "grass_visibility", "FORT_WALL_VISIBILITY_GRID_LOG2",
+                             "LOCOMOTIVE_FORCE_ANIMATION_SPEED", "FORCE_SPECIAL_ABILITY_ANIMATIONS", "AEC_LOOK_AHEAD_DIST",
+                             "AVOIDANCE_FLY_VS_SIEGE_TOWER_LOOK_AHEAD_DISTANCE",
+                             "PRIORITIZE_THE_TARGET_ENTITY_BY_DISTANCE_TO_SQUAD_CENTER_ONLY", "pocket_ladders_max_crowded_value",
+                             "crowded_wall_analysis_max_value", "ailp_distance_to_enemy_distance_to_building_threshold",
+                             "ENABLE_FAMILY_TREE_INFANT_MORTILITY", "FAMILY_TREE_RANDOM_CHARACTER_FOR_MARRIAGE_MIN_AGE",
+                             "FAMILY_TREE_RANDOM_CHARACTER_FOR_MARRIAGE_MAX_AGE", "building_burn_time",
+                             "BUILDING_FIRE_PROPAGATION", "building_fire_propagation_obb_additional_distance",
+                             "START_EVERY_BUILDING_ON_FIRE", "ESCALATION_BUILDINGS_ON_FIRE",
+                             "can_pillagers_manually_target_buildings_with_fire_torch",
+                             "can_raiders_manually_target_buildings_with_fire_torch", "grass_fire_area_effect_radius_multiplier",
+                             "grass_ignition_threshold", "flamable_grass_height_threshold",
+                             "grass_max_ignition_contribution_per_sec", "grass_burnt_colour",
+                             "campaign_name_province_outline_colour", "campaign_name_realm_outline_colour"}) {
       CHECK(text.find("\"GraphicsTest_" + std::string(name) + "\"") == std::string::npos, "%s: a More Tests row for %s", game, name);
     }
   }

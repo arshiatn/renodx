@@ -76,18 +76,14 @@ inline const std::vector<std::pair<std::string, std::string>> TOOLTIPS = {
 };
 
 // Every other graphics value its code reads ("More Tests", ATN: unsure ones too): numbers 0.25-8x, flags Game's / Off /
-// On. 132 rows: the generator's 158 without the three a Graphics slider holds (two rows on one value multiply it every
+// On. 128 rows: the generator's 158 without the three a Graphics slider holds (two rows on one value multiply it every
 // frame): campaign_culling_ratio, cull_small_shadow_start_size, cull_small_shadow_end_size; the nine the game never finds (find_emu.py and the 2026-10-27
 // run): vegetation_create_default_soft_collision, CLOTH_FLAG_COMPOSITE_TEXTURE_OFFSET_X / _Y, ENTITY_DISPLAY_ENABLE_ALPHA_
 // CHANGE, ENTITY_DISPLAY_PROXIMITY_FADE_TIME, FLAG_DISPLAY_REGISTRATION_ENABLED, texture_manager_drop_extra_campaign_entity_
-// mip, BATTLE_VISIBILITY_HEIGHT_OFFSET, enable_rendered_visibility; and without the two its code never reads (parity
-// round 2026-11-14, tw_tweak_survey.py): CAMPAIGN_MAP_OBSTRUCTION_OBSTRUCTED_VIEW_FROM_LISTENER_TILE_INTENSITY_INCREASE,
-// START_EVERY_BUILDING_ON_FIRE.
-// Also without the rows that change the game's rules, not its picture (what the player sees of the enemy, what units do, how
-// fire spreads): ALL_UNITS_VISIBLE, enable_battle_visibility_view_fog_of_war, CAMPAIGN_DISPLAY_SHROUD_ENABLED,
-// campaign_shroud_display_suppress, campaign_agent_locomotion_speed, combat_witness_kill_without_animation,
-// MIN_TRAVEL_DISTANCE_FOR_UNIT_APPROACHING, SOFT_COLLISION_OBJECT_DEAD_MASS_MODIFIER, RELEASE_ANIMALS_ON, RELEASE_ANIMALS_RANGE,
-// BUILDING_FIRE_PROPAGATION, ESCALATION_BUILDINGS_ON_FIRE.
+// mip, BATTLE_VISIBILITY_HEIGHT_OFFSET, enable_rendered_visibility; without the one its code never reads (parity
+// round 2026-11-14, tw_tweak_survey.py): CAMPAIGN_MAP_OBSTRUCTION_OBSTRUCTED_VIEW_FROM_LISTENER_TILE_INTENSITY_INCREASE;
+// and without START_EVERY_BUILDING_ON_FIRE, which changes the game's rules.
+// Out by hand (never by the generator): the 16 values that change the game's rules or that no slider can scale.
 inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
   return {
       twattila::engine_tests::Switch("More Tests: Grass & Trees", "GraphicsTest_battle_tree_display_async_task", "battle_tree_display_async_task", "An engine flag of the game's (unsure).", "battle_tree_display_async_task"),
@@ -143,11 +139,6 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
        .tooltip = "An engine value of the game's (unsure).",
        .option = {.tweaks = {{.name = "ARMY_FLAG_SCALE"}}}},
       {.section = "More Tests: Units",
-       .key = "GraphicsTest_AVOIDANCE_FLY_VS_SIEGE_TOWER_LOOK_AHEAD_DISTANCE",
-       .label = "AVOIDANCE_FLY_VS_SIEGE_TOWER_LOOK_AHEAD_DISTANCE",
-       .tooltip = "An engine value of the game's (unsure).",
-       .option = {.tweaks = {{.name = "AVOIDANCE_FLY_VS_SIEGE_TOWER_LOOK_AHEAD_DISTANCE"}}}},
-      {.section = "More Tests: Units",
        .key = "GraphicsTest_battle_entity_low_poly_calibration_distance",
        .label = "battle_entity_low_poly_calibration_distance",
        .tooltip = "An engine value of the game's (unsure).",
@@ -163,11 +154,6 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
        .tooltip = "An engine value of the game's (unsure).",
        .option = {.tweaks = {{.name = "campaign_dead_character_fade_alpha_per_second"}}}},
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_CINDY_SHOW_SPRITE_BOUNDING_BOX", "CINDY_SHOW_SPRITE_BOUNDING_BOX", "An engine flag of the game's (unsure).", "CINDY_SHOW_SPRITE_BOUNDING_BOX"),
-      {.section = "More Tests: Units",
-       .key = "GraphicsTest_crowded_wall_analysis_max_value",
-       .label = "crowded_wall_analysis_max_value",
-       .tooltip = "An engine value of the game's (unsure).",
-       .option = {.tweaks = {{.name = "crowded_wall_analysis_max_value"}}}},
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_enable_imposters", "enable_imposters", "An engine flag of the game's (unsure).", "enable_imposters"),
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_enable_imposters_deprecated_tbb", "enable_imposters_deprecated_tbb", "An engine flag of the game's (unsure).", "enable_imposters_deprecated_tbb"),
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_enable_ordered_animation_variations", "enable_ordered_animation_variations", "An engine flag of the game's (unsure).", "enable_ordered_animation_variations"),
@@ -297,7 +283,6 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_imposter_no_anim_feather", "imposter_no_anim_feather", "An engine flag of the game's (unsure).", "imposter_no_anim_feather"),
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_imposter_stats", "imposter_stats", "An engine flag of the game's (unsure).", "imposter_stats"),
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_load_all_animation_tables", "load_all_animation_tables", "An engine flag of the game's (unsure).", "load_all_animation_tables"),
-      twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_LOCOMOTIVE_FORCE_ANIMATION_SPEED", "LOCOMOTIVE_FORCE_ANIMATION_SPEED", "An engine flag of the game's (unsure).", "LOCOMOTIVE_FORCE_ANIMATION_SPEED"),
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_low_res_animation", "low_res_animation", "An engine flag of the game's (unsure).", "low_res_animation"),
       {.section = "More Tests: Units",
        .key = "GraphicsTest_low_res_animation_target_fps",
@@ -314,11 +299,6 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
        .label = "override_anim_state",
        .tooltip = "An engine value of the game's (unsure).",
        .option = {.tweaks = {{.name = "override_anim_state", .integer = true}}}},
-      {.section = "More Tests: Units",
-       .key = "GraphicsTest_pocket_ladders_max_crowded_value",
-       .label = "pocket_ladders_max_crowded_value",
-       .tooltip = "An engine value of the game's (unsure).",
-       .option = {.tweaks = {{.name = "pocket_ladders_max_crowded_value"}}}},
       {.section = "More Tests: Units",
        .key = "GraphicsTest_PROJECTILE_OVERRIDE_HOMING_LOOKAHEAD_TIME",
        .label = "PROJECTILE_OVERRIDE_HOMING_LOOKAHEAD_TIME",
@@ -476,6 +456,7 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
        .label = "terrain_visible_tiles",
        .tooltip = "An engine value of the game's (unsure).",
        .option = {.tweaks = {{.name = "terrain_visible_tiles"}}}},
+      twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_enable_battle_visibility_view_fog_of_war", "enable_battle_visibility_view_fog_of_war", "An engine flag of the game's (unsure).", "enable_battle_visibility_view_fog_of_war"),
       twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_battle_building_display_async_task", "battle_building_display_async_task", "An engine flag of the game's (unsure).", "battle_building_display_async_task"),
       twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_BATTLE_BUILDING_DISPLAY_ENABLE", "BATTLE_BUILDING_DISPLAY_ENABLE", "An engine flag of the game's (unsure).", "BATTLE_BUILDING_DISPLAY_ENABLE"),
       twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_BATTLE_BUILDING_LITE_DISPLAY_ENABLE", "BATTLE_BUILDING_LITE_DISPLAY_ENABLE", "An engine flag of the game's (unsure).", "BATTLE_BUILDING_LITE_DISPLAY_ENABLE"),
@@ -495,11 +476,6 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
        .option = {.tweaks = {{.name = "effect_partially_visible_alpha"}}}},
       twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_enable_tbb_building_display", "enable_tbb_building_display", "An engine flag of the game's (unsure).", "enable_tbb_building_display"),
       twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_enable_tbb_building_lite_display", "enable_tbb_building_lite_display", "An engine flag of the game's (unsure).", "enable_tbb_building_lite_display"),
-      {.section = "More Tests: Buildings & Culling",
-       .key = "GraphicsTest_FORT_WALL_VISIBILITY_GRID_LOG2",
-       .label = "FORT_WALL_VISIBILITY_GRID_LOG2",
-       .tooltip = "An engine value of the game's (unsure).",
-       .option = {.tweaks = {{.name = "FORT_WALL_VISIBILITY_GRID_LOG2", .integer = true}}}},
       {.section = "More Tests: Buildings & Culling",
        .key = "GraphicsTest_visibility_node_max_requests_per_frame",
        .label = "visibility_node_max_requests_per_frame",

@@ -89,15 +89,11 @@ inline const std::vector<std::pair<std::string, std::string>> TOOLTIPS = {
 };
 
 // Every other graphics value its code reads ("More Tests", ATN: unsure ones too): numbers 0.25-8x, flags Game's / Off /
-// On. 95 rows. Without the three a Graphics slider holds (two rows on one value multiply it every frame):
+// On. 93 rows. Without the three a Graphics slider holds (two rows on one value multiply it every frame):
 // terrain_visible_tiles, rigid_campaign_tree_lod, campaign_culling_ratio; and the seven the game never finds (run A's log, 2026-11-14):
 // vegetation_create_default_soft_collision, CLOTH_FLAG_COMPOSITE_TEXTURE_OFFSET_X / _Y, ENTITY_DISPLAY_ENABLE_
 // ALPHA_CHANGE, FLAG_DISPLAY_REGISTRATION_ENABLED, RELEASE_ANIMALS_RANGE, BATTLE_VISIBILITY_HEIGHT_OFFSET.
-// Also without the rows that change the game's rules, not its picture (what the player sees of the enemy, what units do, how
-// fire spreads): ALL_UNITS_VISIBLE, enable_battle_visibility_view_fog_of_war, CAMPAIGN_DISPLAY_SHROUD_ENABLED,
-// campaign_shroud_display_suppress, campaign_agent_locomotion_speed, combat_witness_kill_without_animation,
-// MIN_TRAVEL_DISTANCE_FOR_UNIT_APPROACHING, SOFT_COLLISION_OBJECT_DEAD_MASS_MODIFIER, RELEASE_ANIMALS_ON,
-// BUILDING_FIRE_PROPAGATION, START_EVERY_BUILDING_ON_FIRE, ESCALATION_BUILDINGS_ON_FIRE.
+// Out by hand (never by the generator): the 14 values that change the game's rules or that no slider can scale.
 inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
   return {
       twattila::engine_tests::Switch("More Tests: Grass & Trees", "GraphicsTest_battle_tree_display_async_task", "battle_tree_display_async_task", "An engine flag of the game's (unsure).", "battle_tree_display_async_task"),
@@ -128,11 +124,6 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
        .label = "ARMY_FLAG_SCALE",
        .tooltip = "An engine value of the game's (unsure).",
        .option = {.tweaks = {{.name = "ARMY_FLAG_SCALE"}}}},
-      {.section = "More Tests: Units",
-       .key = "GraphicsTest_AVOIDANCE_FLY_VS_SIEGE_TOWER_LOOK_AHEAD_DISTANCE",
-       .label = "AVOIDANCE_FLY_VS_SIEGE_TOWER_LOOK_AHEAD_DISTANCE",
-       .tooltip = "An engine value of the game's (unsure).",
-       .option = {.tweaks = {{.name = "AVOIDANCE_FLY_VS_SIEGE_TOWER_LOOK_AHEAD_DISTANCE"}}}},
       {.section = "More Tests: Units",
        .key = "GraphicsTest_battle_entity_low_poly_calibration_distance",
        .label = "battle_entity_low_poly_calibration_distance",
@@ -270,7 +261,6 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_imposter_no_anim_feather", "imposter_no_anim_feather", "An engine flag of the game's (unsure).", "imposter_no_anim_feather"),
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_imposter_stats", "imposter_stats", "An engine flag of the game's (unsure).", "imposter_stats"),
       twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_load_all_animation_tables", "load_all_animation_tables", "An engine flag of the game's (unsure).", "load_all_animation_tables"),
-      twattila::engine_tests::Switch("More Tests: Units", "GraphicsTest_LOCOMOTIVE_FORCE_ANIMATION_SPEED", "LOCOMOTIVE_FORCE_ANIMATION_SPEED", "An engine flag of the game's (unsure).", "LOCOMOTIVE_FORCE_ANIMATION_SPEED"),
       {.section = "More Tests: Units",
        .key = "GraphicsTest_NAVY_FLAG_SCALE",
        .label = "NAVY_FLAG_SCALE",
@@ -369,6 +359,7 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
        .label = "terrain_visible_blend_tiles",
        .tooltip = "An engine value of the game's (unsure).",
        .option = {.tweaks = {{.name = "terrain_visible_blend_tiles"}}}},
+      twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_enable_battle_visibility_view_fog_of_war", "enable_battle_visibility_view_fog_of_war", "An engine flag of the game's (unsure).", "enable_battle_visibility_view_fog_of_war"),
       twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_battle_building_display_async_task", "battle_building_display_async_task", "An engine flag of the game's (unsure).", "battle_building_display_async_task"),
       {.section = "More Tests: Buildings & Culling",
        .key = "GraphicsTest_battle_visibility_render_target_size",
@@ -384,11 +375,6 @@ inline std::vector<twattila::engine_tests::EngineTest> MoreTests() {
       twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_enable_rendered_visibility", "enable_rendered_visibility", "An engine flag of the game's (unsure).", "enable_rendered_visibility"),
       twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_enable_tbb_building_display", "enable_tbb_building_display", "An engine flag of the game's (unsure).", "enable_tbb_building_display"),
       twattila::engine_tests::Switch("More Tests: Buildings & Culling", "GraphicsTest_enable_tbb_building_lite_display", "enable_tbb_building_lite_display", "An engine flag of the game's (unsure).", "enable_tbb_building_lite_display"),
-      {.section = "More Tests: Buildings & Culling",
-       .key = "GraphicsTest_FORT_WALL_VISIBILITY_GRID_LOG2",
-       .label = "FORT_WALL_VISIBILITY_GRID_LOG2",
-       .tooltip = "An engine value of the game's (unsure).",
-       .option = {.tweaks = {{.name = "FORT_WALL_VISIBILITY_GRID_LOG2", .integer = true}}}},
       {.section = "More Tests: Buildings & Culling",
        .key = "GraphicsTest_visibility_node_max_requests_per_frame",
        .label = "visibility_node_max_requests_per_frame",

@@ -31,7 +31,7 @@
 //    comiss, its jb to the sprite path and a jump back after the jb; the slider's scale lands in the stub; Uninstall puts
 //    the bytes back. CONTROL: the comiss made a ucomiss: the pattern finds none in the file, Install patches nothing.
 // 8. Every engine value has one option: no name of the Graphics sliders (addon.cpp) in more_tests.h's rows. No More Tests row of
-//    Pharaoh, Warhammer or Warhammer II changes the game's rules or holds a colour as a whole number.
+//    Pharaoh, Warhammer or Warhammer II changes the game's rules or holds a value no slider can scale (one part of a colour, a power).
 // 9. VFX and Fire Brightness (vfx_brightness.hpp) on all of its shaders: the game's program and one mad at its place; drawn with
 //    random inputs the game's bits at 1, with nothing at cb7 and with the other slider; at 2 a light exactly twice the game's.
 // 10. Fog Strength (fog_strength.hpp) on all of its shaders: the game's bits at 1; else the opacity x the strength, at most 1, the
