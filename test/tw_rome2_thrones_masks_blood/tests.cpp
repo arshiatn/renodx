@@ -1,8 +1,8 @@
 // Rome II and Thrones of Britannia on the card, against the games' own shader bytes (their pack dumps, names.tsv: which entry of
 // which pack; a later pack's entry replaces an earlier one's).
 // tests.exe <Rome II's addon.cpp> <Thrones' addon.cpp> <dump root> <the blood packs' dumps: rome2, thrones> <folder of our blood shaders, <hash>.cso>
-// 1. Cut-outs with the game's shadows off. Every rigid G-buffer pixel shader that alpha-tests (rigid* ps30_gbuffer_alpha_test* and
-//    ps30_gbuffer_shroud*) draws a ramp of the 256 alphas of its t0, read at TEXCOORD1 alone (the other coordinates stand on alpha
+// 1. Cut-outs with the game's shadows off. Every rigid G-buffer pixel shader that alpha-tests (rigid* ps30_gbuffer_alpha_test*,
+//    ps30_gbuffer_shroud* and ps30_gbuffer_unlit) draws a ramp of the 256 alphas of its t0, read at TEXCOORD1 alone (the other coordinates stand on alpha
 //    1), on a face turned to the camera (the campaign's builds also drop faces seen edge-on). The rays cut its texture out only if the add-on registers the shader (RIGID_CUT_OUT_PIXEL_SHADERS, else the mesh is
 //    solid), below 0.35 in Rome II (SCENE_SHADERS' alpha_cutoff) and 0.5 in Thrones (the helper's).
 //    BAR: 0 of 256 alphas apart between the game and the rays, every shader; no listed shader that is none of these.
@@ -11,7 +11,7 @@
 //    the game's), with the same random inputs, 24 draws of 256 x 256.
 //    BAR: at slider 1 the game's picture, at 3 and 6 three and six times its colour, 0 texels apart (relative 1e-3), no NaN.
 //    CONTROL: each draws lit texels.
-// It fails before the change: 55 + 53 shaders in part 1, 15 in part 2 (run.ps1 -Revision 99065172e).
+// It fails before the change: 56 + 54 shaders in part 1, 15 in part 2 (run.ps1 -Revision 99065172e).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -218,7 +218,7 @@ constexpr UINT ALPHAS = 256;
 
 static void CheckCutOuts(const char* game, const std::string& addon, const Packs& packs, float cutoff, float other_cutoff, size_t expected) {
   const std::set<uint32_t> registered = Registered(addon);
-  const std::set<uint32_t> shaders = packs.Loaded(R"([_\\]rigid\w*\.hlsl_ps_ps30_gbuffer_(alpha_test|shroud))");
+  const std::set<uint32_t> shaders = packs.Loaded(R"([_\\]rigid\w*\.hlsl_ps_ps30_gbuffer_(alpha_test|shroud|unlit))");
   CHECK(shaders.size() == expected, "%s: %zu alpha-testing rigid G-buffer shaders in the packs, %zu known", game, shaders.size(), expected);
   std::vector<float> ramp(ALPHAS * 4);
   for (UINT x = 0; x < ALPHAS; ++x) ramp[(x * 4) + 3] = static_cast<float>(x) / 255.f;
@@ -237,6 +237,7 @@ static void CheckCutOuts(const char* game, const std::string& addon, const Packs
   size_t apart_shaders = 0;
   size_t blind = 0;
   size_t other_apart = 0;
+  size_t without_camera = 0;
   for (const uint32_t hash : shaders) {
     const std::string code = packs.Bytes(hash);
     ComPtr<ID3D11ShaderReflection> reflection;
@@ -263,10 +264,13 @@ static void CheckCutOuts(const char* game, const std::string& addon, const Packs
       context->PSSetSamplers(slot, 1, point.GetAddressOf());
     }
     D3D11_SHADER_INPUT_BIND_DESC camera = {};
-    CHECK(SUCCEEDED(reflection->GetResourceBindingDescByName("camera_VS_PS", &camera)), "%s %08X: no camera", game, hash);
-    std::vector<float> camera_constants(64 * 4);
-    std::ranges::copy(std::array{0.5f, 0.5f, 100.f}, camera_constants.begin());  // camera_position
-    BindConstants(camera.BindPoint, camera_constants, false);
+    if (SUCCEEDED(reflection->GetResourceBindingDescByName("camera_VS_PS", &camera))) {
+      std::vector<float> camera_constants(64 * 4);
+      std::ranges::copy(std::array{0.5f, 0.5f, 100.f}, camera_constants.begin());  // camera_position
+      BindConstants(camera.BindPoint, camera_constants, false);
+    } else {
+      ++without_camera;
+    }
     const std::vector<float> drawn = Draw(ALPHAS, 1);
     CHECK(drawn.size() == ALPHAS * 4, "%s %08X: no picture", game, hash);
     if (drawn.empty()) continue;
@@ -288,6 +292,7 @@ static void CheckCutOuts(const char* game, const std::string& addon, const Packs
   const size_t strangers = std::ranges::count_if(registered, [&](uint32_t hash) { return !shaders.contains(hash); });
   std::printf("1 %s: %zu shaders with holes, solid in the rays %zu, apart from the game %zu; listed but none of them %zu; control: at %.2f %zu alphas apart in all\n",
               game, shaders.size(), solid, apart_shaders, strangers, other_cutoff, other_apart);
+  CHECK(without_camera == 1, "%s: %zu shaders without the camera, only the self-lit one has none", game, without_camera);
   CHECK(apart_shaders == 0, "%s: the rays' holes are not the game's", game);
   CHECK(strangers == 0, "%s: a listed shader without an alpha test", game);
   CHECK(blind == 0, "%s: %zu shaders cut nothing or everything", game, blind);
@@ -402,8 +407,8 @@ int main(int argc, char** argv) {
   }
   const std::string dumps = argv[3];
   const Packs rome2 = ReadPacks({dumps + "/dump_shader_twrome2_pack", std::string(argv[4]) + "/rome2"});
-  CheckCutOuts("Rome II", argv[1], rome2, 0.35f, 0.5f, 55);
-  CheckCutOuts("Thrones", argv[2], ReadPacks({dumps + "/dump_shader_twthronesofbritannia_pack", std::string(argv[4]) + "/thrones"}), 0.5f, 0.35f, 53);
+  CheckCutOuts("Rome II", argv[1], rome2, 0.35f, 0.5f, 56);
+  CheckCutOuts("Thrones", argv[2], ReadPacks({dumps + "/dump_shader_twthronesofbritannia_pack", std::string(argv[4]) + "/thrones"}), 0.5f, 0.35f, 54);
   CheckBlood(rome2, argv[5]);
   CHECK(device->GetDeviceRemovedReason() == S_OK, "the device was lost");
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);

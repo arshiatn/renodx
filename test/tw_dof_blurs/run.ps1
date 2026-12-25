@@ -1,6 +1,6 @@
-# The depth of field blurs of Attila, Thrones, WARHAMMER and WARHAMMER II (twattila/dof_blur_ps.hlsli, dof_blur_cs.hlsli; each
-# game's shaders/dof0*) on the GPU against the game's own bytes, and WARHAMMER II's circle of confusion passes below 100 %
-# render scale (tests.cpp; their mutant leaves the share out). -GameShaders: the folder holding the games' shader
+# The depth of field blurs of Attila, Thrones, WARHAMMER, WARHAMMER II, Troy and Pharaoh (twattila/dof_blur_ps.hlsli, dof_blur_cs.hlsli;
+# each game's shaders/dof0*) on the GPU against the game's own bytes, and the last three's circle of confusion passes
+# (twattila/dof_coc_ps.hlsli) below 100 % render scale (tests.cpp; their mutant leaves the share out). -GameShaders: the folder holding the games' shader
 # dumps (dump_shader_<game>_pack\cso\0x<hash>.<target>.cso), only read. Ours are compiled here with the build's fxc
 # flags; the mutant is ours with the SDR tap not clipped at 1 (DofTap's saturate -> max(0)), built from copies in the
 # build folder.
@@ -32,6 +32,10 @@ if ($LASTEXITCODE -ne 0) { throw 'DOF blur test compile failed' }
 $tap = [IO.File]::ReadAllText((Join-Path $games 'twattila\dof_blur.hlsli'))
 if (-not $tap.Contains(': saturate(color);')) { throw 'dof_blur.hlsli changed: update run.ps1' }
 [IO.File]::WriteAllText((Join-Path $mutantRoot 'dof_blur.hlsli'), $tap.Replace(': saturate(color);', ': max(color, 0.f);'))
+$coc = [IO.File]::ReadAllText((Join-Path $games 'twattila\dof_coc_ps.hlsli'))
+if (-not $coc.Contains('const float2 share = PassRenderShare();')) { throw 'dof_coc_ps.hlsli changed: update run.ps1' }
+[IO.File]::WriteAllText((Join-Path $mutantRoot 'dof_coc_ps.hlsli'), $coc.Replace('const float2 share = PassRenderShare();', 'const float2 share = 1.f;'))
+Copy-Item -LiteralPath (Join-Path $games 'twattila\render_scale.hlsli') -Destination $mutantRoot -Force
 foreach ($body in 'dof_blur_ps.hlsli', 'dof_blur_cs.hlsli') { Copy-Item -LiteralPath (Join-Path $games "twattila\$body") -Destination $mutantRoot -Force }
 
 $fxc = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'
@@ -46,7 +50,7 @@ function Compile([string]$Source, [string]$Out) {
 }
 
 $cases = @()
-foreach ($game in 'twattila', 'twthronesofbritannia', 'twwarhammer', 'twwarhammer2') {
+foreach ($game in 'twattila', 'twthronesofbritannia', 'twwarhammer', 'twwarhammer2', 'twtroy', 'twpharaohdynasties') {
   foreach ($file in Get-ChildItem -LiteralPath (Join-Path $games "$game\shaders") -Filter 'dof0*_0x*.hlsl') {
     if ($file.Name -notmatch '_(0x[0-9A-F]{8})\.((ps|cs)_\d_\d)\.hlsl$') { continue }
     $hash = $Matches[1]
@@ -54,8 +58,8 @@ foreach ($game in 'twattila', 'twthronesofbritannia', 'twwarhammer', 'twwarhamme
     $text = [IO.File]::ReadAllText($file.FullName)
     if ($text -match 'DofBlur(Horizontal|Vertical|Cs)\([^)]*(true|false)\)') {
       $kind = switch ($Matches[1]) { 'Horizontal' { 'ps_h' } 'Vertical' { 'ps_v' } default { if ($Matches[2] -eq 'true') { 'cs_v' } else { 'cs_h' } } }
-    } elseif ($text.Contains('RenderShareTexel(')) {
-      $kind = 'coc'
+    } elseif ($text.Contains('DofCoc(')) {
+      $kind = if ($text.Contains('DOF_COC_MULTISAMPLED')) { 'coc_ms' } else { 'coc' }
     } else {
       continue
     }
@@ -64,11 +68,7 @@ foreach ($game in 'twattila', 'twthronesofbritannia', 'twwarhammer', 'twwarhamme
     Compile $file.FullName $ours
     $shared = ((Join-Path $games "$game\shared.h") -replace '\\', '/')
     $mutantText = $text.Replace('#include "../shared.h"', "#include `"$shared`"")
-    $mutantText = [regex]::Replace($mutantText, '#include "[^"]*(dof_blur_(ps|cs)\.hlsli)"', { param($m) "#include `"$(($mutantRoot -replace '\\', '/'))/$($m.Groups[1].Value)`"" })
-    if ($kind -eq 'coc') {
-      $scale = ((Join-Path $games 'twattila\render_scale.hlsli') -replace '\\', '/')
-      $mutantText = $mutantText.Replace('#include "../../twattila/render_scale.hlsli"', "#include `"$scale`"").Replace('RenderShareTexel(', 'int3(').Replace(' * FrameRenderShare()', '')
-    }
+    $mutantText = [regex]::Replace($mutantText, '#include "[^"]*(dof_(blur_(ps|cs)|coc_ps)\.hlsli)"', { param($m) "#include `"$(($mutantRoot -replace '\\', '/'))/$($m.Groups[1].Value)`"" })
     $mutantSource = Join-Path $mutantRoot "$game`_$($file.Name)"
     [IO.File]::WriteAllText($mutantSource, $mutantText)
     $mutant = Join-Path $BuildDir "$game`_$hash.mutant.cso"
@@ -78,7 +78,7 @@ foreach ($game in 'twattila', 'twthronesofbritannia', 'twwarhammer', 'twwarhamme
     $cases += @($label, $kind, $gameCso, $ours, $mutant)
   }
 }
-if ($cases.Count -ne 18 * 5) { throw "expected 18 shaders, found $($cases.Count / 5)" }
+if ($cases.Count -ne 30 * 5) { throw "expected 30 shaders, found $($cases.Count / 5)" }
 Set-Content -LiteralPath $caseList -Value $cases -Encoding utf8
 }
 if ($env:RENODX_TW_TEST_STEP -eq 'build') { return "$($cases.Count / 5) shaders built, not run (RENODX_TW_TEST_STEP=build)" }
