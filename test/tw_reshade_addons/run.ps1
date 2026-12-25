@@ -28,7 +28,7 @@ foreach ($words in 'info.name = "Generic Depth";', 'info.name = "Effect Runtime 
 # The header, and one copy a fault: what stands there, what comes in its place, the check that has to see it.
 $header = [IO.File]::ReadAllText("$repairRoot\src\games\twattila\reshade_addons.hpp").Replace('"../../utils/', '"src/utils/')
 $faults = [ordered]@{
-  no_mark        = @('reshade::set_config_value(nullptr, section.c_str(), mark(name).c_str(), 1);', '', 'Generic Depth turned on again stays on')
+  no_mark        = @('reshade::set_config_value(nullptr, section.c_str(), mark(name).c_str(), 1);', '', 'both turned on again stay on, the file is not touched')
   one_mark       = @('return "TurnedOffOnce " + std::string(name);', 'return std::string("TurnedOffOnce");', "R.U.S.E.'s ReShade.ini copied to another game: Generic Depth too")
   one_entry      = @('added.append(name).push_back(''\0'');', 'added.append(name).push_back('','');', 'both are listed, in the form ReShade writes')
   overwrites     = @('listed += added;', 'listed = added;', 'other names stay in front, a comma in a name too')
