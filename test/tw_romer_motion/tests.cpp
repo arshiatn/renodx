@@ -409,9 +409,13 @@ struct ReferencePixel {
   double y = 0;
   uint8_t kind = 0;
   double next_least = 1;  // of the nearest one with another motion
+  double error = 1e9;     // of our texel, in bars, against the triangle there that fits it best
   bool Clear() const { return next_least > apart + 3e-7; }
 };
-static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_depth) {
+static double Error(const std::array<uint32_t, 2>& texel, double x, double y, double fixed, double relative) {
+  return std::hypot(Half(texel[0] & 0xFFFFu) - x, Half(texel[0] >> 16) - y) / (fixed + (std::hypot(x, y) * relative));
+}
+static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_depth, const std::vector<std::array<uint32_t, 2>>& texels, double fixed, double relative) {
   std::vector<ReferencePixel> pixels(card_depth.size());
   for (const auto& triangle : triangles) {
     std::array<std::array<double, 2>, 3> screen;
@@ -457,6 +461,7 @@ static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_dept
         const double motion_x = (last.w > 0) ? (((last.x / last.w * .5) + .5) * width) - (x + .5 - jitter[0]) : 0;
         const double motion_y = (last.w > 0) ? ((.5 - (last.y / last.w * .5)) * height) - (y + .5 + jitter[1]) : 0;
         auto& pixel = pixels[index];
+        pixel.error = std::min(pixel.error, Error(texels[index], motion_x, motion_y, fixed, relative));
         const bool other = std::hypot(motion_x - pixel.x, motion_y - pixel.y) > .01;
         if (apart < pixel.apart) {
           if (other) pixel.next_least = std::min(pixel.next_least, pixel.least);
@@ -477,10 +482,10 @@ static std::vector<ReferencePixel> Rasterise(const std::vector<float>& card_dept
 // T1 and T2: the motion target against the depth and the reference. `kinds`: pixels compared of each kind.
 static std::array<size_t, 8> Compare(const std::string& name, double fixed, double relative, bool motion = true) {
   const auto depth = ReadTexture<float>(depth_texture.Get());
-  const auto reference = Rasterise(depth);
   auto* target = unit::Target(dlaa::internal::state.frame);
   std::vector<std::array<uint32_t, 2>> texels(depth.size());
   if (target != nullptr) texels = ReadTexture<std::array<uint32_t, 2>>(unit::internal::state.target.Get());
+  const auto reference = Rasterise(depth, texels, fixed, relative);
   size_t drawn = 0;
   size_t missing = 0;
   size_t foreign = 0;
@@ -507,16 +512,17 @@ static std::array<size_t, 8> Compare(const std::string& name, double fixed, doub
       ++unknown;
       continue;
     }
-    if (!expected.Clear()) {
+    // Between two: ours must be one of them.
+    double error = expected.error;
+    if (expected.Clear()) {
+      ++compared;
+      ++kinds[expected.kind];
+      error = Error(texels[index], expected.x, expected.y, fixed, relative);
+    } else {
       ++unclear;
-      continue;
     }
-    ++compared;
-    ++kinds[expected.kind];
-    const double error = std::hypot(Half(texels[index][0] & 0xFFFFu) - expected.x, Half(texels[index][0] >> 16) - expected.y);
-    const double bar = fixed + (std::hypot(expected.x, expected.y) * relative);
-    worst = std::max(worst, error / bar);
-    if (error > bar) {
+    worst = std::max(worst, error);
+    if (error > 1) {
       ++wrong;
       ++wrong_kinds[expected.kind];
     }
@@ -1522,8 +1528,12 @@ int main(int argc, char** argv) {
     TestBindings();
     MakeArmy(40);
     TestBanners();
-    TestGrass(0x1839A2B1u, 0x52F0A4C0u);
-    TestGrass(0x826801BFu, 0x4924C5B3u);
+    // Each depth build with its colour twin (position_sums.py's sums of both listings are equal); a planted fault needs one.
+    for (const auto& [depth, colour] : {std::pair{0x1839A2B1u, 0x52F0A4C0u}, std::pair{0x826801BFu, 0x4924C5B3u}, std::pair{0x04E771DFu, 0x5FCD386Cu}, std::pair{0x5BEFF427u, 0xCC8EBFC5u},
+                                        std::pair{0x042BA9A4u, 0xEB0971B3u}, std::pair{0x5ED0AC07u, 0x66EEA96Bu}, std::pair{0x94FB8B52u, 0xDAE92850u}, std::pair{0xA89883E8u, 0x671B29ECu}}) {
+      TestGrass(depth, colour);
+      if (!fault.empty()) break;
+    }
     TestTables();
   }
   for (const auto& edit : EDITS) {

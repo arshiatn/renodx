@@ -56,7 +56,7 @@ uint SoldierHead(uint4 numbers)
   return (mixed ^ (mixed >> 15)) & (SOLDIER_HEADS - 1u);
 }
 
-// A place by the camera's rows, in the steps of the game's vertex shaders. MOTION_PRECISE empty: the grass's have no `precise`.
+// A place by the camera's rows, in the steps of the game's vertex shaders. MOTION_PRECISE empty: for the grass's that have no `precise`.
 #ifndef MOTION_PRECISE
 #define MOTION_PRECISE precise
 #endif

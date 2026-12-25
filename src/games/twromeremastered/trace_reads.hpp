@@ -52,7 +52,7 @@ constexpr std::array<uint32_t, 12> UNIT_TABLE_SHADERS = {
     0x061E3461, 0x9C4BF134, 0x65AEF9ED, 0xE83EE952, 0x55E0867C, 0x6D6BF58D, 0x24CFFC18, 0x2B6DE2E1, 0x50BB3A95, 0x6DC88A9C, 0x7CA1B532, 0x7E454B94,
 };
 constexpr uint32_t BANNER_VERTEX_SHADER = 0xB6E1E42E;
-constexpr std::array<uint32_t, 2> GRASS_VERTEX_SHADERS = {0x1839A2B1, 0x826801BF};
+constexpr std::array<uint32_t, 8> GRASS_VERTEX_SHADERS = {0x1839A2B1, 0x826801BF, 0x04E771DF, 0x5BEFF427, 0x042BA9A4, 0x5ED0AC07, 0x94FB8B52, 0xA89883E8};
 // Its vertices move by a table of parts: t7, 48 bytes, at its stream's part + b8.x.
 constexpr uint32_t PART_VERTEX_SHADER = 0x1847F9CD;
 // Objects with a matrix of their own: in b7, or in the instance stream (vertex buffer 1, 64 bytes).

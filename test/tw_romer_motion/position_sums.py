@@ -1,9 +1,10 @@
 # Whether the add-on's soldier and grass shaders (motion_unit_*.vs, motion_grass_*.vs) come to SV_Position in the same sums as the
 # game's: its colour pass meets the prepass's depth with EQUAL, and one sum in another order is another last bit. Both listings (fxc's)
 # are followed step by step into one expression for each part of SV_Position and compared. a * b and a + b may change sides, whole
-# numbers' sums their order; the parts of a dot product may not: the card adds them in their order.
+# numbers' sums their order; the parts of a dot product may not: the card adds them in their order. A step `precise` in one and not in the
+# other is another step: the card may fuse it with its neighbour.
 #   python -I position_sums.py <folder with the game's 0x<hash>.vs_5_0.cso, not in the repository> [--fault]
-# --fault: the grass's place taken times the camera's rows in another order; the run must fail. Exit 0: all the same.
+# --fault: the grass's place taken times the camera's rows in another order, the soldiers' without `precise`; the run must fail, all 20. Exit 0: all the same.
 import glob, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
@@ -12,7 +13,8 @@ FXC = os.path.join(ROOT, 'bin', 'fxc.exe')
 PARTS = 'xyzw'
 PLAIN = {'min', 'max', 'eq', 'ne', 'ieq', 'ine', 'and', 'or', 'xor', 'imul', 'add'}  # two sides that may change places
 ORDERED = {'div', 'ge', 'lt', 'ult', 'ilt', 'ige', 'uge', 'ushr', 'ishl', 'movc', 'ubfe', 'log', 'exp', 'sqrt', 'rsq', 'frc', 'utof', 'itof', 'ftou',
-           'ftoi', 'round_ni', 'round_z', 'round_ne', 'add_sat', 'not'}
+           'ftoi', 'round_ni', 'round_z', 'round_ne', 'not'}
+SUMS = {'mul', 'add', 'mad', 'dp2', 'dp3', 'dp4'}
 SEARCH = {'loop', 'endloop', 'break', 'breakc_nz', 'breakc_z', 'continue', 'continuec_nz', 'continuec_z'}  # last frame's row: no part of the place
 
 nodes, keys = [], {}
@@ -93,7 +95,11 @@ def position(listing):
         line = re.sub(r'\((structured_buffer|texture2d)[^)]*\)\([^)]*\)(_uint)?', '', re.sub(r'aoffimmi_indexable\([^)]*\)', 'aoffimmi', line))
         op, rest = re.match(r'(\S+)\s*(.*)', line).groups()
         op = re.sub(r'_indexable.*', '', op)
+        marks = re.search(r'\[precise(?:\((\w+)\))?\]', rest)
+        marks = (marks.group(1) or PARTS) if marks else ''
         a = split(re.sub(r'\[precise[^\]]*\]\s*', '', rest))
+        held = op.endswith('_sat')
+        op = op.removesuffix('_sat')
         if op in ('if_nz', 'if_z'):
             stack.append([node(op, read(a[0], 'x')), dict(registers), dict(outputs), None, None])
         elif op == 'else':
@@ -117,7 +123,9 @@ def position(listing):
             def put(target, make):
                 if target != 'null':
                     name, mask = target.split('.')
-                    for part in mask: made[name, part] = make(part)
+                    for part in mask:
+                        value = node('sat', make(part)) if held else make(part)
+                        made[name, part] = node('precise', value) if op in SUMS and part in marks else value
 
             def of(index, part): return read(a[index], part)
             if op == 'mov': put(a[0], lambda c: of(1, c))
@@ -168,13 +176,14 @@ for path in sorted(glob.glob(os.path.join(SOURCE, 'motion_unit_*.vs_5_0.hlsl')) 
     text = path
     if fault and 'grass' in path:
         source = open(path).read()
-        rows = [re.search(r'%s' % of, source) for of in (r'asfloat\(r1\.yyyy\) \* g_camera_rows\[9\]\.xyzw', r'g_camera_rows\[8\]\.xyzw \* asfloat\(r1\.xxxx\)')]
+        term = r'asfloat\(r\d\.\w{4}\) \* g_camera_rows\[%d\]\.xyzw|g_camera_rows\[%d\]\.xyzw \* asfloat\(r\d\.\w{4}\)'
+        rows = [re.search(term % (row, row), source) for row in (8, 10)]
         if None in rows: raise SystemExit('the fault\'s text is not there')
         text = os.path.join(SOURCE, 'motion_fault_%d.tmp' % os.getpid())
         with open(text, 'w') as file:
             file.write(source[:rows[0].start()] + rows[1].group() + source[rows[0].end():rows[1].start()] + rows[0].group() + source[rows[1].end():])
     try:
-        ours = position(fxc('/T', 'vs_5_0', '/E', 'main', '/O3', text))
+        ours = position(fxc('/T', 'vs_5_0', '/E', 'main', '/O3', *(['/D', 'precise= '] if fault and 'unit' in os.path.basename(path) else []), text))
     finally:
         if text != path: os.remove(text)
     same = ours == position(fxc('/dumpbin', os.path.join(game_folder, '0x%s.vs_5_0.cso' % shader)))

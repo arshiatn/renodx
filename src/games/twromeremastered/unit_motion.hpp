@@ -78,7 +78,7 @@ struct Shader {
 
 // The prepass's vertex shaders of the three kinds (B6E1E42E draws the colour pass too: IsPrepass tells them apart). Ours give a
 // soldier's place in the game's own sums, step for step (test/tw_romer_motion/position_sums.py), the grass's too.
-static const std::array<Shader, 15> SHADERS = {{
+static const std::array<Shader, 21> SHADERS = {{
     {.hash = 0x061E3461, .table = true, .code = __motion_unit_061E3461},
     {.hash = 0x9C4BF134, .table = true, .bones = true, .code = __motion_unit_9C4BF134},
     {.hash = 0x65AEF9ED, .table = true, .bones = true, .code = __motion_unit_65AEF9ED},
@@ -94,6 +94,13 @@ static const std::array<Shader, 15> SHADERS = {{
     {.hash = 0xB6E1E42E, .kind = Kind::BANNER, .code = __motion_banner},
     {.hash = 0x1839A2B1, .kind = Kind::GRASS, .code = __motion_grass_1839A2B1},
     {.hash = 0x826801BF, .kind = Kind::GRASS, .code = __motion_grass_826801BF},
+    // The game's other builds of the grass (the last four with `precise`): in none of the recorded frames.
+    {.hash = 0x04E771DF, .kind = Kind::GRASS, .code = __motion_grass_04E771DF},
+    {.hash = 0x5BEFF427, .kind = Kind::GRASS, .code = __motion_grass_5BEFF427},
+    {.hash = 0x042BA9A4, .kind = Kind::GRASS, .code = __motion_grass_042BA9A4},
+    {.hash = 0x5ED0AC07, .kind = Kind::GRASS, .code = __motion_grass_5ED0AC07},
+    {.hash = 0x94FB8B52, .kind = Kind::GRASS, .code = __motion_grass_94FB8B52},
+    {.hash = 0xA89883E8, .kind = Kind::GRASS, .code = __motion_grass_A89883E8},
 }};
 
 // The pixel shaders of the soldiers' depth draws: of all the game's only these two take what those vertex shaders give.
