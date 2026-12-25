@@ -63,9 +63,11 @@ $bad = 0
 $cells = @()
 if ($Step -ne 'helper') {
   $cells += @(
-    @('debug', 'tree_cards', @('life', '1'), 'pass'), @('stump', 'tree_cards', @('stump', '6'), 'pass'), @('bake', 'tree_cards', @('bake', '6'), 'pass'), @('life', 'tree_cards', @('life', '6'), 'pass'),
+    @('debug', 'tree_cards', @('life', '1'), 'pass'), @('stump', 'tree_cards', @('stump', '6'), 'pass'), @('bake', 'tree_cards', @('bake', '6'), 'pass'),
+    @('bake others', 'tree_cards', @('bake', '6', 'others'), 'pass'), @('life', 'tree_cards', @('life', '6'), 'pass'),
     @('solid leaves', 'tree_cards', @('bake', '4', 'fault=solid'), 'fail', 'cards and records like'), @('another picture', 'tree_cards', @('bake', '2', 'fault=picture'), 'fail', 'cards and records like'),
-    @('leaves shade whole', 'tree_cards', @('bake', '2', 'fault=shade'), 'fail', ': light like'), @('READ for NONE', 'gone_read', @('life', '1'), 'fail', 'a card let go of: NONE at once'),
+    @('leaves shade whole', 'tree_cards', @('bake', '2', 'fault=shade'), 'fail', 'whole light like'),
+    @('bands one place off', 'tree_cards', @('bake', '3', 'fault=bands'), 'fail', 'crown value corner by corner'), @('READ for NONE', 'gone_read', @('life', '1'), 'fail', 'a card let go of: NONE at once'),
     @('leaves asked for once', 'whole_once', @('life', '1'), 'fail', 'leaves that go between the two passes'), @('the box unturned', 'box_as_it_is', @('bake', '1'), 'fail', 'card 0 stands square to y'),
     @('triangles met twice', 'met_twice', @('bake', '2'), 'fail', 'no ray meets a triangle twice'), @('triangles counted twice', 'met_twice', @('bake', '2'), 'fail', 'cards and records like'), @('upright places alone', 'upright_only', @('stump', '1'), 'fail', 'leaf triangles have an area'), @('no micromap flag', 'tree_cards', @('bake', '2', 'fault=flag'), 'tell'))
 }
