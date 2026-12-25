@@ -293,17 +293,24 @@ void PartHost(const Paths& paths) {
   // [NV: Sample.cpp:2202-2208] the preset's strength x grey x 1,000 / sqrt(0.18).
   const NeeatFrame unfiltered = NeeatState().Begin(ViewOf(1, 200, 100, 1), NO_FILTER);
   const NeeatFrame no_grey = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.f), {});
-  bool thresholds_right = unfiltered.firefly_threshold == 0.f && unfiltered.firefly_training == 0.f && no_grey.firefly_threshold == 0.f && no_grey.firefly_training == 0.f;
+  const FireflyThresholds none = FireflyThresholdsOf(BALANCED, 0.f);
+  bool thresholds_right = unfiltered.firefly_threshold == 0.f && unfiltered.firefly_training == 0.f && no_grey.firefly_threshold == 0.f && no_grey.firefly_training == 0.f && none.paths == 0.f && none.training == 0.f;
+  bool swapped_seen = true;
   std::string thresholds;
   constexpr std::array<double, NEEAT_PICKS.size()> THRESHOLDS = {424.2641, 84.8528, 42.4264, 21.2132, 4.2426, 84.8528};
   for (uint32_t mode = 0; mode < THRESHOLDS.size(); ++mode) {
     const NeeatFrame filtered = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.18f, mode), {});
     const float threshold = filtered.firefly_threshold;
     // SHaRC's training paths: 0.50 in every mode.
-    thresholds_right = thresholds_right && std::abs(threshold - THRESHOLDS[mode]) < 1e-3 && std::abs(filtered.firefly_training - 212.1320) < 1e-3;
+    const auto right = [&](float paths, float training) { return std::abs(paths - THRESHOLDS[mode]) < 1e-3 && std::abs(training - 212.1320) < 1e-3; };
+    // What the paths get without NEE-AT's lists.
+    const FireflyThresholds alone = FireflyThresholdsOf(mode, 0.18f);
+    thresholds_right = thresholds_right && right(threshold, filtered.firefly_training) && right(alone.paths, alone.training);
+    swapped_seen = swapped_seen && !right(alone.training, alone.paths);
     thresholds += std::format(" {:.4f}", threshold);
   }
-  Report(thresholds_right, "1 the firefly filter is on by default, its threshold at a middle grey of 0.18 by the DLSS mode:" + thresholds + "; SHaRC's training 212.1320 in each; 0 with the filter off or no grey");
+  Report(thresholds_right, "1 the firefly filter is on by default, its threshold at a middle grey of 0.18 by the DLSS mode:" + thresholds + "; SHaRC's training 212.1320 in each; 0 with the filter off or no grey; the same without the lists");
+  Report(swapped_seen, "1 fault the_paths_and_the_training_swapped");
   const auto starts_over = [](const NeeatFrame& frame) {
     return frame.control.LastFrameTemporalFeedbackAvailable == 0 && frame.control.HistoricTotalLightCount == 0 && frame.control.BakerConstants.UpdateCounter == 1 && frame.control.GlobalFeedbackUseWeight == 0.f;
   };
