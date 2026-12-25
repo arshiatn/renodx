@@ -336,8 +336,9 @@ struct Frame {
 // What the scenes and the random requests met.
 struct Coverage {
   uint64_t requests = 0;
-  uint64_t placed = 0;
+  uint64_t placed = 0;  // from templates
   uint64_t placed_at_real_size = 0;
+  uint64_t built = 0;  // from triangles, without the captures
   uint64_t growths = 0;
   uint64_t refused_growths = 0;
   uint64_t growths_after_refusal = 0;
@@ -944,6 +945,7 @@ class Model {
       }
     }
     coverage.placed += places.size();
+    coverage.built += (skip_builds ? 0 : built_compact);
     Take(StepKind::WRITE, "cluster_args", 0, templated_clusters * 32ull, Named("compact", request_));
     Take(StepKind::WRITE, "cluster_args", rooms.Places(), templated_clusters * 8ull, Named("compact", request_));
     Take(StepKind::WRITE, "cluster_args", rooms.Built(), built_compact * 64ull, Named("compact", request_));
@@ -1440,6 +1442,7 @@ struct Planted {
   ArgumentsLayout rooms = {.room = 16384};
   void (*scene)(Model*) = nullptr;
   bool (*met)(const Model& good) = nullptr;  // the good code met what the scene is for
+  bool from_triangles = false;               // the scene has no templates
 };
 
 void Repeat(Model* model, uint32_t times, const Frame& frame) {
@@ -2039,7 +2042,8 @@ const std::vector<Planted> PLANTED = {
           frame.draws.insert(frame.draws.end(), 40, Draw{.set = 1, .instances = 10, .unit = true});
           Repeat(model, 5, frame);
         },
-        .met = [](const Model& good) { return good.coverage.draws_left_out == 5 * 23; },
+        .met = [](const Model& good) { return good.coverage.draws_left_out == 5 * 23 && good.coverage.built == 5 * 57000; },
+        .from_triangles = true,
     },
     // After the opening 260 soldiers of 1,000 clusters come where 100 stood, 20,000 captures behind them.
     {
@@ -2082,7 +2086,7 @@ void TestPlanted() {
     planted.scene(&good);
     Check(good.machine.findings.empty(), std::format("{}: the good code has a fault: {}", planted.name,
                                                      good.machine.findings.empty() ? "" : good.machine.findings[0].text));
-    Check(good.coverage.placed != 0, std::format("{}: the good code draws nothing", planted.name));
+    Check((planted.from_triangles ? good.coverage.built : good.coverage.placed) != 0, std::format("{}: the good code draws nothing", planted.name));
     Check(planted.met == nullptr || planted.met(good), std::format("{}: the good code doesn't meet its scene", planted.name));
     Model bad(planted.mode, planted.fault, planted.limit, planted.rooms);
     planted.scene(&bad);
