@@ -35,6 +35,7 @@ FAULTS = [
   ("a field after v75's without a version", "  uint32_t rt_volume_fill = 0;\n", "  uint32_t rt_volume_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v76's without a version", "  uint64_t specular_f0 = 0;\n", "  uint64_t specular_f0 = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v78's without a version", "  uint32_t rt_ground_held = 0;\n", "  uint32_t rt_ground_held = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v79's without a version", "  uint32_t rt_smooth_edges_end = 0;  // the block ends on 8 bytes\n", "  uint32_t rt_smooth_edges_end = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 

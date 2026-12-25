@@ -565,6 +565,8 @@
 #include "rt_hit_decoded.h"   // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
 #include "./rt_hit_read.hpp"
+#include "rt_lift.h"          // dxc -Fh (build.ps1, recorder builds)
+#include "rt_lift_omm.h"      // dxc -Fh (build.ps1, recorder builds)
 #define RENODX_RECORDER 1
 #endif
 
@@ -1719,6 +1721,9 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HitMaterialData::VIEWS_WRITTEN, .BaseShaderRegister = 0, .RegisterSpace = 5,
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS + HitMaterialData::VIEWS_READ},
+        // Smooth Shadow Edges' lift (rt_lift.hlsl): t89, u185.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 89, .OffsetInDescriptorsFromTableStart = TERMINATOR_LIFT},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 185, .OffsetInDescriptorsFromTableStart = TERMINATOR_LIFT_WRITTEN},
 #if defined(RENODX_PT_REUSE_TESTS)
         // Path reuse in pairs: u152 to u154. The truth's sum: u161, with u162 and u163 kept null.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = PT_TRUTH - PT_PAIR_SLOTS, .BaseShaderRegister = 152,
@@ -3052,6 +3057,8 @@ class RtScene12 {
     listed_frame_ = UINT32_MAX;
     torch_grid_.Reset();
     torch_grid_made_.clear();
+    lift_.Reset();
+    lift_frame_ = UINT32_MAX;
 #if defined(RENODX_RTXDI_DI)
     light_surface_.Reset();
     light_surface_previous_.Reset();
@@ -3673,6 +3680,8 @@ class RtScene12 {
         UseName{"pt_pair_steps", PT_PAIR_STEPS, [](RtScene12* scene) { return std::addressof(scene->pt_pair_steps_); }},
         UseName{"pt_truth", PT_TRUTH, [](RtScene12* scene) { return std::addressof(scene->pt_truth_); }},
 #endif
+        UseName{"terminator_lift", TERMINATOR_LIFT, [](RtScene12* scene) { return std::addressof(scene->lift_); }},
+        UseName{"terminator_lift", TERMINATOR_LIFT_WRITTEN, [](RtScene12* scene) { return std::addressof(scene->lift_); }},
         UseName{"motion", RENDER_MOTION, [](RtScene12* scene) { return std::addressof(scene->motion_); }},
         UseName{"sun_blue_noise", SUN_BLUE_NOISE, [](RtScene12* scene) { return std::addressof(scene->sun_blue_noise_); }},
         UseName{"environment_cube", ENVIRONMENT, [](RtScene12* scene) { return std::addressof(scene->environment_cube_); }},
@@ -7807,9 +7816,11 @@ class RtScene12 {
           1u,
           0u,
           std::bit_cast<uint32_t>(nrd_reach),  // rt_scene.hlsli ReblurHitDistanceParameters
-#if defined(NOISE_SEED_TERM)
           0u,
+#if defined(NOISE_SEED_TERM)
           noise_seed_,
+#else
+          0u,  // no ray here takes the lift
 #endif
       };
       uint32_t light_field = 0;  // the checkerboard field this request's paths ran on (PathConstants::bounce_field)
@@ -11611,6 +11622,9 @@ class RtScene12 {
     BODY_TABLE_WRITTEN = LATE_END,
     // u174: the guides' normals as rt_reflect_normal.cs_6_5.hlsl writes them (null without them).
     GUIDE_NORMALS_WRITTEN,
+    // t89, u185: Smooth Shadow Edges' lift as read (rt_camera.hlsli terminator_lift) and as written (rt_lift.hlsl); null with the row off.
+    TERMINATOR_LIFT,
+    TERMINATOR_LIFT_WRITTEN,
     // Space 5 (HitMaterialData::MakeViews; empty until a request with materials).
     HIT_MATERIALS,
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -11661,9 +11675,9 @@ class RtScene12 {
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 35;
+  static constexpr size_t TABLE_RANGES = 37;
 #else
-  static constexpr size_t TABLE_RANGES = 33;
+  static constexpr size_t TABLE_RANGES = 35;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -14312,6 +14326,9 @@ class RtScene12 {
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_KEPT_GEO_NORMALS = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                           .Texture2DArray = {.MipLevels = 1, .ArraySize = 3}};
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_LIFT = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                              .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                              .Texture2DArray = {.MipLevels = 1, .ArraySize = 2}};
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC RECORDS_VIEW = {.Format = DXGI_FORMAT_R32G32B32A32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                    .Buffer = {.NumElements = RECORD_COUNT}};
@@ -14423,6 +14440,7 @@ class RtScene12 {
       device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     }
     Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, GUIDE_NORMALS_WRITTEN);
+    ViewLift();
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC texture_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     for (UINT set = 0; set < 2; ++set) {
@@ -15479,6 +15497,46 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor(descriptor));
   }
 
+  // Smooth Shadow Edges' lift: its two views, null ones without the texture.
+  void ViewLift() const {
+    const UINT slices = lift_ ? lift_->GetDesc().DepthOrArraySize : 2;
+    D3D12_SHADER_RESOURCE_VIEW_DESC read = NO_LIFT;
+    read.Texture2DArray.ArraySize = slices;
+    device_->CreateShaderResourceView(lift_.Get(), &read, Descriptor(TERMINATOR_LIFT));
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC written = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {.ArraySize = slices}};
+    device_->CreateUnorderedAccessView(lift_.Get(), nullptr, &written, Descriptor(TERMINATOR_LIFT_WRITTEN));
+  }
+
+#if defined(RENODX_RECORDER)
+  // b0's word for a trace with Smooth Shadow Edges `asked` (dlaa_bridge.h rt_smooth_edges), its texture made; 0: off, or not possible (said once).
+  uint32_t SmoothEdges(uint32_t asked, UINT slices, bool goes_on) {
+    if (lift_failed_) return 0;
+    if (!lift_pipeline_) {
+      lift_failed_ = !(dxr12_ ? MakePso(std::data(RT_LIFT_OMM), std::size(RT_LIFT_OMM), &lift_pipeline_) : MakePso(std::data(RT_LIFT), std::size(RT_LIFT), &lift_pipeline_));
+    }
+    bool made_now = false;
+    if (!lift_failed_ && (!lift_ || lift_->GetDesc().DepthOrArraySize != slices)) {
+      // The last frames may still read the views.
+      if (!WaitFor(own_value_)) return 0;
+      D3D12_RESOURCE_DESC desc = positions_->GetDesc();
+      desc.DepthOrArraySize = static_cast<UINT16>(slices);
+      desc.MipLevels = 1;
+      desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+      desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+      constexpr D3D12_HEAP_PROPERTIES HEAP = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      lift_.Reset();
+      lift_failed_ = FAILED(device_->CreateCommittedResource(&HEAP, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(lift_.GetAddressOf())));
+      ViewLift();
+      made_now = true;
+    }
+    if (lift_failed_) {
+      slow_report_ += std::format("{}[TW ray tracing] Smooth Shadow Edges: its pass or texture failed: off.", slow_report_.empty() ? "" : "\n");
+      return 0;
+    }
+    return asked | ((slices == 2) ? SMOOTH_EDGES_KEPT : 0u) | ((made_now || !goes_on) ? SMOOTH_EDGES_FRESH : 0u);
+  }
+#endif
+
   // The world's units a metre: 1, on the campaign its scale (version 33's metres_per_unit).
   static float UnitsPerMetre(const dlaa_bridge::Shared& shared, uint32_t version) {
     return (version >= 33 && shared.metres_per_unit > 0.f) ? 1.f / shared.metres_per_unit : 1.f;
@@ -16402,6 +16460,10 @@ class RtScene12 {
     if (sun_rays_ && sun_rays_used_ + HISTORY_FRAMES < frame) {
       release("soft shadows' rays", {std::addressof(sun_rays_)}, {SUN_RAYS});
     }
+    if (lift_ && lift_frame_ + HISTORY_FRAMES < frame) {
+      release("smooth shadow edges'", {std::addressof(lift_)}, {});
+      ViewLift();
+    }
     if (late_rays_ && late_rays_used_ + HISTORY_FRAMES < frame) {
       release("late light's rays", {std::addressof(late_rays_)}, {LATE_RAYS});
     }
@@ -16745,7 +16807,9 @@ class RtScene12 {
     // The placed draws' materials, once the room is the trace's.
     const bool brings_materials = version >= dlaa_bridge::MATERIALS_VERSION && !material_tables_.surfaces.empty() && OpenHitMaterials(list, shared);
     // The add-on's number is 0 with the row off and in a recording without materials: the rays then run the builds without them.
-    materials_on_ = version >= dlaa_bridge::MATERIALS_VERSION && shared.rt_values_generation != 0;
+    // Smooth Shadow Edges alone has the corners sent, without textures: no hit is shaded with them.
+    materials_on_ = version >= dlaa_bridge::MATERIALS_VERSION && shared.rt_values_generation != 0
+                    && (version < dlaa_bridge::SMOOTH_EDGES_VERSION || (shared.rt_smooth_edges & dlaa_bridge::RT_SMOOTH_EDGES_CORNERS_ALONE) == 0);
     if (hit_materials_.Made()) {
 #if defined(RENODX_RECORDER)
       if (const uint32_t changes = blend_changes_data_[slot_index]; changes > blend_changes_said_) {
@@ -20096,6 +20160,19 @@ class RtScene12 {
     const bool ao_hit_distance = denoised_ambient && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) != 0;
     const bool ao_nrd_range = ao_hit_distance && !reconstructed && ao_test.range <= 0.f && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_NRD_RANGE) != 0;
     const float units_per_metre = UnitsPerMetre(shared, version);
+    // Smooth Shadow Edges (R-2638): the frame's lift for its sun and torch rays; two slices while the torches' memory reads the last trace's.
+    [[maybe_unused]] uint32_t smooth_edges = 0;
+#if defined(RENODX_RECORDER)
+    // Tests: the row's value for a recording made without it.
+    static const uint32_t edges_test = [] {
+      std::array<wchar_t, 8> value = {};
+      return (GetEnvironmentVariableW(L"RENODX_TW_TEST_SMOOTH_EDGES", value.data(), static_cast<DWORD>(value.size())) != 0) ? static_cast<uint32_t>(_wtoi(value.data())) & 3u : 0u;
+    }();
+    if (const uint32_t edges = (edges_test != 0) ? edges_test : ((version >= dlaa_bridge::SMOOTH_EDGES_VERSION) ? shared.rt_smooth_edges & dlaa_bridge::RT_SMOOTH_EDGES_VALUE : 0u);
+        edges != 0 && hit_materials_.Made() && (local_lights || (rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0)) {
+      smooth_edges = SmoothEdges(edges, (version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0) ? 2u : 1u, lift_frame_ != UINT32_MAX && lift_frame_ + 1 == frame);
+    }
+#endif
     // v18: rays a pixel toward the sun and each light, the lights' radius for soft shadows (rt_lights: under RR).
     const std::array<uint32_t, 12> settings = {
         frame,
@@ -20120,6 +20197,8 @@ class RtScene12 {
         (version >= 31) ? shared.rt_light_tile_row : 0u,
 #if defined(NOISE_SEED_TERM)
         noise_seed_,  // rt_scene.hlsli noise_seed (lab builds)
+#else
+        smooth_edges,
 #endif
     };
     list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
@@ -20703,6 +20782,18 @@ class RtScene12 {
     // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, the addon's only under Ray Reconstruction): the
     // lights' dispatch (rt_lights, or the mode's primary) with LIGHTS_GRADIENT_NOISE.
     const bool gradient_noise = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE) != 0;
+#if defined(RENODX_RECORDER)
+    if (smooth_edges != 0) {
+      Mark(list, L"smooth shadow edges");
+      const auto to_written = Transition(lift_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      list->ResourceBarrier(1, &to_written);
+      list->SetPipelineState(lift_pipeline_.Get());
+      list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+      const auto to_read = Transition(lift_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &to_read);
+      lift_frame_ = frame;
+    }
+#endif
     if (unified_primary) {
       // The unified mode's primary (U2, rt_pt_primary): the sun's part, the lights' tiles, bits and DI marks.
       // The profile's sun slot times it all, the ambient slot 0 (no AO in the mode).
@@ -25890,6 +25981,13 @@ class RtScene12 {
   bool material_ser_said_ = false;
   bool hit_materials_refused_ = false;
   bool materials_on_ = false;  // the last trace's request
+  // Smooth Shadow Edges (rt_lift.hlsl): RGBA16F at the render pixels, a slice or two (66 MB each at 4K).
+  static constexpr uint32_t SMOOTH_EDGES_KEPT = 4;   // rt_scene.hlsli's
+  static constexpr uint32_t SMOOTH_EDGES_FRESH = 8;
+  ComPtr<ID3D12Resource> lift_;
+  ComPtr<ID3D12PipelineState> lift_pipeline_;
+  uint32_t lift_frame_ = UINT32_MAX;  // the last trace that wrote it
+  bool lift_failed_ = false;
   bool material_pools_refused_ = false;  // by the last trace: RefuseHitMaterials waits for its list
   bool blends_full_said_ = false;
   ComPtr<ID3D12PipelineState> material_draws_pipeline_;

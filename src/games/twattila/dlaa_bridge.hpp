@@ -140,6 +140,7 @@ struct TraceRequest {
   float middle_grey = 0.f;              // Shared::rt_middle_grey
   uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE
   MaterialRequest materials;            // v77
+  uint32_t smooth_edges = 0;            // Shared::rt_smooth_edges
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -2125,6 +2126,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_units_range = request.units_range;
     shared->rt_scene_flags = request.scene_flags | RT_SCENE_JITTER;
     shared->rt_di_flags = request.di_flags;
+    shared->rt_smooth_edges = request.smooth_edges;
     shared->rt_frame = request.frame;
     shared->rt_volume_quality = request.volume_quality;
     shared->rt_width = request.width;

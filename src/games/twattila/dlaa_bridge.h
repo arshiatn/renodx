@@ -47,10 +47,12 @@ namespace twattila::dlaa_bridge {
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
 // v77 (R-2386): the materials of the placed draws, at the block's end (rt_vertex_values) and in the mapping <name>_materials.
 // v78 (R-2386; a placeholder until the merge gives the number): the ground's material at a ray's hit, at the block's end (rt_ground_sums).
-constexpr uint32_t VERSION = 78;
+// v79 (R-2638; a placeholder until the merge gives the number): Smooth Shadow Edges, at the block's end (rt_smooth_edges).
+constexpr uint32_t VERSION = 79;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t GROUND_VERSION = 78;     // the same
+constexpr uint32_t SMOOTH_EDGES_VERSION = 79;  // the same
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -1268,7 +1270,13 @@ struct Shared {
   uint32_t rt_ground_maps[RT_GROUND_MAPS] = {};
   // The helper's: the number of the textures it holds (0: none).
   uint32_t rt_ground_held = 0;
+  // v79, the addon's: Smooth Shadow Edges, RT_SMOOTH_EDGES_*.
+  uint32_t rt_smooth_edges = 0;
+  uint32_t rt_smooth_edges_end = 0;  // the block ends on 8 bytes
 };
+// The sun's and the torches' rays from round things: 0 from the flat triangle, 1 lifted near the shadow's edge, 2 always lifted (rt_scene.hlsli SMOOTH_EDGES_*).
+constexpr uint32_t RT_SMOOTH_EDGES_VALUE = 3;
+constexpr uint32_t RT_SMOOTH_EDGES_CORNERS_ALONE = 4;  // the materials came for their corners alone, without textures: no hit reads them
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
 constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
@@ -1280,7 +1288,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 78) return sizeof(Shared);
+  if (version >= 79) return sizeof(Shared);
+  if (version >= 78) return offsetof(Shared, rt_smooth_edges);
   if (version >= 77) return offsetof(Shared, rt_ground_sums);
   if (version >= 76) return offsetof(Shared, rt_vertex_values);
   if (version >= 75) return offsetof(Shared, specular_f0);
@@ -1369,7 +1378,9 @@ static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t
               "v77 starts right after v76's block in both builds");
 static_assert(SharedBytes(77) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
               "v78 starts right after v77's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_ground_held) + sizeof(uint32_t),
+static_assert(SharedBytes(78) == offsetof(Shared, rt_ground_held) + sizeof(uint32_t),
+              "v79 starts right after v78's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_smooth_edges_end) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
