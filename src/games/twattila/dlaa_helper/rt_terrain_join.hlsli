@@ -189,6 +189,7 @@ float4 ReadTerrainPaint(TERRAIN_INPUTS inputs, TerrainHit hit, uint layer, float
 
 // The mask's two painted layers.
 float3 AddTerrainMask(TERRAIN_INPUTS inputs, TerrainHit hit, float amount, float3 colour) {
+  [branch] if (amount == 0.f) return colour;  // a factor of 0 before its reads, as rt_material.hlsli's layers
   float2 mask = ReadTerrainMap(inputs, hit, TERRAIN_MAP_MASK).yx;
   float2 steps = saturate((mask - 0.25f) * 1.333334f) * 3.f;
   uint2 layers = (uint2)inputs.Constant(TERRAIN_CONSTANTS_HEIGHT, 4u).zy;
@@ -203,12 +204,13 @@ float3 AddTerrainMask(TERRAIN_INPUTS inputs, TerrainHit hit, float amount, float
 // The detail maps at middle distance: more with the distance, their normal less on slopes. `amount`: the layers' share.
 void AddTerrainMiddle(TERRAIN_INPUTS inputs, TerrainHit hit, float distance, float amount, inout float3 colour, inout float3 normal) {
   float4 details = inputs.Constant(TERRAIN_CONSTANTS_SURFACE, 0u);
+  amount *= saturate(distance / details.x);
+  [branch] if (amount == 0.f) return;
   float4 slope = inputs.Constant(TERRAIN_CONSTANTS_SURFACE, 2u);
   float3 place = float3(hit.world.xz / details.y, 0.f);
   float detail = inputs.Sample(TERRAIN_MAP_MIDDLE_COLOUR, place, TerrainMip(inputs, TERRAIN_MAP_MIDDLE_COLOUR, details.y, hit.footprint)).x;
   float4 texel = inputs.Sample(TERRAIN_MAP_MIDDLE_NORMAL, place, TerrainMip(inputs, TERRAIN_MAP_MIDDLE_NORMAL, details.y, hit.footprint));
   float2 bump = ((texel.wy + 0.001961f) * 2.f) - 1.f;
-  amount *= saturate(distance / details.x);
   colour = lerp(colour, colour * detail, amount * details.w);
   float flat_share = 1.f - TerrainSmooth(saturate((normal.y - slope.y) / (1.f - slope.y)));
   normal.xz += amount * flat_share * slope.x * bump;
@@ -354,9 +356,6 @@ TerrainMaterial JoinTerrain(TERRAIN_INPUTS inputs, uint join, TerrainSums sums, 
       }
     } else if (sums.colour.w < 9.f) {
       // Rocks and custom tiles weigh 10 and stay as they are.
-      float4 far_diffuse = ReadTerrainMap(inputs, hit, TERRAIN_MAP_FAR_DIFFUSE);
-      float3 far_colour = far_diffuse.rgb * far_diffuse.rgb;
-      float3 far_normal = TerrainNormal(ReadTerrainMap(inputs, hit, TERRAIN_MAP_FAR_NORMAL)).xzy * float3(1.f, 1.f, -1.f);
       float2 range = inputs.Constant(TERRAIN_CONSTANTS_SURFACE, 5u).yz;
       float amount = distance;
       if (is_tdd) {
@@ -365,18 +364,23 @@ TerrainMaterial JoinTerrain(TERRAIN_INPUTS inputs, uint join, TerrainSums sums, 
                                       inputs.Constant(TERRAIN_CONSTANTS_CAMERA, 15u).z));
       }
       amount = TerrainSmooth(saturate((amount - range.x) / (range.y - range.x)));
-      if (form == TERRAIN_JOIN_GLOBAL_BLEND) {
-        amount *= min(dot(far_colour, 10.f), 1.f);
+      [branch] if (amount != 0.f || is_empty) {
+        float4 far_diffuse = ReadTerrainMap(inputs, hit, TERRAIN_MAP_FAR_DIFFUSE);
+        float3 far_colour = far_diffuse.rgb * far_diffuse.rgb;
+        float3 far_normal = TerrainNormal(ReadTerrainMap(inputs, hit, TERRAIN_MAP_FAR_NORMAL)).xzy * float3(1.f, 1.f, -1.f);
+        if (form == TERRAIN_JOIN_GLOBAL_BLEND) {
+          amount *= min(dot(far_colour, 10.f), 1.f);
+        }
+        if (is_empty) {
+          // [OURS] The far maps all the way, at any distance: the game's own form of this place from farther off.
+          amount = 1.f;
+        }
+        material.colour = lerp(material.colour, far_colour, amount);
+        material.normal = lerp(material.normal, far_normal, amount);
+        middle *= 1.f - amount;
+        reflectance_gloss *= 1.f - amount;
+        mask = lerp(mask, far_diffuse.a * far_diffuse.a, amount);
       }
-      if (is_empty) {
-        // [OURS] The far maps all the way, at any distance: the game's own form of this place from farther off.
-        amount = 1.f;
-      }
-      material.colour = lerp(material.colour, far_colour, amount);
-      material.normal = lerp(material.normal, far_normal, amount);
-      middle *= 1.f - amount;
-      reflectance_gloss *= 1.f - amount;
-      mask = lerp(mask, far_diffuse.a * far_diffuse.a, amount);
     }
     material.colour = AddTerrainMask(inputs, hit, mask, material.colour);
     AddTerrainMiddle(inputs, hit, distance, saturate(middle), material.colour, material.normal);
