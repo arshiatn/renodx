@@ -1798,12 +1798,14 @@ void Faces() {
 // ---- 15. NRD's finished bounce ----
 std::vector<Half4> rays_bounce;  // what the made-up rays give (Finished)
 bool rays_miss = false;
+bool host_forgets = false;  // what the module says of its history (SunDraw::forgets_rays)
 void Finished() {
   auto& runtime = module::runtime;
   auto& objects = runtime.objects;
   auto& bridge = twattila::dlaa_bridge::bridge;
   module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced, bool, bool* held,
-                                    const twattila::torch_pair::SunDraw&) {
+                                    const twattila::torch_pair::SunDraw& draw) {
+    host_forgets = draw.forgets_rays;
     if (rays_miss) return false;
     D3D11_TEXTURE2D_DESC desc;
     traced->GetDesc(&desc);
@@ -1844,6 +1846,7 @@ void Finished() {
     for (size_t index = 0; index < shown.size(); ++index) apart += shown[index] != rays_bounce[index] ? 1 : 0;
     Bar(15, objects.traced_rays && (route.finished ? apart == 0 : apart * 2 > shown.size()),
         Text("%s: %zu of %zu texels off the rays' bounce after three frames (%s)", route.name, apart, shown.size(), route.finished ? "none wanted" : "averaged: most wanted"));
+    Bar(15, host_forgets == route.finished, Text("%s: the module says its history %s the rays' bounce", route.name, host_forgets ? "forgets" : "keeps"));
     if (!route.finished) continue;
     // The rays miss the next frame: the screen-space trace in their place, nothing of their bounce in it.
     rays_miss = true;

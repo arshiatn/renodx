@@ -33,6 +33,10 @@
 // set here as it sets it). 10 REFUSE; 20-22 REFUSE; 30 no rays; 40-49 their shadow alone (3), 45 REFUSE. T1: a frame with
 // dark torches shows a rays' bounce, at most two frames old. T2: the misses with lit torches take the screen-space bounce:
 // 22, 30 and 45, no others. T3: the first miss counted, the second not. T4: no paths' sky counted from a bounce without it.
+// Part 1f (N1): 1 to 20 missed frames in a row, then traced again: how often the sky is in a frame's first sun draws (the game's, where
+// it stays in, and the share of the paths' in the history shown). Under Ray Reconstruction, and where the caller forgets the rays'
+// bounce as fast (SunDraw::forgets_rays): once, but for the frame after exactly two misses (the last one still showed the sky: twice).
+// Else the first traced frame is held from 17 misses on (HELD_AFTER_SKY_FRAMES resolves behind two kept ones).
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
@@ -72,6 +76,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -502,6 +507,76 @@ int main() {
     CHECK("K2", !bound_dark(false, true) && !bound_dark(true, false));
     context->ClearState();
   }
+  // Part 1f.
+  struct Route {
+    const char* name;
+    bool reconstructing;
+    bool forgets_rays;
+  };
+  for (const Route& route : {Route{"Ray Reconstruction", true, false}, Route{"NRD's finished bounce", false, true}, Route{"our average", false, false}}) {
+    start_again();
+    {
+      const std::unique_lock lock(core::runtime.mutex);
+      core::runtime.lights_in_bounce = 0;
+      core::runtime.bounced_lights.clear();
+      core::runtime.path_frames = core::PATH_AMBIENT_FRAMES;
+      core::runtime.bounced_frame = 0;  // the warm-up behind it (PathFrames)
+    }
+    clear_traced(0.f);
+    const bool forgets = route.reconstructing || route.forgets_rays;
+    uint64_t frame = 0;
+    bool traced_rays = false;
+    float raw = 0.f;      // the sky in the caller's `traced`
+    float history = 0.f;  // and in its history
+    bool held = false;
+    const auto sky_shown = [&](Answer answer) {
+      ++frame;
+      twattila::rt_scene::Settings settings = {};
+      settings.light_bounce = true;
+      settings.path_tracing = true;
+      settings.path_ambient = true;
+      twattila::rt_scene::Update(settings);
+      bridge.reconstructing = route.reconstructing;
+      {
+        const std::unique_lock lock(core::runtime.mutex);
+        CHECK("plan", core::runtime.frame == frame);
+        core::runtime.traced_frame = frame;
+      }
+      const float game_sky = twattila::rt_scene::PathsReplaceAmbient() ? 0.f : 1.f;
+      next_answer.store(answer);
+      held = frame != 1;
+      traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held,
+                                           {.forgets_rays = route.forgets_rays});
+      if (!traced_rays) {
+        raw = 0.f;
+      } else if (answer == Answer::TRACE) {
+        raw = 1.f;
+      }
+      const float last = std::exchange(history, forgets ? raw : (0.95f * history) + (0.05f * raw));
+      return game_sky + (held ? last : history);
+    };
+    for (int start = 0; start < 5; ++start) sky_shown(Answer::TRACE);
+    std::set<uint64_t> twice;
+    std::set<uint64_t> held_after;
+    for (const uint64_t misses : {1, 2, 3, 4, 8, 15, 16, 17, 20}) {
+      bool once = true;
+      for (uint64_t miss = 0; miss < misses; ++miss) once = sky_shown(Answer::REFUSE) < 1.02f && once;
+      once = sky_shown(Answer::TRACE) < 1.02f && once;
+      if (held) held_after.insert(misses);
+      for (int behind = 0; behind < 3; ++behind) once = sky_shown(Answer::TRACE) < 1.02f && once;
+      if (!once) twice.insert(misses);
+    }
+    std::printf("Part 1f: %s\n", route.name);
+    Print("N1 misses in a row with the sky twice in a frame", twice);
+    Print("N1 misses in a row with a held frame after them", held_after);
+    if (forgets) {
+      CHECK("N1", twice == (std::set<uint64_t>{2}));
+      CHECK("N1", held_after == (std::set<uint64_t>{3, 4, 8, 15, 16, 17, 20}));
+    } else {
+      CHECK("N1", held_after == (std::set<uint64_t>{17, 20}));
+    }
+  }
+  bridge.reconstructing = false;
   // Part 7 (P7, R-1652): the paths' sky and the game's, both or none, for the games whose own passes call TraceLightBounce.
   {
     enum class Order : uint8_t { SKY_FIRST, BOUNCE_FIRST };

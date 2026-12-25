@@ -1647,7 +1647,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
                                       objects.traced_rays, &held,
                                       {.depth_stencil = game_depth.Get(), .channels = {gbuffer[0], gbuffer[1], gbuffer[2]},
-                                       .strength = runtime.settings.strength});
+                                       .strength = runtime.settings.strength,
+                                       .forgets_rays = scale == 1 && dlaa_bridge::bridge.nrd_bounce});  // its history is 0 below, then
       objects.traced_rays = rays;
       const internal::ResolvedBounce resolved_bounce = internal::resolved_bounce.load(std::memory_order_relaxed);
       const bool was_resolved = objects.resolved_bounce != nullptr;

@@ -234,6 +234,12 @@ $mutantList = @(
   @{ Name = 'M49'; File = 'divinityoriginalsinenhanced\ray_tracing.hpp'; Kills = 'S7'; Old = 'bounce.resolved[shown]'; New = 'bounce.resolved[current]' },
   @{ Name = 'M50'; File = 'expeditionsrome\ray_tracing.hpp'; Kills = 'S7'; Old = '(history_continues ? 1.f : 0.f)'; New = '(state.resolved_frame + 1 == frame ? 1.f : 0.f)' },
   @{ Name = 'M51'; File = 'expeditionsrome\ray_tracing.hpp'; Kills = 'S7'; Old = ' && paths_sky == state.resolved_sky'; New = '' },
+  # The hold after a miss where the caller's history forgets the rays' bounce in one frame: not under Ray Reconstruction, not where the
+  # caller says so, and one frame too late or too early.
+  @{ Name = 'M52'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays;'; New = 'draw.forgets_rays;' },
+  @{ Name = 'M53'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays;'; New = 'bridge.reconstructing;' },
+  @{ Name = 'M54'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 2u : HELD_AFTER_SKY_FRAMES)' },
+  @{ Name = 'M55'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 0u : HELD_AFTER_SKY_FRAMES)' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },

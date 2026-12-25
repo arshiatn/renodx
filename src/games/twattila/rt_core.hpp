@@ -1322,7 +1322,8 @@ constexpr uint64_t PATHS_KEPT_FRAMES = dlaa_bridge::PATH_KEEP_LIGHT_FRAMES - 1;
 // (0.95) of the paths' sky each resolve where nothing clamps it (thin and noisy texels). Held only after this many of
 // the caller's resolves (its calls) without the sky: 0.95^15 of it left, under the 0.95 x the rest that the frame's later
 // draws would lack without the hold (ours, one steady texel); the frame after a held one is today's. Under Ray
-// Reconstruction (history 0) no sky is left after one resolve, and a held frame gives RR the frame before's raw bounce
+// Reconstruction (history 0) and where the caller's history forgets the rays' bounce as fast (torch_pair::SunDraw::forgets_rays)
+// no sky is left after one resolve: held after that one. A held frame gives RR the frame before's raw bounce
 // again: one frame of the same noise (R-2142's hold line).
 constexpr uint64_t HELD_AFTER_SKY_FRAMES = 15;
 
@@ -6947,7 +6948,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // The unified mode has no light to learn first: with RT_PATH_KEPT_CUBE its sky is the game's ambient light of this frame's
   // first sun draw (rt_path.hlsli KeptShade, SkyLight), as NVIDIA's reads its sky map from the first frame on. It starts
   // where the frame before can be shown once more (`hold` below: the draws before this bounce have the game's ambient in).
-  const bool shows_last = can_hold && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);
+  const bool forgets_rays = bridge.reconstructing || draw.forgets_rays;
+  const bool shows_last = can_hold && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= (forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES));
   const bool unified_sky = UnifiedAsked();
   // Under its sky the helper learns the screen's mean base colour alone, no light, so its frames are no part of the paths'
   // PATH_AMBIENT_FRAMES; what they learned before it stands.
@@ -6960,7 +6962,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // The paths' sky starts while this frame's readers kept the game's ambient (the warm-up's last frame, the row turned
   // on, the paths back after misses): a caller whose history was resolved last frame, laid out as now, shows it again,
   // and the sky goes on screen at the next present with the readers. Not while that history still holds the last sky
-  // (HELD_AFTER_SKY_FRAMES resolves): this bounce goes on screen now, as the readers after it.
+  // (`shows_last`): this bounce goes on screen now, as the readers after it.
   const bool hold = shows_last && !replacing && runtime.path_ambient_on;
   // RENODX_TW_RR_REUSE (tests): the samples shared under Ray Reconstruction too.
   static const bool always_shares = GetEnvironmentVariableA("RENODX_TW_RR_REUSE", nullptr, 0) != 0;
