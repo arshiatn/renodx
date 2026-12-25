@@ -13,7 +13,8 @@
 // the hit distance of a pixel's own draw told for the path it took, four of what the mirrors show (TellsWhatMirrorsShow). The room's light
 // also with matched neighbours, and with what the mirrors show recorded: with the preset's neighbours under a moving eye, and with matched
 // ones; the planted fault there: a choice of neighbours that hangs on the pixels' own draws. Whom a mirror's pixels choose; planted fault:
-// never by what the mirror shows. The kernels without the shine's code (PT_MATTE) give every bit of the whole ones' in a frame without it;
+// never by what the mirror shows. Where the reuse looks for a mirror's pixel last frame; planted faults: by the pixel's own draw, never by
+// what the mirror shows. The kernels without the shine's code (PT_MATTE) give every bit of the whole ones' in a frame without it;
 // planted fault: a frame with it runs them.
 //
 // Two programs. At 256 x 144 all of the above; two pixels side by side see their tile from ways far enough apart to show a fault of the
@@ -74,8 +75,9 @@ class ShineTest {
     Judge({.name = "open ground under two skies", .mutant = "MUTANT_SHINE_SKY_REPLAY_2"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_F0_NO_GAMMA"});
     Judge({.name = "a closed room", .room = true, .mutant = "MUTANT_SHINE_PRESET_CUT"});
-    // The same light with what the mirrors show recorded: the reuse then looks where the mirrors' pictures were. The eye moves too, or a
-    // picture's place last frame is its mirror's own (a turn moves near and far alike). First without the records.
+    // The same light with what the mirrors show recorded: the reuse then looks where a lone mirror's picture was. The eye moves too, or a
+    // picture's place last frame is its mirror's own (a turn moves near and far alike). First without the records. With a place chosen by
+    // the pixel's own draw the stone mirror's shine was 0.957 (LooksInOnePlace has that fault planted).
     Judge({.name = "a closed room, the eye moving", .room = true, .moves = true});
     Judge({.name = "a closed room, the mirrors' records on", .room = true, .psr = true, .moves = true});
     Judge({.name = "a closed room, matched neighbours", .room = true, .matched = true});
@@ -87,6 +89,7 @@ class ShineTest {
     KeepsItsHistory();
     TellsItsDistance();
     TellsWhatMirrorsShow();
+    LooksInOnePlace();
     ChoosesByWhatMirrorsShow();
     OntoItself();
     MatteKernels();
@@ -703,6 +706,70 @@ class ShineTest {
       } else {
         constexpr std::array<const char*, 5> PLACES = {"motion", "depth", "hit distance", "normal", "colours"};
         Check(records >= 200 && off[at.seen_in] * 10 >= records, std::format("{} is seen in the {}: {}", at.mutants[0], PLACES[at.seen_in], text));
+      }
+    }
+  }
+
+  // Where the temporal pass looks for a pixel last frame, the eye moving by 0.1 m: told by whose path the pixel took over (every path of
+  // the first frame has its pixel's seed). The metal mirror takes them from where its picture was; polished stone, whose mirror has a matte
+  // lobe beside it, from where the surface was, whatever the pixel itself drew. Planted faults: every record counts (RTXDI FullSample's
+  // form; about 1 in 19 of the stone's then come from the picture's place), and none.
+  void LooksInOnePlace() const {
+    for (const std::string mutant : {"", "MUTANT_PSR_SEARCH_BY_DRAW", "MUTANT_PSR_SEARCH_NEVER"}) {
+      const std::string title = "Shine, where the reuse looks last frame: ";
+      Picture picture(gpu_, repository_, include_);
+      const Case at = {.name = "the places", .room = true, .mutant = mutant};
+      if (!Fill(&picture, at)) return Check(false, title + "the scene");
+      const std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(&picture);
+      Chain chain(&picture);  // the temporal pass is its only reuse
+      chain.frame.lobes = true;
+      chain.frame.shine_whole = true;
+      chain.frame.psr = true;
+      chain.Restart(500'000);
+      if (!chain.Frame(CameraAt(FRAMES - 2, true))) return Check(false, title + "the first frame");
+      const std::vector<Row4> positions_before = picture.Positions();
+      if (!chain.Paths(CameraAt(FRAMES - 1, true))) return Check(false, title + "the new paths");
+      const std::vector<Stored> kept = picture.Reservoirs(chain.LastSlot());
+      if (!chain.Reuse()) return Check(false, title + "the temporal pass");
+      const std::vector<Stored> after = picture.Reservoirs(chain.Slot());
+      const std::vector<Row4> positions = picture.Positions();
+      const Row4& eye = chain.Now().eye;
+      const auto pixel_before = [&](const Vector& place) -> size_t {
+        const std::array<double, 3> seen = PixelOf(chain.Before(), place);
+        const auto x = static_cast<int>(std::lround(seen[0]));
+        const auto y = static_cast<int>(std::lround(seen[1]));
+        if (x < 0 || y < 0 || x >= static_cast<int>(PICTURE_WIDTH) || y >= static_cast<int>(PICTURE_HEIGHT)) return PICTURE_PIXELS;
+        return (static_cast<size_t>(y) * PICTURE_WIDTH) + static_cast<size_t>(x);
+      };
+      struct Taken {
+        size_t by_picture = 0;
+        size_t by_surface = 0;
+      };
+      Taken metal;
+      Taken stone;
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        const size_t region = RegionOf(positions[pixel]);
+        if ((region != MIRROR && region != 0) || !(after[pixel].Weight() > 0.f)) continue;
+        const Row4& from = positions[pixel];
+        const Vector way = {double{from[0]} - eye[0], double{eye[1]} - from[1], double{from[2]} - eye[2]};  // behind the mirror, y turned
+        const double wall = std::min({6. / way[1], ((way[0] > 0. ? 8. : -8.) - from[0]) / way[0], (10. - from[2]) / way[2]});
+        const size_t picture_was = pixel_before({from[0] + (way[0] * wall), from[1] - (way[1] * wall), from[2] + (way[2] * wall)});
+        const size_t surface_was = pixel_before({from[0], from[1], from[2]});
+        if (picture_was == surface_was || picture_was == PICTURE_PIXELS || surface_was == PICTURE_PIXELS) continue;
+        // Past the tile's edge the pass goes on to the places round it.
+        if (RegionOf(positions_before[picture_was]) != region || RegionOf(positions_before[surface_was]) != region) continue;
+        Taken& taken = (region == MIRROR) ? metal : stone;
+        taken.by_picture += (after[pixel].Seed() == kept[picture_was].Seed()) ? 1 : 0;
+        taken.by_surface += (after[pixel].Seed() == kept[surface_was].Seed()) ? 1 : 0;
+      }
+      const std::string text = std::format("{}the metal mirror's paths from the picture's place {}, from the surface's {}; polished stone's {} and {}", title, metal.by_picture, metal.by_surface, stone.by_picture, stone.by_surface);
+      const size_t metals = metal.by_picture + metal.by_surface;
+      const size_t stones = stone.by_picture + stone.by_surface;
+      if (mutant.empty()) {
+        Check(metals >= 500 && stones >= 500 && metal.by_surface * 100 <= metals && stone.by_picture * 100 <= stones, text);
+      } else {
+        const bool seen = (mutant == "MUTANT_PSR_SEARCH_NEVER") ? metal.by_surface * 2 >= metals : stone.by_picture * 50 >= stones;
+        Check(metals >= 500 && stones >= 500 && seen, std::format("{} is seen: {}", mutant, text));
       }
     }
   }
