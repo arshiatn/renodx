@@ -816,11 +816,16 @@ void Trees(Card* card, const std::string& kept) {
     const bool first = play.Next(unlit(town));
     const bool dark = play.Next(unlit(town));
     const bool then = play.Next(town);
-    // Its cut saw no light: every split costs nothing, and the first of equal ones is taken [NV: LightBVHBuilder.cpp:808-817], one bin of
-    // 16 a level. So this tree, in use until the next cut lands, is deeper than those the bar of 1 % was written for.
+    // Its cut saw no light: every split costs nothing, and the first of equal ones is taken [NV: LightBVHBuilder.cpp:808-817; Falcor itself
+    // leaves lights without flux out, :247, ours keeps them], one bin of 16 a level. So this tree, in use until the next cut lands, is
+    // deeper than those the bar of 1 % was written for.
     const std::string wrong = then ? NodesWrong(&play, town, std::nullopt) : "";
     const uint32_t levels = then ? Truth(play.Now(), FromEye(town, EYE))[0].height : 0;
     Report(!first && !dark && then && levels > 32 && wrong.empty(), std::format("A all dark when the tree was cut: {} {}, then lit: {}, {} levels {}", first, dark, then, levels, wrong));
+    const bool later = play.Next(town);  // the cut asked for in that frame is there
+    const std::string wrong_later = later ? NodesWrong(&play, town) : "";
+    const uint32_t levels_later = later ? Truth(play.Now(), FromEye(town, EYE))[0].height : 0;
+    Report(later && levels_later <= 32 && wrong_later.empty(), std::format("A its next cut, with light: {}, {} levels {}", later, levels_later, wrong_later));
   }
   {
     // Three torches with a number that is none, and one that ends at once: the others keep their light, these have none.
