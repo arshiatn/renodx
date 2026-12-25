@@ -26,6 +26,7 @@
 
 namespace {
 unsigned fail_transfer_at = 0;
+bool fail_later_transfers = false;  // those behind it too
 unsigned transfer_calls = 0;
 unsigned end_helper_at_transfer = 0;
 bool fail_assign = false;
@@ -344,7 +345,7 @@ BOOL WINAPI TestDuplicateHandle(HANDLE source_process, HANDLE source, HANDLE tar
     TerminateProcess(target_process, 1);
     WaitForSingleObject(target_process, END_LIMIT);
   }
-  if (fail_transfer_at != 0 && transfer && ++transfer_calls == fail_transfer_at) {
+  if (fail_transfer_at != 0 && transfer && (++transfer_calls == fail_transfer_at || (fail_later_transfers && transfer_calls > fail_transfer_at))) {
     CloseHandle(source); // Match DUPLICATE_CLOSE_SOURCE even on failure.
     *target = nullptr;
     SetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -1768,15 +1769,15 @@ int main(int argc, char** argv) {
   Check(game.TailReached(), "nothing left waiting");
   block->preset = 0;  // after the last (steady) evaluation's work: the stub reads it there
   // The optional textures: made when asked for, and a change makes a new set.
-  const uint32_t generation = block->generation;
+  const uint32_t generation = block->generation;  // of a set the helper read: an empty one comes before the next
   Check(bridge_api::Prepare(device, 16, 16, false, false, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0, false,
                             {.exposure_texture = true, .fg_motion = true})
-            && block->generation == generation + 1 && bridge.dlss_exposure_texture.texture && block->dlss_exposure_texture != 0 && !bridge.fg_motion.texture
+            && block->generation == generation + 2 && bridge.dlss_exposure_texture.texture && block->dlss_exposure_texture != 0 && !bridge.fg_motion.texture
             && block->fg_motion == 0,
         "the exposure texture, and no motion of its own without frame generation");
   Check(bridge_api::Prepare(device, 16, 16, false, false, DXGI_FORMAT_R10G10B10A2_UNORM, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0, false,
                             {.fg_motion = true})
-            && block->generation == generation + 2 && !bridge.dlss_exposure_texture.texture && block->dlss_exposure_texture == 0 && bridge.fg_motion.texture
+            && block->generation == generation + 3 && !bridge.dlss_exposure_texture.texture && block->dlss_exposure_texture == 0 && bridge.fg_motion.texture
             && block->fg_motion != 0,
         "frame generation's own motion");
   bridge_api::Shutdown();
@@ -2156,16 +2157,21 @@ int main(int argc, char** argv) {
   CheckClosed();
   std::puts("PASS: a cold opening goes on without the helper, its late answer, Release while opening, its deadline and the latch switch");
 
-  // A set that could not be made: asked for again after 60 calls, then 120 (ask_again.hpp), another one at once, never given up. Last:
+  // A set that could not be made: asked for again after 60 presents, then 120 (ask_again.hpp), another one at once, never given up. Last:
   // a 32-bit process may find no room afterwards for a later case's 512 MB ray tracing texture.
   StartReady(game, "start texture retry test");
   {
     const unsigned warnings_before_retry = warnings.load();
-    // The set's first transfer fails; whether it was asked for.
-    const auto refused = [&](UINT size, bool guides = false) {
+    const auto prepare = [&](UINT size, bool guides, const bridge_api::PrepareOptions& options) {
+      return bridge_api::Prepare(device, size, size, guides, false, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0, false, options);
+    };
+    // Every transfer of the set fails; whether it was asked for.
+    fail_later_transfers = true;
+    const auto refused = [&](UINT size, bool guides = false, const bridge_api::PrepareOptions& options = {}) {
       fail_transfer_at = 1;
       transfer_calls = 0;
-      Check(!bridge_api::Prepare(device, size, size, guides) && !bridge.failed, "a refused set, not off for the session");
+      ++bridge.presents;
+      Check(!prepare(size, guides, options) && !bridge.failed, "a refused set, not off for the session");
       fail_transfer_at = 0;
       return transfer_calls != 0;
     };
@@ -2176,13 +2182,28 @@ int main(int argc, char** argv) {
     };
     Check(refused(16) && bridge.set_again.failures == 1, "a texture that cannot be shared");
     Check(calls_until_asked(16) == 60 && calls_until_asked(16) == 120 && bridge.set_again.failures == 3 && warnings.load() == warnings_before_retry + 1,
-          "the same set again after 60 calls, then 120, one line");
+          "the same set again after 60 presents, then 120, one line");
+    for (int call = 0; call < 300; ++call) Check(!bridge_api::Prepare(device, 16, 16), "more calls in one frame do not shorten the wait");
     Check(refused(16, true) && !refused(16, true) && refused(16) && warnings.load() == warnings_before_retry + 3, "another option at once, then the first again, a line each");
-    for (int call = 0; call < 59; ++call) Check(!bridge_api::Prepare(device, 16, 16), "still waiting");
+    for (int present = 0; present < 59; ++present) {
+      ++bridge.presents;
+      Check(!bridge_api::Prepare(device, 16, 16), "still waiting");
+    }
+    ++bridge.presents;
     Check(bridge_api::Prepare(device, 16, 16) && bridge.width == 16 && bridge.set_again.failures == 0, "made after the wait");
     Check(bridge_api::Prepare(device, 32, 32), "a set the next failure frees in the helper");
     Check(refused(48) && bridge.shared->color == 0 && bridge.shared->set_follows == 0, "the next size asked for at once, the helper's set freed, none follows");
     Check(refused(64) && refused(80) && refused(96) && warnings.load() == warnings_before_retry + 7, "more sizes, each at once, a line each");
+    // 32-bit motion is given up for R16G16_FLOAT first (its own line); it stays one set, and comes back with it.
+    const bridge_api::PrepareOptions precise = {.motion_format = DXGI_FORMAT_R32G32_FLOAT};
+    Check(refused(16, false, precise) && !refused(16, false, precise) && bridge.set_again.failures == 1 && warnings.load() == warnings_before_retry + 9,
+          "a set with 32-bit motion waits as any other");
+    bridge.presents += 57;
+    Check(!refused(16, false, precise) && refused(16, false, precise) && bridge.set_again.failures == 2, "asked for again after the wait");
+    bridge.presents += 120;
+    Check(prepare(16, false, precise) && bridge.options.motion_format == DXGI_FORMAT_R32G32_FLOAT && warnings.load() == warnings_before_retry + 9,
+          "made with its 32-bit motion, no more lines");
+    fail_later_transfers = false;
   }
   bridge_api::Shutdown();
   CheckClosed();

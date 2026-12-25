@@ -502,10 +502,10 @@ struct Bridge {
   size_t published_count = 0;
   bool published_read = false;
   // Prepare's textures that could not be made (short of video memory, likely): the set they were for, asked for again after a wait
-  // counted in the calls that still want it (one a frame); another set or device at once.
+  // counted in the game's presents (frame_generation.hpp OnReshadePresent); another set or device at once.
   SetAsked refused_set;
   AskAgain set_again;
-  uint64_t set_asks = 0;
+  uint64_t presents = 0;
   // The upscaler's inputs as last logged (Prepare): UPSCALER_*, the motion's (the upscaler's, the share's) and the depth's
   // DXGI_FORMAT, the size.
   std::array<uint32_t, 6> logged_inputs = {};
@@ -1407,7 +1407,6 @@ inline void Shutdown() {
   bridge.watchdog.freed.store(false);
   bridge.refused_set = {};
   bridge.set_again = {};
-  bridge.set_asks = 0;
 }
 
 // The shared objects for `width` x `height` on `device` (with Ray Reconstruction's guides when `guides`, ray tracing's
@@ -1512,7 +1511,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   if (bridge.device != device || bridge.refused_set != wanted) {
     bridge.set_again = {};
   }
-  if (bridge.set_again.Waits(++bridge.set_asks)) return false;
+  if (bridge.set_again.Waits(bridge.presents)) return false;
   // The helper done with the last request before `shared` changes (a steady one can have opened a lost scene again: the
   // opening's time; a request's opening: tried again each frame); the new objects' first requests wait for answers.
   if (!PollOpening(true)) return false;
@@ -1695,9 +1694,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // refuses it) falls back to R16G16_FLOAT on this device, said once, so the set is still made (R-2396).
   bool motion_made = make(motion_share, &bridge.motion, &shared.motion);
   if (!motion_made && motion_share != DXGI_FORMAT_R16G16_FLOAT) {
-    renodx::utils::log::w(std::format("[Total War] DLAA: the {} motion texture could not be made: the upscaler's motion is "
-                                      "R16G16_FLOAT on this device.",
-                                      format_name(motion_share)));
+    if (bridge.set_again.failures == 0) {
+      renodx::utils::log::w(std::format("[Total War] DLAA: the {} motion texture could not be made: the upscaler's motion is "
+                                        "R16G16_FLOAT on this device.",
+                                        format_name(motion_share)));
+    }
     bridge.motion = {};
     bridge.motion_share = DXGI_FORMAT_UNKNOWN;
     options.motion_format = DXGI_FORMAT_R16G16_FLOAT;
@@ -1825,9 +1826,13 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     const std::string reason = (transfer_error != 0) ? std::format("{} A handle could not go to the helper (error {}).", status, transfer_error)
                                                      : std::string(status);
     if (!retryable) return internal::Fail(reason);
+    // 32-bit motion given up above while memory was short: asked for again with the set.
+    if (options.motion_format != wanted.options.motion_format) {
+      bridge.motion_share_device = nullptr;
+    }
     bridge.refused_set = wanted;
     bridge.status = std::format("{} Off until they can.", reason);
-    if (bridge.set_again.Failed(bridge.set_asks)) {
+    if (bridge.set_again.Failed(bridge.presents)) {
       renodx::utils::log::w("[Total War] ", bridge.status);
     }
     return false;
