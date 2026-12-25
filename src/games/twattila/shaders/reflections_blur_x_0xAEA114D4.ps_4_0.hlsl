@@ -1,7 +1,7 @@
 // reflections_blur.hlsl ps40_main_blur_x (sm_4_0): the first of the reflections' two blurs: 9 taps along v (its name says x)
 // over the reflection pass's colour (t1), with its blur step (t2.x); neighbours count by how alike their normals are.
 // From the 3Dmigoto decompile.
-// RenoDX: where the rays' own light stands (rt_reflection_blur.hlsli) it is taken as it is, one tap.
+// RenoDX: where the rays' own light stands (rt_reflection_blur.hlsli) it is taken as it is, one tap, but on water.
 
 cbuffer camera_VS_PS : register(b0)
 {

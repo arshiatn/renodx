@@ -2,7 +2,8 @@
 // first's result (t4), at full size, x the Fresnel worked out here, the pass's occlusion (t5.y) and the specular colour (t2),
 // added to the light. From the 3Dmigoto decompile; the first four reads' mip (uv.y) is the game's own.
 // RenoDX: where the rays' own light stands (rt_reflection_blur.hlsli) it is taken instead of the taps, x the same factor with
-// no occlusion: t5 is read between half-size texels, so a neighbour's (the sky's 0) would darken the outlines.
+// no occlusion: t5 is read between half-size texels, so a neighbour's (the sky's 0) would darken the outlines. Water keeps the
+// taps under t5's occlusion, a river only as much of them as RtRiverLight says.
 // NVIDIA's screen-space reflections (ssr_nvidia.hlsli) are laid over the blurred environment, without the pass's occlusion.
 
 cbuffer camera_VS_PS : register(b0)
@@ -137,7 +138,10 @@ void main(
     r3.xzw = t_rt_reflection.Load(int3(v0.xy, 0)).rgb;
     r3.y = 1.f;
   }
-  if (rt_blur == RT_BLUR_LIT) r3.xzw = RtRiverLight(v0.xy, r3.xzw, g_min_normal_dot);
+  if (rt_blur == RT_BLUR_LIT && RtRiverWaves(v0.xy).x != 0u) {
+    // The pass's occlusion on the blur's share alone: the rays' light takes none.
+    r3 = float4(RtRiverLight(v0.xy, r3.xzw * r3.y, g_min_normal_dot), 1.f).xwyz;
+  }
 #endif
   r0.xy = g_viewport_dimensions.zw * r0.xy;
   r4.xy = r0.xy * float2(2,-2) + float2(-1,1);

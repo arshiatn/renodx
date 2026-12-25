@@ -19,7 +19,8 @@
 // B15 the game's two blurs over the rays' light on water, through the hook, full and half size, eye 30 and 6 m up, random light: a river whose waves in a pixel are
 //    unlike (|spread|^2 of .02 or more) the rays' light x the amount within 1 / 1024; the others the game's own two shaders' on the same light, by the likeness of
 //    the waves in double, within 1 / 500; water without a lobe (a sea, a lake) those shaders' within 1 / 500; every pixel without a lobe the bits it has when nothing
-//    has one. Eye 6 m up, a sky of 1 over a bank of .05: nearer than 30 m at most 3 closed dark rims more than under the game's own blur, and the bare rays at least
+//    has one. The half-size blur under a light of 1, eye 30 m up, with the pass's occlusion at .5 against 1: the rays' light alone the same within 1 / 1024, water
+//    without a lobe half of it within 1 / 1024, the others by the likeness within 1 / 500. Eye 6 m up, a sky of 1 over a bank of .05: nearer than 30 m at most 3 closed dark rims more than under the game's own blur, and the bare rays at least
 //    20 more (else the count is blind).
 // B11 a river draw with blending on, or with a view for writing: not taken, nothing changed, the debug layer silent.
 // (B10, an older helper: it refuses a block of a newer version, main.cpp; tw_bridge_old_block.)
@@ -28,7 +29,7 @@
 // asked (B9) | P15 the pass's cube not handed over (the add-on before), P16 one face in all six slices (B13) | P17 the lobe not handed to the pass and
 // its blur (the add-on before: the one wave's amount), P18 the pass's gloss as its roughness, P19 the blur's (B14) |
 // P20 the waves across the first axis left out of the likeness, P21 the lobe not handed to the blurs, P22 no blur on water (the add-on before), P23 the half-size
-// blur keeps all of the game's blur far away (B15).
+// blur keeps all of the game's blur far away, P24 it lays the pass's occlusion on the rays' light too (the add-on before) (B15).
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <out> [<the parent's aa_rr_guides_models.cso>]
 #include "test/tw_particle_history/mock_reshade.hpp"  // first: scene.hpp has a `device` of its own, the mock means ReShade's
 
@@ -998,11 +999,11 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   }
   std::vector<double> distances;  // of the water, by pixel; above the horizon 1e9
   ComPtr<ID3D11ShaderResourceView> widths;
-  const auto look_blurred = [&](double up, const Vec& way) {
+  const auto look_blurred = [&](double up, const Vec& way, float occlusion = 1.f) {
     look(up, way);
     const WaterPlaces seen_places;
     distances.assign(ones.size(), 1e9);
-    std::vector<std::array<float, 2>> texels(ones.size(), {0.f, 1.f});
+    std::vector<std::array<float, 2>> texels(ones.size(), {0.f, occlusion});
     for (size_t at = 0; at < texels.size(); ++at) {
       const auto place = seen_places.At((at % W) + 0.5, static_cast<double>(at / W) + 0.5);
       if (!place) continue;
@@ -1048,6 +1049,19 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     std::array<double, 4> worst = {};
     size_t others = 0, changed = 0;
   };
+  constexpr LONG REACH = 10;  // of the two blurs' taps: 4 x 2 texels, half a one, the filter's
+  const auto in_sea = [&](size_t at) {
+    const LONG x = static_cast<LONG>(at % W);
+    const LONG y = static_cast<LONG>(at / W);
+    return x >= WITHOUT.left + REACH && x < WITHOUT.right - REACH && y >= WITHOUT.top + REACH && y < WITHOUT.bottom - REACH;
+  };
+  // How much of the game's blur stays on a river whose waves have |spread|^2 `unlike`.
+  const auto likeness = [](double unlike) {
+    const double alike = std::clamp((1. - unlike - 0.98) / (1. - 0.98), 0., 1.);
+    return alike * alike * (3. - (2. * alike));
+  };
+  // Its place in Blurred's arrays.
+  const auto kind_of = [](bool sea, double unlike, double kept) { return size_t{sea ? 3u : ((unlike >= 0.02) ? 0u : ((kept < 0.999) ? 1u : 2u))}; };
   // Adds the view's pixels to `sum`.
   const auto add_view = [&](size_t last, bool lobe, Blurred* sum) {
     trace(ones, lobe);
@@ -1066,7 +1080,6 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
       const size_t place = ((at / W) * (W + 1)) + (at % W);
       others[place + W + 2] = others[place + W + 1] + others[place + 1] - others[place] + ((words[at][0] == 0) ? 1 : 0);
     }
-    constexpr LONG REACH = 10;  // of the two blurs' taps: 4 x 2 texels, half a one, the filter's
     for (size_t at = 0; at < words.size(); ++at) {
       if (words[at][0] == 0) {
         ++sum->others;
@@ -1074,7 +1087,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
       }
       const LONG x = static_cast<LONG>(at % W);
       const LONG y = static_cast<LONG>(at / W);
-      const bool sea = x >= WITHOUT.left + REACH && x < WITHOUT.right - REACH && y >= WITHOUT.top + REACH && y < WITHOUT.bottom - REACH;
+      const bool sea = in_sea(at);
       if (!sea) {
         if (x < REACH || y < REACH || x >= static_cast<LONG>(W) - REACH || y >= static_cast<LONG>(H) - REACH) continue;
         const size_t low = (size_t(y - REACH) * (W + 1)) + (x - REACH);
@@ -1084,9 +1097,8 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
       }
       const Lobe waves = Unpack(words[at]);
       const double unlike = Dot(waves.spread, waves.spread);
-      const double alike = std::clamp((1. - unlike - 0.98) / (1. - 0.98), 0., 1.);
-      const double kept = sea ? 1. : (alike * alike * (3. - (2. * alike)));
-      const size_t kind = sea ? 3 : ((unlike >= 0.02) ? 0 : ((kept < 0.999) ? 1 : 2));
+      const double kept = sea ? 1. : likeness(unlike);
+      const size_t kind = kind_of(sea, unlike, kept);
       ++sum->pixels[kind];
       double most = 0.;
       for (size_t channel = 0; channel < 3; ++channel) {
@@ -1100,12 +1112,13 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
       sum->off[kind] += (most > ((kind == 0) ? 1. / 1024. : 1. / 500.)) ? 1 : 0;
     }
   };
-  const auto verdict = [](const Blurred& sum) {
+  const auto kinds_text = [](const Blurred& sum) {
+    return std::format("the rays' light alone {} pixels, {} off (worst {:.5f}); a part of the game's blur {}, {} off ({:.5f}); all of it {}, {} off ({:.5f}); water without a lobe {}, {} off ({:.5f})",
+                       sum.pixels[0], sum.off[0], sum.worst[0], sum.pixels[1], sum.off[1], sum.worst[1], sum.pixels[2], sum.off[2], sum.worst[2], sum.pixels[3], sum.off[3], sum.worst[3]);
+  };
+  const auto verdict = [&](const Blurred& sum) {
     return std::pair{std::ranges::min(sum.pixels) >= 10000 && sum.off == std::array<size_t, 4>{} && sum.others > 420000 && sum.changed == 0,
-                     std::format("the rays' light alone {} pixels, {} off (worst {:.5f}); a part of the game's blur {}, {} off ({:.5f}); all of it {}, {} off ({:.5f}); water without a lobe {}, {} "
-                                 "off ({:.5f}); {} of {} others changed",
-                                 sum.pixels[0], sum.off[0], sum.worst[0], sum.pixels[1], sum.off[1], sum.worst[1], sum.pixels[2], sum.off[2], sum.worst[2], sum.pixels[3], sum.off[3],
-                                 sum.worst[3], sum.changed, sum.others)};
+                     std::format("{}; {} of {} others changed", kinds_text(sum), sum.changed, sum.others)};
   };
   // Closed dark rims: patches of lit river of 4 pixels or more, nearer than 30 m, that dark river closes in on every side.
   const auto rims = [&](const std::vector<Words>& words, const auto& light_at) {
@@ -1181,6 +1194,38 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     const auto [few, few_text] = count_rims(last);
     Bar(few, std::format("B15 {}: {}", size, few_text));
   }
+  // The half-size blur reads the pass's occlusion between texels, so a neighbour's comes in: on the blur's share alone, never on the rays' light.
+  const auto judge_occlusion = [&] {
+    const auto draw_under = [&](float occlusion) {
+      look_blurred(30., FAR_WAY, occlusion);
+      trace(ones, true);
+      return blur(2, true);
+    };
+    const auto open = draw_under(1.f);
+    const auto occluded = draw_under(0.5f);
+    const auto words = Read<Words>(lobe_view.Get());
+    Blurred sum;
+    for (size_t at = 0; at < words.size(); ++at) {
+      const bool sea = in_sea(at);
+      if (!sea && words[at][0] == 0) continue;
+      const Lobe waves = Unpack(words[at]);
+      const double unlike = Dot(waves.spread, waves.spread);
+      const double kept = sea ? 1. : likeness(unlike);
+      const size_t kind = kind_of(sea, unlike, kept);
+      const double expected = 1. - (0.5 * kept);
+      ++sum.pixels[kind];
+      double most = 0.;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double off = std::abs((static_cast<double>(occluded[at][channel]) / open[at][channel]) - expected) / expected;
+        most = std::max(most, std::isfinite(off) ? off : 1e9);
+      }
+      sum.worst[kind] = std::max(sum.worst[kind], most);
+      sum.off[kind] += (most > ((kind == 0 || kind == 3) ? 1. / 1024. : 1. / 500.)) ? 1 : 0;
+    }
+    return std::pair{std::ranges::min(sum.pixels) >= 10000 && sum.off == std::array<size_t, 4>{}, "the pass's occlusion at .5: " + kinds_text(sum)};
+  };
+  const auto [on_blur_alone, occlusion_text] = judge_occlusion();
+  Bar(on_blur_alone, "B15 half size: " + occlusion_text);
   // The river both ways with something wrong, each judged by the formula in both views.
   const auto wrong = [&](size_t last, bool lobe, const std::string& text) {
     Blurred sum;
@@ -1198,8 +1243,11 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   wrong(1, true, "P20 the waves across the first axis left out");
   our_blurs = right_blurs;
   wrong(1, false, "P21 the lobe not handed to the blurs");
-  our_blurs[2] = planted(BLUR_FILES[2], "ps_4_0", "if (rt_blur == RT_BLUR_LIT) r3.xzw = RtRiverLight(v0.xy, r3.xzw, g_min_normal_dot);", "");
+  our_blurs[2] = planted(BLUR_FILES[2], "ps_4_0", "if (rt_blur == RT_BLUR_LIT && RtRiverWaves(v0.xy).x != 0u) {", "if (false) {");
   wrong(2, true, "P23 the half-size blur keeps all of the game's blur far away");
+  our_blurs[2] = planted(BLUR_FILES[2], "ps_4_0", "r3 = float4(RtRiverLight(v0.xy, r3.xzw * r3.y, g_min_normal_dot), 1.f).xwyz;", "r3.xzw = RtRiverLight(v0.xy, r3.xzw, g_min_normal_dot);");
+  const auto [bare_occluded, bare_occluded_text] = judge_occlusion();
+  Bar(!bare_occluded, "B15 planted fault P24 the pass's occlusion on the rays' light too, must be red: " + bare_occluded_text);
   our_blurs = right_blurs;
   for (const size_t index : {size_t{0}, size_t{1}}) our_blurs[index] = planted(BLUR_FILES[index], "ps_4_0", "& 4u) != 0u) return RT_BLUR_LIT;", "& 4u) == 8u) return RT_BLUR_LIT;");
   wrong(1, true, "P22 no blur on water (the add-on before)");

@@ -70,7 +70,7 @@
 //       RENODX_ATTILA_REFLECT, t47 the split's shares, t46 bound and not, at roughness 0.9 and 0 to 0.4.
 //    R5 t47, t48 and b10 not bound (the rays off): the pass bit for bit the code without RENODX_ATTILA_REFLECT and the game's
 //       (o1.x within 1e-6), the blurs the game's bytes.
-//    R6 the view in the top left quarter of the same textures (a render scale of 50%), the water's rays on: R1 and R2 (R2 without the water).
+//    R6 the view in the top left quarter of the same textures (a render scale of 50%), the water's rays on: R1 and R2.
 //    R1 to R3 and R5 also for the Shader Model 4.1 and 4.0 builds (ssr02 to ssr05).
 //    CONTROLS, each must fail: the 0.75 test left in the reflection pass (o1.y, at full size the picture too, half as bright); the game's
 //    own blurs behind it (9 taps); the mark ignored; g_flags ignored; b10.y ignored (R4); the occlusion left on the rays'
@@ -772,7 +772,7 @@ int main(int argc, char** argv) {
           return off;
         };
         float brightest = 0.f;
-        if (size.view == 1u) {
+        {
           const Targets lit = lit_pixels(ours, &brightest);
           const Targets share = first_blur(game_x.Get(), {.o0 = lit.o0, .o1 = ours.o1}, nullptr);
           constexpr std::array<float, 3> WHOLE = {1.f, 1.f, 1.f};
@@ -790,12 +790,12 @@ int main(int argc, char** argv) {
         const auto light = on_texture(first.o0);
         const Targets second = second_blur(y, light.Get(), ours, rays);
         const Targets games_second = second_blur(game_y.Get(), light.Get(), ours, nullptr);
-        if (size.view == 1u) {
+        {
           const Targets lit = lit_pixels(first, &brightest);
           const Targets share = second_blur(game_y.Get(), on_texture(lit.o0).Get(), ours, nullptr);
           const Targets whole = second_blur(game_y.Get(), flat_reflection.Get(), ours, nullptr);
           for (size_t at = 0; at < second.o0.size(); at += 4) {
-            if (colours[at + 3] == 0.f) continue;
+            if (colours[behind(at / 4, 1u) + 3] == 0.f) continue;
             errors.shore += shore_off(&second.o0[at], &games_second.o0[at], &share.o0[at], &whole.o0[at], brightest) ? 1u : 0u;
             errors.met += (share.o0[at + 1] < 0.9f * whole.o0[at + 1]) ? 1u : 0u;
           }

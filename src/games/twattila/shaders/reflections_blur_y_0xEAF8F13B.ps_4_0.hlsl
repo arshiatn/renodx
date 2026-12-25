@@ -1,7 +1,8 @@
 // reflections_blur.hlsl ps40_main_blur_y (sm_4_0): the second blur, 9 taps along u over the first's result (t2), x the
 // factor the full-size reflection pass wrote (t3.y: Fresnel x occlusion) and the specular colour (t1), added to the light.
 // From the 3Dmigoto decompile; the first two reads' mip (uv.y) is the game's own.
-// RenoDX: where the rays' own light stands (rt_reflection_blur.hlsli) it is taken instead of the taps, x the same factor.
+// RenoDX: where the rays' own light stands (rt_reflection_blur.hlsli) it is taken instead of the taps, x the same factor;
+// on water RtRiverLight says how much of the taps stays.
 // NVIDIA's screen-space reflections (ssr_nvidia.hlsli) are laid over the blurred environment, without the pass's occlusion.
 
 cbuffer camera_VS_PS : register(b0)
