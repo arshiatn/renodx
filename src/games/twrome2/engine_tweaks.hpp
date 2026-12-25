@@ -52,7 +52,7 @@ struct Tweak {
   bool absolute = false;  // set to the slider's value (for a game value of 0, which no factor changes), except at keep
   float keep = 0.f;       // absolute: the slider value that leaves the game's
   void* value = nullptr;  // found by Find()
-  float game = 0.f;       // the game's value
+  double game = 0.;       // the game's value (an int32 whole too)
   uint32_t written = 0;   // the bits the addon wrote last
   bool seen = false;
   bool write_failure_logged = false;  // a code constant whose code could not be made writable: said once
@@ -216,6 +216,7 @@ inline void Find(const Sections& sections, std::span<Option*> options) {
   // where it points: a search per name took seconds at the first present with 100+ names.
   std::unordered_map<std::string_view, std::vector<Tweak*>> by_name;
   for (Tweak* tweak : named) {
+    if (tweak->name.empty()) continue;
     by_name[tweak->name].push_back(tweak);
   }
   // The zero-terminated name at `address` in a readable section, or empty.
@@ -305,16 +306,16 @@ inline void Apply(std::span<Option*> options) {
       std::memcpy(&bits, tweak.value, sizeof(bits));
       // Anything but the addon's last value is the game's (its default, or set again by its graphics settings).
       if (!tweak.seen || bits != tweak.written) {
-        tweak.game = tweak.integer ? static_cast<float>(std::bit_cast<int32_t>(bits)) : std::bit_cast<float>(bits);
+        tweak.game = tweak.integer ? static_cast<double>(std::bit_cast<int32_t>(bits)) : std::bit_cast<float>(bits);
         tweak.seen = true;
       }
-      float scaled = tweak.game * option->scale;
+      double scaled = tweak.game * option->scale;
       if (tweak.absolute) {
         scaled = (option->scale == tweak.keep) ? tweak.game : option->scale;
       } else if (tweak.inverse) {
         scaled = tweak.game / option->scale * option->pixels;
       }
-      tweak.written = tweak.integer ? std::bit_cast<uint32_t>(static_cast<int32_t>(std::lround(scaled))) : std::bit_cast<uint32_t>(scaled);
+      tweak.written = tweak.integer ? std::bit_cast<uint32_t>(static_cast<int32_t>(std::lround(scaled))) : std::bit_cast<uint32_t>(static_cast<float>(scaled));
       if (tweak.written == bits) continue;
       // Not written: the value there is still the game's, and Trace says so.
       if (!Write(&tweak, tweak.written)) {
@@ -330,7 +331,7 @@ inline void Apply(std::span<Option*> options) {
 // present (Warhammer III's gi_enabled back at 1 ran a stage built without its textures: a crash).
 struct KeptValue {
   uint64_t address = 0;
-  float game = 0.f;
+  double game = 0.;
   uint32_t written = 0;
 };
 struct KeptValues {
@@ -339,7 +340,7 @@ struct KeptValues {
 };
 
 inline std::wstring KeptValuesName() {
-  return std::format(L"Local\\RenoDX_TW_EngineValues_{}", GetCurrentProcessId());
+  return std::format(L"Local\\RenoDX_TW_EngineValues2_{}", GetCurrentProcessId());  // 2: KeptValue::game a double
 }
 
 // What an earlier image of the addon kept at its detach (Uninstall), for the values still as it left them.
@@ -425,8 +426,11 @@ inline void Update(const wchar_t* module_name, std::span<Option*> options, const
 inline bool ApplyWhenSet(const wchar_t* module_name, std::span<Option*> options) {
   HMODULE module = GetModuleHandleW(module_name);
   if (module == nullptr) return false;
-  internal::Find(ModuleSections(module), options);
-  internal::Restore(options);
+  // Once found, only their values are waited for (called every 10 ms).
+  if (std::ranges::any_of(options, [](const Option* option) { return std::ranges::any_of(option->tweaks, [](const Tweak& tweak) { return tweak.value == nullptr; }); })) {
+    internal::Find(ModuleSections(module), options);
+    internal::Restore(options);
+  }
   for (const Option* option : options) {
     for (const Tweak& tweak : option->tweaks) {
       if (tweak.value == nullptr) return false;
@@ -726,7 +730,7 @@ inline void Uninstall(std::span<Option*> options, bool image_only = true) {
         *static_cast<uint8_t*>(tweak.value) = static_cast<uint8_t>(tweak.game);
         continue;
       }
-      internal::Write(&tweak, tweak.integer ? std::bit_cast<uint32_t>(static_cast<int32_t>(std::lround(tweak.game))) : std::bit_cast<uint32_t>(tweak.game));
+      internal::Write(&tweak, tweak.integer ? std::bit_cast<uint32_t>(static_cast<int32_t>(std::lround(tweak.game))) : std::bit_cast<uint32_t>(static_cast<float>(tweak.game)));
     }
   }
   if (kept != nullptr) {
