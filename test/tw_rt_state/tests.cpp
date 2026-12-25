@@ -54,7 +54,14 @@
 //    CONTROLS (run.ps1): a wrong rt_core.hpp (or dlaa_bridge.hpp) for each.
 // 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
 //    CONTROLS (run.ps1): the register's index, the entry's stride, the second buffer left out, the entry added before its copies.
-// tests.exe [left_out: part 10 alone] [control: its difference must be found]; uv_copy [control]: part 12 alone; small [letters: those cases
+// 13. The shared inputs at the render size (R-2535; INSF's T15, T17, T18, bars before any run). The present that announces the set's exchange
+//    lets the rays' trace go (DropTrace): the next frame, its first trace refused, has the game's AO at the sun draw and in the pass, the
+//    shadow map's casters drawn and no traced shadow; without DropTrace the pass would stay white and the casters out (counted first). What
+//    the sun draws read as AO has the display's size and the same bytes, whether the rays' AO lies in the corner of a texture of the
+//    display's size or in one of the render's. A second thread in the sun draws holds up no present for 1 s; `held` (DropTrace under the
+//    anti-aliasing's lock) must stop both.
+//    CONTROLS (run.ps1): DropTrace without its work, without its publish, the sun draws' AO at the inputs' size.
+// tests.exe [left_out: part 10 alone] [control: its difference must be found]; uv_copy [control]: part 12 alone; exchange [control]: part 13 alone, held: its locks taken in the wrong order; small [letters: those cases
 // must fail]; or cpu (R-2372:
 // the left-out draws' CPU time, a number; and draws that all fit)
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
@@ -2251,6 +2258,235 @@ static bool CopiesRegisters(ID3D11Device* device, ID3D11DeviceContext* immediate
   return good;
 }
 
+// Every byte of `texture`'s first level (`texel_bytes` a texel).
+static std::vector<uint8_t> Bytes(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* texture, UINT texel_bytes) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return {};
+  context->CopyResource(staging.Get(), texture);
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+  std::vector<uint8_t> bytes(size_t{desc.Width} * texel_bytes * desc.Height);
+  for (UINT row = 0; row < desc.Height; ++row) {
+    std::memcpy(&bytes[size_t{row} * desc.Width * texel_bytes], static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), size_t{desc.Width} * texel_bytes);
+  }
+  context->Unmap(staging.Get(), 0);
+  return bytes;
+}
+
+// Part 13. `held`: DropTrace called under the anti-aliasing's lock; true then: the two threads stopped each other.
+static bool SetExchanged(ID3D11Device* device, ID3D11DeviceContext* context, mock::CommandList* cmd_list, bridge_api::Shared* shared, bool held) {
+  constexpr UINT DRAWN = SIDE / 2;
+  constexpr UINT AO_SLOT = 5;
+  namespace aa = twattila::anti_aliasing;
+  auto& runtime = core::internal::runtime;
+  auto& bridge = bridge_api::bridge;
+  const auto host_before = core::internal::host;
+  const bounce::SunDraw sun_draw = {.shader_hash = 0x5EED0013, .ao_slot = AO_SLOT};
+  action::CommandContext<action::DrawArguments> draw = {.cmd_list = cmd_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &sun_draw};
+  core::internal::host.render_size = [] { return std::array<UINT, 2>{DRAWN, DRAWN}; };
+  core::internal::host.camera = [](ID3D11Buffer* buffer, core::Camera* main) {
+    for (size_t axis = 0; axis < 4; ++axis) {
+      main->view_projection[axis * 5] = 1.f;
+      main->inverse_view_projection[axis * 5] = 1.f;
+    }
+    return buffer != nullptr;
+  };
+  const auto depth = MakeTexture(device, DXGI_FORMAT_R32_FLOAT, 0.5f);
+  const auto game_ao = MakeTexture(device, DXGI_FORMAT_R32_FLOAT, 0.4f);
+  // The rays' AO: a value of its own in each drawn texel, 0.9 outside them.
+  const auto rays_ao = [&](UINT side) {
+    std::vector<float> values(size_t{side} * side, 0.9f);
+    for (UINT y = 0; y < DRAWN; ++y) {
+      for (UINT x = 0; x < DRAWN; ++x) values[size_t{y} * side + x] = static_cast<float>((x * 7 + y * 13) % 101) / 128.f;
+    }
+    const D3D11_TEXTURE2D_DESC desc = {side, side, 1, 1, DXGI_FORMAT_R32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const D3D11_SUBRESOURCE_DATA data = {values.data(), side * 4, 0};
+    bridge_api::Texture made;
+    if (SUCCEEDED(device->CreateTexture2D(&desc, &data, &made.texture))) {
+      device->CreateShaderResourceView(made.texture.Get(), nullptr, &made.srv);
+      device->CreateUnorderedAccessView(made.texture.Get(), nullptr, &made.uav);
+    }
+    return made;
+  };
+  const auto set_of = [&](UINT side) {
+    bridge.input_width = side;
+    bridge.input_height = side;
+    bridge.rt_light_tile_row = side;
+    bridge.rt_ambient = rays_ao(side);
+    bridge.rt_visibility = MakeTexture(device, DXGI_FORMAT_R32_FLOAT, 0.25f);
+  };
+  const D3D11_BUFFER_DESC camera_desc = {.ByteWidth = 256, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  ComPtr<ID3D11Buffer> camera;
+  ComPtr<ID3D11Device5> device5;
+  if (!depth.srv || !game_ao.srv || FAILED(device->CreateBuffer(&camera_desc, nullptr, &camera)) || FAILED(device->QueryInterface(IID_PPV_ARGS(&device5)))
+      || FAILED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.ReleaseAndGetAddressOf())))) {
+    return false;
+  }
+  for (auto* texture : {&bridge.rt_positions, &bridge.rt_sun, &bridge.rt_vertices}) *texture = MakeTexture(device, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  bridge.shared = shared;
+  shared->ready = 1;
+  bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  bridge.ray_tracing = true;
+  bridge.failed = false;
+  std::atomic_bool helper_stop = false;
+  std::thread helper([&] {
+    while (WaitForSingleObject(bridge.request, INFINITE) == WAIT_OBJECT_0 && !helper_stop.load()) {
+      shared->evaluated = 1;
+      shared->done_value = shared->value;
+      SetEvent(bridge.done);
+    }
+  });
+  core::Settings settings;
+  settings.sun_shadows = true;
+  settings.ambient_occlusion = true;
+  settings.shadows_only = true;
+  const bool installed_before = std::exchange(core::internal::shadows_only_installed, true);
+  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(DRAWN), static_cast<float>(DRAWN), 0.f, 1.f};
+  const auto sun_draws = [&] {
+    context->RSSetViewports(1, &viewport);
+    context->PSSetShaderResources(sun_draw.gbuffer_slot + 3, 1, depth.srv.GetAddressOf());
+    context->PSSetShaderResources(AO_SLOT, 1, game_ao.srv.GetAddressOf());
+    context->PSSetConstantBuffers(sun_draw.camera_slot, 1, camera.GetAddressOf());
+    core::OnSunDraw.template operator()<bounce::SunDraw>(draw);
+  };
+  const auto sun_draws_ao = [&] {
+    ComPtr<ID3D11ShaderResourceView> bound;
+    context->PSGetShaderResources(AO_SLOT, 1, &bound);
+    return bound;
+  };
+  // A frame with its trace: the sun draws' AO as they read it.
+  const auto traced_frame = [&](UINT side) {
+    std::vector<uint8_t> seen;
+    set_of(side);
+    core::Update(settings);
+    sun_draws();
+    core::Occlusion(context, nullptr);
+    core::internal::shadow_map.store(1);  // the casters' map, as the game's sun draws name it
+    const auto bound = sun_draws_ao();
+    D3D11_TEXTURE2D_DESC desc = {};
+    if (bound && bound == runtime.objects.combined_srv) {
+      runtime.objects.combined->GetDesc(&desc);
+      seen = Bytes(device, context, runtime.objects.combined.Get(), 8);
+    }
+    std::printf("13 inputs of %u x %u: traced %d, the sun draws' AO %u x %u\n", side, side, runtime.traced_frame == runtime.frame ? 1 : 0, desc.Width, desc.Height);
+    return (desc.Width == SIDE && desc.Height == SIDE) ? seen : std::vector<uint8_t>{};
+  };
+
+  // T17.
+  const auto in_corner = traced_frame(SIDE);
+  const auto sized = traced_frame(DRAWN);
+  size_t right = 0;
+  for (UINT y = 0; y < SIDE && in_corner.size() == size_t{SIDE} * SIDE * 8; ++y) {
+    for (UINT x = 0; x < SIDE; ++x) {
+      uint16_t half = 0;
+      std::memcpy(&half, &in_corner[(size_t{y} * SIDE + x) * 8], 2);
+      const float wanted = (x < DRAWN && y < DRAWN) ? static_cast<float>((x * 7 + y * 13) % 101) / 128.f : 0.4f;
+      right += (std::abs(renodx::utils::float16::Decode(half) - wanted) < 0.001f) ? 1 : 0;
+    }
+  }
+  const bool same = !in_corner.empty() && in_corner == sized && right == size_t{SIDE} * SIDE;
+  std::printf("13 the sun draws' AO in both: %s, %zu of %u texels as meant\n", same ? "the same bytes" : "DIFFERENT", right, SIDE * SIDE);
+
+  // T15. After a traced frame the next present: as published, then after DropTrace.
+  const auto published_right = [&] {
+    const bool published = core::AmbientReplaced();
+    const std::unique_lock lock(runtime.mutex);
+    return published == core::internal::AmbientReplacedNow();
+  };
+  core::Update(settings);
+  const std::array before = {core::AmbientReplaced(), core::CastersSkipped()};
+  core::DropTrace();
+  const std::array after = {core::AmbientReplaced(), core::CastersSkipped()};
+  const bool told = published_right();
+  set_of(SIDE);
+  bridge.failed = true;
+  sun_draws();
+  bridge.failed = false;
+  core::internal::shadow_map.store(1);
+  const bool games_ao = sun_draws_ao() == game_ao.srv;
+  const bool no_shadow = core::Occlusion(context, nullptr) == nullptr && runtime.traced_frame != runtime.frame;
+  const std::array refused = {core::AmbientReplaced(), core::CastersSkipped()};
+  const size_t mismatches = Lines("State check: ");
+  std::printf("13 AO replaced / casters out at the next present: %d %d; after DropTrace %d %d (published %s); the first trace refused %d %d, the game's AO %s, traced shadow %s; state "
+              "check's lines %zu\n",
+              before[0] ? 1 : 0, before[1] ? 1 : 0, after[0] ? 1 : 0, after[1] ? 1 : 0, told ? "right" : "WRONG", refused[0] ? 1 : 0, refused[1] ? 1 : 0,
+              games_ao ? "at the sun draw" : "GONE", no_shadow ? "none" : "LEFT", mismatches);
+  constexpr std::array<bool, 2> NEITHER = {};
+  const bool dropped = before == std::array{true, true} && after == NEITHER && told && refused == NEITHER && games_ao && no_shadow && mismatches == 0;
+
+  // T18: the sun draws on another thread (the rays' lock, the anti-aliasing's inside it), presents here. No D3D here: nothing of
+  // `occlusion` is left for DropTrace to unbind.
+  aa::internal::camera_watched.store(true);
+  mock::Swapchain swapchain;
+  swapchain.owner = cmd_list->owner;
+  std::atomic<uint64_t> drawn = 0;
+  std::atomic<uint64_t> presented = 0;
+  bridge.failed = true;  // no trace: its request would wait for the helper
+  std::thread sun([&] {
+    for (int index = 0; index < 20000; ++index) {
+      sun_draws();
+      ++drawn;
+    }
+  });
+  std::thread presents([&] {
+    while (drawn.load() < 20000) {
+      if (held) {
+        const std::unique_lock lock(aa::internal::runtime.mutex);
+        core::DropTrace();
+      } else {
+        aa::SetWillChange(&swapchain);
+        core::DropTrace();
+      }
+      ++presented;
+    }
+  });
+  // Stopped: neither count moves for a second.
+  bool stopped = false;
+  uint64_t longest = 0;
+  uint64_t last_present = 0;
+  for (uint64_t since = GetTickCount64(), last_draw = 0; drawn.load() < 20000 && !stopped; Sleep(1)) {
+    const uint64_t now = GetTickCount64();
+    if (const uint64_t count = presented.load(); count != last_present) {
+      last_present = count;
+      since = now;
+    }
+    longest = std::max(longest, now - since);
+    if (now - since > 1000) {
+      last_draw = drawn.load();
+      Sleep(1000);
+      stopped = held ? drawn.load() == last_draw : true;
+    }
+  }
+  std::printf("13 %llu sun draws beside %llu presents: the longest present %llu ms%s\n", drawn.load(), presented.load(), longest, stopped ? ", STOPPED" : "");
+  if (stopped || held) {
+    std::fflush(stdout);
+    std::_Exit(stopped == held ? 0 : 1);  // the two threads can not be ended
+  }
+  sun.join();
+  presents.join();
+  helper_stop.store(true);
+  SetEvent(bridge.request);
+  helper.join();
+  for (HANDLE* handle : {&bridge.request, &bridge.done, &bridge.process}) CloseHandle(std::exchange(*handle, nullptr));
+  bridge.fence.Reset();
+  bridge.ray_tracing = false;
+  bridge.input_width = SIDE;
+  bridge.input_height = SIDE;
+  aa::internal::camera_watched.store(false);
+  core::internal::shadows_only_installed = installed_before;
+  core::internal::shadow_map.store(0);
+  core::internal::host = host_before;
+  context->ClearState();
+  return same && dropped;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   const bool left_out_alone = argc > 1 && std::strcmp(argv[1], "left_out") == 0;
@@ -2301,6 +2537,14 @@ int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "uv_copy") == 0) {
     const bool good = CopiesRegisters(device.Get(), immediate.Get(), &cmd_list) != control;
     std::printf("%s\n", good ? "uv_copy: as expected" : "uv_copy: NOT as expected");
+    std::fflush(stdout);
+    std::_Exit(good ? 0 : 1);
+  }
+
+  if (argc > 1 && std::strcmp(argv[1], "exchange") == 0) {
+    SetEnvironmentVariableA("RENODX_TW_STATE_CHECK", "1");  // before its first question: read once
+    const bool good = SetExchanged(device.Get(), immediate.Get(), &cmd_list, shared.get(), argc > 2 && std::strcmp(argv[2], "held") == 0) != control;
+    std::printf("%s\n", good ? "exchange: as expected" : "exchange: NOT as expected");
     std::fflush(stdout);
     std::_Exit(good ? 0 : 1);
   }

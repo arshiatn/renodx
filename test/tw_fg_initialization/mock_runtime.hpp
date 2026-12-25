@@ -29,7 +29,8 @@ struct Runtime : effect_runtime {
   bool screenshot_keys = false;
   uint64_t get_native() const override { return reinterpret_cast<uint64_t>(chain); }
   device* get_device() override { return queue->get_device(); }
-  void* get_hwnd() const override { return nullptr; }
+  void* window = nullptr;
+  void* get_hwnd() const override { return window; }
   resource get_back_buffer(uint32_t) override { return {reinterpret_cast<uint64_t>(back_buffer)}; }
   uint32_t get_current_back_buffer_index() const override { return 0; }
   command_queue* get_command_queue() override { return queue; }

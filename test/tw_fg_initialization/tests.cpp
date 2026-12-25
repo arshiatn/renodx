@@ -167,6 +167,40 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
   CHECK(!fg::DrawHudless(context, scene.Get()) && !fg::state.objects.device);
   fg::state.setup_skips = 0;
 
+  // R-2535 (bar set before its first run, 12-25): a present that no request can reach the helper for, the set gone after an exchange the card
+  // had no room for: the helper's window, which would keep its last picture over the game, is hidden at that present. Here a window of this
+  // test's inside a hidden one: nothing on the screen.
+  {
+    const WNDCLASSW helper_class = {.lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(nullptr), .lpszClassName = L"RenoDX_TW_FG"};
+    CHECK(RegisterClassW(&helper_class) != 0);
+    const HWND game_window = CreateWindowExW(0, L"STATIC", L"tw_fg_game", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, nullptr, nullptr);
+    const HWND helper_window = CreateWindowExW(0, L"RenoDX_TW_FG", L"", WS_CHILD | WS_VISIBLE, 0, 0, 64, 64, game_window, nullptr, GetModuleHandleW(nullptr), nullptr);
+    CHECK(game_window != nullptr && helper_window != nullptr);
+    const auto shown = [&] {
+      MSG message = {};
+      while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE) != 0) DispatchMessageW(&message);
+      return (GetWindowLongW(helper_window, GWL_STYLE) & WS_VISIBLE) != 0;
+    };
+    runtime.window = game_window;
+    fg::state.sdr_linear_pixel_code = {};
+    fg::state.setup_failed = false;
+    fg::state.settings = {.multiplier = 2};
+    frame(false);
+    CHECK(frame(false) && fg::state.presenting && shown());
+    const auto frame_texture = std::exchange(bridge.fg_frame, nullptr);
+    const auto fence = std::exchange(bridge.fence, nullptr);
+    const UINT set_width = std::exchange(bridge.width, 0u);
+    CHECK(!twattila::dlaa_bridge::Opening());
+    CHECK(!frame(false) && !fg::state.presenting);
+    CHECK(!shown());
+    bridge.fg_frame = frame_texture;
+    bridge.fence = fence;
+    bridge.width = set_width;
+    runtime.window = nullptr;
+    DestroyWindow(game_window);
+    UnregisterClassW(L"RenoDX_TW_FG", GetModuleHandleW(nullptr));
+  }
+
   // The HDR screenshot key: HDR only while the output is.
   stop = true;
   helper.join();

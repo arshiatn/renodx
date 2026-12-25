@@ -6,6 +6,7 @@
 #define main LifetimeMain
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
+#include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
 #pragma comment(lib, "d3dcompiler.lib")
 
@@ -101,6 +102,8 @@ struct Menus {
   bool rays = false;
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
   std::array<UINT, 2> input = {};  // the shared inputs' size and the frame's; {0, 0}: the display's, half of it drawn
+  uint32_t preset = 12;  // DLSS's
+  const bridge_api::RayReconstruction* reconstruction = &RECONSTRUCTION;
   double longest_present = 0.0;
   double longest_request = 0.0;
   unsigned evaluated = 0;
@@ -153,7 +156,7 @@ struct Menus {
   }
   bool Evaluate(bool reconstruct) {
     return Frame([&] {
-      return bridge_api::Evaluate(game.context.Get(), (input[0] != 0 ? input[0] : width / 2), (input[1] != 0 ? input[1] : height / 2), 0.f, 0.f, evaluated++ == 0, 12, reconstruct ? &RECONSTRUCTION : nullptr);
+      return bridge_api::Evaluate(game.context.Get(), (input[0] != 0 ? input[0] : width / 2), (input[1] != 0 ? input[1] : height / 2), 0.f, 0.f, evaluated++ == 0, preset, reconstruct ? reconstruction : nullptr);
     });
   }
   bool EvaluateSoon(bool reconstruct, const char* what) {
@@ -181,12 +184,12 @@ uint64_t VideoMemory(ID3D11Device* device, HANDLE process) {
   };
   struct QueryMemory {
     HANDLE process;
+    UINT adapter;
     UINT segment_group;  // 0: the card's own
     UINT64 budget;
     UINT64 usage;
     UINT64 reservation;
     UINT64 available;
-    UINT adapter;
     UINT physical_adapter;
   };
   static const HMODULE gdi = LoadLibraryW(L"gdi32.dll");
@@ -581,6 +584,178 @@ int RunCase(std::string_view name) {
     Check(Lines("another anti-aliasing") == 0 && Lines("another set follows") == 6, "DLSS stays over an exchange");
     std::printf("  DLSS's feature made again %u times\n", Lines("its feature made again"));
     Check(!generation || Lines("Frame generation (DLSS) opened in") == 1, "frame generation's own things stay");
+    return end();
+  }
+  constexpr uint32_t PRESET_K = 11;
+  const RayReconstruction reconstruction_f = {.preset = 6, .world_to_view = RECONSTRUCTION.world_to_view, .view_to_clip = RECONSTRUCTION.view_to_clip};
+  if (name == "exchange_feature") {
+    // R-2535, T11 (bars of 12-25 01:1x, before any run): preset K, 3840 x 2160. A scale beside another inside one mode keeps DLSS's
+    // feature and its history, another mode makes it once; Ray Reconstruction (preset F) has one feature a size [NV: DLSS-RR Integration
+    // Guide 3.3: no dynamic resolution]. NVIDIA's runtime starts once.
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.guides = true;
+    menus.preset = PRESET_K;
+    menus.reconstruction = &reconstruction_f;
+    menus.input = {2528, 1422};  // Custom, 66 %
+    menus.EvaluateSoon(false, "the battle's first picture");
+    const auto play = [&](std::array<UINT, 2> size, bool reconstruct) {
+      const unsigned made = Lines("its feature made again");
+      const std::string created_line = std::format("active input {}x{} -> 3840x2160", size[0], size[1]);
+      const unsigned created = Lines("Ray Reconstruction created:");
+      const unsigned created_so = Lines(created_line);
+      menus.input = size;
+      bool all = true;
+      for (unsigned frame = 0; frame < 40; ++frame) all = menus.Evaluate(reconstruct) && all;
+      const bool one_created = Lines("Ray Reconstruction created:") == created + 1 && Lines(created_line) == created_so + 1;
+      std::printf("  %u x %u%s: %u feature(s) made again; %s\n", size[0], size[1], reconstruct ? ", Ray Reconstruction" : "", Lines("its feature made again") - made, bridge.status.c_str());
+      Check(all, "every frame evaluated");
+      return std::pair{Lines("its feature made again") - made, one_created};
+    };
+    play({2528, 1422}, false);
+    Check(play({2608, 1467}, false).first == 0, "66 to 68 %: the same feature");
+    Check(play({2560, 1440}, false).first == 0 && play({1920, 1080}, false).first == 1, "Quality to Performance: one new feature");
+    Check(Lines(HISTORY_RESTARTED) == 0 && Lines("another anti-aliasing") == 0 && Lines("another set follows") == 3 && Lines("DLSS's runtime in") <= 1,
+          "no history lost by the helper, NVIDIA's runtime stays");
+    for (const std::array<UINT, 2>& size : {std::array<UINT, 2>{2560, 1440}, std::array<UINT, 2>{1920, 1080}, std::array<UINT, 2>{2227, 1253}}) {
+      Check(play(size, true).second, "Ray Reconstruction: one new feature, at the new size");
+    }
+    Check(Lines(RECONSTRUCTION_RELEASED) == 0 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("another anti-aliasing") == 0, "Ray Reconstruction's runtime stays");
+    Check(Lines("preset F") >= 3, "as preset F");
+    return end();
+  }
+  if (name == "exchange_pictures") {
+    // R-2535, T2 (INSF's bar, before any run): the same picture drawn into inputs of the render size and into the top left corner of the
+    // display's: DLSS (preset K) and Ray Reconstruction (preset F), 2227 x 1253 to 3840 x 2160: at least 99.9 % of the pixels within 2 / 255
+    // in every channel, no 16 x 16 block with more than 5 % outside; the same arm played twice inside the same bar. CONTROL: the picture one
+    // pixel to the left in its texture is outside it.
+    constexpr UINT DRAWN_WIDTH = 2227;
+    constexpr UINT DRAWN_HEIGHT = 1253;
+    constexpr unsigned PHASES = 16;
+    constexpr unsigned FRAMES = 32;
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.guides = true;
+    menus.reconstruction = &reconstruction_f;
+    const size_t texels = size_t{DRAWN_WIDTH} * DRAWN_HEIGHT;
+    const auto halton = [](unsigned index, unsigned base) {
+      float result = 0.f;
+      for (float fraction = 1.f / static_cast<float>(base); index > 0; index /= base, fraction /= static_cast<float>(base)) result += fraction * static_cast<float>(index % base);
+      return result;
+    };
+    // The scene by the display's pixels: slanted bars, a ramp behind them, a coloured checker; the guides and the depth follow the checker.
+    const auto checker = [](float x, float y) { return ((static_cast<int>(x / 61.f) + static_cast<int>(y / 47.f)) & 1) != 0; };
+    using Half4 = std::array<uint16_t, 4>;
+    using DirectX::PackedVector::XMConvertFloatToHalf;
+    std::vector<std::vector<Half4>> colours(PHASES, std::vector<Half4>(texels));
+    std::vector<std::vector<uint8_t>> checks(PHASES, std::vector<uint8_t>(texels));
+    std::array<std::array<float, 2>, PHASES> jitters;
+    for (unsigned phase = 0; phase < PHASES; ++phase) {
+      jitters[phase] = {halton(phase + 1, 2) - 0.5f, halton(phase + 1, 3) - 0.5f};
+      for (size_t index = 0; index < texels; ++index) {
+        const float x = (static_cast<float>(index % DRAWN_WIDTH) + 0.5f - jitters[phase][0]) * 3840.f / DRAWN_WIDTH;
+        const float y = (static_cast<float>(index / DRAWN_WIDTH) + 0.5f - jitters[phase][1]) * 2160.f / DRAWN_HEIGHT;
+        const float along = (x * 0.8f + y * 0.6f) / 23.f;
+        const float bar = (along - std::floor(along)) < 0.3f ? 0.45f : 0.f;
+        const float ramp = 0.02f + 0.4f * x / 3840.f;
+        const bool odd = checker(x, y);
+        checks[phase][index] = odd ? 1 : 0;
+        colours[phase][index] = {XMConvertFloatToHalf(ramp + bar), XMConvertFloatToHalf(ramp + (odd ? 0.3f : 0.05f)), XMConvertFloatToHalf(bar + (odd ? 0.05f : 0.25f)),
+                                 XMConvertFloatToHalf(1.f)};
+      }
+    }
+    std::vector<float> depth(texels);
+    std::vector<uint32_t> albedo(texels);
+    std::vector<uint32_t> specular(texels);
+    std::vector<Half4> normals(texels);
+    std::vector<uint8_t> roughness(texels);
+    std::vector<uint16_t> shown(size_t{3840} * 2160 * 4);
+    ComPtr<ID3D11Texture2D> staging;
+    const auto play = [&](std::array<UINT, 2> input, bool reconstruct, size_t shift) {
+      menus.input = input;
+      bool all = true;
+      for (unsigned frame = 0; frame < FRAMES; ++frame) {
+        const unsigned phase = frame % PHASES;
+        all = menus.Frame([&] {
+          auto* const context = menus.game.context.Get();
+          for (size_t index = 0; index < texels; ++index) {
+            const bool odd = checks[phase][index] != 0;
+            depth[index] = odd ? 0.4f : 0.7f;
+            albedo[index] = odd ? 0xFF4080C0u : 0xFFA09060u;
+            specular[index] = odd ? 0xFF0A0A0Au : 0xFF303030u;
+            normals[index] = odd ? Half4{XMConvertFloatToHalf(0.6f), 0, XMConvertFloatToHalf(-0.8f), 0} : Half4{0, 0, XMConvertFloatToHalf(-1.f), 0};
+            roughness[index] = odd ? 200 : 90;
+          }
+          BeforeSharedWrites(context);
+          // `shift` columns to the left; the last ones then hold what is right of them in memory: the next row's first.
+          const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = DRAWN_WIDTH, .bottom = DRAWN_HEIGHT - 1, .back = 1};
+          context->UpdateSubresource(bridge.color.texture.Get(), 0, &box, colours[phase].data() + shift, DRAWN_WIDTH * 8, 0);
+          context->UpdateSubresource(bridge.depth.texture.Get(), 0, &box, depth.data() + shift, DRAWN_WIDTH * 4, 0);
+          context->UpdateSubresource(bridge.diffuse_albedo.texture.Get(), 0, &box, albedo.data() + shift, DRAWN_WIDTH * 4, 0);
+          context->UpdateSubresource(bridge.specular_albedo.texture.Get(), 0, &box, specular.data() + shift, DRAWN_WIDTH * 4, 0);
+          context->UpdateSubresource(bridge.normals.texture.Get(), 0, &box, normals.data() + shift, DRAWN_WIDTH * 8, 0);
+          context->UpdateSubresource(bridge.roughness.texture.Get(), 0, &box, roughness.data() + shift, DRAWN_WIDTH, 0);
+          return bridge_api::Evaluate(context, DRAWN_WIDTH, DRAWN_HEIGHT, jitters[phase][0], jitters[phase][1], frame == 0, PRESET_K, reconstruct ? &reconstruction_f : nullptr);
+        }) && all;
+      }
+      Check(all && bridge.input_width == input[0] && (!reconstruct || bridge.reconstructing), "every frame evaluated");
+      D3D11_TEXTURE2D_DESC desc = {};
+      bridge.output.texture->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.MiscFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      Check(desc.Width == 3840 && desc.Height == 2160 && desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT, "the output's size and format");
+      Check(staging || SUCCEEDED(menus.game.device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf())), "a texture to read");
+      menus.game.context->CopyResource(staging.Get(), bridge.output.texture.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      Check(SUCCEEDED(menus.game.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "the output read");
+      std::vector<float> picture(size_t{3840} * 2160 * 3);
+      for (size_t row = 0; row < 2160; ++row) {
+        const auto* const halves = reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(mapped.pData) + row * mapped.RowPitch);
+        for (size_t column = 0; column < 3840; ++column) {
+          for (size_t channel = 0; channel < 3; ++channel) picture[(row * 3840 + column) * 3 + channel] = DirectX::PackedVector::XMConvertHalfToFloat(halves[column * 4 + channel]);
+        }
+      }
+      menus.game.context->Unmap(staging.Get(), 0);
+      return picture;
+    };
+    // The share of pixels outside 2 / 255, and the largest share in a 16 x 16 block.
+    const auto outside = [](const std::vector<float>& one, const std::vector<float>& other) {
+      std::vector<unsigned> blocks(size_t{240} * 135);
+      size_t count = 0;
+      for (size_t index = 0; index < size_t{3840} * 2160; ++index) {
+        bool far_off = false;
+        for (size_t channel = 0; channel < 3; ++channel) far_off = far_off || !(std::abs(one[index * 3 + channel] - other[index * 3 + channel]) <= 2.f / 255.f);
+        if (!far_off) continue;
+        ++count;
+        ++blocks[index / 3840 / 16 * 240 + index % 3840 / 16];
+      }
+      return std::array<double, 2>{double(count) / (3840.0 * 2160.0), double(std::ranges::max(blocks)) / 256.0};
+    };
+    const auto inside_bar = [](const std::array<double, 2>& found) { return found[0] <= 0.001 && found[1] <= 0.05; };
+    constexpr std::array<UINT, 2> WHOLE = {3840, 2160};
+    constexpr std::array<UINT, 2> DRAWN = {DRAWN_WIDTH, DRAWN_HEIGHT};
+    menus.input = WHOLE;
+    menus.EvaluateSoon(true, "Ray Reconstruction's first picture");
+    for (const bool reconstruct : {false, true}) {
+      const auto in_corner = play(WHOLE, reconstruct, 0);
+      const auto corner_again = play(WHOLE, reconstruct, 0);
+      const auto sized = play(DRAWN, reconstruct, 0);
+      const auto sized_again = play(DRAWN, reconstruct, 0);
+      const auto shifted = play(DRAWN, reconstruct, 1);
+      double mean = 0.0;
+      for (const float value : in_corner) mean += value;
+      mean /= static_cast<double>(in_corner.size());
+      const std::array found = {outside(in_corner, sized), outside(in_corner, corner_again), outside(sized, sized_again), outside(in_corner, shifted)};
+      std::printf("RESULT exchange_pictures %s: outside 2 / 255 (all, worst block): %.5f %% %.1f %%; the display's twice %.5f %% %.1f %%, the render size's twice %.5f %% %.1f %%; one pixel off %.3f %% %.1f %%; mean %.3f\n",
+                  reconstruct ? "Ray Reconstruction F" : "DLSS K", found[0][0] * 100.0, found[0][1] * 100.0, found[1][0] * 100.0, found[1][1] * 100.0, found[2][0] * 100.0, found[2][1] * 100.0,
+                  found[3][0] * 100.0, found[3][1] * 100.0, mean);
+      Check(mean > 0.1 && mean < 1.0, "a picture");
+      Check(inside_bar(found[1]) && inside_bar(found[2]), "the same arm twice");
+      Check(inside_bar(found[0]), "the same picture from inputs of the render size");
+      Check(!inside_bar(found[3]), "CONTROL one pixel off is found");
+    }
     return end();
   }
   if (name == "generation" || name == "generation_loss") {

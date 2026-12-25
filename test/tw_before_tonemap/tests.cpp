@@ -43,6 +43,8 @@
 //     size before for 120 frames, stretched, then the display's.
 //  S7 a set made in the middle of a frame whose guides were written: before the tone mapper no evaluation and a whole picture, after it one.
 //  S8 the inputs at the display's size refused for lack of memory: half of it is made in the next frame.
+//     The same with a card that refuses for real (its shared textures' bytes limited to between the two sets' own): the refusal in the
+//     battle's exchange, the page's status names the size and says to pick a lower mode; Performance's set in the next frame.
 //  S9 a frame larger than the inputs: not sent, said once.
 // The review pair's bars (ruling_s04 E2-E12, 12-19, set before their data):
 // B1b a pixel shader view_share patches is found by the game's hash: one draw callback on its pipeline.
@@ -299,6 +301,20 @@ struct Evaluation {
   auto Feature() const { return std::tuple(width, height, preset, ray_reconstruction, exposure_written); }
 };
 std::vector<Evaluation> evaluations;
+// S8's card: CreateTexture2D refuses a shared texture past `shared_bytes_most` (0: no limit) in all since `shared_bytes` was last 0.
+using CreateTexture2DFunction = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+CreateTexture2DFunction create_texture_2d = nullptr;
+uint64_t shared_bytes = 0;
+uint64_t shared_bytes_most = 0;
+HRESULT STDMETHODCALLTYPE CreateTexture2DOrRefuse(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* data, ID3D11Texture2D** texture) {
+  if ((desc->MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE) != 0) {
+    const uint64_t bytes = uint64_t{reshade::api::format_row_pitch(static_cast<reshade::api::format>(desc->Format), desc->Width)} * desc->Height * desc->ArraySize;
+    if (shared_bytes_most != 0 && shared_bytes + bytes > shared_bytes_most) return E_OUTOFMEMORY;
+    shared_bytes += bytes;
+  }
+  return create_texture_2d(self, desc, data, texture);
+}
+
 std::vector<uint32_t> empty_sets;  // each empty set's `set_exchange`
 uint32_t size_requests = 0;
 Result answer = Result::VALUE;
@@ -852,6 +868,47 @@ int main(int count, char** arguments) {
     }
 
     // S8, S9.
+    {
+      renodx::utils::vtable::Slot<CreateTexture2DFunction> refusing = {
+          .object = device.Get(), .index = 5, .original = &create_texture_2d, .replacement = &CreateTexture2DOrRefuse};
+      renodx::utils::vtable::Install(&refusing);
+      cold();
+      battle(whole, 8);
+      shared_bytes = 0;
+      battle(performance, 2);
+      const uint64_t half_bytes = shared_bytes;
+      shared_bytes = 0;
+      battle(whole, 2);
+      const uint64_t whole_bytes = shared_bytes;
+      battle(performance, 2);
+      CHECK("S8", sized_as(HALF) && half_bytes != 0 && whole_bytes > 2 * half_bytes);
+      // Room for a whole set of half the size and half of what the display's needs more. An exchange keeps some textures; after a refusal
+      // they are made anew too.
+      cold();
+      shared_bytes = 0;
+      battle(performance, 8);
+      CHECK("S8", sets_since(logged) != 0 && sized_as(HALF));
+      const uint64_t cold_bytes = shared_bytes;
+      shared_bytes_most = cold_bytes + (whole_bytes - half_bytes) / 2;
+      shared_bytes = cold_bytes - half_bytes;
+      const size_t refused = log_lines.size();
+      present_sized(whole);
+      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160: pick a lower DLSS mode.") != std::string::npos);
+      CHECK("S8", logged_since(refused, "pick a lower DLSS mode") == 1);
+      battle(whole, 2);
+      CHECK("S8", bridge.width == 0);
+      shared_bytes = 0;
+      battle(performance);
+      CHECK("S8", sized_as(HALF));
+      battle(performance, 3);
+      CHECK("S8", drawn_size() == HALF && evaluations.back().width == HALF[0]);
+      std::printf("  S8: %llu MiB an exchange to the display's size, %llu to half of it\n", whole_bytes >> 20, half_bytes >> 20);
+      shared_bytes_most = 0;
+      bridge.texture_failures = 0;
+      bridge.texture_retry_ms = 0;
+      bridge.texture_failed_size = {};
+      renodx::utils::vtable::Uninstall(&refusing);
+    }
     cold();
     battle(whole, 3);
     bridge_ns::Release();
