@@ -234,7 +234,7 @@ void OnDestroyGenerationDevice(reshade::api::device* device) {
 // shaders' texel size too, in the frame's controls as well (latched before the camera pass).
 void ChangeRenderSize(IDirect3DDevice9* host, UINT width, UINT height) {
   if (width == ruse::bridge::state.width && height == ruse::bridge::state.height) return;
-  ruse::ray_tracing::ReleaseHost();
+  ruse::ray_tracing::ReleaseHost(host);
   ruse::bridge::SetRenderSize(host, width, height);
   for (auto* injection : {&shader_injection, &frame_injection}) {
     injection->rays_texel_x = 1.f / static_cast<float>(std::max(width, 1u));
@@ -548,7 +548,7 @@ void OnDestroyGameSwapchain(reshade::api::swapchain* swapchain, bool) {
   // survive a Reset).
   const bool game_ends = swapchain->get_device() == ruse::bridge::state.host_device;
   if (game_ends) {
-    ruse::ray_tracing::ReleaseHost();
+    ruse::ray_tracing::ReleaseHost(reinterpret_cast<IDirect3DDevice9*>(swapchain->get_device()->get_native()));
     ruse::bridge::Release();
     ruse::bridge::state.game_samples = 0;  // its depths are made again after the Reset
   }

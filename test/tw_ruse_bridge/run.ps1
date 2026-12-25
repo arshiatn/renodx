@@ -15,7 +15,7 @@
 # (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fences: GPU Sync's hand-overs (fences.cpp), likewise.
 # -Camera: the rays' and the replay's camera (camera.cpp), numbers alone, no GPU. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
-# back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6;
+# back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6; held: likewise, after the reset;
 # swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d; rounded, hoard: with -Camera, 15a and 15c, 15b). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
@@ -37,7 +37,7 @@ param(
   [switch]$Motion,
   [switch]$Fences,
   [switch]$Camera,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard')][string]$Fault = '',
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard', 'held')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -149,6 +149,7 @@ if ($Fault -and -not $RunOnly) {
     'bones' { 'const float* matrix = matrix_of(draw, constants);', 'const float* matrix = draw.skinned ? constants.data() + draw.constants : matrix_of(draw, constants);' }
     'ghost' { 'if (draw.identity != 0 && past_of_identity.try_emplace(draw.identity, pasts.size()).second) {', "if (draw.identity != 0) {`n      past_of_identity.try_emplace(draw.identity, pasts.size());" }
     { $_ -in 'inverse', 'rounded' } { 'state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, *inverse) &&', 'false &&' }
+    'held' { "  if (host != nullptr) {`n    CloseSpriteLayers(host);", "  if (false) {`n    CloseSpriteLayers(host);" }
     'hoard' { '(placement.frame == placement.made_frame ? PLACE_STILL_FRAMES : PLACE_RELEASE_FRAMES)', 'PLACE_RELEASE_FRAMES' }
     'game_rows' { 'rows_frame != UINT32_MAX && rows_frame + 1 == state.frame &&', 'false &&' }
     'other_camera' { '<= 0.01)) return false;', '<= 1e30)) return false;' }

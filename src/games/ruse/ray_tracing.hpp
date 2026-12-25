@@ -1577,8 +1577,16 @@ inline void OnPresent() {
 
 // The game's device's objects (its shaders, the mask, the shared textures, the white texels) with its device and at its
 // swap chain's end (a D3D9 Reset: the size may change): the next ShadeGround makes them again, its D3D11 ones with them
-// at the bridge's size; last frame's depth is gone with them.
-inline void ReleaseHost() {
+// at the bridge's size; last frame's depth is gone with them. `host` (null: its device goes too) lets our targets go first: a
+// Reset of a D3D9Ex device keeps what is bound [Microsoft: IDirect3DDevice9Ex::ResetEx], and a frame without a bloom ends with
+// the guides on it.
+inline void ReleaseHost(IDirect3DDevice9* host = nullptr) {
+  if (host != nullptr) {
+    CloseSpriteLayers(host);
+    if (state.guides_bound) {
+      BindGuides(host, false);
+    }
+  }
   state.depth_copy.Reset();
   state.shadows.Reset();
   state.unshadowed.Reset();
