@@ -37,13 +37,14 @@
 // it stays in, and the share of the paths' in the history shown). Under Ray Reconstruction, and where the caller forgets the rays'
 // bounce as fast (SunDraw::forgets_rays): once, but for the frame after exactly two misses (the last one still showed the sky: twice).
 // Else the first traced frame is held from 17 misses on (HELD_AFTER_SKY_FRAMES resolves behind two kept ones).
+// N2: where it forgets, no frame without any sky (the game's out and no paths' in the bounce shown).
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
 // bounce-less on this flat G-buffer, given content and shown by a non-standard draw first), with must-differ controls;
 // the held 22 with both on (21's screen-space history and SH given content the same way) smooths 21's SH, not its own
 // resolve's (empty: its rays have none; fq1798 S2, M39): its smoothed SH differs from the held 24's, whose 23 had the
-// same history with an empty SH (an empty SH smooths to the same texels whatever the frame);
+// same history with an empty SH (an empty SH smooths to the same texels whatever the frame); 25 a camera cut: nothing to hold;
 // the frame after a held one's non-standard draw on the resolve's own output, and the frame after that (no standard draw
 // between: from call 17 each call's frame is one later) the same (r907fx2: the `smoothed` F+2 case, M37).
 // Part 3 (P3, Ryse's caller): tests_ryse.cpp.
@@ -105,12 +106,13 @@ constexpr UINT RENDER_WIDTH = 3840;
 constexpr UINT RENDER_HEIGHT = 2160;
 constexpr float POISON = 4096.f;  // fp16 holds it exactly (9999 would be stored as 10000)
 // Part 2's stub: its answer, the caller's `traced_kept` and `held` (in) per call, the calls it holds.
-constexpr std::array<bool, 24> STUB_ANSWERS = {true, false, true, true, true, true, false, true, true, true, true, false,
-                                               true, true, true, true, true, false, false, true, false, true, false, true};
-constexpr std::array<bool, 24> KEPT_ARGS = {false, true, false, true, false, true, false, false, true, true, true, true,
-                                            false, true, true, true, true, false, false, false, true, false, true, false};
-constexpr std::array<bool, 24> HELD_INPUTS = {false, true, true, true, false, true, false, true, true, true, true, true,
-                                              true, true, true, true, true, false, true, true, true, true, true, true};
+constexpr std::array<bool, 26> STUB_ANSWERS = {true, false, true, true, true, true, false, true, true, true, true, false, true,
+                                               true, true, true, true, false, false, true, false, true, false, true, true, true};
+constexpr std::array<bool, 26> KEPT_ARGS = {false, true, false, true, false, true, false, false, true, true, true, true, false,
+                                            true, true, true, true, false, false, false, true, false, true, false, true, true};
+constexpr std::array<bool, 26> HELD_INPUTS = {false, true, true, true, false, true, false, true, true, true, true, true, true,
+                                              true, true, true, true, false, true, true, true, true, true, true, false, true};
+constexpr uint64_t CUT_CALL = 25;  // a camera cut in its frame alone
 // Every pixel's view distance in part 2's G-buffer (inverse projection and view the identity, the viewport's size 0:
 // each pixel at NDC (-1, 1, depth 0.5)): the stub's rays bounce there, so the apply weighs it in (its depth test).
 constexpr float STUB_DISTANCE = 1.5f;
@@ -557,21 +559,27 @@ int main() {
     };
     for (int start = 0; start < 5; ++start) sky_shown(Answer::TRACE);
     std::set<uint64_t> twice;
+    std::set<uint64_t> dark;
     std::set<uint64_t> held_after;
     for (const uint64_t misses : {1, 2, 3, 4, 8, 15, 16, 17, 20}) {
-      bool once = true;
-      for (uint64_t miss = 0; miss < misses; ++miss) once = sky_shown(Answer::REFUSE) < 1.02f && once;
-      once = sky_shown(Answer::TRACE) < 1.02f && once;
+      const auto show = [&](Answer answer) {
+        const float sky = sky_shown(answer);
+        if (sky > 1.02f) twice.insert(misses);
+        if (sky < 0.98f) dark.insert(misses);
+      };
+      for (uint64_t miss = 0; miss < misses; ++miss) show(Answer::REFUSE);
+      show(Answer::TRACE);
       if (held) held_after.insert(misses);
-      for (int behind = 0; behind < 3; ++behind) once = sky_shown(Answer::TRACE) < 1.02f && once;
-      if (!once) twice.insert(misses);
+      for (int behind = 0; behind < 3; ++behind) show(Answer::TRACE);
     }
     std::printf("Part 1f: %s\n", route.name);
     Print("N1 misses in a row with the sky twice in a frame", twice);
     Print("N1 misses in a row with a held frame after them", held_after);
+    Print("N2 misses in a row with too little sky in a frame", dark);
     if (forgets) {
       CHECK("N1", twice == (std::set<uint64_t>{2}));
       CHECK("N1", held_after == (std::set<uint64_t>{3, 4, 8, 15, 16, 17, 20}));
+      CHECK("N2", dark.empty());
     } else {
       CHECK("N1", held_after == (std::set<uint64_t>{17, 20}));
     }
@@ -1040,6 +1048,7 @@ int main() {
     light_bounce.settings.strength = 1.f;
     light_bounce.settings.scale = (call < 7 ? 2.f : 4.f);
     light_bounce.frame = (call < 17 ? call : call + 1);
+    twattila::camera_cut::frame_cut.store(call == CUT_CALL);
     light_bounce.display_width = width;
     light_bounce.display_height = height;
     light_bounce.denoise = ((call >= 15 && call <= 17) || call >= 21);

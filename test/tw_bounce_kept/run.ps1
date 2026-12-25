@@ -200,7 +200,7 @@ $mutantList = @(
      New = 'const bool smoothed = internal::DenoiserSmooths();' },
   @{ Name = 'M30'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
      Old = 'const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);'; New = 'const bool shown_sh = objects.sh_traced;' },
-  @{ Name = 'M31'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = 'bool held = (objects.traced_frame != UINT64_MAX);'; New = 'bool held = true;' },
+  @{ Name = 'M31'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = 'bool held = (objects.traced_frame != UINT64_MAX && '; New = 'bool held = (' },
   @{ Name = 'M32'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3'
      Old = 'const size_t shown_index = (shows_held ? previous_index : objects.history_index);'; New = 'const size_t shown_index = objects.history_index;' },
   @{ Name = 'M33'; File = 'rysesonofrome\light_bounce.hpp'; Exe = 'tests_ryse.cpp'; Kills = 'P3'
@@ -240,6 +240,11 @@ $mutantList = @(
   @{ Name = 'M53'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = 'bridge.reconstructing || draw.forgets_rays;'; New = 'bridge.reconstructing;' },
   @{ Name = 'M54'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 2u : HELD_AFTER_SKY_FRAMES)' },
   @{ Name = 'M55'; File = 'twattila\rt_core.hpp'; Kills = 'N1'; Old = '(forgets_rays ? 1u : HELD_AFTER_SKY_FRAMES)'; New = '(forgets_rays ? 0u : HELD_AFTER_SKY_FRAMES)' },
+  # A missed bounce not kept in a frame whose draws took the game's sky out already: no sky at all.
+  @{ Name = 'M56'; File = 'twattila\rt_core.hpp'; Kills = 'N2'; Old = '(!replacing && !torches_dark)'; New = '(replacing && !torches_dark)' },
+  # A camera cut: the old view's bounce could be shown once more.
+  @{ Name = 'M57'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
+     Old = 'UINT64_MAX && !camera_cut::frame_cut.load(std::memory_order_relaxed));'; New = 'UINT64_MAX);' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },

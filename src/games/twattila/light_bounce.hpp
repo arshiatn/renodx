@@ -1636,11 +1636,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // The trace through rays when ray tracing has it, or their last bounce kept (TraceLightBounce; the prepared
       // textures no longer targets: it reads their first level).
       native->OMSetRenderTargets(0, nullptr, nullptr);
-      // In: the history holds this caller's traces since its targets were made; out: this frame shows its last
-      // frame's bounce (TraceLightBounce `held`).
+      // In: the history holds this caller's traces since its targets were made, and of this camera (after a cut the last frame's
+      // bounce is the old view's); out: this frame shows its last frame's bounce (TraceLightBounce `held`).
       // Under this module's lock (the passes after it use the objects a device's end would clear): rt_core's is taken
       // inside it, never the other way round.
-      bool held = (objects.traced_frame != UINT64_MAX);
+      bool held = (objects.traced_frame != UINT64_MAX && !camera_cut::frame_cut.load(std::memory_order_relaxed));
       const bool last_rays = objects.traced_rays;
       const bool rays = !nrd && ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
