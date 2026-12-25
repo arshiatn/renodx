@@ -102,8 +102,23 @@ $mutantList = @(
   @{ Name = 'M14'; Kills = 'B6'; Old = '(scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))'; New = '(scene_linear ? 0.f : (input.square_root ? 1.f : 0.f))' },
   @{ Name = 'M15'; Kills = 'B2'; Old = '    if (runtime.objects.late_scene_draws && !reader.tone_mapper) return false;'; New = '    ;' },
   # Every ask counted, and never again from 0.
-  @{ Name = 'M16'; Kills = 'B4b'; Old = '      if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))'; New = '      if (!dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))' },
-  @{ Name = 'M17'; Kills = 'B4b'; Old = '  if (prepared && dlaa_bridge::bridge.value == 0) {'; New = '  if (false) {' },
+  @{ Name = 'M16'; Kills = 'B4b'; Old = '      if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings), display)'; New = '      if (!dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings), display)' },
+  @{ Name = 'M17'; Kills = 'B4b'; Old = 'std::exchange(runtime.sizes_asked_of, asked_of) != asked_of) {'; New = 'false) {' },
+  # The inputs at the render size (R-2535).
+  @{ Name = 'S10'; Arguments = 'S'; Kills = 'S1'; Old = "    runtime.input_size = {wanted[0], wanted[1]};`n"; New = "    runtime.input_size = {display_size[0], display_size[1]};`n" },
+  @{ Name = 'S11'; Arguments = 'S'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = "&shared.rt_fog, (input_width + 3) / 4, (input_height + 3) / 4)"; New = "&shared.rt_fog, (width + 3) / 4, (height + 3) / 4)" },
+  @{ Name = 'S12'; Arguments = 'S'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = "bridge.rt_light_tile_row = (ray_tracing ? input_height : 0u);"; New = "bridge.rt_light_tile_row = (ray_tracing ? height : 0u);" },
+  @{ Name = 'S13'; Arguments = 'S'; Kills = 'S1'; File = 'dlaa_bridge.hpp'; Old = "return make(format, texture, shared_handle, width, height, nullptr, 1, D3D11_BIND_RENDER_TARGET)"; New = "return make(format, texture, shared_handle, 0, 0, nullptr, 1, D3D11_BIND_RENDER_TARGET)" },
+  @{ Name = 'S14'; Arguments = 'S'; Kills = 'S2 S6'; Old = "  } else if (set_stands && !ready) {`n    runtime.input_size"; New = "  } else if (false) {`n    runtime.input_size" },
+  @{ Name = 'S15'; Arguments = 'S'; Kills = 'S4'; File = 'dlaa_bridge.hpp'; Old = "bridge.fg_hudless_rtv, bridge.reconstructing, bridge.reconstruction_answered);"; New = "bridge.fg_hudless_rtv);" },
+  @{ Name = 'S16'; Arguments = 'S'; Kills = 'S5'; File = 'dlaa_bridge.hpp'; Old = "    let_go(&ID3D11DeviceContext::PSGetShaderResources, &ID3D11DeviceContext::PSSetShaderResources);`n"; New = "" },
+  @{ Name = 'S17'; Arguments = 'S'; Kills = 'S6'; Old = "`n                    && runtime.held_frames < internal::NGX_SIZE_ASKS;"; New = ";" },
+  @{ Name = 'S18'; Arguments = 'S'; Kills = 'S7'; Old = "      if (scene_linear) return;`n    }`n    const bool joined"; New = "    }`n    const bool joined" },
+  @{ Name = 'S19'; Arguments = 'S'; Kills = 'S7'; Old = "      if (scene_linear) return;`n    }`n    const bool joined"; New = "      return;`n    }`n    const bool joined" },
+  @{ Name = 'S20'; Arguments = 'S'; Kills = 'S8'; File = 'dlaa_bridge.hpp'; Old = "std::array{width, height, input_width, input_height} && GetTickCount64()"; New = "std::array{width, height, bridge.texture_failed_size[2], bridge.texture_failed_size[3]} && GetTickCount64()" },
+  @{ Name = 'S21'; Arguments = 'S'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "      context->ClearUnorderedAccessViewUint(texture->uav.Get(), ZERO.data());`n"; New = "      context->ClearUnorderedAccessViewUint(texture->uav.Get(), std::array<UINT, 4>{1, 1, 1, 1}.data());`n" },
+  @{ Name = 'S22'; Arguments = 'S'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "    bridge.reset_next[PRESENT_FRAME] = true;`n  }`n  bridge.width = width;"; New = "  }`n  bridge.width = width;" },
+  @{ Name = 'S23'; Arguments = 'S'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "    bridge.reset_next[PRESENT_FRAME] = true;`n  }`n  bridge.width = width;"; New = "    bridge.reset_next = {true, true, true};`n  }`n  bridge.width = width;" },
   @{ Name = 'M18'; Kills = 'B8b'; Old = '    if (runtime.points[0].frame != runtime.frame && points_desc.Width == 1 && points_desc.Height == 1) {'; New = '    if (false) {' },
   @{ Name = 'M19'; Kills = 'B16'; Old = '  const bool later = (runtime.applied_frame == runtime.frame && !own_draw);'; New = '  const bool later = (runtime.applied_frame == runtime.frame);' },
   # DLSS Sharpness on the tone mapper's own output (12-21's place), after the HUD-less image, twice; DLSS Input: the frame's
@@ -171,7 +186,7 @@ if ($Mutants) {
       & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
       if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
     }
-    $file = Join-Path $mirror 'src\games\twattila\anti_aliasing.hpp'
+    $file = Join-Path $mirror "src\games\twattila\$(if ($mutant.File) { $mutant.File } else { 'anti_aliasing.hpp' })"
     $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
     if (([regex]::Matches($text, [regex]::Escape($mutant.Old))).Count -ne 1) { $failed += "$($mutant.Name): its text is not there exactly once"; continue }
     [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))

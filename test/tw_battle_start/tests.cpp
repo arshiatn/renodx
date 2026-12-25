@@ -6,6 +6,8 @@
 #define main LifetimeMain
 #include "test/tw_helper_lifetime/tests.cpp"
 #undef main
+#include <d3dcompiler.h>
+#pragma comment(lib, "d3dcompiler.lib")
 
 namespace {
 
@@ -98,6 +100,7 @@ struct Menus {
   bool guides = false;
   bool rays = false;
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
+  std::array<UINT, 2> input = {};  // the shared inputs' size and the frame's; {0, 0}: the display's, half of it drawn
   double longest_present = 0.0;
   double longest_request = 0.0;
   unsigned evaluated = 0;
@@ -133,7 +136,8 @@ struct Menus {
     std::printf("  %s: %.0f ms after it was told\n", what, MsSince(started));
   }
   bool Prepare() {
-    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false);
+    return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, bridge_api::UPSCALER_DLSS, bridge_api::FG_BACKEND_DLSS, 0u, false,
+                               {.input_size = input});
   }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
   template <typename Ask>
@@ -149,7 +153,7 @@ struct Menus {
   }
   bool Evaluate(bool reconstruct) {
     return Frame([&] {
-      return bridge_api::Evaluate(game.context.Get(), width / 2, height / 2, 0.f, 0.f, evaluated++ == 0, 12, reconstruct ? &RECONSTRUCTION : nullptr);
+      return bridge_api::Evaluate(game.context.Get(), (input[0] != 0 ? input[0] : width / 2), (input[1] != 0 ? input[1] : height / 2), 0.f, 0.f, evaluated++ == 0, 12, reconstruct ? &RECONSTRUCTION : nullptr);
     });
   }
   bool EvaluateSoon(bool reconstruct, const char* what) {
@@ -162,10 +166,58 @@ struct Menus {
   // An empty scene's trace: its answer (traced or not) is what counts, the log says the rest.
   void Trace() {
     Frame([&] {
-      return bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = width / 2, .height = height / 2});
+      return bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = (input[0] != 0 ? input[0] : width / 2),
+                                                                .height = (input[1] != 0 ? input[1] : height / 2)});
     });
   }
 };
+
+// The dedicated video memory `process` holds on the test's card, in bytes (Windows' own count, by gdi32's kernel thunk: IDXGIAdapter3 answers
+// for its own process alone; nullptr: this one); 0: not known.
+uint64_t VideoMemory(ID3D11Device* device, HANDLE process) {
+  struct OpenAdapter {
+    LUID luid;
+    UINT adapter;
+  };
+  struct QueryMemory {
+    HANDLE process;
+    UINT segment_group;  // 0: the card's own
+    UINT64 budget;
+    UINT64 usage;
+    UINT64 reservation;
+    UINT64 available;
+    UINT adapter;
+    UINT physical_adapter;
+  };
+  static const HMODULE gdi = LoadLibraryW(L"gdi32.dll");
+  static const auto open = reinterpret_cast<LONG(WINAPI*)(OpenAdapter*)>(GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid"));
+  static const auto query = reinterpret_cast<LONG(WINAPI*)(QueryMemory*)>(GetProcAddress(gdi, "D3DKMTQueryVideoMemoryInfo"));
+  static const UINT adapter = [&] {
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> dxgi_adapter;
+    DXGI_ADAPTER_DESC desc = {};
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(dxgi_device.GetAddressOf()))) || FAILED(dxgi_device->GetAdapter(dxgi_adapter.GetAddressOf()))
+        || FAILED(dxgi_adapter->GetDesc(&desc))) {
+      return 0u;
+    }
+    OpenAdapter asked = {.luid = desc.AdapterLuid};
+    return (open != nullptr && open(&asked) == 0) ? asked.adapter : 0u;
+  }();
+  QueryMemory asked = {.process = process, .adapter = adapter};
+  return (adapter != 0 && query != nullptr && query(&asked) == 0) ? asked.usage : 0u;
+}
+
+// The bytes of the set's textures (dlaa_bridge.hpp SetTextures), as their formats and sizes say.
+uint64_t SetBytes() {
+  uint64_t bytes = 0;
+  for (const auto* texture : bridge_api::SetTextures()) {
+    if (!texture->texture) continue;
+    D3D11_TEXTURE2D_DESC desc = {};
+    texture->texture->GetDesc(&desc);
+    bytes += uint64_t{reshade::api::format_row_pitch(static_cast<reshade::api::format>(desc.Format), desc.Width)} * desc.Height * desc.ArraySize;
+  }
+  return bytes;
+}
 
 // The helper under a name of its own: the driver keeps a shader cache for each program's name, so it starts with none.
 void CopyHelper() {
@@ -432,6 +484,103 @@ int RunCase(std::string_view name) {
     Check(menus.PresentUntil([] { return Lines("Ray tracing opened in") == 1; }), "a trace makes it");
     std::printf("RESULT low_memory: the request that asked for the rays held %ld ms by them\n", HeldByRays());
     Check(HeldByRays() >= 0 && HeldByRays() <= 500, "no request held up by the rays it asks for");
+    return end();
+  }
+  if (name == "exchange" || name == "exchange_generation") {
+    // R-2535, 3840 x 2160: the inputs' size changes in a battle. Bars, written before its data (12-25): every frame evaluated and traced, the
+    // helper's process the same, NGX never shut down; the game's video memory moves by the textures' calculated bytes +- 16 MiB; from an
+    // exchange's first step to its first answer both programs together hold at most the larger one's steady amount + 32 MiB, with the
+    // game's card busy for some 50 ms with an old texture. With frame generation: its window's set opened once.
+    const bool generation = name == "exchange_generation";
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.rays = true;
+    menus.guides = true;
+    menus.generated = (generation ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_UNKNOWN);
+    menus.input = {3840, 2160};
+    menus.EvaluateSoon(false, "the battle's first picture");
+    const DWORD helper_id = GetProcessId(bridge.process);
+    const auto frames = [&](unsigned count) {
+      bool all = true;
+      for (unsigned frame = 0; frame < count; ++frame) {
+        all = menus.Evaluate(false) && all;
+        menus.Trace();
+      }
+      return all;
+    };
+    const auto both = [&] { return VideoMemory(menus.game.device.Get(), nullptr) + VideoMemory(menus.game.device.Get(), bridge.process); };
+    // The game's card kept busy: reads of an old input.
+    constexpr std::string_view BUSY =
+        "Texture2D<float4> t0 : register(t0); RWTexture2D<unorm float4> u0 : register(u0);"
+        "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { float4 sum = 0; [loop] for (uint i = 0; i < 256; ++i) sum += t0.Load(int3((id.xy + i * 7) & 1023, 0)); u0[id.xy] = sum / 256; }";
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3D11ComputeShader> busy;
+    ComPtr<ID3D11Texture2D> busy_target;
+    ComPtr<ID3D11UnorderedAccessView> busy_uav;
+    const D3D11_TEXTURE2D_DESC busy_desc = {.Width = 1024, .Height = 1024, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM, .SampleDesc = {.Count = 1},
+                                            .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    Check(SUCCEEDED(D3DCompile(BUSY.data(), BUSY.size(), nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0, code.GetAddressOf(), nullptr))
+              && SUCCEEDED(menus.game.device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, busy.GetAddressOf()))
+              && SUCCEEDED(menus.game.device->CreateTexture2D(&busy_desc, nullptr, busy_target.GetAddressOf()))
+              && SUCCEEDED(menus.game.device->CreateUnorderedAccessView(busy_target.Get(), nullptr, busy_uav.GetAddressOf())),
+          "the busy shader");
+    const auto load = [&](unsigned times) {
+      menus.game.context->CSSetShader(busy.Get(), nullptr, 0);
+      menus.game.context->CSSetShaderResources(0, 1, bridge.color.srv.GetAddressOf());
+      menus.game.context->CSSetUnorderedAccessViews(0, 1, busy_uav.GetAddressOf(), nullptr);
+      for (unsigned index = 0; index < times; ++index) menus.game.context->Dispatch(128, 128, 1);
+      ID3D11UnorderedAccessView* const none = nullptr;
+      menus.game.context->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
+      menus.game.context->Flush();
+    };
+    load(20);
+    menus.game.QueueTail();
+    menus.game.TailReached();
+    const auto measured = Clock::now();
+    load(200);
+    menus.game.QueueTail();
+    menus.game.TailReached();
+    const unsigned times = std::clamp(static_cast<unsigned>(200.0 * 50.0 / std::max(MsSince(measured), 0.1)), 1u, 20000u);
+    Check(frames(120), "the battle at the display's size");
+    const unsigned sets_before = bridge.sets;
+    for (const std::array<UINT, 2>& size : {std::array<UINT, 2>{1920, 1080}, std::array<UINT, 2>{3840, 2160}, std::array<UINT, 2>{2560, 1440}, std::array<UINT, 2>{2227, 1253}}) {
+      const uint64_t steady = both();
+      const uint64_t game_before = VideoMemory(menus.game.device.Get(), nullptr);
+      const uint64_t set_before = SetBytes();
+      Check(steady != 0, "both programs' video memory is known");
+      std::atomic<bool> stop = false;
+      std::atomic<uint64_t> peak = 0;
+      std::thread watcher([&] {
+        while (!stop.load()) {
+          peak = std::max(peak.load(), both());
+          Sleep(1);
+        }
+      });
+      load(times);
+      menus.input = size;
+      const auto started = Clock::now();
+      const bool ran = menus.Evaluate(false);
+      const double exchanged = MsSince(started);
+      stop = true;
+      watcher.join();
+      Check(ran && bridge.input_width == size[0] && bridge.input_height == size[1], "the first frame of the new size");
+      Check(frames(120), "the battle goes on");
+      const uint64_t after = both();
+      const double game_moved = (double(VideoMemory(menus.game.device.Get(), nullptr)) - double(game_before)) / 1048576.0;
+      const double calculated = (double(SetBytes()) - double(set_before)) / 1048576.0;
+      std::printf("  inputs %u x %u: %.1f ms to the first answer; MiB: both programs %llu before, %llu after, peak %llu; the game's moved %.1f, calculated %.1f\n", size[0], size[1],
+                  exchanged, steady >> 20, after >> 20, peak.load() >> 20, game_moved, calculated);
+      Check(std::abs(game_moved - calculated) <= 16.0, "the video memory moves by the textures alone");
+      Check(peak.load() <= std::max(steady, after) + (32ull << 20), "the old textures are gone before the new ones are made");
+    }
+    menus.input = {3840, 2160};
+    Check(menus.Evaluate(false), "a change");
+    menus.input = {1920, 1080};
+    Check(menus.Evaluate(false) && frames(60), "another one a frame later");
+    Check(bridge.sets == sets_before + 6 && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "one set a change, the same helper");
+    Check(Lines("another anti-aliasing") == 0 && Lines("another set follows") == 6, "DLSS stays over an exchange");
+    std::printf("  DLSS's feature made again %u times\n", Lines("its feature made again"));
+    Check(!generation || Lines("Frame generation (DLSS) opened in") == 1, "frame generation's own things stay");
     return end();
   }
   if (name == "generation" || name == "generation_loss") {
