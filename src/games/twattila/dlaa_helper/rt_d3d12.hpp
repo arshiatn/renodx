@@ -15964,13 +15964,15 @@ class RtScene12 {
   // The sky map's form for the paths of `list` (`asked`: rt_restir_flags' RT_RESTIR_SKY_FORM_SHIFT; 0 without the map) and, where the game's
   // colours changed, the map [NV: RTXPT EnvMapBaker.cpp:478-508: the bake before the frame's paths, only when its source changed].
   // Before the list's heaps, root signature and tables are set: it sets its own. A new form starts the light cache (SharcFill) and the
-  // reservoirs empty: what they hold was lit by the other sky.
+  // reservoirs (the reflections' too) and the own sky's history empty: what they hold was lit by the other sky.
   void BakeSky(ID3D12GraphicsCommandList* list, uint32_t asked) {
     const uint32_t form = ((asked != 0 && EnsureSkyMap()) ? asked : 0u);
     if (form != std::exchange(sky_form_, form)) {
       gi_frame_ = UINT32_MAX;
       reuse_frame_ = UINT32_MAX;
       pt_frame_ = UINT32_MAX;
+      reflect_frame_ = UINT32_MAX;
+      sky_frame_ = UINT32_MAX;
       slow_report_ += std::format("{}[TW ray tracing] The paths' sky: form {}.", slow_report_.empty() ? "" : "\n", form);
     }
     if (!env_fit_) return;
