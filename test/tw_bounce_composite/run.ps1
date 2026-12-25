@@ -75,8 +75,8 @@ $faults = @(
   @('M37', 14, 'light_bounce_trace.hlsli', 'dot(-front, source.normal) > 0.01f', 'dot(front, source.normal) > 0.01f', 'light_bounce_trace_screen_reach'),
   # NRD's finished bounce averaged over frames again; the sky in a block's light; Full without its seventh level.
   @('M40', 15, $bounce, 'if (rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {', 'if (false) {'),
-  @('M41', 16, 'light_bounce_prepare_models.ps_5_0.hlsl', '#define BOUNCE_SKY_DEPTH 1.f', '', 'light_bounce_prepare_models'),
-  @('M43', 16, 'light_bounce_prepare.hlsli', 'const bool sky = BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'const bool sky = BounceDepth(texel) != BOUNCE_SKY_DEPTH && BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'light_bounce_prepare_models'),
+  @('M41', 16, 'light_bounce_prepare_models.ps_5_0.hlsl', '#define BOUNCE_SKY_DEPTH 1.f', '', 'light_bounce_prepare_motion'),
+  @('M43', 16, 'light_bounce_prepare.hlsli', 'const bool sky = BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'const bool sky = BounceDepth(texel) != BOUNCE_SKY_DEPTH && BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'light_bounce_prepare_motion'),
   @('M42', 17, $bounce, '((PLANES_BUILT && scale == 1u) ? 1u : 0u)', '0u'),
   # NRD: the apply told of texels, not of its resolved light (the bounce gone or at the wrong pixels); its trace's targets left on the output
   # stage while it reads them; the object lost at each other sun draw; no light for Multi-Bounce after a cut.

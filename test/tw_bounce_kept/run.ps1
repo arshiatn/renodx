@@ -51,8 +51,9 @@ function Test-StaticBars([string]$Root) {
     $reset = & $count $lines '^\s*objects\.traced_rays = false;'
     $argument = & $count $lines 'objects\.traced_rays, &held\);'
     $assignment = & $count $lines '^\s*objects\.traced_rays = rays;'
-    # Attila's others: Shown()'s one-texel read of NRD's bounce, DenoiserSmooths, the held bounce's (held_rays), the block normal's.
-    $known = $(if ($file -like 'twattila*') { 8 } else { 4 })
+    # Attila's others: Shown()'s one-texel read of NRD's bounce, DenoiserSmooths, the held bounce's (held_rays), the block normal's, the
+    # leaf rule's marks and the one mask's march before the sun draw (never rays).
+    $known = $(if ($file -like 'twattila*') { 10 } else { 4 })
     if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne $known) {
       $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, $known lines)"
     }
