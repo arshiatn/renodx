@@ -266,6 +266,7 @@ enum class Fault : uint8_t {
   ALL_KEPT_FOR_BUILT,
   SOLDIERS_PAST_ROOM,  // bytes kept for the known soldiers the room of clusters leaves out
   BYTES_PAST_LIMIT,    // memory also for the clusters the card's limit leaves out
+  BYTES_PAST_REFUSAL,  // and for the plants whose room was refused
   OPENING_STEP_BY_STEP,  // ClusterBudget::all_steps never set: the opening too grows one step a request
   ROOM_FROM_WORKER,      // after the opening the room of clusters waits for the worker, whatever is left out
   BYTES_FROM_WORKER,     // the memory
@@ -619,7 +620,11 @@ class Model {
     coverage.refused_built += built_refused ? 1 : 0;
     const ClusterSum grass = let_in(true, soldiers.clusters + built_asked);
     const ClusterMemory memory = MemoryFor(count, {.clusters = soldiers.clusters + grass.clusters, .blocks = soldiers.blocks + grass.blocks}, built_asked, built_need,
-                                           (fault_ == Fault::BYTES_PAST_LIMIT) ? UINT32_MAX : limit, MOST_BLOCKS);
+                                           (fault_ == Fault::BYTES_PAST_LIMIT) ? UINT32_MAX : limit,
+                                           (fault_ == Fault::BYTES_PAST_LIMIT)     ? UINT32_MAX
+                                           : (fault_ == Fault::BYTES_PAST_REFUSAL) ? limit
+                                                                                   : std::max(rooms.room, std::min(limit, ahead_limit_)),
+                                           MOST_BLOCKS);
     const bool whole = all_steps_in_opening && fault_ != Fault::BYTES_FROM_WORKER;
     const uint64_t inside_for = ((fault_ == Fault::PLANTS_IN_FRAME) ? UINT64_MAX : memory.needed + memory.needed_waiting);
     GrowBudget(memory, whole ? memory.needed : 0, whole ? inside_for : 0, frame.opening);
@@ -992,7 +997,10 @@ class Model {
     budget.all_steps = all_steps_in_opening && opening && fault_ != Fault::OPENING_STEP_BY_STEP;
     const uint64_t target = budget.Target(memory.known, memory.waiting, needed);
     const uint64_t steps = budget.StepsTo(target);
-    if (steps == 0) return;
+    if (steps == 0) {
+      budget.refused = false;
+      return;
+    }
     const bool inside = budget.GrowsInside(opening, inside_for);
     uint64_t given = std::min(steps, free_steps_);
     if (inside) {
@@ -1197,13 +1205,35 @@ void TestNumbers() {
     RequestCount many;
     many.placed = {.clusters = 326000, .known = uint64_t{326} * 18137};
     many.swaying = {.clusters = 100000, .known = 1000000, .waiting_clusters = 50000};
-    const ClusterMemory memory = MemoryFor(many, {.clusters = 131000, .blocks = 131 * 18137}, 0, 0, 131072, MOST_BLOCKS);
+    const ClusterMemory memory = MemoryFor(many, {.clusters = 131000, .blocks = 131 * 18137}, 0, 0, 131072, 131072, MOST_BLOCKS);
     Check(memory.needed == 304121216 && memory.known == 304121216 + (72 * MOST_BYTES) && memory.needed_waiting == 0 && memory.waiting == 72 * MOST_BYTES,
           "memory: none for a soldier the limit leaves out");
     many.placed.waiting_clusters = 50;
-    const ClusterMemory waits = MemoryFor(many, {.clusters = 131000, .blocks = 131 * 18137}, 0, 5000, 131072, MOST_BLOCKS);
+    const ClusterMemory waits = MemoryFor(many, {.clusters = 131000, .blocks = 131 * 18137}, 0, 5000, 131072, 131072, MOST_BLOCKS);
     Check(waits.needed == 304126216 && waits.needed_waiting == 50 * MOST_BYTES && waits.known == waits.needed + (22 * MOST_BYTES) && waits.waiting == 72 * MOST_BYTES,
           "memory: a set without sizes before the plants");
+    // The plants' room refused past 131,060: 10 of the 72 are left for them beside the 50 without sizes; past 100,000 none.
+    const ClusterMemory refused = MemoryFor(many, {.clusters = 131000, .blocks = 131 * 18137}, 0, 5000, 131072, 131060, MOST_BLOCKS);
+    const ClusterMemory none = MemoryFor(many, {.clusters = 131000, .blocks = 131 * 18137}, 0, 5000, 131072, 100000, MOST_BLOCKS);
+    Check(refused.needed == waits.needed && refused.needed_waiting == waits.needed_waiting && refused.known == refused.needed + (10 * MOST_BYTES)
+              && none.known == none.needed && none.waiting == 50 * MOST_BYTES,
+          "memory: none for plants whose room was refused");
+  }
+  // A room of 32,768 for 100,000 wanted, no memory for more, asked by the worker until it stops. By the card's limit: once up to 12 GB, twice up
+  // to 16 GB; a limit of its own that starts above the card's asks the same question again.
+  {
+    constexpr std::array<uint32_t, 4> TIERS = {CLUSTER_LIMIT, CLUSTER_LIMIT / 4 * 3, CLUSTER_LIMIT / 4, CLUSTER_LIMIT / 8};
+    const auto questions = [&](uint32_t card, bool own_alone) {
+      uint32_t ahead = CLUSTER_LIMIT;
+      uint32_t asked = 0;
+      while (asked < 10 && GrownRoom(32768, 100000, std::min(card, ahead)) > 32768) {
+        ++asked;
+        ahead = std::max(32768u, TierBelow(TIERS, own_alone ? ahead : std::min(ahead, card)));
+      }
+      return asked;
+    };
+    Check(questions(TIERS[3], false) == 1 && questions(TIERS[2], false) == 2, "room: a refused one is not asked for again");
+    Check(questions(TIERS[3], true) == 4, "room: a limit that starts above the card's isn't seen");
   }
   {
     ClusterBudget inside = {.mapped = 512 * MB, .limit = 2048 * MB};
@@ -2025,6 +2055,24 @@ void TestFullCard() {
   const std::array<uint64_t, 4> plants_in_frame = sudden_plants(Fault::PLANTS_IN_FRAME, 100, 200);
   Check(plants_in_frame[2] == 512, "sudden plants: memory made in the request isn't seen");
   std::printf("caught memory made in the request for plants that have a still copy: %llu MB\n", plants_in_frame[2]);
+  // The same with memory for a room of 180,224 alone, so 172,032: 1,032 clusters are left for the plants, 391.2 MB with them and 519.2 with the
+  // step to spare, 640 mapped. By the card's limit all 400 count, 1,268 and 1,396 MB, for plants that never come in.
+  const auto refused_plants = [&](Fault fault) {
+    Model model(Mode::BUDGET, fault, 128 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
+    model.Send(1, 1000);
+    model.Send(2, 1000);
+    Repeat(&model, 3, {.draws = {{1, 100}, {2, 1, false, true}}, .captures = 1000, .ask_and_wait = true});
+    const Frame frame = {.draws = {{1, 170}, {2, 400, false, true}}, .captures = 1000, .opening = false, .room_held = true, .room_most = 180224};
+    Repeat(&model, 30, frame);
+    const Outcome outcome = last(&model, frame);
+    Check(outcome.placed >= 170000 && outcome.captures == 1000 && model.rooms.room == 172032, "refused plants: the soldiers are in");
+    return outcome.mapped / MB;
+  };
+  const uint64_t refused_mapped = refused_plants(Fault::NONE);
+  const uint64_t refused_uncut = refused_plants(Fault::BYTES_PAST_REFUSAL);
+  Check(refused_mapped == 640, "refused plants: no memory for what gets no room");
+  Check(refused_uncut == 1408, "refused plants: memory for what gets no room isn't seen");
+  std::printf("caught memory for plants whose room was refused: %llu MB (else %llu)\n", refused_uncut, refused_mapped);
   // sea1's 200,454 clusters, no answer in time: at most 131,048 come in, so 1,120 MB are the most they can need.
   const auto late_start = [&](Fault fault) {
     Model model(Mode::BUDGET, fault, 128 * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP});
