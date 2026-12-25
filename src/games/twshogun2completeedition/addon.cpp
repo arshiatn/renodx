@@ -876,7 +876,8 @@ void BuildRuntimeData() {
     twshogun2::ray_tracing::BindResolveAmbient(cmd_list, false);
     twshogun2::ray_tracing::KeepColor(cmd_list);
   };
-  // Ray-Traced Water Reflections (ray_tracing.hpp OnSeaDraw): the sea's plane from its draw, the game's own shader kept.
+  // Ray-Traced Water Reflections (ray_tracing.hpp OnSeaDraw): the sea's plane from its draw, the game's own shader kept
+  // (shaders/ocean00-03 stand in the tree unused, for the sea's own sun shadow).
   for (const uint32_t hash : {0x16ADFD60u, 0x6B8954A6u, 0x5487502Au, 0xE73D4A5Eu}) {
     custom_shaders[hash] = {
         .crc32 = hash,
