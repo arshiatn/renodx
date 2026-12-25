@@ -5111,8 +5111,9 @@ void ReflectPixel(uint2 id) {
   // The share open to the game's environment: where the rays were traced what they met stands in for it (the reflection pass
   // dims the rest by this too: 1) [NV: RTXPT v1.9.0 IntroSample.cpp:167-172: no occlusion beside traced reflections], without
   // Specular Occlusion 1. `bounded`: the lobe's in one frame may read above 1 (at most 1.63 a draw: GgxSampleWeight x cap_share
-  // over the table, at roughness 1 head-on) and is not clamped, or its mean would be dark [OURS: NVIDIA has no raw occlusion
-  // signal for Ray Reconstruction]; under NRD the mean normalized hit distance.
+  // over the table, at roughness 1 head-on) and is not clamped, or its
+  // mean would be dark [OURS: NVIDIA has no raw occlusion signal for Ray Reconstruction]; under NRD the mean normalized hit
+  // distance.
   float current_open = occlusion ? ((lobe > 0.f) ? open / lobe : 0.f) : 1.f;
   // NRD's hit distance: the nearest of the pixel's own rays (its SpecHitDistAveraging; the mean is farther, and REBLUR
   // blurred more near contact). Not the reservoir's: a resampled sample's distance is filtered by the lobe or, rejected, "in-lobe

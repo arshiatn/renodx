@@ -14008,7 +14008,7 @@ class RtScene12 {
     bool blas = false;           // blas:<n>: the cluster BLASes' builds alone, from request n (ClustersOff)
   };
   // RENODX_TW_TEST_TEMPLATES_REFUSED=<n> | once:<n> | sizes:<n> | blas:<n> (GPU harness, R-058): NvAPI's template build and instantiate
-  // treated as refused, NvAPI not called. [OURS: no driver refuses on demand; as RENODX_TW_TEST_NRD_REFUSED]
+  // treated as refused, NvAPI not called: no driver refuses on demand (as RENODX_TW_TEST_NRD_REFUSED).
   static const TemplatesRefusedTest& TestTemplatesRefused() {
     static const TemplatesRefusedTest test = [] {
       std::array<wchar_t, 16> value = {};
@@ -14042,8 +14042,8 @@ class RtScene12 {
     return off;
   }
   // The same for Mega Geometry itself: NvAPI refused the CLAS build from triangles or a cluster BLAS built alone, so no scene of this
-  // process takes compact draws again (CompactState 0: the addon sends units and grass as triangles) [OURS OP-268: its reason holds
-  // for these calls too].
+  // process takes compact draws again (CompactState 0: the addon sends units and grass as triangles) [NV: RTX Remix rtx_dlfg.cpp:67-73,
+  // :1436-1449, as TemplatesOff].
   static std::atomic<bool>& ClustersOff() {
     static std::atomic<bool> off = false;
     return off;
