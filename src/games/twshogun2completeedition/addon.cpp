@@ -404,6 +404,10 @@ twattila::rt_scene::Settings RaySettings() {
   rays.ambient_quarter = on(rows.ambient_quarter);
   rays.faster_ao = on(rows.faster_ao);
   rays.reflections = on(rows.reflections);
+  // The guides hold the game's linear roughness (rt_guides.cs_5_0.hlsl): alpha its square, as the game's torches (0x5CBF4FB6) and the
+  // filter of its environment (0x0FA2C317), and NVIDIA's [NV: DLSS-RR Integration Guide 310.9.16 3.4.4 and its appendix,
+  // EnvBRDFApprox2: alpha = roughness x roughness].
+  rays.reflection_squared_lobe = true;
   rays.specular_occlusion = on(rows.specular_occlusion);
   rays.water_reflections = on(rows.water_reflections);
   rays.reflection_samples = count(rows.reflection_samples, 1, 8);

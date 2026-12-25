@@ -37,7 +37,9 @@
 // 23. rt_guides (TestGuides), its roughness against the game's 0xF87ECE85 (TestRoughnessGuide; the csos' folder third).
 // 24. The glow's passes (glowbright00, glowblur00 / 01, hdrflare00) and waterrefraction00 against the game's (TestGlow; the csos' folder
 //     third).
-// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 7, 13, 17, 19, 21, 22, 23 or 24: that part
+// 25. The reflections' lobe (ReflectAlphaOf as the add-on asks for it) against the game's torch light 0x5CBF4FB6 and the filter of its
+//     environment 0x0FA2C317 (TestReflectionLobe; the csos' folder third).
+// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 7, 13, 17, 19, 21 to 25: that part
 // alone, each within 8 GB]
 #include <windows.h>
 #include <d3d11.h>
@@ -1034,7 +1036,7 @@ static void TestWaterPlane(const std::string& games) {
       bound[index] = views[index].Get();
     }
     const std::array<uint32_t, 12> plane = {0u, Bits(1.f), 0u, Bits(-variant.plane_height), WIDTH, HEIGHT, variant.sea ? 1u : 0u, variant.meshes ? 1u : 0u,
-                                            Bits(variant.soft ? 0.06f : 0.f)};
+                                            Bits(variant.soft ? 22.f / 255.f : 0.f)};
     const auto plane_buffer = Constants(plane.data(), sizeof(plane));
     const std::array<ID3D11Buffer*, 2> buffers = {camera_buffer.Get(), plane_buffer.Get()};
     context->CSSetShader(shader.Get(), nullptr, 0);
@@ -1072,7 +1074,7 @@ static void TestWaterPlane(const std::string& games) {
         n_dot_v += water_normal[axis] * to_camera[axis];
         good = good && std::fabs(normal[axis] - water_normal[axis]) < 1e-3;
       }
-      const double rough = std::max(static_cast<double>(constants[(pixel * 4) + 1]), variant.soft ? 0.06 : 0.0);
+      const double rough = std::max(static_cast<double>(constants[(pixel * 4) + 1]), variant.soft ? 22.0 / 255.0 : 0.0);
       good = good && std::fabs(roughness[pixel] - (rough * 255.0)) <= 1.0
              && std::fabs(specular[pixel * 4] - SpecularGuide(0.02, 0.02, rough, n_dot_v)) <= 1.0;
       guides_bad += good ? 0 : 1;
@@ -4380,6 +4382,190 @@ static void TestGlow(const std::string& games, const std::string& folder) {
   CHECK(not_finite == 0 && kept == 65504.f, "water's copy, HDR: an infinite texel comes out as %.0f, %zu texels not finite", kept, not_finite);
 }
 
+// 25. The reflections' lobe against what the game draws of the G-buffer's roughness: how ReflectAlphaOf (twattila/rr_specular.hlsli) widens
+//     it with the lobe that the add-on's RaySettings asks for (addon.cpp's text). The game's torch light 0x5CBF4FB6: light and eye straight
+//     above a black pixel, its normal tilted by the column, so its output is the highlight alone: the listing's own terms with GGX at our
+//     alpha. The filter of its environment 0x0FA2C317, on a cube that is 1 within 20 degrees of +X and 0 elsewhere: the share it takes in at
+//     the face's centre is that of GGX at our alpha (its 128 fixed samples are 1 / 128 apart).
+static void TestReflectionLobe(const std::string& games, const std::string& folder) {
+  constexpr double PI = 3.14159265358979;
+  constexpr std::array<float, 4> ROUGHNESSES = {0.2f, 0.3f, 0.5f, 0.7f};
+  constexpr UINT TILTS = 64;
+  constexpr UINT ROWS = 4;
+  const auto text = [](const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  };
+  // What the add-on asks for.
+  const std::string addon = text(games + "/twshogun2completeedition/addon.cpp");
+  const size_t begin = addon.find("twattila::rt_scene::Settings RaySettings() {");
+  const size_t set = addon.find("  rays.reflection_squared_lobe = true;", begin);
+  const bool squared = begin != std::string::npos && set < addon.find("  return rays;", begin);
+  // Our alphas.
+  const std::string source = text(games + "/twattila/rr_specular.hlsli")
+                             + "\ncbuffer c : register(b0) { float4 roughnesses; }\nRWTexture2D<float> alphas : register(u0);\n"
+                               "[numthreads(4, 1, 1)]\nvoid main(uint3 id : SV_DispatchThreadID) { alphas[id.xy] = ReflectAlphaOf(roughnesses[id.x], SQUARED != 0); }\n";
+  const std::array<D3D_SHADER_MACRO, 2> macros = {{{"SQUARED", squared ? "1" : "0"}, {nullptr, nullptr}}};
+  const auto compile = [](const std::string& code, const D3D_SHADER_MACRO* defines, const char* model) {
+    ComPtr<ID3DBlob> compiled;
+    ComPtr<ID3DBlob> errors;
+    if (FAILED(D3DCompile(code.data(), code.size(), nullptr, defines, nullptr, "main", model, 0, 0, compiled.GetAddressOf(), errors.GetAddressOf()))) {
+      std::printf("compile failed (part 25): %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+      std::exit(2);
+    }
+    return compiled;
+  };
+  const auto alpha_code = compile(source, macros.data(), "cs_5_0");
+  const auto vertex_code = compile("struct O { float4 place : SV_Position; float4 other : TEXCOORD0; };\n"
+                                   "O main(uint id : SV_VertexID) { const float2 uv = float2((id << 1) & 2, id & 2);\n"
+                                   "  O o; o.place = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); o.other = float4(0, 0, 0, 1); return o; }\n",
+                                   nullptr, "vs_5_0");
+  const std::string torch_code = text(folder + "/0x5CBF4FB6.ps_5_0.cso");
+  const std::string filter_code = text(folder + "/0x0FA2C317.cs_5_0.cso");
+  ComPtr<ID3D11ComputeShader> alpha_shader;
+  ComPtr<ID3D11ComputeShader> filter;
+  ComPtr<ID3D11VertexShader> vertex;
+  ComPtr<ID3D11PixelShader> torch;
+  if (FAILED(device->CreateComputeShader(alpha_code->GetBufferPointer(), alpha_code->GetBufferSize(), nullptr, alpha_shader.GetAddressOf()))
+      || FAILED(device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex.GetAddressOf()))
+      || FAILED(device->CreateComputeShader(filter_code.data(), filter_code.size(), nullptr, filter.GetAddressOf()))
+      || FAILED(device->CreatePixelShader(torch_code.data(), torch_code.size(), nullptr, torch.GetAddressOf()))) {
+    std::printf("missing 0x5CBF4FB6 or 0x0FA2C317\n");
+    std::exit(2);
+  }
+  const auto alpha_texture = Texture(4, 1, DXGI_FORMAT_R32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
+  const auto alpha_view = Uav(alpha_texture.Get());
+  const auto roughness_buffer = Constants(ROUGHNESSES.data(), sizeof(ROUGHNESSES));
+  context->CSSetShader(alpha_shader.Get(), nullptr, 0);
+  context->CSSetConstantBuffers(0, 1, roughness_buffer.GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, 1, alpha_view.GetAddressOf(), nullptr);
+  context->Dispatch(1, 1, 1);
+  context->ClearState();
+  std::array<float, 4> alphas = {};
+  std::memcpy(alphas.data(), Read(alpha_texture.Get(), 4).data(), sizeof(alphas));
+
+  // The torch light: the pixel at 0, the eye 10 and the light 5 along +x, the normal tilted from it by up to 4 times the roughness's square.
+  const auto tilt_at = [&](UINT x, UINT y) { return std::min(4.0 * ROUGHNESSES[y] * ROUGHNESSES[y], 1.2) * x / (TILTS - 1); };
+  std::vector<float> normals(size_t{TILTS} * ROWS * 4);
+  std::vector<float> constants(normals.size());
+  const std::vector<float> black(normals.size());
+  for (UINT y = 0; y < ROWS; ++y) {
+    for (UINT x = 0; x < TILTS; ++x) {
+      const size_t at = ((size_t{y} * TILTS) + x) * 4;
+      normals[at] = static_cast<float>((tilt_at(x, y) / PI) + 0.5);
+      normals[at + 1] = 0.5f;
+      constants[at + 1] = ROUGHNESSES[y];
+    }
+  }
+  const auto wide = [&](const std::vector<float>& data) {
+    return Srv(Texture(TILTS, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT, data.data(), TILTS * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+  };
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 4> views = {wide(normals), wide(black), wide(constants), wide(black)};
+  std::array<float, 42 * 4> camera = {10.f};
+  camera[(33 * 4) + 3] = 1.f;  // every pixel at 0
+  camera[(37 * 4) + 2] = 1.f / TILTS;
+  camera[(37 * 4) + 3] = 1.f / ROWS;
+  std::array<float, 18 * 4> lighting = {};
+  lighting[7] = 1.f;  // sun_specular
+  const std::array<float, 16> light = {5.f, 0.f, 0.f, 0.f, 1000.f, 1000.f, 1000.f, 10.f, 0.f, 0.f, 1.f, 1.f};  // half its reach away
+  const std::array<ComPtr<ID3D11Buffer>, 3> buffers = {Constants(camera.data(), sizeof(camera)), Constants(lighting.data(), sizeof(lighting)),
+                                                       Constants(light.data(), sizeof(light))};
+  const std::array<ID3D11ShaderResourceView*, 4> bound_views = {views[0].Get(), views[1].Get(), views[2].Get(), views[3].Get()};
+  const std::array<ID3D11Buffer*, 3> bound_buffers = {buffers[0].Get(), buffers[1].Get(), buffers[2].Get()};
+  const auto lit = Texture(TILTS, ROWS, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_RENDER_TARGET);
+  ComPtr<ID3D11RenderTargetView> lit_view;
+  device->CreateRenderTargetView(lit.Get(), nullptr, lit_view.GetAddressOf());
+  const D3D11_VIEWPORT viewport = {.Width = TILTS, .Height = ROWS, .MaxDepth = 1.f};
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(vertex.Get(), nullptr, 0);
+  context->PSSetShader(torch.Get(), nullptr, 0);
+  context->PSSetShaderResources(0, static_cast<UINT>(bound_views.size()), bound_views.data());
+  context->PSSetConstantBuffers(0, static_cast<UINT>(bound_buffers.size()), bound_buffers.data());
+  context->RSSetViewports(1, &viewport);
+  context->OMSetRenderTargets(1, lit_view.GetAddressOf(), nullptr);
+  context->Draw(3, 0);
+  context->ClearState();
+  const auto shown = Read(lit.Get(), 16);
+  const auto ggx = [](double alpha, double cosine) {
+    const double base = 1.0 + (((alpha * alpha) - 1.0) * cosine * cosine);
+    return alpha * alpha / (PI * base * base);
+  };
+  for (UINT y = 0; y < ROWS; ++y) {
+    const double roughness = ROUGHNESSES[y];
+    double largest = 0.0;
+    for (UINT x = 0; x < TILTS; ++x) {
+      float value = 0.f;
+      std::memcpy(&value, shown.data() + (((size_t{y} * TILTS) + x) * 16), 4);
+      const double cosine = std::cos(tilt_at(x, y));  // the normal's with the light, the eye and the half vector
+      const double k = roughness * roughness / 2.0;
+      const double masking = (cosine * (1.0 - k)) + k;
+      const double fresnel = 0.04 + (0.96 * std::exp2(-5.55473 - 6.98316));
+      const double expected = 500.0 * fresnel * ggx(alphas[y], cosine) * std::min(0.25 / (masking * masking), 1.0)
+                              * (1.0 + (std::sin(roughness * PI / 2.0) * (cosine - 1.0)));
+      largest = std::max(largest, std::fabs((value / expected) - 1.0));
+    }
+    CHECK(largest < 0.01, "the torch light's highlight at roughness %.1f: %.1f %% off GGX at our alpha %.4f", roughness, largest * 100.0, alphas[y]);
+    std::printf("reflections' lobe, roughness %.1f: alpha %.4f; the game's torch light within %.3f %% of it\n", roughness, alphas[y], largest * 100.0);
+  }
+
+  // The environment's filter: one texel, the face's centre.
+  constexpr UINT FACE = 512;
+  const double edge = std::cos(20.0 * PI / 180.0);
+  std::vector<float> spot(size_t{FACE} * FACE * 4);
+  const std::vector<float> dark(spot.size());
+  for (UINT v = 0; v < FACE; ++v) {
+    for (UINT u = 0; u < FACE; ++u) {
+      const double across = ((2.0 * u) + 1.0) / FACE - 1.0;
+      const double down = ((2.0 * v) + 1.0) / FACE - 1.0;
+      std::fill_n(spot.begin() + static_cast<std::ptrdiff_t>(((size_t{v} * FACE) + u) * 4), 4, (1.0 / std::sqrt(1.0 + (across * across) + (down * down)) >= edge) ? 1.f : 0.f);
+    }
+  }
+  std::array<D3D11_SUBRESOURCE_DATA, 6> faces = {};
+  for (size_t face = 0; face < faces.size(); ++face) faces[face] = {.pSysMem = ((face == 0) ? spot : dark).data(), .SysMemPitch = FACE * 16};
+  const D3D11_TEXTURE2D_DESC cube_desc = {.Width = FACE, .Height = FACE, .MipLevels = 1, .ArraySize = 6, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                          .MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE};
+  ComPtr<ID3D11Texture2D> cube;
+  device->CreateTexture2D(&cube_desc, faces.data(), cube.GetAddressOf());
+  const auto cube_view = Srv(cube.Get());
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                           .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf());
+  const auto filtered = Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
+  const D3D11_UNORDERED_ACCESS_VIEW_DESC filtered_desc = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
+                                                          .Texture2DArray = {.ArraySize = 1}};
+  ComPtr<ID3D11UnorderedAccessView> filtered_view;
+  device->CreateUnorderedAccessView(filtered.Get(), &filtered_desc, filtered_view.GetAddressOf());
+  for (UINT y = 0; y < ROWS; ++y) {
+    const std::array<float, 4> settings = {1.f, ROUGHNESSES[y]};  // the face's size, the roughness
+    const auto settings_buffer = Constants(settings.data(), sizeof(settings));
+    context->CSSetShader(filter.Get(), nullptr, 0);
+    context->CSSetConstantBuffers(0, 1, settings_buffer.GetAddressOf());
+    context->CSSetSamplers(0, 1, sampler.GetAddressOf());
+    context->CSSetShaderResources(0, 1, cube_view.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, filtered_view.GetAddressOf(), nullptr);
+    context->Dispatch(1, 1, 1);
+    context->ClearState();
+    float share = 0.f;
+    std::memcpy(&share, Read(filtered.Get(), 16).data(), 4);
+    // The light by its angle from the mirror's direction, eye and normal there too: GGX at half the angle, weighed by its cosine as the filter does.
+    double inside = 0.0;
+    double whole = 0.0;
+    constexpr int STEPS = 20000;
+    for (int step = 0; step < STEPS; ++step) {
+      const double angle = (step + 0.5) * PI / 2.0 / STEPS;
+      const double weight = ggx(alphas[y], std::cos(angle / 2.0)) * std::cos(angle) * std::sin(angle);
+      whole += weight;
+      if (std::cos(angle) >= edge) inside += weight;
+    }
+    CHECK(std::fabs(share - (inside / whole)) < 0.02, "the environment's filter at roughness %.1f takes %.3f within 20 degrees, GGX at our alpha %.4f %.3f", ROUGHNESSES[y],
+          share, alphas[y], inside / whole);
+    std::printf("reflections' lobe, roughness %.1f: the environment's filter takes %.3f within 20 degrees, ours %.3f\n", ROUGHNESSES[y], share, inside / whole);
+  }
+  CHECK(squared, "addon.cpp's RaySettings does not ask for alpha = roughness squared");
+}
+
 int main(int argc, char** argv) {
   if (argc < 3) {
     std::printf("tests <repo root> <capture folder or none>\n");
@@ -4411,8 +4597,10 @@ int main(int argc, char** argv) {
       TestRoughnessGuide(games, argv[3]);
     } else if (part == "24") {
       TestGlow(games, argv[3]);
+    } else if (part == "25") {
+      TestReflectionLobe(games, argv[3]);
     } else {
-      std::printf("no part %s by itself (7, 11, 13, 17, 19, 21, 22, 23, 24)\n", part.c_str());
+      std::printf("no part %s by itself (7, 11, 13, 17, 19, 21 to 25)\n", part.c_str());
       return 2;
     }
     std::printf(failures == 0 ? "PART %s PASS\n" : "PART %s FAILED: %d\n", part.c_str(), failures);
@@ -4459,6 +4647,7 @@ int main(int argc, char** argv) {
     TestBannerReplay(games, argv[3]);
     TestResolve(games, argv[3]);
     TestGlow(games, argv[3]);
+    TestReflectionLobe(games, argv[3]);
   }
   TestSunTint(games);
   TestParticleQuads(games);

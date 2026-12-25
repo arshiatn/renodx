@@ -236,10 +236,10 @@ constexpr UINT TINT_SLOT = 50;
 // +x, -x, +y, -y, +z, -z, index 0 where the normal's axis is 0 or more; with the harmonics the paths' sky) and the sun
 // colour (c1; the paths' sun light with Path-Traced AO). Its third: 0 (Shogun 2's rt_sun makes the same sky either way).
 constexpr std::array<uint32_t, 8> SUN_OFFSETS = {0, 12, 0, 0, 4, 0, 0, 0};
-// Softer Water Reflections' least roughness on the water's guide (rt_water_plane): Attila's WATER_SOFT_ROUGHNESS
-// (twattila/rt_scene.hpp, which this host can't include), past the helper's mirrors (under 0.05: one ray, no history), so
-// Samples, the history and its filter take the water.
-constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
+// Softer Water Reflections' least roughness on the water's guide (rt_water_plane): as wide with alpha = roughness squared as Attila's
+// 0.06 is with its own lobe (alpha 0.0072), past the helper's mirrors (under 0.05: one ray, no history), so Samples, the history and
+// its filter take the water (0.06 squared is under the narrowest lobe, 0.0064, and has no filter).
+constexpr float WATER_SOFT_ROUGHNESS = 22.f / 255.f;
 
 // Ray-Traced Water Reflections' objects (WaterSurface): rt_water_plane, its constants, the water's depth (R32) and mask
 // (R8) at the depth's size, the water meshes' depth where the game's has it not (D32) and its states.
