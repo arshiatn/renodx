@@ -30,11 +30,12 @@
 //    the shine (PtSkies, OpenUSD's light multipliers per lobe);
 //  - [OURS OP-003] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), until R-2386;
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
-//  - [OURS OP-024] 41 a torch of the Game's Look gives its centre's light while its shadow ray goes to a point of its sphere, as at the
-//    first surfaces; Real torches are the way out. NEE's weight is 1: no ray meets a light;
-//  - 22b the torch tries come from RTXDI's ReGIR cells, FullSample's own default at such surfaces (LightingPasses.cpp:56-60), not from its
-//    presets' power tiles; how many is its presets' (rt_pt_host.hpp SetPtQuality). They are taken at every surface wherever the trace has
-//    the torches' list, whatever Torch Light in Path-Traced GI says;
+//  - [OURS OP-024] 41 a torch of the Game's Look gives its centre's light while its shadow ray goes to a point of its sphere: with every
+//    denoiser, as FullSample's; at the first surfaces under Ray Reconstruction alone (rt_rtxdi_bridge.hlsli). Real torches are the way
+//    out. NEE's weight is 1: no ray meets a light;
+//  - 22b the torch tries come from RTXDI's ReGIR cells, as FullSample's BRDF path pass takes them (LightingPasses.cpp:56-60), not even or
+//    from power tiles as its ReSTIR PT presets do; how many is its presets' (rt_pt_host.hpp SetPtQuality). They are taken at every surface
+//    wherever the trace has the torches' list, whatever Torch Light in Path-Traced GI says;
 //  - [OURS OP-256] the primary has the face rule only where it shines, by the plane through its neighbours' positions where they lie
 //    on one (PlaneTrusted), until R-2381's own normal from the G-buffer pass;
 //  - [OURS] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration), until R-2383's
@@ -813,7 +814,7 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
   if (!any(light > 0.f) || !RAB_GetConservativeVisibility(surface, light_sample)) return;
   const float3 direction = normalize(light_sample.position - surface.position);
   const float scatter = RAB_SurfaceEvaluateBrdfPdf(surface, direction);
-  light *= RAB_GetMISWeightForNEE(index, light_sample, direction, 1.f / factor, scatter);
+  light *= RAB_GetMISWeightForNEE(index, light_sample, direction, RAB_LightSampleSolidAnglePdf(light_sample), scatter);
 #if defined(MUTANT_RECORD_POINT_LOST)
   light_data.uvData = 0u;  // tests only: the path forgets the point it was lit from
 #endif
@@ -899,7 +900,11 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
       if (kept) draw = number;
 #endif
     }
+#if defined(MUTANT_TRIES_DIVISOR)
+    RTXDI_FinalizeResampling(torches, 1.f, 1.f);  // tests only: the tries' sum in place of their mean
+#else
     RTXDI_FinalizeResampling(torches, 1.f, (float)tries);  // a try without light counts
+#endif
     torches.M = 1.f;
   }
   RTXDI_DIReservoir sun_pick = RTXDI_EmptyDIReservoir();
@@ -921,6 +926,17 @@ void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface s
   pt_point_draw = PT_SUN_DRAW;
 #endif
   PtSampleLight(ctx, surface, sun_pick, rng);
+#elif defined(CONTROL_EVERY_LIGHT)
+  // Tests only: no pick: every torch of the list and the sun, each whole and with a ray of its own.
+  PtSampleLight(ctx, surface, sun_pick, rng);
+  [loop]
+  for (uint each = 0u; each < listed_lights; ++each) {
+    const float2 uv = RTXDI_RandomlySelectLocalLightUV(rng);
+    RTXDI_DIReservoir one = RTXDI_EmptyDIReservoir();
+    RTXDI_StreamSample(one, each, uv, RTXDI_GetNextRandom(rng), 1.f, 1.f);
+    RTXDI_FinalizeResampling(one, 1.f, 1.f);
+    PtSampleLight(ctx, surface, one, rng);
+  }
 #else
   RTXDI_DIReservoir joined = RTXDI_EmptyDIReservoir();
   RTXDI_CombineDIReservoirs(joined, torches, 0.5f, torches.targetPdf);

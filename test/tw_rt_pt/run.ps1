@@ -6,11 +6,11 @@
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Agility: the folder of the Agility SDK's D3D12Core.dll,
 # which the _omm form of the leaves with holes needs (without it Windows' own D3D12, and that form is not run). -Out: the
 # programs' folder. -Hard: the most seconds the card may take for a part. -Parts: some of the card's parts (a,b; default $every). -BuildOnly: the programs only (in a build slot); -NoBuild: the tests with the programs as they are (so no build
-# slot waits for the card).
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6)
+# slot waits for the card). -Other: another tree whose initial pass gives the same light (part level).
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @(), [switch]$BuildOnly, [switch]$NoBuild, [int]$AtOnce = 6, [string]$Other = '')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
-$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'lights', 'odd'
+$every = 'module', 'temporal', 'spatial', 'light', 'uncovered', 'still', 'holes', 'nearing', 'sky', 'nrd', 'shine', 'lights', 'level', 'odd'
 $Parts = if ($Parts) { Get-PartNames $Parts $every } else { $every }
 $Parts = @($Parts | ForEach-Object { $_; if ($_ -eq 'shine') { 'shine_large' } })
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -43,7 +43,7 @@ foreach ($program in 'rt_pt', 'rt_pt_control') {
 }
 '=== rt_pt on the graphics card'
 . (Join-Path $PSScriptRoot '..\tw_side_by_side.ps1')
-$runs = @($Parts | ForEach-Object { @{ Exe = Join-Path $Out $(switch ($_) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { 'rt_pt.exe' } }); Arguments = $repairRoot, $Bin, "$Rtxdi\Include", $_; Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
+$runs = @($Parts | ForEach-Object { $part = $_; @{ Exe = Join-Path $Out $(switch ($_) { 'odd' { 'rt_pt_odd.exe' } 'shine_large' { 'rt_pt_large.exe' } default { 'rt_pt.exe' } }); Arguments = @($repairRoot, $Bin, "$Rtxdi\Include", $_) + @($Other | Where-Object { $_ -and $part -eq 'level' }); Note = "tw_rt_pt $_ (GPU), limit $Hard s" } })
 $index = 0
 Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 2 -RamGb 2 -Minutes ($Hard / 60) -Script $PSCommandPath | ForEach-Object {
   $part = $Parts[$index++]

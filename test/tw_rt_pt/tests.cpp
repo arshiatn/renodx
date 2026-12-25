@@ -1003,7 +1003,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | lights | odd | shine_large [set of seeds: 0, 1, ...]]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | sky | nrd | shine | lights | level [another tree] | odd | shine_large [set of seeds: 0, 1, ...]]\n");
     return 2;
   }
 #if defined(CONTROL_PT_PARAMS_NONRR)
@@ -1013,7 +1013,7 @@ int main(int argc, char** argv) {
 #elif defined(PICTURE_LARGE)
   const std::vector<std::string> known = {"settings", "shine_large"};
 #else
-  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "lights"};
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing", "sky", "nrd", "shine", "lights", "level"};
 #endif
   const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
   const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
@@ -1047,6 +1047,7 @@ int main(int argc, char** argv) {
       if (wanted("nrd")) CheckNrdDistance(&gpu, argv[1], argv[3]);
       if (wanted("shine")) ShineTest(&gpu, argv[1], argv[3], 0).Run();
       if (wanted("lights")) LightsTest(&gpu, argv[1], argv[3]).Run();
+      if (wanted("level")) LightsTest(&gpu, argv[1], argv[3]).RunLevel((argc > 5) ? argv[5] : "");
       for (const std::string scene : {"holes", "nearing"}) {
         if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);

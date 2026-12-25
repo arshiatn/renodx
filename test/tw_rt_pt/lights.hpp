@@ -7,6 +7,9 @@
 // kept, one shadow ray. On small pictures without a sky, so that all light is a picked one's.
 // P1a, the mean: the initial pass's light against the same tries with a ray for the sun and one for a torch (CONTROL_TWO_RAYS).
 //      Planted fault: the kept light weighed as if the other kind had not been asked.
+// P1c, the level: P1a's two builds share the tries, what they are divided by and the lights themselves. The pass by 2, 4 and 6 tries, all sizes
+//      0, against the same paths lit by every light of the list whole (CONTROL_EVERY_LIGHT: no pick), and against the initial pass of
+//      another tree where one is told. The sun and the lamps apart. Planted fault: the tries' sum in place of their mean.
 // P2, a light's size: a wall in the shade sees a plate of 0.1 m whose middle lies in the hard shadow of a straight edge 5 m on, and
 //     nothing else that is lit. The sun of 5 degrees: its disk's radius at the edge is 0.4374 m, the edge stands 0.22 m past the plate's
 //     middle, so the plate sees (acos(d) - d sqrt(1 - d^2)) / pi = 0.194 of it, d = 0.22 / 0.4374. A torch of 1.5 m 10 m on: 0.7586 m at
@@ -23,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <format>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <utility>
@@ -50,20 +54,26 @@ class LightsTest {
     HalfShadow("a torch, Real", {.real = true, .edge = 0.3793f});
     for (const bool lost : {false, true}) OntoItself(lost);
   }
+  // `other_tree`: a repository whose initial pass gives the same light, or empty.
+  void RunLevel(const std::string& other_tree) const {
+    for (const uint32_t tries : {2u, 4u, 6u}) Level({.tries = tries}, other_tree);
+    Level({.tries = 4, .real = true}, other_tree);
+    Level({.tries = 4, .sun = true}, other_tree);
+  }
 
  private:
   static constexpr float SUN_DEGREES = 5.f;
   static constexpr std::array<float, 6> NO_SKY = {};
 
   // A picture without a sky.
-  Picture Dark() const {
-    Picture picture(gpu_, repository_, include_);
+  Picture Dark(const std::string& repository) const {
+    Picture picture(gpu_, repository, include_);
     picture.sky_cube = NO_SKY;
     return picture;
   }
   // What the initial pass of frame `index` stores, a pixel's three channels summed; nothing if a pass fails. The G-buffer is there.
-  static std::vector<double> Stored(Picture* picture, const PictureCamera& camera, uint32_t index, uint32_t bounces, const std::vector<std::string>& defines) {
-    const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = index, .bounces = bounces, .reconstructed = true, .eye = camera.eye, .previous_eye = camera.eye, .second_previous_eye = camera.eye, .arm = PtArm::INITIAL_ONLY});
+  static std::vector<double> Stored(Picture* picture, const PictureCamera& camera, uint32_t index, uint32_t bounces, const std::vector<std::string>& defines, uint32_t tries = 4) {
+    const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = index, .bounces = bounces, .reconstructed = true, .eye = camera.eye, .previous_eye = camera.eye, .second_previous_eye = camera.eye, .arm = PtArm::INITIAL_ONLY, .torch_tries = tries});
     if (!picture->Run("rt_pt_initial.hlsl", defines, constants, camera, camera) || !picture->Run("", {"PICTURE_STORED"}, constants, camera, camera)) return {};
     std::vector<double> light;
     light.reserve(PICTURE_PIXELS);
@@ -83,7 +93,7 @@ class LightsTest {
     constexpr std::array<const char*, 3> GROUPS = {"the picture", "pixels whose next surfaces the sun reaches", "pixels whose next surfaces only lamps reach"};
     const std::string test = std::format("P1a, {}", real ? "Real torches" : "Game's Look");
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
-    Picture picture = Dark();
+    Picture picture = Dark(repository_);
     if (!picture.Create() || !Look(&picture, camera)) return Check(false, test + ": the scene");
     picture.LightWithSoftSun(SUN_DEGREES);
     picture.LightWithRealTorches(real);
@@ -158,6 +168,70 @@ class LightsTest {
     }
   }
 
+  struct Case {
+    uint32_t tries = 0;
+    bool real = false;
+    bool sun = false;  // else the lamps
+  };
+  // More frames until three standard errors are under the bar, as P1a.
+  void Level(const Case& lit, const std::string& other_tree) const {
+    constexpr double BAR = 0.005;
+    constexpr uint32_t LEAST = 256;
+    constexpr uint32_t MOST = 8192;
+    const std::string test = std::format("P1c, {} tries, {}", lit.tries, lit.sun ? "the sun" : lit.real ? "Real torches" : "Game's Look");
+    const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
+    Picture picture = Dark(repository_);
+    Picture other = Dark(other_tree);
+    for (Picture* one : {&picture, &other}) {
+      if (one == &other && other_tree.empty()) continue;
+      if (!one->Create() || !Look(one, camera)) return Check(false, test + ": the scene");
+      one->LightWithRealTorches(lit.real);
+      one->SizeLamps(0.f);
+      one->lamps_lit = !lit.sun;
+      one->sun_up = lit.sun;
+    }
+    struct Row {
+      std::string name;
+      std::string fault;
+      Picture* against;
+      std::vector<std::string> known;
+    };
+    std::vector<Row> rows = {{.name = "every light whole", .against = &picture, .known = {"CONTROL_EVERY_LIGHT"}}};
+    if (!lit.sun) {
+      rows.push_back({.name = "every light whole", .fault = "MUTANT_TRIES_DIVISOR", .against = &picture, .known = {"CONTROL_EVERY_LIGHT"}});
+    }
+    if (!other_tree.empty()) {
+      rows.push_back({.name = "the other tree's pass", .against = &other});
+    }
+    for (const auto& [name, fault, against, known_build] : rows) {
+      const std::vector<std::string> build = fault.empty() ? std::vector<std::string>{} : std::vector{fault};
+      std::vector<double> apart;
+      double known = 0.;
+      Mean off;
+      while (apart.size() < (fault.empty() ? MOST : LEAST)) {
+        const auto index = static_cast<uint32_t>(apart.size()) + 1;
+        const std::vector<double> picked = Stored(&picture, camera, index, 1, build, lit.tries);
+        const std::vector<double> whole = Stored(against, camera, index, 1, known_build, lit.tries);
+        if (picked.empty() || whole.empty()) return Check(false, test + ": the pass");
+        const double light = std::accumulate(whole.begin(), whole.end(), 0.);
+        apart.push_back(std::accumulate(picked.begin(), picked.end(), 0.) - light);
+        known += light;
+        if (apart.size() % LEAST != 0) continue;
+        off = MeanOf(apart);
+        const double mean = std::max(known / static_cast<double>(apart.size()), 1e-9);
+        off.value /= mean;
+        off.error /= mean;
+        if (3. * off.error <= BAR) break;
+      }
+      const std::string text = std::format("{}{}: against {} {:+.3f} % +- {:.3f} ({} frames)", fault.empty() ? "" : fault + " is seen: ", test, name, 100. * off.value, 100. * off.error, apart.size());
+      if (fault.empty()) {
+        Check(known > 0. && std::abs(off.value) <= BAR && 3. * off.error <= BAR, text);
+      } else {
+        Check(std::abs(off.value) - (3. * off.error) > 3. * BAR, text);
+      }
+    }
+  }
+
   struct Source {
     bool sun = false;  // else a torch
     bool real = false;
@@ -167,7 +241,7 @@ class LightsTest {
   double WallLight(const Source& source, bool edged, bool sized) const {
     constexpr uint32_t FRAMES = 256;
     const PictureCamera camera = PictureCameraAt({0., 0.15, -0.2}, 0., 0.);
-    Picture picture = Dark();
+    Picture picture = Dark(repository_);
     picture.sun_direction = {0.f, 1.f, 0.f};
     picture.sun_up = source.sun;
     picture.lamps_lit = !source.sun;

@@ -129,6 +129,11 @@ struct PtFrame {
 // MakePtConstants' maxRcVertexLength, and a mirror's one bounce more (RAB_PathTrace).
 static_assert(8 + 3 + 1 + 1 < 16);
 
+// A light point's number in a reservoir (rt_pt_reservoir.hlsli Data0.y, -D PT_BODY_POINTS=3): 4 bits. The tries', then 13 newcomers, 14 the
+// sun, 15 the sky.
+inline constexpr uint32_t PT_MOST_TORCH_TRIES = 6;
+static_assert(PT_MOST_TORCH_TRIES <= 13);
+
 // The preset's values for the player's Bounces (1 to 3: NVIDIA's own depth, and one or two more).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:366-383 (Fast), :384-401 (Medium), :402-426 (Ultra); its
 // maxBounceDepth 3, 3 and 4 are Bounces 1 here.
@@ -150,7 +155,7 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
     frame->matched = true;
     frame->roulette_continue = 1.f;
     frame->disocclusion_samples = 8;
-    frame->torch_tries = 6;
+    frame->torch_tries = PT_MOST_TORCH_TRIES;
     frame->mirror_bounces = 16;
   }
   // The presets' numbers are for paths whose surfaces take the sky as a light sample: there the cut only ends what comes after it.

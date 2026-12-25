@@ -128,7 +128,9 @@ RTXDI_PackedPTReservoir RTXDI_PackPTReservoir(RTXDI_PTReservoir reservoir) {
     packed.Data1.y &= 0xFFFF0000u;
     packed.Data1.z = asuint(reservoir.partialJacobian / reservoir.body_area);
 #if PT_BODY_POINTS == 3
-#if !defined(MUTANT_POINT_DRAW_LOST)  // tests only: every path's point is its surface's first
+#if defined(MUTANT_POINT_DRAW_LOST)
+    packed.Data0.y |= 13u << 28;  // tests only: a point no light was picked with
+#else
     packed.Data0.y |= reservoir.draw << 28;
 #endif
     packed.Data1.y |= reservoir.light;
