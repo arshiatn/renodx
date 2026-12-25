@@ -409,7 +409,7 @@ int main(int argc, char** argv) {
   Bar(SameBits(shaders, shaders.now.Get(), ramps, 2.f, true, false), "H SDR on a display of other bits: the bits from before");
   Bar(!SameBits(shaders, shaders.now.Get(), ramps, 2.f, true, true), "H must fail: SDR on 8 bits with the row on");
 
-  enum class Seen { NVIDIA_CODES, MEAN, HDR };
+  enum class Seen { NVIDIA_CODES, MEAN, OTHER_OUTPUTS };
   struct Planted {
     const char* name;
     Fault fault;
@@ -421,7 +421,7 @@ int main(int argc, char** argv) {
            Planted{"another size's pixel", {"DitheredStore8Bit(uint2(position), signal)", "DitheredStore8Bit(uint2(position * 0.5f), signal)"}, Seen::NVIDIA_CODES},
            Planted{"dithered before the display's curve", {"SdrOutput(renodx::color::gamma::EncodeSafe(saturate(x)), vpos.xy)", "float4(renodx::color::gamma::EncodeSafe(SdrOutput(saturate(x), vpos.xy).rgb), 1.f)"}, Seen::NVIDIA_CODES},
            Planted{"the store's rounding left out", {"floor((saturate(signal) * 255.f) + half_code) / 255.f", "saturate(signal)"}, Seen::MEAN},
-           Planted{"the dither in HDR10", {"x = renodx::color::pq::EncodeSafe(x);", "x = SdrOutput(renodx::color::pq::EncodeSafe(x), vpos.xy).rgb;"}, Seen::HDR},
+           Planted{"the dither in HDR10", {"x = renodx::color::pq::EncodeSafe(x);", "x = SdrOutput(renodx::color::pq::EncodeSafe(x), vpos.xy).rgb;"}, Seen::OTHER_OUTPUTS},
        }) {
     const std::string text = ReadPlanted(path, &planted.fault);
     const ComPtr<ID3D11PixelShader> shader = Compile(text, folder, &planted.fault);
@@ -431,9 +431,9 @@ int main(int argc, char** argv) {
     }
     bool caught = false;
     switch (planted.seen) {
-      case Seen::NVIDIA_CODES: caught = Differences(shaders, shader.Get(), ramps, false) != 0; break;
-      case Seen::MEAN:         caught = WorstMean(shader.Get(), true) > 0.05; break;
-      case Seen::HDR:          caught = !SameBits(shaders, shader.Get(), wide, 0.f, true, true); break;
+      case Seen::NVIDIA_CODES:  caught = Differences(shaders, shader.Get(), ramps, false) != 0; break;
+      case Seen::MEAN:          caught = WorstMean(shader.Get(), true) > 0.05; break;
+      case Seen::OTHER_OUTPUTS: caught = !SameBits(shaders, shader.Get(), wide, 0.f, true, true); break;
     }
     Bar(caught, std::string("must fail: ") + planted.name);
   }
