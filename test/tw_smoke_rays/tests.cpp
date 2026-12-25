@@ -496,9 +496,14 @@ class Bench {
       gpu::Device::Set(&rays, "DiPass", "di_flags", di_flags);
       gpu::Device::Set(&rays, "Probe", "probe_place", std::array<float, 4>{static_cast<float>(place[0]), static_cast<float>(place[1]), static_cast<float>(place[2]), 0.f});
       gpu::Device::Set(&rays, "Probe", "ask_mode", mode);
-      gpu::Device::Set(&rays, "Probe", "probe_frames", 1024u);
-      device_.Dispatch(&rays, GRID / 8, GRID / 8, 1);
-      device_.Finish();
+      constexpr uint32_t PROBE_FRAMES = 1024;
+      gpu::Device::Set(&rays, "Probe", "probe_frames", PROBE_FRAMES);
+      // 64 frames a submission: all of a big fire's in one lost the device on a busy card (Windows waits 2 s for a submission).
+      for (uint32_t turn = 0; turn < (mode == 2 ? PROBE_FRAMES : 1u); turn += 64) {
+        gpu::Device::Set(&rays, "Probe", "probe_turn", turn);
+        device_.Dispatch(&rays, GRID / 8, GRID / 8, 1);
+        device_.Finish();
+      }
       return device_.Read<float>(left.Get(), size_t{GRID} * GRID);
     };
     lights.sun = ask(0, to_sun, 0);
