@@ -1,0 +1,40 @@
+# The test's shaders (tests.cpp): rt_kept_boxes and rt_place as they are, rt_place with one planted fault each and as it was before far trees'
+# cards. shaders.py <repository> <out folder> <dxc.exe>
+import pathlib, shutil, subprocess, sys
+
+repo, out, dxc = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+source = repo / "src/games/twattila/dlaa_helper"
+FILES = ["rt_place.cs_6_5.hlsl", "rt_kept_boxes.cs_6_5.hlsl", "rt_kept_view.hlsli", "rt_sway.hlsli"]
+BASE = "47d471f6f"  # the last commit without the cards
+# name, kernel, text, text in its place (None: as it is)
+BUILDS = [
+    ("KEPT_BOXES", "rt_kept_boxes", None, None),
+    ("PLACE", "rt_place", None, None),
+    ("PLACE_BASE", "rt_place", None, None),
+    # A kept mesh says nothing of itself: beside the weak card of a tree whose mesh rests its turn both stand.
+    ("PLACE_KEPT_MUTE", "rt_place", "if ((sway_flags & PLACE_CARDS) != 0u && !grass && !card) Insert(", "if (false) Insert("),
+    # Every tree is whole.
+    ("PLACE_SHARE_LOST", "rt_place", "share = 1.f - vertex_positions[job.z + instance * 4u + 3u].w;", "share = 1.f;"),
+    # What the last frame said of the cards stays.
+    ("PLACE_HEAD_KEPT", "rt_place", "state.Store2(StateCards(), uint2(0u, 0u));", ""),
+    # Another host's frames hear the shares.
+    ("PLACE_SHARE_ALWAYS", "rt_place", "(sway_flags & PLACE_CARDS) != 0u", "true"),
+]
+for name, kernel, old, new in BUILDS:
+    folder = out / "shaders" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    for file in FILES:
+        if name == "PLACE_BASE":
+            (folder / file).write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:src/games/twattila/dlaa_helper/{file}"],
+                                                       check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
+        else:
+            shutil.copyfile(source / file, folder / file)
+    if old:
+        path = folder / f"{kernel}.cs_6_5.hlsl"
+        text = path.read_text(encoding="utf-8")
+        if text.count(old) != 1 and name != "PLACE_SHARE_ALWAYS" or old not in text:
+            sys.exit(f"{name}: its text is {text.count(old)} times in the shader")
+        path.write_text(text.replace(old, new), encoding="utf-8")
+    subprocess.run([dxc, "-nologo", "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", str(out / f"{name.lower()}.h"), "-Vn", name,
+                    str(folder / f"{kernel}.cs_6_5.hlsl")], check=True, stdin=subprocess.DEVNULL)
+print(len(BUILDS), "shaders")

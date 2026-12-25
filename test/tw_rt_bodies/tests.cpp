@@ -137,7 +137,7 @@ class Scene {
     map_ = gpu_->Writable(MapBytes());
     answers_ = gpu_->Texture(BODY_ANSWERS_WIDTH, BODY_ANSWERS_HEIGHT, DXGI_FORMAT_R32_UINT);
     for (auto& descs : descs_) descs = gpu_->Writable(uint64_t{CAPACITY} * 64);
-    state_ = gpu_->Writable(16 + (uint64_t{ENTRIES} * 4));
+    state_ = gpu_->Writable(32 + (uint64_t{ENTRIES} * 4));  // behind the table: what it says of the far trees' cards
     scratch_ = gpu_->Writable((uint64_t{ENTRIES} * 13) + 4096);
     vertices_ = gpu_->Writable(uint64_t{ROOM} * 16);
     std::vector<std::array<float, 4>> rows;
@@ -292,7 +292,7 @@ class Scene {
         {"table", {.resource = table_data.Get(), .elements = static_cast<UINT>(table_and_jobs.size())}},
         {"instances_written", {.resource = descs_[written].Get(), .elements = CAPACITY * 16}},
         {"build_rows", {.resource = build_rows_.Get(), .elements = RECORDS * 3, .stride = 16}},
-        {"state", {.resource = state_.Get(), .elements = 4 + ENTRIES}},
+        {"state", {.resource = state_.Get(), .elements = 8 + ENTRIES}},
         {"scratch", {.resource = scratch_.Get(), .elements = ((ENTRIES * 13) + 4096) / 4}},
         {"body_map_out", MapView()},
         {"body_answers", {.resource = answers_.Get(), .format = DXGI_FORMAT_R32_UINT}},

@@ -10,7 +10,9 @@
 //           (99 % of them at least) has the same pictures with the bakes beside it: nothing of a bake's lists stays behind for the frame's own.
 //   scene   Both trees baked within 12 requests of the first one's STATE_READ, each waited for. One request with rt_kept_frames 1 (a new
 //           scene): both states NONE right after it, the log says that no cards stand; baked again within 12.
-//   undrawn Baked, then 4,000 requests with rt_kept_frames 3,600 in which nothing places a card: the states say BAKED and the cards stand.
+//   undrawn Baked, then 4,000 requests with rt_kept_frames 3,600 in which nothing places a card: the states say BAKED and the cards stand. Then
+//           one request that places the leafy tree's cards sunward of the camera: its shadow is in that same request's picture (the mean sun
+//           falls by 0.2 at least), and gone in the next one without RT_SCENE_CARDS (within 0.02 of before).
 //   All with no message of D3D12's debug layer where RENODX_TW_D3D12_DEBUG asks for it (picture and scene in run.ps1).
 // Planted faults, by RENODX_TW_TEST_TREE_CARDS in the helper: `fault=states` (scene: the add-on is not told that the cards went) and
 // `fault=sweep` (undrawn: the cards go with the unseen meshes).
@@ -22,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -57,6 +60,7 @@ constexpr uint32_t UNDRAWN_REQUESTS = 4000;
 constexpr uint32_t KEPT_FRAMES = 3600;
 constexpr uint32_t BAKE_REQUESTS = 12;
 constexpr uint32_t START_MS = 240000;  // the debug layer on a full PC took over a minute (12-24); no bar
+constexpr uint32_t CARD_ROWS = 12;  // texel of the bridge's corners: behind the scene's own
 constexpr uint32_t WARM_UP = 60;  // before the block in `scene`: the leaves' picture is on the card by then
 
 int failures = 0;
@@ -196,6 +200,9 @@ struct Host {
     };
     quad(-50.f, -50.f, 50.f, 50.f, 0.f);
     quad(MIDDLE[0] - 1.f, MIDDLE[1] - 0.6f, MIDDLE[0] + 1.f, MIDDLE[1] + 0.6f, 1.5f);
+    // The leafy tree's rows, whole: its leaves, 5.5 m up, stand between the picture's middle and the sun.
+    if (corners.size() != CARD_ROWS) End("the scene's corners");
+    corners.insert(corners.end(), {{1.f, 0.f, 0.f, MIDDLE[0] + 3.3f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, MIDDLE[1] + 2.475f}, {0.f, 0.f, 0.f, 0.f}});
     const D3D11_BOX corner_box = {0, 0, 0, static_cast<UINT>(corners.size()), 1, 1};
     context->UpdateSubresource(bridge.rt_vertices.texture.Get(), 0, &corner_box, corners.data(), bridge_api::RT_TRANSFER_WIDTH * 16, 0);
 
@@ -223,7 +230,7 @@ struct Host {
   [[nodiscard]] bool BothAre(trees::State state) const { return State(0) == state && State(1) == state; }
 
   // One request that the helper answered. A tree goes before it, only at STATE_NONE (tree_species.hpp Send).
-  void Request(uint32_t kept_frames) {
+  void Request(uint32_t kept_frames, bool with_card = false) {
     const uint32_t picture = writer.Use(leaves.Get(), hit::DEFINE_KEEP_TOP);
     if (picture == HIT_TEXTURE_NONE) End("the leaves have no number");
     if (!writer.Keep(picture)) End("the leaves are not kept");
@@ -247,10 +254,12 @@ struct Host {
         break;
       }
     }
+    const std::array<bridge_api::RtPlacement, 1> placed = {{{.key = trees::CardMeshKey(own[1].head.species), .first_vertex = CARD_ROWS, .instances = 1, .flags = bridge_api::RT_PLACE_CARD}}};
     const ULONGLONG until = GetTickCount64() + 60000;
     while (!bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_AMBIENT_OCCLUSION | bridge_api::RT_DETAILS | bridge_api::RT_MICROMAPS,
                                                    .kept_frames = kept_frames, .frame = frame + 1, .width = WIDTH, .height = HEIGHT, .captures = captures,
-                                                   .view_projection = view_projection})) {
+                                                   .placements = std::span(placed).first(with_card ? 1 : 0), .view_projection = view_projection,
+                                                   .scene_flags = with_card ? bridge_api::RT_SCENE_CARDS : 0u})) {
       if (bridge_api::bridge.failed) End(bridge_api::bridge.status);
       if (GetTickCount64() > until) End("no answer in 60 s");
       Sleep(20);
@@ -272,6 +281,21 @@ struct Host {
       context->Unmap(texture.Get(), 0);
     }
     return hash;
+  }
+  // The last request's mean sun over the picture (it waits for it).
+  double Sun() {
+    context->CopyResource(staging[0].Get(), bridge_api::bridge.rt_visibility.texture.Get());
+    D3D11_TEXTURE2D_DESC desc = {};
+    staging[0]->GetDesc(&desc);
+    if (desc.Format != DXGI_FORMAT_R8_UNORM && desc.Format != DXGI_FORMAT_R8_TYPELESS) End("the sun's picture is not one byte a pixel");
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Need(context->Map(staging[0].Get(), 0, D3D11_MAP_READ, 0, &mapped), "the sun's picture");
+    uint64_t sum = 0;
+    for (UINT row = 0; row < HEIGHT; ++row) {
+      for (const uint8_t byte : std::span(static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), WIDTH)) sum += byte;
+    }
+    context->Unmap(staging[0].Get(), 0);
+    return static_cast<double>(sum) / (255. * WIDTH * HEIGHT);
   }
   // Requests, each waited for, until both trees are baked; how many came after the first tree was read. 0: not in a minute.
   uint32_t Bake() {
@@ -361,6 +385,13 @@ int main(int argc, char** argv) {
       }
       host.Look();
       Check(host.BothAre(trees::STATE_BAKED), std::format("after {} requests without a placement the states say BAKED", UNDRAWN_REQUESTS));
+      const double before = host.Sun();
+      host.Request(KEPT_FRAMES, true);
+      const double shaded = host.Sun();
+      host.Request(KEPT_FRAMES);
+      const double after = host.Sun();
+      Check(before > 0.5 && shaded <= before - 0.2, std::format("the cards shade the ground in the request that places them: mean sun {:.3f}, {:.3f} before", shaded, before));
+      Check(std::abs(after - before) <= 0.02, std::format("and are gone in the next without them: {:.3f}", after));
     }
   }
   // The helper writes a request's lines after its work is sent, and is ended below: with one more run, the judged one's are in the log.

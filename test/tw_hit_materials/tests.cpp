@@ -21,6 +21,8 @@
 //      A), or B's own rows) against the game's vectors of B, within 0.01 degrees: rows that turn, scale and mirror, then ones
 //      that scale each axis on its own, by no more than the game's do (MOST_UNEVEN), then by 0.5 to 2 (a copy's turn from
 //      another's is then skewed); grass at distances up to 100 m;
+//   V1f the far trees' rows (rt_core.hpp SceneShader::card_rows_shader): the instance's own numbers by place, size, facing and share, the leaf's
+//       values in LEAF's order; a tree the game has faded out has no place, nor one nearer than its cut (a missing constant buffer cuts none).
 //   V1u the trees stand upright with their values (rt_core.hpp SceneShader::upright_rows_shader): a corner of the rest form's
 //      values version, moved from instance A to B by the upright rows' values version, lies within 1 mm of the game's own at B
 //      where the vertex follows the upright rows alone (no sway); the same along the ground;
@@ -1573,6 +1575,68 @@ static void CheckStanding() {
   }
 }
 
+// ---------------------------------------------------------------- V1f
+
+static void CheckFarTrees() {
+  constexpr float CUT = 1.9f;  // metres from the origin, the constants' camera: some of the instances' places are nearer
+  std::array<float, 20> cut = {};
+  cut[17] = CUT;
+  const auto cut_constants = MakeBuffer(cut.data(), sizeof(cut), D3D11_BIND_CONSTANT_BUFFER);
+  for (const uint32_t game : {0x4D50E1C7u, 0x398BD3DFu, 0xB2585ABAu}) {
+    const auto vs = GameShader(game, "vs");
+    Streams streams;
+    if (vs.empty() || !MakeStreams(vs, material::Layout::BILLBOARD, VERTICES, INSTANCES, &streams)) {
+      Check(false, std::format("V1f 0x{:08X}: no shader or no input layout", game));
+      continue;
+    }
+    const auto instances = ReadBack(streams.buffers[1].Get(), streams.strides[1] * INSTANCES);
+    const auto number = [&](UINT instance, UINT semantic_index, UINT component) {
+      const auto element = std::ranges::find_if(streams.elements, [&](const auto& entry) { return entry.InputSlot == 1 && entry.SemanticIndex == semantic_index; });
+      return std::bit_cast<float>(instances[((instance * streams.strides[1]) + element->AlignedByteOffset) / 4 + component]);
+    };
+    Frame frame = MakeFrame(vs, material::Layout::BILLBOARD);
+    for (const bool with_cut : {false, true}) {
+      frame.injected = with_cut ? cut_constants : nullptr;
+      const auto plain = WordsOf(StreamOut(AddonShader("rt_rows_far_tree"), streams, frame, Entries(4, 0), {64}, {1, INSTANCES, 0, 0}), 0, 64 * INSTANCES);
+      const auto made = StreamOut(AddonShader("rt_rows_far_tree_values"), streams, frame, Entries(4, 4), {64, 64}, {1, INSTANCES, 0, 0});
+      const auto rows = WordsOf(made, 0, 64 * INSTANCES);
+      const auto values = WordsOf(made, 1, 64 * INSTANCES);
+      if (plain.empty() || rows.empty() || values.empty()) {
+        Check(false, std::format("V1f 0x{:08X}: a draw failed", game));
+        continue;
+      }
+      double off = 0.;
+      size_t wrong = 0;
+      std::array<size_t, 2> count = {};  // left out, placed
+      for (UINT instance = 0; instance < INSTANCES; ++instance) {
+        const auto word = [&](size_t at) { return std::bit_cast<float>(rows[(instance * 16) + at]); };
+        const float x = number(instance, 1, 0);
+        const float y = number(instance, 1, 1);
+        const float z = number(instance, 1, 2);
+        const float share = number(instance, 1, 3);
+        const float size = number(instance, 2, 3);
+        const double across = std::hypot(number(instance, 2, 0), number(instance, 2, 2));
+        const double sine = number(instance, 2, 0) / across;
+        const double cosine = number(instance, 2, 2) / across;
+        const bool there = share > 0.f && !(with_cut && std::hypot(x, y, z) < CUT);
+        ++count[there ? 1 : 0];
+        if (!there) {
+          wrong += std::isnan(word(0)) ? 0 : 1;
+          continue;
+        }
+        const std::array<double, 16> right = {size * cosine, 0., size * sine, x, 0., size, 0., y, -size * sine, 0., size * cosine, z, 0., 0., 0., 1.f - share};
+        for (size_t at = 0; at < right.size(); ++at) Worst(&off, std::abs(word(at) - right[at]));
+        const std::array<double, 4> leaf = {number(instance, 2, 1), 0., number(instance, 3, 0), 0.};
+        for (size_t at = 0; at < leaf.size(); ++at) Worst(&off, std::abs(std::bit_cast<float>(values[(instance * 16) + at]) - leaf[at]));
+        for (size_t at = 0; at < 12; ++at) wrong += values[(instance * 16) + 4 + at] == rows[(instance * 16) + at] ? 0 : 1;
+      }
+      Check(plain == rows && wrong == 0 && off <= 1e-5 && count[0] != 0 && count[1] != 0,
+            std::format("V1f 0x{:08X}{}: {} placed, {} left out, {} wrong, {:.1e} off at most, both versions {}", game, with_cut ? " with a cut" : "", count[1], count[0], wrong,
+                        off, plain == rows ? "alike" : "APART"));
+    }
+  }
+}
+
 // ---------------------------------------------------------------- V1c
 
 // The scene's shaders as addon.cpp lists them, against CASES and the shader files.
@@ -2049,6 +2113,7 @@ int main(int argc, char** argv) {
     CheckValues();
     CheckPlaced();
     CheckStanding();
+    CheckFarTrees();
     CheckRealCorners(argv[5]);
     CheckBatch();
     CheckCarrier();
