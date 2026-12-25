@@ -109,6 +109,7 @@ struct Menus {
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
   std::array<UINT, 2> input = {};  // the shared inputs' size and the frame's; {0, 0}: the display's, input_percent of it drawn
   UINT input_percent = 50;
+  std::array<uint32_t, 2> volume_cells = {};  // Smoke Light's; {0, 0}: off
   uint32_t preset = 12;  // DLSS's
   float exposure = 0.f;
   bridge_api::RayReconstruction reconstruction = RECONSTRUCTION;
@@ -148,7 +149,7 @@ struct Menus {
   }
   bool Prepare() {
     return bridge_api::Prepare(game.device.Get(), width, height, guides, rays, generated, false, upscaler, bridge_api::FG_BACKEND_DLSS, 0u, false,
-                               {.input_size = input});
+                               {.input_size = input, .volume_cells = volume_cells});
   }
   // One frame of a battle: the answers within an opening's time, the game's GPU past the helper's work.
   template <typename Ask>
@@ -625,6 +626,7 @@ int RunCase(std::string_view name) {
       watcher.join();
       Check(ran && bridge.input_width == size[0] && bridge.input_height == size[1], "the first frame of the new size");
       Check(frames(120), "the battle goes on");
+      Check(!generation || (bridge.fg_frame && bridge.fg_frame_rtv && bridge.fg_hudless && bridge.fg_hudless_rtv), "frame generation's pictures stay");
       const uint64_t after = both();
       const double game_moved = (double(VideoMemory(menus.game.device.Get(), nullptr)) - double(game_before)) / 1048576.0;
       const double calculated = (double(SetBytes()) - double(set_before)) / 1048576.0;
@@ -641,6 +643,42 @@ int RunCase(std::string_view name) {
     Check(Lines("another anti-aliasing") == 0 && Lines("another set follows") == 6, "DLSS stays over an exchange");
     std::printf("  DLSS's feature made again %u times\n", Lines("its feature made again"));
     Check(!generation || Lines("Frame generation (DLSS) opened in") == 1, "frame generation's own things stay");
+    return end();
+  }
+  if (name == "exchange_smoke") {
+    // 3840 x 2160 with frame generation: nothing but Smoke Light's cells changes in a battle: on (on Auto once the helper's first trace
+    // names a step), another step, off. Bars, written before its data (12-25): every frame evaluated and traced, one set a change, the
+    // helper's process the same, frame generation's window opened once and its two frames the same ones.
+    menus.width = 3840;
+    menus.height = 2160;
+    menus.rays = true;
+    menus.guides = true;
+    menus.generated = DXGI_FORMAT_R10G10B10A2_UNORM;
+    menus.input = {1920, 1080};
+    menus.EvaluateSoon(false, "the battle's first picture");
+    const auto frames = [&] {
+      bool all = true;
+      for (unsigned frame = 0; frame < 60; ++frame) {
+        all = menus.Evaluate(false) && all;
+        menus.Trace();
+      }
+      return all;
+    };
+    Check(frames(), "the battle without Smoke Light");
+    const DWORD helper_id = GetProcessId(bridge.process);
+    unsigned sets = bridge.sets;
+    for (const std::array<uint32_t, 2>& cells : {bridge_api::VolumeCells(bridge_api::RT_VOLUME_MEDIUM, 1920, 1080), bridge_api::VolumeCells(bridge_api::RT_VOLUME_HIGH, 1920, 1080),
+                                                 std::array<uint32_t, 2>{}}) {
+      const auto frames_before = std::pair{bridge.fg_frame, bridge.fg_hudless};
+      menus.volume_cells = cells;
+      Check(menus.Evaluate(false) && bridge.sets == ++sets, "one new set for Smoke Light's cells, its first frame evaluated");
+      Check((bridge.rt_volume_light[0].texture != nullptr) == (cells[0] != 0), "Smoke Light's cells are there, or gone");
+      Check(bridge.fg_frame && bridge.fg_hudless && bridge.fg_frame_rtv && bridge.fg_hudless_rtv && frames_before == std::pair{bridge.fg_frame, bridge.fg_hudless},
+            "frame generation's two frames stay the same ones");
+      Check(frames(), "the battle goes on");
+    }
+    Check(bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
+    Check(Lines("Frame generation (DLSS) opened in") == 1, "frame generation's own things stay");
     return end();
   }
   constexpr uint32_t PRESET_K = 11;
