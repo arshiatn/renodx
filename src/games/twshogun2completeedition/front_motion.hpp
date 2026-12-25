@@ -23,7 +23,7 @@
 #include "../../utils/pipeline.hpp"
 #include "../twattila/dxbc.hpp"
 
-// Motion of a place that was behind the camera last frame: none [NV: Donut motion_vectors.hlsli:31, "Clip positions behind the camera"].
+// Motion of a place that was behind the camera last frame: none [NV: Donut motion_vectors.hlsli:31, "if (clipPos.w <= 0) return 0;"].
 // The game's calc_motion_vector divides by last frame's w whatever its sign: past the camera that is the place mirrored through the
 // screen's middle, a motion across the picture. Every G-buffer shader with that function and motion_vectors.hlsl itself are patched as
 // the game creates them; the leaves' and branches' are the add-on's own (shaders/treevelocity00-03).
