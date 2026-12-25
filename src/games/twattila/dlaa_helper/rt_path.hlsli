@@ -4638,7 +4638,12 @@ void ReflectPixel(uint2 id) {
 #endif
   const float3 leaving = (whole && fold) ? plane : facing_normal;
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float3 origin = BounceOrigin(StartPlace(position), leaving, PlanarOf(position, leaving, neighbours), view_projection[1], view_projection[3]);
+  const float4 start_place = StartPlace(position);
+  const float3 origin = BounceOrigin(start_place, leaving, PlanarOf(position, leaving, neighbours), view_projection[1], view_projection[3]);
+  // The blocked-or-not rays: from the drawn place itself where the draw gave it, as the short bounce's [NV: BounceRayTMin's].
+  const DrawnFace face = DrawnFaceAt(int2(id), start_place);
+  const float3 open_origin = any(face.normal != 0.f) ? start_place.xyz : origin;
+  const float open_begin = RayBegin(face, BounceRayTMin(position.w));
   const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = ReflectAlpha(roughness);
   const bool mirror = roughness < MIRROR_ROUGHNESS;
@@ -4795,19 +4800,23 @@ void ReflectPixel(uint2 id) {
         gathered += weight * EnvironmentLight(direction);
 #endif
       }
-    } else if (nrd_occlusion) {
-      RayDesc occlusion_ray;
-      occlusion_ray.Origin = origin;
-      occlusion_ray.Direction = direction;
-      occlusion_ray.TMin = 0.f;
-      const bool compressed = (flags & NRD_AMBIENT) != 0u;
-      occlusion_ray.TMax = compressed ? NRD_RAY_REACH : reflection_range;
-      TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
-      open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-                  ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + reflection_range) : reflection_range))
-                  : 1.f;
-    } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
-      open += weight;
+    } else if (occlusion && (fold || !UnderTriangle(face, direction))) {
+      // (Not folded and under its own drawn triangle, a plant's too, for this is shine: closed, its weight stays in the sum, NRD's hit distance is 0
+      // [NV: RTXDI FullSample BrdfRayTracing.hlsl:134-138; for leaves NRD-Sample_1222 RaytracingShared.hlsli:1037, :1229].)
+      if (nrd_occlusion) {
+        RayDesc occlusion_ray;
+        occlusion_ray.Origin = open_origin;
+        occlusion_ray.Direction = direction;
+        occlusion_ray.TMin = open_begin;
+        const bool compressed = (flags & NRD_AMBIENT) != 0u;
+        occlusion_ray.TMax = compressed ? NRD_RAY_REACH : reflection_range;
+        TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
+        open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                    ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + reflection_range) : reflection_range))
+                    : 1.f;
+      } else if (!OCCLUDED_KIND_A_FROM(open_origin, direction, open_begin, reflection_range, NO_GRASS_SMOKE)) {
+        open += weight;
+      }
     }
   }
   const bool sent = lobe > 0.f;  // a draw stayed above the horizon: a ray left (`lobe` is another number below)

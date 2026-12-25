@@ -19,7 +19,7 @@ void main(uint3 id : SV_DispatchThreadID)
 {
   float3 face;
   const bool there = UnpackFace(texels[id.x], face);
-  const float3 theirs = octToNdirUnorm32(texels[id.x]);
+  const float3 theirs = octToNdirUnorm32(texels[id.x] & 0xFFFEFFFFu);  // the lowest bit of the upper half says a plant, no part of its normal
   answers[2u * id.x] = float4(face, there ? 1.f : 0.f);
   answers[2u * id.x + 1u] = float4(theirs, asfloat(ndirToOctUnorm32(face)));
 }

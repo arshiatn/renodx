@@ -201,7 +201,7 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface prev
 float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_radiance, RAB_Surface surface) {
 #if defined(GI_BIAS_RAYTRACED)
   if (surface.place.w > 0.f) {  // last frame's surface
-    gi_history_moved = gi_today.moved || SurfaceGone(surface.place, surface.position);
+    gi_history_moved = gi_today.moved || SurfaceGone(surface.place, surface.position, NO_DRAWN_FACE);
     if (gi_history_moved) {  // this frame's place and material, last frame's normal: RTX Remix's
       surface.position = gi_today.position;
       surface.albedo = gi_today.albedo;

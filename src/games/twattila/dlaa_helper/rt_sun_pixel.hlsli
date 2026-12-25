@@ -228,10 +228,11 @@
         toward = normalize(toward + DiskPoint(toward, sun_cone, disk));
 #endif
       }
+      float start_t_min = 0.f;  // where along it the ray begins (PixelSunStart)
 #if defined(LATE_SURFACE)
       const float3 spot = (rays > 1u) ? LateSpot(int2(id.xy), late, SpotOf(ray, turn)) : 0.f;
 #else
-      const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
+      const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn), DrawnFaceAt(int2(id.xy), start_place)) : 0.f;
 #endif
 #if defined(CONTROL_SUN_START_TWO_STEPS)
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
@@ -250,18 +251,18 @@
       const bool asks = facing;
 #else
       const bool asks = true;
-#if defined(TEST_SUN_START_TRACED)
-      const float3 start = PixelSunStart(float4(position.xyz + spot, position.w), depth_normal, toward);  // each spot its own surface
+#if defined(LATE_SURFACE)
+      const float3 start = PixelSunStart(start_place, depth_normal, toward) + spot;  // geo_normals holds what lies under this surface
 #else
+      float3 start = PixelSunStart(int2(id.xy), start_place, depth_normal, toward, start_t_min) + spot;
       // Several rays a pixel on the ground: each spot asks for the traced ground under itself (no offset covers a slope beside it).
-      const float3 start = (rays > 1u && OnTracedGround(start_place)) ? PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)
-                                                              : PixelSunStart(start_place, depth_normal, toward) + spot;
+      if (rays > 1u && OnTracedGround(start_place)) start = PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward);
 #endif
-      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
+      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET, start_t_min);
       if (unselfed && !sheets && sun_sheet_near) {
         if (!sheet_asked) sheet = ShownSheet(position);
         sheet_asked = true;
-        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet);
+        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet, start_t_min);
       }
 #endif
       if (asks && near_grass && result.x > 0.f) {
