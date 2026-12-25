@@ -1010,7 +1010,7 @@ int main(int argc, char** argv) {
     }
     // t21, t24: no sky map (rt_env.hlsli): its null record says form 0, the paths' own sky.
     view(nullptr, {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .TextureCube = {.MipLevels = 1}});
-    view(nullptr, {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Buffer = {.NumElements = 1, .StructureByteStride = 224}});
+    view(nullptr, {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Buffer = {.NumElements = 1, .StructureByteStride = 288}});
     const std::array<D3D12_DESCRIPTOR_RANGE, 8> box_ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 7, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 12, .OffsetInDescriptorsFromTableStart = 7},
