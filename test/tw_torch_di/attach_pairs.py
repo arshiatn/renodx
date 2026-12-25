@@ -2,7 +2,8 @@
 # each, after the light draws' own hooks (their callback binds the trace's mask at the same draw first; ours takes it off a frame that
 # gets no torch light), and every handler Install registers Uninstall takes back (review M-1: command_action keeps its
 # registrations in data shared by every RenoDX module, so a handler left there would point into an unloaded one).
-# And every handler addon.cpp registers itself, and every one rt_terrain_bake.hpp's Install does, is taken back.
+# And every handler addon.cpp registers itself, and every one rt_terrain_bake.hpp's Install does, is taken back: there, or, of
+# addon.cpp's, in rt_scene.hpp's Uninstall, which DetachAddon calls.
 # Usage: python -I attach_pairs.py <src\games\twattila folder with the host half wired>.
 # The controls: each of those lines taken out, or Install before the hooks, must fail. Exits 0 only when the files pass and every
 # control fails.
@@ -39,9 +40,16 @@ def every_handler(text, pattern):
     return {tuple(group.lower() if index == 0 else group for index, group in enumerate(filter(None, match.groups()))) for match in re.finditer(pattern, text)}
 
 
-def left_in(name, text):
+def scene_takes_back(addon, scene):
+    """rt_scene.hpp's own handlers that its Uninstall takes back, named as addon.cpp does; none where DetachAddon does not call it."""
+    if 'twattila::rt_scene::Uninstall();' not in addon[addon.index('void DetachAddon() {'):]:
+        return set()
+    return {(kind, 'twattila::rt_scene::' + handler) for kind, handler in every_handler(body(scene, 'Uninstall'), TAKE_BACK)}
+
+
+def left_in(name, text, elsewhere=frozenset()):
     added = every_handler(text, REGISTER)
-    return (['%s registers nothing' % name] if not added else []) + ['%s leaves registered: %s %s' % ((name,) + handler) for handler in sorted(added - every_handler(text, TAKE_BACK))]
+    return (['%s registers nothing' % name] if not added else []) + ['%s leaves registered: %s %s' % ((name,) + handler) for handler in sorted(added - every_handler(text, TAKE_BACK) - elsewhere)]
 
 
 def in_port_branch(addon, line):
@@ -78,8 +86,9 @@ def read(name):
         return file.read()
 
 
-addon, host, terrain = read('addon.cpp'), read('torch_di_host.hpp'), read('rt_terrain_bake.hpp')
-left = problems(addon, host) + left_in('addon.cpp', addon) + left_in('rt_terrain_bake.hpp', terrain)
+addon, host, terrain, scene = read('addon.cpp'), read('torch_di_host.hpp'), read('rt_terrain_bake.hpp'), read('rt_scene.hpp')
+in_scene = scene_takes_back(addon, scene)
+left = problems(addon, host) + left_in('addon.cpp', addon, in_scene) + left_in('rt_terrain_bake.hpp', terrain)
 ok = not left
 print('%s attach pairs: %s' % ('PASS' if ok else 'FAIL', '; '.join(left) or 'Install after the hooks, Uninstall, both handlers taken back; every other one too (%d in addon.cpp, %d in rt_terrain_bake.hpp)'
                                  % (len(every_handler(addon, REGISTER)), len(every_handler(terrain, REGISTER)))))
@@ -96,9 +105,15 @@ for what, edited_addon, edited_host in controls:
     caught = (edited_addon, edited_host) != (addon, host) and bool(problems(edited_addon, edited_host))
     print('CONTROL %s %s' % ('FAILS as it must' if caught else 'PASSED (wrong)', what))
     ok = ok and caught
-for name, text in (('addon.cpp', addon), ('rt_terrain_bake.hpp', terrain)):
+TORCH = 'renodx::utils::command_action::Unregister(OnTorchAmbientDraw);'
+for what, edited_addon, edited_scene in (('rt_scene.hpp without ' + TORCH, addon, scene.replace(TORCH, '')),
+                                         ('DetachAddon without rt_scene::Uninstall', addon.replace('twattila::rt_scene::Uninstall();', ''), scene)):
+    caught = (edited_addon, edited_scene) != (addon, scene) and bool(left_in('addon.cpp', edited_addon, scene_takes_back(edited_addon, edited_scene)))
+    print('CONTROL %s %s' % ('FAILS as it must' if caught else 'PASSED (wrong)', what))
+    ok = ok and caught
+for name, text, elsewhere in (('addon.cpp', addon, in_scene), ('rt_terrain_bake.hpp', terrain, set())):
     lines = [line for line in text.splitlines() if re.search(TAKE_BACK, line) and every_handler(line, TAKE_BACK) & every_handler(text, REGISTER)]
-    missed = [line.strip() for line in lines if not left_in(name, text.replace(line, ''))]
+    missed = [line.strip() for line in lines if not left_in(name, text.replace(line, ''), elsewhere)]
     print('CONTROL %s: each of %d take-backs in %s left out%s' % ('PASSED (wrong)' if missed or not lines else 'FAILS as it must', len(lines), name, ''.join('\n  ' + line for line in missed)))
     ok = ok and bool(lines) and not missed
-sys.exit(0 if ok and len(controls) == 10 else 1)
+sys.exit(0 if ok and len(controls) == 11 else 1)
