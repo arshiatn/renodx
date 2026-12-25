@@ -65,6 +65,7 @@
 #include "./rt_compact_draws.h"
 #include "./rt_corner_places.h"
 #include "./rt_hit_material_data.hpp"
+#include "./rt_request_corners.hpp"
 #include "./rt_scene_pieces.hpp"
 #include "./rt_hit_textures.hpp"
 #include "./rt_light_list.hpp"
@@ -1509,11 +1510,11 @@ class RtScene12 {
             || !SizeClusterRoom(room, cluster_repairs_wanted_, &made)) {
           return false;
         }
-        // Reserved: the 7 buffers for every room up to the limit (address space only, ours).
+        // Reserved: the room's buffers for every room up to the limit (address space only, ours).
         if (tiled_pools_) {
           ClusterRoom most;
           if (!SizeClusterRoom(cluster_limit_, REPAIRS_MOST, &most)) return false;
-          const std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> members = ClusterRoomMembers();
+          const std::array<ComPtr<ID3D12Resource>*, CLUSTER_ROOM_BUFFERS> members = ClusterRoomMembers();
           for (size_t index = 0; index < members.size(); ++index) {
             // Whole map steps: the next reserved buffer then starts on one where the driver places them one behind the other.
             const uint64_t bytes = Align(std::max<uint64_t>(most.bytes[index], 256), POOL_MAP_STEP_BYTES);
@@ -1525,7 +1526,7 @@ class RtScene12 {
           clas_budget_ = {.limit = pool_regions_[POOL_ROOM].room};
           cluster_reserved_ = cluster_limit_;
         }
-        return MakeClusterRoom(&made) && UseClusterRoom(&made);
+        return GrowBuffer(std::addressof(sway_counts_), SWAY_COUNTS_BYTES) && MakeClusterRoom(&made) && UseClusterRoom(&made);
       };
       allow_micromaps(dxr12_ && bake_micromaps_);
       clusters_ = size_clusters();
@@ -5332,6 +5333,152 @@ class RtScene12 {
     }
   }
 
+  // RENODX_TW_PLAY_PIECES=<corners a piece> (tests), with RENODX_TW_PLAY_PIECE_SETS=2 in two sets in turn: a recording's trace request as the add-on
+  // sends it since v93. The recorded texture's corners go into shared buffers of that size, a draw never across two, the rows, which lie behind
+  // their corners there, and the smoke's squares into buffers of their own, and the block names their places. False: `report` says why not.
+  bool StreamIntoPieces(dlaa_bridge::Shared* block, std::string* report) {
+    PlayedPieces& played = played_pieces_;
+    struct Copy {
+      ID3D12Resource* to = nullptr;
+      uint64_t from = 0;  // texels
+      uint64_t at = 0;
+      uint64_t texels = 0;
+    };
+    std::vector<Copy> copies;
+    // `buffer` of `corners` at least: another one has another number.
+    const auto fit = [&](PlayedPieces::Shared* buffer, uint64_t corners) {
+      if (buffer->told.number != 0 && buffer->told.corners >= corners) return true;
+      if (corners > dlaa_bridge::RT_PIECE_CORNER) return false;
+      constexpr D3D12_HEAP_PROPERTIES HEAP = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+      const D3D12_RESOURCE_DESC desc = BufferDesc(Align(std::max<uint64_t>(corners, 1) * 16, 1u << 16), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      HANDLE handle = nullptr;
+      buffer->buffer.Reset();
+      if (FAILED(device_->CreateCommittedResource(&HEAP, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(buffer->buffer.GetAddressOf())))
+          || FAILED(device_->CreateSharedHandle(buffer->buffer.Get(), nullptr, GENERIC_ALL, nullptr, &handle))) {
+        return false;
+      }
+      // Never closed: a test's process ends soon.
+      buffer->told = {.handle = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(handle)), .corners = static_cast<uint32_t>(desc.Width / 16), .number = ++played.numbers};
+      return true;
+    };
+    const uint32_t set = (played.sets > 1) ? (played.streamed++ & 1u) : 0u;
+    const auto place_of = [&](uint32_t set_piece) { return (set_piece * played.sets) + set; };  // in the list: the sets take every other place
+    uint32_t set_pieces = 0;
+    uint64_t used = 0;
+    // Where `corners` from the texture's `first` go: the piece in use, else the next.
+    const auto stream = [&](uint32_t first, uint64_t corners) -> std::optional<uint32_t> {
+      if (set_pieces == 0 || used + corners > played.pieces[place_of(set_pieces - 1)].told.corners) {
+        if (place_of(set_pieces) >= played.pieces.size() || !fit(&played.pieces[place_of(set_pieces)], std::max<uint64_t>(played.corners, corners))) return std::nullopt;
+        ++set_pieces;
+        used = 0;
+      }
+      const uint32_t index = place_of(set_pieces - 1);
+      copies.push_back({.to = played.pieces[index].buffer.Get(), .from = first, .at = used, .texels = corners});
+      const auto place = static_cast<uint32_t>(((index + dlaa_bridge::RT_FIRST_PIECE) << dlaa_bridge::RT_PIECE_SHIFT) + used);
+      used += corners;
+      return place;
+    };
+    std::map<uint32_t, uint32_t> rows;  // the texture's texel -> the rows' buffer's: a swaying copy and its placed one share theirs
+    uint32_t row_texels = 0;
+    std::vector<Copy> row_copies;
+    const auto stream_rows = [&](uint32_t first, uint32_t instances) {
+      const auto [found, added] = rows.try_emplace(first, row_texels);
+      if (added) {
+        row_copies.push_back({.from = first, .at = row_texels, .texels = uint64_t{instances} * 4});
+        row_texels += instances * 4;
+      }
+      return found->second;
+    };
+    constexpr std::string_view NO_ROOM = "RENODX_TW_PLAY_PIECES: more pieces than a list holds, or no memory";
+    std::ranges::fill(block->rt_compact_rows, dlaa_bridge::RT_NO_ROWS);
+    std::ranges::fill(block->rt_capture_rows, dlaa_bridge::RT_NO_ROWS);
+    for (dlaa_bridge::RtCompactDraw& draw : std::span(block->rt_compact, std::min(block->rt_compact_count, dlaa_bridge::RT_COMPACT_DRAWS))) {
+      const auto sent = std::span(block->rt_new_sets, std::min(block->rt_new_set_count, dlaa_bridge::RT_NEW_SETS));
+      const auto here = std::ranges::find(sent, draw.set, &dlaa_bridge::RtClusterSet::key);
+      const auto held = sets_.find(draw.set);
+      if (here == sent.end() && held == sets_.end()) continue;  // the request leaves it out: no set here
+      const uint32_t corners = ((here != sent.end()) ? here->vertices : held->second.vertices) * draw.instances;
+      if ((draw.flags & dlaa_bridge::RT_INSTANCED) != 0) {
+        block->rt_compact_rows[&draw - block->rt_compact] = stream_rows(draw.first_vertex + corners, draw.instances);
+      }
+      const std::optional<uint32_t> place = stream(draw.first_vertex, corners);
+      if (!place.has_value()) {
+        *report = NO_ROOM;
+        return false;
+      }
+      draw.first_vertex = *place;
+    }
+    uint32_t smoke_corners = 0;
+    for (dlaa_bridge::RtCapture& capture : std::span(block->rt_captures, std::min(block->rt_capture_count, dlaa_bridge::RT_CAPTURES))) {
+      if ((capture.flags & dlaa_bridge::RT_INSTANCED) != 0) {
+        block->rt_capture_rows[&capture - block->rt_captures] = stream_rows(capture.first_vertex + capture.vertex_count, std::max(capture.instances, 1u));
+      }
+      if ((capture.flags & dlaa_bridge::RT_SMOKE) != 0) {
+        if (smoke_corners != 0 || !fit(&played.smoke, capture.vertex_count)) {
+          *report = "RENODX_TW_PLAY_PIECES: smoke twice in a request, or no memory for it";
+          return false;
+        }
+        smoke_corners = capture.vertex_count;
+        copies.push_back({.to = played.smoke.buffer.Get(), .from = capture.first_vertex, .texels = capture.vertex_count});
+        continue;
+      }
+      const std::optional<uint32_t> place = stream(capture.first_vertex, capture.vertex_count);
+      if (!place.has_value()) {
+        *report = NO_ROOM;
+        return false;
+      }
+      capture.first_vertex = *place;
+    }
+    for (dlaa_bridge::RtPlacement& placement : std::span(block->rt_placements, std::min(block->rt_placement_count, dlaa_bridge::RT_PLACEMENTS))) {
+      placement.first_vertex = stream_rows(placement.first_vertex, placement.instances);
+    }
+    if (!fit(&played.rows, row_texels)) {
+      *report = NO_ROOM;
+      return false;
+    }
+    for (Copy& copy : row_copies) {
+      copy.to = played.rows.buffer.Get();
+      copies.push_back(copy);
+    }
+    uint64_t end = 0;
+    for (const Copy& copy : copies) end = std::max(end, copy.from + copy.texels);
+    const bool room = end <= TRANSFER_VERTICES && GrowBuffer(std::addressof(played.texels), Align(std::max<uint64_t>(end, 1), dlaa_bridge::RT_TRANSFER_WIDTH) * 16);
+    ID3D12GraphicsCommandList4* list = room ? RecorderList() : nullptr;
+    if (list == nullptr) {
+      *report = "RENODX_TW_PLAY_PIECES: a draw past the recorded texture, or no memory for its copy";
+      return false;
+    }
+    if (end != 0) {
+      const auto texture_rows = static_cast<UINT>((end + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH);
+      std::array<D3D12_RESOURCE_BARRIER, 1> texture = {Transition(vertices_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE)};
+      list->ResourceBarrier(1, texture.data());
+      const D3D12_TEXTURE_COPY_LOCATION destination = {
+          .pResource = played.texels.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+          .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .Width = dlaa_bridge::RT_TRANSFER_WIDTH, .Height = texture_rows, .Depth = 1,
+                                            .RowPitch = dlaa_bridge::RT_TRANSFER_WIDTH * 16}}};
+      const D3D12_TEXTURE_COPY_LOCATION source = {.pResource = vertices_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+      const D3D12_BOX box = {.right = dlaa_bridge::RT_TRANSFER_WIDTH, .bottom = texture_rows, .back = 1};
+      list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
+      const std::array<D3D12_RESOURCE_BARRIER, 2> copied = {Transition(vertices_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON),
+                                                            Transition(played.texels.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)};
+      list->ResourceBarrier(static_cast<UINT>(copied.size()), copied.data());
+      for (const Copy& copy : copies) {
+        if (copy.texels != 0) list->CopyBufferRegion(copy.to, copy.at * 16, played.texels.Get(), copy.from * 16, copy.texels * 16);
+      }
+    }
+    if (!RunRecorderList(list)) {
+      *report = "RENODX_TW_PLAY_PIECES: the recorded corners could not be copied";
+      return false;
+    }
+    std::ranges::transform(played.pieces, block->rt_pieces, &PlayedPieces::Shared::told);
+    block->rt_rows_buffer = played.rows.told;
+    block->rt_smoke_buffer = played.smoke.told;
+    block->rt_piece_set = set;
+    slow_report_ += std::format("{}[TW recorder] Frame {}: {} draws in {} shared pieces of set {}, {} rows' texels, {} corners of smoke.", slow_report_.empty() ? "" : "\n",
+                                block->rt_frame, block->rt_compact_count + block->rt_capture_count, set_pieces, set, row_texels, smoke_corners);
+    return true;
+  }
+
   // The loaded playback's request `index` (LoadPlayback): its inputs copied into the shared textures (`sun`: the sun
   // texture's first texel, toward the sun, replaced after), its block as recorded but its frame `frame_offset` later
   // (`edit` changes it), then its trace (`before_trace` first: Nsight's frame boundary), its Light Bounce or reflections, or
@@ -5435,6 +5582,7 @@ class RtScene12 {
     }
     switch (request.header.request) {
       case 1:
+        if (played_pieces_.corners != 0 && !StreamIntoPieces(block.get(), report)) return false;
         before_trace();
         Trace(*block, version, std::span<const uint8_t>(request.data).subspan(request.block_bytes));
         break;
@@ -5565,6 +5713,11 @@ class RtScene12 {
     if (const auto [from, to] = masks(L"RENODX_TW_PLAY_ENVIRONMENT_OFF"); to > from) {
       planted_off_ = {first_frame + from, first_frame + to};
     }
+    std::optional<uint32_t> piece_corners;
+    std::optional<uint32_t> piece_sets;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_PIECES", &piece_corners, report) || !ReadWholeNumber("RENODX_TW_PLAY_PIECE_SETS", &piece_sets, report)) return false;
+    played_pieces_.corners = std::min(piece_corners.value_or(0), TRANSFER_VERTICES);
+    played_pieces_.sets = std::clamp(piece_sets.value_or(1), 1u, 2u);
     // RENODX_TW_PLAY_RAYS=<n> (tests: multi-ray timing, R-047 / R-886): every request's Light Bounce Rays and path samples
     // n, as the addon's one setting sends both (the recordings ask 1). Unset: as recorded.
     std::optional<uint32_t> rays;
@@ -7469,7 +7622,7 @@ class RtScene12 {
     // list itself (an out-of-bounds copy) was undefined behaviour the driver did not survive (Record's next call on that
     // list faulted in nvwgf2umx).
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
-    const bool pieces_open = !reset || version < dlaa_bridge::RT_PIECES_VERSION || OpenPieces(shared);
+    const bool pieces_open = !reset || !TellsPieces(version) || OpenPieces(shared);
     const bool recorded = reset && pieces_open && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) {
       slot.repairs = 0;
@@ -7500,10 +7653,15 @@ class RtScene12 {
     if (recorded) {
       ID3D12CommandList* lists[] = {slot.list.Get()};
       queue_->ExecuteCommandLists(1, lists);
+      pieces_reader_ = nullptr;
+      pieces_.SceneBuilt();
     }
 #if defined(RENODX_RECORDER)
     RecordRequest(shared, version, cluster_data, 1);
 #endif
+    // Behind this value the game writes the corners again: whatever reads them, copies, builds and rays, is on the queue [NV: KickstartRT
+    // docs/SDK_Reference.md:418-431].
+    assert(!recorded || pieces_reader_ == nullptr);
     if (fence_) {
       queue_->Signal(fence_.Get(), shared.value + 1);
     }
@@ -11334,8 +11492,8 @@ class RtScene12 {
     POOL_CLUSTER_RECORDS = POOL_CLUSTER_PLACES + SLOTS,  // each slot's clusters'
     POOL_STATIC_CORNERS = POOL_CLUSTER_RECORDS + SLOTS,  // the hits' materials (HitMaterialData): the still triangles' corners,
     POOL_BLENDS,                                         // the blends of textures' constants
-    POOL_ROOM,  // PKG-F F3: Mega Geometry's room, its 7 buffers in ClusterRoom's order
-    POOL_REGIONS = POOL_ROOM + 7,
+    POOL_ROOM,  // PKG-F F3: Mega Geometry's room, its 9 buffers in ClusterRoom's order
+    POOL_REGIONS = POOL_ROOM + 9,
   };
   // A region MapPools maps up to `end`.
   struct PoolWant {
@@ -11373,10 +11531,11 @@ class RtScene12 {
     NEED_BUILT_ROOM,
     NEED_REFUSED,
     NEED_NOT_TRACED,
+    NEED_SHARED_BUFFER,
   };
-  static constexpr std::array<std::string_view, NEED_NOT_TRACED + 1> NEED_REASONS = {
+  static constexpr std::array<std::string_view, NEED_SHARED_BUFFER + 1> NEED_REASONS = {
       "no set here", "corners past the vertex buffer", "cluster room", "cluster room, its most reached",
-      "still meshes' pools", "built room", "a Mega Geometry call refused", "request not traced"};
+      "still meshes' pools", "built room", "a Mega Geometry call refused", "request not traced", "the add-on's shared buffer not there"};
   struct SceneNeed {
     std::array<NeedSum, NEED_KINDS.size()> asked;
     std::array<NeedSum, NEED_KINDS.size()> missing;
@@ -11436,7 +11595,8 @@ class RtScene12 {
     const ArgumentsLayout layout = {.room = cluster_room_, .repairs = cluster_repairs_};
     parts[8].need = (need_.templated_clusters * 40) + (need_.built_clusters * 64) + (layout.Bytes() - layout.Repairs());
     for (size_t index = 0; index < cluster_room_bytes_.size(); ++index) {
-      NeedPart& part = parts[5 + std::min<size_t>(index, 4)];
+      // The sway's arguments with the arguments, its lists with the addresses.
+      NeedPart& part = parts[5 + ((index < CLUSTER_ROOM_SWAY) ? std::min<size_t>(index, 4) : (3 - (index - CLUSTER_ROOM_SWAY)))];
       part.held += tiled_pools_ ? pool_regions_[POOL_ROOM + index].mapped : cluster_room_bytes_[index];
       if (index >= 4) {
         part.need += cluster_room_bytes_[index] * clusters / cluster_room_;
@@ -11472,7 +11632,9 @@ class RtScene12 {
   // follow the capacity.
   static constexpr size_t CLUSTER_BLASES = 3;
   static constexpr size_t CLUSTER_RUNS = 4;  // rt_sway.cs_6_5.hlsl's, its last one stays empty
-  static_assert(POOL_REGIONS - POOL_ROOM == 4 + CLUSTER_BLASES);
+  static constexpr size_t CLUSTER_ROOM_SWAY = 4 + CLUSTER_BLASES;  // the sway's two buffers of the room (ClusterRoom)
+  static constexpr size_t CLUSTER_ROOM_BUFFERS = CLUSTER_ROOM_SWAY + 2;
+  static_assert(POOL_REGIONS - POOL_ROOM == CLUSTER_ROOM_BUFFERS);
   static constexpr uint64_t CLUSTER_BLAS_ARGS_OFFSET = 0;
   static constexpr uint64_t CLUSTER_COUNT_OFFSET = CLUSTER_BLAS_ARGS_OFFSET + (CLUSTER_RUNS * 16);
   // rt_sway.hlsli's flags; sway_counts_'s bytes (the cluster BLASes' arguments and the CLAS counts, as in that upload, then
@@ -14656,7 +14818,7 @@ class RtScene12 {
   // the scratch, the CLASes' addresses and arguments (ArgumentsLayout). A bigger one is made on a worker while
   // the scene grows (its CreateCommittedResource calls, up to GBs, stalled the request's thread: hitches panning over the
   // map, ATN 2026-10-29) and put in at a request's start.
-  // PKG-F F3: with tiled pools the 7 buffers are reserved once (Initialize) for every room up to the limit, and a room is
+  // PKG-F F3: with tiled pools the room's buffers are reserved once (Initialize) for every room up to the limit, and a room is
   // their prefixes mapped (pool_regions_' POOL_ROOM ones): a bigger room maps more tiles and switches to its inputs, so
   // no second room is held beside the first (pkgf_census T2: a growth held both). The worker makes only the heaps for
   // its new tiles (G13: CreateHeap ~1.2 ms per 64 MiB, kept off the request's thread). Src: DirectX-Specs Raytracing.md
@@ -14673,9 +14835,10 @@ class RtScene12 {
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS repair_inputs = {};
     NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS blas_inputs = {};
     uint64_t instantiated_bytes = 0;
-    // The CLASes, the scratch, the CLASes' addresses and arguments, the cluster BLASes (CLUSTER_BLASES).
-    std::array<uint64_t, 4 + CLUSTER_BLASES> bytes = {};
-    std::array<ComPtr<ID3D12Resource>, 4 + CLUSTER_BLASES> buffers;  // committed only
+    // The CLASes, the scratch, the CLASes' addresses and arguments, the cluster BLASes (CLUSTER_BLASES), rt_sway's arguments and lists: on the add-on's
+    // pieces its marks alone keep a far-off or not finite corner out of the rays, so there is no room without its buffers.
+    std::array<uint64_t, CLUSTER_ROOM_BUFFERS> bytes = {};
+    std::array<ComPtr<ID3D12Resource>, CLUSTER_ROOM_BUFFERS> buffers;  // committed only
     uint32_t heaps = 0;  // reserved: the heaps the worker makes for its new tiles
     PoolHeapsMade new_heaps;  // the pickup's, a refused room's too
     bool refused = false;     // no memory for all of it: the worker's room is given back for its size and its heaps alone
@@ -14683,20 +14846,23 @@ class RtScene12 {
   };
   // The CPU writes the CLASes' arguments through a pointer at it.
   static_assert(CLUSTER_ARGS_OFFSET % alignof(NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_CLUSTER_ARGS) == 0);
-  static constexpr std::array<D3D12_RESOURCE_STATES, 4 + CLUSTER_BLASES> CLUSTER_ROOM_STATES = {
+  static constexpr std::array<D3D12_RESOURCE_STATES, CLUSTER_ROOM_BUFFERS> CLUSTER_ROOM_STATES = {
       D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_COMMON,
       D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON,
       D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
       D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+      D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON,
   };
-  static_assert(CLUSTER_BLASES == 3);  // CLUSTER_ROOM_STATES' last three
+  static_assert(CLUSTER_BLASES == 3);  // CLUSTER_ROOM_STATES' three
 
-  // The room's 7 members in ClusterRoom's order.
-  std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> ClusterRoomMembers() {
-    std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> members = {std::addressof(clas_), std::addressof(cluster_scratch_),
+  // The room's members in ClusterRoom's order.
+  std::array<ComPtr<ID3D12Resource>*, CLUSTER_ROOM_BUFFERS> ClusterRoomMembers() {
+    std::array<ComPtr<ID3D12Resource>*, CLUSTER_ROOM_BUFFERS> members = {std::addressof(clas_), std::addressof(cluster_scratch_),
                                                                        std::addressof(clas_addresses_),
                                                                        std::addressof(cluster_args_)};
     for (size_t blas = 0; blas < CLUSTER_BLASES; ++blas) members[4 + blas] = std::addressof(cluster_blases_[blas]);
+    members[CLUSTER_ROOM_SWAY] = std::addressof(sway_arguments_);
+    members[CLUSTER_ROOM_SWAY + 1] = std::addressof(sway_lists_);
     return members;
   }
 
@@ -14759,7 +14925,9 @@ class RtScene12 {
         (uint64_t{room} * 8 * 2) + (uint64_t{made->repairs} * 8),  // each run's, as its arguments, and the repaired ones' places
         ArgumentsLayout{.room = room, .repairs = made->repairs}.Bytes(),
     };
-    std::fill(made->bytes.begin() + 4, made->bytes.end(), blas_info.resultDataMaxSizeInBytes);
+    std::fill_n(made->bytes.begin() + 4, CLUSTER_BLASES, blas_info.resultDataMaxSizeInBytes);
+    made->bytes[CLUSTER_ROOM_SWAY] = ArgumentsLayout{.room = room}.Bytes();
+    made->bytes[CLUSTER_ROOM_SWAY + 1] = uint64_t{room} * 8;
     return true;
   }
 
@@ -14833,21 +15001,21 @@ class RtScene12 {
   }
 
   // ClusterRoomMembers a scene's rays read: the clusters and their structures.
-  static constexpr bool IsAskedClusterBuffer(size_t index) { return index == 0 || index >= 4; }
+  static constexpr bool IsAskedClusterBuffer(size_t index) { return index == 0 || (index >= 4 && index < 4 + CLUSTER_BLASES); }
 
   // In place of the room before: its tiles mapped (before the lists recorded after this run), else its buffers (the old
   // ones released once the GPU is past this request, those its rays read once no request can ask them). False: no memory
   // for its tiles and a heap more, the pools' (the room stays as it was).
   [[nodiscard]] bool UseClusterRoom(ClusterRoom* made) {
     if (tiled_pools_) {
-      std::array<PoolWant, 4 + CLUSTER_BLASES> wanted = {};
+      std::array<PoolWant, CLUSTER_ROOM_BUFFERS> wanted = {};
       // clas_ is mapped by clas_budget_ alone.
       for (size_t index = 0; index < wanted.size(); ++index) {
         wanted[index] = {.region = POOL_ROOM + index, .end = ((index != 0 || ChecksPlaces()) ? made->bytes[index] : 0)};
       }
       if (!MapPools(wanted, "Mega Geometry's room", POOL_HEAP_TILES)) return false;
     } else {
-      const std::array<ComPtr<ID3D12Resource>*, 4 + CLUSTER_BLASES> room = ClusterRoomMembers();
+      const std::array<ComPtr<ID3D12Resource>*, CLUSTER_ROOM_BUFFERS> room = ClusterRoomMembers();
       for (size_t index = 0; index < room.size(); ++index) {
         const bool asked = IsAskedClusterBuffer(index);
         if (*room[index] && asked) {
@@ -14898,7 +15066,7 @@ class RtScene12 {
     return true;
   }
 
-  // The cluster room's 7 buffers in MB (PKG-F F0's room lines; ours): the CLASes, the scratch, the CLASes' addresses and
+  // The cluster room's buffers in MB, but for the sway's (PKG-F F0's room lines; ours): the CLASes, the scratch, the CLASes' addresses and
   // arguments, each cluster BLAS (the room's bytes: a reserved buffer is bigger), the slots' upload buffers (PKG-F F5).
   [[nodiscard]] std::string ClusterRoomBuffers() const {
     std::string blases;
@@ -15057,6 +15225,13 @@ class RtScene12 {
       desc.Buffer.NumElements = pieces_.Rows().corners * 4;
     }
     device_->CreateShaderResourceView((rows != nullptr) ? rows : vertex_buffer_.Get(), &desc, Descriptor((table * DESCRIPTOR_COUNT) + VERTICES));
+  }
+  // A request of `version` names the add-on's shared pieces, or that it has none. The player's own (RENODX_TW_PLAY_PIECES) are named in an older block.
+  [[nodiscard]] bool TellsPieces(uint32_t version) const {
+#if defined(RENODX_RECORDER)
+    if (played_pieces_.corners != 0) return true;
+#endif
+    return version >= dlaa_bridge::RT_PIECES_VERSION;
   }
   // The add-on's buffers as this request names them, and its test of a new device's. False: a wait failed.
   bool OpenPieces(const dlaa_bridge::Shared& shared) {
@@ -17570,59 +17745,27 @@ class RtScene12 {
     uint32_t templated_built = 0;  // of them instantiated from templates
     // The corners and rows come in the add-on's shared pieces, or in its shared texture (older add-ons, other games, recordings). Neither: it still
     // asks whether the pieces are read right, and there is no draw.
-    const bool in_pieces = version >= dlaa_bridge::RT_PIECES_VERSION
+    const bool in_pieces = TellsPieces(version)
                            && (shared.rt_rows_buffer.number != 0 || std::ranges::any_of(shared.rt_pieces, [](const auto& piece) { return piece.number != 0; }));
     const bool streamed = in_pieces || vertices_ != nullptr;
+    if (in_pieces) {
+      pieces_reader_ = list;
+    }
+#if defined(RENODX_RECORDER)
+    if (in_pieces && played_pieces_.sets > 1) {
+      slow_report_ += std::format("{}[TW recorder] Set {}: last scene's corners {}.", slow_report_.empty() ? "" : "\n", shared.rt_piece_set,
+                                  pieces_.Last().Hold(shared) ? "stand" : "are gone");
+    }
+#endif
+    pieces_.BeginScene(in_pieces ? std::optional(shared.rt_piece_set) : std::nullopt);
     const uint32_t capture_count = streamed ? std::min(shared.rt_capture_count, dlaa_bridge::RT_CAPTURES) : 0u;
     // v14: this frame's draws of placed meshes in the scene (their instances' rows in the vertex texture).
     const uint32_t placement_count = (streamed && version >= 14) ? std::min(shared.rt_placement_count, dlaa_bridge::RT_PLACEMENTS) : 0u;
-    // The end of what this request brings into the helper's own piece: the shared texture's captures' triangles, all rows and blocks; of the add-on's
-    // pieces the captures' triangles alone.
-    uint32_t vertex_end = 0;
-    // The rows' texels from `first` on are there to be read.
-    const uint64_t rows_texels = ((in_pieces && pieces_.Rows().buffer) ? pieces_.Rows().corners : 0);
-    const auto rows_there = [&](uint64_t first, uint64_t texels) { return first + texels <= (in_pieces ? rows_texels : std::min(vertex_end, TRANSFER_VERTICES)); };
-    // The texel where each capture's rows start, and each compact draw's below (RT_NO_ROWS: it has none). An add-on that streams into the shared texture
-    // has them right behind the corners: its rule stands in these two places alone.
-    std::vector<uint32_t> capture_rows(capture_count, dlaa_bridge::RT_NO_ROWS);
-    // The captures, their first vertices in the own piece. Out of the add-on's pieces each is copied there [NV: KickstartRT docs/SDK_Reference.md
-    // :465-470: every corner into the SDK's own buffer]: a still one is built and tested there, and what the scene data leaves out of a moving one is
-    // written there, for no shader writes a buffer of the game's. The soldiers' blocks, the most by far, are read where they lie.
-    std::vector<dlaa_bridge::RtCapture> captures(shared.rt_captures, shared.rt_captures + capture_count);
-    struct PieceCopy {
-      ID3D12Resource* from = nullptr;  // null: the shared texture, the smoke's squares alone from its front
-      uint32_t from_corner = 0;
-      uint32_t to_corner = 0;
-      uint32_t corners = 0;
-    };
-    std::vector<PieceCopy> piece_copies;
-    for (uint32_t index = 0; index < capture_count; ++index) {
-      dlaa_bridge::RtCapture& capture = captures[index];
-      // A listed thing's capture has no instance, but its build rows (rt_kept_boxes).
-      const uint32_t rows = (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) ? std::max(capture.instances, 1u) * 4u : 0u;
-      if (!in_pieces) {
-        if (rows != 0) capture_rows[index] = capture.first_vertex + capture.vertex_count;
-        vertex_end = std::max(vertex_end, capture.first_vertex + capture.vertex_count + rows);
-        continue;
-      }
-      const bool smoke = (capture.flags & dlaa_bridge::RT_SMOKE) != 0;
-      // The smoke at a row's start of the texture's, which it may come from.
-      const auto first = static_cast<uint32_t>(smoke ? Align(vertex_end, dlaa_bridge::RT_TRANSFER_WIDTH) : vertex_end);
-      const uint64_t squares = pieces_.Smoke().buffer ? pieces_.Smoke().corners : ((vertices_ != nullptr) ? vertices_->GetDesc().Height * dlaa_bridge::RT_TRANSFER_WIDTH : 0);
-      const bool held = (smoke ? (capture.vertex_count <= squares) : pieces_.Holds(capture.first_vertex, capture.vertex_count))
-                        && (rows == 0 || rows_there(shared.rt_capture_rows[index], rows)) && uint64_t{first} + capture.vertex_count <= TRANSFER_VERTICES;
-      if (!held) {
-        capture.first_vertex = TRANSFER_VERTICES;  // left out below and told, as one past the end is
-        continue;
-      }
-      if (rows != 0) capture_rows[index] = shared.rt_capture_rows[index];
-      piece_copies.push_back({.from = (smoke ? pieces_.Smoke().buffer.Get() : pieces_.Buffer(capture.first_vertex)),
-                              .from_corner = (smoke ? 0u : (capture.first_vertex & dlaa_bridge::RT_PIECE_CORNER)),
-                              .to_corner = first,
-                              .corners = capture.vertex_count});
-      capture.first_vertex = first;
-      vertex_end = first + capture.vertex_count;
-    }
+    RequestCorners<ScenePieces> request_corners(shared, version, capture_count, in_pieces, pieces_,
+                                                (vertices_ != nullptr) ? vertices_->GetDesc().Height * dlaa_bridge::RT_TRANSFER_WIDTH : 0);
+    static_assert(decltype(request_corners)::OWN_CORNERS == TRANSFER_VERTICES);
+    const std::vector<dlaa_bridge::RtCapture>& captures = request_corners.captures;
+    uint32_t& vertex_end = request_corners.end;
     for (uint32_t index = 0; index < placement_count && !in_pieces; ++index) {
       vertex_end = std::max(vertex_end, shared.rt_placements[index].first_vertex + shared.rt_placements[index].instances * 4u);
     }
@@ -17961,7 +18104,7 @@ class RtScene12 {
       const dlaa_bridge::RtPlacement& placement = shared.rt_placements[index];
       if ((placement.flags & dlaa_bridge::RT_PLACE_HIDDEN) == 0) continue;
       const auto mesh = meshes_.find(placement.key);
-      if (mesh != meshes_.end() && mesh->second.placed && rows_there(placement.first_vertex, uint64_t{placement.instances} * 4)) {
+      if (mesh != meshes_.end() && mesh->second.placed && request_corners.RowsThere(placement.first_vertex, uint64_t{placement.instances} * 4)) {
         sway_rows.insert(placement.first_vertex);
       }
     }
@@ -18059,9 +18202,7 @@ class RtScene12 {
       const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
       if (const auto found = sets_.find(draw.set); found != sets_.end()) {
         draw_sets[index] = std::addressof(found->second);
-        if ((draw.flags & dlaa_bridge::RT_INSTANCED) != 0) {
-          compact_rows[index] = in_pieces ? shared.rt_compact_rows[index] : draw.first_vertex + (found->second.vertices * draw.instances);
-        }
+        compact_rows[index] = request_corners.CompactRows(shared, index, found->second.vertices);
       }
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
@@ -18534,21 +18675,10 @@ class RtScene12 {
     };
     std::vector<PlacedDraw> placed_draws;
     bool soldiers_left_out = false;  // a draw from templates without a still copy, or some of its instances: no plant takes the gap
-    // The sway's copies of the arguments and the CLASes' addresses, at the room just grown.
+    // rt_sway's cut, always on the add-on's pieces: its marks alone keep what is far off or not finite out of the rays there.
     uint32_t sway_flags = 0;
-    // Outside the reserved room, so a larger one is a new one: made once for all clusters asked for, else a room that grows by a step a frame
-    // (AllocationRetry) would make them anew each frame [NV: vk_lod_clusters 5da505b scene_streaming_utils.cpp:204-215, what is held per
-    // cluster is made once, for the most]. No memory for that many: for half again the room, as the room itself grows, else for the room.
-    const auto grow_sway = [&](ComPtr<ID3D12Resource>* buffer, uint64_t cluster_bytes) {
-      if (*buffer && (*buffer)->GetDesc().Width >= cluster_room_ * cluster_bytes) return true;
-      return std::ranges::any_of(std::array{ExactRoom(clusters_wanted_, cluster_limit_), GrownRoom(cluster_room_, cluster_room_, cluster_limit_), cluster_room_},
-                                 [&](uint32_t room) { return GrowBuffer(buffer, std::max(cluster_room_, room) * cluster_bytes); });
-    };
-    if (sway_pipeline_ && version >= 18
-        && (in_pieces || shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)
-        && grow_sway(std::addressof(sway_arguments_), ArgumentsLayout{.room = 1}.Bytes())
-        && grow_sway(std::addressof(sway_lists_), 8)
-        && GrowBuffer(std::addressof(sway_counts_), SWAY_COUNTS_BYTES)) {
+    if (clusters_ && version >= 18
+        && (in_pieces || shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)) {
       sway_flags = SWAY_CUT | (((shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0) ? SWAY_IN_VIEW : 0u);
       need_.units_range = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<DirectX::PackedVector::HALF>(units_range));
       need_.grass_range = grass_range;
@@ -18584,7 +18714,7 @@ class RtScene12 {
         const NeedSum need = need_of(1, draw.instances);
         const uint64_t blocks = (templated_run ? uint64_t{set.places.blocks} * draw.instances : 0);
         const uint64_t block_end = uint64_t{draw.first_vertex} + need.corners;
-        const bool corners_there = (in_pieces ? pieces_.Holds(draw.first_vertex, need.corners) : block_end <= TRANSFER_VERTICES);
+        const bool corners_there = request_corners.BlockThere(draw.first_vertex, need.corners);
         need_.asked[need_kind(draw.flags)] += need;
         if (set.positions == UINT64_MAX) {
           need_.unposed_clusters += need.clusters;
@@ -18653,7 +18783,8 @@ class RtScene12 {
             ++standing_still;
             need_.standing += need;
           } else {
-            need_missing(draw.flags, (!corners_there || cluster_room) ? NEED_VERTICES : no_room, need);
+            const NeedReason no_corners = (in_pieces ? NEED_SHARED_BUFFER : NEED_VERTICES);
+            need_missing(draw.flags, (!corners_there || cluster_room) ? no_corners : no_room, need);
           }
           continue;
         }
@@ -18677,6 +18808,9 @@ class RtScene12 {
         std::array<uint64_t, 2> micromaps = {};
         if (templated_run && masked && set.micromaps) {
           micromaps = {set.micromaps->GetGPUVirtualAddress(), set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices};
+        }
+        if (in_pieces) {
+          pieces_.UseInScene(draw.first_vertex);
         }
         const uint64_t block_address = (in_pieces ? pieces_.Address(draw.first_vertex) : vertex_buffer_->GetGPUVirtualAddress() + (uint64_t{draw.first_vertex} * 16));
         std::array<uint32_t, RT_DRAW_ROWS * 4>& entry = entries.emplace_back(std::array<uint32_t, RT_DRAW_ROWS * 4>{
@@ -18779,7 +18913,7 @@ class RtScene12 {
       TellStep(StepKind::MAP, "clas_addresses", 0, cluster_room_bytes_[2]);
       TellStep(StepKind::MAP, "check_places", 0, uint64_t{MAX_CLUSTERS} * 8);
       TellStep(StepKind::MAP, "cluster_args", 0, cluster_room_bytes_[3]);
-      TellStep(StepKind::MAP, "sway_args", 0, ArgumentsLayout{.room = cluster_room_}.Bytes());
+      TellStep(StepKind::MAP, "sway_args", 0, cluster_room_bytes_[CLUSTER_ROOM_SWAY]);
       TellStep(StepKind::MAP, "template_offsets", 0, template_offsets_->GetDesc().Width);
       TellStep(StepKind::MAP, STEP_TEMPLATES, 0, TEMPLATE_POOL_BYTES);
       for (const auto& [key, set] : sets_) {
@@ -18820,16 +18954,18 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
     recorded_vertex_end_ = in_pieces ? 0 : vertex_end;  // a recording is asked for before the add-on's first draw: its session has the texture
 #endif
-    if (!piece_copies.empty()) {
+    if (!request_corners.copies.empty()) {
       Mark(list, L"vertices");
       std::vector<D3D12_RESOURCE_BARRIER> barriers = {Transition(vertex_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)};
-      if (std::ranges::any_of(piece_copies, [](const PieceCopy& copy) { return copy.from == nullptr; })) {
+      const bool texture_smoke = !pieces_.Smoke().buffer && std::ranges::any_of(request_corners.copies, [](const auto& copy) { return copy.smoke; });
+      if (texture_smoke) {
         barriers.push_back(Transition(vertices_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE));
       }
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-      for (const PieceCopy& copy : piece_copies) {
-        if (copy.from != nullptr) {
-          list->CopyBufferRegion(vertex_buffer_.Get(), uint64_t{copy.to_corner} * 16, copy.from, uint64_t{copy.from_corner} * 16, uint64_t{copy.corners} * 16);
+      for (const auto& copy : request_corners.copies) {
+        if (!copy.smoke || !texture_smoke) {
+          list->CopyBufferRegion(vertex_buffer_.Get(), uint64_t{copy.to_corner} * 16, copy.smoke ? pieces_.Smoke().buffer.Get() : pieces_.Buffer(copy.place),
+                                 copy.smoke ? 0 : (uint64_t{copy.place & dlaa_bridge::RT_PIECE_CORNER} * 16), uint64_t{copy.corners} * 16);
           continue;
         }
         const UINT rows = (copy.corners + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH;
@@ -18868,7 +19004,12 @@ class RtScene12 {
       list->CopyTextureRegion(&destination, 0, 0, 0, &source, &box);
 #if defined(RENODX_RECORDER)
       // Its requests are counted by themselves: a frame's other ones (bounce, reflections) and the loader's count in own_value_ too.
-      if (const BadCornerTest& test = TestBadCorner(); test.words != 0 && compact_drawn != 0 && ++test_bad_corner_requests_ >= test.ranges[3][0]
+      if (in_pieces && TestBadCorner().words != 0) {
+        if (!std::exchange(test_bad_corner_said_, true)) {
+          slow_report_ += std::format("{}[TW ray tracing] Test: RENODX_TW_TEST_BAD_CORNER spoils nothing here: the soldiers' corners lie in the add-on's buffers.",
+                                      (slow_report_.empty() ? "" : "\n"));
+        }
+      } else if (const BadCornerTest& test = TestBadCorner(); test.words != 0 && compact_drawn != 0 && ++test_bad_corner_requests_ >= test.ranges[3][0]
                                                        && test_bad_corner_requests_ <= test.ranges[3][1]) {
         const ComPtr<ID3D12Resource> spoilt = Buffer(16, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         void* mapped = nullptr;
@@ -18937,7 +19078,7 @@ class RtScene12 {
 #if defined(RENODX_PT_REUSE_TESTS)
     std::vector<uint32_t> built_bodies;  // their first instances' records of the add-on's
 #endif
-    if (capture_count != 0 || compact_drawn != 0 || micromap_work) {
+    if (request_corners.PassesRun(compact_drawn) || micromap_work) {
       list->CopyBufferRegion(slot->left_out.Get(), 0, left_out_start_.Get(), 0, LEFT_OUT_BYTES);
       std::vector<D3D12_RESOURCE_BARRIER> to_scene_data = {
           Transition(records_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
@@ -18982,7 +19123,7 @@ class RtScene12 {
         const NeedSum need = {.draws = (triangles != 0) ? 1u : 0u, .triangles = triangles, .corners = uint64_t{triangles} * 3};
         need_.asked[need_kind(capture.flags)] += need;
         if (triangles == 0 || capture.first_vertex + capture.vertex_count > TRANSFER_VERTICES) {
-          need_missing(capture.flags, NEED_VERTICES, need);
+          need_missing(capture.flags, (capture.first_vertex == request_corners.NOT_THERE) ? NEED_SHARED_BUFFER : NEED_VERTICES, need);
           continue;
         }
 #if defined(RENODX_RECORDER)
@@ -18994,7 +19135,7 @@ class RtScene12 {
         placement.masked = (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         // The frame's units in this slot's turn of the records.
         if (dynamic) {
-          if (cluster_vertices + (triangles * 3) > TRANSFER_VERTICES) {
+          if (!in_pieces && cluster_vertices + (triangles * 3) > TRANSFER_VERTICES) {
             need_missing(capture.flags, NEED_VERTICES, need);
             continue;
           }
@@ -19070,7 +19211,7 @@ class RtScene12 {
         const CaptureEntry entry = {capture.first_vertex, capture.vertex_count / 3 * 3, placement.normal_offset, placement.uv_offset,
                                     placement.record, RecordWord(shared.rt_capture_slices[index], RecordFlags(capture, placement.masked, version)),
                                     scene_triangles, capture.flags | (updated ? 0x80000000u : 0u),  // CAPTURE_UPDATED
-                                    placement.masked ? std::bit_cast<uint32_t>(cutoff_of(shared.rt_capture_cutoffs[index])) : 0u, capture_rows[index]};
+                                    placement.masked ? std::bit_cast<uint32_t>(cutoff_of(shared.rt_capture_cutoffs[index])) : 0u, request_corners.capture_rows[index]};
         std::memcpy(slot->table_data + (index * entry.size()), entry.data(), sizeof(entry));
         sheets_met_ = sheets_met_ || (version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0);
         if (placement.record != UINT32_MAX) scene_triangles += capture.vertex_count / 3;
@@ -19487,7 +19628,7 @@ class RtScene12 {
                 .thin = version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0};
         if (version >= 14 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) {
           mesh.placed = true;
-          built_placed.push_back({.key = capture.key, .first_vertex = capture_rows[index], .instances = capture.instances});
+          built_placed.push_back({.key = capture.key, .first_vertex = request_corners.capture_rows[index], .instances = capture.instances});
 #if defined(RENODX_PT_REUSE_TESTS)
           built_bodies.push_back(bodies ? body_records.captures[index] : 0u);
 #endif
@@ -20570,7 +20711,7 @@ class RtScene12 {
       const auto place = [&](const dlaa_bridge::RtPlacement& draw, [[maybe_unused]] uint32_t first_body) {
         const auto found = meshes_.find(draw.key);
         if (found == meshes_.end() || !found->second.placed || draw.instances == 0 || job_count == PLACE_JOBS
-            || !rows_there(draw.first_vertex, uint64_t{draw.instances} * 4)) {
+            || !request_corners.RowsThere(draw.first_vertex, uint64_t{draw.instances} * 4)) {
           return;
         }
         Mesh& mesh = found->second;
@@ -26625,7 +26766,7 @@ class RtScene12 {
   uint64_t clusters_wanted_ = 0;  // the clusters the last request asked for, both runs' (fitting or not: RequestCount)
   ClusterBudget clas_budget_;  // clas_'s bytes, at most what it has reserved
   uint64_t clas_tried_ = 0;  // the request the last refused heaps for it came back at
-  std::array<uint64_t, 4 + CLUSTER_BLASES> cluster_room_bytes_ = {};  // each of its buffers' (ClusterRoom::bytes)
+  std::array<uint64_t, CLUSTER_ROOM_BUFFERS> cluster_room_bytes_ = {};  // each of its buffers' (ClusterRoom::bytes)
   // The requests with clusters since Open (up to RoomOpeningRequests()): under it (the set's opening) a reserved room
   // grows before the request's build, heaps made there if needed (PKG-F F3 step 3).
   uint32_t room_requests_ = 0;
@@ -27282,6 +27423,7 @@ class RtScene12 {
   MaterialTables material_tables_;  // UseMaterials
   HitMaterialData hit_materials_;
   ScenePieces pieces_;
+  ID3D12GraphicsCommandList* pieces_reader_ = nullptr;  // a scene's list that reads the add-on's pieces and is not on the queue yet
   uint32_t piece_answer_ = 0;
   bool hit_materials_refused_ = false;
   bool material_pools_refused_ = false;  // by the last trace: RefuseHitMaterials waits for its list
@@ -27954,6 +28096,21 @@ class RtScene12 {
   SceneDrop drop_;
   HitReadTest hit_read_;
   Playback playback_;  // the player's loaded recording (LoadPlayback)
+  struct PlayedPieces {
+    struct Shared {
+      ComPtr<ID3D12Resource> buffer;
+      dlaa_bridge::RtPiece told;
+    };
+    uint32_t corners = 0;  // a piece's; 0: the recorded texture is played
+    uint32_t sets = 1;
+    uint32_t streamed = 0;  // requests
+    uint32_t numbers = 0;
+    std::array<Shared, dlaa_bridge::RT_PIECES> pieces;
+    Shared rows;
+    Shared smoke;
+    ComPtr<ID3D12Resource> texels;  // the recorded texture's, one row behind the other
+  };
+  PlayedPieces played_pieces_;  // StreamIntoPieces
   std::vector<std::unique_ptr<ReadAheadFile>> read_ahead_;  // ReadAhead's files until LoadPlayback takes them
   // The resident's (rt_serve.h): its timestamps (ServeTiming), the list they are in and its first, the burn (SetBurn), the
   // base build's pipelines of swapped stems (SwapStem), the moments (StartMoments).

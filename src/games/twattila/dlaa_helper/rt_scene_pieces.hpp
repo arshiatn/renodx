@@ -20,6 +20,36 @@ namespace twattila::dlaa_helper {
 
 using Microsoft::WRL::ComPtr;
 
+// Whether the streamed corners of the scene built last still lie where that scene left them, for rays that read last frame's too. The add-on can't
+// say it: a steady request returns before its answer, so one that failed here has turned the set all the same, and the next one names the set that
+// the last scene lies in. The helper's own piece is written anew by every scene. [NV: RTX Remix rtx_scene_manager.cpp:702-730: two buffers in turn,
+// turned only when written again]
+class LastCorners {
+ public:
+  // A scene is being recorded: its request's set of pieces, or none (the shared texture).
+  void Begin(std::optional<uint32_t> set) { next_ = {.set = set}; }
+  // A draw of it lies in the list's piece `index`.
+  void Use(uint32_t index, uint32_t number) { next_.numbers[index] = number; }
+  // Its list is on the queue.
+  void Built() { built_ = next_; }
+  // For a request that is about to be built.
+  [[nodiscard]] bool Hold(const dlaa_bridge::Shared& request) const {
+    if (!built_.set.has_value() || *built_.set == request.rt_piece_set) return false;
+    for (uint32_t index = 0; index < built_.numbers.size(); ++index) {
+      if (built_.numbers[index] != 0 && built_.numbers[index] != request.rt_pieces[index].number) return false;
+    }
+    return true;
+  }
+
+ private:
+  struct Scene {
+    std::optional<uint32_t> set;
+    std::array<uint32_t, dlaa_bridge::RT_PIECES> numbers = {};
+  };
+  Scene next_;
+  Scene built_;
+};
+
 class ScenePieces {
  public:
   // The views' array (rt_scene_pieces.hlsli scene_pieces): the helper's own piece twice, then the list's.
@@ -72,7 +102,17 @@ class ScenePieces {
     pieces_ = {};
     rows_ = {};
     smoke_ = {};
+    last_ = {};
   }
+
+  void BeginScene(std::optional<uint32_t> set) { last_.Begin(set); }
+  // With Holds: a draw of the scene lies at `place`.
+  void UseInScene(uint32_t place) {
+    const uint32_t index = (place >> dlaa_bridge::RT_PIECE_SHIFT) - dlaa_bridge::RT_FIRST_PIECE;
+    last_.Use(index, pieces_[index].number);
+  }
+  void SceneBuilt() { last_.Built(); }
+  [[nodiscard]] const LastCorners& Last() const { return last_; }
 
   // `count` corners from `place` lie in a piece of this request's list: an address, unlike a texel, can be read past its end.
   [[nodiscard]] bool Holds(uint32_t place, uint64_t count) const {
@@ -151,6 +191,7 @@ class ScenePieces {
   std::array<Piece, dlaa_bridge::RT_PIECES> pieces_ = {};
   Piece rows_;
   Piece smoke_;
+  LastCorners last_;
   uint32_t opened_ = 0;
   uint32_t refused_ = 0;
 };

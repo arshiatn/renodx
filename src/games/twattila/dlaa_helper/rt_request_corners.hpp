@@ -1,0 +1,95 @@
+#pragma once
+
+#include <algorithm>
+#include <cstdint>
+#include <vector>
+
+#include "../dlaa_bridge.h"
+
+// A scene request's corners and rows: which are there to be read, and what of them comes into the helper's own piece. Without Direct3D
+// (test/tw_rt_pieces).
+namespace twattila::dlaa_helper {
+
+// `Pieces`: ScenePieces, or what a test puts in its place (Holds, Rows, Smoke).
+template <typename Pieces>
+class RequestCorners {
+ public:
+  static constexpr uint32_t OWN_CORNERS = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_HEIGHT;  // the own piece's room
+  static constexpr uint32_t NOT_THERE = OWN_CORNERS + 1;  // a capture's first vertex: its shared buffer could not be opened, or ends before it
+
+  // A capture's corners on their way into the own piece: from their place in the add-on's pieces, or the smoke's squares from their buffer's front.
+  struct Copy {
+    uint32_t place = 0;
+    uint32_t to_corner = 0;
+    uint32_t corners = 0;
+    bool smoke = false;
+  };
+
+  // `in_pieces`: the request names the add-on's pieces; else everything lies in the shared texture. `texture_corners`: that one's room, for the smoke
+  // of an add-on whose device shares no buffer that shaders write.
+  RequestCorners(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t capture_count, bool in_pieces, const Pieces& pieces, uint64_t texture_corners)
+      : captures(shared.rt_captures, shared.rt_captures + capture_count), capture_rows(capture_count, dlaa_bridge::RT_NO_ROWS), in_pieces_(in_pieces), pieces_(pieces) {
+    for (uint32_t index = 0; index < capture_count; ++index) {
+      dlaa_bridge::RtCapture& capture = captures[index];
+      // A listed thing's capture has no instance, but its build rows (rt_kept_boxes).
+      const uint32_t rows = (version >= 10 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) ? std::max(capture.instances, 1u) * 4u : 0u;
+      if (!in_pieces) {
+        // An add-on that streams into the shared texture has the rows right behind the corners: this rule stands here and in CompactRows alone.
+        if (rows != 0) capture_rows[index] = capture.first_vertex + capture.vertex_count;
+        end = std::max(end, capture.first_vertex + capture.vertex_count + rows);
+        continue;
+      }
+      const bool smoke = (capture.flags & dlaa_bridge::RT_SMOKE) != 0;
+      // The smoke at a row's start of the texture's, which it may come from.
+      const uint32_t first = smoke ? ((end + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_WIDTH) : end;
+      const uint64_t squares = pieces.Smoke().buffer ? pieces.Smoke().corners : texture_corners;
+      const bool held = (smoke ? (capture.vertex_count <= squares) : pieces.Holds(capture.first_vertex, capture.vertex_count))
+                        && (rows == 0 || RowsThere(shared.rt_capture_rows[index], rows));
+      if (!held || uint64_t{first} + capture.vertex_count > OWN_CORNERS) {
+        capture.first_vertex = (held ? OWN_CORNERS : NOT_THERE);  // left out by whoever builds it and told, as one past the end is
+        continue;
+      }
+      if (rows != 0) capture_rows[index] = shared.rt_capture_rows[index];
+      if (capture.vertex_count != 0) {
+        copies.push_back({.place = capture.first_vertex, .to_corner = first, .corners = capture.vertex_count, .smoke = smoke});
+      }
+      capture.first_vertex = first;
+      end = first + capture.vertex_count;
+    }
+  }
+
+  // The rows' texels from `first` on are there to be read.
+  [[nodiscard]] bool RowsThere(uint64_t first, uint64_t texels) const {
+    if (!in_pieces_) return first + texels <= std::min(end, OWN_CORNERS);
+    return pieces_.Rows().buffer && first + texels <= pieces_.Rows().corners;
+  }
+  // A compact draw's `corners` from `first` on are: an address, unlike the texture's texel, can be read past its end.
+  [[nodiscard]] bool BlockThere(uint32_t first, uint64_t corners) const {
+    return in_pieces_ ? pieces_.Holds(first, corners) : uint64_t{first} + corners <= OWN_CORNERS;
+  }
+  // Where a compact draw's rows start: `index` of the request's list, its set's `vertices`.
+  [[nodiscard]] uint32_t CompactRows(const dlaa_bridge::Shared& shared, uint32_t index, uint32_t vertices) const {
+    const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
+    if ((draw.flags & dlaa_bridge::RT_INSTANCED) == 0) return dlaa_bridge::RT_NO_ROWS;
+    return in_pieces_ ? shared.rt_compact_rows[index] : draw.first_vertex + (vertices * draw.instances);
+  }
+  // The scene data and the compact pass run: whether the own piece holds anything says nothing, a battle without grass and smoke leaves it empty.
+  [[nodiscard]] bool PassesRun(uint32_t compact_draws) const { return !captures.empty() || compact_draws != 0; }
+
+  // The captures, their first vertices in the own piece. Out of the add-on's pieces each is copied there [NV: KickstartRT docs/SDK_Reference.md
+  // :465-470: the corners of still and of moving geometry go into the SDK's own buffer]: a still one is built and tested there, and what the scene
+  // data leaves out of a moving one is written there, for no shader writes a buffer of the game's. The soldiers' blocks, by far the most, are
+  // read where they lie [NV: vk_animated_clusters renderer_raytrace_clusters.cpp:962-969].
+  std::vector<dlaa_bridge::RtCapture> captures;
+  std::vector<uint32_t> capture_rows;  // the texel where each one's rows start (RT_NO_ROWS: it has none)
+  std::vector<Copy> copies;
+  // The end of what this request brings into the own piece: the shared texture's captures and rows (the draws' and placements' are its caller's to
+  // add); of the add-on's pieces the captures alone.
+  uint32_t end = 0;
+
+ private:
+  bool in_pieces_ = false;
+  const Pieces& pieces_;
+};
+
+}  // namespace twattila::dlaa_helper
