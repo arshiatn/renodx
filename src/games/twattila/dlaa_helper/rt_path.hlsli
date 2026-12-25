@@ -3012,7 +3012,12 @@ void PathTraceTexel(uint2 id) {
                                 * ContactShade(first_distance);
 #endif
 #endif
-    arriving += sample_light * first_weight;
+#if defined(TEXEL_READ_AGAIN)
+    arriving += sample_light * first_weight;  // its haze below, from the surface read again
+#else
+    // The haze on the first part: what is shown, never what a reservoir keeps.
+    arriving += ((first_distance < 1e29f) ? ThroughFog(sample_light, origin, origin + direction * first_distance) : sample_light) * first_weight;
+#endif
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
@@ -3051,6 +3056,8 @@ void PathTraceTexel(uint2 id) {
 #else
   position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
 #endif
+  // The one path's haze on its first part, as in the loop; nothing new is held across its rays.
+  if (ray_distance < 1e29f) arriving = ThroughFog(arriving, position.xyz, position.xyz + ray_direction * ray_distance);
   hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
   direction_sum = ray_direction * first_weight;
@@ -4279,7 +4286,9 @@ void ReuseTexel(uint2 id) {
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
   if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
-    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
+    // A sky's sample (no normal) has the game's fog in it already.
+    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
+                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
   float total = 0.f;  // the lights' unshadowed light here (luminance)
   bool lit = false;
@@ -4355,7 +4364,9 @@ void ReuseTexel(uint2 id) {
   } else
 #endif
   if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
-    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
+    // A sky's sample (no normal) has the game's fog in it already.
+    arriving += (any(combined.hit_normal != 0.f) ? ThroughFog(combined.light, origin, origin + to_hit) : combined.light)
+                * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
 #endif
 #if defined(REUSE_CLAMP_TRACE)
@@ -4807,7 +4818,7 @@ void ReflectPixel(uint2 id) {
         // MUTANT_REFLECT_REUSE_NO_REACH (tests): the reach left out (Fable M4's bias, the reach bar's must-fail).
         float own_share = 1.f;
         if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
-            && Luminance(sample_light) > 0.f) {
+            && (Luminance(sample_light) > 0.f || (path_flags & PATH_REFLECT_FOG) != 0u)) {  // with haze RTXDI's passes keep a black sample too
           const uint set = REUSE_SET;
           const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];

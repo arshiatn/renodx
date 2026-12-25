@@ -7939,7 +7939,10 @@ class RtScene12 {
 #endif
       if (!uses_paths) {
         Mark(list, L"bounce");
-        // All rt_bounce reads of b3.
+        // All rt_bounce reads of b3. The flags too, always: the slot holds an older request's, and the trace's PATH_AMBIENT_HISTORY is
+        // PATH_REFLECT_FOG's number.
+        const uint32_t fog_flag = (((requested & dlaa_bridge::RT_REFLECTIONS_FOG) != 0) ? PATH_REFLECT_FOG : 0u);
+        std::memcpy(slot.paths_data + offsetof(PathConstants, flags), &fog_flag, sizeof(fog_flag));
         std::memcpy(slot.paths_data + offsetof(PathConstants, eye), &eye_, sizeof(eye_));
         std::memcpy(slot.paths_data + offsetof(PathConstants, jitter), &kept_eyes_.jitter.whole, sizeof(kept_eyes_.jitter.whole));
         std::memcpy(slot.paths_data + offsetof(PathConstants, jitter_words), &kept_eyes_.jitter.words, sizeof(kept_eyes_.jitter.words));
