@@ -1057,6 +1057,7 @@ int RunCase(std::string_view name) {
         return ran;
       };
       const unsigned frame = frames_before + frames_with;
+      const bool opened = Lines(RAYS_OPENED) != 0;  // else the helper may open them behind this frame's trace request
       const bool evaluated = menus.Frame([&] {
         if (frames_with != SKIPPED_TRACE) {
           traced = timed([&] {
@@ -1072,7 +1073,7 @@ int RunCase(std::string_view name) {
         status = TraceStatus();
       } else {
         if (frames_with == 0) opening_frame = longest_request;
-        if (!traced && frames_with != SKIPPED_TRACE) ++not_traced;
+        if (opened && !traced && frames_with != SKIPPED_TRACE) ++not_traced;
         ++frames_with;
       }
     }

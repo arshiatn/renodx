@@ -3038,7 +3038,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       release_super_resolution("DLSS let go: its feature made again (the one before)", false);
     }
     if (dlss_left) {
-      release_super_resolution("off for 10 s while the rays go on", true);
+      release_super_resolution("DLSS let go: off for 10 s while the rays go on", true);
     }
     take_shot();
     release_idle(last_request, false);
