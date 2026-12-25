@@ -3300,8 +3300,11 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   }
   runtime.display_width = display.texture.width;
   runtime.display_height = display.texture.height;
-  frame_trace::OnPresent(runtime.render_width != 0 && runtime.render_width < runtime.display_width,
-                         runtime.view_3d_frame == runtime.frame);
+  // It reads Direct3D 11 objects: nothing in Warhammer's and Warhammer II's DirectX 12 mode.
+  if (swapchain->get_device()->get_api() == reshade::api::device_api::d3d11) {
+    frame_trace::OnPresent(runtime.render_width != 0 && runtime.render_width < runtime.display_width,
+                           runtime.view_3d_frame == runtime.frame);
+  }
   ++runtime.frame;
   camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame), std::memory_order_relaxed);
 #if defined(RENODX_TW_TRACED_GI_FORM)

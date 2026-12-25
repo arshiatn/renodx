@@ -1698,6 +1698,8 @@ inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t first
 
 inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain*, const reshade::api::rect*,
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+  // The DirectX 12 mode: no TAA pass or LOD bias of ours there, and the frame trace reads Direct3D 11 objects.
+  if (queue->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   bool view_3d = false;
   float lod_bias = 0.f;
   bool report_lod_bias = false;

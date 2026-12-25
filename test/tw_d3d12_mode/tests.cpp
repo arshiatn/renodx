@@ -5,7 +5,7 @@
 
 // A game that can also start in a DirectX 12 mode (twattila/d3d11_alone.hpp), played by this program under ReShade with
 // the add-on beside it (run.ps1 stages the folders and compares the runs' lines).
-// d3d12_mode.exe <d3d11|d3d12|d3d12_start> <Warhammer's light meter .cso, or none> <the game's pixel shaders' .cso ...>
+// d3d12_mode.exe <d3d11|d3d12|d3d12_start|d3d11_trace|d3d12_trace> <Warhammer's light meter .cso, or none> <the game's pixel shaders' .cso ...>
 // 1. The bytes of Warhammer's shadow setup (twwarhammer2/shadow_cascades.hpp) stand in a code section of this program, with
 //    the highest setting's 4 cascades, before the device is made: "cascades" once it is there and after the last present.
 // 2. A device and a flip swap chain (RGBA8, as the game asks; its window never shown): "chain" is its back buffers' format
@@ -14,6 +14,9 @@
 //    (every 2D texture one noise texture, every cube one cube, every constant from one table, a whole number 1 to 3, its
 //    inputs from a vertex shader made to its signature), then the present. "picture" is a hash of the last frame's target.
 //    d3d12_start: the pipelines made, nothing sent to the card.
+//    d3d11_trace, d3d12_trace: 125 frames, so that the add-on finds the file renodx_trace_now (looked for each 60 presents) and
+//    traces one; no picture. d3d12_trace records its lists and never sends them: a hook that took a Direct3D 12 list for a
+//    Direct3D 11 context may have written anything into them.
 
 #include <windows.h>
 
@@ -55,6 +58,7 @@ namespace {
 
 constexpr UINT SIZE = 64;
 constexpr UINT FRAMES = 4;
+constexpr UINT TRACE_FRAMES = 125;
 constexpr UINT CONSTANT_BYTES = 65536;
 constexpr size_t CASCADE_COUNT_AT = 74;  // shadow_cascades::Make's code_offset of the count
 int failures = 0;
@@ -272,7 +276,8 @@ void PrintCascades(const char* when) {
   std::printf("cascades %s %u\n", when, static_cast<unsigned>(shadow_setup[CASCADE_COUNT_AT]));
 }
 
-void RunD3D11(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* meter, const std::vector<Shader>& shaders) {
+void RunD3D11(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* meter, const std::vector<Shader>& shaders, bool trace) {
+  const UINT frames = (trace ? TRACE_FRAMES : FRAMES);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   if (FAILED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
@@ -342,7 +347,7 @@ void RunD3D11(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
     device->CreateVertexShader(shaders[index].vertex_code.data(), shaders[index].vertex_code.size(), nullptr, vertex[index].GetAddressOf());
     if (FAILED(device->CreatePixelShader(shaders[index].code.data(), shaders[index].code.size(), nullptr, pixel[index].GetAddressOf()))) Fail(shaders[index].name);
   }
-  for (UINT frame = 0; frame < FRAMES; ++frame) {
+  for (UINT frame = 0; frame < frames; ++frame) {
     PumpMessages();
     if (meter_shader) {
       context->CSSetShader(meter_shader.Get(), nullptr, 0);
@@ -372,7 +377,7 @@ void RunD3D11(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
       context->OMSetRenderTargets(shaders[index].targets, bound.data(), nullptr);
       context->Draw(3, 0);
       context->ClearState();
-      if (frame + 1 < FRAMES) continue;
+      if (trace || frame + 1 < FRAMES) continue;
       context->CopyResource(staging.Get(), targets[0].Get());
       D3D11_MAPPED_SUBRESOURCE mapped = {};
       if (SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
@@ -391,7 +396,7 @@ void RunD3D11(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
   DestroyWindow(window);
 }
 
-void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* meter, const std::vector<Shader>& shaders, bool start_alone) {
+void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* meter, const std::vector<Shader>& shaders, bool start_alone, bool trace) {
   ComPtr<ID3D12Device> device;
   if (FAILED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(device.GetAddressOf())))) return Fail("D3D12CreateDevice");
   PrintCascades("start");
@@ -583,6 +588,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
   std::vector<Program> programs;
   for (const auto& shader : shaders) programs.push_back(make_program(shader));
   if (failures != 0 || start_alone) return;
+  const UINT frames = (trace ? TRACE_FRAMES : FRAMES);
 
   ComPtr<ID3D12CommandAllocator> allocator;
   device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(allocator.GetAddressOf()));
@@ -608,7 +614,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
   }
   barrier(noise.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   barrier(cube.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-  for (UINT frame = 0; frame < FRAMES; ++frame) {
+  for (UINT frame = 0; frame < frames; ++frame) {
     PumpMessages();
     std::array<ID3D12DescriptorHeap*, 2> heaps = {view_heap.Get(), sampler_heap.Get()};
     list->SetDescriptorHeaps(2, heaps.data());
@@ -638,7 +644,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
       list->RSSetScissorRects(1, &scissor);
       list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       list->DrawInstanced(3, 1, 0, 0);
-      if (frame + 1 < FRAMES) continue;
+      if (trace || frame + 1 < FRAMES) continue;
       barrier(targets[0].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
       const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = targets[0].Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
       const D3D12_TEXTURE_COPY_LOCATION into = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
@@ -648,8 +654,10 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
       barrier(targets[0].Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     }
     if (FAILED(list->Close())) return Fail("the command list");
-    ID3D12CommandList* lists[] = {list.Get()};
-    queue->ExecuteCommandLists(1, lists);
+    if (!trace) {
+      ID3D12CommandList* lists[] = {list.Get()};
+      queue->ExecuteCommandLists(1, lists);
+    }
     chain->Present(0, 0);
     queue->Signal(fence.Get(), frame + 1);
     fence->SetEventOnCompletion(frame + 1, event);
@@ -662,7 +670,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
   PrintCascades("end");
   if (FAILED(device->GetDeviceRemovedReason())) Fail("the D3D12 device was removed");
   uint8_t* mapped = nullptr;
-  if (SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
+  if (!trace && SUCCEEDED(readback->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
     for (size_t index = 0; index < shaders.size(); ++index) PrintPicture(shaders[index], mapped + (index * READ_BYTES), READ_PITCH);
     readback->Unmap(0, nullptr);
   }
@@ -675,7 +683,7 @@ void RunD3D12(IDXGIFactory4* factory, IDXGIAdapter1* adapter, const Shader* mete
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("d3d12_mode <d3d11|d3d12|d3d12_start> <light meter .cso, or none> <pixel shader .cso ...>\n");
+    std::printf("d3d12_mode <d3d11|d3d12|d3d12_start|d3d11_trace|d3d12_trace> <light meter .cso, or none> <pixel shader .cso ...>\n");
     return 2;
   }
   constexpr std::string_view SETUP = twwarhammer2::shadow_cascades::WARHAMMER_SETUP;
@@ -696,10 +704,11 @@ int main(int argc, char** argv) {
     Fail("no adapter");
   } else if (failures == 0) {
     const Shader* const dispatched = (meter.code.empty() ? nullptr : &meter);
+    const bool trace = std::string_view(argv[1]).ends_with("_trace");
     if (std::string_view(argv[1]).starts_with("d3d12")) {
-      RunD3D12(factory.Get(), adapter.Get(), dispatched, shaders, std::strcmp(argv[1], "d3d12_start") == 0);
+      RunD3D12(factory.Get(), adapter.Get(), dispatched, shaders, std::strcmp(argv[1], "d3d12_start") == 0, trace);
     } else {
-      RunD3D11(factory.Get(), adapter.Get(), dispatched, shaders);
+      RunD3D11(factory.Get(), adapter.Get(), dispatched, shaders, trace);
     }
   }
   std::printf(failures == 0 ? "RAN\n" : "FAILED %d\n", failures);
