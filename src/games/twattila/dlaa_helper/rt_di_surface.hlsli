@@ -160,15 +160,16 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light, float3 light_po
 #error "LAST_SCENE_PASS needs DI_CONSERVATIVE: a leaf's alpha test would read a record through a hit in the last trace's scene"
 #endif
 
-// Whether a ray from `origin` reaches `light_point` (it ends at VisibilityReach, as rt_lights' rays); `last`: in the
+// Whether a ray from `origin` reaches `light_point` (it ends at VisibilityReach, as rt_lights' rays); `face`: the drawn triangle of the
+// surface whose kept start `origin` is (rt_scene.hlsli RayStart); `last`: in the
 // last trace's scene, the same ray (LAST_SCENE_PASS alone) [NV: RTX Remix's two branches,
 // shaders\rtx\algorithm\visibility.slangh:390-405].
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility's ray, traced as rt_lights'
 // LightRayReaches.
 #if defined(LAST_SCENE_PASS)
-bool DiVisible(float3 origin, float3 light_point, bool last = false) {
+bool DiVisible(float3 origin, float3 light_point, DrawnFace face, bool last = false) {
 #else
-bool DiVisible(float3 origin, float3 light_point) {
+bool DiVisible(float3 origin, float3 light_point, DrawnFace face) {
 #endif
   const float3 to_light = light_point - origin;
   const float light_distance = length(to_light);
@@ -179,6 +180,10 @@ bool DiVisible(float3 origin, float3 light_point) {
   // lights). rt_path.hlsli ReuseTexel (Torch and Fire Light in the Light Bounce) reads such a lamp lit too (LAMP 1 MM
   // RULE; CONTROL_LAMP_FLOOR_UNLIT: unlit, as before).
   if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
+  if (UnderLitFace(face, to_light / light_distance)) return false;
+  const float3 start = LightRayStart(origin, face, to_light / light_distance);
+  const float3 to_point = light_point - start;  // aimed again from where the ray leaves
+  const float reach = length(to_point);
 #if defined(DI_CONSERVATIVE)
   // RTXDI's conservative ray, the initial samples' and the reuse passes' (build.ps1; the shading's ray below is exact): the
   // solid surfaces alone (OccludedSolid's first query, without its alpha-tested CUT_OUTS one), so a leaf or cut-out never
@@ -186,10 +191,10 @@ bool DiVisible(float3 origin, float3 light_point) {
   // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility; [NV: RTXDI FullSample
   // RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37 (non-opaque geometry culled), :82 the final ray].
   RayDesc ray;
-  ray.Origin = origin;
-  ray.Direction = to_light / light_distance;
-  ray.TMin = 0.f;  // ours: the origin is already off the surface (rt_di_initial's stored origin, B1)
-  ray.TMax = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
+  ray.Origin = start;
+  ray.Direction = to_point / max(reach, 1e-6f);
+  ray.TMin = RayBegin(face, REUSE_RAY_OFFSET);  // 0: the origin is already off the surface (rt_di_initial's stored origin, B1)
+  ray.TMax = any(face.normal != 0.f) ? PlaceReach(reach, REUSE_RAY_OFFSET) : VisibilityReach(reach, REUSE_RAY_OFFSET);
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
 #if defined(LAST_SCENE_PASS)
   if (last) {
@@ -204,7 +209,8 @@ bool DiVisible(float3 origin, float3 light_point) {
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #else
-  return !OCCLUDED_KIND_A(origin, to_light / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+  return !OCCLUDED_KIND_A_FROM(start, to_point / max(reach, 1e-6f), RayBegin(face, SHADE_RAY_OFFSET),
+                               any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
 #endif
 }
 

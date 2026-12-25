@@ -1314,7 +1314,15 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
     for (size_t at = 0; at < ours.faces.size(); ++at) {
       const uint32_t stored = ours.depth[at] & 0xFFFFFFu;
       const bool own = stored != 0 && stored != 0xFFFFFFu && OwnViewDepth(ours.words[at], stored / 16777215.0) != 0.f;
-      wrong += (handed.size() != ours.faces.size() || handed[at] != (own ? ours.faces[at] : 0u) ? 1u : 0u);
+      uint32_t face = own ? ours.faces[at] : 0u;
+      // Whether it is a plant's (a word below 0), in the lowest bit of the upper half; no normal becomes a mark or "none" by it.
+      if (face != 0u && face < 0xFFFF0000u) {
+        const uint32_t lower = face & 0xFFFFu;
+        const uint32_t upper = face >> 16;
+        const uint32_t kind = ours.words[at][1] < 0.f ? (std::min(upper, 0xFFFDu) | 1u) : std::max(upper & ~1u, lower == 0u ? 2u : 0u);
+        face = lower | (kind << 16);
+      }
+      wrong += (handed.size() != ours.faces.size() || handed[at] != face ? 1u : 0u);
     }
     return Percent(wrong, ours.faces.size());
   };
