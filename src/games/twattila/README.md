@@ -2,6 +2,11 @@
 
 ## Next release: notes draft
 
+- New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
+  cards such as an RTX 3060: reflections from the screen, coarser bounced light and no Ray Reconstruction (it stays on with Path-Traced
+  (ReSTIR PT)). Ultra adds a light bounce. A level shows only where it changes something on your card, "Custom" when you changed one of its
+  rows. Your upscaler and DLSS Preset stay as they are. A saved level follows this mod's later versions; rows you changed yourself stay.
+  (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
@@ -144,6 +149,12 @@
 - Fixed: smoke at outlines ignored the torches' shadows with **Particle Resolution** below Full. (Not run in game.)
 - Fixed: one broken pixel could stay as a growing black or bright spot (TAA, Global Illumination, reflections, Smoke Light).
   (Not run in game.)
+
+## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)
+
+- Under the presets **Reset**, **No RT/PT** and **RT/PT**: the row's levels are the tables in `rays_preset.hpp` (`LEVEL_TABLES`), its rule for
+  saved levels is `graphics_page.hpp` `RunLevelRule`. A default of a row in a table changes through a new table, not through `ClearSavedRows`.
+  Test: `test/tw_quality_levels`.
 
 ## Dev, trees in the wind (2026-12-22; 64-bit; built only, not installed, not run in game)
 

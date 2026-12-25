@@ -5,7 +5,10 @@
 
 #pragma once
 
+#include <array>
+#include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -98,5 +101,43 @@ inline const Values RAYS_PRESET = {
     {"RayTracedFogShadows", 1.f},
     {"RayTracedPointLightShadows", 1.f},  // Warhammer III's own row
 };
+
+// RT/PT Quality (graphics_page.hpp): what each of its levels writes, High the RT/PT button's. The names and the row's form are RTX
+// Remix's [NV: dxvk-remix rtx_options.cpp:366-566], each value its own source's.
+enum QualityLevel : int { LEVEL_NONE, LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA };
+struct LevelRow {
+  std::string_view key;
+  std::array<float, 4> values;  // Low, Medium, High, Ultra
+};
+struct LevelTable {
+  int number;
+  std::span<const LevelRow> rows;
+};
+
+// ATN's choice, this one line: Low switches Ray Reconstruction off [NV: "Beyond the High-End", slides 14, 18, 60: an 8 GB RTX 3060
+// with NRD, DLSS and half-size rays; Isaac Lab 2.2.0 performance.kit]. False: on at every level [NV: dxvk-remix rtx_options.h:513,
+// RTXPT CommandLine.h:51]; what only pays without it (half-size bounce, effects at the render size, Basic sharing) goes with it.
+constexpr bool LOW_WITHOUT_RAY_RECONSTRUCTION = true;
+
+// The two rows that a level does not simply write (graphics_page.hpp FitsLevel, WriteLevel).
+constexpr std::string_view RECONSTRUCTION_ROW = "AntiAliasingRayReconstruction";
+constexpr std::string_view REFLECTIONS_ROW = "RayTracedReflections";
+
+// Table 1. Which rows make up Low, and which step stands at which level: [OURS OP-434: no program's list can be taken whole].
+// Numbers, not RAYS_PRESET's: a released table stays as it is when the button changes (a test holds the newest High to the button).
+inline constexpr std::array LEVEL_ROWS_1 = std::to_array<LevelRow>({
+    {RECONSTRUCTION_ROW, {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 2.f, 2.f, 2.f, 2.f}},  // 0: off, else on
+    {"RayTracedLightBounceResolution", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 1.f : 0.f, 0.f, 0.f, 0.f}},  // [NV: the same talk, slides 60, 61]
+    {"AntiAliasingEffectsAtOutput", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 0.f : 1.f, 1.f, 1.f, 1.f}},  // on, it takes the half size back
+    {REFLECTIONS_ROW, {0.f, 1.f, 1.f, 1.f}},  // graphics_page.hpp WriteLevel: only where they are rays, back only from Low
+    {"RayTracedReuseBalanced", {LOW_WITHOUT_RAY_RECONSTRUCTION ? 1.f : 2.f, 1.f, 2.f, 2.f}},  // [NV: dxvk-remix rtx_options.cpp:440, :502, :521]
+    {"PathTracingBounces", {1.f, 1.f, 1.f, 2.f}},  // [NV: RTXPT SampleUI.cpp:54-81], one less than hers: the surfaces past the first
+    {"PathTracedUnifiedQuality", {0.f, 1.f, 1.f, 2.f}},  // [NV: RTXDI FullSample UserInterface.cpp:366-426]
+});
+
+// Every released table stays, the newest first: a saved level is held against the one it was written with (graphics_page.hpp
+// RunLevelRule). A number stands for a release, not for a commit. The default of a row in here changes through a new table, never
+// through ClearSavedRows: that runs first and turns a saved level into Custom.
+inline constexpr std::array LEVEL_TABLES = {LevelTable{.number = 1, .rows = LEVEL_ROWS_1}};
 
 }  // namespace twattila::graphics_page
