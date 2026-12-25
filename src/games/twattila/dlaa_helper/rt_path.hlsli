@@ -716,10 +716,11 @@ bool SeenLightRelit() {
   return SunLightGiven() && (path_flags & (PATH_LIGHT | PATH_LIGHT_FINAL)) == PATH_LIGHT;
 }
 
-// Last frame's scene colour at a render pixel as light: squared back where the upscaler was given its square root.
+// Last frame's scene colour at a render pixel as light: squared back where the upscaler was given its square root; at most
+// 65504, as HitLight's other two reads.
 float3 PreviousLight(uint2 pixel) {
   const float3 color = max(previous_color[pixel].rgb, 0.f);
-  return (previous_square_root != 0u) ? color * color : color;
+  return min((previous_square_root != 0u) ? color * color : color, 65504.f);
 }
 
 // R-1974's start census v2 (tests only, d_r1974_1217.md 3.4; R-1963's census, coord_1217\r1963_result_1217.md gate 2 C,

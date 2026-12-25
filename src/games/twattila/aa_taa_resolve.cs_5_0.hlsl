@@ -97,8 +97,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
     {
       const int2 texel = clamp(int2(pixel) + int2(x, y), 0, size - 1);
       float3 rgb = t_current.Load(int3(texel, 0)).rgb;
-      // Not a number or infinite: black, or the history would keep it for ever and its filter spread it [NV: Donut
-      // taa_cs.hlsl:80 max(L, 0), :283 the history clamped with min and max, which drop a NaN].
+      // Not a number or infinite: black [NV: Donut taa_cs.hlsl:80 max(L, 0)].
       if (!all(isfinite(rgb))) rgb = 0.f;
       const float2 offset = float2(x, y) - g_taa_jitter;
       const float weight = exp(-2.29f * dot(offset, offset));
@@ -167,7 +166,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float3 extent = max(0.5f * (high - low), 9.999235e-7f);
   const float3 units = abs(offset / extent);
   const float largest = max(units.x, max(units.y, units.z));
-  const float3 clipped = (largest > 1.f) ? centre + offset / largest : history;
+  // max drops a NaN, or the history would keep it for ever and its filter spread it [NV: Donut taa_cs.hlsl:283].
+  const float3 clipped = min(high, max(low, (largest > 1.f) ? centre + offset / largest : history));
 
   const float3 result = lerp(ToYCoCg(centred / centred_weight), clipped, weight);
   t_rw_result[pixel] = float4(FromYCoCg(result), current.a);

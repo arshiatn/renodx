@@ -5,11 +5,13 @@
 
 // Pixels of the game's picture that are not a number or infinite, in the shaders that would keep or spread them (the Smoke
 // Light's volume: tw_smoke_light). Each part on the add-on's own shader and on a copy without its guard (CONTROL, must fail).
-// 1. TAA (aa_taa_resolve.cs_5_0.hlsl), a still picture, three broken pixels in frame 10 alone: every value of every frame finite, and
-//    120 frames later the picture is the one without them within 1e-3.
+// 1. TAA (aa_taa_resolve.cs_5_0.hlsl), a still picture, three broken pixels in frame 10 alone, then in the first history alone: every
+//    value of every frame finite, and 120 frames later the picture is the one without them within 1e-3. The history in 32-bit floats: a
+//    16-bit one rounds the average's last steps back (each a tenth of what is missing) and stops up to 0.02 away.
 // 2. The bounce's light (light_bounce_prepare.ps_5_0.hlsl): with broken pixels the bits it gives with those pixels black.
-// 3. The paths' light of a surface on the screen (dlaa_helper/rt_path.hlsli HitLight), the prepared light and the reflections' light buffer:
-//    not a number 0, infinite 65504 (R16G16B16A16_FLOAT's largest), every other pixel as before.
+// 3. The paths' light of a surface on the screen (dlaa_helper/rt_path.hlsli HitLight), the prepared light, the reflections' light buffer and
+//    last frame's colour (as it is, and as its square root): not a number 0, infinite 65504 (R16G16B16A16_FLOAT's largest), every other
+//    pixel as before.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <folder for the copies>
 #include "../tw_d3d11_shader.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
@@ -85,13 +87,15 @@ void TestTaa(tw_d3d11::Device* device, const std::string& twattila) {
   constexpr int BROKEN_FRAME = 10;
   const std::vector<Half4> clean = Halves(Noise(3));
   const std::vector<Half4> broken = Halves(Broken(Noise(3)));
+  const std::vector<Float4> broken_history = Broken(Noise(4));
   const std::vector<float> depths(size_t{SIDE} * SIDE, 0.5f);
   const auto depth = device->MakeTexture(SIDE, SIDE, DXGI_FORMAT_R32_FLOAT, 0, depths.data(), 4);
   struct Outcome {
     std::vector<Float4> last;
-    size_t not_finite = 0;  // values of all frames together
+    size_t not_finite = 0;  // pixels of all frames together
   };
-  const auto run = [&](const std::string& text, bool with_broken) {
+  enum class Where { NOWHERE, FRAME, HISTORY };
+  const auto run = [&](const std::string& text, Where where) {
     auto shader = device->Compile(path, text, "cs_5_0");
     const auto set = [&](const char* name, const auto& value) { device->Set(&shader, "aa_taa", name, value); };
     device->Set(&shader, "aa_settings", "g_aa_metrics", Float4{1.f / SIDE, 1.f / SIDE, SIDE, SIDE});
@@ -103,7 +107,8 @@ void TestTaa(tw_d3d11::Device* device, const std::string& twattila) {
     std::array<tw_d3d11::Texture, 2> results;
     std::array<tw_d3d11::Texture, 2> distances;
     for (size_t side = 0; side < 2; ++side) {
-      results[side] = device->MakeTexture(SIDE, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+      results[side] = device->MakeTexture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_UNORDERED_ACCESS,
+                                          (where == Where::HISTORY && side == 1) ? broken_history.data() : nullptr, 16);
       distances[side] = device->MakeTexture(SIDE, SIDE, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
     }
     Outcome outcome;
@@ -111,15 +116,15 @@ void TestTaa(tw_d3d11::Device* device, const std::string& twattila) {
       const size_t now = static_cast<size_t>(frame) % 2;
       set("g_taa_reset", (frame == 0) ? 1.f : 0.f);
       device->Run(shader,
-                  {{"t_current", &pictures[(with_broken && frame == BROKEN_FRAME) ? 1 : 0]}, {"t_history", &results[1 - now]}, {"t_depth", &depth},
+                  {{"t_current", &pictures[(where == Where::FRAME && frame == BROKEN_FRAME) ? 1 : 0]}, {"t_history", &results[1 - now]}, {"t_depth", &depth},
                    {"t_previous_distance", &distances[1 - now]}, {"t_rw_result", &results[now]}, {"t_rw_distance", &distances[now]}},
                   SIDE / 8, SIDE / 8);
-      outcome.last = Floats(device->Read<Half4>(results[now]));
+      outcome.last = device->Read<Float4>(results[now]);
       outcome.not_finite += NotFinite(outcome.last);
     }
     return outcome;
   };
-  const Outcome reference = run(tree, false);
+  const Outcome reference = run(tree, Where::NOWHERE);
   const auto apart = [&](const std::vector<Float4>& picture) {
     float most = 0.f;
     for (size_t pixel = 0; pixel < picture.size(); ++pixel) {
@@ -130,12 +135,16 @@ void TestTaa(tw_d3d11::Device* device, const std::string& twattila) {
     }
     return most;
   };
-  const Outcome guarded = run(tree, true);
-  const float off = apart(guarded.last);
-  Check(reference.not_finite == 0 && guarded.not_finite == 0 && off <= 1e-3f,
-        std::format("1 TAA: {} values not finite in {} frames, at the end {:.6f} from the picture without the broken pixels", guarded.not_finite, FRAMES, off));
-  const Outcome control = run(tw_d3d11::Changed(tree, "      if (!all(isfinite(rgb))) rgb = 0.f;\n", ""), true);
-  Check(NotFinite(control.last) > 0, std::format("1 CONTROL without the guard: {} pixels not finite at the end", NotFinite(control.last)));
+  const auto judge = [&](Where where, const std::string& name, const std::string& unguarded) {
+    const Outcome guarded = run(tree, where);
+    const float off = apart(guarded.last);
+    Check(reference.not_finite == 0 && guarded.not_finite == 0 && off <= 1e-3f,
+          std::format("1 TAA, {}: {} pixels not finite in {} frames, at the end {:.6f} from the picture without the broken pixels", name, guarded.not_finite, FRAMES, off));
+    const Outcome control = run(unguarded, where);
+    Check(control.not_finite > 0, std::format("1 CONTROL without the guard, {}: {} pixels not finite in {} frames, {} at the end", name, control.not_finite, FRAMES, NotFinite(control.last)));
+  };
+  judge(Where::FRAME, "a broken frame", tw_d3d11::Changed(tree, "      if (!all(isfinite(rgb))) rgb = 0.f;\n", ""));
+  judge(Where::HISTORY, "a broken history", tw_d3d11::Changed(tree, "min(high, max(low, (largest > 1.f) ? centre + offset / largest : history))", "(largest > 1.f) ? centre + offset / largest : history"));
 }
 
 void TestPrepare(tw_d3d11::Device* device, const std::string& twattila) {
@@ -186,10 +195,14 @@ void TestPaths(const std::string& repository, const std::string& dxc_folder, con
   const std::string probe = repository + "\\test\\tw_broken_pixel\\hit_light.cs_6_5.hlsl";
   // The copy with the lines before, and the probe on it.
   const auto write = [&](const std::string& name, const std::string& text) { std::ofstream(out + "\\" + name) << text; };
-  write("rt_path_unguarded.hlsli",
-        tw_d3d11::Changed(tw_d3d11::Changed(tw_d3d11::Source(helper + "\\rt_path.hlsli"), "light_there = clamp(light[pixel], 0.f, 65504.f);", "light_there = max(light[pixel], 0.f);"),
-                          "screen_light = clamp(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f, 65504.f);",
-                          "screen_light = max(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f);"));
+  std::string unguarded = tw_d3d11::Source(helper + "\\rt_path.hlsli");
+  for (const auto& [now, before] : {std::pair{"light_there = clamp(light[pixel], 0.f, 65504.f);", "light_there = max(light[pixel], 0.f);"},
+                                    std::pair{"screen_light = clamp(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f, 65504.f);",
+                                              "screen_light = max(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f);"},
+                                    std::pair{"return min((previous_square_root != 0u) ? color * color : color, 65504.f);", "return (previous_square_root != 0u) ? color * color : color;"}}) {
+    unguarded = tw_d3d11::Changed(unguarded, now, before);
+  }
+  write("rt_path_unguarded.hlsli", unguarded);
   write("hit_light_unguarded.hlsl", tw_d3d11::Changed(tw_d3d11::Source(probe), "../../src/games/twattila/dlaa_helper/rt_path.hlsli", "rt_path_unguarded.hlsli"));
   std::vector<Float4> places;
   for (uint32_t y = 0; y < SIDE; ++y) {
@@ -204,32 +217,43 @@ void TestPaths(const std::string& repository, const std::string& dxc_folder, con
   device.WriteTexture(positions.Get(), places.data(), 16);
   device.WriteTexture(light_texture.Get(), Halves(picture).data(), 8);
   device.Finish();
+  constexpr uint32_t PATH_HISTORY_VALID = 8;
   constexpr uint32_t PATH_LIGHT = 256;
   constexpr uint32_t PATH_LIGHT_FINAL = 67108864;
+  struct Read {
+    const char* name;
+    uint32_t flags;
+    uint32_t square_root = 0;
+  };
   for (const bool control : {false, true}) {
     gpu::Pass pass = control ? device.Compile(out + "\\hit_light_unguarded.hlsl", "main", {"-I", helper}) : device.Compile(probe, "main", {});
     device.Bind(&pass, {{"positions", {.resource = positions.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                        {"previous_positions", {.resource = positions.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
                         {"light", {.resource = light_texture.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}},
+                        {"previous_color", {.resource = light_texture.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}},
                         {"found", {.resource = found.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}});
-    for (const uint32_t flags : {PATH_LIGHT, PATH_LIGHT | PATH_LIGHT_FINAL}) {
+    for (const Read& read : {Read{"the prepared light", PATH_LIGHT}, Read{"the light buffer", PATH_LIGHT | PATH_LIGHT_FINAL}, Read{"last frame's colour", PATH_HISTORY_VALID},
+                             Read{"last frame's colour as its square root", PATH_HISTORY_VALID, 1}}) {
       for (const auto& [name, value] : {std::pair{"width", SIDE}, std::pair{"height", SIDE}}) device.Set(&pass, "Settings", name, value);
-      for (const auto& [name, value] : {std::pair{"bounce_width", SIDE}, std::pair{"bounce_height", SIDE}, std::pair{"bounce_scale", 1u}, std::pair{"path_flags", flags}}) {
+      for (const auto& [name, value] : {std::pair{"bounce_width", SIDE}, std::pair{"bounce_height", SIDE}, std::pair{"bounce_scale", 1u}, std::pair{"path_flags", read.flags},
+                                       std::pair{"previous_square_root", read.square_root}}) {
         device.Set(&pass, "Paths", name, value);
       }
-      device.Set(&pass, "Paths", "view_projection", IDENTITY);
+      for (const char* camera : {"view_projection", "previous_view_projection"}) device.Set(&pass, "Paths", camera, IDENTITY);
       device.Dispatch(&pass, SIDE / 8, SIDE / 8, 1);
+      device.Finish();  // the copy of ReadTexture in the same list read what the dispatch before had written
       const std::vector<Float4> answers = device.ReadTexture<Float4>(found.Get());
       size_t wrong = 0;
       size_t unknown = 0;
       for (size_t pixel = 0; pixel < answers.size(); ++pixel) {
         unknown += (answers[pixel][3] == 1.f) ? 0 : 1;
         for (size_t channel = 0; channel < 3; ++channel) {
-          const float value = light[pixel][channel];
-          wrong += (answers[pixel][channel] == (std::isnan(value) ? 0.f : std::clamp(value, 0.f, 65504.f))) ? 0 : 1;
+          const float value = std::isnan(light[pixel][channel]) ? 0.f : std::max(light[pixel][channel], 0.f);
+          wrong += (answers[pixel][channel] == std::min((read.square_root != 0) ? value * value : value, 65504.f)) ? 0 : 1;
         }
       }
       const std::string what = std::format("{} the paths' light, {}: {} pixels not seen, {} channels wrong", control ? "3 CONTROL without the guard," : "3",
-                                           (flags == PATH_LIGHT) ? "the prepared light" : "the light buffer", unknown, wrong);
+                                           read.name, unknown, wrong);
       Check(unknown == 0 && (control ? wrong > 0 : wrong == 0), what);
     }
   }
