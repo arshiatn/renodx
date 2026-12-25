@@ -8,7 +8,9 @@
 // 1. the torches' grid (rt_light_list.hpp): each cell holds the torches whose circle meets it, in the list's order, and no place has a
 //    torch in reach that its cell lacks;
 // 2. 300 torches of a town, a wall that hides half of them, 64 puffs of smoke 20 m and farther from a still camera: each puff's mean
-//    is the processor's within 3 standard errors + 1 %, all 64 together within 1 %;
+//    is the processor's within 3 standard errors + 1 %, all 64 together within 1 %. Judged like 3 on a store without its roundings
+//    (32-bit floats, the age in 16 bits), which the processor's sum does not know; the shipped formats (half floats, 8 bits) are
+//    reported;
 // 3. a camera that turned and moved for 639 frames, in the frame it comes to stand: the same bars, against NVIDIA's average along that
 //    way (a read between the cells in every frame spreads the light); the processor's own number says how far that is from part 2's;
 // 4. without a store the smoke has the listed lights' light; 5. two runs leave the same bytes;
@@ -19,7 +21,9 @@
 //    store too] takes the few in and rounds the many small steps back away (a step is 1 / 133 of what is missing): the half store's
 //    distance is reported, not judged.
 // The bars know no count of slices: the processor's sum goes over the store's own cells (RT_VOLUME_SLICES).
-// Planted faults: a grid of the first 32 torches, a reader whose slices are even, a reader that counts 64 slices, the ray's torch without its share, last frame's camera
+// Planted faults: the age stored / 255 in the shipped formats: a read between the cells rounds it in every frame of the turn, so it runs
+// slow against an age in 16 bits; twice as coarse a step, 2.2 times as slow around one puff in a processor's model of the pass. Bar: 1.25 times. Judged by
+// the ages, for how far the light shows them hangs on the torches; the same in the store alone, a grid of the first 32 torches, a reader whose slices are even, a reader that counts 64 slices, the ray's torch without its share, last frame's camera
 // left out while it turns, a cell new to the picture that takes the history at the picture's edge, the reset left out, the limit on
 // each colour by itself.
 #include <algorithm>
@@ -59,7 +63,7 @@ constexpr size_t PUFFS = 64;
 constexpr float GLOW = 1.7f;                     // the glow slider
 constexpr double SMOKE_TORCH_LEVEL = 0.886226925;  // rt_smoke_light.hlsli
 constexpr float DIFFUSE_SCALE = 0.004f;
-constexpr uint32_t HISTORY_FRAMES = 128;  // rt_smoke_light.hlsl
+constexpr uint32_t HISTORY_FRAMES = 128;  // rt_smoke_light.hlsli
 constexpr double HISTORY_OFFSET = 5.;
 constexpr double HISTORY_MOVE = 0.05;
 constexpr double BRIGHTEST = 1000.;  // the light x the sun's diffuse scale
@@ -341,12 +345,14 @@ struct Paths {
   std::string scratch;
   std::string rtxdi;
   std::string Source(const std::string& file) const { return repository + "\\src\\games\\twattila\\" + file; }
-  // A copy of a source file with one place of it changed.
-  std::string Faulty(const std::string& file, const std::string& name, const std::string& from, const std::string& to) const {
+  // A copy of a source file with these places of it changed, each from its first text to its second.
+  std::string Faulty(const std::string& file, const std::string& name, const std::vector<std::pair<std::string, std::string>>& changes) const {
     std::string text = Text(Source(file));
-    const size_t at = text.find(from);
-    if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail(std::format("fault {}: its text is not once in {}", name, file));
-    text.replace(at, from.size(), to);
+    for (const auto& [from, to] : changes) {
+      const size_t at = text.find(from);
+      if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail(std::format("fault {}: its text is not once in {}", name, file));
+      text.replace(at, from.size(), to);
+    }
     std::string folder = Source(file.substr(0, file.find_last_of('\\') + 1));
     std::ranges::replace(folder, '\\', '/');
     const std::string mark = "#include \"./";
@@ -418,6 +424,7 @@ struct Asked {
   uint32_t first_frame = FIRST_FRAME;  // other random numbers
   std::string reader_fault;          // a changed reader, read beside the real one
   uint32_t reader_slices = bridge::RT_VOLUME_SLICES;  // the count that one gets
+  bool ages = false;                                  // read the ages too
   uint32_t reset_step = UINT32_MAX;  // the frame with RT_DI_RESET, as rt_d3d12.hpp takes it: the other set is not last frame's
   float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
 };
@@ -426,17 +433,18 @@ struct Got {
   std::vector<std::vector<Vector>> real;   // each batch's mean a puff
   std::vector<std::vector<Vector>> faulty;
   std::array<uint32_t, 2> bytes = {};
+  double age = 0.;  // the last frame's mean over the cells, as stored
 };
 
 class Store {
  public:
-  // `format`: the light's; with 32-bit floats the pass stores its average as it is.
-  Store(gpu::Device* device, const Town& town, const Paths& paths, DXGI_FORMAT format = DXGI_FORMAT_R16G16B16A16_FLOAT)
-      : gpu_(device), town_(town), paths_(paths), format_(format) {
+  // `format`: the light's; with 32-bit floats the pass stores its average as it is. `age_format`: its age's.
+  Store(gpu::Device* device, const Town& town, const Paths& paths, DXGI_FORMAT format, DXGI_FORMAT age_format)
+      : gpu_(device), town_(town), paths_(paths), format_(format), age_format_(age_format) {
     cells_ = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT);
     for (int set = 0; set < 2; ++set) {
       light_[set] = gpu_->Texture(cells_[0], cells_[1], format_, bridge::RT_VOLUME_SLICES);
-      age_[set] = gpu_->Texture(cells_[0], cells_[1], DXGI_FORMAT_R8_UNORM, bridge::RT_VOLUME_SLICES);
+      age_[set] = gpu_->Texture(cells_[0], cells_[1], age_format_, bridge::RT_VOLUME_SLICES);
     }
     sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
     list_ = gpu_->Buffer(LISTED_ROOM * 2 * sizeof(bridge::RtLight));
@@ -455,12 +463,12 @@ class Store {
     gpu::Pass pass = gpu_->Compile(asked.pass_file.empty() ? paths_.Source("dlaa_helper\\rt_smoke_light.hlsl") : asked.pass_file, "main", flags);
     gpu_->Bind(&pass, {{"smoke_light[0]", {light_[0].Get(), format_}},
                        {"smoke_light[1]", {light_[1].Get(), format_}},
-                       {"smoke_age[0]", {age_[0].Get(), DXGI_FORMAT_R8_UNORM}},
-                       {"smoke_age[1]", {age_[1].Get(), DXGI_FORMAT_R8_UNORM}},
+                       {"smoke_age[0]", {age_[0].Get(), age_format_}},
+                       {"smoke_age[1]", {age_[1].Get(), age_format_}},
                        {"smoke_light_read[0]", {light_[0].Get(), format_}},
                        {"smoke_light_read[1]", {light_[1].Get(), format_}},
-                       {"smoke_age_read[0]", {age_[0].Get(), DXGI_FORMAT_R8_UNORM}},
-                       {"smoke_age_read[1]", {age_[1].Get(), DXGI_FORMAT_R8_UNORM}},
+                       {"smoke_age_read[0]", {age_[0].Get(), age_format_}},
+                       {"smoke_age_read[1]", {age_[1].Get(), age_format_}},
                        {"torch_grid_starts", {starts_.Get(), DXGI_FORMAT_R32_UINT, STARTS}},
                        {"torch_grid_torches", {entries_.Get(), DXGI_FORMAT_R32_UINT, ENTRY_ROOM}},
                        {"lights_all", {list_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(LISTED_ROOM * 2), sizeof(bridge::RtLight)}},
@@ -468,6 +476,7 @@ class Store {
                scene_);
     Reader real = MakeReader("Puffs", {});
     Reader bytes = MakeReader("Bytes", {});
+    Reader ages = asked.ages ? MakeReader("Ages", {}) : Reader{};
     const bool second_reader = !asked.reader_fault.empty() || asked.reader_slices != bridge::RT_VOLUME_SLICES;
     std::vector<std::string> reader_flags;
     if (!asked.reader_fault.empty()) reader_flags = {"-D", "READER_FILE=\"" + asked.reader_fault + "\""};
@@ -527,6 +536,12 @@ class Store {
         gpu_->Execute();
         const auto sums = gpu_->Read<uint32_t>(bytes.results.Get(), 2);
         got.bytes = {sums[0], sums[1]};
+        if (asked.ages) {
+          SetView(&ages.pass[set], frame, world, near_plane);
+          gpu_->Dispatch(&ages.pass[set], (cells_[0] + 7) / 8, (cells_[1] + 7) / 8, bridge::RT_VOLUME_SLICES);
+          gpu_->Execute();
+          for (const uint32_t sum : gpu_->Read<uint32_t>(ages.results.Get(), bridge::RT_VOLUME_SLICES)) got.age += sum / (32640. * cells_[0] * cells_[1] * bridge::RT_VOLUME_SLICES);
+        }
       }
     }
     return got;
@@ -595,7 +610,9 @@ class Store {
       reader.pass[set] = gpu_->Compile(paths_.repository + "\\test\\tw_smoke_light\\probe.hlsl", entry, flags);
       gpu::Views views = {{"puffs", {puffs_.Get(), DXGI_FORMAT_UNKNOWN, PUFFS, 16}},
                           {"results", {reader.results.Get(), DXGI_FORMAT_UNKNOWN, PUFFS, 16}},
-                          {"bytes", {reader.results.Get(), DXGI_FORMAT_UNKNOWN, 2, 4}}};
+                          {"bytes", {reader.results.Get(), DXGI_FORMAT_UNKNOWN, 2, 4}},
+                          {"ages", {reader.results.Get(), DXGI_FORMAT_UNKNOWN, bridge::RT_VOLUME_SLICES, 4}},
+                          {"stored_ages", {age_[set].Get(), age_format_}}};
       if (store) views["t_rt_volume_light"] = {light_[set].Get(), format_};
       gpu_->Bind(&reader.pass[set], views);
     }
@@ -696,6 +713,7 @@ class Store {
   const Town& town_;
   const Paths& paths_;
   DXGI_FORMAT format_;
+  DXGI_FORMAT age_format_;
   std::array<uint32_t, 2> cells_ = {};
   std::array<gpu::ComPtr<ID3D12Resource>, 2> light_;
   std::array<gpu::ComPtr<ID3D12Resource>, 2> age_;
@@ -772,41 +790,70 @@ int main(int argc, char** argv) {
   Grid(town);
 
   gpu::Device gpu(argv[2], D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
-  Store store(&gpu, town, paths);
+  Store store(&gpu, town, paths, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM);
+  Store whole(&gpu, town, paths, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R16_UNORM);
+  // Each puff outside, by its place in the picture.
+  const auto say_outside = [&](const std::string& part, const Judged& judged) {
+    for (const std::string& line : judged.lines) {
+      const Vector seen = town.CameraAt(0.).Seen(town.puffs[std::stoul(line.substr(5))]);
+      std::printf("INFO %s outside: %s, at %.3f across, %.3f down, %.1f m\n", part.c_str(), line.c_str(), seen[0], seen[1], seen[2]);
+    }
+  };
   store.Listed();
 
   const std::vector<Vector> expected = Expected(town, 0);
-  const std::string even_slices = paths.Faulty("rt_smoke_light.hlsli", "even_slices", "sqrt((depth - rt_fog_grid.x) / rt_fog_grid.y)", "((depth - rt_fog_grid.x) / rt_fog_grid.y)");
-  const Got still = store.Run({.batches = 8, .reader_fault = even_slices});
+  const std::string even_slices = paths.Faulty("rt_smoke_light.hlsli", "even_slices", {{"sqrt((depth - rt_fog_grid.x) / rt_fog_grid.y)", "((depth - rt_fog_grid.x) / rt_fog_grid.y)"}});
+  const Got still = whole.Run({.batches = 8, .reader_fault = even_slices});
   const Judged judged = Judge(still.real, expected);
-  Report(judged.Right(), "2 " + judged.Words());
-  Report(store.NearOff() < 1e-3, std::format("2 the near plane out of the camera's registers: {:.6f} m off", store.NearOff()));
+  Report(judged.Right(), "2 a store without its roundings: " + judged.Words());
+  say_outside("2", judged);
+  const Judged shipped = Judge(store.Run({.batches = 8}).real, expected);
+  std::printf("INFO 2 the shipped formats (report only): %s\n", shipped.Words().c_str());
+  say_outside("2 shipped formats", shipped);
+  const double near_off = std::max(store.NearOff(), whole.NearOff());
+  Report(near_off < 1e-3, std::format("2 the near plane out of the camera's registers: {:.6f} m off", near_off));
   const Judged slices = Judge(still.faulty, expected);
   Report(!slices.Right(), "fault, a reader with even slices: " + slices.Words());
-  const Judged counted = Judge(store.Run({.batches = 2, .reader_slices = bridge::RT_VOLUME_SLICES + 16}).faulty, expected);
+  const Judged counted = Judge(whole.Run({.batches = 2, .reader_slices = bridge::RT_VOLUME_SLICES + 16}).faulty, expected);
   Report(!counted.Right(), std::format("fault, a reader that counts {} slices: ", bridge::RT_VOLUME_SLICES + 16) + counted.Words());
-  const Judged few = Judge(store.Run({.grid_torches = 32, .batches = 2}).real, expected);
+  const Judged few = Judge(whole.Run({.grid_torches = 32, .batches = 2}).real, expected);
   Report(!few.Right(), "fault, a grid of the first 32 torches: " + few.Words());
-  const std::string no_share = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "no_share", "picked_light * (total / picked_weight)", "picked_light");
-  const Judged share = Judge(store.Run({.pass_file = no_share, .batches = 2}).real, expected);
+  const std::string no_share = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "no_share", {{"picked_light * (total / picked_weight)", "picked_light"}});
+  const Judged share = Judge(whole.Run({.pass_file = no_share, .batches = 2}).real, expected);
   Report(!share.Right(), "fault, the ray's torch without its share: " + share.Words());
 
   const std::vector<Vector> along = Expected(town, TURN_FRAMES);
-  const auto turned = [&](bool last_camera) {
+  double age = 0.;  // the last turn's mean, as stored
+  const auto turned = [&](Store* of, const std::string& pass_file, bool last_camera) {
     std::vector<std::vector<Vector>> pictures;
+    age = 0.;
     for (uint32_t run = 0; run < 8; ++run) {
-      pictures.push_back(store.Run({.moving = TURN_FRAMES, .last_camera = last_camera, .first_frame = FIRST_FRAME * (run + 1)}).real[0]);
+      const Got got = of->Run({.pass_file = pass_file, .moving = TURN_FRAMES, .last_camera = last_camera, .first_frame = FIRST_FRAME * (run + 1), .ages = true});
+      pictures.push_back(got.real[0]);
+      age += got.age / 8.;
     }
     return pictures;
   };
-  const std::vector<std::vector<Vector>> pictures = turned(true);
+  const std::vector<std::vector<Vector>> pictures = turned(&whole, "", true);
+  const double whole_frames = age * HISTORY_FRAMES;
   const Judged moved = Judge(pictures, along);
-  Report(moved.Right(), "3 after a turn: " + moved.Words());
-  for (const std::string& line : moved.lines) {
-    const Vector seen = town.CameraAt(0.).Seen(town.puffs[std::stoul(line.substr(5))]);
-    std::printf("INFO 3 outside: %s, at %.3f across, %.3f down, %.1f m\n", line.c_str(), seen[0], seen[1], seen[2]);
-  }
-  const Judged stuck = Judge(turned(false), along);
+  Report(moved.Right(), "3 after a turn, a store without its roundings: " + moved.Words());
+  say_outside("3", moved);
+  const Judged shipped_moved = Judge(turned(&store, "", true), along);
+  const double shipped_slow = whole_frames - (age * HISTORY_FRAMES);
+  std::printf("INFO 3 the shipped formats (report only): %s\n", shipped_moved.Words().c_str());
+  say_outside("3 shipped formats", shipped_moved);
+  const std::pair<std::string, std::string> stored_255 = {"age / (float)SMOKE_HISTORY_FRAMES;", "age / 255.f;"};
+  const std::string read_255 = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsli", "read_255", {{"age = (float)SMOKE_HISTORY_FRAMES * lerp(", "age = 255.f * lerp("}});
+  const std::string age_255 = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "age_255", {stored_255, {"\"./rt_smoke_light.hlsli\"", "\"" + read_255 + "\""}});
+  const Judged coarse = Judge(turned(&store, age_255, true), along);
+  const double coarse_slow = whole_frames - (age * 255.);
+  Report(shipped_slow > 0. && coarse_slow > 1.25 * shipped_slow,
+         std::format("fault, the age / 255 in the shipped formats: {:.3f} frames slow, the shipped {:.3f}, of {:.3f} in 16 bits (a cell's mean); its light: ", coarse_slow, shipped_slow, whole_frames) + coarse.Words());
+  say_outside("3 age / 255", coarse);
+  const Judged half_wired = Judge(turned(&whole, paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "stored_255", {stored_255}), true), along);
+  Report(!half_wired.Right(), "fault, the age stored / 255 and read as a share of 128: " + half_wired.Words());
+  const Judged stuck = Judge(turned(&whole, "", false), along);
   Report(!stuck.Right(), "fault, last frame's camera left out: " + stuck.Words());
   std::printf("INFO 3 the turn's own softness, NVIDIA's average by the processor against a camera that always stood: %s\n", Judge({along}, expected).Words().c_str());
   std::printf("INFO 3 the same, the store: %s\n", Judge(pictures, expected).Words().c_str());
@@ -829,7 +876,7 @@ int main(int argc, char** argv) {
   const Judged fast_judged = Judge(fast, along_fast);
   Report(fast_judged.Right(), "6 after a fast turn: " + fast_judged.Words());
   for (const std::string& line : fast_judged.lines) std::printf("INFO 6 outside: %s\n", line.c_str());
-  const std::string edge = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "edge_history", "if (all(last > 0.f) && all(last < 1.f)) {", "last = clamp(last, 1e-6f, 1.f - 1e-6f);\n    {");
+  const std::string edge = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "edge_history", {{"if (all(last > 0.f) && all(last < 1.f)) {", "last = clamp(last, 1e-6f, 1.f - 1e-6f);\n    {"}});
   const Judged edge_judged = Judge(turned_fast(edge), along_fast);
   Report(!edge_judged.Right(), "fault, a new cell takes the history at the picture's edge: " + edge_judged.Words());
   std::printf("INFO 6 the fast turn's own softness, the store against a camera that always stood: %s\n", Judge(fast, expected).Words().c_str());
@@ -841,7 +888,6 @@ int main(int argc, char** argv) {
   Report(first.bytes != began.bytes, "fault, the reset left out: other bytes");
 
   const std::vector<Vector> limited = Expected(town, 0, TURN, BRIGHTEST / LIMIT_SCALE);
-  Store whole(&gpu, town, paths, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const Judged whole_judged = Judge(whole.Run({.batches = 8, .diffuse_scale = LIMIT_SCALE}).real, limited);
   Report(whole_judged.Right(), "8 above the brightness limit, a store of 32-bit floats: " + whole_judged.Words());
   for (const std::string& line : whole_judged.lines) std::printf("INFO 8 outside: %s\n", line.c_str());
@@ -851,7 +897,7 @@ int main(int argc, char** argv) {
   for (const std::string& line : bright_judged.lines) std::printf("INFO 8 outside: %s\n", line.c_str());
   const Judged unlimited = Judge(bright.real, expected);
   Report(!unlimited.Right(), "8 the limit is reached: against the light without it " + unlimited.Words());
-  const std::string each_colour = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "each_colour", "light *= min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);", "light = min(light, SMOKE_BRIGHTEST / wall_scale);");
+  const std::string each_colour = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "each_colour", {{"light *= min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);", "light = min(light, SMOKE_BRIGHTEST / wall_scale);"}});
   const Judged hue = Judge(whole.Run({.pass_file = each_colour, .batches = 2, .diffuse_scale = LIMIT_SCALE}).real, limited);
   Report(!hue.Right(), "fault, the limit on each colour by itself: " + hue.Words());
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);

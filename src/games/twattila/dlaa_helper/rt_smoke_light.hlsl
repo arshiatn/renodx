@@ -41,7 +41,6 @@ Buffer<uint> torch_grid_torches : register(t5, space4);
 static const uint TORCH_GRID_CELLS = 160u;    // rt_light_list.hpp
 static const float TORCH_GRID_CELL = 16.f;    // metres
 
-static const uint SMOKE_HISTORY_FRAMES = 128u;     // [NV: RTX Remix rtx_global_volumetrics.h maxAccumulationFrames]
 static const float SMOKE_HISTORY_OFFSET = 5.f;     // [NV: its volume_integrator historyAgeOffset]
 static const float SMOKE_HISTORY_MOVE = 0.05f;     // cells [NV: the same, calculateJitteredFroxelUvw]
 static const float SMOKE_BRIGHTEST = 1000.f;       // [NV: rtx_global_volumetrics.h froxelFireflyFilteringLuminanceThreshold]
@@ -119,5 +118,5 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
   }
   smoke_light[set][id] = StoredHalf(float4(light, 1.f));
-  smoke_age[set][id] = age / 255.f;
+  smoke_age[set][id] = age / (float)SMOKE_HISTORY_FRAMES;
 }
