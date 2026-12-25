@@ -101,13 +101,16 @@
 //    over ground no ray meets, so a ray's light is the roof's base colour x the sky below it. The sky at a surface off the
 //    screen is the game's ambient at its normal in a request without PATH_AMBIENT too, the same bytes as with it, and the shade
 //    learned from the screen does not move it. A pixel whose every draw fell below the horizon keeps last frame's light
-//    whole. An Inf a ray brings back leaves last frame's light.
+//    whole. An Inf a ray brings back leaves last frame's light; in the whole form (the game's environment in the rays) it is no light, share 1
+//    and its hit distance under NRD (CONTROL: share 0 and distance -1, as if no ray had been traced).
 // 20. A bounce texel's surface (TexelSurface): the bits of the form that loaded every neighbour, on flat and wavy ground, with a
 //    normal in the guide and without, places from the eye and from the map's origin. CONTROL: no texel planar.
 // 21. ReuseTexel: a plate 0.5 m before a kept sample 100 m up shades it (CONTROL: a ray that ends at 99 % of the way passes it by), and
 //    the torches' kept shadow share is of the texel's own surface (CONTROL: taken across an edge by the reprojected pixel).
 // 22. Path-Traced Ambient's light in the radiance cache (rt_cache_fill, rt_cache_resolve, without the game's sun light): a cell's
 //    ambient is the game's at the surface's own normal, on ground and walls. CONTROL: the kept shade, one for all normals.
+// 23. The kept sky of a surface on screen (ScreenSky through screen_sky.cs_6_5.hlsl) is of its bounce texel's own surface, else the open sky
+//    (CONTROL: taken across an edge by the reprojected pixel).
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -3467,7 +3470,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  // 19 to 22. The reflections' light and history, a texel's surface, the torches' kept share, the cache's ambient.
+  // 19 to 23. The reflections' light and history, a texel's surface, the torches' kept share, the cache's ambient, the kept sky.
   {
     staging.clear();
     using Texels = std::vector<std::array<float, 4>>;
@@ -3482,6 +3485,8 @@ int main(int argc, char** argv) {
     constexpr uint32_t PATH_SPECULAR_HISTORY = 32u;
     constexpr uint32_t PATH_GUIDES = 64u;
     constexpr uint32_t PATH_LIGHT = 256u;
+    constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;
+    constexpr uint32_t PATH_SKY_HISTORY = 131072u;
     constexpr uint32_t PATH_AMBIENT = 262144u;
     constexpr uint32_t PATH_KEEP_LIGHT = 524288u;
     constexpr uint32_t PATH_NRD = 268435456u;
@@ -3535,6 +3540,9 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> meta_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
       const ComPtr<ID3D12Resource> accumulated_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
       const ComPtr<ID3D12Resource> nrd_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      namespace lobe_weight = twattila::dlaa_helper::lobe_weight;
+      const ComPtr<ID3D12Resource> lobe_weights = texture(lobe_weight::SIZE, lobe_weight::SIZE, DXGI_FORMAT_R16_UNORM);
+      fill(lobe_weights.Get(), lobe_weight::TEXELS.data(), 2);
       fill(normal_texture.Get(), up.data(), 16);
       fill(sun_texture.Get(), sun.data(), 16);
       fill(roughness_texture.Get(), roughnesses.data(), 4);
@@ -3553,19 +3561,21 @@ int main(int argc, char** argv) {
       CHECK(execute());
       // The accumulated reflections and, after them, NRD's input.
       const auto reflections = [&](Pass* pass, ID3D12Resource* lights, uint32_t more_flags, uint32_t samples) {
-        bind_pass(pass, {{"scene", roof_scene.tlas.Get()},
-                         {"position_pool", roof_scene.vertices.Get()},
-                         {"positions", positions.Get()},
-                         {"previous_positions", positions.Get()},
-                         {"sun", sun_texture.Get()},
-                         {"guide_normals", normal_texture.Get()},
-                         {"guide_roughness", roughness_texture.Get()},
-                         {"light_kept", lights},
-                         {"specular_history", before_texture.Get()},
-                         {"specular_meta_history", before_meta_texture.Get()},
-                         {"specular_meta", meta_texture.Get()},
-                         {"specular_accumulated", accumulated_texture.Get()},
-                         {"nrd_reflection", nrd_texture.Get()}});
+        std::map<std::string, ID3D12Resource*> bound = {{"scene", roof_scene.tlas.Get()},
+                                                        {"position_pool", roof_scene.vertices.Get()},
+                                                        {"positions", positions.Get()},
+                                                        {"previous_positions", positions.Get()},
+                                                        {"sun", sun_texture.Get()},
+                                                        {"guide_normals", normal_texture.Get()},
+                                                        {"guide_roughness", roughness_texture.Get()},
+                                                        {"light_kept", lights},
+                                                        {"specular_history", before_texture.Get()},
+                                                        {"specular_meta_history", before_meta_texture.Get()},
+                                                        {"specular_meta", meta_texture.Get()},
+                                                        {"specular_accumulated", accumulated_texture.Get()},
+                                                        {"nrd_reflection", nrd_texture.Get()}};
+        if ((more_flags & PATH_REFLECT_ENVIRONMENT) != 0u) bound["reflect_lobe_weight"] = lobe_weights.Get();
+        bind_pass(pass, bound);
         set_uint(pass, "Settings", "width", WIDTH);
         set_uint(pass, "Settings", "height", HEIGHT);
         set_uint(pass, "Settings", "frame", 1);
@@ -3583,15 +3593,22 @@ int main(int argc, char** argv) {
       };
       Pass reflect;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &reflect));
+      const std::string INF_LINE = "  if (!all(isfinite(current))) current = float4(0.f, 0.f, 0.f, whole ? 1.f : 0.f);\n";
       const std::array<Change, 3> changed = {{{"rt_path.hlsli",
                                                {{"if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) != 0u && scale.w > 0.f)", "if ((path_flags & PATH_AMBIENT) != 0u && scale.w > 0.f)"},
                                                 {"if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) == 0u || sun", "if ((path_flags & PATH_AMBIENT) == 0u || sun"}}},
                                               {"rt_path.hlsli", {{"    if (weights <= 0.f) current.rgb = previous.rgb;\n", ""}}},
-                                              {"rt_path.hlsli", {{"  if (!all(isfinite(current))) current = 0.f;\n", ""}}}}};
+                                              {"rt_path.hlsli", {{INF_LINE, ""}}}}};
       std::array<Pass, 3> controls;
       for (size_t index = 0; index < controls.size(); ++index) {
         changes->change = &changed[index];
         CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT"}, &controls[index]));
+      }
+      const Change no_ray_traced = {"rt_path.hlsli", {{INF_LINE, "  if (!all(isfinite(current))) current = 0.f;\n"}}};
+      std::array<Pass, 2> whole_form;  // the helper's, CONTROL
+      for (size_t index = 0; index < whole_form.size(); ++index) {
+        changes->change = (index == 0) ? nullptr : &no_ray_traced;
+        CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &whole_form[index]));
       }
       changes->change = nullptr;
 
@@ -3652,6 +3669,26 @@ int main(int argc, char** argv) {
                     no_ray ? "every draw below the horizon" : "an Inf in what a ray brings back", whole, asked, control);
         if (!holds) ++failures;
       }
+
+      // The whole form's pixels whose ray brought an Inf: {no light, share 1}, {a hit distance above 0, -1}.
+      std::array<std::array<size_t, 4>, 2> pixels = {};
+      for (size_t index = 0; index < whole_form.size(); ++index) {
+        const std::vector<uint8_t> texels = reflections(&whole_form[index], kept_inf.Get(), PATH_KEEP_LIGHT | PATH_SQUARED_LOBE | PATH_REFLECT_ENVIRONMENT, 1);
+        CHECK(!texels.empty());
+        for (size_t pixel = 0; pixel < places.size(); ++pixel) {
+          const size_t nrd = (places.size() + pixel) * 4;
+          const bool dark = half_at(texels, nrd) == 0.0 && half_at(texels, nrd + 1) == 0.0 && half_at(texels, nrd + 2) == 0.0;
+          pixels[index][0] += (dark && half_at(texels, pixel * 4) == 0.0) ? 1 : 0;
+          pixels[index][1] += (half_at(texels, pixel * 4 + 3) == 1.0) ? 1 : 0;
+          pixels[index][2] += (half_at(texels, nrd + 3) > 0.0) ? 1 : 0;
+          pixels[index][3] += (half_at(texels, nrd + 3) == -1.0) ? 1 : 0;
+        }
+      }
+      const bool holds = pixels[0][0] == places.size() && pixels[0][1] == places.size() && pixels[0][2] > places.size() / 2 && pixels[0][3] == 0
+                         && pixels[1][3] > pixels[0][2] / 2 && pixels[1][2] + pixels[1][3] == pixels[0][2];
+      std::printf("%s 19 an Inf in the whole form: of %zu pixels no light at %zu, share 1 at %zu, a hit distance at %zu, left out %zu; CONTROL %zu, %zu, %zu, %zu\n",
+                  holds ? "PASS" : "FAIL", places.size(), pixels[0][0], pixels[0][1], pixels[0][2], pixels[0][3], pixels[1][0], pixels[1][1], pixels[1][2], pixels[1][3]);
+      if (!holds) ++failures;
     }
 
     // 20.
@@ -3876,6 +3913,75 @@ int main(int argc, char** argv) {
                     holds ? "PASS" : "FAIL", cube ? "on" : "off", cells[0][0], cells[0][1], cells[0][2], cells[1][0], cells[1][1], cells[1][2]);
         if (!holds) ++failures;
       }
+    }
+
+    // 23. 21's picture, a pixel to the right since last frame: every pixel of the even rows showed the same ground then, in a bounce texel
+    // whose middle pixel (odd both ways) showed that ground too, or a surface 10 m under it.
+    {
+      staging.clear();
+      const Change across_edge = {"rt_path.hlsli",
+                                  {{"    if (HistoryDepthMatches(KeptPosition(min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), world)) {\n", "    {\n"}}};
+      const std::wstring file = L"..\\..\\..\\..\\test\\tw_rt_open_sky\\screen_sky.cs_6_5.hlsl";
+      std::array<Pass, 2> passes;
+      for (size_t index = 0; index < passes.size(); ++index) {
+        changes->change = (index == 0) ? nullptr : &across_edge;
+        CHECK(make_pass(file.c_str(), {}, &passes[index]));
+      }
+      changes->change = nullptr;
+      Matrix moved = down;
+      for (size_t component = 0; component < 4; ++component) moved[0][component] += 2.f / WIDTH * moved[3][component];
+      constexpr std::array<float, 4> KEPT = {0.25f, 0.5f, 0.75f, 1.f};
+      const Texels kept_sky(places.size(), KEPT);
+      const ComPtr<ID3D12Resource> previous = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> own_sky = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const ComPtr<ID3D12Resource> sky = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      fill(positions.Get(), places.data(), 16);
+      fill(sun_texture.Get(), sun.data(), 16);
+      fill(own_sky.Get(), kept_sky.data(), 16);
+      CHECK(execute());
+      // The pixels with the kept sky, with the open one.
+      const auto skies = [&](Pass* pass, bool other_surface) -> std::optional<std::array<size_t, 2>> {
+        Texels last = places;
+        for (size_t index = 0; index < last.size(); ++index) {
+          const size_t x = index % WIDTH;
+          if (x > 0) last[index] = places[index - 1];
+          if (other_surface && x % 2 == 1 && index / WIDTH % 2 == 1) last[index] = {2.f * places[index][0], -CAMERA_HEIGHT, 2.f * places[index][2], 2.f * places[index][3]};
+        }
+        fill(previous.Get(), last.data(), 16);
+        execute();
+        bind_pass(pass, {{"positions", positions.Get()}, {"previous_positions", previous.Get()}, {"sun", sun_texture.Get()}, {"own_sky", own_sky.Get()}, {"screen_sky", sky.Get()}});
+        set_uint(pass, "Settings", "width", WIDTH);
+        set_uint(pass, "Settings", "height", HEIGHT);
+        set_uint(pass, "Paths", "bounce_width", WIDTH / 2);
+        set_uint(pass, "Paths", "bounce_height", HEIGHT / 2);
+        set_uint(pass, "Paths", "bounce_scale", 2);
+        set_uint(pass, "Paths", "path_flags", PATH_GUIDES | PATH_AMBIENT | PATH_HISTORY_VALID | PATH_SKY_HISTORY);
+        set_constant(pass, "Paths", "previous_view_projection", moved.data(), sizeof(moved));
+        if (!dispatch(pass, WIDTH, HEIGHT)) return std::nullopt;
+        const std::vector<uint8_t> bytes = read(sky.Get(), 16);
+        Texels texels(places.size());
+        std::memcpy(texels.data(), bytes.data(), bytes.size());
+        std::array<size_t, 2> count = {};
+        for (uint32_t y = 0; y < HEIGHT; y += 2) {
+          for (uint32_t x = 0; x + 1 < WIDTH; ++x) {  // the last column was off the picture
+            const std::array<float, 4>& texel = texels[size_t{y} * WIDTH + x];
+            bool open = true;
+            for (size_t channel = 0; channel < 3; ++channel) open = open && std::abs(texel[channel] / ambient_at(5, channel) - 1.0) < 1e-4;
+            count[0] += (texel == KEPT) ? 1 : 0;
+            count[1] += open ? 1 : 0;
+          }
+        }
+        return count;
+      };
+      const size_t all = size_t{WIDTH - 1} * (HEIGHT / 2);
+      const std::optional<std::array<size_t, 2>> other = skies(&passes[0], true);
+      const std::optional<std::array<size_t, 2>> own = skies(&passes[0], false);
+      const std::optional<std::array<size_t, 2>> control = skies(&passes[1], true);
+      CHECK(other && own && control);
+      const bool holds = (*other)[1] == all && (*own)[0] == all && (*control)[0] == all;
+      std::printf("%s 23 the kept sky: the open sky at %zu of %zu pixels whose texel showed another surface, the kept one at %zu on their own; CONTROL kept at %zu\n",
+                  holds ? "PASS" : "FAIL", (*other)[1], all, (*own)[0], (*control)[0]);
+      if (!holds) ++failures;
     }
   }
 
