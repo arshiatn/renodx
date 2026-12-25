@@ -1549,16 +1549,19 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.device = device;
   bridge.width = 0;
   // The old set goes on both sides before the new one is made, or both stand in the card's memory (4K with the rays: over 1 GB each)
-  // [NV: RTXPT Rtxpt/Sample.cpp:2738-2747: the device idle, its old targets freed, then the new ones made]. Flush: D3D11 frees what
-  // was let go only then [Microsoft: ID3D11DeviceContext::Flush, Remarks].
-  // Not after a GPU reset (the fence at all ones): the helper makes its devices anew then, inside the next request's longer wait. Not
-  // for a set the helper did not read (still starting: its answer would wait for the start): it opened nothing of it.
-  if (old_set_lives && bridge.published_read && bridge.shared->color != 0) {
+  // [NV: RTXPT Rtxpt/Sample.cpp:2738-2747: the device idle, its old targets freed, then the new ones made]. The helper's answer first: it
+  // waited for its last work, which itself waited for the game's card. Then Flush: D3D11 frees what was let go only at one [Microsoft:
+  // ID3D11DeviceContext::Flush, Remarks]; for a set the helper never read too.
+  // Not after a GPU reset (the fence at all ones): the helper makes its devices anew then, inside the next request's longer wait. No
+  // empty set for one the helper did not read (still starting: its answer would wait for the start): it opened nothing of it.
+  if (old_set_lives) {
+    if (bridge.published_read && bridge.shared->color != 0) {
+      internal::PublishEmptySet(true);
+      if (internal::HelperLost()) return false;
+    }
     ComPtr<ID3D11DeviceContext> immediate;
     device->GetImmediateContext(immediate.GetAddressOf());
     immediate->Flush();
-    internal::PublishEmptySet(true);
-    if (internal::HelperLost()) return false;
   }
   // Staged until all are made: the helper never sees part of a set, and what it got of a failed one is closed there.
   internal::SharedSet shared;
