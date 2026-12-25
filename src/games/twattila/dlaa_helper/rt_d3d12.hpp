@@ -20060,7 +20060,7 @@ class RtScene12 {
                               && EnsureHistory(HISTORY_AMBIENT, frame);
     // A change of the AO's denoiser or of Ray Reconstruction (AoDenoisingOf) resets every denoiser's history this frame,
     // NRD-Sample's global reset (R-1994 Q13, ATN 12-18): the AO's history (PATH_AMBIENT_HISTORY below, which the Light
-    // Bounce's ratio reprojection reads too, rt_lights_pixel.hlsli:168) and RT AO at Half Resolution (NVIDIA)'s chain, and
+    // Bounce's ratio reprojection reads too, rt_lights_pixel.hlsli read_set) and RT AO at Half Resolution (NVIDIA)'s chain, and
     // every NRD instance CLEAR_AND_RESTART [NV: NRDSample.cpp:3893] at its run this frame (SIGMA and the AO's REBLUR here,
     // the Light Bounce's and the reflections' in their requests, which come after the frame's trace). The local lights' and
     // the DI passes' history stay: RTXDI's FullSample keeps its reservoirs on a denoiser change [NV: UserInterface.cpp:1679-1681
