@@ -26,16 +26,25 @@ static const float RATIO_SPREAD = 0.1f;
 // pixel cost 2.6 ms at 4K against the bits' 1.9).
 static const uint RATIO_SPREAD_LIGHTS = 3u;
 
+// What a light for its shadow alone (LIGHT_SHADOW_ONLY; its colour is 0) gives a surface by its brightness, all around it.
+float3 ShadowOnlyArriving(uint light, float3 surface, float3 normal, out float3 direction, out float light_distance) {
+  LIGHT_ARRIVING(lights[light], light_colours[light].www, LightLinear(light))
+}
+
 // The importance picks' weight of light `light`, within reach of a pixel at `origin`: what it gives the pixel's plane where that
 // is known and faces it. Elsewhere (a corner, crack or edge, a light behind the plane) the game's own normal can take it from
 // any side, so its light without an angle, as RTXDI weighs a light for a place without a normal: with the angle its weight was
 // 0, it was never picked and its kept bit never changed.
 // [NV: RTXDI Doc\RtxdiApplicationBridge.md:154 RAB_GetLightTargetPdfForVolume; FullSample PolymorphicLight.hlsli:266-275.]
+// A light for its shadow alone by its brightness: RTXDI weighs a spot light by its power, 0 only where its cone surely misses
+// (the same lines); the cone is not known here, so nowhere, and any weight above 0 is right in the mean [NV: the same document :152].
 float PickWeight(uint light, float3 origin, float3 normal, bool planar) {
   const float3 to_light = lights[light].xyz - origin;
+  const float3 facing = (planar && dot(to_light, normal) > 0.f) ? normal : normalize(to_light);
   float3 direction;
   float light_distance;
-  return Luminance(LightArriving(light, origin, (planar && dot(to_light, normal) > 0.f) ? normal : normalize(to_light), direction, light_distance));
+  if ((LightKind(light) & LIGHT_SHADOW_ONLY) != 0u) return Luminance(ShadowOnlyArriving(light, origin, facing, direction, light_distance));
+  return Luminance(LightArriving(light, origin, facing, direction, light_distance));
 }
 
 // Whether a ray from `from` reaches local light `light` (it ends at VisibilityReach); `soft`: to a point of

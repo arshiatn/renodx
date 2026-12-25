@@ -99,6 +99,11 @@ constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
 // A bit beside the falloff's (kinds 8 and 9; bits 1 and 2 are R-1639's): the light is a real one, RTX Remix's sphere light fitted
 // to that falloff (torch_falloff.hlsli).
 constexpr uint8_t RT_LIGHT_REAL = 8;
+// Another bit beside them (no bytes and no version of its own: an older helper reads neither the bit nor the w): a light for its
+// shadow alone, a spot light whose cone only the game's shader knows. Its sent colour is 0, so the paths, the fog and the torch
+// lists take no light of it; the colour's w is its brightness, by which Importance-Sampled Torch Shadows pick its ray
+// (rt_lights.hlsli PickWeight). Without the bit such a light was never picked and its shadow stood still.
+constexpr uint8_t RT_LIGHT_SHADOW_ONLY = 16;
 // Shared::rt_di_flags (v32, the addon's; helpers from PT DI step 4c on): Path-Traced Torch Light, NVIDIA's RTXDI lighting
 // the listed torches of each pixel that reaches more than four, with the whole list (RT_LISTED_LIGHTS) those of every pixel; their
 // mask words 0, the addon adds the helper's light at
