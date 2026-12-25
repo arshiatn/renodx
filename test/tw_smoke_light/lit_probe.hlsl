@@ -8,7 +8,6 @@
 #define REFLECT
 #define SMOKE_READ
 #define SMOKE_LIT
-#define SMOKE_GLOW
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
 
 StructuredBuffer<float4> places : register(t0, space9);  // from the camera; Cards: ways
@@ -33,9 +32,8 @@ void Light(uint3 id : SV_DispatchThreadID) {
 [numthreads(64, 1, 1)]
 void Cards(uint3 id : SV_DispatchThreadID) {
   float3 light = 0.f;
-  float3 glow = 0.f;
-  const float left = SmokeAlong(0.f, places[id.x].xyz, 5000.f, 0.f, light, glow);
-  results[id.x] = float4(light + glow, left);
+  const float left = SmokeAlong(0.f, places[id.x].xyz, 5000.f, 0.f, light, 1.f);  // as a mirror's ray
+  results[id.x] = float4(light, left);
 }
 
 [numthreads(16, 8, 1)]

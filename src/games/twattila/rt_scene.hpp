@@ -414,7 +414,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
     }
   }
   // Without that store the sun's share for smoke gets one of its own.
-  aa->volume_sun = internal::smoke_light_installed && settings.sun_shadows && aa->ray_tracing && !internal::StoresSmokeLight(settings);
+  aa->volume_sun = internal::smoke_light_installed && internal::StoresSmokeSun(settings) && aa->ray_tracing && !internal::StoresSmokeLight(settings);
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
@@ -3803,7 +3803,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .label = "Ray-Traced Reflections (Experimental)",
             .section = section,
             .tooltip = "Reflections on armour, metal and water from rays: what is off screen or hidden shows too.\n"
-                       "With Smoke Shadows on, smoke and fire show in them too, lit as in view (64-bit Attila).\n"
+                       "With Smoke Shadows on, smoke shows in them too, fire in smooth ones, lit as in view (64-bit Attila).\n"
                        "Needs DLAA or an upscaler, renodx-tw-dlaa64.exe and in-game Screen Space Reflections on.",
             .labels = {"Off", "On"},
             .is_enabled = dlaa_on,

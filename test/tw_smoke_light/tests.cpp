@@ -1850,7 +1850,8 @@ void PathSmoke(gpu::Device* gpu, const Paths& paths) {
   }
 }
 
-// Part 17: five cards on rays from the camera against the game's own pixel shader (`shaders`: its files' folder).
+// Part 17: five cards on rays from the camera against the game's own pixel shader (`shaders`: its files' folder), under the sky, the sun and
+// one torch, the store giving a quarter of the sun.
 void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders) {
   constexpr uint32_t ACROSS = 384;
   constexpr uint32_t DOWN = 216;
@@ -1901,13 +1902,20 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
       {"past the store's side", stand(camera.Place(1.5625, 0.5, 30.), 6., 0.1, 0.2, {.kind = 2, .opacity = 0.75f, .own_light = 0.f, .colour = {9.f / 15.f, 1.f, 22.f / 31.f}, .cell = SECOND, .next_cell = {0.5f, 0.f}}), true},
       {"near smoke", stand(camera.Place(0.55, 0.62, 22.), 3., -0.15, 0., {.kind = 2, .opacity = 1.25f, .own_light = 0.f, .colour = {13.f / 15.f, 27.f / 31.f, 30.f / 31.f}, .cell = SECOND, .next_cell = {0.f, 0.f}, .mix = 20.f / 31.f})}};
   std::vector<tw_test::SmokeCard> cards;
-  for (const Placed& each : placed) cards.push_back(each.card);
+  constexpr uint32_t SUN_STEP = 26;  // the words' nearest to 1 / (4 pi)
+  for (const Placed& each : placed) {
+    cards.push_back(each.card);
+    cards.back().sun_step = SUN_STEP;
+  }
+  // The game's sun; the texture's (x 0.004, as rt_sun writes it) made up for the words' step.
+  constexpr std::array<float, 3> SUN_COLOUR = {9000.f, 7000.f, 5000.f};
+  const float sun_scale = DIFFUSE_SCALE * 0.0795774715f / std::exp2((static_cast<float>(SUN_STEP) - 63.f) / 10.f);
 
   // The sky's six colours, each face another; the sun's texture has them as rt_sun leaves them.
   const std::array<Four, 6> cube = {{{0.8f, 0.9f, 1.f, 0.f}, {1.1f, 0.9f, 0.7f, 0.f}, {0.6f, 0.9f, 1.4f, 0.f}, {0.9f, 0.7f, 0.5f, 0.f}, {1.f, 1.f, 1.f, 0.f}, {0.7f, 0.8f, 0.9f, 0.f}}};
   std::vector<Four> sun(64);
   sun[0] = {0.f, 1.f, 0.f, 1.f};
-  sun[2] = {0.f, 0.f, 0.f, DIFFUSE_SCALE};
+  sun[2] = {SUN_COLOUR[0] * sun_scale, SUN_COLOUR[1] * sun_scale, SUN_COLOUR[2] * sun_scale, DIFFUSE_SCALE};
   std::ranges::copy(cube, sun.begin() + 3);
   sun[3][3] = 1.f;
   sun[4][3] = AMBIENT_SCALE;
@@ -1927,12 +1935,13 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
   const tw_test::SmokeScene smoke = tw_test::MakeSmokeScene(gpu->device.Get(), gpu->list.Get(), {}, cards, {0.f, 1.f, 0.f}, [&](const void* data, size_t bytes) { return gpu->Upload(data, bytes); },
                                                             buffer, [&] { gpu->Finish(); });
   Store store(gpu, town, paths);
-  store.Ramp(0, RAMP, 0.f);
-  constexpr uint32_t TORCHES_AND_GRID = 4u | 8u;  // rt_smoke_lit.hlsli SMOKE_STORE_*
-  const uint32_t word = TORCHES_AND_GRID | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(LEVEL)} << 16);
+  store.Ramp(0, RAMP, 1.f);
+  constexpr double SUN_SHARE = 0.25;  // Ramp's
+  constexpr uint32_t ALL_OF_IT = 2u | 4u | 8u;  // rt_smoke_lit.hlsli SMOKE_STORE_SUN, _TORCHES, _GRID
+  const uint32_t word = ALL_OF_IT | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(LEVEL)} << 16);
 
-  // Three pictures from the camera's place: ahead, to the side card, back. The game's shader draws each card alone, once under the sky and once with 1 more
-  // of light from all sides: the torch's part of a pixel is that difference x its light there.
+  // Three pictures from the camera's place: ahead, to the side card, back. The game's shader draws each card alone, once under the sky, once with 1 more
+  // of light from all sides: the torch's part of a pixel is that difference x its light there; and once with the sun, its part x the store's share.
   const auto toward = [&](const tw_test::SmokeCard& card) {
     const Vector way = {card.middle[0], card.middle[1], card.middle[2]};
     return Camera(camera.eye, std::atan2(way[0], way[2]), std::asin(way[1] / std::sqrt(Dot(way, way))));
@@ -1981,6 +1990,7 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
       }
       const std::vector<Four> under_sky = shader.Draw(drawn, cube);
       const std::vector<Four> with_one = shader.Draw(drawn, brighter);
+      const std::vector<Four> with_sun = shader.Draw(drawn, cube, SUN_COLOUR);
       for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
         if (under_sky[pixel][3] <= 0.f) continue;
         const double distance = Dot(middle, normal) / Dot(way[pixel], normal);
@@ -1992,7 +2002,8 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
         const Vector torch = town.Light(place, 0, SIZE_MAX, false);
         Layer layer = {.distance = distance};
         for (size_t channel = 0; channel < 3; ++channel) {
-          layer.colour[channel] = under_sky[pixel][channel] + (double{with_one[pixel][channel]} - under_sky[pixel][channel]) * torch[channel] * share * LEVEL * DIFFUSE_SCALE;
+          layer.colour[channel] = under_sky[pixel][channel] + (double{with_one[pixel][channel]} - under_sky[pixel][channel]) * torch[channel] * share * LEVEL * DIFFUSE_SCALE
+                                  + (double{with_sun[pixel][channel]} - under_sky[pixel][channel]) * (stored ? SUN_SHARE : 0.);
         }
         layer.colour[3] = std::min(under_sky[pixel][3], 1.f);
         layers[(view * PIXELS) + pixel].push_back(layer);
@@ -2011,9 +2022,10 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
     }
   }
 
-  // Each card's mean over its pixels: the most of its three colours and of what is let through that is off, of it.
-  const auto off_cards = [&](std::span<const tw_test::Planted> faults) {
-    const std::vector<Four> got = store.Cards(ways, smoke, static_cast<uint32_t>(cards.size()), picture_texture.Get(), sun_texture.Get(), word, faults);
+  // Each card's mean over its pixels: the most of its three colours and of what is let through that is off, of it. `times`: VFX Brightness, 1 or 4.
+  const auto off_cards = [&](std::span<const tw_test::Planted> faults, double times = 1.) {
+    const uint32_t bright = (times == 4.) ? 256u << 6 : 0u;  // 4's half lies 2,048 past 1's
+    const std::vector<Four> got = store.Cards(ways, smoke, static_cast<uint32_t>(cards.size()), picture_texture.Get(), sun_texture.Get(), word | bright, faults);
     std::array<double, 5> off = {};
     for (size_t index = 0; index < cards.size(); ++index) {
       std::array<double, 4> right = {};
@@ -2023,7 +2035,7 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
         if (!covered[pixel][index]) continue;
         ++pixels;
         for (size_t channel = 0; channel < 4; ++channel) {
-          right[channel] += wanted[pixel][channel];
+          right[channel] += wanted[pixel][channel] * ((channel < 3) ? times : 1.);
           sum[channel] += got[pixel][channel];
         }
       }
@@ -2035,6 +2047,18 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
   };
   const std::array<double, 5> off = off_cards({});
   for (size_t index = 0; index < cards.size(); ++index) Report(off[index] <= 0.03, std::format("17 {}: at most {:.2f} % off the game's shader", placed[index].name, off[index] * 100.));
+  const std::array<double, 5> bright = off_cards({}, 4.);
+  Report(std::ranges::all_of(bright, [](double each) { return each <= 0.03; }), std::format("17 VFX Brightness 4: at most {:.2f} % off four times the game's light", std::ranges::max(bright) * 100.));
+  const std::array<tw_test::Planted, 1> unread = {{{"rt_smoke_lit.hlsli", "+ glowing) * brightness;", "+ glowing);"}}};
+  const std::array<double, 5> dull = off_cards(unread, 4.);
+  Report(std::ranges::all_of(dull, [](double each) { return each > 0.03; }), std::format("fault, VFX Brightness left out: at least {:.1f} % off", std::ranges::min(dull) * 100.));
+  // The sun: the two cards outside the store have none, the flame has its own light alone; the smoke has a quarter of its even share.
+  const auto smoke_caught = [&](const char* what, const char* from, const char* to) {
+    const std::array<double, 5> each = off_cards(std::array<tw_test::Planted, 1>{{{"rt_smoke_lit.hlsli", from, to}}});
+    Report(each[0] > 0.03 && each[4] > 0.03, std::format("fault, {}: the smoke {:.1f} and {:.1f} % off", what, each[0] * 100., each[4] * 100.));
+  };
+  smoke_caught("the sun's light 4 pi times as strong", "(smoke.sun * shares.y)", "(smoke.sun * shares.y * 12.5663706f)");
+  smoke_caught("the sun in full on smoke in the shade", "(smoke.sun * shares.y)", "smoke.sun");
   // The smoke's cards are all over the bar, the flame's own light at least a little less.
   const std::array<tw_test::Planted, 1> twice = {{{"rt_smoke_rays.hlsli", "smoke.colour * (smoke.opacity * shown);", "smoke.colour * density;"}}};
   const std::array<double, 5> weighed = off_cards(twice);

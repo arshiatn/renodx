@@ -49,7 +49,8 @@ namespace twattila::dlaa_bridge {
 // v78 (R-2930): the store's light without its shadows and the torches each set was lit by, at the block's end (rt_volume_all).
 // v79 (no bytes): a smoke capture's corners can hold the particles' pictures (RT_SMOKE_CARDS). An older helper would read them as
 // discs: refused.
-// v80 (R-2991): the sun's share in the smoke's store of light, or in one of its own, at the block's end (rt_volume_sun_frame).
+// v80 (R-2991): the sun's share in the smoke's store of light, or in one of its own, at the block's end (rt_volume_sun_frame), and the
+// brightness of the smoke in reflections (rt_smoke_brightness).
 constexpr uint32_t VERSION = 80;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
@@ -1281,7 +1282,7 @@ struct Shared {
   uint64_t rt_volume_torches[2] = {};
   // v80. The helper's: the last frame it wrote a set with the sun's share in it (0: none).
   uint32_t rt_volume_sun_frame = 0;
-  uint32_t rt_volume_sun_fill = 0;
+  float rt_smoke_brightness = 0.f;  // the addon's: VFX Brightness of smoke and flames, for those that reflections and the paths meet
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1386,7 +1387,7 @@ static_assert(SharedBytes(77) == offsetof(Shared, rt_capture_values) + sizeof(Sh
               "v78 starts right after v77's block in both builds");
 static_assert(SharedBytes(79) == offsetof(Shared, rt_volume_torches) + sizeof(Shared::rt_volume_torches),
               "v80 starts right after v78's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_volume_sun_fill) + sizeof(uint32_t),
+static_assert(sizeof(Shared) == offsetof(Shared, rt_smoke_brightness) + sizeof(float),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

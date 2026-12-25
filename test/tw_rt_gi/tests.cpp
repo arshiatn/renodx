@@ -800,7 +800,7 @@ int main(int argc, char** argv) {
     const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
     if (changed == "rt_gi_bridge.hlsli") return is_pass;
     if (changed == "rt_surface_moved.hlsli" || changed == "rt_camera.hlsli") return is_pass && source.defines == std::vector<std::wstring>{L"GI_BIAS_RAYTRACED"};
-    if (changed == "rt_path.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
+    if (changed == "rt_path.hlsli" || changed == "rt_smoke_rays.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
     if (changed == "rt_bounce.cs_6_5.hlsl") return source.file.ends_with(changed);
     return is_pass && source.file.ends_with(changed);
   };
@@ -1981,6 +1981,9 @@ int main(int argc, char** argv) {
       cards.push_back((index % 5 == 0) ? tw_test::SmokeCard{.middle = middle, .side = {0.f, 0.f, half}, .up = {0.6f * half, 0.8f * half, 0.f}}
                                        : tw_test::SmokeCard{.middle = middle, .side = {0.f, 0.f, -half}, .up = {0.8f * half, 0.f, 0.f}, .kind = 0});
     }
+    // A flame over the open half too, not in the truth: the paths must not meet it (its torch lights the scene).
+    std::vector<tw_test::SmokeCard> with_flame = cards;
+    with_flame.push_back({.middle = {-6.f, 4.f, MIDDLE_Z}, .side = {0.f, 0.f, -3.f}, .up = {2.4f, 0.f, 0.f}, .kind = 0, .own_light = 40.f});
     // The ceiling over x > 0 in strips of 2 m, white and black; elsewhere the cube, 2 from above and 0.5 from the other five, scaled to the game's
     // ambient there: 2 / 1.25 (rt_path.hlsli SkyCalibration).
     const auto light_from = [&](const Vector& origin, const Vector& direction, bool smoked) {
@@ -2087,7 +2090,7 @@ int main(int argc, char** argv) {
     fill_sun(2.f, 0.5f, 0.5f);
     bound_scene = nullptr;  // half_ceiling is this call's own
     const Scene half_ceiling = level_plane(300.f, 2.f, MIDDLE_Z, 300.f);
-    const tw_test::SmokeScene sixteen = smoke_scene(plane_corners(300.f, 2.f, MIDDLE_Z, 300.f), cards);
+    const tw_test::SmokeScene sixteen = smoke_scene(plane_corners(300.f, 2.f, MIDDLE_Z, 300.f), with_flame);
     for (const bool reused : {true, false}) {
       judge(reused ? "ReSTIR GI without smoke" : "the paths alone without smoke", lit(half_ceiling, sixteen, reused, false), truth[0]);
       judge(reused ? "ReSTIR GI" : "the paths alone", lit(half_ceiling, sixteen, reused, true), truth[1]);
@@ -2140,6 +2143,7 @@ int main(int argc, char** argv) {
        "PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,", 1},
       {"the smoke's own light scaled with the sky", "rt_path.hlsli", "ray_light = ray_light * smoke + smoke_light / (open_way ? max(sky_calibration, 1.f / 3.f) : 1.f);",
        "ray_light = ray_light * smoke + smoke_light;", 23},
+      {"flames in the Light Bounce", "rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {", 23},
       {"NRD: the paths' rays ended at the Light Bounce Range", "rt_path.hlsli", "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? NRD_RAY_REACH : 0.f;",
        "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? bounce_range : 0.f;", 20},
       {"NRD: the Rays step's ended at it", "rt_bounce.cs_6_5.hlsl", "? NRD_RAY_REACH : ambient_range;", "? ambient_range : ambient_range;", 20},

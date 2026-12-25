@@ -561,10 +561,11 @@ static bool SmokeDraw(Scene* scene) {
     Arrays arrays;    // what the set has
     int answered;     // the helper's last answer, frames ago
     int sun;          // the same on the sun's share
-    uint32_t state;   // the draw's word: 2 the torches, 4 the sun, 8 the sun alone in the arrays; 0: it has no store
+    uint32_t state;   // the draw's word: 2 the torches, 4 the sun, 8 the sun alone in the arrays, 16 no rays' sun; 0: it has no store
     bool shadows = true;  // Ray-Traced Shadows
+    bool cards = false;   // the smoke's cards and a Light Bounce that meets them: without the rays' sun its share is stored for them
   };
-  static constexpr std::array<Step, 24> STEPS = {{
+  static constexpr std::array<Step, 26> STEPS = {{
       {true, false, BOTH, -1, -1, 0},
       {true, false, BOTH, 3, -1, 2},  // a helper that knows no sun in it
       {true, false, BOTH, 3, 3, 6},   // the other set
@@ -574,7 +575,8 @@ static bool SmokeDraw(Scene* scene) {
       {true, false, BOTH, LAST + 1, LAST + 1, 0},
       {true, false, BOTH, -1, -1, 0},  // the device lost: a new scene
       {true, false, BOTH, 1, 1, 6},
-      {true, false, BOTH, 1, 1, 2, false},
+      {true, false, BOTH, 1, 1, 18, false},
+      {true, false, BOTH, 1, 1, 22, false, true},
       {false, false, BOTH, 1, 1, 0},   // to Simple, the set not made again yet: other cells than these
       {false, false, NONE, 1, 1, 0},
       {false, false, SUN_ALONE, 1, 1, 12},
@@ -582,6 +584,7 @@ static bool SmokeDraw(Scene* scene) {
       {false, false, SUN_ALONE, 1, LAST + 1, 0},
       {false, false, SUN_ALONE, 1, -1, 0},
       {false, false, SUN_ALONE, 1, 1, 0, false},
+      {false, false, SUN_ALONE, 1, 1, 28, false, true},
       {true, false, SUN_ALONE, 1, 1, 12},  // back to High, the set not made again yet
       {true, false, BOTH, 1, 1, 6},
       {true, true, BOTH, 1, 1, 4},    // to Real, the set not made again yet
@@ -610,13 +613,14 @@ static bool SmokeDraw(Scene* scene) {
     make(step.arrays);
     scene->settings.smoke_light = step.row ? QUALITY : 0u;
     scene->settings.sun_shadows = step.shadows;
-    const FrameOut frame = RunFrame(scene, {.real = step.real, .store = true, .answered = step.answered, .answered_sun = step.sun});
+    scene->settings.smoke_cards = step.cards;
+    const FrameOut frame = RunFrame(scene, {.ratio = step.cards, .real = step.real, .store = true, .answered = step.answered, .answered_sun = step.sun});
     const Request* asked = Asked(frame, 1);
     const size_t set = core::internal::runtime.frame & 1u;
     const std::array<const void*, 5> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(), bridge.rt_volume_all[set].srv.Get(),
                                               objects.smoke_light_constants.Get(), objects.linear_clamp.Get()};
     const uint32_t wanted = (step.row && !step.real && step.arrays == BOTH) ? bridge_api::RT_DI_LIGHT_VOLUME_SMOKE : 0u;
-    const uint32_t wanted_sun = (step.shadows && (step.arrays == SUN_ALONE || (step.arrays == BOTH && step.row))) ? bridge_api::RT_DI_LIGHT_VOLUME_SUN : 0u;
+    const uint32_t wanted_sun = ((step.shadows || step.cards) && (step.arrays == SUN_ALONE || (step.arrays == BOTH && step.row))) ? bridge_api::RT_DI_LIGHT_VOLUME_SUN : 0u;
     const bool right = asked != nullptr && (asked->di_flags & (bridge_api::RT_DI_LIGHT_VOLUME_SMOKE | bridge_api::RT_DI_LIGHT_VOLUME_SUN)) == (wanted | wanted_sun)
                        && frame.store_bound == ((step.state != 0) ? store : none) && frame.store_after == none && frame.store_state == step.state
                        && frame.smoke_lights && frame.smoke_count == LIGHTS;

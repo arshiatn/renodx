@@ -98,16 +98,11 @@ float3 SmokeToMiddle(SmokeQuad card, float2 pivot) {
 // before rt_scene.hlsli brings SmokeLit: what a card `along` metres down the ray sends to its start, through the fog between, over
 // what lies behind it. `base`: its picture's first colour, already weighed by its opacity, as the game splits them
 // [vfx00 0xACE33D5D: light x min(rgb, a) + glow x (rgb - a)]: it takes the scene's light. `density`: what the card blocks, for the
-// fog's own light before it. The second colour (the glow in it) shines by itself, also where the picture blocks nothing: with
-// SMOKE_GLOW it is added to `smoke_glow` (SmokeGlow: through the fog), apart (rt_path.hlsli ReflectPixel); the other passes leave it out.
-float3 SmokeLit(float3 origin, float3 direction, float along, SmokeWords smoke, float3 base, float density);
-#if defined(SMOKE_GLOW)
-float3 SmokeGlow(float3 origin, float3 direction, float along, float3 glowing);
-float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, inout float3 smoke_light, inout float3 smoke_glow) {
-  float3 waiting_glow[4] = {float3(0.f, 0.f, 0.f), float3(0.f, 0.f, 0.f), float3(0.f, 0.f, 0.f), float3(0.f, 0.f, 0.f)};
-#else
-float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, inout float3 smoke_light) {
-#endif
+// fog's own light before it. `glowing`: the second colour (the glow in it), which shines by itself, also where the picture blocks
+// nothing. `flames`: how much of that and of the flames this ray shows (rt_path.hlsli ReflectPixel); 0: a flame is not there, as for a
+// torch's ray.
+float3 SmokeLit(float3 origin, float3 direction, float along, SmokeWords smoke, float3 base, float3 glowing, float density);
+float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, inout float3 smoke_light, float flames = 0.f) {
   float4 waiting[4] = {float4(0.f, 0.f, 0.f, 1.f), float4(0.f, 0.f, 0.f, 1.f), float4(0.f, 0.f, 0.f, 1.f), float4(0.f, 0.f, 0.f, 1.f)};
   float4 waiting_at = -3.0e38f;  // empty places go first
   float left = 1.f;
@@ -133,7 +128,13 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
     // The quads' corners are the world's, the ray may start from the eye (rt_d3d12.hpp eye_): the instance's rows say.
     const float3 start = query.CandidateObjectRayOrigin();
     const SmokeWords smoke = SmokeWordsOf(records[record_index], quad);
-#if !defined(SMOKE_LIT)
+#if defined(SMOKE_LIT)
+    // Its torch lights the scene already: neither light nor shade of it in the Light Bounce and in rough reflections [NV: RTX Remix's
+    // default, enableUnorderedEmissiveParticlesInIndirectRays false: rtx_options.h:862-866, integrator_indirect.slangh:263-264; Quake II RTX
+    // f2526e9 indirect_lighting.rgen:237-244].
+    const bool flame = smoke.own_light > SMOKE_FLAME;
+    if (flame && flames <= 0.f) continue;
+#else
     // A torch's ray: a flame is the light itself and takes nothing from it, or a big fire would lose half of its own [NV: RTXDI ends the
     // ray before its emitter; RTX Remix a437ee8 visibility.slangh:405: no particle casts a shadow, and rtx_instance_manager.cpp:1488-1494
     // keeps those that shine apart from the rest]. The smoke round it does dim it.
@@ -170,7 +171,12 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
     // Its last twentieth of the way a card fades out, so that none cuts the ray's end [NV: Remix resolve.slangh:1183,
     // rtx_options.h:946 particleSoftnessFactor 0.05].
     const float4 texel = SmokeTexel(smoke, at * 0.5f + 0.5f);
-    const float shown = SmokeAhead(along, smoke.radius, length(at)) * saturate((range - along) / (range * 0.05f));
+    float shown = SmokeAhead(along, smoke.radius, length(at)) * saturate((range - along) / (range * 0.05f));
+#if defined(SMOKE_LIT)
+    if (flame) {
+      shown *= flames;
+    }
+#endif
     const float density = saturate(smoke.opacity * texel.a) * shown;
     transmittance *= 1.f - density;
 #if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
@@ -181,12 +187,10 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
     const uint place = (waiting_at.x == nearest) ? 0u : (waiting_at.y == nearest) ? 1u : (waiting_at.z == nearest) ? 2u : 3u;
     smoke_light += waiting[place].rgb * left;
     const float3 weighed = smoke.colour * (smoke.opacity * shown);
-#if defined(SMOKE_GLOW)
-    smoke_glow += waiting_glow[place] * left;
-    waiting_glow[place] = SmokeGlow(origin, direction, along, saturate(texel.rgb - texel.a) * weighed * smoke.glow);
-#endif
+    // A flame's `weighed` has its share already.
+    const float3 glowing = saturate(texel.rgb - texel.a) * weighed * (smoke.glow * (flame ? 1.f : flames));
     left *= waiting[place].a;
-    waiting[place] = float4(SmokeLit(origin, direction, along, smoke, min(texel.rgb, texel.a) * weighed, density), 1.f - density);
+    waiting[place] = float4(SmokeLit(origin, direction, along, smoke, min(texel.rgb, texel.a) * weighed, glowing, density), 1.f - density);
     waiting_at[place] = along;
 #else
     if (transmittance <= dark) return 0.f;
@@ -198,9 +202,6 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
     const float nearest = min(min(waiting_at.x, waiting_at.y), min(waiting_at.z, waiting_at.w));
     const uint place = (waiting_at.x == nearest) ? 0u : (waiting_at.y == nearest) ? 1u : (waiting_at.z == nearest) ? 2u : 3u;
     smoke_light += waiting[place].rgb * left;
-#if defined(SMOKE_GLOW)
-    smoke_glow += waiting_glow[place] * left;
-#endif
     left *= waiting[place].a;
     waiting[place] = float4(0.f, 0.f, 0.f, 1.f);
     waiting_at[place] = 3.0e38f;

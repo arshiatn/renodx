@@ -2637,22 +2637,12 @@ void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirDa
 float3 ThroughFog(float3 light_there, float3 origin, float3 hit);  // below
 // Whether the smoke's light is read without RTX Remix's random move (rt_smoke_lit.hlsli SmokeShares): Validate's test would take it for a change.
 static bool smoke_still = false;
-// What the smoke on a ray's way lets through, its own light toward the ray's start added to `smoke_light`, for a reflection's reservoir
-// its glow too (left out where a pixel reads the bounce's sample again: the bounce has none). The ray a
-// thousandth longer than its hit [NV: RTX Remix a437ee8 integrator_indirect.slangh:260, resolve.slangh:916], the viewer the camera
-// unfolded behind its start (Remix's virtualCamera).
+// What the smoke on a ray's way lets through, its own light toward the ray's start added to `smoke_light`; no flames: the reservoirs' rough
+// reflections show none (ReflectPixel), the Light Bounce neither. The ray a thousandth longer than its hit [NV: RTX Remix a437ee8
+// integrator_indirect.slangh:260, resolve.slangh:916], the viewer the camera unfolded behind its start (Remix's virtualCamera).
 float SmokeOnWay(float3 origin, float3 direction, float range, inout float3 smoke_light) {
   if ((smoke_store & SMOKE_STORE_BOXES) == 0u) return 1.f;
-#if defined(SMOKE_GLOW)
-  float3 glow = 0.f;
-  const float smoke = SmokeAlong(origin, direction, range * 1.001f, origin - direction * distance(origin, Camera()), smoke_light, glow);
-#if defined(REFLECT_RESERVOIR)
-  smoke_light += glow;  // [NV: Remix integrator_indirect.slangh:275, :418, :1241: one radiance, in the reservoir with the rest]
-#endif
-  return smoke;
-#else
   return SmokeAlong(origin, direction, range * 1.001f, origin - direction * distance(origin, Camera()), smoke_light);
-#endif
 }
 // `light_there` as it reaches `origin` through that smoke.
 float3 ThroughSmoke(float3 light_there, float3 origin, float3 direction, float range) {
@@ -4781,10 +4771,9 @@ void ReflectPixel(uint2 id) {
   float nearest = whole ? 0.f : SKY_HIT_DISTANCE;
 #endif
   uint met = 0u;
-#if defined(SMOKE_GLOW)
-  // The smoke's light no reservoir holds, each ray's by its whole weight: that of the rays that met nothing, and the others' glow but
-  // with Own ReSTIR, whose samples have it (the bounce's have none) [Lin et al. 2022 Eq. 20: what one technique alone can make keeps
-  // its whole weight]. And what the smoke covers of the environment the add-on puts behind the rays that met nothing.
+#if defined(SMOKE_LIT)
+  // The smoke's light on the rays that met nothing, which no reservoir holds, each by its whole weight [Lin et al. 2022 Eq. 20: what one
+  // technique alone can make keeps its whole weight]. And what the smoke covers of the environment the add-on puts behind them.
   float3 smoke_sum = 0.f;
   float smoke_covers = 0.f;
 #endif
@@ -4853,17 +4842,14 @@ void ReflectPixel(uint2 id) {
       const float3 sample_light = PathRadiance(origin, direction, 1.0e4f, 1.f, id, 16u + sample, false, SHORT_GO_ON(false) first_distance, first_normal);
       // The smoke on the way, as the Light Bounce's (PathTraceTexel).
       float3 smoke_light = 0.f;
-#if defined(SMOKE_GLOW)
-      float3 smoke_glow = 0.f;
+#if defined(SMOKE_LIT)
       float smoke = 1.f;
       if ((smoke_store & SMOKE_STORE_BOXES) != 0u) {
-        smoke = SmokeAlong(origin, direction, min(first_distance, 1.0e4f) * 1.001f, origin - direction * position.w, smoke_light, smoke_glow);
-      }
-      // The rows' own test, as Own ReSTIR's block below asks it.
-      if (first_distance < 1e29f && (path_flags & PATH_REFLECT_OWN) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA) {
-        smoke_light += smoke_glow;
-      } else {
-        smoke_sum += weight * smoke_glow;
+        // A flame shows as a picture in a smooth surface, in a rough one as its torch's highlight, never as both [NV: Quake II RTX f2526e9
+        // indirect_lighting.rgen:114-117, :243, the threshold 0.18 of global_ubo.h:77; its real mirrors, reflect_refract.rgen:516: whole].
+        // No light is reused where any of it is left (REFLECT_REUSE_ALPHA: 0.3 on this scale).
+        const float flames = 1.f - smoothstep(0.16f, 0.2f, sqrt(alpha));
+        smoke = SmokeAlong(origin, direction, min(first_distance, 1.0e4f) * 1.001f, origin - direction * position.w, smoke_light, flames);
       }
 #else
       const float smoke = 1.f;
@@ -4907,7 +4893,7 @@ void ReflectPixel(uint2 id) {
 #else
         gathered += (weight * smoke) * EnvironmentLight(direction);
 #endif
-#if defined(SMOKE_GLOW)
+#if defined(SMOKE_LIT)
         smoke_sum += weight * smoke_light;
       } else {
         smoke_sum += weight * smoke_light;
@@ -5030,7 +5016,7 @@ void ReflectPixel(uint2 id) {
       // buffer); RTXDI's GI keeps the stored radiance, GI/Reservoir.hlsli:229, for one request]. The
       // harness known answer carried the bounce's light (red vs green; HANDOFF "REFLECTION REUSE 'FROM ReSTIR GI' FIX").
       // CONTROL_REFLECT_REUSE_STORED_LIGHT: the stored light alone, as before 3a.
-#if defined(SMOKE_GLOW)
+#if defined(SMOKE_LIT)
       // The stored light holds the smoke of the way that made it [NV: RTX Remix integrator_indirect.slangh:1241]; the wall's light read
       // again has none: it takes this way's, as this request's rays do.
       bool read_again = false;
@@ -5042,14 +5028,14 @@ void ReflectPixel(uint2 id) {
 #endif
         if (HitLight(hit, bounce.hit, bounce.hit_normal, light_now, hit_distance >= CacheCellSize(hit))) {
           reused_light = light_now;
-#if defined(SMOKE_GLOW)
+#if defined(SMOKE_LIT)
           read_again = true;
 #endif
         }
       }
 #endif
       reused_light = ThroughFog(reused_light, origin, hit);
-#if defined(SMOKE_GLOW) && !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT)
+#if defined(SMOKE_LIT) && !defined(CONTROL_REFLECT_REUSE_STORED_LIGHT)
       if (read_again) reused_light = ThroughSmoke(reused_light, origin, to_hit / hit_distance, hit_distance);
 #endif
       gathered += reused_light * share;
@@ -5152,7 +5138,7 @@ void ReflectPixel(uint2 id) {
     const float3 to_hit = EyePlace(combined.hit) - origin;
     const float hit_distance = length(to_hit);
     if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
-#if defined(SMOKE_GLOW)
+#if defined(SMOKE_LIT)
       const float3 reused = combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted);  // fog and smoke are in it
 #else
       const float3 reused = ThroughFog(combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted), origin, EyePlace(combined.hit));
@@ -5172,7 +5158,7 @@ void ReflectPixel(uint2 id) {
   if (whole) {
     current = (traced && lobe > 0.f) ? float4(gathered / lobe, 1.f) : 0.f;
   }
-#if defined(SMOKE_GLOW)
+#if defined(SMOKE_LIT)
   // The composite's light x share + environment x (1 - share) must give the surfaces' light + `smoke_sum` + the environment the smoke
   // leaves (`whole`: all of it is light, its share 1). A glow that covers nothing still needs a share to travel in, as Reflection
   // Reuse's light above.

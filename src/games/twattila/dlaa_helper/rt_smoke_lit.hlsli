@@ -20,6 +20,10 @@ static const uint SMOKE_STORE_TORCHES = 4u;    // the torches' share is in it
 static const uint SMOKE_STORE_GRID = 8u;       // the torches' grid is this frame's
 static const uint SMOKE_STORE_SUN_ALONE = 16u;  // its arrays hold the sun alone
 // (bit 5: SMOKE_STORE_BOXES, rt_camera.hlsli, SmokeOnWay's.)
+// Bits 6 to 15: VFX Brightness (Flame, Dust, Clouds & Smoke), which multiplies both colours of a picture in view too: how far its half lies
+// past 1's, in steps of eight.
+static const uint SMOKE_STORE_BRIGHTNESS_SHIFT = 6u;
+static const uint SMOKE_STORE_BRIGHTNESS = 1023u;
 static const float SMOKE_STORE_RANGE = 800.f;  // dlaa_bridge.h RT_VOLUME_RANGE
 
 // The camera's near plane, as dlaa_bridge.h VolumeNear (the store's cells begin there).
@@ -74,7 +78,7 @@ float3 SmokeTorchesAt(float3 place) {
   return light;
 }
 
-float3 SmokeLit(float3 origin, float3 direction, float along, SmokeWords smoke, float3 base, float density) {
+float3 SmokeLit(float3 origin, float3 direction, float along, SmokeWords smoke, float3 base, float3 glowing, float density) {
   const float3 place = origin + direction * along;
   float3 lit = 0.f;
   if (smoke.own_light < 1.f) {
@@ -83,7 +87,8 @@ float3 SmokeLit(float3 origin, float3 direction, float along, SmokeWords smoke, 
     lit = sun_light.rgb * (smoke.sun * shares.y) + OpenSky(-direction);
     if (shares.x > 0.f) lit += SmokeTorchesAt(place) * (shares.x * f16tof32(smoke_store >> 16u) * ((sun_light.w > 0.f) ? sun_light.w : 1.f));
   }
-  const float3 light = base * lerp(lit, smoke.own_light, saturate(smoke.own_light));
+  const float brightness = f16tof32(0x3C00u + ((smoke_store >> SMOKE_STORE_BRIGHTNESS_SHIFT) & SMOKE_STORE_BRIGHTNESS) * 8u);
+  const float3 light = (base * lerp(lit, smoke.own_light, saturate(smoke.own_light)) + glowing) * brightness;
 #if defined(SMOKE_LIT_BOUNCE)
   return light;  // no fog: as the paths' leg
 #else
@@ -92,11 +97,5 @@ float3 SmokeLit(float3 origin, float3 direction, float along, SmokeWords smoke, 
   return ThroughFogOver(light, density, origin, place);
 #endif
 }
-
-#if defined(SMOKE_GLOW)
-float3 SmokeGlow(float3 origin, float3 direction, float along, float3 glowing) {
-  return ThroughFogOver(glowing, 0.f, origin, origin + direction * along);
-}
-#endif
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SMOKE_LIT_HLSLI_

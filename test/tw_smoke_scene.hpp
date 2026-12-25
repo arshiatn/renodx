@@ -37,6 +37,7 @@ struct SmokeCard {
   std::array<float, 4> cell = {0.f, 0.f, 1.f, 1.f};  // its corner in the picture and its size; exact in whole 1 / 1024
   std::array<float, 2> next_cell = {};
   float mix = 0.f;  // the next cell's part, exact in whole 1 / 31
+  uint32_t sun_step = 0;  // the sun's share: 2^((step - 63) / 10) of its colour; 0: 0.013
 };
 
 struct SmokeScene {
@@ -56,7 +57,7 @@ inline std::array<uint32_t, 6> PackSmokeWords(const SmokeCard& card) {
   const uint32_t own_light = (card.own_light > 0.f) ? static_cast<uint32_t>(std::clamp(std::round((std::log2(card.own_light) * 4.f) + 32.f), 1.f, 63.f)) : 0u;
   const uint32_t glow = (card.glow > 0.f) ? static_cast<uint32_t>(std::clamp(std::round((std::log2(card.glow) * 3.f) + 11.f), 1.f, 31.f)) : 0u;
   const auto steps = [](float value, float count) { return static_cast<uint32_t>(std::round(value * count)); };
-  return {steps(card.cell[0], 1024.f) | (half(1.f + card.cell[1]) << 16), steps(card.next_cell[0], 1024.f) | (own_light << 10) | (half(1.f + card.next_cell[1]) << 16),
+  return {steps(card.cell[0], 1024.f) | (card.sun_step << 10) | (half(1.f + card.cell[1]) << 16), steps(card.next_cell[0], 1024.f) | (own_light << 10) | (half(1.f + card.next_cell[1]) << 16),
           half(1.f + card.cell[2]) | (half(1.f + card.cell[3]) << 16), half(card.radius) | (half(1.f + card.opacity) << 16),
           card.picture | ((0x3C00u | (steps(card.mix, 31.f) << 5) | glow) << 16),
           card.kind | (steps(card.colour[0], 15.f) << 2) | (steps(card.colour[1], 31.f) << 6) | (steps(card.colour[2], 31.f) << 11) | ((0x3C00u | (15u << 5) | 15u) << 16)};

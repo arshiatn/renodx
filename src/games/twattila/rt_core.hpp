@@ -149,7 +149,9 @@ struct Settings {
   // Smoke Light: the step of the store of torch light in space the smoke reads (dlaa_bridge.h RT_VOLUME_LOW to _ULTRA, Auto's already
   // the helper's answer); 0: none, the brightest torches of the frame (rt_smoke_light.hlsli).
   uint32_t smoke_light = 0;
-  bool strong_smoke_torches = false;  // Stronger Torch Light on Smoke (addon.cpp), for the smoke that reflections and the paths meet
+  // For the smoke that reflections and the paths meet, from addon.cpp: Stronger Torch Light on Smoke, VFX Brightness of smoke and flames.
+  bool strong_smoke_torches = false;
+  float smoke_brightness = 1.f;
   // The Light Bounce's light found with rays (light_bounce.hpp's trace replaced; it needs the Light Bounce on).
   bool light_bounce = false;
   uint32_t light_bounce_rays = 4;
@@ -1935,8 +1937,13 @@ inline bool TorchReal() {
   return torch_real_wanted.load(std::memory_order_relaxed) && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di;
 }
 
-// Whether the rays of the Light Bounce or of the reflections meet the smoke (dlaa_helper/rt_smoke_rays.hlsli SmokeAlong).
+// Whether the rays of the Light Bounce or of the reflections meet the smoke (dlaa_helper/rt_smoke_rays.hlsli SmokeAlong). The unified path
+// tracer's own paths do not: with it alone the cards are made for nothing.
 inline bool SmokeInPaths(const Settings& settings) { return (settings.light_bounce && settings.path_tracing) || settings.reflections; }
+
+// Whether the sun's share is stored for the smoke: with the rays' sun, and without it for the smoke that such a ray meets, or it would
+// stand in full sun behind a wall [NV: RTX Remix's store always runs, dxvk-remix a437ee8 rtx_global_volumetrics.cpp:869-871].
+inline bool StoresSmokeSun(const Settings& settings) { return settings.sun_shadows || (settings.smoke_cards && SmokeInPaths(settings)); }
 
 // Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
 // without the torches, nor with Torch Light at Real, whose light has no end and waits for the fog's light cells: the smoke keeps
@@ -6542,7 +6549,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     dlaa_bridge::bridge.rt_volume_light[0].texture->GetDesc(&desc);
     smoke_light_cells = {desc.Width, desc.Height, desc.ArraySize};
   }
-  const bool smoke_sun_ask = runtime.settings.sun_shadows && runtime.eye[3] != 0.f && objects.smoke_light_constants
+  const bool smoke_sun_ask = StoresSmokeSun(runtime.settings) && runtime.eye[3] != 0.f && objects.smoke_light_constants
                              && dlaa_bridge::bridge.rt_volume_light[0].texture
                              && (smoke_sun_alone || dlaa_bridge::bridge.options.volume_cells == smoke_light_cells);
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
@@ -6654,6 +6661,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .volume_quality = runtime.settings.smoke_light,
       // rt_smoke_light.hlsli SMOKE_TORCH_LEVEL, or 1 / (4 pi), as the lit particles' own shaders pick it.
       .smoke_torch_light = (runtime.settings.strong_smoke_torches ? 0.886226925f : 0.0795774683f) * runtime.settings.light_glow,
+      .smoke_brightness = runtime.settings.smoke_brightness,
 #ifdef TWATTILA_HIT_MATERIALS
       .materials = rt_material::surfaces.Request(),
 #endif
@@ -6702,7 +6710,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       std::array<float, 4> grid;
       std::array<std::array<float, 4>, 3> rows;
       std::array<uint32_t, 4> cells;
-    } view = {.state = {(smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u), 0u, 0u, request.frame},
+    } view = {.state = {(smoke_torches_there ? 2u : 0u) | (smoke_sun_there ? 4u : 0u) | (smoke_sun_alone ? 8u : 0u) | (runtime.settings.sun_shadows ? 0u : 16u), 0u, 0u, request.frame},
               .grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, static_cast<float>(smoke_light_cells[2]),
                        1.f / static_cast<float>(smoke_light_cells[2])},
               .cells = {smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2], 0u}};

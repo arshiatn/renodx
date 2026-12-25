@@ -33,11 +33,11 @@ FAULTS = [
   ("a field after v72's without a version", "  uint32_t rt_late_fill = 0;\n", "  uint32_t rt_late_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v73's without a version", "  uint32_t rt_bodies_end = 0;  // the block ends on 8 bytes\n", "  uint32_t rt_bodies_end = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v74's without a version", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n  uint64_t rt_new = 0;\n"),
-  ("a field after v75's without a version", "  uint32_t rt_volume_fill = 0;\n", "  uint32_t rt_volume_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v75's without a version", "  uint32_t rt_volume_fill = 0;", "  uint64_t rt_new = 0;\n  uint32_t rt_volume_fill = 0;"),
   ("a field after v76's without a version", "  uint64_t specular_f0 = 0;\n", "  uint64_t specular_f0 = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v77's without a version", "  uint32_t rt_capture_values[RT_CAPTURES] = {};\n", "  uint32_t rt_capture_values[RT_CAPTURES] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v78's without a version", "  uint64_t rt_volume_torches[2] = {};\n", "  uint64_t rt_volume_torches[2] = {};\n  uint64_t rt_new = 0;\n"),
-  ("a field after v80's without a version", "  uint32_t rt_volume_sun_fill = 0;\n", "  uint32_t rt_volume_sun_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v80's without a version", "  float rt_smoke_brightness = 0.f;", "  uint64_t rt_new = 0;\n  float rt_smoke_brightness = 0.f;"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 

@@ -7648,9 +7648,10 @@ class RtScene12 {
       list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
       // The path hits' vertices (R-1974: PathRadiance, the SHaRC update, the reference's paths).
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
-      // Who meets the smoke on its first way: the paths of the Light Bounce but ReSTIR PT's own, and the reflections' rays. The next trace
-      // builds its boxes for them, so the first request after a switch has none.
-      const bool smoke_rays = (path_traced && !(pt_asked && !pt_hybrid)) || (reflections && (requested & dlaa_bridge::RT_REFLECTIONS) != 0);
+      // Who meets the smoke on its first way: the paths of the Light Bounce but ReSTIR PT's own (whether the hybrid's run is known further on:
+      // the last frame's word), and the reflections' rays. The next trace builds its boxes for them, so the first request after a switch has none.
+      const bool pt_ran = pt_asked && (!pt_hybrid || (pt_frame_ != UINT32_MAX && pt_frame_ + 1 >= frame));
+      const bool smoke_rays = (path_traced && !pt_ran) || (reflections && (requested & dlaa_bridge::RT_REFLECTIONS) != 0);
       if (smoke_rays) {
         smoke_rays_frame_ = frame;
       }
@@ -12637,6 +12638,7 @@ class RtScene12 {
   static constexpr uint32_t SMOKE_STORE_GRID = 8u;        // the torches' grid is this frame's
   static constexpr uint32_t SMOKE_STORE_SUN_ALONE = 16u;  // its arrays hold the sun alone
   static constexpr uint32_t SMOKE_STORE_BOXES = 32u;      // the smoke's cards are in smoke_tlas_
+  static constexpr uint32_t SMOKE_STORE_BRIGHTNESS_SHIFT = 6;  // to bit 15: VFX Brightness of smoke and flames, 1 to 30
   static constexpr uint32_t SMOKE_STORE_LEVEL_SHIFT = 16;  // the torches' level on smoke x Torch Glow, a half
 
   // Whether this or the last frame's paths or reflections met the smoke: the trace makes its cards' boxes for them.
@@ -12663,9 +12665,12 @@ class RtScene12 {
                                            ((word & SMOKE_STORE_TORCHES) != 0) ? "from the store" : "whole", ((word & SMOKE_STORE_GRID) != 0) ? "there" : "missing: no torch light on it");
     }
     if (!there) return 0u;
-    // An older add-on sends no level: the smoke in view has 1 / (4 pi) there.
-    return word | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf((version >= dlaa_bridge::RT_VOLUME_SUN_VERSION) ? std::bit_cast<float>(shared.rt_volume_fill) : 0.0795774683f)}
-                   << SMOKE_STORE_LEVEL_SHIFT);
+    // An older add-on sends no level and no brightness: the smoke in view has 1 / (4 pi) there, and 1.
+    const bool sent = version >= dlaa_bridge::RT_VOLUME_SUN_VERSION;
+    constexpr uint32_t ONE = 0x3C00u;  // 1 as a half
+    const uint32_t brightness = DirectX::PackedVector::XMConvertFloatToHalf(std::clamp(sent ? shared.rt_smoke_brightness : 1.f, 1.f, 30.f));
+    return word | (((brightness - ONE) >> 3) << SMOKE_STORE_BRIGHTNESS_SHIFT)
+           | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(sent ? std::bit_cast<float>(shared.rt_volume_fill) : 0.0795774683f)} << SMOKE_STORE_LEVEL_SHIFT);
   }
 
   // The torches' list and their grid on the ground, once written: read by the kernels, then copied into the smoke's table without a

@@ -19,7 +19,7 @@ Texture2D<uint4> t_rt_smoke_torches : register(t44);       // the torches the se
 Texture2DArray<float2> t_rt_volume_all : register(t45);    // the torches' brightness without their shadows; the sun's samples
 SamplerState s_rt_volume_linear : register(s11);           // linear, clamp
 cbuffer rt_fog_view : register(b10) {
-  uint4 rt_fog_state;     // x bits: 2 this frame's store has the torches, 4 the sun's share, 8 it holds the sun alone; w the frame
+  uint4 rt_fog_state;     // x bits: 2 this frame's store has the torches, 4 the sun's share, 8 it holds the sun alone, 16 no rays' sun: the game's map is full; w the frame
   float4 rt_fog_grid;     // near, range (metres), slices, 1 / slices
   float4 rt_fog_rows[3];  // rows 0, 1 and 3 of the view-projection the store was made with
   uint4 rt_fog_cells;     // cells across, down, slices, 0
@@ -116,10 +116,11 @@ float3 SmokeTorchLight(float3 world, float today) {
 
 // The share of the sun that arrives at a puff at `world`: at its own place [NV: RTX Remix a437ee8 resolve.slangh:158-175; not moved, as the torches'
 // share], two averages divided last; no sample: 1. Past the store's sides and end the edge's, before the near plane all of it [OURS OP-261].
-// `behind`: without a store the rays' shadow of the surface behind the puff.
-float SmokeSunShare(float3 world, float behind) {
+// `behind`: without a store the rays' shadow of the surface behind the puff. `mapped`: the puff has the game's own shadow map, which is empty
+// under the rays' sun; a full one shades it already.
+float SmokeSunShare(float3 world, float behind, bool mapped = false) {
   [branch]
-  if ((rt_fog_state.x & 4u) == 0u) return behind;
+  if ((rt_fog_state.x & 4u) == 0u || (mapped && (rt_fog_state.x & 16u) != 0u)) return behind;
   const float4 clip = float4(world, 1.f);
   const float depth = dot(clip, rt_fog_rows[2]);
   [branch]
@@ -133,7 +134,7 @@ float SmokeSunShare(float3 world, float behind) {
 #else
 
 float3 SmokeTorchLight(float3 world, float today) { return RtLocalLightAt(world) * today; }
-float SmokeSunShare(float3 world, float behind) { return behind; }
+float SmokeSunShare(float3 world, float behind, bool mapped = false) { return behind; }
 
 #endif
 

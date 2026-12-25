@@ -3459,6 +3459,9 @@ int main(int argc, char** argv) {
     const auto positions_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, positions);
     const auto normals_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, normals);
     const auto rough_floor = filled(DXGI_FORMAT_R32_FLOAT, std::vector<float>(positions.size(), 0.3f));
+    // A flame's picture whole, half of it and none [Quake II RTX: 1 - smoothstep(0.16, 0.2, roughness)].
+    const auto smooth_floor = filled(DXGI_FORMAT_R32_FLOAT, std::vector<float>(positions.size(), 0.1f));
+    const auto half_floor = filled(DXGI_FORMAT_R32_FLOAT, std::vector<float>(positions.size(), 0.18f));
     const auto rougher_floor = filled(DXGI_FORMAT_R32_FLOAT, std::vector<float>(positions.size(), 0.35f));  // a lobe both reuses take
     const auto white_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, std::vector<std::array<uint16_t, 4>>(positions.size(), {0x3C00, 0x3C00, 0x3C00, 0x3C00}));
     const auto half_white_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, half_white);
@@ -3501,10 +3504,10 @@ int main(int argc, char** argv) {
       Scene solids;
       tw_test::SmokeScene smoke;
     };
-    const auto smoked = [&](bool half) {
+    const auto smoked = [&](bool half, float own_light = 1.f) {
       std::vector<std::array<float, 3>> wall;
       quad(&wall, {half ? 5000.0 : 0.0, WALL_HEIGHT, 0.0}, {half ? 5000.0 : 10000.0, 0.0, 0.0}, {0.0, 0.0, 10000.0});
-      const tw_test::SmokeCard card = {.middle = {0.f, 0.5f * WALL_HEIGHT, 0.f}, .side = {9000.f, 0.f, 0.f}, .up = {0.f, 0.f, 9000.f}, .opacity = 1.1f, .glow = 1.f, .picture = 1u};
+      const tw_test::SmokeCard card = {.middle = {0.f, 0.5f * WALL_HEIGHT, 0.f}, .side = {9000.f, 0.f, 0.f}, .up = {0.f, 0.f, 9000.f}, .opacity = 1.1f, .own_light = own_light, .glow = 1.f, .picture = 1u};
       Smoked made = {.solids = build_scene(wall)};
       made.smoke = tw_test::MakeSmokeScene(
           device.Get(), list.Get(), wall, {&card, 1}, {0.f, 1.f, 0.f}, upload,
@@ -3517,6 +3520,14 @@ int main(int argc, char** argv) {
     };
     const Smoked half_wall = smoked(true);
     const Smoked whole_wall = smoked(false);
+    const Smoked flame_wall = smoked(false, 40.f);
+    const double FLAME = std::exp2(21.0 / 4.0);  // 40 in the words' steps
+    const std::vector<tw_test::Planted> always = {{"rt_path.hlsli", "1.f - smoothstep(0.16f, 0.2f, sqrt(alpha))", "1.f"}};
+    // A flame that still covers what it no longer lights.
+    const std::vector<tw_test::Planted> dark_flame = {{"rt_smoke_rays.hlsli", "if (flame && flames <= 0.f) continue;", ""},
+                                                      {"rt_smoke_rays.hlsli", "      shown *= flames;\n", ""},
+                                                      {"rt_smoke_rays.hlsli", "SmokeLit(origin, direction, along, smoke, min(texel.rgb, texel.a) * weighed, glowing, density)",
+                                                       "((flame ? flames : 1.f) * SmokeLit(origin, direction, along, smoke, min(texel.rgb, texel.a) * weighed, glowing, density))"}};
     const std::array<std::array<uint32_t, 4>, 2> pictures = {{{}, {0u, 0u, 1u, 1u | (1u << 16)}}};  // hit_textures.h HitTextureEntry
     const auto picture_table = upload(pictures.data(), sizeof(pictures));
     const auto picture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, std::vector<std::array<float, 4>>{{1.f, 1.f, 1.f, 6.f / 11.f}}, 1, 1);
@@ -3571,6 +3582,8 @@ int main(int argc, char** argv) {
       bool fog = false;
       bool smoke = true;           // smoke_store's boxes
       bool smoke_scene = true;     // false: the smoke's rays in the scene of solids
+      ID3D12Resource* floor = nullptr;  // its roughness; none: 0.3, 0.35 for a reuse
+      uint32_t brightness = 0;          // smoke_store's step of VFX Brightness
     };
     // The mean light the composite shows on those pixels, over eight frames.
     const auto shown = [&](Pass* reflect, Pass* reservoir, const SmokeRun& run) {
@@ -3589,7 +3602,7 @@ int main(int argc, char** argv) {
                                                         {"light", half_white_texture.Get()},
                                                         {"sun", (run.fog ? fog_sun : clear_sun).Get()},
                                                         {"guide_normals", normals_texture.Get()},
-                                                        {"guide_roughness", (reused ? rougher_floor : rough_floor).Get()},
+                                                        {"guide_roughness", (run.floor != nullptr) ? run.floor : (reused ? rougher_floor : rough_floor).Get()},
                                                         {"environment", cube.Get()},
                                                         {"reflect_lobe_weight", table_texture.Get()},
                                                         {"surface_origins", origins_texture.Get()},
@@ -3636,7 +3649,7 @@ int main(int argc, char** argv) {
           set_float(pass, "Paths", "bounce_range", 1.0e4f);
           set_float(pass, "Paths", "sky_range", 1.0e4f);
           set_float(pass, "Paths", "reflection_range", 1.0e4f);
-          set_uint(pass, "Paths", "smoke_store", run.smoke ? SMOKE_STORE_BOXES : 0u);
+          set_uint(pass, "Paths", "smoke_store", run.smoke ? (SMOKE_STORE_BOXES | (run.brightness << 6)) : 0u);
           if (!dispatch(pass, (pass == reservoir) ? WIDTH / 2 : WIDTH, (pass == reservoir) ? HEIGHT / 2 : HEIGHT)) return light;
         }
         if (frame <= warm) continue;
@@ -3675,14 +3688,33 @@ int main(int argc, char** argv) {
       const uint32_t flags = (pass == &whole_form) ? WHOLE : 0u;
       const char* const name = (pass == &whole_form) ? "21 smoke in the reflections, the whole form" : "21 smoke in the reflections, the share's form";
       expect((std::string(name) + ", no smoke").c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .smoke = false}, 0.6);
-      expect(name, pass, nullptr, {.scene = &half_wall, .flags = flags}, 1.34);
-      expect(name, pass, nullptr, {.scene = &half_wall, .flags = flags, .fog = true}, 0.85);
-      expect(name, pass, nullptr, {.scene = &half_wall, .flags = flags, .smoke_scene = false}, 1.34, "the scene of solids asked for smoke");
+      // Half the rays meet the wall (1), half the environment (0.2): x 0.4, the card's 0.6, and what glows in it as far as this roughness shows it.
+      expect(name, pass, nullptr, {.scene = &half_wall, .flags = flags}, 0.84);
+      expect(name, pass, nullptr, {.scene = &half_wall, .flags = flags, .fog = true}, 0.6);
+      expect(name, pass, nullptr, {.scene = &half_wall, .flags = flags, .smoke_scene = false}, 0.84, "the scene of solids asked for smoke");
+      const std::string smooth = std::string(name) + ", a smooth floor";
+      expect(smooth.c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .floor = smooth_floor.Get()}, 1.34);
+      expect(smooth.c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .fog = true, .floor = smooth_floor.Get()}, 0.85);
+      expect((std::string(name) + ", roughness 0.18").c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .floor = half_floor.Get()}, 1.09);
+      // VFX Brightness 4 (its half 2,048 past 1's): both colours of the card x 4.
+      expect((smooth + ", smoke four times as bright").c_str(), pass, nullptr, {.scene = &half_wall, .flags = flags, .floor = smooth_floor.Get(), .brightness = 256u}, 0.24 + (1.1 * 4.0));
+      // A flame: whole, half, not there.
+      expect((smooth + ", a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags, .floor = smooth_floor.Get()}, 0.4 + (0.6 * FLAME) + 0.5);
+      expect((std::string(name) + ", roughness 0.18, a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags, .floor = half_floor.Get()}, 0.7 + (0.3 * FLAME) + 0.25);
+      expect((std::string(name) + ", a flame").c_str(), pass, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0);
+      const wchar_t* const form = (pass == &whole_form) ? L"REFLECT_WHOLE_FORM" : L"REFLECT";
+      Pass faded_never;
+      Pass shading_flame;
+      CHECK(build(&faded_never, form, always));
+      CHECK(build(&shading_flame, form, dark_flame));
+      expect(name, &faded_never, nullptr, {.scene = &half_wall, .flags = flags}, 0.84, "what glows whole at every roughness");
+      expect((std::string(name) + ", a flame").c_str(), &faded_never, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "flames whole at every roughness");
+      expect((std::string(name) + ", a flame").c_str(), &shading_flame, nullptr, {.scene = &flame_wall, .flags = flags}, 1.0, "a flame that shades and does not light");
       Pass missed;
       CHECK(build(&missed, (pass == &whole_form) ? L"REFLECT_WHOLE_FORM" : L"REFLECT",
                   {{"rt_path.hlsli", "gathered += (weight * smoke) * EnvironmentLight(direction);", "gathered += weight * EnvironmentLight(direction);"},
                    {"rt_path.hlsli", "        smoke_sum += weight * smoke_light;\n      } else {\n        smoke_sum += weight * smoke_light;\n        smoke_covers += weight * (1.f - smoke);\n", "      } else {\n"}}));
-      expect(name, &missed, nullptr, {.scene = &half_wall, .flags = flags}, 1.34, "the rays that met nothing without their smoke");
+      expect(name, &missed, nullptr, {.scene = &half_wall, .flags = flags}, 0.84, "the rays that met nothing without their smoke");
     }
 
     const std::vector<tw_test::Planted> not_kept = {
@@ -3701,13 +3733,19 @@ int main(int argc, char** argv) {
     CHECK(build(&whole_not_kept, L"REFLECT_WHOLE_FORM", not_kept));
     CHECK(build(&own_not_kept, L"REFLECT_RESERVOIR", not_kept));
     CHECK(build(&own_fog_twice, L"REFLECT", fog_twice));
-    expect(reuse_name, &whole_form, nullptr, {.scene = &whole_wall, .flags = REUSE}, 1.3);
-    expect(reuse_name, &whole_form, nullptr, {.scene = &whole_wall, .flags = REUSE, .fog = true}, 0.85);
-    expect(reuse_name, &whole_not_kept, nullptr, {.scene = &whole_wall, .flags = REUSE}, 1.3, "the light read again without its smoke");
-    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 1.3);
-    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.85);
-    expect(own_name, &share_form, &own_not_kept, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 1.3, "the smoke not kept with the sample");
-    expect(own_name, &own_fog_twice, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.85, "the fog paid twice");
+    expect(reuse_name, &whole_form, nullptr, {.scene = &whole_wall, .flags = REUSE}, 0.8);
+    expect(reuse_name, &whole_form, nullptr, {.scene = &whole_wall, .flags = REUSE, .fog = true}, 0.6);
+    expect(reuse_name, &whole_not_kept, nullptr, {.scene = &whole_wall, .flags = REUSE}, 0.8, "the light read again without its smoke");
+    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 0.8);
+    expect(own_name, &share_form, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.6);
+    expect(own_name, &share_form, &own_not_kept, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN}, 0.8, "the smoke not kept with the sample");
+    expect(own_name, &own_fog_twice, &own_reservoirs, {.scene = &whole_wall, .flags = PATH_REFLECT_OWN, .fog = true}, 0.6, "the fog paid twice");
+    // No flame where a reservoir's light goes, neither its light nor its shade: the wall, half of it black, as without smoke.
+    Pass flame_kept;
+    CHECK(build(&flame_kept, L"REFLECT_RESERVOIR", {{"rt_smoke_rays.hlsli", "inout float3 smoke_light, float flames = 0.f) {", "inout float3 smoke_light, float flames = 1.f) {"}}));
+    expect("22 a flame in Reflection Reuse", &whole_form, nullptr, {.scene = &flame_wall, .flags = REUSE}, 0.5);
+    expect("22 a flame in Own ReSTIR", &share_form, &own_reservoirs, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5);
+    expect("22 a flame in Own ReSTIR", &share_form, &flame_kept, {.scene = &flame_wall, .flags = PATH_REFLECT_OWN}, 0.5, "a flame in the samples");
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");

@@ -160,6 +160,14 @@ void Rules() {
   sun_row("Simple", page, true);
   page.rays.sun_shadows = 0.f;
   sun_row("Simple without Ray-Traced Shadows", page, false);
+  page.rays.reflections = 1.f;
+  for (const bool cards : {false, true}) {
+    auto rays = scene::SettingsOf(page.rays, page.upscaler, 0.f);
+    rays.smoke_cards = cards;  // SmokeMapStrength's
+    auto asked = twattila::feature_settings::AaSettings(page.upscaler);
+    scene::Configure(rays, &asked);
+    Check(asked.volume_sun == cards, std::format("1 the sun's own arrays, reflections without Ray-Traced Shadows, {} smoke for them", cards ? "with" : "no"));
+  }
   page = {};
   page.rays.smoke_light = SIMPLE;
   page.upscaler.method = 0.f;

@@ -4,7 +4,8 @@
  */
 
 // The game's own pixel shader of lit particles (0xACE33D5D, out of its file) in Direct3D 11: one card of a picture, without a blend. Its
-// normal map, shadow, shine, soft edge, fog and alpha crush are off; the sun is dark, so the scene's light is the ambient cube alone.
+// normal map, shadow, shine, soft edge, fog and alpha crush are off; the scene's light is the ambient cube and, with a sun, that too, whose
+// light a card sends the same way to all sides (1 / (4 pi) of it: thick smoke without a preferred way).
 #pragma once
 
 #include <d3d11_1.h>
@@ -92,14 +93,15 @@ Out main(uint id : SV_VertexID) {
   }
 
   // The picture with `card` alone, its colour weighed by its opacity already; `cube`: the ambient's six colours (+x, -x, +y, -y, +z, -z).
-  std::vector<Four> Draw(const Card& card, const std::array<Four, 6>& cube) {
+  std::vector<Four> Draw(const Card& card, const std::array<Four, 6>& cube, const std::array<float, 3>& sun = {}) {
     std::vector<Four> corners(card.clip.begin(), card.clip.end());
     corners.insert(corners.end(), card.world.begin(), card.world.end());
     corners.insert(corners.end(), {card.cell, Four{card.next_cell[0], card.next_cell[1], card.mix, 0.f}, card.colour});
     std::array<std::vector<Four>, 7> constants;
     for (size_t slot = 0; slot < constants.size(); ++slot) constants[slot].resize(ROWS[slot]);
     for (size_t row = 0; row < 4; ++row) constants[0][1 + row][row] = 1.f;  // view
-    constants[2][0] = {0.f, 0.f, -1.f, 0.f};                               // sun_direction in yzw; its colour stays 0
+    constants[2][0] = {0.f, 0.f, -1.f, 0.f};                               // sun_direction in yzw
+    constants[2][1] = {sun[0], sun[1], sun[2], 0.f};                       // sun_colour
     for (size_t face = 0; face < cube.size(); ++face) constants[2][2 + face] = cube[face];
     constants[2][11][0] = 1.f;  // g_hdr_on
     constants[4] = {{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {card.away[0], card.away[1], card.away[2], 0.f}};
@@ -108,7 +110,7 @@ Out main(uint id : SV_VertexID) {
     const uint32_t behaviour = PICTURED | LIT;
     std::memcpy(constants[5][0].data(), &behaviour, sizeof(behaviour));
     constants[6][1536] = {0.f, 0.f, card.own_light, 0.f};
-    constants[6][2048] = {1.f, card.glow, 1.f, 0.f};
+    constants[6][2048] = {1.0e6f, card.glow, 0.f, 1.f};  // so thick that no light goes straight through; the second phase alone, even (legacy w 0)
 
     constexpr std::array<float, 4> NOTHING = {};
     const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(width_), .Height = static_cast<float>(height_), .MaxDepth = 1.f};
