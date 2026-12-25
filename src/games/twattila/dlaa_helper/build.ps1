@@ -268,7 +268,7 @@ if ($env:RENODX_TW_REFERENCE_BUILD) {
   }
 }
 # RENODX_TW_RECORDER_BUILD set: the bridge recorder and its player too (rt_d3d12.hpp RENODX_RECORDER, tests only; a released helper has none).
-Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h" -ErrorAction SilentlyContinue
 $recorder_include = @()
 if ($env:RENODX_TW_RECORDER_BUILD) {
   Set-Content -Path "$out\rt_recorder_build.h" -Value '#pragma once' -Encoding ascii
@@ -277,11 +277,14 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_moments.h" -Vn RT_MOMENTS "$PSScriptRoot\rt_moments.hlsl"
   # The drop tool (RENODX_TW_REF_DROP): its pass, and the compact draws' with its distance.
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_drop.h" -Vn RT_DROP "$PSScriptRoot\rt_drop.cs_6_5.hlsl"
+  Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_hit_read.h" -Vn RT_HIT_READ "$PSScriptRoot\rt_hit_read.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D SCENE_DROP -Fh "$out\rt_compact_drop.h" -Vn RT_COMPACT_DROP "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
   # The scene passes that also say which body of last frame is which of this one's (rt_body_map.h), and that table's own.
   Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -Fh "$out\rt_compact_bodies.h" -Vn RT_COMPACT_BODIES "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -Fh "$out\rt_place_bodies.h" -Vn RT_PLACE_BODIES "$PSScriptRoot\rt_place.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_body_links.h" -Vn RT_BODY_LINKS "$PSScriptRoot\rt_body_links.hlsl"
+  # The materials' constants with a count of the blends that change under their mesh and material.
+  Dxc -nologo -T cs_6_5 -E main -O3 -D MATERIAL_BLEND_CHECK -Fh "$out\rt_material_draws_check.h" -Vn RT_MATERIAL_DRAWS_CHECK "$PSScriptRoot\rt_material_draws.hlsl"
   $recorder_include = @("-imsvc$root\external\json\single_include")
 }
 Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\fg_ui.h" -Vn FG_UI "$PSScriptRoot\fg_ui.cs_6_0.hlsl"
@@ -494,6 +497,9 @@ foreach ($shader in @(@('rt_soft', 'RT_SOFT'), @('rt_scene_data', 'RT_SCENE_DATA
                       @('rt_omm_uvs', 'RT_OMM_UVS'), @('rt_omm_mask', 'RT_OMM_MASK'), @('rt_sway', 'RT_SWAY'), @('rt_probe', 'RT_PROBE'))) {
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\$($shader[0]).h" -Vn $shader[1] "$PSScriptRoot\$($shader[0]).cs_6_5.hlsl"
 }
+# The placed draws' materials (rt_hit_material_data.hpp): their constants, and rt_place with their entries.
+Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_material_draws.h" -Vn RT_MATERIAL_DRAWS "$PSScriptRoot\rt_material_draws.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 -D RT_HIT_MATERIALS -Fh "$out\rt_place_materials.h" -Vn RT_PLACE_MATERIALS "$PSScriptRoot\rt_place.cs_6_5.hlsl"
 # A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here.
 Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_tlas_instances.h" -Vn RT_TLAS_INSTANCES "$PSScriptRoot\rt_tlas_instances.hlsl"
 foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve', 'RT_CACHE_RESOLVE'), @('rt_reflect_filter', 'RT_REFLECT_FILTER'))) {

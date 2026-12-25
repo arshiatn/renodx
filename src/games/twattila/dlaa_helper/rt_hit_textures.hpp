@@ -571,8 +571,9 @@ class HitTextures {
   // that finds no room; here another thread does (Open), so it has to be asked for before]: about what two lists can take, of
   // the large ones twice 16 changes of 2048 x 2048 BC3 (5.4 MiB each), of the small ones twice 32 first textures of 256 KiB.
   static constexpr std::array<uint64_t, POOLS> SPARE_PARTS = {2, 1};  // of a chunk
-  static constexpr uint32_t RELATED_PER_TEXTURE = 8;  // [RX rtx_texture_manager.cpp:56]
-  static constexpr uint32_t MAX_LOADS = 16;           // [RX rtx_texture_streaming.cpp:42 kMaxLoadsInLoader]
+  // [OURS OP-364: Remix has 8 for its own materials (RX rtx_texture_manager.cpp:56); the game's rigid ones read up to 13 others.]
+  static constexpr uint32_t RELATED_PER_TEXTURE = 16;
+  static constexpr uint32_t MAX_LOADS = 16;  // [RX rtx_texture_streaming.cpp:42 kMaxLoadsInLoader]
 
   struct Heap {
     ComPtr<ID3D12Heap> heap;

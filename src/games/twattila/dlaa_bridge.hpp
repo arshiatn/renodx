@@ -70,6 +70,20 @@ struct Texture {
   ComPtr<ID3D11UnorderedAccessView> uav;
 };
 
+// The materials of a frame's placed draws (rt_material_table.hpp; Shared::rt_vertex_values on).
+struct MaterialRequest {
+  uint64_t vertex_values = 0;
+  uint64_t instance_values = 0;
+  uint64_t constants = 0;
+  uint32_t values_generation = 0;
+  uint32_t material_generation = 0;
+  std::span<const RtMaterial> materials;
+  std::span<const std::array<uint8_t, RT_CONSTANT_ROW_BYTES>> places;
+  std::span<const RtSurface> surfaces;
+  std::span<const uint32_t> capture_surfaces;  // as TraceRequest::captures
+  std::span<const uint32_t> capture_values;
+};
+
 // A ray tracing request (rt_scene.hpp): its flags and settings, the frame's new captures (a leaf's opacity mask slice
 // each) and the meshes it drew.
 struct TraceRequest {
@@ -112,6 +126,7 @@ struct TraceRequest {
   bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store alone (RT_LIST_SMOKE)
   float middle_grey = 0.f;              // Shared::rt_middle_grey
   uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE
+  MaterialRequest materials;            // v77
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -342,6 +357,10 @@ struct Bridge {
   // Torch and Fire Lights "All" (v46): the third mapping, RT_LISTED_LIGHTS lights (RT_LIGHT_LIST's builds alone).
   HANDLE light_mapping = nullptr;
   RtLight* light_data = nullptr;
+  HANDLE material_mapping = nullptr;
+  RtMaterialData* material_data = nullptr;
+  uint32_t material_generation = 0;  // whose materials the mapping holds, and how many
+  uint32_t material_count = 0;
   bool started = false;
   bool failed = false;
   // Fresh helpers started after GPU resets this game session (HELPER_EXIT_RESTART; Shutdown keeps both) and the next
@@ -645,11 +664,14 @@ inline void StopSession() {
   if (bridge.light_data != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.light_data, nullptr));
   }
+  if (bridge.material_data != nullptr) {
+    UnmapViewOfFile(std::exchange(bridge.material_data, nullptr));
+  }
   if (bridge.shared != nullptr) {
     UnmapViewOfFile(std::exchange(bridge.shared, nullptr));
   }
   for (HANDLE* handle : {&bridge.watcher_stop, &bridge.process, &bridge.cluster_mapping, &bridge.light_mapping,
-                         &bridge.done, &bridge.request, &bridge.mapping}) {
+                         &bridge.material_mapping, &bridge.done, &bridge.request, &bridge.mapping}) {
     if (*handle != nullptr) {
       CloseHandle(std::exchange(*handle, nullptr));
     }
@@ -712,6 +734,19 @@ inline bool Start(ID3D11Device* device) {
   }
   if (bridge.light_data == nullptr) {
     renodx::utils::log::i("[Total War] No room for the whole list of torches: the nearest 128 alone.");
+  }
+#endif
+#if defined(TWATTILA_HIT_MATERIALS)
+  bridge.material_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(RtMaterialData), (name + L"_materials").c_str());
+  if (bridge.material_mapping != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+    return fail_start("DLAA: material mapping is already in use.");
+  }
+  if (bridge.material_mapping != nullptr) {
+    bridge.material_data = static_cast<RtMaterialData*>(MapViewOfFile(bridge.material_mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(RtMaterialData)));
+  }
+  bridge.material_count = 0;
+  if (bridge.material_data == nullptr) {
+    renodx::utils::log::w("[Total War] No room for the hit materials' tables: the rays go on without them.");
   }
 #endif
   ComPtr<IDXGIDevice> dxgi_device;
@@ -2112,6 +2147,36 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.compact.begin(), shared->rt_compact_count, shared->rt_compact);
     std::fill_n(shared->rt_compact_cutoffs, shared->rt_compact_count, 0.f);
     std::copy_n(request.compact_cutoffs.begin(), std::min<size_t>(request.compact_cutoffs.size(), shared->rt_compact_count), shared->rt_compact_cutoffs);
+    // The helper copies the tables before it answers (dlaa_helper/main.cpp), so they are free to write again here. A material stays as
+    // it is under its number: only the new ones go in.
+    const MaterialRequest& materials = request.materials;
+    const bool has_materials = bridge.material_data != nullptr && !materials.surfaces.empty();
+    if (has_materials) {
+      auto& data = *bridge.material_data;
+      if (std::exchange(bridge.material_generation, materials.material_generation) != materials.material_generation) {
+        bridge.material_count = 0;
+      }
+      const auto count = static_cast<uint32_t>(std::min<size_t>(materials.materials.size(), RT_MATERIALS));
+      const uint32_t known = std::min(bridge.material_count, count);
+      std::copy_n(materials.materials.begin() + known, count - known, data.materials + known);
+      bridge.material_count = count;
+      std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS) * RT_CONSTANT_ROW_BYTES);
+      std::copy_n(materials.surfaces.begin(), std::min<size_t>(materials.surfaces.size(), RT_SURFACES), data.surfaces);
+    }
+    shared->rt_vertex_values = materials.vertex_values;
+    shared->rt_instance_values = materials.instance_values;
+    shared->rt_material_constants = materials.constants;
+    shared->rt_values_generation = materials.values_generation;
+    shared->rt_material_generation = materials.material_generation;
+    shared->rt_material_count = has_materials ? bridge.material_count : 0u;
+    shared->rt_place_row_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS)) : 0u;
+    shared->rt_surface_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.surfaces.size(), RT_SURFACES)) : 0u;
+    std::fill_n(shared->rt_capture_surfaces, shared->rt_capture_count, 0u);
+    std::fill_n(shared->rt_capture_values, shared->rt_capture_count, RT_NO_CORNERS);
+    if (has_materials) {
+      std::copy_n(materials.capture_surfaces.begin(), std::min<size_t>(materials.capture_surfaces.size(), shared->rt_capture_count), shared->rt_capture_surfaces);
+      std::copy_n(materials.capture_values.begin(), std::min<size_t>(materials.capture_values.size(), shared->rt_capture_count), shared->rt_capture_values);
+    }
     shared->rt_new_set_count = 0;
     uint32_t offset = 0;
     for (size_t index = 0; index < std::min({request.new_sets.size(), request.new_set_data.size(), size_t{RT_NEW_SETS}}); ++index) {

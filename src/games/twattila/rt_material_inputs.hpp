@@ -288,6 +288,36 @@ constexpr std::array<std::span<const Input>, LAYOUT_COUNT> LAYOUT_INPUTS = {{
     CAMPAIGN_TREE_INPUTS,
 }};
 
+// The vertex inputs that the layouts' CODES, UNORM8 and HALF words are made of (rt_capture_*_values), with the formats those keep.
+struct PackedInput {
+  Layout layout = Layout::NONE;
+  std::string_view semantic;
+  uint32_t index = 0;
+  std::span<const uint32_t> formats;
+};
+constexpr auto PACKED_INPUTS = std::to_array<PackedInput>({
+    {Layout::RIGID, "COLOR", 0, CODE_FORMATS},
+    {Layout::RIGID, "NORMAL", 0, CODE_FORMATS},
+    {Layout::RIGID, "NORMAL", 1, CODE_FORMATS},
+    {Layout::RIGID, "NORMAL", 2, CODE_FORMATS},
+    {Layout::BLEND, "COLOR", 0, CODE_FORMATS},
+    {Layout::BLEND, "NORMAL", 0, CODE_FORMATS},
+    {Layout::BLEND, "NORMAL", 1, CODE_FORMATS},
+    {Layout::BLEND, "NORMAL", 2, CODE_FORMATS},
+    {Layout::BRANCH, "POSITION", 2, HALF_FORMATS},
+    {Layout::BRANCH, "POSITION", 3, HALF_FORMATS},
+    {Layout::BRANCH, "POSITION", 4, HALF_FORMATS},
+    {Layout::BRANCH, "POSITION", 5, HALF_FORMATS},
+    {Layout::LEAF, "POSITION", 2, HALF_FORMATS},
+    {Layout::LEAF, "POSITION", 3, HALF_FORMATS},
+    {Layout::LEAF, "POSITION", 4, HALF_FORMATS},
+    {Layout::LEAF, "POSITION", 5, HALF_FORMATS},
+    {Layout::LEAF, "POSITION", 7, HALF_FORMATS},
+    {Layout::CAMPAIGN_TREE, "NORMAL", 0, CODE_FORMATS},
+    {Layout::CAMPAIGN_TREE, "NORMAL", 1, CODE_FORMATS},
+    {Layout::CAMPAIGN_TREE, "NORMAL", 2, CODE_FORMATS},
+});
+
 constexpr Layout LayoutOf(Family family) {
   switch (family) {
     case Family::OCEAN:

@@ -172,6 +172,7 @@ struct Bindings {
   // Families drawn in no trace (rt_core.hpp SceneShader::held_row); null: no such row. Its start value is the row's default, so the
   // presets write it too (on where the rays replace the shadow maps that held these casters).
   float* rays_untraced_casters = nullptr;
+  float* rays_hit_materials = nullptr;  // rt_material_table.hpp's; null: no such row
   float* rays_start_past = nullptr;  // Rays start past what hides a pixel from the camera; null: no such row
   float* rays_faded_parts = nullptr;  // Instances the game fades out stay out of the rays (rt_core.hpp Host::faded_row); null: no such row
   float* rays_trunks_as_drawn = nullptr;  // Tree trunks captured every frame as drawn (rt_core.hpp SceneShader::dynamic_row); null: no such row
@@ -1379,6 +1380,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Rarer Objects in the Rays (Experimental)",
           .section = section,
           .tooltip = b.texts->untraced_casters_tooltip,
+          .is_visible = more_rays,
+      });
+    }
+    if (b.rays_hit_materials != nullptr) {
+      page.Add(new Setting{
+          .key = "RayTracedHitMaterials",
+          .binding = b.rays_hit_materials,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Hit Materials (Experimental)",
+          .section = section,
+          .tooltip = "Rays get the game's own materials for buildings, trees and grass. The picture does not use them yet.",
           .is_visible = more_rays,
       });
     }

@@ -28,13 +28,32 @@
 #include "./rt_body_map.hlsli"
 #endif
 
+#if defined(RT_HIT_MATERIALS)
+// Beside each desc its instance's entry and surface (rt_hit_materials.hlsli), at the same index of the half this dispatch writes: a drawn
+// one's from the frame's, a kept one's whole from the last dispatch's half. Read through the same views: a buffer cannot be both.
+#define HIT_MATERIALS_WRITTEN
+#include "./rt_hit_materials.hlsli"
+RWStructuredBuffer<HitEntry> entries_written : register(u0, space5);
+RWStructuredBuffer<HitSurface> own_surfaces_written : register(u4, space5);
+StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);            // the frame's, by the jobs' numbers
+StructuredBuffer<uint4> hit_instance_values : register(t14, space5);         // four an instance
+static const uint HALF_WRITTEN = 0x80000000u;  // in `mode`: the second half
+static const uint NO_INSTANCE_VALUES = 0xFFFFFu;  // dlaa_bridge.h RT_NO_VALUES
+// DrawnInstance's: its job's surface and first instance's values, its place among the job's instances, its own rows.
+static uint drawn_surface;
+static uint drawn_values;
+static uint drawn_place;
+static float4 drawn_rows[3];
+#endif
+
 ByteAddressBuffer instances_before : register(t0);  // the last dispatch's descs (the kept ones' source)
 Buffer<float4> vertex_positions : register(t7);     // the request's vertices: an instance's rows 0-2 in four texels
 // The records' BLAS addresses (two uints each: 0 not a placed mesh now, bit 0 drawn moving now, bit 1 grass, bit 2 drawn
 // this frame, bit 3 all its instances placed this frame, bit 4 ever drawn moving, bit 5 a solid cut-out, bit 6 drawn in one
 // frame alone so far, bit 7 drawn, its turn rested this frame), then the jobs (two uint4 each: first drawn instance, instances,
 // rows texel, flags; record, with BODIES its first instance's record of the add-on's (BODY_NONE: none), BODY_RIGID_NEW where its mesh
-// was built in this request, and which of body_map's lists by record is this frame's).
+// was built in this request, and which of body_map's lists by record is this frame's;
+// with RT_HIT_MATERIALS its surface in hit_surfaces (0: none) and its first instance's values, 0).
 ByteAddressBuffer table : register(t8);
 RWByteAddressBuffer instances_written : register(u6);  // D3D12_RAYTRACING_INSTANCE_DESC, 64 bytes each
 RWStructuredBuffer<float4> build_rows : register(u7);  // three per record
@@ -278,6 +297,15 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   const float4 now0 = vertex_positions[job.z + instance * 4u];
   const float4 now1 = vertex_positions[job.z + instance * 4u + 1u];
   const float4 now2 = vertex_positions[job.z + instance * 4u + 2u];
+#if defined(RT_HIT_MATERIALS)
+  const uint2 job_material = table.Load2(jobs + low * 32u + 20u);
+  drawn_surface = job_material.x;
+  drawn_values = job_material.y;
+  drawn_place = instance;
+  drawn_rows[0] = now0;
+  drawn_rows[1] = now1;
+  drawn_rows[2] = now2;
+#endif
   // The build's 3 x 3 inverted (its cofactors' columns over its determinant), then its translation.
   const float3 cofactor0 = cross(build1.xyz, build2.xyz);
   const float3 cofactor1 = cross(build2.xyz, build0.xyz);
@@ -451,6 +479,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         instances_written.Store4(index * 64u + part, uint4(0u, 0u, 0u, 0u));
       }
     }
+#if defined(RT_HIT_MATERIALS)
+    // The CPU's instances have none: where they stand now the last but one dispatch may have placed one that had.
+    if (index < first_instance) entries_written[((mode & HALF_WRITTEN) != 0u ? table_entries / 2u : 0u) + index].surface = 0u;
+#endif
     return;
   }
   // MODE_FILL: the descs past the written ones as mask-0 copies of the first (no ray meets them). The null BLAS of the
@@ -647,4 +679,25 @@ void main(uint3 id : SV_DispatchThreadID) {
   instances_written.Store4(written * 64u + 16u, row1);
   instances_written.Store4(written * 64u + 32u, row2);
   instances_written.Store4(written * 64u + 48u, tail);
+#if defined(RT_HIT_MATERIALS)
+  const uint room = table_entries / 2u;
+  const bool second_half = (mode & HALF_WRITTEN) != 0u;
+  const uint to = (second_half ? room : 0u) + written;
+  if (item < instance_count) {
+    HitEntry entry = (HitEntry)0;
+    entry.rows = drawn_rows;
+    if (drawn_surface != 0u) {
+      entry.surface = HIT_SURFACE_BESIDE;
+      if (drawn_values != NO_INSTANCE_VALUES) {
+        for (uint i = 0u; i < 4u; ++i) entry.instance[i] = hit_instance_values[(drawn_values + drawn_place) * 4u + i];
+      }
+      own_surfaces_written[to] = hit_surfaces[drawn_surface];
+    }
+    entries_written[to] = entry;
+  } else {
+    const uint from = (second_half ? 0u : room) + state.Load(STATE_CPU_BEFORE) + (item - instance_count);
+    entries_written[to] = entries_written[from];
+    own_surfaces_written[to] = own_surfaces_written[from];
+  }
+#endif
 }

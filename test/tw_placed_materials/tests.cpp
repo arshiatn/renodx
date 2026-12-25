@@ -1,0 +1,1088 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The materials of placed draws at a ray's hit (R-2386 step S4a), end to end: the add-on's table (rt_material_table.hpp) and texture
+// pages, the bridge and the real helper (a recorder build), whose rt_hit_read pass sends the asked rays into the scene each trace built
+// and gives back what a hit reads there. The truth is the processor's own: what the test bound at each draw; for a texture's colours what the
+// game's own view of it reads (MakeTextures). The pixel shaders' maps
+// are of two of the game's writers, read from their code: 0x05EB66BA (a rigid object's) and 0x14F490DA (a blend of textures').
+// The meshes stand out of the camera's view, so what is not drawn stays. Cells:
+//   draws  one mesh drawn twice in a frame, other textures and constants, two placements each, a blend of textures beside it; then
+//          one draw left out, the other, both, a frame number skipped (a frame without a trace): each placement has its own draw's
+//          texture words, constants, instance's words and rows, its corners are the stream output's bit for bit, its frame's values too;
+//          seen from below the same. Every texture has another colour in each mip, every second one an sRGB view; some slots are empty (the
+//          word 0), some hold a texture no page can take (0xFFFF).
+//          Fault: half (the entries' half by the frame's number).
+//   kept   two houses, one a blend, drawn once, then 2,000 frames of 3,000 draws with other materials: every word of the houses as at
+//          first, their colour map's texel too. The processor's instances go 5, 40, 5: a tile's and a soldier's hit never has a surface.
+//          Faults: ring (the surface by its number of the first frame), half.
+//   grow   the houses, then a draw of 420,000 instances: the placed room grows, the houses stay.
+//   Each cell ends with its scene let go of: no placed mesh is left, and no tile may find an entry of before at its index.
+//   debug  draws' scene for 300 frames under D3D12's debug layer: not one error of it in the helper's log.
+//   refused         draws' scene, from REFUSED_FROM on no memory for the materials' pools: every frame is traced, every hit right before that
+//                   frame and without a surface from it on, the same scene. Fault: late (the helper refuses a frame later than the test
+//                   expects, as a refused trace whose hits still find entries).
+//   refused_first   the same under the debug layer from the first request with materials on: its list writes to tiles never mapped.
+//   refused_rays    all of draws' in each frame, from REFUSED_FROM on no memory for the rays' own pools while the materials hold some: one new
+//                   scene, without materials, and it goes on.
+//   refused_reset   all of draws' in each frame, ray tracing's device removed at the REMOVED_AT-th trace (RENODX_TW_TEST_REMOVAL): one new scene
+//                   on a new device, without materials for good, and it goes on.
+//   refused_growth  grow's under the debug layer, no memory for the materials' pools in the request before the grown room goes in.
+// placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1. The faults planted in the product's code
+// (the add-on's headers, the helper) are run.ps1's.
+
+// As addon.cpp: without it the bridge makes no mapping for the materials.
+#define TWATTILA_HIT_MATERIALS
+
+#include "../no_dialogs.hpp"
+
+#include <d3d11_4.h>
+#include <d3dcompiler.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "../tw_device.hpp"
+
+#include "src/games/twattila/dlaa_bridge.hpp"
+#include "src/games/twattila/dlaa_helper/rt_hit_read.hpp"
+#include "src/games/twattila/hit_texture_writes.hpp"
+#include "src/games/twattila/kept_casters.hpp"
+#include "src/games/twattila/rt_material_table.hpp"
+
+extern "C" __declspec(dllexport) const char* const NAME = "TW placed materials test";
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+
+namespace {
+namespace bridge_api = twattila::dlaa_bridge;
+namespace hit = twattila::hit_textures;
+namespace material = twattila::rt_material;
+namespace helper = twattila::dlaa_helper;
+using Microsoft::WRL::ComPtr;
+
+constexpr uint32_t WIDTH = 640;
+constexpr uint32_t HEIGHT = 360;
+constexpr uint32_t RIGID_WRITER = 0x05EB66BA;
+constexpr uint32_t BLEND_WRITER = 0x14F490DA;
+constexpr uint32_t VALUES_SHADER = 1;  // the name of ours in the table's list
+constexpr uint32_t SHARED_TEXTURES = 48;
+constexpr uint32_t OWN_TEXTURES = 12;  // the houses' alone, while their draws' seeds are under OWN_SEEDS: only the walk holds them
+constexpr uint32_t TEXTURES = SHARED_TEXTURES + OWN_TEXTURES;
+constexpr uint32_t TEXTURE_SIDE = 64;
+constexpr uint32_t TEXTURE_MIPS = 7;
+constexpr uint32_t EMPTY_SLOT = UINT32_MAX;       // in place of a texture's index: the game binds nothing
+constexpr uint32_t NO_PAGE = EMPTY_SLOT - 1;  // a texture of a format the pages do not take
+constexpr uint32_t OWN_SEEDS = 4;
+constexpr uint32_t CONSTANT_SETS = 64;
+constexpr uint32_t CONSTANT_WORDS = 1024;
+constexpr uint32_t CORNERS = 24;  // a mesh: 2 x 2 squares of two triangles
+constexpr uint32_t TILES = 40;
+constexpr uint32_t REFUSED_FROM = 1300;  // past the frames until the helper traces
+constexpr uint32_t REMOVED_AT = 60;      // the helper counts its traces from the first one it could run
+constexpr uint32_t TEXELS_BY = 60;  // frames until every texture must be there
+
+[[noreturn]] void End(const std::string& what, HRESULT result = S_OK) {
+  std::printf("FAIL: %s (0x%08lX)\n", what.c_str(), static_cast<unsigned long>(result));
+  std::fflush(stdout);
+  std::_Exit(3);
+}
+void Check(HRESULT result, const char* what) {
+  if (FAILED(result)) End(what, result);
+}
+uint32_t Noise(uint32_t seed) {
+  seed ^= seed >> 16;
+  seed *= 0x7FEB352Du;
+  seed ^= seed >> 15;
+  seed *= 0x846CA68Bu;
+  return seed ^ (seed >> 16);
+}
+
+using Rows = std::array<std::array<float, 4>, 3>;
+using InstanceWords = std::array<std::array<uint32_t, 4>, 4>;
+
+Rows PlaceAt(float x, float z, float turn) {
+  const float c = std::cos(turn) * 1.25f;
+  const float s = std::sin(turn) * 1.25f;
+  return {{{c, 0.f, s, x}, {0.f, 1.25f, 0.f, 2.f}, {-s, 0.f, c, z}}};
+}
+
+struct Mesh {
+  uint64_t key = 0;
+  bool blend = false;
+  uint32_t seed = 0;
+  bool captured = false;
+  material::Surfaces::Held held;
+  std::array<std::array<uint32_t, 8>, CORNERS> words = {};  // as the stream output gave them
+};
+struct Copy {
+  Rows rows = {};
+  InstanceWords words = {};
+};
+struct Draw {
+  Mesh* mesh = nullptr;
+  uint32_t textures = 0;   // a seed: which one each slot has
+  uint32_t constants = 0;  // which set
+  std::vector<Copy> copies;
+};
+// What a hit on a copy must read.
+struct Expected {
+  std::string name;
+  const Mesh* mesh = nullptr;
+  Copy copy;
+  uint32_t triangle = 0;
+  bool surface = false;
+  bridge_api::RtMaterial record;
+  uint32_t flags = 0;
+  std::array<uint32_t, 24> constants = {};
+  std::array<uint32_t, 104> blend = {};
+  std::array<uint32_t, 104> blend_known = {};  // the words the game's shader has
+  uint32_t colour_map = EMPTY_SLOT;  // the texture's index
+  uint32_t ring = 0;  // its surface's number in its frame + 1
+};
+
+struct Program {
+  material::Map map;
+  std::vector<uint8_t> code;
+};
+
+class Scene {
+ public:
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11DeviceContext> context;
+  material::Surfaces surfaces;
+  uint32_t frame = 1000;
+  uint32_t kept_frames = twattila::kept_casters::KEPT_FOREVER;
+  uint32_t failures = 0;
+
+  void Open(const std::filesystem::path& shaders) {
+    ComPtr<IDXGIFactory6> factory;
+    ComPtr<IDXGIAdapter1> adapter;
+    Check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "factory");
+    Check(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)), "adapter");
+    const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+    Check(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context), "D3D11 device");
+
+    mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(helper::HitReadBlock), READ_NAME.c_str());
+    read_ = static_cast<helper::HitReadBlock*>(mapping_ != nullptr ? MapViewOfFile(mapping_, FILE_MAP_ALL_ACCESS, 0, 0, 0) : nullptr);
+    if (read_ == nullptr) End("the rays' mapping");
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_HIT_READ", READ_NAME.c_str());
+
+    for (const auto& [hash, model] : {std::pair{RIGID_WRITER, "ps_4_1"}, std::pair{BLEND_WRITER, "ps_4_0"}}) {
+      Program& program = programs_[hash == BLEND_WRITER ? 1 : 0];
+      std::ifstream file(shaders / std::format("0x{:08X}.{}.cso", hash, model), std::ios::binary);
+      program.code.assign(std::istreambuf_iterator<char>(file), {});
+      const auto reflection = twattila::dxbc::ReadReflection(program.code);
+      const auto family = material::FamilyOf(hash);
+      if (!reflection || !family) End(std::format("the game's shader 0x{:08X} is not there", hash));
+      program.map = material::ReadMap(*reflection, *family, material::FormOf(hash));
+      material::internal::maps.insert_or_assign(hash, program.map);
+    }
+
+    constexpr char CORNER_SHADER[] =
+        "StructuredBuffer<uint4> given : register(t0); void main(uint id : SV_VertexID, out float4 world : TEXCOORD0, out uint4 low : RT_VALUES0, out uint4 high : RT_VALUES1) {"
+        " world = asfloat(given[id * 3]); low = given[id * 3 + 1]; high = given[id * 3 + 2]; }";
+    constexpr char ROWS_SHADER[] =
+        "StructuredBuffer<uint4> given : register(t0); void main(uint id : SV_VertexID, out float4 rows[4] : TEXCOORD0, out uint4 values[4] : RT_VALUES0) {"
+        " for (uint i = 0; i < 4; ++i) { rows[i] = 0.f; values[i] = given[id * 4 + i]; } }";
+    constexpr char LAYOUT_SHADER[] = "float4 main(float4 position : POSITION) : SV_Position { return position; }";
+    corner_code_ = Compile(CORNER_SHADER, "vs_5_0");
+    rows_code_ = Compile(ROWS_SHADER, "vs_5_0");
+    const ComPtr<ID3DBlob> layout_code = Compile(LAYOUT_SHADER, "vs_5_0");
+    constexpr D3D11_INPUT_ELEMENT_DESC ELEMENT = {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
+    Check(device->CreateInputLayout(&ELEMENT, 1, layout_code->GetBufferPointer(), layout_code->GetBufferSize(), &layout_), "input layout");
+    material::internal::exact_layouts.insert_or_assign(layout_.Get(), ~0u);
+    const auto bytes = [](const ComPtr<ID3DBlob>& blob) { return std::span(static_cast<const uint8_t*>(blob->GetBufferPointer()), blob->GetBufferSize()); };
+    values_[0] = {.hash = VALUES_SHADER, .layout = material::Layout::RIGID, .capture = bytes(corner_code_), .rows = bytes(rows_code_)};
+    surfaces.row = 1.f;
+    surfaces.Install(values_, __rt_surface_constants);
+
+    MakeTextures();
+    for (uint32_t set = 0; set < CONSTANT_SETS; ++set) {
+      auto& words = constant_words_.emplace_back(CONSTANT_WORDS);
+      // One in four is 0: the three switches are on and off, each by itself.
+      for (uint32_t word = 0; word < CONSTANT_WORDS; ++word) {
+        const uint32_t noise = Noise((set * CONSTANT_WORDS) + word + 77u);
+        words[word] = ((noise >> 10) & 3u) == 0u ? 0u : std::bit_cast<uint32_t>(static_cast<float>(noise & 1023u) / 256.f);
+      }
+      constants_.push_back(MakeBuffer(words.data(), CONSTANT_WORDS * 4, D3D11_BIND_CONSTANT_BUFFER, 0));
+    }
+    constexpr std::array<D3D11_TEXTURE_ADDRESS_MODE, 4> MODES = {D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_BORDER};
+    for (uint32_t index = 0; index < samplers_.size(); ++index) {
+      const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = MODES[index % 4], .AddressV = MODES[(index / 4) % 4], .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
+      Check(device->CreateSamplerState(&desc, &samplers_[index]), "sampler");
+    }
+
+    bridge_api::fill_trace.store([] { hit::pages.Fill(); });
+    bridge_api::first_answer_ms = 60000;
+    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) End("the bridge");
+    auto& bridge = bridge_api::bridge;
+    for (const ULONGLONG until = GetTickCount64() + 90000; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
+      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 90 s");
+    }
+    if (!UseSet()) End("the bridge's set");
+  }
+
+  // As the add-on in each frame: a GPU reset leaves the set's fence at all ones, and the bridge makes a new set, empty. False: not yet.
+  bool UseSet() {
+    if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) return false;
+    auto& bridge = bridge_api::bridge;
+    if (filled_ == bridge.rt_positions.texture) return true;
+    filled_ = bridge.rt_positions.texture;
+    // The ground under the camera at the world's middle, which looks down on it: what is hundreds of metres off is out of its view.
+    std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) positions[(size_t{y} * WIDTH) + x] = {(static_cast<float>(x) + 0.5f) * PIXEL, 0.f, (static_cast<float>(y) + 0.5f) * PIXEL, 5.f};
+    }
+    const std::array<std::array<float, 4>, 2> sun = {{{0.f, 1.f, 0.f, 1.f}, {MIDDLE[0], EYE_HEIGHT, MIDDLE[1], 1.f}}};
+    context->UpdateSubresource(bridge.rt_positions.texture.Get(), 0, nullptr, positions.data(), WIDTH * 16, 0);
+    const D3D11_BOX sun_box = {0, 0, 0, 2, 1, 1};
+    context->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &sun_box, sun.data(), 32, 0);
+    return true;
+  }
+
+  // One traced frame: `draws` placed (their meshes captured with their first draw), `tiles` tiles of ground, a soldier. False: not traced.
+  bool Trace(std::span<const Draw> draws, uint32_t tiles) {
+    if (!UseSet()) return false;
+    bool fresh = false;
+    if (!surfaces.Begin(device.Get(), true, &fresh)) End("the table does not take the frame");
+    std::vector<std::array<float, 4>> vertices;
+    std::vector<bridge_api::RtCapture> captures;
+    std::vector<bridge_api::RtPlacement> placements;
+    std::vector<uint64_t> drawn;
+    std::vector<std::array<uint32_t, 4>> instance_words;
+    std::vector<std::array<uint32_t, 4>> corner_words;
+    std::vector<Mesh*> new_meshes;
+    expected_.clear();
+    context->IASetInputLayout(layout_.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    const auto square = [&](float x, float y, float z, float side) {
+      for (const auto& [u, v] : {std::pair{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}}) vertices.push_back({x + (u * side), y, z + (v * side), 0.f});
+    };
+    for (uint32_t tile = 0; tile < TILES; ++tile) {
+      if (!tiles_captured_) {
+        captures.push_back({.key = 5000 + tile, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6, .flags = bridge_api::RT_TERRAIN});
+        square(1000.f + (3.f * static_cast<float>(tile)), 0.f, 0.f, 2.f);
+      }
+      if (tile < tiles) drawn.push_back(5000 + tile);
+    }
+    captures.push_back({.key = 4000, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = 6, .flags = bridge_api::RT_DYNAMIC});
+    square(900.f, 0.f, 0.f, 2.f);
+    drawn.push_back(4000);
+    surfaces.capture_surfaces.assign(captures.size(), 0u);
+    surfaces.capture_values.assign(captures.size(), bridge_api::RT_NO_CORNERS);
+
+    uint32_t copies = 0;
+    for (const Draw& draw : draws) copies += static_cast<uint32_t>(draw.copies.size());
+    if (!surfaces.InstancesFit(copies)) End("no room for the instances' values");
+    uint32_t first_instance = surfaces.TakeInstances(copies);
+    for (const Draw& draw : draws) {
+      Program& program = programs_[draw.mesh->blend ? 1 : 0];
+      Expected expected = Bind(draw, program);
+      material::Surfaces::Draw taken = surfaces.Take(context.Get(), draw.mesh->blend ? BLEND_WRITER : RIGID_WRITER, draw.mesh->blend ? material::Layout::BLEND : material::Layout::RIGID);
+      if (taken.number == 0) End("a draw got no surface");
+      taken.first_instance = first_instance;
+      first_instance += static_cast<uint32_t>(draw.copies.size());
+      if (!surfaces.Hold(&draw.mesh->held, taken.material)) End("a texture is gone");
+      expected.ring = taken.number;
+      expected.surface = true;
+      surfaces.WriteConstants(context.Get(), taken);
+      if (!frame_values_known_) {
+        frame_values_known_ = true;
+        const auto value = [&](material::Constant constant, uint32_t word) {
+          const auto& [slot, offset] = program.map.constants[static_cast<size_t>(constant)];
+          return slot == material::NO_SLOT ? 0.f : std::bit_cast<float>(constant_words_[(draw.constants + slot) % CONSTANT_SETS][(offset / 4u) + word]);
+        };
+        frame_value_known_ = {};
+        const auto note = [&](material::Constant constant, uint32_t word, uint32_t words) {
+          for (uint32_t index = 0; index < words; ++index) {
+            frame_values_[word + index] = value(constant, index);
+            frame_value_known_[word + index] = program.map.constants[static_cast<size_t>(constant)].slot != material::NO_SLOT;
+          }
+        };
+        for (const auto& [constant, word, words] : material::FRAME_CONSTANTS) note(constant, word, words);
+      }
+
+      const auto first_row = [&] {
+        const auto at = static_cast<uint32_t>(vertices.size());
+        for (const Copy& copy : draw.copies) {
+          vertices.insert(vertices.end(), copy.rows.begin(), copy.rows.end());
+          vertices.push_back({});
+        }
+        return at;
+      };
+      if (!draw.mesh->captured) {
+        draw.mesh->captured = true;
+        if (!surfaces.CornersFit(CORNERS)) End("no room for the corners");
+        captures.push_back({.key = draw.mesh->key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = CORNERS, .flags = bridge_api::RT_INSTANCED,
+                            .instances = static_cast<uint32_t>(draw.copies.size())});
+        surfaces.capture_surfaces.push_back(taken.Word());
+        surfaces.capture_values.push_back(surfaces.TakeCorners(CORNERS));
+        for (uint32_t corner = 0; corner < CORNERS; ++corner) {
+          const std::array<float, 3> place = CornerOf(corner);
+          std::array<float, 4> world = {};
+          for (uint32_t row = 0; row < 3; ++row) {
+            const auto& rows = draw.copies[0].rows[row];
+            world[row] = (rows[0] * place[0]) + (rows[1] * place[1]) + (rows[2] * place[2]) + rows[3];
+          }
+          vertices.push_back(world);
+          corner_words.push_back(std::bit_cast<std::array<uint32_t, 4>>(world));
+          for (uint32_t half = 0; half < 2; ++half) {
+            std::array<uint32_t, 4> words = {};
+            for (uint32_t word = 0; word < 4; ++word) words[word] = Noise((draw.mesh->seed * 4096u) + (corner * 8u) + (half * 4u) + word) | (word == 3 ? 0x7F800001u : 0u);  // some of them NaNs
+            corner_words.push_back(words);
+          }
+        }
+        new_meshes.push_back(draw.mesh);
+        first_row();
+      } else {
+        placements.push_back({.key = draw.mesh->key, .first_vertex = first_row(), .instances = static_cast<uint32_t>(draw.copies.size()), .surface = taken.Word()});
+      }
+      drawn.push_back(draw.mesh->key);
+      for (const Copy& copy : draw.copies) {
+        instance_words.insert(instance_words.end(), copy.words.begin(), copy.words.end());
+      }
+      expected_.push_back(std::move(expected));
+    }
+    if (!corner_words.empty()) StreamCorners(corner_words, new_meshes);
+    if (!instance_words.empty()) StreamInstances(instance_words);
+
+    vertices.resize((vertices.size() + bridge_api::RT_TRANSFER_WIDTH - 1) / bridge_api::RT_TRANSFER_WIDTH * bridge_api::RT_TRANSFER_WIDTH);
+    const D3D11_BOX box = {0, 0, 0, bridge_api::RT_TRANSFER_WIDTH, static_cast<UINT>(vertices.size() / bridge_api::RT_TRANSFER_WIDTH), 1};
+    context->UpdateSubresource(bridge_api::bridge.rt_vertices.texture.Get(), 0, &box, vertices.data(), bridge_api::RT_TRANSFER_WIDTH * 16, 0);
+    hit::pages.Write(context.Get());
+    std::ranges::sort(drawn);
+    const auto repeated = std::ranges::unique(drawn);
+    drawn.erase(repeated.begin(), repeated.end());
+    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED,
+                                                               .kept_frames = kept_frames,
+                                                               .frame = frame,
+                                                               .width = WIDTH,
+                                                               .height = HEIGHT,
+                                                               .captures = captures,
+                                                               .drawn = drawn,
+                                                               .view_projection = VIEW_PROJECTION,
+                                                               .placements = placements,
+                                                               .materials = surfaces.Request()});
+    if (bridge_api::bridge.failed) End(bridge_api::bridge.status);
+    surfaces.EndFrame();
+    hit::pages.Present();
+    frame_values_known_ = false;
+    tiles_captured_ = tiles_captured_ || traced;
+    return traced;
+  }
+
+  // A new scene in the helper has no mesh.
+  void CaptureTilesAgain() { tiles_captured_ = false; }
+
+  // The last Trace's draws.
+  [[nodiscard]] const std::vector<Expected>& Drawn() const { return expected_; }
+
+  // The frame's rays: before Trace.
+  void Ask(std::span<const helper::HitReadRay> rays, uint32_t planted) {
+    std::ranges::copy(rays, read_->rays.begin());
+    read_->ray_count = static_cast<uint32_t>(rays.size());
+    read_->planted = planted;
+    std::atomic_ref(read_->asked_frame).store(frame, std::memory_order_release);
+  }
+  std::span<const helper::HitReadAnswer> Answers(size_t count) {
+    for (const ULONGLONG until = GetTickCount64() + 30000; std::atomic_ref(read_->answered_frame).load(std::memory_order_acquire) != frame; Sleep(0)) {
+      if (GetTickCount64() > until) End(std::format("no answer to frame {}'s rays: {}", frame, bridge_api::bridge.shared->rt_status));
+    }
+    return {read_->answers.data(), count};
+  }
+  // Whether the last Trace was recorded (its answer to the bridge may still be the one before's).
+  [[nodiscard]] bool Answered() const {
+    const ULONGLONG until = GetTickCount64() + 2000;
+    while (std::atomic_ref(read_->answered_frame).load(std::memory_order_acquire) != frame) {
+      if (GetTickCount64() > until) return false;
+      Sleep(0);
+    }
+    return true;
+  }
+  [[nodiscard]] uint32_t RingFirst() const { return read_->ring_first; }
+
+  // Down onto the middle of `triangle` of the copy.
+  static helper::HitReadRay RayOnto(const Rows& rows, uint32_t triangle) {
+    std::array<float, 3> middle = {};
+    for (uint32_t corner = 0; corner < 3; ++corner) {
+      const std::array<float, 3> place = CornerOf((triangle * 3) + corner);
+      for (uint32_t axis = 0; axis < 3; ++axis) middle[axis] += place[axis] / 3.f;
+    }
+    helper::HitReadRay ray = {.reach = 2.f, .direction = {0.f, -1.f, 0.f}};
+    for (uint32_t row = 0; row < 3; ++row) ray.origin[row] = (rows[row][0] * middle[0]) + (rows[row][1] * middle[1]) + (rows[row][2] * middle[2]) + rows[row][3];
+    ray.origin[1] += 1.f;
+    return ray;
+  }
+
+  // What the answer has otherwise than the truth; empty: nothing.
+  [[nodiscard]] std::string Differs(const Expected& want, const helper::HitReadAnswer& got, bool texel, bool frame_values) const {
+    std::string text;
+    const auto differ = [&](bool same, const char* what) {
+      if (!same) text += std::string(text.empty() ? "" : ", ") + what;
+    };
+    differ(got.hit[0] == 1, "met");
+    differ(got.hit[3] == want.triangle, "triangle");
+    differ((got.entry_surface != 0) == want.surface, "surface");
+    if (!want.surface) return text;
+    differ(got.record.form == want.record.form, "form");
+    differ(std::memcmp(got.record.textures, want.record.textures, sizeof(want.record.textures)) == 0, "texture words");
+    differ(got.flags == want.flags, "switches");
+    differ(got.layout == static_cast<uint32_t>(want.mesh->blend ? material::Layout::BLEND : material::Layout::RIGID), "mesh's layout");
+    differ(got.constants == want.constants, "constants");
+    differ(got.instance == want.copy.words, "instance's words");
+    differ(std::memcmp(got.rows.data(), want.copy.rows.data(), sizeof(want.copy.rows)) == 0, "rows");
+    differ(std::ranges::equal(got.corners, std::span(want.mesh->words).subspan(size_t{want.triangle} * 3, 3)), "corners");
+    differ((got.blend != 0) == want.mesh->blend, "blend's place");
+    bool blend = true;
+    for (size_t word = 0; word < want.blend.size(); ++word) blend = blend && (want.blend_known[word] == 0 || got.blend_constants[word] == want.blend[word]);
+    differ(blend, "blend's constants");
+    if (texel) {
+      const auto same = [](const std::array<float, 4>& a, const std::array<float, 4>& b) {
+        return std::ranges::equal(a, b, [](float x, float y) { return std::abs(x - y) < 0.5f / 255.f; });
+      };
+      if (want.colour_map == EMPTY_SLOT || want.colour_map == NO_PAGE) {
+        differ(got.texture[2] == 0 && same(got.texel, {}) && same(got.fine, {}), "a texel where there is no texture");
+      } else {
+        const auto& mips = colours_[want.colour_map];
+        differ(got.texture[2] == TEXTURE_MIPS && got.texture[3] == (TEXTURE_SIDE | (TEXTURE_SIDE << 16u)), "texture's mips and size");
+        differ(same(got.texel, mips[TEXTURE_MIPS - 1]), "texel of the coarsest mip");
+        differ(got.texture[1] < TEXTURE_MIPS && same(got.fine, mips[got.texture[1] % TEXTURE_MIPS]), "texel of the finest mip there");
+      }
+    }
+    if (frame_values) {
+      bool same = true;
+      for (size_t word = 0; word < frame_values_.size(); ++word) same = same && (!frame_value_known_[word] || std::bit_cast<uint32_t>(got.frame_values[word]) == std::bit_cast<uint32_t>(frame_values_[word]));
+      differ(same, "frame's values");
+    }
+    return text;
+  }
+  void Report() const {
+    uint32_t known = 0;
+    for (const bool value : frame_value_known_) known += value ? 1u : 0u;
+    uint32_t blend = 0;
+    for (const auto& expected : expected_) blend = std::max(blend, static_cast<uint32_t>(std::ranges::count(expected.blend_known, 1u)));
+    std::printf("  %u of the frame's 7 values are named by the last frame's first writer; the blend's shader has %u of 104 words; registers %u and %u; helper: %s\n", known, blend,
+                programs_[0].map.registers, programs_[1].map.registers, bridge_api::bridge.shared->rt_status);
+  }
+
+ private:
+  ComPtr<ID3D11Texture2D> filled_;  // the set's positions that UseSet filled last, held: a new one never has its address
+  static constexpr float PIXEL = 1.f / 64.f;  // metres
+  static constexpr float EYE_HEIGHT = 5.f;
+  static constexpr float NEAR_PLANE = 0.1f;
+  static constexpr std::array<float, 2> MIDDLE = {WIDTH * PIXEL / 2.f, HEIGHT * PIXEL / 2.f};
+  static constexpr std::array<float, 16> VIEW_PROJECTION = {EYE_HEIGHT / MIDDLE[0], 0.f, 0.f, -EYE_HEIGHT,
+                                                            0.f, 0.f, -EYE_HEIGHT / MIDDLE[1], EYE_HEIGHT,
+                                                            0.f, -1.f, 0.f, EYE_HEIGHT - NEAR_PLANE,
+                                                            0.f, -1.f, 0.f, EYE_HEIGHT};
+  const std::wstring READ_NAME = std::format(L"Local\\tw_placed_materials_{}", GetCurrentProcessId());
+
+  static std::array<float, 3> CornerOf(uint32_t corner) {
+    constexpr std::array<std::array<float, 2>, 6> SQUARE = {{{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}}};
+    const uint32_t cell = corner / 6;
+    return {-1.f + static_cast<float>(cell % 2) + SQUARE[corner % 6][0], 0.f, -1.f + static_cast<float>(cell / 2) + SQUARE[corner % 6][1]};
+  }
+  static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    if (const HRESULT result = D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
+      End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "a shader does not compile", result);
+    }
+    return code;
+  }
+  ComPtr<ID3D11Buffer> MakeBuffer(const void* data, UINT bytes, UINT bind, UINT stride) const {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind, .MiscFlags = stride != 0 ? UINT{D3D11_RESOURCE_MISC_BUFFER_STRUCTURED} : 0u, .StructureByteStride = stride};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+    ComPtr<ID3D11Buffer> buffer;
+    Check(device->CreateBuffer(&desc, &initial, &buffer), "a buffer");
+    return buffer;
+  }
+
+  // A colour for each mip, 30 codes apart; every second texture is an sRGB one: a hit reads linear light there.
+  void MakeTextures() {
+    for (uint32_t index = 0; index < TEXTURES; ++index) {
+      const bool srgb = index % 2 == 1;
+      auto& colours = colours_.emplace_back();
+      std::array<std::vector<uint32_t>, TEXTURE_MIPS> texels;
+      std::array<D3D11_SUBRESOURCE_DATA, TEXTURE_MIPS> data = {};
+      for (uint32_t mip = 0; mip < TEXTURE_MIPS; ++mip) {
+        const std::array<uint8_t, 4> colour = {static_cast<uint8_t>(20 + (index * 3)), static_cast<uint8_t>(255 - (mip * 30) - (index % 25)), static_cast<uint8_t>(Noise(index) & 0xFFu), 255};
+        const uint32_t side = TEXTURE_SIDE >> mip;
+        texels[mip].assign(size_t{side} * side, std::bit_cast<uint32_t>(colour));
+        data[mip] = {.pSysMem = texels[mip].data(), .SysMemPitch = side * 4};
+        for (size_t channel = 0; channel < 4; ++channel) {
+          const float code = static_cast<float>(colour[channel]) / 255.f;
+          colours[mip][channel] = (!srgb || channel == 3) ? code : (code <= 0.04045f ? (code / 12.92f) : std::pow((code + 0.055f) / 1.055f, 2.4f));
+        }
+      }
+      MakeTexture(srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM, data, textures_.emplace_back().ReleaseAndGetAddressOf());
+    }
+    constexpr std::array<uint64_t, 1> TEXEL = {0x3C003C003C003C00u};
+    MakeTexture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::array{D3D11_SUBRESOURCE_DATA{.pSysMem = TEXEL.data(), .SysMemPitch = 8}}, no_page_.GetAddressOf());
+
+    // A card may read an sRGB texel up to half a code beside the formula, measured on the sRGB side (D3D11.3 functional spec 3.2.3.7): near
+    // white that is more in linear light than Differs allows. So a hit is held against what the game's own view reads, and that against the spec.
+    constexpr char COLOUR_SHADER[] =
+        "Texture2D<float4> given : register(t0); RWStructuredBuffer<float4> colours : register(u0);"
+        " [numthreads(7, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { colours[id.x] = given.Load(int3(0, 0, id.x)); }";
+    static_assert(TEXTURE_MIPS == 7);
+    using Colours = std::array<std::array<float, 4>, TEXTURE_MIPS>;
+    const ComPtr<ID3DBlob> code = Compile(COLOUR_SHADER, "cs_5_0");
+    ComPtr<ID3D11ComputeShader> shader;
+    Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "the colours' shader");
+    constexpr Colours NOTHING = {};
+    const ComPtr<ID3D11Buffer> read = MakeBuffer(NOTHING.data(), sizeof(Colours), D3D11_BIND_UNORDERED_ACCESS, sizeof(NOTHING[0]));
+    ComPtr<ID3D11UnorderedAccessView> read_view;
+    Check(device->CreateUnorderedAccessView(read.Get(), nullptr, &read_view), "the colours' view");
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = TEXTURES * sizeof(Colours), .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> staging;
+    Check(device->CreateBuffer(&desc, nullptr, &staging), "the colours' staging");
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetUnorderedAccessViews(0, 1, read_view.GetAddressOf(), nullptr);
+    for (uint32_t index = 0; index < TEXTURES; ++index) {
+      context->CSSetShaderResources(0, 1, textures_[index].GetAddressOf());
+      context->Dispatch(1, 1, 1);
+      context->CopySubresourceRegion(staging.Get(), 0, index * sizeof(Colours), 0, 0, read.Get(), 0, nullptr);
+    }
+    context->ClearState();
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "the colours' map");
+    const std::span game(static_cast<const Colours*>(mapped.pData), TEXTURES);
+    const auto code_of = [](float value) { return 255.f * ((value <= 0.0031308f) ? (value * 12.92f) : ((1.055f * std::pow(value, 1.f / 2.4f)) - 0.055f)); };
+    float most_codes = 0.f;
+    float most_light = 0.f;
+    for (uint32_t index = 0; index < TEXTURES; ++index) {
+      for (uint32_t mip = 0; mip < TEXTURE_MIPS; ++mip) {
+        for (size_t channel = 0; channel < 4; ++channel) {
+          const float formula = colours_[index][mip][channel];
+          const float light = std::abs(game[index][mip][channel] - formula) * 255.f;
+          const bool srgb = index % 2 == 1 && channel != 3;
+          most_codes = std::max(most_codes, srgb ? std::abs(code_of(game[index][mip][channel]) - code_of(formula)) : light);
+          most_light = std::max(most_light, light);
+        }
+      }
+    }
+    std::ranges::copy(game, colours_.begin());
+    context->Unmap(staging.Get(), 0);
+    std::printf("  the game's own views: at most %.3f of a code from the formula, %.3f / 255 in linear light\n", most_codes, most_light);
+    if (!(most_codes <= 0.5f)) End("the game's own views read other colours than the textures were given");
+  }
+  // Its smallest mip is one texel.
+  void MakeTexture(DXGI_FORMAT format, std::span<const D3D11_SUBRESOURCE_DATA> mips, ID3D11ShaderResourceView** view) const {
+    const UINT side = 1u << (mips.size() - 1);
+    const D3D11_TEXTURE2D_DESC desc = {.Width = side, .Height = side, .MipLevels = static_cast<UINT>(mips.size()), .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> texture;
+    Check(device->CreateTexture2D(&desc, mips.data(), &texture), "a texture");
+    Check(device->CreateShaderResourceView(texture.Get(), nullptr, view), "its view");
+  }
+  // Which texture `map` of a draw has. The houses' own colour maps are textures always: what `kept` holds.
+  static uint32_t TextureOf(uint32_t seed, uint32_t map) {
+    const uint32_t noise = Noise((seed * 64u) + map + 5u);
+    const bool own = seed < OWN_SEEDS;
+    if (const uint32_t kind = (noise >> 16u) % 16u; kind < 2 && !(own && map == MATERIAL_MAP_DIFFUSE)) return kind == 0 ? EMPTY_SLOT : NO_PAGE;
+    return own ? SHARED_TEXTURES + (noise % OWN_TEXTURES) : noise % SHARED_TEXTURES;
+  }
+
+  // The draw's textures, samplers and constants bound as the game would for `program`, and what a hit on its copies must read.
+  Expected Bind(const Draw& draw, const Program& program) {
+    Expected expected = {.mesh = draw.mesh, .record = {.form = program.map.form}};
+    std::array<ID3D11ShaderResourceView*, 64> views = {};
+    std::array<ID3D11SamplerState*, 16> samplers = {};
+    for (uint32_t slot = 0; slot < samplers.size(); ++slot) samplers[slot] = samplers_[(slot + draw.textures) % samplers_.size()].Get();
+    for (uint32_t map = 0; map < MATERIAL_MAP_MIDDLE_COLOUR; ++map) {
+      const uint8_t slot = program.map.textures[map];
+      if (slot == material::NO_SLOT) continue;
+      const uint32_t texture = TextureOf(draw.textures, map);
+      views[slot] = texture == EMPTY_SLOT ? nullptr : (texture == NO_PAGE ? no_page_ : textures_[texture]).Get();
+      if (map == MATERIAL_MAP_DIFFUSE) {
+        expected.colour_map = texture;
+      }
+    }
+    for (uint32_t map = 0; map < MATERIAL_MAP_MIDDLE_COLOUR; ++map) {
+      const uint8_t slot = program.map.textures[map];
+      if (slot == material::NO_SLOT || views[slot] == nullptr) continue;  // 0: a hit reads what the game does there
+      D3D11_SAMPLER_DESC sampler = {};
+      if (const uint8_t sampler_slot = program.map.samplers[map]; sampler_slot != material::NO_SLOT) samplers[sampler_slot]->GetDesc(&sampler);
+      const bool cuts = (program.map.form & MATERIAL_CUTS) != 0 && (map == MATERIAL_MAP_DIFFUSE || map == MATERIAL_MAP_ALPHA_MASK || map == MATERIAL_MAP_ALPHA || map == MATERIAL_MAP_DISSOLVE || map == MATERIAL_MAP_BURNT);
+      const uint32_t number = hit::pages.Use(views[slot], cuts ? hit::DEFINE_KEEP_TOP : 0u);
+      if ((number == HIT_TEXTURE_NONE) != (views[slot] == no_page_.Get())) End("a texture has no number, or the one without a page has one");
+      expected.record.textures[map] =
+          material::PackMaterialTexture(number == HIT_TEXTURE_NONE ? 0xFFFFu : number, static_cast<uint32_t>(sampler.AddressU), static_cast<uint32_t>(sampler.AddressV), 0);
+    }
+    context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+    std::array<ID3D11Buffer*, 14> buffers = {};
+    for (uint32_t slot = 0; slot < buffers.size(); ++slot) buffers[slot] = constants_[(draw.constants + slot) % CONSTANT_SETS].Get();
+    context->PSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+
+    const auto word = [&](material::Constant constant, uint32_t index) {
+      const auto& [slot, offset] = program.map.constants[static_cast<size_t>(constant)];
+      return slot == material::NO_SLOT ? 0u : constant_words_[(draw.constants + slot) % CONSTANT_SETS][(offset / 4u) + index];
+    };
+    const auto on = [&](material::Constant constant, uint32_t bit) { return std::bit_cast<float>(word(constant, 0)) != 0.f ? bit : 0u; };
+    expected.flags = on(material::Constant::UNLIT, 1u) | on(material::Constant::DISSOLVE_ENABLE, 2u) | on(material::Constant::UNTEXTURED, 4u);
+    if (!draw.mesh->blend) {
+      for (uint32_t index = 0; index < 12; ++index) expected.constants[index] = word(material::Constant::FACTION_COLOURS, (index / 3 * 4) + (index % 3));
+      for (uint32_t index = 0; index < 4; ++index) expected.constants[12 + index] = word(material::Constant::DECAL_UV_RECT, index);
+      for (uint32_t index = 0; index < 2; ++index) expected.constants[16 + index] = word(material::Constant::SECOND_UV_TILE_INTERVAL, index);
+    } else {
+      for (const auto& [constant, first, words] : {std::tuple{material::Constant::BLEND_SCALES_BUFFER, 0u, 36u}, std::tuple{material::Constant::BLEND_BUFFER, 36u, 68u}}) {
+        const auto& [slot, offset] = program.map.constants[static_cast<size_t>(constant)];
+        for (uint32_t index = 0; index < words && slot != material::NO_SLOT; ++index) {
+          const uint32_t reg = (offset / 16u) + (index / 4);
+          expected.blend[first + index] = word(constant, index);
+          expected.blend_known[first + index] = std::ranges::any_of(std::span(program.map.ranges).first(program.map.range_count),
+                                                                    [&](const material::ConstantRange& range) { return range.slot == slot && reg >= range.first && reg < uint32_t{range.first} + range.count; })
+                                                    ? 1u
+                                                    : 0u;
+        }
+      }
+    }
+    return expected;
+  }
+
+  void Give(std::span<const std::array<uint32_t, 4>> words) {
+    if (given_ == nullptr || given_count_ < words.size()) {
+      given_count_ = std::max<size_t>(words.size(), 65536);
+      std::vector<std::array<uint32_t, 4>> whole(given_count_);
+      given_ = MakeBuffer(whole.data(), static_cast<UINT>(given_count_ * 16), D3D11_BIND_SHADER_RESOURCE, 16);
+      const D3D11_SHADER_RESOURCE_VIEW_DESC desc = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER, .Buffer = {.FirstElement = 0, .NumElements = static_cast<UINT>(given_count_)}};
+      Check(device->CreateShaderResourceView(given_.Get(), &desc, given_view_.ReleaseAndGetAddressOf()), "the given words' view");
+    }
+    const D3D11_BOX box = {0, 0, 0, static_cast<UINT>(words.size() * 16), 1, 1};
+    context->UpdateSubresource(given_.Get(), 0, &box, words.data(), 0, 0);
+    context->VSSetShaderResources(0, 1, given_view_.GetAddressOf());
+  }
+  // As rt_core.hpp's capture: the first target the vertices, the second the values, from the frame's first on.
+  void Stream(const material::Surfaces::Streamed& shaders, ID3D11Buffer* values, UINT count, UINT stride) {
+    if (!shaders.output) End("the table has no shader for this");
+    if (first_target_ == nullptr || first_target_bytes_ < count * stride) {
+      first_target_bytes_ = std::max(count * stride, 1u << 20);
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = first_target_bytes_, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
+      Check(device->CreateBuffer(&desc, nullptr, first_target_.ReleaseAndGetAddressOf()), "the first target");
+    }
+    const std::array<ID3D11Buffer*, 2> targets = {first_target_.Get(), values};
+    constexpr std::array<UINT, 2> OFFSETS = {0, 0};
+    context->VSSetShader(shaders.shader.Get(), nullptr, 0);
+    context->GSSetShader(shaders.output.Get(), nullptr, 0);
+    context->SOSetTargets(static_cast<UINT>(targets.size()), targets.data(), OFFSETS.data());
+    context->Draw(count, 0);
+    context->SOSetTargets(0, nullptr, nullptr);
+    context->GSSetShader(nullptr, nullptr, 0);
+  }
+  void StreamInstances(std::span<const std::array<uint32_t, 4>> words) {
+    Give(words);
+    Stream(surfaces.ShadersOf(VALUES_SHADER)->rows, surfaces.InstanceValues(), static_cast<UINT>(words.size() / 4), 64);
+  }
+  // The new meshes' corners, and what the stream output made of them: the truth a hit's are held against.
+  void StreamCorners(std::span<const std::array<uint32_t, 4>> words, std::span<Mesh* const> meshes) {
+    Give(words);
+    const auto count = static_cast<UINT>(words.size() / 3);
+    Stream(surfaces.ShadersOf(VALUES_SHADER)->capture, surfaces.VertexValues(), count, 16);
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = count * 32, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> staging;
+    Check(device->CreateBuffer(&desc, nullptr, &staging), "staging");
+    const D3D11_BOX box = {0, 0, 0, count * 32, 1, 1};
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, surfaces.VertexValues(), 0, &box);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "map");
+    for (size_t mesh = 0; mesh < meshes.size(); ++mesh) std::memcpy(meshes[mesh]->words.data(), static_cast<const uint8_t*>(mapped.pData) + (mesh * CORNERS * 32), CORNERS * 32);
+    context->Unmap(staging.Get(), 0);
+    for (size_t mesh = 0; mesh < meshes.size(); ++mesh) {
+      if (std::memcmp(meshes[mesh]->words[0].data(), words[(mesh * CORNERS * 3) + 1].data(), 32) != 0) End("the stream output is not what its shader was given");
+    }
+  }
+
+  std::array<Program, 2> programs_;  // the rigid writer, the blend's
+  std::array<material::ValuesShaders, 1> values_;
+  ComPtr<ID3DBlob> corner_code_;
+  ComPtr<ID3DBlob> rows_code_;
+  ComPtr<ID3D11InputLayout> layout_;
+  std::vector<ComPtr<ID3D11ShaderResourceView>> textures_;
+  ComPtr<ID3D11ShaderResourceView> no_page_;
+  std::vector<std::array<std::array<float, 4>, TEXTURE_MIPS>> colours_;  // as the game's own views read them
+  std::vector<std::vector<uint32_t>> constant_words_;
+  std::vector<ComPtr<ID3D11Buffer>> constants_;
+  std::array<ComPtr<ID3D11SamplerState>, 16> samplers_;
+  ComPtr<ID3D11Buffer> given_;
+  ComPtr<ID3D11ShaderResourceView> given_view_;
+  size_t given_count_ = 0;
+  ComPtr<ID3D11Buffer> first_target_;
+  UINT first_target_bytes_ = 0;
+  HANDLE mapping_ = nullptr;
+  helper::HitReadBlock* read_ = nullptr;
+  std::vector<Expected> expected_;
+  bool tiles_captured_ = false;
+  bool frame_values_known_ = false;
+  std::array<float, bridge_api::RT_FRAME_VALUES> frame_values_ = {};
+  std::array<bool, bridge_api::RT_FRAME_VALUES> frame_value_known_ = {};
+};
+
+Copy MakeCopy(float x, float z, uint32_t seed) {
+  Copy copy = {.rows = PlaceAt(x, z, static_cast<float>(seed % 7) * 0.4f)};
+  for (uint32_t index = 0; index < 16; ++index) copy.words[index / 4][index % 4] = Noise((seed * 16u) + index + 9001u) | (index == 5 ? 0x7F800001u : 0u);
+  return copy;
+}
+
+// What the scene must show at each copy, as the last draw of it left it.
+class Standing {
+ public:
+  void Take(std::span<const Draw> draws, const std::vector<Expected>& drawn, uint32_t ring_first) {
+    for (size_t draw = 0; draw < draws.size(); ++draw) {
+      for (size_t copy = 0; copy < draws[draw].copies.size(); ++copy) {
+        const Copy& at = draws[draw].copies[copy];
+        const std::pair key = {draws[draw].mesh->key, std::pair{at.rows[0][3], at.rows[2][3]}};
+        Expected now = drawn[draw];
+        now.copy = at;
+        const auto known = copies_.find(key);
+        now.name = (known != copies_.end()) ? known->second.name : std::format("mesh {} at {:.0f}, {:.0f}", draws[draw].mesh->key, at.rows[0][3], at.rows[2][3]);
+        now.triangle = (known != copies_.end()) ? known->second.triangle : static_cast<uint32_t>(copies_.size() * 3 % 8);
+        now.ring = (known != copies_.end()) ? known->second.ring : ring_first + drawn[draw].ring - 1;
+        copies_.insert_or_assign(key, std::move(now));
+      }
+    }
+  }
+  [[nodiscard]] const auto& Copies() const { return copies_; }
+
+ private:
+  std::map<std::pair<uint64_t, std::pair<float, float>>, Expected> copies_;
+};
+
+struct Bars {
+  uint32_t frames = 0;
+  uint32_t hits = 0;
+  uint32_t wrong = 0;
+  uint32_t said = 0;
+  uint32_t strange = 0;  // hits on a tile or a soldier with a surface
+  uint32_t most_wrong = 0;  // in one frame
+  std::array<uint32_t, 4> colour_maps = {};  // right hits whose texel was asked: a linear colour map, an sRGB one, none bound, one without a page
+};
+}  // namespace
+
+int main(int argc, char** arguments) {
+  const std::string_view cell = (argc > 2 ? arguments[2] : "");
+  const std::string_view fault = (argc > 3 ? arguments[3] : "");
+  constexpr std::array<std::string_view, 9> CELLS = {"draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
+  const bool grows = cell == "grow" || cell == "refused_growth";
+  const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
+  const bool refuses = cell.starts_with("refused");
+  const bool restarts = cell == "refused_rays" || cell == "refused_reset";
+  constexpr uint32_t REFUSED_AFTER = 40;  // frames of the loop
+  const uint32_t refused_from = REFUSED_FROM - (cell == "refused_first" ? REFUSED_AFTER : 0u);
+  if (debugs) {
+    SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", L"1");
+  }
+  if (cell == "refused" || cell == "refused_first") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", std::to_wstring(refused_from + (fault == "late" ? 1u : 0u)).c_str());
+  } else if (cell == "refused_rays") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", (std::to_wstring(REFUSED_FROM) + L",1").c_str());
+  } else if (cell == "refused_reset") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", std::to_wstring(REMOVED_AT).c_str());
+  } else if (cell == "refused_growth") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
+  }
+  static Scene scene;
+  scene.Open(arguments[1]);
+
+  // The scene without a placed mesh first: its tiles and its soldier have no surface either.
+  for (uint32_t tries = 0; !scene.Trace({}, 5); ++tries, ++scene.frame) {
+    if (tries == 200) End("the helper traces nothing");
+    Sleep(20);
+  }
+  ++scene.frame;
+  if (refuses && !grows) {
+    scene.frame = REFUSED_FROM - REFUSED_AFTER;
+  }
+
+  Mesh house = {.key = 100, .seed = 1};
+  Mesh barn = {.key = 101, .blend = true, .seed = 2};
+  Mesh common = {.key = 102, .seed = 3};
+  const auto copies = [](float x, uint32_t seed) { return std::vector{MakeCopy(x, 100.f, seed), MakeCopy(x, 160.f, seed + 1)}; };
+  const std::vector<Draw> houses = {{.mesh = &house, .textures = 1, .constants = 3, .copies = copies(300.f, 10)},
+                                    {.mesh = &house, .textures = 2, .constants = 17, .copies = copies(400.f, 20)},
+                                    {.mesh = &barn, .textures = 3, .constants = 29, .copies = copies(500.f, 30)}};
+  std::vector<Draw> others(cell == "kept" ? 3000 : 0);
+  for (uint32_t index = 0; index < others.size(); ++index) {
+    others[index] = {.mesh = &common, .textures = 100 + index, .copies = {MakeCopy(-300.f - (4.f * static_cast<float>(index % 100)), 200.f + (4.f * static_cast<float>(index / 100)), 1000 + index)}};
+  }
+  Standing standing;
+  Bars bars;
+  bool without = false;  // the materials are gone: a hit has no surface
+  uint32_t without_from = UINT32_MAX;  // the first such frame of the loop
+  const uint32_t first_device = bridge_api::RayTracingDevice();
+  uint32_t planted_half = helper::HIT_READ_HALF_EVEN;
+  const uint32_t frames = (cell == "kept") ? 2000 : (cell == "debug" ? 300 : 120);
+  for (uint32_t index = 0; index < frames; ++index, ++scene.frame) {
+    // A frame of the game without a trace: the halves do not turn.
+    const bool skipped = index == frames / 2;
+    if (skipped) ++scene.frame;
+    // As rt_core.hpp KeepMasks' walk: what stands holds its textures, drawn or not. The fault: nobody does.
+    if (index % 64 == 0 && fault != "gone") {
+      for (const Mesh* mesh : {&house, &barn}) {
+        for (const uint32_t held : mesh->held.materials) {
+          if (!scene.surfaces.KeepAll(held)) End("a held texture is gone");
+        }
+      }
+    }
+    std::vector<Draw> draws;
+    uint32_t tiles = (index >= frames / 4 && index < frames * 3 / 4) ? TILES : 5;
+    if (cell == "kept" || grows) {
+      if (index == 0) draws = houses;
+      for (uint32_t other = 0; other < others.size(); ++other) others[other].constants = (index * 7) + other;
+      draws.insert(draws.end(), others.begin(), others.end());
+      if (grows && index >= 40) {
+        static const std::vector<Copy> CROWD = [] {
+          std::vector<Copy> crowd(420000);
+          for (uint32_t copy = 0; copy < crowd.size(); ++copy) crowd[copy] = MakeCopy(-300.f - (3.f * static_cast<float>(copy % 700)), 200.f + (3.f * static_cast<float>(copy / 700)), 5000 + copy);
+          return crowd;
+        }();
+        draws = {{.mesh = &common, .textures = 9, .constants = index, .copies = CROWD}};
+      }
+    } else {
+      // Both of the house's, one, the other, none, and again with other textures and constants.
+      for (uint32_t draw = 0; draw < houses.size(); ++draw) {
+        const bool drawn = index == 0 || restarts || (draw == 2 ? index % 5 == 1 : ((index % 4) != 3 && (index % 4 == 0 || index % 4 == draw + 1)));
+        if (!drawn) continue;
+        draws.push_back(houses[draw]);
+        draws.back().textures += index * 3;
+        draws.back().constants += index * 5;
+      }
+    }
+    // Each frame's rays go before its trace: where the copies will stand is known.
+    const bool near_change = cell != "kept" || index < 8 || std::ranges::any_of(std::array{frames / 4, frames / 2, frames * 3 / 4, frames - 1}, [&](uint32_t change) { return index + 2 >= change && index < change + 6; });
+    const bool asks = near_change || index % 16 == 0;
+    std::vector<helper::HitReadRay> rays;
+    std::vector<std::pair<uint64_t, std::pair<float, float>>> asked;
+    if (asks) {
+      const auto ask = [&](const std::pair<uint64_t, std::pair<float, float>>& key, const Rows& rows, uint32_t triangle, uint32_t ring) {
+        if (rays.size() + 4 >= helper::HIT_READ_RAYS || std::ranges::find(asked, key) != asked.end()) return;
+        rays.push_back(Scene::RayOnto(rows, triangle));
+        rays.back().ring = ring;
+        asked.push_back(key);
+      };
+      for (const auto& [key, want] : standing.Copies()) {
+        if (want.mesh != &common) ask(key, want.copy.rows, want.triangle, fault == "ring" ? want.ring : 0u);
+      }
+      // From below too: a two-sided triangle that is in the scene once (grass) gives its one side's corners and material there.
+      for (size_t ray = 0, from_above = rays.size(); ray < from_above; ++ray) {
+        rays.push_back(rays[ray]);
+        rays.back().origin[1] -= 2.f;
+        rays.back().direction[1] = 1.f;
+        asked.push_back(asked[ray]);
+      }
+      uint32_t place = static_cast<uint32_t>(standing.Copies().size());
+      for (const Draw& draw : draws) {
+        const size_t step = std::max<size_t>(draw.copies.size() / 16, 1);
+        for (size_t copy = 0; copy < draw.copies.size(); copy += step) {
+          const Copy& at = draw.copies[copy];
+          const std::pair key = {draw.mesh->key, std::pair{at.rows[0][3], at.rows[2][3]}};
+          if (draw.mesh == &common && draw.copies.size() == 1 && place++ % 150 != 0) continue;
+          if (index == 0) {
+            ask(key, at.rows, static_cast<uint32_t>(asked.size() * 3 % 8), 0u);
+          } else if (!standing.Copies().contains(key) || draw.mesh == &common) {
+            ask(key, at.rows, 0u, 0u);
+          }
+        }
+      }
+    }
+    const size_t placed_rays = rays.size();
+    if (asks) {
+      for (const uint32_t tile : {0u, 4u, tiles - 1}) rays.push_back({.origin = {1000.5f + (3.f * static_cast<float>(tile)), 1.f, 1.5f}, .reach = 2.f, .direction = {0.f, -1.f, 0.f}});
+      rays.push_back({.origin = {900.5f, 1.f, 1.5f}, .reach = 2.f, .direction = {0.f, -1.f, 0.f}});
+      scene.Ask(rays, fault == "half" ? planted_half : 0u);
+    }
+    bool traced = scene.Trace(draws, tiles);
+    // The helper's new scene is captured again (rt_core.hpp at a new Shared::rt_device), with the same rays.
+    for (const ULONGLONG until = GetTickCount64() + 90000; restarts && index != 0 && (cell == "refused_reset" || scene.frame >= REFUSED_FROM) && !(traced && scene.Answered()) && GetTickCount64() < until;) {
+      Sleep(20);
+      ++scene.frame;
+      scene.CaptureTilesAgain();
+      house.captured = false;
+      barn.captured = false;
+      scene.Ask(rays, 0u);
+      traced = scene.Trace(draws, tiles);
+    }
+    if (!traced) End(std::format("frame {} was not traced: {}", index, bridge_api::bridge.status));
+    const std::span<const helper::HitReadAnswer> answers = asks ? scene.Answers(rays.size()) : std::span<const helper::HitReadAnswer>();
+    // The copies by their places, each as its last draw left it; the crowd's and the common ones only where a ray asks.
+    std::map<std::pair<uint64_t, std::pair<float, float>>, Expected> now;
+    std::vector<Draw> lasting;
+    std::vector<Expected> lasting_drawn;
+    for (size_t draw = 0; draw < draws.size(); ++draw) {
+      if (draws[draw].mesh != &common) {
+        lasting.push_back(draws[draw]);
+        lasting_drawn.push_back(scene.Drawn()[draw]);
+        continue;
+      }
+      if (!asks) continue;
+      for (const Copy& copy : draws[draw].copies) {
+        const std::pair key = {draws[draw].mesh->key, std::pair{copy.rows[0][3], copy.rows[2][3]}};
+        if (std::ranges::find(asked, key) == asked.end()) continue;
+        Expected want = scene.Drawn()[draw];
+        want.copy = copy;
+        want.name = std::format("draw {}'s copy", draw);
+        now.insert_or_assign(key, std::move(want));
+      }
+    }
+    standing.Take(lasting, lasting_drawn, asks ? scene.RingFirst() : 0u);
+    if (cell != "kept" || index < TEXELS_BY) Sleep(cell == "debug" ? 5 : 20);
+    if (!asks) continue;
+
+    ++bars.frames;
+    if (refuses && !without) {
+      without = (cell == "refused_growth"  ? (index >= REFUSED_AFTER && answers[0].entry_surface == 0)
+                 : cell == "refused_reset" ? (bridge_api::RayTracingDevice() != first_device)
+                                           : (scene.frame >= refused_from));
+      without_from = (without ? index : UINT32_MAX);
+    }
+    uint32_t wrong = 0;
+    for (size_t ray = 0; ray < placed_rays; ++ray) {
+      const auto here = now.find(asked[ray]);
+      Expected want = (here != now.end()) ? here->second : standing.Copies().at(asked[ray]);
+      const helper::HitReadAnswer& got = answers[ray];
+      if (index == 0) {
+        want.triangle = static_cast<uint32_t>(ray * 3 % 8);
+      }
+      std::string differs;
+      if (without) {
+        differs = (got.hit[0] == 1 && got.entry_surface == 0) ? "" : std::format("met {}, surface 0x{:08X} without materials", got.hit[0], got.entry_surface);
+      } else {
+        differs = scene.Differs(want, got, index >= TEXELS_BY, !draws.empty());
+      }
+      ++bars.hits;
+      if (differs.empty()) {
+        if (!without && index >= TEXELS_BY && !want.mesh->blend) {
+          ++bars.colour_maps[want.colour_map == EMPTY_SLOT ? 2 : want.colour_map == NO_PAGE ? 3 : want.colour_map % 2];
+        }
+        continue;
+      }
+      ++wrong;
+      if (bars.said++ < 12) std::printf("  frame %u: %s: %s\n", index, want.name.c_str(), differs.c_str());
+    }
+    for (size_t ray = placed_rays; ray < rays.size(); ++ray) {
+      const bool strange = answers[ray].hit[0] != 1 || answers[ray].entry_surface != 0;
+      bars.strange += strange ? 1u : 0u;
+      if (strange && bars.said++ < 12) std::printf("  frame %u: the tile's or soldier's ray %zu: met %u, surface 0x%08X\n", index, ray - placed_rays, answers[ray].hit[0], answers[ray].entry_surface);
+    }
+    // The fault is right until the skipped frame: the first frame says which numbers have which half.
+    if (fault == "half" && index == 0 && wrong != 0) {
+      planted_half = helper::HIT_READ_HALF_ODD;
+      wrong = 0;
+      bars.said = 0;
+    }
+    bars.wrong += wrong;
+    bars.most_wrong = std::max(bars.most_wrong, wrong);
+    // Wrong before that frame: something else is, and the fault proves nothing.
+    if (fault == "half" && index + 1 == frames / 2 && bars.wrong != 0) End(std::format("the half by the frame's number: {} hits wrong before the frame without a trace", bars.wrong));
+    if (index == 0) {
+      std::printf("  the first frame: %u of %zu placed hits wrong\n", wrong, placed_rays);
+      scene.Report();
+    }
+  }
+
+  // The scene let go of (a new battle): rt_place does not run, its last entries still stand in both halves.
+  scene.kept_frames = 1;
+  uint32_t left = 0;
+  constexpr uint32_t EMPTY_FRAMES = 8;
+  for (uint32_t index = 0; index < EMPTY_FRAMES; ++index, ++scene.frame) {
+    std::vector<helper::HitReadRay> rays;
+    for (uint32_t tile = 0; tile < TILES; ++tile) rays.push_back({.origin = {1000.5f + (3.f * static_cast<float>(tile)), 1.f, 1.5f}, .reach = 2.f, .direction = {0.f, -1.f, 0.f}});
+    const bool last = index + 1 == EMPTY_FRAMES;
+    if (last) {
+      scene.Ask(rays, 0u);
+    }
+    if (!scene.Trace({}, TILES)) End("the empty scene was not traced");
+    if (!last) continue;
+    for (const helper::HitReadAnswer& answer : scene.Answers(rays.size())) {
+      left += (answer.hit[0] != 1 || answer.entry_surface != 0 || (!refuses && answer.entries_first != UINT32_MAX)) ? 1u : 0u;
+    }
+  }
+
+  uint32_t failed = 0;
+  const auto bar = [&failed](const char* what, bool good) {
+    std::printf("%s %s\n", (good ? "PASS" : "FAIL"), what);
+    failed += good ? 0u : 1u;
+  };
+  scene.Report();
+  std::printf("%s: %u frames asked, %u placed hits, %u wrong (%u at most in one frame), %u of the tiles' and the soldier's\n", arguments[2], bars.frames, bars.hits, bars.wrong, bars.most_wrong, bars.strange);
+  bar("every placed hit reads its own draw's material, words, rows and corners", bars.wrong == 0 && bars.hits >= frames / 4);
+  std::printf("  colour maps read: %u linear, %u sRGB, %u empty slots, %u without a page\n", bars.colour_maps[0], bars.colour_maps[1], bars.colour_maps[2], bars.colour_maps[3]);
+  if (cell == "draws") bar("each kind of colour map was read", std::ranges::all_of(bars.colour_maps, [](uint32_t read) { return read >= 8; }));
+  bar("a tile and a soldier have no surface", bars.strange == 0);
+  bar("no placed mesh, no entry: every tile without a surface", left == 0);
+  // The helper's own lines.
+  std::array<wchar_t, MAX_PATH> own = {};
+  GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
+  std::ifstream log(std::filesystem::path(own.data()).parent_path() / "renodx-tw-dlaa64.log");
+  uint32_t layer_errors = 0;
+  uint32_t made = 0;
+  uint32_t refused = 0;
+  uint32_t restarted = 0;
+  uint32_t restarted_without = 0;
+  uint32_t reset = 0;
+  bool off = false;
+  bool grown = false;
+  bool layer = false;
+  uint32_t said = 0;
+  for (std::string line; std::getline(log, line);) {
+    made += line.find("Hit materials: made") != std::string::npos ? 1u : 0u;
+    refused += (line.find("Hit materials: ") != std::string::npos && line.find("the rays go on without") != std::string::npos) ? 1u : 0u;
+    restarted += line.find("Started again after a failed request") != std::string::npos ? 1u : 0u;
+    restarted_without += line.find("without the hits' materials") != std::string::npos ? 1u : 0u;
+    reset += line.find("and Hit Materials paused until") != std::string::npos ? 1u : 0u;
+    off = off || line.find("Off until the game restarts") != std::string::npos;
+    grown = grown || line.find("placed instances now") != std::string::npos;
+    layer = layer || line.find("(D3D12 debug layer on") != std::string::npos;
+    const bool error = line.find("D3D12: ERROR") != std::string::npos || line.find("D3D12: CORRUPTION") != std::string::npos;
+    layer_errors += error ? 1u : 0u;
+    if ((error || line.find("Hit materials") != std::string::npos || line.find("debug layer") != std::string::npos || line.find("Blends of textures") != std::string::npos || line.find("room") != std::string::npos)
+        && said++ < 24) {
+      std::printf("  helper: %s\n", line.substr(0, 400).c_str());
+    }
+  }
+  if (refuses) {
+    const bool rays = cell == "refused_rays";
+    const bool removed = cell == "refused_reset";
+    std::printf("  without materials from frame %u of the loop; made %u times, let go %u, new scenes %u (%u without materials)\n", without_from, made, refused, restarted, restarted_without);
+    bar("the materials were made once, and are gone from that frame on",
+        made == 1 && without_from >= (cell == "refused_first" ? 0u : removed ? 1u : REFUSED_AFTER) && without_from < frames - 20);
+    bar(removed ? "one new device, the materials paused" : rays ? "one new scene, without materials" : "the same scene, the materials let go of once",
+        removed ? (reset == 1 && restarted == 0 && refused == 0)
+        : rays  ? (reset == 0 && restarted == 1 && restarted_without == 1 && refused == 0)
+                : (reset == 0 && restarted == 0 && refused == 1));
+    bar("ray tracing never off", !off);
+  } else {
+    bar("the helper made its materials and kept them", made != 0 && refused == 0);
+  }
+  if (grows) bar("the placed room grew", grown);
+  if (debugs) {
+    bar("D3D12's debug layer ran", layer);
+    bar("not one error of it", layer_errors == 0);
+  }
+  std::printf("%s%s%s: %s\n", arguments[2], fault.empty() ? "" : " ", std::string(fault).c_str(), (failed == 0 ? "PASS" : "FAIL"));
+  bridge_api::Shutdown();
+  std::fflush(stdout);
+  std::_Exit(failed == 0 ? 0 : 1);
+}

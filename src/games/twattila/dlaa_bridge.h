@@ -45,8 +45,10 @@ namespace twattila::dlaa_bridge {
 // v75 (R-2522): the store of torch light in space for smoke, at the block's end (rt_volume_light). Builds with 64 slices called it v73:
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
-constexpr uint32_t VERSION = 76;
+// v77 (R-2386): the materials of the placed draws, at the block's end (rt_vertex_values) and in the mapping <name>_materials.
+constexpr uint32_t VERSION = 77;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -300,8 +302,62 @@ struct RtPlacement {
   uint32_t first_vertex = 0;
   uint32_t instances = 0;
   uint32_t flags = 0;  // RT_PLACE_MOVING
+  // v77: the draw's RtSurface in this frame's list + 1 (RT_SURFACE_NUMBER; 0: none), and its first instance's place in the instance
+  // values (RT_VALUES_FIRST_SHIFT on; RT_NO_VALUES: it has none, all 0).
+  uint32_t surface = 0;
+};
+constexpr uint32_t RT_SURFACE_NUMBER = 0xFFFu;
+constexpr uint32_t RT_VALUES_FIRST_SHIFT = 12;
+constexpr uint32_t RT_NO_VALUES = 0xFFFFFu;
+
+// v77 (R-2386), what a hit's material is made of: Remix has one surface a draw [NV: dxvk-remix rtx_accel_manager.cpp:1080, :1612] and
+// RTXPT finds an instance's by its place in the TLAS [NV: Donut DonutGeometryHelpers.hlsli:146].
+// A material: MATERIAL_* form and its textures (rt_material_forms.h, PackMaterialTexture), the same for good under its number until
+// rt_material_generation changes.
+struct RtMaterial {
+  uint32_t form = 0;
+  uint32_t textures[38] = {};
   uint32_t padding = 0;
 };
+// A placed draw of this frame: its constants are the RT_SURFACE_REGISTERS registers at its own place in the constants' buffer, where
+// `places_row` says which float is which (rt_material.hpp Map::places).
+struct RtSurface {
+  uint32_t material = 0;
+  uint32_t constants_first = 0;  // register
+  uint32_t registers = 0;
+  uint32_t places_row = 0;
+  uint32_t layout = 0;  // rt_material_inputs.hpp Layout
+  uint32_t padding[3] = {};
+};
+constexpr uint32_t RT_MATERIALS = 16384;
+constexpr uint32_t RT_SURFACES = 3072;  // a frame; the battles counted had 2,306 at most
+static_assert(RT_SURFACES <= RT_SURFACE_NUMBER);
+constexpr uint32_t RT_CONSTANT_ROWS = 1024;
+constexpr uint32_t RT_CONSTANT_ROW_BYTES = 48;
+constexpr uint32_t RT_SURFACE_REGISTERS = 32;
+// The shared stream-output buffers: a corner's 8 words, an instance's 16, a surface's registers and behind the last surface's the
+// frame's own values (RT_FRAME_*, each the game's bits: a float or its first, the weather an int).
+constexpr uint32_t RT_VERTEX_VALUE_BYTES = 32;
+constexpr uint32_t RT_VERTEX_VALUES = 64u * 1024u * 1024u / RT_VERTEX_VALUE_BYTES;
+constexpr uint32_t RT_INSTANCE_VALUE_BYTES = 64;
+constexpr uint32_t RT_INSTANCE_VALUES = 32u * 1024u * 1024u / RT_INSTANCE_VALUE_BYTES;
+static_assert(RT_INSTANCE_VALUES < RT_NO_VALUES);
+constexpr uint32_t RT_SURFACE_CONSTANT_BYTES = RT_SURFACE_REGISTERS * 16;
+constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = (RT_SURFACES + 1) * RT_SURFACE_CONSTANT_BYTES;
+constexpr uint32_t RT_FRAME_TIME = 0;
+constexpr uint32_t RT_FRAME_WIND = 1;  // two
+constexpr uint32_t RT_FRAME_SNOW = 3;
+constexpr uint32_t RT_FRAME_WEATHER = 4;  // an int, 1: rain
+constexpr uint32_t RT_FRAME_RAIN_GLOSS = 5;
+constexpr uint32_t RT_FRAME_RAIN_SPECULAR = 6;
+constexpr uint32_t RT_FRAME_VALUES = 7;
+// The mapping <name>_materials.
+struct RtMaterialData {
+  RtMaterial materials[RT_MATERIALS] = {};
+  RtSurface surfaces[RT_SURFACES] = {};
+  uint8_t places[RT_CONSTANT_ROWS][RT_CONSTANT_ROW_BYTES] = {};
+};
+static_assert(sizeof(RtMaterial) == 160 && sizeof(RtSurface) == 32 && sizeof(RtMaterialData) == 2621440 + 98304 + 49152);
 // The mesh was seen moving lately: its instances where they are now only (none kept from earlier draws).
 constexpr uint32_t RT_PLACE_MOVING = 1;
 // Its instances also drawn this frame as a compact draw (swaying leaves): placed hidden (no ray meets them), kept for
@@ -1173,18 +1229,35 @@ struct Shared {
   // v76. The addon's: the G-buffer's specular F0 (R8G8B8A8_UNORM at the textures' size; 0: none): rgb the strength Ray
   // Reconstruction's guide takes, ^(1 / 2.2), the water's 0.02 too; a 1 where the water was drawn over it; 0 on the sky.
   uint64_t specular_f0 = 0;
+  // v77, the materials of the placed draws (0 where no host fills them): the three stream-output buffers' handles (D3D11's legacy
+  // ones, global numbers: nobody duplicates or closes them [NV: KickstartRT docs/SDK_Reference.md:451,
+  // interop_d3d11/src/PersistentWorkingSet.cpp:84, :91]) and a number that changes with them.
+  uint64_t rt_vertex_values = 0;
+  uint64_t rt_instance_values = 0;
+  uint64_t rt_material_constants = 0;
+  uint32_t rt_values_generation = 0;
+  uint32_t rt_material_generation = 0;  // changes when the materials' table starts again
+  uint32_t rt_material_count = 0;
+  uint32_t rt_surface_count = 0;
+  uint32_t rt_place_row_count = 0;
+  uint32_t rt_values_padding = 0;
+  // As rt_captures: a new placed mesh's own draw as RtPlacement::surface, and its first corner in the vertex values (RT_NO_CORNERS).
+  uint32_t rt_capture_surfaces[RT_CAPTURES] = {};
+  uint32_t rt_capture_values[RT_CAPTURES] = {};
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
 constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
 constexpr uint32_t RT_LATE_LAYERS = 2;
+constexpr uint32_t RT_NO_CORNERS = 0xFFFFFFFFu;
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
 constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 76) return sizeof(Shared);
+  if (version >= 77) return sizeof(Shared);
+  if (version >= 76) return offsetof(Shared, rt_vertex_values);
   if (version >= 75) return offsetof(Shared, specular_f0);
   if (version >= 74) return offsetof(Shared, rt_volume_light);
   if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);
@@ -1267,7 +1340,9 @@ static_assert(SharedBytes(74) == offsetof(Shared, rt_compact_cutoffs) + sizeof(S
               "v75 starts right after v74's block in both builds");
 static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
               "v76 starts right after v75's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
+static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
+              "v77 starts right after v76's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

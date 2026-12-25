@@ -1,0 +1,85 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Recorder builds' check of the placed draws' materials (rt_hit_read.hpp): for each asked ray everything a hit can read of its
+// material, as rt_hit_materials.hlsli says to find it.
+// Build (build.ps1, recorder builds): dxc -T cs_6_5 -Fh rt_hit_read.h -Vn RT_HIT_READ.
+#include "./rt_hit_materials.hlsli"
+#include "./rt_hit_textures.hlsli"
+
+// rt_hit_read.hpp's.
+struct Ray {
+  float3 origin;
+  float reach;
+  float3 direction;
+  uint ring;  // a planted fault: the surface is this one of the frame's, not the one beside the entry
+};
+struct Answer {
+  uint4 hit;  // 1: met, its place in the TLAS, its record, its triangle
+  HitEntry entry;
+  HitSurface surface;
+  HitMaterialRecord material;
+  HitCorners corners;
+  HitBlend blend;
+  HitFrame frame;
+  float4 texel;   // of its colour map's coarsest level
+  uint4 texture;  // that map's HitTextureEntry
+  float4 fine;    // of its finest level on the card
+};
+
+RaytracingAccelerationStructure scene : register(t0);
+Buffer<uint4> records : register(t3);
+ByteAddressBuffer rays : register(t8);
+StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);
+RWStructuredBuffer<Answer> answers : register(u0, space1);
+
+cbuffer Dispatch : register(b1) {
+  uint ray_count;
+  uint planted_half;  // a planted fault: where the entries are, in place of the frame's; HALF_AS_SAID: none
+};
+static const uint HALF_AS_SAID = 0xFFFFFFFEu;
+
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  const Ray ray = rays.Load<Ray>(id.x * 32u);
+  Answer answer = (Answer)0;
+  answer.frame = hit_frame[0];
+  RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+  RayDesc desc;
+  desc.Origin = ray.origin;
+  desc.TMin = 0.f;
+  desc.Direction = ray.direction;
+  desc.TMax = ray.reach;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFFu, desc);
+  query.Proceed();
+  if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+    answer.hit = uint4(1u, query.CommittedInstanceIndex(), record, query.CommittedPrimitiveIndex());
+    const uint entries_first = (planted_half == HALF_AS_SAID) ? answer.frame.entries_first : planted_half;
+    if (entries_first != HIT_NO_ENTRIES) {
+      const uint at = entries_first + query.CommittedInstanceIndex();
+      answer.entry = hit_entries[at];
+      if (answer.entry.surface != 0u) {
+        if (ray.ring != 0u) {
+          answer.surface = hit_surfaces[ray.ring];
+        } else if (answer.entry.surface == HIT_SURFACE_BESIDE) {
+          answer.surface = hit_own_surfaces[at];
+        } else {
+          answer.surface = hit_surfaces[answer.entry.surface];
+        }
+        answer.material = hit_materials[answer.surface.material];
+        answer.corners = hit_corners[records[record].y + query.CommittedPrimitiveIndex()];
+        if (answer.surface.blend != 0u) answer.blend = hit_blends[answer.surface.blend - 1u];
+        const HitTextureEntry map = hit_texture_table[answer.material.textures[MATERIAL_MAP_DIFFUSE] & MATERIAL_TEXTURE_NUMBER];
+        answer.texture = uint4(map.descriptor, map.first_mip, map.mips, map.size);
+        if (map.mips != 0u) {
+          answer.texel = hit_texture_views[NonUniformResourceIndex(map.descriptor)].Load(int3(0, 0, map.mips - 1u - map.first_mip));
+          answer.fine = hit_texture_views[NonUniformResourceIndex(map.descriptor)].Load(int3(0, 0, 0));
+        }
+      }
+    }
+  }
+  answers[id.x] = answer;
+}
