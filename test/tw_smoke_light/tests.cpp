@@ -43,6 +43,15 @@
 // The bound has no walk by shares (it hangs on the neighbours), so parts 3, 6 and 10b judge a turn on a copy of the pass whose sharp read
 // is not cut at all; the pass as shipped is judged by part 14 and against the light at the very place (10, 10b, 11).
 // 15. the sun's share (Sun, a run of its own: the sixth argument "sun").
+// 16. the store and the torches' grid as the smoke on the paths' and the reflections' rays reads them (PathSmoke, a run of its own: "paths"): a
+//    ramp of the torches' light by the depth at 1,000 places within half a cell, the sun's quarter; nothing counted: all of it; outside the store
+//    none; a store of the sun alone; the sum over the grid's torches within .001 of the processor's, from two eyes; the near plane as
+//    dlaa_bridge.h VolumeNear's within .0001. Planted: the other set, the store's word one place too early.
+// 17. a card's light on such a ray (CardLight, a run of its own: "cards"): two cards of smoke, one of a flame, one 30 m past the store's side and
+//    one behind the camera, against the game's own pixel shader 0xACE33D5D (game_card.hpp), whose cards the processor lays over each other by
+//    distance: each card's mean within 3 %. One torch, the ambient cube, no sun, no fog; the pictures at least a fifth opaque, as below that the game's
+//    shader goes over to its unlit colour. Planted: the smoke weighed by what it blocks (its picture's opacity twice), the torch's whole light
+//    outside the store.
 // All of 1 to 12 at High; 13. parts 10, 10b and 11 at Medium and at Ultra too, 10b at most 50 % and 15 % for a standing camera.
 // The bars of the walks know no count of slices: the processor's sum goes over the store's own cells (VolumeCells).
 // The rays to the nearest hit light the cells as the rays to any hit did: the same bits.
@@ -67,14 +76,20 @@
 #include <limits>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
 #include "../../src/games/twattila/dlaa_helper/rt_light_list.hpp"
+#include "../../src/games/twattila/hit_textures.h"
+#include "../tw_planted.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
+#include "../tw_smoke_scene.hpp"
+#include "./game_card.hpp"
 
 namespace {
 
@@ -822,6 +837,14 @@ struct Look {
   bool other_set = false;  // the one the last run did not write last (a fault)
 };
 
+// What the paths' smoke reads at a place (Store::PathSmoke).
+struct PathLit {
+  double torches_share = 0.;
+  double sun_share = 0.;
+  double near_plane = 0.;
+  Vector light = {};  // every torch's in reach, without shadows
+};
+
 class Store {
  public:
   // `format`: the light's; with 32-bit floats the pass stores its average as it is; of two channels: the sun's alone. `age_format`: its age's.
@@ -1002,6 +1025,75 @@ class Store {
     return light * GLOW * SMOKE_TORCH_LEVEL;
   }
 
+  // Set `set` full of a ramp: the torches' light at a cell `scale` x its view depth in metres (all of it: 1,000), a quarter of the sun's `samples`
+  // lit; `alone`: a store of the sun's alone.
+  void Ramp(uint32_t set, float scale, float samples, bool alone = false) {
+    gpu::Pass pass = PathProbe("Fill");
+    gpu_->Bind(&pass, {{"filled_light", {light_[set].Get(), format_}}, {"filled_all", {alone ? nullptr : all_[set].Get(), all_format_}}});
+    const Rows world = camera_.Registers({});
+    gpu::Device::Set(&pass, "Ramp", "ramp_near", bridge::VolumeNear(world.data()));
+    gpu::Device::Set(&pass, "Ramp", "ramp_scale", scale);
+    gpu::Device::Set(&pass, "Ramp", "ramp_samples", samples);
+    gpu::Device::Set(&pass, "Ramp", "ramp_alone", alone ? 1u : 0u);
+    gpu_->Dispatch(&pass, (cells_[0] + 15) / 16, (cells_[1] + 7) / 8, cells_[2]);
+    gpu_->Finish();
+  }
+
+  // The paths' smoke at `places` with `word` for its store (rt_camera.hlsli smoke_store), written where rt_d3d12.hpp's PathConstants have it,
+  // the camera's registers or `rows`.
+  std::vector<PathLit> PathSmoke(const std::vector<Vector>& places, uint32_t word, size_t word_at = 63, const Rows* rows = nullptr) {
+    gpu::Pass pass = PathProbe("Light");
+    std::vector<Four> from_eye;
+    for (const Vector& place : places) {
+      from_eye.push_back({static_cast<float>(place[0] - camera_.eye[0]), static_cast<float>(place[1] - camera_.eye[1]), static_cast<float>(place[2] - camera_.eye[2]), 1.f});
+    }
+    const auto at = gpu_->Upload(from_eye.data(), from_eye.size() * sizeof(Four));
+    const auto results = gpu_->Buffer(places.size() * 2 * sizeof(Four));
+    gpu::Views views = PathViews(word);
+    views["places"] = {at.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(places.size()), 16};
+    views["results"] = {results.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(places.size() * 2), 16};
+    gpu_->Bind(&pass, views);
+    SetPaths(&pass, word, word_at, rows);
+    gpu_->Dispatch(&pass, static_cast<uint32_t>(places.size()), 1, 1);
+    const std::vector<Four> got = gpu_->Read<Four>(results.Get(), places.size() * 2);
+    std::vector<PathLit> lit;
+    for (size_t place = 0; place < places.size(); ++place) {
+      const Four& light = got[(place * 2) + 1];
+      lit.push_back({got[place * 2][0], got[place * 2][1], got[place * 2][2], {light[0], light[1], light[2]}});
+    }
+    return lit;
+  }
+
+  // What rays from the camera along `ways` meet of `smoke`'s `cards` cards (lit_probe.hlsl Cards), `picture` their hit texture 1; `faults` planted.
+  std::vector<Four> Cards(const std::vector<Four>& ways, const tw_test::SmokeScene& smoke, uint32_t cards, ID3D12Resource* picture, ID3D12Resource* sun, uint32_t word,
+                          std::span<const tw_test::Planted> faults = {}) {
+    // The helper's table of pictures has no end, which gpu.hpp's one table of views cannot hold.
+    std::vector<tw_test::Planted> changes = {{"rt_hit_textures.hlsli", "hit_texture_views[] :", "hit_texture_views[2] :"}};
+    changes.insert(changes.end(), faults.begin(), faults.end());
+    tw_test::PlantedIncludes includes(changes);
+    gpu::Pass pass = PathProbe("Cards", &includes);
+    for (size_t change = 0; change < changes.size(); ++change) {
+      if (!includes.Applied(change)) gpu::Fail("not read: " + changes[change].file);
+    }
+    const auto ways_buffer = gpu_->Upload(ways.data(), ways.size() * sizeof(Four));
+    const auto results = gpu_->Buffer(ways.size() * sizeof(Four));
+    const std::array<HitTextureEntry, 2> table = {{{}, {.descriptor = 0, .first_mip = 0, .mips = 1, .size = 1}}};
+    const auto table_buffer = gpu_->Upload(table.data(), sizeof(table));
+    gpu::Views views = PathViews(word);
+    views["places"] = {ways_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(ways.size()), 16};
+    views["results"] = {results.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(ways.size()), 16};
+    views["records"] = {smoke.records.Get(), DXGI_FORMAT_R32G32B32A32_UINT, 2};
+    views["uv_pool"] = {smoke.uv_pool.Get(), DXGI_FORMAT_R32_UINT, cards * 6};
+    views["position_pool"] = {smoke.position_pool.Get(), DXGI_FORMAT_UNKNOWN, cards * 6 * 3};
+    views["sun"] = {sun, DXGI_FORMAT_R32G32B32A32_FLOAT};
+    views["hit_texture_table"] = {table_buffer.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(table.size()), sizeof(table[0])};
+    views["hit_texture_views[0]"] = {picture, DXGI_FORMAT_R32G32B32A32_FLOAT};
+    gpu_->Bind(&pass, views, smoke.tlas->GetGPUVirtualAddress());
+    SetPaths(&pass, word);
+    gpu_->Dispatch(&pass, static_cast<uint32_t>((ways.size() + 63) / 64), 1, 1);
+    return gpu_->Read<Four>(results.Get(), ways.size());
+  }
+
   // REGION's cells of the set the last run wrote last, w the light without shadows.
   std::vector<Four> Region() {
     const size_t count = size_t{REGION.size[0]} * REGION.size[1] * REGION.size[2];
@@ -1083,6 +1175,27 @@ class Store {
     }
     Clear(&reader);
     return reader;
+  }
+
+  gpu::Pass PathProbe(const std::string& entry, IDxcIncludeHandler* includes = nullptr) {
+    return gpu_->Compile(paths_.repository + "\\test\\tw_smoke_light\\lit_probe.hlsl", entry, {"-D", "PATH_REGIR", "-I", paths_.rtxdi}, includes);
+  }
+  // The store and the torches' grid as the paths have them.
+  gpu::Views PathViews(uint32_t word) const {
+    const bool alone = (word & 16u) != 0u;
+    return {{"smoke_light_read[0]", {light_[0].Get(), format_}},
+            {"smoke_light_read[1]", {light_[1].Get(), format_}},
+            {"smoke_all_read[0]", {alone ? nullptr : all_[0].Get(), all_format_}},
+            {"smoke_all_read[1]", {alone ? nullptr : all_[1].Get(), all_format_}},
+            {"torch_grid_starts", {starts_.Get(), DXGI_FORMAT_R32_UINT, STARTS}},
+            {"torch_grid_torches", {entries_.Get(), DXGI_FORMAT_R32_UINT, ENTRY_ROOM}},
+            {"lights_all", {list_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(LISTED_ROOM * 2), sizeof(bridge::RtLight)}}};
+  }
+  void SetPaths(gpu::Pass* pass, uint32_t word, size_t word_at = 63, const Rows* rows = nullptr) const {
+    gpu::Device::Set(pass, "Settings", "frame", FIRST_FRAME);
+    gpu::Device::Set(pass, "Paths", "view_projection", (rows != nullptr) ? *rows : camera_.Registers(camera_.eye));
+    gpu::Device::Set(pass, "Paths", "eye", Four{static_cast<float>(camera_.eye[0]), static_cast<float>(camera_.eye[1]), static_cast<float>(camera_.eye[2]), 1.f});
+    std::memcpy(pass->constants.at("Paths").data() + (word_at * 4), &word, 4);
   }
 
   void Fill(uint32_t set) {
@@ -1640,17 +1753,316 @@ void Sun(gpu::Device* gpu, const Paths& paths) {
   Report(torches_alone.bytes == with_sun.bytes && torches_alone.age == with_sun.age && torches_alone.bytes[0] != 0, "15 S4 the torches' light, its whole and its age: the same bits with the sun asked");
 }
 
+// Part 16: the store and the torches' grid as the paths' and the reflections' smoke reads them (lit_probe.hlsl).
+void PathSmoke(gpu::Device* gpu, const Paths& paths) {
+  constexpr uint32_t SUN = 2;  // rt_smoke_lit.hlsli SMOKE_STORE_*
+  constexpr uint32_t TORCHES = 4;
+  constexpr uint32_t GRID = 8;
+  constexpr uint32_t ALONE = 16;
+  constexpr size_t PLACES_READ = 1000;
+  std::mt19937 random(1604);
+  const auto between = [&](double from, double to) { return std::uniform_real_distribution<double>(from, to)(random); };
+  for (const Vector& eye : {Vector{0., 30., 0.}, Vector{-13.7, 30., 2049.3}}) {
+    const std::string where = std::format("the eye at ({}, {})", eye[0], eye[2]);
+    Town town;
+    town.eye = eye;
+    for (int torch = 0; torch < 300; ++torch) {
+      town.torches.push_back({{eye[0] + between(-120., 120.), between(1., 8.), eye[2] + between(-120., 120.)}, between(5., 20.), {between(100., 900.), between(50., 500.), between(10., 200.)}, (torch % 3) == 0});
+    }
+    const Camera camera = town.CameraAt(0.);
+    const double near_plane = NEAR_PLANE;
+    std::vector<Vector> inside;
+    for (size_t place = 0; place < PLACES_READ; ++place) inside.push_back(camera.Place(between(0.01, 0.99), between(0.01, 0.99), between(1., 790.)));
+    const std::vector<Vector> outside = {camera.Place(0.5, 0.5, -20.), camera.Place(-0.01, 0.5, 100.), camera.Place(1.01, 0.5, 100.), camera.Place(0.5, -0.01, 100.), camera.Place(0.5, 1.01, 100.), camera.Place(0.5, 0.5, 805.)};
+
+    Store store(gpu, town, paths);
+    store.Ramp(0, 1.f, 1.f);
+    store.Ramp(1, 0.5f, 1.f);
+    // The most that the torches' share is off its ramp, in the half cells there; the sun's off a quarter.
+    struct Off {
+      double torches = 0.;
+      double sun = 0.;
+      [[nodiscard]] bool Right() const { return torches <= 1. && sun <= 1e-3; }
+      [[nodiscard]] std::string Words() const { return std::format("the torches' share at most {:.2f} half cells off, the sun's {:.4f}", torches, sun); }
+    };
+    const auto off_ramp = [&](const std::vector<PathLit>& got, double scale) {
+      Off off;
+      const double slices = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT)[2];
+      for (size_t place = 0; place < inside.size(); ++place) {
+        const double depth = camera.Seen(inside[place])[2];
+        const double slice = std::sqrt((depth - near_plane) / bridge::RT_VOLUME_RANGE);
+        // A slice's half depth and a half float's step.
+        const double half = (bridge::RT_VOLUME_RANGE * ((slice / slices) + (0.25 / (slices * slices)))) + 0.5;
+        off.torches = std::max(off.torches, std::abs((got[place].torches_share * 1000. / scale) - depth) / half);
+        off.sun = std::max(off.sun, std::abs(got[place].sun_share - 0.25));
+      }
+      return off;
+    };
+    for (const uint32_t set : {0u, 1u}) {
+      const double scale = (set == 0) ? 1. : 0.5;
+      const Off off = off_ramp(store.PathSmoke(inside, set | SUN | TORCHES), scale);
+      Report(off.Right(), std::format("16 a ramp in set {}, {}: {}", set, where, off.Words()));
+      const Off other = off_ramp(store.PathSmoke(inside, (set ^ 1u) | SUN | TORCHES), scale);
+      Report(!other.Right(), std::format("fault, the other set than {}: {}", set, other.Words()));
+      const Off shifted = off_ramp(store.PathSmoke(inside, set | SUN | TORCHES, 62), scale);
+      Report(!shifted.Right(), std::format("fault, the word one place too early, set {}: {}", set, shifted.Words()));
+    }
+    const auto all_are = [](const std::vector<PathLit>& got, double torches, double sun) {
+      return std::ranges::all_of(got, [&](const PathLit& each) { return std::abs(each.torches_share - torches) <= 1e-3 && std::abs(each.sun_share - sun) <= 1e-3; });
+    };
+    Report(all_are(store.PathSmoke(outside, SUN | TORCHES), 0., 0.), "16 outside the store: neither light, " + where);
+    Report(all_are(store.PathSmoke(outside, 0), 1., 1.) && all_are(store.PathSmoke(inside, 0), 1., 1.), "16 no store this frame: all of both, " + where);
+    store.Ramp(0, 0.f, 0.f);
+    Report(all_are(store.PathSmoke(inside, SUN | TORCHES), 1., 1.), "16 a store that counted nothing: all of both, " + where);
+
+    // The torches' light without shadows, near the ground where they stand, through the grid.
+    std::vector<Vector> low;
+    for (size_t place = 0; place < PLACES_READ; ++place) {
+      const Torch& torch = town.torches[place % town.torches.size()];
+      low.push_back({torch.place[0] + between(-0.6, 0.6) * torch.reach, torch.place[1] + between(-0.3, 0.3) * torch.reach, torch.place[2] + between(-0.6, 0.6) * torch.reach});
+    }
+    const std::vector<PathLit> lit = store.PathSmoke(low, GRID);
+    double most = 0.;
+    for (size_t place = 0; place < low.size(); ++place) {
+      const Vector right = town.Light(low[place], 0, SIZE_MAX, false);
+      for (size_t channel = 0; channel < 3; ++channel) most = std::max(most, std::abs(lit[place].light[channel] - right[channel]) / std::max(right[channel], 1.));
+    }
+    Report(most <= 1e-3, std::format("16 every torch in reach of {} places, {}: at most {:.5f} % off", low.size(), where, most * 100.));
+    Report(std::ranges::all_of(store.PathSmoke(low, 0), [](const PathLit& each) { return each.light == Vector{}; }), "16 without a grid no torch, " + where);
+
+    Store alone(gpu, town, paths, DXGI_FORMAT_R16G16_FLOAT);
+    alone.Ramp(0, 1.f, 1.f, true);
+    Report(all_are(alone.PathSmoke(inside, SUN | ALONE), 1., 0.25), "16 a store of the sun alone: its share, all of the torches' light, " + where);
+  }
+  // The near plane, which the store's cells begin at, out of the battle's registers and the campaign map's.
+  Town plain;
+  plain.torches.push_back({{0., 5., 20.}, 10., {1., 1., 1.}});
+  Store store(gpu, plain, paths);
+  const Camera camera(Vector{0., 30., 0.}, 0.3, -0.5);
+  for (const auto& [name, near_plane, far_plane] : {std::tuple{"a battle", 0.3, 6000.}, std::tuple{"the campaign map", 1.7, 1500.}}) {
+    Rows rows = camera.Registers(camera.eye);
+    const double scale = far_plane / (far_plane - near_plane);
+    for (size_t column = 0; column < 3; ++column) rows[8 + column] = static_cast<float>(camera.forward[column] * scale);
+    rows[11] = static_cast<float>(-near_plane * scale);
+    const double got = store.PathSmoke({{0., 30., 10.}}, 0, 63, &rows)[0].near_plane;
+    const double sent = bridge::VolumeNear(rows.data());
+    Report(std::abs(got - sent) <= 1e-4 && std::abs(got - near_plane) <= 1e-3, std::format("16 the near plane of {}: {:.5f}, the helper's {:.5f}", name, got, sent));
+  }
+}
+
+// Part 17: five cards on rays from the camera against the game's own pixel shader (`shaders`: its files' folder).
+void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders) {
+  constexpr uint32_t ACROSS = 384;
+  constexpr uint32_t DOWN = 216;
+  constexpr uint32_t PICTURE = 64;  // 2 x 2 cells: smoke, smoke, flame, smoke
+  constexpr float RAMP = 10.f;      // the torches' share: metres / 100
+  constexpr float LEVEL = 1.5f;
+  constexpr float AMBIENT_SCALE = 1.44f;  // the game's, with its picture in high range (360 x .004)
+  Town town;
+  town.eye = {0., 30., 0.};
+  const Camera camera = town.CameraAt(0.);
+  town.torches.push_back({camera.Place(0.55, 0.35, 25.), 120., {900., 500., 200.}, true});
+
+  std::vector<Four> picture;
+  for (uint32_t row = 0; row < PICTURE; ++row) {
+    for (uint32_t column = 0; column < PICTURE; ++column) {
+      const bool flame = row >= PICTURE / 2 && column < PICTURE / 2;
+      const float opacity = 0.6f + (0.25f * std::sin(static_cast<float>(column) * 0.45f) * std::cos(static_cast<float>(row) * 0.3f));
+      const float grey = opacity * (0.7f + (0.25f * std::cos(static_cast<float>(row + column) * 0.2f)));
+      picture.push_back(flame ? Four{opacity + 0.5f, opacity + 0.2f, opacity * 0.5f, opacity} : Four{grey, grey, grey, opacity});
+    }
+  }
+  // Not in the order of their distance.
+  struct Placed {
+    const char* name;
+    tw_test::SmokeCard card;
+    bool sky_alone = false;  // outside the store
+  };
+  // `middle` from the camera; turned to it, but for `tilt` round its own height and `roll` in its plane.
+  const auto stand = [&](const Vector& place, double half, double tilt, double roll, tw_test::SmokeCard card) {
+    const Vector way = {place[0] - camera.eye[0], place[1] - camera.eye[1], place[2] - camera.eye[2]};
+    const Camera facing({}, std::atan2(way[0], way[2]) + tilt, std::asin(way[1] / std::sqrt(Dot(way, way))));
+    for (size_t axis = 0; axis < 3; ++axis) {
+      card.middle[axis] = static_cast<float>(way[axis]);
+      card.side[axis] = static_cast<float>(half * ((std::cos(roll) * facing.right[axis]) + (std::sin(roll) * facing.up[axis])));
+      card.up[axis] = static_cast<float>(half * ((std::cos(roll) * facing.up[axis]) - (std::sin(roll) * facing.right[axis])));
+    }
+    card.picture = 1u;
+    return card;
+  };
+  constexpr std::array<float, 4> FIRST = {0.f, 0.f, 0.5f, 0.5f};
+  constexpr std::array<float, 4> SECOND = {0.5f, 0.f, 0.5f, 0.5f};
+  constexpr std::array<float, 4> FLAME = {0.f, 0.5f, 0.5f, 0.5f};
+  constexpr std::array<float, 4> LAST = {0.5f, 0.5f, 0.5f, 0.5f};
+  const std::vector<Placed> placed = {
+      {"far smoke", stand(camera.Place(0.44, 0.6, 30.), 5., 0.2, 0.4, {.kind = 2, .opacity = 0.75f, .own_light = 0.f, .colour = {12.f / 15.f, 20.f / 31.f, 10.f / 31.f}, .cell = FIRST, .next_cell = {0.5f, 0.f}, .mix = 8.f / 31.f})},
+      {"behind the camera", stand(camera.Place(0.5, 0.4, -25.), 4., -0.2, 0.3, {.kind = 2, .opacity = 0.875f, .own_light = 0.f, .colour = {1.f, 25.f / 31.f, 28.f / 31.f}, .cell = LAST, .next_cell = {0.5f, 0.5f}}), true},
+      {"flame", stand(camera.Place(0.52, 0.45, 40.), 5., 0., -0.5, {.kind = 2, .opacity = 1.f, .own_light = 2.f, .glow = 2.f, .colour = {1.f, 24.f / 31.f, 15.f / 31.f}, .cell = FLAME, .next_cell = {0.f, 0.5f}})},
+      {"past the store's side", stand(camera.Place(1.5625, 0.5, 30.), 6., 0.1, 0.2, {.kind = 2, .opacity = 0.75f, .own_light = 0.f, .colour = {9.f / 15.f, 1.f, 22.f / 31.f}, .cell = SECOND, .next_cell = {0.5f, 0.f}}), true},
+      {"near smoke", stand(camera.Place(0.55, 0.62, 22.), 3., -0.15, 0., {.kind = 2, .opacity = 1.25f, .own_light = 0.f, .colour = {13.f / 15.f, 27.f / 31.f, 30.f / 31.f}, .cell = SECOND, .next_cell = {0.f, 0.f}, .mix = 20.f / 31.f})}};
+  std::vector<tw_test::SmokeCard> cards;
+  for (const Placed& each : placed) cards.push_back(each.card);
+
+  // The sky's six colours, each face another; the sun's texture has them as rt_sun leaves them.
+  const std::array<Four, 6> cube = {{{0.8f, 0.9f, 1.f, 0.f}, {1.1f, 0.9f, 0.7f, 0.f}, {0.6f, 0.9f, 1.4f, 0.f}, {0.9f, 0.7f, 0.5f, 0.f}, {1.f, 1.f, 1.f, 0.f}, {0.7f, 0.8f, 0.9f, 0.f}}};
+  std::vector<Four> sun(64);
+  sun[0] = {0.f, 1.f, 0.f, 1.f};
+  sun[2] = {0.f, 0.f, 0.f, DIFFUSE_SCALE};
+  std::ranges::copy(cube, sun.begin() + 3);
+  sun[3][3] = 1.f;
+  sun[4][3] = AMBIENT_SCALE;
+  sun[6][3] = 1.f;
+  const auto sun_texture = gpu->Texture(static_cast<uint32_t>(sun.size()), 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const auto picture_texture = gpu->Texture(PICTURE, PICTURE, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  gpu->WriteTexture(sun_texture.Get(), sun.data(), sizeof(Four));
+  gpu->WriteTexture(picture_texture.Get(), picture.data(), sizeof(Four));
+  const auto buffer = [&](uint64_t bytes, bool structure) {
+    if (!structure) return gpu->Buffer(bytes);
+    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = bytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    gpu::ComPtr<ID3D12Resource> made;
+    if (FAILED(gpu->device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nullptr, IID_PPV_ARGS(&made)))) gpu::Fail("the cards' boxes");
+    return made;
+  };
+  const tw_test::SmokeScene smoke = tw_test::MakeSmokeScene(gpu->device.Get(), gpu->list.Get(), {}, cards, {0.f, 1.f, 0.f}, [&](const void* data, size_t bytes) { return gpu->Upload(data, bytes); },
+                                                            buffer, [&] { gpu->Finish(); });
+  Store store(gpu, town, paths);
+  store.Ramp(0, RAMP, 0.f);
+  constexpr uint32_t TORCHES_AND_GRID = 4u | 8u;  // rt_smoke_lit.hlsli SMOKE_STORE_*
+  const uint32_t word = TORCHES_AND_GRID | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(LEVEL)} << 16);
+
+  // Three pictures from the camera's place: ahead, to the side card, back. The game's shader draws each card alone, once under the sky and once with 1 more
+  // of light from all sides: the torch's part of a pixel is that difference x its light there.
+  const auto toward = [&](const tw_test::SmokeCard& card) {
+    const Vector way = {card.middle[0], card.middle[1], card.middle[2]};
+    return Camera(camera.eye, std::atan2(way[0], way[2]), std::asin(way[1] / std::sqrt(Dot(way, way))));
+  };
+  const std::array<Camera, 3> views = {camera, toward(cards[3]), toward(cards[1])};
+  game_card::Shader shader(shaders + "\\0xACE33D5D.ps_5_0.cso", ACROSS, DOWN, picture, PICTURE);
+  std::array<Four, 6> brighter = cube;
+  for (Four& face : brighter) {
+    for (size_t channel = 0; channel < 3; ++channel) face[channel] += 1.f / AMBIENT_SCALE;
+  }
+  struct Layer {
+    double distance = 0.;
+    std::array<double, 4> colour = {};  // w: what it blocks
+  };
+  constexpr size_t PIXELS = size_t{ACROSS} * DOWN;
+  std::vector<Four> ways;
+  std::vector<std::vector<Layer>> layers(PIXELS * views.size());
+  std::vector<std::array<bool, 5>> covered(layers.size());
+  for (size_t view = 0; view < views.size(); ++view) {
+    const Camera& from = views[view];
+    std::vector<Vector> way(PIXELS);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      const Vector place = from.Place((static_cast<double>(pixel % ACROSS) + 0.5) / ACROSS, (static_cast<double>(pixel / ACROSS) + 0.5) / DOWN, 1.);
+      Vector to = {place[0] - from.eye[0], place[1] - from.eye[1], place[2] - from.eye[2]};
+      const double length = std::sqrt(Dot(to, to));
+      for (double& axis : to) axis /= length;
+      way[pixel] = to;
+      ways.push_back({static_cast<float>(to[0]), static_cast<float>(to[1]), static_cast<float>(to[2]), 0.f});
+    }
+    const Rows rows = from.Registers(from.eye);
+    for (size_t index = 0; index < cards.size(); ++index) {
+      const tw_test::SmokeCard& card = cards[index];
+      const Vector middle = {card.middle[0], card.middle[1], card.middle[2]};
+      const Vector normal = {(double{card.side[1]} * card.up[2]) - (double{card.side[2]} * card.up[1]), (double{card.side[2]} * card.up[0]) - (double{card.side[0]} * card.up[2]),
+                             (double{card.side[0]} * card.up[1]) - (double{card.side[1]} * card.up[0])};
+      const double middle_distance = std::sqrt(Dot(middle, middle));
+      game_card::Card drawn = {.cell = card.cell, .next_cell = card.next_cell, .mix = card.mix, .colour = {card.colour[0], card.colour[1], card.colour[2], card.opacity}, .glow = card.glow, .own_light = card.own_light,
+                               .away = {static_cast<float>(middle[0] / middle_distance), static_cast<float>(middle[1] / middle_distance), static_cast<float>(middle[2] / middle_distance)}};
+      constexpr std::array<std::array<float, 2>, 4> CORNERS = {{{-1.f, -1.f}, {1.f, -1.f}, {1.f, 1.f}, {-1.f, 1.f}}};
+      for (size_t corner = 0; corner < 4; ++corner) {
+        Four at = {0.f, 0.f, 0.f, 1.f};
+        for (size_t axis = 0; axis < 3; ++axis) at[axis] = card.middle[axis] + (card.side[axis] * CORNERS[corner][0]) + (card.up[axis] * CORNERS[corner][1]);
+        for (size_t row = 0; row < 4; ++row) drawn.clip[corner][row] = (rows[row * 4] * at[0]) + (rows[(row * 4) + 1] * at[1]) + (rows[(row * 4) + 2] * at[2]) + rows[(row * 4) + 3];
+        for (size_t axis = 0; axis < 3; ++axis) at[axis] += static_cast<float>(camera.eye[axis]);
+        drawn.world[corner] = at;
+      }
+      const std::vector<Four> under_sky = shader.Draw(drawn, cube);
+      const std::vector<Four> with_one = shader.Draw(drawn, brighter);
+      for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+        if (under_sky[pixel][3] <= 0.f) continue;
+        const double distance = Dot(middle, normal) / Dot(way[pixel], normal);
+        const Vector place = {camera.eye[0] + (way[pixel][0] * distance), camera.eye[1] + (way[pixel][1] * distance), camera.eye[2] + (way[pixel][2] * distance)};
+        const Vector seen = camera.Seen(place);
+        const bool stored = seen[2] > NEAR_PLANE && seen[0] > 0. && seen[0] < 1. && seen[1] > 0. && seen[1] < 1.;
+        const double share = stored ? seen[2] * RAMP / 1000. : 0.;
+        if (stored == placed[index].sky_alone) gpu::Fail(std::string(placed[index].name) + " stands wrong");
+        const Vector torch = town.Light(place, 0, SIZE_MAX, false);
+        Layer layer = {.distance = distance};
+        for (size_t channel = 0; channel < 3; ++channel) {
+          layer.colour[channel] = under_sky[pixel][channel] + (double{with_one[pixel][channel]} - under_sky[pixel][channel]) * torch[channel] * share * LEVEL * DIFFUSE_SCALE;
+        }
+        layer.colour[3] = std::min(under_sky[pixel][3], 1.f);
+        layers[(view * PIXELS) + pixel].push_back(layer);
+        covered[(view * PIXELS) + pixel][index] = true;
+      }
+    }
+  }
+  const size_t errors = shader.Errors();
+  Report(errors == 0, std::format("17 the game's shader: {} errors of the debug layer", errors));
+  std::vector<std::array<double, 4>> wanted(layers.size(), {0., 0., 0., 1.});
+  for (size_t pixel = 0; pixel < layers.size(); ++pixel) {
+    std::ranges::sort(layers[pixel], {}, &Layer::distance);
+    for (const Layer& layer : layers[pixel]) {
+      for (size_t channel = 0; channel < 3; ++channel) wanted[pixel][channel] += layer.colour[channel] * wanted[pixel][3];
+      wanted[pixel][3] *= 1. - layer.colour[3];
+    }
+  }
+
+  // Each card's mean over its pixels: the most of its three colours and of what is let through that is off, of it.
+  const auto off_cards = [&](std::span<const tw_test::Planted> faults) {
+    const std::vector<Four> got = store.Cards(ways, smoke, static_cast<uint32_t>(cards.size()), picture_texture.Get(), sun_texture.Get(), word, faults);
+    std::array<double, 5> off = {};
+    for (size_t index = 0; index < cards.size(); ++index) {
+      std::array<double, 4> right = {};
+      std::array<double, 4> sum = {};
+      size_t pixels = 0;
+      for (size_t pixel = 0; pixel < covered.size(); ++pixel) {
+        if (!covered[pixel][index]) continue;
+        ++pixels;
+        for (size_t channel = 0; channel < 4; ++channel) {
+          right[channel] += wanted[pixel][channel];
+          sum[channel] += got[pixel][channel];
+        }
+      }
+      if (pixels < 1000) gpu::Fail(std::format("{} has {} pixels", placed[index].name, pixels));
+      for (size_t channel = 0; channel < 4; ++channel) off[index] = std::max(off[index], std::abs((sum[channel] / right[channel]) - 1.));
+      if (faults.empty()) std::printf("INFO 17 %s, %zu pixels: %.4f %.4f %.4f, through %.4f; the game's %.4f %.4f %.4f, %.4f\n", placed[index].name, pixels, sum[0] / pixels, sum[1] / pixels, sum[2] / pixels, sum[3] / pixels, right[0] / pixels, right[1] / pixels, right[2] / pixels, right[3] / pixels);
+    }
+    return off;
+  };
+  const std::array<double, 5> off = off_cards({});
+  for (size_t index = 0; index < cards.size(); ++index) Report(off[index] <= 0.03, std::format("17 {}: at most {:.2f} % off the game's shader", placed[index].name, off[index] * 100.));
+  // The smoke's cards are all over the bar, the flame's own light at least a little less.
+  const std::array<tw_test::Planted, 1> twice = {{{"rt_smoke_rays.hlsli", "smoke.colour * (smoke.opacity * shown);", "smoke.colour * density;"}}};
+  const std::array<double, 5> weighed = off_cards(twice);
+  Report(std::ranges::all_of(weighed, [](double each) { return each > 0.03; }), std::format("fault, a card's colour weighed by its picture's opacity too: {:.1f}, {:.1f}, {:.1f}, {:.1f}, {:.1f} % off", weighed[0] * 100., weighed[1] * 100., weighed[2] * 100., weighed[3] * 100., weighed[4] * 100.));
+  const std::array<tw_test::Planted, 1> everywhere = {{{"rt_smoke_lit.hlsli", "return float2(torches_stored ? 0.f : 1.f,", "return float2(1.f,"}}};
+  const std::array<double, 5> outside = off_cards(everywhere);
+  bool caught = true;
+  for (size_t index = 0; index < cards.size(); ++index) caught = caught && (outside[index] > 0.03) == placed[index].sky_alone;
+  Report(caught, std::format("fault, the torch's whole light outside the store: {:.1f} % off past its side, {:.1f} % behind the camera", outside[3] * 100., outside[1] * 100.));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 5 && argc != 6) {
-    std::printf("usage: smoke_light.exe <repository> <dxc folder> <RTXDI Include> <scratch folder> [torches: 8 floats each | sun: part 15 alone]\n");
+  if (argc < 5 || argc > 7) {
+    std::printf("usage: smoke_light.exe <repository> <dxc folder> <RTXDI Include> <scratch folder> [torches: 8 floats each | sun: part 15 alone | paths: part 16 alone | cards: part 17 alone] [cards: the folder of the game's .cso]\n");
     return 2;
   }
   const Paths paths = {argv[1], argv[4], argv[3]};
-  if (argc == 6 && std::string(argv[5]) == "sun") {
+  if (const std::string alone = (argc == 6) ? argv[5] : ""; alone == "sun" || alone == "paths") {
     gpu::Device gpu(argv[2], D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
-    Sun(&gpu, paths);
+    ((alone == "sun") ? Sun : PathSmoke)(&gpu, paths);
+    std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
+    return (failures == 0) ? 0 : 1;
+  }
+  if (argc == 7) {
+    gpu::Device gpu(argv[2], D3D12_TEXTURE_ADDRESS_MODE_CLAMP);
+    CardLight(&gpu, paths, argv[6]);
     std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
     return (failures == 0) ? 0 : 1;
   }

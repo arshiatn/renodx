@@ -21,6 +21,7 @@
 //   disc's; the next picture's id; a particle met twice; boxes of half the size; a leaning card taken as square; another record's
 //   words; cards that do not turn; no switch; flames in the torches' rays; the wrong one of a card's two lights; the smoke left out too.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder>
+#include "../tw_planted.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 
 #include <bit>
@@ -229,54 +230,7 @@ double Takes(const Particle& particle, const Card& card, const Vector& origin, c
   return std::clamp(Opacity(particle) * alpha, 0., 1.) * ahead * ((end == 0.) ? 1. : std::clamp((end - along) / (end * 0.05), 0., 1.));
 }
 
-// ---- The shaders, with a planted fault's text in place of the shipped one.
-struct Planted {
-  std::string file;
-  std::string from;
-  std::string to;
-};
-
-// The files as dxc finds them, `changes` made in them (each once in its file).
-class Includes final : public IDxcIncludeHandler {
- public:
-  explicit Includes(std::span<const Planted> changes) : changes_(changes), applied_(changes.size()) {
-    const auto create = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(GetModuleHandleA("dxcompiler.dll"), "DxcCreateInstance"));
-    if (FAILED(create(CLSID_DxcUtils, IID_PPV_ARGS(&utils_))) || FAILED(utils_->CreateDefaultIncludeHandler(&files_))) gpu::Fail("the include handler");
-  }
-  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
-    if (const HRESULT loaded = files_->LoadSource(name, source); FAILED(loaded)) return loaded;
-    const std::string path = std::filesystem::path(name).filename().string();
-    for (size_t index = 0; index < changes_.size(); ++index) {
-      const Planted& change = changes_[index];
-      if (path != change.file) continue;
-      std::string text(static_cast<const char*>((*source)->GetBufferPointer()), (*source)->GetBufferSize());
-      std::erase(text, '\r');
-      const size_t at = text.find(change.from);
-      if (at == std::string::npos || text.find(change.from, at + 1) != std::string::npos) gpu::Fail("not once in " + change.file + ": " + change.from);
-      text.replace(at, change.from.size(), change.to);
-      ComPtr<IDxcBlobEncoding> changed;
-      if (FAILED(utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &changed))) return E_FAIL;
-      (*source)->Release();
-      *source = changed.Detach();
-      applied_[index] = true;
-    }
-    return S_OK;
-  }
-  [[nodiscard]] bool Applied(size_t index) const { return applied_[index]; }
-  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** object) override {
-    if (id != __uuidof(IDxcIncludeHandler) && id != __uuidof(IUnknown)) return E_NOINTERFACE;
-    *object = this;
-    return S_OK;
-  }
-  ULONG STDMETHODCALLTYPE AddRef() override { return 1; }  // on the stack of the build that uses it
-  ULONG STDMETHODCALLTYPE Release() override { return 1; }
-
- private:
-  std::span<const Planted> changes_;
-  std::vector<bool> applied_;
-  ComPtr<IDxcUtils> utils_;
-  ComPtr<IDxcIncludeHandler> files_;
-};
+using tw_test::Planted;
 
 // A run's faults: changes in the shaders' text, a define, or in what the host does.
 struct Run {
@@ -523,7 +477,7 @@ class Bench {
     for (const std::string& flag : flags) key += "|" + flag;
     for (const Planted& change : changes) key += "|" + change.file + "|" + change.from + "|" + change.to;
     if (const auto made = passes_.find(key); made != passes_.end()) return made->second;
-    Includes includes(changes);
+    tw_test::PlantedIncludes includes(changes);
     gpu::Pass pass = device_.Compile(probe_, entry, flags, &includes);
     for (size_t index = 0; index < changes.size(); ++index) {
       if (!includes.Applied(index)) gpu::Fail(entry + " never read " + changes[index].file);
