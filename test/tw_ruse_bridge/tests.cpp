@@ -95,7 +95,7 @@
 //    the plateau's shadow and 0 where the rays found the sun (the game's factor kept; the R32F visibility bound before
 //    read alpha 1 everywhere), 1 everywhere with Rays Replace Shadow Maps. In world units the helper's scene data left
 //    every triangle out (past 2e5 m): 0 shadowed. The pre-pass drawn with the bridge's jitter (OnDraw's), the helper's
-//    start positions within 5 cm of the CPU's ground points at D3D9's pixel centres in the first traced frame (with the
+//    start positions within 8 mm of the CPU's ground points at D3D9's pixel centres in the first traced frame (with the
 //    game's unjittered camera at D3D11's texel centres: up to 0.69 m under the ground, every pixel shadowed). Each traced
 //    frame's request as NRD's Run reads it (nrd_d3d12.hpp): clip w the view depth in metres (its row's length 1 within 0.5%), the
 //    jitter the pre-pass was drawn with within 0.001 pixels (off by D3D9's half pixel without the request's own words); a point
@@ -2489,7 +2489,9 @@ int main(int argc, char** argv) {
                         "mean visibility %.3f over %zu pixels (positions %ux%u, visibility %ux%u format %d)\n",
                         worst, worst_height, ground_sun / static_cast<double>(std::max<size_t>(ground_pixels, 1)), ground_pixels, positions_desc.Width,
                         positions_desc.Height, sun_desc.Width, sun_desc.Height, static_cast<int>(sun_desc.Format));
-            CHECK(worst < 0.05);
+            // 2 to 6 mm by the test's own drawing (its corners' float32 clip places near 2e6 units, the 24-bit depth); without
+            // Camera::pixel_offsets 11 to 21 mm (counted; 11 to 17 in the runs before them).
+            CHECK(worst < 0.008);
           }
           traced.push_back(count);
         }

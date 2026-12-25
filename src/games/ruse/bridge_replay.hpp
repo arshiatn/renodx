@@ -60,6 +60,9 @@ constexpr UINT STREAMS = 4;
 // was new at once. Unseen for PLACE_RELEASE_FRAMES a placement is forgotten. The game names no object: its draws are told apart
 // by where they are [NV: dxvk-remix rtx_draw_call_tracker.cpp:263-321, uniqueObjectDistance].
 constexpr double PLACE_TOLERANCE = 32.0;
+// [NV: dxvk-remix lets an instance go one frame after it was last seen: rtx_options.h:631 numFramesToKeepInstances,
+// rtx_draw_call_tracker.cpp:559. OURS (OP-129): 600 frames, or PLACE_STILL_FRAMES for a place seen in one frame alone (a moving
+// unit's); a still mesh hangs on its placement and would be captured as drawn again.]
 constexpr uint64_t PLACE_RELEASE_FRAMES = 600;
 // A rigid draw at its placement this many frames since it was made is still: a static mesh for ray tracing (CaptureScene);
 // before, and a draw that moves on more than PLACE_TOLERANCE in that time (2 units a frame), it is captured as drawn.

@@ -14,9 +14,9 @@
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
 # (sprites.cpp), likewise. -Motion: the units' own motion (motion.cpp), likewise. -Fences: GPU Sync's hand-overs (fences.cpp), likewise.
 # -Camera: the rays' and the replay's camera (camera.cpp), numbers alone, no GPU. -Fault: the test built over the add-on's headers with one line
-# broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
+# broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera, starts, flag: likewise, 12, 5, 12 and 12; binding, row, register: with -Light, h;
 # back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6; held: likewise, after the reset;
-# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d; rounded, hoard: with -Camera, 15a and 15c, 15b). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# swapped, shift, raster, bones, ghost, inverse, game_rows, walk, blended, reach: with -Motion, 14b; other_camera, lost: 14d; rounded, hoard, half: with -Camera, 15a and 15c, 15b, 15d). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -37,7 +37,7 @@ param(
   [switch]$Motion,
   [switch]$Fences,
   [switch]$Camera,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard', 'held')][string]$Fault = '',
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic', 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost', 'rounded', 'hoard', 'half', 'held', 'starts', 'flag')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -118,10 +118,10 @@ $faultInclude = @()
 if ($Fault) {
   $suffix = "_$Fault"
   $tests = @(, $(switch ($Fault) {
-        { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
+        { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic', 'starts', 'flag' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
         { $_ -in 'swapped', 'shift', 'raster', 'bones', 'ghost', 'inverse', 'game_rows', 'walk', 'blended', 'reach', 'other_camera', 'lost' } { @('motion.cpp', "ruse_motion_$Fault.exe") }
-        { $_ -in 'rounded', 'hoard' } { @('camera.cpp', "ruse_camera_$Fault.exe") }
+        { $_ -in 'rounded', 'hoard', 'half' } { @('camera.cpp', "ruse_camera_$Fault.exe") }
         default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
       }))
 }
@@ -151,6 +151,9 @@ if ($Fault -and -not $RunOnly) {
     { $_ -in 'inverse', 'rounded' } { 'state.scene_rows_frame == state.frame && SameCamera(state.scene_rows, *inverse) &&', 'false &&' }
     'held' { "  if (host != nullptr) {`n    CloseSpriteLayers(host);", "  if (false) {`n    CloseSpriteLayers(host);" }
     'hoard' { '(placement.frame == placement.made_frame ? PLACE_STILL_FRAMES : PLACE_RELEASE_FRAMES)', 'PLACE_RELEASE_FRAMES' }
+    'half' { ' - (shift[0] * values[0]) - (shift[1] * values[1])', '' }
+    'starts' { 'camera.pixel_offsets = bridge::PixelOffsets(inverse, eye, shift);', '' }
+    'flag' { '? POSITIONS_FROM_EYE :', '? 0u :' }
     'game_rows' { 'rows_frame != UINT32_MAX && rows_frame + 1 == state.frame &&', 'false &&' }
     'other_camera' { '<= 0.01)) return false;', '<= 1e30)) return false;' }
     'lost' { 'state.motion_objects = {};', 'state.motion_objects = {.failed = state.motion_objects.failed};' }
@@ -180,13 +183,16 @@ if ($Fault -and -not $RunOnly) {
     'camera' { '(camera_frame == state.frame ? 0 : ', '(false ? 0 : ' }
   }
   $faultRoot = Join-Path $testBuild "fault_$Fault"
-  New-Item -ItemType Directory -Force -Path (Join-Path $faultRoot 'src\games\ruse') | Out-Null
+  $headers = @('ruse\ray_tracing.hpp', 'ruse\bridge.hpp', 'ruse\bridge_replay.hpp')
+  if ($Fault -eq 'flag') { $headers += 'twattila\rt_core.hpp' }  # of the shared headers R.U.S.E. takes, no other includes it
   $places = 0
-  foreach ($header in 'ray_tracing.hpp', 'bridge.hpp', 'bridge_replay.hpp') {
-    $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot "src\games\ruse\$header")).Replace("`r`n", "`n")
+  foreach ($header in $headers) {
+    $game = Split-Path $header
+    New-Item -ItemType Directory -Force -Path (Join-Path $faultRoot "src\games\$game") | Out-Null
+    $source = [System.IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$header")).Replace("`r`n", "`n")
     $places += $source.Split([string[]]@($from), [System.StringSplitOptions]::None).Count - 1
-    $source = $source.Replace($from, $to).Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', '#include "src/games/ruse/')
-    [System.IO.File]::WriteAllText((Join-Path $faultRoot "src\games\ruse\$header"), $source)
+    $source = $source.Replace($from, $to).Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/').Replace('#include "./', "#include `"src/games/$game/")
+    [System.IO.File]::WriteAllText((Join-Path $faultRoot "src\games\$header"), $source)
   }
   if ($places -ne 1) { throw "The planted fault's line is in the add-on's headers $places times, not once: $from" }
   $faultInclude = @('/I', $faultRoot)

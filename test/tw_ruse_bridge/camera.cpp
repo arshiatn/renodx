@@ -8,7 +8,10 @@
 //    draws' + PLACE_STILL_FRAMES + 64 (Replay looks every 64 frames) + 1 over 700 frames.
 // 15c. A point of a house captured under one camera (the last frame's, moved into this one's as CaptureScene moves it) and the
 //    same point as this frame's camera drew it come back to the world at most 1 unit (1 cm) apart, and 1 unit from where it is.
-// Faults (run.ps1 -Camera -Fault): rounded (the game's float inverse everywhere: 15a and 15c red), hoard (every place kept
+// 15d. Where the rays start: rt_positions.cs's sums in float32 with the rows of PixelOffsets, the eye added last, against the same
+//    pixel and the same float depth through the drawn rows' inverse in doubles, for both cameras at view depths of 100 m to 9 km:
+//    1 cm at most.
+// Faults (run.ps1 -Camera -Fault): half (the draws' jitter and D3D9's half pixel left out of the rows: 15d red), rounded (the game's float inverse everywhere: 15a and 15c red), hoard (every place kept
 // PLACE_RELEASE_FRAMES: 15b red).
 #include "test/tw_ruse_bridge/scene.hpp"
 
@@ -163,6 +166,45 @@ int main() {
     }
     std::printf("15c: captured under camera %zu, drawn under the other: %.3f units apart at most, the drawn one %.3f from its place\n", last, apart, off);
     CHECK(apart <= 1.0 && off <= 1.0);
+  }
+
+  // 15d.
+  constexpr double PICTURE_WIDTH = 3840;
+  constexpr double PICTURE_HEIGHT = 2160;
+  constexpr std::array<double, 2> SHIFT = {1.625 / PICTURE_WIDTH, -0.125 / PICTURE_HEIGHT};  // a jitter of (0.3125, -0.4375) pixels
+  for (size_t index = 0; index < CAMERAS.size(); ++index) {
+    begin_frame(CAMERAS[index]);
+    std::array<double, 16> view_projection = {};
+    std::array<double, 3> eye = {};
+    std::array<double, 16> inverse = {};
+    REQUIRE(bridge::CurrentCamera(&view_projection, &eye, &inverse));
+    const std::array<float, 16> rows = bridge::PixelOffsets(inverse, eye, SHIFT);
+    // Clip z = `slope` x the view depth + `offset`.
+    const double slope = std::hypot(view_projection[8], view_projection[9], view_projection[10])
+                         / std::hypot(view_projection[12], view_projection[13], view_projection[14]);
+    const double offset = view_projection[11] - (slope * view_projection[15]);
+    for (const double metres : {100.0, 300.0, 1000.0, 3000.0, 9000.0}) {
+      const auto depth = static_cast<float>(slope + (offset * ruse::HELPER_METRES / metres));
+      double worst = 0;
+      for (int y = 0; y <= 2159; y += 127) {
+        for (int x = 0; x <= 3839; x += 349) {
+          const std::array<float, 4> clip = {((static_cast<float>(x) + 0.5f) / 3840.f * 2.f) - 1.f, ((static_cast<float>(y) + 0.5f) / 2160.f * -2.f) + 1.f,
+                                             1.f - depth, 1.f};
+          const auto along = [&](size_t row) {
+            return (rows[row * 4] * clip[0]) + (rows[(row * 4) + 1] * clip[1]) + (rows[(row * 4) + 2] * clip[2]) + (rows[(row * 4) + 3] * clip[3]);
+          };
+          const Vector place = Transform(inverse, {((x + 0.5) / PICTURE_WIDTH * 2) - 1 - SHIFT[0], 1 - ((y + 0.5) / PICTURE_HEIGHT * 2) - SHIFT[1], depth, 1});
+          std::array<double, 3> off = {};
+          for (size_t axis = 0; axis < 3; ++axis) {
+            const float start = (along(axis) / along(3)) + static_cast<float>(eye[axis] * ruse::HELPER_METRES);
+            off[axis] = start - (place[axis] / place[3] * ruse::HELPER_METRES);
+          }
+          worst = std::max(worst, std::hypot(off[0], off[1], off[2]));
+        }
+      }
+      std::printf("15d: camera %zu, view depth %.0f m: the rays start %.4f m from the pixel's place at most\n", index, metres, worst);
+      CHECK(worst <= 0.01);
+    }
   }
   renodx::utils::device_proxy::proxy_device_reshade = nullptr;
   std::printf("%s\n", failures == 0 ? "PASS" : (std::to_string(failures) + " FAILURES").c_str());

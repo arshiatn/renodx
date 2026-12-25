@@ -528,6 +528,23 @@ inline bool CurrentCamera(std::array<double, 16>* view_projection, std::array<do
   return true;
 }
 
+// Where each pixel of a depth lies, as an offset from the eye in metres (rt_core.hpp Camera::pixel_offsets): the inverse's rows less
+// the eye times its w row, clip x and y moved back by `shift` (the draws' jitter and D3D9's half pixel, a w), for 1 - depth: near 1
+// the w row cancels, and 1 - depth is exact in float32. In doubles; the world's own numbers (near 2e6) never meet a float.
+inline std::array<float, 16> PixelOffsets(const std::array<double, 16>& inverse, const std::array<double, 3>& eye, const std::array<double, 2>& shift) {
+  std::array<float, 16> offsets = {};
+  for (size_t row = 0; row < 4; ++row) {
+    std::array<double, 4> values = {};
+    for (size_t k = 0; k < 4; ++k) {
+      values[k] = (row < 3 ? (inverse[(row * 4) + k] - (inverse[12 + k] * eye[row])) * HELPER_METRES : inverse[12 + k]);
+    }
+    values[3] += values[2] - (shift[0] * values[0]) - (shift[1] * values[1]);
+    values[2] = -values[2];
+    std::ranges::transform(values, offsets.begin() + (row * 4), [](double value) { return static_cast<float>(value); });
+  }
+  return offsets;
+}
+
 // The camera pass's constants (0x88292FC6's c0-c8) as it draws, last frame's view-projection (c0-c3) replaced by the rows
 // last frame was drawn with: with a camera that stands the game's own is 10 float steps off them (0.005 pixel at 80 m), and
 // the motion is to where the last picture has each pixel [NV: Donut TemporalAntiAliasingPass.cpp:214, :224-225 viewPrevious,

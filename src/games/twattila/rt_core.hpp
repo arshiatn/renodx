@@ -597,6 +597,10 @@ struct Camera {
   // Host::clip_relative's: rows 0-2 a clip position's world offset from the camera (made in doubles, no division), row 3
   // the camera's position (w 1).
   std::array<float, 16> relative_inverse = {};
+  // The pixels' places as offsets from `position`, which rt_positions adds last [NV: RTXDI FullSample GBufferHelpers.hlsli:101-113]:
+  // rows for (clip x, y per w at D3D11's texel centres, 1 - depth, 1) to (the offset, 1) / clip w, made in doubles by the host. None:
+  // through `inverse_view_projection`, whose float32 rows cancel far from the world's origin (R.U.S.E., 25 km from it: 0.1 to 4 m).
+  std::optional<std::array<float, 16>> pixel_offsets;
 };
 
 // The game's main view as ray tracing needs it, from the addon's anti-aliasing (the TW games' anti_aliasing.hpp,
@@ -1292,6 +1296,7 @@ struct PositionConstants {
   std::array<uint32_t, 4> size;
 };
 constexpr uint32_t POSITIONS_GROUND_LIFTED = 1;  // size's w: the ground is drawn off the captured one
+constexpr uint32_t POSITIONS_FROM_EYE = 2;       // and: the rows are Camera::pixel_offsets
 
 // How long after its first ask Path-Traced (ReSTIR PT) counts as getting ready (the helper makes its pipelines on a thread
 // of its own; cold, 6.5 s measured with no game beside it), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
@@ -5605,10 +5610,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     }
     part_done(1);
     runtime.positions = {
-        .inverse_view_projection = camera.inverse_view_projection,
+        .inverse_view_projection = camera.pixel_offsets.value_or(camera.inverse_view_projection),
         .camera = {camera.position[0], camera.position[1], camera.position[2], 1.f},
         .size = {render_size[0], render_size[1], ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && host.campaign_sea_level) ? 1u : 0u),
-                 (host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)},
+                 (camera.pixel_offsets.has_value() ? POSITIONS_FROM_EYE : 0u) | (host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)},
     };
     runtime.eye = {};
     if (!host.positions_code.empty() && std::ranges::all_of(camera.position, [](float axis) { return std::isfinite(axis); })) {

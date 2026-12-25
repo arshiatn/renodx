@@ -726,6 +726,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     camera.relative_inverse[12 + axis] = camera.position[axis];
   }
   camera.relative_inverse[15] = 1.f;
+  camera.pixel_offsets = bridge::PixelOffsets(inverse, eye, shift);
   // NRD takes for its jitter what `view_projection` holds as a shear and `jitter_clip` names, together (nrd_d3d12.hpp Run;
   // within half a pixel [NV: NRDSettings.h cameraJitter]). The shear holds more than the draws' jitter: D3D9's half pixel and
   // what the game's rows are off a right angle. So the words are the jitter less the shear.
