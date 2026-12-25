@@ -120,10 +120,11 @@ inline constexpr uint32_t STOP_TEST_PARTS = 64;  // R8
 inline constexpr uint32_t GATHER_PART_AHEAD = 16;
 inline constexpr uint32_t GATHER_ANIMATION_AHEAD = 8;
 inline constexpr uint32_t WRITE_AHEAD = 16;
-// Ours: main's waits. A piece takes 3 to 12 us, so a longer wait means its thread has no core; SwitchToThread helps only
-// a thread that waits for main's own core.
+// [OURS OP-439: main's waits.] A piece takes 3 to 12 us, so a longer wait means its thread has no core; SwitchToThread
+// helps only a thread that waits for main's own core.
 inline constexpr int64_t LEND_AFTER_US = 20;
 inline constexpr int64_t YIELD_AFTER_US = 2000;
+inline constexpr uint32_t RAISE_LOOK_TURNS = 64;  // [OURS OP-439] an idle helper's turns between two looks (Help)
 inline constexpr int64_t LONG_JOIN_US = 500;
 
 // Test keys of [Attila64Plugin].
@@ -133,10 +134,12 @@ inline constexpr wchar_t INI_TIMES[] = L"PackRowsTimes";
 // What main does about a helper without a core. Each holds the one before.
 enum WaitArm : uint32_t {
   WAIT_ONLY = 1,  // nothing
-  // Main lends its priority: Windows' own rule for the owner of a critical section (Microsoft Learn, "Priority
-  // Inversion"; Sha, Rajkumar and Lehoczky, "Priority Inheritance Protocols", IEEE Trans. Computers 39(9), 1990), here for
-  // a wait Windows cannot see. As there it goes to the thread that holds the piece and ends with the piece: a helper that
-  // only looks for work never has it. Ours: two steps above main's own priority, since the threads in the way have main's.
+  // Main lends priority to the helper that holds the piece it waits for, until the piece ends: Windows' own rule for the
+  // owner of a critical section (Microsoft Learn, "Priority Inversion"), here for a wait Windows cannot see. A helper that
+  // only looks for work never has it. ABOVE main's, and only once main waits: the threads in the way run on other cores
+  // with main's own priority, so the same one would change nothing. That is priority boosting on demand (Brandenburg,
+  // "Multiprocessor Real-Time Locking Protocols", arXiv 1909.09600, 3.4, 3.6, 3.7, 4.1.3). [OURS OP-439: the number: two
+  // steps, what Windows adds to a thread that wakes in the foreground process.]
   WAIT_LEND = 2,
   WAIT_RAISED = 3,  // the pool's threads one step higher for good
 };
@@ -230,8 +233,9 @@ struct alignas(64) Helper {
   std::atomic<bool> inside = false;
   // Set in front of a claim, so that main sees it once it sees the claim; cleared behind the piece.
   std::atomic<bool> has_piece = false;
-  // Main's loan. Main raises the thread and then sets it, the helper goes back to normal and then clears it: whichever
-  // comes last, a raised helper finds it set at its next look, or main does at the job's end.
+  // Main's loan. Main raises the thread and then sets it, the helper clears it and then goes back to normal: behind every
+  // mark a way back is still to come, the helper's at its next look or main's at the job's end. The other order would let
+  // the helper clear the mark of a loan that main has just given anew (WaitForHelper).
   std::atomic<bool> lent = false;
 };
 static std::array<Helper, node_clears::POOL_THREADS_CAP> helpers;
@@ -250,7 +254,8 @@ struct KeepKey {
 // The test seam's places (State::pause), each with the block it is at; WAKE and ENTER with the helper's index.
 enum PausePoint : uint32_t { PAUSE_GATHER, PAUSE_PLACE, PAUSE_WRITE, PAUSE_ENTER, PAUSE_WAKE };
 
-// Main's, but for what a helper reads: `helper_count`, written while no job is open and read behind `open`, and `pause`.
+// Main's, but for what a helper reads: `helper_count` and `wait_arm`, written while no job is open and read behind `open`,
+// and `pause`.
 struct State {
   std::atomic<DWORD> main_tid = 0;  // the game's main thread, once the row runs; 0: every call is the game's
   std::atomic<bool> start_pending = false;  // the code check held at init and no game start has taken it yet
@@ -452,6 +457,7 @@ static void Help(uint32_t thread_index) noexcept {
   }
   // The count is a test's and the bench's way to fewer helpers; main waits for every thread that may have seen `open`.
   if (job.open.load(std::memory_order_seq_cst) && thread_index < state.helper_count) {
+    uint32_t idle_turns = 0;
     for (;;) {
       // Read first: what main placed before it is then seen by the two tries.
       const bool stopped = job.stopped.load(std::memory_order_acquire);
@@ -461,11 +467,21 @@ static void Help(uint32_t thread_index) noexcept {
       }
       // With main's loop over it stays until Close takes it back: main waits for this thread there.
       if (!stopped && helper.lent.load(std::memory_order_acquire)) {
+        helper.lent.store(false, std::memory_order_seq_cst);
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-        helper.lent.store(false, std::memory_order_release);
       }
       if (worked) continue;
       if (stopped) break;
+      // Main can lose its core between the raise and its mark, also to the very thread it has raised: that one ends its
+      // piece, finds no mark and would spin above main until main gets another core. Lowered alone it would keep the core
+      // for a new time slice: only a higher thread takes it over (ReactOS's form of the scheduler, KeSetBasePriorityThread
+      // and KiSetPriorityThread). SwitchToThread lets any ready thread of this core on.
+      ++idle_turns;
+      if (idle_turns % RAISE_LOOK_TURNS == 0 && state.wait_arm == WAIT_LEND
+          && GetThreadPriority(GetCurrentThread()) != THREAD_PRIORITY_NORMAL) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+        SwitchToThread();
+      }
       _mm_pause();
     }
   }
@@ -484,8 +500,11 @@ static void WaitForHelper(std::atomic<bool> Helper::* awaited, int64_t* since) n
   if (state.wait_arm == WAIT_LEND && now - *since >= state.lend_after) {
     for (uint32_t index = 0; index < node_clears::state.pool_threads; ++index) {
       Helper& helper = helpers[index];
-      if (helper.lent.load(std::memory_order_acquire) || !(helper.*awaited).load(std::memory_order_relaxed)) continue;
-      SetThreadPriority(node_clears::state.threads[index], THREAD_PRIORITY_HIGHEST);
+      if (!(helper.*awaited).load(std::memory_order_relaxed)) continue;
+      HANDLE const thread = node_clears::state.threads[index];
+      // Marked but at normal priority: it had gone back by itself when the mark came, and it may have no core since.
+      if (helper.lent.load(std::memory_order_acquire) && GetThreadPriority(thread) != THREAD_PRIORITY_NORMAL) continue;
+      SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST);
       helper.lent.store(true, std::memory_order_release);
       ++times.lends;
     }

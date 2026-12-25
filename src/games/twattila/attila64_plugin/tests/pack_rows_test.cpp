@@ -493,9 +493,11 @@ void Set(const Setup& setup) {
   upload.inside = nullptr;
   take_memory_away = false;
 }
+// No loan is out: a mark left alone would keep its helper from the next one.
 bool PrioritiesNormal() {
   return std::ranges::all_of(std::span(node_clears::state.threads).first(node_clears::state.pool_threads),
-                             [](HANDLE thread) { return GetThreadPriority(thread) == THREAD_PRIORITY_NORMAL; });
+                             [](HANDLE thread) { return GetThreadPriority(thread) == THREAD_PRIORITY_NORMAL; })
+         && std::ranges::none_of(pack_rows::helpers, [](const auto& helper) { return helper.lent.load(); });
 }
 uint64_t RanMs(HANDLE thread) {
   FILETIME created = {};
@@ -1018,6 +1020,101 @@ void TestLend() {
   // return it hundreds of times in the 5 ms.
   Expect(most_lends <= 50, "lend: only a thread that holds a piece gets the priority");
   Expect(normal == 2 * ROUNDS, "lend: every pool thread is back at normal priority after the call");
+}
+
+// Main loses its core between the raise and its mark. Here main raises the helpers in the open job and leaves the mark out:
+// each goes back by itself, but not in the arm that raises them for good.
+void TestRaiseWithoutMark() {
+  std::mt19937 random(23);
+  World world = MakeWorld({.parts = 8000, .animations = 800, .textures = 1}, &random);
+  while (world.list_count < 8000) world = MakeWorld({.parts = 8000, .animations = 800, .textures = 1}, &random);
+  const Call all = {.first = 0, .end = world.list_count};
+  const Result game = RunCall(world, all, WHO_GAME);
+  static uint32_t raised;
+  static uint32_t went_back;
+  static uint32_t kept;
+  uint32_t same = 0;
+  constexpr uint32_t ROUNDS = 10;
+  for (const pack_rows::WaitArm arm : {pack_rows::WAIT_LEND, pack_rows::WAIT_RAISED}) {
+    raised = went_back = kept = 0;
+    for (uint32_t round = 0; round < ROUNDS; ++round) {
+      Set({.wait_arm = arm});
+      at_piece = [](pack_rows::PausePoint point, uint32_t block) {
+        if (point != pack_rows::PAUSE_PLACE || block != 1) return;
+        const bool lends = pack_rows::state.wait_arm == pack_rows::WAIT_LEND;
+        const int priority = (lends ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL);
+        std::vector<HANDLE> threads;
+        for (uint32_t index = 0; index < pack_rows::state.helper_count; ++index) {
+          const auto& inside = pack_rows::helpers[index].inside;
+          for (const uint64_t end = GetTickCount64() + 200; !inside.load() && GetTickCount64() < end;) Sleep(0);
+          // One that is inside stays until main goes on.
+          if (!inside.load()) continue;
+          threads.push_back(node_clears::state.threads[index]);
+          SetThreadPriority(threads.back(), priority);
+        }
+        const auto all_at = [&](int wanted) {
+          return std::ranges::all_of(threads, [&](HANDLE thread) { return GetThreadPriority(thread) == wanted; });
+        };
+        for (const uint64_t end = GetTickCount64() + (lends ? 500 : 20);
+             (!lends || !all_at(THREAD_PRIORITY_NORMAL)) && GetTickCount64() < end;) {
+          _mm_pause();
+        }
+        raised += static_cast<uint32_t>(threads.size());
+        went_back += (all_at(THREAD_PRIORITY_NORMAL) ? 1 : 0);
+        kept += (all_at(priority) ? 1 : 0);
+        for (HANDLE thread : threads) SetThreadPriority(thread, THREAD_PRIORITY_NORMAL);
+      };
+      same += ((game == RunCall(world, all, WHO_OURS)) ? 1 : 0);
+    }
+    if (arm == pack_rows::WAIT_LEND) {
+      Expect(raised != 0 && went_back == ROUNDS, "lend: a helper raised without the mark goes back by itself");
+    } else {
+      Expect(raised != 0 && kept == ROUNDS, "lend: the arm that raises the helpers for good keeps them raised");
+    }
+  }
+  Expect(same == 2 * ROUNDS, "lend: the game's bytes with helpers raised without the mark");
+  Set({});
+}
+
+// The mark that main sets once it has its core again finds the helper at normal priority. Here a helper marks itself so in
+// its piece and sleeps: main raises it all the same.
+void TestMarkBehindTheWayBack() {
+  std::mt19937 random(29);
+  World world = MakeWorld({.parts = 8000, .animations = 800, .textures = 1}, &random);
+  while (world.list_count < 8000) world = MakeWorld({.parts = 8000, .animations = 800, .textures = 1}, &random);
+  const Call all = {.first = 0, .end = world.list_count};
+  const Result game = RunCall(world, all, WHO_GAME);
+  static std::atomic<bool> once;
+  static std::atomic<uint32_t> marked;
+  static std::atomic<uint32_t> raised;
+  marked = raised = 0;
+  uint32_t same = 0;
+  uint32_t normal = 0;
+  constexpr uint32_t ROUNDS = 20;
+  for (uint32_t round = 0; round < ROUNDS; ++round) {
+    Set({});
+    once = true;
+    at_piece = [](pack_rows::PausePoint point, uint32_t /*block*/) {
+      if (point != pack_rows::PAUSE_GATHER || GetCurrentThreadId() == main_thread || !once.exchange(false)) return;
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+      for (uint32_t index = 0; index < node_clears::state.pool_threads; ++index) {
+        if (GetThreadId(node_clears::state.threads[index]) == GetCurrentThreadId()) pack_rows::helpers[index].lent.store(true);
+      }
+      ++marked;
+      // Main waits for this block as soon as it gets there.
+      for (const uint64_t end = GetTickCount64() + 200; GetTickCount64() < end;) {
+        Sleep(1);
+        if (GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_NORMAL) continue;
+        ++raised;
+        return;
+      }
+    };
+    same += ((game == RunCall(world, all, WHO_OURS)) ? 1 : 0);
+    normal += (PrioritiesNormal() ? 1 : 0);
+  }
+  Expect(marked != 0 && raised == marked, "lend: a helper with an old mark at normal priority is raised");
+  Expect(same == ROUNDS && normal == ROUNDS, "lend: the game's bytes and normal priorities behind an old mark");
+  Set({});
 }
 
 // No helper stays inside beside the upload once nothing is open.
@@ -1590,6 +1687,8 @@ int wmain(int argc, wchar_t** argv) {
   TestLateHelper();
   TestFewerHelpers();
   TestLend();
+  TestRaiseWithoutMark();
+  TestMarkBehindTheWayBack();
   TestRing(40);
   TestRandom(rounds, 1222);
   std::printf("%s: %d checks, %d failure(s)%s\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures,
