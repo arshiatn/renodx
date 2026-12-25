@@ -74,9 +74,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       break;
     case REF_SOURCE_REFLECTION: {
       // The light the game composes from it, rgb x a (rt_reflection.hlsli: rgb x a + its environment x (1 - a); a 2, the light with
-      // its material, counts as 1): REF_REFLECT_LIGHT's candidate.
+      // its material, counts as 1; the split's share of one frame reads up to 1.63 and is not cut, or its mean would be dark):
+      // REF_REFLECT_LIGHT's candidate.
       const float4 reflected = reflection[id.xy];
-      const float reflected_share = min(reflected.a, 1.f);
+      const float reflected_share = (reflected.a > 1.75f) ? 1.f : reflected.a;
       value = float4(reflected.rgb * reflected_share, reflected_share);
       break;
     }

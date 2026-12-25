@@ -63,8 +63,13 @@ void main(
 #ifdef RENODX_ATTILA_REFLECT
   const float2 rt_pixel = ReflectionPixel(uint2(v0.xy), g_buffers_scale, g_viewport_dimensions.xy);  // the reflection pass's own
   const uint rt_blur = RtBlur(rt_pixel, t_rt_material.Load(int3(rt_pixel, 0)).w, g_flags);
+  // The second blur takes this light from t47 itself: no light here for the taps of the water beside it (RtReflection).
+  if (rt_blur == RT_BLUR_MATERIAL) {
+    o0.xyz = 0.f;
+    return;
+  }
   [branch]
-  if (rt_blur == RT_BLUR_NONE || rt_blur == RT_BLUR_MATERIAL) {
+  if (rt_blur == RT_BLUR_NONE) {
     o0.xyz = t_rt_reflection.Load(int3(rt_pixel, 0)).rgb;
     return;
   }

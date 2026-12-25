@@ -154,7 +154,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // remodulation has no such case: it keeps its factors off 0 (NRD.hlsli NRD_MaterialFactors).
   const float share = written[id.xy].a;
   float3 light = (share > 0.f) ? (REBLUR_BackEnd_UnpackRadiance(denoised[id.xy]).rgb / max(min(share, 1.f), 1e-3f)) : 0.f;
-  if (share > 1.5f) {  // 2: with its material
+  if (share > 1.75f) {  // 2: with its material (the split's share reads up to 1.63)
     const bool squared_lobe = (lobe & 2u) != 0u;
     const float alpha = ReflectAlphaOf(ReflectRoughnessOf(saturate(guide_roughness[id.xy]), (lobe & 1u) != 0u, squared_lobe), squared_lobe);
     light *= NrdReflectionFactor(guide_normals[id.xy].xyz, camera - positions[id.xy].xyz, LobeF0(specular_f0_guide[id.xy].rgb), alpha);

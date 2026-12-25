@@ -28,6 +28,9 @@ cbuffer rt_reflection_flags : register(b10) {
 };
 
 static const float RT_REFLECTION_ROUGH_LIMIT = 0.75f;  // rt_path.hlsli ROUGH_LIMIT: smoother surfaces have the rays' reflection
+#ifdef RENODX_ATTILA_REFLECT
+static const float RT_MATERIAL_MARK = 1.75f;  // t47's a above it is the mark 2: the split's share of one frame reads up to 1.63 (rt_path.hlsli)
+#endif
 
 // Whether the water (drawn after the G-buffer the rays start from) has its own reflections from them.
 bool RtWaterReflections() {
@@ -79,9 +82,11 @@ float3 RtOccludedEnvironment(float2 render_pixel, float3 environment) {
 
 // The reflection at a render pixel: the rays' light for the share that met a surface, `environment` for the rest.
 float3 RtReflection(float2 render_pixel, float3 environment) {
-  float4 traced = t_rt_reflection.Load(int3(render_pixel, 0));
+  const float4 traced = t_rt_reflection.Load(int3(render_pixel, 0));
 #ifdef RENODX_ATTILA_REFLECT
-  traced.a = min(traced.a, 1.f);
+  // The blurs take that light from t47 themselves (RT_BLUR_MATERIAL). None here: a tap of the water's own reflection beside it
+  // (RtLitTap) would take it, Fresnel in it, for a whole one.
+  if (traced.a > RT_MATERIAL_MARK) return 0.f;
 #endif
   return traced.rgb * traced.a + environment * (1.f - traced.a);
 }

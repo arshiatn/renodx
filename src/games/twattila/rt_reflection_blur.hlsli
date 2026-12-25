@@ -22,11 +22,13 @@ static const uint RT_BLUR_MATERIAL = 4u;  // no tap and no factor: the rays' lig
 // How a pixel is blurred. `material`: the G-buffer's third target's w (its flag 4: water, which has the rays' light only
 // while it was traced from its own surface); `pass_flags`: g_flags.
 uint RtBlur(float2 render_pixel, float material, int pass_flags) {
-  // The pixel's own mark first: the game's factor is over it already.
-  if ((rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection.Load(int3(render_pixel, 0)).a > 1.5f) return RT_BLUR_MATERIAL;
+  // Water that keeps the game's own reflection: the rays' light there is the ground's under it, and so is its mark.
+  const bool games_water = ((uint)floor(material * 255.f + 0.5f) & 4u) != 0u && !RtWaterReflections();
+  // The pixel's own mark before the chain's: the game's factor is over it already.
+  if ((rt_reflection_flags.y & 1u) != 0u && !RtWholeBarred(pass_flags) && t_rt_reflection.Load(int3(render_pixel, 0)).a > RT_MATERIAL_MARK && !games_water) return RT_BLUR_MATERIAL;
   if (rt_reflection_flags.z == 2u) return RT_BLUR_CENTRE;
   if ((rt_reflection_flags.y & 1u) == 0u || RtWholeBarred(pass_flags)) return RT_BLUR_GAME;
-  if (((uint)floor(material * 255.f + 0.5f) & 4u) != 0u && !RtWaterReflections()) return RT_BLUR_LIT;
+  if (games_water) return RT_BLUR_LIT;
   // No roughness to give: with flags.y set the mark alone decides.
   return RtTracedHere(render_pixel, 0.f) ? RT_BLUR_NONE : RT_BLUR_GAME;
 }

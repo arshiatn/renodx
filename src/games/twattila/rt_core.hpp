@@ -6846,6 +6846,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         .environment_count = (whole ? runtime.environment_count : 0u),
     };
     const bool reflected = dlaa_bridge::TraceReflections(native, request);
+    // Water that was not traced has the ground's normal in the guides: the late pass writes its own over it (LATE_BENT).
+    bridge.normals_bent = bridge.normals_bent && runtime.water_traced;
     runtime.reflect_whole = reflected && whole;
     if (reflected != runtime.reflected
         || (reflected && (runtime.water_traced != runtime.water_traced_logged || whole != runtime.reflect_whole_logged))) {

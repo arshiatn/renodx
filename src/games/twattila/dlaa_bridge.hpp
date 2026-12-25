@@ -397,7 +397,7 @@ struct Bridge {
   Texture rt_environment;  // v37: the game's environment cube, RT_ENVIRONMENT_SIZE square slices (PrepareOptions::environment)
   Texture rr_hit_distance;
   bool hit_distance_written = false;
-  bool normals_bent = false;  // this frame's whole reflections put their lobes' normals into `normals`
+  bool normals_bent = false;  // this frame's whole reflections put their lobes' normals into `normals`, the water's among them
   // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds what a pixel without a traced reflection gets: all
   // RR_SKY_HIT_DISTANCE (cleared by Evaluate) or, 64-bit Attila, by its roughness (anti_aliasing WriteGuides), until a reflections
   // request may have written it.

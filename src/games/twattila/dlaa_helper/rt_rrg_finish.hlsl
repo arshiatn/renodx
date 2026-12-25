@@ -82,7 +82,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // history or blur may still hold some there, as NRD's did (rt_nrd_finish.hlsl).
   const float share = reflection[id.xy].a;
   float3 light = Shown(denoised_light[id.xy].rgb, packed_light[id.xy].rgb);
-  if (share > 1.5f) light *= RrgMaterial(packed_specular_albedo[id.xy].rgb);
+  if (share > 1.75f) light *= RrgMaterial(packed_specular_albedo[id.xy].rgb);
   reflection[id.xy] = float4((holds_light && share > 0.f) ? min(light / max(min(share, 1.f), 1e-3f), RRG_FAR) : 0.f, share);
   specular_open[id.xy] = holds_light ? 1.f : saturate(Shown(denoised_occlusion[id.xy].xxx, packed_occlusion[id.xy].xxx).x);
 #else
