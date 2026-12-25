@@ -15550,7 +15550,10 @@ class RtScene12 {
       di_refusal_.Refused(bytes, frame);
       return false;
     }
-    di_refusal_ = {};
+    // The members alone (NEE-AT's, 2 MB) say nothing about what RTXDI's passes were refused.
+    if (rtxdi || bytes >= di_refusal_.bytes) {
+      di_refusal_ = {};
+    }
     if (passes_made) {
       const D3D12_RESOURCE_DESC size = positions_->GetDesc();
       slow_report_ += std::format("{}{}", (slow_report_.empty() ? "" : "\n"),
@@ -18933,7 +18936,9 @@ class RtScene12 {
 #else
     constexpr bool sun_asked = false;
 #endif
-    if (sun_asked) {
+    // Not while the torches' memory is refused: nothing reads last frame's scene then, and it takes room (a trace that runs the passes
+    // marks itself).
+    if (sun_asked && di_refusal_.failures == 0) {
       last_scene_user_frame_ = frame;
     }
     const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && (lights_sent || sun_asked);
@@ -19648,12 +19653,13 @@ class RtScene12 {
       di_decided_frame_ = frame;
     }
     bool di = di_memory;
-    // The sun's rays' starts, made while it is in the memory (given back after HISTORY_FRAMES without it: ExpireHistory).
+    // The sun's rays' starts, made while it is in the memory (given back after HISTORY_FRAMES without it: ExpireHistory). Their views
+    // are written over the null ones: no list on the GPU may still read those [NV: RTXDI FullSample SceneRenderer.cpp:613-616].
     bool di_sun = di && sun_asked;
     if (const uint64_t sun_bytes = (di_sun ? DiMissingBytes(true, true, di_layout) : 0u); sun_bytes != 0) {
       if (di_sun_refusal_.Waits(sun_bytes, frame)) {
         di_sun = false;
-      } else if (Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::addressof(di_sun_origin_[0])) && Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::addressof(di_sun_origin_[1]))) {
+      } else if (WaitFor(own_value_) && Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::addressof(di_sun_origin_[0])) && Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, std::addressof(di_sun_origin_[1]))) {
         di_sun_refusal_ = {};
       } else {
         SaySunMissing("room for its rays' starts");
