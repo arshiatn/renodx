@@ -76,35 +76,48 @@ struct SunBindings {
 };
 static SunBindings sun_bindings;
 
+inline torch_di::SetViews SharedViews() {
+  const auto& bridge = dlaa_bridge::bridge;
+  return {.light_surface = bridge.rt_light_surface.uav.Get(),
+          .di_light_uavs = {bridge.rt_di_light[0].uav.Get(), bridge.rt_di_light[1].uav.Get()},
+          .di_light_views = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()}};
+}
+
+// What both places of the frame's pass hand on.
+inline torch_di::LightDraw DrawOf(uint64_t frame, bool asked, ID3D11Resource* trace_depth) {
+  const auto render_size = rt_scene::TW_HOST.render_size();
+  return {.frame = frame, .asked = asked, .render_width = render_size[0], .render_height = render_size[1],
+          // The ambient occlusion pass's depth: the game's copy of the depth-stencil the lights test. No draw writes its
+          // stencil between that copy and the lights (12-21: 0 of 2066 draws in 34 frame traces, night and day, skinned
+          // units, SSAO on and off; both stencils equal at every pixel of 24 dumped 4K frames).
+          .stencil_copy = trace_depth, .stencil_copy_of = anti_aliasing::DepthCopySource(trace_depth)};
+}
+inline dlaa_bridge::DiRequest RequestOf(const torch_di::LightDraw& draw, uint32_t di_flags) {
+  return {.frame = static_cast<uint32_t>(draw.frame), .width = draw.render_width, .height = draw.render_height, .di_flags = di_flags};
+}
+
 // The frame's pass at a light draw (`shader_hash`), or at the sun draws' end (0).
 inline void RunPass(reshade::api::command_list* cmd_list, uint32_t shader_hash) {
   const bool on = rt_scene::TorchDiLightDraw(
-      cmd_list, shader_hash != 0u, [&](ID3D11DeviceContext* native, uint64_t frame, bool asked, ID3D11Resource* trace_depth, const auto& trace_di,
-                                       const auto& time_part) {
+      cmd_list, shader_hash != 0u, [&](ID3D11DeviceContext* native, uint64_t frame, bool asked, torch_pair::TorchLight light, ID3D11Resource* trace_depth,
+                                       const auto& trace_di, const auto& time_part) {
         // RENODX_TW_DI_LIVE_STENCIL=1 (a test switch, off): where the game made no copy (its own SSAO off), the light draws'
         // stencil read where it lies instead of through a copy of ours.
         static const bool live_stencil = [] {
           std::array<char, 2> value = {};
           return GetEnvironmentVariableA("RENODX_TW_DI_LIVE_STENCIL", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
         }();
-        const auto& bridge = dlaa_bridge::bridge;
-        const auto render_size = rt_scene::TW_HOST.render_size();
+        torch_di::LightDraw draw = DrawOf(frame, asked, trace_depth);
+        draw.shader_hash = shader_hash;
+        draw.main_view = frame_history::MainViewport(native);
+        draw.torch_real = rt_scene::internal::TorchReal();
+        draw.sun_end = (shader_hash == 0u);
+        draw.light = light;
+        draw.live_stencil = live_stencil;
         // The copy, the clears, the pack and the composite always run: the frame's torches are dark already (as RecordSurface below).
         const PredicateOff predicate_off(native);
         return torch_di::OnLightDraw(
-            &internal::state, native,
-            {.shader_hash = shader_hash, .frame = frame, .main_view = frame_history::MainViewport(native),
-             .asked = asked, .torch_real = rt_scene::internal::TorchReal(), .sun_end = (shader_hash == 0u), .render_width = render_size[0], .render_height = render_size[1],
-             // The ambient occlusion pass's depth: the game's copy of the depth-stencil the lights test. No draw writes its
-             // stencil between that copy and the lights (12-21: 0 of 2066 draws in 34 frame traces, night and day, skinned
-             // units, SSAO on and off; both stencils equal at every pixel of 24 dumped 4K frames).
-             .stencil_copy = trace_depth, .stencil_copy_of = anti_aliasing::DepthCopySource(trace_depth), .live_stencil = live_stencil},
-            {.light_surface = bridge.rt_light_surface.uav.Get(),
-             .di_light_uavs = {bridge.rt_di_light[0].uav.Get(), bridge.rt_di_light[1].uav.Get()},
-             .di_light_views = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()}},
-            [&](uint32_t di_flags) {
-              return trace_di({.frame = static_cast<uint32_t>(frame), .width = render_size[0], .height = render_size[1], .di_flags = di_flags});
-            },
+            &internal::state, native, draw, SharedViews(), [&](uint32_t di_flags) { return trace_di(RequestOf(draw, di_flags)); },
             [&](const char* name) {
               // The profile's part timer (design 5.8): the own copy and the clears + pack, not the composite (GPU bars).
               struct TimedPass {
@@ -223,6 +236,30 @@ inline bool Ask(uint64_t frame, bool torch_real) {
       return false;
   }
   return false;
+}
+
+// Host::torch_di_before_bounce: Prepare at the frame's first sun draw, the one the Light Bounce is traced at.
+inline bool PrepareBeforeBounce(ID3D11DeviceContext* native, uint64_t frame, ID3D11Resource* trace_depth, const torch_pair::SunDraw& sun_draw) {
+  torch_di::LightDraw draw = internal::DrawOf(frame, true, trace_depth);
+  draw.sun_draw = &sun_draw;
+  const PredicateOff predicate_off(native);
+  bool sent = false;
+  const bool lights_back = torch_di::Prepare(
+      &internal::state, native, draw, internal::SharedViews(),
+      [&](uint32_t di_flags) {
+        sent = rt_scene::internal::RequestDi(native, internal::RequestOf(draw, di_flags), true);
+        return sent;
+      },
+      [&](const char* name) {
+        auto& runtime = rt_scene::internal::runtime;
+        struct TimedPass {
+          pass_timing::OwnPass mark;
+          rt_scene::internal::CpuTime part;
+        };
+        return TimedPass{.mark = pass_timing::OwnPass(native, name, pass_timing::Stage::NONE),
+                         .part = rt_scene::internal::CpuTime(runtime.timed ? &runtime.costs.torch_di_part_ticks : nullptr)};
+      });
+  return sent && !lights_back;
 }
 
 // Host::record_surface (a recording's, tests only): the light surface as the light draws' pack writes it (torch_di.hpp), at

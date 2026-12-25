@@ -225,17 +225,21 @@ inline bool ThinInScene() {
 }
 }  // namespace internal
 
-// Path-Traced Torch Light on with Ray Reconstruction (its gate): it lights the torches then, so Torch and Fire Light from
-// Path Tracing is off (SettingsOf) and greyed (graphics_page.hpp).
+// A denoiser in the helper takes light as raw as RTXDI's and ReSTIR PT's: Ray Reconstruction, or without it Ray Tracing Denoiser at
+// NRD [NV: RTXDI FullSample SceneRenderer.cpp:890-898]. "Built-in" has none.
+inline bool HelperDenoises(const Sliders& sliders, bool ray_reconstruction) { return ray_reconstruction || sliders.denoiser == 1.f; }
+
+// Path-Traced Torch Light on with its denoiser (its gate; ReSTIR PT brings its own torches): it lights the torches then, so Torch and
+// Fire Light from Path Tracing is off (SettingsOf) and greyed (graphics_page.hpp).
 inline bool TorchDiOn(const Sliders& sliders, bool ray_reconstruction) {
-  return sliders.torch_di != 0.f && ray_reconstruction;
+  return sliders.torch_di != 0.f && (ray_reconstruction || (internal::PairOnHybrid() && HelperDenoises(sliders, false)));
 }
 
 // The unified mode (ReSTIR PT) chosen and able to run: it brings the sky's light (`path_ambient`: SettingsOf's), and its
-// noise is Ray Reconstruction's. It takes the torches and some rows over (SettingsOf; greyed or hidden in graphics_page.hpp);
+// noise is for the helper's denoiser. It takes the torches and some rows over (SettingsOf; greyed or hidden in graphics_page.hpp);
 // what those rows saved stays.
 inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_reconstruction) {
-  return internal::unified_installed && sliders.unified != 0.f && path_ambient && ray_reconstruction;
+  return internal::unified_installed && sliders.unified != 0.f && path_ambient && HelperDenoises(sliders, ray_reconstruction);
 }
 
 // `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
@@ -400,7 +404,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
   aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
-  aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
+  const bool unified_nrd = settings.nrd && settings.unified;  // by the rows alone, as trace_guides
+  aa->torch_di = settings.torch_di && settings.local_lights
+                 && (aa->ray_reconstruction || unified_nrd || (settings.nrd && internal::PairOnHybrid()));
   // Smoke Shadows by rays, or by the smoke's map alone (its particles streamed): the fog takes its smoke from a map of its own.
   // None at Rays: Maximum, whose fog takes the rays too.
   aa->fog_smoke = settings.fog_shadows && ((settings.smoke_shadows && settings.smoke_quality < SMOKE_QUALITY_MAXIMUM) || settings.stream_particles)
@@ -413,9 +419,10 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
       aa->volume_cells = dlaa_bridge::VolumeCells(settings.smoke_light, across, down);
     }
   }
-  // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
+  // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above, and with ReSTIR
+  // PT cleaned by NRD: the helper runs it at a texel a render pixel alone.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
-                             RayTracedLightBouncePerPixel(aa->ray_reconstruction));
+                             RayTracedLightBouncePerPixel(aa->ray_reconstruction || unified_nrd));
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
@@ -3060,7 +3067,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Torch and Fire Shadow Softness",
           .section = section,
           .tooltip = "How big torches and fires are for their soft shadows. 0: sharp.\n"
-                     "Needs DLSS Ray Reconstruction (NVIDIA only).",
+                     "Needs DLSS Ray Reconstruction (NVIDIA only), or ReSTIR PT with Ray Tracing Denoiser at NRD.",
           .min = 0.f,
           .max = 1.f,
           .format = "%.2f m",

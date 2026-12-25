@@ -124,6 +124,7 @@ struct Words {
   uint32_t paths = 0;
   uint32_t restir = 0;
   uint32_t scene = 0;
+  float strength = 0.f;
 };
 static std::mutex words_mutex;
 static std::vector<Words> asked;
@@ -322,10 +323,14 @@ static bool Rows(Scene* /*scene*/) {
     const bool not_installed = (map() == plain);
     core::internal::unified_installed = true;
     EXPECT(not_installed);
+    // Without Ray Reconstruction: off with the built-in denoisers, on with NRD.
     aa_sliders.ray_reconstruction = 0.f;
+    EXPECT(map().unified);
+    sliders.denoiser = 0.f;
     core::Settings without = map();
     sliders.unified = 0.f;
     EXPECT(without == map());
+    sliders.denoiser = 1.f;
     aa_sliders.ray_reconstruction = 1.f;
     sliders.path_ambient = 0.f;
     plain = map();
@@ -658,13 +663,17 @@ static bool PageInTheMode(Scene* /*scene*/) {
     EXPECT(greyed);
   }
   rows.aa.method = 5.f;
+  // Without Ray Reconstruction: the mode's page with Ray Tracing Denoiser at NRD, the other's at Built-in.
   rows.aa.ray_reconstruction = 0.f;
-  const bool without_reconstruction = as_without();
+  const bool cleaned_by_nrd = std::ranges::none_of(HIDDEN, shown) && std::ranges::all_of(OWN, shown) && std::ranges::none_of(GREYED, enabled);
+  rows.rays.denoiser = 0.f;
+  const bool without_denoiser = as_without();
+  rows.rays.denoiser = 1.f;
   rows.aa.ray_reconstruction = 1.f;
   core::internal::unified_installed = false;
   const bool without_helper = as_without();
   core::internal::unified_installed = true;
-  return without_reconstruction && without_helper;
+  return cleaned_by_nrd && without_denoiser && without_helper;
 }
 
 // The rows of ReSTIR GI's sharing: greyed exactly where the request asks for none.
@@ -1031,7 +1040,145 @@ struct Gate {
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 17> GATES = {{
+// The torches whose light NRD cleans with ReSTIR PT's (torch_pair.hpp): each frame's requests and what its torch draw does, so that each
+// torch's matte light and its shine are in the picture once.
+static bool NrdTorches(Scene* scene) {
+  using twattila::torch_pair::TorchLight;
+  constexpr uint32_t TRACE = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD | bridge_api::RT_DI_UNIFIED;
+  constexpr uint32_t OWN = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_NRD;
+  constexpr uint32_t BEFORE = OWN | bridge_api::RT_DI_BEFORE_BOUNCE;
+  static bool prepare_fails;
+  prepare_fails = false;
+  auto& runtime = core::internal::runtime;
+  auto& bridge = bridge_api::bridge;
+  core::internal::host.torch_di_before_bounce = [](ID3D11DeviceContext* native, uint64_t frame, ID3D11Resource*, const twattila::torch_pair::SunDraw&) {
+    return !prepare_fails
+           && core::internal::RequestDi(native, {.frame = static_cast<uint32_t>(frame), .width = WIDTH, .height = HEIGHT, .di_flags = bridge_api::RT_DI_LIGHTS}, true);
+  };
+  scene->settings.nrd = true;
+  torches = true;
+  bridge.reconstructing = false;
+  struct End {
+    ~End() {
+      bridge_api::bridge.reconstructing = true;
+      bridge_api::bridge.shared->rt_nrd_off = 0;
+      core::internal::host.torch_di_before_bounce = nullptr;
+    }
+  } end;
+  struct Row {
+    const char* name;
+    TorchLight light;
+    bool game;                                  // the game lights the torches
+    std::array<uint32_t, 3> kinds;              // the requests in their order, 0: none
+    uint32_t di;                                // the DI request's flags
+    uint32_t refuse = 0;                        // a request the helper refuses
+    UINT scale = 1;
+    bool no_bounce = false;                     // the Light Bounce can not go, known before
+    bool stands = true;
+  };
+  const auto passes = [&](const Row& row) {
+    Present(scene);
+    refused_kind.store(row.refuse);
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.sun_frame = runtime.frame;
+    }
+    const ComPtr<ID3D11Texture2D> light = bridge.rt_light.texture;
+    if (row.no_bounce) bridge.rt_light.texture.Reset();
+    bool held = row.stands;
+    core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, row.scale, scene->traced.Get(), row.stands, &held,
+                                     {.depth_stencil = reinterpret_cast<ID3D11DepthStencilView*>(scene), .strength = 2.f});  // not read by the stand-in
+    bridge.rt_light.texture = light;
+    TorchLight told = TorchLight::OWN;
+    bool own = false;
+    core::TorchDiLightDraw(&scene->cmd_list, false, [&](ID3D11DeviceContext*, uint64_t frame, bool own_request, TorchLight at_draw, ID3D11Resource*, const auto& trace_di,
+                                                        const auto&) {
+      told = at_draw;
+      own = own_request;
+      return own_request && !trace_di({.frame = static_cast<uint32_t>(frame), .width = WIDTH, .height = HEIGHT, .di_flags = bridge_api::RT_DI_LIGHTS});
+    });
+    refused_kind.store(0);
+    std::array<uint32_t, 3> kinds = {};
+    size_t count = 0;
+    bool strengths = true;
+    {
+      const std::unique_lock lock(words_mutex);
+      for (const Words& words : asked) {
+        if (words.kind == 1) continue;
+        if (count < kinds.size()) kinds[count++] = words.kind;
+        if (words.kind == 2) strengths = strengths && words.strength == 2.f;
+      }
+    }
+    const auto trace = Asked(1);
+    const auto torch = Asked(4);
+    const std::shared_lock lock(runtime.mutex);
+    const bool game = runtime.lights_back_frame == runtime.frame || runtime.di_frame != runtime.frame;
+    const bool ok = trace.has_value() && (trace->di & ~bridge_api::RT_DI_RESET) == TRACE && kinds == row.kinds && strengths && told == row.light && game == row.game
+                    && (torch.has_value() ? torch->di : 0u) == row.di && own == (row.light == TorchLight::OWN && runtime.di_frame == runtime.frame);
+    if (tw_unified_mutant == 0) {
+      std::printf("  %s: requests %u %u %u, torches 0x%X, draw %u, game %u%s\n", row.name, kinds[0], kinds[1], kinds[2], torch.has_value() ? torch->di : 0u,
+                  static_cast<uint32_t>(told), game ? 1u : 0u, ok ? "" : "  WRONG");
+    }
+    return ok;
+  };
+  constexpr Row FIRST = {.name = "first", .light = TorchLight::SHINE, .game = false, .kinds = {4, 2}, .di = BEFORE, .stands = false};
+  constexpr Row NORMAL = {.name = "N", .light = TorchLight::SHINE, .game = false, .kinds = {4, 2}, .di = BEFORE};
+  // The light draws' list.
+  for (int frame = 0; frame < 10; ++frame) {
+    Present(scene);
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  }
+  EXPECT(passes(FIRST));
+  // The paths' sky starts: the last bounce once more, with the torches' matte light in it (K1).
+  EXPECT(passes({.name = "K1", .light = TorchLight::SHINE, .game = false, .kinds = {4, 2}, .di = BEFORE}));
+  EXPECT(passes(NORMAL));
+  EXPECT(passes({.name = "M2", .light = TorchLight::SHINE, .game = false, .kinds = {}, .di = 0, .no_bounce = true}));
+  EXPECT(passes(NORMAL));
+  EXPECT(passes({.name = "M4 kept", .light = TorchLight::NOTHING, .game = false, .kinds = {4, 2}, .di = BEFORE, .refuse = 2}));
+  EXPECT(passes(NORMAL));
+  EXPECT(passes({.name = "M4 not kept", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE, .refuse = 2, .stands = false}));
+  // After the screen-space trace's bounce the paths' sky starts again: that one is held, no torches in it.
+  EXPECT(passes({.name = "K2 after a miss", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
+  EXPECT(passes(NORMAL));
+  EXPECT(passes({.name = "H", .light = TorchLight::OWN, .game = false, .kinds = {2, 4}, .di = OWN, .scale = 2}));
+  EXPECT(passes({.name = "M1", .light = TorchLight::OWN, .game = false, .kinds = {4}, .di = OWN, .scale = 2, .no_bounce = true}));
+  EXPECT(passes(NORMAL));
+  prepare_fails = true;
+  EXPECT(passes({.name = "R", .light = TorchLight::GAME, .game = true, .kinds = {2}, .di = 0}));
+  prepare_fails = false;
+  EXPECT(passes(NORMAL));
+  // The trace itself missed: the game lights the torches, and the bounce with their matte light is not shown again.
+  EXPECT(passes({.name = "M3", .light = TorchLight::OWN, .game = true, .kinds = {}, .di = 0, .refuse = 1}));
+  {
+    const std::shared_lock lock(runtime.mutex);
+    EXPECT(runtime.applied_bounce_frame != runtime.frame);
+  }
+  // The mode's first frame after the hybrid's bounces (as many as its history needs to hold no sky): the last is held, no torches in it (K2).
+  scene->settings.unified = false;
+  scene->settings.path_ambient = false;
+  scene->settings.torch_di = false;
+  for (int frame = 0; frame < 20; ++frame) {
+    Present(scene);
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    bool held = true;
+    core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), true, &held);
+    const auto trace = Asked(1);
+    EXPECT(trace.has_value() && (trace->di & TRACE) == 0u && !Asked(4).has_value());
+  }
+  scene->settings.unified = scene->settings.path_ambient = scene->settings.torch_di = true;
+  EXPECT(passes({.name = "K2", .light = TorchLight::GAME, .game = true, .kinds = {4, 2}, .di = BEFORE}));
+  EXPECT(passes(NORMAL));
+  // The helper could not make the denoiser: neither is asked.
+  bridge.shared->rt_nrd_off = bridge_api::RT_NRD_OFF_PAIR;
+  Present(scene);
+  TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  const auto refused = Asked(1);
+  EXPECT(refused.has_value() && (refused->di & TRACE) == 0u);
+  return true;
+}
+
+static constexpr std::array<Gate, 18> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1049,6 +1196,7 @@ static constexpr std::array<Gate, 17> GATES = {{
     {"T13 a saved file of an older version", SavedFiles, ATTILA64},
     {"T14 the other games' defaults", OtherGames, !ATTILA64},
     {"T11 again, for the edits of Attila 64's own lines", Sharing, ATTILA64},
+    {"T15 the torches with NVIDIA's NRD", NrdTorches},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -1125,7 +1273,7 @@ int main(int count, char** /*arguments*/) {
       const uint32_t kind = shared->rt_request;
       {
         const std::unique_lock lock(words_mutex);
-        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags});
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags, .strength = shared->rt_bounce_strength});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);

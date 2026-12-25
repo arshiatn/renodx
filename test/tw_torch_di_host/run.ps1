@@ -50,8 +50,8 @@ $mutants = @(
   @{ N = 12; Gate = 12; File = 'rt_core.hpp'; What = 'a deferred context taken'
      Anchor = "auto* native = internal::NativeContext(cmd_list);`n  if (native == nullptr) return on;"
      Edit = "auto* native = (tw_host_mutant == 12) ? reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()) : internal::NativeContext(cmd_list);`n  if (native == nullptr) return on;" },
-  @{ N = 13; Gate = 2; File = 'rt_core.hpp'; What = 'the trace''s depth not handed on'; Anchor = 'asked, runtime.trace_depth.Get(),'
-     Edit = 'asked, (tw_host_mutant == 13 ? nullptr : runtime.trace_depth.Get()),' },
+  @{ N = 13; Gate = 2; File = 'rt_core.hpp'; What = 'the trace''s depth not handed on'; Anchor = 'asked, light, runtime.trace_depth.Get(),'
+     Edit = 'asked, light, (tw_host_mutant == 13 ? nullptr : runtime.trace_depth.Get()),' },
   @{ N = 14; Gate = 2; File = 'torch_di_host.hpp'; What = 'the copy named its own source'; Anchor = '.stencil_copy_of = anti_aliasing::DepthCopySource(trace_depth)'
      Edit = '.stencil_copy_of = (tw_host_mutant == 14 ? trace_depth : anti_aliasing::DepthCopySource(trace_depth))' },
   @{ N = 15; Gate = 10; File = 'torch_di_host.hpp'; What = 'off: the light draws'' state kept'; Anchor = 'if (internal::state.objects.device != nullptr) {'
@@ -62,27 +62,27 @@ $mutants = @(
      Anchor = 'if (device->get_api() != reshade::api::device_api::d3d11) return;'
      Edit = 'if (device->get_api() != reshade::api::device_api::d3d11 && tw_host_mutant != 17) return;' },
   @{ N = 18; Gate = 2; File = 'torch_di_host.hpp'; What = 'a request without an ask'; Anchor = '.asked = asked,'; Edit = '.asked = asked || tw_host_mutant == 18,' },
-  @{ N = 19; Gate = 7; File = 'torch_di_host.hpp'; What = 'any view taken for the main one'; Anchor = '.main_view = frame_history::MainViewport(native),'
-     Edit = '.main_view = frame_history::MainViewport(native) || tw_host_mutant == 19,' },
+  @{ N = 19; Gate = 7; File = 'torch_di_host.hpp'; What = 'any view taken for the main one'; Anchor = 'draw.main_view = frame_history::MainViewport(native);'
+     Edit = 'draw.main_view = frame_history::MainViewport(native) || tw_host_mutant == 19;' },
   @{ N = 20; Gate = 8; File = 'torch_di_host.hpp'; What = 'an ask after a low-detail draw'; Anchor = "(logged once).`");`n      }`n      return false;"
      Edit = "(logged once).`");`n      }`n      return tw_host_mutant == 20;" },
-  @{ N = 21; Gate = 2; File = 'torch_di_host.hpp'; What = 'the request''s width the height'; Anchor = '.width = render_size[0], .height'
-     Edit = '.width = render_size[tw_host_mutant == 21 ? 1 : 0], .height' },
+  @{ N = 21; Gate = 2; File = 'torch_di_host.hpp'; What = 'the request''s width the height'; Anchor = '.width = draw.render_width, .height'
+     Edit = '.width = (tw_host_mutant == 21 ? draw.render_height : draw.render_width), .height' },
   @{ N = 22; Gate = 2; File = 'torch_di_host.hpp'; What = 'the light request without its flag'; Anchor = '.di_flags = di_flags}'
      Edit = '.di_flags = (tw_host_mutant == 22 ? 0u : di_flags)}' },
-  @{ N = 23; Gate = 2; File = 'torch_di_host.hpp'; What = 'the light request of another frame'; Anchor = '{.frame = static_cast<uint32_t>(frame),'
-     Edit = '{.frame = static_cast<uint32_t>(frame) + (tw_host_mutant == 23 ? 1u : 0u),' },
-  @{ N = 24; Gate = 2; File = 'torch_di_host.hpp'; What = 'the draw''s shader not named'; Anchor = '.shader_hash = shader_hash, .frame = frame,'
-     Edit = '.shader_hash = (tw_host_mutant == 24 ? 0u : shader_hash), .frame = frame,' },
+  @{ N = 23; Gate = 2; File = 'torch_di_host.hpp'; What = 'the light request of another frame'; Anchor = '{.frame = static_cast<uint32_t>(draw.frame),'
+     Edit = '{.frame = static_cast<uint32_t>(draw.frame) + (tw_host_mutant == 23 ? 1u : 0u),' },
+  @{ N = 24; Gate = 2; File = 'torch_di_host.hpp'; What = 'the draw''s shader not named'; Anchor = 'draw.shader_hash = shader_hash;'
+     Edit = 'draw.shader_hash = (tw_host_mutant == 24 ? 0u : shader_hash);' },
   @{ N = 25; Gate = 10; File = 'rt_core.hpp'; What = 'an ask with the row off'; Anchor = 'di_ask = (count != 0 || (torch_real && listed)) && runtime.settings.torch_di &&'
      Edit = 'di_ask = (count != 0 || (torch_real && listed && tw_host_mutant != 43)) && (runtime.settings.torch_di || tw_host_mutant == 25) &&' },
   @{ N = 26; Gate = 10; File = 'rt_core.hpp'; What = 'an ask without Ray Reconstruction'
-     Anchor = "dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di`n             && host.torch_di_ask"
-     Edit = "(dlaa_bridge::bridge.reconstructing || tw_host_mutant == 26) && (dlaa_bridge::bridge.options.torch_di || tw_host_mutant == 27)`n             && host.torch_di_ask" },
+     Anchor = "TorchesDenoised() && dlaa_bridge::bridge.options.torch_di`n             && host.torch_di_ask"
+     Edit = "(TorchesDenoised() || tw_host_mutant == 26) && (dlaa_bridge::bridge.options.torch_di || tw_host_mutant == 27)`n             && host.torch_di_ask" },
   @{ N = 27; Gate = 10; What = 'an ask without the set' },
   @{ N = 28; Gate = 9; File = 'rt_core.hpp'; What = 'the light draw''s own test of Ray Reconstruction'
-     Anchor = "&& runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing`n                  && dlaa_bridge::bridge.options.torch_di;"
-     Edit = "&& runtime.settings.torch_di && (dlaa_bridge::bridge.reconstructing || tw_host_mutant == 28)`n                  && dlaa_bridge::bridge.options.torch_di;" },
+     Anchor = "&& runtime.settings.torch_di && internal::TorchesDenoised()`n                  && dlaa_bridge::bridge.options.torch_di;"
+     Edit = "&& runtime.settings.torch_di && (internal::TorchesDenoised() || tw_host_mutant == 28)`n                  && dlaa_bridge::bridge.options.torch_di;" },
   @{ N = 29; Gate = 3; File = 'rt_core.hpp'; What = 'the refusal ignored'; Anchor = "  if (lights_back) {`n"; Edit = "  if (lights_back && tw_host_mutant != 29) {`n" },
   @{ N = 30; Gate = 15; File = 'rt_core.hpp'; What = 'the list cut anywhere'; Anchor = "    if (!di_ask || picked.empty()) {`n      const auto best"
      Edit = "    if (!di_ask || picked.empty() || tw_host_mutant == 30) {`n      const auto best" },

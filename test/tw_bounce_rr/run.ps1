@@ -33,7 +33,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Light Bounce RR test failed (look key)' }
 # The mutants: the headers' copy (src\games and src\utils, src\mods: the C++ headers rt_scene.hpp reaches), one line
 # rewritten. Exactly one place must match, else the mutant tests nothing.
-$gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction)'
+$gate = 'RayTracedLightBouncePerPixel(aa->ray_reconstruction || unified_nrd)'
 $smooths = '!(rays && dlaa_bridge::bridge.nrd_bounce);'
 $mutants = [ordered]@{
   forced_on = 'rt_scene.hpp', $gate, 'RayTracedLightBouncePerPixel(true)'

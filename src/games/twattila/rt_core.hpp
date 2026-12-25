@@ -80,6 +80,7 @@
 #include "./rt_material_table.hpp"
 #endif
 #include "./soldier_reach.hpp"
+#include "./torch_pair.hpp"
 #include "./unreal_meshes.hpp"
 #include "./vertex_fetch.hpp"
 
@@ -287,7 +288,7 @@ struct Settings {
   // Short Ray Light Fix (bridge RT_PATH_SHORT_RANGE, with Path Tracing): a path's first surface nearer than 0.3 m lit by the
   // paths, not the screen. Experimental, off.
   bool path_short_range = false;
-  // Path-Traced Torch Light (bridge RT_DI_LIGHTS, with Ray Reconstruction and the lights traced; Host::torch_di_ask's
+  // Path-Traced Torch Light (bridge RT_DI_LIGHTS, with Ray Reconstruction or ReSTIR PT's NRD, and the lights traced; Host::torch_di_ask's
   // hosts): the torches' and fires' direct light from RTXDI's sampled rays where many overlap. Experimental, off.
   bool torch_di = false;
   // Torch Light "Real" (dlaa_bridge.h RT_LIGHT_REAL; torch_falloff.hlsli): every torch a sphere light as RTX Remix makes one, its
@@ -295,7 +296,7 @@ struct Settings {
   // [NV: dxvk-remix rtx_light_utils.cpp:181 lightConversionIntensityFactor]. In effect: TorchReal.
   bool torch_real = false;
   float torch_brightness = 1.f;
-  // Path-Traced (ReSTIR PT) (R-2411; bridge RT_DI_UNIFIED, RT_RESTIR_UNIFIED, with Path Tracing and Ray Reconstruction): the
+  // Path-Traced (ReSTIR PT) (R-2411; bridge RT_DI_UNIFIED, RT_RESTIR_UNIFIED, with Path Tracing and Ray Reconstruction or NRD): the
   // unified mode, NVIDIA's ReSTIR PT for the light, the torches and the sky. `unified_quality`, `unified_range`: the bridge's
   // values (RT_RESTIR_UNIFIED_QUALITY_SHIFT, _RANGE_SHIFT).
   bool unified = false;
@@ -768,6 +769,9 @@ struct Host {
   // draw seen, no lowdef draw lately); called under the runtime's lock, so it calls no public function of this file. Null:
   // no such row (the host does not pack the light surface).
   bool (*torch_di_ask)(uint64_t frame, bool torch_real) = nullptr;
+  // The torches' request of this frame before its Light Bounce's (torch_pair.hpp), at the sun draw `draw`, whose targets are off already;
+  // called under the runtime's lock. false: it did not go out. Null: the torch draws send it alone.
+  bool (*torch_di_before_bounce)(ID3D11DeviceContext* native, uint64_t frame, ID3D11Resource* trace_depth, const torch_pair::SunDraw& draw) = nullptr;
   // Before each trace request while a recording is made (dlaa_bridge::RecorderAsked): the light surface from the G-buffer
   // `depth` (the trace's) belongs to, at any row and by day. Null: none.
   void (*record_surface)(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth) = nullptr;
@@ -1379,6 +1383,12 @@ struct Runtime {
   bool unified_paused = false;   // at that answer: off until the game restarts, after a GPU reset
   uint64_t unified_ready_tick = 0;
   bool unified_late_logged = false;
+  // The frame whose torches NVIDIA's NRD cleans (its trace carried RT_DI_NRD), and the one whose DI request went out (RequestDi).
+  uint64_t di_nrd_frame = UINT64_MAX;
+  uint64_t di_requested_frame = UINT64_MAX;
+  bool bounce_summed = false;  // the rays' last bounce holds the torches' matte light
+  torch_pair::TorchLight torch_light = torch_pair::TorchLight::OWN;  // `torch_light_frame`'s torch draws', after its Light Bounce
+  uint64_t torch_light_frame = UINT64_MAX;
   // The frame whose DI light does not come after its ask: its light draws keep the game's own light, no mask bound.
   uint64_t lights_back_frame = UINT64_MAX;
   // This frame's trace's depth (Trace's view's resource; the row on, null else): at the ambient occlusion pass the
@@ -1922,10 +1932,31 @@ static std::atomic_bool all_lights_wanted = false;
 // The settings ask for real torches (Update); TorchReal says whether they are.
 static std::atomic_bool torch_real_wanted = false;
 
-// Whether the torches are real lights: the settings, Ray Reconstruction and the set's textures alone, never one frame's ask, so the
+// The torches' light goes to NVIDIA's NRD, with ReSTIR PT's (Update: NRD asked, the torches too, and the helper has not said it can not).
+static std::atomic_bool torch_pair_wanted = false;
+
+// The other Light Bounces' torches too: not until their pictures are judged (R-2412 step 8). RENODX_TW_TEST_NRD_PAIR=1 asks it while a
+// recording is made.
+inline bool PairOnHybrid() {
+  static const bool on = [] {
+    std::array<char, 2> value = {};
+    return dlaa_bridge::RecorderAsked()
+           && GetEnvironmentVariableA("RENODX_TW_TEST_NRD_PAIR", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
+  }();
+  return on;
+}
+
+inline bool TorchPairAsked() {
+  return torch_pair_wanted.load(std::memory_order_relaxed) && !dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di;
+}
+
+// A denoiser in the helper takes the torches' raw light: without one their few rays are only noise.
+inline bool TorchesDenoised() { return dlaa_bridge::bridge.reconstructing || TorchPairAsked(); }
+
+// Whether the torches are real lights: the settings, their denoiser and the set's textures alone, never one frame's ask, so the
 // form does not change with what is in view.
 inline bool TorchReal() {
-  return torch_real_wanted.load(std::memory_order_relaxed) && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di;
+  return torch_real_wanted.load(std::memory_order_relaxed) && TorchesDenoised() && dlaa_bridge::bridge.options.torch_di;
 }
 
 // Whether smoke gets the store of torch light in space: the set makes its arrays (Configure) and each trace asks for it. Not
@@ -2109,10 +2140,27 @@ inline bool ReconstructionExpected(const Settings& settings) {
 // asks no NRD, the addon's own filters take that frame.
 inline bool NrdAsked(const Settings& settings) { return settings.nrd && !ReconstructionExpected(settings); }
 
-// The frame asks the unified mode (ReSTIR PT): Ray Reconstruction denoises it and no NRD. [NV: RTXDI FullSample
-// SceneRenderer.cpp:890-898: without RR its REBLUR; ours not yet, R-2412.] Under the lock.
+// The helper said that the denoiser of the torches' and the paths' light together can not be made. Under the lock.
+inline bool PairRefused() {
+  return dlaa_bridge::bridge.shared != nullptr && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_PAIR) != 0u;
+}
+
+// The frame asks the unified mode (ReSTIR PT): Ray Reconstruction denoises it, or without it NVIDIA's NRD [NV: RTXDI FullSample
+// SceneRenderer.cpp:890-898, its REBLUR]. Under the lock.
 inline bool UnifiedAsked() {
-  return runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce;
+  const auto& bridge = dlaa_bridge::bridge;
+  return runtime.settings.unified && runtime.settings.path_tracing
+         && (bridge.reconstructing ? !bridge.nrd_ask_bounce : (bridge.nrd_ask_bounce && !PairRefused()));
+}
+
+// This frame's DI request, under the lock: NRD's as its trace's was. `before_bounce`: the Light Bounce's request goes out next.
+inline bool RequestDi(ID3D11DeviceContext* native, dlaa_bridge::DiRequest request, bool before_bounce) {
+  const CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
+  if (request.di_flags != 0u && runtime.di_nrd_frame == runtime.frame) {
+    request.di_flags |= dlaa_bridge::RT_DI_NRD | (before_bounce ? dlaa_bridge::RT_DI_BEFORE_BOUNCE : 0u);
+  }
+  runtime.di_requested_frame = runtime.frame;
+  return dlaa_bridge::TraceDi(native, request);
 }
 
 // The path-traced Light Bounce shares its samples over the frames and between pixels (ReSTIR GI, bridge RT_PATH_REUSE).
@@ -6363,7 +6411,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     for (uint32_t index = 0; index < ranks.size(); ++index) {
       ranks[index] = {.score = score_of(candidates[index]), .index = index};
     }
-    di_ask = (count != 0 || (torch_real && listed)) && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
+    di_ask = (count != 0 || (torch_real && listed)) && runtime.settings.torch_di && TorchesDenoised() && dlaa_bridge::bridge.options.torch_di
              && host.torch_di_ask != nullptr && host.torch_di_ask(runtime.frame, torch_real);
     // With DI no stack of lights is parted (light_stacks.hpp): the next ones, up to twice the list, fill a left-out one's room.
     const size_t sorted = (di_ask ? std::min(count * 2, ranks.size()) : count);
@@ -6473,6 +6521,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     depth->GetResource(runtime.trace_depth.ReleaseAndGetAddressOf());
   }
   const bool unified_ask = UnifiedAsked();
+  const bool di_nrd = di_ask && TorchPairAsked();
   // NRD's Light Bounce below the render size in SH mode, resolved at each pixel's own normal ("must-have" there [NV: NRD
   // README.md:657], at Full its NORMAL mode as the sample's default): the paths' alone, with the G-buffer's normals, while the
   // helper says it could (its answer to the last requests: with rows it could not, the texels' grid and its passes).
@@ -6590,7 +6639,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
-                  | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
+                  | (di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)
+                  | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)) : 0u)
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
       .all_lights = listed_lights,
@@ -6658,6 +6708,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
   runtime.di_frame = ((counts && di_ask) ? runtime.frame : UINT64_MAX);
+  runtime.di_nrd_frame = ((counts && di_nrd) ? runtime.frame : UINT64_MAX);
   runtime.unified_ask_frame = ((counts && unified_ask) ? runtime.frame : UINT64_MAX);
   // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change). Only where
   // this frame and the last both asked: a trace without torches in view clears the bit.
@@ -6807,8 +6858,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
 // `held` (light_bounce.hpp's callers): in, the caller's history holds its traces since its targets were made (false: made
 // again, empty); out, this frame shows that history, its last frame's bounce, and the sky goes on screen at the next
 // present. Null (the direct callers): never held.
+// `draw`: the sun draw this is called at, for the torches whose light NRD cleans with the paths' (torch_pair.hpp).
 inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
-                             ID3D11Texture2D* traced, bool traced_kept = false, bool* held = nullptr) {
+                             ID3D11Texture2D* traced, bool traced_kept = false, bool* held = nullptr, const torch_pair::SunDraw& draw = {}) {
   const std::unique_lock lock(runtime.mutex);
   const std::array<UINT, 3> layout = {width, height, scale};
   const bool history_stands = (held != nullptr && *held);
@@ -6817,8 +6869,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // frame before when this one is held. A request the helper could not answer so left its texels there: the apply tells by
   // the picture itself (light_bounce_apply.hlsli).
   const bool resolved = runtime.bounce_sh_asked;
+  // A last bounce with the torches' matte light in it is shown only where no other of it is in the picture: not where the game lights
+  // them, nor after a torch draw's own request.
+  const bool torches_once = !runtime.bounce_summed || (runtime.di_frame == runtime.frame && runtime.di_requested_frame != runtime.frame);
   const bool can_hold = history_stands && runtime.bounce_call_frame + 1 == runtime.frame
-                        && runtime.bounce_call_layout == layout && runtime.bounce_resolved == resolved;
+                        && runtime.bounce_call_layout == layout && runtime.bounce_resolved == resolved && torches_once;
   if (held != nullptr) {
     *held = false;
     // Its history made again: no paths' sky in it.
@@ -6843,7 +6898,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // drawn already, only the last frame's bounce still has their light.]
   const bool torches_dark = runtime.traced_frame == runtime.frame && runtime.lights_in_bounce == 1;
   const auto keep_last = [&] {
-    if (!traced_kept || (!replacing && !torches_dark) || runtime.bounce_size != std::array{width, height} || runtime.bounce_scale != scale) {
+    if (!traced_kept || (!replacing && !torches_dark) || !torches_once || runtime.bounce_size != std::array{width, height}
+        || runtime.bounce_scale != scale) {
       return false;
     }
     if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {
@@ -6854,9 +6910,20 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
     }
     return true;
   };
+  torch_pair::Bounce torches = {.asked = runtime.di_frame == runtime.frame};
+  // `rays`: the frame's bounce is theirs, traced or kept, not the screen-space trace's; `last`: the last frame's is on screen.
+  const auto torches_after = [&](bool rays, bool last) {
+    torches.shown_summed = rays && (last ? runtime.bounce_summed : torches.sent);
+    runtime.bounce_summed = rays && (torches.answered ? torches.sent : runtime.bounce_summed);
+    runtime.torch_light = torch_pair::AfterBounce(torches);
+    runtime.torch_light_frame = runtime.frame;
+    if (runtime.torch_light == torch_pair::TorchLight::GAME) runtime.lights_back_frame = runtime.frame;
+  };
   if (!runtime.settings.light_bounce || runtime.traced_frame != runtime.frame || !bridge.ray_tracing || !bridge.rt_light.texture
       || width > bridge.width || height > bridge.height) {
-    return keep_last();
+    const bool kept = keep_last();
+    torches_after(kept, true);
+    return kept;
   }
   const D3D11_BOX region = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
   native->CopySubresourceRegion(bridge.rt_light.texture.Get(), 0, 0, 0, 0, prepared_light, 0, &region);
@@ -6947,9 +7014,18 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                        | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
                                     : 0u))
                           : 0u,
+      .strength = draw.strength,
   };
+  // The torches right before it, at a texel a render pixel: this request then adds the paths' light to theirs and cleans the sum
+  // [NV: RTXDI FullSample SceneRenderer.cpp:1131-1135].
+  torches.tried = runtime.di_nrd_frame == runtime.frame && runtime.di_requested_frame != runtime.frame && scale == 1
+                  && runtime.traced_size == std::array<uint32_t, 2>{width, height} && draw.depth_stencil != nullptr
+                  && host.torch_di_before_bounce != nullptr;
+  torches.sent = torches.tried && host.torch_di_before_bounce(native, runtime.frame, runtime.trace_depth.Get(), draw);
   const bool bounced = dlaa_bridge::TraceBounce(native, request);
   const bool kept = !bounced && keep_last();
+  torches.answered = bounced;
+  torches_after(bounced || kept, !bounced || hold);
   if (const int state = (bounced ? 2 : (kept ? 1 : 0)); state != runtime.logged_bounce) {
     runtime.logged_bounce = state;
     renodx::utils::log::i("[Total War] Ray-traced Light Bounce: ",
@@ -7729,7 +7805,11 @@ inline void Update(const Settings& settings) {
   material_id::SetMarks(material_id::MARKS_RAYS, nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion));
 #endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
-  dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
+  // ReSTIR PT's bounce comes cleaned by a denoiser of its own (RT_NRD_OFF_PAIR), whatever the other bounces' said.
+  dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && ((nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0 || runtime.unified_runs);
+  internal::torch_pair_wanted.store(nrd && settings.torch_di && settings.local_lights && !internal::PairRefused()
+                                        && (internal::UnifiedAsked() || internal::PairOnHybrid()),
+                                    std::memory_order_relaxed);
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
   if (!dlaa_bridge::bridge.nrd_ask_bounce) {
     runtime.objects.resolved_bounce = {};  // its memory with the bounce or the denoiser off, or Ray Reconstruction on
@@ -8756,11 +8836,11 @@ inline void UnbindLocalLights(ID3D11DeviceContext* native) {
 
 // Path-Traced Torch Light at one of the host's point-light draws (torch_di.hpp OnLightDraw), after that draw's
 // BindLocalLights: under the runtime's lock, so its DI request never interleaves with the other bridge requests, while the
-// row is on with Ray Reconstruction and the set holds its textures (false: not; no COM call then, but in a frame that
+// row is on with a denoiser for it and the set holds its textures (false: not; no COM call then, but in a frame that
 // asked before that ended).
-// `light_draw(native, frame, asked, trace_depth, trace_di, time_part)`: `asked` when this frame's trace request carried
-// RT_DI_LIGHTS, `trace_depth` the resource this frame's trace read its depth from (null: none), `trace_di(request)` its DI
-// request (dlaa_bridge::TraceDi, the profile's C1 timer), `time_part(part)` a scope object adding its CPU time to the
+// `light_draw(native, frame, asked, light, trace_depth, trace_di, time_part)`: `asked` when this frame's trace request carried
+// RT_DI_LIGHTS and this draw sends the DI request, `light` what it does with the torches' light, `trace_depth` the resource this
+// frame's trace read its depth from (null: none), `trace_di(request)` its DI request (RequestDi), `time_part(part)` a scope object adding its CPU time to the
 // profile's part timer when `part` (design d_s8_1205.md 5.8: the host's own copy, clears and pack). It returns whether the
 // frame's DI light does not come after its ask: the mask, dark where DI was to light, goes from this draw and the frame's
 // later ones; the lights in fog and smoke read the list alone and stay. `at_light_draw` false: at the end of the main view's sun
@@ -8769,20 +8849,18 @@ template <typename LightDraw>
 bool TorchDiLightDraw(reshade::api::command_list* cmd_list, bool at_light_draw, const LightDraw& light_draw) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
-  const bool on = internal::active.load(std::memory_order_relaxed) && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing
+  const bool on = internal::active.load(std::memory_order_relaxed) && runtime.settings.torch_di && internal::TorchesDenoised()
                   && dlaa_bridge::bridge.options.torch_di;
-  const bool asked = runtime.di_frame == runtime.frame;
+  const torch_pair::TorchLight light = ((runtime.torch_light_frame == runtime.frame) ? runtime.torch_light : torch_pair::TorchLight::OWN);
+  const bool asked = runtime.di_frame == runtime.frame && light == torch_pair::TorchLight::OWN;
   if (!on && !asked) return false;
   auto* native = internal::NativeContext(cmd_list);
   if (native == nullptr) return on;
   bool lights_back = asked;
   if (on) {
     lights_back = light_draw(
-        native, runtime.frame, asked, runtime.trace_depth.Get(),
-        [&](const dlaa_bridge::DiRequest& request) {
-          const internal::CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
-          return dlaa_bridge::TraceDi(native, request);
-        },
+        native, runtime.frame, asked, light, runtime.trace_depth.Get(),
+        [&](const dlaa_bridge::DiRequest& request) { return internal::RequestDi(native, request, false); },
         [&](bool part) {
           return internal::CpuTime((runtime.timed && part) ? &runtime.costs.torch_di_part_ticks : nullptr);
         });

@@ -43,6 +43,7 @@
 
 #include "../../utils/log.hpp"
 #include "./dlaa_bridge.h"
+#include "./torch_pair.hpp"
 
 namespace twattila::torch_di {
 
@@ -85,6 +86,9 @@ struct LightDraw {
   // Not a light draw: the end of the main view's sun draws, with the last one's targets, viewport and G-buffer views bound. Real
   // torches light the picture also where the game draws none of them, so the frame's pass and its composite run here.
   bool sun_end = false;
+  torch_pair::TorchLight light = torch_pair::TorchLight::OWN;  // what this frame's torch draws do after its Light Bounce
+  // Prepare before the Light Bounce: the sun draw it runs at, its targets off already. Null: the draw's own bindings.
+  const torch_pair::SunDraw* sun_draw = nullptr;
   uint32_t render_width = 0;
   uint32_t render_height = 0;
   // [OURS: this D3D11 game keeps its light model in the stencil; RTXDI's surface comes from the renderer's own G-buffer]
@@ -164,33 +168,21 @@ inline void Release(State* state) {
   return Refusal::NONE;
 }
 
-// A light draw (pre callback, the game's render thread, under the host's lock: no bridge request interleaves). At the
-// frame's first main-view light draw: the checks, and when this frame asked, the own copy, the clears, the pack and the
-// DI request (`request_di(rt_di_flags)`: true when the request went out, the game's queue waiting on the helper); at
-// the frame's first main-view slm draw after a sent request, the composite. Called on every light draw (any view: a
-// lowdef draw in any view stops the next asks). `mark_pass(name)` returns a scope object around each own pass (the
-// host's pass_timing::OwnPass, with the profile's part timer around the copy and the clears + pack; the tests' no-op).
+// The frame's first main-view light draw, or with NRD its first sun draw, before the Light Bounce (`draw.sun_draw`): the checks, and
+// when this frame asked, the own copy, the clears, the pack and the DI request (`request_di(rt_di_flags)`: true when the request went
+// out, the game's queue waiting on the helper). Later calls of the frame do nothing. `mark_pass(name)` returns a scope object around
+// each own pass (the host's pass_timing::OwnPass, with the profile's part timer around the copy and the clears + pack; the tests' no-op).
 // Returns true when this frame asked and gets no DI light (the checks failed, the request did not go out): the host takes
 // the trace's mask off this draw and the frame's later ones, so the game's own lights come back whole.
 // [OURS: the helper's answer to a request it takes comes a request later: a frame whose passes fail in the helper after
 // that is known one frame late.]
 template <typename RequestDi, typename MarkPass>
-[[nodiscard]] bool OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& draw, const SetViews& set,
-                               const RequestDi& request_di, const MarkPass& mark_pass) {
-  const bool slm = std::ranges::find(SLM_HIGHDEF_SHADERS, draw.shader_hash) != SLM_HIGHDEF_SHADERS.end()
-                   || (draw.torch_real && std::ranges::find(SLM_LOWDEF_SHADERS, draw.shader_hash) != SLM_LOWDEF_SHADERS.end());
+[[nodiscard]] bool Prepare(State* state, ID3D11DeviceContext* context, const LightDraw& draw, const SetViews& set,
+                           const RequestDi& request_di, const MarkPass& mark_pass) {
   std::optional<uint32_t> di_flags;
   bool lights_back = false;
   {
     std::unique_lock lock(state->mutex);
-    state->any_light_draw = true;
-    if (std::ranges::find(LOWDEF_SHADERS, draw.shader_hash) != LOWDEF_SHADERS.end()) {
-      state->lowdef_frame = draw.frame;
-    }
-    if (!draw.main_view) return false;
-    if (slm) {
-      state->slm_frame = draw.frame;
-    }
     if (state->light_frame != draw.frame) {
       ComPtr<ID3D11Device> device;
       context->GetDevice(device.GetAddressOf());
@@ -198,9 +190,6 @@ template <typename RequestDi, typename MarkPass>
       if (objects.device != device.Get()) {
         Release(state);
         objects.device = device.Get();
-        if (slm) {
-          state->slm_frame = draw.frame;
-        }
       }
       state->light_frame = draw.frame;
       if (objects.pack == nullptr && !objects.failed) {
@@ -243,7 +232,11 @@ template <typename RequestDi, typename MarkPass>
         failed_check = "render size";
       }
       ComPtr<ID3D11DepthStencilView> depth_stencil_view;
-      context->OMGetRenderTargets(0, nullptr, depth_stencil_view.GetAddressOf());
+      if (draw.sun_draw != nullptr) {
+        depth_stencil_view = draw.sun_draw->depth_stencil;
+      } else {
+        context->OMGetRenderTargets(0, nullptr, depth_stencil_view.GetAddressOf());
+      }
       ComPtr<ID3D11Resource> depth_resource;
       ComPtr<ID3D11Texture2D> depth_stencil;
       D3D11_TEXTURE2D_DESC live_desc = {};
@@ -262,7 +255,11 @@ template <typename RequestDi, typename MarkPass>
       // 8-bit UNORM view, single-sample, at least the render size.
       std::array<ComPtr<ID3D11ShaderResourceView>, 3> channel_views;
       for (UINT slot = 0; slot < channel_views.size(); ++slot) {
-        context->PSGetShaderResources(slot, 1, channel_views[slot].GetAddressOf());
+        if (draw.sun_draw != nullptr) {
+          channel_views[slot] = draw.sun_draw->channels[slot];
+        } else {
+          context->PSGetShaderResources(slot, 1, channel_views[slot].GetAddressOf());
+        }
         if (channel_views[slot] == nullptr) {
           failed_check = "channel views";
           continue;
@@ -391,7 +388,8 @@ template <typename RequestDi, typename MarkPass>
 
           // The live stencil is a shader's to read only while no target view can write it.
           std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets = {};
-          if (from_live) {
+          const bool targets_off = from_live && draw.sun_draw == nullptr;
+          if (targets_off) {
             context->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), nullptr);
             context->OMSetRenderTargets(0, nullptr, nullptr);
           }
@@ -418,7 +416,7 @@ template <typename RequestDi, typename MarkPass>
           }
           context->CSSetConstantBuffers(0, 1, game_constants.GetAddressOf());
           context->CSSetShader(game_shader.Get(), nullptr, 0);
-          if (from_live) {
+          if (targets_off) {
             context->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), depth_stencil_view.Get());
             for (ID3D11RenderTargetView* view : game_targets) {
               if (view != nullptr) {
@@ -444,15 +442,39 @@ template <typename RequestDi, typename MarkPass>
       lights_back = true;
     }
   }
+  return lights_back;
+}
 
+// A light draw (pre callback, the game's render thread, under the host's lock: no bridge request interleaves): Prepare, unless the
+// frame's Light Bounce ran it; at the frame's first main-view slm draw after a sent request, the composite. Called on every light draw
+// (any view: a lowdef draw in any view stops the next asks). Returns what Prepare does.
+template <typename RequestDi, typename MarkPass>
+[[nodiscard]] bool OnLightDraw(State* state, ID3D11DeviceContext* context, const LightDraw& draw, const SetViews& set,
+                               const RequestDi& request_di, const MarkPass& mark_pass) {
+  {
+    std::unique_lock lock(state->mutex);
+    state->any_light_draw = true;
+    if (std::ranges::find(LOWDEF_SHADERS, draw.shader_hash) != LOWDEF_SHADERS.end()) {
+      state->lowdef_frame = draw.frame;
+    }
+  }
+  if (!draw.main_view) return false;
+  const bool lights_back = Prepare(state, context, draw, set, request_di, mark_pass);
+  const bool slm = std::ranges::find(SLM_HIGHDEF_SHADERS, draw.shader_hash) != SLM_HIGHDEF_SHADERS.end()
+                   || (draw.torch_real && std::ranges::find(SLM_LOWDEF_SHADERS, draw.shader_hash) != SLM_LOWDEF_SHADERS.end());
   if (!slm && !draw.sun_end) return lights_back;
   std::unique_lock lock(state->mutex);
-  if (state->composite_frame != draw.frame) return lights_back;
+  if (slm) {
+    state->slm_frame = draw.frame;
+  }
+  const auto& objects = state->objects;
+  // A sent request needs an ask, and an ask a prior light draw that passed the checks (the objects included); a device changed since
+  // may have none.
+  const bool due = objects.composite != nullptr
+                   && (draw.light == torch_pair::TorchLight::OWN ? state->composite_frame == draw.frame : draw.light == torch_pair::TorchLight::SHINE);
+  if (!due) return lights_back;
   if (state->composited_frame == draw.frame) return false;
   state->composited_frame = draw.frame;
-  const auto& objects = state->objects;
-  // A sent request needs an ask, and an ask a prior light draw that passed the checks (the objects included).
-  assert(objects.composite != nullptr);
   const auto composite_mark = mark_pass("rt_di_composite");
 
   // The game's state the composite changes, put back after (the draw's targets and viewport stay bound: the composite

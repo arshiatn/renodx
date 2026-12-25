@@ -19,8 +19,8 @@ New-Item -ItemType Directory -Force -Path $copies | Out-Null
 
 # N: the mutant's number; Gate: the index in tests.cpp's GATES that has to fail; Edit: the line as it ships unless mutant N runs.
 $mutants = @(
-  @{ N = 1; Gate = 0; File = 'rt_core.hpp'; What = 'the route left out'; Anchor = '(dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR)'
-     Edit = '(dlaa_bridge::RT_DI_UNIFIED | (tw_unified_mutant != 1 ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u))' },
+  @{ N = 1; Gate = 0; File = 'rt_core.hpp'; What = 'the route left out'; Anchor = '(dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)'
+     Edit = '((dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 1) ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u)' },
   @{ N = 2; Gate = 0; File = 'rt_core.hpp'; What = 'a cut told only with the mode or the torches'; Anchor = '| (camera_cut::untold_cut'
      Edit = '| ((di_ask || unified_ask || tw_unified_mutant != 2) && camera_cut::untold_cut' },
   @{ N = 3; Gate = 2; File = 'rt_core.hpp'; What = 'the 150 frames left in'; Anchor = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || unified_starts);'
@@ -33,9 +33,11 @@ $mutants = @(
      Edit = '(runtime.path_ambient_on && (runtime.path_frames != 0 || tw_unified_mutant == 6))' },
   @{ N = 7; Gate = 2; File = 'rt_core.hpp'; What = 'the bounce asks without its frame''s trace'; Anchor = '| ((runtime.unified_ask_frame == runtime.frame)'
      Edit = '| ((runtime.unified_ask_frame == runtime.frame || tw_unified_mutant == 7)' },
-  @{ N = 8; Gate = 2; File = 'rt_core.hpp'; What = 'asked without Ray Reconstruction running'
-     Anchor = 'runtime.settings.path_tracing && dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce;'
-     Edit = 'runtime.settings.path_tracing && (dlaa_bridge::bridge.reconstructing || tw_unified_mutant == 8) && !dlaa_bridge::bridge.nrd_ask_bounce;' },
+  @{ N = 8; Gate = 2; File = 'rt_core.hpp'; What = 'asked without a denoiser running'
+     Anchor = '!bridge.nrd_ask_bounce : (bridge.nrd_ask_bounce && !PairRefused())'
+     Edit = '!bridge.nrd_ask_bounce : ((bridge.nrd_ask_bounce || tw_unified_mutant == 8) && (!PairRefused() || tw_unified_mutant == 70))' },
+  @{ N = 70; Gate = 17; File = 'torch_pair.hpp'; What = 'asked although the helper has no denoiser for the pair'; Anchor = 'constexpr TorchLight AfterBounce('
+     Edit = 'constexpr TorchLight AfterBounce(' },  # 70's edit is mutant 8's line
   @{ N = 9; Gate = 2; File = 'rt_core.hpp'; What = 'the quality left out'; Anchor = '(runtime.settings.unified_quality <<'
      Edit = '((tw_unified_mutant == 9 ? 0u : runtime.settings.unified_quality) <<' },
   @{ N = 10; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch light left as set'; Anchor = '!TorchDiOn(sliders, ray_reconstruction) && !unified,'
@@ -165,7 +167,22 @@ $mutants = @(
   @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
-     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
+  # The torches with NRD (R-2412).
+  @{ N = 71; Gate = 17; File = 'torch_pair.hpp'; What = 'a held frame shows the torches twice'; Anchor = 'return bounce.tried ? TorchLight::GAME : TorchLight::OWN;'
+     Edit = 'return (bounce.tried && tw_unified_mutant != 71) ? TorchLight::GAME : TorchLight::OWN;' },
+  @{ N = 72; Gate = 17; File = 'rt_core.hpp'; What = 'a kept bounce with the torches where the game lights them'; Anchor = '|| !torches_once || runtime.bounce_size'
+     Edit = '|| (!torches_once && tw_unified_mutant != 72) || runtime.bounce_size' },
+  @{ N = 73; Gate = 17; File = 'rt_core.hpp'; What = 'the torches sent before a bounce at half size'; Anchor = '!= runtime.frame && scale == 1'
+     Edit = '!= runtime.frame && (scale == 1 || tw_unified_mutant == 73)' },
+  @{ N = 74; Gate = 17; File = 'torch_pair.hpp'; What = 'a missed bounce shows a shine nobody wrote'; Anchor = '(bounce.sent ? bounce.answered : !bounce.tried)'
+     Edit = '(bounce.sent ? (bounce.answered || tw_unified_mutant == 74) : !bounce.tried)' },
+  @{ N = 75; Gate = 1; File = 'rt_scene.hpp'; What = 'one gate left on Ray Reconstruction'; Anchor = 'path_ambient && HelperDenoises(sliders, ray_reconstruction);'
+     Edit = 'path_ambient && (tw_unified_mutant == 75 ? ray_reconstruction : HelperDenoises(sliders, ray_reconstruction));' },
+  @{ N = 76; Gate = 17; File = 'rt_core.hpp'; What = 'the Strength not sent'; Anchor = '.strength = draw.strength,'
+     Edit = '.strength = (tw_unified_mutant == 76 ? 1.f : draw.strength),' },
+  @{ N = 77; Gate = 17; File = 'rt_core.hpp'; What = 'the trace without NRD''s flag'; Anchor = '(di_nrd ? dlaa_bridge::RT_DI_NRD : 0u)'
+     Edit = '((di_nrd && tw_unified_mutant != 77) ? dlaa_bridge::RT_DI_NRD : 0u)' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

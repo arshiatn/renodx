@@ -56,6 +56,7 @@
 #include "./light_bounce_nrd.hpp"
 #include "./material_id.hpp"
 #include "./object_motion.hpp"
+#include "./torch_pair.hpp"
 #endif
 
 // Light Bounce (Experimental): screen-space indirect light with the game's deferred sun light draws (each lighting
@@ -495,7 +496,7 @@ inline bool DenoiserSmooths() {
 // `traced_kept`: `traced` holds the rays' last bounce; false: the screen-space trace; `held`: in, the history holds this
 // caller's traces since its targets were made; out, this frame shows its last frame's bounce); null: off.
 using RayTracedTrace = bool (*)(ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
-                                ID3D11Texture2D* traced, bool traced_kept, bool* held);
+                                ID3D11Texture2D* traced, bool traced_kept, bool* held, const torch_pair::SunDraw& draw);
 static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
 // After it: its bounce resolved at every render pixel (rt_core.hpp ResolvedBounce), drawn without the resolve and the
 // denoiser; null: its `traced`.
@@ -1644,7 +1645,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       const bool rays = !nrd && ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
-                                      objects.traced_rays, &held);
+                                      objects.traced_rays, &held,
+                                      {.depth_stencil = game_depth.Get(), .channels = {gbuffer[0], gbuffer[1], gbuffer[2]},
+                                       .strength = runtime.settings.strength});
       objects.traced_rays = rays;
       const internal::ResolvedBounce resolved_bounce = internal::resolved_bounce.load(std::memory_order_relaxed);
       const bool was_resolved = objects.resolved_bounce != nullptr;

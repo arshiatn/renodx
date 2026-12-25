@@ -5485,6 +5485,7 @@ bool AttachAddon() {
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
     // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
     host.torch_di_ask = twattila::torch_di_host::Ask;
+    host.torch_di_before_bounce = twattila::torch_di_host::PrepareBeforeBounce;
     if (twattila::dlaa_bridge::RecorderAsked()) {
       host.record_surface = twattila::torch_di_host::RecordSurface;
     }

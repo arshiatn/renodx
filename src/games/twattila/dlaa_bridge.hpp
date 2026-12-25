@@ -152,6 +152,7 @@ struct BounceRequest {
   float sharc_scene_scale = 0.f;  // Shared::rt_sharc_scene_scale (0: the helper's)
   bool guides = false;
   uint32_t restir_flags = 0;  // Shared::rt_restir_flags: RT_RESTIR_*
+  float strength = 1.f;       // Shared::rt_bounce_strength
 };
 
 // A DI request (v35, Path-Traced Torch Light; the addon's at the frame's first main-view light draw, after its light-surface
@@ -2370,6 +2371,7 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_sharc_scene_scale = request.sharc_scene_scale;
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
     shared->rt_restir_flags = request.restir_flags;
+    shared->rt_bounce_strength = request.strength;
   });
 }
 
