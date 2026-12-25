@@ -307,7 +307,10 @@ add-on's; its notes in `README_DLSS.md`. The `renodx-rysesonofrome_dlss.addon64`
 gone (and from step 3 this target no longer links NGX). Settings keep their keys and sections: the HDR rows in the renodx
 section, the anti-aliasing / frame generation keys in `[Ryse AA]`, the game settings in `[Ryse Game Settings]`. An old
 `renodx-rysesonofrome_dlss.addon64` next to this one would run everything twice: the install renames it aside
-(`tools/tw/install/tw_install.py`, `.retired-<time>`). Pages as the Total War add-ons': **Settings Mode** is HDR & Effects
+(`tools/tw/install/tw_install.py`, `.retired-<time>`), and without it this add-on stays off and names the file to delete
+(`twattila/old_addon_files.hpp`, every game). An older file of the add-on itself (`renodx-rysesonofrome-v1.01.addon64`) must be
+deleted before the new one goes in: ReShade starts only one RenoDX add-on, the first by name, which can be the old one; the new
+one can then only name it in ReShade's log. Pages as the Total War add-ons': **Settings Mode** is HDR & Effects
 / Graphics 1 of 2 / Graphics 2 of 2; Graphics 1 of 2 holds Anti-Aliasing and Upscaling (DLSS, frame generation, Reflex,
 their status, with Advanced the diagnostics and debug buttons: the overlay's top half), Ambient Occlusion, Contact
 Shadows, Light Bounce and Ray Tracing; Graphics 2 of 2 the game's settings above its High with their presets, the

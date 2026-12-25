@@ -80,6 +80,7 @@
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
+#include "./old_addon_files.hpp"
 #include "./psycho35_settings.hpp"
 #include "./late_light.hpp"
 #include "./light_bounce.hpp"
@@ -5846,6 +5847,7 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
     }
   }
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);
@@ -5876,10 +5878,11 @@ void WINAPI OnExitProcess(UINT exit_code) {
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   addon_module_handle = addon_module;
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-twattila")) return false;
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-twattila", &settings)) return true;
   if (!AttachAddon()) return false;
   if constexpr (ATTILA64) {
     // Nothing runs ExitProcess while the game starts or plays (CALLER_GUARANTEES_QUIESCENCE).
@@ -5900,8 +5903,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
       addon_module_handle = h_module;
-      if (!reshade::register_addon(h_module)) return FALSE;
-      addon_registered = true;
+      // Not FALSE when ReShade refuses it (an older file of this add-on runs): after a FALSE the CRT's thread_local cleanup faults
+      // in the loader (ntdll c0000005). AddonInit fails instead, and its line in the log names the older file.
+      addon_registered = reshade::register_addon(h_module);
       break;
 
     case DLL_PROCESS_DETACH:

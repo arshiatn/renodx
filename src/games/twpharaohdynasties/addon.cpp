@@ -48,6 +48,7 @@
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/credits.hpp"
+#include "../twattila/old_addon_files.hpp"
 #include "../twattila/screen_space_shadows.hpp"
 #include "../twattila/particle_layer.hpp"
 #include "../twattila/pass_timing.hpp"
@@ -3637,15 +3638,17 @@ void DetachAddon() {
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   addon_module_handle = addon_module;
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-twpharaohdynasties")) return false;
     addon_registered = true;
   }
 
+  if (twattila::old_addon_files::StandAside(addon_module, L"renodx-twpharaohdynasties", &settings)) return true;
   return AttachAddon();
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE) {
   DetachAddon();
+  renodx::utils::settings::Use(DLL_PROCESS_DETACH, &settings);  // StandAside's page (DetachAddon takes the add-on's own)
   twattila::dlaa_bridge::Shutdown();
   if (addon_registered) {
     reshade::unregister_addon(addon_module);

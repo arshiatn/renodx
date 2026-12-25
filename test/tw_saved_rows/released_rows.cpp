@@ -1,0 +1,141 @@
+// The rows a player of Attila v2.0 to v2.5.7 has saved, through the clears of rt_scene.hpp AppendSettings and settings_pages.hpp
+// ClearSavedSunSoftness, the real page (graphics_page.hpp Apply) and the settings' own load, over a fake ReShade.ini in this
+// process. Every released default and the released RT/PT preset's values go to this version's defaults, once, in all three presets;
+// any other value, and the same value chosen after the update, stays. TRACED_GI_FORM: the 64-bit Attila's 1000 m Light Bounce,
+// where no value up to 50 m stays (behind such a ray's end the open sky comes in); without it 50 m is the default and a player's
+// own 30 m stays. run.ps1's control: the clear of that range left out, must fail. The exit code is the failures' count.
+#define ImTextureID ImU64
+#if defined(TRACED_GI_FORM)
+#define TWATTILA_HIT_MATERIALS
+#define RENODX_TW_TRACED_GI_FORM
+#define RT_LIGHT_LIST 1
+#endif
+
+#include <windows.h>
+
+#include <array>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <deps/imgui/imgui.h>
+#include <include/reshade.hpp>
+
+#include "src/games/twattila/graphics_page.hpp"
+#include "src/games/twattila/rt_scene.hpp"
+
+namespace feature = twattila::feature_settings;
+namespace page = twattila::graphics_page;
+namespace settings = renodx::utils::settings;
+
+static std::map<std::pair<std::string, std::string>, std::string> config;
+
+extern "C" {
+__declspec(dllexport) extern const char* const NAME = "Released rows test";
+__declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
+__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char* section, const char* key, char* value, size_t* size) {
+  const auto found = config.find({section, key});
+  if (found == config.end()) return false;
+  if (value == nullptr) {
+    *size = found->second.size();
+    return true;
+  }
+  if (found->second.size() >= *size) return false;
+  *size = found->second.copy(value, found->second.size());
+  value[*size] = '\0';
+  return true;
+}
+__declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char* section, const char* key, const char* value) {
+  if (value == nullptr) {
+    config.erase({section, key});
+  } else {
+    config[{section, key}] = value;
+  }
+}
+}
+
+// One start of the add-on. The rows keep pointers into what is made here: it stays until the process ends.
+static void Start() {
+  auto& sliders = *new feature::AaSliders{};
+  auto& shadows = *new feature::SssSliders{};
+  auto& rays = *new twattila::rt_scene::Sliders{};
+  auto* const others = new float[3]{1.f, 1.f, 0.f};
+  auto* const rows = new std::vector<settings::Setting*>;
+  feature::AppendSss(rows, &shadows);
+  feature::AppendAa(rows, &sliders, true, true);
+  twattila::rt_scene::AppendSettings(rows, &rays, &sliders, true, true, feature::AA_SECTION, &others[1]);
+  page::Bindings bindings;
+  bindings.aa = &sliders;
+  bindings.sss = &shadows;
+  bindings.rt = &rays;
+  bindings.ssao_mode = &others[0];
+  bindings.light_bounce_strength = &others[1];
+  bindings.ssr_hierarchical = &others[2];
+  bindings.every_row = false;
+  bindings.rays_sheets_unselfed = &rays.sheets_unselfed;
+  page::Apply(rows, bindings);
+  settings::settings = rows;
+  settings::LoadGlobalSettings();
+}
+
+struct Row {
+  const char* key;
+  std::vector<float> released;  // the released defaults and the released RT/PT preset's values
+  float now;                    // this version's default
+  float own;                    // a value only a player sets
+};
+
+int main() {
+  int failures = 0;
+  const auto check = [&failures](bool passed, const std::string& what) {
+    std::printf("%s: %s\n", (passed ? "PASS" : "FAIL"), what.c_str());
+    failures += (passed ? 0 : 1);
+  };
+#if defined(TRACED_GI_FORM)
+  const Row range = {.key = "RayTracedLightBounceRange", .released = {10.f, 50.f, 30.f}, .now = 1000.f, .own = 200.f};
+#else
+  const Row range = {.key = "RayTracedLightBounceRange", .released = {10.f}, .now = 50.f, .own = 30.f};
+#endif
+  const std::vector<Row> rows = {
+      range,
+      {.key = "RayTracedShadowSoftness", .released = {0.5f, 0.75f}, .now = 0.2666f, .own = 1.5f},
+      {.key = "RayTracedSmokeQuality", .released = {1.f, 2.f}, .now = 0.f, .own = 4.f},
+      {.key = "RayTracedLightBounceRays", .released = {4.f}, .now = 1.f, .own = 2.f},
+      {.key = "RayTracedLightBounceResolution", .released = {1.f}, .now = 0.f, .own = 2.f},
+      {.key = "PathTracingBounces", .released = {2.f}, .now = 1.f, .own = 3.f},
+      {.key = "RayTracedSheetsUnselfed", .released = {0.f}, .now = 1.f, .own = 1.f},
+  };
+  const std::string global = settings::global_name;
+  const std::array<std::string, 3> presets = {global + "-preset1", global + "-preset2", global + "-preset3"};
+  const auto save = [&](size_t preset, const char* key, float value) { reshade::set_config_value(nullptr, presets[preset].c_str(), key, value); };
+  const auto stands = [&](size_t preset, const char* key, float value) {
+    settings::LoadSettings(presets[preset]);
+    const auto* row = settings::FindSetting(key);
+    return row != nullptr && row->GetValue() == value;
+  };
+  for (const Row& row : rows) {
+    const std::string key = std::string(row.key) + " ";
+    for (const float released : row.released) {
+      config.clear();
+      // The second preset is the player's own.
+      save(0, row.key, released);
+      save(1, row.key, row.own);
+      save(2, row.key, released);
+      Start();
+      check(stands(0, row.key, row.now) && stands(2, row.key, row.now), key + std::to_string(released) + ": this version's default");
+      check(stands(1, row.key, row.own), key + std::to_string(row.own) + ": the player's own stays");
+      save(0, row.key, released);
+      Start();
+      check(stands(0, row.key, released), key + std::to_string(released) + ", chosen after the update: stays");
+    }
+  }
+  config.clear();
+  Start();
+  for (const Row& row : rows) {
+    check(stands(0, row.key, row.now), std::string(row.key) + ", a new player: the default");
+  }
+  std::printf(failures == 0 ? "RELEASED ROWS: ALL PASSED\n" : "RELEASED ROWS: %d FAILED\n", failures);
+  return failures;
+}

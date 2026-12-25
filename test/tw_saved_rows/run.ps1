@@ -1,5 +1,6 @@
 # Saved rows moved once to a list's new places (tests.cpp: settings_pages.hpp MoveSavedRayReconstruction), and Rarer Objects in the Rays on once
-# (rarer_rows.cpp; its control without the clear must fail). CPU only.
+# (rarer_rows.cpp; its control without the clear must fail), and the rows Attila's released versions saved (released_rows.cpp, for the 64-bit
+# Attila and for the other games; its control: rt_scene.hpp without the Light Bounce Range's second clear must fail). CPU only.
 # -Include: the embedded shaders of a twattila build (build\twattila.include).
 # The compile goes through tools\tw's build queue (lab\build_lock.py). The exe in tools\tw\testbin\tw_saved_rows\<worktree>.
 param([string]$Include = '', [string]$OutDir = '')
@@ -15,22 +16,33 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
+# The control's rt_scene.hpp: its own headers are found next to the product's (/I).
+$scene = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\rt_scene.hpp')) -replace "`r`n", "`n"
+$clear = [regex]::Match($scene, '(?s)  graphics_page::ClearSavedRows\(2, \{"RayTracedLightBounceRange"\}.*?\n  \}\);\n').Value
+if ($clear -eq '') { throw "the Light Bounce Range's second clear is not in rt_scene.hpp" }
+$fault = Join-Path $testBuild 'fault_range'
+New-Item -ItemType Directory -Force -Path (Join-Path $fault 'src\games\twattila') | Out-Null
+Set-Content -LiteralPath (Join-Path $fault 'src\games\twattila\rt_scene.hpp') -Value $scene.Replace($clear, '') -Encoding utf8
 foreach ($build in @(@{ Exe = 'saved_rows'; Source = 'tests.cpp'; Define = @() }, @{ Exe = 'rarer_rows'; Source = 'rarer_rows.cpp'; Define = @() },
     @{ Exe = 'rarer_rows_no_clear'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_NO_CLEAR') },
-    @{ Exe = 'rarer_rows_late_default'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_LATE_DEFAULT') })) {
+    @{ Exe = 'rarer_rows_late_default'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_LATE_DEFAULT') },
+    @{ Exe = 'released_rows'; Source = 'released_rows.cpp'; Define = @('/DTRACED_GI_FORM') }, @{ Exe = 'released_rows_others'; Source = 'released_rows.cpp'; Define = @() },
+    @{ Exe = 'released_rows_no_clear'; Source = 'released_rows.cpp'; Define = @('/DTRACED_GI_FORM', '/I', $fault, '/I', "$repairRoot\src\games\twattila") })) {
   & python -I -B (Join-Path $tools 'lab\build_lock.py') run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc `
     /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 @($build.Define) -Wno-deprecated-declarations /I $repairRoot /I $Include /I "$external\reshade" `
     /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\$($build.Source)" "/Fe:$($build.Exe).exe" `
     /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw "$($build.Source) did not build" }
 }
-foreach ($exe in 'saved_rows', 'rarer_rows') {
+foreach ($exe in 'saved_rows', 'rarer_rows', 'released_rows', 'released_rows_others') {
   & (Join-Path $testBuild "$exe.exe")
   if ($LASTEXITCODE -ne 0) { throw "$exe failed" }
 }
-& (Join-Path $testBuild 'rarer_rows_no_clear.exe') | Select-Object -Last 1
-if ($LASTEXITCODE -eq 0) { throw 'the control without the clear passed' }
+foreach ($exe in 'rarer_rows_no_clear', 'released_rows_no_clear') {
+  & (Join-Path $testBuild "$exe.exe") | Select-Object -Last 1
+  if ($LASTEXITCODE -eq 0) { throw "the control $exe passed" }
+}
 $late = @(& (Join-Path $testBuild 'rarer_rows_late_default.exe') | Select-String '^FAIL: 64-bit, (Reset|No RT/PT \(Recommended\)|RT/PT) turns it on').Count
 if ($late -ne 3) { throw "the control with the late default: $late of 3 buttons caught" }
-'SAVED ROWS: every test PASS, both controls caught'
+'SAVED ROWS: every test PASS, the controls caught'
 exit 0  # the last planted fault ended its program with an error, as it must
