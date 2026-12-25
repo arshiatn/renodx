@@ -128,6 +128,8 @@
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 - Fixed: the Great Longma, the Celestial Guard's heads and the Thundertusk have their holes in the rays; before, their hair and fringes
   were solid boards there. (Not run in game.)
+- Fixed: the water skin of the Oceanids and the Sea Elemental no longer smears with DLSS, FSR, XeSS and frame generation. (Not run in
+  game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 

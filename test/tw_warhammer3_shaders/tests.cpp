@@ -2185,6 +2185,8 @@ constexpr std::array PLACE_SHADERS = {
     PlaceShader{"BC3F3209", "the Cauldron of Blood's liquid", "TEXCOORD10", "TEXCOORD0", true, 5, 36},
     PlaceShader{"42E93502", "the Khorne ram's skulls", "TEXCOORD10", "TEXCOORD0", true, 4, 40},
     PlaceShader{"006F8ED8", "the liquid in a chalice", "TEXCOORD0", "TEXCOORD1", true, 0, 0, true},
+    PlaceShader{"310E6079", "the water skin of the Oceanids and the Sea Elemental", "TEXCOORD10", "TEXCOORD0", true, 4, 140},
+    PlaceShader{"8C6AE72B", "the same water skin, its other form", "TEXCOORD10", "TEXCOORD0", true, 4, 140},
 };
 
 struct PlaceScene {
@@ -2678,7 +2680,7 @@ static void TestLastPlaces(const std::string& pack, const std::string& repo) {
       taken += (good ? 1 : 0);
     }
     std::printf("GAP_PS: %zu of %zu patched and taken by the runtime\n", taken, listed);
-    CHECK(listed == 94, "GAP_PS has %zu", listed);
+    CHECK(listed == 98, "GAP_PS has %zu", listed);
   }
 
   // C: one triangle over the whole screen, 10 m away, a banner nearly at rest in its pose.

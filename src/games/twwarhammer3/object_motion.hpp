@@ -14,14 +14,14 @@
 // game's bits). [NV: Donut gbuffer_vs.hlsl:101-114, gbuffer_ps.hlsl:86]
 // And three whose own motion is wrong: a push behind the bones (a wave, a liquid's, a shake) that the game's previous position leaves out, so
 // the whole push counts as movement, on a standing figure too. The same copy of the vertex shader gives it its push of last frame.
-// The liquid in Isabella von Carstein's chalice has both gaps: no velocity in its pixel shaders, its wave left out of its last position.
+// The liquid in Isabella von Carstein's chalice and the water skin of the Oceanids and the Sea Elemental have both gaps: no velocity in their
+// pixel shaders, their wave left out of their last position.
 // And all of the game's own motion, its velocity pixel shaders' and its fill's (the camera's, ps D409F9B5), is mirrored where the surface was
 // behind last frame's camera: the same shaders with a test on last frame's w, 0 there (dxbc.hpp AddLastCameraTest) [NV: Donut
 // motion_vectors.hlsli:31, motion_vectors_ps.hlsl:60; DLSS guide 3.6.1.1].
 //
 // Not here: 63D8D532, DB3589E3, 033108E7, 3689A926, 22B5CCC7 (pushes too, but no model of the game's data uses them), A46C0E71
-// (scrolling props), 310E6079, 8C6AE72B (sea elemental effects, pushed too: their pixel shaders write no velocity, no material names them),
-// 51FAA6CA (waves by time, no last rows in its stream), all drawn in no trace; particles. Open, drawn and moving with nothing in
+// (scrolling props), 51FAA6CA (waves by time, no last rows in its stream), all drawn in no trace; particles. Open, drawn and moving with nothing in
 // their bytes for where they were: the capture flags' own rows (vs 444F1190: its rows in v6-8, no last rows; only its wave gets a last
 // position above) and vs 03298FD5, which shares the unit banners' pixel shader 1405BFB4 (rows in its vertex stream, no last ones): it
 // stays the game's.
@@ -73,8 +73,9 @@ constexpr std::array<uint32_t, 2> MOVING_VS = {
 
 // Vertex shaders with a push the game's previous position leaves out: the body of the High Elf sea elemental, the liquid of the Cauldron of
 // Blood, the skulls of the Khorne ram; and their pixel shaders, which stay the game's: they write the velocity and the flag themselves.
-constexpr std::array<uint32_t, 3> PUSHED_VS = {
-    0x0EB3AF84, 0xBC3F3209, 0x42E93502,
+// The last two are the water skin of the Oceanids and the Sea Elemental, whose pixel shaders write neither (GAP_PS).
+constexpr std::array<uint32_t, 5> PUSHED_VS = {
+    0x0EB3AF84, 0xBC3F3209, 0x42E93502, 0x310E6079, 0x8C6AE72B,
 };
 constexpr std::array<uint32_t, 6> PUSHED_PS = {
     0x1B631922, 0x44E54CD9, 0x598B8E9C, 0x936B919E, 0xB57231CD, 0xCA603297,
@@ -91,18 +92,18 @@ constexpr std::array<uint32_t, 3> BANNER_PS = {0x1405BFB4, 0x2E4FECBA, 0xBFCCBB2
 
 // Pixel shaders of those families with no velocity, `camera` at b0, the flag byte from literals; a marked (outlined) weapon's or prop's
 // (7612C28E, A9F842D5, AE052520, C8C4A924, CCB437C0, FD3D7A89, with vs 8EE34EC5) compute it.
-constexpr std::array<uint32_t, 94> GAP_PS = {
+constexpr std::array<uint32_t, 98> GAP_PS = {
     0x0303BB6B, 0x039AE4C1, 0x042CCA6F, 0x062AC0DC, 0x068D34EB, 0x07936934, 0x08DA2D7B, 0x09B6A2F6, 0x0A3B8E6F,
     0x0BE7D0E2, 0x11E89FA7, 0x11FDCFFB, 0x1405BFB4, 0x19BE7FB4, 0x1B314D66, 0x1BA772E0, 0x1CA7B40C, 0x1D169293,
-    0x1D8EDC36, 0x206D59E7, 0x2E4FECBA, 0x38337236, 0x3AC36B3B, 0x3B83A698, 0x3DE8DB53, 0x45EAD336, 0x46D18DFA,
-    0x478CEF63, 0x4DED19ED, 0x5018CEC5, 0x53007DD7, 0x571D1C82, 0x5B231357, 0x5BB1738B, 0x5CB4B1C2, 0x5CEE8A04,
-    0x6598516C, 0x68289A85, 0x6A5EEE23, 0x6F976263, 0x726296FB, 0x7612C28E, 0x7C0470C0, 0x80ECFFB5, 0x83716A64,
-    0x91342F9F, 0x92263B2B, 0x9408D7B4, 0x989BED69, 0x99E7D053, 0x9D12EC29, 0xA134F111, 0xA5DC848E, 0xA646C789,
-    0xA7CE2AFD, 0xA9F842D5, 0xAA193E6B, 0xAA7B03E2, 0xAC08B6C4, 0xAE052520, 0xB0553821, 0xB93E5F40, 0xBA8D1BBC,
-    0xBFCCBB2A, 0xC314AC65, 0xC8C4A924, 0xC8DCA87A, 0xC8E424B4, 0xC998A3A2, 0xCC585855, 0xCCB437C0, 0xCD57DDEA,
-    0xD0E465B6, 0xD1C33293, 0xD280A8EE, 0xD9BECACC, 0xDD7C5040, 0xDEABDB08, 0xDEBB617F, 0xDEF3510A, 0xDEFAC68C,
-    0xE0A7FA3C, 0xE453EF19, 0xE5FFBEC1, 0xE7A95378, 0xE9C887F1, 0xEC600E7E, 0xF06F5009, 0xF17F3DF1, 0xF1ED86DF,
-    0xF367EAB1, 0xF6C71666, 0xFBAE4D18, 0xFD3D7A89,
+    0x1D8EDC36, 0x206D59E7, 0x28BA4E50, 0x2E4FECBA, 0x38337236, 0x3AC36B3B, 0x3B83A698, 0x3DE8DB53, 0x45EAD336,
+    0x46D18DFA, 0x478CEF63, 0x4DED19ED, 0x4FF9B802, 0x5018CEC5, 0x53007DD7, 0x571D1C82, 0x5B231357, 0x5BB1738B,
+    0x5CB4B1C2, 0x5CEE8A04, 0x6598516C, 0x68289A85, 0x6A5EEE23, 0x6F976263, 0x726296FB, 0x7612C28E, 0x7C0470C0,
+    0x80ECFFB5, 0x83716A64, 0x91342F9F, 0x92263B2B, 0x9404E9DB, 0x9408D7B4, 0x989BED69, 0x99E7D053, 0x9D12EC29,
+    0xA134F111, 0xA5DC848E, 0xA646C789, 0xA7CE2AFD, 0xA9F842D5, 0xAA193E6B, 0xAA7B03E2, 0xAC08B6C4, 0xAE052520,
+    0xB0553821, 0xB93E5F40, 0xBA8D1BBC, 0xBFCCBB2A, 0xC314AC65, 0xC8C4A924, 0xC8DCA87A, 0xC8E424B4, 0xC998A3A2,
+    0xCC585855, 0xCCB437C0, 0xCD57DDEA, 0xD0E465B6, 0xD1C33293, 0xD280A8EE, 0xD9BECACC, 0xDD7C5040, 0xDEABDB08,
+    0xDEBB617F, 0xDEF3510A, 0xDEFAC68C, 0xE0A7FA3C, 0xE453EF19, 0xE5FFBEC1, 0xE7A95378, 0xE9C887F1, 0xEC600E7E,
+    0xEC9CE389, 0xF06F5009, 0xF17F3DF1, 0xF1ED86DF, 0xF367EAB1, 0xF6C71666, 0xFBAE4D18, 0xFD3D7A89,
 };
 
 constexpr uint32_t MOTION_FILL_PS = 0xD409F9B5;
