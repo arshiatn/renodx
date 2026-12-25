@@ -1,5 +1,5 @@
-# Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (tests.cpp): the rays' dynamic casters (03298FD5,
-# 1C3500F0, 70F4C9F9), Reflection Quality's water march (EF6B7767 against ssr_game_march), Modded Auto Exposure, the sun mask's
+# Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (tests.cpp): the rays' dynamic casters (1C3500F0,
+# 70F4C9F9), Reflection Quality's water march (EF6B7767 against ssr_game_march), Modded Auto Exposure, the sun mask's
 # contact march off (E6BCBA8A, F09472EC), the point lights' shadows under the rays (the map per untraced light, the rays' per traced
 # one), the resolve under the rays without the hits' mips (Skip the Game's Reflection Passes), the sun light builds without a
 # shadow (76A707E5, F9F8CE80), the rays' cut-outs, the upscaler's optional inputs and the far trees' cards.
@@ -14,7 +14,7 @@
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # screen_space_shadows.hpp's Patch and PatchAmbient are copied out of this tree, and out of -Before (the commit before the sun builds
 # without a shadow took the rays': a control), into the build folder's sun_patch.h (the add-on's header needs ReShade's).
-# -Part shadows: parts 4 and 8 to 12 alone; -Part reflections: 6, 7 and 13 alone (-Built needs 0x89AF6FF5.cso only). -Part motion: 14 to 17 alone (-Built is not read). -Step build: the exe alone (the build queue's part); -Step run: the exe it made.
+# -Part shadows: parts 4 and 8 to 12 alone; -Part reflections: 6, 7 and 13 alone (-Built needs 0x89AF6FF5.cso only). -Part motion: 14 to 18 alone (-Built is not read). -Step build: the exe alone (the build queue's part); -Step run: the exe it made.
 # amd64 only (Warhammer III is 64-bit).
 param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso', [string]$Built = '',
       [string]$Lock = '', [string]$OutDir = '', [string]$Older = '', [string]$Before = '1bddaccb6',

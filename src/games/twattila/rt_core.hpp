@@ -496,7 +496,7 @@ struct SceneShader {
   bool sways = false;
   bool grass = false;  // within the grass's share (half the helper's alpha-tested corners)
   bool thin = false;   // cloth and sails (RT_THIN)
-  const float* thin_row = nullptr;  // thin only with this row on (Warhammer III's banners among other unit parts)
+  const float* thin_row = nullptr;  // thin only with this row on (Warhammer's banners among other unit parts)
   // With this row on, its draws from a dynamic vertex buffer that the game draws from both sides (no back-face culling) or with
   // one of `thin_sheets_pixel_shaders` are thin: Attila's flags are rigid meshes the CPU moves, by the shader its buildings
   // have (its capture-point flag culled, by its alpha-tested G-buffer pixel shader).

@@ -1,5 +1,14 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Banners without a shadow (2026-12-25; built only, not run in game)
+
+- Fixed: **unit banners no longer throw a square shadow with ray-traced shadows.** The game gives its banners no shadow at all, neither the
+  units' (vs C0ED2883) nor an army's on the campaign map (03298FD5): their meshes are in the shadow maps of none of the 80 traces that draw
+  them. The rays took them whole, without the holes the game cuts in them. They are out of the ray scene now, as in Warhammer II's battles,
+  Troy and Pharaoh, so ray-traced reflections and bounce light do not show them either. Light Through All Banners acts on the Screen-Space
+  Shadows alone here. Flags on capture points (444F1190) keep their shadow: the game draws them into its shadow maps. To see it: units with
+  banners on open ground by day, ray-traced shadows on. `test/tw_warhammer3_shaders -Part motion`, part 18.
+
 ### Motion of lava (2026-12-25; built only, not run in game)
 
 - Fixed: **lava falls, lava pools and lava rivers (also the campaign map's) have their own motion for DLSS, FSR and XeSS.** The game draws lava after it has worked out the camera's

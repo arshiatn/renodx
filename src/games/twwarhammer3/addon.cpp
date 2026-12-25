@@ -2819,6 +2819,10 @@ constexpr std::array<twattila::light_bounce::SunDraw, 7> LIGHT_BOUNCE_DRAWS = {{
 // surface: fx_rigidterrain's VS 5767F87C draws boxes (a unit cube between an instance's two corners) in which its PS 568F3F05,
 // E6CD215D, 7070E23D, 9A818169 read the depth, discard outside and paint the terrain's materials. In the scene their tops
 // lay over the ground: black patches in every ray. The ground is 709BC4D7.
+// Nor the banners (fx_rigidtextureblend: C0ED2883 the units', 03298FD5 an army's on the campaign map), as in Warhammer II's battles, Troy and
+// Pharaoh: the game gives them no shadow (their meshes are in the shadow maps of none of the 80 traces that draw them). In the scene each cast
+// one as a whole plate: their pixel shaders' cut (1405BFB4) is the product of eight pictures, each with a rectangle of its own, and a row of
+// CUT_OUT_MASKS holds one.
 // The grass's vertex shader serves three families: by their pixel shaders' clip, the opacity is t_xml_base_colour at t2 or
 // t0; grass rock (no clip) and the depth-only versions stay out.
 constexpr std::array<twattila::rt_scene::PixelMask, 4> GRASS_MASKS = {{
@@ -2841,7 +2845,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 2> GROUND_MESH_PASSES = {{
     {.pixel_shader = 0x90FBDD61},
 }};
 
-constexpr std::array<twattila::rt_scene::SceneShader, 48> SCENE_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SceneShader, 46> SCENE_SHADERS = {{
     {.hash = 0xF0395CC4, .capture_shader = __rt_capture_rigid, .rows_shader = __rt_rows_rigid, .faded_rows_shader = __rt_rows_rigid_faded, .cut_out_shader = __rt_capture_rigid_cut_out, .clip_cut_outs = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2, .key_family = 0xF0395CC4},  // fx_rigidanisotropic
     {.hash = 0x8EE34EC5, .capture_shader = __rt_capture_rigid, .rows_shader = __rt_rows_rigid, .faded_rows_shader = __rt_rows_rigid_faded, .cut_out_shader = __rt_capture_rigid_cut_out, .clip_cut_outs = true, .moving = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2, .key_family = 0x8EE34EC5},  // fx_rigidambientmapfiremesh
     // Rigid objects with the game's Tessellation on (gfx_tesselation; HS FE7929BE, DS 187E9195: 3-control-point patches; in no trace,
@@ -2861,10 +2865,6 @@ constexpr std::array<twattila::rt_scene::SceneShader, 48> SCENE_SHADERS = {{
     // Trees with branches moved by the simulation (structured buffers by the instance): every frame.
     {.hash = 0x31584506, .clip_cut_outs = true, .cut_out_row = &rays_branch_cut_outs_row, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2},  // fx_rigidbranch_v3
     {.hash = 0x9498C59D, .dynamic = true, .foliage = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2, .mask_slot = 1},  // fx_rigidleaf_v3
-    {.hash = 0xC0ED2883, .dynamic = true, .thin_row = &rays_banner_light_row},   // fx_rigidtextureblend: unit parts, placed from a buffer out of a capture's key: kept once, stale copies through the banners
-    // fx_rigidtextureblend's rigid version on the campaign (17 of 95 traces, G-buffer colour and depth, 12 indices a draw): rows x vertex,
-    // then cb0[10-13] (its bytes), as drawn.
-    {.hash = 0x03298FD5, .dynamic = true},
     // The vertex-push tentacles of sieges (3 traces, 34-38 k indices): moved by time and wind after the rows, so as drawn; cut out by
     // 6A5EEE23's t0 alpha at TEXCOORD2 (cut_out_masks). Their shadow pass's 7852254A leaves out what is in the view, at rest.
     {.hash = 0x1C3500F0, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2},
@@ -2921,7 +2921,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 48> SCENE_SHADERS = {{
     {.hash = 0xA4527F25, .dynamic = true, .foliage = true, .grass = true, .indirect = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 2, .pixel_masks = GRASS_MASKS},
 }};
 
-// The screen-space shadows' Light Through Banners: cloth, banners and flags, the unit parts with Light Through All Banners (as the rays).
+// The screen-space shadows' Light Through Banners: cloth, banners and flags (as the rays), the units' banners with Light Through All Banners.
 constexpr std::array<twattila::screen_space_shadows::ThinShader, 5> THIN_SHADERS = {{
     {.hash = 0x233A0281},
     {.hash = 0x219075F3},
@@ -3916,6 +3916,11 @@ void ConfigureAddon() {
   // The page names Reflection Quality "Quality"; here it is untested in game.
   for (auto* setting : settings) {
     if (setting->key == "ssr_quality") setting->label = "Quality (Experimental)";
+    // The rays have no unit banners here (SCENE_SHADERS).
+    if (setting->key == "RayTracedBannerLight") {
+      setting->tooltip = "Unit banners let some sunlight through in Screen-Space Shadows, as thin cloth.\n"
+                         "In ray-traced shadows they cast nothing, as in the game.";
+    }
     if (setting->key == "AntiAliasingDlssInput") setting->tooltip += "\nBelow 100% only: at 100% it always runs before.";
   }
   twattila::feature_settings::AssignPages(&settings, &current_settings_mode, engine_sections, twattila::graphics_page::Sections());

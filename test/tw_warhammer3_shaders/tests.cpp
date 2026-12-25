@@ -1,11 +1,10 @@
 // Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (src/games/twwarhammer3; R-618, R-631).
 // tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)> <repo>
 //   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone; =reflections: parts 6, 7 and 13 alone;
-//   =motion: parts 14 to 17 alone.
+//   =motion: parts 14 to 18 alone.
 // 1. Casters the rays take as dynamic (rt_scene streams the game's vertex shader out and makes world positions of its
-//    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 03298FD5 (campaign
-//    rigid texture blend), 1C3500F0 (siege vertex-push tentacles, against its own world output TEXCOORD1) and 70F4C9F9
-//    (held since batch 3, the reference). Input layouts from each shader's signature (POSITION1-3 and TEXCOORD1 per instance,
+//    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 1C3500F0
+//    (siege vertex-push tentacles, against its own world output TEXCOORD1) and 70F4C9F9 (held since batch 3, the reference). Input layouts from each shader's signature (POSITION1-3 and TEXCOORD1 per instance,
 //    as the game's vb1), 3 vertices x 6 instances of random positions and rows, c10-c13 a perspective view-projection, cb1 /
 //    cb2 random (wind, pushes): world from SV_Position within 1 cm of rows x vertex (or the shader's world output). CONTROL:
 //    another camera's inverse misses by metres. Without the game's t1 / t2, 1C3500F0's push is 0 here.
@@ -43,6 +42,7 @@
 //     while the game loads, never again at a draw.
 // 16. The leaves are cut the same every frame, where the game cuts them without its TAA.
 // 17. Lava, drawn after the game's motion fill, has the motion the fill would have given it.
+// 18. No banner stands in the rays' scene: the game gives them no shadow.
 // Parts 8 to 11 compare on the GPU (their bars leave the driver's rounding its room).
 #include <windows.h>
 #include <d3d11.h>
@@ -69,6 +69,7 @@
 #include <regex>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -3762,6 +3763,61 @@ static void TestLateSurface(const std::string& pack, const std::string& repo) {
   CHECK(in_its_frame && !other_depth && !next_frame && !row_off, "a second draw at the wrong draw");
 }
 
+// 18. The rays' scene (addon.cpp SCENE_SHADERS) has none of the game's banners, which cast no shadow in the game: no vertex shader with the
+//     constants of fx_rigidtextureblend's eight pictures (texture_blend_PS), by the game's own bytes. The screen-space shadows' list keeps the units'.
+//     PLANTED: each of the two entries it had put back; as a comment only, it counts for nothing.
+static void TestNoBannersInRays(const std::string& pack, const std::string& repo) {
+  std::set<std::string> banners;
+  for (const auto& file : std::filesystem::directory_iterator(pack)) {
+    const std::string name = file.path().filename().string();
+    if (name.find(".vs_") == std::string::npos) continue;
+    const std::vector<uint8_t> code = ReadFile(file.path().string());
+    ComPtr<ID3D11ShaderReflection> reflection;
+    D3D11_SHADER_BUFFER_DESC constants = {};
+    if (SUCCEEDED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))
+        && SUCCEEDED(reflection->GetConstantBufferByName("texture_blend_PS")->GetDesc(&constants))) {
+      banners.insert(name.substr(2, 8));
+    }
+  }
+  CHECK((banners == std::set<std::string>{"03298FD5", "51FAA6CA", "C0ED2883"}), "%zu banner vertex shaders", banners.size());
+
+  std::ifstream addon_file(repo + "\\src\\games\\twwarhammer3\\addon.cpp", std::ios::binary);
+  const std::string addon{std::istreambuf_iterator<char>(addon_file), std::istreambuf_iterator<char>()};
+  // A table's entries, one a line, from the line after its name to its end.
+  const auto entries_of = [&](const std::string& table) {
+    const size_t name_at = addon.find("> " + table + " = {{");
+    const size_t start = addon.find('\n', name_at) + 1;
+    return (name_at == std::string::npos) ? std::string() : addon.substr(start, addon.find("\n}};", start) + 1 - start);
+  };
+  const auto hashes_of = [](const std::string& entries) {
+    std::vector<std::string> hashes;
+    std::istringstream lines(entries);
+    std::smatch entry;
+    for (std::string line; std::getline(lines, line);) {
+      if (std::regex_search(line, entry, std::regex(R"(^\s*\{\.hash = 0x([0-9A-F]{8}))"))) hashes.push_back(entry[1]);
+    }
+    return hashes;
+  };
+  const auto banners_in = [&](const std::string& entries) {
+    return std::ranges::count_if(hashes_of(entries), [&](const std::string& hash) { return banners.contains(hash); });
+  };
+
+  const std::string scene = entries_of("SCENE_SHADERS");
+  const size_t scene_size = hashes_of(scene).size();
+  const auto in_scene = banners_in(scene);
+  const auto in_thin = banners_in(entries_of("THIN_SHADERS"));
+  std::printf("the rays' scene: %zu vertex shaders, %td of them a banner's; the screen-space shadows' list: %td\n", scene_size, in_scene, in_thin);
+  CHECK(addon.find(std::format("SceneShader, {}> SCENE_SHADERS", scene_size)) != std::string::npos, "%zu entries read: not the table's size", scene_size);
+  CHECK(in_scene == 0, "%td banner vertex shaders in the rays' scene", in_scene);
+  CHECK(in_thin == 1, "%td banner vertex shaders in the screen-space shadows' list", in_thin);
+  for (const std::string entry : {"{.hash = 0xC0ED2883, .dynamic = true, .thin_row = &rays_banner_light_row},", "{.hash = 0x03298FD5, .dynamic = true},"}) {
+    const auto planted = banners_in(scene + "    " + entry + "\n");
+    const auto comment = banners_in(scene + "    // " + entry + "\n");
+    std::printf("  PLANTED %s back in the scene: %td found; as a comment %td\n", entry.substr(9, 10).c_str(), planted, comment);
+    CHECK(planted == 1 && comment == 0, "PLANTED: a banner in the scene passes, or a comment counts");
+  }
+}
+
 int main(int argc, char** argv) {
   if (argc < 4) {
     std::printf("usage: tests <the game's csos> <the add-on's built csos> <repo> [<the older build's csos>]\n");
@@ -3785,6 +3841,7 @@ int main(int argc, char** argv) {
     TestDeviceEnd(argv[1]);
     TestSteadyLeaves(argv[1]);
     TestLateSurface(argv[1], argv[3]);
+    TestNoBannersInRays(argv[1], argv[3]);
     std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
   }
@@ -3794,7 +3851,7 @@ int main(int argc, char** argv) {
     TestDeviceEnd(argv[1]);
     TestSteadyLeaves(argv[1]);
     TestLateSurface(argv[1], argv[3]);
-    for (const char* spec : {"03298FD5", "1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
+    for (const char* spec : {"1C3500F0:TEXCOORD:1", "70F4C9F9"}) TestCaster(argv[1], spec);
     TestMarch(argv[1], argv[2]);
     TestAutoExposure(argv[1], argv[2]);
     TestPointShadowTwins(argv[1], argv[2]);
@@ -3815,6 +3872,7 @@ int main(int argc, char** argv) {
   TestPatchBefore(argv[1]);
   TestShadowlessSuns(argv[1], argv[3]);
   TestCutOuts(argv[1], argv[3]);
+  TestNoBannersInRays(argv[1], argv[3]);
   TestRrExtraInputs(argv[2], older);
   TestFarTrees(argv[1], argv[2], older);
   std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
