@@ -11738,7 +11738,7 @@ class RtScene12 {
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests; RT_PATH_REUSE_BALANCED's kept light; no ContactShade where Ray Reconstruction takes the own paths)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
-    // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140, .cpp:163],
+    // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's but the fixed point [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140],
     // its read gate too (cone 0; RTXPT's is 3.5 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60], an arm). RENODX_TW_SHARC_NUMBERS over them.
     uint32_t sharc_frames = 100;
     uint32_t sharc_stale_frames = 64;
@@ -11746,7 +11746,11 @@ class RtScene12 {
     uint32_t sharc_flags = 0;      // rt_sharc_bits.h
     float sharc_too_bright = 100.f;
     float sharc_cone_voxels = 0.f;
-    float sharc_radiance_scale = 1000.f;
+    // The update's fixed point. NVIDIA's start value is 1,000, to be fitted to the caller's light [NV: SHaRC 1.8.3 SharcCommon.h:187; its
+    // CHANGELOG.md:50: it sets the use of a frame's 32 bits alone; NRD-Sample Shared.hlsli:134 fits its own]. A night's light here is .002
+    // to .04: 1,000 cut 3.7 % off a closed night room, 10,000 leaves 3,000 times the largest sum seen before 2^32.
+    // [OURS OP-445: the number, for this game's unit of light]
+    float sharc_radiance_scale = 10000.f;
     std::array<float, 3> sharc_last_camera = {};
     std::array<float, 2> sharc_jitter = {};
     // NEE-AT's firefly filter (rt_camera.hlsli; rt_neeat_host.hpp NeeatFrame; RecordNeeat): 0 = no filter.
