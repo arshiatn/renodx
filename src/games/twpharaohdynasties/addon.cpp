@@ -197,6 +197,7 @@ void ApplyResetPreset() {
       {"vfx_fire_brightness", 1.f},
       {"vfx_base_brightness", 1.f},
       {"sky_deband", 0.f},
+      {"sdr_dither", 1.f},
       {"filmgrain", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
@@ -1351,6 +1352,18 @@ void BuildRuntimeData() {
         .tooltip = "Removes blocks and color steps from the battle sky.\n"
                    "Higher levels remove more, but soften faint clouds.",
         .labels = {"Off", "Low", "Medium", "High"},
+    },
+    new renodx::utils::settings::Setting{
+        .key = "sdr_dither",
+        .binding = &shader_injection.sdr_dither,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "SDR Dithering",
+        .section = "Extra (Experimental)",
+        .tooltip = "Hides the last color steps in skies and walls with a very fine, still grain.\n"
+                   "Only for SDR output on an 8-bit display.",
+        .labels = {"Off", "On"},
+        .is_enabled = [] { return !IsHdrOutput(); },
     },
     new renodx::utils::settings::Setting{
         .key = "VfxHalfResolution",
@@ -3170,7 +3183,8 @@ void ConfigureAddon() {
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyResetPreset,
-        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}},
+        .sdr_dither = &shader_injection.sdr_display_8_bit,
+        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}, {"sdr_dither", 0.f}},
     });
     settings.push_back(setting);
   }
@@ -3180,7 +3194,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .detours = true, .sky_clean = true}),
+                                               .cmaa2 = true, .detours = true, .sky_clean = true, .dithering = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{

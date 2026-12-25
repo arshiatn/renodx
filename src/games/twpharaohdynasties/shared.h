@@ -147,6 +147,10 @@ struct ShaderInjectData {
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
 
   float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
+
+  // SDR Dithering (twattila/output_dither.hlsli)
+  float sdr_dither;         // the row
+  float sdr_display_8_bit;  // 1: SDR output on a display that takes 8 bits a colour (output_encoding.hpp)
 };
 
 #define SI shader_injection

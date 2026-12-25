@@ -1,4 +1,5 @@
 #include "./shared.h"
+#include "../twattila/output_dither.hlsli"
 
 Texture2D t0 : register(t0);
 SamplerState s0 : register(s0);
@@ -9,6 +10,12 @@ float3 DrawRect(float2 uv, float4 rect, float3 color, float3 rectColor) {
   return r == 0 ? color : rectColor;
 }
 
+// SDR Dithering, over the whole picture and the UI: the chain has 10 bits, so this is the only cut to the display's 8.
+float4 SdrOutput(float3 signal, float2 position) {
+  if (SI.sdr_dither * SI.sdr_display_8_bit != 0.f) signal = DitheredStore8Bit(uint2(position), signal);
+  return float4(signal, 1.f);
+}
+
 float4 main(float4 vpos: SV_POSITION, float2 uv: TEXCOORD0)
     : SV_TARGET {
   float3 x = t0.Sample(s0, uv).xyz;
@@ -17,14 +24,14 @@ float4 main(float4 vpos: SV_POSITION, float2 uv: TEXCOORD0)
   // picture as a 2.2 display does, in every Rendering Mode. An SDR display decodes a 2.2 frame itself, so Gamma
   // Correction on sends the frame as it is, in every Rendering Mode; off decodes 2.0 and encodes 2.2 below (fa8_ B1:
   // Rendering Mode SDR used to swap the two, ATN 2026-11-26 'fix A').
-  if (SI.swap_chain_encoding == 2.f && TW_FRAME_GAMMA == 2.2f) return float4(saturate(x), 1.f);
+  if (SI.swap_chain_encoding == 2.f && TW_FRAME_GAMMA == 2.2f) return SdrOutput(saturate(x), vpos.xy);
 
   // intermediate encode inv
   //  x = max(0, x); // Do not clamp here: PsychoV uses signed BT.709 to represent BT.2020.
   x = DecodeFrame(x);
 
   // SDR output: gamma 2.2, white = the display's.
-  if (SI.swap_chain_encoding == 2.f) return float4(renodx::color::gamma::EncodeSafe(saturate(x)), 1.f);
+  if (SI.swap_chain_encoding == 2.f) return SdrOutput(renodx::color::gamma::EncodeSafe(saturate(x)), vpos.xy);
 
   // get rid of "negative" nits of UI:
   // Clamp in the TARGET gamut, not in signed BT.709 representation.

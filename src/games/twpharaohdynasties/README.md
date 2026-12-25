@@ -1,5 +1,12 @@
 # Total War: PHARAOH DYNASTIES (RenoDX HDR, ATN)
 
+### SDR Dithering (2026-12-25; built only, not run in game)
+
+- New: **SDR Dithering** (Extra (Experimental), on by default) hides the last color steps in skies and walls with NVIDIA's very fine, still
+  grain. Only with SDR output on a display that takes 8 bits a color. HDR and 10-bit displays stay exactly as they were.
+
+By hand: Windows HDR off, a battle with the camera at the sky, the row Off and On: the steps between two close colors go.
+
 ### Sky Debanding made new (2026-12-25; built only, not run in game)
 
 - Changed: **Sky Debanding** cleans the battle sky's own picture once, in about two seconds, and shows the clean one from then on. Blocks and
