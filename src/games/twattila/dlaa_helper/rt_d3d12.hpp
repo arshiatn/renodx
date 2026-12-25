@@ -19306,9 +19306,9 @@ class RtScene12 {
           *run_blocks += uint64_t{set.places.blocks} * instances;
         }
         // The micromaps its templates were built with: the array, the indices.
-        std::array<uint64_t, 2> micromaps = {};
+        std::array<uint64_t, 2> micromap_places = {};
         if (templated_run && masked && set.micromaps) {
-          micromaps = {set.micromaps->GetGPUVirtualAddress(), set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices};
+          micromap_places = {set.micromaps->GetGPUVirtualAddress(), set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices};
         }
         std::array<uint32_t, RT_DRAW_ROWS * 4>& entry = entries.emplace_back(std::array<uint32_t, RT_DRAW_ROWS * 4>{
             compact_clusters, draw.first_vertex, set.offset * 16, set.clusters,
@@ -19326,8 +19326,8 @@ class RtScene12 {
 #endif
             // Its place: behind the loop. Without a twin never 0, a template's number.
             0u, 0u, templated_run ? set.places.blocks : 0u, (templated_run && set.twin_fits) ? set.twin_first : UINT32_MAX,
-            static_cast<uint32_t>(micromaps[0]), static_cast<uint32_t>(micromaps[0] >> 32), static_cast<uint32_t>(micromaps[1]),
-            static_cast<uint32_t>(micromaps[1] >> 32),
+            static_cast<uint32_t>(micromap_places[0]), static_cast<uint32_t>(micromap_places[0] >> 32), static_cast<uint32_t>(micromap_places[1]),
+            static_cast<uint32_t>(micromap_places[1] >> 32),
         });
         sheets_met_ = sheets_met_ || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
         // A mask not whole yet, or no room for the UVs in this request: asked again at the set's next draw.
