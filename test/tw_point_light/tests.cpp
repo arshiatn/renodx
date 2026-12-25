@@ -597,13 +597,25 @@ Shader CompilePixel(const std::filesystem::path& file, const char* target, std::
 }
 
 // A shader's bytes with its operations as written: dcl_globalFlags' refactoringAllowed, bit 11, cleared (twattila::dxbc::Write gives the
-// container its checksum again); `bytes` themselves where the bit is not set.
+// container its checksum again); `bytes` themselves where the bit is not set. Without that flag every operation is precise, so the
+// instructions' own marks (bits 19 to 22: our ps_5_0 ones have them, the game's have none) say nothing more, but NVIDIA's driver rounds a
+// marked one another way: cleared too, so that ours and the game's are asked alike.
 std::vector<uint8_t> AsWritten(const std::vector<uint8_t>& bytes) {
   twattila::dxbc::Program program = twattila::dxbc::Read(bytes);
   if (program.tokens.size() < 3 || (program.tokens[2] & 0x7FF) != twattila::dxbc::OP_DCL_GLOBAL_FLAGS || (program.tokens[2] & (uint32_t{1} << 11)) == 0) {
     return bytes;
   }
   program.tokens[2] &= ~(uint32_t{1} << 11);
+  size_t temps_at = 0;
+  size_t at = twattila::dxbc::internal::FirstInstruction(program.tokens, &temps_at);
+  while (at != 0 && at < program.tokens.size()) {
+    const size_t length = twattila::dxbc::Length(program.tokens, at);
+    if (length == 0) break;
+    if ((program.tokens[at] & 0x7FF) != twattila::dxbc::OP_CUSTOMDATA) {
+      program.tokens[at] &= ~(uint32_t{0xF} << 19);
+    }
+    at += length;
+  }
   return twattila::dxbc::Write(bytes, program);
 }
 
@@ -847,10 +859,20 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
         if (game_lit.size() != 1 || game.size() != 1) return 1;
         ++compared;
         const size_t lit = Compare(game_lit[0], game_lit[0], true).lit;
-        const float shadowed = 1.f - (static_cast<float>(Compare(game[0], game[0], true).lit) / static_cast<float>(std::max<size_t>(lit, 1)));
+        // The mean share of a lit pixel's light that the random map takes: with hard edges the pixels it makes black.
+        double kept_light = 0.;
+        size_t counted = 0;
+        for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+          const float whole = game_lit[0][pixel * 4] + game_lit[0][(pixel * 4) + 1] + game_lit[0][(pixel * 4) + 2];
+          const float mapped = game[0][pixel * 4] + game[0][(pixel * 4) + 1] + game[0][(pixel * 4) + 2];
+          if (!(whole > 0.f) || !std::isfinite(whole) || !std::isfinite(mapped)) continue;
+          kept_light += mapped / whole;
+          ++counted;
+        }
+        const float shadowed = 1.f - static_cast<float>(kept_light / static_cast<double>(std::max<size_t>(counted, 1)));
         least_shadowed = std::min(least_shadowed, (lit > PIXELS / 20) ? shadowed : 0.f);
         if (lit <= PIXELS / 20 || shadowed < 0.2f || shadowed > 0.8f) {
-          std::printf("  %s, %s, %s: %zu pixels lit, the random map shadows %.1f %% of them\n", Name(*each.variant).c_str(), hdr ? "HDR" : "SDR", soft ? "soft edges" : "hard", lit, shadowed * 100.f);
+          std::printf("  %s, %s, %s: %zu pixels lit, the random map takes %.1f %% of their light\n", Name(*each.variant).c_str(), hdr ? "HDR" : "SDR", soft ? "soft edges" : "hard", lit, shadowed * 100.f);
         }
         most_shadowed = std::max(most_shadowed, shadowed);
         float furthest = 0.f;  // the last draw's largest difference, a share of the game's value (infinite: a NaN against a number)
@@ -914,7 +936,7 @@ int KeptShadows(const std::filesystem::path& repository, const std::filesystem::
   }
   if (!draws) return 1;
   const size_t hard = compared / 2;
-  say(least_shadowed >= 0.2f && most_shadowed <= 0.8f, Format("kept: the random map shadows %.0f to %.0f %% of each light's pixels", least_shadowed * 100.f, most_shadowed * 100.f));
+  say(least_shadowed >= 0.2f && most_shadowed <= 0.8f, Format("kept: the random map takes %.0f to %.0f %% of each light, pixel by pixel", least_shadowed * 100.f, most_shadowed * 100.f));
   for (size_t index = 0; index < CASES.size(); ++index) {
     const size_t rows = (CASES[index].soft ? compared : hard);
     say(right[index] == rows, Format("kept, %s: %zu of %zu draws equal, value for value", CASES[index].what, right[index], rows));
