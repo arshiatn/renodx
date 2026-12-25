@@ -28,11 +28,12 @@
 // 7. A hit's normals under turned, stretched and mirrored instances (turned.hlsl).
 // 8. SHaRC's own rule against old light (SHARC_ENABLE_FADE_ACCELERATION, off as NVIDIA ships it, R-2843): how fast a light that goes
 //    out leaves the voxels, and that the helper leaves it off while steady light does not keep its mean under it.
+// h. The hit a ray's caller gets (rt_scene.hlsli SurfaceHit) against the same ray's query (hit.hlsl), in the builds without micromaps.
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 12345678]
+// floats each; -: made up over a battlefield's size] [parts, all: 12345678h]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -213,8 +214,8 @@ struct Scene {
   ComPtr<ID3D12Resource> tlas;
   UINT words = 0;
 };
-// `cloth`: the first triangle of the second mesh (0: one mesh).
-Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles, uint32_t cloth = 0) {
+// `cloth`: the first triangle of the second mesh (0: one mesh). `places`: its instances (none: one, where it is).
+Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles, uint32_t cloth = 0, std::vector<D3D12_RAYTRACING_INSTANCE_DESC> places = {}) {
   Scene scene;
   scene.words = static_cast<UINT>(triangles.size() * 9);
   scene.positions = gpu->Buffer(triangles.size() * sizeof(Triangle));
@@ -243,10 +244,10 @@ Scene BuildScene(gpu::Device* gpu, const std::vector<Triangle>& triangles, uint3
   const size_t split = (cloth != 0) ? cloth : triangles.size();
   const std::array<D3D12_RAYTRACING_GEOMETRY_DESC, 2> meshes = {mesh(0, split), mesh(split, triangles.size())};
   scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = (cloth != 0) ? 2u : 1u, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = meshes.data()});
-  D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = 1, .AccelerationStructure = scene.blas->GetGPUVirtualAddress()};
-  instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
-  scene.instances = gpu->Upload(&instance, sizeof(instance));
-  scene.tlas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = scene.instances->GetGPUVirtualAddress()});
+  if (places.empty()) places.push_back({.Transform = {{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}, .InstanceMask = 1});
+  for (D3D12_RAYTRACING_INSTANCE_DESC& place : places) place.AccelerationStructure = scene.blas->GetGPUVirtualAddress();
+  scene.instances = gpu->Upload(places.data(), places.size() * sizeof(places[0]));
+  scene.tlas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = static_cast<UINT>(places.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = scene.instances->GetGPUVirtualAddress()});
   return scene;
 }
 
@@ -570,10 +571,10 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "12345678";
+  const std::string parts = (argc > 7) ? argv[7] : "12345678h";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
-  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8"});
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8", "h"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
@@ -1616,6 +1617,71 @@ int main(int argc, char** argv) {
     Report(allowed(sources), std::format("the helper leaves the fade rule off or steady light keeps its mean under it ({})", steady ? "it does" : "it does not"));
     if (!steady) Report(!allowed(sources + "#define SHARC_ENABLE_FADE_ACCELERATION 1\n"), "fault \"the rule on\" caught");
     closed_cache.Show({});
+  }
+  if (parts.find('h') != std::string::npos) {
+    // Two meshes of 32 triangles under 24 stretched and turned instances. Bar: every answer the query's, bit for bit. Faults: each answer
+    // lost on its way, seen in that answer alone.
+    constexpr uint32_t RAYS = 1u << 16u;
+    std::mt19937 random(5);
+    std::uniform_real_distribution<float> share(-1.f, 1.f);
+    std::vector<Triangle> triangles(64);
+    for (Triangle& triangle : triangles) {
+      for (Vector& corner : triangle) corner = {share(random), share(random), share(random)};
+    }
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> places(24);
+    for (UINT index = 0; index < places.size(); ++index) {
+      for (auto& row : places[index].Transform) {
+        for (size_t column = 0; column < 4; ++column) row[column] = share(random) * ((column == 3) ? 6.f : 1.f);
+      }
+      places[index].InstanceID = (index * 5) + 3;
+      places[index].InstanceMask = 1;
+    }
+    const Scene bodies = BuildScene(&gpu, triangles, 32, places);
+    const ComPtr<ID3D12Resource> rays = gpu.Buffer(RAYS * sizeof(std::array<uint32_t, 4>));
+    struct Answers {
+      uint32_t met = 0;
+      uint32_t differ = 0;     // rays
+      uint32_t which = 0;      // the answers that differ, a bit each
+      uint32_t instances = 0;  // met, a bit each
+      uint32_t meshes = 0;
+    };
+    const auto ask = [&](const Changes& changes) {
+      const std::string folder = copy_of({{"rt_scene.hlsli", changes}});
+      CopyFileA((own + "\\hit.hlsl").c_str(), (folder + "\\hit.hlsl").c_str(), FALSE);
+      gpu::Pass hit = gpu.Compile(folder + "\\hit.hlsl", "main", {"-I", helper});
+      gpu.Bind(&hit, {{"rays", {.resource = rays.Get(), .elements = RAYS, .stride = 16}}}, bodies.tlas->GetGPUVirtualAddress());
+      gpu.Set(&hit, "Settings", "width", RAYS);
+      gpu.Dispatch(&hit, RAYS / 64, 1, 1);
+      gpu.Finish();
+      Answers answers;
+      for (const auto& [met, differs, instance, mesh] : gpu.Read<std::array<uint32_t, 4>>(rays.Get(), RAYS)) {
+        answers.differ += (differs != 0) ? 1 : 0;
+        answers.which |= differs;
+        if (met == 0) continue;
+        ++answers.met;
+        answers.instances |= 1u << instance;
+        answers.meshes |= 1u << mesh;
+      }
+      return answers;
+    };
+    const Answers answers = ask({});
+    Report(answers.met > RAYS / 8 && answers.met < RAYS && answers.instances == 0xFFFFFFu && answers.meshes == 3,
+           std::format("the rays ask everything: {} of {} meet something, instances {:X}, meshes {:X}", answers.met, RAYS, answers.instances, answers.meshes));
+    Report(answers.differ == 0, std::format("a ray's hit is its query's: {} rays differ (answers {:X})", answers.differ, answers.which));
+    uint32_t answer = 1;
+    for (const auto& [right, wrong] : std::to_array<std::pair<std::string, std::string>>({{"hit.status = COMMITTED_TRIANGLE_HIT;", "hit.status = COMMITTED_NOTHING;"},
+                                                                                         {"hit.ray_t = query.CommittedRayT();", "hit.ray_t = ray.TMax;"},
+                                                                                         {"hit.instance_id = query.CommittedInstanceID();", "hit.instance_id = query.CommittedInstanceIndex();"},
+                                                                                         {"hit.instance_index = query.CommittedInstanceIndex();", "hit.instance_index = query.CommittedInstanceID();"},
+                                                                                         {"hit.geometry_index = query.CommittedGeometryIndex();", "hit.geometry_index = 0u;"},
+                                                                                         {"hit.primitive_index = query.CommittedPrimitiveIndex();", "hit.primitive_index = 0u;"},
+                                                                                         {"hit.object_to_world = query.CommittedObjectToWorld3x4();", "hit.object_to_world = query.CommittedWorldToObject3x4();"},
+                                                                                         {"hit.world_to_object = query.CommittedWorldToObject3x4();", "hit.world_to_object = query.CommittedObjectToWorld3x4();"},
+                                                                                         {"hit.barycentrics = query.CommittedTriangleBarycentrics();", "hit.barycentrics = query.CommittedTriangleBarycentrics().yx;"}})) {
+      const Answers planted = ask({{right, wrong}});
+      Report(planted.which == answer && planted.differ > 0, std::format("fault \"{}\" caught: {} rays differ (answers {:X})", wrong, planted.differ, planted.which));
+      answer <<= 1u;
+    }
   }
   std::printf("%d failure(s), %.1f s\n", failures, seconds());
   return (failures == 0) ? 0 : 1;

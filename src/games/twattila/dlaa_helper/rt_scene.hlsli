@@ -929,8 +929,9 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
 // CommittedStatus says whether one was; the smoke and the grass left out): alpha-tested, uncapped (TRACE_SURFACE_TESTED), in
 // every build. R-2609: with opacity micromaps it was solid surfaces only, for the cost of the alpha tests (up to 30 ms a frame,
 // ATN 2026-10-29, with the grass still in this query).
-#if defined(OPACITY_MICROMAPS) && !defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
-// TRACE_SURFACE's hit with opacity micromaps, read as a RayQuery's committed one (its callers' query.Committed*()).
+#if !defined(OPACITY_MICROMAPS) || !defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
+// TRACE_SURFACE's hit, read as a RayQuery's committed one (its callers' query.Committed*()): in every build, so that a hit can
+// carry what no query answers.
 struct SurfaceHit {
   uint status;
   float ray_t;
@@ -1002,7 +1003,7 @@ SurfaceHit TraceSurface(RayDesc ray, out dx::HitObject hit_object) {
 SurfaceHit TraceSurface(RayDesc ray) {
 #endif
   SurfaceHit hit = (SurfaceHit)0;
-#if !defined(CONTROL_SURFACE_LEAVES_CULLED)
+#if !defined(OPACITY_MICROMAPS) || !defined(CONTROL_SURFACE_LEAVES_CULLED)
   TRACE_SURFACE_TESTED(tested, ray)
   if (tested.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, tested)
@@ -1027,13 +1028,11 @@ SurfaceHit TraceSurface(RayDesc ray) {
 #else
 #define TRACE_SURFACE(query, ray) SurfaceHit query = TraceSurface(ray);
 #endif
-#elif defined(OPACITY_MICROMAPS)
+#else
 #define TRACE_SURFACE(query, ray)                                                    \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query; \
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, (ray));                 \
   query.Proceed();
-#else
-#define TRACE_SURFACE(query, ray) TRACE_SURFACE_TESTED(query, ray)
 #endif
 
 // A normal's octahedral fold onto [-1, 1]^2 and its unfold (src: Cigolle et al. 2014, "A Survey of Efficient
