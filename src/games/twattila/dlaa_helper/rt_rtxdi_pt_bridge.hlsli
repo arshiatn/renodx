@@ -465,6 +465,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
   if (light.index >= SCENE_TORCHES) return light_sample;
   float3 direction;
   float light_distance;
+  float share;
   const ListedLight torch = SCENE_TORCH(light.index);
   light_sample.position = torch.place.xyz;
   if ((torch.kind & TORCH_REAL) != 0u) {
@@ -473,11 +474,13 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
 #endif
     float chance;
     light_sample.position = LightPoint(surface.origin, torch.place.xyz, light_size, uv, true, chance);
-    light_sample.radiance = RealListedLightArriving(torch, surface.origin, surface.normal, light_sample.position, direction, light_distance);
+    const float3 side = LitSide(surface.origin, surface.normal, surface.transmittance, light_sample.position, share);
+    light_sample.radiance = RealListedLightArriving(torch, surface.origin, side, light_sample.position, direction, light_distance);
   } else {
-    light_sample.radiance = ListedLightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
+    const float3 side = LitSide(surface.origin, surface.normal, surface.transmittance, light_sample.position, share);
+    light_sample.radiance = ListedLightArriving(light.index, surface.origin, side, direction, light_distance);
   }
-  light_sample.radiance *= FrontShare(surface.transmittance);  // as SunLit's; none from behind yet
+  light_sample.radiance *= share;
   light_sample.light = light.index;
   return light_sample;
 }
@@ -493,7 +496,7 @@ float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 ligh
 }
 
 // A light sample's shadow ray, UnseenLight's: the sun's (SunReaches: from the surface's front, or from behind it through
-// a leaf, cloth or sail), a point light's (LightReaches: from the front).
+// a leaf, cloth or sail), a point light's (LightReaches, from either side alike: LitFrom).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
 #if defined(MUTANT_BRIDGE_VIS_1)
@@ -501,7 +504,8 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sa
 #endif
   if (light_sample.light == PT_SUN_LIGHT) return SunReaches(surface.origin, surface.behind, surface.normal);
   const float light_distance = distance(light_sample.position, surface.origin);
-  return LightReaches(surface.origin, (light_sample.position - surface.origin) / max(light_distance, 1e-6f), light_distance);
+  const float3 direction = (light_sample.position - surface.origin) / max(light_distance, 1e-6f);
+  return LightReaches(LitFrom(surface.origin, surface.behind, surface.normal, surface.transmittance, direction), direction, light_distance);
 }
 
 // How far short of a vertex its visibility ray stops: NVIDIA's 2 mm.
@@ -1137,11 +1141,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
             const RabRegirSurface at = {surface.origin, surface.normal};
             const RTXDI_LocalLightSelectionContext cell = RTXDI_InitializeLocalLightSelectionContextReGIRRIS(
                 random.initialCoherentRandomSamplerState, RegirLights(), RegirLightTiles(), regir, at);
-            pick = PickTorchLight(cell, surface.origin, surface.normal, random.initialRandomSamplerState, point_rng);
+            pick = PickTorchLight(cell, surface.origin, surface.normal, random.initialRandomSamplerState, point_rng, surface.transmittance);
             factor = pick.weight;
           } else {
             float total;
-            pick = PickLocalLight(surface.origin, surface.normal, RTXDI_GetNextRandom(random.initialRandomSamplerState), total);
+            pick = PickLocalLight(surface.origin, surface.normal, RTXDI_GetNextRandom(random.initialRandomSamplerState), total, surface.transmittance);
             if (pick.weight > 0.f) factor = total / (pick.weight * (float)LOCAL_LIGHT_PICKS);
             if (LightReal(pick.index)) pick.uv = TorchPointWord(point_rng);  // picked by its centre's light, lit from this point
 #if defined(MUTANT_LIGHT_FACTOR)

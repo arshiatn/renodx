@@ -5,9 +5,13 @@
 
 // One unit a build, for leaf.hpp. LEAF_SAMPLES: a point of HangSheet's sheet a pixel, seen from either side in turn, the light its front
 // or back gives of the sun or the lamps by the module's bridge, by the helper's own paths (and its light cache) and by the exact picture,
-// each beside a solid surface's there, and how many of 64 draws pass through. LEAF_NUMBERS: how many random numbers a whole path took.
+// each beside a solid surface's there and beside one's turned to the back, what a path of the exact picture's route form brings from
+// there, and how many of 64 draws pass through. LEAF_NUMBERS: how many random numbers a whole path took.
 // LEAF_FIRST: a path's first segment beside the ray that was traced.
 #define CONTROL_REF_SEEN_TORCH_T2  // of the exact picture only a path's own hit is asked here
+#if defined(LEAF_SAMPLES)
+#define LAB_PATH_END_NO_SEGMENT  // with no bounce (leaf.hpp) RefRouteIncoming ends with its first surface's own light
+#endif
 #include "../../src/games/twattila/dlaa_helper/rt_rtxdi_pt_bridge.hlsli"
 #include "../../src/games/twattila/dlaa_helper/rt_reference.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
@@ -36,12 +40,18 @@ float ExactLight(SurfacePoint hit, RAB_Surface surface, uint record) {
   hit.face_normal = surface.face_normal;
   return SumOf(RefEmitted(hit, surface.normal, record, surface.albedo, false, 0.5f, overflow));
 }
+// The surface a ray meets, its own base colour taken out for `surface`'s, and ContactShade. The camera must not see it (SeenLastFrame).
+float RouteLight(RayDesc ray, float hit_distance, RAB_Surface surface, uint2 pixel) {
+  uint overflow = 0u;
+  const float3 came = RefRouteIncoming(ray.Origin, ray.Direction, ray.Direction, ray.TMax, pixel, 0u, overflow);
+  return SumOf(came / HitAlbedo(surface.position, surface.normal) * surface.albedo) / ContactShade(hit_distance);
+}
 #endif
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= uint2(width, height))) return;
-  const uint first = (pixel.y * width + pixel.x) * 3u;
+  const uint first = (pixel.y * width + pixel.x) * 4u;
   picture_rows[first] = 0.f;
 #if defined(LEAF_SAMPLES)
   const float2 at = (float2(pixel) + 0.5f) / float2(width, height);
@@ -64,16 +74,15 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   sheet.view_direction = -ray.Direction;
   sheet.albedo = 0.5f;
   sheet.transmittance = SurfaceTransmittance(SCENE_RECORD(record).z >> 16);
-  // The same place of a solid thing; under the sun its lit side, whichever side of the sheet is asked.
+  // The same place of a solid thing, and of one turned to the back.
   RAB_Surface solid = sheet;
   solid.transmittance = 0.f;
+  RAB_Surface turned = solid;
+  turned.origin = sheet.behind;
+  turned.behind = sheet.origin;
+  turned.normal = -sheet.normal;
+  turned.face_normal = -sheet.normal;
   const bool sun_behind = sun[uint2(0, 0)].w != 0.f && dot(sheet.normal, sun[uint2(0, 0)].xyz) < 0.f;
-  if (sun_behind) {
-    solid.origin = sheet.behind;
-    solid.behind = sheet.origin;
-    solid.normal = -sheet.normal;
-    solid.face_normal = -sheet.normal;
-  }
   RTXDI_RandomSamplerState random = RTXDI_InitRandomSampler(pixel, 1u, 7u);
   uint through = 0u;
   [loop]
@@ -88,8 +97,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const uint sheet_record = record;
 #endif
   picture_rows[first] = float4(1.f, sun_behind ? 1.f : 0.f, float(through), sheet.transmittance);
-  picture_rows[first + 1u] = float4(BridgeLight(sheet), BridgeLight(solid), PathsLight(sheet, pixel), PathsLight(solid, pixel));
-  picture_rows[first + 2u] = float4(ExactLight(hit, sheet, sheet_record), ExactLight(hit, solid, 0u), 0.f, 0.f);
+  picture_rows[first + 1u] = float4(BridgeLight(sheet), BridgeLight(solid), BridgeLight(turned), 0.f);
+  picture_rows[first + 2u] = float4(PathsLight(sheet, pixel), PathsLight(solid, pixel), PathsLight(turned, pixel), 0.f);
+  picture_rows[first + 3u] = float4(ExactLight(hit, sheet, sheet_record), ExactLight(hit, solid, 0u), ExactLight(hit, turned, 0u), RouteLight(ray, query.CommittedRayT(), sheet, pixel));
 #else
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) return;

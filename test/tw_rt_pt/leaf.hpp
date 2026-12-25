@@ -27,16 +27,19 @@ namespace tw_rt_pt {
 
 class LeafTest {
  public:
-  LeafTest(Gpu* gpu, const std::string& repository, const std::string& include) : picture_(gpu, repository, include), camera_(PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12)) {}
+  LeafTest(Gpu* gpu, const std::string& repository, const std::string& include) : picture_(gpu, repository, include), camera_(PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12)), away_(PictureCameraAt({-2., 3.1, -9.}, 3.3, -0.12)) {}
 
   void Run() {
     if (!picture_.Create()) return Check(false, "L: the picture's scene");
     for (const uint32_t sheet : {CLOTH, LEAVES}) {
       if (!picture_.HangSheet(sheet)) return Check(false, "L: the sheet");
-      for (const bool sun : {true, false}) {
-        for (const std::string mutant : {"", "MUTANT_LEAF_WHOLE_FRONT"}) IsOneMaterial(sun, mutant);
+      for (const Kind& kind : KINDS) {
+        for (const std::string mutant : {"", "MUTANT_LEAF_WHOLE_FRONT"}) IsOneMaterial(kind, mutant);
+        if (kind.sun) continue;
+        for (const std::string mutant : {"MUTANT_LEAF_BACK_DARK", "MUTANT_LEAF_TORCH_START"}) IsOneMaterial(kind, mutant);
       }
       picture_.sun_up = picture_.lamps_lit = true;
+      picture_.LightWithRealTorches(false);
       if (!Pass("", {"PICTURE_GBUFFER"}, 1)) return Check(false, "L: the picture's G-buffer");
       for (const std::string mutant : {"", "MUTANT_LEAF_NUMBERS"}) TakesThreeNumbers(mutant);
       for (const std::string control : {"", "CONTROL_SURFACE_PLACE"}) StartsWhereItsRayDid(control);
@@ -44,48 +47,76 @@ class LeafTest {
   }
 
  private:
-  static constexpr size_t ROWS = 3;  // a pixel's
+  struct Kind {
+    const char* name;
+    bool sun;
+    bool real;
+  };
+  static constexpr std::array KINDS = {Kind{"the sun's", true, false}, Kind{"the lamps'", false, false}, Kind{"real torches'", false, true}};
+  static constexpr size_t ROWS = 4;  // a pixel's
   static constexpr uint32_t FRAMES = 4;
 
   bool Pass(const std::string& file, std::vector<std::string> defines, uint32_t frame_index) {
     std::erase(defines, "");
     const twattila::dlaa_helper::PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = frame_index, .bounces = 2, .reconstructed = true, .eye = camera_.eye, .previous_eye = camera_.eye, .second_previous_eye = camera_.eye};
-    return picture_.Run(file, defines, twattila::dlaa_helper::MakePtConstants(frame), camera_, camera_);
+    const PictureCamera& camera = look_away_ ? away_ : camera_;
+    return picture_.Run(file, defines, twattila::dlaa_helper::MakePtConstants(frame), camera, camera);
   }
   static std::string Named(const std::string& fault) { return fault.empty() ? "" : fault + ": "; }
 
-  // The share of a light sample a sheet gives back on either side, against a solid surface's whole light, is the share of its draws that
-  // leave on that side, within 1 %: the same light from one direction or from a white sky leaves it alike. The lamps' only in front: from
-  // behind the sheet gives none of theirs yet. With the whole front it gives 1.54 times that (cloth), 1.33 (leaves).
-  void IsOneMaterial(bool by_sun, const std::string& mutant) {
+  // A sheet gives back a solid surface's light times the share of its draws that leave in front, and that of one turned to the back times
+  // the share that leaves there, within 1 %: the same light from one direction or from a white sky leaves it alike. The sun is on one side,
+  // the lamps on both, a sheet's sides in turn alike. With the whole front it gives 1.54 times that under the sun (cloth; leaves 1.33) and
+  // 1.35 (1.25) under the lamps; with nothing from behind, or with that ray started in front of the sheet, 0.65 (0.75).
+  void IsOneMaterial(const Kind& kind, const std::string& mutant) {
+    const bool by_sun = kind.sun;
     picture_.sun_up = by_sun;
     picture_.lamps_lit = !by_sun;
-    const std::string test = std::format("{}L-1 {} in {} light", Named(mutant), picture_.SheetName(), by_sun ? "the sun's" : "the lamps'");
-    if (!Pass(LEAF, {"LEAF_SAMPLES", mutant}, 1)) return Check(false, test + ": the pass");
+    picture_.LightWithRealTorches(kind.real);
+    const std::string test = std::format("{}L-1 {} in {} light", Named(mutant), picture_.SheetName(), kind.name);
+    // For the exact picture's route form: no bounce, and a camera that does not show the sheet, or the screen answers for it.
+    look_away_ = true;
+    picture_.path_bounces = 0;
+    const bool ran = Pass(LEAF, {"LEAF_SAMPLES", mutant}, 1);
+    look_away_ = false;
+    picture_.path_bounces = 1;
+    if (!ran) return Check(false, test + ": the pass");
     const std::vector<Row4> rows = picture_.Rows(PICTURE_PIXELS * ROWS);
     for (const bool behind : {false, true}) {
       if (behind && (!by_sun || !mutant.empty())) continue;
       size_t points = 0;
       double passed = 0.;
-      std::array<double, 3> sheet = {};
-      std::array<double, 3> solid = {};
+      std::array<double, 4> sheet = {};
+      std::array<double, 4> solid = {};
+      std::array<double, 4> turned = {};
       for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
         const Row4* const row = &rows[pixel * ROWS];
         if (row[0][0] == 0.f || (row[0][1] != 0.f) != behind) continue;
         ++points;
         passed += row[0][2] / 64.;
         for (size_t who = 0; who < 3; ++who) {
-          sheet[who] += row[1 + (who / 2)][(who % 2) * 2];
-          solid[who] += row[1 + (who / 2)][((who % 2) * 2) + 1];
+          sheet[who] += row[1 + who][0];
+          solid[who] += row[1 + who][1];
+          turned[who] += row[1 + who][2];
         }
+        sheet[3] += row[3][3];
       }
-      const double share = (behind ? passed : (static_cast<double>(points) - passed)) / static_cast<double>(std::max<size_t>(points, 1));
-      constexpr std::array NAMES = {"the module's bridge", "the helper's paths", "the exact picture"};
-      for (size_t who = 0; who < 3; ++who) {
-        const double ratio = sheet[who] / solid[who] / share;
-        const std::string text = std::format("{}, {}, {}: {:.4f} of what its draws give ({:.4f} of them leave there, {} points)", test, behind ? "from behind" : "in front", NAMES[who], ratio, share, points);
-        const bool enough = points >= 10'000 && solid[who] > 0.;
-        Check(enough && (mutant.empty() ? std::abs(ratio - 1.) <= 0.01 : ratio > 1.3), text);
+      const double through = passed / static_cast<double>(std::max<size_t>(points, 1));
+      // The route form's surface is the ray's own, so it has no solid one beside it: the exact picture's, whose light it must give too.
+      solid[3] = solid[2];
+      turned[3] = turned[2];
+      constexpr std::array NAMES = {"the module's bridge", "the helper's paths", "the exact picture", "the exact picture's route form"};
+      for (size_t who = 0; who < NAMES.size(); ++who) {
+        // A real torch's one sample a point is too noisy for the paths' row, and a very bright one is cut there (TORCH_SAMPLE_MOST); the
+        // route form draws a point of its own. The exact picture has none of the faults; under the sun its fault is the ground's record
+        // (leaf.hlsl), its route form's the paths' (SunLit).
+        if ((who % 2 == 1 && kind.real) || (who >= 2 && !by_sun && !mutant.empty())) continue;
+        const double expected = (solid[who] * (1. - through)) + (turned[who] * through);
+        const double ratio = sheet[who] / expected;
+        const std::string text = std::format("{}, {}, {}: {:.4f} of what its draws give ({:.4f} of them pass through, {} points)", test, !by_sun ? "on both sides" : (behind ? "from behind" : "in front"), NAMES[who], ratio, through, points);
+        const bool enough = points >= 10'000 && expected > 0. && (by_sun || std::min(solid[who], turned[who]) >= 0.8 * std::max(solid[who], turned[who]));
+        const bool caught = (mutant == "MUTANT_LEAF_WHOLE_FRONT") ? ratio > (by_sun ? 1.3 : 1.2) : ratio < 0.8;
+        Check(enough && (mutant.empty() ? std::abs(ratio - 1.) <= 0.01 : caught), text);
       }
     }
   }
@@ -144,6 +175,8 @@ class LeafTest {
   static constexpr const char* LEAF = "..\\..\\..\\..\\test\\tw_rt_pt\\leaf.hlsl";  // from the helper's folder
   Picture picture_;
   PictureCamera camera_;
+  PictureCamera away_;  // the sheet behind its back
+  bool look_away_ = false;
 };
 
 }  // namespace tw_rt_pt

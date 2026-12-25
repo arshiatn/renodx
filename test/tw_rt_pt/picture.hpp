@@ -227,6 +227,7 @@ class Picture {
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
   uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
+  uint32_t path_bounces = 1;  // PathConstants'
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
@@ -349,6 +350,7 @@ class Picture {
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
                                  .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
+                                 .path_bounces = path_bounces,
                                  .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u,
                                  .probe_mode = probe_mode};
     std::vector<uint8_t> path_bytes(1024);

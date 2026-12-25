@@ -135,7 +135,10 @@ void main(uint3 cell : SV_DispatchThreadID) {
       light = (bounce == 0u || own_lamps != 0u) ? 0.f : RoomLight(position);
       if (bounce != 0u && own_lamps != 0u) {
         float sum = SunAt(position, normal, cloth);
-        for (uint index = 0u; index < own_torch_count; ++index) sum += (cloth ? 1.f - CLOTH_SHARE : 1.f) * TorchAt(index, position, normal);
+        for (uint index = 0u; index < own_torch_count; ++index) {
+          sum += (cloth ? 1.f - CLOTH_SHARE : 1.f) * TorchAt(index, position, normal);
+          if (cloth) sum += CLOTH_SHARE * TorchAt(index, position, -normal);
+        }
         light = room_colour * sum;
       }
     }
