@@ -1047,8 +1047,7 @@ static bool probe_running = false;
 #define MUTANT_LIVE true
 #endif
 
-// A local light picked for a surface (LocalLight's and TorchLight's picks; RTXDI ReSTIR PT's bridge records it as an NEE
-// candidate, rt_rtxdi_pt_bridge.hlsli): its index, the light arriving from it (LightArriving: toward `direction`, from
+// A local light picked for a surface (LocalLight's and TorchLight's picks): its index, the light arriving from it (LightArriving: toward `direction`, from
 // `light_distance` away) and its weight: PickLocalLight's resampling weight (its odds weight / total), PickTorchLight's RIS
 // weight (the light's factor); 0: none picked. `uv`: the point of a real torch's sphere that the three are of, as a path's
 // reservoir keeps it (RTXDI_SampledLightData); 0 for the others, whose light and direction are the centre's.
@@ -1059,9 +1058,6 @@ struct LightPick {
   float3 direction;
   float light_distance;
   float weight;
-#if PT_BODY_POINTS == 3
-  uint draw;  // which of the points drawn on `point_rng` it is, from 0
-#endif
 };
 
 // Whether a ray from `surface` reaches a local light `light_distance` away toward `direction` (it ends at
@@ -1159,8 +1155,7 @@ float2 HitSunDisk(uint4 light_seed) {
 #define TORCH_LIGHT_IN_PATHS ((lights_in_bounce & LIGHTS_IN_PATHS) != 0u)
 #endif
 
-// LocalLights' picks a surface (less noise from fires and torches than one); RTXDI ReSTIR PT's bridge records each as an
-// NEE candidate of its own.
+// LocalLights' picks a surface (less noise from fires and torches than one).
 static const uint LOCAL_LIGHT_PICKS = 2u;
 
 // The local lights' light on a surface: LOCAL_LIGHT_PICKS of them picked by `seed`, Random's lanes (a pick's dimension +
@@ -1309,9 +1304,6 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     float light_distance = 0.f;
     float3 arriving = 0.f;
     RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
-#if PT_BODY_POINTS == 3
-    const uint draw = point_rng.index / 2u;  // two numbers a point
-#endif
     if (weight > 0.f) {
       const ListedLight torch = ListedLightOf(index, false);
       if ((torch.kind & TORCH_REAL) != 0u) {
@@ -1327,9 +1319,6 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     if (RTXDI_StreamSample(kept, index, 0.f, RTXDI_GetNextRandom(rng), Luminance(arriving), weight / (float)TORCH_CANDIDATES)) {
       pick.index = index;
       pick.uv = at.uvData;
-#if PT_BODY_POINTS == 3
-      pick.draw = draw;
-#endif
       pick.arriving = arriving;
       pick.direction = direction;
       pick.light_distance = light_distance;
@@ -1892,9 +1881,10 @@ static const float PATH_TAIL_SHARE = 0.f;
 // The per-vertex rules PathRadiance and RTXDI ReSTIR PT's bridge share (rt_rtxdi_pt_bridge.hlsli RAB_PathTrace calls them
 // between its context's Record* steps; U9-0's factoring, step-2 ruling C2 / R3): the sky at a miss (EscapedSky,
 // FirstSkyOpen), a hit's known light (KnownLight), a surface's pass-through (SurfaceTransmittance) and the radiance cache's
-// add (AddUnseenLight); UnseenLight's pieces above (SunReaches, UnseenLocalLights, PickLocalLight, PickTorchLight,
-// LightReaches). Each has a MUTANT_BRIDGE_PATHRADIANCE_* control (tests only, unified builds: the twin's and the bridge's
-// kernels compile it, no hybrid one; one build each, b_u3d_1215 5.1 M6-U9-0): x 1.001 on its light, a predicate inverted.
+// add (AddUnseenLight); UnseenLight's pieces above (SunReaches, LightReaches; its picks are
+// its own, the bridge has RTXDI's: PtPickLight). Each has a MUTANT_BRIDGE_PATHRADIANCE_* control (tests only, unified builds: the
+// twin's and the bridge's kernels compile it, no hybrid one; one build each, b_u3d_1215 5.1 M6-U9-0): x 1.001 on its light, a
+// predicate inverted.
 
 // Path-Traced Ambient's sky test of a ray from the bounce texel's surface (a path's first ray): open with the row on and no
 // grass within GRASS_AMBIENT_RANGE (Occluded's cap beside OCCLUDED_KIND_A: GRASS_STILL, the grass windows the cap exists

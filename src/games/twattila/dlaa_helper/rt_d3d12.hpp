@@ -8410,8 +8410,12 @@ class RtScene12 {
         // Their soft shadows under Ray Reconstruction: the lights' radius (rt_path.hlsli ReuseTexel's rays to their disk).
         // SHaRC's passes take it with every denoiser (rt_path.hlsli HitTorchLight), and real torches (kind bit RT_LIGHT_REAL; a frame's have
         // one form) and NEE-AT's in every pass: they are spheres [NV: RTXPT PolymorphicLight.hlsli:107].
+        // ReSTIR PT's passes too: a light's size is part of it there whatever the denoiser [NV: RTXDI FullSample
+        // Shaders/PolymorphicLight.hlsli:589-604 the sun's angle, and its sphere light's radius: fields of the light].
+        float light_size = 0.f;  // what the next pass gets
         const auto set_light_size = [&](float metres) {
-          list->SetComputeRoot32BitConstant(ROOT_SETTINGS, std::bit_cast<uint32_t>(std::clamp(metres, 0.f, 2.f)), 8);
+          light_size = std::clamp(metres, 0.f, 2.f);
+          list->SetComputeRoot32BitConstant(ROOT_SETTINGS, std::bit_cast<uint32_t>(light_size), 8);
         };
         uint32_t first_kind = (light_count != 0 && version >= 32) ? shared.rt_light_kinds[0] : dlaa_bridge::RT_LIGHT_SMOOTH;
 #if defined(RENODX_REGIR)
@@ -9609,6 +9613,14 @@ class RtScene12 {
         }
 #endif
 #if defined(RENODX_UNIFIED_PT_MODULE)
+        // Without the sizes a path asks each light at its middle and nothing else tells: the log names what the passes got.
+        const auto tell_lights = [&](std::string_view reader, uint32_t tries) {
+          std::string lights = std::format("{} asks its lights with sun {:.6f}, torches {:.3f} m, {} tries, {}", reader, std::bit_cast<float>(settings[6]), light_size, tries,
+                                           (regir && regir_frame_ == frame) ? "cells" : "no cells");
+          if (lights == pt_lights_) return;
+          slow_report_ += std::format("{}[TW ray tracing] ReSTIR PT at frame {}: {}.", (slow_report_.empty() ? "" : "\n"), frame, lights);
+          pt_lights_ = std::move(lights);
+        };
         if (pt_module) {
           // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/ReSTIRPTRenderPasses.cpp:84-144.
           struct Pass {
@@ -9618,6 +9630,8 @@ class RtScene12 {
             uint32_t group;  // its thread group's width and height
           };
           list->ResourceBarrier(1, &uav_barrier);
+          set_light_size(shared.rt_light_size);
+          tell_lights("the module", pt_frame.torch_tries);
           // A frame without the shine runs the kernels without its code (rt_pt_common.hlsli PT_MATTE).
 #if defined(CONTROL_PT_MATTE_TURNED)
           const bool lobes = !pt_frame.lobes;  // tests only
@@ -9679,6 +9693,7 @@ class RtScene12 {
             list->Dispatch((width + pass.group - 1) / pass.group, (height + pass.group - 1) / pass.group, 1);
             list->ResourceBarrier(1, &uav_barrier);
           }
+          set_light_size(carried_light_size);
           pt_run_ = ((pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame) ? pt_run_ + 1 : 1u);
           pt_frame_ = frame;
           pt_sky_first_ = pt_frame.sky_first;
@@ -9706,6 +9721,8 @@ class RtScene12 {
             unified_probe = pt_bridge_pipeline_.Get();
             unified_stem = " rt_pt_bridge_lab";
             unified = true;
+            set_light_size(shared.rt_light_size);
+            tell_lights("the identity kernel", 4);  // rt_pt_bridge_lab.hlsl PT_TORCH_TRIES
           }
 #endif
           if (unified && details_) {
@@ -9716,6 +9733,9 @@ class RtScene12 {
           list->SetPipelineState(hits_build(path_probe_pipeline_.Get()));
 #endif
           list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
+#if defined(RENODX_PT_BRIDGE_LAB)
+          set_light_size(carried_light_size);
+#endif
         } else
 #endif
         if (path_traced && reuse_suspects && !sharc) {
@@ -25480,6 +25500,7 @@ class RtScene12 {
   ComPtr<ID3D12Resource> body_answers_;  // the add-on's (dlaa_bridge.h rt_bodies_texture)
   std::array<std::array<float, 4>, 2> pt_eyes_ = {};  // its last frame's eye and the one's before
   std::string pt_ran_;  // its first, temporal and spatial kernels at the last log line
+  std::string pt_lights_;  // its lights' sizes and tries at the last log line
   std::string pt_said_ = "off: not asked";  // how it ran at the last log line
   bool pt_no_gi_said_ = false;              // "ReSTIR GI has no memory" was said
   // Between the worker and the request thread (StartPt): the last Light Bounce request that asked it found all it needs; the frame

@@ -18,7 +18,9 @@
 // miss; no light of the screen or of a cache ends it; its rays have no end; FullSample's minimum throughput and Russian
 // roulette; the primary surface's real base colour in the throughput and the target; the primary's own sky is a path's only
 // where no direct light brings it (PT_SKY_FIRST). Its pieces are the helper's shared functions (rt_path.hlsli: TRACE_SURFACE,
-// HitAlbedo, SurfaceTransmittance, SunLit, SunReaches, PickTorchLight, PickLocalLight, LightReaches, EscapedSky).
+// HitAlbedo, SurfaceTransmittance, SunReaches, LightReaches, EscapedSky; rt_sun_point.hlsli, rt_light_point.hlsli); its one light a
+// surface is RTXDI's pick over the torches and the sun (PtPickLight). MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH and _REACH reach the module,
+// _LOCAL_PICK and _TORCH_PICK, on the hybrid's own picks, do not.
 // Still ours, each with its end:
 //  - [OURS] 30 the primary's segment runs from its surface point (RAB_PathTrace below), until R-2381;
 //    with PT_BODY_POINTS=3 it runs from its rays' start, NVIDIA's (PT_LEAVING_PLACE);
@@ -28,10 +30,11 @@
 //    the shine (PtSkies, OpenUSD's light multipliers per lobe);
 //  - [OURS OP-003] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), until R-2386;
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
-//  - [OURS] 41 the lights are points: the sun a direction without a disk, b4's local lights; NEE's weight is 1 (no ray
-//    meets one);
-//  - [OURS] 22b the local lights' picks are ReGIR's or the sum's (PickTorchLight, PickLocalLight), not power-sampled; they
-//    are taken at every surface wherever the trace has their list, whatever Torch Light in Path-Traced GI says;
+//  - [OURS OP-024] 41 a torch of the Game's Look gives its centre's light while its shadow ray goes to a point of its sphere, as at the
+//    first surfaces; Real torches are the way out. NEE's weight is 1: no ray meets a light;
+//  - 22b the torch tries come from RTXDI's ReGIR cells, FullSample's own default at such surfaces (LightingPasses.cpp:56-60), not from its
+//    presets' power tiles; how many is its presets' (rt_pt_host.hpp SetPtQuality). They are taken at every surface wherever the trace has
+//    the torches' list, whatever Torch Light in Path-Traced GI says;
 //  - [OURS OP-256] the primary has the face rule only where it shines, by the plane through its neighbours' positions where they lie
 //    on one (PlaneTrusted), until R-2381's own normal from the G-buffer pass;
 //  - [OURS] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration), until R-2383's
@@ -102,8 +105,8 @@ static uint pt_named_light;
 static float pt_named_odds;
 static const uint PT_SKY_LIGHT = 0xFFFFu;
 static const uint PT_LIGHT_GONE = 0xFFFEu;  // a kept path's lamp is not in today's list: no light
-// A kept path's real torch is looked up at the path's own point of its sphere, or its half shadow would come out hard and its darker half
-// black. The point's 32 bits have no room in a triangle's words, so it is drawn again from the path's stored seed, as Falcor draws the
+// A kept path's light is looked up at the path's own point of its disk or sphere, or its half shadow would come out hard and its darker
+// half black. The point's 32 bits have no room in a triangle's words, so it is drawn again from the path's stored seed, as Falcor draws the
 // light of a kept point again (Falcor@759aad0:Source/Modules/ReSTIRPathTracing/PathReservoir.slang:316 rcNextVertexBounceSeed,
 // PathTracer.slang:309, HybridShiftTraceRays.slang:205-213). The points have a stream of their own at each surface, begun from the
 // path's numbers, as Falcor's several tries have (Source/RenderPasses/PathTracer/PathTracer.slang:998, LightTileRISHelper.slang:69).
@@ -114,7 +117,8 @@ RTXDI_RandomSamplerState PtPointNumbers(RTXDI_RandomSamplerState path_numbers, u
 // Which of its surface's points the light sample asked now has (0 to 15), and the new path's kept sample.
 static uint pt_point_draw = 0u;
 static uint pt_named_draw = 0u;
-_Static_assert(LOCAL_LIGHT_PICKS <= 14u && TORCH_CANDIDATES <= 14u, "a point's number has 4 bits in a kept path, 14 and 15 are the sun's and the sky's");
+// A point's number has 4 bits in a kept path: a torch's is its try's (six at most: rt_pt_host.hpp SetPtQuality), 15 is the sky's.
+static const uint PT_SUN_DRAW = 14u;
 static const uint PT_BODY_GEOMETRIES = 256u;  // body.w's bits 8 to 15: the triangle's geometry in its instance
 // The chance of the ray that left the point, where the path went on from there (PtSampleLight, the sky).
 float PtOddsPast(float factor) { return (pt_main_share > 0.f) ? factor / pt_main_share : 0.f; }
@@ -189,7 +193,7 @@ static bool pt_today_moved;
 #endif
 
 // A light's point and what it gives the surface it was sampled for. ours: `radiance` holds the light arriving with its
-// angle (and its falloff: LightArriving; the sun: SunLit's share), so the surface's response is its base colour times it
+// angle (and its falloff), so the surface's response is its base colour times it
 // (RAB_GetReflectedBsdfRadianceForSurface).
 struct RAB_LightSample {
   float3 position;
@@ -442,8 +446,8 @@ RAB_LightSample RAB_EmptyLightSample() {
 float3 RAB_LightSamplePosition(RAB_LightSample light_sample) { return GlobalPlace(light_sample.position); }
 float3 RAB_LightSampleRadiance(RAB_LightSample light_sample) { return light_sample.radiance; }
 // [NV: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:251-256] RAB_LightSampleSolidAnglePdf:
-// 1 for the point lights, their radiance the limit radiance / pdf (flux / d^2 there, LightArriving here); the sun, a
-// direction with no disk in the helper, takes the same limit (FullSample's disk sun has 1 / solidAngle, :614). A shift
+// 1 for the point lights, their radiance the limit radiance / pdf (flux / d^2 there, LightArriving here). A sphere's and the
+// sun's disk's radiance here is the light over its point's even chance (FullSample's sun: 1 / solidAngle, :614), so 1 too. A shift
 // onto the same light keeps Jacobian 1 (HybridShift.hlsli:312) and the target is the light's response (:286).
 float RAB_LightSampleSolidAnglePdf(RAB_LightSample light_sample) { return 1.f; }
 
@@ -459,31 +463,34 @@ RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) {
   return (RAB_LightInfo)index;
 }
 
-// The sun (PT_SUN_LIGHT) or point light `light` as seen from `surface`: what it gives it, as PathRadiance's UnseenLight
-// (SunLit's light at base colour 1 and no shadow ray: its share with the surface's pass-through; LightArriving), 0 without
-// it (no sun light known, out of reach).
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. `uv`: the point of a real torch's
-// sphere, as seen from the ray's origin; its light is the point's over its chance, so that chance counts as 1
-// (RAB_LightSampleSolidAnglePdf). The others have no area.
+// The sun (PT_SUN_LIGHT) or torch `light` as seen from `surface`, from its point `uv`: what that point gives it at base colour 1,
+// without a shadow ray; 0 without it (no sun light known, out of reach). A light's light here is the whole of it over its point's
+// even chance, so that chance counts as 1 (RAB_LightSampleSolidAnglePdf).
+// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight; Samples/FullSample/Shaders/
+// PolymorphicLight.hlsli:589-614 (the sun: a point of its disk, its share by the surface's angle to that point).
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
+#if defined(MUTANT_POINT_LOST)
+  uv = 0.f;  // tests only: a shift that does not land on the path's own point
+#endif
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   if (light.index == PT_SUN_LIGHT) {
-    light_sample.position = surface.position + sun[uint2(0, 0)].xyz * RAB_DISTANT_LIGHT_DISTANCE;
+    const float4 centre = sun[uint2(0, 0)];
+    const float3 direction = SunLightPoint(centre.xyz, uv);
+    const float n_dot_l = dot(surface.normal, direction);
+    const float share = (n_dot_l > 0.f) ? n_dot_l : (-n_dot_l * surface.transmittance);
+    light_sample.position = surface.position + direction * RAB_DISTANT_LIGHT_DISTANCE;
     light_sample.light = PT_SUN_LIGHT;
-    light_sample.radiance = SunLit(surface.origin, surface.behind, surface.normal, 1.f, surface.transmittance, 1.f, 0.f);
+    if (centre.w != 0.f && share > 0.f && light_kept[1].w > 0.f) light_sample.radiance = light_kept[1].rgb * share;
     return light_sample;
   }
   if (light.index >= SCENE_TORCHES) return light_sample;
   float3 direction;
   float light_distance;
+  float chance;
   const ListedLight torch = SCENE_TORCH(light.index);
-  light_sample.position = torch.place.xyz;
-  if ((torch.kind & TORCH_REAL) != 0u) {
-#if defined(MUTANT_POINT_LOST)
-    uv = 0.f;  // tests only: a shift that does not land on the path's own point
-#endif
-    float chance;
-    light_sample.position = LightPoint(surface.origin, torch.place.xyz, light_size, uv, true, chance);
+  const bool real = (torch.kind & TORCH_REAL) != 0u;
+  light_sample.position = LightPoint(surface.origin, torch.place.xyz, light_size, uv, real, chance);
+  if (real) {
     light_sample.radiance = RealListedLightArriving(torch, surface.origin, surface.normal, light_sample.position, direction, light_distance);
   } else {
     light_sample.radiance = ListedLightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
@@ -502,14 +509,16 @@ float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 ligh
   return PtClearOfFace(surface, EyePlace(light_position) - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
 }
 
-// A light sample's shadow ray, UnseenLight's: the sun's (SunReaches: from the surface's front, or from behind it through
-// a leaf, cloth or sail), a point light's (LightReaches: from the front).
+// A light sample's shadow ray toward its point: the sun's (SunReaches: from the surface's front, or from behind it through
+// a leaf, cloth or sail), a torch's (LightReaches: from the front).
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility.
 bool RAB_GetConservativeVisibility(RAB_Surface surface, RAB_LightSample light_sample) {
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
-  if (light_sample.light == PT_SUN_LIGHT) return SunReaches(surface.origin, surface.behind, surface.normal, sun[uint2(0, 0)].xyz);
+  if (light_sample.light == PT_SUN_LIGHT) {
+    return SunReaches(surface.origin, surface.behind, surface.normal, normalize(light_sample.position - surface.position));
+  }
   const float light_distance = distance(light_sample.position, surface.origin);
   return LightReaches(surface.origin, (light_sample.position - surface.origin) / max(light_distance, 1e-6f), light_distance);
 }
@@ -785,30 +794,37 @@ void RAB_ReconnectionDenoiserCallback(RTXDI_PTReservoir neighbor_sample, RAB_Sur
 #endif
 }
 
-// An NEE candidate of the path at `surface`: the light `index` at its point `uv` (PickTorchLight's packed word, taken as it is: a
-// shift reads the same word and so lands on the same point) picked with odds 1 / `factor`, after its shadow ray. The
-// same three functions evaluate the light when a shift moves the path (HybridShift.hlsli:267-287), so both agree.
+// The light a path takes at `surface`: `picked`'s, at its own point, over its odds (weightSum), after the one shadow ray. The words of
+// its number and its point go on as they are: a shift reads the same ones and so lands on the same point, and asks the same three
+// functions for the light (HybridShift.hlsli:267-287), so both agree.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli
-// :345-374 CalculateNEE (the scatter pdf toward the light sample's position), :404-407.
+// :359-374 CalculateNEE (the scatter pdf toward the light sample's position), :403-413.
 template <typename PTContextType>
-void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface, uint index, uint uv, float factor,
-                   inout RTXDI_RandomSamplerState rng) {
+void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface, RTXDI_DIReservoir picked, inout RTXDI_RandomSamplerState rng) {
+  if (!(picked.weightSum > 0.f)) return;
   RTXDI_SampledLightData light_data = RTXDI_SampledLightData_CreateInvalidData();
-  RTXDI_SampledLightData_SetLightData(light_data, index);
-  light_data.uvData = uv;
+  light_data.lightData = picked.lightData;
+  light_data.uvData = picked.uvData;
+  const uint index = RTXDI_SampledLightData_GetLightIndex(light_data);
+  const float factor = picked.weightSum;
   const RAB_LightSample light_sample =
       RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index, false), surface, RTXDI_SampledLightData_GetUVDataFloat2(light_data));
-  const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface) * factor;
+  float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface) * factor;
   if (!any(light > 0.f) || !RAB_GetConservativeVisibility(surface, light_sample)) return;
+  const float3 direction = normalize(light_sample.position - surface.position);
+  const float scatter = RAB_SurfaceEvaluateBrdfPdf(surface, direction);
+  light *= RAB_GetMISWeightForNEE(index, light_sample, direction, 1.f / factor, scatter);
+#if defined(MUTANT_RECORD_POINT_LOST)
+  light_data.uvData = 0u;  // tests only: the path forgets the point it was lit from
+#endif
 #if defined(PT_BODY_POINTS)
-  if (ctx.RecordNeeLightSample(light_data, light, 1.f / factor,
-                               RAB_SurfaceEvaluateBrdfPdf(surface, normalize(light_sample.position - surface.position)), light_sample, rng)) {
+  if (ctx.RecordNeeLightSample(light_data, light, 1.f / factor, scatter, light_sample, rng)) {
     // The direction in which light arrives at the kept point: this light's where the point is this surface, else the path's way on
     // from its point (Falcor PathReservoir.slang:580). A replay's are read by nobody.
     pt_named_arriving = pt_main_arriving;
     pt_named_share = pt_main_share;
     if (ctx.GetSelectedRcVertexLength() == ctx.GetSelectedPathLength() - 1u) {
-      pt_named_arriving = OctahedralEncode(normalize(light_sample.position - surface.position));
+      pt_named_arriving = OctahedralEncode(direction);
       pt_named_share = RAB_SurfaceEvaluateBrdfPdf(surface, OctahedralDecode(pt_named_arriving));
     }
 #if PT_BODY_POINTS == 3
@@ -818,14 +834,120 @@ void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface
 #endif
   }
 #else
-  ctx.RecordNeeLightSample(light_data, light, 1.f / factor,
-                           RAB_SurfaceEvaluateBrdfPdf(surface, normalize(light_sample.position - surface.position)), light_sample, rng);
+  ctx.RecordNeeLightSample(light_data, light, 1.f / factor, scatter, light_sample, rng);
+#endif
+}
+
+// What a try of light `index` at its point `uv` is weighed by: the brightness of what it would send on, without its shadow ray, as the
+// kept light and a shift work it out.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_LightSampling.hlsli
+// RAB_GetLightSampleTargetPdfForSurface.
+float PtTryTarget(uint index, RAB_Surface surface, float2 uv) {
+  const RAB_LightSample tried = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index, false), surface, uv);
+  return Luminance(RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(tried), tried.radiance, surface));
+}
+
+// One light and one shadow ray at a path's surface: PT_TORCH_TRIES torches and the sun once, each at a point of its own, one of them
+// kept by what it would give. The torches come wherever the trace has their list, as FullSample's from every light of its scene
+// (RAB_PathTracer.hlsli:305-321): UnseenLocalLights leaves them out where the light of the screen answers for a surface once it is
+// seen, and no path here takes the screen's light. Their tries are the surface's ReGIR cell's, else even over the whole list.
+// `rng` is the path's initial stream, `coherent_rng` the tile's (:355): a replay takes no pick.
+// src: the same file:345-374; spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:56-60, :102-108;
+// spec:rtxdi-lib@b67f61c:Include/Rtxdi/DI/InitialSampling.hlsli:225-300 (the tries), :592-668 (the join).
+template <typename PTContextType>
+void PtPickLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface,
+#if PT_BODY_POINTS == 3
+                 RTXDI_RandomSamplerState path_numbers,
+#endif
+                 inout RTXDI_RandomSamplerState rng, inout RTXDI_RandomSamplerState coherent_rng) {
+#if PT_BODY_POINTS == 3
+  // The points' own stream at this surface, two numbers each, which a kept path finds again.
+  const RTXDI_RandomSamplerState point_numbers = PtPointNumbers(path_numbers, (uint)ctx.GetBounceDepth());
+  RTXDI_RandomSamplerState points = point_numbers;
+  uint draw = 0u;  // the kept light's point
+#endif
+  RTXDI_DIReservoir torches = RTXDI_EmptyDIReservoir();
+  const uint tries = PT_TORCH_TRIES;
+#if defined(MUTANT_LAMPS_BY_ROW)
+  if (UnseenLocalLights() && listed_lights != 0u && tries != 0u) {  // tests only: none with Path-Traced Ambient on and Torch Light in Path-Traced GI off
+#else
+  if ((path_flags & PATH_LOCAL_LIGHTS) != 0u && listed_lights != 0u && tries != 0u) {
+#endif
+    RTXDI_LocalLightSelectionContext source;
+    if (TORCH_REGIR) {
+      const RabRegirSurface at = {surface.origin, surface.normal};
+      source = RTXDI_InitializeLocalLightSelectionContextReGIRRIS(coherent_rng, RegirLights(), RegirLightTiles(), regir, at);
+    } else {
+      source = RTXDI_InitializeLocalLightSelectionContextUniform(RegirLights());
+    }
+    [loop]
+    for (uint number = 0u; number < tries; ++number) {
+      RAB_LightInfo light;
+      uint index;
+      float factor;
+      RTXDI_SelectNextLocalLight(source, (RTXDI_GetNextRandom(rng) + (float)number) / (float)tries, light, index, factor);
+#if PT_BODY_POINTS == 3
+      points.index = 2u * number;
+      const float2 uv = RTXDI_RandomlySelectLocalLightUV(points);
+#else
+      const float2 uv = RTXDI_RandomlySelectLocalLightUV(rng);
+#endif
+      float target = 0.f;  // a cell's empty place (factor 0); left unset, dxc carries the last one round the loop (R-1952)
+      if (factor > 0.f) target = PtTryTarget(index, surface, uv);
+      const bool kept = RTXDI_StreamSample(torches, index, uv, RTXDI_GetNextRandom(rng), target, factor);
+#if PT_BODY_POINTS == 3
+      if (kept) draw = number;
+#endif
+    }
+    RTXDI_FinalizeResampling(torches, 1.f, (float)tries);  // a try without light counts
+    torches.M = 1.f;
+  }
+  RTXDI_DIReservoir sun_pick = RTXDI_EmptyDIReservoir();
+#if PT_BODY_POINTS == 3
+  points.index = 2u * PT_SUN_DRAW;
+  const float2 sun_uv = RTXDI_RandomlySelectLocalLightUV(points);
+#else
+  const float2 sun_uv = RTXDI_RandomlySelectLocalLightUV(rng);
+#endif
+  RTXDI_StreamSample(sun_pick, PT_SUN_LIGHT, sun_uv, RTXDI_GetNextRandom(rng), PtTryTarget(PT_SUN_LIGHT, surface, sun_uv), 1.f);
+  RTXDI_FinalizeResampling(sun_pick, 1.f, 1.f);
+#if defined(CONTROL_TWO_RAYS)
+  // Tests only: both kinds' lights, a ray each. The same light in the mean.
+#if PT_BODY_POINTS == 3
+  pt_point_draw = draw;
+#endif
+  PtSampleLight(ctx, surface, torches, rng);
+#if PT_BODY_POINTS == 3
+  pt_point_draw = PT_SUN_DRAW;
+#endif
+  PtSampleLight(ctx, surface, sun_pick, rng);
+#else
+  RTXDI_DIReservoir joined = RTXDI_EmptyDIReservoir();
+  RTXDI_CombineDIReservoirs(joined, torches, 0.5f, torches.targetPdf);
+  const bool sun_kept = RTXDI_CombineDIReservoirs(joined, sun_pick, RTXDI_GetNextRandom(rng), sun_pick.targetPdf);
+  RTXDI_FinalizeResampling(joined, 1.f, 1.f);
+  joined.M = 1.f;
+#if defined(MUTANT_JOIN_WEIGHT)
+  joined.weightSum = sun_kept ? sun_pick.weightSum : torches.weightSum;  // tests only: as if the other kind had not been asked
+#endif
+#if PT_BODY_POINTS == 3
+  if (sun_kept) draw = PT_SUN_DRAW;
+  pt_point_draw = draw;
+#if defined(PT_POINT_PROOF)
+  // Tests only (0; its own planted fault 2): the kept light's point is the one its number gives again, or the light is b0's last word
+  // times as strong (the test's 1 or 1000, so that one shader draws both pictures; no build with NOISE_SEED_TERM).
+  RTXDI_RandomSamplerState again = point_numbers;
+  again.index = 2u * draw + PT_POINT_PROOF;
+  if (joined.weightSum > 0.f && TorchPointWord(again) != joined.uvData) joined.weightSum *= (float)settings_padding;
+#endif
+#endif
+  PtSampleLight(ctx, surface, joined, rng);
 #endif
 }
 
 // The path from the context's surface (the primary one, or the replay's start) through RTXDI's path tracer context, as
-// FullSample's: at each surface its sun and its local lights, each one candidate, then the next ray; a miss brings the sky.
-// The directions and pass-throughs come from the replay sampler (a random replay walks the same path), the lights' picks and
+// FullSample's: at each surface one light of the sun and the torches, then the next ray; a miss brings the sky.
+// The directions and pass-throughs come from the replay sampler (a random replay walks the same path), the light's pick and
 // the roulette from the initial one (RTXDI's split, RestirPT.md:43-60). During a replay the context takes no light but the
 // replayed path's (ShouldSampleNee false) and the shift does the last bounce to an NEE light itself
 // (HybridShift.hlsli:289-336).
@@ -1126,66 +1248,11 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // The context's copy, its normal normalized once more: the surface a shift reads back for the same light.
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:407.
       surface = ctx.GetIntersectionSurface();
-      PtSampleLight(ctx, surface, PT_SUN_LIGHT, 0u, 1.f, random.initialRandomSamplerState);
-      // The local lights at every surface, wherever the trace has their list (FullSample's NEE draws from every light of its
-      // scene: RAB_PathTracer.hlsli:305-321, :345-376). Not UnseenLocalLights: it leaves them out where the light of the screen
-      // answers for the surface once it is seen, and no path here takes the screen's light.
-      // TORCH_REGIR's pick (its ReGIR cell built on the coherent sampler, as FullSample's NEE: :355 passes
-      // initialCoherentRandomSamplerState as RTXDI_SampleLightsForSurface's tile sampler), else LOCAL_LIGHT_PICKS picks among
-      // the first 32, each 1 / LOCAL_LIGHT_PICKS of its light; a light's odds the inverse of its factor. (b4's first 32 are the
-      // list's own only while it is filled from b4: with Torch and Fire Lights "All" the host builds the cells for this module.)
-#if defined(MUTANT_LAMPS_BY_ROW)
-      if (UnseenLocalLights()) {  // tests only: none with Path-Traced Ambient on and Torch Light in Path-Traced GI off
-#else
-      if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) {
-#endif
-        const uint picks = TORCH_REGIR ? 1u : LOCAL_LIGHT_PICKS;
+      PtPickLight(ctx, surface,
 #if PT_BODY_POINTS == 3
-        // The points of the real torches: this surface's stream, which a kept path finds again.
-        RTXDI_RandomSamplerState point_rng = PtPointNumbers(path_numbers, (uint)ctx.GetBounceDepth());
+                  path_numbers,
 #endif
-        [loop]
-        for (uint pick_number = 0u; pick_number < picks; ++pick_number) {
-          LightPick pick;
-          float factor = 0.f;
-#if PT_BODY_POINTS != 3
-          // The points of the real torches: a sampler of their own, started from the picks', which it leaves where it is.
-          const RTXDI_RandomSamplerState picks_rng = random.initialRandomSamplerState;
-          RTXDI_RandomSamplerState point_rng =
-              RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(picks_rng.seed, picks_rng.index, LIGHT_POINT_KIND_SHIFT, 0u)).y, 0u);
-#endif
-          if (TORCH_REGIR) {
-            const RabRegirSurface at = {surface.origin, surface.normal};
-            const RTXDI_LocalLightSelectionContext cell = RTXDI_InitializeLocalLightSelectionContextReGIRRIS(
-                random.initialCoherentRandomSamplerState, RegirLights(), RegirLightTiles(), regir, at);
-            pick = PickTorchLight(cell, surface.origin, surface.normal, random.initialRandomSamplerState, point_rng);
-            factor = pick.weight;
-          } else {
-            float total;
-            pick = PickLocalLight(surface.origin, surface.normal, RTXDI_GetNextRandom(random.initialRandomSamplerState), total);
-            if (pick.weight > 0.f) factor = total / (pick.weight * (float)LOCAL_LIGHT_PICKS);
-#if PT_BODY_POINTS == 3
-            pick.draw = point_rng.index / 2u;
-#endif
-            if (LightReal(pick.index)) pick.uv = TorchPointWord(point_rng);  // picked by its centre's light, lit from this point
-#if defined(MUTANT_LIGHT_FACTOR)
-            factor *= (float)LOCAL_LIGHT_PICKS;  // tests only: each pick counted as the only one
-#endif
-          }
-#if PT_BODY_POINTS == 3
-          pt_point_draw = pick.draw;
-#if defined(PT_POINT_PROOF)
-          // Tests only (0; its own planted fault 2): the kept try's point is the one its number gives again, or the light is b0's last word
-          // times as strong (the test's 1 or 1000, so that one shader draws both pictures; no build with NOISE_SEED_TERM). The kind is the
-          // whole list's: the cells' picks have no number in b4.
-          RTXDI_RandomSamplerState again = PtPointNumbers(path_numbers, (uint)ctx.GetBounceDepth());
-          again.index = 2u * pick.draw + PT_POINT_PROOF;
-          if (factor > 0.f && (ListedLightOf(pick.index, false).kind & TORCH_REAL) != 0u && TorchPointWord(again) != pick.uv) factor *= (float)settings_padding;
-#endif
-#endif
-          if (factor > 0.f) PtSampleLight(ctx, surface, pick.index, pick.uv, factor, random.initialRandomSamplerState);
-        }
-      }
+                  random.initialRandomSamplerState, random.initialCoherentRandomSamplerState);
     }
     ctx.IncreaseBounceDepth();
   }

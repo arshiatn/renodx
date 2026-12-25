@@ -241,7 +241,7 @@ RTXDI_PTReservoir RTXDI_UnpackPTReservoir(const RTXDI_PackedPTReservoir packed) 
 }
 
 #if defined(PT_LAST_SCENE_BUILD)
-// The point of its light a path ends at, as the new path drew it (PtPointNumbers; only a real torch reads one): the same two numbers wherever the path is moved,
+// The point of its light a path ends at, as the new path drew it (PtPointNumbers; every light has one): the same two numbers wherever the path is moved,
 // so a move's factor has no share of them: behind the kept point RTXDI counts a path by its random numbers
 // (PT\InitialSamplingPathTracerContext.hlsli:351-356; the share in PT\HybridShift.hlsli:312 is for a lamp that is the kept point itself).
 float2 PtLightPoint(RTXDI_PTReservoir reservoir) {
