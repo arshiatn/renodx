@@ -55,7 +55,8 @@ uint BodyBarycentrics(float2 barycentrics) {
 
 // The point `hit` {body, triangle, BodyBarycentrics} of this scene, or while pt_asks_last of last frame's: its place from the map's origin, its face's normal (`back`:
 // turned against the corners' order, as the path met it), the triangle's area in the world, its record, with
-// -D PT_BODY_POINTS=3 its `geometry`'s, and the error scale of its rays' starts (LeavingOrigin). False: no triangle there.
+// -D PT_BODY_POINTS=3 its `geometry`'s, and the error scale of its rays' starts (LeavingOrigin). False: no triangle there;
+// a cluster's garbage triangle is out of the structure while its corners stand as they came, finite ones among them.
 // HitSurfacePoint's sums in its order (rt_scene.hlsli); precise: every pass gives the point the same bits.
 #if PT_BODY_POINTS == 3
 bool BodyPlace(uint3 hit, uint geometry, bool back, out float3 position, out float3 normal, out float area, out uint record, out float error_scale) {
@@ -114,7 +115,8 @@ bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out
   precise const float3 world_cross = cross(mul((float3x3)to_world, v1 - v0), mul((float3x3)to_world, v2 - v0));
   precise const float world_area = 0.5f * length(world_cross);
   area = world_area;
-  return area > 0.f && area < 1.0e30f;  // left-out triangles' corners are no numbers
+  // Any other left-out triangle's corners are no numbers.
+  return !((hit.x & BODY_CLUSTER) != 0u && GarbageTriangle(v0, v1, v2, MAX_PART)) && area > 0.f && area < 1.0e30f;
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_BODY_PLACE_HLSLI_

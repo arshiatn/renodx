@@ -49,14 +49,15 @@ Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid),
 // The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's at previous_positions' slices; 0: none.
 Texture2D<uint> geo_normals : register(t30);
 Texture2DArray<uint> previous_geo_normals : register(t31);
-// Per record: UV offset in uv_pool, normal offset in normal_pool, its mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
+// Per record: a still mesh's UV offset in uv_pool (0xFFFFFFFF: none, or it moves: TriangleUvs), its first triangle (rt_corner_places.h), its
+// mask's id | flags << 16 (RECORD_*), the alpha cut-off (asfloat).
 Buffer<uint4> records : register(t3);
-Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): the UV as two halves
-Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedral, two 16-bit snorms
-// A still mesh's triangles at 36 x their normal's slot: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
+Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle) of the still alpha-tested meshes: the UV as two halves
+// A still mesh's triangles at 36 x their number: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
 // record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
-Buffer<float4> scene_vertices : register(t7);    // the scene's vertices as its structures were built from them (w: a leaf's UV as two halves)
+// The scene's vertices as its structures were built from them, 16 bytes each: x, y, z, and a leaf's UV as two halves.
+ByteAddressBuffer scene_vertices : register(t7);
 ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
 // The scene a path asks: today's, or last frame's while pt_asks_last. Its record `index` and its rays; its
 // corners behind TriangleCorners. Macros, so that every other build keeps its bytes.
@@ -421,6 +422,39 @@ void SceneRayFlags() {
 #endif
 }
 
+// The three vertices (in scene_vertices) of a moving record's triangle. NVIDIA's lookup for skinned clusters: the instance's vertices by the
+// cluster's own triangle indices [NV: vk_animated_clusters render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices
+// of their own; without index bytes three vertices a triangle in order, as dxvk-remix surface_interaction.slangh:302-318].
+uint3 MovingVertices(uint record_index, uint primitive) {
+  const uint2 place = position_pool.Load2(CORNER_PLACES_OFFSET + record_index * 8u);
+  uint3 corner = primitive * 3u + uint3(0u, 1u, 2u);
+  if (place.y != CORNERS_IN_ORDER) {
+    // Its three bytes, from the two words around them (rt_compact.cs_6_5.hlsl reads them the same way).
+    const uint at = place.y + primitive * 3u;
+    const uint2 words = cluster_sets.Load2(at & ~3u);
+    const uint shift = (at & 3u) * 8u;
+    const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
+    corner = uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
+  }
+  return place.x + corner;
+}
+
+// The UVs (UnpackUv) of a triangle's three corners, by the same vertices as TriangleCorners [NV: RTXPT DonutGeometryHelpers.hlsli:157,
+// :181-184, for the alpha test DonutBridgeCommon.hlsli:79-125]. A still mesh's vertices are gone after its build: its UVs are kept in uv_pool.
+// Of the scene a path asks (SCENE_RECORD); for what moves in last frame's see AlphaPasses.
+uint3 TriangleUvs(uint record_index, uint primitive) {
+  const uint4 record = SCENE_RECORD(record_index);
+  if (record.y + primitive < CORNER_STATIC_TRIANGLES) {
+    const uint first = record.x + primitive * 3u;
+    return uint3(uv_pool[first], uv_pool[first + 1u], uv_pool[first + 2u]);
+  }
+  uint3 corner = MovingVertices(record_index, primitive);
+#if defined(MUTANT_UVS_SWAPPED)
+  corner = corner.xzy;  // tests only
+#endif
+  return uint3(scene_vertices.Load(corner.x * 16u + 12u), scene_vertices.Load(corner.y * 16u + 12u), scene_vertices.Load(corner.z * 16u + 12u));
+}
+
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
@@ -432,9 +466,14 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   // Its texture is not on the card yet: a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
   // intersector.slang:72].
   if (mask.mips == 0u) return true;
-  const uint first = record.x + primitive * 3u;
-  float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
-              + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
+#if defined(PT_LAST_SCENE_BUILD)
+  // Last frame's vertices of what moves are written over by now: this frame's would be another plant's, and nothing would show it.
+  // Without its test too, until the host keeps their places (step C6h).
+  if (pt_asks_last && record.y + primitive >= PLACED_TRIANGLES) return true;
+#endif
+  const uint3 corner_uvs = TriangleUvs(record_index, primitive);
+  float2 uv = UnpackUv(corner_uvs.x) * (1.f - barycentrics.x - barycentrics.y) + UnpackUv(corner_uvs.y) * barycentrics.x
+              + UnpackUv(corner_uvs.z) * barycentrics.y;
   const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
   const uint record_flags = record.z >> 16;
 #if defined(OPACITY_MICROMAPS)
@@ -583,14 +622,15 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
   // the same whatever their order (D-3 keeps it here).
   uint cards = 0u;
   while (query.Proceed()) {
-    const uint4 record = records[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
+    const uint record_index = query.CandidateInstanceID() + query.CandidateGeometryIndex();
+    const uint4 record = records[record_index];
     if (((record.z >> 16) & RECORD_SMOKE) != 0u) {
       // rt_smoke: corners +-(1 + opacity, radius), the quad one radius toward the sun of the centre: a soft sphere, only
       // the share of its chord ahead of the ray's start dims (no straight edge where it meets the ground). The place on the
       // quad from its two triangles' corners there (CORNERS): one read a puff.
       const uint primitive = query.CandidatePrimitiveIndex();
       const float2 hit = query.CandidateTriangleBarycentrics();
-      const float2 scale = abs(UnpackUv(uv_pool[record.x + primitive * 3u]));
+      const float2 scale = abs(UnpackUv(TriangleUvs(record_index, primitive).x));
       const float2 at = ((primitive & 1u) == 0u) ? float2(hit.x + hit.y, hit.y) : float2(hit.x, hit.x + hit.y);
       const float across = SmokeReach(scale.x - 1.f) * length(2.f * at - 1.f);
       if (across < SMOKE_CORE) {
@@ -601,7 +641,7 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
                               * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
         if (SMOKE_BY_CHANCE && nearest) {
           // A number a puff: with one for the whole ray, puffs one behind the other let too much through (Falcor 2's note at :82).
-          if (Random(uint4(ray_key, record.x + (primitive >> 1u))) < density) query.CommitNonOpaqueTriangleHit();
+          if (Random(uint4(ray_key, record.y + (primitive >> 1u))) < density) query.CommitNonOpaqueTriangleHit();
         } else {
           transmittance *= 1.f - density;
 #if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
@@ -1110,11 +1150,27 @@ float3 WorldNormal(float3 normal, float3x4 object_to_world) {
   return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);
 }
 
-// The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit. NVIDIA's
-// lookup for skinned clusters: the instance's vertices by the cluster's own triangle indices [NV: vk_animated_clusters
-// render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices of their own; without index bytes three vertices a
-// triangle in order, as dxvk-remix surface_interaction.slangh:302-318]. A still mesh's vertices are gone after its build: its corners
-// are kept in position_pool.
+// What counts as a garbage triangle [OURS OP-280: the numbers; that a corner that is no number leaves its triangle out is DXR's].
+static const float MAX_COORDINATE = 2.0e5f;  // metres (battle maps: a few kilometres)
+static const float MAX_PART = 200.f;         // a unit's, grass's or cloth's triangle edge at most
+
+// NaN or infinity, by the bits: a comparison is false for a NaN, and a compiler may take a float for a number.
+bool NotFinite(float3 corner) {
+  return any((asuint(corner) & 0x7F800000u) == 0x7F800000u);
+}
+
+bool GarbageCorner(float3 corner) {
+  return NotFinite(corner) || any(abs(corner) > MAX_COORDINATE);
+}
+
+// No triangle of the game's: a garbage corner, or an edge past `longest_edge`.
+bool GarbageTriangle(float3 a, float3 b, float3 c, float longest_edge) {
+  return GarbageCorner(a) || GarbageCorner(b) || GarbageCorner(c)
+         || max(max(distance(a, b), distance(b, c)), distance(c, a)) > longest_edge;
+}
+
+// The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit
+// (MovingVertices). A still mesh's vertices are gone after its build: its corners are kept in position_pool.
 void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
   const uint slot = records[record_index].y + primitive;
   if (slot < CORNER_STATIC_TRIANGLES) {
@@ -1122,22 +1178,13 @@ void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float
     v1 = asfloat(position_pool.Load3(slot * 36u + 12u));
     v2 = asfloat(position_pool.Load3(slot * 36u + 24u));
   } else {
-    const uint2 place = position_pool.Load2(CORNER_PLACES_OFFSET + record_index * 8u);
-    uint3 corner = primitive * 3u + uint3(0u, 1u, 2u);
-    if (place.y != CORNERS_IN_ORDER) {
-      // Its three bytes, from the two words around them (rt_compact.cs_6_5.hlsl reads them the same way).
-      const uint at = place.y + primitive * 3u;
-      const uint2 words = cluster_sets.Load2(at & ~3u);
-      const uint shift = (at & 3u) * 8u;
-      const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
-      corner = uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
-    }
-    v0 = scene_vertices[place.x + corner.x].xyz;
+    uint3 corner = MovingVertices(record_index, primitive);
 #if defined(MUTANT_CORNERS_SWAPPED)
     corner = corner.xzy;  // tests only
 #endif
-    v1 = scene_vertices[place.x + corner.y].xyz;
-    v2 = scene_vertices[place.x + corner.z].xyz;
+    v0 = asfloat(scene_vertices.Load3(corner.x * 16u));
+    v1 = asfloat(scene_vertices.Load3(corner.y * 16u));
+    v2 = asfloat(scene_vertices.Load3(corner.z * 16u));
   }
 }
 
@@ -1166,9 +1213,23 @@ void SceneCorners(uint record_index, uint primitive, out float3 v0, out float3 v
 #define SCENE_CORNERS(record_index, primitive, v0, v1, v2) TriangleCorners(record_index, primitive, v0, v1, v2)
 #endif
 
-// A hit triangle's normal (the record's pool, in its BLAS's space: WorldNormal), facing back along the ray.
+// The flat normal of a triangle's three corners in the world, by their order: SafeNormalize(cross) in object space, into the world
+// (WorldNormal), SafeNormalize again [NV: RTXPT DonutGeometryHelpers.hlsli:61-65, :193, :235]. Not normalize: a triangle without area
+// gives 0, no NaN (which cost RTXPT the card: :199-202).
+float3 FlatNormal(float3 v0, float3 v1, float3 v2, float3x4 object_to_world) {
+  const float3 object_cross = cross(v1 - v0, v2 - v0);
+  const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
+  const float3 world_normal = WorldNormal(object_normal, object_to_world);
+  return world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
+}
+
+// A hit triangle's normal, facing back along the ray.
 float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 object_to_world) {
-  const float3 normal = normalize(WorldNormal(OctahedralDecode(normal_pool[records[record_index].y + primitive]), object_to_world));
+  float3 v0;
+  float3 v1;
+  float3 v2;
+  TriangleCorners(record_index, primitive, v0, v1, v2);
+  const float3 normal = FlatNormal(v0, v1, v2, object_to_world);
   return (dot(normal, direction) > 0.f) ? -normal : normal;
 }
 
@@ -1176,10 +1237,9 @@ float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 o
 // (TriangleCorners: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
 // Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,
 // :161-164) through the instance's transform (PathTracerSurfaceBridgeDonut.hlsli:303); the error scale max(max |posW|,
-// the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, into
-// the world (WorldNormal), SafeNormalize again (DonutGeometryHelpers.hlsli:61-65, :193, :235), turned by its own dot with the ray
-// (:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero (SafeNormalize): its
-// starts are posW itself, as RTXPT's.
+// the vertices' per-axis max |v| through |M|) (:306-308); the face normal (FlatNormal) turned by its own dot with the ray
+// (DonutGeometryHelpers.hlsli:237, PathTracerSurfaceBridgeDonut.hlsli:360). A degenerate triangle's zero cross stays zero
+// (SafeNormalize): its starts are posW itself, as RTXPT's.
 struct SurfacePoint {
   float3 position;     // posW
   float error_scale;   // LeavingOrigin's (rounded up to bfloat16 there)
@@ -1200,10 +1260,7 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   const float3 extent = mul(abs((float3x3)object_to_world), max(abs(v0), max(abs(v1), abs(v2))));
   surface_point.error_scale = max(max(abs(surface_point.position.x), max(abs(surface_point.position.y), abs(surface_point.position.z))),
                                   max(extent.x, max(extent.y, extent.z)));
-  const float3 object_cross = cross(v1 - v0, v2 - v0);
-  const float3 object_normal = object_cross * rsqrt(max(1.175494351e-38f, dot(object_cross, object_cross)));
-  const float3 world_normal = WorldNormal(object_normal, object_to_world);
-  const float3 flat_normal = world_normal * rsqrt(max(1.175494351e-38f, dot(world_normal, world_normal)));
+  const float3 flat_normal = FlatNormal(v0, v1, v2, object_to_world);
   surface_point.face_normal = (dot(-direction, flat_normal) >= 0.f) ? flat_normal : -flat_normal;
 #if defined(PT_BODY_POINTS)
   surface_point.turned = !(dot(-direction, flat_normal) >= 0.f);

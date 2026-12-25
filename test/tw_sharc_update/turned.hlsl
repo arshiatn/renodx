@@ -4,14 +4,10 @@
  */
 
 // tests.cpp part 7: a hit's normals (HitNormal, HitSurfacePoint) under an instance's transform that turns, stretches (EVEN: one
-// scale) and, for every third, mirrors: their angles in degrees to the normal of the corners in the world. ENCODE: the pool first,
-// as rt_scene_data.hlsli writes it.
+// scale) and, for every third, mirrors: their angles in degrees to the normal of the corners in the world.
 #include "./rt_scene.hlsli"
 
-#if defined(ENCODE)
-RWBuffer<uint> encoded_normals : register(u0, space7);
-#else
-RWStructuredBuffer<float2> angles : register(u0, space7);  // the pool's, the corners'; -1: too thin a triangle to judge
+RWStructuredBuffer<float2> angles : register(u0, space7);  // HitNormal's, HitSurfacePoint's; -1: too thin a triangle to judge
 
 float Share(uint primitive, uint number) {
   return Random(uint4(primitive, number, 0u, 0u));
@@ -20,7 +16,6 @@ float Share(uint primitive, uint number) {
 float Degrees(float3 normal, float3 truth) {
   return degrees(atan2(length(cross(normal, truth)), abs(dot(normal, truth))));
 }
-#endif
 
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -29,9 +24,6 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 b = asfloat(position_pool.Load3(id.x * 36u + 12u));
   const float3 c = asfloat(position_pool.Load3(id.x * 36u + 24u));
   const float3 face = cross(b - a, c - a);
-#if defined(ENCODE)
-  encoded_normals[id.x] = OctahedralEncode(normalize(face));
-#else
   if (dot(face, face) < 1e-3f) {
     angles[id.x] = -1.f;
     return;
@@ -50,5 +42,4 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 truth = normalize(cross(mul(placed, b - a), mul(placed, c - a)));
   angles[id.x] = float2(Degrees(HitNormal(0u, id.x, -truth, object_to_world), truth),
                         Degrees(HitSurfacePoint(0u, id.x, 0.3f, object_to_world, -truth).face_normal, truth));
-#endif
 }

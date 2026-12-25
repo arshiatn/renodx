@@ -168,8 +168,8 @@ class BodyTest {
     }
   }
 
-  // The descs of `last` under `placed_last` 0 and of `now` under 1; the clusters stand as `now`.
-  Scene Upload(const std::vector<Pose>& last, const std::vector<Pose>& now) {
+  // The descs of `last` under `placed_last` 0 and of `now` under 1; the clusters stand as `now`, each one's first corner `torn` metres off.
+  Scene Upload(const std::vector<Pose>& last, const std::vector<Pose>& now, float torn = 0.f) {
     std::vector<float> corners;
     const auto add = [&](const Point& p) {
       for (const double value : p) corners.push_back(static_cast<float>(value));
@@ -178,7 +178,9 @@ class BodyTest {
     std::vector<std::array<uint32_t, 4>> records(FIRST_CLUSTER_RECORD + BODIES);
     for (uint32_t body = 0; body < BODIES; ++body) {
       records[FIRST_CLUSTER_RECORD + body] = {0, (body + 1) * FACES, 0, 0};
+      const size_t first = corners.size();
       for (const Point& p : box_) add(At(now[body], p));
+      corners[first] += torn;
     }
     Scene scene;
     for (size_t set = 0; set < 2; ++set) {
@@ -307,6 +309,15 @@ class BodyTest {
       const std::vector<uint32_t> counts = Counts();
       const bool same = counts[0] == 0 && counts[1] == 0 && counts[2] == GROUPS * 64;
       Check(same == row.good, std::format("S-1 {}: of {} hits {} places and {} normals are apart, the farthest by {:.3f} of what is allowed", row.what, counts[2], counts[0], counts[1], counts[3] / 1000.));
+    }
+    // A cluster's garbage triangle is out of the structure and its corners stand as they came: no kept point has a place on it.
+    {
+      const Scene torn = Upload(last, now, 250.f);
+      Zero();
+      if (!Dispatch({"BODY_HITS"}, torn, Header(1), 0, 0, GROUPS)) return Check(false, "S-1: the pass");
+      const std::vector<uint32_t> counts = Counts();
+      const double share = counts[0] / (GROUPS * 64. / (2 * FACES));  // half of the hits are clusters'
+      Check(share > 0.95 && share < 1.05 && counts[2] == GROUPS * 64, std::format("S-1 a torn triangle a cluster: {} of {} hits without a place, {:.3f} of those on them", counts[0], counts[2], share));
     }
     // The hit from the eye, as the paths take it: other bodies and other hits, the limit counted (body_units.hlsl).
     const std::mt19937 kept = random_;

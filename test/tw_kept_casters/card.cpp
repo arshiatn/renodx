@@ -64,6 +64,7 @@
 
 #include "kept_boxes.h"
 #include "kept_boxes_all.h"
+#include "kept_boxes_next.h"
 #include "kept_boxes_world.h"
 #include "place.h"
 #include "place_before.h"
@@ -90,6 +91,7 @@ int main() {
   Card card;
   const auto boxes_kernel = card.Pipeline(KEPT_BOXES);
   const auto boxes_all = card.Pipeline(KEPT_BOXES_ALL);
+  const auto boxes_next = card.Pipeline(KEPT_BOXES_NEXT);
   const auto boxes_world = card.Pipeline(KEPT_BOXES_WORLD);
   const auto place = card.Pipeline(PLACE);
   const auto turned = card.Pipeline(PLACE_TURNED);
@@ -147,12 +149,13 @@ int main() {
     };
     const size_t own = wrong(boxes_kernel.Get());
     const size_t all = wrong(boxes_all.Get());
+    const size_t next = wrong(boxes_next.Get());
     const size_t world = wrong(boxes_world.Get());
     card.Clear();
     card.Build(meshes, corners, boxes_kernel.Get(), 8 | 2);
     const std::vector<uint8_t> dynamic = card.Boxes(200);
     const bool none = std::ranges::all_of(dynamic, [](uint8_t byte) { return byte == 0; });
-    Bar("box", own == 0 && none, all != 0 && world != 0, std::format("{} of 200 wrong, {} with the left-out triangles, {} round the turned instance; dynamic captures: {}", own, all, world, none ? "none" : "WRITTEN"));
+    Bar("box", own == 0 && none, all != 0 && next != 0 && world != 0, std::format("{} of 200 wrong, {} with the left-out triangles, {} by the next corners, {} round the turned instance; dynamic captures: {}", own, all, next, world, none ? "none" : "WRITTEN"));
   }
 
   // view.

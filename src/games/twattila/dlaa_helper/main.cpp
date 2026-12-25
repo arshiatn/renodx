@@ -1286,7 +1286,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (const std::string reports = scene->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
     if (version >= 15) {
       const auto& left_out = scene->LeftOutSoFar();
-      shared->rt_left_out = left_out.far_off + left_out.parts + left_out.others;
+      shared->rt_left_out = left_out.far_off + left_out.parts + left_out.others + left_out.not_finite;
       shared->rt_left_out_key = left_out.key;
     }
     if (version >= 16) {

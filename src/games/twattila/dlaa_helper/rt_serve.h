@@ -52,7 +52,7 @@ inline constexpr std::array<std::string_view, 18> FRAME_FIELDS = {
     "cache_frame",   "specular_frame", "sun_traced_frame", "history_used"};
 // A ResourceRows() row is temporal by its own tags or by a temporal index field (the index rule), else structural: then
 // it must be listed here.
-inline constexpr std::array<std::string_view, 5> STRUCTURAL_RESOURCES = {"records", "uvs", "normals", "build_rows", "set_pool"};
+inline constexpr std::array<std::string_view, 4> STRUCTURAL_RESOURCES = {"records", "uvs", "build_rows", "set_pool"};
 
 constexpr bool Listed(const auto& list, std::string_view name) { return std::ranges::find(list, name) != list.end(); }
 
