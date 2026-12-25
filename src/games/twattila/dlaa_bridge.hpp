@@ -238,6 +238,12 @@ struct PrepareOptions {
   // `bridge.rt_volume_light` and `bridge.rt_volume_age` (torch light for smoke), with ray tracing: their cells across and down
   // (VolumeCells; 0: none).
   std::array<uint32_t, 2> volume_cells = {};
+  // With ray tracing, what an effect alone fills (off: handle 0, the helper runs that effect not at all): `bridge.rt_light` and
+  // `bridge.rt_bounce` (the Light Bounce's and the reflections'), `bridge.rt_light_mask` (the local lights'), `bridge.rt_tint`
+  // (Coloured Shadows'). 174 MB at 4K.
+  bool bounce = true;
+  bool light_mask = true;
+  bool tint = true;
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -1427,6 +1433,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fog_smoke = options.fog_smoke && ray_tracing;
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   options.late_light = options.late_light && ray_tracing;
+  options.bounce = (options.bounce || RecorderAsked()) && ray_tracing;
+  options.light_mask = (options.light_mask || RecorderAsked()) && ray_tracing;
+  options.tint = (options.tint || RecorderAsked()) && ray_tracing;
   if (!ray_tracing) {
     options.volume_cells = {};
   }
@@ -1671,12 +1680,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && make(DXGI_FORMAT_R32G32B32A32_FLOAT, &bridge.rt_sun, &shared.rt_sun, 16, 1, &sun_zeros)
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_visibility, &shared.rt_visibility)
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_ambient, &shared.rt_ambient)
-                            && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_light, &shared.rt_light)
-                            && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_bounce, &shared.rt_bounce)
-                            && make(DXGI_FORMAT_R32_UINT, &bridge.rt_light_mask, &shared.rt_light_mask, width, height + LightTileRows(height))
+                            && (!options.bounce
+                                || (make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_light, &shared.rt_light)
+                                    && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_bounce, &shared.rt_bounce)))
+                            && (!options.light_mask
+                                || make(DXGI_FORMAT_R32_UINT, &bridge.rt_light_mask, &shared.rt_light_mask, width, height + LightTileRows(height)))
                             && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_fog, &shared.rt_fog, (width + 3) / 4, (height + 3) / 4)
                             && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_fog_lights, &shared.rt_fog_lights, (width + 3) / 4, (height + 3) / 4)
-                            && make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_tint, &shared.rt_tint)))
+                            && (!options.tint || make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_tint, &shared.rt_tint))))
                     && (!reflections
                         || (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_reflection, &shared.rt_reflection)
                             && make(options.environment ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)
