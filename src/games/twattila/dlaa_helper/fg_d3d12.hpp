@@ -946,7 +946,7 @@ class FrameGeneration12 {
 #elif defined(CONTROL_FG_DYNAMIC_PAST_REFRESH)
     const bool aims_at_limit = dynamic;
 #else
-    const bool aims_at_limit = dynamic && (refresh_rate_ == 0 || frame_limit_ < refresh_rate_);
+    const bool aims_at_limit = dynamic && (refresh_rate_ == 0 || frame_limit_ <= refresh_rate_);
 #endif
     const uint32_t target = (aims_at_limit ? frame_limit_ : 0u);
     if (!set_options_
