@@ -12,7 +12,8 @@
 // V  utils/settings.hpp: V1 a slider's typed value is held to its range (the flag every float row hands to ImGui).
 // D  (64-bit) Dead Unit Detail's hook in each game's own pattern (never run):
 //    D1 it stops no thread. D2 it goes in and out while another thread holds the heap's lock half of the time: a hang is a
-//    failure after 20 s.
+//    failure after 20 s. The planted stops are seen by D1 alone: with them D2 did not hang (12-25), the heap gives most
+//    small blocks out without that lock. That the stop can hang is read from Detours (detours.cpp DetourUpdateThread).
 #include <windows.h>
 
 #include <algorithm>
