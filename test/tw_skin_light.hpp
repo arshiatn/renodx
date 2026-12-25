@@ -13,6 +13,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,8 +35,8 @@ using Microsoft::WRL::ComPtr;
 using Texel = std::array<float, 4>;
 using Picture = std::vector<Texel>;
 
-constexpr UINT SIZE = 8;
-constexpr size_t PIXELS = size_t{SIZE} * SIZE;
+constexpr UINT EDGE = 8;
+constexpr size_t PIXELS = size_t{EDGE} * EDGE;
 constexpr std::array<float, 3> CAMERA = {0.f, 2.f, 0.f};
 constexpr float DEPTH = 0.5f;
 
@@ -98,9 +99,9 @@ inline ComPtr<ID3D11ComputeShader> BounceColour(const std::string& path, const F
 }
 
 inline ComPtr<ID3D11ShaderResourceView> Input(const Picture& picture) {
-  const D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+  const D3D11_TEXTURE2D_DESC desc = {.Width = EDGE, .Height = EDGE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
                                      .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = picture.data(), .SysMemPitch = SIZE * sizeof(Texel)};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = picture.data(), .SysMemPitch = EDGE * sizeof(Texel)};
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> view;
   Need(picture.size() == PIXELS && SUCCEEDED(device->CreateTexture2D(&desc, &data, &texture))
@@ -118,7 +119,7 @@ inline ComPtr<ID3D11Buffer> Constants(const std::vector<Texel>& registers) {
 }
 
 inline ComPtr<ID3D11Texture2D> Target(DXGI_FORMAT format, UINT bind) {
-  const D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = bind};
+  const D3D11_TEXTURE2D_DESC desc = {.Width = EDGE, .Height = EDGE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = bind};
   ComPtr<ID3D11Texture2D> texture;
   Need(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture)), "a target");
   return texture;
@@ -137,8 +138,8 @@ inline Picture Read(ID3D11Texture2D* texture) {
   Need(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "read back");
   Picture picture(PIXELS);
   for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
-    const auto* row = static_cast<const std::byte*>(mapped.pData) + (pixel / SIZE * mapped.RowPitch);
-    const size_t column = pixel % SIZE;
+    const auto* row = static_cast<const std::byte*>(mapped.pData) + (pixel / EDGE * mapped.RowPitch);
+    const size_t column = pixel % EDGE;
     if (desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT) {
       picture[pixel] = reinterpret_cast<const Texel*>(row)[column];
     } else {
@@ -184,13 +185,13 @@ inline std::vector<Picture> Run(ID3D11ComputeShader* shader, const std::vector<s
 // GuidesCamera (anti_aliasing.hpp): the inverse view projection the identity.
 inline ComPtr<ID3D11Buffer> GuidesCamera() {
   return Constants({{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 0.f, 1.f}, {CAMERA[0], CAMERA[1], CAMERA[2], 0.f},
-                    {1.f / SIZE, 1.f / SIZE, 0.f, 0.f}, {}, {}});
+                    {1.f / EDGE, 1.f / EDGE, 0.f, 0.f}, {}, {}});
 }
 
 // N.V of a pixel whose normal is straight up, as that camera sees it (the guides take the direction at depth 0.5).
 inline double UprightCosine(size_t pixel) {
-  const double x = ((static_cast<double>(pixel % SIZE) + 0.5) / SIZE * 2.) - 1.;
-  const double y = 1. - ((static_cast<double>(pixel / SIZE) + 0.5) / SIZE * 2.);
+  const double x = ((static_cast<double>(pixel % EDGE) + 0.5) / EDGE * 2.) - 1.;
+  const double y = 1. - ((static_cast<double>(pixel / EDGE) + 0.5) / EDGE * 2.);
   const std::array<double, 3> way = {CAMERA[0] - x, CAMERA[1] - y, CAMERA[2] - 0.5};
   return way[1] / std::sqrt((way[0] * way[0]) + (way[1] * way[1]) + (way[2] * way[2]));
 }
@@ -245,7 +246,7 @@ inline Picture TorchLight(const Torch& torch, const Surfaces& surfaces) {
   std::vector<Texel> camera(64);
   camera[0] = {CAMERA[0], CAMERA[1], CAMERA[2], 0.f};
   for (size_t axis = 0; axis < 4; ++axis) camera[9 + axis][axis] = camera[21 + axis][axis] = 1.f;  // view_projection, inv_view_projection
-  camera[27] = {float{SIZE}, float{SIZE}, 1.f / SIZE, 1.f / SIZE};
+  camera[27] = {float{EDGE}, float{EDGE}, 1.f / EDGE, 1.f / EDGE};
   std::array<std::vector<Texel>, 4> registers = {camera, ones, ones, ones};
   constexpr Texel WHOLE_VIEW = {0.f, 0.f, 1.f, 1.f};
   if (torch.own_light) {
@@ -272,7 +273,7 @@ inline Picture TorchLight(const Torch& torch, const Surfaces& surfaces) {
   const std::array<ComPtr<ID3D11ShaderResourceView>, 4> channels = {Input(surfaces.normal), Input(surfaces.colour), Input(surfaces.constants),
                                                                     Input(Picture(PIXELS, Texel{DEPTH, DEPTH, DEPTH, DEPTH}))};
   for (UINT slot = 0; slot < channels.size(); ++slot) context->PSSetShaderResources(slot, 1, channels[slot].GetAddressOf());
-  constexpr D3D11_VIEWPORT VIEWPORT = {.Width = float{SIZE}, .Height = float{SIZE}, .MaxDepth = 1.f};
+  constexpr D3D11_VIEWPORT VIEWPORT = {.Width = float{EDGE}, .Height = float{EDGE}, .MaxDepth = 1.f};
   context->RSSetViewports(1, &VIEWPORT);
   context->OMSetRenderTargets(1, target_view.GetAddressOf(), nullptr);
   constexpr Texel BLACK = {};

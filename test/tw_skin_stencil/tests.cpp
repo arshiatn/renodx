@@ -30,7 +30,7 @@ constexpr size_t HAND = 0;  // Thrones' vik_hands_balled_01, the mean of its tex
 constexpr DXGI_FORMAT WIDE = DXGI_FORMAT_R32G32B32A32_FLOAT;
 
 // The stencil (in g) of a depth-stencil texture, column by column `values`, as material_id.hpp Stencil views it.
-ComPtr<ID3D11ShaderResourceView> Stencil(const std::array<UINT, SIZE>& values) {
+ComPtr<ID3D11ShaderResourceView> Stencil(const std::array<UINT, EDGE>& values) {
   const auto texture = Target(DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
   constexpr D3D11_DEPTH_STENCIL_VIEW_DESC WRITTEN = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
   constexpr D3D11_SHADER_RESOURCE_VIEW_DESC READ = {.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
@@ -54,8 +54,8 @@ ComPtr<ID3D11ShaderResourceView> Stencil(const std::array<UINT, SIZE>& values) {
   context->VSSetShader(WHOLE.Get(), nullptr, 0);
   context->OMSetRenderTargets(0, nullptr, target.Get());
   context->ClearDepthStencilView(target.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 0);
-  for (UINT column = 0; column < SIZE; ++column) {
-    const D3D11_VIEWPORT viewport = {.TopLeftX = static_cast<float>(column), .Width = 1.f, .Height = float{SIZE}, .MaxDepth = 1.f};
+  for (UINT column = 0; column < EDGE; ++column) {
+    const D3D11_VIEWPORT viewport = {.TopLeftX = static_cast<float>(column), .Width = 1.f, .Height = float{EDGE}, .MaxDepth = 1.f};
     context->RSSetViewports(1, &viewport);
     context->OMSetDepthStencilState(state.Get(), values[column]);
     context->Draw(3, 0);
@@ -64,8 +64,8 @@ ComPtr<ID3D11ShaderResourceView> Stencil(const std::array<UINT, SIZE>& values) {
   return view;
 }
 
-constexpr std::array<UINT, SIZE> Everywhere(UINT value) {
-  std::array<UINT, SIZE> values = {};
+constexpr std::array<UINT, EDGE> Everywhere(UINT value) {
+  std::array<UINT, EDGE> values = {};
   values.fill(value);
   return values;
 }
@@ -185,12 +185,12 @@ int main(int argc, char** argv) {
     const auto colour = Input(skin.colour);
     const auto bounce_known = [&](ID3D11ComputeShader* shader, ID3D11ShaderResourceView* stencil) {
       const Picture bounce = Run(shader, {{43, colour.Get()}, {48, stencil}}, {{0, WIDE}}).front();
-      constexpr std::array<bool, SIZE> SKIN = {true, false, false, false, true, false, false, true};
+      constexpr std::array<bool, EDGE> SKIN = {true, false, false, false, true, false, false, true};
       bool holds = true;
       for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
         const Texel& texel = skin.colour[pixel];
         std::array<double, 3> expected = {texel[0], texel[1], texel[2]};
-        if (!SKIN[pixel % SIZE]) {
+        if (!SKIN[pixel % EDGE]) {
           for (double& channel : expected) channel *= channel * (1. - texel[3]);
         }
         holds = holds && Near(bounce[pixel], expected);
