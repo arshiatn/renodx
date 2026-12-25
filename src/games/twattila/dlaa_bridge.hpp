@@ -125,7 +125,8 @@ struct TraceRequest {
   std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
   bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store alone (RT_LIST_SMOKE)
   float middle_grey = 0.f;              // Shared::rt_middle_grey
-  uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE
+  uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE or RT_DI_LIGHT_VOLUME
+  std::span<const RtLight> air_lights;       // Shared::rt_air_lights, RT_MAX_LIGHTS at most
   MaterialRequest materials;            // v77
 };
 
@@ -253,6 +254,7 @@ struct PrepareOptions {
   // `bridge.rt_volume_light` and `bridge.rt_volume_age` (torch light for smoke), with ray tracing: their cells across and down
   // (VolumeCells; 0: none).
   std::array<uint32_t, 2> volume_cells = {};
+  bool fog_march = false;  // `bridge.rt_fog_march` (Fog Light), with ray tracing
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -405,6 +407,7 @@ struct Bridge {
   // v75, PrepareOptions::volume_cells': torch light for smoke, two sets, and their age.
   std::array<Texture, 2> rt_volume_light;
   std::array<Texture, 2> rt_volume_age;
+  Texture rt_fog_march;   // PrepareOptions::fog_march's
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
   // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
@@ -1113,6 +1116,7 @@ struct SharedSet {
   uint64_t rt_smoke_views = 0;
   std::array<uint64_t, 2> rt_volume_light = {};
   std::array<uint64_t, 2> rt_volume_age = {};
+  uint64_t rt_fog_march = 0;
   uint64_t rt_tint = 0;
   uint64_t rt_reflection = 0;
   uint64_t rt_specular = 0;
@@ -1184,6 +1188,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_smoke_views = set.rt_smoke_views;
   std::ranges::copy(set.rt_volume_light, shared.rt_volume_light);
   std::ranges::copy(set.rt_volume_age, shared.rt_volume_age);
+  shared.rt_fog_march = set.rt_fog_march;
   shared.rt_tint = set.rt_tint;
   shared.rt_reflection = set.rt_reflection;
   shared.rt_specular = set.rt_specular;
@@ -1340,6 +1345,7 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_smoke_views = {};
   bridge.rt_volume_light = {};
   bridge.rt_volume_age = {};
+  bridge.rt_fog_march = {};
   bridge.rt_tint = {};
   bridge.rt_reflection = {};
   bridge.rt_specular = {};
@@ -1462,6 +1468,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fog_smoke = options.fog_smoke && ray_tracing;
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   options.late_light = options.late_light && ray_tracing;
+  options.fog_march = options.fog_march && ray_tracing;
   if (!ray_tracing) {
     options.volume_cells = {};
   }
@@ -1548,6 +1555,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_smoke_views = {};
     bridge.rt_volume_light = {};
     bridge.rt_volume_age = {};
+    bridge.rt_fog_march = {};
     bridge.rt_tint = {};
     bridge.rt_reflection = {};
     bridge.rt_specular = {};
@@ -1796,6 +1804,22 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
         context->ClearUnorderedAccessViewFloat(bridge.rt_volume_light[set].uav.Get(), DARK.data());
         context->ClearUnorderedAccessViewFloat(bridge.rt_volume_age[set].uav.Get(), DARK.data());
       }
+    }
+  }
+  // The fog march's picture: no set lost over it (the older fog pass goes on), and none of it left where it was not made whole.
+  if (made && options.fog_march) {
+    const size_t transferred_before = transferred_count;
+    if (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_fog_march, &shared.rt_fog_march, (width + 1) / 2, (height + 1) / 2)) {
+      ComPtr<ID3D11DeviceContext> context;
+      device->GetImmediateContext(context.GetAddressOf());
+      constexpr std::array<float, 4> NO_DATA = {0.f, 0.f, 0.f, -1.f};
+      context->ClearUnorderedAccessViewFloat(bridge.rt_fog_march.uav.Get(), NO_DATA.data());
+    } else {
+      bridge.rt_fog_march = {};
+      shared.rt_fog_march = 0;
+      internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
+      transferred_count = transferred_before;
+      renodx::utils::log::w("[Total War] Fog Light: its picture could not be made: the fog keeps its simple light.");
     }
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
@@ -2135,6 +2159,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     }
     shared->rt_light_total = (bridge.light_data != nullptr) ? count : 0u;
     shared->rt_light_flags = (bridge.light_data == nullptr) ? 0u : (request.lights_for_smoke ? RT_LIST_SMOKE : RT_LIST_WHOLE);
+    shared->rt_air_light_count = static_cast<uint32_t>(std::min<size_t>(request.air_lights.size(), RT_MAX_LIGHTS));
+    std::copy_n(request.air_lights.begin(), shared->rt_air_light_count, shared->rt_air_lights);
     shared->rt_middle_grey = request.middle_grey;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];

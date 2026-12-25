@@ -177,6 +177,7 @@ struct Sliders {
   float ambient_form = 1.f;        // What the rays' AO darkens: 0 as the game's own, 1 NVIDIA's (the sky's and bounced light alone)
 #endif
   float fog_shadows = 0.f;  // the fog's (games whose fog InstallFogShadows hooks)
+  float fog_light = 0.f;    // Fog Light: 0 Simple, 1 Fog (Settings::fog_light)
   float local_lights = 1.f;  // with Ray-Traced Shadows; a row only where the game's light draws aren't proven yet
   float micromaps = 1.f;
   float gpu_micromaps = 1.f;
@@ -366,6 +367,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .unified_range = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.unified_range), 0, 3)),
       // A page's preset can set it where no fog is hooked: nothing would read the trace.
       .fog_shadows = sliders.fog_shadows != 0.f && dlaa && internal::fog_shadows_installed,
+      .fog_light = sliders.fog_light != 0.f && dlaa && internal::host.fog_march,
       .micromaps = sliders.micromaps != 0.f,
       .gpu_micromaps = sliders.gpu_micromaps != 0.f,
       .smoke_shadows = sliders.smoke_shadows != 0.f && sliders.sun_shadows != 0.f && dlaa && internal::smoke_shadows_installed,
@@ -405,6 +407,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // None at Rays: Maximum, whose fog takes the rays too.
   aa->fog_smoke = settings.fog_shadows && ((settings.smoke_shadows && settings.smoke_quality < SMOKE_QUALITY_MAXIMUM) || settings.stream_particles)
                   && internal::fog_smoke != nullptr;
+  aa->fog_march = settings.fog_shadows && settings.fog_light;
   // Torch light for smoke, in cells of the last trace's render size: another size makes the set again.
   aa->volume_cells = {};
   if (internal::StoresSmokeLight(settings)) {
@@ -2386,7 +2389,7 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
     const auto& bridge = dlaa_bridge::bridge;
     // Who reads the numbers (rt_battle_fog.hlsli). Each new reader adds its own term.
     const bool wanted = (runtime.settings.reflections && runtime.settings.reflection_fog) || internal::TorchReal()
-                        || runtime.settings.ray_reconstruction;
+                        || runtime.settings.ray_reconstruction || (runtime.settings.fog_shadows && runtime.settings.fog_light);
     ComPtr<ID3D11Buffer> lighting;
     ComPtr<ID3D11Buffer> fog;
     if (wanted) {
@@ -3165,8 +3168,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Ultra needs up to 510 MB of graphics memory.",
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] {
+            // As StoresSmokeLight, by the choice; with Fog Light at Fog it sets the step of the march's light cells too.
             return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f
-                   && !internal::torch_real_wanted.load(std::memory_order_relaxed);  // as StoresSmokeLight, by the choice
+                   && (!internal::torch_real_wanted.load(std::memory_order_relaxed)
+                       || (internal::host.fog_march && sliders->fog_shadows != 0.f && sliders->fog_light != 0.f));
           },
           .is_visible = [] { return internal::smoke_light_installed; },
       },
@@ -3530,6 +3535,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .labels = {"Off", "On"},
           .is_enabled = dlaa_on,
           .is_visible = [] { return internal::fog_shadows_installed; },
+      },
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedFogLight",
+          .binding = &sliders->fog_light,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Fog Light",
+          .section = section,
+          .tooltip = "How torches and the sun light the fog. Fog: finer shafts and every torch near you, costs more.",
+          .labels = {"Simple", "Fog"},
+          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->fog_shadows != 0.f; },
+          .is_visible = [sliders] { return internal::fog_shadows_installed && internal::host.fog_march && sliders->fog_shadows != 0.f; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedSmokeShadows",

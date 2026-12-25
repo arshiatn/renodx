@@ -304,6 +304,7 @@ struct Settings {
   // Fog shadows (bridge v11): the games' fog loses the sun's light where the camera's ray runs through shadow
   // (BindFogShadows for their fog pass).
   bool fog_shadows = false;
+  bool fog_light = false;  // Fog Light at Fog: NVIDIA's fog march in the older pass's place (dlaa_bridge.h RT_DI_LIGHT_VOLUME)
   // Fog shadows as the only ray-traced effect pay for nothing else (Warhammer III; false: as before): no Ray Reconstruction (no
   // ray-traced light on surfaces to denoise: DLSS's own model, rt_scene.hpp Configure) and the terrain's count a frame late
   // (Settings::terrain_count_later's way: the fog's shadow of a hill a frame or two short after a camera cut, never a wait).
@@ -692,6 +693,8 @@ struct Host {
   // Empty: OnFogDraw writes nothing.
   std::span<const uint8_t> fog_numbers;
   const float* fog_strength = nullptr;
+  // The game's fog shader reads the fog march (rt_fog.hlsli TWATTILA_FOG_MARCH): the Fog Light row, and b10 at the fog's draws.
+  bool fog_march = false;
   // A row (0: off) for placed draws in a clip-space game; off, they are captured every frame. Null: always placed.
   const float* placed_row = nullptr;
   // With placed_row on (or none), and Settings::casters_out_of_view or keep_seen_casters: what was placed stays until the scene
@@ -1060,7 +1063,8 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> light_constants;
   // b9 for smoke and dust in a frame whose Torch and Fire Shadow Range leaves torches out of light_constants.
   ComPtr<ID3D11Buffer> air_light_constants;
-  // The camera and the cells of the frame's store of torch light for smoke (rt_smoke_light.hlsli rt_fog_view, b10).
+  // The camera and the cells of the frame's store of torch light for smoke, and the fog march's sizes (rt_smoke_light.hlsli and
+  // rt_fog.hlsli rt_fog_view, b10).
   ComPtr<ID3D11Buffer> smoke_light_constants;
   // The same for the lights in a kept bounce (Runtime::bounced_lights) of the frame `kept_lights_frame`, and a texel of 0 as
   // their lit bits: dark at every pixel (a Load outside a texture is 0). BindLocalLights.
@@ -1760,10 +1764,12 @@ struct Runtime {
   std::vector<uint32_t> lights_picked;  // the frame's list: places in lights_last (its room kept, as the workspace's)
   light_stacks::Workspace stack_workspace;
   bool lights_traced = false;
-  // The traced frame has torches for the smoke's light, whatever Torch and Fire Shadow Range leaves of them, or Smoke Light's store;
-  // `air_apart`: the row left some out, so smoke and dust read objects.air_light_constants.
+  // The traced frame has torches for the smoke's and the fog's light, whatever Torch and Fire Shadow Range leaves of them, or Smoke
+  // Light's store or the fog march (AirKeepsTorches); `air_apart`: the row left some out, so smoke and dust read
+  // objects.air_light_constants and the older fog pass `air_brightest` (Shared::rt_air_lights).
   bool air_lights = false;
   bool air_apart = false;
+  std::vector<dlaa_bridge::RtLight> air_brightest;
   // This frame's trace's Torch and Fire Light in the Light Bounce: 0 none, 1 the lights' light in the bounce, 3 the
   // bounce's shadow ratio (the Light Bounce request asks the same).
   uint32_t lights_in_bounce = 0;
@@ -1806,6 +1812,7 @@ struct Runtime {
   // mark away, so a reader asks the mark, never the age.
   uint64_t fog_numbers_frame = UINT64_MAX;
   uint64_t smoke_light_frame = UINT64_MAX;  // the frame whose trace asked for the store of torch light for smoke
+  uint64_t fog_march_frame = UINT64_MAX;    // the frame whose trace counts and asked for the fog march
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
@@ -1935,6 +1942,12 @@ inline bool TorchReal() {
 inline bool StoresSmokeLight(const Settings& settings) {
   return settings.smoke_light != 0 && settings.light_glow > 0.f && settings.local_lights && !settings.torch_real;
 }
+// Whether the fog march adds the torches' light to the fog.
+inline bool MarchesTorches(const Settings& settings) {
+  return settings.fog_shadows && settings.fog_light && settings.light_glow > 0.f && settings.local_lights;
+}
+// The air then needs every torch, whatever the surfaces take: the list is kept, b9 written in a frame that draws no torch, and sent.
+inline bool AirKeepsTorches(const Settings& settings) { return StoresSmokeLight(settings) || MarchesTorches(settings); }
 
 // b9 for a real torch's draw without lit bits. Under the lock.
 inline ID3D11Buffer* RealLightConstants(ID3D11DeviceContext* native) {
@@ -2415,6 +2428,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
   D3D11_SHADER_RESOURCE_VIEW_DESC captured_uv_view = {.Format = DXGI_FORMAT_R32G32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
   captured_uv_view.Buffer.NumElements = MAX_VERTICES;
   const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 96, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC fog_view_desc = {.ByteWidth = 112, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC sun_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC light_constants_desc = {.ByteWidth = sizeof(LightConstants), .Usage = D3D11_USAGE_DEFAULT,
                                                   .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -2515,7 +2529,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.air_light_constants.GetAddressOf()), "the smoke's lights' constants")
-         && created(device->CreateBuffer(&constants_desc, nullptr, objects.smoke_light_constants.GetAddressOf()), "the smoke light's constants")
+         && created(device->CreateBuffer(&fog_view_desc, nullptr, objects.smoke_light_constants.GetAddressOf()), "the smoke and fog light's constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.kept_light_constants.GetAddressOf()), "the kept lights' constants")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.real_light_constants.GetAddressOf()), "the real lights' constants")
          && created(device->CreateTexture2D(&no_lit_bits_desc, &no_lit_bits_data, no_lit_bits.GetAddressOf()), "the kept lights' texel")
@@ -6325,8 +6339,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.light_colours.clear();
   runtime.light_kinds.clear();
   runtime.air_apart = false;
-  // Smoke Light's store lights the smoke in a frame without one torch drawn too: b9 brings its strength.
-  if (runtime.settings.local_lights && (!runtime.lights_last.empty() || (torch_real && listed) || StoresSmokeLight(runtime.settings))) {
+  runtime.air_brightest.clear();
+  // Smoke Light's store and the fog march light the air in a frame without one torch drawn too: b9 brings their strength.
+  if (runtime.settings.local_lights && (!runtime.lights_last.empty() || (torch_real && listed) || AirKeepsTorches(runtime.settings))) {
     const auto distance_squared = [&](const LocalLight& light) {
       const float x = light.light[0] - camera.position[0];
       const float y = light.light[1] - camera.position[1];
@@ -6350,8 +6365,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         for (size_t index = 0; index < static_cast<size_t>(end - brightest.begin()); ++index) {
           const LocalLight& light = brightest[index];
           air[index] = light.light;
+          dlaa_bridge::RtLight& sent = runtime.air_brightest.emplace_back(dlaa_bridge::RtLight{
+              .place = {light.light[0], light.light[1], light.light[2]}, .reach = light.light[3], .kind = static_cast<uint32_t>(light.falloff)});
           if (!light.shadows_only) {
             air[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {light.colour[0], light.colour[1], light.colour[2], static_cast<float>(light.falloff)};
+            std::copy_n(light.colour.begin(), 3, sent.colour);
           }
         }
         air[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(end - brightest.begin())), runtime.settings.light_glow};
@@ -6448,7 +6466,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   const bool lights = !runtime.lights.empty();
   const bool lights_asked = lights || di_ask;  // real torches out of the view light the picture with no light of the 128
-  const bool air_lights = lights_asked || runtime.air_apart || StoresSmokeLight(runtime.settings);
+  const bool air_lights = lights_asked || runtime.air_apart || AirKeepsTorches(runtime.settings);
   // v16: the cluster sets this frame's compact draws need that the helper lacks.
   std::vector<dlaa_bridge::RtClusterSet> new_sets;
   std::vector<std::span<const uint8_t>> new_set_data;
@@ -6502,9 +6520,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                && objects.smoke_light_constants && dlaa_bridge::bridge.rt_volume_light[0].texture
                                && dlaa_bridge::bridge.light_data != nullptr  // no room for the list: the store would lack torches b9 has
                                && dlaa_bridge::bridge.options.volume_cells == smoke_light_cells;
+  // The fog march. Not yet with the game's own torches to light the fog: it knows real ones alone, the older pass goes on there.
+  const bool fog_march_ask = runtime.settings.fog_shadows && runtime.settings.fog_light && runtime.eye[3] != 0.f && objects.smoke_light_constants
+                             && dlaa_bridge::bridge.rt_fog_march.texture && (!MarchesTorches(runtime.settings) || torch_real);
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
-  // Torch and Fire Lights "All", or Smoke Light: every torch (light_history), past the range row and the 128; none with both off.
+  // Torch and Fire Lights "All", Smoke Light or the fog march: every torch (light_history), past the range row and the 128; else none.
   auto& listed_lights = runtime.listed_lights;
   listed_lights.clear();
   for (const LocalLight& light : runtime.light_history.Lights() | std::views::take(dlaa_bridge::RT_LISTED_LIGHTS)) {
@@ -6530,7 +6551,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (lights_asked ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u)
                | (runtime.settings.coloured_shadows ? (dlaa_bridge::RT_LEAF_LIGHT | dlaa_bridge::RT_COLOURED_SHADOWS) : 0u)
                | (runtime.settings.fog_shadows ? dlaa_bridge::RT_FOG_SHADOWS : 0u)
-               | ((runtime.settings.fog_shadows && lights && runtime.settings.light_glow > 0.f) ? dlaa_bridge::RT_FOG_LIGHTS : 0u)
+               | ((runtime.settings.fog_shadows && (lights || runtime.air_apart || (fog_march_ask && MarchesTorches(runtime.settings)))
+                   && runtime.settings.light_glow > 0.f)
+                      ? dlaa_bridge::RT_FOG_LIGHTS
+                      : 0u)
                | (runtime.settings.micromaps ? dlaa_bridge::RT_MICROMAPS : 0u)
                | ((runtime.settings.micromaps && runtime.settings.gpu_micromaps) ? dlaa_bridge::RT_GPU_MICROMAPS : 0u)
                | (runtime.settings.sway_off_screen ? 0u : dlaa_bridge::RT_SWAY_IN_VIEW)
@@ -6602,12 +6626,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
-                  | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
+                  | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u) | (fog_march_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
       .all_lights = listed_lights,
       .lights_for_smoke = !runtime.settings.all_lights,
       .middle_grey = middle_grey::latest.load(std::memory_order_relaxed),
-      .volume_quality = runtime.settings.smoke_light,
+      // The march's light cells take Smoke Light's step too, High where that is Simple.
+      .volume_quality = (runtime.settings.smoke_light != 0) ? runtime.settings.smoke_light : (fog_march_ask ? dlaa_bridge::RT_VOLUME_HIGH : 0u),
+      .air_lights = runtime.air_brightest,
 #ifdef TWATTILA_HIT_MATERIALS
       .materials = rt_material::surfaces.Request(),
 #endif
@@ -6642,19 +6668,26 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // begins inside a frame starts with the next one: this one's AO and sun shadow maps were left out already (TracedLately).
   const bool counts = traced && (!hit_textures::pages.MasksOnTheirWay() || TracedLately());
   runtime.smoke_light_frame = ((counts && smoke_light_ask) ? runtime.frame : UINT64_MAX);
-  if (counts && smoke_light_ask) {
-    struct SmokeLightView {  // rt_smoke_light.hlsli rt_fog_view
+  runtime.fog_march_frame = ((counts && fog_march_ask) ? runtime.frame : UINT64_MAX);
+  if (counts && (smoke_light_ask || fog_march_ask)) {
+    struct FogView {  // rt_smoke_light.hlsli and rt_fog.hlsli rt_fog_view
       std::array<uint32_t, 4> state;
       std::array<float, 4> grid;
       std::array<std::array<float, 4>, 3> rows;
       std::array<uint32_t, 4> cells;
-    } view = {.state = {2u, 0u, 0u, request.frame},
-              .grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, dlaa_bridge::RT_VOLUME_SLICES,
-                       1.f / dlaa_bridge::RT_VOLUME_SLICES},
-              .cells = {smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES, 0u}};
-    static_assert(sizeof(view) == 96, "objects.smoke_light_constants' bytes");
-    for (size_t row = 0; row < view.rows.size(); ++row) {
-      std::copy_n(request.view_projection.begin() + ((row == 2) ? 12 : (row * 4)), 4, view.rows[row].begin());
+      std::array<uint32_t, 4> size;
+    };
+    // The marched pixel in its block of 2 x 2, as rt_fog_march.hlsl takes it from the frame.
+    FogView view = {.state = {(fog_march_ask ? 1u : 0u) | (smoke_light_ask ? 2u : 0u), (((request.frame & 3u) + 1u) >> 1u) & 1u, request.frame & 1u, request.frame},
+                    .size = {render_size[0], render_size[1], (render_size[0] + 1u) / 2u, (render_size[1] + 1u) / 2u}};
+    static_assert(sizeof(view) == 112, "objects.smoke_light_constants' bytes");
+    if (smoke_light_ask) {
+      view.grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, dlaa_bridge::RT_VOLUME_SLICES,
+                   1.f / dlaa_bridge::RT_VOLUME_SLICES};
+      view.cells = {smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES, 0u};
+      for (size_t row = 0; row < view.rows.size(); ++row) {
+        std::copy_n(request.view_projection.begin() + ((row == 2) ? 12 : (row * 4)), 4, view.rows[row].begin());
+      }
     }
     native->UpdateSubresource(objects.smoke_light_constants.Get(), 0, nullptr, &view, 0, 0);
   }
@@ -7309,7 +7342,7 @@ inline std::string GameMemory() {
                              &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
                              &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                              &bridge.rt_smoke_map, &bridge.rt_smoke_views,
-                             &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
+                             &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1], &bridge.rt_fog_march,
                              &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
                              &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
                              &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_depth), &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_surface),
@@ -7767,9 +7800,9 @@ inline void Update(const Settings& settings) {
   const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || keep_seen)
                            && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
   runtime.keep_seen = keep_placed && keep_seen;
-  // Torch and Fire Lights "All", or Smoke Light: with the rays tracing the torches; else the list is forgotten here, not at a light
-  // draw.
-  const bool all_lights = (settings.all_lights && settings.local_lights) || internal::StoresSmokeLight(settings);
+  // Torch and Fire Lights "All", Smoke Light or the fog march: with the rays tracing the torches; else the list is forgotten here, not at
+  // a light draw.
+  const bool all_lights = (settings.all_lights && settings.local_lights) || internal::AirKeepsTorches(settings);
   internal::all_lights_wanted.store(all_lights, std::memory_order_relaxed);
   if (!all_lights) {
     runtime.light_history.Clear();
@@ -8728,24 +8761,45 @@ inline bool BindLocalLights(ID3D11DeviceContext* native) {
 }
 
 // For a fog draw (its pixel shader with rt_fog.hlsli): this frame's fog shadows at t43, the positions they were traced
-// from at t45 (its upsample keeps to the pixel's kind of surface); false: not traced this frame (nothing bound).
+// from at t45 (its upsample keeps to the pixel's kind of surface), or the fog march alone at t44 with its sizes at b10; false: not
+// traced this frame (nothing bound). b10 is touched only where the game's shader reads the march there (Host::fog_march): other games
+// keep constants of their own at it.
 inline bool BindFogShadows(ID3D11DeviceContext* native) {
   std::array<ID3D11ShaderResourceView*, 3> fog = {};
   ID3D11Buffer* lights = nullptr;
+  ID3D11Buffer* view = nullptr;
+  bool traced = false;
   {
     const std::shared_lock lock(internal::runtime.mutex);
-    if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.settings.fog_shadows) return false;
-    fog[0] = dlaa_bridge::bridge.rt_fog.srv.Get();
-    fog[2] = dlaa_bridge::bridge.rt_positions.srv.Get();
-    // The local lights' light in the fog (t44) and its strength (b9's y) where they were traced with it.
-    if (internal::runtime.lights_traced && !internal::runtime.lights.empty() && internal::runtime.settings.light_glow > 0.f) {
-      fog[1] = dlaa_bridge::bridge.rt_fog_lights.srv.Get();
-      lights = internal::runtime.objects.light_constants.Get();
+    const auto& runtime = internal::runtime;
+    const auto& bridge = dlaa_bridge::bridge;
+    if (runtime.traced_frame == runtime.frame && runtime.settings.fog_shadows) {
+      const bool lit = runtime.air_lights && runtime.settings.light_glow > 0.f;
+      if (internal::host.fog_march && runtime.fog_march_frame == runtime.frame && bridge.shared != nullptr
+          && (std::atomic_ref(bridge.shared->rt_di_ok).load(std::memory_order_acquire) & dlaa_bridge::RT_DI_OK_VOLUME) != 0) {
+        fog[1] = bridge.rt_fog_march.srv.Get();
+        view = runtime.objects.smoke_light_constants.Get();
+        lights = (lit ? runtime.objects.light_constants.Get() : nullptr);
+        traced = true;
+      } else {
+        fog[0] = bridge.rt_fog.srv.Get();
+        fog[2] = bridge.rt_positions.srv.Get();
+        // The local lights' light in the fog (t44) and its strength (b9's y) where they were traced with it.
+        if (lit && (!runtime.lights.empty() || runtime.air_apart)) {
+          fog[1] = bridge.rt_fog_lights.srv.Get();
+          lights = runtime.objects.light_constants.Get();
+        }
+        traced = fog[0] != nullptr;
+      }
     }
   }
+  if (internal::host.fog_march) {
+    native->PSSetConstantBuffers(10, 1, &view);
+  }
+  if (!traced) return false;
   native->PSSetShaderResources(43, 3, fog.data());
   native->PSSetConstantBuffers(9, 1, &lights);
-  return fog[0] != nullptr;
+  return true;
 }
 
 inline void UnbindFogShadows(ID3D11DeviceContext* native) {
@@ -8753,6 +8807,9 @@ inline void UnbindFogShadows(ID3D11DeviceContext* native) {
   ID3D11Buffer* no_lights = nullptr;
   native->PSSetShaderResources(43, 3, NO_FOG.data());
   native->PSSetConstantBuffers(9, 1, &no_lights);
+  if (internal::host.fog_march) {
+    native->PSSetConstantBuffers(10, 1, &no_lights);
+  }
 }
 
 inline void UnbindLocalLights(ID3D11DeviceContext* native) {

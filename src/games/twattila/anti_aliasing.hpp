@@ -179,6 +179,7 @@ struct Settings {
   bool torch_di = false;
   // The smoke's maps for the fog in the set (dlaa_bridge PrepareOptions::fog_smoke; rt_scene.hpp Configure).
   bool fog_smoke = false;
+  bool fog_march = false;  // the fog march's picture in the set (dlaa_bridge PrepareOptions::fog_march)
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   // Torch light for smoke in the set, its cells (dlaa_bridge PrepareOptions::volume_cells; rt_scene.hpp Configure).
   std::array<uint32_t, 2> volume_cells = {};
@@ -1984,7 +1985,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .fog_smoke = settings.fog_smoke,
        .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty(),
        .late_light = settings.late_light,
-       .volume_cells = settings.volume_cells});
+       .volume_cells = settings.volume_cells,
+       .fog_march = settings.fog_march});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = {};

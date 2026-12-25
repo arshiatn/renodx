@@ -50,9 +50,12 @@ namespace twattila::dlaa_bridge {
 // a real torch by the fog between it and what it lights. An older helper would leave the torch as bright as through clear air: refused.
 // v80 (no bytes): the two albedo guides are R11G11B10_FLOAT, NVIDIA's RTXPT's format, where they were R8G8B8A8_UNORM. An older helper
 // would read them through views of the old format.
-constexpr uint32_t VERSION = 80;
+// v81 (R-2408; a placeholder until the merge gives the number): NVIDIA's fog march and the torches that Torch and Fire Shadow Range
+// leaves out, for the fog, at the block's end (rt_fog_march, rt_air_lights).
+constexpr uint32_t VERSION = 81;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RT_FOG_MARCH_VERSION = 81;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -172,6 +175,10 @@ constexpr uint32_t RT_DI_SUN = 512;
 // the light that set was written with last.
 constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
 constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
+// NVIDIA's fog march (v81, a trace request's, with RT_FOG_SHADOWS; dlaa_helper/rt_fog_march.hlsl): the helper marches the fog into
+// Shared::rt_fog_march and answers RT_DI_OK_VOLUME. Until RT_VOLUME_ANSWER_FRAMES requests in a row have run it, and in any request it
+// does not run for, it makes the older pass's textures (rt_fog, rt_fog_lights) too: the add-on hears of either a few frames late.
+constexpr uint32_t RT_DI_LIGHT_VOLUME = 8192;
 constexpr uint32_t RT_VOLUME_VERSION = 75;  // its own landing's number; a later one moves VERSION alone
 // Shared::rt_volume_quality and rt_volume_auto: RTX Remix's four steps and its choice by the graphics card [NV: dxvk-remix a437ee8
 // rtx_global_volumetrics.cpp:202-208, rtx_gpu_profile.cpp:176-233].
@@ -189,14 +196,18 @@ constexpr std::array<uint32_t, 2> VolumeCells(uint32_t quality, uint32_t width, 
   const uint32_t pixels = 64u >> quality;
   return {(width + pixels - 1) / pixels, (height + pixels - 1) / pixels};
 }
-// Where the store begins, for the helper and the add-on alike: the near plane of a camera's registers (rows 0 to 3), the view depth
-// at which clip z = slope x w + offset reaches the near end of the depth range (0; reversed: 1). 0: none inside the store.
-constexpr float VolumeNear(const float* view_projection) {
+// A camera's clip z over its view depth w (its registers' rows 0 to 3): z = slope x w + offset. {0, 0}: no camera.
+constexpr std::array<double, 2> DepthLine(const float* view_projection) {
   const auto at = [&](size_t row, size_t column) { return double{view_projection[(row * 4) + column]}; };
   const double axis = (at(3, 0) * at(3, 0)) + (at(3, 1) * at(3, 1)) + (at(3, 2) * at(3, 2));
-  if (axis <= 0.0) return 0.f;
+  if (axis <= 0.0) return {};
   const double slope = ((at(2, 0) * at(3, 0)) + (at(2, 1) * at(3, 1)) + (at(2, 2) * at(3, 2))) / axis;
-  const double offset = at(2, 3) - (slope * at(3, 3));
+  return {slope, at(2, 3) - (slope * at(3, 3))};
+}
+// Where the store begins, for the helper and the add-on alike: the near plane, the view depth at which clip z reaches the near end of
+// the depth range (0; reversed: 1). 0: none inside the store.
+constexpr float VolumeNear(const float* view_projection) {
+  const auto [slope, offset] = DepthLine(view_projection);
   double near_plane = 0.0;
   if (offset > 0.0 && slope < 1.0) {
     near_plane = offset / (1.0 - slope);
@@ -204,6 +215,17 @@ constexpr float VolumeNear(const float* view_projection) {
     near_plane = -offset / slope;
   }
   return (near_plane < RT_VOLUME_RANGE) ? static_cast<float>(near_plane) : 0.f;
+}
+// The view depth where the depth range ends (1; reversed: 0): how far the fog march's ray into the sky goes. A far plane at infinity: 100 km.
+constexpr float VolumeFar(const float* view_projection) {
+  const auto [slope, offset] = DepthLine(view_projection);
+  double far_plane = 1e5;
+  if (offset > 0.0 && slope < 0.0) {
+    far_plane = -offset / slope;
+  } else if (offset < 0.0 && slope > 1.0) {
+    far_plane = offset / (1.0 - slope);
+  }
+  return static_cast<float>((far_plane < 1e5) ? far_plane : 1e5);
 }
 // Shared::rt_di_ok (the helper's): a set of values, each reader tests its own with & (never rt_di_ok != 0). The trace request
 // clears its own values at its start and sets them; the Light Bounce and reflections requests only OR theirs in, never clear
@@ -226,12 +248,14 @@ constexpr float VolumeNear(const float* view_projection) {
 // - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
 //   request's: neither the trace request's clear nor Close touches them. _INSIDE is written into the block around each call into
 //   AMD's code, from any thread, so every other writer keeps it as it finds it. On another card none is ever set.
+// - RT_DI_OK_VOLUME (v81): the last trace request ran the fog march (RT_DI_LIGHT_VOLUME) into rt_fog_march.
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
 constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
 constexpr uint32_t RT_DI_OK_SUN = 1024;
+constexpr uint32_t RT_DI_OK_VOLUME = 4096;
 constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
 constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
@@ -1248,6 +1272,15 @@ struct Shared {
   // As rt_captures: a new placed mesh's own draw as RtPlacement::surface, and its first corner in the vertex values (RT_NO_CORNERS).
   uint32_t rt_capture_surfaces[RT_CAPTURES] = {};
   uint32_t rt_capture_values[RT_CAPTURES] = {};
+  // v81. The addon's: NVIDIA's fog march (RT_DI_LIGHT_VOLUME), R16G16B16A16_FLOAT, ((width + 1) / 2) x ((height + 1) / 2) of the
+  // textures' size, the request's half render size of it in use: rgb the torches' mean light in the fog, a the sun's share
+  // (under 0: no value, no fog seen there yet); 0: none.
+  uint64_t rt_fog_march = 0;
+  // Torch and Fire Shadow Range leaves torches out of rt_lights: the brightest of all the frame drew, for the older fog pass; places as
+  // rt_lights'. The count 0: rt_lights serve.
+  RtLight rt_air_lights[RT_MAX_LIGHTS] = {};
+  uint32_t rt_air_light_count = 0;
+  uint32_t rt_air_fill = 0;
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1260,7 +1293,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 77) return sizeof(Shared);
+  if (version >= RT_FOG_MARCH_VERSION) return sizeof(Shared);
+  if (version >= 77) return offsetof(Shared, rt_fog_march);  // v78, v80: no bytes
   if (version >= 76) return offsetof(Shared, rt_vertex_values);
   if (version >= 75) return offsetof(Shared, specular_f0);
   if (version >= 74) return offsetof(Shared, rt_volume_light);
@@ -1346,8 +1380,9 @@ static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint3
               "v76 starts right after v75's block in both builds");
 static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
               "v77 starts right after v76's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
-              "the block ends at its last field in both builds");
+static_assert(SharedBytes(77) == offsetof(Shared, rt_capture_values) + sizeof(Shared::rt_capture_values),
+              "v81 starts right after v77's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_air_fill) + sizeof(uint32_t), "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
 static_assert(offsetof(Shared, rt_eye) == 964936 && offsetof(Shared, rt_light_total) == 964976 && SharedBytes(46) == 964992,

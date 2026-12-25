@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v77's block read as v76's", "  if (version >= 77) return sizeof(Shared);\n", ""),
+  ("the fog march's block read as v77's", "  if (version >= RT_FOG_MARCH_VERSION) return sizeof(Shared);\n", ""),
+  ("v77's block read as v76's", "  if (version >= 77) return offsetof(Shared, rt_fog_march);  // v78, v80: no bytes\n", ""),
   ("v76's block read as v75's", "  if (version >= 76) return offsetof(Shared, rt_vertex_values);\n", ""),
   ("v75's block read as v74's", "  if (version >= 75) return offsetof(Shared, specular_f0);\n", ""),
   ("v74's block read as v73's", "  if (version >= 74) return offsetof(Shared, rt_volume_light);\n", ""),
@@ -34,6 +35,7 @@ FAULTS = [
   ("a field after v75's without a version", "  uint32_t rt_volume_fill = 0;\n", "  uint32_t rt_volume_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v76's without a version", "  uint64_t specular_f0 = 0;\n", "  uint64_t specular_f0 = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v77's without a version", "  uint32_t rt_capture_values[RT_CAPTURES] = {};\n", "  uint32_t rt_capture_values[RT_CAPTURES] = {};\n  uint64_t rt_new = 0;\n"),
+  ("a field after the fog march's without a version", "  uint32_t rt_air_fill = 0;\n", "  uint32_t rt_air_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 
@@ -57,7 +59,8 @@ def main(root, out):
   # The number moves with each merge: read here. The fault is the number before the last field's, no lower: another constant's own
   # assertion (RT_UNIFIED_PATHS) would answer for the block's. In the copies the poses' version is lowered for the same reason.
   version = re.search(r"^constexpr uint32_t VERSION = \d+;", source, re.M).group()
-  fields = int(re.search(r"if \(version >= (\d+)\) return sizeof\(Shared\);", source).group(1))
+  last = re.search(r"if \(version >= (\w+)\) return sizeof\(Shared\);", source).group(1)
+  fields = int(last if last.isdigit() else re.search(rf"^constexpr uint32_t {last} = (\d+);", source, re.M).group(1))
   source = re.sub(r"^(constexpr uint32_t RT_SET_POSES_VERSION) = \d+;", r"\1 = 45;", source, flags=re.M)
   faults = [*FAULTS, ("the fields without their version", version, f"constexpr uint32_t VERSION = {fields - 1};")]
   for index, (name, old, new) in enumerate(faults):

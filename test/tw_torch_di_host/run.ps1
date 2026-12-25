@@ -138,7 +138,25 @@ $mutants = @(
   @{ N = 56; Gate = 22; File = 'rt_scene.hpp'; What = 'the store in a frame that did not ask for it'; Anchor = 'if (runtime.smoke_light_frame != runtime.frame || '
      Edit = 'if ((tw_host_mutant != 56 && runtime.smoke_light_frame != runtime.frame) || ' },
   @{ N = 57; Gate = 22; File = 'rt_scene.hpp'; What = 'the game''s sampler not put back'; Anchor = 'post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());'
-     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' }
+     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' },
+  @{ N = 70; Gate = 23; File = 'rt_core.hpp'; What = 'no b9 for the march in a frame that draws no torch'; Anchor = '(torch_real && listed) || AirKeepsTorches(runtime.settings))) {'
+     Edit = '(torch_real && listed) || (AirKeepsTorches(runtime.settings) && tw_host_mutant != 70))) {' },
+  @{ N = 71; Gate = 23; File = 'rt_core.hpp'; What = 'the air without torches where the surfaces have none'; Anchor = 'runtime.air_apart || AirKeepsTorches(runtime.settings);'
+     Edit = 'runtime.air_apart || (AirKeepsTorches(runtime.settings) && tw_host_mutant != 71);' },
+  @{ N = 72; Gate = 23; File = 'rt_core.hpp'; What = 'the list not kept for the march'; Anchor = '|| internal::AirKeepsTorches(settings);'
+     Edit = '|| (tw_host_mutant == 72 ? internal::StoresSmokeLight(settings) : internal::AirKeepsTorches(settings));' },
+  @{ N = 73; Gate = 23; File = 'rt_core.hpp'; What = 'the fog lit by the surfaces'' torches alone'; Anchor = 'const bool lit = runtime.air_lights &&'
+     Edit = 'const bool lit = (tw_host_mutant == 73 ? runtime.lights_traced : runtime.air_lights) &&' },
+  @{ N = 74; Gate = 24; File = 'rt_scene.hpp'; What = 'the row not carried to the set'; Anchor = 'aa->fog_march = settings.fog_shadows && settings.fog_light;'
+     Edit = 'aa->fog_march = settings.fog_shadows && settings.fog_light && tw_host_mutant != 74;' },
+  @{ N = 75; Gate = 24; File = 'rt_core.hpp'; What = 'Smoke Light''s 0 sent with the march'; Anchor = '(fog_march_ask ? dlaa_bridge::RT_VOLUME_HIGH : 0u)'
+     Edit = '((fog_march_ask && tw_host_mutant != 75) ? dlaa_bridge::RT_VOLUME_HIGH : 0u)' },
+  @{ N = 76; Gate = 24; File = 'rt_core.hpp'; What = 'b10 taken whatever the game'; Anchor = "if (internal::host.fog_march) {`n    native->PSSetConstantBuffers(10, 1, &view);"
+     Edit = "if (internal::host.fog_march || tw_host_mutant == 76) {`n    native->PSSetConstantBuffers(10, 1, &view);" },
+  @{ N = 77; Gate = 24; File = 'rt_core.hpp'; What = 'the march bound by the answer alone'; Anchor = 'internal::host.fog_march && runtime.fog_march_frame == runtime.frame &&'
+     Edit = 'internal::host.fog_march && (runtime.fog_march_frame == runtime.frame || tw_host_mutant == 77) &&' },
+  @{ N = 78; Gate = 25; File = 'rt_core.hpp'; What = 'the far torches sent and not asked for'; Anchor = '(lights || runtime.air_apart || (fog_march_ask'
+     Edit = '(lights || (runtime.air_apart && tw_host_mutant != 78) || (fog_march_ask' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

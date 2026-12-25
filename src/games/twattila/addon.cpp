@@ -5506,6 +5506,7 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     host.fog_numbers = __rt_fog_numbers;  // the battle fog's numbers for the helper
     host.fog_strength = &shader_injection.fog_strength;
+    host.fog_march = true;
   }
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
