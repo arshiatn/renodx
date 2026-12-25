@@ -1189,6 +1189,12 @@ void TestNumbers() {
   Check(GrownRoom(16384, 12288, CLUSTER_LIMIT) == 16384 && GrownRoom(16384, 12289, CLUSTER_LIMIT) == 24576, "room: grown past three quarters only, half again");
   Check(GrownRoom(16384, 100000, CLUSTER_LIMIT) == 139264, "room: a third more than wanted");
   Check(GrownRoom(32768, 30000, 40000) == 40000, "room: a limit between two steps");
+  // The second try leaves the sixteenth that plants standing still wait for; the exact room doesn't.
+  for (const uint32_t wanted : {55927u, 90022u, 200000u, 400000u}) {
+    const uint32_t room = SecondRoom(wanted, CLUSTER_LIMIT);
+    Check(wanted + (room / 16) <= room && room < GrownRoom(32768, wanted, CLUSTER_LIMIT), "room: the second try lets still plants sway again");
+  }
+  Check(SecondRoom(55927, CLUSTER_LIMIT) == 65536 && ExactRoom(55927, CLUSTER_LIMIT) == 57344 && 55927 + (57344 / 16) > 57344, "room: exactly what is wanted keeps them still");
   // What a request asks for, on paper: 171,000 needed are 172,032 in steps; 571,000 wanted 761,856, or no more than the worker still may.
   const auto asks = [](const RoomQuestion& question, uint32_t asked, uint32_t least) { return question.asked == asked && question.least == least; };
   Check(asks(AskForRoom(139264, 571000, 171000, CLUSTER_LIMIT, CLUSTER_LIMIT), 761856, 172032) && asks(AskForRoom(139264, 171000, 171000, CLUSTER_LIMIT, CLUSTER_LIMIT), 229376, 172032)
@@ -1222,13 +1228,15 @@ void TestNumbers() {
               && none.known == none.needed && none.waiting == 50 * MOST_BYTES,
           "memory: none for plants whose room was refused");
   }
-  // No memory for a growth: asked again after 60 frames, then 120, then drawn. The planted forms ask each frame, never forget a refusal, or
-  // ask for no smaller room meanwhile.
+  // No memory for a growth: asked again after 60 frames, then 120, then drawn. The planted forms ask each frame, never forget a refusal,
+  // ask for no smaller room meanwhile, go on with the same smaller one, or end the count with a smaller one.
   {
     enum class Form : uint8_t { WAITS,
                                 EACH_FRAME,
                                 COUNT_KEPT,
-                                NOTHING_SMALLER };
+                                NOTHING_SMALLER,
+                                SMALLER_FOREVER,
+                                PART_ENDS_COUNT };
     struct Card {
       uint32_t free_from = 0;  // the first frame with memory for a growth
       uint32_t fits = CLUSTER_LIMIT;
@@ -1238,6 +1246,7 @@ void TestNumbers() {
       std::vector<uint32_t> asked;                       // the frames that asked for room for all
       std::vector<std::pair<uint32_t, uint32_t>> rooms;  // the frame of each growth, its room
       uint32_t drawn = 0;                                // the first frame with room for all
+      uint32_t tries = 0;                                // how often the card was asked, for smaller rooms too
       AllocationRetry needed;                            // cluster_needed_retry_, cluster_ahead_retry_
       AllocationRetry ahead;
     };
@@ -1248,9 +1257,10 @@ void TestNumbers() {
       for (uint32_t frame = start; frame != start + frames; ++frame) {
         const uint32_t now = frame - start;
         for (bool again = true; again && room < wanted;) {
-          const RoomQuestion question = AskForRoom(room, wanted, needed, (result.needed.Waits(frame) ? std::max(room, result.needed.most) : card.limit),
+          const RoomQuestion question = AskForRoom(room, wanted, needed, result.needed.Limit(frame, room, card.limit),
                                                    (result.ahead.Waits(frame) ? room : card.limit));
           if (question.asked <= room) break;
+          ++result.tries;
           const bool spare = question.asked > question.least;
           if (question.asked >= wanted && (result.asked.empty() || result.asked.back() != now)) {
             result.asked.push_back(now);
@@ -1261,6 +1271,9 @@ void TestNumbers() {
             if (form == Form::NOTHING_SMALLER) {
               retry.most = room;
             }
+            if (form == Form::SMALLER_FOREVER) {
+              retry.most = std::max(retry.most, room + CLUSTER_STEP);
+            }
             if (form == Form::EACH_FRAME) {
               retry.frame = frame + 1;
             }
@@ -1270,8 +1283,10 @@ void TestNumbers() {
           room = question.asked;
           result.rooms.emplace_back(now, room);
           if (form == Form::COUNT_KEPT) continue;
-          if (!result.needed.Waits(frame)) {
+          if (form == Form::PART_ENDS_COUNT) {
             result.needed.failures = 0;
+          } else {
+            result.needed.Given(frame);
           }
           if (spare) {
             result.ahead.failures = 0;
@@ -1294,6 +1309,7 @@ void TestNumbers() {
       Check(kept.needed.failures + kept.ahead.failures != 0, "retry: a count that memory doesn't end isn't seen");
       const Told never = told(Form::WAITS, 100000, needed, {.free_from = UINT32_MAX}, start, 12000);
       Check(never.asked == std::vector<uint32_t>{0, 60, 180, 420, 900, 1860, 3780, 7620, 11460} && never.rooms.empty() && never.drawn == 0, "retry: 3,840 frames at most");
+      Check(never.tries == ((needed != 0) ? 45 : 9), "retry: a wait's smaller tries end");
     }
     // 200,000 soldiers' clusters, the card holds 150,000: 262,144 and 204,800 are refused, half of that growth comes a frame later; the
     // same again after the wait.
@@ -1302,6 +1318,11 @@ void TestNumbers() {
     Check(told(Form::WAITS, 200000, 200000, short_card, 1, 100).rooms == halves, "retry: a smaller room for soldiers meanwhile");
     Check(told(Form::NOTHING_SMALLER, 200000, 200000, short_card, 1, 100).rooms != halves, "retry: no smaller room meanwhile isn't seen");
     Check(told(Form::WAITS, 200000, 0, short_card, 1, 100).rooms.empty(), "retry: plants with a still copy wait with what they have");
+    Check(told(Form::SMALLER_FOREVER, 100000, 100000, {.free_from = UINT32_MAX}, 1, 12000).tries > 10000, "retry: a card asked each frame isn't seen");
+    // The same card for 1,000 frames: a room that came during the wait doesn't shorten the next one.
+    const std::vector<uint32_t> doubled = {0, 60, 180, 420, 900};
+    Check(told(Form::WAITS, 200000, 200000, short_card, 1, 1000).asked == doubled, "retry: the wait doubles beside smaller rooms");
+    Check(told(Form::PART_ENDS_COUNT, 200000, 200000, short_card, 1, 1000).asked != doubled, "retry: a count ended by a smaller room isn't seen");
     // While what nothing stands in for waits, nothing is asked; while only the growth ahead of need waits, exactly what is needed.
     Check(AskForRoom(172032, 571000, 200000, 172032, CLUSTER_LIMIT).asked == 172032 && asks(AskForRoom(172032, 200000, 200000, CLUSTER_LIMIT, 172032), 204800, 204800),
           "retry: soldiers ask beside waiting plants");

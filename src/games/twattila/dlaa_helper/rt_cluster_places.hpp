@@ -172,10 +172,16 @@ inline constexpr uint32_t ExactRoom(uint64_t clusters, uint32_t limit) {
   return static_cast<uint32_t>(std::min<uint64_t>((clusters + CLUSTER_STEP - 1) / CLUSTER_STEP * CLUSTER_STEP, limit));
 }
 
+// The worker's second try after a refused third to spare: what is wanted, and the sixteenth that a plant which stood still must find free
+// to sway again (rt_d3d12.hpp STILL_REQUESTS, OP-270). A room without it is paid for while the plants stand on.
+inline constexpr uint32_t SecondRoom(uint64_t wanted, uint32_t limit) { return ExactRoom((wanted * 16 + 14) / 15, limit); }
+
 // No memory for what a thing asked for: that thing alone waits, 60 frames at first, twice as many after each further refusal (3,840 at
 // most), then asks again; memory for it sets the count to 0 [NV: RTX Remix a437ee8 rtx_geometry_initializer.cpp:190-194, :215-224, :226,
 // rtx_asset_replacer.h:86-87]. Meanwhile a smaller room is still of use to what nothing stands in for: half of the refused growth, in whole
-// steps, then half of that; those tries don't lengthen the wait [NV: dxvk_memory.cpp:666-667, smaller sizes at once after a refusal].
+// steps, then half of that; those tries don't lengthen the wait.
+// [OURS OP-431: under what is needed, as soldiers come in one by one; half of the growth, one size a request; after NV: RTX Remix
+// dxvk_memory.cpp:666-667, whose smaller sizes come at once and never go under the need]
 struct AllocationRetry {
   uint32_t frame = 0;  // the first that may ask again
   uint32_t failures = 0;
@@ -189,6 +195,10 @@ struct AllocationRetry {
     }
     most = room + ((std::max(asked, room) - room) / 2 / CLUSTER_STEP * CLUSTER_STEP);
   }
+  // The most to ask for now: all of `limit`, or while it waits the smaller room that is left to try.
+  [[nodiscard]] constexpr uint32_t Limit(uint32_t now, uint32_t room, uint32_t limit) const { return (Waits(now) ? std::max(room, most) : limit); }
+  // A room came. During the wait it is only a part of what was asked, so the count stays.
+  constexpr void Given(uint32_t now) { failures = (Waits(now) ? failures : 0); }
 };
 
 // The room a request asks for `wanted` clusters. `needed`: those nothing stands in for, of which none may be out while the card has
