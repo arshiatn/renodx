@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v78's block read as v77's", "  if (version >= 78) return sizeof(Shared);\n", ""),
+  ("v79's block read as v78's", "  if (version >= 79) return sizeof(Shared);\n", ""),
+  ("v78's block read as v77's", "  if (version >= 78) return offsetof(Shared, rt_smooth_edges);\n", ""),
   ("v77's block read as v76's", "  if (version >= 77) return offsetof(Shared, rt_ground_sums);\n", ""),
   ("v76's block read as v75's", "  if (version >= 76) return offsetof(Shared, rt_vertex_values);\n", ""),
   ("v75's block read as v74's", "  if (version >= 75) return offsetof(Shared, specular_f0);\n", ""),
