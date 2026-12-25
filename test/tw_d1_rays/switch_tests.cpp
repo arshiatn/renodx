@@ -432,7 +432,7 @@ int main(int argc, char** argv) {
       const auto wanted = tw_test::GlowAlbedo({colours[i][0], colours[i][1], colours[i][2]}, {lights[i][0], lights[i][1], lights[i][2]}, {1., 1., 1.});
       for (size_t channel = 0; channel < 3; ++channel) {
         const double difference = std::abs(own[i][channel] - wanted[channel]);
-        glow_worst = (difference <= glow_worst) ? glow_worst : difference;  // not a number is taken too
+        glow_worst = std::max(glow_worst, std::isnan(difference) ? 1e9 : difference);
       }
     }
     // Black without a reflectance gets RrDiffuseAlbedo's 0.0001.

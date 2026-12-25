@@ -1751,7 +1751,7 @@ int main(int argc, char** argv) {
           const auto control = tw_test::GlowAlbedo(colour(plain_rays[at]), {light[0], light[1], light[2]}, colour(speculars[at]));
           for (int channel = 0; channel < 3; ++channel) {
             const double difference = std::abs(Half(own[at][channel]) - wanted[channel]);
-            glow_worst = (difference <= glow_worst) ? glow_worst : difference;  // not a number is taken too
+            glow_worst = std::max(glow_worst, std::isnan(difference) ? 1e9 : difference);
             without_exposure = std::max(without_exposure, std::abs(control[channel] - wanted[channel]));
           }
         }

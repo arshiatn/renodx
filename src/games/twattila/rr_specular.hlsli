@@ -92,9 +92,9 @@ float3 RrDiffuseAlbedo(float3 diffuse, float3 specular) {
 // Ray Reconstruction's diffuse albedo guide where a surface gives off `light` of its own: its diffuse albedo pulled toward the
 // brightness it shows [NV: RTXPT 303b408 DenoisingGuidesBaker.hlsl:350-357, :475-480 MIX_STABLE_RADIANCE, "stable radiance comes from
 // emitters including sky; it is good to have it as guidance"; ReinhardMax: its PathTracer/Utils/Utils.hlsli:97-102]. `light`: the scene's,
-// before exposure and tone mapper, as there (Pharaoh's Ray Reconstruction still runs behind its tone mapper: R-2499). Before
-// RrDiffuseAlbedo, as there; the specular albedo is not mixed, as there. For Ray Reconstruction alone (dlaa_bridge.h
-// rr_diffuse_albedo): the rays take the surface's own colour.
+// before the tone mapper, in the unit of Ray Reconstruction's colour, as there (Divinity 2's scene has the exposure in it already;
+// Pharaoh's Ray Reconstruction still runs behind its tone mapper: R-2499). Before RrDiffuseAlbedo, as there; the specular albedo is
+// not mixed, as there. For Ray Reconstruction alone (dlaa_bridge.h rr_diffuse_albedo): the rays take the surface's own colour.
 float3 RrGlowAlbedo(float3 diffuse, float3 light) {
   light = clamp(light, 0.f, 65504.f);  // [NV: RTXPT 303b408 PathTracerHandleHit.hlsli:381]; not a number: 0
   const float brightest = max(1.0e-7f, max(light.r, max(light.g, light.b)));

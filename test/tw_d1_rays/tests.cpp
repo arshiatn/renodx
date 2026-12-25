@@ -794,7 +794,7 @@ int main(int argc, char** argv) {
         }
         for (int c = 0; c < 3; ++c) {
           const double difference = std::abs(own[i][c] - wanted[c]);
-          glow_worst = (difference <= glow_worst) ? glow_worst : difference;  // not a number is taken too
+          glow_worst = std::max(glow_worst, std::isnan(difference) ? 1e9 : difference);
         }
       }
       const bool rays_guide_kept = rays_guide == diffuse_albedo;
