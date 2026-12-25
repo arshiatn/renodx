@@ -1064,7 +1064,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       surface.albedo = FurnaceAlbedo();
       ctx.RecordPathIntersection(surface);
       if (ctx.IsPathTerminated()) break;
-      if (ctx.ShouldSampleEmissiveSurfaces()) ctx.RecordEmissiveLightSample(surface.albedo, from, random.initialRandomSamplerState);
+      if (ctx.ShouldSampleEmissiveSurfaces()) {
+#if defined(PT_RESTCV)
+        PtAddWhole(surface.albedo * ctx.GetPathThroughput());
+#endif
+        ctx.RecordEmissiveLightSample(surface.albedo, from, random.initialRandomSamplerState);
+      }
       // The last furnace surface one below the module's maxBounceDepth (the initial context's: the unit rule's
       // mapping, which MUTANT_BRIDGE_DEPTH_M1 shortens): N = PATH_BOUNCES + 1 surfaces, PathRadiance's.
       // A replay ends at the surface its path did.

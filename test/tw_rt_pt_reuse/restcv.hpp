@@ -268,8 +268,10 @@ class RestcvTest {
     for (const Case& one : pairs_->shine_ ? shines : std::vector<Case>{{"", true, true}, {"", true}, {"MUTANT_RESTCV_RATIO_DOWN", true}, {"MUTANT_RESTCV_OWN_WEIGHT_1", true}, {"MUTANT_RESTCV_EARLY_LAST", true}, {"MUTANT_RESTCV_NO_WAY_BACK", false}, {"MUTANT_RESTCV_CUT_COUNT", false}, {.fault = "", .neighbours = true, .walked = true},
                                                              {.fault = "MUTANT_RESTCV_TAKES_TODAYS", .neighbours = false, .walked = true}, {.fault = "", .neighbours = true, .firefly_test = true},
                                                              {.fault = "MUTANT_RESTCV_EMPTIED_SPEAKS", .neighbours = true, .firefly_test = true}}) {
-      if ((one.walked || one.firefly_test) && view.at(0).lamps == view.at(1).lamps) continue;
       const bool right = one.fault[0] == '\0';
+      // Where nothing moves a path brings the same light to both frames' surface, so how the pass over time splits it falls out of the sum.
+      const bool needs_motion = one.walked || one.firefly_test || (pairs_->shine_ && !right && !one.neighbours);
+      if (needs_motion && view.at(0).lamps == view.at(1).lamps) continue;
       const std::string said = view.name + (one.letter ? ", by the authors' letter" : "") + (one.walked ? ", every path walked again" : "") + (one.firefly_test ? ", with the firefly test" : "");
       Form form = ColourForm(true, Setting::SHIPPED);
       form.shine = pairs_->shine_;
@@ -321,8 +323,12 @@ class RestcvTest {
         if (pairs_->shine_) {
           // The unit reads NVIDIA's copy of the new paths: the pass has written over the others.
           const std::vector<Stored> copy = picture_->Reservoirs(chain->Constants().restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
+          // The first pass leaves a pixel without a surface as it is: each of the two holds an older path there.
           for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
-            if (copy[pixel].Seed() != initial[pixel].Seed() || copy[pixel].Weight() != initial[pixel].Weight()) return false;
+            if (positions[pixel][3] > 0.f && (copy[pixel].Seed() != initial[pixel].Seed() || copy[pixel].Weight() != initial[pixel].Weight())) {
+              std::printf("     V-8: at pixel %zu NVIDIA's copy of the new path is another one (weights %g, %g)\n", pixel, double{copy[pixel].Weight()}, double{initial[pixel].Weight()});
+              return false;
+            }
           }
           if (!ReadParts(chain, {"PAIR_PARTS", "PAIR_PARTS_TIME"}, &parts)) return false;
         }
@@ -367,7 +373,7 @@ class RestcvTest {
         if (pairs_->shine_) {
           Check(time_parts.judged > 4000 && time_parts.off == 0, std::format("V-8 {}, over time: {} of {} parts of shiny pixels are not the authors' lines' within 1e-4 of the light (worst {:.2g})", said, time_parts.off, time_parts.judged, time_parts.worst));
           Check(neighbour_parts.judged > 4000 && neighbour_parts.off == 0, std::format("V-8 {}, over the neighbours: {} of {} parts of shiny pixels are not the authors' lines' within 1e-4 of the light (worst {:.2g})", said, neighbour_parts.off, neighbour_parts.judged, neighbour_parts.worst));
-          Check(shown_light.judged > 2000 && shown_light.off == 0, std::format("V-9 {}: {} of {} shiny pixels show neither the colour nor their own new path ({} the path)", said, shown_light.off, shown_light.judged, shown_light.used));
+          Check(shown_light.judged > 2000 && shown_light.off == 0, std::format("V-9 {}: {} of {} shiny pixels show neither the colour nor their own new path ({} the path; worst {:.2g})", said, shown_light.off, shown_light.judged, shown_light.used, shown_light.worst));
         }
         if (one.firefly_test) {
           Check(neighbours.emptied > 1000, std::format("V-1b {}: {} partners were left without a path", said, neighbours.emptied));
@@ -409,7 +415,12 @@ class RestcvTest {
       const double path = apart(own[pixel].Target(), own[pixel].Weight(), {}, {});
       ++verdict->judged;
       verdict->used += (colour > 1e-3 && path <= 1e-3) ? 1 : 0;
-      verdict->off += (std::min(colour, path) <= 1e-3) ? 0 : 1;
+      const bool off = !(std::min(colour, path) <= 1e-3);  // no number counts too
+      verdict->off += off ? 1 : 0;
+      if (off && verdict->off <= 20) {
+        std::printf("     V-9: pixel %zu is off by %.2g of the colour, %.2g of its path; the colour's green %g + %g, the path's %g, shown %g x %g + %g\n", pixel, colour, path, double{matte[last][1]}, double{shine[last][1]},
+                    double{own[pixel].Target()[1]} * own[pixel].Weight(), double{bounce[pixel][1]}, double{base[pixel][1]}, double{reflection[pixel][1]});
+      }
       verdict->worst = std::max(verdict->worst, std::min(colour, path));
     }
     return true;
