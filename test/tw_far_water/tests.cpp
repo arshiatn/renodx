@@ -23,13 +23,14 @@
 // asked (B9) | P15 the pass's cube not handed over (the add-on before), P16 one face in all six slices (B13) | P17 the lobe not handed to the pass and
 // its blur (the add-on before: the one wave's amount), P18 the pass's gloss as its roughness, P19 the blur's (B14).
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <out> [<the parent's aa_rr_guides_models.cso>]
+#include "test/tw_particle_history/mock_reshade.hpp"  // first: scene.hpp has a `device` of its own, the mock means ReShade's
+
 #include "../tw_water_light/scene.hpp"
 
 #include <atomic>
 #include <thread>
 
 #include "src/games/twattila/water_builds.hpp"
-#include "test/tw_particle_history/mock_reshade.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "Far water test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
