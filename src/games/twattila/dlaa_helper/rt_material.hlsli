@@ -882,7 +882,7 @@ struct MaterialNormals {
   float3 shading;
 };
 
-// `face`: the triangle's, of either sign; `mesh`: MaterialPoint's normal, the mesh's own; `shading`: MaterialDecoded's (0: none);
+// `face`: the triangle's, of either sign; `mesh`: MaterialPoint's normal, the mesh's own, as the thing is placed; `shading`: MaterialDecoded's (0: none);
 // `ray`: the direction it was hit from. The side of the triangle that the mesh's normal lies on is the surface's front, whatever
 // the winding says: seen from the other one the shading normal turns round [NV: RTXPT turns each corner's normal to the
 // triangle's side, then all of them to the ray, DonutGeometryHelpers.hlsli:207-212, PathTracerSurfaceBridgeDonut.hlsli:360-365;

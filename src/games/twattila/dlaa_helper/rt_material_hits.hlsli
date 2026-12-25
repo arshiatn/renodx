@@ -179,6 +179,15 @@ MaterialPoint ReadHitPoint(HitEntry entry, uint words_kind, uint record_index, u
   return MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
 }
 
+// `normal`, a MaterialPoint's, as the thing is placed. The game leaves a campaign tree's as the mesh has it and lights with that
+// (rt_capture_campaign_tree.vs_4_0.hlsl): here by the rows that place its shape [NV: RTXDI FullSample SceneGeometry.hlsli:115].
+float3 PlacedNormal(uint words_kind, HitEntry entry, float3 normal) {
+  if (words_kind == MATERIAL_KIND_CAMPAIGN_TREE) {
+    normal = mul(float3x3(asfloat(entry.instance[0].xyz), asfloat(entry.instance[1].xyz), asfloat(entry.instance[2].xyz)), normal);
+  }
+  return normal;
+}
+
 // The normal a GI sample keeps of its hit, for the reuse's Jacobian: the mesh's own between its corners, turned to the ray [NV: RTXDI
 // FullSample BrdfRayTracing.hlsl:246, SceneGeometry.hlsli:114-116; dxvk-remix a437ee8 integrator_indirect.slangh:350 keeps the mesh's too, turned to
 // the triangle's side and bent], the triangle's where the mesh brings none [NV: dxvk-remix surface_interaction.slangh:436].
@@ -197,16 +206,13 @@ float3 ReadHitMeshNormal(uint instance_index, uint record_index, uint primitive,
     // Grass without its instance's words has no size to take out of its normal.
     if (words_kind != MATERIAL_KIND_GRASS || asfloat(entry.instance[0].y) != 0.f) {
       MaterialWords words;
-      normal = ReadHitPoint(entry, words_kind, record_index, primitive, barycentrics, object_to_world, surface_point.position, words).normal;
-      // The game leaves a campaign tree's as the mesh has it (rt_capture_campaign_tree.vs_4_0.hlsl): here by the rows that place its shape
-      // [NV: RTXDI FullSample SceneGeometry.hlsli:115].
-      if (words_kind == MATERIAL_KIND_CAMPAIGN_TREE) {
-        normal = mul(float3x3(asfloat(entry.instance[0].xyz), asfloat(entry.instance[1].xyz), asfloat(entry.instance[2].xyz)), normal);
-      }
+      normal = PlacedNormal(words_kind, entry,
+                            ReadHitPoint(entry, words_kind, record_index, primitive, barycentrics, object_to_world, surface_point.position, words).normal);
     }
   }
   const float squared = dot(normal, normal);
-  if (!(squared > 0.f)) return surface_point.face_normal;  // none, or not a number
+  // None, not a number or infinite [NV: dxvk-remix surface_interaction.slangh:274-275].
+  if (!(squared > 0.f && squared <= 3.402823466e+38f)) return surface_point.face_normal;
   normal *= rsqrt(squared);
   return dot(normal, ray) < 0.f ? normal : -normal;
 }
@@ -249,14 +255,14 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   const bool on_ground = HitSceneIsNow() && ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND;
   TerrainSums rock = (TerrainSums)0;
   uint rock_blends = 0u;
-  // The side that is its front: the ground's upper one.
-  float3 front = surface_point.face_normal.y < 0.f ? -surface_point.face_normal : surface_point.face_normal;
   HitEntry entry = (HitEntry)0;
   HitSurface surface = (HitSurface)0;
   [branch] if (!on_ground) ReadHitEntry(instance_index, entry, surface);
   // A rock with a depth draw and no material draw, as far out on the campaign map: the game's join colours it as ground.
   const bool bare_rock = surface.layout == 0u && surface.rock_blends == TERRAIN_BLENDS_UNKNOWN && ground.x != 0u;
   const bool ground_alone = on_ground || bare_rock;
+  // The side that is its front: the ground's upper one; of a rock, a closed body, the side that a ray meets, also where it overhangs.
+  float3 front = (on_ground && surface_point.face_normal.y < 0.f) ? -surface_point.face_normal : surface_point.face_normal;
   [branch] if (!ground_alone) {
     const uint form = hit_materials[surface.material].form;
     const uint kind = form & MATERIAL_KIND;
@@ -329,7 +335,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
       result.alpha = decoded.alpha;
       result.fade = decoded.fade;
       result.surface = MaterialSurfaceOf(form, decoded);
-      result.normals = MaterialTurnNormals(surface_point.face_normal, hit.normal, decoded.normal, ray);
+      result.normals = MaterialTurnNormals(surface_point.face_normal, PlacedNormal(words_kind, entry, hit.normal), decoded.normal, ray);
       return result;
     }
     // What the game's writer (17F0F5DC, The Dawnless Days' 41741DC5) puts into the sums: ten times its reflectance as the weight, which its

@@ -25,7 +25,9 @@ struct HitSurface {
   uint blend;  // MATERIAL_KIND_BLEND: its place in hit_blends + 1; 0: none
   uint flags;  // HIT_DRAW_*
   uint layout;  // the mesh's, rt_material_inputs.hpp Layout: its corners' words, whatever the material's kind (MATERIAL_KIND_FLOOR lies on any)
-  uint rock_blends;  // MATERIAL_KIND_ROCK: how its targets join the ground's sums, for rt_terrain_join.hlsli AddTerrainTargets
+  // MATERIAL_KIND_ROCK: how its targets join the ground's sums, for rt_terrain_join.hlsli AddTerrainTargets; with layout 0 and
+  // TERRAIN_BLENDS_UNKNOWN: a rock that had no material draw.
+  uint rock_blends;
   uint padding[3];
   uint constants[24];  // by the material's kind: HIT_CONSTANT_*
 };

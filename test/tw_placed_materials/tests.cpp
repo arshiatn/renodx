@@ -52,10 +52,11 @@
 //   rock     a triangle of the rocks' own writer over the ground's sums, by its depth draw's place in the frame and its material draw later: as the
 //            same join gives it over the game's own three targets there, also where the two passes share the mesh's instances out otherwise;
 //            without the material draw it is the ground, without the join it has no material.
-//            Faults: rock_blends, rock_normal, rock_bare; rock_split (the add-on's).
+//            Faults: rock_blends, rock_normal, rock_bare, rock_front; rock_split (the add-on's).
 //   curved   the normal that a GI sample keeps of a hit on a bent triangle (three corners' normals): the corners' own, interpolated and turned to
 //            the ray, worked out here from their bytes; seen from both sides. The last is a campaign tree's, whose normal the game does not turn
-//            with the tree. Faults: kept_flat, kept_not_turned, kept_unplaced.
+//            with the tree: it lies on its head, and its shading normal turns by the side the placed one lies on. Faults: kept_flat, kept_not_turned,
+//            kept_unplaced, tree_front.
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
 
@@ -1765,7 +1766,26 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
   return passed ? 0 : 1;
 }
 
-// Bar, written before the first run: 0.05 degrees at every ray. The triangle's own normal must be 5 degrees and more away at most of them.
+// The cosine between a hit's shading normal and its material's, `turned` round or not, then pulled towards the view alone (rt_material.hlsli
+// MaterialTurnNormals).
+double ShadingCosine(const helper::HitReadDecoded& answer, const std::array<float, 3>& direction, bool turned) {
+  constexpr size_t NORMAL = 4;  // of bench.hpp's Result
+  decode_bench::Vector want;
+  double along = 0;
+  for (size_t axis = 0; axis < 3; ++axis) {
+    want[axis] = (turned ? -1.0 : 1.0) * answer.result[NORMAL + axis];
+    along += want[axis] * direction[axis];
+  }
+  const double away = (std::max(-0.05, along + 1e-4) + 0.05) / 1.05;
+  for (size_t axis = 0; axis < 3; ++axis) want[axis] -= away * direction[axis];
+  want = decode_bench::Normalized(want);
+  const double cosine = (want[0] * answer.shading[0]) + (want[1] * answer.shading[1]) + (want[2] * answer.shading[2]);
+  return std::isfinite(cosine) ? cosine : -1.0;
+}
+constexpr double SHADING_BAR = 0.9999;
+
+// Bars, written before the first run: 0.05 degrees at every ray, SHADING_BAR for the tree. The triangle's own normal must be 5 degrees and more away
+// at most of them.
 int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
   constexpr double BAR = 0.05;
   constexpr uint32_t RIGID_CASES = 6;
@@ -1780,6 +1800,7 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
   size_t hits = 0;
   size_t flat = 0;  // where the triangle's normal is no answer
   double worst = 0;
+  double tree_shading = 1;
   for (const auto& writer : material::WRITER_FORMS) {
     const bool tree = (writer.form & MATERIAL_KIND) == MATERIAL_KIND_CAMPAIGN_TREE;
     if (tree ? trees != 0 : cases - trees == RIGID_CASES) continue;
@@ -1788,6 +1809,12 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
     if ((!tree && (writer.form & MATERIAL_KIND) != MATERIAL_KIND_RIGID) || !one.Make(&bench, shaders, writer, decode_bench::RUNS[0], {}, &error)) continue;
     ++cases;
     trees += tree ? 1 : 0;
+    if (tree) {
+      // Half a turn about x: at each of the rays the placed normal lies on the other side of the triangle than the one the mesh has.
+      for (size_t row = 1; row < 3; ++row) {
+        for (size_t axis = 0; axis < 3; ++axis) one.copy.words[row][axis] ^= 0x80000000u;
+      }
+    }
     one.DrawGame(scene, &bench, maps, nullptr, nullptr);
     auto rays = one.Rays();
     const size_t side = rays.size();
@@ -1817,6 +1844,11 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
       for (size_t axis = 0; axis < 3; ++axis) want[axis] = ((1 - u - v) * normals[0][axis]) + (u * normals[1][axis]) + (v * normals[2][axis]);
       want = decode_bench::Normalized(want);
       const auto& direction = rays[ray].direction;
+      if (tree) {
+        const auto& face = answers[ray].face;
+        const double along_face = (want[0] * face[0]) + (want[1] * face[1]) + (want[2] * face[2]);
+        tree_shading = std::min(tree_shading, ShadingCosine(answers[ray], direction, along_face < 0));
+      }
       if ((want[0] * direction[0]) + (want[1] * direction[1]) + (want[2] * direction[2]) >= 0) {
         ++turned;
         for (double& value : want) value = -value;
@@ -1832,7 +1864,8 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
     }
   }
   std::printf("  %u bent triangles, %zu hits, %u of them turned round: %.4f degrees off at most; the triangle's normal is more than 5 degrees away at %zu\n", cases, hits, turned, worst, flat);
-  const bool passed = cases == RIGID_CASES + 1 && trees == 1 && worst <= BAR && flat > hits / 2 && turned > hits / 10 && turned < hits - (hits / 10);
+  std::printf("  the tree's shading normal turns by the side of its placed normal: cosine %.5f at the least\n", tree_shading);
+  const bool passed = cases == RIGID_CASES + 1 && trees == 1 && tree_shading > SHADING_BAR && worst <= BAR && flat > hits / 2 && turned > hits / 10 && turned < hits - (hits / 10);
   std::printf("curved: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
@@ -1981,6 +2014,10 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
         Sleep(5);
       }
       say(within(off_ground), std::format("a rock whose material draw does not come is the ground: {:.5f} off at most, normals {:.3f} degrees", off_ground[0], off_ground[1]));
+      // Its outside may look down (0x17F0F5DC's run 2 does): the map's normal is not turned round there either. Fault rock_front.
+      double least = 1;
+      for (size_t ray = 0; ray < rays.size(); ++ray) least = std::min(least, ShadingCosine(answers[ray], rays[ray].direction, false));
+      say(least > SHADING_BAR, std::format("its normal is not turned round, the side the rays meet looks {}: cosine {:.5f} at the least", rock.made.facing[1] < 0 ? "down" : "up", least));
       if (&state != STATES.data()) {
         scene->rock_materials.reset();
         continue;

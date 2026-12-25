@@ -78,8 +78,12 @@ $HelperFaults = @(
   @{ Name = 'rock_normal'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('rock.normal = float4(decoded.normal, weight);', 'rock.normal = float4(weight * decoded.normal, weight);')) },
   # A rock without a material draw is no ground.
   @{ Name = 'rock_bare'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('const bool ground_alone = on_ground || bare_rock;', 'const bool ground_alone = on_ground;')) },
+  # The front of a bare rock is its upper side, as the ground's: an overhang gets the map's normal upside down.
+  @{ Name = 'rock_front'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('(on_ground && surface_point.face_normal.y < 0.f)', '(surface_point.face_normal.y < 0.f)')) },
+  # Which side of a campaign tree is its front is asked with the normal as the mesh has it.
+  @{ Name = 'tree_front'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('PlacedNormal(words_kind, entry, hit.normal), decoded.normal', 'hit.normal, decoded.normal')) },
   # A GI sample keeps the triangle's normal; the mesh's own, whichever way it looks; a campaign tree's as the mesh has it.
-  @{ Name = 'kept_flat'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (!(squared > 0.f)) return surface_point.face_normal;', '  return surface_point.face_normal;')) },
+  @{ Name = 'kept_flat'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (!(squared > 0.f && squared <= 3.402823466e+38f)) return surface_point.face_normal;', '  return surface_point.face_normal;')) },
   @{ Name = 'kept_not_turned'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  return dot(normal, ray) < 0.f ? normal : -normal;', '  return normal;')) },
   @{ Name = 'kept_unplaced'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if (words_kind == MATERIAL_KIND_CAMPAIGN_TREE) {', 'if (false) {')) },
   # After a reset the surfaces' count of before it goes on.
