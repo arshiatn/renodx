@@ -290,6 +290,15 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
 
   dlaa_bridge::FrameRequest request = {.window = static_cast<HWND>(runtime->get_hwnd())};
   bool was_presenting = false;
+  // The game's own answer, before the state's lock: its function may take locks of its own.
+  bool (*ask_menu)() noexcept = nullptr;
+  {
+    const std::shared_lock lock(state.mutex);
+    if (state.kept && state.settings.multiplier != 0) {
+      ask_menu = state.menu_open;
+    }
+  }
+  const bool menu_open = ask_menu != nullptr && ask_menu();
   {
     const std::unique_lock lock(state.mutex);
     was_presenting = state.presenting;
@@ -369,7 +378,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     // Under the game's pause menu the frame goes without its inputs, as while loading: each backend stops generating and keeps
     // its memory [NV: ProgrammingGuideDLSS_G.md 6.4 :582-604, by hand rather than by detection 6.5 :606-615; Intel: XeSS-FG
     // guide :659].
-    const bool menu = multiplier != 0 && kept && state.menu_open != nullptr && state.menu_open();
+    const bool menu = multiplier != 0 && kept && menu_open;
     if (multiplier != 0 && kept && std::exchange(state.menu_shown, menu) != menu) {
       renodx::utils::log::i(menu ? "[Total War] Frame generation pauses: menu open." : "[Total War] Frame generation goes on: menu closed.");
     }
@@ -775,7 +784,7 @@ inline void InstallHaze(const HazePass& pass) {
 }
 
 // The game's own answer whether its pause menu is open (Attila 64's plug-in gives it; null: none), asked once a present on the
-// thread that presents. It must not come back here.
+// thread that presents, without this header's lock: a call may still run when this returns, so its code stays loaded.
 inline void SetMenuOpen(bool (*menu_open)() noexcept) {
   const std::unique_lock lock(internal::state.mutex);
   internal::state.menu_open = menu_open;

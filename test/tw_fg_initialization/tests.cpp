@@ -162,8 +162,21 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
   DestroyWindow(std::exchange(runtime.window, nullptr));
   CHECK(frame(false) && shared.fg_multiplier == 2 && shared.fg_inputs == 1);
   // The game's pause menu: the frames go on without their inputs, one log line a change.
+  // Its function is asked without the state's lock, which another thread can take meanwhile (the lock is not recursive).
   static bool menu = false;
-  twattila::frame_generation::SetMenuOpen([]() noexcept { return menu; });
+  static uint32_t asked = 0;
+  static uint32_t asked_locked = 0;
+  twattila::frame_generation::SetMenuOpen([]() noexcept {
+    ++asked;
+    std::thread([] {
+      if (fg::state.mutex.try_lock()) {
+        fg::state.mutex.unlock();
+      } else {
+        ++asked_locked;
+      }
+    }).join();
+    return menu;
+  });
   const int lines = log_lines;
   CHECK(frame(false) && shared.fg_inputs == 1 && shared.fg_hudless_valid == 1 && log_lines == lines);
   menu = true;
@@ -173,6 +186,7 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
   menu = false;
   CHECK(frame(false) && shared.fg_inputs == 1 && shared.fg_hudless_valid == 1 && shows(HDR10_PIXEL));
   CHECK(log_lines == lines + 2 && last_line.find("menu closed") != std::string::npos);
+  CHECK(asked == 4 && asked_locked == 0);
   // An add-on that gives no SDR shader (every other game): HDR10's, whatever its flag says.
   fg::state.objects = {};
   fg::state.sdr_linear_pixel_code = {};
@@ -219,7 +233,7 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
   bridge.fg_frame_rtv.Reset();
   bridge.fg_hudless.Reset();
   std::puts("PASS: an scRGB chain in SDR: both passes by the add-on's flag, one reset a change (kept through the menu), the screenshot key; "
-            "no request while minimised, no inputs under the game's menu");
+            "no request while minimised, no inputs under the game's menu, asked without the lock");
 }
 
 int main() {
