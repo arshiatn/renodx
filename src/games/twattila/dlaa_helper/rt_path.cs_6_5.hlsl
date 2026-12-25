@@ -15,6 +15,18 @@
     && !defined(UNIFIED_PT)
 #define PATH_ROULETTE
 #endif
+// The smoke on the first ray's way (rt_smoke_rays.hlsli SmokeAlong): the Light Bounce's paths, the reflections and Own ReSTIR's
+// reservoirs; its glow (rt_smoke_lit.hlsli) in the reflections and their reservoirs alone [OURS OP-462: RTX Remix a437ee8 has one
+// switch for both, rtx_options.h:862-866; the game's flames light the scene through their torches already].
+#if defined(PATH_ROULETTE) || defined(REFLECT) || defined(REFLECT_RESERVOIR)
+#define SMOKE_READ
+#define SMOKE_LIT
+#if defined(REFLECT) || defined(REFLECT_RESERVOIR)
+#define SMOKE_GLOW
+#else
+#define SMOKE_LIT_BOUNCE
+#endif
+#endif
 #include "./rt_path.hlsli"
 
 [numthreads(8, 8, 1)]

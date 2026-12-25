@@ -2878,7 +2878,8 @@ inline void Uninstall() {
 // place: one read a pixel at any number of particles [NVIDIA: Particle Shadow Mapping, Bavoil and Jansen, GDC 2013].
 // Either way torches that shade by rays pay for the smoke before them: its cards go to the helper for those rays alone.
 inline float SmokeMapStrength(Settings* settings, float strength) {
-  settings->smoke_cards = (settings->sun_shadows ? settings->smoke_shadows : strength > 0.f) && settings->torch_di && settings->local_lights
+  settings->smoke_cards = (settings->sun_shadows ? settings->smoke_shadows : strength > 0.f)
+                          && ((settings->torch_di && settings->local_lights) || internal::SmokeInPaths(*settings))
                           && std::ranges::any_of(internal::smoke_vertex_shaders, &SmokeVertexShader::cards);
   if (settings->sun_shadows) {
     const bool from_map = settings->smoke_shadows && settings->smoke_quality == 0;
@@ -3802,6 +3803,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .label = "Ray-Traced Reflections (Experimental)",
             .section = section,
             .tooltip = "Reflections on armour, metal and water from rays: what is off screen or hidden shows too.\n"
+                       "With Smoke Shadows on, smoke and fire show in them too, lit as in view (64-bit Attila).\n"
                        "Needs DLAA or an upscaler, renodx-tw-dlaa64.exe and in-game Screen Space Reflections on.",
             .labels = {"Off", "On"},
             .is_enabled = dlaa_on,
