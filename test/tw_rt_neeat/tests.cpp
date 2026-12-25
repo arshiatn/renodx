@@ -293,8 +293,8 @@ void PartHost(const Paths& paths) {
   // [NV: Sample.cpp:2202-2208] the preset's strength x grey x 1,000 / sqrt(0.18).
   const NeeatFrame unfiltered = NeeatState().Begin(ViewOf(1, 200, 100, 1), NO_FILTER);
   const NeeatFrame no_grey = NeeatState().Begin(ViewOf(1, 200, 100, 1, 0.f), {});
-  const FireflyThresholds none = FireflyThresholdsOf(BALANCED, 0.f);
-  bool thresholds_right = unfiltered.firefly_threshold == 0.f && unfiltered.firefly_training == 0.f && no_grey.firefly_threshold == 0.f && no_grey.firefly_training == 0.f && none.paths == 0.f && none.training == 0.f;
+  const FireflyThresholds ungreyed = FireflyThresholdsOf(BALANCED, 0.f);
+  bool thresholds_right = unfiltered.firefly_threshold == 0.f && unfiltered.firefly_training == 0.f && no_grey.firefly_threshold == 0.f && no_grey.firefly_training == 0.f && ungreyed.paths == 0.f && ungreyed.training == 0.f;
   bool swapped_seen = true;
   std::string thresholds;
   constexpr std::array<double, NEEAT_PICKS.size()> THRESHOLDS = {424.2641, 84.8528, 42.4264, 21.2132, 4.2426, 84.8528};
