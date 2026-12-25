@@ -122,6 +122,7 @@
 #include <utility>
 #include <vector>
 #include "../tw_device.hpp"
+#include "../tw_torch_score.hpp"
 #include "src/games/twattila/screen_space_lights.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 // The sites' pass_timing.hpp includes utils/settings.hpp (the add-on's NAME).
@@ -1340,7 +1341,7 @@ static void TestTorches() {
   CHECK(pharaoh_count == 1 && pharaoh_list[0] == torch.light && pharaoh_list[lights::internal::LIST_LIGHTS + 1][0] == torch.colour[0]);
   CHECK(pharaoh_apart * 500 < mask.size());
 
-  // 100 lights, one of them twice: the pick as the rays' (rt_core.hpp's score, partial_sort).
+  // 100 lights, one of them twice: the pick as the rays' (rt_core.hpp's score, NVIDIA's; partial_sort).
   std::mt19937 random(7);
   std::uniform_real_distribution<float> spread(-30.f, 30.f);
   std::uniform_real_distribution<float> unit(0.1f, 4.f);
@@ -1351,9 +1352,12 @@ static void TestTorches() {
   many.push_back(many[17]);
   REQUIRE(LightFrames(frame, std::span<const LightInstance>(many), 8));
   const auto picked = ReadBuffer<std::array<float, 4>>(objects.lights.list.Get());
-  const auto score = [](const LightInstance& instance) {
+  // The score is of a place in the camera's axes: this camera looks 25 degrees down, 18 of the lights are behind it.
+  const auto score = [&view = frame.camera.view](const LightInstance& instance) {
     const auto& l = instance.light;
-    return std::max({instance.colour[0], instance.colour[1], instance.colour[2]}) * l[3] * l[3] / std::max((l[0] * l[0]) + (l[1] * l[1]) + (l[2] * l[2]), 1.f);
+    std::array<float, 4> seen = {0.f, 0.f, 0.f, l[3]};
+    for (int axis = 0; axis < 3; ++axis) seen[axis] = (l[0] * view[0][axis]) + (l[1] * view[1][axis]) + (l[2] * view[2][axis]);
+    return tw_torch_score::Score(instance.colour, seen);
   };
   std::vector<LightInstance> unique(many.begin(), many.end() - 1);
   std::ranges::stable_sort(unique, [&](const LightInstance& a, const LightInstance& b) { return score(a) > score(b); });
@@ -1382,9 +1386,14 @@ static void TestTorches() {
   });
   bool in_range = count == expected && dropped;
   for (uint32_t rank = 0; in_range && rank < expected; ++rank) in_range = ranged[rank] == within[rank].light;
-  std::printf("   range %.0f m: %u of %zu within it picked (of 100; some of the best 32 farther: %s), in order: %s\n", RANGE, count,
-              within.size(), dropped ? "yes" : "no", in_range ? "yes" : "NO");
+  // CONTROL: the order by a camera that looks along +z must be another, or the row would not see which way the pick takes for ahead.
+  std::vector<LightInstance> level = within;
+  std::ranges::stable_sort(level, std::ranges::greater{}, [](const LightInstance& instance) { return tw_torch_score::Score(instance.colour, instance.light); });
+  const bool turned = !std::ranges::equal(std::span(level).first(expected), std::span(within).first(expected), {}, &LightInstance::light, &LightInstance::light);
+  std::printf("   range %.0f m: %u of %zu within it picked (of 100; some of the best 32 farther: %s), in order: %s; CONTROL by a camera "
+              "along +z: %s\n", RANGE, count, within.size(), dropped ? "yes" : "no", in_range ? "yes" : "NO", turned ? "differs" : "THE SAME");
   CHECK(in_range);
+  CHECK(turned);
 }
 
 // A battle's light draws: 128 draws of 40 instances (5120, more than the 4096 the pick before R-2551 saw) at 9 to 60 m, every
@@ -1451,7 +1460,7 @@ static void TestBattleLights(const std::string& before) {
   };
   const auto first_draws = std::span<const LightInstance>(battle).first(102 * 40);
   const Outputs whole = run(battle);
-  // The pick with Bend's own dispatch list, as f6408aa1's (this tree's has a pixel of room more: case 19).
+  // The pick with f6408aa1's score and Bend's own dispatch list, as there (this tree's has a pixel of room more: case 19).
   objects.lights.shader = LoadCso(before + "\\list1_sss_lights_reach.cso");
   Outputs now = run(first_draws);
   // R-817: the pick is sss_lights_reach (Attila's embedded light forms read its R_j): the z of the header (the session's
@@ -1491,10 +1500,7 @@ static void TestBattleLights(const std::string& before) {
   CHECK(same);
   CHECK(mask_apart * 500 < now.mask.size());
   // The CPU's pick of all of them: a light once (its first), the best WANTED by score, ties in order.
-  const auto score = [](const LightInstance& instance) {
-    const auto& l = instance.light;
-    return std::max({instance.colour[0], instance.colour[1], instance.colour[2]}) * l[3] * l[3] / std::max((l[0] * l[0]) + (l[1] * l[1]) + (l[2] * l[2]), 1.f);
-  };
+  const auto score = [](const LightInstance& instance) { return tw_torch_score::Score(instance.colour, instance.light); };
   const auto pick = [&](bool once) {
     std::vector<LightInstance> candidates;
     for (size_t index = 0; index < battle.size(); ++index) {

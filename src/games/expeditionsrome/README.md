@@ -60,6 +60,9 @@ Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
 (Experimental) is now Basic by default: Path Tracing's ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier.
 A row saved at Off is cleared once; a saved Raytraced stays. Ray Tracing Denoiser is unchanged (NRD by default).
 
+Broken pixels (2026-12-25; built, not run in game): one broken pixel could stay as a growing black or bright spot in Global
+Illumination and reflections. Fixed.
+
 ## Rendering modes
 
 | Mode | What it does |

@@ -580,6 +580,8 @@ New: Torch and Lamp Shadows (Experimental) (RayTracedTorchShadows; Off / 8 / 16 
 fires and lamps that cast a shadow in the game cast a ray-traced one, one ray per lamp and pixel, put into the game's own
 shadow mask. Needs Ray-Traced Sun Shadows, Rays Replace Shadow Maps, Shadow Casters Out of View and Ray Reconstruction (the
 rays have no other denoiser yet). Lamps without a shadow in the game stay as they are.
+With more lamps than the row allows, the ones that count are chosen the way NVIDIA does: bright and near ones first, those behind
+you last (2026-12-25, not run in game).
 The game's own shadow stays where the rays can't answer: a lamp the helper did not trace, a map the game did not draw this
 frame, a caster the rays can't take, a surface turned away from the lamp (light through leaves, cloth and ears).
 Not yet: someone inside the picture but hidden behind a wall or pillar casts no shadow from a traced lamp (the game does not
@@ -616,3 +618,6 @@ folds, unchanged at edges in depth.
 Tests: `test/tw_ryse_forms`, `test/tw_ryse_sun_replace` (the light through ears and leaves).
 To check in game: an ear with the sun behind it, the same with ray-traced sun shadows and Contact Shadows on and off;
 Contact Shadows on feet, armour folds and stones; Specular Anti-Aliasing on armour in motion.
+
+Broken pixels (2026-12-25; built, not run in game): one broken pixel could stay as a growing black or bright spot in Global
+Illumination and reflections. Fixed.

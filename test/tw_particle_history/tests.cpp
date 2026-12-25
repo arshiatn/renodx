@@ -29,7 +29,10 @@
 // 11. Particle Resolution Half and Quarter (its layer 32 x 24, 16 x 12), smoke over the screen between a near box (0.6 m) and
 //     a wall (30 m) against the game's full-size draws, away from the screen's edges: with Full-Resolution Particle Edges every pixel
 //     within one R11G11B10 step (the box's outline drawn again at full size: those pixels to the bit); without, the box's
-//     outline as the depth-weighted upsample leaves it (printed).
+//     outline as the depth-weighted upsample leaves it (printed). The same with a second hook on the pixel shader that binds the
+//     smoke's colour for the draw and takes it away in its post callback, as Smoke Light's store: the outline within the step.
+//     CONTROL (must fail): the edges drawn after it is gone, as the finalize callback drew them. A draw another hook bypasses:
+//     the game's state is back, nothing drawn.
 // --time: on the hardware GPU at 4K, the passes' time (median of 60 frames).
 #include <windows.h>
 #include <d3d11.h>
@@ -855,6 +858,11 @@ float4 main(uint id : SV_VertexID) : SV_Position { return float4(lerp(rect.xy, r
 constexpr char QUAD_PS[] = R"(
 cbuffer quad : register(b2) { float4 rect; float4 colour; };
 float4 main(float4 position : SV_Position) : SV_Target { return colour; })";
+// Its colour from what another hook binds for the draw (b10, Smoke Light's), black without it.
+constexpr char HOOKED_PS[] = R"(
+cbuffer quad : register(b2) { float4 rect; float4 colour; };
+cbuffer hooked : register(b10) { float4 light; };
+float4 main(float4 position : SV_Position) : SV_Target { return colour * light; })";
 constexpr char GRADIENT_PS[] = R"(
 float4 main(float4 position : SV_Position) : SV_Target { return float4(0.2 + position.x / 64, 0.5, 1.0 - position.y / 48, 1); })";
 
@@ -885,6 +893,10 @@ struct AttilaRig {
   ComPtr<ID3D11PixelShader> gradient_ps;
   ComPtr<ID3D11DepthStencilState> depth_test;
   ComPtr<ID3D11UnorderedAccessView> output_view;  // bound at the output stage's slot 1 with the particles when set
+  // A second hook, on the pixel shader (so after the layer's): `hooked_light` at b10 for the draw, taken away in its post callback.
+  enum class Hook : uint8_t { NONE, LIGHT, LIGHT_GONE_FIRST, BYPASS };
+  Hook hook = Hook::NONE;
+  ComPtr<ID3D11Buffer> hooked_light;
 };
 
 static AttilaRig MakeAttilaRig(UINT display_width, UINT display_height, UINT render_width, UINT render_height, const std::vector<float>& depth) {
@@ -959,7 +971,15 @@ static std::vector<bool> DrawParticles(AttilaRig* rig, std::span<const Particle>
     if (layered.empty()) Stamp(timer, 0);
     const auto result = layer::internal::OnParticleDraw(command);
     if (layered.empty()) Stamp(timer, 1);
-    context->Draw(4, 0);
+    // command_action.hpp: every post callback in the hooks' order, then the finalize callbacks; a bypass: finalize alone.
+    ID3D11Buffer* const no_buffer = nullptr;
+    if (rig->hooked_light) context->PSSetConstantBuffers(10, 1, rig->hooked_light.GetAddressOf());
+    if (rig->hook != AttilaRig::Hook::BYPASS) {
+      context->Draw(4, 0);
+      if (rig->hook == AttilaRig::Hook::LIGHT_GONE_FIRST) context->PSSetConstantBuffers(10, 1, &no_buffer);
+      if (result.post_callback != nullptr) result.post_callback(command, nullptr);
+    }
+    context->PSSetConstantBuffers(10, 1, &no_buffer);
     if (result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
     layered.push_back(result.finalize_callback != nullptr);
     // The game's state as it set it.
@@ -1247,7 +1267,10 @@ static void TestLayer() {
   // 11. Half and Quarter, a near box in front of the smoke: with and without Full-Resolution Particle Edges.
   for (const float resolution : {1.f, 2.f}) {
     const int scale = (resolution >= 2.f) ? 4 : 2;
-    constexpr std::array<int, 4> BOX = {22, 14, 43, 34};  // render pixels: left, top, right, bottom (exclusive)
+    // Render pixels: left, top, right, bottom (exclusive). The left and top on a layer texel's edge at both sizes: beside those the
+    // pixels drawn again are the wall's, where the smoke shows. (From 22, 14 Quarter drew only the box's own again: no smoke there,
+    // so the CONTROL below had nothing to lose.)
+    constexpr std::array<int, 4> BOX = {24, 16, 43, 34};
     // Smoke over the whole screen, an added glow on it.
     const std::array<Particle, 2> smoke = {{
         {{0, 0, 64, 48}, {0.8f, 0.6f, 0.4f, 0.6f}, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA},
@@ -1312,6 +1335,45 @@ static void TestLayer() {
                 "game's full-size draws (%zu of %zu outline pixels to the bit); without, the outline at most %.2f steps\n",
                 (scale == 2) ? "Half" : "Quarter", 64 / scale, 48 / scale, compared, worst_with, outline_exact, outline, worst_without_outline);
     CHECK(worst_with <= 1.f);
+    // The second hook: what the game's full-size draws give with it, and the layer's outline.
+    constexpr std::array<float, 4> HOOKED_LIGHT = {0.5f, 0.75f, 1.f, 1.f};
+    rig.hooked_light = MakeBuffer(HOOKED_LIGHT.data(), sizeof(HOOKED_LIGHT));
+    rig.quad_ps = PixelShader(HOOKED_PS);
+    const auto frame_with = [&](AttilaRig::Hook hook, float row) {
+      layer::half_resolution_row = row;
+      rig.hook = hook;
+      return AttilaFrame(&rig, smoke);
+    };
+    const auto lit_direct = frame_with(AttilaRig::Hook::LIGHT, 0.f);
+    const auto unlike = [&](const std::vector<Float4>& picture) {
+      size_t apart = 0;
+      for (int y = 0; y < 48; ++y) {
+        for (int x = 0; x < 64; ++x) {
+          const size_t index = static_cast<size_t>(y) * 64 + x;
+          if (near_quad_edge(x, y) || !near_box_edge(x, y)) continue;
+          for (int channel = 0; channel < 3; ++channel) {
+            if (std::abs(picture[index][channel] - lit_direct[index][channel]) > STEP[channel] * std::max(lit_direct[index][channel], 0.05f)) {
+              ++apart;
+              break;
+            }
+          }
+        }
+      }
+      return apart;
+    };
+    const size_t lit_apart = unlike(frame_with(AttilaRig::Hook::LIGHT, resolution));
+    const size_t gone_apart = unlike(frame_with(AttilaRig::Hook::LIGHT_GONE_FIRST, resolution));
+    std::printf("11. a second hook's light: %zu of %zu outline pixels apart from the game's full-size draws; CONTROL, gone before the edges: %zu\n", lit_apart, outline,
+                gone_apart);
+    CHECK(lit_apart == 0);
+    CHECK(gone_apart > 0);
+    const auto bypassed = frame_with(AttilaRig::Hook::BYPASS, resolution);
+    rig.hook = AttilaRig::Hook::NONE;
+    layer::half_resolution_row = 0.f;
+    const auto nothing = AttilaFrame(&rig, {});
+    const bool none_drawn = std::memcmp(bypassed.data(), nothing.data(), nothing.size() * sizeof(Float4)) == 0;
+    std::printf("11. every draw bypassed: the light %s\n", none_drawn ? "as without particles" : "CHANGED");
+    CHECK(none_drawn);
     layer::half_resolution_row = 0.f;
     AttilaFrame(&rig, {});
   }

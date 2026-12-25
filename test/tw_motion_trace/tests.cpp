@@ -29,6 +29,9 @@
 //   T6 water drawn over the ground after the frame's last trace request, its depth with it: the late request's motion (WriteLateGuides,
 //      TraceLate) is the water's at five pixels, 10 pixels from the ground's, the bit on, and a second late request writes nothing again.
 //      Its CONTROL: a late request without WriteLateGuides finds the ground's motion.
+// T7 AMD's reflections (anti_aliasing WriteReflectionMotion, ssr_amd.hpp) after each frame's sun light draws: known exactly where an upscaler
+//      ran the frame before, and then this frame's at five pixels. CONTROL: its writer alone (WriteMotionOf, the answer before) also says
+//      yes after a gap, with a motion that is not this frame's.
 // CONTROLS, other rules on the same requests, each must give the bit to a motion that is not this frame's:
 //   C1 the bit always on: wrong under TAA, without a depth and without a target, each.
 //   C2 "WriteMotion wrote this frame" alone: wrong on the frame after a gap (its motion is 0), and nowhere else.
@@ -242,12 +245,15 @@ int main() {
     return std::array<float, 2>{static_cast<float>(-step[0]), static_cast<float>(step[1])};
   };
 
+  std::array<int, 3> reflections = {};  // T7's frames: known, not known, not known where WriteMotionOf says yes with another motion
   const auto run = [&](bool knows_past) {
     twattila::object_motion::internal::by_past.store(knows_past);
     std::vector<Asked> all;
     bool applied_before = false;
     std::array<int, 2> place = {};  // the camera's, in pixels
     uint32_t scene_flags = shared.rt_scene_flags & ~bridge_ns::RT_SCENE_TRACE_MOTION;
+    // A frame no upscaler runs in first: the second run comes right after T6, whose last frame one ran in.
+    CHECK("setup", present(aa::Method::DLAA));
     for (size_t index = 0; index < SEQUENCE.size(); ++index) {
       const char kind = SEQUENCE[index];
       const int number = static_cast<int>(index);
@@ -303,6 +309,17 @@ int main() {
         sun_draw();
         drawn = true;
       }
+      if (drawn && kind != 'N') {
+        const bool known = aa::WriteReflectionMotion(context.Get(), depth_view.Get(), motion_uav.Get());
+        CHECK("T7", known == (method == aa::Method::DLAA && applied_before));
+        CHECK("T7", !known || MotionIs(motion.Get(), texel.Get(), expected_motion));
+        ++reflections[known ? 0 : 1];
+        if (!known) {
+          const std::unique_lock lock(runtime.mutex);
+          const bool written = aa::internal::WriteMotionOf(context.Get(), depth_view.Get(), motion_uav.Get());
+          reflections[2] += (written && !MotionIs(motion.Get(), texel.Get(), expected_motion)) ? 1 : 0;
+        }
+      }
       if (kind == 'C') CHECK("setup", twattila::camera_cut::frame_cut.load());
       if (kind != 'C') CHECK("setup", !twattila::camera_cut::frame_cut.load());
       if (kind != 'S') {
@@ -351,6 +368,9 @@ int main() {
   std::printf("before the sun light draws: A on %d, off %d (after a gap); B, its camera not seen yet, on %d, off %d; K, no copy of the depth, on %d, off %d\n",
               early['A'][1], early['A'][0], early['B'][1], early['B'][0], early['K'][1], early['K'][0]);
   CHECK("T1", early['A'][1] > 0 && early['B'][0] > 0 && early['B'][1] == 0 && early['K'][0] > 0 && early['K'][1] == 0);
+  std::printf("T7 AMD's reflections: the motion known in %d frames, not known in %d; CONTROL, the writer's own answer: wrong in %d of those (must be above 0)\n",
+              reflections[0], reflections[1], reflections[2]);
+  CHECK("T7", reflections[0] > 0 && reflections[2] > 0);
   std::printf("CONTROL C1 always on, requests with another motion: TAA %d, no depth %d, no target %d (each must be above 0)\n",
               always_wrong['T'], always_wrong['D'], always_wrong['N']);
   CHECK("C1", always_wrong['T'] > 0 && always_wrong['D'] > 0 && always_wrong['N'] > 0);

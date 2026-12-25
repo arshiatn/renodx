@@ -259,7 +259,8 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       settings.coloured = 0.f;
       settings.lights_wanted = std::min(runtime.settings.lights, internal::MAX_LIGHTS);
       settings.light_draws = static_cast<uint32_t>(last_records.size());
-      settings.light_range = runtime.settings.light_range / dlaa_bridge::bridge.metres_per_unit;
+      settings.units_per_metre = 1.f / dlaa_bridge::bridge.metres_per_unit;
+      settings.light_range = runtime.settings.light_range * settings.units_per_metre;
 #if __has_include(<embed/sss_bend_lights.h>)
       const auto [steps, short_tier] = screen_space_shadows::internal::PickBendForm(objects.uploaded);
       // R-817 L1 (MUST-2, MUST-5): the cull spheres cut the march only where S0c proved the light shaders' inputs,

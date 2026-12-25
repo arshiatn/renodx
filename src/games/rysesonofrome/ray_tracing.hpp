@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -619,11 +620,15 @@ inline void BindLightingInputs(ID3D11DeviceContext* context, bool game_reflectio
 inline void OnLights(const uint8_t* cull, size_t cull_stride, const uint8_t* shade, uint32_t most_entries) {
   if (!torch_shadows::Active()) return;
   std::array<float, 3> camera = {};
+  std::array<float, 3> forward = {};  // the clip w's row
   {
     const std::shared_lock lock(internal::state.mutex);
     std::ranges::copy_n(internal::state.camera.position.begin(), camera.size(), camera.begin());
+    std::ranges::copy_n(internal::state.camera.view_projection.begin() + 12, forward.size(), forward.begin());
   }
-  for (const auto& lamp : torch_shadows::NoteLights(cull, cull_stride, shade, most_entries, camera)) {
+  const float length = std::hypot(forward[0], forward[1], forward[2]);
+  for (float& axis : forward) axis = (length > 0.f ? axis / length : 0.f);
+  for (const auto& lamp : torch_shadows::NoteLights(cull, cull_stride, shade, most_entries, camera, forward)) {
     twattila::rt_scene::AddLocalLight({.light = lamp.place_reach, .colour = lamp.colour, .shadows_only = true});
   }
 }

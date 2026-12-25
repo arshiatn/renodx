@@ -147,7 +147,7 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
 }  // namespace internal
 
 // A particle draw: the slider minus 1 at cb7 for it, the draw's own put back after it (in finalize: after Particle
-// Resolution's, which draws its Full-Resolution Particle Edges again there).
+// Resolution's post callback, which draws its Full-Resolution Particle Edges again).
 constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
   if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>

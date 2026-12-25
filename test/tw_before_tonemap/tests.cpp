@@ -1964,6 +1964,9 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
           const auto layered = layer::internal::OnParticleDraw(command);
           const auto masked = aa::internal::OnMaskedParticleDraw(command);
           context->Draw(4, 0);
+          for (const auto& result : {layered, masked}) {
+            if (result.post_callback != nullptr) result.post_callback(command, result.post_data);
+          }
           for (const auto& result : {masked, layered}) {
             if (result.finalize_callback == nullptr) continue;
             hooks_quiet = false;

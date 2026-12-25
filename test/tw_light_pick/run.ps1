@@ -6,6 +6,7 @@
 param([string]$Base = '68a04d634', [string]$OutDir = '', [switch]$NoLock, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+. (Join-Path $PSScriptRoot '..\tw_changed_text.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_light_pick') (Split-Path -Leaf $repairRoot) }
 if (-not $NoBuild) {
@@ -32,9 +33,30 @@ if (-not $NoBuild) {
     & $compile (Join-Path $baseSource "$form.cs_5_0.hlsl") (Join-Path $testBuild "base_$form.cso")
   }
   & $compile (Join-Path $repairRoot 'src\games\twattila\sss_lights_whole.cs_5_0.hlsl') (Join-Path $testBuild 'tree_sss_lights_whole.cso')
-  # Case 3: the pick with Bend's own dispatch list, the base's.
-  foreach ($form in @('sss_lights_reach', 'sss_lights_whole')) {
-    & $compile (Join-Path $repairRoot "src\games\twattila\$form.cs_5_0.hlsl") (Join-Path $testBuild "list1_$form.cso") @('/D', 'BEND_SSS_TEST_LIST=1')
+  # This tree's sss_lights with one text changed (its forms by their defines).
+  $twattila = Join-Path $repairRoot 'src\games\twattila'
+  $whole = @('/I', $twattila, '/D', 'SSS_LIGHTS_WHOLE_LIST')
+  $reach = $whole + @('/D', 'SSS_LIGHTS_REACH')
+  # Case 3: the pick with the base's score and Bend's own dispatch list, the base's.
+  $oldScore = Join-Path $testBuild 'sss_lights_old_score.hlsl'
+  Write-LightsWithOldScore $twattila $oldScore
+  & $compile $oldScore (Join-Path $testBuild 'list1_sss_lights_reach.cso') ($reach + @('/D', 'BEND_SSS_TEST_LIST=1'))
+  & $compile $oldScore (Join-Path $testBuild 'list1_sss_lights_whole.cso') ($whole + @('/D', 'BEND_SSS_TEST_LIST=1'))
+  # Case 6's planted faults.
+  $faults = [ordered]@{
+    'brightest_channel' = @('dot(colour, float3(0.2126f, 0.7152f, 0.0722f))', 'max(colour.r, max(colour.g, colour.b))')
+    'least_1_metre' = @('0.01f * g_sss_units_per_metre * g_sss_units_per_metre', 'g_sss_units_per_metre * g_sss_units_per_metre')
+    'least_no_units' = @('0.01f * g_sss_units_per_metre * g_sss_units_per_metre', '0.01f')
+    'behind_as_ahead' = @('lerp(BEHIND_CAMERA_PENALTY, 1.f, in_front)', '1.f')
+    'buffer_10_metres' = @('BEHIND_CAMERA_BUFFER = 20.f', 'BEHIND_CAMERA_BUFFER = 10.f')
+    'buffer_no_units' = @('(BEHIND_CAMERA_BUFFER * g_sss_units_per_metre)', 'BEHIND_CAMERA_BUFFER')
+    'forward_turned' = @('dot(offset, w_row)', '-dot(offset, w_row)')
+    'forward_not_1_long' = @(' / max(length(w_row), 1e-30f)', '')
+  }
+  foreach ($fault in $faults.Keys) {
+    $source = Join-Path $testBuild "sss_lights_$fault.hlsl"
+    Write-ChangedText (Join-Path $twattila 'sss_lights.cs_5_0.hlsl') $source $faults[$fault][0] $faults[$fault][1]
+    & $compile $source (Join-Path $testBuild "fault_$fault.cso") $reach
   }
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null

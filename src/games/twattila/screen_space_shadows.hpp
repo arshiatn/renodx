@@ -195,9 +195,9 @@ struct ExtendedSettings {
   // them.
   uint32_t light_cull = 0;
   uint32_t light_reach_floor = 0;
-  float padding = 0.f;
+  float units_per_metre = 1.f;  // the lights' places' (sss_lights)
 };
-static_assert(sizeof(ExtendedSettings) == 48);  // the padding slots, the size and the other hosts' layout kept
+static_assert(sizeof(ExtendedSettings) == 48);  // the size and the other hosts' layout kept
 
 // The penumbra's most at 2160 render lines (Softer Away from the Caster; render pixels, by the render's height).
 constexpr float SOFT_RADIUS_2160 = 32.f;

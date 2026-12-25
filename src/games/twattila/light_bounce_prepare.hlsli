@@ -53,6 +53,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
     for (int x = 0; x < scale; ++x) {
       const int2 pixel = min(texel + int2(x, y), light_last);
       float3 pixel_light = t_light.Load(int3(pixel, 0)).rgb;
+      // A broken pixel of the game's light gives none: the levels would spread it and the histories keep it [NV: NRD.hlsli:829-833,
+      // the inputs' sanitize].
+      if (!all(isfinite(pixel_light))) pixel_light = 0.f;
 #if defined(BOUNCE_DIFFUSE_BOUND)
       // The light a surface sends every way (Therrien, Levesque and Gilet 2023, 4.3: the light buffer of the direct
       // lighting); the game's holds the specular toward the camera too, not toward the texels it lights [OURS: no

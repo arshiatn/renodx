@@ -751,10 +751,11 @@ bool SeenLightRelit() {
   return SunLightGiven() && (path_flags & (PATH_LIGHT | PATH_LIGHT_FINAL)) == PATH_LIGHT;
 }
 
-// Last frame's scene colour at a render pixel as light: squared back where the upscaler was given its square root.
+// Last frame's scene colour at a render pixel as light: squared back where the upscaler was given its square root; at most
+// 65504, as HitLight's other two reads.
 float3 PreviousLight(uint2 pixel) {
   const float3 color = max(previous_color[pixel].rgb, 0.f);
-  return (previous_square_root != 0u) ? color * color : color;
+  return min((previous_square_root != 0u) ? color * color : color, 65504.f);
 }
 
 // R-1974's start census v2 (tests only, d_r1974_1217.md 3.4; R-1963's census, coord_1217\r1963_result_1217.md gate 2 C,
@@ -1671,10 +1672,10 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
   if ((path_flags & PATH_LIGHT) != 0u && SeenNow(hit, hit_normal, pixel)
       && LightKnown(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)])) {
     if ((path_flags & PATH_LIGHT_FINAL) != 0u) {
-      light_there = max(light[pixel], 0.f);
+      light_there = clamp(light[pixel], 0.f, 65504.f);  // an infinite pixel too [NV: RTXPT RTReflections.hlsl:110, min(65504)]
       return true;
     }
-    const float3 screen_light = max(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f);
+    const float3 screen_light = clamp(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f, 65504.f);
     if ((path_flags & PATH_KEEP_LIGHT) == 0u || LightHoldsSky()) {
       light_there = screen_light;
       return true;
