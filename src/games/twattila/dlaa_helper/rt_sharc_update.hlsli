@@ -129,7 +129,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
       // the larger one's [NV: Binder, Fricke, Keller 2019 3.4.2, copied to the other resolution; the place and the one step up or
       // down: SHaRC SHARC_BLEND_ADJACENT_LEVELS, SharcCommon.h:947-972, a voxel that an update path's hit made]. Not only in
       // the frame the camera moves, as SHaRC: it makes its light again by rays, this colour comes from the picture alone.
-      // [OURS OP-000: the smaller cells before the larger one, where both are there.]
+      // [OURS OP-416: the smaller cells before the larger one, where both are there.]
       // Alpha 0: no look-up of this frame takes it, whichever lane came first; the next resolve makes it 255. Every lane writes
       // the same words.
       const float size = CacheCellSize(position);
