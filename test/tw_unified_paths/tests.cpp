@@ -665,6 +665,10 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(row("PathTracedUnifiedBounces").default_value == 1.f && row("PathTracedUnifiedBounces").min == 1.f && row("PathTracedUnifiedBounces").max == 3.f);
   EXPECT(row("PathTracedUnifiedRange").default_value == 0.f && row("PathTracedUnifiedRange").labels.size() == 4);
   EXPECT(!shown("PathTracedUnified"));
+  // SHaRC's paths have no reordered builds: the cache alone greys Shader Execution Reordering.
+  rows.rays.sharc = 1.f;
+  EXPECT(!enabled("RayTracedPathSer"));
+  rows.rays.sharc = 0.f;
   // Short Ray Light Fix does not run in the mode: a saved one greys Shader Execution Reordering at ReSTIR GI alone.
   rows.rays.path_short_range = 1.f;
   const bool reorders_in_the_mode = enabled("RayTracedPathSer");
@@ -673,6 +677,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   const bool reorders_without = enabled("RayTracedPathSer");
   rows.rays.path_short_range = 0.f;
   EXPECT(reorders_in_the_mode && !reorders_without && enabled("RayTracedPathSer"));
+  rows.rays.sharc = core::Sliders{}.sharc;
   // Without an upscaler no path is traced, whatever the slider's place.
   rows.aa.method = 0.f;
   for (const int method : {page::GI_PATHS, page::GI_UNIFIED}) {

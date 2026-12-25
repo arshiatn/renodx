@@ -45,7 +45,8 @@ def faults(text):
         made |= set(re.findall(NAME, table.group(1)))
     bad += ['made one after another, not on the list: ' + name for name in sorted(made - set(listed) - PROBE)]
     rows = set(re.findall(r'MakePso\(\s*(RT_[A-Z0-9_]+)', later))
-    rows |= set(re.findall(r'\.code(?:_omm)? = (RT_[A-Z0-9_]+)', later[later.index('nrd_path_twins_ = {'):].split('};')[0]))
+    for twins in 'nrd_path_twins_ = {', 'reflect_sharc_twins_ = {':
+        rows |= set(re.findall(r'\.code(?:_omm)? = (RT_[A-Z0-9_]+)', later[later.index(twins):].split('  };')[0]))
     bad += ['on the list, never made: ' + name for name in sorted(set(listed) - made - rows)]
     if ('BalancedTwins()' in rest) != ('BalancedTwins()' in listing):
         bad.append('BalancedTwins(): in one of the two only')
@@ -69,8 +70,15 @@ def faults(text):
         bad.append('made_ahead_ emptied elsewhere')
     threads = whole[whole.index('  static void OnCompilerThreads('):]
     threads = threads[:threads.index('\n  }\n')]
-    if 'THREAD_PRIORITY_LOWEST' not in threads or '(processors - 1) * 5 / 7, 1, 32' not in threads:
+    beside = whole[whole.index('  static size_t WorkersBesideGame('):]
+    beside = beside[:beside.index('\n  }\n')]
+    if 'THREAD_PRIORITY_LOWEST' not in threads or 'WorkersBesideGame()' not in threads or '(processors - 1) * 5 / 7, 1, 32' not in beside:
         bad.append("the compiler threads are not RTX Remix's (dxvk_state_cache.cpp:209-226)")
+    # The CPU micromap baker's too: its bakes at once, and each one's thread.
+    bakes = whole[whole.index('  void AdvanceMicromaps('):]
+    bakes = bakes[:bakes.index('\n  }\n')]
+    if 'THREAD_PRIORITY_LOWEST' not in bakes or not re.search(r' micromap_baking_ = [^;]*\(WorkersBesideGame\(\)\);', whole):
+        bad.append("the CPU micromap baker's threads are not RTX Remix's (dxvk_state_cache.cpp:209-226)")
     return bad
 
 
@@ -84,6 +92,7 @@ def main():
     planted = {
         'a kernel off the list': ('add_query_ahead(RT_FOG, RT_FOG_OMM);', ''),
         "a row's kernel nobody takes": ('MakePso(RT_SHARC_UPDATE_D3R2, ', 'MakePso(RT_SHARC_UPDATE, '),
+        "a table's kernel nobody takes": ('.code = RT_REFLECT_ONE_SHARC,', '.code = RT_REFLECT_SHARC,'),
         'a pair turned round': ('add_query_ahead(RT_PATH, RT_PATH_OMM)', 'add_query_ahead(RT_PATH_OMM, RT_PATH)'),
         'the NEE-AT twins not ahead': ('made_ahead_.push_back({.code = twin});', ''),
         'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),
@@ -91,7 +100,11 @@ def main():
         'emptied before its use': ('\n    make_ahead();', '\n    make_ahead();\n    made_ahead_.clear();'),
         'the state objects one after another': ('OnCompilerThreads(states.size(), ', 'OneAfterAnother(states.size(), '),
         'the refused card': ('      if (dxr12_reported) {\n        make_ahead();', '      if (dxr12_reported) {\n'),
-        'normal priority': ('THREAD_PRIORITY_LOWEST', 'THREAD_PRIORITY_NORMAL'),
+        'normal priority': ('native_handle(), THREAD_PRIORITY_LOWEST', 'native_handle(), THREAD_PRIORITY_NORMAL'),
+        'half of the processors': ('(processors - 1) * 5 / 7, 1, 32', 'processors / 2, 1, 32'),
+        "the bakes' priority": ('GetCurrentThread(), THREAD_PRIORITY_LOWEST', 'GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL'),
+        "the bakes' own count": ('std::vector<std::future<std::unique_ptr<MicromapBake>>>(WorkersBesideGame())',
+                                 'std::vector<std::future<std::unique_ptr<MicromapBake>>>(4)'),
     }
     for what, (old, new) in planted.items():
         if text.count(old) != 1:

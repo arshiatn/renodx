@@ -3677,12 +3677,15 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Path Tracing SER (Experimental)",
           .section = section,
           .tooltip = "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series).\n"
-                     "Faster in forests, about the same elsewhere.",
+                     "Faster in forests, about the same elsewhere.\n"
+                     "Does nothing while SHaRC Radiance Cache is on.",
           .labels = {"Off", "On"},
-          // Greyed while the test row runs with Path Tracing (Short Ray Light Fix: graphics_page.hpp; not in ReSTIR PT, which
-          // hides it): the helper runs its builds without reordering (rt_d3d12.hpp's rows twins).
+          // Greyed while SHaRC runs (its paths have no reordered builds: rt_d3d12.hpp Paths) and while the test row runs with Path
+          // Tracing (Short Ray Light Fix: graphics_page.hpp; not in ReSTIR PT, which hides it): the helper runs its builds without
+          // reordering (rt_d3d12.hpp's rows twins).
           .is_enabled = [sliders, aa] {
-            return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && !SettingsOf(*sliders, *aa, 1.f).path_short_range;
+            const Settings asked = SettingsOf(*sliders, *aa, 1.f);
+            return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && !asked.path_short_range && !asked.sharc;
           },
       },
       new renodx::utils::settings::Setting{
