@@ -1952,6 +1952,10 @@ constexpr std::array<twattila::view_share::RegionRead, 98> RENDER_SCALE_READS = 
     {.shader_hash = 0xEC6218F6, .slots = 0b10000000},  // waterplane ps30_campaign_high (gather_5_0)
     {.shader_hash = 0xF366DA89, .slots = 0b1000000},  // waterplane ps30_campaign_low (gather_4_1)
 }};
+// The game's vertex shaders the addon replaces with ones that read the render share below 100% (cb12).
+constexpr std::array<uint32_t, 3> RENDER_SCALE_VERTEX_SHADERS = {
+    0xAD0B47F4, 0x923ECFD6, 0x3C4092B7,  // the sun's flares: the sun's pixels counted at the render size (lensflare05 to 07)
+};
 
 // Water Clarity and Caustics (twattila/water_effects.hpp): every live battle water and river PS that uses lighting_VS_PS's
 // g_sea_bed_light_scatter (c10, as Attila's; their RDEF): the three drawn in ATN's runs (A1, C1, A2) and, in no trace (level
@@ -2934,7 +2938,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, {}, twattila::view_share::WHOLE_TEXTURES,
+                                   RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, {}, twattila::view_share::WHOLE_TEXTURES,
                                    {
                                        .value_hashes = {0x340CBE9D, 0x1A0532C0, 0xEE1DA45C, 0x58DC6E12, 0x1ED22F9C, 0x259AEC56, 0xA30C5E0B,
                                                         0x28C847C0, 0x97D98192},
