@@ -38,6 +38,7 @@
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/state.hpp"
 #include "./context_hooks.hpp"
+#include "./device_loss.hpp"
 #include "./pass_dump.hpp"
 #include "./vertex_fetch.hpp"
 
@@ -46,9 +47,10 @@
 // (Options' on_demand), every draw, dispatch (direct and indirect), clear and copy with its shaders, targets, viewport,
 // inputs and the camera's screen / viewport sizes (the camera at b0, its registers from Install) into tw_frame_trace.txt
 // next to the exe, with the anti-aliasing's marks (tone mapper, DLSS). For the render scale audit
-// (tools\tw\scale_audit.py): which passes read the 3D image's part of a display-size texture as if it filled it. Its
-// events are registered only for the traced frame (with FrameTraceReads=1 also the frame after it, and the input layouts'
-// from the start).
+// (tools\tw\scale_audit.py): which passes read the 3D image's part of a display-size texture as if it filled it. On a
+// single-threaded device its events are registered only for the traced frame (with FrameTraceReads=1 also the frame after
+// it, and the input layouts' from the start); on any other from the device's start, gated off outside the trace: ReShade's
+// event lists have no lock, and such a game may record draws on another thread during a present.
 // Debug (env RENODX_TW_MAP_TRACE=<seconds after the first present>[,<frames>[,hash]], default 3 frames, read at
 // Install): the map trace, what the game's Map calls wait for. Each traced frame's maps, unmaps, buffer updates and copies
 // into staging resources (the resource, the access, the time since the previous traced event on that thread ended, the
@@ -184,6 +186,9 @@ struct State {
   std::vector<uint32_t> values_written;
   std::vector<std::pair<uint32_t, const ID3D11BlendState*>> blends_written;  // the pixel shader, its state
   bool indirect_values_written = false;
+  bool traces = false;                  // a trace can come this run (set at Install only)
+  std::atomic_bool events_registered = false;
+  std::atomic_bool several_threads = false;  // the game's device is not single-threaded: the events stay registered
   bool reads = false;                   // FrameTraceReads with Options' draw_reads (set at Install only)
   std::atomic_bool next_frame = false;  // the frame after the traced one, for the draw reads
 };
@@ -729,6 +734,7 @@ inline bool OnResolveTextureRegion(reshade::api::command_list* cmd_list, reshade
 }
 
 inline void UseEvents(bool use) {
+  if (state.events_registered.exchange(use) == use) return;
   if (use) {
     reshade::register_event<reshade::addon_event::draw>(OnDraw);
     reshade::register_event<reshade::addon_event::draw_indexed>(OnDrawIndexed);
@@ -756,6 +762,22 @@ inline void UseEvents(bool use) {
     reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
     reshade::unregister_event<reshade::addon_event::resolve_texture_region>(OnResolveTextureRegion);
   }
+}
+
+// Before the game draws, and after the addon's other callbacks are registered: a trace shows the state they leave.
+inline void OnInitDevice(reshade::api::device* device) {
+  if (device->get_api() == reshade::api::device_api::d3d11) {
+    auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+    if ((native->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0) return;
+  } else {
+    // Beside the game's D3D11 device another API's is the addon's own.
+    const std::shared_lock lock(device_loss::devices_mutex);
+    if (!device_loss::devices.empty()) return;
+  }
+  if (!state.several_threads.exchange(true)) {
+    renodx::utils::log::i("[Total War] Frame trace: the game's device takes several threads: the trace's callbacks stay registered.");
+  }
+  UseEvents(true);
 }
 
 // ---- The map trace (RENODX_TW_MAP_TRACE).
@@ -1424,6 +1446,10 @@ inline void Install(Options options = {}) {
     reshade::register_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
     renodx::utils::log::i("[Total War] Frame trace: the draw reads on (FrameTraceReads).");
   }
+  const bool traces = wanted || options.on_demand;
+  if (traces) {
+    reshade::register_event<reshade::addon_event::init_device>(internal::OnInitDevice);
+  }
   // The map trace: windows of <seconds after the first present>[,<frames>[,hash]] with `;` between them, parsed without
   // the C runtime's locale.
   std::array<char, 256> setting = {};
@@ -1527,6 +1553,7 @@ inline void Install(Options options = {}) {
   exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
   const std::lock_guard lock(internal::state.mutex);
   internal::state.wanted = wanted;
+  internal::state.traces = traces;
   internal::state.reads = reads;
   internal::state.options = std::move(options);
   internal::state.folder = std::filesystem::path(exe).parent_path();
@@ -1536,6 +1563,10 @@ inline void Install(Options options = {}) {
 inline void Uninstall() {
   internal::state.tracing.store(false);
   internal::state.next_frame.store(false);
+  if (std::exchange(internal::state.traces, false)) {
+    reshade::unregister_event<reshade::addon_event::init_device>(internal::OnInitDevice);
+  }
+  internal::state.several_threads.store(false);
   internal::UseEvents(false);
   const bool reads = [] {
     const std::lock_guard lock(internal::state.mutex);
@@ -2310,7 +2341,9 @@ inline void OnPresent(bool scaled, bool view_3d = false) {
     }
   }
   const auto save = [&] {
-    internal::UseEvents(false);
+    if (!state.several_threads.load()) {
+      internal::UseEvents(false);
+    }
     const auto path = state.folder / L"tw_frame_trace.txt";
     const std::lock_guard lock(state.mutex);
     std::ofstream file(path, std::ios::binary | std::ios::trunc);

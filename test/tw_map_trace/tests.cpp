@@ -71,6 +71,12 @@
 //     its map's draw=1 (the tie draw not counted in frame 1); the frame lines' draw counts 2 and 1.
 // 15. SetGameCode (game code that is no PE image, the 64-bit port's): its module and ranges merged at the window's start,
 //     its module line (name, base=0x0) in tw_map_trace.txt; set back to none, the next window lists the exe alone.
+// 16. The one-frame trace (renodx_trace_now) and ReShade's event lists, which have no lock. A device made for several threads:
+//     its callbacks are registered at the device's start, after those another part registered before it, once for two devices;
+//     through the asked trace and its file no present changes a list, a draw before and after the trace leaves no line, the
+//     traced frame's draw one. CONTROL: a single-threaded device: the lists change at the trace's start and are back at its end.
+//     A D3D12 device beside the game's (the add-on's own) changes nothing. Without the marker or FrameTrace nothing waits for a
+//     device.
 #include <windows.h>
 #include <d3d11_1.h>
 #include <wrl/client.h>
@@ -1166,6 +1172,71 @@ int main() {
     frame_trace::SetGameCode("", 0, {});
   }
   std::printf("15. game code without a PE image: module game_code_64bit base=0x0 with its 2 ranges; given back: the exe alone\n");
+
+  // 16. The one-frame trace and ReShade's event lists.
+  const auto frame_trace_path = folder / L"tw_frame_trace.txt";
+  const auto marker_path = folder / L"renodx_trace_now";
+  SetEnvironmentVariableW(L"RENODX_TW_MAP_TRACE", nullptr);
+  frame_trace::Install();
+  CHECK(event_lists[static_cast<size_t>(api_event::init_device)].empty());
+  frame_trace::Uninstall();
+  for (const bool several_threads : {true, false}) {
+    std::filesystem::remove(frame_trace_path);
+    std::filesystem::remove(marker_path);
+    ComPtr<ID3D11Device> game_device;
+    ComPtr<ID3D11DeviceContext> game_context;
+    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+                                      (several_threads ? 0u : static_cast<UINT>(D3D11_CREATE_DEVICE_SINGLETHREADED)), nullptr, 0, D3D11_SDK_VERSION,
+                                      game_device.GetAddressOf(), nullptr, game_context.GetAddressOf())));
+    mock::Device game_mock;
+    game_mock.native = game_device;
+    TestList game_list;
+    game_list.native = game_context;
+    game_list.owner = &game_mock;
+    const auto game_draw = [&game_list](uint32_t vertices) {
+      Invoke<api_event::draw>(static_cast<reshade::api::command_list*>(&game_list), vertices, 1u, 0u, 0u);
+    };
+    frame_trace::Install({.on_demand = true});
+    CHECK(event_lists[static_cast<size_t>(api_event::draw)].empty());
+    const auto other_draw = +[](reshade::api::command_list*, uint32_t, uint32_t, uint32_t, uint32_t) { return false; };
+    reshade::register_event<api_event::draw>(other_draw);
+    struct OwnDevice : mock::Device {
+      reshade::api::device_api get_api() const override { return reshade::api::device_api::d3d12; }
+    } own_device;
+    Invoke<api_event::init_device>(static_cast<reshade::api::device*>(&own_device));
+    CHECK(event_lists[static_cast<size_t>(api_event::draw)].size() == 1);
+    for (int devices = 0; devices < 2; ++devices) Invoke<api_event::init_device>(static_cast<reshade::api::device*>(&game_mock));
+    const auto from_start = event_lists;
+    CHECK(from_start[static_cast<size_t>(api_event::draw)].size() == (several_threads ? 2u : 1u));
+    CHECK(from_start[static_cast<size_t>(api_event::draw)].front() == reinterpret_cast<void*>(other_draw));
+    CHECK(from_start[static_cast<size_t>(api_event::copy_resource)].size() == (several_threads ? 1u : 0u));
+    std::ofstream(marker_path).close();
+    int traced_presents = 0;
+    int traced_draw = 0;  // the draw after the present that starts the trace
+    for (int present = 0; present < 70; ++present) {
+      game_draw(1000u + static_cast<uint32_t>(present));
+      frame_trace::OnPresent(false);
+      const bool tracing = frame_trace::Tracing();
+      if (tracing) {
+        ++traced_presents;
+        traced_draw = 1001 + present;
+      }
+      CHECK((event_lists == from_start) == (several_threads || !tracing));
+    }
+    CHECK(traced_presents == 1);
+    CHECK(!std::filesystem::exists(marker_path));
+    std::ifstream trace_file(frame_trace_path);
+    const std::string trace_text((std::istreambuf_iterator<char>(trace_file)), std::istreambuf_iterator<char>());
+    trace_file.close();
+    for (const int offset : {-1, 0, 1}) {
+      CHECK((trace_text.find(std::format("draw {} vs", traced_draw + offset)) != std::string::npos) == (offset == 0));
+    }
+    frame_trace::Uninstall();
+    reshade::unregister_event<api_event::draw>(other_draw);
+    CHECK(std::ranges::all_of(event_lists, [](const auto& callbacks) { return callbacks.empty(); }));
+    std::filesystem::remove(frame_trace_path);
+  }
+  std::printf("16. a one-frame trace on a device for several threads changes no event list between its start and its end\n");
 
   // Part 2's trace back in its place for run.ps1.
   std::filesystem::remove(trace_path);
