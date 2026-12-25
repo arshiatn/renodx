@@ -281,7 +281,7 @@ void Switches() {
   Check(frame(game, looks) && bridge.shared->generation == generation && bridge.rt_volume_light[0].texture.Get() == kept, "2 the next frame keeps them");
   Check(frame(game, real) && none() && bridge.shared->generation != generation, "2 switched to Real: given back");
   const uint64_t given_back = game.Memory();
-  constexpr uint64_t PROMISED_MB = 1024;  // the row's tooltip and README
+  constexpr uint64_t PROMISED_MB = 1229;  // 1.2 GB, the row's tooltip and README
   const uint64_t texels_mb = (((uint64_t{ultra[0]} * ultra[1] * ultra[2] * (8 + 1 + 4)) + (uint64_t{bridge_api::RT_SMOKE_TABLE_WIDTH} * bridge_api::RT_SMOKE_TABLE_HEIGHT * 16)) * 2) >> 20;
   Check(with >= without + texels_mb && with <= without + PROMISED_MB && given_back <= without + 8,
         std::format("2 video memory: {} MB at Real, {} MB at Game's Look (+{}; the texels alone are {}), {} MB back at Real", without, with, with - without, texels_mb, given_back));

@@ -52,7 +52,8 @@ struct SmokeWords
 };
 
 // The bits of the half nearest to `value`, 0.0001 to 65000. Not f32tof16: the graphics card cuts off what a half does not hold, and a card
-// stood up to a thousandth of its radius off its place, always toward the same side.
+// stood up to a thousandth of its radius off its place, always toward the same side. [OURS OP-429, as dlaa_helper/rt_scene.hlsli NearestHalf:
+// NVIDIA's packing takes the plain conversion, RTXPT Packing.hlsli:222-237]
 uint HalfBits(float value)
 {
   return (asuint(value) + 0x1000u - 0x38000000u) >> 13u;

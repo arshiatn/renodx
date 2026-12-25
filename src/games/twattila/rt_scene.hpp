@@ -3169,7 +3169,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
                      "Simple: only the 32 brightest torches, no shadows.\n"
-                     "Ultra needs up to 1 GB of graphics memory.",
+                     "Ultra needs up to 1.2 GB of video memory at 4K.",
           .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
           .is_enabled = [sliders, aa] {
             return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f
@@ -3805,7 +3805,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .label = "Ray-Traced Reflections (Experimental)",
             .section = section,
             .tooltip = "Reflections on armour, metal and water from rays: what is off screen or hidden shows too.\n"
-                       "With Smoke Shadows on, smoke shows in them too, fire in smooth ones, lit as in view (64-bit Attila).\n"
+                       "With Smoke Shadows on, smoke shows in them too, fire in smooth ones (64-bit Attila).\n"
                        "Needs DLAA or an upscaler, renodx-tw-dlaa64.exe and in-game Screen Space Reflections on.",
             .labels = {"Off", "On"},
             .is_enabled = dlaa_on,
