@@ -1,17 +1,21 @@
 {
- "commit": "4991a16bf8f56584f138246179f577683b1bf71b",
- "epoch": 1798157510,
- "asked": 1798157530,
+ "commit": "be6ba78c29517dda400af39794361f7e406c9bb7",
+ "epoch": 1798154562,
+ "asked": 1798157588,
  "jobs": [
   {
-   "target": "talesofarise",
-   "arch": "x64"
-  },
-  {
-   "target": "expeditionsrome",
+   "target": "tests",
    "arch": "x64"
   }
  ],
- "rows": [],
- "plants": []
+ "rows": [
+  "dlss_rows"
+ ],
+ "plants": [
+  {
+   "file": "test/tw_dlss_rows/run.ps1",
+   "old": "if ($LASTEXITCODE -ne 0) { throw 'DLSS rows test failed' }",
+   "new": "if ($LASTEXITCODE -ne 0) { throw 'DLSS rows test failed' }; & (Join-Path $repairRoot 'test\\tw_denoiser_row\\run.ps1') -Include $Include"
+  }
+ ]
 }
