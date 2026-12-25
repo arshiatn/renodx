@@ -371,7 +371,8 @@ inline const char* UpscalerName() {
 // restarts; not saved, so DLSS comes back once it can: Attila's AaSettings).
 inline bool PrepareHelper(ID3D11Device* proxy) {
   return twattila::dlaa_bridge::Prepare(
-      proxy, state.display_width, state.display_height, state.guides, state.ray_tracing, twattila::frame_generation::Format(), state.reflections,
+      proxy, state.display_width, state.display_height, state.guides && !twattila::dlaa_bridge::RaysRefused(), state.ray_tracing,
+      twattila::frame_generation::Format(), state.reflections,
       ((state.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS && twattila::dlaa_bridge::DlssRefused()) ? twattila::dlaa_bridge::UPSCALER_FSR
                                                                                                           : state.upscaler),
       twattila::dlaa_bridge::FG_BACKEND_AUTO);

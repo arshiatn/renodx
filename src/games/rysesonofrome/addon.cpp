@@ -1965,6 +1965,7 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
     if (!RaysRun()) {
       rays = {};
+      use = {};
     }
     rysesonofrome::ray_tracing::Update(rays);
     rysesonofrome::shadow_skip::OnPresent(
