@@ -81,6 +81,7 @@ struct MaterialPoint {
 struct MaterialDecoded {
   float3 colour;    // linear, what the game's lights read (skin's too)
   float alpha;      // against MaterialCutOff; without the dissolve's pattern
+  float opacity;    // the colour texture's own alpha, before burn, pattern and fade: how thick a leaf is; 1 where nothing is a leaf
   float3 normal;    // unit; as the game stores it, not turned to the ray
   float gloss;
   float3 specular;  // skin: its three mask channels
@@ -505,6 +506,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.fire_form = leaf ? FIRE_LEAF : FIRE_BRANCH;
+  decoded.opacity = diffuse.a;
   decoded.fire.colour = diffuse.rgb;
   decoded.fire.alpha = diffuse.a;
   decoded.fire.burnt = burnt.rgb;
@@ -577,6 +579,7 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
   decoded.fade = 1.f;
   decoded.specular = 1.f;
   decoded.gloss = 0.3f;  // Remix's legacy pair, as the floor's (MaterialSurfaceOf)
+  decoded.opacity = diffuse.a;
   float3 colour = lerp(diffuse.rgb, burnt.rgb, burn);
   const float opacity = saturate(lerp(diffuse.a, burnt.a, burn));
   const float pattern = lerp(inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 100.f, 0.f), MaterialScaledLevel(hit.level, 100.f)).x, 1.1f, burn);
@@ -629,11 +632,13 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
   if (pattern < hit.uv.w) at.x = hit.uv.x + (tdd ? frac(view + 0.255f) : view + 0.25f);
   const float burn = tdd ? ((pattern < hit.instance[0].w) ? 1.f : 0.f) : hit.instance[0].w;
   float4 colour = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, at, hit.level);
+  const float opacity = colour.a;
   [branch] if (burn != 0.f) colour = lerp(colour, MaterialColour(inputs, form, MATERIAL_MAP_BURNT, at, hit.level), burn);
   const float3 bent = 2.f * inputs.Sample(MATERIAL_MAP_TREE_NORMALS, float3(at, 0.f), hit.level).xyz - 1.f;
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
+  decoded.opacity = opacity;
   decoded.alpha = min(pattern - hit.instance[0].z, colour.a - 0.5f) + 0.5f;
   // Where the camera is near the tree itself stands. (The game's distance is to the point that the atlas pushes out of the card, a
   // crown's radius off at most.)
@@ -717,6 +722,7 @@ MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, Material
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.alpha = diffuse.a;
+  decoded.opacity = diffuse.a;
   decoded.colour = diffuse.rgb;
   decoded.normal = MaterialUnit(hit.normal);
   decoded.specular = 1.f;

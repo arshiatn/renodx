@@ -116,6 +116,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
 #if defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+    const MaterialSlot slot = SlotOf(material, records[record_index].z >> 16, -direction);
     const float3 colour = material.surface.base_colour;
 #else
     const float3 colour = HitColour(position, normal);
@@ -132,6 +133,12 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     path_place.throughput = throughput;
 #endif
 #endif
+#if defined(RT_HIT_MATERIALS)
+    radiance += throughput
+                * UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), slot, -direction,
+                              uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u));
+    if (known) break;
+#else
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
     radiance += throughput
                 * UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), SHADING_NORMAL(normal), colour,
@@ -142,13 +149,29 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     const bool through = transmittance > 0.f && Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)) < transmittance;
     leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
     origin = LeavingOrigin(position, through ? -normal : normal, surface_point.error_scale);
+#endif
 #if defined(NRD_SAMPLER_ARMS)
     const float2 next = PathDirectionPair(seed, path, vertex);
 #else
     const float2 next = float2(Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
 #endif
+#if defined(RT_HIT_MATERIALS)
+    float3 next_direction;
+    float next_density;
+    float side_share;
+    bool mirrored;
+    const float3 kept = SlotDraw(slot, -direction, float3(Random(uint4(seed, frame, DIM_PATH_THROUGH + path * 32u + vertex * 2u)), next), next_direction,
+                                 next_density, side_share, mirrored);
+    if (!any(kept > 0.f)) break;
+    throughput *= kept;
+    const bool to_back = dot(next_direction, slot.normal) < 0.f;
+    leaving_normal = to_back ? -slot.normal : slot.normal;
+    origin = LeavingOrigin(position, to_back ? -normal : normal, surface_point.error_scale);
+    direction = next_direction;
+#else
     direction = CosineDirection(leaving_normal, next.x, next.y);
+#endif
 #if defined(PATH_TEST_ROWS)
     // Sky Light at Path End: after the last lit hit the learned shade where the next ray would leave the range, in that ray's
     // place (rt_path.hlsli).
@@ -157,8 +180,12 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
       break;
     }
 #endif
+#if defined(RT_HIT_MATERIALS)
+    cone = ScatteredCone(cone, next_density, 1.f, side_share);
+#else
     cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * (through ? transmittance : (1.f - transmittance)), 1.f,
                          through ? transmittance : (1.f - transmittance));
+#endif
 #if defined(PATH_ROULETTE)
     if (roulette_runs && vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(roulette_colour * throughput, vertex + 2u, seed, path, roulette_boost);
 #endif

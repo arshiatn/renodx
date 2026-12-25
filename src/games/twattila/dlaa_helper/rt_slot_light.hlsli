@@ -1,0 +1,223 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The sun's and the torches' light on a surface a ray met, by its material (rt_material_slot.hlsli): rt_path.hlsli's own functions, which stay
+// for the surfaces the screen shows, with the slot in place of the normal, the colour and the share that goes through. A light is asked with
+// its own direction as the normal, so without an angle, and takes the slot's answer to that direction where a try is weighed as where one is
+// kept: one factor a pick, for either side of the surface [NV: RTXDI FullSample RtxdiApplicationBridge\RAB_LightSampling.hlsli:79-85].
+// A torch of the Game's Look gives its centre's light, by the centre's direction; its shadow ray goes to a point of its sphere.
+// rt_path.hlsli includes it in the builds with RT_HIT_MATERIALS alone.
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SLOT_LIGHT_HLSLI_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SLOT_LIGHT_HLSLI_
+
+// The sun's light sent on `view`, from the point `disk` of its disk: one point for the angle and for the ray [NV: RTXPT
+// IntroSample\IntroHitLighting.hlsli:98-111].
+float3 SlotSunLight(float3 surface, float3 behind, MaterialSlot slot, float3 view, float2 disk) {
+  const float4 centre = sun[uint2(0, 0)];
+  if (centre.w == 0.f || light_kept[1].w <= 0.f) return 0.f;
+  const float3 toward_sun = SunLightPoint(centre.xyz, disk);
+#if defined(MUTANT_SLOT_SUN_CENTRE)
+  const float3 light = light_kept[1].rgb * SlotValue(slot, view, centre.xyz);  // tests only: another point for the angle than for the ray
+#else
+  const float3 light = light_kept[1].rgb * SlotValue(slot, view, toward_sun);
+#endif
+  if (!any(light > 0.f) || NEE_OCCLUDED(SlotStart(slot, toward_sun, surface, behind), toward_sun, 1.0e4f, NO_GRASS_SMOKE)) return 0.f;
+  return light;
+}
+
+// PickLocalLight's.
+LightPick PickLocalLight(float3 surface, MaterialSlot slot, float3 view, float u, out float total) {
+  total = 0.f;
+  LightPick pick = (LightPick)0;
+  [loop]
+  for (uint index = 0u; index < min(light_count, 32u); ++index) {
+    const float3 toward = normalize(lights[index].xyz - surface);
+    float3 direction;
+    float light_distance;
+    const float3 arriving = LightArriving(index, surface, toward, direction, light_distance) * SlotValue(slot, view, toward);
+    const float weight = Luminance(arriving);
+    if (weight <= 0.f) continue;
+    total += weight;
+    const float odds = weight / total;
+    if (u < odds) {
+      pick.index = index;
+      pick.arriving = arriving;
+      pick.weight = weight;
+      pick.direction = direction;
+      pick.light_distance = light_distance;
+      u /= odds;
+    } else {
+      u = saturate((u - odds) / max(1.f - odds, 1e-6f));
+    }
+  }
+  return pick;
+}
+
+#if defined(PATH_REGIR)
+// What torch `index` of the whole list gives from its point `uv` (a real one's; else its centre).
+float3 SlotTorch(uint index, float2 uv, float3 surface, MaterialSlot slot, float3 view, out float3 light_point, out float point_chance, out float3 direction,
+                 out float light_distance) {
+  const ListedLight torch = ListedLightOf(index, false);
+  const bool real = (torch.kind & TORCH_REAL) != 0u;
+  light_point = LightPoint(surface, torch.place.xyz, light_size, uv, real, point_chance);
+  const float3 toward = normalize((real ? light_point : torch.place.xyz) - surface);
+  float3 arriving;
+  if (real) {
+    arriving = RealListedLightArriving(torch, surface, toward, light_point, direction, light_distance);
+  } else {
+    arriving = ListedLightArriving(index, surface, toward, direction, light_distance);
+  }
+#if defined(MUTANT_SLOT_TRY_BARE)
+  return arriving;  // tests only: weighed, and kept, without the slot
+#else
+  return arriving * SlotValue(slot, view, toward);
+#endif
+}
+
+// PickTorchLight's.
+LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, MaterialSlot slot, float3 view, inout RTXDI_RandomSamplerState rng,
+                         inout RTXDI_RandomSamplerState point_rng) {
+  RTXDI_DIReservoir kept = RTXDI_EmptyDIReservoir();
+  LightPick pick = (LightPick)0;
+  [loop]
+  for (uint candidate = 0u; candidate < TORCH_CANDIDATES; ++candidate) {
+    RAB_LightInfo light;
+    uint index;
+    float weight;
+    RTXDI_SelectNextLocalLight(cell, RTXDI_GetNextRandom(rng), light, index, weight);
+    float3 direction = 0.f;  // as in PickTorchLight: dxc carries what is left unset round the loop (R-1952)
+    float light_distance = 0.f;
+    float3 arriving = 0.f;
+    RTXDI_SampledLightData at = RTXDI_SampledLightData_CreateInvalidData();
+    if (weight > 0.f) {
+      if ((ListedLightOf(index, false).kind & TORCH_REAL) != 0u) at.uvData = TorchPointWord(point_rng);
+      float3 light_point;
+      float chance;
+      arriving = SlotTorch(index, RTXDI_SampledLightData_GetUVDataFloat2(at), surface, slot, view, light_point, chance, direction, light_distance);
+    }
+    if (RTXDI_StreamSample(kept, index, 0.f, RTXDI_GetNextRandom(rng), Luminance(arriving), weight / (float)TORCH_CANDIDATES)) {
+      pick.index = index;
+      pick.uv = at.uvData;
+      pick.arriving = arriving;
+      pick.direction = direction;
+      pick.light_distance = light_distance;
+    }
+  }
+  RTXDI_FinalizeResampling(kept, 1.f, 1.f);
+  pick.weight = kept.weightSum;
+  return pick;
+}
+#endif
+
+// HitTorchLight's: in SHaRC's builds the ray goes to a point of the torch's sphere, in the others TorchLight's, its centre.
+float3 HitTorchLight(float3 surface, float3 behind, MaterialSlot slot, float3 view, uint4 seed) {
+#if defined(SHARC) && SHARC_UPDATE
+  const uint picks = 1u;
+#else
+  const uint picks = TORCH_REGIR ? 1u : LOCAL_LIGHT_PICKS;
+#endif
+  float3 sum = 0.f;
+  [loop]
+  for (uint number = 0u; number < picks; ++number) {
+    const uint4 own_seed = seed + uint4(0u, 0u, 0u, number);
+    LightPick pick;
+    float weight;
+#if defined(SHARC)
+    float3 place;
+    bool real;
+#endif
+#if defined(PATH_REGIR)
+    if (TORCH_REGIR) {
+      RTXDI_RandomSamplerState rng = RabSampler(own_seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
+      const RAB_Surface at = {surface, slot.normal};
+      const RTXDI_LocalLightSelectionContext cell =
+          RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
+      RTXDI_RandomSamplerState point_rng = RabSampler(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT));
+      pick = PickTorchLight(cell, surface, slot, view, rng, point_rng);
+      weight = pick.weight;
+#if defined(SHARC)
+      const ListedLight torch = ListedLightOf(pick.index, false);
+      place = torch.place.xyz;
+      real = (torch.kind & TORCH_REAL) != 0u;
+#endif
+    } else
+#endif
+    {
+      float total;
+      pick = PickLocalLight(surface, slot, view, Random(own_seed), total);
+      weight = total / max(pick.weight, 1e-30f);
+#if defined(SHARC)
+      place = lights[pick.index].xyz;
+      real = LightReal(pick.index);
+#endif
+    }
+    if (pick.weight <= 0.f) continue;
+#if defined(SHARC)
+    if (!real) {
+      float chance;
+      const float2 random = float2(Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT)),
+                                   Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT + TORCH_KIND_SHIFT)));
+      const float3 to_point = LightPoint(surface, place, light_size, random, false, chance) - surface;
+      pick.light_distance = length(to_point);
+      pick.direction = to_point / pick.light_distance;
+    }
+#endif
+    if (LightReaches(SlotStart(slot, pick.direction, surface, behind), pick.direction, pick.light_distance)) sum += pick.arriving * weight;
+  }
+  return sum / picks;
+}
+
+#if defined(PATH_NEEAT)
+// NeeatTorchLight's: the slot is in the light that arrives, so the votes and the filter see it there; what the path multiplies it by is 1.
+struct SlotTorches {
+  float3 position;
+  MaterialSlot slot;
+  float3 view;
+  float3 LightAt(uint light, float2 random, out float3 light_point, out float point_chance) {
+    light_point = 0.f;
+    point_chance = 1.f;
+    if (light >= listed_lights) return 0.f;
+    float3 direction;
+    float light_distance;
+    return SlotTorch(light, random, position, slot, view, light_point, point_chance, direction, light_distance);
+  }
+};
+float3 NeeatTorchLight(float3 surface, float3 behind, MaterialSlot slot, float3 view, uint4 seed) {
+  RTXDI_RandomSamplerState rng = RabSampler(seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
+  const SlotTorches torches = {surface, slot, view};
+  const LightSampler light_sampler =
+      NeeatSampler(path_place.pixel, LightSampler::IsScreenSpaceCoherentHeuristic(neeat_control, path_place.cone.width, path_place.cone.travelled));
+  const NeeatPath path = {float3(1.f, 1.f, 1.f), Average(path_place.colour * path_place.throughput), path_place.cone.firefly_k};
+  float3 light = 0.f;
+  [loop]
+  for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
+    const NeeatPick pick = NeeatPickLight(light_sampler, torches, rng);
+    if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
+    const float3 to_light = pick.light_point - surface;
+    const float light_distance = length(to_light);
+    const float3 direction = to_light / max(light_distance, 1e-6f);
+    if (LightReaches(SlotStart(slot, direction, surface, behind), direction, light_distance)) light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
+  }
+  return light;
+}
+#endif
+
+// UnseenLight's: the light the hit sends on `view` of the sun and, where UnseenLocalLights, of the torches.
+float3 UnseenLight(float3 surface, float3 behind, MaterialSlot slot, float3 view, uint4 light_seed) {
+  float3 emitted = SlotSunLight(surface, behind, slot, view, HitSunDisk(light_seed));
+#if defined(PATH_FIREFLY)
+  emitted *= FireflyShare(emitted, ComputeNewScatterFireflyFilterK((lpfloat)path_place.cone.firefly_k, 1e30f, 1.f));  // as HitSunLight
+#endif
+  if (UnseenLocalLights()) {
+#if defined(PATH_NEEAT)
+    emitted += NeeatTorchLight(surface, behind, slot, view, light_seed);
+#else
+    emitted += TorchLightSent(HitTorchLight(surface, behind, slot, view, light_seed));
+#endif
+  }
+  return emitted;
+}
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SLOT_LIGHT_HLSLI_
