@@ -166,7 +166,7 @@
 // B24 after the tone mapper, no result at 50 %: the corner stretched over the display (within 2 half-float steps), the game's target
 //     and viewport as it bound them, the next frame at 100 %.
 // B25 an upscaler's copy of the frame: none where the frame has a view; where it has none, made, and its light is the upscaler's input.
-// B26 storage that cannot be made: tried once in 30 s for one size and method, at once for another; the frame's viewport is the game's.
+// B26 storage that cannot be made: asked for again after a wait (ask_again.hpp) at one size and method, at once at another; the frame's viewport is the game's.
 // B27 the game's device goes before anti-aliasing made anything (Off, the camera watched): nothing of it held; the shared set stays, and
 //     what belongs to another device.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
@@ -1701,7 +1701,7 @@ RWTexture2D<float4> t_rw_output : register(u0);
       shared_bytes = cold_bytes - half_bytes;
       const size_t refused = log_lines.size();
       present_sized(whole);
-      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160: pick a lower Upscaling Mode. Tried again at the next resize or in 30 s") != std::string::npos);
+      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160: pick a lower Upscaling Mode. Off until they can.") != std::string::npos);
       CHECK("S8", logged_since(refused, "pick a lower Upscaling Mode") == 1);
       battle(whole, 2);
       CHECK("S8", bridge.width == 0);
@@ -1715,30 +1715,36 @@ RWTexture2D<float4> t_rw_output : register(u0);
       aa::Settings after = performance;
       after.before_tone_map = false;
       shared_bytes_most = 1;
-      bridge.texture_failures = 0;
-      bridge.texture_retry_ms = 0;
-      bridge.texture_failed_size = {};
+      bridge.set_again = {};
       present_sized(after);
-      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160. Tried again") != std::string::npos);
+      CHECK("S8", bridge.width == 0 && bridge.status.find("Not enough video memory for the inputs at 3840 x 2160. Off until they can.") != std::string::npos);
       shared_bytes_most = 0;
-      bridge.texture_failures = 0;
-      bridge.texture_retry_ms = 0;
-      bridge.texture_failed_size = {};
+      bridge.set_again = {};
       renodx::utils::vtable::Uninstall(&refusing);
     }
     cold();
     battle(whole, 3);
+    bridge.refused_set = {.width = bridge.width,
+                          .height = bridge.height,
+                          .input_size = {bridge.input_width, bridge.input_height},
+                          .guides = bridge.guides,
+                          .ray_tracing = bridge.ray_tracing,
+                          .fg_format = bridge.fg_format,
+                          .reflections = bridge.reflections,
+                          .upscaler = bridge.upscaler,
+                          .fg_backend = bridge.fg_backend,
+                          .rr_extra = bridge.rr_extra,
+                          .hit_distance_fill = bridge.hit_distance_fill,
+                          .options = bridge.options};
     bridge_ns::Release();
     bridge.device = nullptr;
     device.As(&bridge.device);
-    bridge.texture_failures = 1;
-    bridge.texture_retry_ms = GetTickCount64() + 30000;
-    bridge.texture_failed_size = {W, H, W, H};
+    bridge.set_again = {.at = UINT64_MAX, .failures = 1};
     battle(whole, 2);
     CHECK("S8", bridge.width == 0);
     battle(performance, 2);
     CHECK("S8", sized_as(HALF));
-    bridge.texture_failures = 0;
+    bridge.set_again = {};
     battle(performance, 3);
     logged = log_lines.size();
     const size_t before = evaluations.size();
@@ -4238,20 +4244,22 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     const size_t logged = log_lines.size();
     const auto refusals = [&] { return logged_since(logged, "could not create its textures"); };
     const auto prepare = [&](UINT width, UINT height) { return aa::internal::PrepareSize(device.Get(), width, height, aa::Method::DLAA); };
-    CHECK("B26", !prepare(20000, 100) && !prepare(20000, 100) && refusals() == 1 && !runtime.objects.result && runtime.objects.width == 0);
+    CHECK("B26", !prepare(20000, 100) && !prepare(20000, 100) && refusals() == 1 && !runtime.objects.result && runtime.objects.again.failures == 1);
     CHECK("B26", !prepare(20000, 200) && refusals() == 2);
-    runtime.objects.storage_retry_ms = 0;
-    CHECK("B26", !prepare(20000, 200) && refusals() == 3);
+    runtime.objects.again.at = runtime.frame;
+    CHECK("B26", !prepare(20000, 200) && runtime.objects.again.failures == 2 && refusals() == 2);  // said once
     CHECK("B26", prepare(W, H) && runtime.objects.result);
     for (int index = 0; index < 4; ++index) after_frame(after, output.rtv.Get(), lit_draw);
     after_frame(after, output.rtv.Get(), [&] {
       CHECK("B26", Covers(BoundViewport(), W / 2, H / 2));
       aa::internal::ReleaseStorage();
-      runtime.objects.storage_refused = {W, H, static_cast<uint32_t>(aa::Method::DLAA)};
-      runtime.objects.storage_retry_ms = GetTickCount64() + 600000;
+      runtime.objects.width = W;
+      runtime.objects.height = H;
+      runtime.objects.method = aa::Method::DLAA;
+      runtime.objects.again = {.at = UINT64_MAX, .failures = 1};
     });
     CHECK("B26", !runtime.objects.result && Covers(BoundViewport(), W, H));
-    runtime.objects.storage_refused = {};
+    runtime.objects.again = {};
     cold();
   }
 

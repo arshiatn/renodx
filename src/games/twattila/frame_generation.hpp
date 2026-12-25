@@ -259,6 +259,7 @@ inline ID3D11PixelShader* ScrgbPass() {
 
 // After ReShade's overlay: the HUD-less image into the swap chain's format, the frame copied, the helper presents.
 inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
+  ++dlaa_bridge::bridge.presents;
   // Every way out below but the last leaves the game its own V-Sync (off, no helper, not presented).
   helper_syncs.store(false, std::memory_order_relaxed);
   // Every bridge add-on registers this: an opening's deadline and owed empty set also come where no request runs.

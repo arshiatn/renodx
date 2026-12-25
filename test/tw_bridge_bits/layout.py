@@ -74,8 +74,8 @@ def main(root, out):
   source = (header / "dlaa_bridge.h").read_text(encoding="utf-8")
   # The number moves with each merge: read here. The fault is the number before the last field's, no lower: another constant's own
   # assertion (RT_UNIFIED_PATHS) would answer for the block's. In the copies the poses' version is lowered for the same reason.
-  version = re.search(r"^constexpr uint32_t VERSION = \d+;", source, re.M).group()
-  fields = int(re.search(r"if \(version >= (\d+)\) return sizeof\(Shared\);", source).group(1))
+  version = re.search(r"^constexpr uint32_t VERSION = \w+;", source, re.M).group()
+  fields = re.search(r"if \(version >= (\w+)\) return sizeof\(Shared\);", source).group(1)
   source = re.sub(r"^(constexpr uint32_t RT_SET_POSES_VERSION) = \d+;", r"\1 = 45;", source, flags=re.M)
   faults = [*FAULTS, ("the fields without their version", version, f"constexpr uint32_t VERSION = {fields - 1};")]
   faults = [(*fault, "layout.cpp") for fault in faults] + [(*fault, "turns.cpp") for fault in TURN_FAULTS]

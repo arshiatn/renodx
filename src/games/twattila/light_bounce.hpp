@@ -375,6 +375,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   bool failed = false;
   std::array<bool, 2> passes_failed = {};  // their builds (Passes) without and with Directional Light Bounce
+  AskAgain again;           // the textures
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> prepare;
   ComPtr<ID3D11PixelShader> prepare_msaa;
@@ -618,12 +619,16 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     if (objects.failed) renodx::utils::log::w("[Total War] Light Bounce: could not create its shaders: off.");
   }
   if (objects.failed || objects.passes_failed[directional ? 1 : 0]) return false;
-  if (objects.light_copy && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
+  // Ones that could not be made: at once for another light buffer, scale or denoiser or on another device, else after a wait.
+  if (objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
       && objects.light_view_format == light_view_format && objects.bounce_scale == scale
       && objects.directional == directional && objects.nrd_view == nrd_view) {
-    return true;
+    if (objects.light_copy) return true;
+    if (objects.again.Waits(runtime.frame)) return false;
+  } else {
+    objects.again = {};
   }
   if (objects.nrd_view[0] != 0) {
     // Its light with it: the draws before the next trace have none.
@@ -632,23 +637,26 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   }
   objects.nrd_view = {};
   objects.nrd_failed = false;
+  const auto release = [&objects] {
 #if defined(RENODX_NRD_D3D11)
-  objects.nrd.reset();
+    objects.nrd.reset();
 #endif
-  objects.light_copy.Reset();
-  objects.light_copy_srv.Reset();
-  objects.prepared_light = {};
-  objects.prepared_geometry = {};
-  objects.prepared_planes = {};
-  objects.planes_again = {};
-  objects.traced = {};
-  objects.history = {};
-  objects.history_frames = {};
-  objects.denoised = {};
-  objects.denoised_again = {};
-  objects.traced_sh = {};
-  objects.history_sh = {};
-  objects.denoised_sh = {};
+    objects.light_copy.Reset();
+    objects.light_copy_srv.Reset();
+    objects.prepared_light = {};
+    objects.prepared_geometry = {};
+    objects.prepared_planes = {};
+    objects.planes_again = {};
+    objects.traced = {};
+    objects.history = {};
+    objects.history_frames = {};
+    objects.denoised = {};
+    objects.denoised_again = {};
+    objects.traced_sh = {};
+    objects.history_sh = {};
+    objects.denoised_sh = {};
+  };
+  release();
   objects.sh_traced = false;
   objects.step_sums.Reset();
   objects.step_reduce.Reset();
@@ -737,11 +745,14 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
       || (directional
           && !(make_sh(&objects.traced_sh) && make_sh(&objects.history_sh[0]) && make_sh(&objects.history_sh[1])
                && make_sh(&objects.denoised_sh)))) {
-    renodx::utils::log::w("[Total War] Light Bounce: could not create its textures (", light_desc.Width, " x ",
-                          light_desc.Height, ").");
-    objects.light_copy.Reset();
+    if (objects.again.Failed(runtime.frame)) {
+      renodx::utils::log::w("[Total War] Light Bounce: could not create its textures (", light_desc.Width, " x ",
+                            light_desc.Height, "): off until it can.");
+    }
+    release();
     return false;
   }
+  objects.again = {};
   // No bounce and no history until the first trace (alpha 0: nothing there; Directional Light Bounce's: only with it).
   constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
   for (const frame_history::Target* target :

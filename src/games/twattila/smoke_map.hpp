@@ -18,6 +18,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -26,6 +27,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
@@ -129,6 +131,7 @@ struct DeviceObjects {
   ComPtr<ID3D11UnorderedAccessView> arguments_uav;
   bool small_memory = false;  // 8 GB of the card's own or less: Auto is Low
   Quality map_quality;        // the map's, made or refused
+  AskAgain map_again;
   ComPtr<ID3D11RenderTargetView> map_rtv;
   ComPtr<ID3D11UnorderedAccessView> map_uav;
   ComPtr<ID3D11ShaderResourceView> map_srv;
@@ -138,6 +141,9 @@ struct DeviceObjects {
   // The sun draws' t49 (the G-buffer's size). 16 bits: under the smoke 8 bits would show as bands in HDR.
   UINT width = 0;
   UINT height = 0;
+  std::array<UINT, 2> shade_size = {};  // made or refused
+  AskAgain shade_again;
+  AskAgain late_again;
   ComPtr<ID3D11UnorderedAccessView> dimmed_uav;
   ComPtr<ID3D11ShaderResourceView> dimmed_srv;
   // OnSurface's: the sun draws' camera (the game writes its own buffer again within a frame) and its own t49.
@@ -409,9 +415,13 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   const internal::Quality quality = internal::QUALITIES[(step == 0) ? (objects.small_memory ? 0 : 1) : (step - 1)];
   if (objects.map_quality != quality) {
     objects.map_quality = quality;
+    objects.map_srv.Reset();
+    objects.map_again = {};
+  }
+  if (!objects.map_srv) {
+    if (objects.map_again.Waits(runtime.frame)) return nullptr;
     objects.map_rtv.Reset();
     objects.map_uav.Reset();
-    objects.map_srv.Reset();
     // One layer for the columns that hold smoke, then each map's slices, two a layer.
     const D3D11_TEXTURE2D_DESC map_desc = {.Width = quality.size, .Height = quality.size, .MipLevels = 1,
                                            .ArraySize = 1 + (internal::MAPS * quality.slices / 2), .Format = DXGI_FORMAT_R16G16_TYPELESS,
@@ -424,10 +434,12 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
         || !internal::MakeViews(device.Get(), map.Get(), map_desc.ArraySize, &objects.map_rtv, &objects.map_uav)
         || FAILED(device->CreateShaderResourceView(map.Get(), &read_desc, objects.map_srv.GetAddressOf()))) {
       objects.map_srv.Reset();
-      renodx::utils::log::w("[Total War] Smoke shadows: could not create their map; none at this quality.");
+      if (objects.map_again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Smoke shadows: could not create their map; none until it can.");
+      }
+      return nullptr;
     }
   }
-  if (!objects.map_srv) return nullptr;
 
   D3D11_SHADER_RESOURCE_VIEW_DESC depth_view = {};
   depth->GetDesc(&depth_view);
@@ -438,6 +450,12 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   D3D11_TEXTURE2D_DESC depth_desc = {};
   depth_texture->GetDesc(&depth_desc);
   if (objects.width != depth_desc.Width || objects.height != depth_desc.Height) {
+    const std::array<UINT, 2> size = {depth_desc.Width, depth_desc.Height};
+    if (std::exchange(objects.shade_size, size) != size) {
+      objects.shade_again = {};
+      objects.late_again = {};
+    }
+    if (objects.shade_again.Waits(runtime.frame)) return nullptr;
     objects.width = 0;
     objects.dimmed_uav.Reset();
     objects.dimmed_srv.Reset();
@@ -445,8 +463,12 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
     objects.late_srv.Reset();
     if (!internal::MakeShade(device.Get(), depth_desc.Width, depth_desc.Height, std::addressof(objects.dimmed_uav),
                              std::addressof(objects.dimmed_srv))) {
+      if (objects.shade_again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Smoke shadows: could not create the sun's light through them; none until it can.");
+      }
       return nullptr;
     }
+    objects.shade_again = {};
     objects.width = depth_desc.Width;
     objects.height = depth_desc.Height;
   }
@@ -533,9 +555,15 @@ inline ID3D11ShaderResourceView* OnSurface(ID3D11DeviceContext* native, ID3D11Sh
       || FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) {
     return nullptr;
   }
-  if (!objects.late_srv
-      && !internal::MakeShade(objects.device.Get(), objects.width, objects.height, std::addressof(objects.late_uav), std::addressof(objects.late_srv))) {
-    return nullptr;
+  if (!objects.late_srv) {
+    if (objects.late_again.Waits(runtime.frame)) return nullptr;
+    if (!internal::MakeShade(objects.device.Get(), objects.width, objects.height, std::addressof(objects.late_uav), std::addressof(objects.late_srv))) {
+      if (objects.late_again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Smoke shadows: could not create the light for water and ropes; none there until it can.");
+      }
+      return nullptr;
+    }
+    objects.late_again = {};
   }
   ComPtr<ID3DDeviceContextState> game_state;
   context1->SwapDeviceContextState(objects.state.Get(), game_state.GetAddressOf());
@@ -621,6 +649,7 @@ inline void Update(const Sliders& sliders) {
     objects.map_uav.Reset();
     objects.map_srv.Reset();
     objects.width = 0;
+    objects.shade_size = {};
     objects.dimmed_uav.Reset();
     objects.dimmed_srv.Reset();
     objects.late_uav.Reset();

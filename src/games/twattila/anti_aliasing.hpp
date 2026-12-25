@@ -43,6 +43,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./camera_cut.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./frame_generation.hpp"
@@ -399,6 +400,7 @@ constexpr UINT SRV_COUNT = 8;  // TAA's resolve, DLAA's Debug View: t0-t7
 struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   bool late_scene_draws = false;  // seen on this device: the upscaler's place is the tone mapper's own read (OnLateSceneDraw)
+  AskAgain again;  // PrepareSize's storage
   ComPtr<ID3D11Buffer> settings;
   ComPtr<ID3D11SamplerState> linear_clamp;
   ComPtr<ID3D11SamplerState> point_clamp;
@@ -477,9 +479,6 @@ struct DeviceObjects {
   UINT width = 0;
   UINT height = 0;
   Method method = Method::OFF;
-  // The size and method the storage could not be made for, and when it is tried again.
-  std::array<uint32_t, 3> storage_refused = {};
-  uint64_t storage_retry_ms = 0;
   ComPtr<ID3D11Texture2D> color;
   ComPtr<ID3D11ShaderResourceView> color_srv;
   // DLAA: the tone mapper's output read as it is (no copy into `color`) where it can be: its view, by its texture.
@@ -508,6 +507,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> depth;
   ComPtr<ID3D11ShaderResourceView> depth_srv;
   DXGI_FORMAT depth_format = DXGI_FORMAT_UNKNOWN;
+  AskAgain depth_again;
   size_t history_index = 0;  // the one written this frame
   bool history_valid = false;
   // DLSS below 100%: the depth stretched for the 3D sprites after the tone mapper (UpscaleDepth; made at its first use,
@@ -1652,9 +1652,13 @@ inline void ReleaseStorage() {
 // format of their own: a typeless target's would make all of it again at each of a frame's two callers.
 inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method method) {
   auto& objects = runtime.objects;
-  if (objects.width == width && objects.height == height && objects.method == method) return true;
-  const std::array<uint32_t, 3> asked = {width, height, static_cast<uint32_t>(method)};
-  if (objects.storage_refused == asked && GetTickCount64() < objects.storage_retry_ms) return false;
+  // One that could not be made: at once at another size or method, on another device or once the method was off, else after a wait.
+  if (objects.width == width && objects.height == height && objects.method == method) {
+    if (objects.result) return true;
+    if (objects.again.Waits(runtime.frame)) return false;
+  } else {
+    objects.again = {};
+  }
   ReleaseStorage();
   // A texture with a float view (`uav` / `srv` null: no such view).
   const auto texture = [&](UINT texture_width, UINT texture_height, DXGI_FORMAT texture_format, DXGI_FORMAT view_format,
@@ -1752,17 +1756,18 @@ inline bool PrepareSize(ID3D11Device* device, UINT width, UINT height, Method me
            && buffer(16, 4, true, 0, ZEROS.data(), &storage[5], nullptr)
            && buffer(4, 4, true, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, nullptr, &storage[6], &objects.cmaa2_arguments);
   }
-  if (!made) {
-    renodx::utils::log::w("[Total War] Anti-aliasing: could not create its textures (", width, " x ", height, "): tried again in 30 s.");
+  if (made) {
+    objects.again = {};
+  } else {
+    if (objects.again.Failed(runtime.frame)) {
+      renodx::utils::log::w("[Total War] Anti-aliasing: could not create its textures (", width, " x ", height, "): off until it can.");
+    }
     ReleaseStorage();
-    objects.storage_refused = asked;
-    objects.storage_retry_ms = GetTickCount64() + 30000;  // the shared set's wait (dlaa_bridge Prepare)
-    return false;
   }
   objects.width = width;
   objects.height = height;
   objects.method = method;
-  return true;
+  return made;
 }
 
 // The scene's depth copied (`source`: the main view's depth-stencil buffer) for TAA / SMAA T2x; null: unusable.
@@ -1781,6 +1786,9 @@ inline ID3D11ShaderResourceView* CopyDepth(ID3D11Device* device, ID3D11DeviceCon
     return nullptr;
   }
   if (objects.depth_format != desc.Format) {
+    objects.depth_again = {};
+  }
+  if (objects.depth_format != desc.Format || (!objects.depth_srv && !objects.depth_again.Waits(runtime.frame))) {
     objects.depth.Reset();
     objects.depth_srv.Reset();
     objects.depth_format = desc.Format;
@@ -1799,11 +1807,15 @@ inline ID3D11ShaderResourceView* CopyDepth(ID3D11Device* device, ID3D11DeviceCon
     const bool made = (typeless != DXGI_FORMAT_UNKNOWN)
                       && SUCCEEDED(device->CreateTexture2D(&copy_desc, nullptr, objects.depth.GetAddressOf()))
                       && SUCCEEDED(device->CreateShaderResourceView(objects.depth.Get(), &view_desc, objects.depth_srv.GetAddressOf()));
-    renodx::utils::log::i("[Total War] Anti-aliasing: the scene's depth (format ", static_cast<int>(desc.Format), ") ",
-                          (made ? "copied for TAA." : "unusable."));
-    if (!made) {
+    if (made) {
+      objects.depth_again = {};
+    } else {
       objects.depth.Reset();
       objects.depth_srv.Reset();
+    }
+    if (made || objects.depth_again.Failed(runtime.frame)) {
+      renodx::utils::log::i("[Total War] Anti-aliasing: the scene's depth (format ", static_cast<int>(desc.Format), ") ",
+                            (made ? "copied for TAA." : "could not be copied: off until it can."));
     }
   }
   if (!objects.depth_srv) return nullptr;

@@ -45,6 +45,7 @@
 #include "../../utils/directx.hpp"
 #include "../../utils/format.hpp"
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./dlaa_bridge.h"
 #include "./dlaa_helper/rrg_marker.hpp"
 #include "./frame_trace.hpp"
@@ -332,6 +333,23 @@ struct Watchdog {
   std::atomic<bool> freed = false;
 };
 
+// What Prepare was asked for.
+struct SetAsked {
+  UINT width = 0;
+  UINT height = 0;
+  std::array<UINT, 2> input_size = {};
+  bool guides = false;
+  bool ray_tracing = false;
+  DXGI_FORMAT fg_format = DXGI_FORMAT_UNKNOWN;
+  bool reflections = false;
+  uint32_t upscaler = 0;
+  uint32_t fg_backend = 0;
+  uint32_t rr_extra = 0;
+  bool hit_distance_fill = false;
+  PrepareOptions options;
+  bool operator==(const SetAsked&) const = default;
+};
+
 struct Bridge {
   Watchdog watchdog;
   // The last evaluation ran Ray Reconstruction: the addon's own denoisers (Light Bounce, AO filter, the reflections'
@@ -544,11 +562,11 @@ struct Bridge {
   std::array<uint64_t, 64> published_handles = {};
   size_t published_count = 0;
   bool published_read = false;
-  // Prepare's textures that could not be made (short of video memory, likely), tried again at another size or device, or
-  // once `texture_retry_ms` (GetTickCount64) passed: the failures since the last set that was made and the size that failed.
-  uint32_t texture_failures = 0;
-  uint64_t texture_retry_ms = 0;
-  std::array<UINT, 4> texture_failed_size = {};  // the display's and the inputs'
+  // Prepare's textures that could not be made (short of video memory, likely): the set they were for, asked for again after a wait
+  // counted in the game's presents (frame_generation.hpp OnReshadePresent); another set or device at once.
+  SetAsked refused_set;
+  AskAgain set_again;
+  uint64_t presents = 0;
   // The upscaler's inputs as last logged (Prepare): UPSCALER_*, the motion's (the upscaler's, the share's) and the depth's
   // DXGI_FORMAT, the size.
   std::array<uint32_t, 6> logged_inputs = {};
@@ -1532,9 +1550,8 @@ inline void Shutdown() {
   bridge.failed = false;
   bridge.watchdog.failed.store(false);
   bridge.watchdog.freed.store(false);
-  bridge.texture_failures = 0;
-  bridge.texture_retry_ms = 0;
-  bridge.texture_failed_size = {};
+  bridge.refused_set = {};
+  bridge.set_again = {};
 }
 
 // The shared objects for `width` x `height` on `device` (with Ray Reconstruction's guides when `guides`, ray tracing's
@@ -1652,10 +1669,22 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       && bridge.options == options && (!bridge.fence || bridge.fence->GetCompletedValue() != UINT64_MAX)) {
     return !ask_only;
   }
-  if (bridge.texture_failures != 0 && bridge.device == device
-      && bridge.texture_failed_size == std::array{width, height, input_width, input_height} && GetTickCount64() < bridge.texture_retry_ms) {
-    return false;
+  const SetAsked wanted = {.width = width,
+                           .height = height,
+                           .input_size = {input_width, input_height},
+                           .guides = guides,
+                           .ray_tracing = ray_tracing,
+                           .fg_format = fg_format,
+                           .reflections = reflections,
+                           .upscaler = upscaler,
+                           .fg_backend = fg_backend,
+                           .rr_extra = rr_extra,
+                           .hit_distance_fill = hit_distance_fill,
+                           .options = options};
+  if (bridge.device != device || bridge.refused_set != wanted) {
+    bridge.set_again = {};
   }
+  if (bridge.set_again.Waits(bridge.presents)) return false;
   if (ask_only) return true;
   // The helper done with the last request before `shared` changes (a steady one can have opened a lost scene again: the
   // opening's time; a request's opening: tried again each frame); the new objects' first requests wait for answers.
@@ -1956,9 +1985,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   // refuses it) falls back to R16G16_FLOAT on this device, said once, so the set is still made (R-2396).
   bool motion_made = make(motion_share, &bridge.motion, &shared.motion);
   if (!motion_made && motion_share != DXGI_FORMAT_R16G16_FLOAT) {
-    renodx::utils::log::w(std::format("[Total War] DLAA: the {} motion texture could not be made: the upscaler's motion is "
-                                      "R16G16_FLOAT on this device.",
-                                      format_name(motion_share)));
+    if (bridge.set_again.failures == 0) {
+      renodx::utils::log::w(std::format("[Total War] DLAA: the {} motion texture could not be made: the upscaler's motion is "
+                                        "R16G16_FLOAT on this device.",
+                                        format_name(motion_share)));
+    }
     bridge.motion = {};
     bridge.motion_share = DXGI_FORMAT_UNKNOWN;
     options.motion_format = DXGI_FORMAT_R16G16_FLOAT;
@@ -2066,10 +2097,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   }
   // A helper that ended meanwhile (a start that failed: nothing can be duplicated into it) is said as that, with its own
   // status and log, and what it was given went with it: nothing to close there. Otherwise its last set goes there too (it
-  // would keep the set's textures for the session), and textures that could not be made are tried again at another size or
-  // in TEXTURE_RETRY_MS, TEXTURE_RETRIES times in a row (Bridge::texture_failures).
-  constexpr uint32_t TEXTURE_RETRIES = 3;
-  constexpr uint64_t TEXTURE_RETRY_MS = 30000;
+  // would keep the set's textures for the session), and textures that could not be made are asked for again
+  // (Bridge::set_again).
   const auto fail = [&](const char* status, bool retryable) {
     if (WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
       transferred_count = 0;
@@ -2080,15 +2109,18 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     internal::PublishEmptySet();
     const std::string reason = (transfer_error != 0) ? std::format("{} A handle could not go to the helper (error {}).", status, transfer_error)
                                                      : std::string(status);
-    if (!retryable || bridge.texture_failures == TEXTURE_RETRIES) return internal::Fail(reason);
-    ++bridge.texture_failures;
-    bridge.texture_retry_ms = GetTickCount64() + TEXTURE_RETRY_MS;
-    bridge.texture_failed_size = {width, height, input_width, input_height};
+    if (!retryable) return internal::Fail(reason);
+    // 32-bit motion given up above while memory was short: asked for again with the set.
+    if (options.motion_format != wanted.options.motion_format) {
+      bridge.motion_share_device = nullptr;
+    }
+    bridge.refused_set = wanted;
     // [NV: RTX Remix a437ee8 rtx_resources.cpp:758-833 "NOT ENOUGH VIDEO MEMORY ... Lower resolution or DLSS quality"]
-    bridge.status = std::format("{} Not enough video memory for the inputs at {} x {}{}. Tried again at the next resize or in 30 s ({} of {}).",
-                                reason, input_width, input_height, (follows_mode ? ": pick a lower Upscaling Mode" : ""),
-                                bridge.texture_failures, TEXTURE_RETRIES);
-    renodx::utils::log::w("[Total War] ", bridge.status);
+    bridge.status = std::format("{} Not enough video memory for the inputs at {} x {}{}. Off until they can.",
+                                reason, input_width, input_height, (follows_mode ? ": pick a lower Upscaling Mode" : ""));
+    if (bridge.set_again.Failed(bridge.presents)) {
+      renodx::utils::log::w("[Total War] ", bridge.status);
+    }
     return false;
   };
   if (!made) return fail("DLAA: the shared textures could not be made.", true);
@@ -2180,7 +2212,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   bridge.shared->set_exchange = 0;
   internal::Publish(shared, std::span(transferred.data(), transferred_count));
   published = true;
-  bridge.texture_failures = 0;
+  bridge.set_again = {};
   ++bridge.sets;
   if (keeps) {
     // The first present with new inputs [NV: RTXPT v1.9.0 Sample.cpp:2755 -> :3691]. Not the upscaler's: a new mode is a new feature, and

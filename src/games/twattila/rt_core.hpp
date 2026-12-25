@@ -8110,8 +8110,10 @@ inline void Update(const Settings& settings) {
   if (internal::Enabled() || dlaa_bridge::bridge.ray_tracing) {
     runtime.wanted_tick = tick;
   } else if (runtime.objects.device && tick > runtime.wanted_tick + 15000) {
+    // The cut-outs' shared pages too (104 MB), with every mesh that names one of their textures.
+    internal::ForgetScene();
+    hit_textures::pages.Reset();
     runtime.objects = {};
-    runtime.limit_reads.clear();
   }
   // Its full set pool dropped sets (v16): each sent again as it is drawn.
   if (const uint32_t state = dlaa_bridge::CompactState(); state != runtime.compact_state) {
@@ -9242,6 +9244,25 @@ inline void UninstallScene() {
     reshade::unregister_event<reshade::addon_event::push_descriptors>(internal::OnCensusPushDescriptors);
   }
   internal::scene_shaders = {};
+  // 64-bit Attila quits with its device alive (addon.cpp OnExitProcess): what the scene holds goes here, while the workers
+  // still run. Left to this module's static destructors, a cluster set whose worker the exit killed would be waited for
+  // without an end (~future), and the D3D11 objects released under the loader lock.
+  internal::ForgetScene();
+  internal::runtime.objects = {};
+  internal::runtime.batch_draws.clear();
+  internal::runtime.batch_mesh_texels = 0;
+  internal::runtime.batch_instances = 0;
+  internal::runtime.particle_stream = {};
+  internal::runtime.depth_seen = {};
+  internal::runtime.game_ao.Reset();
+  internal::runtime.ambient_off_source.Reset();
+  internal::runtime.ambient_game_lighting.Reset();
+  internal::runtime.trace_depth.Reset();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  internal::runtime.ambient_kept.Reset();
+  internal::runtime.ambient_kept_device.Reset();
+#endif
+  internal::runtime.indirect_arguments_buffer.Reset();
 }
 
 // The game's device is going away: the addon's objects on it with it.

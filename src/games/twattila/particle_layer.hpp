@@ -27,6 +27,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./ask_again.hpp"
 #include "./frame_history.hpp"
 #include "./particle_history.hpp"
 
@@ -87,12 +88,11 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> dimensions;  // the layer's size as g_render_target_dimensions holds the target's
   std::array<float, 4> written_dimensions = {};
   ComPtr<ID3D11Buffer> camera;      // the particles' camera with the layer's size
-  // The layer's textures, for a light buffer of `light_width` x `light_height` at `scale` render pixels a texel.
+  // The layer's textures, made or refused for a light buffer of `light_width` x `light_height` at `scale` render pixels a texel.
   UINT light_width = 0;
   UINT light_height = 0;
   float scale = 0.f;
-  UINT failed_light_width = 0;  // a light buffer's size the textures could not be made for: not tried again
-  UINT failed_light_height = 0;
+  AskAgain again;
   frame_history::Target layer;
   ComPtr<ID3D11DepthStencilView> depth_target;
   ComPtr<ID3D11ShaderResourceView> depth_view;
@@ -105,6 +105,7 @@ struct DeviceObjects {
   // states and theirs at the edges (its own with stencil 1; null: one with its own stencil test).
   ComPtr<ID3D11DepthStencilView> edges_target;
   DXGI_FORMAT edges_format = DXGI_FORMAT_UNKNOWN;
+  AskAgain edges_again;
   std::vector<std::pair<ComPtr<ID3D11DepthStencilState>, ComPtr<ID3D11DepthStencilState>>> edge_states;
   particle_history::History history;
 };
@@ -292,15 +293,17 @@ inline bool Prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& light_desc
     if (objects.failed) renodx::utils::log::w("[Total War] Particles at Half Resolution: could not create its shaders: off.");
   }
   if (objects.failed) return false;
-  if (!objects.layer.texture || objects.light_width != light_desc.Width || objects.light_height != light_desc.Height
-      || objects.scale != runtime.scale) {
-    if (objects.failed_light_width == light_desc.Width && objects.failed_light_height == light_desc.Height && objects.scale == runtime.scale) {
-      return false;
-    }
+  if (objects.light_width != light_desc.Width || objects.light_height != light_desc.Height || objects.scale != runtime.scale) {
     objects.layer = {};
+    objects.light_width = light_desc.Width;
+    objects.light_height = light_desc.Height;
+    objects.scale = runtime.scale;
+    objects.again = {};
+  }
+  if (!objects.layer.texture) {
+    if (objects.again.Waits(runtime.frame)) return false;
     objects.depth_target.Reset();
     objects.depth_view.Reset();
-    objects.scale = runtime.scale;
     objects.edges_target.Reset();  // made again at the new size below
     objects.edges_format = DXGI_FORMAT_UNKNOWN;
     runtime.restart = true;
@@ -329,18 +332,20 @@ inline bool Prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& light_desc
         || FAILED(device->CreateDepthStencilView(depth.Get(), &depth_target, objects.depth_target.GetAddressOf()))
         || FAILED(device->CreateShaderResourceView(depth.Get(), &depth_view, objects.depth_view.GetAddressOf()))) {
       objects.layer = {};
-      objects.failed_light_width = light_desc.Width;
-      objects.failed_light_height = light_desc.Height;
-      renodx::utils::log::w("[Total War] Particles at Half Resolution: could not create its textures (", width, " x ", height,
-                            "): off at this size.");
+      if (objects.again.Failed(runtime.frame)) {
+        renodx::utils::log::w("[Total War] Particles at Half Resolution: could not create its textures (", width, " x ", height,
+                              "): off until it can.");
+      }
       return false;
     }
-    objects.light_width = light_desc.Width;
-    objects.light_height = light_desc.Height;
+    objects.again = {};
   }
   if (edges_format != objects.edges_format) {
     objects.edges_target.Reset();
     objects.edges_format = edges_format;
+    objects.edges_again = {};
+  }
+  if (edges_format != DXGI_FORMAT_UNKNOWN && !objects.edges_target && !objects.edges_again.Waits(runtime.frame)) {
     const D3D11_TEXTURE2D_DESC edges_desc = {
         .Width = light_desc.Width,
         .Height = light_desc.Height,
@@ -352,11 +357,11 @@ inline bool Prepare(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& light_desc
         .BindFlags = D3D11_BIND_DEPTH_STENCIL,
     };
     ComPtr<ID3D11Texture2D> edges;
-    if (edges_format != DXGI_FORMAT_UNKNOWN
-        && (FAILED(device->CreateTexture2D(&edges_desc, nullptr, edges.GetAddressOf()))
-            || FAILED(device->CreateDepthStencilView(edges.Get(), nullptr, objects.edges_target.GetAddressOf())))) {
-      objects.edges_target.Reset();
-      renodx::utils::log::w("[Total War] Full-Resolution Particle Edges: could not create its depth-stencil: off at this size.");
+    if (SUCCEEDED(device->CreateTexture2D(&edges_desc, nullptr, edges.GetAddressOf()))
+        && SUCCEEDED(device->CreateDepthStencilView(edges.Get(), nullptr, objects.edges_target.GetAddressOf()))) {
+      objects.edges_again = {};
+    } else if (objects.edges_again.Failed(runtime.frame)) {
+      renodx::utils::log::w("[Total War] Full-Resolution Particle Edges: could not create its depth-stencil: off until it can.");
     }
   }
   return true;

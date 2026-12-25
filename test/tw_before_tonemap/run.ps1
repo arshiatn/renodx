@@ -238,7 +238,7 @@ $mutantList = @(
   @{ Name = 'S17'; Arguments = 'SIZES'; Kills = 'S6'; Old = "`n                    && runtime.held_frames < internal::NGX_SIZE_ASKS;"; New = ";" },
   @{ Name = 'S18'; Arguments = 'SIZES'; Kills = 'S7'; Old = "      if (scene_linear) return;`n    }`n    const bool joined"; New = "    }`n    const bool joined" },
   @{ Name = 'S19'; Arguments = 'SIZES'; Kills = 'S7'; Old = "      if (scene_linear) return;`n    }`n    const bool joined"; New = "      return;`n    }`n    const bool joined" },
-  @{ Name = 'S20'; Arguments = 'SIZES'; Kills = 'S8'; File = 'dlaa_bridge.hpp'; Old = "std::array{width, height, input_width, input_height} && GetTickCount64()"; New = "std::array{width, height, bridge.texture_failed_size[2], bridge.texture_failed_size[3]} && GetTickCount64()" },
+  @{ Name = 'S20'; Arguments = 'SIZES'; Kills = 'S8'; File = 'dlaa_bridge.hpp'; Old = ".input_size = {input_width, input_height},"; New = ".input_size = {}," },
   @{ Name = 'S24'; Arguments = 'SIZES'; Kills = 'S8'; File = 'dlaa_bridge.hpp'; Old = "    bridge.status = std::format(`"{} Not enough video memory"; New = "    const std::string unsaid = std::format(`"{} Not enough video memory" },
   @{ Name = 'S21'; Arguments = 'SIZES'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "      context->ClearUnorderedAccessViewUint(texture->uav.Get(), ZERO.data());`n"; New = "      context->ClearUnorderedAccessViewUint(texture->uav.Get(), std::array<UINT, 4>{1, 1, 1, 1}.data());`n" },
   @{ Name = 'S22'; Arguments = 'SIZES'; Kills = 'S3'; File = 'dlaa_bridge.hpp'; Old = "    bridge.reset_next[PRESENT_FRAME] = true;`n  }`n  bridge.width = width;"; New = "  }`n  bridge.width = width;" },
@@ -270,7 +270,7 @@ $mutantList = @(
   @{ Name = 'M71'; Kills = 'B23'; Old = 'render_scale * 3.f > 0.999f'; New = 'render_scale * 3.f > 9.f' },
   @{ Name = 'M72'; Kills = 'B24'; Old = 'if (scaled && runtime.upscaled_frame != runtime.frame && (desc.BindFlags'; New = 'if (false && (desc.BindFlags' },
   @{ Name = 'M73'; Kills = 'B25'; Old = "      (Upscales(method)`n       || texture("; New = "      (false`n       || texture(" },
-  @{ Name = 'M74'; Kills = 'B26'; Old = 'objects.storage_retry_ms = GetTickCount64() + 30000;'; New = 'objects.storage_retry_ms = 0;' },
+  @{ Name = 'M74'; Kills = 'B26'; Old = 'if (objects.again.Waits(runtime.frame)) return false;'; New = ';' },
   @{ Name = 'M75'; Kills = 'B26'; Old = '  if (scaled) internal::RestoreGameViewportsAndScissors(native);'; New = '  ;' },
   @{ Name = 'M76'; Kills = 'B27'; Old = '    if (own == nullptr) {'; New = '    if (false) {' },
   # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; copied where it is

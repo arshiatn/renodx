@@ -24,6 +24,13 @@
 // W5 DLSS after its release with the same Reflex limit of 5 frames a second as before it: the limit holds again (the release
 //    turned Reflex off, and no setting changed that would send it again).
 // W6 the first release's second step after that limit takes under 500 ms (its five presents, paced, take 1000).
+// W7 W3's switches let XeSS's chain, then FSR's go beside the requests, not in the one that starts the next (R-866): a line each.
+//    Must fail it: a helper of before.
+// W8 the next maker starts only once the FSR or XeSS chain before it has ended [Intel: xess_fg_developer_guide_english.md, Compatibility
+//    with Third-Party Frame Generation Software]: XeSS to FSR, FSR to XeSS and XeSS to DLSS, each end held 1.5 s
+//    (RENODX_TW_TEST_FG_END_MS); XeSS to FSR also while XeSS's chain is still being made. Must fail it:
+//    CONTROL_FG_SWITCH_WAITS_FOR_NONE, and CONTROL_FG_SWITCH_FORGETS_PARKED by the latter alone;
+// 6. FSR off for long: its chain ends beside the requests (W9) and starts again; it goes on after its requests just stopped.
 // Must fail W1: CONTROL_FG_SWITCH_FREES_AT_ONCE (300 MB stay); must fail W2: CONTROL_FG_SWITCH_KEEPS_RELEASE;
 // must fail W3, W4 and W6: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too); must fail W5: CONTROL_FG_REFLEX_STAYS_OFF.
 // P1 (only with a helper built with TEST_FG_LOG_SIMULATION, which writes them): each simulation end that Reflex gets has its
@@ -48,6 +55,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include "../no_dialogs.hpp"
@@ -305,12 +313,42 @@ int Child(bool switch_part) {
     }
     // A second switch (a new set) while DLSS's release waits for its second step.
     if (alone[bridge_api::FG_BACKEND_XESS] >= 0) {
+      constexpr const char* BESIDE = "frame generation let go beside the requests";
       const size_t lines = Numbers(ReadLog(), LET_GO, "memory now ").size();
+      const size_t beside_before = Numbers(ReadLog(), BESIDE, " in ").size();
       const bool started = stretch(bridge_api::FG_BACKEND_DLSS, 2000) && stretch(bridge_api::FG_BACKEND_FSR, 3000)
                            && stretch(bridge_api::FG_BACKEND_XESS, 14000);
       const long over = helper_memory() - alone[bridge_api::FG_BACKEND_XESS];
       check(started && over <= 144, std::format("W3 DLSS, FSR for 3 s, then XeSS: {} MB more than XeSS alone (at most 144)", over));
       check(Numbers(ReadLog(), LET_GO, "memory now ").size() == lines + 1, "W3 one line of DLSS's release beside the third");
+      const std::vector<long> beside = Numbers(ReadLog(), BESIDE, " in ");
+      const std::vector<long> starts = Numbers(ReadLog(), "Frame generation (XeSS) started", " in ");
+      check(beside.size() == beside_before + 2,
+            std::format("W7 XeSS's, then FSR's chain let go beside the requests ({} and {} ms; XeSS's start took its request {} ms)",
+                        (beside.size() < 2 ? -1 : beside[beside.size() - 2]), (beside.empty() ? -1 : beside.back()), (starts.empty() ? -1 : starts.back())));
+      check(stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "FSR started after XeSS");
+      // Away from XeSS while its chain is still being made (parked): W8 reads this switch's order too.
+      const auto xess_starts = [&] { return Numbers(ReadLog(), "Frame generation (XeSS) started", " in ").size(); };
+      const size_t starts_before = xess_starts();
+      backend = bridge_api::FG_BACKEND_XESS;
+      for (const ULONGLONG switched = GetTickCount64(); xess_starts() == starts_before && GetTickCount64() - switched < 30000;) frame(true);
+      std::printf("  XeSS left while it says: %s\n", bridge_api::FrameGenerationStatus().c_str());
+      check(xess_starts() == starts_before + 1 && stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "FSR started after an XeSS chain still being made");
+      // W9 off for longer than the idle time: the chain ends beside the requests, and it starts again. Then its requests just stop
+      // (alt-tab), its set still open: it goes on with the next one.
+      const size_t beside_off = Numbers(ReadLog(), BESIDE, " in ").size();
+      off();
+      uint32_t missed = 0;
+      for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < 5000;) missed += (frame(false) ? 0u : 1u);
+      check(Numbers(ReadLog(), BESIDE, " in ").size() == beside_off + 1, std::format("W9 FSR off: its chain let go beside the requests, {} frames missed", missed));
+      check(stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "W9 FSR on again");
+      const size_t released = Releases().size();
+      for (const ULONGLONG stopped = GetTickCount64(); Releases().size() == released && GetTickCount64() - stopped < 22000;) {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+        Sleep(FRAME_MS);
+      }
+      check(Releases().size() == released + 1 && stretch(bridge_api::FG_BACKEND_FSR, 2000).has_value(), "W9 FSR goes on after its requests just stopped");
     }
     const std::optional<Stretch> before = stretch(bridge_api::FG_BACKEND_DLSS, 5000);
     const size_t lines_before = Numbers(ReadLog(), LET_GO, "memory now ").size();
@@ -336,6 +374,30 @@ int Child(bool switch_part) {
     if (!firsts.empty() && !seconds.empty()) {
       std::printf("REFLEX steps %ld and %ld ms after a limit of 5 frames a second\n", firsts.front(), seconds.front());
       check(seconds.front() < 500, std::format("W6 the release's second step after that limit: {} ms (under 500)", seconds.front()));
+    }
+    // W8: the log's order. A switch away from FSR or XeSS: whether the other one started before that chain's end.
+    std::map<std::string, bool> early;
+    std::string running;
+    bool ended = false;
+    std::ifstream lines(LOG, std::ios::binary);
+    for (std::string line; std::getline(lines, line);) {
+      if (line.find("frame generation let go beside the requests") != std::string::npos) {
+        ended = true;
+      }
+      constexpr std::string_view START = "Frame generation (";
+      const size_t start = line.find(START);
+      const size_t name_end = (start == std::string::npos ? start : line.find(')', start));
+      if (name_end == std::string::npos || !(line.find(") started in ", name_end) == name_end || line.find(") opened in ", name_end) == name_end)) continue;
+      const std::string name = line.substr(start + START.size(), name_end - start - START.size());
+      if (name == running) continue;
+      if (running == "FSR" || running == "XeSS") {
+        early[running + " to " + name] |= !ended;
+      }
+      running = name;
+      ended = false;
+    }
+    for (const char* const change : {"XeSS to FSR", "FSR to XeSS", "XeSS to DLSS"}) {
+      check(early.contains(change) && !early[change], std::format("W8 {}: started only once the one before had ended", change));
     }
     for (size_t at = log_after.find(LET_GO); at != std::string::npos; at = log_after.find(LET_GO, at + 1)) {
       std::printf("  %s\n", log_after.substr(at, log_after.find_first_of("\r\n", at) - at).c_str());
@@ -386,6 +448,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   SetEnvironmentVariableW(L"RENODX_TW_TEST_IDLE_RELEASE_S", L"2");
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_END_MS", L"1500");
   std::wstring path(MAX_PATH, L'\0');
   path.resize(GetModuleFileNameW(nullptr, path.data(), MAX_PATH));
   // The helper's log is its folder's: this one's.
