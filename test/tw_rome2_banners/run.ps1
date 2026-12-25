@@ -1,9 +1,9 @@
-# Rome II's flags and banner poles in the rays' scene from the game's shadow pass, on the card (tests.cpp: bars and controls).
-# -Revision: another commit's add-on (67d21b7bc, the one before the rows: it must fail), default the working tree. -Include: the
+# Rome II's flags and banner poles in the rays' scene from the game's shadow pass, its custom ground once, on the card (tests.cpp: bars and controls).
+# -Revision: another commit's add-on (67d21b7bc, the one before the banners' rows, and 87086f064, the ground twice: they must fail), default the working tree. -Include: the
 # include folder of a Rome II build (rt_scene.hpp's embedded shaders, the rows' own). -Dumps: the pack dumps.
-# -Fault pole, flag, every_draw, last_view, world, casters or map: that text of the add-on's changed (it must fail).
+# -Fault pole, flag, every_draw, last_view, world, casters, map, ground, ground_first or ground_second: that text of the add-on's changed (it must fail).
 # -CompileOnly, then -NoCompile: never the card's queue in a build slot.
-param([string]$Revision = '', [ValidateSet('', 'pole', 'flag', 'every_draw', 'last_view', 'world', 'casters', 'map')][string]$Fault = '', [string]$Include = '',
+param([string]$Revision = '', [ValidateSet('', 'pole', 'flag', 'every_draw', 'last_view', 'world', 'casters', 'map', 'ground', 'ground_first', 'ground_second')][string]$Fault = '', [string]$Include = '',
   [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
   [string]$BuildDir = (Join-Path "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rome2_banners" (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))), [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'

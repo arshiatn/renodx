@@ -22,6 +22,8 @@
 - Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 - Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
+- Fixed: the ground pieces with materials of their own (all over the campaign map, a few in battles) were in the rays' scene twice
+  and took twice their memory; now once. The picture stays the same. (Not run in game.)
 
 ### Review fixes (2026-12-22; built only, not run in game)
 
