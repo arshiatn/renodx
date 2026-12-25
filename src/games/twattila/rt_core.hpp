@@ -25,6 +25,7 @@
 #include <functional>
 #include <future>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -7672,7 +7673,7 @@ inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11Sh
   // Beside a share too: water, particles and the forward passes read it, and `occlusion_frame` keeps the shadow map's casters skipped
   // (rt_scene.hpp SunOcclusion, CastersSkipped).
   if (runtime.occlusion_frame != runtime.frame) {
-    if (!internal::MakeOcclusion(DXGI_FORMAT_R8_UNORM, &objects.occlusion, &objects.occlusion_srv, &objects.occlusion_uav)) return nullptr;
+    if (!internal::MakeOcclusion(DXGI_FORMAT_R8_UNORM, std::addressof(objects.occlusion), std::addressof(objects.occlusion_srv), std::addressof(objects.occlusion_uav))) return nullptr;
     // Not bound for the pixel shaders while written.
     ID3D11ShaderResourceView* none = nullptr;
     native->PSSetShaderResources(49, 1, &none);
@@ -8868,7 +8869,7 @@ bool TorchDiLightDraw(reshade::api::command_list* cmd_list, bool at_light_draw, 
           }
           auto& objects = runtime.objects;
           if ((request.di_flags & dlaa_bridge::RT_DI_SUN) != 0u && objects.sun_share_shader != nullptr
-              && internal::MakeOcclusion(DXGI_FORMAT_R16_FLOAT, &objects.sun_occlusion, &objects.sun_occlusion_srv, &objects.sun_occlusion_uav)) {
+              && internal::MakeOcclusion(DXGI_FORMAT_R16_FLOAT, std::addressof(objects.sun_occlusion), std::addressof(objects.sun_occlusion_srv), std::addressof(objects.sun_occlusion_uav))) {
             const auto& bridge = dlaa_bridge::bridge;
             // Not bound for the pixel shaders while written.
             constexpr std::array<ID3D11ShaderResourceView*, 2> NONE = {};
