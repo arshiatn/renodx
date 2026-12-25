@@ -232,11 +232,12 @@ class Scene {
     }
 
     bridge_api::fill_trace.store([] { hit::pages.Fill(); });
-    bridge_api::first_answer_ms = 60000;
+    constexpr DWORD READY_MS = 180000;  // as tw_mask_rays: its pipelines take over a minute on a busy PC
+    bridge_api::first_answer_ms = READY_MS;
     if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) End("the bridge");
     auto& bridge = bridge_api::bridge;
-    for (const ULONGLONG until = GetTickCount64() + 90000; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
-      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 90 s");
+    for (const ULONGLONG until = GetTickCount64() + READY_MS; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
+      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 180 s");
     }
     if (!UseSet()) End("the bridge's set");
   }
@@ -803,6 +804,16 @@ int main(int argc, char** arguments) {
   } else if (cell == "refused_growth") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
   }
+  std::array<wchar_t, MAX_PATH> own = {};
+  GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
+  const std::filesystem::path log_path = std::filesystem::path(own.data()).parent_path() / "renodx-tw-dlaa64.log";
+  // The play before may still have its helper ending: it holds the log, and this play would read its lines. Moved away as the helper
+  // itself does it, so that the last play can still be read.
+  const std::filesystem::path old_log_path = log_path.parent_path() / "renodx-tw-dlaa64.old.log";
+  for (const ULONGLONG until = GetTickCount64() + 60000;
+       MoveFileExW(log_path.c_str(), old_log_path.c_str(), MOVEFILE_REPLACE_EXISTING) == 0 && GetLastError() != ERROR_FILE_NOT_FOUND; Sleep(20)) {
+    if (GetTickCount64() > until) End("the helper of the play before still holds its log");
+  }
   static Scene scene;
   scene.Open(arguments[1]);
 
@@ -834,18 +845,20 @@ int main(int argc, char** arguments) {
   const uint32_t first_device = bridge_api::RayTracingDevice();
   uint32_t planted_half = helper::HIT_READ_HALF_EVEN;
   const uint32_t frames = (cell == "kept") ? 2000 : (cell == "debug" ? 300 : 120);
+  // As rt_core.hpp KeepMasks' walk: what stands holds its textures, drawn or not. The fault: nobody does.
+  const auto keep_textures = [&] {
+    if (fault == "gone") return;
+    for (const Mesh* mesh : {&house, &barn}) {
+      for (const uint32_t held : mesh->held.materials) {
+        if (!scene.surfaces.KeepAll(held)) End("a held texture is gone");
+      }
+    }
+  };
   for (uint32_t index = 0; index < frames; ++index, ++scene.frame) {
     // A frame of the game without a trace: the halves do not turn.
     const bool skipped = index == frames / 2;
     if (skipped) ++scene.frame;
-    // As rt_core.hpp KeepMasks' walk: what stands holds its textures, drawn or not. The fault: nobody does.
-    if (index % 64 == 0 && fault != "gone") {
-      for (const Mesh* mesh : {&house, &barn}) {
-        for (const uint32_t held : mesh->held.materials) {
-          if (!scene.surfaces.KeepAll(held)) End("a held texture is gone");
-        }
-      }
-    }
+    if (index % 64 == 0) keep_textures();
     std::vector<Draw> draws;
     uint32_t tiles = (index >= frames / 4 && index < frames * 3 / 4) ? TILES : 5;
     if (cell == "kept" || grows) {
@@ -918,6 +931,7 @@ int main(int argc, char** arguments) {
     for (const ULONGLONG until = GetTickCount64() + 90000; restarts && index != 0 && (cell == "refused_reset" || scene.frame >= REFUSED_FROM) && !(traced && scene.Answered()) && GetTickCount64() < until;) {
       Sleep(20);
       ++scene.frame;
+      if (scene.frame % 64 == 0) keep_textures();  // the helper's new device takes seconds: frames of the game too
       scene.CaptureTilesAgain();
       house.captured = false;
       barn.captured = false;
@@ -1033,9 +1047,7 @@ int main(int argc, char** arguments) {
   bar("a tile and a soldier have no surface", bars.strange == 0);
   bar("no placed mesh, no entry: every tile without a surface", left == 0);
   // The helper's own lines.
-  std::array<wchar_t, MAX_PATH> own = {};
-  GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
-  std::ifstream log(std::filesystem::path(own.data()).parent_path() / "renodx-tw-dlaa64.log");
+  std::ifstream log(log_path);
   uint32_t layer_errors = 0;
   uint32_t made = 0;
   uint32_t refused = 0;
