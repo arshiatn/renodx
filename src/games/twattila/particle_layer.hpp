@@ -444,6 +444,44 @@ inline bool Open(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11Render
   return true;
 }
 
+// The game's state back after a particle draw into the layer; `edges`: and the draw again at the edges. That is the post
+// callback's, where what the other hooks bound for this draw still stands (Smoke Light's store: its own post callback, a later
+// one, takes it away). A command another hook bypasses runs the finalize callback alone.
+template <typename Context>
+void PutBack(Context& command, bool edges) {
+  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  const std::unique_lock lock(runtime.mutex);
+  auto& game = runtime.game;
+  if (!game.target) return;  // done by the post callback
+  native->OMSetRenderTargets(1, game.target.GetAddressOf(), game.depth.Get());
+  native->RSSetViewports(game.viewport_count, game.viewports.data());
+  native->OMSetBlendState(game.blend.Get(), game.blend_factor.data(), game.sample_mask);
+  native->VSSetConstantBuffers(internal::CAMERA_SLOT, 1, game.cameras[0].GetAddressOf());
+  native->GSSetConstantBuffers(internal::CAMERA_SLOT, 1, game.cameras[1].GetAddressOf());
+  native->PSSetConstantBuffers(internal::CAMERA_SLOT, 1, game.cameras[2].GetAddressOf());
+  native->PSSetConstantBuffers(particle_history::CONSTANTS_SLOT, 1, game.layer_constants.GetAddressOf());
+  // Full-Resolution Particle Edges: the draw again as the game drew it, at the edges alone.
+  if (edges && game.edge_state) {
+    const ComPtr<ID3D11RenderTargetView> cover = (game.cover_blend ? cover_source.target(native, game.target.Get()) : nullptr);
+    const std::array edge_targets = {game.target.Get(), cover.Get()};
+    native->OMSetRenderTargets((cover ? 2u : 1u), edge_targets.data(), runtime.objects.edges_target.Get());
+    if (cover) native->OMSetBlendState(game.cover_blend.Get(), game.blend_factor.data(), game.sample_mask);
+    native->OMSetDepthStencilState(game.edge_state.Get(), 1);
+    const auto& arguments = command.arguments;
+    if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
+      native->DrawIndexedInstanced(arguments.index_count, arguments.instance_count, arguments.first_index, arguments.vertex_offset,
+                                   arguments.first_instance);
+    } else if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawArguments>) {
+      native->DrawInstanced(arguments.vertex_count, arguments.instance_count, arguments.first_vertex, arguments.first_instance);
+    }
+    native->OMSetRenderTargets(1, game.target.GetAddressOf(), game.depth.Get());
+    native->OMSetDepthStencilState(game.depth_state.Get(), game.stencil_ref);
+    if (cover) native->OMSetBlendState(game.blend.Get(), game.blend_factor.data(), game.sample_mask);
+  }
+  game = {};
+}
+
 // A particle draw (the particles' vertex shader): into the layer (opened at the frame's first), put back after.
 constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (half_resolution_row == 0.f) return {};
@@ -559,38 +597,8 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
   native->PSSetConstantBuffers(internal::CAMERA_SLOT, 1, objects.camera.GetAddressOf());
   native->PSSetConstantBuffers(particle_history::CONSTANTS_SLOT, 1, objects.history.constants.GetAddressOf());
   ++runtime.draws;
-  return {.finalize_callback = [](Context& post, const void*) {
-    auto* post_native = reinterpret_cast<ID3D11DeviceContext*>(post.cmd_list->get_native());
-    renodx::utils::directx::TryNativeFromReShadeProxy(&post_native);
-    const std::unique_lock post_lock(runtime.mutex);
-    auto& put_back = runtime.game;
-    post_native->OMSetRenderTargets(1, put_back.target.GetAddressOf(), put_back.depth.Get());
-    post_native->RSSetViewports(put_back.viewport_count, put_back.viewports.data());
-    post_native->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);
-    post_native->VSSetConstantBuffers(internal::CAMERA_SLOT, 1, put_back.cameras[0].GetAddressOf());
-    post_native->GSSetConstantBuffers(internal::CAMERA_SLOT, 1, put_back.cameras[1].GetAddressOf());
-    post_native->PSSetConstantBuffers(internal::CAMERA_SLOT, 1, put_back.cameras[2].GetAddressOf());
-    post_native->PSSetConstantBuffers(particle_history::CONSTANTS_SLOT, 1, put_back.layer_constants.GetAddressOf());
-    // Full-Resolution Particle Edges: the draw again as the game drew it, at the edges alone.
-    if (put_back.edge_state) {
-      const ComPtr<ID3D11RenderTargetView> cover = (put_back.cover_blend ? cover_source.target(post_native, put_back.target.Get()) : nullptr);
-      const std::array edge_targets = {put_back.target.Get(), cover.Get()};
-      post_native->OMSetRenderTargets((cover ? 2u : 1u), edge_targets.data(), runtime.objects.edges_target.Get());
-      if (cover) post_native->OMSetBlendState(put_back.cover_blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);
-      post_native->OMSetDepthStencilState(put_back.edge_state.Get(), 1);
-      const auto& arguments = post.arguments;
-      if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
-        post_native->DrawIndexedInstanced(arguments.index_count, arguments.instance_count, arguments.first_index, arguments.vertex_offset,
-                                          arguments.first_instance);
-      } else if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawArguments>) {
-        post_native->DrawInstanced(arguments.vertex_count, arguments.instance_count, arguments.first_vertex, arguments.first_instance);
-      }
-      post_native->OMSetRenderTargets(1, put_back.target.GetAddressOf(), put_back.depth.Get());
-      post_native->OMSetDepthStencilState(put_back.depth_state.Get(), put_back.stencil_ref);
-      if (cover) post_native->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);
-    }
-    put_back = {};
-  }};
+  return {.post_callback = [](Context& post, const void*) { PutBack(post, true); },
+          .finalize_callback = [](Context& post, const void*) { PutBack(post, false); }};
 };
 
 // The light buffer's next reader after the particles: the open layer composited into it first (with Smooth Half-Size
