@@ -18,12 +18,14 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <shared_mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -153,6 +155,7 @@ inline const twattila::rt_scene::MaskLimit OWN_TEST_LIMIT = twattila::rt_scene::
 
 struct Draw {
   const ReplayShader* shader = nullptr;
+  uint32_t pixel_shader = 0;  // its hash (rays)
   uint64_t declaration = 0;
   std::array<uint64_t, STREAMS> streams = {};
   std::array<uint32_t, STREAMS> offsets = {};
@@ -246,7 +249,7 @@ struct State {
   std::vector<std::shared_ptr<Mask>> new_masks;
   uint32_t mask_serials = 0;
   std::unordered_map<uint64_t, Cells> cells;
-  std::unordered_set<uint64_t> solid_logged;  // the lines about solid cut-outs, each said once: its vertex and pixel shader
+  std::unordered_set<uint64_t> solid_logged;  // the lines about solid cut-outs, each said once (NoteSolid; 0: a failed copy)
   ComPtr<IDirect3DPixelShader9> mask_copy;
   ComPtr<ID3D11ComputeShader> mask_unpack;
   std::map<std::array<DWORD, 2>, ComPtr<ID3D11SamplerState>> samplers;  // by the addressing
@@ -496,12 +499,13 @@ inline Cells GetCells(const Draw& draw) {
   return cells;
 }
 
-// A cut-out that goes solid into the rays, counted and said once a pair of shaders.
-inline void NoteSolid(const Draw& draw, uint32_t pixel_shader, const char* why, uint32_t* count) {
+// A cut-out that goes solid into the rays, counted and said once a pair of shaders and reason.
+inline void NoteSolid(const Draw& draw, std::string_view why, uint32_t* count) {
   ++*count;
-  if (!state.solid_logged.insert((uint64_t{draw.shader->hash} << 32) | pixel_shader).second) return;
+  if (!state.solid_logged.insert(((uint64_t{draw.shader->hash} << 32) | draw.pixel_shader) ^ std::hash<std::string_view>{}(why)).second) return;
   reshade::log::message(reshade::log::level::info,
-                        std::format("[R.U.S.E.] Ray tracing: a cut-out stays solid in the rays (vs {:08X}, ps {:08X}): {}", draw.shader->hash, pixel_shader, why)
+                        std::format("[R.U.S.E.] Ray tracing: a cut-out stays solid in the rays (vs {:08X}, ps {:08X}): {}", draw.shader->hash,
+                                    draw.pixel_shader, why)
                             .c_str());
 }
 
@@ -536,12 +540,12 @@ inline std::shared_ptr<Mask> GetMask(uint64_t texture, const std::array<uint8_t,
 // [NV: dxvk-remix src/d3d9/d3d9_rtx.cpp:571-577, src/d3d9/d3d9_rtx_utils.cpp:168-170, src/dxvk/rtx_render/rtx_instance_manager.cpp:838-869;
 // the factor stands for its texture factor (bake_opacity_micromap.comp.slang:120-123). OP-120 (cut_out_shaders.h): Remix takes the first
 // texture's alpha whatever the shader does with it, here the team's colour in 2A6BD488 and a cube map in 112 shaders.]
-inline bool FindCutOut(uint32_t pixel_shader, Draw* draw) {
+inline bool FindCutOut(Draw* draw) {
   if (!state.alpha_tested || state.alpha_function == reshade::api::compare_op::always) return true;
-  const auto pixels = std::ranges::lower_bound(CUT_OUT_PIXEL_SHADERS, pixel_shader, {}, &CutOutPixelShader::hash);
-  if (pixels == CUT_OUT_PIXEL_SHADERS.end() || pixels->hash != pixel_shader) return true;
-  const auto solid = [&](const char* why) {
-    NoteSolid(*draw, pixel_shader, why, &state.counts.solid_masks);
+  const auto pixels = std::ranges::lower_bound(CUT_OUT_PIXEL_SHADERS, draw->pixel_shader, {}, &CutOutPixelShader::hash);
+  if (pixels == CUT_OUT_PIXEL_SHADERS.end() || pixels->hash != draw->pixel_shader) return true;
+  const auto solid = [&](std::string_view why) {
+    NoteSolid(*draw, why, &state.counts.solid_masks);
     return true;
   };
   if (state.alpha_function != reshade::api::compare_op::greater_equal) return solid("its alpha test is another one than >=");
@@ -607,6 +611,7 @@ inline void Record(const ReplayShader* shader, uint32_t pixel_shader, uint32_t i
   }
   Draw draw = {
       .shader = shader,
+      .pixel_shader = pixel_shader,
       .declaration = state.declaration,
       .streams = state.streams,
       .offsets = state.offsets,
@@ -620,7 +625,7 @@ inline void Record(const ReplayShader* shader, uint32_t pixel_shader, uint32_t i
       .topology = state.topology,
       .constants = state.constants.size(),
   };
-  if (state.rays && !FindCutOut(pixel_shader, &draw)) {
+  if (state.rays && !FindCutOut(&draw)) {
     ++state.counts.see_through;
     return;
   }
@@ -1106,7 +1111,7 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
     // Cut out with its mask's copy; without one, or with a UV that isn't linear over its triangles, the solid mesh.
     bool cut_out = listed && draw.cut_out != nullptr;
     if (cut_out) {
-      const char* solid = nullptr;
+      std::string_view solid;
       if (draw.mask->view == nullptr) {
         solid = "its mask wasn't copied";
       } else if (draw.cut_out->cell && GetCells(draw).kind == Cells::Kind::MIXED) {
@@ -1114,8 +1119,8 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
       } else if (!ready(draw.cut_out->replay)) {
         solid = "its mask's UV isn't in its vertices";
       }
-      if (solid != nullptr) {
-        NoteSolid(draw, 0u, solid, &state.previous_counts.solid_masks);
+      if (!solid.empty()) {
+        NoteSolid(draw, solid, &state.previous_counts.solid_masks);
         cut_out = false;
       }
     }

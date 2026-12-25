@@ -14,7 +14,8 @@
 # with its planted faults, no helper: seconds under a shared ticket. -Sprites: the sprites under the rays' light
 # (sprites.cpp), likewise. -Fault: the test built over the add-on's headers with one line
 # broken, it must fail (replaced, sky, twice, basic, bare: with -AntiAliasing, tests.cpp 12d and 12e; maps, camera: likewise, 12 and 5; binding, row, register: with -Light, h;
-# back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6). -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
+# back, unlit, levels, gate, samples: with -Sprites, s5, s7, s2, s8, s6; every name that starts with cut_: with -Cut, 12f, the row in the
+# list below). -Cut: the cut-outs in the rays (tests.cpp 12f) alone. -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
@@ -32,7 +33,10 @@ param(
   [switch]$Options,
   [switch]$Light,
   [switch]$Sprites,
-  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic')][string]$Fault = '',
+  [switch]$Cut,
+  [ValidateSet('', 'replaced', 'sky', 'twice', 'bare', 'binding', 'row', 'register', 'back', 'unlit', 'levels', 'gate', 'maps', 'camera', 'samples', 'basic',
+      'cut_block', 'cut_limit', 'cut_factor', 'cut_hash', 'cut_serial', 'cut_slot', 'cut_constants', 'cut_limit_look', 'cut_object', 'cut_uv_look',
+      'cut_one', 'cut_every_one', 'cut_cell', 'cut_swapped', 'cut_release', 'cut_sampler', 'cut_refill')][string]$Fault = '',
   # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
   [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
@@ -111,6 +115,7 @@ if ($Fault) {
   $suffix = "_$Fault"
   $tests = @(, $(switch ($Fault) {
         { $_ -in 'replaced', 'sky', 'twice', 'bare', 'maps', 'camera', 'basic' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
+        { $_ -like 'cut_*' } { @('tests.cpp', "ruse_bridge_$Fault.exe") }
         { $_ -in 'binding', 'row', 'register' } { @('bounce_sum.cpp', "ruse_bounce_sum_$Fault.exe") }
         default { @('sprites.cpp', "ruse_sprites_$Fault.exe") }
       }))
@@ -134,6 +139,24 @@ if ($Fault -and -not $RunOnly) {
     'register' { '(found->register_index * 4), 3, state.ambient_colour', '(found->register_index * 3), 3, state.ambient_colour' }
     'maps' { 'state.replace_maps != 0.f && state.objects) {', 'state.replace_maps != 0.f) {' }
     'camera' { '(camera_frame == state.frame ? 0 : ', '(false ? 0 : ' }
+    # 12f's, each with the rows that must break.
+    'cut_block' { 'if (state.rays && !FindCutOut(&draw)) {', 'if (false) {' }  # a, as before R-2689
+    'cut_limit' { 'std::ceil(reference / factor)', '(reference / 4.f)' }  # b
+    'cut_factor' { 'std::ceil(reference / factor)', 'reference' }  # q
+    'cut_hash' { '{.hash = version.hash, .capture_shader', '{.hash = draw.shader->hash, .capture_shader' }  # e or a
+    'cut_serial' { 'add(draw.mask->serial);', '' }  # f
+    'cut_slot' { 'GetMask((pixels->slot == 0) ? ', 'GetMask(true ? ' }  # j
+    'cut_constants' { '(Version(draw).registers * 4));', '(draw.shader->registers * 4));' }  # a
+    'cut_limit_look' { 'add(draw.limit->key);', '' }  # q
+    'cut_object' { '.mesh = (placement != nullptr ? placement->object : 0u)', '.mesh = 0u' }  # f
+    'cut_uv_look' { 'if ((version.place_constants >> (index / 4) & 1) != 0) add(', 'if (false) add(' }  # r
+    'cut_one' { 'cells.kind != Cells::Kind::ONE)', 'cells.kind == Cells::Kind::MIXED)' }  # s2
+    'cut_every_one' { 'GetCells(draw).kind == Cells::Kind::MIXED', 'GetCells(draw).kind != Cells::Kind::ONE' }  # s1
+    'cut_cell' { 'return made->cell == cell;', 'return true;' }  # t2
+    'cut_swapped' { "  if (swapped) {`n", "  if (false) {`n" }  # u
+    'cut_release' { 'if (draw.cut_out == nullptr) continue;', 'continue;' }  # o
+    'cut_sampler' { 'context->PSSetSamplers(0, 1, sampler.GetAddressOf());', '' }  # h
+    'cut_refill' { 'ForgetMasks(dest.handle);', '' }  # f
   }
   $faultRoot = Join-Path $testBuild "fault_$Fault"
   New-Item -ItemType Directory -Force -Path (Join-Path $faultRoot 'src\games\ruse') | Out-Null
@@ -241,6 +264,13 @@ if ($Scale) {
     & (Join-Path $testBuild 'ruse_scale.exe') $Census $Upscaler $device
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. scale test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   }
+  return
+}
+if ($Cut) {
+  Invoke-GpuJob "tw_ruse_bridge cut-outs in the rays (GPU) $Fault" shared {
+    & (Join-Path $testBuild "ruse_bridge$suffix.exe") $Census $Upscaler cut $(if ($Fault) { 'short' } else { 'long' })
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. cut-outs test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  } -NeedVramGb 10 -NeedRamGb 6
   return
 }
 if ($AntiAliasing) {

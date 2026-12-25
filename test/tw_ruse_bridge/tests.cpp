@@ -118,6 +118,13 @@
 // 12e. A sprite under the paths with the real helper: the atlas's second layer and one card of it before the ground. Once the
 //    paths have the ambient's place, on 99% of the card's pixels: its s14 texel x 0, the helper's albedo and normal guides its own.
 //    Fault (run.ps1 -Fault bare): the atlas without its second layer; the guides alone fail.
+// 12f. Cut-outs in the rays (argv[3] cut: with tests 1 to 5 and 7 alone; bridge_replay.hpp FindCutOut): cards 2 m over the ground, not on
+//    the screen, recorded with the game's own render states, shaders' hashes and vertex formats; their masks 2048 x 2048 D3D9 textures
+//    filled by UpdateTexture. Each card's shadow on the ground against the CPU's own mask along the way to the sun (95% of its lit and
+//    of its dark pixels; the edge of an alpha ramp within 2 of 512 texels), in the first traced frame, kept still after 17, after a
+//    mask is filled again or a cut-off changes (within PLACE_STILL_FRAMES + 2 frames), after ReleaseMasks, bridge::Release and the
+//    proxy's OnDestroyDevice, and after a long still time. The rows: see Card's list there.
+//    Faults (run.ps1 -Cut -Fault): each names the row it must break in run.ps1.
 // 13. Time Each Pass (bridge.hpp, no helper): a requested frame stamped at its start, the camera pass, the bloom, the
 //    final post and its present, the bounds it didn't reach (the trace point, the anti-aliasing) -1, in order, answered
 //    a few presents on, nothing stamped after.
@@ -133,9 +140,12 @@ int main(int argc, char** argv) {
   const std::string census = (argc > 1) ? argv[1] : R"(C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso)";
   const std::string upscaler = (argc > 2) ? argv[2] : "dlss";
   // Tests 1 to 5 (the set-up H2 needs), 7 and 12 alone: nothing paced, a short run on a shared GPU ticket (run.ps1 -AntiAliasing).
-  const bool anti_aliasing_alone = argc > 3 && std::string(argv[3]) == "aa";
+  const bool anti_aliasing_alone = argc > 3 && (std::string(argv[3]) == "aa" || std::string(argv[3]) == "cut");
+  // Tests 1 to 5, 7 and 12f alone (run.ps1 -Cut); argv[4] short: without 12f's long still time.
+  const bool cut_outs_alone = argc > 3 && std::string(argv[3]) == "cut";
+  const bool cut_outs_short = argc > 4 && std::string(argv[4]) == "short";
   // The DLSS Preset of 7: K, M or N (NVIDIA's); else the row's default, L.
-  const char preset = (argc > 4) ? argv[4][0] : 'L';
+  const char preset = (argc > 4 && !cut_outs_alone) ? argv[4][0] : 'L';
   Devices devices = MakeDevices();
   auto* host = devices.host.Get();
 
@@ -2353,6 +2363,7 @@ int main(int argc, char** argv) {
       std::array<float, 16> drawn = VIEW_PROJECTION;  // the pre-pass's camera as drawn (OnDraw's jitter)
       std::function<void()> frame_start;  // 12e's draws: the frame's first, and the main pass's after the trace point
       std::function<void()> main_pass;
+      std::function<void()> cards;  // 12f's draws, in the plateau's place
       const auto play_frame = [&] {
         bridge::OnPresent(host);
         state.scene_depth = prepass_depth;  // as the scene draws set it (OnDraw): Evaluate makes the helper's set with the rays' textures
@@ -2385,13 +2396,15 @@ int main(int argc, char** argv) {
         DrawGround(host, ground_draw, flat_ps.Get(), ground, &drawn, VIEW_PROJECTION);
         if (wall.has_value()) {
           DrawGround(host, ground_draw, flat_ps.Get(), *wall, &drawn, VIEW_PROJECTION, WALL_QUAD);
-        } else {
+        } else if (!cards) {
           DrawGround(host, ground_draw, flat_ps.Get(), plateau, &drawn, VIEW_PROJECTION);
         }
         if (replay.recording) {
           record(ground);
           if (wall.has_value()) {
             record(*wall, WALL_CORNERS);
+          } else if (cards) {
+            cards();
           } else {
             record(plateau);
           }
@@ -2438,6 +2451,431 @@ int main(int argc, char** argv) {
         if (main_pass) ruse::ray_tracing::OnBloom(&command_list);
         return rays.visibility_frame == state.frame;
       };
+      // 12f. Cut-outs in the rays.
+      if (cut_outs_alone) {
+        constexpr UINT SHEET = 2048;
+        constexpr UINT CELL_TEXELS = SHEET / 4;
+        // A mask at (u, v) of its cell: a window that is not the same mirrored or upside down, another one, a ramp of alpha 0 to 1 over v
+        // (two texels a step), nothing, everything.
+        enum class Picture : uint8_t { WINDOW, OTHER_WINDOW, RAMP, EMPTY, FULL };
+        const auto alpha_of = [](Picture picture, double u, double v) -> int {
+          switch (picture) {
+            case Picture::WINDOW:       return (u > 0.2 && u < 0.5 && v > 0.15 && v < 0.45) ? 0 : 255;
+            case Picture::OTHER_WINDOW: return (u > 0.55 && u < 0.85 && v > 0.5 && v < 0.8) ? 0 : 255;
+            case Picture::RAMP:         return static_cast<int>(v * 256.0);
+            case Picture::EMPTY:        return 0;
+            default:                    return 255;
+          }
+        };
+        // A sheet of 4 x 4 cells (or one picture whole), filled as the game fills its textures: UpdateTexture, which ReShade reports before.
+        const auto fill = [&](IDirect3DTexture9* sheet, const std::array<Picture, 16>& pictures, UINT cells) {
+          ComPtr<IDirect3DTexture9> upload;
+          REQUIRE(SUCCEEDED(host->CreateTexture(SHEET, SHEET, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, upload.GetAddressOf(), nullptr)));
+          D3DLOCKED_RECT locked = {};
+          REQUIRE(SUCCEEDED(upload->LockRect(0, &locked, nullptr, 0)));
+          const UINT size = SHEET / cells;
+          for (UINT y = 0; y < SHEET; ++y) {
+            auto* const row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(locked.pBits) + (static_cast<size_t>(y) * locked.Pitch));
+            for (UINT x = 0; x < SHEET; ++x) {
+              const int alpha = alpha_of(pictures[((y / size) * cells) + (x / size)], ((x % size) + 0.5) / size, ((y % size) + 0.5) / size);
+              row[x] = (static_cast<uint32_t>(alpha) << 24) | 0x00808080u;
+            }
+          }
+          upload->UnlockRect(0);
+          ruse::replay::OnCopyResource(&command_list, {reinterpret_cast<uint64_t>(upload.Get())}, {reinterpret_cast<uint64_t>(sheet)});
+          REQUIRE(SUCCEEDED(host->UpdateTexture(upload.Get(), sheet)));
+        };
+        const auto make_sheet = [&] {
+          ComPtr<IDirect3DTexture9> sheet;
+          REQUIRE(SUCCEEDED(host->CreateTexture(SHEET, SHEET, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, sheet.GetAddressOf(), nullptr)));
+          return sheet;
+        };
+        using enum Picture;
+        // Beside each window nothing, under each ramp everything: a mask from the wrong cell can't pass.
+        const ComPtr<IDirect3DTexture9> sheet = make_sheet();
+        fill(sheet.Get(), {EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, WINDOW, EMPTY, OTHER_WINDOW, EMPTY, EMPTY, EMPTY, EMPTY, FULL, RAMP, FULL, EMPTY}, 4);
+        constexpr std::array<uint8_t, 4> WINDOW_CELL = {64, 64, 63, 63};
+        constexpr std::array<uint8_t, 4> OTHER_CELL = {192, 64, 63, 63};
+        constexpr std::array<uint8_t, 4> RAMP_CELL = {64, 192, 63, 63};
+        const ComPtr<IDirect3DTexture9> whole = make_sheet();
+        std::array<Picture, 16> pictures = {};
+        pictures.fill(WINDOW);
+        fill(whole.Get(), pictures, 1);
+        const ComPtr<IDirect3DTexture9> refilled = make_sheet();
+        pictures.fill(EMPTY);
+        fill(refilled.Get(), pictures, 1);
+        const ComPtr<IDirect3DTexture9> uncopied = make_sheet();
+        fill(uncopied.Get(), pictures, 1);
+        const ComPtr<IDirect3DTexture9> nothing = make_sheet();
+        fill(nothing.Get(), pictures, 1);
+
+        constexpr uint32_t CELL_VS = 0xD5E3CD80;          // the UV inside its cell; the texel size in c10
+        constexpr uint32_t WRAPPED_VS = 0x5B30FD32;       // the UV wrapped inside its cell
+        constexpr uint32_t WHOLE_WRAPPED_VS = 0x68DBF15F;  // the UV wrapped in the whole texture
+        struct Card {
+          const char* row = "";
+          const char* what = "";
+          uint32_t vertex_shader = CELL_VS;
+          uint32_t pixel_shader = 0;
+          IDirect3DTexture9* texture = nullptr;
+          std::array<std::array<uint8_t, 4>, 2> cells = {ruse::replay::WHOLE_SHEET, ruse::replay::WHOLE_SHEET};  // its two triangles'
+          std::array<Picture, 2> pictures = {FULL, FULL};  // what the CPU expects under each triangle
+          float repeat = 1.f;
+          bool clamped = false;
+          double edge = -1;     // a ramp's: where its shadow begins, in parts of the card
+          int factor = -1;      // the pixel constant whose w its alpha is multiplied by
+          float strength = 1.f;
+          bool in_slot_1 = false;
+          bool mixed = false;   // a triangle with two cells
+        };
+        // The ramp's alpha is two texels a step: at the middle of texel 2 x reference it reaches the reference; 0.1 lies between two steps.
+        constexpr double EDGE_HALF = 254.5 / 512.0;
+        constexpr double EDGE_OWN_TEST = 52.0 / 512.0;
+        constexpr double EDGE_WEAKER = 340.5 / 512.0;  // 170 / 255
+        std::vector<Card> list = {
+            {.row = "a", .what = "a window in its cell", .pixel_shader = 0x15FAE7FA, .texture = sheet.Get(), .cells = {WINDOW_CELL, WINDOW_CELL}, .pictures = {WINDOW, WINDOW}},
+            {.row = "b", .what = "a ramp, cut at 127 / 255", .pixel_shader = 0x15FAE7FA, .texture = sheet.Get(), .cells = {RAMP_CELL, RAMP_CELL}, .edge = EDGE_HALF},
+            {.row = "c", .what = "the team's colour in the alpha: solid", .pixel_shader = 0x2A6BD488, .texture = sheet.Get(), .cells = {WINDOW_CELL, WINDOW_CELL}},
+            {.row = "d", .what = "a ramp, its shader's own test at 0.1", .pixel_shader = 0x60449EDB, .texture = sheet.Get(), .cells = {RAMP_CELL, RAMP_CELL}, .edge = EDGE_OWN_TEST},
+            {.row = "e", .what = "solid with row a's vertex shader", .pixel_shader = 0x9153A643, .texture = sheet.Get(), .cells = {WINDOW_CELL, WINDOW_CELL}},
+            {.row = "f", .what = "a mask filled later", .pixel_shader = 0x15FAE7FA, .texture = refilled.Get(), .pictures = {EMPTY, EMPTY}},
+            {.row = "h", .what = "its cell three times", .vertex_shader = WRAPPED_VS, .pixel_shader = 0x570779B9, .texture = sheet.Get(), .cells = {WINDOW_CELL, WINDOW_CELL}, .pictures = {WINDOW, WINDOW}, .repeat = 3.f},
+            {.row = "i", .what = "the whole texture three times", .vertex_shader = WHOLE_WRAPPED_VS, .pixel_shader = 0x570779B9, .texture = whole.Get(), .pictures = {WINDOW, WINDOW}, .repeat = 3.f},
+            {.row = "j", .what = "the mask at s1", .pixel_shader = 0x070D8866, .texture = sheet.Get(), .cells = {WINDOW_CELL, WINDOW_CELL}, .pictures = {WINDOW, WINDOW}, .in_slot_1 = true},
+            {.row = "k1", .what = "the highlight at 1", .pixel_shader = 0x0034C133, .texture = sheet.Get(), .cells = {RAMP_CELL, RAMP_CELL}, .edge = EDGE_OWN_TEST, .factor = 10},
+            {.row = "k2", .what = "the highlight at 0.4: not in the picture", .pixel_shader = 0x0034C133, .texture = sheet.Get(), .cells = {RAMP_CELL, RAMP_CELL}, .pictures = {EMPTY, EMPTY}, .factor = 10, .strength = 0.4f},
+            {.row = "n", .what = "a mask that wasn't copied: solid", .pixel_shader = 0x15FAE7FA, .texture = uncopied.Get()},
+            {.row = "p", .what = "two cells in a triangle: solid", .pixel_shader = 0x15FAE7FA, .texture = sheet.Get(), .cells = {WINDOW_CELL, OTHER_CELL}, .mixed = true},
+            {.row = "q", .what = "a ramp under a factor", .pixel_shader = 0x9240DCD6, .texture = sheet.Get(), .cells = {RAMP_CELL, RAMP_CELL}, .edge = EDGE_HALF, .factor = 9},
+            {.row = "s1", .what = "a cell a triangle", .pixel_shader = 0x15FAE7FA, .texture = sheet.Get(), .cells = {WINDOW_CELL, OTHER_CELL}, .pictures = {WINDOW, OTHER_WINDOW}},
+            {.row = "s2", .what = "wrapped, two cells: solid", .vertex_shader = WRAPPED_VS, .pixel_shader = 0x570779B9, .texture = sheet.Get(), .cells = {WINDOW_CELL, OTHER_CELL}},
+            {.row = "t1", .what = "wrapped, one cell", .vertex_shader = WRAPPED_VS, .pixel_shader = 0x570779B9, .texture = sheet.Get(), .cells = {WINDOW_CELL, WINDOW_CELL}, .pictures = {WINDOW, WINDOW}},
+            {.row = "t2", .what = "wrapped, another cell of the same sheet", .vertex_shader = WRAPPED_VS, .pixel_shader = 0x570779B9, .texture = sheet.Get(), .cells = {OTHER_CELL, OTHER_CELL}, .pictures = {OTHER_WINDOW, OTHER_WINDOW}},
+            {.row = "w1", .what = "the sampler wraps", .pixel_shader = 0x15FAE7FA, .texture = whole.Get(), .pictures = {WINDOW, WINDOW}, .repeat = 2.f},
+            {.row = "w2", .what = "the sampler clamps", .pixel_shader = 0x15FAE7FA, .texture = whole.Get(), .pictures = {WINDOW, WINDOW}, .repeat = 2.f, .clamped = true},
+        };
+
+        // Six corners a card (its triangles share none): the place in the card, the UV as the game's vertices hold it, the cell.
+        struct Corner {
+          std::array<float, 3> position;
+          std::array<float, 2> uv;
+          std::array<uint8_t, 4> cell;
+          std::array<float, 3> normal;
+        };
+        constexpr uint64_t CARD_DECLARATION = 0xDEC3;
+        constexpr uint64_t CARD_DECLARATION_SWAPPED = 0xDEC4;
+        constexpr uint64_t CARD_CORNERS = 0xB0F7;
+        constexpr uint64_t CARD_CORNERS_SWAPPED = 0xB0F8;
+        constexpr uint64_t CARD_INDICES = 0xB0F9;
+        std::vector<Corner> corners;
+        std::vector<Corner> swapped_corners;
+        std::vector<uint16_t> indices;
+        for (const Card& card : list) {
+          for (size_t index = 0; index < 6; ++index) {
+            const float x = (QUAD_INDICES[index] & 1) != 0 ? 1.f : 0.f;
+            const float y = QUAD_INDICES[index] > 1 ? 1.f : 0.f;
+            // The cell's own UV has its v from -1 to 0 (output.uv = (uv + (-0.5, 0.5)) x inset + 0.5).
+            const float down = (card.vertex_shader == CELL_VS) ? -1.f : 0.f;
+            corners.push_back({.position = {x, y, 0.f},
+                               .uv = {x * card.repeat, (y * card.repeat) + down},
+                               .cell = card.cells[(card.mixed ? index % 2 : index / 3)],
+                               .normal = {0.f, 0.f, 1.f}});
+            indices.push_back(static_cast<uint16_t>(indices.size()));
+            swapped_corners.push_back(corners.back());
+            std::swap(swapped_corners.back().cell[0], swapped_corners.back().cell[2]);
+          }
+        }
+        const auto bytes_of = [](const auto& items) {
+          const auto* const bytes = reinterpret_cast<const uint8_t*>(items.data());
+          return std::vector<uint8_t>(bytes, bytes + (items.size() * sizeof(items[0])));
+        };
+        mirror(CARD_CORNERS, bytes_of(corners));
+        mirror(CARD_CORNERS_SWAPPED, bytes_of(swapped_corners));
+        mirror(CARD_INDICES, bytes_of(indices));
+        for (const auto& [handle, cell_format] : {std::pair{CARD_DECLARATION, reshade::api::format::r8g8b8a8_unorm},
+                                                  std::pair{CARD_DECLARATION_SWAPPED, reshade::api::format::b8g8r8a8_unorm}}) {
+          std::array<reshade::api::input_element, 4> elements = {{
+              {.semantic = "POSITION", .semantic_index = 0, .format = reshade::api::format::r32g32b32_float, .offset = offsetof(Corner, position)},
+              {.semantic = "TEXCOORD", .semantic_index = 0, .format = reshade::api::format::r32g32_float, .offset = offsetof(Corner, uv)},
+              {.semantic = "TEXCOORD", .semantic_index = 1, .format = cell_format, .offset = offsetof(Corner, cell)},
+              {.semantic = "NORMAL", .semantic_index = 0, .format = reshade::api::format::r32g32b32_float, .offset = offsetof(Corner, normal)},
+          }};
+          const reshade::api::pipeline_subobject input = {.type = reshade::api::pipeline_subobject_type::input_layout, .count = 4, .data = elements.data()};
+          ruse::replay::OnInitPipeline(&game_device, {}, 1, &input, {handle});
+        }
+
+        constexpr double CARD_SIZE = 2200;
+        constexpr double CARD_PITCH = 2700;
+        constexpr double CARD_HEIGHT = 200;
+        constexpr size_t CARDS_A_ROW = 5;
+        const auto corner_of = [&](size_t index) {
+          return std::array<double, 2>{
+              (0.5 * (static_cast<double>(ground.box_min[0]) + ground.box_max[0])) + ((static_cast<double>(index % CARDS_A_ROW) - 2.5) * CARD_PITCH),
+              (0.5 * (static_cast<double>(ground.box_min[1]) + ground.box_max[1])) + ((static_cast<double>(index / CARDS_A_ROW) - 2.0) * CARD_PITCH)};
+        };
+        const auto shader_of = [](uint32_t hash) {
+          const auto found = std::ranges::lower_bound(ruse::replay::SHADERS, hash, {}, &ruse::replay::ReplayShader::hash);
+          REQUIRE(found != ruse::replay::SHADERS.end() && found->hash == hash);
+          return &*found;
+        };
+        using reshade::api::dynamic_state;
+        const auto set_states = [&](bool tested) {
+          constexpr std::array<dynamic_state, 8> STATES = {
+              dynamic_state::primitive_topology, dynamic_state::blend_enable, dynamic_state::depth_enable, dynamic_state::depth_write_mask,
+              dynamic_state::render_target_write_mask, dynamic_state::alpha_test_enable, dynamic_state::alpha_reference_value, dynamic_state::alpha_func};
+          const std::array<uint32_t, 8> values = {static_cast<uint32_t>(reshade::api::primitive_topology::triangle_list), 0, 1, 1, 0xF, tested ? 1u : 0u, 127,
+                                                  static_cast<uint32_t>(reshade::api::compare_op::greater_equal)};
+          ruse::replay::OnBindPipelineStates(&command_list, STATES.size(), STATES.data(), values.data());
+        };
+        const Matrix camera_rows = ToDouble(VIEW_PROJECTION);
+        const auto draw_card = [&](size_t index, uint32_t vertex_shader, float scroll = 0.f) {
+          const Card& card = list[index];
+          const std::array<double, 2> at = corner_of(index);
+          const Matrix world = {CARD_SIZE, 0, 0, at[0], 0, CARD_SIZE, 0, at[1], 0, 0, 1, ground.height + CARD_HEIGHT, 0, 0, 0, 1};
+          std::array<float, 1024> constants = {};
+          const std::array<float, 16> world_rows = ToFloat(world);
+          if (vertex_shader == CELL_VS) {
+            std::ranges::copy(ToFloat(Multiply(camera_rows, world)), constants.begin());
+            const std::array<float, 4> texel = {1.f / SHEET, 1.f / SHEET, SHEET, SHEET};
+            std::ranges::copy(texel, constants.begin() + (10 * 4));
+          } else {
+            std::ranges::copy(VIEW_PROJECTION, constants.begin());
+            std::copy_n(world_rows.begin(), 12, constants.begin() + ((vertex_shader == WHOLE_WRAPPED_VS ? 4 : 8) * 4));
+            constants[(13 * 4) + 1] = scroll;
+          }
+          bridge::OnPushConstants(2, 0, static_cast<uint32_t>(constants.size()), constants.data());
+          if (card.factor >= 0) {
+            bridge::OnPushConstants(5, static_cast<uint32_t>((card.factor * 4) + 3), 1, &card.strength);
+          }
+          state.pixel_texture_0 = reinterpret_cast<uint64_t>(card.in_slot_1 ? nothing.Get() : card.texture);
+          state.pixel_texture_1 = reinterpret_cast<uint64_t>(card.in_slot_1 ? card.texture : nothing.Get());
+          const DWORD address = card.clamped ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP;
+          state.sampler_address = {{{address, address}, {D3DTADDRESS_WRAP, D3DTADDRESS_WRAP}}};
+          ruse::replay::Record(shader_of(vertex_shader), card.pixel_shader, 6, static_cast<uint32_t>(index * 6), 0);
+        };
+        const auto bind_card_buffers = [&] {
+          constexpr reshade::api::resource BUFFER = {CARD_CORNERS};
+          constexpr uint64_t OFFSET = 0;
+          constexpr uint32_t STRIDE = sizeof(Corner);
+          ruse::replay::OnBindPipeline(&command_list, reshade::api::pipeline_stage::input_assembler, {CARD_DECLARATION});
+          ruse::replay::OnBindVertexBuffers(&command_list, 0, 1, &BUFFER, &OFFSET, &STRIDE);
+          ruse::replay::OnBindIndexBuffer(&command_list, {CARD_INDICES}, 0, 2);
+        };
+        cards = [&] {
+          const uint64_t bound = state.pixel_texture_0;
+          bind_card_buffers();
+          set_states(true);
+          for (size_t index = 0; index < list.size(); ++index) {
+            draw_card(index, list[index].vertex_shader);
+          }
+          set_states(false);
+          state.pixel_texture_0 = bound;
+          // Row n: its mask never gets its copy.
+          std::erase_if(replay.new_masks, [&](const auto& made) { return made->source.Get() == uncopied.Get(); });
+        };
+
+        // Each ground pixel's card and place in it (on its way to the sun), once: parts of the card.
+        struct Seen {
+          size_t pixel = 0;
+          double u = 0;
+          double v = 0;
+        };
+        std::vector<std::vector<Seen>> seen(list.size());
+        for (UINT y = 0; y < HEIGHT; ++y) {
+          for (UINT x = 0; x < WIDTH; ++x) {
+            const GroundHit hit = HitGround(inverse, ground, x, y);
+            if (hit.inside < 0.005) continue;
+            for (size_t index = 0; index < list.size(); ++index) {
+              const std::array<double, 2> at = corner_of(index);
+              const double u = (hit.point[0] + (CARD_HEIGHT * toward_sun[0] / toward_sun[2]) - at[0]) / CARD_SIZE;
+              const double v = (hit.point[1] + (CARD_HEIGHT * toward_sun[1] / toward_sun[2]) - at[1]) / CARD_SIZE;
+              if (u > 0.02 && u < 0.98 && v > 0.02 && v < 0.98) {
+                seen[index].push_back({.pixel = (static_cast<size_t>(y) * WIDTH) + x, .u = u, .v = v});
+                break;
+              }
+            }
+          }
+        }
+        // Whether the card blocks the sun at (u, v): 1, 0, or -1 within MARGIN of an edge.
+        const auto blocks = [&](const Card& card, double u, double v) {
+          constexpr double MARGIN = 0.012;
+          int answer = -2;
+          for (const auto& [du, dv] : {std::pair{0.0, 0.0}, {MARGIN, 0.0}, {-MARGIN, 0.0}, {0.0, MARGIN}, {0.0, -MARGIN}, {MARGIN, MARGIN}, {-MARGIN, -MARGIN},
+                                       {MARGIN, -MARGIN}, {-MARGIN, MARGIN}}) {
+            const double x = u + du;
+            const double y = v + dv;
+            const auto in_mask = [&](double at) {
+              const double repeated = at * card.repeat;
+              return card.clamped ? std::clamp(repeated, 0.001, 0.999) : repeated - std::floor(repeated);
+            };
+            // The quad's diagonal runs from (1, 0) to (0, 1).
+            const int here = alpha_of(card.pictures[x + y < 1.0 ? 0 : 1], in_mask(x), in_mask(y)) >= 127 ? 1 : 0;
+            if (answer != -2 && answer != here) return -1;
+            answer = here;
+          }
+          return answer;
+        };
+        // The last frame's shadows, row by row. False: `row` (all rows without one) isn't right; said when `say`.
+        const auto rows_right = [&](std::string_view stage, bool say, std::string_view row = {}) {
+          const std::vector<uint8_t> sun = ReadHost(host, rays.visibility.host_surface.Get(), 4);
+          bool all = true;
+          for (size_t index = 0; index < list.size(); ++index) {
+            const Card& card = list[index];
+            if (!row.empty() && row != card.row) continue;
+            bool right = false;
+            std::string numbers;
+            if (card.edge >= 0) {
+              // The ramp is nothing before its edge: as many of the pixels are lit as lie before it.
+              double lit = 0;
+              std::vector<double> places;
+              for (const Seen& pixel : seen[index]) {
+                lit += Float(sun, pixel.pixel);
+                places.push_back(pixel.v);
+              }
+              std::ranges::sort(places);
+              const double edge = places.empty() ? -1 : places[std::min(static_cast<size_t>(lit), places.size() - 1)];
+              right = places.size() > 100 * SCENE_AREA / 9 && std::abs(edge - card.edge) <= 2.0 / 512.0;
+              numbers = std::format("the edge at {:.4f}, wanted {:.4f} (within {:.4f}), {} pixels", edge, card.edge, 2.0 / 512.0, places.size());
+            } else {
+              std::array<size_t, 2> wanted = {};
+              std::array<size_t, 2> met = {};
+              for (const Seen& pixel : seen[index]) {
+                const int blocked = blocks(card, pixel.u, pixel.v);
+                if (blocked < 0) continue;
+                ++wanted[blocked];
+                const float light = Float(sun, pixel.pixel);
+                met[blocked] += (blocked == 1 ? light < 0.25f : light > 0.75f) ? 1 : 0;
+              }
+              const bool holes = card.pictures[0] == WINDOW || card.pictures[0] == EMPTY;
+              const bool solid_part = card.pictures[0] != EMPTY;
+              right = met[0] * 100 >= wanted[0] * 95 && met[1] * 100 >= wanted[1] * 95 && (!holes || wanted[0] > SCENE_AREA)
+                      && (!solid_part || wanted[1] > 10 * SCENE_AREA);
+              numbers = std::format("lit {} of {}, dark {} of {}", met[0], wanted[0], met[1], wanted[1]);
+            }
+            if (say) {
+              std::printf("%s row %s (%s): %s%s\n", right ? "  " : "FAIL", card.row, card.what, numbers.c_str(), std::format("; {}", stage).c_str());
+              if (!right) ++failures;
+            }
+            all = all && right;
+          }
+          return all;
+        };
+        const auto play_traced = [&](size_t count) {
+          size_t frames = 0;
+          for (const ULONGLONG began = GetTickCount64(); frames < count && GetTickCount64() - began < 120000;) {
+            if (play_frame()) {
+              ++frames;
+            } else {
+              Sleep(1);
+            }
+          }
+          CHECK(frames == count);
+        };
+        const auto lines_with = [](std::string_view text) {
+          return std::ranges::count_if(logged, [&](const std::string& line) { return line.find(text) != std::string::npos; });
+        };
+        const auto card_of = [&](std::string_view row) -> Card& { return *std::ranges::find_if(list, [&](const Card& card) { return row == card.row; }); };
+
+        play_traced(1);
+        std::printf("12f: %zu cards, %u cut out, %u solid instead, %zu masks\n", list.size(), replay.previous_counts.cut_outs, replay.previous_counts.solid_masks,
+                    replay.masks.size());
+        rows_right("the first traced frame", true);
+        // Row n's texture alone; p, s2: their cells.
+        CHECK(replay.previous_counts.solid_masks == 3);
+        CHECK(lines_with("a cut-out stays solid in the rays") == 3 && lines_with("its mask wasn't copied") == 1
+              && lines_with("its cells can't be used") == 1 && lines_with("its tiles are of more than one cell") == 1);
+        play_traced(ruse::replay::PLACE_STILL_FRAMES + 8);
+        rows_right("kept still", true);
+
+        // Row f: its texture filled, 20 frames later once more with the window elsewhere; row q: its factor to 0.75 with the first.
+        for (const Picture picture : {WINDOW, OTHER_WINDOW}) {
+          pictures.fill(picture);
+          fill(refilled.Get(), pictures, 1);
+          card_of("f").pictures = {picture, picture};
+          card_of("q").strength = 0.75f;
+          card_of("q").edge = EDGE_WEAKER;
+          play_traced(ruse::replay::PLACE_STILL_FRAMES + 2);
+          rows_right(picture == WINDOW ? "18 frames after f's first fill and q's change" : "18 frames after f's second fill", true);
+          play_traced(4);
+        }
+
+        // Row o: a D3D9 Reset and the proxy's end between two frames: no mask, no recorded draw and nothing of ours holds the game's textures.
+        const uint64_t scene_texture = state.pixel_texture_0;
+        ruse::bridge::Release();
+        ruse::ray_tracing::ReleaseHost();
+        ruse::replay::ReleaseMasks();
+        state.camera_valid = true;  // the next camera pass's
+        state.pixel_texture_0 = scene_texture;
+        CHECK(replay.masks.empty() && replay.new_masks.empty());
+        const bool row_o = std::ranges::none_of(replay.previous, [](const auto& draw) { return draw.cut_out != nullptr || draw.mask != nullptr; });
+        sheet->AddRef();
+        const ULONG held = sheet->Release();
+        std::printf("%s row o (ReleaseMasks): no recorded draw keeps its mask: %s, the game's sheet held %lu times (by this test: 1)\n", row_o && held == 1 ? "  " : "FAIL",
+                    row_o ? "right" : "wrong", held);
+        if (!row_o || held != 1) ++failures;
+        ruse::replay::OnDestroyDevice(&proxy_device);
+        play_traced(ruse::replay::PLACE_STILL_FRAMES + 2);
+        rows_right("after ReleaseMasks and the proxy's end", true);
+
+        // Row l: a long still time (rt_core lets go of what it hasn't seen for 10 s, the helper of a mesh not drawn for 300 frames).
+        if (!cut_outs_short) {
+          const ULONGLONG began = GetTickCount64();
+          size_t frames = 0;
+          while (frames < 900 || GetTickCount64() - began < 15000) {
+            frames += play_frame() ? 1 : 0;
+          }
+          std::printf("12f: %zu more traced frames in %llu ms\n", frames, GetTickCount64() - began);
+          rows_right("row l: after a long still time", true);
+        }
+        cards = {};
+
+        // Row r, no trace: a tile that scrolls (0B75F4CA: c13) after 20 still frames is a new placement of the same object.
+        {
+          const size_t tile = static_cast<size_t>(&card_of("t1") - list.data());
+          replay.draws.clear();
+          replay.constants.clear();
+          replay.recording = true;
+          bind_card_buffers();
+          set_states(true);
+          const auto replay_tile = [&](float scroll) {
+            draw_card(tile, 0x0B75F4CA, scroll);
+            ruse::replay::Replay(std::span<const float>(state.camera).subspan(16, 16));
+            REQUIRE(replay.previous.size() == 1);
+            const auto& draw = replay.previous[0];
+            CHECK(draw.cut_out != nullptr);
+            return std::pair{replay.placements.at(draw.place_key)[draw.place_index], draw.placed};
+          };
+          for (int frame = 0; frame < 20; ++frame) replay_tile(0.f);
+          const auto [before, stood] = replay_tile(0.f);
+          const auto [after, still] = replay_tile(0.25f);
+          const bool right = stood && !still && after.serial != before.serial && after.object == before.object;
+          std::printf("%s row r (a scrolled tile): placed %d then %d, serial %u then %u, object %u then %u\n", right ? "  " : "FAIL", stood ? 1 : 0, still ? 1 : 0,
+                      before.serial, after.serial, before.object, after.object);
+          if (!right) ++failures;
+        }
+        // Row u, no trace: the same cell as UBYTE4N and as D3DCOLOR.
+        {
+          ruse::replay::Draw draw = {.shader = shader_of(CELL_VS), .declaration = CARD_DECLARATION, .streams = {CARD_CORNERS}, .strides = {sizeof(Corner)},
+                                     .index_buffer = CARD_INDICES, .index_size = 2, .index_count = 6,
+                                     .first_index = static_cast<uint32_t>((&card_of("b") - list.data()) * 6)};
+          const ruse::replay::Cells bytes = ruse::replay::GetCells(draw);
+          draw.declaration = CARD_DECLARATION_SWAPPED;
+          draw.streams = {CARD_CORNERS_SWAPPED};
+          const ruse::replay::Cells colour = ruse::replay::GetCells(draw);
+          const bool right = bytes.kind == ruse::replay::Cells::Kind::ONE && colour.kind == bytes.kind && bytes.cell == RAMP_CELL && colour.cell == RAMP_CELL;
+          std::printf("%s row u (the cell as UBYTE4N and as D3DCOLOR): %u %u %u %u and %u %u %u %u\n", right ? "  " : "FAIL", bytes.cell[0], bytes.cell[1],
+                      bytes.cell[2], bytes.cell[3], colour.cell[0], colour.cell[1], colour.cell[2], colour.cell[3]);
+          if (!right) ++failures;
+        }
+        ruse::replay::ReleaseMasks();
+        rays = ruse::ray_tracing::State{};
+        twattila::rt_scene::Update({});
+        state = bridge::State{};
+        twattila::dlaa_bridge::Shutdown();
+        renodx::utils::device_proxy::proxy_device_reshade = nullptr;
+        std::printf(failures == 0 ? "PASS\n" : "%d FAILURES\n", failures);
+        return failures == 0 ? 0 : 1;
+      }
       std::vector<Count> traced;
       const ULONGLONG started = GetTickCount64();
       // Two minutes: the helper's first start on a driver without its pipelines, with other jobs beside it, took over 18 s.
@@ -3109,11 +3547,11 @@ int main(int argc, char** argv) {
             for (const std::array<uint32_t, 5>& states : {std::array<uint32_t, 5>{TRIANGLES, 1, 1, 1, 0xF}, {TRIANGLES, 0, 0, 1, 0xF}, {TRIANGLES, 0, 1, 0, 0xF},
                                                           {TRIANGLES, 0, 1, 1, 0}}) {
               set_states(states);
-              ruse::replay::Record(shader, 6, 0, 0);
+              ruse::replay::Record(shader, 0u, 6, 0, 0);
               CHECK(replay.draws.empty());
             }
             set_states(SOLID);
-            ruse::replay::Record(shader, 6, 0, 0);
+            ruse::replay::Record(shader, 0u, 6, 0, 0);
             CHECK(replay.draws.size() == 1 && replay.counts.see_through == 4);
             ruse::replay::Replay(last_inverse);
           }
