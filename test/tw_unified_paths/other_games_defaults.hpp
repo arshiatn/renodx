@@ -47,7 +47,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"preset", "PathTracingBounces", 1.f, 1.f},
     {"preset", "RayTracedReflections", 1.f, 1.f},
     {"preset", "RayTracedReflectionSamples", 1.f, 1.f},
-    {"preset", "RayTracedReflectionReuse", 2.f, 2.f},
+    {"preset", "RayTracedReflectionReuse", 0.f, 0.f},  // since R-2651, for every game
     {"preset", "RayTracedWaterReflections", 1.f, 1.f},
     {"preset", "RayTracedWaterSteady", 1.f, 1.f},
     {"preset", "RayTracedWaterSoft", 1.f, 1.f},

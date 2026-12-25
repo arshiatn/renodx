@@ -2943,6 +2943,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 1.f;
   });
+  // 4: Reflection Reuse at Own ReSTIR, the RT/PT preset's and most games' default until R-2651, is cleared; Off and From ReSTIR GI kept.
+  graphics_page::ClearSavedRows(4, {"RayTracedReflectionReuse"}, "RayTracingRowsRevision", [](const std::string& preset) {
+    float value = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReflectionReuse", value) && value != 2.f;
+  });
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // Ray-Traced Light Bounce Range at NVIDIA's 1000 m: a preset saved at exactly the old default (and top) 50 m is cleared once,
   // another value kept. At 50 m the open sky would come in behind every ray's end, the game's ambient being out.
