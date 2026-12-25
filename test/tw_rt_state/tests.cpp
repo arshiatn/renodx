@@ -569,6 +569,7 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     present();
     const std::unique_lock lock(runtime.mutex);
     ForgetScene();
+    runtime.sets_wait = false;  // No limit by time (SET_MAIN_MS): a slow PC would change the counts of frames.
     runtime.frame += 100;
   };
   const auto held = [&](const Mesh& mesh) -> Runtime::ClusterMesh* {

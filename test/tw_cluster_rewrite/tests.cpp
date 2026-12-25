@@ -148,6 +148,7 @@ int main() {
     const std::unique_lock lock(runtime.mutex);
     ++runtime.frame;
     runtime.set_builds = 0;
+    runtime.set_main_ticks = 0;
   };
   // Its set made (ready to go into a trace), else none; Capture's test for its blocks.
   const auto made = [&](ID3D11Buffer* buffer) -> const scene::internal::Runtime::ClusterMesh* {

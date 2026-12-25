@@ -39,7 +39,13 @@ $Controls = @(
   @{ Name = 'corners_kept'; Rows = 'r'; From = '  mesh.corners.Reset();'; To = '' },
   # The game's thread's time a picture: without its limit; its unit wrong.
   @{ Name = 'no_time_limit'; Rows = 'v'; From = '  if (runtime.sets_wait && runtime.set_main_ticks > most_ticks) return;'; To = '' },
-  @{ Name = 'limit_in_seconds'; Rows = 'v'; From = 'frequency.QuadPart * SET_MAIN_MS / 1000;'; To = 'frequency.QuadPart * SET_MAIN_MS;' }
+  @{ Name = 'limit_in_seconds'; Rows = 'v'; From = 'frequency.QuadPart * SET_MAIN_MS / 1000;'; To = 'frequency.QuadPart * SET_MAIN_MS;' },
+  # The soldiers' room told only behind a picture that counts; the gate open for the sets while the masks still come.
+  @{ Name = 'room_not_told'; Rows = 'w'; From = 'std::max(runtime.traced_frame + 1, runtime.uncounted_frame + 1)'; To = '(runtime.traced_frame + 1)' },
+  # The room as the loose triangles leave it; the same in the first picture alone, whose draws don't know yet that they can be small.
+  @{ Name = 'loose_fill_room'; Rows = 'w'; From = 'if (runtime.unit_room && runtime.sets_wait && (runtime.sets_wait_frames < 3 || runtime.sets_on_way != 0)) {'; To = 'if (false) {' },
+  @{ Name = 'first_fills_room'; Rows = 'w'; From = '(runtime.sets_wait_frames < 3 || runtime.sets_on_way != 0)'; To = '(runtime.sets_on_way != 0)' },
+  @{ Name = 'sets_alone'; Rows = 'x'; From = 'runtime.sets_on_way == 0 && !masks_wait;'; To = 'runtime.sets_on_way == 0;' }
 )
 if ($Only) { $Controls = @($Controls | Where-Object { $_.Name -in $Only }) }
 if ($NoControls) { $Controls = @() }

@@ -1,6 +1,6 @@
 // A new scene's first pictures with rays (twattila/rt_core.hpp: PrepareClusterSet, Capture, Trace, ForgetScene; R-3130), on the graphics
 // card: the real InstallScene, Update, Capture and Trace, and a stand-in helper that takes every request, keeps the cluster sets' bytes and
-// answers with compact draws from its first scene on (rt_compact_ok). Every bar was written before the first run. m to o, r and v run with
+// answers with compact draws from its first scene on (rt_compact_ok). Every bar was written before its first run. m to o, r and v run with
 // SET_MAIN_MS, the limit by time; the others without it: a slow PC would change their counts of pictures.
 // a. 600 new meshes in one picture (300 soldiers, 300 kinds of placed grass, 1 M triangles): every soldier in its small form in at most 6
 //    pictures. b. The grass's sets made in at most 8. (With 16 sets a picture, as before 12-25: 38 and more.)
@@ -27,6 +27,10 @@
 // p. One line in the log a scene, with the number of traced pictures. q. A picture that doesn't count says so to a host that asks
 //    (MasksOnTheirWay), one that counts does not.
 // v. 21 ms of a picture spent before its first draw: none of 20 new meshes begun in it; 10 ms: some; none spent: all.
+// w. Soldiers Out of View (their reach from the soldiers' room, UnitRoom), the last picture with rays more than 30 presents back: the whole
+//    100 m from the second picture of the wait on, though the first four pictures' loose triangles find their share full.
+// x. The masks' wait ends (60 lists without an answer) in the middle of ten pictures that each bring a new soldier: the first that counts
+//    is a later one, without a loose soldier.
 // CONTROLS (run.ps1): a wrong rt_core.hpp for each.
 // tests.exe [letters: only their scenes, each of these rows must fail]
 #include <windows.h>
@@ -791,13 +795,57 @@ int main(int argc, char** argv) {
     Row('v', past == 0 && within > 0 && all == 20, std::format("of 20 new meshes begun: {} with 21 ms of the picture spent, {} with 10, {} with none", past, within, all));
   }
 
+  if (Asked("w")) {
+    const std::vector<Mesh> soldiers = game->MakeMany(20, 200, 8750);
+    game->NewScene();
+    // The last scene's pictures with rays, too, tell nothing any more.
+    for (uint64_t present = 0; present <= core::internal::SCENE_GONE_FRAMES; ++present) core::Update(game->settings);
+    size_t first = 0;
+    size_t whole = 0;
+    twattila::soldier_reach::State state;
+    for (size_t picture = 1; picture <= 100 && first == 0; ++picture) {
+      const bool counts = game->Play(soldiers, {}, picture <= 4).counts;
+      whole += (twattila::soldier_reach::Next(&state, 100.f, core::UnitRoom()) == 100.f && picture > 1) ? 1u : 0u;
+      if (counts) {
+        first = picture;
+      }
+    }
+    Row('w', first > 4 && whole == first - 1, std::format("soldiers out of view: the whole reach in {} of the pictures 2 to {}, the first that counts", whole, first));
+  }
+
+  if (Asked("x")) {
+    const std::vector<Mesh> soldiers = game->MakeMany(20, 200, 8800);
+    const std::vector<Mesh> grass = game->MakeMany(1, 200, 8900);  // its mask is the one that is waited for
+    game->NewScene();
+    // The helper's scene new: the masks' lists are counted from here on, over the next scene's start too (ForgetScene leaves them).
+    ++bridge_api::bridge.shared->rt_device;
+    size_t counted = 0;
+    for (int picture = 0; picture < 40; ++picture) counted += game->Play(std::span(soldiers).first(10), grass).counts ? 1u : 0u;
+    {
+      const std::unique_lock lock(game->runtime.mutex);
+      core::internal::ForgetScene();
+    }
+    // The 60th list is picture 20's; a new soldier in each of the pictures 15 to 24.
+    size_t first = 0;
+    size_t loose = 0;
+    for (size_t picture = 1; picture <= 50 && first == 0; ++picture) {
+      const Picture shown = game->Play(std::span(soldiers).first(std::clamp<size_t>(picture, 14, 24) - 4), grass);
+      if (shown.counts) {
+        first = picture;
+        loose = shown.loose;
+      }
+    }
+    Row('x', counted == 0 && first > 20 && first <= 40 && loose == 0,
+        std::format("new soldiers as the masks' wait ends: {} of 40 pictures count before, then picture {} is the first, {} loose in it", counted, first, loose));
+  }
+
   bool good = failed.empty();
   if (!wanted.empty()) {
     good = std::ranges::all_of(wanted, [](char letter) { return failed.contains(letter); });
     std::printf("%s: the rows %s %s\n", good ? "caught" : "NOT CAUGHT", wanted.c_str(), good ? "fail, as they must" : "do not all fail");
   } else {
     std::printf("%s: %zu rows\n", good ? "ALL PASS" : "FAILED", passed.size());
-    good = good && passed.size() == 22;
+    good = good && passed.size() == 24;
   }
   std::fflush(stdout);
   std::_Exit(good ? 0 : 1);

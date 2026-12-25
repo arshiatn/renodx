@@ -2909,8 +2909,8 @@ inline int64_t* SetMainTicks() {
 // thread), at a later draw its set and remap index buffer taken. All of a frame's new meshes at once, however many: rays
 // through a mesh without its set cost many times as much [NV: RTX Remix a437ee8 rtx_blas_build_budget.h:41 "Skinned draws do
 // not wait"; vk_animated_clusters renderer_raytrace_clusters.cpp:466-471]; only while the rays wait for them, past SET_MAIN_MS the
-// others go on in the next picture. `corners_only`: never made without
-// its corners (a draw left out: they come as soon as the captured buffer has room for one instance). `grass`: placed grass's vertices
+// others go on in the next picture. `corners_only`: never made without its corners (a draw left out: they come as soon as the
+// captured buffer has room for one instance). `grass`: placed grass's vertices
 // (null: another mesh), copied and read after the indices, so that its set has each triangle once. runtime.mutex held.
 inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3D11Buffer* index_buffer, DXGI_FORMAT format, UINT offset,
                               UINT first_index, UINT index_count, bool corners_only = false, const GrassVertices* grass = nullptr) {
@@ -8591,7 +8591,10 @@ inline void Update(const Settings& settings) {
   runtime.world_vertices = internal::WORLD_BASE;
   runtime.tessellated_draws = 0;
   runtime.unit_room.reset();
-  if (internal::Enabled() && runtime.traced_frame != UINT64_MAX && runtime.traced_frame + internal::SCENE_GONE_FRAMES >= runtime.frame) {
+  // A picture that waits for its scene (uncounted_frame) tells it too: the soldiers out of view come while the game's light still hides
+  // their loose triangles, not with the first pictures of the rays. Never is UINT64_MAX: 0 here.
+  const uint64_t last_traced = std::max(runtime.traced_frame + 1, runtime.uncounted_frame + 1);
+  if (internal::Enabled() && last_traced != 0 && last_traced + internal::SCENE_GONE_FRAMES > runtime.frame) {
     runtime.unit_room = {
         // Past the alpha-tested corners' share a soldier in the picture turns solid (Capture): a limit of the units' like the
         // others. The share of the frame that ended: before the next one's below.
@@ -8610,6 +8613,12 @@ inline void Update(const Settings& settings) {
                                               .clusters = dlaa_bridge::RT_DYNAMIC_CLUSTERS}),
         .left_out = runtime.dynamic_left_out,
     };
+  }
+  // Until a new scene's meshes are small (Trace's wait) its loose triangles fill the room, about four times the texels of their small forms:
+  // that says nothing of the pictures the rays are shown in, and soldier_reach::Next would hold the reach at none for 60 more of them.
+  // All of the reach comes meanwhile [NV: RTXPT Sample.cpp:1543-1570, every mesh of the scene before the first picture, in view or not].
+  if (runtime.unit_room && runtime.sets_wait && (runtime.sets_wait_frames < 3 || runtime.sets_on_way != 0)) {
+    runtime.unit_room = soldier_reach::Room{};
   }
   runtime.dynamic_left_out = false;
   runtime.dynamic_vertices = 0;
