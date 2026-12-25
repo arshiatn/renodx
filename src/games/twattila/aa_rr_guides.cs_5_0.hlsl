@@ -204,7 +204,8 @@ void main(uint3 id : SV_DispatchThreadID)
   if (drawn_since) {
     diffuse_albedo[id.xy] = float4(0.5f, 0.5f, 0.5f, 1.f);
     specular_albedo[id.xy] = float4(0.f, 0.f, 0.f, 1.f);
-    normals[id.xy] = float4(normalize(g_camera_position - on_ray.xyz / on_ray.w), 0.f);
+    // -2: what stands here now is not the surface the paths left a record of (the helper's rr_psr.hlsl paints none over it).
+    normals[id.xy] = float4(normalize(g_camera_position - on_ray.xyz / on_ray.w), -2.f);
     roughness[id.xy] = 1.f;
     specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(1.f);
     return;
@@ -274,7 +275,7 @@ void main(uint3 id : SV_DispatchThreadID)
   }
   diffuse_albedo[id.xy] = float4(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, 1.f);
   specular_albedo[id.xy] = float4(lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight), 1.f);
-  normals[id.xy] = float4(world_normal, 0.f);
+  normals[id.xy] = float4(world_normal, -1.f);  // the water's mark, for its mirrored layer (rr_psr.hlsl)
   roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
   if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(water_roughness);
 #else

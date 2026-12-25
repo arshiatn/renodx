@@ -47,7 +47,7 @@ void main(uint3 id : SV_DispatchThreadID)
   const float n_dot_v = dot(world_normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
   diffuse_albedo[id.xy] = float4(albedo.rgb * (1.f - albedo.a), 1.f);
   specular_albedo[id.xy] = float4(RrSpecularAlbedo(albedo.a * t_specular[id.xy].rgb, linear_roughness, n_dot_v), 1.f);
-  normals[id.xy] = float4(world_normal, 0.f);
+  normals[id.xy] = float4(world_normal, -2.f);  // drawn since, as aa_rr_guides.cs_5_0.hlsl's
   roughness[id.xy] = linear_roughness;
   specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(linear_roughness);
 }

@@ -1063,8 +1063,10 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   std::array<ID3D11Buffer*, CONSTANTS> constants = {runtime.objects.guides_camera.Get()};
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // What a pixel's hit distance is without a reflection traced there (the shader's u5), before this frame's reflections; a
-  // frame that has theirs keeps them. Evaluate's own fill is then not needed.
-  if (drawn_depth == nullptr && targets == nullptr && bridge.hit_distance_fill && !bridge.hit_distance_written) {
+  // frame that has theirs keeps them, one whose shared paths brought them too (the water's guides come after its bounce).
+  // Evaluate's own fill is then not needed.
+  if (drawn_depth == nullptr && targets == nullptr && bridge.hit_distance_fill && !bridge.hit_distance_written
+      && bridge.unified_frame == UINT32_MAX) {
     guides[5] = bridge.rr_hit_distance.uav.Get();
     bridge.hit_distance_filled = true;
   }

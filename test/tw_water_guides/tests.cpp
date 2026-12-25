@@ -56,6 +56,11 @@
 //    frame's reflection, against the place in double (the texel's centre + the way of the scene pixel it stands for): half
 //    size with a still camera (the texel's own centre), and one that slid 5 cm since the last frame, at 100 % and DLSS 50 %:
 //    99.9 % of the drawn texels within 0.01 of a texel, the worst within 0.1. At full size ssr_resolve.cs's places bit for bit.
+// B25 (12-25, R-2060) a frame whose shared paths brought the shine (a bounce request with RT_REFLECTION_UNIFIED): the lengths they left on
+//    the land stay through RewriteGuides, at every pixel; without that bit they get the guides' own as before; the upscaler is told that
+//    request's frame, and none (UINT32_MAX) after a reflections request that was refused or not whole, or without the bit.
+// B26 (12-25) the normals' alpha after the late pass and the surfaces' pass behind it: water -1, what was drawn since -2 with a surface of its
+//    own or without, all else 0, at every pixel.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
@@ -65,7 +70,8 @@
 // M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
 // rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
 // wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
-// texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still).
+// texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still), M27 the fill without the paths'
+// condition (B25), M28 the surfaces' pass with 0 (B26).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
@@ -1661,12 +1667,17 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   std::atomic<bool> stop = false;
   std::atomic<uint32_t> evaluations = 0;
   std::atomic<uint32_t> hit_distances = 0;
+  std::atomic<uint32_t> evaluated_frame = 0;         // rt_frame of the last request to the upscaler
+  std::atomic<bool> refuse_reflections = false;
   std::thread helper([&] {
     while (!stop.load()) {
       if (WaitForSingleObject(bridge.request, 50) != WAIT_OBJECT_0) continue;
       ++evaluations;
       hit_distances += shared.rr_hit_distance_written;
-      shared.evaluated = 1;
+      if (shared.rt_request == 0 && shared.fg_request == 0) {
+        evaluated_frame = shared.rt_frame;
+      }
+      shared.evaluated = (shared.rt_request == 3 && refuse_reflections) ? 0 : 1;
       shared.done_value = shared.value;
       SetEvent(bridge.done);
     }
@@ -2358,6 +2369,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
                     ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, rope_albedo.data()).Get()),
                     ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, rope_specular.data()).Get()),
                     ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, rope_depth.data()).Get())};
+    std::array<size_t, 6> marks = {};  // B26: of the last row, water, drawn since and the rest, and of each those with another mark
     const auto rope_row = [&](bool own_surface) {
       frame({.settings = settings, .after = [&] {
         surface.frame = own_surface ? runtime.frame : UINT64_MAX;
@@ -2375,6 +2387,16 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
       }});
       const Guides given = read_guides();
       const auto hits = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
+      marks = {};
+      for (size_t at = 0; at < given.normals.size(); ++at) {
+        const size_t x = at % W;
+        const size_t y = at / W;
+        const bool since = x >= ROPE[0] && x < ROPE[2] && y >= ROPE[1] && y < ROPE[3];
+        const size_t place = since ? 1 : (scene.kind[at] == WATER ? 0 : 2);
+        constexpr std::array<float, 3> MARKS = {-1.f, -2.f, 0.f};
+        ++marks[place];
+        marks[3 + place] += Half(static_cast<uint16_t>(given.normals[at] >> 48)) == MARKS[place] ? 0 : 1;
+      }
       std::array<size_t, 6> count = {};  // rope: own, grey, else; no surface: grey, else; a hit distance left
       for (UINT y = ROPE[1]; y < ROPE[3]; ++y) {
         for (UINT x = ROPE[0]; x < ROPE[2]; ++x) {
@@ -2392,7 +2414,17 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     const auto own = rope_row(true);
     Bar(own[0] > 900000 && own[1] == 0 && own[2] == 0 && own[3] > 900000 && own[4] == 0 && own[5] == 0, false,
         std::format("K2 ropes after the late guides: own surface {}, grey {}, else {}; drawn since without one: grey {}, else {}; another hit distance than its surface's {}", own[0], own[1], own[2], own[3], own[4], own[5]));
+    const auto say_marks = [&] { return std::format("water {} of {} not -1, drawn since {} of {} not -2, the rest {} of {} not 0", marks[3], marks[0], marks[4], marks[1], marks[5], marks[2]); };
+    const auto marked = [&] { return marks[0] > 100000 && marks[1] > 1000000 && marks[2] > 100000 && marks[3] + marks[4] + marks[5] == 0; };
+    Bar(marked(), false, "B26 the normals' alpha behind the surfaces' pass: " + say_marks());
     const auto none = rope_row(false);
+    Bar(marked(), false, "B26 the same without a surface of the ropes' own: " + say_marks());
+    const auto surface_shader = runtime.objects.rr_surface_guides;
+    const auto unmarked = Mutant("aa_rr_surface_guides.cs_5_0.hlsl", "cs_5_0", "float4(world_normal, -2.f)", "float4(world_normal, 0.f)");
+    Must(device->CreateComputeShader(unmarked.data(), unmarked.size(), nullptr, runtime.objects.rr_surface_guides.ReleaseAndGetAddressOf()), "a mutant");
+    rope_row(true);
+    Bar(marked() || marks[4] < 900000, true, "M28 the surfaces' pass with 0 (B26): " + say_marks());
+    runtime.objects.rr_surface_guides = surface_shader;
     Bar(none[0] == 0 && none[1] > 900000, false, std::format("K2 the same ropes without a surface: own {}, grey {}", none[0], none[1]));
     surface = {};
   }
@@ -2551,6 +2583,58 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     rays.reflected = false;
     rays.water_traced = false;
     twattila::rt_scene::internal::active.store(false);
+    bridge.deferred = 0;
+  }
+  // B25
+  {
+    constexpr uint32_t FRAME = 4711;  // no frame number of the add-on's own
+    constexpr std::array<float, 4> SEVEN = {7.f, 7.f, 7.f, 7.f};
+    bridge.rt_bounce = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    struct Sent {
+      uint32_t bounce = bridge_ns::RT_REFLECTION_UNIFIED;
+      uint32_t reflections = bridge_ns::RT_REFLECTION_WHOLE;
+      bool refused = false;
+      bool unasked = false;  // M27: the fill does not ask for the paths' frame
+    };
+    size_t land = 0;
+    size_t gone = 0;
+    const auto run = [&](const Sent& sent) {
+      frame({.settings = settings, .before_pass = [&] {
+               bridge.ray_tracing = true;  // for the two requests alone: else Prepare makes the bridge again
+               const bool traced = bridge_ns::TraceBounce(context.Get(), {.frame = FRAME, .width = W, .height = H, .bounce_width = W, .bounce_height = H, .guides = true, .reflection_flags = sent.bounce});
+               bridge_ns::BeforeSharedWrites(context.Get());
+               context->ClearUnorderedAccessViewFloat(bridge.rr_hit_distance.uav.Get(), SEVEN.data());
+               const uint32_t paths_frame = bridge.unified_frame;
+               if (sent.unasked) {
+                 bridge.unified_frame = UINT32_MAX;
+               }
+               aa::RewriteGuides(context.Get());
+               bridge.unified_frame = paths_frame;
+               const auto hits = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
+               land = gone = 0;
+               for (size_t at = 0; at < hits.size(); ++at) {
+                 if (scene.kind[at] == WATER) continue;
+                 ++land;
+                 gone += (traced && Half(hits[at]) == 7.f) ? 0 : 1;
+               }
+               refuse_reflections = sent.refused;
+               bridge_ns::TraceReflections(context.Get(), {.frame = FRAME, .width = W, .height = H, .flags = bridge_ns::RT_REFLECTIONS | bridge_ns::RT_REFLECTIONS_RAW, .reflection_flags = sent.reflections, .guides = true});
+               refuse_reflections = false;
+               bridge.ray_tracing = false;
+             }});
+      return evaluated_frame.load();
+    };
+    uint32_t told = run({});
+    Bar(land > 100000 && gone == 0 && told == FRAME, false, std::format("B25 the shared paths' lengths through RewriteGuides: {} of {} land pixels lost theirs; the upscaler is told frame {}", gone, land, told));
+    told = run({.unasked = true});
+    Bar(gone * 10 < land * 9, true, std::format("M27 the fill without the paths' condition (B25): {} of {} land pixels lost theirs", gone, land));
+    told = run({.refused = true});
+    Bar(gone == 0 && told == UINT32_MAX, false, std::format("B25 the reflections refused: the upscaler is told {:X}", told));
+    told = run({.reflections = 0});
+    Bar(gone == 0 && told == UINT32_MAX, false, std::format("B25 reflections that are not whole: the upscaler is told {:X}", told));
+    told = run({.bounce = 0});
+    Bar(gone == land && told == UINT32_MAX, false, std::format("B25 a bounce without the shine: {} of {} land pixels have the guides' own; the upscaler is told {:X}", gone, land, told));
+    bridge.rt_bounce = {};
     bridge.deferred = 0;
   }
   Bar(compute_changed == 0, false, std::format("B14 the game's compute stage after the hooks and the upscaler: {} slots changed over all frames", compute_changed));
