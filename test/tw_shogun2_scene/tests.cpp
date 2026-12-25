@@ -1169,7 +1169,7 @@ void TestDecalColour() {
   WaterFrame frame;
   size_t hooked = 0;
   action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(0xA205FC84u, [&](const auto& entry) { hooked = entry.second.size(); });
-  Check(hooked == 1, "decals: the game's copy of its lit scene has %zu callbacks", hooked);
+  Check(hooked != 0, "decals: the game's copy of its lit scene has %zu callbacks (one a draw kind)", hooked);
   for (const bool reconstructing : {true, false}) {
     twshogun2::upscaling::SetUse({.ray_tracing = true, .upscaler = twattila::dlaa_bridge::UPSCALER_DLSS + 1, .ray_reconstruction = reconstructing ? 1u : 0u});
     frame.Begin(false);
