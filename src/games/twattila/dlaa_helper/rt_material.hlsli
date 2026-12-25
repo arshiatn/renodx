@@ -902,8 +902,8 @@ MaterialNormals MaterialTurnNormals(float3 face, float3 mesh, float3 shading, fl
 
 // ---- A texture, its sampler and its level
 
-// Of a texture's word in a material's record (MATERIAL_TEXTURE_NUMBER): which sampler of the helper's sampler heap reads it
-// (MATERIAL_SAMPLERS of them), the game's own sampler's two address modes [NV: Remix keeps the game's sampler,
+// Of a texture's word in a material's record (MATERIAL_TEXTURE_NUMBER): which of the MATERIAL_SAMPLERS pairs of address modes reads it,
+// the game's own sampler's (a hit's: rt_scene.hlsli SAMPLE_ADDRESSED) [NV: Remix keeps the game's sampler,
 // rtx_scene_manager.cpp:2104-2126].
 uint MaterialSampler(uint texture_word) { return (texture_word >> MATERIAL_ADDRESS_SHIFT) & (MATERIAL_SAMPLERS - 1u); }
 

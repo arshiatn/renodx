@@ -92,7 +92,8 @@ function Twin($arguments, $ending) {
 $material_twins = [Collections.Generic.List[string]]::new()
 function DxcMaterials {
   Dxc @args
-  $twin = Twin @($args) '_materials'
+  # Shader model 6.6 at least: dxc's 6.5 form loses the non-uniform mark of a texture read in a loop (the blends' layers).
+  $twin = (Twin @($args) '_materials') -replace '^cs_6_5$', 'cs_6_6'
   Dxc -D RT_HIT_MATERIALS @twin
   $material_twins.Add([IO.Path]::GetFileName($twin[[Array]::IndexOf($twin, '-Fh') + 1]))
 }
@@ -295,7 +296,7 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   # The drop tool (RENODX_TW_REF_DROP): its pass, and the compact draws' with its distance.
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_drop.h" -Vn RT_DROP "$PSScriptRoot\rt_drop.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_hit_read.h" -Vn RT_HIT_READ "$PSScriptRoot\rt_hit_read.hlsl"
-  Dxc -nologo -T cs_6_5 -E main -O3 @regir -D RT_HIT_MATERIALS -Fh "$out\rt_hit_decoded.h" -Vn RT_HIT_DECODED "$PSScriptRoot\rt_hit_decoded.hlsl"
+  Dxc -nologo -T cs_6_6 -E main -O3 @regir -D RT_HIT_MATERIALS -Fh "$out\rt_hit_decoded.h" -Vn RT_HIT_DECODED "$PSScriptRoot\rt_hit_decoded.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D SCENE_DROP -Fh "$out\rt_compact_drop.h" -Vn RT_COMPACT_DROP "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
   # The scene passes that also say which body of last frame is which of this one's (rt_body_map.h), and that table's own.
   Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -Fh "$out\rt_compact_bodies.h" -Vn RT_COMPACT_BODIES "$PSScriptRoot\rt_compact.cs_6_5.hlsl"

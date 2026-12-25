@@ -300,7 +300,9 @@ class Surfaces {
   }
 
   [[nodiscard]] dlaa_bridge::MaterialRequest Request() const {
-    if (!on_ || surfaces_.empty()) return {};
+    if (!on_) return {};
+    // Nothing placed this frame: the number alone says that the row is on.
+    if (surfaces_.empty()) return {.values_generation = values_generation_};
     return {.vertex_values = handles_[0],
             .instance_values = handles_[1],
             .constants = handles_[2],

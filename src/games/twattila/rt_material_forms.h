@@ -93,8 +93,8 @@
 
 // A texture in a material's record: its number (HIT_TEXTURE_COUNT), how the game's sampler of the same name (the decal arrays':
 // s_decal_diffuse, s_decal_normal) addresses it, D3D's mode - 1 (wrap, mirror, clamp, border) for U, then V, and an array's
-// layers. The four address bits number a sampler of the helper's sampler heap, U = number & 3, V = number >> 2 [NV: Remix, each
-// material's sampler out of a heap]: SamplerDescriptorHeap[], shader model 6.6. (D3D12 has no arrays of static samplers.)
+// layers. The four address bits are a pair of modes, U = number & 3, V = number >> 2 [NV: Remix keeps each material's sampler]: a
+// hit picks among the static samplers by them (rt_scene.hlsli SAMPLE_ADDRESSED; D3D12 has no arrays of static samplers).
 #define MATERIAL_TEXTURE_NUMBER 0xFFFFu
 #define MATERIAL_ADDRESS_SHIFT  16u
 #define MATERIAL_SAMPLERS       16u

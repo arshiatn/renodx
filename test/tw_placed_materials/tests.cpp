@@ -1402,6 +1402,13 @@ int main(int argc, char** arguments) {
     std::printf("%s %s\n", (good ? "PASS" : "FAIL"), what);
     failed += good ? 0u : 1u;
   };
+  // The helper's rays read the materials while the request has this number: also in a frame that placed nothing, never with the row off.
+  if (cell == "draws") {
+    bar("a frame that placed nothing says that the row is on", scene.surfaces.Request().values_generation != 0);
+    scene.surfaces.row = 0.f;
+    bool fresh = false;
+    bar("with the row off the request says nothing", !scene.surfaces.Begin(scene.device.Get(), true, &fresh) && scene.surfaces.Request().values_generation == 0);
+  }
   scene.Report();
   std::printf("%s: %u frames asked, %u placed hits, %u wrong (%u at most in one frame), %u of the tiles' and the soldier's\n", arguments[2], bars.frames, bars.hits, bars.wrong, bars.most_wrong, bars.strange);
   bar("every placed hit reads its own draw's material, words, rows and corners", bars.wrong == 0 && bars.hits >= frames / 4);

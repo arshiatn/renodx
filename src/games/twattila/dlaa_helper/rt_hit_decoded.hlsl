@@ -5,7 +5,7 @@
 
 // Recorder builds' check of a path's hit (rt_hit_read.hpp, test/tw_placed_materials cells decoded and counted): for each asked ray what
 // READ_HIT_MATERIAL, the paths' own, makes of the surface it meets.
-// Build (build.ps1, recorder builds): dxc -T cs_6_5 -D PATH_REGIR -D RT_HIT_MATERIALS -Fh rt_hit_decoded.h -Vn RT_HIT_DECODED.
+// Build (build.ps1, recorder builds): dxc -T cs_6_6 -D PATH_REGIR -D RT_HIT_MATERIALS -Fh rt_hit_decoded.h -Vn RT_HIT_DECODED.
 #define PT_LAST_SCENE_BUILD
 #define HIT_DECODED
 #include "./rt_path.hlsli"

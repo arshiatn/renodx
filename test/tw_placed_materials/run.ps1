@@ -21,6 +21,8 @@ $Faults = @(
   # A texture without a page is said to be an empty slot, and the other way round.
   @{ Name = 'no_page'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER,', 'PackMaterialTexture(id,')) },
   # The grass' fade is written where it is not the game's alone: the word of the frame before stays.
+  # A frame without a placed draw says that the row is off.
+  @{ Name = 'row_silent'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (surfaces_.empty()) return {.values_generation = values_generation_};', 'if (surfaces_.empty()) return {};')) },
   @{ Name = 'fade_kept'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);', 'if (fade != 0.f) native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);')) },
   @{ Name = 'empty_slot'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (floor && slot == NO_SLOT) {', 'if (slot != NO_SLOT) {')) }
 )
@@ -39,6 +41,8 @@ $HelperFaults = @(
   # The new scene asks for the materials again, which cost the last one its memory: the traces fail one after the other (the test's setup ends it).
   @{ Name = 'asks_again'; Cells = 'refused_rays'; Exit = 3; File = 'dlaa_helper\main.cpp'; Edits = @(, @("      made->LeaveOutHitMaterials();`n", '')) },
   # A path's hit: every map read one role on.
+  # The rays' builds are picked by what the scene holds, not by the row: a recording's play with RENODX_TW_TEST_PLACE_MATERIALS=1 must differ.
+  @{ Name = 'row_off'; Cells = 'play'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('return materials_on_ && hit_materials_.Made();', 'return hit_materials_.Made();')) },
   @{ Name = 'roles'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('return MaterialTexture(hit_materials[material].textures[map], slice);',
       'return MaterialTexture(hit_materials[material].textures[(map + 1u) % MATERIAL_MAPS], slice);')) },
   # Every texture read with wrap.

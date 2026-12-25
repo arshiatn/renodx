@@ -1110,8 +1110,9 @@ class RtScene12 {
     D3D12_FEATURE_DATA_SHADER_MODEL sharc_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_6};
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 sharc_int64 = {};
     D3D12_FEATURE_DATA_D3D12_OPTIONS4 sharc_half = {};
-    sharc_supported_ = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sharc_model, sizeof(sharc_model)))
-                       && sharc_model.HighestShaderModel >= D3D_SHADER_MODEL_6_6
+    shader_model_6_6_ = SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sharc_model, sizeof(sharc_model)))
+                        && sharc_model.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
+    sharc_supported_ = shader_model_6_6_
                        && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &sharc_int64, sizeof(sharc_int64))) && sharc_int64.Int64ShaderOps
                        && SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &sharc_half, sizeof(sharc_half)))
                        && sharc_half.Native16BitShaderOpsSupported;
@@ -6959,7 +6960,7 @@ class RtScene12 {
       bool unified_made = !unified_set_.pipelines.empty();
 #if defined(RENODX_UNIFIED_PT_MODULE)
       TakePipelines(&pt_set_, "ReSTIR PT", unified_asked && !GiTwinTest());
-      TakePipelines(&pt_material_set_, "ReSTIR PT with materials", unified_asked && !GiTwinTest() && hit_materials_.Made());
+      TakePipelines(&pt_material_set_, "ReSTIR PT with materials", unified_asked && !GiTwinTest() && HitsReadMaterials());
       unified_made = unified_made && (GiTwinTest() || !pt_set_.pipelines.empty());
 #endif
       // The frame's route (A9.2): the mode's word as it runs (its denoiser route and fallback bits); 0 where the hybrid runs
@@ -7399,7 +7400,7 @@ class RtScene12 {
       pt_asked_frame_ = frame;
       pt_asked_hybrid_ = pt_hybrid;
       TakePipelines(&pt_set_, "ReSTIR PT", true);
-      TakePipelines(&pt_material_set_, "ReSTIR PT with materials", hit_materials_.Made());
+      TakePipelines(&pt_material_set_, "ReSTIR PT with materials", HitsReadMaterials());
     }
     if (pt_asked && !pt_hybrid) {
       requested |= dlaa_bridge::RT_PATH_REUSE | dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
@@ -9563,7 +9564,7 @@ class RtScene12 {
 #endif
         const bool ser_ready = !unified_gi && !test_rows && (gi_rtxdi ? ser_paths->gi : ser_paths->general) && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0;
         // Its libraries have no build that reads the materials: the compute ones, which have.
-        const bool ser = ser_ready && !hit_materials_.Made();
+        const bool ser = ser_ready && !HitsReadMaterials();
         if (ser_ready && !ser && path_traced && !std::exchange(material_ser_said_, true)) {
           slow_report_ += std::format("{}[TW ray tracing] Path Tracing SER: off while the hits read the game's materials: the paths' compute builds run.", (slow_report_.empty() ? "" : "\n"));
         }
@@ -9648,7 +9649,7 @@ class RtScene12 {
           const PtKernel final_shading = (lobes ? PT_FINAL : PT_FINAL_MATTE);
           const PtKernel select = (lobes ? PT_SELECT : PT_SELECT_MATTE);
           // No picture shows a frame without the shine that runs its code all the same: the log names what runs.
-          const PipelineSet& pt_kernels = ((hit_materials_.Made() && !pt_material_set_.pipelines.empty()) ? pt_material_set_ : pt_set_);
+          const PipelineSet& pt_kernels = ((HitsReadMaterials() && !pt_material_set_.pipelines.empty()) ? pt_material_set_ : pt_set_);
           if (std::string ran = std::format("{} {} {}{}", PT_KERNELS[initial].stem, PT_KERNELS[temporal].stem, PT_KERNELS[spatial].stem,
                                             (&pt_kernels == &pt_material_set_) ? " with materials" : "");
               ran != pt_ran_) {
@@ -13775,6 +13776,10 @@ class RtScene12 {
   // request goes on without.
   bool OpenHitMaterials(ID3D12GraphicsCommandList* list, const dlaa_bridge::Shared& shared) {
     if (hit_materials_refused_) return false;
+    if (!shader_model_6_6_) {
+      RefuseHitMaterials("the graphics card has no shader model 6.6");
+      return false;
+    }
 #if defined(RENODX_PT_REUSE_TESTS)
     // Tests: the bodies' form of rt_place takes the jobs' words that name a draw's material, and writes no entries.
     if (body_pipelines_) {
@@ -16677,6 +16682,8 @@ class RtScene12 {
     }
     // The placed draws' materials, once the room is the trace's.
     const bool brings_materials = version >= dlaa_bridge::MATERIALS_VERSION && !material_tables_.surfaces.empty() && OpenHitMaterials(list, shared);
+    // The add-on's number is 0 with the row off and in a recording without materials: the rays then run the builds without them.
+    materials_on_ = version >= dlaa_bridge::MATERIALS_VERSION && shared.rt_values_generation != 0;
     if (hit_materials_.Made()) {
 #if defined(RENODX_RECORDER)
       if (const uint32_t changes = blend_changes_data_[slot_index]; changes > blend_changes_said_) {
@@ -22628,11 +22635,13 @@ class RtScene12 {
     const auto twin = std::ranges::find_if(twins, [&](const auto& pair) { return pair.first.data() == code; });
     return (twin != twins.end()) ? twin->second : std::span<const unsigned char>{};
   }
-  // `own`, or while the scene has the placed draws' materials its twin whose hits read them (build.ps1 DxcMaterials), made at its first
+  // Whether the rays' hits read the materials: the scene keeps what it has of them while the row is off, for its next frame on.
+  [[nodiscard]] bool HitsReadMaterials() const { return materials_on_ && hit_materials_.Made(); }
+  // `own`, or while the hits read the placed draws' materials its twin whose hits read them (build.ps1 DxcMaterials), made at its first
   // need. Builds apart, as NVIDIA's sample compiles its passes anew for a material feature [NV: RTXPT 303b408 PTPipelineBaker.cpp:571].
   ID3D12PipelineState* WithMaterials(ID3D12PipelineState* own) {
     const auto found = material_twins_.find(own);
-    if (!hit_materials_.Made() || found == material_twins_.end()) return own;
+    if (!HitsReadMaterials() || found == material_twins_.end()) return own;
     HitTwin& twin = found->second;
     if (!twin.state && !MakePso(twin.code.data(), twin.code.size(), &twin.state)) {
       material_twins_.erase(found);
@@ -24971,6 +24980,7 @@ class RtScene12 {
   const bool load_rooms_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_COMMITTED_LOAD", nullptr, 0) == 0;
 #endif
   bool dxr12_ = false;
+  bool shader_model_6_6_ = false;
   bool sharc_supported_ = false;  // SHaRC's shader model, 64-bit and 16-bit types
   bool warp_ = false;  // WARP (the harness's CPU runs): rt_place's MODE_FILL after the write
   std::string sdk_;
@@ -25768,6 +25778,7 @@ class RtScene12 {
   bool material_hits_said_ = false;
   bool material_ser_said_ = false;
   bool hit_materials_refused_ = false;
+  bool materials_on_ = false;  // the last trace's request
   bool material_pools_refused_ = false;  // by the last trace: RefuseHitMaterials waits for its list
   bool blends_full_said_ = false;
   ComPtr<ID3D12PipelineState> material_draws_pipeline_;
