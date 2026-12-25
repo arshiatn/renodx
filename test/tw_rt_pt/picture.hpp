@@ -393,7 +393,7 @@ class Picture {
     if (lamps_before) {
       for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
         ListedTorch& torch = listed_written_[LISTED_ROOM + (lamps_before->turned ? 2 - lamp : lamp)];
-        torch = {.place = lights.lights[lamp], .colour = {lights.light_colours[lamp][0], lights.light_colours[lamp][1], lights.light_colours[lamp][2]}};
+        torch = {.place = lights.lights[lamp], .colour = {lights.light_colours[lamp][0], lights.light_colours[lamp][1], lights.light_colours[lamp][2]}, .kind = lamp_kind_};
         for (size_t axis = 0; axis < 3; ++axis) {
           torch.place[axis] += lamps_before->shift[axis] - lamp_shift[axis] - stood[axis];
           torch.colour[axis] *= (lamp_power[lamp] > 0.f) ? lamps_before->power[lamp] / lamp_power[lamp] : 1.f;

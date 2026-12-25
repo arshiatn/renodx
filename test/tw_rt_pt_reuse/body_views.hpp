@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <format>
 #include <limits>
 #include <numeric>
@@ -37,6 +38,9 @@ class BodyPlays {
 
   bool Run() {
     if (part_ == "body_last_light") return LastSceneLight(stage_).StoredLight();
+    if (part_ == "body_last_light_torch") return LastSceneLight(stage_).StoredLight(true);
+    if (part_ == "body_last_torch") return LastSceneTorches();
+    if (part_ == "body_last_proof") return LastSceneProof();
     if (part_.starts_with("body_last_way")) return LastSceneLight(stage_).WayBack(part_);
     if (part_ == "body_last_rays") return LastSceneLight(stage_).Rays();
     if (part_ == "body_last") return LastScene();
@@ -337,6 +341,49 @@ class BodyPlays {
     today.module_defines.emplace_back("MUTANT_LAST_PLACE_TODAY");
     return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5 body=5", 4 * STARTS, 2 * STARTS) && Tell(horse, 36)
            && Judged(horse, Anew(), {36}, "bar=BODY within=5 ahead=5 behind=5", 4 * STARTS, 2 * STARTS) && Judged(horse, today, {36}, "bar=BODY whole=.01 ahead=5 behind=5 expect=FAIL");
+  }
+  // M-1's walk with the lamps alone, as spheres.
+  static View WalkingTorches() {
+    View walk = OneLight(false);
+    walk.name = "body_torch";
+    walk.spheres = true;
+    return walk;
+  }
+  // M-1: the half shadows of real torches, in the light that comes back from what they light.
+  bool LastSceneTorches() {
+    const View walk = WalkingTorches();
+    Form front = Anew();
+    front.name = "front";
+    front.module_defines.emplace_back("CONTROL_POINT_FRONT");
+    return Tell(walk, 36) && Judged(walk, Anew(), {36}, "bar=BODY whole=.01 ahead=5 behind=5 body=5", 4 * STARTS, 2 * STARTS)
+           && Judged(walk, front, {36}, "bar=BODY report=1", 4 * STARTS, 2 * STARTS);
+  }
+  // Every pick's point asked again from the number that is stored for it (PT_POINT_PROOF=0: another point makes the light a thousandfold):
+  // the pictures' sums keep their bytes. From the next draw's number (2) they can not. The lamps' own picks: no picture here has torch cells.
+  bool LastSceneProof() {
+    std::vector<Row4> plain;
+    for (const std::string proof : {"", "PT_POINT_PROOF=0", "PT_POINT_PROOF=2"}) {
+      Form form = Anew();
+      if (!proof.empty()) {
+        form.module_defines.push_back(proof);
+      }
+      stage_->ClearSum();
+      if (!stage_->Play(WalkingTorches(), form, 0, 4, [this](uint32_t, Chain* chain) { return stage_->AddToSum(*chain); })) return false;
+      const std::vector<Row4> sum = stage_->Sum();
+      if (proof.empty()) {
+        plain = sum;
+        continue;
+      }
+      size_t other = 0;
+      double most = 0.;  // how far from the plain sum's light
+      for (size_t entry = 0; entry < sum.size(); ++entry) {
+        if (std::memcmp(&sum[entry], &plain[entry], sizeof(Row4)) == 0) continue;
+        ++other;
+        for (size_t channel = 0; channel < 3; ++channel) most = std::max(most, std::abs(double{sum[entry][channel]} - plain[entry][channel]) / std::max(double{plain[entry][channel]}, 1e-6));
+      }
+      Check((other == 0) == (proof == "PT_POINT_PROOF=0"), std::format("the lamps' points from their stored numbers, {}: {} of {} sums have other bytes, at most {:.1e} of the light", proof, other, sum.size(), most));
+    }
+    return true;
   }
   // A frame without last frame's scene is form A, in the other words: M-1 and M-4 beside form A's own plays of the same starts, its paths
   // leaving the surface point as form A's do.

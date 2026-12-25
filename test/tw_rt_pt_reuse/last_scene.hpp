@@ -35,21 +35,25 @@ class LastSceneLight {
  public:
   explicit LastSceneLight(Stage* stage) : stage_(stage) {}
 
-  // T-1.
-  bool StoredLight() {
-    const View view = {.name = "last_still", .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES};
-    for (const std::string fault : {"LAB_KEPT_WAY_TRACED", "MUTANT_REPLAY_PLACE"}) {
+  // T-1. `spheres`: with the lamps as real torches, whose light comes from the path's own point of them.
+  bool StoredLight(bool spheres = false) {
+    const View view = {.name = spheres ? "last_still_torch" : "last_still", .at = [](uint32_t) { return Moment{.camera = Camera(0.)}; }, .bounces = 3, .sheet = LEAVES, .spheres = spheres};
+    const std::vector<std::string> builds = spheres ? std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "CONTROL_POINT_FRONT", "MUTANT_POINT_SURFACE", "MUTANT_POINT_DRAW_LOST"}
+                                                    : std::vector<std::string>{"LAB_KEPT_WAY_TRACED", "MUTANT_REPLAY_PLACE"};
+    for (const std::string& fault : builds) {
       Tally first;  // paths of last frame, by class
       Tally older;
       constexpr std::array<const char*, 4> NAMES = {"a lamp", "the sun", "the sky", "through a leaf"};
       Tally head_on;
-      for (uint32_t start = 0; start < (fault.starts_with("MUTANT") ? 4u : 12u); ++start) {
+      uint64_t gone = 0;  // a lamp's paths whose light traced anew is 0
+      for (uint32_t start = 0; start < (fault.starts_with("LAB") ? 12u : 4u); ++start) {
         const bool ran = Each(view, fault, start, 10, [&](uint32_t, const Rows& rows) {
           const Kept kept(rows);
           if (!kept.anew || !(rows[2][1] > 0.f)) return;
           if (kept.age > 1) return older["age 2 and more"].Add(rows[1][0] <= 1e-6f, rows[1][0]);
           const bool good = rows[1][0] <= rows[1][1];
           first[(kept.past == 0) ? NAMES[kept.light] : (kept.past == 1) ? "one surface on" : "two and more on"].Add(good, rows[1][0]);
+          gone += (kept.past == 0 && kept.light == 0 && rows[1][0] == 1.f) ? 1 : 0;
           if (kept.past > 0) {
             head_on["further on, as if every hit were met head on"].Add(rows[1][0] <= rows[3][2], rows[1][0]);
           }
@@ -63,6 +67,13 @@ class LastSceneLight {
       Check(good ? Whole(first, 6) : Missed(first), std::format("T-1 {}: light traced anew against the stored, paths of last frame:{} (report:{})", good ? "as built" : fault, Told(first), Told(head_on)));
       if (good) {
         Check(Whole(older, 1), std::format("T-1: paths traced anew before, 1e-6:{}", Told(older)));
+      }
+      if (spheres) {
+        // Any other point is another light for nearly every path; a lost draw only for those of the second of two equal picks.
+        const Count lamp = first[NAMES[0]];
+        const double share = static_cast<double>(lamp.off) / static_cast<double>(std::max<uint64_t>(lamp.count, 1));
+        const bool as_forecast = good ? share <= 0.001 : (fault == "MUTANT_POINT_DRAW_LOST") ? (share >= 0.3 && share <= 0.7) : share >= 0.9;
+        Check(lamp.count >= 1'000 && as_forecast, std::format("T-1 spheres {}: {:.2f} % of {} paths at a lamp have other light, {} of them none", fault, 100. * share, lamp.count, gone));
       }
     }
     return true;
@@ -92,6 +103,12 @@ class LastSceneLight {
     if (part == "body_last_way_eye") return Ways("T-2c an eye that moves", Walk(true), "");
     if (part == "body_last_way_step") return Ways("T-2c an eye that moves", Walk(true), "MUTANT_LAST_STEP_0");
     if (part == "body_last_way") return Ways("T-2 a walking box", Walk(false), "");
+    if (part == "body_last_way_torch") {
+      View walk = Walk(false);
+      walk.name = "last_torch";
+      walk.spheres = true;
+      return Ways("T-2 a walking box, lamps as spheres", walk, "");
+    }
     const auto fault = wrong.find(part);
     return fault != wrong.end() && Ways("T-2 a walking box", Walk(false), fault->second);
   }
