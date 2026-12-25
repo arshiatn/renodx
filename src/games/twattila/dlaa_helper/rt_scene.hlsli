@@ -425,10 +425,11 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
+  // No mip: its texture is not on the card yet, a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
+  // intersector.slang:72]. Asked in the last line: a branch here kept the UVs waiting for this read, one wait more for every
+  // candidate; RTXPT has the texture's number in the record and no such wait (DonutBridgeCommon.hlsli:117-122). Such a row names the
+  // empty view (rt_hit_textures.hpp MakeViews).
   const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
-  // Its texture is not on the card yet: a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
-  // intersector.slang:72].
-  if (mask.mips == 0u) return true;
   const uint first = record.x + primitive * 3u;
   float2 uv = UnpackUv(uv_pool[first]) * (1.f - barycentrics.x - barycentrics.y)
               + UnpackUv(uv_pool[first + 1u]) * barycentrics.x + UnpackUv(uv_pool[first + 2u]) * barycentrics.y;
@@ -462,7 +463,7 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint channel = (record_flags >> RECORD_CHANNEL_SHIFT) & 3u;
   const float2 pair = ((channel & 2u) != 0u) ? texel.zw : texel.xy;
   const float value = ((channel & 1u) != 0u) ? pair.y : pair.x;
-  return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= asfloat(record.w)) : (value >= asfloat(record.w));
+  return or(mask.mips == 0u, select((record_flags & RECORD_KEPT_BELOW) != 0u, value <= asfloat(record.w), value >= asfloat(record.w)));
 }
 
 #define CANDIDATE_PASSES(query) \
