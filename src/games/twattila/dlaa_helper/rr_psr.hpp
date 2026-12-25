@@ -10,6 +10,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -73,10 +74,13 @@ class RrPsr {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.CS = {.pShaderBytecode = RR_PSR, .BytecodeLength = sizeof(RR_PSR)}};
       const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SLOT_VIEWS * HEAP_SLOTS,
                                                .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-      D3D12_FEATURE_DATA_FORMAT_SUPPORT normals = {.Format = inputs.normals->GetDesc().Format};
-      if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &normals, sizeof(normals)))
-          || (normals.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) == 0
-          || FAILED(device->CreateRootSignature(0, RR_PSR, sizeof(RR_PSR), IID_PPV_ARGS(root_.ReleaseAndGetAddressOf())))
+      // The pass reads the guides it writes: optional in D3D12 for their formats.
+      const bool loads = std::ranges::all_of(std::array{inputs.normals, inputs.roughness, inputs.diffuse_albedo, inputs.specular_albedo}, [&](ID3D12Resource* guide) {
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {.Format = guide->GetDesc().Format};
+        return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)))
+               && (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
+      });
+      if (!loads || FAILED(device->CreateRootSignature(0, RR_PSR, sizeof(RR_PSR), IID_PPV_ARGS(root_.ReleaseAndGetAddressOf())))
           || FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(heap_.ReleaseAndGetAddressOf())))
           || FAILED(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pipeline_.ReleaseAndGetAddressOf())))) {
         return Refuse(inputs.motion);
