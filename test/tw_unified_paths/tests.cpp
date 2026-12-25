@@ -347,6 +347,31 @@ static bool Rows(Scene* /*scene*/) {
     want.reflection_own = sliders.reflection_reuse != 0.f;
     EXPECT(map() == want);
   }
+  // Far Water From Waves: every reflection whole and neither reuse asked; in ReSTIR PT, or without water reflections, the row changes nothing.
+  for (const float reuse : {0.f, 1.f, 2.f}) {
+    core::Sliders sliders;
+    sliders.light_bounce = 2.f;
+    sliders.path_ambient = 1.f;
+    sliders.reflections = 1.f;
+    sliders.water_reflections = 1.f;
+    sliders.reflection_reuse = reuse;
+    const auto with = [&](float far_water) {
+      sliders.far_water = far_water;
+      return core::SettingsOf(sliders, aa_sliders, 1.f);
+    };
+    core::Settings want = with(0.f);
+    EXPECT(!want.reflections_whole && !want.far_water && want.reflection_reuse == (reuse == 1.f) && want.reflection_own == (reuse == 2.f));
+    want.far_water = true;
+    want.reflections_whole = true;
+    want.reflection_reuse = false;
+    want.reflection_own = false;
+    EXPECT(with(1.f) == want);
+    sliders.unified = 1.f;
+    EXPECT(with(1.f) == with(0.f) && with(1.f).reflection_own == (reuse != 0.f));
+    sliders.unified = 0.f;
+    sliders.water_reflections = 0.f;
+    EXPECT(with(1.f) == with(0.f));
+  }
   return true;
 }
 
@@ -681,7 +706,12 @@ static bool SharingRows() {
   EXPECT(all(false));
   rows.rays.reflections = 1.f;
   rows.rays.reflection_reuse = 1.f;
-  const bool read_by_reflections = all(true);
+  const auto reuse_row = std::ranges::find(rows.settings, std::string("RayTracedReflectionReuse"), &renodx::utils::settings::Setting::key);
+  const bool read_by_reflections = all(true) && (*reuse_row)->is_enabled();
+  // Whole reflections read no shared samples: the bounce keeps its own paths, and the Reuse row rests.
+  rows.rays.far_water = 1.f;
+  const bool whole_reflections = all(false) && !(*reuse_row)->is_enabled();
+  rows.rays.far_water = 0.f;
   rows.rays.reflection_reuse = 2.f;
   const bool own_reflections = all(false);
   rows.rays.reflection_reuse = 0.f;
@@ -694,7 +724,7 @@ static bool SharingRows() {
   rows.aa.ray_reconstruction = 0.f;
   const bool without = all(true);
   rows.aa.ray_reconstruction = 1.f;
-  return read_by_reflections && own_reflections && in_the_mode && without;
+  return read_by_reflections && whole_reflections && own_reflections && in_the_mode && without;
 }
 
 // The Light Bounce's samples shared (RT_PATH_REUSE) without Ray Reconstruction and in ReSTIR PT, never else under Ray

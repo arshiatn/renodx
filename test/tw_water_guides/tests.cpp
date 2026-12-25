@@ -2023,8 +2023,8 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     rule("B24 the hit distance", true, false);
     const auto shipped = runtime.objects.rr_guides;
     for (const auto& [name, text] : std::array<std::pair<const char*, const char*>, 2>{
-             {{"M23 65504 at every roughness (B24)", "65504.f"}, {"M24 the sky's 0 (B24)", "sky ? 0.f : RrHitDistanceWithoutRay(given_roughness)"}}}) {
-      const auto code = Mutant("aa_rr_guides.cs_5_0.hlsl", "cs_5_0", "RrHitDistanceWithoutRay(given_roughness)", text, "#define TW_RR_MODELS\n");
+             {{"M23 65504 at every roughness (B24)", "65504.f"}, {"M24 the sky's 0 (B24)", "sky ? 0.f : RrHitDistanceWithoutRay(far_water ? max(0.0300061f, g_water_roughness) : given_roughness)"}}}) {
+      const auto code = Mutant("aa_rr_guides.cs_5_0.hlsl", "cs_5_0", "RrHitDistanceWithoutRay(far_water ? max(0.0300061f, g_water_roughness) : given_roughness)", text, "#define TW_RR_MODELS\n");
       Must(device->CreateComputeShader(code.data(), code.size(), nullptr, runtime.objects.rr_guides.ReleaseAndGetAddressOf()), "a mutant");
       rule(name, false, true);
     }
@@ -2067,7 +2067,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     frame(drawn);
     report(std::format("B9 {} own shader {:08X}", name, hash), judge(read_guides(), by_game), broken == 0, std::format("not finite {}", broken), false);
     if (hash == RIVER) {
-      late_mutant("RrSpecularAlbedo(colour.a * material.rgb, water_roughness, n_dot_v)", "RrSpecularAlbedo((float3)WATER_F0, water_roughness, n_dot_v)");
+      late_mutant("RrSpecularAlbedo(colour.a * material.rgb, water_roughness, guide_n_dot_v)", "RrSpecularAlbedo((float3)WATER_F0, water_roughness, guide_n_dot_v)");
       frame(drawn);
       report("M8 a reflection strength of 0.02 at the river (B9)", judge(read_guides(), by_game), true, "", true);
       late_mutant("(1.f - fresnel * fold * shore)", "1.f");

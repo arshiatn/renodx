@@ -110,6 +110,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedWaterReflections", 1.f, 1.f},
     {"row", "RayTracedWaterSteady", 1.f, 1.f},
     {"row", "RayTracedWaterSoft", 1.f, 1.f},
+    {"row", "RayTracedFarWater", 0.f, 0.f},  // new for every game since, off
     {"row", "RayTracedReflectionGraze", 0.f, 0.f},
     {"row", "RayTracedSpecularOcclusion", 0.f, 0.f},
     {"row", "RayTracedFogShadows", 0.f, 0.f},

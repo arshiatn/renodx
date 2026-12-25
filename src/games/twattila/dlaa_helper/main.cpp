@@ -2520,6 +2520,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         keep({shared->rt_volume_light[0], shared->rt_volume_light[1], shared->rt_volume_age[0], shared->rt_volume_age[1]});
       }
       if (version >= 76) keep({shared->specular_f0});
+      if (version >= twattila::dlaa_bridge::RT_WATER_LOBE_VERSION) keep({shared->rt_water_lobe});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);

@@ -18,8 +18,11 @@ void main(uint2 id : SV_DispatchThreadID) {
   const float4 position = positions[id];
   const float4 guide = guide_normals_written[id];
   if (position.w <= 0.f || dot(guide.xyz, guide.xyz) <= 0.5f) return;
+#if !defined(MUTANT_REFLECT_NORMAL_RIVERS)  // tests: a river's bent like the ground's
+  if (FollowsWaves(id, normalize(Camera() - position.xyz))) return;  // its rays leave about the waves' mean, which the guide holds
+#endif
 #if defined(CONTROL_REFLECT_NORMAL_SHINING)
-  if (guide.a >= 1.f) return;
+  if (guide.a == 1.f) return;
 #endif
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);

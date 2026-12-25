@@ -54,7 +54,8 @@ static std::array<std::span<const uint8_t>, BLUR_SHADERS.size()> blur_codes = {}
 namespace internal {
 
 constexpr UINT FLAGS_SLOT = 10;         // rt_reflection.hlsli rt_reflection_flags
-constexpr UINT FIRST_BLUR_SLOT = 47;    // the blurs': the rays' light, the material, the chain, the mark (half size: the stencil)
+constexpr UINT FIRST_BLUR_SLOT = 47;    // the blurs': the rays' light, the material, the chain, the mark (half size: the stencil), WATER_LOBE_SLOT
+constexpr UINT WATER_LOBE_SLOT = 51;    // rt_reflection.hlsli t_water_lobe, the reflection pass's too
 constexpr UINT CHAIN_SAMPLER_SLOT = 8;  // ssr_nvidia.hlsli s_ssr_chain
 constexpr float MOST_STEPS = 512.f;     // the march's, at Reflection Quality 1 [NV: RTXPT IntroSample/ReflectionRenderer.cpp RenderSSR]
 constexpr uint32_t IDLE_FRAMES = 600;   // without a chain, then its textures go (made again at the next one)
@@ -100,6 +101,7 @@ struct Runtime {
   uint32_t steps = 0;
   uint32_t frame = 0;
   uint32_t idle_frames = 0;     // since the last chain
+  bool whole = false;           // this frame's reflections are the rays' alone (OnWholeReflections)
   bool built = false;           // this frame's chain is there, of the depth and into the target below
   ComPtr<ID3D11ShaderResourceView> built_depth;
   ComPtr<ID3D11RenderTargetView> built_target;
@@ -119,10 +121,12 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> rays_view;
   ComPtr<ID3D11ShaderResourceView> material_view;
   ComPtr<ID3D11ShaderResourceView> stencil_view;
+  ComPtr<ID3D11ShaderResourceView> water_lobe_view;  // OnWholeReflections'
+  bool water_lobe_bound = false;                     // in the reflection pass, until OnReflectionDrawn
   // The game's bindings a blur draw changed, put back after it.
   struct {
     ComPtr<ID3D11PixelShader> shader;
-    std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 5> views;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11Buffer> flags;
   } game_blur;
@@ -133,6 +137,7 @@ static Runtime runtime;
 
 // The game's views of the frame: held longer they would keep its textures over a resize.
 inline void ReleaseFrame() {
+  runtime.whole = false;
   runtime.built = false;
   runtime.built_depth.Reset();
   runtime.built_target.Reset();
@@ -144,6 +149,7 @@ inline void ReleaseFrame() {
   runtime.stencil_view.Reset();
   runtime.chain_view.Reset();
   runtime.lengths_view.Reset();
+  runtime.water_lobe_view.Reset();
 }
 
 // The device's shaders, buffers and sampler; false: not all of them.
@@ -272,10 +278,11 @@ inline void Build(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth_v
   }
 }
 
-// One of the game's reflection blurs in a frame with the chain: our build of it, with the chain, the mark and the flags.
+// One of the game's reflection blurs in a frame with the chain, or with the rays' whole reflections: our build of it, with the flags,
+// the chain and its mark (both read only where the flags say so).
 constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   const std::unique_lock lock(runtime.mutex);
-  if (!runtime.built) return {};
+  if (!runtime.built && !runtime.whole) return {};
   auto* native = ssr_hiz::internal::ImmediateContext(command.cmd_list);
   if (native == nullptr) return {};
   auto& objects = runtime.objects;
@@ -287,9 +294,10 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
   native->PSGetSamplers(CHAIN_SAMPLER_SLOT, 1, game.sampler.ReleaseAndGetAddressOf());
   native->PSGetConstantBuffers(FLAGS_SLOT, 1, game.flags.ReleaseAndGetAddressOf());
   const auto shader = std::ranges::find(BLUR_SHADERS, command.matched_shader_hash) - BLUR_SHADERS.begin();
-  const std::array<ID3D11ShaderResourceView*, 4> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
+  const std::array<ID3D11ShaderResourceView*, 5> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
                                                           runtime.chain_view.Get(),
-                                                          (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get()};
+                                                          (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get(),
+                                                          runtime.water_lobe_view.Get()};
   native->PSSetShader(objects.game_blurs[shader].Get(), nullptr, 0);
   native->PSSetShaderResources(FIRST_BLUR_SLOT, static_cast<UINT>(views.size()), views.data());
   native->PSSetSamplers(CHAIN_SAMPLER_SLOT, 1, objects.trilinear_clamp.GetAddressOf());
@@ -312,6 +320,33 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
 };
 
 }  // namespace internal
+
+// Whether our builds of the blurs are there for the rays' whole reflections: without them the game's would mix the rays' samples.
+inline bool BlursReady(ID3D11DeviceContext* native) {
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  const std::unique_lock lock(internal::runtime.mutex);
+  return internal::PrepareDevice(device.Get());
+}
+
+// The game's reflection draw with the rays' whole reflections bound (rt_core.hpp BindReflections; BlursReady before them): this
+// frame's blurs leave them alone but on water (rt_reflection_blur.hlsli). `water_lobe`: the rivers' waves (Far Water From Waves), whose amount of
+// reflection the draw and the half-size blur take together (rt_reflection.hlsli RtWaterAmount), and whose likeness says how much of the second
+// blur stays (RtRiverLight); null: none.
+inline void OnWholeReflections(reshade::api::command_list* cmd_list, ID3D11ShaderResourceView* water_lobe) {
+  auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
+  if (native == nullptr) return;
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  native->PSGetShaderResources(internal::FIRST_BLUR_SLOT, 1, runtime.rays_view.ReleaseAndGetAddressOf());
+  native->PSGetShaderResources(2, 1, runtime.material_view.ReleaseAndGetAddressOf());
+  constexpr std::array<uint32_t, 4> WHOLE = {1u, 1u, 0u, 0u};
+  native->UpdateSubresource(runtime.objects.flags.Get(), 0, nullptr, WHOLE.data(), 0, 0);
+  native->PSSetShaderResources(internal::WATER_LOBE_SLOT, 1, &water_lobe);
+  runtime.water_lobe_view = water_lobe;
+  runtime.water_lobe_bound = true;
+  runtime.whole = true;
+}
 
 // The game's reflection draw (ssr00, ssr01: the Shader Model 5 builds), after the rays' bindings (rt_scene.hpp
 // BindReflections) and where something is left to march: this frame's chain (once), and the draw's flags and third target.
@@ -445,7 +480,7 @@ inline bool HitsAsked() {
   return internal::runtime.drawing && internal::runtime.measures;
 }
 
-// After it (its flags are the rays' unbind's): the game's targets back and, with `hit_distance_target` (R16F, the display's size,
+// After it (its flags are the rays' unbind's): the rivers' waves off, the game's targets back and, with `hit_distance_target` (R16F, the display's size,
 // its top-left render size) and Ray Reconstruction's `roughness` guide, its specular hit distance. `keep_rays`: the target
 // holds the ray-traced reflections' distances of this frame. True: it was written.
 inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11UnorderedAccessView* hit_distance_target,
@@ -453,9 +488,13 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   auto& runtime = internal::runtime;
   auto& objects = runtime.objects;
   const std::unique_lock lock(runtime.mutex);
+  auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
+  if (std::exchange(runtime.water_lobe_bound, false)) {
+    constexpr ID3D11ShaderResourceView* NO_VIEW = nullptr;
+    native->PSSetShaderResources(internal::WATER_LOBE_SLOT, 1, &NO_VIEW);
+  }
   if (!runtime.drawing) return false;
   runtime.drawing = false;
-  auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
   if (!runtime.half_size) {
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
     std::ranges::transform(runtime.game_targets, targets.begin(), [](const auto& target) { return target.Get(); });

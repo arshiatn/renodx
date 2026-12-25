@@ -54,6 +54,9 @@ Upscaling, frame generation and ray tracing (the full download)
 - NVIDIA Falcor: the neighbor patterns for sharing light between pixels and the blue-noise masks of the sun
   shadows and Ray-Traced AO, Copyright (c) 2020
   NVIDIA Corporation, BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]
+- Far rivers' waves as rough water: after NVIDIA WaveWorks, Copyright (c) 2026 NVIDIA CORPORATION, MIT License
+  [NVIDIA_WAVEWORKS_LICENSE.txt], and the NVIDIA MDL SDK, Copyright (c) 2018-2026 NVIDIA CORPORATION, BSD 3-Clause License
+  [NVIDIA_MDL_SDK_LICENSE.txt]. Changed by this mod.
 - NVIDIA Nsight Graphics SDK, Apache License 2.0. [NSIGHT_GRAPHICS_SDK_LICENSE.txt]
 - NVIDIA's RTXPT, NRD and RTX Remix projects showed how to put many of these parts together.
 - AMD FSR: Advanced Micro Devices, Inc., MIT License. [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]

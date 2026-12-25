@@ -83,6 +83,7 @@
 #include "./old_addon_files.hpp"
 #include "./psycho35_settings.hpp"
 #include "./late_light.hpp"
+#include "./water_builds.hpp"
 #include "./light_bounce.hpp"
 #include "./lighting_settings.hpp"
 #include "./module_version.hpp"
@@ -2535,6 +2536,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::particle_layer::Update(swapchain);
   if constexpr (ATTILA64) {
     twattila::water_light::OnPresent();
+    twattila::water_builds::OnPresent();
   }
   // Before any setting is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS
   // on Intel's, else FSR.
@@ -2565,7 +2567,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
        .units_per_metre = shader_injection.units_per_metre});
   // Ray Reconstruction's guide holds the roughness the reflections were blurred by [NV: RTXPT PrepareGuideBuffers.hlsl:44-50].
   rt_settings.screen_chain = reflection_method != twattila::ssr_nvidia::Method::GAME && !rt_settings.reflections && twattila::dlaa_bridge::bridge.reconstructing;
-  rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain;
+  // The rays' whole reflections: NVIDIA's lobe, the roughness squared [NV: RTXPT BxDF.hlsli:739], from the frame after the first on
+  // that had them (its guides and its request then hold the same lobe).
+  rt_settings.reflection_squared_lobe = rt_settings.reflection_squared_lobe || rt_settings.screen_chain
+                                        || (rt_settings.reflections_whole && twattila::rt_scene::ReflectionsWhole());
 #endif
   twattila::grass_fade::Update(shader_injection.grass_height_distance);
   // Path-Traced Reflection Occlusion: the specular occlusion traced for the reflections under Path-Traced Ambient (its own
@@ -5470,6 +5475,34 @@ bool AttachAddon() {
   twattila::water_effects::water_shaders = WATER_SHADERS;
   twattila::water_effects::light_from_waves = water_light_shown;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
+  if constexpr (ATTILA64) {
+    renodx::utils::pipeline::RegisterOnInitCallback(twattila::water_builds::OnInitWater);
+    twattila::rt_scene::internal::water_lobe_written = &twattila::water_builds::Written;
+    twattila::anti_aliasing::internal::water_lobe = &twattila::water_builds::Lobe;
+    twattila::anti_aliasing::internal::clean_water_lobe = &twattila::water_builds::Clean;
+    twattila::water_builds::host = {
+        .frame = [] {
+          const auto& bridge = twattila::dlaa_bridge::bridge;
+          float mip_bias = 0.f;
+          {
+            auto& shown = twattila::anti_aliasing::internal::runtime;
+            const std::shared_lock lock(shown.mutex);
+            if (shown.render_width != 0 && shown.display_width != 0) {
+              mip_bias = std::log2(static_cast<float>(shown.render_width) / static_cast<float>(shown.display_width));
+            }
+          }
+          auto& runtime = twattila::rt_scene::internal::runtime;
+          const std::shared_lock lock(runtime.mutex);
+          return twattila::water_builds::Frame{.number = runtime.frame,
+                                               .lobe_target = runtime.settings.far_water ? bridge.rt_water_lobe.rtv.Get() : nullptr,
+                                               .lobe = bridge.rt_water_lobe.srv.Get(),
+                                               .lobe_writes = bridge.rt_water_lobe.uav.Get(),
+                                               .width = bridge.width,
+                                               .height = bridge.height,
+                                               .mip_bias = mip_bias};
+        },
+        .before_shared_writes = twattila::dlaa_bridge::BeforeSharedWrites};
+  }
   twattila::grass_fade::Install(GRASS_FADE_SHADERS);
   // Last of the game's shaders' patches: it knows what each came as (object_motion.hpp takes that code).
   twattila::drawn_surface::Install();
@@ -5508,6 +5541,7 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     host.fog_numbers = __rt_fog_numbers;  // the battle fog's numbers for the helper
     host.fog_strength = &shader_injection.fog_strength;
+    host.environment_copy = __rt_environment_copy;  // the sky cube for whole reflections
   }
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
@@ -5600,6 +5634,12 @@ bool AttachAddon() {
     // After the readers' own hook, which also serves surface shaders.
     twattila::rt_scene::InstallSmokeLight(twattila::rt_scene::PARTICLE_SHADOW_READERS);
     twattila::rt_scene::InstallSmokeLight(twattila::rt_scene::PARTICLE_BUILD_READERS);
+  }
+  if constexpr (ATTILA64) {
+    for (const uint32_t hash : twattila::water_builds::SHADERS) {
+      renodx::utils::command_action::Register(
+          twattila::water_builds::OnWaterBuild, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
   }
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
@@ -5702,6 +5742,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   if constexpr (ATTILA64) {
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   twattila::device_loss::InstallLast();
@@ -5725,6 +5766,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   if constexpr (ATTILA64) {
     reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_light::OnDestroyDevice);
+    reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_builds::OnDestroyDevice);
   }
   twattila::particle_layer::Uninstall();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
@@ -5802,6 +5844,10 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
   if constexpr (ATTILA64) {
     twattila::torch_di_host::Uninstall();
+  }
+  if constexpr (ATTILA64) {
+    renodx::utils::command_action::Unregister(twattila::water_builds::OnWaterBuild);
+    renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_builds::OnInitWater);
   }
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   if constexpr (ATTILA64) {

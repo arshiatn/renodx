@@ -48,6 +48,7 @@ RWTexture2D<float4> packed_light : register(u5);
 #elif defined(RRG_REFLECT)
 Texture2D<float4> traced_light : register(t45);
 Texture2D<float> traced_occlusion : register(t46);
+Texture2D<uint2> water_lobe : register(t47);
 RWTexture2D<float4> packed_light : register(u5);
 RWTexture2D<unorm float> packed_occlusion : register(u6);
 #elif defined(RRG_TORCHES)
@@ -154,6 +155,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The lobe the light was drawn or shaded with, not the G-buffer's (rt_nrd_front.hlsl), as the sample hands the roughness
   // its own reflection rays took; its alpha is the square, as here (S Sampling.hlsli SampleSpecularReflectionVector).
   roughness = sqrt(ReflectAlphaOf(roughness, squared_lobe));
+#if defined(RRG_REFLECT)
+  // Rays drawn from a river's waves: the guide as it is (rt_camera.hlsli TracedLobeRoughness).
+  if (guides && water_lobe[pixel].x != 0u) roughness = HeldShare(guide_roughness[pixel].xxx).x;
+#endif
 #else
   // The lobe's too, as AMD reads it ("Linear Roughness", ffx_denoiser.h normals) and as the specular albedo beside it was made with.
   const float held = guides ? HeldShare(guide_roughness[pixel].xxx).x : 1.f;

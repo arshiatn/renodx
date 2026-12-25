@@ -2,9 +2,9 @@
 # Needs a twattila build's include folder (-Include, by default build\twattila.include), NVIDIA's RTXPT and its Donut
 # (-Rtxpt, -Donut: reference.py compiles her march and blur from them; nothing of hers is kept but the compiled shaders in
 # -OutDir) and the game's own shaders (-GameShaders, the pack's .cso dump; never in the repository). 3840 x 2160, on the card
-# under a shared ticket of tools\tw's GPU lock (never WARP); -NoLock: the caller holds it. -Time: no bars, the passes' cost.
+# under a shared ticket of tools\tw's GPU lock (never WARP); -NoLock: the caller holds it. -BuildOnly, then -NoBuild: apart. -Time: no bars, the passes' cost.
 param([string]$Include = '', [string]$OutDir = '', [string]$Rtxpt = '', [string]$Donut = '',
-  [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [switch]$Time, [switch]$NoLock, [switch]$NoBuild)
+  [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [switch]$Time, [switch]$NoLock, [switch]$NoBuild, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
@@ -32,6 +32,7 @@ if (-not $NoBuild) {
     d3dcompiler.lib dxguid.lib | Out-Host
   if ($LASTEXITCODE -ne 0) { throw 'tests.cpp did not build' }
 }
+if ($BuildOnly) { exit 0 }
 $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $tools 'tw\lab\GpuLock.psm1') -Force

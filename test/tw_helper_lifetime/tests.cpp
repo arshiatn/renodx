@@ -80,8 +80,8 @@ BOOL WINAPI TestGetExitCodeProcess(HANDLE process, LPDWORD code);
 // processor full of builds the first start's pipelines alone took over two.
 constexpr DWORD END_LIMIT = 600000;
 template <typename Step>
-bool Reached(const Step& step, HANDLE answering = nullptr) {
-  for (const ULONGLONG until = GetTickCount64() + END_LIMIT; GetTickCount64() < until; Sleep(1)) {
+bool Reached(const Step& step, HANDLE answering = nullptr, ULONGLONG limit = END_LIMIT) {
+  for (const ULONGLONG until = GetTickCount64() + limit; GetTickCount64() < until; Sleep(1)) {
     if (step()) return true;
     // Nothing more comes from a process that ended: one last look.
     if (answering != nullptr && WaitForSingleObject(answering, 0) == WAIT_OBJECT_0) break;
@@ -601,9 +601,9 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
 // is read after the helper ended: no failed or refused open, no removed device, the opens and warm lines expected.
 // `delayed` (khc4 P4) instead: three starts with the helper's warm-ahead 25 s late (RENODX_TW_TEST_WARM_DELAY_MS): the
 // game's goes on unanswered and is answered after it, a harness's waits for it, and the answers' own 20 s wait (the
-// bridge before READY_WARMING) leaves the helper off. `old_hosts` (R-2322 Y1) instead: older addons' blocks (v20 and v30
-// end before v37's cube fields, v36's last page holds them), each with a trace, a Light Bounce and a reflections request:
-// the helper lives through them (without the zeros after the view, both v20 builds of 12-20 faulted at rt_di_flags); then
+// bridge before READY_WARMING) leaves the helper off. `old_hosts` (R-2322 Y1) instead: older addons' blocks, each with a
+// trace, a Light Bounce and a reflections request: the helper lives through them (without the zeros after the view, both v20
+// builds of 12-20 faulted at rt_di_flags), those before MASKS_VERSION get no reflections, the later ones the cube's; then
 // this addon's block with the game's environment: the cube's size, count and refusal (Start::cube); then without it:
 // RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19).
 int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts) {
@@ -678,6 +678,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
   std::array<std::vector<double>, 2> remade_scene;
   std::vector<long> quiet_reconstruction;
   std::vector<long> quiet_scene;
+  constexpr ULONGLONG LATE_ANSWER_LIMIT = bridge_api::OPEN_BUDGET_MS + 10000;
   const auto run = [&](const Start& start) {
     Sleep(start.quiet_ms);
     SetEnvironmentVariableW(L"RENODX_TW_REPLAYABLE", start.replayable ? L"1" : nullptr);
@@ -692,9 +693,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const UINT height = start.second_set ? 1440 : 2160;
     const bool first_guides = start.guides && !start.upgrade;
     const bool first_ray_tracing = start.ray_tracing && !start.upgrade;
-    // An older addon's block gets the environment's R16_FLOAT occlusion too: RT_REFLECTION_WHOLE's form, the only reader of
-    // the cube's v37 fields (rt_d3d12.hpp `environment_sent`), needs it since Y19 (`whole_open`), so a helper that read
-    // those fields at v36 says so (the refusal check below). On R8_UNORM such a read would pass unseen.
+    // An older addon's block has the environment and its R16_FLOAT occlusion too: RT_REFLECTION_WHOLE is asked of each.
     Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler,
                               bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube || start.bridge_version != 0}),
           "the set published (the helper started)");
@@ -744,6 +743,14 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       const bridge_api::RayReconstruction reconstruction = {.world_to_view = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
                                                             .view_to_clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
       const auto get_past = [&] {
+        // An opening's late answer first (the game's way): what it asked for has run then. Waited for until the bridge itself gives
+        // up: a request sent over an opening is left out. `off`: the bridge gave up before, nothing opens.
+        bridge.last_open_ms = 0;
+        const bool answered = Reached([] { return bridge_api::PollOpening(); }, bridge.process, LATE_ANSWER_LIMIT);
+        if (bridge.last_open_ms != 0) {
+          std::printf("  %s: a late answer after %llu ms\n", start.name, static_cast<unsigned long long>(bridge.last_open_ms));
+        }
+        Check(off || (answered && !bridge.failed), "a late answer came");
         game.QueueTail();
         Check(game.TailReached(), "the game's GPU gets past the helper's work");
       };
@@ -783,7 +790,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         Reached([] {
           bridge_api::PollOpening();
           return !bridge_api::Opening();
-        }, bridge.process);
+        }, bridge.process, LATE_ANSWER_LIMIT);
         std::printf("  %s: the first request still opening after %lu ms, answered after %ld ms\n", start.name, bridge_api::OPEN_FIRST_MS, ms_since(asked));
         evaluated = bridge_api::Evaluate(game.context.Get(), width, height, 0.f, 0.f, true, 0, start.guides ? &reconstruction : nullptr);
       }
@@ -823,6 +830,11 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         get_past();
         Sleep(start.idle_ms);
         Check(traced_until_opened("Opened side by side (after 10 s idle): "), "the rays opened again once made");
+      }
+      if (start.bridge_version != 0 || start.cube || start.r8_whole) {
+        // Their first request for a form makes its own pipelines before it answers, for longer than a harness's 20 s when NVIDIA's
+        // shader cache is cold (RT_REFLECTION_WHOLE's twins, 12-24): asked the game's way from here, a late answer waited for.
+        bridge_api::first_answer_ms = 0;
       }
       if (start.bridge_version != 0) {
         // Each kind's first request runs on the mapped block itself (a queued one on a whole copy): the Light Bounce's and
@@ -918,13 +930,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                                + ".";
       std::printf("  %s: %s (this bridge's block ends at +%zu)\n", start.name, line.c_str(), sizeof(bridge_api::Shared));
       Check(has(line.c_str()), "the helper's view of an older addon's block ends at its own size's page, zeros after it to a whole block");
-      // R-2322 Y16 (d7hb S3): before v37 the cube's fields (the request sent 256 / 1) are not read, so the old path runs: no
-      // environment asked, no refusal of the add-on's missing cube. CONTROL: a helper built with CONTROL_ENVIRONMENT_UNGATED
-      // reads them at v36 (its last page holds them) and refuses that cube, whose texture an older block never shares
-      // (rt_d3d12.hpp opens it at v37 alone: EnsureEnvironment's refusal) (run.ps1 -ControlHelper: this check must fail).
-      const bool refused = has("[TW ray tracing] Reflections: the game's environment stays out of their rays (");
-      std::printf("  %s: %s\n", start.name, refused ? "the cube's fields READ (a refusal line)" : "the cube's fields not read (no refusal line)");
-      Check(!refused, "an older addon's block: the cube's v37 fields not read");
+      Check(!has("[TW ray tracing] Reflections: the game's environment stays out of their rays ("), "an older addon's block: its cube of 256 not refused");
+      if (too_old_for_rays) Check(!has("[TW ray tracing] Reflections: "), "no reflections for an add-on without the masks");
     }
     if (start.cube) {
       // One refusal, of the 1024 cube: the 256 and 128 ones (and the second count) were taken, the last 256 not said again.
@@ -936,7 +943,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                 && log.find(refusal, first + 1) == std::string::npos,
             "the cube's size and count taken, a cube larger than the add-on's slices refused once");
     }
-    if (start.cube || start.r8_whole) {
+    if (start.cube || start.r8_whole || (start.bridge_version != 0 && traced)) {
       // R-2322 Y19 / Y24 / Y28 (the coordinator's ruling (a)): on an R8_UNORM specular occlusion RT_REFLECTION_WHOLE refused
       // (said once), its twins never made, the split ran (said once: not "nothing ran"); on the environment's R16_FLOAT one
       // not refused, the twins made once, its form ran (said once). CONTROL: a helper built with CONTROL_WHOLE_ON_R8 keeps
@@ -1091,7 +1098,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     }
     run({.name = "this addon's block with the game's environment", .cube = true});
     run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
-    std::puts("PASS: real helper, older addons' blocks: their requests answered (rays from v74 on), nothing past a view but zeros; the cube's "
+    std::puts("PASS: real helper, older addons' blocks: their requests answered (rays and the cube's reflections from v74 on), nothing past a view but zeros; the cube's "
               "size, count and refusal; RT_REFLECTION_WHOLE refused on R8_UNORM once, honoured on R16_FLOAT");
     return 0;
   }
@@ -1457,8 +1464,8 @@ int main(int argc, char** argv) {
   CheckClosed();
   std::puts("PASS: failed acknowledgement stops Prepare before resource mutation");
 
-  // The guides, ray tracing, reflections and frame generation transfers too: 4 + 4 + 12 + 3 + 2, then the fence.
-  for (unsigned failure : {1u, 2u, 5u, 9u, 20u, 23u, 25u, 26u}) {
+  // The guides, ray tracing, reflections and frame generation transfers too: 4 + 4 + 11 + 3 + 2, then the fence.
+  for (unsigned failure : {1u, 2u, 5u, 9u, 19u, 22u, 24u, 25u}) {
     StartReady(game, "start transfer rollback test");
     bridge.shared->generation = 321;
     bridge.shared->color = 654;
@@ -1476,7 +1483,7 @@ int main(int argc, char** argv) {
     Check(bridge.shared->generation == 322 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.shared->rt_positions == 0
           && bridge.width == 0 && !bridge.color.texture && !bridge.fence && bridge.watchdog.recovery == nullptr,
           "partial resources discarded, the helper's last set replaced by an empty one");
-    Check(bridge.failed == (failure == 26u), "a texture's failure is tried again, the fence's turns the bridge off");
+    Check(bridge.failed == (failure == 25u), "a texture's failure is tried again, the fence's turns the bridge off");
     bridge_api::Shutdown();
     CheckClosed();
   }
@@ -1484,7 +1491,7 @@ int main(int argc, char** argv) {
 
   // The helper ends while Prepare transfers a set (a texture's handle, then the fence's): said as the stopped helper with
   // its own status and its log, once, and nothing is closed in a process that is gone (no rollback warnings).
-  for (unsigned ending : {20u, 26u}) {
+  for (unsigned ending : {19u, 25u}) {
     StartReady(game, "start helper-ends-in-Prepare test");
     const unsigned warnings_before_end = warnings.load();
     const unsigned exits_before_end = exit_lines.load();

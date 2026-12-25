@@ -29,7 +29,7 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIG
              "RT_DYNAMIC_UVS", "MASKS_VERSION", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS", "RT_SET_POSES_VERSION",
              "RT_VOLUME_ANSWER_FRAMES", "RT_VOLUME_VERSION", "RT_VOLUME_SLICES",
              # v77's: the two fields of RtPlacement::surface (one holds the word's low 12 bits, the other the rest), sizes, places.
-             "MATERIALS_VERSION", "RT_SURFACE_NUMBER", "RT_VALUES_FIRST_SHIFT", "RT_NO_VALUES", "RT_NO_CORNERS", "RT_MATERIALS", "RT_SURFACES",
+             "MATERIALS_VERSION", "RT_WATER_LOBE_VERSION", "RT_SURFACE_NUMBER", "RT_VALUES_FIRST_SHIFT", "RT_NO_VALUES", "RT_NO_CORNERS", "RT_MATERIALS", "RT_SURFACES",
              "RT_CONSTANT_ROWS", "RT_CONSTANT_ROW_BYTES", "RT_SURFACE_REGISTERS", "RT_VERTEX_VALUE_BYTES", "RT_VERTEX_VALUES",
              "RT_INSTANCE_VALUE_BYTES", "RT_INSTANCE_VALUES", "RT_SURFACE_CONSTANT_BYTES", "RT_MATERIAL_CONSTANT_BYTES", "RT_FRAME_TIME",
              "RT_FRAME_WIND", "RT_FRAME_SNOW", "RT_FRAME_WEATHER", "RT_FRAME_RAIN_GLOSS", "RT_FRAME_RAIN_SPECULAR", "RT_FRAME_VALUES"}
@@ -52,7 +52,7 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
                 "LIGHTS_SHORT_RANGE": "lights_in_bounce", "LIGHTS_RECONSTRUCTED": "lights_in_bounce",
                 "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce",
-                "LIGHTS_SHINE_IN_PATHS": "lights_in_bounce", "LIGHTS_OCCLUSION_NORMAL": "lights_in_bounce",
+                "LIGHTS_SHINE_IN_PATHS": "lights_in_bounce", "LIGHTS_OCCLUSION_NORMAL": "lights_in_bounce", "LIGHTS_WATER_LOBE": "lights_in_bounce",
                 "LIGHTS_NEEAT_CANDIDATES_SHIFT": "lights_in_bounce",
                 "LIGHTS_NEEAT_RAYS_SHIFT": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.

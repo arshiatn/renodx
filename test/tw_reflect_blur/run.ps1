@@ -5,7 +5,7 @@
 #  B1 no whole reflections bound (b10.y 0, or nothing bound at all): the game's bytes at every pixel.
 #  B2 b10.y 1: a pixel the rays traced = t47 x the factor the game's own shader gives there on a flat reflection of 1, within
 #     1/1024 relative (the first pass, X: t47 itself); a cut pixel (t47 0, 0, 0, 1) exactly 0; every other pixel (no mark;
-#     water while its own reflections are off) the game's bytes. At half size that factor is taken with no occlusion (the
+#     water, traced from its own surface or not: ruled 12-25, before this row's run) the game's bytes. At half size that factor is taken with no occlusion (the
 #     pass's o1.y 1 everywhere): no neighbour's stands on the rays' light.
 #  B3 g_flags 4, 8 or 16: the game's bytes under the same flags; 2: as B2.
 #  B4 the cube's copy: R11G11B10F's every texel exactly (NaN 0), BC1 within the format's own decode tolerance (D3D11.3
@@ -61,7 +61,7 @@ $includeLine = '#include "../rt_reflection_blur.hlsli"'
 $inPass = @{
   unwhole = @('rt_reflection_flags.y == 0u || ', '')
   flags = @(' || RtWholeBarred(pass_flags)', '')
-  water = @(' && !RtWaterReflections()', ' && false')
+  water = @('& 4u) != 0u', '& 4u) == 8u')
   mark = @('RtTracedHere(render_pixel, 0.f) ? RT_BLUR_NONE : RT_BLUR_GAME', 'RT_BLUR_NONE')
   empty = @('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')
 }

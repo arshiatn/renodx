@@ -203,6 +203,7 @@ struct Sliders {
   float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
   float water_steady = 1.f;  // Steadier Water Reflections
   float water_soft = 1.f;    // Softer Water Reflections
+  float far_water = 0.f;     // Far Water From Waves (Experimental)
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float debug_view = 0.f;  // games whose tone mapper hook calls OnTonemapDrawn
   float scene_test = 0.f;  // with the Debug View on
@@ -270,6 +271,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       smoke_light = dlaa_bridge::bridge.shared->rt_volume_auto;
     }
   }
+  // Far Water From Waves needs the sky along its rays: every reflection is whole then, one fresh ray and no reuse
+  // [NV: RTXPT IntroSample/RTReflections.hlsl:54-102].
+  const bool whole = sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !unified;
   Settings settings = {
       .sun_shadows = sliders.sun_shadows != 0.f && dlaa,
       .ambient_occlusion = sliders.ambient_occlusion != 0.f && dlaa && !path_ambient,
@@ -304,11 +308,14 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .specular_occlusion = sliders.specular_occlusion != 0.f && dlaa,
       .water_reflections = sliders.water_reflections != 0.f,
       .reflection_samples = static_cast<uint32_t>(sliders.reflection_samples) * rays_of(sliders.rays_reflections),
-      .reflection_reuse = sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !unified,
+      .reflection_reuse = !whole && sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !unified,
       // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
-      .reflection_own = sliders.reflection_reuse == 2.f || (unified && sliders.reflection_reuse == 1.f),
+      .reflection_own = !whole && (sliders.reflection_reuse == 2.f || (unified && sliders.reflection_reuse == 1.f)),
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
+      .far_water = whole,
+      // The split's sky is the environment along the pixel's one random wave: a river's rays bring theirs only whole.
+      .reflections_whole = whole,
       .reflection_graze = sliders.reflection_graze != 0.f,
       // Ray-traced sun shadows are every shadow: the point lights' too (games whose light draws InstallPointLights hooks),
       // the game's sun shadow maps not drawn (games that InstallShadowsOnly). ReSTIR PT takes the torches whatever Shadows says:
@@ -418,6 +425,8 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
+  aa->water_lobe = settings.far_water;
+  aa->reflection_environment = settings.reflections_whole;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain);
 }
@@ -480,14 +489,31 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
   internal::water_pass = true;
   ComPtr<ID3D11ShaderResourceView> depth_stencil;
   ComPtr<ID3D11ShaderResourceView> light_buffer;
+  ComPtr<ID3D11ShaderResourceView> environment;
   if (auto* native = internal::NativeContext(cmd_list); native != nullptr) {
     ComPtr<ID3D11ShaderResourceView> depth;
     native->PSGetShaderResources(ssr_hiz::internal::DEPTH_SLOT, 1, depth.GetAddressOf());
     anti_aliasing::KeepReflectionDepth(depth.Get());
     native->PSGetShaderResources(6, 1, light_buffer.GetAddressOf());
     native->PSGetShaderResources(8, 1, depth_stencil.GetAddressOf());
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Whole reflections only where the pass's blurs can leave them alone: the Shader Model 5 passes, our builds of the blurs made.
+    bool whole = false;
+    {
+      const std::shared_lock lock(internal::runtime.mutex);
+      whole = screen_chain && internal::runtime.settings.reflections_whole;
+    }
+    if (whole && ssr_nvidia::BlursReady(native)) {
+      native->PSGetShaderResources(4, 1, environment.GetAddressOf());
+    }
+#endif
   }
-  const bool reflected = BindReflections(cmd_list, false, true, depth_stencil.Get(), light_buffer.Get());
+  const bool reflected = BindReflections(cmd_list, false, true, depth_stencil.Get(), light_buffer.Get(), environment.Get());
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  if (reflected && ReflectionsWhole()) {
+    ssr_nvidia::OnWholeReflections(cmd_list, (anti_aliasing::internal::water_lobe != nullptr ? anti_aliasing::internal::water_lobe() : nullptr));
+  }
+#endif
   bool water_traced = false;
   {
     const std::unique_lock lock(internal::runtime.mutex);
@@ -3823,7 +3849,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                        "From ReSTIR GI: also the path-traced Light Bounce's samples (needs Path Tracing).\n"
                        "Own ReSTIR: their own samples, reused over frames and between neighbours.",
             .labels = {"Off", "From ReSTIR GI", "Own ReSTIR"},
-            .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f; },
+            .is_enabled = [sliders, aa] {
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && !SettingsOf(*sliders, *aa, 1.f).reflections_whole;
+            },
         },
         new renodx::utils::settings::Setting{
             .key = "RayTracedWaterReflections",
@@ -3865,6 +3893,22 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
               return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f;
             },
             .is_visible = [] { return internal::water_pass; },
+        },
+        new renodx::utils::settings::Setting{
+            .key = "RayTracedFarWater",
+            .binding = &sliders->far_water,
+            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+            .default_value = 0.f,
+            .label = "Far Water From Waves (Experimental)",
+            .section = section,
+            .tooltip = "Far rivers reflect as rough water, without specks: all their waves count.\n"
+                       "All reflections then follow NVIDIA's form (their own sky, wider on rough things), and Reuse rests.\nHeavier.",
+            .labels = {"Off", "On"},
+            .is_enabled = [sliders, aa] {
+              return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f
+                     && !SettingsOf(*sliders, *aa, 1.f).unified;
+            },
+            .is_visible = [] { return internal::water_lobe_written != nullptr; },
         },
         new renodx::utils::settings::Setting{
             .key = "RayTracedReflectionGraze",

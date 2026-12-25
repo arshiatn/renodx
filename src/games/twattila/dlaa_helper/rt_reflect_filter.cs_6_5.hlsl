@@ -76,17 +76,18 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     return;
   }
   const float3 normal = tile_normal[center_texel];
-  const float roughness = GuideRoughness(saturate(guide_roughness[id.xy]));
+  const float guide = saturate(guide_roughness[id.xy]);
+  const float roughness = GuideRoughness(guide);
   // ReflectPixel's `traced`. Where no ray draws the reflection and the occlusion's go round the normal, as wide at every roughness
   // [NV: RTXPT v1.9.0 AOSpatialPass.hlsl, one kernel for all]. MUTANT_REFLECT_OCCLUSION_SHORT (tests): as the lobe's.
   const bool traced = (path_flags & PATH_REFLECTIONS) != 0u
-                      && ((REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) || roughness <= ROUGH_LIMIT);
+                      && ((REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u) || WaterLobeWords(id.xy).x != 0u || roughness <= ROUGH_LIMIT);
 #if defined(MUTANT_REFLECT_OCCLUSION_SHORT)
   const bool one_width = false;
 #else
   const bool one_width = !traced && (lights_in_bounce & LIGHTS_OCCLUSION_NORMAL) != 0u;
 #endif
-  const int radius = (one_width ? 2 : (int)round(saturate(sqrt(ReflectAlpha(roughness)) * 3.f) * 2.f));
+  const int radius = (one_width ? 2 : (int)round(saturate(TracedLobeRoughness(id.xy, guide) * 3.f) * 2.f));
   const float plane_tolerance = 0.02f + 0.020003827f * position.w;
   float3 lit = 0.f;
   float share = 0.f;

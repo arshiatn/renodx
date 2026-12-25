@@ -62,7 +62,7 @@
 //    R2 the first blur at a pixel with the mark = t47's bits, the second = t47 x the factor the game's own second blur
 //       gives a flat reflection of 1 there, within 1/1024, a cut pixel exactly 0; every other pixel the game's blur's bytes.
 //       At half size that factor with o1.y 1 everywhere (no neighbour's occlusion on the rays' light).
-//       The water with its own rays off: the game's blur over the lit pixels alone, those of 0, 0, 0 (cut) left out: the game's
+//       The water, its own rays on or off (on: ruled 12-25, before the run; its blur is the game's look): the game's blur over the lit pixels alone, those of 0, 0, 0 (cut) left out: the game's
 //       own result over the share its taps give the lit ones (drawn by the game's shader on a picture of 1 and 0). Its sampler's
 //       fractions have 8 bits (D3D11.3 7.18.8): bar 1/64 of the brightest light x the factor.
 //    R3 g_flags 4, 8 or 16 in the reflection pass: the game's bytes under the same flags (o1.x within 1e-6).
@@ -742,7 +742,7 @@ int main(int argc, char** argv) {
       // R2: pixels of the two blurs off the bar, the reflection pass's picture and factor being `ours`.
       struct BlurErrors {
         UINT first, traced, cut, others;
-        UINT shore;      // the water with its own rays off, both blurs
+        UINT shore;      // the water, both blurs
         UINT met;        // of it, where the second blur's taps give the cut pixels more than a tenth
         double largest;  // the largest relative gap at a traced pixel
       };
@@ -757,7 +757,7 @@ int main(int argc, char** argv) {
         }
         return lit;
       };
-      const auto blur_errors = [&](ID3D11PixelShader* x, ID3D11PixelShader* y, const Targets& ours, const Targets& right, bool water, ID3D11Buffer* rays) {
+      const auto blur_errors = [&](ID3D11PixelShader* x, ID3D11PixelShader* y, const Targets& ours, const Targets& right, ID3D11Buffer* rays) {
         BlurErrors errors = {};
         const Targets first = first_blur(x, ours, rays);
         const Targets games_first = first_blur(game_x.Get(), ours, nullptr);
@@ -772,7 +772,7 @@ int main(int argc, char** argv) {
           return off;
         };
         float brightest = 0.f;
-        if (!water) {
+        {
           const Targets lit = lit_pixels(ours, &brightest);
           const Targets share = first_blur(game_x.Get(), {.o0 = lit.o0, .o1 = ours.o1}, nullptr);
           constexpr std::array<float, 3> WHOLE = {1.f, 1.f, 1.f};
@@ -784,18 +784,18 @@ int main(int argc, char** argv) {
         }
         for (size_t pixel = 0; pixel < first.o0.size() / 4; ++pixel) {
           const size_t render = behind(pixel, size.step);
-          if (!water && colours[render + 3] != 0.f) continue;
+          if (colours[render + 3] != 0.f) continue;
           errors.first += same(&first.o0[pixel * 4], (marked[render + 3] > 0.5f) ? &marked[render] : &games_first.o0[pixel * 4], 12) ? 0u : 1u;
         }
         const auto light = on_texture(first.o0);
         const Targets second = second_blur(y, light.Get(), ours, rays);
         const Targets games_second = second_blur(game_y.Get(), light.Get(), ours, nullptr);
-        if (!water) {
+        {
           const Targets lit = lit_pixels(first, &brightest);
           const Targets share = second_blur(game_y.Get(), on_texture(lit.o0).Get(), ours, nullptr);
           const Targets whole = second_blur(game_y.Get(), flat_reflection.Get(), ours, nullptr);
           for (size_t at = 0; at < second.o0.size(); at += 4) {
-            if (colours[at + 3] == 0.f) continue;
+            if (colours[behind(at / 4, 1u) + 3] == 0.f) continue;
             errors.shore += shore_off(&second.o0[at], &games_second.o0[at], &share.o0[at], &whole.o0[at], brightest) ? 1u : 0u;
             errors.met += (share.o0[at + 1] < 0.9f * whole.o0[at + 1]) ? 1u : 0u;
           }
@@ -807,7 +807,7 @@ int main(int argc, char** argv) {
         for (size_t pixel = 0; pixel < second.o0.size() / 4; ++pixel) {
           const size_t at = pixel * 4;
           const size_t render = behind(pixel, 1u);
-          if (!water && colours[render + 3] != 0.f) continue;
+          if (colours[render + 3] != 0.f) continue;
           if (marked[render + 3] <= 0.5f) {
             errors.others += same(&second.o0[at], &games_second.o0[at], 12) ? 0u : 1u;
             continue;
@@ -836,14 +836,14 @@ int main(int argc, char** argv) {
         std::printf("R %s, the water's rays %s: R1 %u of %zu pixels off, o1.y x %.4f of the white AO's at the traced pixels\n", size.name,
                     water ? "on" : "off", errors, ours.o0.size() / 4, ratio);
         CHECK(errors == 0, "%s: the reflection pass is off its bar", size.name);
-        const BlurErrors blurs = blur_errors(ours_x.Get(), ours_y.Get(), ours, ours, water, rays.Get());
+        const BlurErrors blurs = blur_errors(ours_x.Get(), ours_y.Get(), ours, ours, rays.Get());
         std::printf("R %s, the water's rays %s: R2 off: first blur %u, second: traced %u (largest gap %.6f), cut %u, others %u; "
                     "the game's water %u (its taps meet cut pixels at %u)\n",
                     size.name, water ? "on" : "off", blurs.first, blurs.traced, blurs.largest, blurs.cut, blurs.others, blurs.shore, blurs.met);
         CHECK(blurs.first + blurs.traced + blurs.cut + blurs.others + blurs.shore == 0, "%s: the blurs are off their bar", size.name);
         if (size.view != 1u) {
           const BlurErrors share_blurs = blur_errors(shader_at(whole_folder + "\\x.share.cso").Get(), shader_at(whole_folder + size.ours_y + ".share.cso").Get(),
-                                                     ours, ours, water, rays.Get());
+                                                     ours, ours, rays.Get());
           std::printf("R %s CONTROL, t47 read at twice the place: R2 first blur %u, second: traced %u off\n", size.name, share_blurs.first, share_blurs.traced);
           CHECK(share_blurs.first > 0 && share_blurs.traced > 0, "%s: t47 at twice the place is not caught", size.name);
         }
@@ -851,13 +851,13 @@ int main(int argc, char** argv) {
         if (!water) {
           CHECK(blurs.met >= 1000, "%s: the water's taps meet too few cut pixels", size.name);
           const BlurErrors empty = blur_errors(shader_at(whole_folder + "\\x.empty.cso").Get(), shader_at(whole_folder + size.ours_y + ".empty.cso").Get(), ours,
-                                               ours, water, rays.Get());
+                                               ours, rays.Get());
           std::printf("R %s CONTROL, the cut pixels left in the water's taps: R2 the game's water %u off\n", size.name, empty.shore);
           CHECK(empty.shore > 0, "%s: the cut pixels in the water's taps are not caught", size.name);
           continue;
         }
         if (size.step == 2u) {
-          const BlurErrors occluded = blur_errors(ours_x.Get(), shader_at(whole_folder + size.ours_y + ".occlusion.cso").Get(), ours, ours, water, rays.Get());
+          const BlurErrors occluded = blur_errors(ours_x.Get(), shader_at(whole_folder + size.ours_y + ".occlusion.cso").Get(), ours, ours, rays.Get());
           std::printf("R %s CONTROL, the occlusion on the rays' light: R2 traced %u off (largest gap %.4f)\n", size.name, occluded.traced, occluded.largest);
           CHECK(occluded.traced > 0, "%s: the occlusion on the rays' light is not caught", size.name);
         }
@@ -865,13 +865,13 @@ int main(int argc, char** argv) {
         const auto limit = shader_at(whole_folder + size.pass + ".limit.cso");
         const Targets limited = pass(limit.Get(), half_ssao.Get(), 24.f, 0, rays.Get());
         const UINT limit_errors = pass_errors(limited, water, &ratio);
-        const BlurErrors limit_blurs = blur_errors(ours_x.Get(), ours_y.Get(), limited, ours, water, rays.Get());
+        const BlurErrors limit_blurs = blur_errors(ours_x.Get(), ours_y.Get(), limited, ours, rays.Get());
         std::printf("R %s CONTROL, the 0.75 test left in: R1 %u off, o1.y x %.4f; R2 traced %u off (largest gap %.4f)\n", size.name, limit_errors, ratio,
                     limit_blurs.traced, limit_blurs.largest);
         // At half size the second blur takes no occlusion on the rays' light: the fault shows in o1.y alone.
         CHECK(limit_errors > 0 && std::fabs(ratio - 0.5) < 1e-3 && (limit_blurs.traced > 0) == (size.step == 1u), "%s: the 0.75 test left in is not caught",
               size.name);
-        const BlurErrors stock_blurs = blur_errors(game_x.Get(), game_y.Get(), ours, ours, water, rays.Get());
+        const BlurErrors stock_blurs = blur_errors(game_x.Get(), game_y.Get(), ours, ours, rays.Get());
         std::printf("R %s CONTROL, the game's 9 taps: R2 first blur %u, second: traced %u, cut %u off\n", size.name, stock_blurs.first,
                     stock_blurs.traced, stock_blurs.cut);
         CHECK(stock_blurs.first > 0 && stock_blurs.traced > 0 && stock_blurs.cut > 0, "%s: the game's 9 taps are not caught", size.name);

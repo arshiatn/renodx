@@ -63,6 +63,27 @@ bool SsrNvidiaBound() {
 #endif
 }
 
+#ifdef RENODX_ATTILA_REFLECT
+#include "./water_lobe.hlsli"
+Texture2D<uint2> t_water_lobe : register(t51);  // Far Water From Waves (ssr_nvidia.hpp OnWholeReflections); unbound: 0
+
+// A river's waves (water_lobe.hlsli) at a render pixel where the rays' light is theirs too; else 0.
+uint2 RtRiverWaves(float2 render_pixel) {
+  const uint2 waves = t_water_lobe.Load(int3(render_pixel, 0));
+  return (rt_reflection_flags.y != 0u && RtWaterReflections() && RtTracedHere(render_pixel, 0.f)) ? waves : 0u;
+}
+
+// The pass's amount of reflection at a render pixel: `amount`, its own at the pixel's one wave, or a river's waves' together. `view`: to the eye.
+float RtWaterAmount(float2 render_pixel, float3 view, float reflectance, float roughness, float amount) {
+  const uint2 waves = RtRiverWaves(render_pixel);
+  [branch]
+  if (waves.x != 0u) {
+    amount = WaterAmount(UnpackWaterLobe(waves), view, reflectance, roughness);
+  }
+  return amount;
+}
+#endif
+
 // The environment by the open share of the occlusion's rays (1 when the occlusion is not bound).
 float3 RtOccludedEnvironment(float2 render_pixel, float3 environment) {
   uint width, height;

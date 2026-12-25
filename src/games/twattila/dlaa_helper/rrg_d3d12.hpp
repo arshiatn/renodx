@@ -843,7 +843,7 @@ struct RrgRequest {
   uint32_t flags = 0;              // RRG_GAME_MOTION, _GUIDES, _LOBE_GUIDE, _SQUARED_LOBE
   RrgView positions;               // t1
   RrgView sun;                     // t2
-  std::array<RrgView, 7> inputs;   // the pack's t40-t46
+  std::array<RrgView, 8> inputs;   // the pack's t40-t47
   std::array<RrgView, 2> written;  // the finish's u0 / u1
 };
 

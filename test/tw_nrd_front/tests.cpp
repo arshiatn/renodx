@@ -88,6 +88,7 @@ constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
 constexpr uint32_t PATH_AO_SIGNAL = 256u;              // rt_trace.cs_6_5.hlsl
 constexpr uint32_t PATH_AO_OPEN_SHARE = 512u;          // rt_trace.cs_6_5.hlsl
 constexpr uint32_t PATH_TINT = 1048576u;               // rt_camera.hlsli
+constexpr uint32_t LIGHTS_WATER_LOBE = 1u << 26;       // rt_camera.hlsli
 constexpr uint32_t NRD_AMBIENT = 8388608u;             // rt_scene.hlsli
 constexpr float SUN_CONE = 0.2f;                       // the tan of the sun's angular radius in part 6
 enum class Signal { COLOUR, AMBIENT, OCCLUSION };      // the pass's `signal`: RGBA32F, R16_FLOAT, R16_FLOAT
@@ -424,6 +425,8 @@ int main(int argc, char** argv) {
         set("bounce_height", &sizes[1], 4);
         set("bounce_scale", &sizes[2], 4);
         set("path_flags", &path_flags, 4);
+        const uint32_t lights_in_bounce = all.contains("water_lobe") ? LIGHTS_WATER_LOBE : 0u;
+        set("lights_in_bounce", &lights_in_bounce, 4);
         set("sun_cone", &SUN_CONE, 4);
         set("grass_shadow_range", &reblur_a, 4);  // ReblurHitDistanceParameters' A (0: none sent)
         set("flags", &trace_flags, 4);
@@ -447,9 +450,11 @@ int main(int argc, char** argv) {
         device->CreateConstantBufferView(&view, handle);
         continue;
       }
-      // A host without the drawn triangles' normals (rt_scene.hlsli geo_normals): nothing there, 0. A caller may give them.
-      if (std::string_view(bind.Name) == "geo_normals" && !all.contains("geo_normals")) {
-        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+      // A host without the drawn triangles' normals (rt_scene.hlsli geo_normals) or the rivers' waves (rt_camera.hlsli water_lobe): nothing
+      // there, 0. A caller may give them.
+      const bool lobe = std::string_view(bind.Name) == "water_lobe";
+      if ((lobe || std::string_view(bind.Name) == "geo_normals") && !all.contains(bind.Name)) {
+        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = lobe ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                       .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
         device->CreateShaderResourceView(nullptr, &none, handle);
         continue;
@@ -962,6 +967,24 @@ int main(int argc, char** argv) {
     expect_radiance(with + "REFLECT", reflect, guides ? 0.12f : 3.f, [&](size_t index) { return lobe_roughness(lane_rough[index]); });
     expect(with + "REFLECT.roughness", [&](size_t index) {
       return positions[index][3] > 0.f && !(std::abs(decoded(reflect.normal_roughness[index])[3] - lobe_roughness(lane_rough[index])) <= 2e-3f);
+    });
+    // Far Water From Waves: a river's guide is its waves' own roughness, handed on as it is; beside it, where the words are 0, the lobe's.
+    std::vector<std::array<uint32_t, 2>> lane_river(WIDTH * HEIGHT);
+    for (size_t index = 0; index < lane_river.size(); index += 2) lane_river[index] = {0x80008000u, 0x00100400u};
+    const ComPtr<ID3D12Resource> river_texture = filled(DXGI_FORMAT_R32G32_UINT, lane_river.data(), 8);
+    const ComPtr<ID3D12Resource> river_signal = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_light.data(), 16);
+    CHECK(execute());
+    inputs["signal"] = river_signal.Get();
+    inputs["water_lobe"] = river_texture.Get();
+    Result river = run({L"NRD_FRONT_REFLECT"}, inputs, Signal::OCCLUSION, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    inputs.erase("water_lobe");
+    CHECK(river.ran && copy(river_signal.Get(), river.signal.data(), 16, false));
+    const auto river_roughness = [&](size_t index) { return (lane_river[index][0] != 0u) ? lane_rough[index] : lobe_roughness(lane_rough[index]); };
+    expect_radiance(with + "REFLECT.river", river, guides ? 0.12f : 3.f, river_roughness);
+    expect(with + "REFLECT.river.roughness", [&](size_t index) {
+      // NRD keeps the normal's sign on the roughness, so hers is never below this [NV: NRD.hlsli _NRD_EncodeNormalRoughness101010].
+      constexpr float LEAST = 1.5f / 512.f;
+      return positions[index][3] > 0.f && !(std::abs(decoded(river.normal_roughness[index])[3] - std::max(river_roughness(index), LEAST)) <= 2e-3f);
     });
     staging.clear();
   }

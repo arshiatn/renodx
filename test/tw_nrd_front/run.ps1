@@ -72,7 +72,10 @@ $mutants = @(
   @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(FaceNormal(pixel, normal) && geo_normals[pixel] < 0xFFFE0000u)) {'),  # the sea's taken for a mark
   @('no flags BOUNCE.compressed.normal', '} else if (!FaceNormal(pixel, normal)) {', '} else if (!(UnpackFace(geo_normals[pixel], normal) || geo_normals[pixel] == 0u)) {'),  # none taken for one
   @('no flags SUN.tinted.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz), sun[uint2(1, 0)].xyz - position.xyz)'),  # the neighbours' alone
-  @('REFLECT.roughness', 'const float roughness = sqrt(ReflectAlpha(', 'const float roughness = (ReflectAlpha('),
+  @('REFLECT.roughness', 'TracedLobeRoughness(pixel, saturate(guide_roughness[pixel]))', 'ReflectAlpha(GuideRoughness(saturate(guide_roughness[pixel])))'),
+  @('REFLECT.river.roughness', 'TracedLobeRoughness(pixel, saturate(guide_roughness[pixel]))', 'sqrt(ReflectAlpha(GuideRoughness(saturate(guide_roughness[pixel]))))'),  # a river taken for the opaque lobe
+  @('REFLECT.river.hit_distance', 'TracedLobeRoughness(pixel, saturate(guide_roughness[pixel]))', 'sqrt(ReflectAlpha(GuideRoughness(saturate(guide_roughness[pixel]))))'),
+  @('REFLECT.river.roughness', 'TracedLobeRoughness(pixel, saturate(guide_roughness[pixel]))', 'saturate(guide_roughness[pixel])'),  # everything taken for a river
   @('BOUNCE_SH.direction', '  signal_direction[id.xy] = packed_direction;', ''),
   @('BOUNCE_SH.light', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)', 'REBLUR_FrontEnd_PackSh(bounce[id.xy].rgb, 1.f - bounce_hit, signal_direction[id.xy].xyz, packed_direction, true)'),
   @('SH_FINISH.scale1', 'NRD_SG_ResolveDiffuse(sg, here.xyz, view, 1.f)', 'NRD_SG_ExtractColor(sg)', 'rt_nrd_finish_sh.hlsl'),
