@@ -1526,14 +1526,29 @@ float3 SkyCalibration(float3 normal) {
   return OpenSky(normal) / max(open, 1.0001094e-4f);
 }
 
+// A history reservoir's own surface `held` (last frame's position at the pixel it was made for) at `world`'s depth in last
+// frame's view, within 10 % (X05). src: RTXDI-Library GI/TemporalResampling.hlsli:107-110, RTXDI_IsValidNeighbor's depth
+// test (Utils/Math.hlsli:22, :27-31: |a - b| <= threshold max(a, b), linear depths); 0.1 = ours, the spatial merge's.
+// SeenLastFrame tests the reprojected pixel, not the reservoir texel's own one (nor, under PATH_PERMUTE, the texel
+// taken): a reservoir made at another depth leaked across edges (fidelity restir_gi_sharc_fog.md B5).
+bool HistoryDepthMatches(float4 held, float3 world) {
+  const float expected = ClipOf(world, previous_view_projection).w;
+  const float seen = ClipOf(held.xyz, previous_view_projection).w;
+  return held.w > 0.f && abs(seen - expected) <= 0.1f * max(seen, expected);
+}
+
 // Path-Traced Ambient's sky arriving at a surface the screen shows (`world`, facing `normal`): the last paths' own there
 // (own_sky at its bounce texel where last frame saw it), else the open sky as the game's ambient (or the learned shade
 // without the game's cube).
 float3 ScreenSky(float3 world, float3 normal) {
   uint2 previous_pixel;
   if ((path_flags & PATH_SKY_HISTORY) != 0u && SeenLastFrame(world, previous_pixel)) {
-    const float4 kept = own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u][min(previous_pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)];
-    if (kept.w > 0.f) return kept.rgb;
+    const uint2 texel = min(previous_pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u);
+    // That texel's own surface, its middle pixel's (TexelSurface).
+    if (HistoryDepthMatches(KeptPosition(min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), world)) {
+      const float4 kept = own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u][texel];
+      if (kept.w > 0.f) return kept.rgb;
+    }
   }
   return AmbientAt(normal);
 }
@@ -2709,17 +2724,6 @@ float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {
   return saturate(dot(other.hit_normal, normalize(to_here))) * dot(to_other, to_other)
          / max(saturate(dot(other.hit_normal, normalize(to_other))) * dot(to_here, to_here), 9.998409e-9f);
 #endif
-}
-
-// A history reservoir's own surface `held` (last frame's position at the pixel it was made for) at `world`'s depth in last
-// frame's view, within 10 % (X05). src: RTXDI-Library GI/TemporalResampling.hlsli:107-110, RTXDI_IsValidNeighbor's depth
-// test (Utils/Math.hlsli:22, :27-31: |a - b| <= threshold max(a, b), linear depths); 0.1 = ours, the spatial merge's.
-// SeenLastFrame tests the reprojected pixel, not the reservoir texel's own one (nor, under PATH_PERMUTE, the texel
-// taken): a reservoir made at another depth leaked across edges (fidelity restir_gi_sharc_fog.md B5).
-bool HistoryDepthMatches(float4 held, float3 world) {
-  const float expected = ClipOf(world, previous_view_projection).w;
-  const float seen = ClipOf(held.xyz, previous_view_projection).w;
-  return held.w > 0.f && abs(seen - expected) <= 0.1f * max(seen, expected);
 }
 
 // The surface a bounce texel shows: its render pixel, world position (w: depth; 0: the sky), normal, rays' origin.
