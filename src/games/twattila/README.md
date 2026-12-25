@@ -131,7 +131,7 @@
   shows it. Where it is shown the row's default is 1 (the light as it is), and a saved 0.5 becomes 1 once.
 - Test: `test/tw_water_light`.
 
-## Dev, soldiers out of view (2026-12-23; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, soldiers out of view (2026-12-23; 64-bit; built only, not installed, not run in game)
 
 - New, on at 100 m with ray tracing: **Soldiers Out of View (Experimental)**: soldiers, horses, elephants and siege engines
   just outside the picture still cast shadows, show in reflections and bounce light. Off, 50 m, 100 m, 200 m or All (100 m is
@@ -145,7 +145,7 @@
   distance.
 - ReShade.ini, for tests: [Attila64Plugin] SoldiersOutOfView=0 takes the plug-in's part out (after a restart).
 
-## Dev, steady shadows (2026-12-23; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, steady shadows (2026-12-23; 64-bit; built only, not installed, not run in game)
 
 - New, on: **Steady Shadow Maps**: shadow edges no longer crawl while the camera moves (the form of NVIDIA's Donut). For
   battles without ray-traced shadows; the campaign map keeps the game's maps. Shadows are tighter up to about 50 m and
