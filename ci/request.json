@@ -1,15 +1,13 @@
 {
- "commit": "063a6fb931dda67ddd7fa7894aa961b4889ec909",
- "epoch": 1798158226,
- "asked": 1798158241,
+ "commit": "0b4a02426f68bbe2bccab89774883721511f98a2",
+ "epoch": 1798158230,
+ "asked": 1798158244,
  "jobs": [
   {
-   "target": "tests",
+   "target": "twattila",
    "arch": "x64"
   }
  ],
- "rows": [
-  "cluster_places"
- ],
+ "rows": [],
  "plants": []
 }
