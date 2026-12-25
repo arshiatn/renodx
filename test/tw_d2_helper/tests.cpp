@@ -2630,6 +2630,7 @@ int main(int argc, char** argv) {
           dlaa::rays = feed.reconstruct;
           dlaa::guides = feed.reconstruct;
           bridge.guides = feed.reconstruct;
+          bridge.options.glow_guide = feed.reconstruct;  // PrepareBridge asks it with Ray Reconstruction
           bridge.ray_tracing = feed.reconstruct;
           bridge.upscaler = twattila::anti_aliasing::UpscalerOf(twattila::feature_settings::AaSettings(dlaa::sliders).method);
           next_frame();
@@ -2660,6 +2661,7 @@ int main(int argc, char** argv) {
       dlaa::rays = false;
       dlaa::guides = false;
       bridge.guides = false;
+      bridge.options.glow_guide = false;
       bridge.ray_tracing = false;
       bridge.color_square_root = false;
       bridge.upscaler = twattila::anti_aliasing::UpscalerOf(aa.method);
