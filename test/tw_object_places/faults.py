@@ -77,6 +77,11 @@ FAULTS = [
      "std::array<uint64_t, 3> left = {room.left[0], (tw_fault == 59 ? room.run[0] : room.left[1]), room.left[2]};"),
     (60, "S27", "the longest run not looked at", CORE, "if (mesh.triangles > room.run[0] || mesh.corners > room.run[1] || left[0] == 0 || mesh.triangles > left[1] || mesh.corners > left[2]) {", None),
     (61, "S27", "the next cut and try do not wait for the last one's memory", CORE, "static_cast<int32_t>(room.back - runtime.room_cut_frame) >= 0;", "tw_fault == 61 || static_cast<int32_t>(room.back - runtime.room_cut_frame) >= 0;"),
+    (62, "S27", "a rewritten one that waits is not placed", CORE, "    if (world_object.read || known == runtime.known.end() ||", "    if (tw_fault == 62 || world_object.read || known == runtime.known.end() ||"),
+    (63, "S27", "captured once more and refused: counted as captured", CORE, "        seen.triangles = seen.triangles_before;\n", "        if (tw_fault != 63) seen.triangles = seen.triangles_before;\n"),
+    (64, "S27", "nothing stands, not looked at", CORE, "      if (entry.stands == 0) {", "      if (entry.stands == 0 && tw_fault != 64) {"),
+    (65, "S27", "a cut for room takes the kept instances of the meshes in view, too", CORE, "      runtime.room_cut = static_cast<uint32_t>(runtime.frame - runtime.room_drawn_before);\n",
+     "      runtime.room_cut = static_cast<uint32_t>(runtime.frame - runtime.room_drawn_before);\n      if (tw_fault == 65) runtime.kept_frames = std::min(runtime.kept_frames, runtime.room_cut);\n"),
     # The helper's part: tests.cpp HelperFault.
     (101, "B6", "the claim asked for things of the list", None, None, None),
     (102, "B6", "RT_PLACE_LISTED not known to the helper", None, None, None),

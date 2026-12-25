@@ -38,7 +38,7 @@ if ($Step -in 'both', 'build') {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @common /DPLANTED -Xclang -ivfsoverlay -Xclang "$build\overlay.yaml" "$PSScriptRoot\streams.cpp" /Foobject_streams_faults.obj /Fe:object_streams_faults.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'Object streams test with the planted faults: compile failed' }
   foreach ($name in @('tests', 'places'), @('streams', 'streams')) {
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @common -Xclang -ivfsoverlay -Xclang "$build\parent.yaml" "$PSScriptRoot\$($name[0]).cpp" "/Foobject_$($name[1])_parent.obj" "/Fe:object_$($name[1])_parent.exe" @libraries
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @common /DSTREAMS_PARENT -Xclang -ivfsoverlay -Xclang "$build\parent.yaml" "$PSScriptRoot\$($name[0]).cpp" "/Foobject_$($name[1])_parent.obj" "/Fe:object_$($name[1])_parent.exe" @libraries
     if ($LASTEXITCODE -ne 0) { throw "Object $($name[1]) test over the rt_core.hpp before R-3017: compile failed" }
   }
 }

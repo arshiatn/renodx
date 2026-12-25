@@ -156,6 +156,7 @@ struct Object {
   bool drawn = true;
   size_t span = 1;    // S27: so many meshes one behind the other as one
   bool leaf = false;  // S27: cut out by a mask that the helper never takes
+  bool watched = false;  // S27: looked for in the rays though nobody draws it
 };
 
 class Game {
@@ -283,7 +284,11 @@ class Game {
     NEED(core::Trace(context_, nullptr, camera_) || leaves_);
     const std::vector<TestScene::Triangle> scene = twattila::dlaa_bridge::SceneTriangles();
     size_t missing = 0;
-    for (const size_t index : (test_scene.read ? draws : std::vector<size_t>{})) {
+    std::vector<size_t> looked;
+    for (size_t index = 0; test_scene.read && index < objects.size(); ++index) {
+      if (objects[index].drawn || objects[index].watched) looked.push_back(index);
+    }
+    for (const size_t index : looked) {
       const size_t missing_before = missing;
       for (size_t first = 0; first < CORNERS * objects[index].span; first += 3) {
         TestScene::Triangle wanted;
@@ -311,7 +316,7 @@ class Game {
   }
 
   std::vector<Object> objects;
-  std::vector<bool> there;  // the drawn ones, whole in the last frame's rays
+  std::vector<bool> there;  // the drawn and the watched ones, whole in the last frame's rays
 
  private:
   static ComPtr<ID3DBlob> Compile(const char* entry, const char* model) {
@@ -481,6 +486,65 @@ int WaitForRoom(Game* game) {
     rooms.Tell("6", std::format("300 meshes refused in one trace, the answer {} traces late: all there {} traces after", late, rooms.Last(3, 300) - asked_all),
                rooms.Last(3, 300) <= asked_all + late + 2 && room.refused.size() == 300 && rooms.lost == 0);
   }
+  // 2: the masks of three were written (KeepMasks marks them so) and there is no room: they stand as they were until there is.
+  const auto rewritten = [] {
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    for (auto& seen : std::views::values(core::internal::runtime.known)) {
+      seen.gone = true;
+      seen.captured_again = false;
+      seen.reshaped = true;
+    }
+  };
+  {
+    constexpr uint32_t LATE = 3;
+    rooms.Begin(ones(3), 100, 10'000, LATE);
+    rooms.Draw(0, 3);
+    rooms.Stand(5);
+    room.records = 0;
+    rewritten();
+    rooms.Stand(30);
+    const size_t refused = room.refused.size();
+    const uint32_t lost = rooms.lost;
+    room.records = 100;
+    rooms.Stand(LATE + 5);
+    const bool anew = std::ranges::none_of(std::views::values(core::internal::runtime.known), &core::internal::Runtime::Known::gone);
+    rooms.Tell("2", std::format("three rewritten, no room for 30 traces: {} times missing", lost), refused == 3 && lost == 0 && rooms.lost == 0 && anew);
+  }
+  // 2: the same while a new one waits: they stand behind it, then all come.
+  rooms.Begin(ones(5), 4, 10'000, 3);
+  rooms.Draw(0, 4);
+  rooms.Stand(5);
+  rooms.Draw(4, 1);
+  rooms.Stand(6);
+  rewritten();
+  rooms.Stand(30);
+  const bool stand = rooms.lost == 0 && rooms.First(4, 1) == UINT32_MAX;
+  room.records += 5;
+  rooms.Stand(12);
+  rooms.Tell("2", "four rewritten ones wait behind a new one", stand && rooms.lost == 0 && rooms.Last(0, 5) != UINT32_MAX && room.refused.size() == 1);
+#ifndef STREAMS_PARENT
+  // 8 and 10: captured once more over itself and refused. 8: it stands as it was. 10: nothing stands, its first capture was refused, too.
+  for (const bool stands : {true, false}) {
+    rooms.Begin(ones(3), 100, 10'000, 3);
+    rooms.Draw(0, 3);
+    rooms.Stand(5);
+    auto& [key, seen] = *core::internal::runtime.known.begin();
+    const uint64_t asked = key;
+    const uint32_t triangles = seen.triangles;
+    seen.triangles_before = triangles;
+    seen.triangles = triangles * 2;
+    room.answers.back().refused.push_back({.key = asked, .frame = seen.captured_frame, .stands = (stands ? 1u : 0u)});
+    if (!stands) {
+      test_scene.still.erase(asked);
+      room.Leave(asked, test_scene.frame, room.answers.back().frame);
+    }
+    rooms.Stand(12);
+    const auto known = core::internal::runtime.known.find(asked);
+    const bool there = std::ranges::all_of(game->there, [](bool one) { return one; });
+    rooms.Tell(stands ? "8" : "10", stands ? "captured once more, refused: it stands as it was" : "captured once more, refused, nothing stands: it comes again",
+               there && known != core::internal::runtime.known.end() && known->second.triangles == triangles && rooms.lost == (stands ? 0u : 1u));
+  }
+#endif
   // 6: the room comes in parts: the longest waiting first.
   rooms.Begin(ones(93), 3, 100'000, 3);
   rooms.Draw(0, 3);
@@ -621,6 +685,20 @@ int WaitForRoom(Game* game) {
     }
     rooms.Tell("9f", std::format("the pool in pieces, a large one waits: a small one is in {} traces late at most", slowest), slowest <= 1 && rooms.First(0, 1) == UINT32_MAX && rooms.lost == 0);
   }
+  // 9 g: the room is full of what is in view, a mesh waits. One of the meshes in view also stands behind the camera: that one stays.
+  rooms.Begin(ones(5), 3, 10'000, 3);
+  game->objects[3].mesh = 0;
+  game->objects[3].z = -60.0;
+  rooms.Draw(0, 4);
+  rooms.Stand(12);
+  rooms.Draw(3, 1, false);
+  game->objects[3].watched = true;
+  rooms.Stand(12);
+  const bool stood = game->there[3];
+  rooms.Draw(4, 1);
+  rooms.Stand(40);
+  rooms.Tell("9g", std::format("one waits, all else in view: the one behind the camera {}", game->there[3] ? "stays" : "is gone"),
+             stood && game->there[3] && rooms.First(4, 1) == UINT32_MAX && room.let_go.empty() && rooms.lost == 0);
   // 10: one refused, then a new level: its new mesh is captured in its first frame, and nothing is let go for the old one's.
   unseen(40, 3, UINT64_MAX);
   rooms.Draw(40, 4);

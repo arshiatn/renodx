@@ -107,7 +107,7 @@ struct TestRoom {
   std::deque<RoomAnswer> answers;  // not told yet, the oldest first
   bool no_structures = false;
   std::vector<Refused> refused;  // all so far
-  std::vector<LetGo> let_go;     // by TraceRequest::kept_frames
+  std::vector<LetGo> let_go;     // by TraceRequest::kept_frames and room_cut
 
   void Leave(uint64_t key, uint64_t trace, uint32_t frame) {
     const auto had = taken.find(key);
@@ -319,10 +319,11 @@ inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& 
     }
   }
   if (room.on) {
-    // Of the placed ones, by the add-on's number [rt_d3d12.hpp: rt_kept_frames].
+    // Of the placed ones, by the add-on's numbers [rt_d3d12.hpp: rt_kept_frames, rt_room_cut].
+    const uint32_t cut = std::min(request.kept_frames, request.room_cut != 0 ? request.room_cut : UINT32_MAX);
     std::erase_if(test_scene.still, [&](const auto& entry) {
       const auto& [key, mesh] = entry;
-      if (!mesh.placed || request.kept_frames == 0 || mesh.drawn + request.kept_frames >= test_scene.frame) return false;
+      if (!mesh.placed || request.kept_frames == 0 || mesh.drawn + cut >= test_scene.frame) return false;
       room.let_go.push_back({.key = key, .drawn = mesh.drawn, .trace = test_scene.frame});
       room.Leave(key, test_scene.frame, request.frame);
       return true;
@@ -347,7 +348,8 @@ inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& 
                              | (mesh.drawn_again ? 0u : place_card::DRAWN_ONCE);
   }
   const place_card::View view = {.rows = request.view_projection};
-  test_card->card.Frame(test_card->place.Get(), static_cast<uint32_t>(test_scene.frame), draws, &view, place_card::FOREVER, place_card::OWN_MOTION, bits);
+  test_card->card.Frame(test_card->place.Get(), static_cast<uint32_t>(test_scene.frame), draws, &view, (room.on && request.kept_frames != 0) ? request.kept_frames : place_card::FOREVER,
+                        place_card::OWN_MOTION, bits);
   test_scene.instances = test_card->card.Scene();
   return true;
 }

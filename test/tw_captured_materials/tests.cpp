@@ -22,6 +22,10 @@
 // layouts  the game's input layouts as 32 recorded frames of its battles have them (RECORDED): their packed vectors are kept exactly, with any
 //        of them in another format, or gone, they are not; a draw with such a layout takes its writer's form, or the floor's.
 //        Faults: packed_name, packed_format, not_asked.
+// lost   the textures of a house's material went, and the walk saw it: its next draw is captured again as the same mesh (without RT_NEW_MESH: a helper
+//        without room for it keeps what stands). CONTROL: with its buffer gone it goes as a new one. Fault: another_mesh.
+// waits  the same house, gone again while another mesh waits for room: it is placed as it stands, and its record holds the material it is drawn with.
+//        Fault: waits_unheld.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
 // tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
 
@@ -523,6 +527,39 @@ int main(int argc, char** arguments) {
   trace();
   Bar("a draw with the game's layout has its writer's form", record_of(exact_house).form == MATERIAL_KIND_RIGID);
   Bar("CONTROL: with a normal in another format the floor's, and its colour map", record_of(inexact_house).form == MATERIAL_KIND_FLOOR && record_of(inexact_house).textures[MATERIAL_MAP_DIFFUSE] == wrapped.Word());
+
+  cell = "lost";
+  present();
+  pages.ReleaseAll();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    core::internal::KeepMasks();
+  }
+  REQUIRE(draw(second_house, 0, &wrapped) == 1);
+  trace();
+  Bar("captured again as the same mesh", (shared.rt_captures[capture_of(second_house)].flags & bridge_api::RT_NEW_MESH) == 0u);
+  present();
+  for (void* listener : event_lists[static_cast<size_t>(api_event::destroy_resource)]) {
+    reinterpret_cast<reshade::addon_event_traits<api_event::destroy_resource>::decl>(listener)(&device_proxy, {reinterpret_cast<uintptr_t>(second_house.vertices.Get())});
+  }
+  REQUIRE(draw(second_house, 0, &wrapped) == 1);
+  trace();
+  Bar("CONTROL: with its buffer gone as a new one", (shared.rt_captures[capture_of(second_house)].flags & bridge_api::RT_NEW_MESH) != 0u);
+
+  cell = "waits";
+  present();
+  {
+    const std::unique_lock lock(runtime.mutex);
+    auto& house = runtime.known.at(second_key);
+    house.gone = true;
+    house.captured_again = false;
+    house.reshaped = true;
+    runtime.waiting[1] = {.first_frame = runtime.frame, .last_frame = runtime.frame, .triangles = 1};
+  }
+  REQUIRE(draw(second_house, 0, &bordered) == 0);
+  trace();
+  REQUIRE(placement_of(second_key) != nullptr);
+  Bar("placed with its draw's material, which its record holds", colour_map_of(placement_of(second_key)->surface) == bordered.Word() && holds(material_of(placement_of(second_key)->surface)));
 
   cell = "full";
   if (asked_cell.empty() || asked_cell == cell) {
