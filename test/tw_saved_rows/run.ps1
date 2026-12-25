@@ -16,12 +16,14 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-# The control's rt_scene.hpp: its own headers are found next to the product's (/I).
+# The control's headers: this folder's own beside a rt_scene.hpp with the fault, which graphics_page.hpp includes by ./ as well (a second one
+# from the product's folder would not compile); what they include from elsewhere is found from the product's folder (/I).
 $scene = (Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\rt_scene.hpp')) -replace "`r`n", "`n"
 $clear = [regex]::Match($scene, '(?s)  graphics_page::ClearSavedRows\(2, \{"RayTracedLightBounceRange"\}.*?\n  \}\);\n').Value
 if ($clear -eq '') { throw "the Light Bounce Range's second clear is not in rt_scene.hpp" }
 $fault = Join-Path $testBuild 'fault_range'
 New-Item -ItemType Directory -Force -Path (Join-Path $fault 'src\games\twattila') | Out-Null
+Copy-Item -Path (Join-Path $repairRoot 'src\games\twattila\*.hpp') -Destination (Join-Path $fault 'src\games\twattila') -Force
 Set-Content -LiteralPath (Join-Path $fault 'src\games\twattila\rt_scene.hpp') -Value $scene.Replace($clear, '') -Encoding utf8
 foreach ($build in @(@{ Exe = 'saved_rows'; Source = 'tests.cpp'; Define = @() }, @{ Exe = 'rarer_rows'; Source = 'rarer_rows.cpp'; Define = @() },
     @{ Exe = 'rarer_rows_no_clear'; Source = 'rarer_rows.cpp'; Define = @('/DFAULT_NO_CLEAR') },
