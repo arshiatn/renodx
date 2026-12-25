@@ -16171,6 +16171,10 @@ class RtScene12 {
       pt_selection_.Reset();
       pt_psr_depth_.Reset();
     }
+    // The planes without room for their depth: the frames run without them, not with a null view of it.
+    if (!psr && psr_lacks()) {
+      DropPsr();
+    }
     if (!maps) {
       pt_sample_ids_.Reset();
       pt_dup_map_.Reset();
@@ -16237,7 +16241,7 @@ class RtScene12 {
       return (pt_reservoirs_ ? 0u : sizes.reservoir_bytes) + ((passes.select && !pt_selection_) ? sizes.selection_bytes : 0u)
              + (pt_previous_surface_[0] ? 0u : pixels * 12)      // three R32
              + ((maps && !pt_dup_map_) ? pixels * 10 : 0u)       // R32, R8G8, two R16
-             + ((psr && psr_lacks()) ? psr_bytes : 0u);
+             + ((psr && !pt_psr_[0]) ? pixels * 32 : 0u) + ((psr && passes.select && !pt_psr_depth_) ? pixels * 2 : 0u);  // rt_pt_psr.hlsli
     };
     uint64_t needed = 0;
     constexpr uint64_t KEPT_FREE = uint64_t{512 + 384} << 20;
