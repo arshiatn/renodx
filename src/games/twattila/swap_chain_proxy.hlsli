@@ -4,6 +4,11 @@
 // The whole swap chain proxy pass of the games whose frame has frame_gamma.hlsli's gamma. Include after the game's
 // shared.h (SI, HDR, renodx.hlsl, frame_gamma.hlsli): a game's swap_chain_proxy_pixel_shader is those two includes.
 
+// The nits of the frame's 1: UI, or what the game's shared.h names.
+#ifndef TW_FRAME_WHITE_NITS
+#define TW_FRAME_WHITE_NITS SI.graphics_white_nits
+#endif
+
 Texture2D t0 : register(t0);
 SamplerState s0 : register(s0);
 
@@ -41,7 +46,7 @@ float4 main(float4 vpos: SV_POSITION, float2 uv: TEXCOORD0)
 
   // Clamp Peak
   float peak = ((HDR >= 0.5f) ? SI.peak_white_nits : max(SI.diffuse_white_nits, SI.graphics_white_nits))
-               / SI.graphics_white_nits;
+               / TW_FRAME_WHITE_NITS;
   float mx = max(x_bt2020.r, max(x_bt2020.g, x_bt2020.b));
 
   if (mx > peak) {
@@ -50,13 +55,13 @@ float4 main(float4 vpos: SV_POSITION, float2 uv: TEXCOORD0)
 
   // HDR10
   if (SI.swap_chain_encoding == 0) {
-    x = x_bt2020 * (SI.graphics_white_nits / 10000.f);
+    x = x_bt2020 * (TW_FRAME_WHITE_NITS / 10000.f);
     x = renodx::color::pq::EncodeSafe(x);
   }
   // scRGB
   else {
     x = renodx::color::bt709::from::BT2020(x_bt2020);
-    x *= SI.graphics_white_nits / 80.f;
+    x *= TW_FRAME_WHITE_NITS / 80.f;
   }
 
   return float4(x, 1.0);

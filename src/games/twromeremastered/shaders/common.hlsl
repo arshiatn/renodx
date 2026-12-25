@@ -53,7 +53,7 @@ float NeupowHQ(float x, float peak, float power) {
 
 
 
-// From Musa & DabVeed
+// UC2 Extended (Musa / Jon)
 // https://github.com/mqhaji/renodx/blob/main/src/games/batmanak/uncharted2extended.hlsli
 
 /*

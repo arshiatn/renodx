@@ -1,73 +1,52 @@
-# Divinity: Original Sin EE's tone map on the GPU (tests.cpp): the game's own 0x30A1D40D against the add-on's, compiled here
-# with the build's flags. The game's bytes stay out of the repo: -GameShader names them (the d1_ census writes
-# census\cso\0x30A1D40D.ps_5_0.cso from Data\EngineShaders.pak). amd64 (the game is 64-bit).
-# The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock).
-# -NoLock: the caller already holds the GPU lock.
-param([string]$GameShader = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso\0x30A1D40D.ps_5_0.cso'),
-      [string]$Lock = '', [switch]$NoLock)
+# Divinity: Original Sin EE's HDR part without the game (README of the add-on; tone_mapper.py, vfx.py, card.py, tests.cpp).
+# The game's data stay out of the repo: -Census its compiled shaders (0x<hash>.ps_5_0.cso), -Grades every level's grade
+# (atmospheres_lsf.tsv, read from the game's packs), -Textures a list of its fire textures ("<start level> <dds file>" lines;
+# '' = not checked). -Fxc: the compiler. -OutDir: the build and work folder. -Build: only the C++ part's compile. -NoBuild: an
+# earlier compile's exe. The card's part holds a shared ticket of tools/tw's GPU lock around its draws alone.
+param([string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
+      [Parameter(Mandatory = $true)][string]$Grades, [string]$Textures = '', [string]$Fxc = '', [string]$OutDir = '',
+      [switch]$Build, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
-$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
-$testRoot = Join-Path $repairRoot 'test\tw_divinity1'
-$testBuild = Join-Path $repairRoot 'build\tw_divinity1_test_amd64'
-New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
-if (-not (Test-Path -LiteralPath $GameShader)) { throw "The game's tone map is not at $GameShader (-GameShader)" }
-
-# The build's flags (CMakeLists.txt): fxc, shader model 5.0, NDEBUG, /Gec, /O3, /Qstrip_reflect.
-$fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
-function Compile([string]$Source, [string]$Target, [string]$Entry, [string]$Output, [string[]]$Extra = @()) {
-  # fxc's warnings go to stderr: not errors here (the exit code is).
-  $ErrorActionPreference = 'Continue'
-  & $fxc $Source /T $Target /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /E $Entry @Extra /Fo $Output 2>$null | Out-Null
-  $ErrorActionPreference = 'Stop'
-  if ($LASTEXITCODE -ne 0) { throw "fxc failed: $Source ($Entry)" }
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+if (-not $OutDir) { $OutDir = Join-Path $repoRoot 'build\tw_divinity1_test' }
+if (-not $Fxc) { $Fxc = Join-Path $repoRoot 'bin\fxc.exe' }
+New-Item -ItemType Directory -Force -Path $OutDir, "$OutDir\patched" | Out-Null
+$exe = Join-Path $OutDir 'tests.exe'
+if (-not $NoBuild) {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $OutDir
+  $includes = @('/I', $repoRoot, '/I', "$repoRoot\external\reshade", '/I', "$repoRoot\external\frozen\include", '/I', "$repoRoot\external\Detours\include",
+    '/I', "$repoRoot\external\gtl\include")
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNDEBUG /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @includes "$PSScriptRoot\tests.cpp" "/Fe:$exe" "/Fo:$OutDir\tests.obj" /link /OPT:REF /OPT:ICF user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 HDR test compile failed' }
 }
-$addonShader = Join-Path $testBuild 'addon_0x30A1D40D.cso'
-Compile (Join-Path $repairRoot 'src\games\divinityoriginalsinenhanced\shaders\0x30A1D40D.ps_5_0.hlsl') ps_5_0 main $addonShader @('/Qstrip_reflect')
-# The swap chain's shader (part 2e).
-$proxyShader = Join-Path $testBuild 'swap_chain_proxy.cso'
-Compile (Join-Path $repairRoot 'src\games\divinityoriginalsinenhanced\swap_chain_proxy_pixel_shader.ps_5_x.hlsl') ps_5_0 main $proxyShader @('/Qstrip_reflect')
-# The add-on's tone map before the smooth grade shoulder (a6762afab^: the knee at 1, the bytes Smooth Grade Shoulder off
-# must give), from git with the files it includes.
-$oldRoot = Join-Path $testBuild 'before_shoulder'
-$oldTar = Join-Path $testBuild 'before_shoulder.tar'
-if (Test-Path -LiteralPath $oldRoot) { Remove-Item -LiteralPath $oldRoot -Recurse -Force -Confirm:$false }
-New-Item -ItemType Directory -Force -Path $oldRoot | Out-Null
-& git -C $repairRoot archive --format=tar -o $oldTar 'a6762afab^' -- src/shaders src/games/divinityoriginalsinenhanced/shaders `
-    src/games/divinityoriginalsinenhanced/shared.h src/games/divinityoriginalsinenhanced/psycho_test30.hlsli `
-    src/games/twattila/psycho35.hlsli src/games/twattila/psycho_test35.hlsli
-if ($LASTEXITCODE -ne 0) { throw 'git archive failed (a6762afab^)' }
-# Windows' own tar: Git's, first in the path of its shells, reads C: as a host.
-& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $oldTar -C $oldRoot
-if ($LASTEXITCODE -ne 0) { throw 'tar failed (a6762afab^)' }
-$oldShader = Join-Path $testBuild 'before_shoulder_0x30A1D40D.cso'
-Compile (Join-Path $oldRoot 'src\games\divinityoriginalsinenhanced\shaders\0x30A1D40D.ps_5_0.hlsl') ps_5_0 main $oldShader @('/Qstrip_reflect')
-# The grade alone, with the add-on's shader folder as the include path: the row on, off, and its control (the knee at 1).
-$gradeShader = Join-Path $testBuild 'grade.cso'
-$gradeOffShader = Join-Path $testBuild 'grade_off.cso'
-$controlShader = Join-Path $testBuild 'grade_control.cso'
-foreach ($entry in @(@('main', $gradeShader), @('off', $gradeOffShader), @('control', $controlShader))) {
-  Compile (Join-Path $testRoot 'grade.hlsl') cs_5_0 $entry[0] $entry[1] @('/I', (Join-Path $repairRoot 'src\games\divinityoriginalsinenhanced\shaders'))
-}
+if ($Build) { return }
 
-$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot "$testRoot\tests.cpp" /Fe:divinity1.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
-if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 tone map test compile failed' }
+$failed = @()
+function Invoke-Part([string]$name, [scriptblock]$part) {
+  "== $name"
+  & $part
+  if ($LASTEXITCODE -ne 0) { $script:failed += $name }
+}
+$listing = Join-Path $OutDir 'game_30A1D40D.asm'
+& $Fxc /nologo /dumpbin /Lx (Join-Path $Census '0x30A1D40D.ps_5_0.cso') /Fc $listing | Out-Null
+Invoke-Part 'tone mapper' { & python -I "$PSScriptRoot\tone_mapper.py" $Fxc $listing $Grades "$OutDir\tone_mapper" }
+Invoke-Part 'effects: patch' { & $exe patch $Census "$OutDir\patched" }
+Invoke-Part 'effects: gain and clamps' { & python -I "$PSScriptRoot\vfx.py" $Fxc $Census "$OutDir\patched" "$OutDir\vfx" }
+if ($Textures) { Invoke-Part 'fire textures' { & $exe textures $Textures } }
+Invoke-Part 'card: cases' { & python -I "$PSScriptRoot\card.py" write $Fxc $Grades "$OutDir\card" }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-if ($NoLock) {
-  'The GPU run under the caller''s lock (-NoLock).'
-} elseif (Test-Path -LiteralPath $lockModule) {
+if (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
-  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_divinity1 (GPU)' -Kind shared -SettleS 0 -Lock $Lock
-} else {
-  "No $lockModule`: the GPU run without the lock."
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_divinity1 tone mapper draws (seconds)' -Kind shared -SettleS 0
 }
 try {
-  & (Join-Path $testBuild 'divinity1.exe') $GameShader $addonShader $gradeShader $controlShader $gradeOffShader $oldShader $proxyShader
-  if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 tone map test failed' }
+  Invoke-Part 'card: draws' { & $exe card "$OutDir\card\tonemap.cso" "$OutDir\card\cases.bin" "$OutDir\card\results.bin" }
 } finally {
-  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+  if ($record) { Exit-GpuLock -Record $record }
 }
+Invoke-Part 'card' { & python -I "$PSScriptRoot\card.py" compare $Fxc $Grades "$OutDir\card" }
+if ($failed) { throw "Divinity 1 HDR tests failed: $($failed -join ', ')" }
+'Divinity 1 HDR tests: PASS'

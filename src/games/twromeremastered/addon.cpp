@@ -1516,7 +1516,7 @@ void ConfigureAddon() {
           .label = twattila::credits::Methods({.gtvbgi = true, .bend = true, .smaa = true, .cmaa2 = true, .sssr = true,
                                                .detours = true}) +
                    "\nUpscaler below 100% Resolution Scale: AMD FidelityFX CAS, Copyright (c) 2017-2019 Advanced Micro Devices, Inc., MIT License."
-                   "\nUncharted 2 extended: Musa and DabVeed.",
+                   "\nUC2 Extended by Musa and Jon.",
           .section = "About",
       },
       new renodx::utils::settings::Setting{

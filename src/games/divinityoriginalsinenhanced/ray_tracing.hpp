@@ -469,7 +469,7 @@ inline ComPtr<ID3D11RenderTargetView> HalfSizeTarget(ID3D11DeviceContext* contex
     const std::unique_lock lock(state.mutex);
     size = state.render_size;
   }
-  const auto half = [](UINT part, UINT whole) { return part * 2 == whole || part * 2 == whole + 1; };
+  const auto half = [](UINT part, UINT whole) { return part == whole / 2 || part == (whole + 1) / 2; };
   return (half(desc.Width, size[0]) && half(desc.Height, size[1])) ? target : nullptr;
 }
 
@@ -977,10 +977,24 @@ inline const twattila::rt_scene::Host HOST = {
 
 // Every present: the settings and a new frame.
 inline void Update(const twattila::rt_scene::Settings& settings) {
+  auto& state = internal::state;
+  // An effect that is off keeps none of its textures (the bounce's: 60 bytes a pixel, 498 MB at 4K), nor the game's.
+  if (!settings.light_bounce) state.bounce = {};
+  if (!settings.ambient_occlusion) {
+    state.occlusion.Reset();
+    state.occlusion_target.Reset();
+  }
+  if (!settings.sun_shadows) {
+    state.sun_mask = {};
+    state.sun_mask_target.Reset();
+    state.sun_mask_size = {};
+  }
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;  // let go after the lock
   {
-    const std::unique_lock lock(internal::state.mutex);
-    internal::state.settings = settings;
-    ++internal::state.frame;
+    const std::unique_lock lock(state.mutex);
+    state.settings = settings;
+    ++state.frame;
+    if (!settings.light_bounce) gbuffer = std::exchange(state.gbuffer, {});
   }
   twattila::rt_scene::Update(settings);
 }

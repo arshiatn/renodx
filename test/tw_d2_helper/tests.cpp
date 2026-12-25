@@ -77,6 +77,11 @@
 //    switches off and nothing at t8 / t9 gives the light of the same pass handed the rays' sun and AO with its switches on,
 //    the sky's light times the AO where PPApplyAO wasn't drawn; each alone; its b0, t8 and t9 bound again (CONTROLS: the
 //    pass without the fix, a level without sun shadows and AO of its own, the rows off).
+// 17. The outline mask of a hovered object under an upscaler (OnOutlineMask, outlines03) at 3840 x 2160 through the game's
+//    own vertex shader (0xEE073E36), a body, an arm before it and a wall over a part: over the 8 jitters it stays where the
+//    game draws it (0xA26714D6) without a jitter, under the EQUAL depth test and under X-ray, without a jitter bit for bit;
+//    the game's viewport and depth state are back after it (CONTROLS: the game's own draw, the moved camera left in, the
+//    pixel's own depth texel, y's sign turned, the EQUAL test kept).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -91,6 +96,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <mutex>
 #include <span>
@@ -2321,6 +2327,13 @@ int main(int argc, char** argv) {
     CHECK(position_worst < 2e-5 && normal_worst < 2e-3 && albedo_worst < 1e-6 && scale_worst < 1e-4);
     CHECK(previous_worst < 0.03 && distance_worst < 1e-3);
     CHECK(unjittered_worst > 5e-5 && world_normal_worst > .1 && own_camera_least > 1.);
+    // Strength at 0: the next present lets its textures go.
+    CHECK(talesofarise::ue_light_bounce::internal::objects.device != nullptr);
+    rows.light_bounce_strength = 0.f;
+    screen::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    const bool bounce_gone = talesofarise::ue_light_bounce::internal::objects.device == nullptr;
+    std::printf("GT-VBGI off: its textures %s\n", (bounce_gone ? "gone" : "KEPT"));
+    CHECK(bounce_gone);
     rows = {};
     dlaa::screen_effects = false;
     talesofarise::ue_light_bounce::Release(device.Get());
@@ -2426,6 +2439,15 @@ int main(int argc, char** argv) {
                 (off_kept ? "kept" : "CHANGED"));
     CHECK(behind_shares[0] > .9 && half_worst <= 3);
     CHECK(front_shares[0] < .05 && front_shares[1] < .02 && off_kept);
+    // On, a present keeps its textures; off, the next one lets them go.
+    screen::shadow_rows.enabled = 1.f;
+    screen::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    CHECK(talesofarise::ue_screen_space_shadows::internal::objects.device != nullptr);
+    screen::shadow_rows.enabled = 0.f;
+    screen::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    const bool bend_gone = talesofarise::ue_screen_space_shadows::internal::objects.device == nullptr;
+    std::printf("Bend off: its textures %s\n", (bend_gone ? "gone" : "KEPT"));
+    CHECK(bend_gone);
     screen::shadow_rows = {};
     dlaa::screen_effects = false;
     state.depth.Reset();
@@ -2716,8 +2738,31 @@ int main(int argc, char** argv) {
     bridge.device.Reset();
     runtime.settings = {};
     ray_state.settings = {};
-    ray_state.bounce = {};
     rays::lighting_rows = {};
+    // c. All off (the bridge's own set above is gone already): the upscaled picture, the scene's depth and the rays' bounce are
+    //    let go at the next present; on, the picture stays.
+    {
+      state.depth = linear_depth;
+      CHECK(dlaa::internal::objects.result && ray_state.bounce.size[0] != 0);
+      next_frame();
+      CHECK(dlaa::internal::objects.result && state.depth);
+      dlaa::sliders.method = 0.f;
+      dlaa::rays = false;
+      dlaa::screen_effects = false;
+      next_frame();
+      rays::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+      const bool result_gone = !dlaa::internal::objects.result;
+      const bool depth_gone = !state.depth;
+      const bool rays_bounce_gone = ray_state.bounce.size[0] == 0 && !ray_state.bounce.traced.texture;
+      std::printf("all off: the upscaled picture %s, the scene's depth %s, the rays' bounce %s\n", (result_gone ? "gone" : "KEPT"),
+                  (depth_gone ? "gone" : "KEPT"), (rays_bounce_gone ? "gone" : "KEPT"));
+      CHECK(result_gone);
+      CHECK(depth_gone);
+      CHECK(rays_bounce_gone);
+      runtime.settings = {};
+      ray_state.settings = {};
+      ray_state.bounce = {};
+    }
     state.depth.Reset();
     dlaa::rays = false;
   }
@@ -3243,7 +3288,317 @@ int main(int argc, char** argv) {
     dlaa::rays = false;
   }
 
-  CHECK(parts == 16);
-  std::printf("%s: %d failure(s), %d of 16 parts\n", (failures == 0 ? "PASS" : "FAIL"), failures, parts);
+  // 17. The outline mask of a hovered object under an upscaler.
+  begin_part(17);
+  {
+    dlaa::sliders.method = 5.f;
+    state.display = {WIDTH, HEIGHT};
+    struct Vertex {
+      std::array<float, 3> position;
+      std::array<float, 2> uv;
+    };
+    // Planes in the view's space (metres, x right, y up, z ahead), turned about their middle: a sloped body, an arm 1 m
+    // before it across its left edge and past its top, and a wall nearer than both over the body's right part (not
+    // hovered: in the scene's depth alone).
+    std::vector<Vertex> vertices;
+    const auto plane = [&](const std::array<float, 3>& middle, const std::array<float, 2>& half, const std::array<float, 2>& slope, float degrees) {
+      const float turn = degrees * 3.14159265f / 180.f;
+      for (const auto& [x, y] : std::initializer_list<std::array<float, 2>>{{-1, -1}, {-1, 1}, {1, -1}, {1, -1}, {-1, 1}, {1, 1}}) {
+        const float across = (std::cos(turn) * x * half[0]) - (std::sin(turn) * y * half[1]);
+        const float up = (std::sin(turn) * x * half[0]) + (std::cos(turn) * y * half[1]);
+        vertices.push_back({.position = {middle[0] + across, middle[1] + up, middle[2] + (slope[0] * across) + (slope[1] * up)}, .uv = {.5f, .5f}});
+      }
+    };
+    plane({0.f, 0.f, 12.f}, {2.f, 2.5f}, {.3f, .2f}, 10.f);
+    plane({-1.2f, .8f, 10.5f}, {.3f, 2.6f}, {.05f, -.05f}, 17.f);
+    plane({1.1f, 0.f, 5.f}, {.5f, 2.f}, {0.f, 0.f}, 5.f);
+    constexpr UINT OBJECT_VERTICES = 12;
+    constexpr UINT SCENE_VERTICES = 18;
+
+    const D3D11_BUFFER_DESC vertex_desc = {.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex)), .Usage = D3D11_USAGE_IMMUTABLE,
+                                           .BindFlags = D3D11_BIND_VERTEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA vertex_data = {.pSysMem = vertices.data()};
+    ComPtr<ID3D11Buffer> vertex_buffer;
+    REQUIRE(SUCCEEDED(device->CreateBuffer(&vertex_desc, &vertex_data, vertex_buffer.GetAddressOf())));
+    // The game's own vertex shader (its depth pass' positions are the same arithmetic, or its EQUAL test would not hold).
+    const auto vertex_code = game_code("0xEE073E36.vs_4_0.cso", 0xEE073E36);
+    ComPtr<ID3D11VertexShader> game_vertex;
+    REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex_code.data(), vertex_code.size(), nullptr, game_vertex.GetAddressOf())));
+    constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 2> ELEMENTS = {{
+        {.SemanticName = "POSITION", .Format = DXGI_FORMAT_R32G32B32_FLOAT, .InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA},
+        {.SemanticName = "TEXCOORD", .Format = DXGI_FORMAT_R32G32_FLOAT, .AlignedByteOffset = 12, .InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA},
+    }};
+    ComPtr<ID3D11InputLayout> layout;
+    REQUIRE(SUCCEEDED(device->CreateInputLayout(ELEMENTS.data(), 2, vertex_code.data(), vertex_code.size(), layout.GetAddressOf())));
+    const auto mask_code = game_code("0xA26714D6.ps_5_0.cso", 0xA26714D6);
+    ComPtr<ID3D11PixelShader> game_mask;
+    REQUIRE(SUCCEEDED(device->CreatePixelShader(mask_code.data(), mask_code.size(), nullptr, game_mask.GetAddressOf())));
+    ComPtr<ID3D11PixelShader> our_mask;
+    REQUIRE(SUCCEEDED(device->CreatePixelShader(__0xA26714D6.data(), __0xA26714D6.size(), nullptr, our_mask.GetAddressOf())));
+    ComPtr<ID3D11PixelShader> linear_depth_shader;
+    {
+      constexpr const char* SOURCE = "float main(float4 position : SV_Position0, float2 uv : TEXCOORD0, float view_z : TEXCOORD1) : SV_Target0 { return view_z / 100; }";
+      ComPtr<ID3DBlob> blob;
+      REQUIRE(SUCCEEDED(D3DCompile(SOURCE, std::strlen(SOURCE), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, blob.GetAddressOf(), nullptr)));
+      REQUIRE(SUCCEEDED(device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, linear_depth_shader.GetAddressOf())));
+    }
+
+    const auto device_depth = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL);
+    ComPtr<ID3D11DepthStencilView> depth_view;
+    REQUIRE(SUCCEEDED(device->CreateDepthStencilView(device_depth.Get(), nullptr, depth_view.GetAddressOf())));
+    const auto linear_depth = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    const auto linear_depth_target = Rtv(linear_depth.Get());
+    const auto linear_depth_view = Srv(linear_depth.Get());
+    const auto mask = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+    const auto mask_target = Rtv(mask.Get());
+    constexpr uint32_t WHITE = 0xFFFFFFFFu;
+    const auto white_view = Srv(MakeTexture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, &WHITE, 4).Get());
+    const auto depth_state = [&](bool enabled, D3D11_DEPTH_WRITE_MASK write, D3D11_COMPARISON_FUNC function) {
+      const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = enabled, .DepthWriteMask = write, .DepthFunc = function};
+      ComPtr<ID3D11DepthStencilState> result;
+      REQUIRE(SUCCEEDED(device->CreateDepthStencilState(&desc, result.GetAddressOf())));
+      return result;
+    };
+    const auto scene_state = depth_state(true, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_COMPARISON_LESS_EQUAL);
+    const auto equal_state = depth_state(true, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_COMPARISON_EQUAL);
+    const auto x_ray_state = depth_state(false, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_COMPARISON_ALWAYS);
+    constexpr D3D11_RASTERIZER_DESC RASTERIZER = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+    ComPtr<ID3D11RasterizerState> rasterizer;
+    REQUIRE(SUCCEEDED(device->CreateRasterizerState(&RASTERIZER, rasterizer.GetAddressOf())));
+    constexpr D3D11_SAMPLER_DESC POINT_MIRROR = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_MIRROR,
+                                                 .AddressV = D3D11_TEXTURE_ADDRESS_MIRROR, .AddressW = D3D11_TEXTURE_ADDRESS_MIRROR,
+                                                 .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+    ComPtr<ID3D11SamplerState> sampler;
+    REQUIRE(SUCCEEDED(device->CreateSamplerState(&POINT_MIRROR, sampler.GetAddressOf())));
+
+    // The vertices stand in the view's space, so the world matrix is the view's inverse.
+    std::array<float, 16> world = {};
+    std::ranges::transform(Inverse(Rows(CITY.data())), world.begin(), [](double value) { return static_cast<float>(value); });
+    const auto world_constants = constants_of(world.data(), sizeof(world));
+    // PerFrame: the fog's near and far colours the outline's (alpha tells the mask), its distances 0 and 1000 m, its
+    // height's 0 and 1 m.
+    constexpr std::array<float, 3> OUTLINE = {1.f, .5f, .25f};
+    std::array<float, 32> frame_values = {};
+    for (int row = 0; row < 3; ++row) {
+      frame_values[16 + (row * 4)] = OUTLINE[row];
+      frame_values[17 + (row * 4)] = OUTLINE[row];
+    }
+    frame_values[22] = frame_values[23] = 1000.f;
+    frame_values[27] = 1.f;
+    const auto frame_constants = constants_of(frame_values.data(), sizeof(frame_values));
+
+    constexpr float GAME_ALPHA = 1.f;
+    const D3D11_VIEWPORT game_viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+    enum class Arm : uint8_t { GAME, OURS, CAMERA_LEFT_IN, OWN_TEXEL, SIGN_TURNED, EQUAL_KEPT };
+    bool put_back = true;
+    bool taken = true;
+    std::vector<float> depth_drawn;
+    // One frame: the scene's depth with the jittered camera (0, 0: the reference), then the mask. Returns its alpha.
+    const auto run = [&](const std::array<float, 2>& camera_jitter, bool x_ray, Arm arm) {
+      ++state.frame;
+      state.evaluated_frame = state.frame;
+      state.evaluated_size = {WIDTH, HEIGHT};
+      state.jitter = camera_jitter;
+      PerView upload = CITY;
+      Upload(camera_buffer.Get(), &upload);
+      const auto view_constants = constants_of(upload.data(), sizeof(upload));
+      const std::array<float, 8> outline_values = {(x_ray ? 1.f : 0.f), GAME_ALPHA, 0.f, 0.f, OUTLINE[0], OUTLINE[1], OUTLINE[2], 1.f};
+      const auto outline_constants = constants_of(outline_values.data(), sizeof(outline_values));
+
+      constexpr UINT STRIDE = sizeof(Vertex);
+      constexpr UINT OFFSET = 0;
+      ID3D11ShaderResourceView* const no_view = nullptr;
+      context->PSSetShaderResources(1, 1, &no_view);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->IASetInputLayout(layout.Get());
+      context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &STRIDE, &OFFSET);
+      context->VSSetShader(game_vertex.Get(), nullptr, 0);
+      context->VSSetConstantBuffers(0, 1, world_constants.GetAddressOf());
+      context->VSSetConstantBuffers(12, 1, view_constants.GetAddressOf());
+      context->VSSetConstantBuffers(13, 1, frame_constants.GetAddressOf());
+      context->RSSetState(rasterizer.Get());
+      context->RSSetViewports(1, &game_viewport);
+      context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+      constexpr std::array<float, 4> FAR_AWAY = {1.f, 1.f, 1.f, 1.f};
+      context->ClearRenderTargetView(linear_depth_target.Get(), FAR_AWAY.data());
+      context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+      context->OMSetRenderTargets(1, linear_depth_target.GetAddressOf(), depth_view.Get());
+      context->OMSetDepthStencilState(scene_state.Get(), 0);
+      context->PSSetShader(linear_depth_shader.Get(), nullptr, 0);
+      context->Draw(SCENE_VERTICES, 0);
+
+      constexpr std::array<float, 4> NOTHING = {};
+      context->ClearRenderTargetView(mask_target.Get(), NOTHING.data());
+      context->OMSetRenderTargets(1, mask_target.GetAddressOf(), depth_view.Get());
+      ID3D11DepthStencilState* const game_state = (x_ray ? x_ray_state.Get() : equal_state.Get());
+      context->OMSetDepthStencilState(game_state, 7);
+      context->PSSetConstantBuffers(0, 1, outline_constants.GetAddressOf());
+      context->PSSetConstantBuffers(12, 1, view_constants.GetAddressOf());
+      context->PSSetConstantBuffers(13, 1, frame_constants.GetAddressOf());
+      context->PSSetShaderResources(0, 1, white_view.GetAddressOf());
+      context->PSSetShaderResources(1, 1, linear_depth_view.GetAddressOf());
+      context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+      context->PSSetSamplers(1, 1, sampler.GetAddressOf());
+      if (arm == Arm::GAME) {
+        context->PSSetShader(game_mask.Get(), nullptr, 0);
+        context->Draw(OBJECT_VERTICES, 0);
+      } else {
+        const auto ours = dlaa::OnOutlineMask(&mock_list);
+        taken = taken && ours.jitter == std::array<float, 2>{camera_jitter[0], -camera_jitter[1]} && ours.visible_only == (!x_ray && camera_jitter[1] != 0.f);
+        ShaderInjectData injected = {};
+        injected.outline_jitter_x = ours.jitter[0];
+        injected.outline_jitter_y = ours.jitter[1];
+        injected.outline_visible_only = (ours.visible_only ? 1.f : 0.f);
+        if (arm == Arm::OWN_TEXEL) {
+          injected.outline_jitter_x = injected.outline_jitter_y = 0.f;
+        }
+        if (arm == Arm::CAMERA_LEFT_IN) {
+          context->RSSetViewports(1, &game_viewport);
+        }
+        if (arm == Arm::SIGN_TURNED) {
+          D3D11_VIEWPORT turned = game_viewport;
+          turned.TopLeftX = -camera_jitter[0];
+          turned.TopLeftY = -camera_jitter[1];
+          context->RSSetViewports(1, &turned);
+        }
+        if (arm == Arm::EQUAL_KEPT) {
+          context->OMSetDepthStencilState(game_state, 7);
+        }
+        std::array<std::byte, (sizeof(injected) + 15) / 16 * 16> injected_bytes = {};
+        std::memcpy(injected_bytes.data(), &injected, sizeof(injected));
+        const auto injected_constants = constants_of(injected_bytes.data(), static_cast<UINT>(injected_bytes.size()));
+        context->PSSetConstantBuffers(10, 1, injected_constants.GetAddressOf());
+        context->PSSetShader(our_mask.Get(), nullptr, 0);
+        context->Draw(OBJECT_VERTICES, 0);
+        dlaa::OnOutlineMaskDrawn(&mock_list);
+        UINT count = 1;
+        D3D11_VIEWPORT viewport_after = {};
+        context->RSGetViewports(&count, &viewport_after);
+        ComPtr<ID3D11DepthStencilState> state_after;
+        UINT reference_after = 0;
+        context->OMGetDepthStencilState(state_after.GetAddressOf(), &reference_after);
+        put_back = put_back && std::memcmp(&viewport_after, &game_viewport, sizeof(game_viewport)) == 0 && state_after.Get() == game_state && reference_after == 7;
+      }
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      depth_drawn = ReadBack<float>(linear_depth.Get(), WIDTH, HEIGHT);
+      const auto drawn = ReadBack<uint32_t>(mask.Get(), WIDTH, HEIGHT);
+      std::vector<uint8_t> alpha(drawn.size());
+      std::ranges::transform(drawn, alpha.begin(), [](uint32_t value) { return static_cast<uint8_t>(value >> 24); });
+      return alpha;
+    };
+
+    // Halton (2, 3) over 8 frames, centred, as the module's (part 3).
+    constexpr std::array<std::array<float, 2>, 8> PHASES = {{{0.f, -1.f / 6.f}, {-.25f, 1.f / 6.f}, {.25f, -7.f / 18.f}, {-.375f, -1.f / 18.f},
+                                                             {.125f, 5.f / 18.f}, {-.125f, -5.f / 18.f}, {.375f, 1.f / 18.f}, {-.4375f, 7.f / 18.f}}};
+    for (const bool x_ray : {false, true}) {
+      const auto reference = run({}, x_ray, Arm::GAME);
+      // Without a jitter our shader is the game's draw, bit for bit, through its own viewport and depth state.
+      const auto unjittered = run({}, x_ray, Arm::OURS);
+      CHECK(unjittered == reference);
+      CHECK(depth_drawn.size() == reference.size());
+      // Each pixel's place in the reference: OUTER and ARM within a pixel of a step in the scene's depth (an edge of the
+      // mask, or the arm's edge inside it), WALL within 2 pixels of the wall (the farthest of 2 x 2 texels reaches a pixel
+      // past its edge: reported alone), INSIDE the rest.
+      enum Place : uint8_t { INSIDE, OUTER, ARM, WALL };
+      std::vector<uint8_t> place(reference.size(), INSIDE);
+      std::array<size_t, 4> edge_length = {};
+      size_t covered = 0;
+      for (UINT y = 2; y < HEIGHT - 2; ++y) {
+        for (UINT x = 2; x < WIDTH - 2; ++x) {
+          const size_t at = (static_cast<size_t>(y) * WIDTH) + x;
+          covered += (reference[at] != 0 ? 1 : 0);
+          for (const size_t next : {at + 1, at + WIDTH}) {
+            if (std::abs(depth_drawn[at] - depth_drawn[next]) < .003f) continue;
+            const bool object_both = depth_drawn[at] < .2f && depth_drawn[next] < .2f;
+            const Place edge = (std::min(depth_drawn[at], depth_drawn[next]) < .07f) ? WALL : (object_both ? ARM : OUTER);
+            ++edge_length[edge];
+            const int reach = (edge == WALL ? 2 : 1);
+            for (int down = -reach; down <= reach; ++down) {
+              for (int across = -reach; across <= reach; ++across) {
+                auto& here = place[at + (static_cast<ptrdiff_t>(down) * static_cast<ptrdiff_t>(WIDTH)) + across];
+                here = std::max(here, static_cast<uint8_t>(edge));
+              }
+            }
+          }
+        }
+      }
+      // The share of each edge's crossings that differ from the reference (for INSIDE: the pixels).
+      const auto differ = [&](const std::vector<uint8_t>& drawn) {
+        std::array<double, 4> result = {};
+        for (size_t at = 0; at < drawn.size(); ++at) {
+          if (std::abs(static_cast<int>(drawn[at]) - static_cast<int>(reference[at])) > 2) result[place[at]] += 1.;
+        }
+        for (int edge = OUTER; edge <= WALL; ++edge) result[edge] /= static_cast<double>(std::max<size_t>(edge_length[edge], 1));
+        return result;
+      };
+      constexpr std::array<const char*, 6> NAMES = {"the game's own draw", "ours", "CONTROL the moved camera left in", "CONTROL the pixel's own texel",
+                                                    "CONTROL y's sign turned", "CONTROL the EQUAL test kept"};
+      std::array<std::array<double, 4>, 6> worst = {};
+      double equal_covered = 0.;
+      for (const auto& phase : PHASES) {
+        for (int arm = 0; arm < 6; ++arm) {
+          const auto drawn = run(phase, x_ray, static_cast<Arm>(arm));
+          const auto off = differ(drawn);
+          for (int edge = 0; edge < 4; ++edge) worst[arm][edge] = std::max(worst[arm][edge], off[edge]);
+          if (static_cast<Arm>(arm) == Arm::EQUAL_KEPT) {
+            equal_covered = std::max(equal_covered, static_cast<double>(std::ranges::count_if(drawn, [](uint8_t value) { return value != 0; })) / static_cast<double>(covered));
+          }
+        }
+      }
+      std::printf("the outline mask%s: %zu pixels, edges %zu / %zu / %zu crossings (outer, the arm's, the wall's)\n", (x_ray ? " under X-ray" : ""), covered,
+                  edge_length[OUTER], edge_length[ARM], edge_length[WALL]);
+      for (int arm = 0; arm < 6; ++arm) {
+        std::printf("  %s: over 8 jitters at most %.0f pixels inside, %.4f of the outer edge, %.4f of the arm's, %.4f of the wall's\n", NAMES[arm],
+                    worst[arm][INSIDE], worst[arm][OUTER], worst[arm][ARM], worst[arm][WALL]);
+      }
+      // Bars set before the first run: nothing inside; along the edges the raster's 1/256 pixel for the viewport and the
+      // vertices and about 0.01 - 0.02 pixels of float noise in positions some 300 m from the world's origin: 0.05 pixels.
+      constexpr double EDGE_BAR = .05;
+      const auto& ours = worst[static_cast<size_t>(Arm::OURS)];
+      CHECK(covered > 500000 && edge_length[OUTER] > 1000 && edge_length[ARM] > 500 && edge_length[WALL] > 500);
+      CHECK(ours[INSIDE] == 0.);
+      CHECK(ours[OUTER] <= EDGE_BAR);
+      CHECK(ours[ARM] <= EDGE_BAR);
+      // The wall's edge: a pixel at most.
+      CHECK(ours[WALL] <= 1.);
+      CHECK(worst[static_cast<size_t>(Arm::GAME)][OUTER] > 2. * EDGE_BAR);
+      CHECK(worst[static_cast<size_t>(Arm::CAMERA_LEFT_IN)][OUTER] > 2. * EDGE_BAR);
+      CHECK(worst[static_cast<size_t>(Arm::OWN_TEXEL)][ARM] > 2. * EDGE_BAR);
+      CHECK(worst[static_cast<size_t>(Arm::SIGN_TURNED)][OUTER] > 2. * EDGE_BAR);
+      if (!x_ray) {
+        std::printf("  the EQUAL test kept covers %.4f of the mask\n", equal_covered);
+        CHECK(equal_covered < .5);
+      }
+    }
+    CHECK(taken);
+    CHECK(put_back);
+
+    // Left to the game: no upscaler, a picture the upscaler didn't make, another depth test.
+    const auto left_alone = [&] {
+      const auto result = dlaa::OnOutlineMask(&mock_list);
+      UINT count = 1;
+      D3D11_VIEWPORT viewport = {};
+      context->RSGetViewports(&count, &viewport);
+      dlaa::OnOutlineMaskDrawn(&mock_list);
+      return result.jitter == std::array<float, 2>{} && !result.visible_only && std::memcmp(&viewport, &game_viewport, sizeof(viewport)) == 0;
+    };
+    context->OMSetRenderTargets(1, mask_target.GetAddressOf(), depth_view.Get());
+    context->OMSetDepthStencilState(equal_state.Get(), 0);
+    CHECK(!left_alone());
+    dlaa::sliders.method = 0.f;
+    CHECK(left_alone());
+    dlaa::sliders.method = 5.f;
+    state.evaluated_frame = 0;
+    CHECK(left_alone());
+    state.evaluated_frame = state.frame;
+    context->OMSetDepthStencilState(scene_state.Get(), 0);
+    CHECK(left_alone());
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->IASetInputLayout(nullptr);
+    context->RSSetState(nullptr);
+  }
+
+  CHECK(parts == 17);
+  std::printf("%s: %d failure(s), %d of 17 parts\n", (failures == 0 ? "PASS" : "FAIL"), failures, parts);
   return failures == 0 ? 0 : 1;
 }

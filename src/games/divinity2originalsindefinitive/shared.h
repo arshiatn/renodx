@@ -91,6 +91,12 @@ struct ShaderInjectData {
 
   // bloom00: 1 on the chain's last pass, onto the scene (bloom.hpp): Bloom multiplies the glow once.
   float bloom_onto_scene;
+
+  // outlines03 while dlaa.hpp's OnOutlineMask takes an upscaler's jitter out of the outline mask: that jitter (pixels, x
+  // right, y down; both 0: the game's draw), and 1 where the game's EQUAL depth test is the shader's.
+  float outline_jitter_x;
+  float outline_jitter_y;
+  float outline_visible_only;
 };
 
 #define SI shader_injection

@@ -371,6 +371,10 @@ inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, co
   twattila::rt_scene::Update(settings);
   guides_written.store(false, std::memory_order_relaxed);
   const std::unique_lock lock(state.mutex);
+  // The bounce's textures let go while its rays are off (60 bytes a pixel: 0.5 GB at 4K and Full).
+  if (!settings.light_bounce) {
+    state.bounce = {};
+  }
   state.settings = settings;
   ++state.frame;
 }

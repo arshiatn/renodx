@@ -1,4 +1,4 @@
-#include "./shared.h"
+// UC2 Extended (Musa / Jon), for every game with a Hable curve. Include after the game's shared.h (renodx.hlsl).
 
 namespace Uncharted2 {
 

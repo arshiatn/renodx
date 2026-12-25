@@ -78,7 +78,7 @@ void main(
   r1.w = saturate(r1.w / r2.x);
   r1.x = ProjectionMatrix[r1.x/4]._m00 / ProjectionMatrix[0]._m00;
   r2.x = LightProperties.w / r2.x;
-  r1.x = LightProperties.x * SUN_SHADOW_SOFTNESS * r1.x;
+  r1.x = LightProperties.x * SI.sun_shadow_softness * r1.x;
   r2.y = 10 * r1.x;
   r2.zw = r1.xx * float2(-9.4201622,-3.99062157) + r3.zw;
   r4.xyzw = float4(2,2,2,2) / ShadowProperties.xyxy;
