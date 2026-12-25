@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
+  land's own light showed in them. (Not run in game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side. (Not run in game.)
 - Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too), and in HDR it cut

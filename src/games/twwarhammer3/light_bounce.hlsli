@@ -50,12 +50,17 @@ float BounceDepth(int2 texel) {
   return BounceLoad(gbuffer_depth, texel).x;
 }
 
-// At a depth buffer value `depth` (the trace rebuilds the prepared geometry's positions from their depth).
-float3 BounceViewPositionAt(int2 texel, float depth) {
+// At a depth buffer value `depth`, by one of the camera's inverse projections.
+float3 BouncePositionAt(int2 texel, float depth, float4x4 inverse) {
   const float2 uv = (float2(texel) + 0.5f - g_viewport_origin + g_vpos_texel_offset) * g_viewport_dimensions.zw;
   const float4 ndc = float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f);
-  const float4 position = mul(ndc, inv_projection);
+  const float4 position = mul(ndc, inverse);
   return position.xyz / position.w;
+}
+
+// The trace rebuilds the prepared geometry's positions from their depth.
+float3 BounceViewPositionAt(int2 texel, float depth) {
+  return BouncePositionAt(texel, depth, inv_projection);
 }
 
 float3 BounceViewPosition(int2 texel) {

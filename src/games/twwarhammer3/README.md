@@ -1,5 +1,11 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Bounced light on the campaign map (2026-12-25; built only, not run in game)
+
+- Fixed: the **Light Bounce** and **Path-Traced Ambient** follow the fog of war: hidden land is as dark and grey in their light as in the
+  sun's. They also take the game's colour matrix.
+- Fixed: they no longer shine through the painted rivers and borders.
+
 ### Motion of unit banners and three monsters (2026-12-24; built only, not run in game)
 
 - Fixed: **unit banners no longer smear with DLSS, FSR and XeSS.** The game gives a marching unit's banner the camera's motion only;

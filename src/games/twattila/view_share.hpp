@@ -999,6 +999,22 @@ inline std::optional<Reads> Patched(reshade::api::command_list* cmd_list, reshad
   return found->second;
 }
 
+// Whether the 3D draws `view`'s texture at render scale: the display's size (or a halving of it).
+inline bool DisplaySized(ID3D11ShaderResourceView* view) {
+  ComPtr<ID3D11Resource> resource;
+  if (view != nullptr) view->GetResource(resource.GetAddressOf());
+  ComPtr<ID3D11Texture2D> texture;
+  if (!resource || FAILED(resource.As(&texture))) return false;
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  const uint32_t width = display_width.load(std::memory_order_relaxed);
+  const uint32_t height = display_height.load(std::memory_order_relaxed);
+  for (uint32_t halving = 0; halving < 4; ++halving) {
+    if (desc.Width == (width >> halving) && desc.Height == (height >> halving)) return true;
+  }
+  return false;
+}
+
 // The render scale's viewport and scissor rectangle a whole pass's draw replaced, put back after it.
 struct WholeDraw {
   D3D11_VIEWPORT viewport = {};
@@ -1025,8 +1041,7 @@ constexpr auto OnCommand = []<typename Context>(Context& command) -> renodx::uti
   if (native == nullptr) return {};
   std::array<float, 4> values = {1.f, 1.f, frame_x, frame_y};
   if (reads->region_slots != 0) {
-    // Region reads of a texture the 3D draws at render scale: the display's size (or a halving of it); others (a small
-    // view's own) whole.
+    // Region reads of a texture the 3D draws at render scale; others (a small view's own) whole.
     const auto slot = static_cast<UINT>((reads->size_slot != UINT32_MAX) ? reads->size_slot : std::countr_zero(reads->region_slots));
     ComPtr<ID3D11ShaderResourceView> view;
     if constexpr (COMPUTE) {
@@ -1034,19 +1049,7 @@ constexpr auto OnCommand = []<typename Context>(Context& command) -> renodx::uti
     } else {
       native->PSGetShaderResources(slot, 1, view.GetAddressOf());
     }
-    ComPtr<ID3D11Resource> resource;
-    if (view) view->GetResource(resource.GetAddressOf());
-    bool display_sized = false;
-    if (ComPtr<ID3D11Texture2D> texture; resource && SUCCEEDED(resource.As(&texture))) {
-      D3D11_TEXTURE2D_DESC desc = {};
-      texture->GetDesc(&desc);
-      const uint32_t width = display_width.load(std::memory_order_relaxed);
-      const uint32_t height = display_height.load(std::memory_order_relaxed);
-      for (uint32_t halving = 0; halving < 4 && !display_sized; ++halving) {
-        display_sized = desc.Width == (width >> halving) && desc.Height == (height >> halving);
-      }
-    }
-    if (!display_sized) {
+    if (!DisplaySized(view.Get())) {
       values[2] = 1.f;
       values[3] = 1.f;
     }

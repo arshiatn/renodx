@@ -17,11 +17,24 @@ static uint bounce_sample = 0u;
 float4 BounceLoad(Texture2DMS<float4> channel, int2 texel) {
   return channel.Load(texel, bounce_sample);
 }
+
+float2 BounceTextureSize(Texture2DMS<float4> channel) {
+  uint2 size;
+  uint samples;
+  channel.GetDimensions(size.x, size.y, samples);
+  return float2(size);
+}
 #else
 #define BounceGBuffer Texture2D<float4>
 
 float4 BounceLoad(Texture2D<float4> channel, int2 texel) {
   return channel.Load(int3(texel, 0));
+}
+
+float2 BounceTextureSize(Texture2D<float4> channel) {
+  uint2 size;
+  channel.GetDimensions(size.x, size.y);
+  return float2(size);
 }
 #endif
 

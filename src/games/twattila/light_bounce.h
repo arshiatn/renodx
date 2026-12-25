@@ -44,8 +44,10 @@ struct LightBounceConstants {
   // The view's units a metre (the campaign map's scale; 1: a battle, every other engine) [NV: RTX Remix raytrace_args.h:426
   // metersToWorldUnitScale: a length given in metres x it].
   float units_per_metre;
-  // To a multiple of 16 bytes (D3D11 refuses other constant buffer sizes); plain floats (an HLSL array pads each one).
-  float padding1;
+  // What the game's sun draw does to all of its light at its end, done to the light the apply adds (its BOUNCE_LAST_STEPS; 0: nothing):
+  // with SunDraw::overlay_slot light_bounce_overlay.hlsli's BOUNCE_OVERLAY_READ, else SunDraw::last_steps.
+  float last_steps;
+  // A multiple of 16 bytes (D3D11 refuses other constant buffer sizes); plain floats (an HLSL array pads each one).
 };
 
 #ifdef __cplusplus

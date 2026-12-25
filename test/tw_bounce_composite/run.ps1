@@ -92,6 +92,18 @@ $faults = @(
   @('M53', 18, $bounce, 'nrd_view = {static_cast<uint32_t>(view.Width), static_cast<uint32_t>(view.Height)};', 'nrd_view = {runtime.display_width, runtime.display_height};'),
   @('M54', 18, $bounce, '.restart = camera_cut::frame_cut.load(std::memory_order_relaxed),', '.restart = false,'),
   @('M55', 18, $bounce, 'inputs[internal::HISTORY_VIEW] = objects.nrd->Texels();', 'inputs[internal::HISTORY_VIEW] = nullptr;'),
+  # The painted overlay. WIRING, a value from the wrong place: the composite without its texture, with the frame's last draw's read mode, with the
+  # game's constants as they are at the run's end, with it on the wrong entry; an empty slot taken for an overlay; the view's part not told.
+  @('M56', 19, $bounce, 'inputs[OVERLAY_VIEW_SLOT - VIEWS_SLOT] = run.overlay.view.Get();', 'inputs[OVERLAY_VIEW_SLOT - VIEWS_SLOT] = nullptr;'),
+  @('M57', 19, $bounce, 'runtime.settings.last_steps = run.overlay.read;', ''),
+  @('M58', 19, $bounce, 'OVERLAY_CONSTANTS_SLOT, 1, objects.run_overlay.GetAddressOf());', 'OVERLAY_CONSTANTS_SLOT, 1, run.overlay.constants.GetAddressOf());'),
+  @('M59', 19, $bounce, 'run.constants.overlay_entries = 1u << index;', 'run.constants.overlay_entries = 1u;'),
+  @('M60', 19, $bounce, ' && !(run.overlay.view && overlay.view)', ''),
+  @('M61', 19, $bounce, 'if (overlay_desc.Width == 1 && overlay_desc.Height == 1) {', 'if (false) {'),
+  @('M62', 19, $bounce, '      native->PSSetSamplers(internal::OVERLAY_SAMPLER_SLOT, 1, game_overlay_sampler.GetAddressOf());', ''),
+  @('M63', 19, $bounce, 'DisplaySized(overlay.view.Get()) ? 2.f : 1.f)', 'DisplaySized(overlay.view.Get()) ? 1.f : 1.f)'),
+  @('M64', 19, 'light_bounce_composite.cs_5_0.hlsl', '? LB.last_steps : 0.f;', '? 0.f : LB.last_steps;', 'light_bounce_composite'),
+  @('M65', 19, 'light_bounce_overlay.hlsli', 'weight * (1.f - alpha)', 'weight * alpha', 'light_bounce_composite'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',

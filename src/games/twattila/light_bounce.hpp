@@ -52,6 +52,7 @@
 #include "./frame_history.hpp"
 #include "./light_bounce.h"
 #include "./pass_timing.hpp"
+#include "./view_share.hpp"
 #if defined(RENODX_NRD_D3D11)
 #include "./light_bounce_nrd.hpp"
 #include "./material_id.hpp"
@@ -136,6 +137,13 @@ struct SunDraw {
   // Warhammer III: the slot of its environment_PS constants, its t_specular_array and its sampler (the same in its sun
   // shaders), for the sky rt_sun builds as the game's light probes see it (UINT_MAX: none).
   UINT environment_slot = UINT_MAX;
+  // The campaign's painted overlay (rivers, borders), which its last block lays over all of its light (light_bounce_overlay.hlsli): the
+  // slots of its s_overlay / t_overlay, that one's sampler and its directional_light_PS (UINT_MAX: it reads none).
+  UINT overlay_slot = UINT_MAX;
+  UINT overlay_sampler_slot = 0;
+  UINT overlay_constants_slot = 0;
+  // Warhammer III: which of its last steps the light added after it takes, and at which slots (its light_bounce_last_steps.hlsli; 0: none).
+  float last_steps = 0.f;
 };
 
 // The Light Bounce sliders, as the addon's settings hold them (strength 0: off).
@@ -273,12 +281,24 @@ constexpr UINT PREPARED_LEVELS = 6;     // the prepared textures' own size and 1
 // resolve).
 constexpr UINT SH_VIEWS_SLOT = 56;
 constexpr UINT SH_VIEW_COUNT = 4;
+// The apply's (light_bounce_overlay.hlsli): SunDraw::overlay_slot's texture, its sampler, its constants.
+constexpr UINT OVERLAY_VIEW_SLOT = 53;
+constexpr UINT OVERLAY_SAMPLER_SLOT = 15;
+constexpr UINT OVERLAY_CONSTANTS_SLOT = 8;
 // The denoiser's and the apply's half transport (light_bounce_denoise.hlsli, light_bounce_apply.hlsli): 0, as no value
 // kept the quarter trace's mean light within 1% of the full trace's in test/tw_bounce_sh's item 4 (0 the closest).
 constexpr float DIRECTIONAL_TRANSPORT = 0.f;
 #if defined(RENODX_TW_TRACED_GI_FORM)
 constexpr UINT SHARE_SLOT = 52;  // the game's share of a draw's bounce (light_bounce_apply.hlsli t_bounce_share): a test alone
 #endif
+
+// A sun draw's painted overlay (SunDraw::overlay_slot).
+struct PaintedOverlay {
+  ComPtr<ID3D11ShaderResourceView> view;  // null: none
+  ComPtr<ID3D11SamplerState> sampler;
+  ComPtr<ID3D11Buffer> constants;
+  float read = 0.f;  // LightBounceConstants::last_steps
+};
 
 // Directional Light Bounce's beside a bounce target (made with it on): (g, w) RGBA16F, the zonal amplitude R16F.
 struct ShTargets {
@@ -340,7 +360,7 @@ struct RunConstants {
   std::array<RunEntry, RUN_ENTRIES> entries = {};
   uint32_t entry_count = 0;
   std::array<uint32_t, 2> view_size = {};
-  uint32_t padding = 0;
+  uint32_t overlay_entries = 0;  // a bit an entry: its draw has Run::overlay
 };
 static_assert(sizeof(RunConstants) == 144);
 
@@ -352,6 +372,7 @@ struct Run {
   ComPtr<ID3D11UnorderedAccessView> light_write;
   std::array<ComPtr<ID3D11ShaderResourceView>, PREPARED_VIEW - GBUFFER_VIEW> gbuffer;
   ComPtr<ID3D11Buffer> camera;
+  PaintedOverlay overlay;  // of its one draw that has one; its constants' contents: DeviceObjects::run_overlay, a copy
   RunConstants constants = {};
 };
 
@@ -392,6 +413,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> composite_direct;
   ComPtr<ID3D11Buffer> run_constants;
   ComPtr<ID3D11Buffer> run_camera;
+  ComPtr<ID3D11Buffer> run_overlay;
 #endif
   ComPtr<ID3D11BlendState> replace_blend;
   ComPtr<ID3D11BlendState> add_blend;
@@ -858,6 +880,8 @@ inline bool EndRun(ID3D11DeviceContext* native) {
   std::ranges::transform(run.gbuffer, inputs.begin() + GBUFFER_VIEW, &ComPtr<ID3D11ShaderResourceView>::Get);
   inputs[PREPARED_VIEW + 1] = shown.geometry;
   std::ranges::copy(shown.sh, inputs.begin() + (SH_VIEWS_SLOT - VIEWS_SLOT));
+  inputs[OVERLAY_VIEW_SLOT - VIEWS_SLOT] = run.overlay.view.Get();
+  runtime.settings.last_steps = run.overlay.read;  // the later draws' own none (the next sun draw sets its own)
   const std::array<ID3D11Buffer*, 3> constants = {objects.run_camera.Get(), objects.constants.Get(), objects.run_constants.Get()};
 
   const PredicateOff predicate_off(native);
@@ -870,6 +894,14 @@ inline bool EndRun(ID3D11DeviceContext* native) {
     native->CSGetShaderResources(VIEWS_SLOT, VIEW_SLOTS, game_views.data());
     BoundSlots<ID3D11Buffer, std::tuple_size_v<decltype(constants)>> game_constants;
     native->CSGetConstantBuffers(FIRST_CONSTANTS, static_cast<UINT>(game_constants.size()), game_constants.data());
+    ComPtr<ID3D11SamplerState> game_sampler;
+    ComPtr<ID3D11Buffer> game_overlay_constants;
+    if (run.overlay.view) {
+      native->CSGetSamplers(OVERLAY_SAMPLER_SLOT, 1, game_sampler.GetAddressOf());
+      native->CSGetConstantBuffers(OVERLAY_CONSTANTS_SLOT, 1, game_overlay_constants.GetAddressOf());
+      native->CSSetSamplers(OVERLAY_SAMPLER_SLOT, 1, run.overlay.sampler.GetAddressOf());
+      native->CSSetConstantBuffers(OVERLAY_CONSTANTS_SLOT, 1, objects.run_overlay.GetAddressOf());
+    }
     // Every slot: D3D11 also drops a view of the light from another slot than ours.
     BoundSlots<ID3D11UnorderedAccessView, D3D11_1_UAV_SLOT_COUNT> game_writes;
     const UINT write_slots = UavSlots(native);
@@ -902,6 +934,10 @@ inline bool EndRun(ID3D11DeviceContext* native) {
     native->CSSetShader(game_shader.Get(), nullptr, 0);
     native->CSSetShaderResources(VIEWS_SLOT, VIEW_SLOTS, game_views.data());
     native->CSSetConstantBuffers(FIRST_CONSTANTS, static_cast<UINT>(game_constants.size()), game_constants.data());
+    if (run.overlay.view) {
+      native->CSSetSamplers(OVERLAY_SAMPLER_SLOT, 1, game_sampler.GetAddressOf());
+      native->CSSetConstantBuffers(OVERLAY_CONSTANTS_SLOT, 1, game_overlay_constants.GetAddressOf());
+    }
     if (std::ranges::any_of(game_writes, [](const auto* view) { return view != nullptr; })) {
       native->CSSetUnorderedAccessViews(0, write_slots, game_writes.data(), KEEP_COUNTS.data());
     }
@@ -1307,6 +1343,29 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     const auto& sun_draw = command.template GetCallbackData<T>();
     runtime.settings.diffuse_rule = sun_draw.diffuse_rule;
     runtime.settings.sun_direction_first = static_cast<float>(sun_draw.sun_direction);
+    // Its painted overlay. A 1 x 1 texture is the battles' stand-in, nothing painted: none, so nothing changes there; without the texture
+    // or its constants none too (an empty slot would read as all covered).
+    internal::PaintedOverlay overlay;
+    if (sun_draw.overlay_slot != UINT_MAX) {
+      native->PSGetShaderResources(sun_draw.overlay_slot, 1, overlay.view.GetAddressOf());
+      native->PSGetSamplers(sun_draw.overlay_sampler_slot, 1, overlay.sampler.GetAddressOf());
+      native->PSGetConstantBuffers(sun_draw.overlay_constants_slot, 1, overlay.constants.GetAddressOf());
+      D3D11_TEXTURE2D_DESC overlay_desc = {.Width = 1, .Height = 1};
+      if (overlay.view && overlay.constants) {
+        ComPtr<ID3D11Resource> overlay_resource;
+        overlay.view->GetResource(overlay_resource.GetAddressOf());
+        if (ComPtr<ID3D11Texture2D> overlay_texture; SUCCEEDED(overlay_resource.As(&overlay_texture))) {
+          overlay_texture->GetDesc(&overlay_desc);
+        }
+      }
+      if (overlay_desc.Width == 1 && overlay_desc.Height == 1) {
+        overlay = {};
+      } else {
+        const bool scaled = view_share::internal::frame_share_x.load(std::memory_order_relaxed) != 0.f;
+        overlay.read = (scaled && view_share::internal::DisplaySized(overlay.view.Get()) ? 2.f : 1.f);
+      }
+    }
+    runtime.settings.last_steps = (sun_draw.overlay_slot != UINT_MAX ? overlay.read : sun_draw.last_steps);
     bool shows_held = (objects.held_frame == runtime.frame);
     runtime.settings.texel_centre = (shows_held ? objects.held_texel_centre : objects.texel_centre);
     runtime.settings.directional = ((shows_held ? objects.held_sh : objects.sh_traced) ? 1.f : 0.f);
@@ -1333,9 +1392,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     left_out.native = nullptr;
     internal::SeeLight(device.Get(), light_texture.Get(), light_desc);
     // The draw taken into a run: its bounce then comes with the run's composite. False: per draw, as before. A draw the pending
-    // run cannot hold (another view, G-buffer or camera, a stencil value an earlier draw of it takes, a ninth) ends that run
-    // first: the game's sun draws replace the light under them, so one composite after both would add the earlier draw's bounce
-    // to the later one's light.
+    // run cannot hold (another view, G-buffer or camera, a second painted overlay, a stencil value an earlier draw of it takes, a
+    // ninth) ends that run first: the game's sun draws replace the light under them, so one composite after both would add the
+    // earlier draw's bounce to the later one's light.
     const bool joined = [&] {
       auto& run = runtime.run;
       const internal::TwinWrite write_of = internal::twin_of.load(std::memory_order_relaxed);
@@ -1412,6 +1471,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                  && depth_desc.FrontFace.StencilFunc != depth_desc.BackFace.StencilFunc) {
         reason = "a sun draw has two stencil tests";
       }
+      // The run's entry `index` is this draw: its overlay, its constants as they are now (the game may write them before the run ends).
+      const auto keep_overlay = [&](uint32_t index) {
+        if (!overlay.view) return;
+        const PredicateOff predicate_off(native);
+        run.overlay = overlay;
+        run.constants.overlay_entries = 1u << index;
+        frame_history::KeepCamera(device.Get(), native, overlay.constants.Get(), std::addressof(objects.run_overlay));
+      };
       if (reason == nullptr && run.context) {
         const auto overlaps = [&entry](const internal::RunEntry& earlier) {
           for (uint32_t stencil = 0; stencil <= UINT8_MAX; ++stencil) {
@@ -1422,8 +1489,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         if (run.context.Get() == native && run.light == light_texture && run.constants.entry_count < internal::RUN_ENTRIES
             && run.constants.view_size == size
             && std::ranges::none_of(std::span(run.constants.entries).first(run.constants.entry_count), overlaps) && run.camera == camera
-            && !internal::run_camera_changed.load(std::memory_order_relaxed)
+            && !internal::run_camera_changed.load(std::memory_order_relaxed) && !(run.overlay.view && overlay.view)
             && std::ranges::equal(run.gbuffer, gbuffer, {}, &ComPtr<ID3D11ShaderResourceView>::Get)) {
+          keep_overlay(run.constants.entry_count);
           run.constants.entries[run.constants.entry_count++] = entry;
           return true;
         }
@@ -1454,6 +1522,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       run.constants.entries[0] = entry;
       run.constants.entry_count = 1;
       run.constants.view_size = size;
+      keep_overlay(0);
       internal::run_camera_changed.store(false, std::memory_order_relaxed);
       internal::run_camera.store(camera.Get(), std::memory_order_relaxed);
       internal::run_pending.store(true, std::memory_order_relaxed);
@@ -1845,6 +1914,17 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                  game_depth.Get());
       objects.traced_frame = runtime.frame;
     }
+    ComPtr<ID3D11ShaderResourceView> game_overlay_view;
+    ComPtr<ID3D11SamplerState> game_overlay_sampler;
+    ComPtr<ID3D11Buffer> game_overlay_constants;
+    if (overlay.view) {
+      native->PSGetShaderResources(internal::OVERLAY_VIEW_SLOT, 1, game_overlay_view.GetAddressOf());
+      native->PSGetSamplers(internal::OVERLAY_SAMPLER_SLOT, 1, game_overlay_sampler.GetAddressOf());
+      native->PSGetConstantBuffers(internal::OVERLAY_CONSTANTS_SLOT, 1, game_overlay_constants.GetAddressOf());
+      native->PSSetShaderResources(internal::OVERLAY_VIEW_SLOT, 1, overlay.view.GetAddressOf());
+      native->PSSetSamplers(internal::OVERLAY_SAMPLER_SLOT, 1, overlay.sampler.GetAddressOf());
+      native->PSSetConstantBuffers(internal::OVERLAY_CONSTANTS_SLOT, 1, overlay.constants.GetAddressOf());
+    }
 #if defined(RENODX_TW_TRACED_GI_FORM)
     // The apply: the game's draw again (its pixels), added to the light buffer; a run's comes with its composite.
     if (!joined) {
@@ -1980,6 +2060,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, game_sh_views.data());
     }
     native->PSSetConstantBuffers(internal::CONSTANTS_SLOT, internal::CONSTANTS_COUNT, game_constants.data());
+    if (overlay.view) {
+      native->PSSetShaderResources(internal::OVERLAY_VIEW_SLOT, 1, game_overlay_view.GetAddressOf());
+      native->PSSetSamplers(internal::OVERLAY_SAMPLER_SLOT, 1, game_overlay_sampler.GetAddressOf());
+      native->PSSetConstantBuffers(internal::OVERLAY_CONSTANTS_SLOT, 1, game_overlay_constants.GetAddressOf());
+    }
     native->OMSetBlendState(game_blend.Get(), game_blend_factor.data(), game_sample_mask);
     return {.bypass = true};
   }

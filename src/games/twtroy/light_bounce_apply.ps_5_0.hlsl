@@ -4,5 +4,6 @@
  */
 
 // Light Bounce (Experimental): twattila/light_bounce_apply.hlsli on Troy's G-buffer.
+#define BOUNCE_OVERLAY BOUNCE_OVERLAY_TROY
 #include "../twpharaohdynasties/light_bounce.hlsli"
 #include "../twattila/light_bounce_apply.hlsli"

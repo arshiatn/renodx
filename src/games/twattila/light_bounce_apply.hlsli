@@ -24,6 +24,15 @@
 #include "./bitmask_sh.hlsli"
 #include "./light_bounce.h"
 #include "./light_bounce_geometry.hlsli"
+#if defined(BOUNCE_OVERLAY)
+#include "./light_bounce_overlay.hlsli"
+#endif
+
+// What the game's sun draw does to all of its light at its end, done to the light added after it (none: a game whose includer
+// says nothing).
+#if !defined(BOUNCE_LAST_STEPS)
+#define BOUNCE_LAST_STEPS(texel, added) (added)
+#endif
 
 Texture2D<float4> t_bounce : register(t41);
 // Bound by the includer's game for some draws: texel (5, 0)'s w their share of the bounce (Attila's Path-Traced Ambient on
@@ -163,7 +172,8 @@ void main(float4 v0 : SV_Position0,
     [branch]
     if (!(resolved.a > 0.f)) resolved = BounceWindowSum(texel - 1, texel + 1, float2(texel), distance, false, 1, position, normal, unused);
     const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
-    o0 = float4((resolved.a > 0.f) ? BounceDiffuseAlbedo(texel) * (resolved.rgb / resolved.a) * LB.strength * ((share > 0.f) ? share : 1.f) : 0.f, 0.f);
+    const float3 added = (resolved.a > 0.f) ? BounceDiffuseAlbedo(texel) * (resolved.rgb / resolved.a) * LB.strength * ((share > 0.f) ? share : 1.f) : 0.f;
+    o0 = float4(BOUNCE_LAST_STEPS(texel, added), 0.f);
     return;
   }
 #endif
@@ -240,5 +250,5 @@ void main(float4 v0 : SV_Position0,
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
   }
   const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
-  o0 = float4(BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f), 0.f);
+  o0 = float4(BOUNCE_LAST_STEPS(texel, BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f)), 0.f);
 }

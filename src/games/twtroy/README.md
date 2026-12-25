@@ -1,5 +1,10 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Bounced light on the campaign map (2026-12-25; built only, not run in game)
+
+- Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
+  land's own light showed in them.
+
 ### Second look at every setting (2026-12-24; built only, not run in game)
 
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes then had no shadow under
