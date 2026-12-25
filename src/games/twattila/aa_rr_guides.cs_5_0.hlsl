@@ -76,6 +76,7 @@ static const uint LATE_PASS_DEPTH = 4u;
 static const uint LATE_FILLED = 8u;
 static const float RIVER_REFLECTANCE = 0.125f;  // over it a river's or plane's (0.15), else a sea's or lake's (0.02)
 #endif
+static const uint WATER_ALONE = 16u;  // anti_aliasing.hpp WATER_ALONE
 static const float CENSUS_EDGES[6] = {0.1f, 0.25f, 0.5f, 1.f, 2.f, 4.f};
 
 Texture2D<float4> gbuffer_normal : register(t0);    // world normal x 0.5 + 0.5, gloss
@@ -107,7 +108,8 @@ RWTexture2D<unorm float> roughness : register(u3);
 RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a traced frame's nine counts (WriteGuides)
 #if defined(TW_RR_MODELS)
 RWTexture2D<float> specular_hit_distance : register(u5);  // unbound: the reflections' own stays, or none is kept
-// The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave. Unbound: 0.
+// The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave, one less on what stands inside
+// a ship's body once the sea is drawn (material_id.hlsli). Unbound: 0.
 Texture2D<uint2> game_stencil : register(t11);
 // The sun the rays take (rt_sun.cs_5_0.hlsl): texel 0 the way toward it. Unbound: 0.
 Texture2D<float4> rt_sun : register(t12);
@@ -127,7 +129,7 @@ cbuffer guides_camera : register(b0) {
   uint g_water_guide;              // GuidesCamera::water_guide
   float g_water_fade_motion;       // GuidesCamera::water_fade_motion: one display pixel in render pixels
   uint g_water_census;             // GuidesCamera::water_census (1: u4 bound)
-#ifdef TW_RR_LATE
+#ifdef TW_RR_MODELS
   uint g_late_layers;              // GuidesCamera::late_layers
 #endif
 };
@@ -176,16 +178,21 @@ void main(uint3 id : SV_DispatchThreadID)
   const float3 albedo = colour.rgb * colour.rgb;
   const bool sky = all(normal.xyz == 0.f);
 #if defined(TW_RR_MODELS)
-  const bool skin = (game_stencil[id.xy].g & 15u) == 3u;  // four bits, as the game's reflections ask for 1: material_id.hlsli MaterialId
+  const uint model = game_stencil[id.xy].g & 15u;  // four bits, as the game's reflections ask for 1
 #else
-  const bool skin = false;
+  const uint model = 0u;
 #endif
-  const bool water = !sky && !skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;
+  const bool skin = model == 3u;
+  const bool water = !sky && model <= 1u && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;
 #ifdef TW_RR_LATE
   const float depth = drawn_depth[id.xy];
   const bool drawn_since = (g_late_layers & LATE_PASS_DEPTH) != 0u && depth != pass_depth[id.xy];
   if (!water && !drawn_since) return;
 #else
+#ifdef TW_RR_MODELS
+  // This frame's guides stand, from the sun light draws: only the water drawn since is new. The stencil of the rest may be another by now.
+  if (!water && (g_late_layers & WATER_ALONE) != 0u) return;
+#endif
   const float3 diffuse = skin ? colour.rgb : (water ? (float3)0.f : albedo * (1.f - colour.a));
   diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : diffuse, 1.f);
 #endif

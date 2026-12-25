@@ -130,8 +130,11 @@ $mutantList = @(
   @{ Name = 'M16'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = 'g_camera_position, 1.f) > 0.f;'; New = 'g_camera_position, 1.f) >= 0.f;' },
   @{ Name = 'M17'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' },
   # A ship's inside (255) taken for skin; and for a plant.
-  @{ Name = 'M18'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = '.g & 15u) == 3u'; New = '.g & 3u) == 3u' },
-  @{ Name = 'M19'; File = 'material_id.hlsli'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = '  if ((stencil & 0x0Cu) != 0u) return 0.f;'; New = '' }
+  @{ Name = 'M18'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = 'skin = model == 3u;'; New = 'skin = (model & 3u) == 3u;' },
+  @{ Name = 'M19'; File = 'material_id.hlsli'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = '  if ((stencil & 0x0Cu) != 0u) return 0.f;'; New = '' },
+  # Inside a ship's body: skin written again by a stencil one less; and its mask read as water.
+  @{ Name = 'M20'; File = 'anti_aliasing.hpp'; Kills = 'L3'; Old = '    late_layers = WATER_ALONE;'; New = '    late_layers = 0;' },
+  @{ Name = 'M21'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L3'; Shader = 'aa_rr_guides_models'; Old = 'model <= 1u'; New = '!skin' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
