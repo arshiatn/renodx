@@ -2262,6 +2262,8 @@ class RtScene12 {
       neeat_inputs_pipeline_.Reset();
     }
 #endif
+    // The sky map's bake (one that fails: EnsureSkyMap tries again and says so).
+    MakeSkyPrograms();
 #if defined(RENODX_RTXDI_GI)
     // The RTXDI GI contest's (REUSE_RTXDI_PACK: no ray tracing, one build; REUSE_RTXDI: the reuse's).
     if (!(MakePso(std::data(RT_REUSE_RTXDI_PACK), std::size(RT_REUSE_RTXDI_PACK), &reuse_rtxdi_pack_pipeline_)
@@ -15822,6 +15824,58 @@ class RtScene12 {
     return true;
   }
 
+  // The sky bake's programs, their root signatures and descriptors, once. A driver that does not know them needs seconds (3.2 s against 7 ms
+  // from its cache), so Initialize makes them on the compiler threads too [NVIDIA RTX Remix, RtxOptions.md :776: what a
+  // menu's row asks for is made ahead] and no Light Bounce request waits for them.
+  bool MakeSkyPrograms() {
+    if (sky_bake_.heap) return true;
+    // The bake's table (rt_env_bake.hlsl): t2, t21, t24, u0 to u4; the encoder's, RTXPT's layout: t0, u0, a point sampler [NV: RTXPT
+    // EnvMapBaker.cpp:173-179].
+    const std::array<D3D12_DESCRIPTOR_RANGE, 4> ranges = {{
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 2, .OffsetInDescriptorsFromTableStart = SkyBake::SUN_READ},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 21, .OffsetInDescriptorsFromTableStart = SkyBake::CUBE_READ},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 24, .OffsetInDescriptorsFromTableStart = SkyBake::FIT_READ},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = SkyBake::TABLE - SkyBake::FIT_WRITTEN, .BaseShaderRegister = 0,
+         .OffsetInDescriptorsFromTableStart = SkyBake::FIT_WRITTEN},
+    }};
+    const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 2}},
+    }};
+    const D3D12_STATIC_SAMPLER_DESC linear = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                              .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .MaxLOD = D3D12_FLOAT32_MAX};
+    const std::array<D3D12_DESCRIPTOR_RANGE, 2> encoder_ranges = {{
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 0},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 1},
+    }};
+    const D3D12_ROOT_PARAMETER encoder_table = {
+        .ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+        .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(encoder_ranges.size()), .pDescriptorRanges = encoder_ranges.data()}};
+    const D3D12_STATIC_SAMPLER_DESC point = {.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                                             .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .MaxLOD = D3D12_FLOAT32_MAX};
+    const auto signature = [&](const D3D12_ROOT_SIGNATURE_DESC& desc, ComPtr<ID3D12RootSignature>* made) {
+      ComPtr<ID3DBlob> serialized;
+      return SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
+             && SUCCEEDED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(made->ReleaseAndGetAddressOf())));
+    };
+    if (!signature({.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data(), .NumStaticSamplers = 1, .pStaticSamplers = &linear},
+                   &sky_bake_.root)
+        || !signature({.NumParameters = 1, .pParameters = &encoder_table, .NumStaticSamplers = 1, .pStaticSamplers = &point}, &sky_bake_.encoder_root)) {
+      return false;
+    }
+    const std::array<std::span<const uint8_t>, SkyBake::PASSES> programs = {{RT_ENV_FIT, RT_ENV_BASE, RT_ENV_MIP, RT_ENV_IMPORTANCE, RT_ENV_IMPORTANCE_MIP, RT_ENV_BLOCKS}};
+    OnCompilerThreads(programs.size(), [&](size_t pass) {
+      ID3D12RootSignature* const root = (pass == SkyBake::BLOCKS ? sky_bake_.encoder_root : sky_bake_.root).Get();
+      const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root, .CS = {.pShaderBytecode = programs[pass].data(), .BytecodeLength = programs[pass].size()}};
+      device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(sky_bake_.pipelines[pass].ReleaseAndGetAddressOf()));
+    });
+    const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SkyBake::DESCRIPTORS,
+                                             .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    return std::ranges::all_of(sky_bake_.pipelines, [](const ComPtr<ID3D12PipelineState>& made) { return made != nullptr; })
+           && SUCCEEDED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(sky_bake_.heap.GetAddressOf())));
+  }
+
   // The paths' sky map (rt_env.hlsli) and what bakes it (rt_env_bake.hlsl): the RGBA16F cube, its BC6U blocks, the map the rays read,
   // the importance map and the record they share, 90 MB in all, kept once made, as RTXPT keeps its own. False (said once, until the
   // next textures): the paths' sky without it.
@@ -15838,50 +15892,8 @@ class RtScene12 {
     if (GetEnvironmentVariableW(L"RENODX_TW_TEST_SKY_MAP_ROOM", nullptr, 0) != 0) return refuse("no memory for it");
 #endif
     const auto started = std::chrono::steady_clock::now();
-    if (!sky_bake_.heap) {
-      // The bake's table (rt_env_bake.hlsl): t2, t21, t24, u0 to u4; the encoder's, RTXPT's layout: t0, u0, a point sampler [NV: RTXPT
-      // EnvMapBaker.cpp:173-179].
-      const std::array<D3D12_DESCRIPTOR_RANGE, 4> ranges = {{
-          {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 2, .OffsetInDescriptorsFromTableStart = SkyBake::SUN_READ},
-          {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 21, .OffsetInDescriptorsFromTableStart = SkyBake::CUBE_READ},
-          {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 24, .OffsetInDescriptorsFromTableStart = SkyBake::FIT_READ},
-          {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = SkyBake::TABLE - SkyBake::FIT_WRITTEN, .BaseShaderRegister = 0,
-           .OffsetInDescriptorsFromTableStart = SkyBake::FIT_WRITTEN},
-      }};
-      const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
-          {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-           .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
-          {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.ShaderRegister = 0, .Num32BitValues = 2}},
-      }};
-      const D3D12_STATIC_SAMPLER_DESC linear = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-                                                .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .MaxLOD = D3D12_FLOAT32_MAX};
-      const std::array<D3D12_DESCRIPTOR_RANGE, 2> encoder_ranges = {{
-          {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 0},
-          {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 0, .OffsetInDescriptorsFromTableStart = 1},
-      }};
-      const D3D12_ROOT_PARAMETER encoder_table = {
-          .ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-          .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(encoder_ranges.size()), .pDescriptorRanges = encoder_ranges.data()}};
-      const D3D12_STATIC_SAMPLER_DESC point = {.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-                                               .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP, .MaxLOD = D3D12_FLOAT32_MAX};
-      const auto signature = [&](const D3D12_ROOT_SIGNATURE_DESC& desc, ComPtr<ID3D12RootSignature>* made) {
-        ComPtr<ID3DBlob> serialized;
-        return SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-               && SUCCEEDED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(made->ReleaseAndGetAddressOf())));
-      };
-      bool made = signature({.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data(), .NumStaticSamplers = 1, .pStaticSamplers = &linear},
-                            &sky_bake_.root)
-                  && signature({.NumParameters = 1, .pParameters = &encoder_table, .NumStaticSamplers = 1, .pStaticSamplers = &point}, &sky_bake_.encoder_root);
-      const std::array<std::span<const uint8_t>, SkyBake::PASSES> programs = {{RT_ENV_FIT, RT_ENV_BASE, RT_ENV_MIP, RT_ENV_IMPORTANCE, RT_ENV_IMPORTANCE_MIP, RT_ENV_BLOCKS}};
-      for (size_t pass = 0; pass < programs.size() && made; ++pass) {
-        ID3D12RootSignature* const root = (pass == SkyBake::BLOCKS ? sky_bake_.encoder_root : sky_bake_.root).Get();
-        const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root, .CS = {.pShaderBytecode = programs[pass].data(), .BytecodeLength = programs[pass].size()}};
-        made = SUCCEEDED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(sky_bake_.pipelines[pass].ReleaseAndGetAddressOf())));
-      }
-      const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SkyBake::DESCRIPTORS,
-                                               .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-      if (!made || FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(sky_bake_.heap.GetAddressOf())))) return refuse("its passes could not be made");
-    }
+    const bool programs_ready = sky_bake_.heap != nullptr;
+    if (!MakeSkyPrograms()) return refuse("its passes could not be made");
     const auto texture = [&](uint32_t side, uint16_t slices, uint32_t mips, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = side, .Height = side, .DepthOrArraySize = slices,
@@ -15941,8 +15953,9 @@ class RtScene12 {
       device_->CreateShaderResourceView(cube.Get(), &source, place(SkyBake::ENCODER_TABLES + (mip * 2)));
       six_faces(blocks.Get(), mip, SkyBake::ENCODER_TABLES + (mip * 2) + 1);
     }
-    slow_report_ += std::format("{}[TW ray tracing] The sky's map: made in {:.1f} ms.\n{}", slow_report_.empty() ? "" : "\n",
-                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(), MemoryLine(memory_adapter_.Get(), "the sky's map made"));
+    slow_report_ += std::format("{}[TW ray tracing] The sky's map: made in {:.1f} ms, {}.\n{}", slow_report_.empty() ? "" : "\n",
+                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count(),
+                                (programs_ready ? "its programs from the start" : "its programs too"), MemoryLine(memory_adapter_.Get(), "the sky's map made"));
     return true;
   }
 
