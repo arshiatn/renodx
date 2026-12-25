@@ -9123,6 +9123,7 @@ class RtScene12 {
         // Radiance Cache Updates: as many paths as make the number of records asked for (SharcTarget), else a path a block of
         // sharc_downscale x sharc_downscale render pixels.
         uint32_t sharc_target = 0;
+        uint32_t sharc_records = 0;  // the count that sized this frame's grid
         if (!reflections && sharc_records_data_ != nullptr && !sharc_numbers.contains("downscale")) {
           if ((restir_flags & dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768) != 0) {
             sharc_target = 32768;
@@ -9136,8 +9137,8 @@ class RtScene12 {
           // to be there, or two plays of a recording would differ.
           const uint32_t counted = frame - static_cast<uint32_t>(SLOTS);
           const size_t place = counted % sharc_records_frames_.size();
-          const uint32_t records = (sharc_records_frames_[place] == counted && !timed_out_) ? sharc_records_data_[place] : 0u;
-          sharc_blocks = sharc_target_.Blocks(frame, {width, height}, sharc_target, records, static_cast<uint32_t>(SLOTS));
+          sharc_records = (sharc_records_frames_[place] == counted && !timed_out_) ? sharc_records_data_[place] : 0u;
+          sharc_blocks = sharc_target_.Blocks(frame, {width, height}, sharc_target, sharc_records, static_cast<uint32_t>(SLOTS));
         }
         const SharcGrid sharc_grid = SharcGridOf(frame, {width, height}, sharc_blocks);
         constants.sharc_grid = SharcGridWord(sharc_blocks, (sharc_target != 0) ? 2u : 4u, sharc_target != 0);
@@ -10035,9 +10036,10 @@ class RtScene12 {
         }
 #if defined(RENODX_RECORDER)
         if (sharc_test_.tell) {
-          slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: the {} {}{}, its memory {}", (slow_report_.empty() ? "" : "\n"), frame, (reflections ? "reflections" : "paths"),
+          slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: the {} {}{}, its memory {}{}", (slow_report_.empty() ? "" : "\n"), frame, (reflections ? "reflections" : "paths"),
                                       (sharc ? (reflections ? "read it" : "fill and read it") : "go without it"),
-                                      ((!reflections && sharc_test_.reset_frame == frame) ? ", emptied" : ""), (sharc_buffers_[0] ? "held" : "given back"));
+                                      ((!reflections && sharc_test_.reset_frame == frame) ? ", emptied" : ""), (sharc_buffers_[0] ? "held" : "given back"),
+                                      (sharc_target != 0) ? std::format(", {} x {} paths after {} records", sharc_blocks[0], sharc_blocks[1], sharc_records) : "");
         }
 #endif
         ProfileStamp(list, slot_index, 0);
