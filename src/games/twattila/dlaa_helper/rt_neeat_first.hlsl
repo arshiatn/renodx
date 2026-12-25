@@ -29,6 +29,11 @@ struct NeeatFirstSurface {
     // The torch's sphere with and without Ray Reconstruction, NVIDIA's one form (rt_light_point.hlsli); RTXDI's passes
     // aim at the centre of one that is not real without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
     light_point = LightPoint(surface.position, torch.place.xyz, light_size, random, torch.real, point_chance);
+    if (surface.face.plant && UnderTriangle(surface.face, light_point - surface.position)) {  // the matt light alone, as rt_di_shade's
+      float3 matte, shine;
+      DiLight(surface.texel, surface.position, torch, light_point, matte, shine);
+      return matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position));
+    }
     return DiLight(surface.texel, surface.position, torch, light_point);
   }
 };
@@ -45,7 +50,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float4 position = float4(first.surface.position, first.surface.depth);
     const float3 normal = SurfaceNormal(int2(id.xy), position);
     const float4 start_place = StartPlace(position);
-    const float3 origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
+    first.surface.face = DrawnFaceAt(int2(id.xy), start_place);  // di_origin is not this pass's
+    float3 origin;
+    if (any(first.surface.face.normal != 0.f)) {
+      origin = PastHidden(start_place);
+    } else {
+      origin = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
+    }
     RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
     const LightSampler light_sampler = NeeatSampler(id.xy, true);
     const NeeatPath path = {float3(1.f, 1.f, 1.f), 1.f, 1.f};
@@ -53,7 +64,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
       const NeeatPick pick = NeeatPickLight(light_sampler, first, rng);
       if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
-      if (!DiVisible(origin, pick.light_point)) continue;
+      if (!DiVisible(origin, pick.light_point, first.surface.face)) continue;
       light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
     }
   }

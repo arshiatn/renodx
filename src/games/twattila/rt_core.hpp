@@ -497,6 +497,9 @@ struct SceneShader {
   // Placed, and the game draws it moving (last rows in its vertex shader: a soldier's weapons and armour): its rows every frame, none kept.
   bool moving = false;
   bool terrain = false;
+  // Its vertices follow the camera (Attila's ground, lifted by the distance to it), so a capture holds for its frame alone: taken
+  // every frame whatever the draw's vertex buffers are. Not `dynamic`, which gives a draw the units' share too.
+  bool follows_camera = false;
   bool dynamic = false;
   bool foliage = false;
   // A placed plant the wind bends that nothing cuts out (Attila's trunks and branches; with `plant_facts_shader`): swaying copies near the
@@ -3265,7 +3268,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // with a record version by its first one (by its geometry it was a new mesh again and again; its instances' stream is
   // placed), any other by any (the terrain draws its pieces from a dynamic instance stream refilled in the same places:
   // keyed by it, pieces of earlier views stayed in the scene, black bands, pulsing shadows, ATN 2026-10-28).
-  bool dynamic = shader.dynamic || (shader.dynamic_row != nullptr && *shader.dynamic_row != 0.f)
+  bool dynamic = shader.dynamic || shader.follows_camera || (shader.dynamic_row != nullptr && *shader.dynamic_row != 0.f)
                  || (host.placed_row != nullptr && *host.placed_row == 0.f && !shader.rows_shader.empty());
   BoundInput input(native, shader.hash);
   if (StateCheck()) {

@@ -145,11 +145,11 @@ float NearestBlocker(float3 origin, float3 direction, uint instances, float t_mi
   sun_sheet_near = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT && query.CommittedRayT() < SHEET_SELF_REACH                 \
                    && ((records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16)                           \
                        & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN;
-float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet) {
+float2 SunRay(float3 origin, float3 direction, uint instances, uint sheet, float t_min = 0.f) {
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = direction;
-  ray.TMin = 0.f;
+  ray.TMin = t_min;
   ray.TMax = 1.0e4f;
   const bool nearest = sun_cone != 0.f && (flags & RECONSTRUCTED) == 0u;
   sun_sheet_near = false;

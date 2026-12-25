@@ -48,16 +48,17 @@ void StoreSun(uint2 pixel, RAB_Surface surface, RAB_LightSample kept, float weig
     share = float2(0.f, visibility[pixel]);
     if (!in_memory || (kept.light == SUN_LIGHT && weight > 0.f)) {
       const SunPixel seen_from = SunPixelAt(int2(pixel), position, grass_shadow_range <= 0.f || position.w <= grass_shadow_range);
-      float3 start = surface.sun_origin;
       float3 direction = kept.direction;
+      float3 start = LightRayStart(surface.sun_origin, surface.face, direction);
+      float t_min = RayBegin(surface.face, SHADE_RAY_OFFSET);
       if (!in_memory) {
         // A surface without a memory (no light model, no normal, no HDR state yet) takes its own pick and one exact ray: the
         // game's sun draw lights it too [NV: RTX Remix shaders\rtx\algorithm\integrator_direct.slangh:501-520].
         direction = SunLightPoint(sun[uint2(0, 0)].xyz, float2(Random(uint4(pixel, frame, DIM_SUN_DISK)), Random(uint4(pixel, frame, DIM_SUN_DISK + 1u))));
-        start = PixelSunStart(seen_from.position, seen_from.normal, direction);
+        start = PixelSunStart(int2(pixel), seen_from.position, seen_from.normal, direction, t_min);
       }
       float smoke;
-      const float seen = SunSeen(seen_from, start, direction, colour, smoke);
+      const float seen = SunSeen(seen_from, start, direction, colour, smoke, t_min);
       share = float2(in_memory ? min(seen * weight, 65504.f) : seen, seen);
     }
   }
@@ -110,9 +111,12 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
       if (light_sample.light != RTXDI_InvalidLightIndex && light_sample.light != SUN_LIGHT && weight > 0.f
           && RAB_GetConservativeVisibility(surface, light_sample)) {
+        // A torch under a plant's triangle gives it the matt light alone [NV: dx12_forest scene\light_sampling.h:141-187, by hit.geonrm].
+        const bool shine_hidden = surface.face.plant && UnderTriangle(surface.face, light_sample.position - surface.origin);
 #if defined(DI_PAIR)
         const DiLocalLight torch = DiLightOf(light_sample.light, false);
         DiLight(surface.texel, surface.position, torch, light_sample.position, matte.rgb, shine.rgb);
+        if (shine_hidden) shine.rgb = 0.f;
         if (torch.real) {
           // Each lobe as the picture gets it, the material's colour in it, is cut to TORCH_SAMPLE_MOST [NV: dxvk-remix
           // integrator_direct.slangh:556-559].
@@ -128,7 +132,12 @@ void main(uint3 id : SV_DispatchThreadID) {
           // Each lobe is cut alone [NV: dxvk-remix integrator_direct.slangh:556-559].
           float3 matte, shine;
           DiLight(surface.texel, surface.position, torch, light_sample.position, matte, shine);
+          if (shine_hidden) shine = 0.f;
           light = TorchSampleKept(matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * weight) + TorchSampleKept(shine * weight);
+        } else if (shine_hidden) {
+          float3 matte, shine;
+          DiLight(surface.texel, surface.position, torch, light_sample.position, matte, shine);
+          light = matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * weight;
         } else {
           light = DiLight(surface.texel, surface.position, torch, light_sample.position) * weight;
         }

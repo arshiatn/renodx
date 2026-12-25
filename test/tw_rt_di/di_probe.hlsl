@@ -97,7 +97,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint torch = 0u; torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
       const float arriving = Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz));
-      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact += arriving;
+      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz, surface.face)) exact += arriving;
     }
 #if defined(PROBE_WITH_SUN)
     [loop]
@@ -161,7 +161,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint torch = 0u; torch < listed_lights; ++torch) {
       const DiLocalLight lit = DiLightOf(torch, false);
       const float arriving = in_memory ? Luminance(DiLight(surface.texel, surface.position, lit, lit.place.xyz)) : 0.f;
-      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact.z += arriving;
+      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz, surface.face)) exact.z += arriving;
     }
   }
   const uint at = 2u * (((frame - FIRST_FRAME) / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x);
@@ -235,6 +235,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   previous.position = seen.xyz;
   previous.depth = seen.w;
   previous.origin = seen.xyz + SurfaceOffset(seen.w) * float3(first.zw, 0.f);
+#if defined(PROBE_DRAWN)  // both are drawn places with their triangle's normal, their rays' starts too (rt_di_initial)
+  current.face = DrawnFaceOf(geo_normals[pixel]);
+  current.origin = now.xyz;
+  previous.face = LastTraceFace(int2(pixel));
+  previous.origin = seen.xyz;
+#endif
   RAB_LightSample light_sample = RAB_EmptyLightSample();
   light_sample.position = now.xyz + float3(0.f, 0.5f, 0.f);
   light_sample.light = 0u;
