@@ -1,17 +1,19 @@
 # What Ray Reconstruction gets for Attila's water (R-2405, R-2420; tests.cpp: its bars B1-B19 and must-fail arms M1-M20).
-# Builds tests.cpp twice: against this tree, and against -Base (the src folders of 253518fd9: git archive of
+# Builds tests.cpp twice: against this tree, and against -Base (the src folders of the commit the change starts from: git archive of
 # src\games\twattila, src\utils, src\shaders, src\mods) for "off" mode alone, whose digests (the denoiser over 4 frames,
-# both marches, no Ray Reconstruction) must be equal.
+# both marches, no Ray Reconstruction) must be equal. Both take -Include's shader headers, so the base must know the same ones:
+# 253518fd9, the water guides' own (all equal on 12-22), no longer builds since 1cf5cae58 took the leaves' atlas out.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include) and the game's own shaders
 # (-GameShaders, the pack's .cso dump: B9 draws four of them; never in the repository). Programs and the base's two
 # shaders in -OutDir (by default the maintainer's excluded folder tools\tw\testbin\tw_water_guides\<worktree>). 3840 x 2160; on the
 # card under a shared ticket of tools\tw's GPU lock (about 2 min; never WARP); -NoLock: the caller holds it.
+# -BuildOnly, then -NoBuild: no place in the build queue is held while the run waits for the card.
 # -Time <rounds>: no bars, the added passes' GPU time, alone (an exclusive ticket). Builds go through tools\tw's build queue. Peak memory: the program's last line.
-param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [int]$Time = 0, [switch]$NoLock, [switch]$NoBuild)
+param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [int]$Time = 0, [switch]$NoLock, [switch]$NoBuild, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\night_1221\water_guides\base_src_253518fd9' }
+if ($Base -eq '') { throw 'give -Base (above)' }
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_water_guides') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
@@ -47,6 +49,7 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw "$shader (the base's) did not compile" }
   }
 }
+if ($BuildOnly) { return }
 
 $record = $null
 $failed = @()

@@ -1518,7 +1518,8 @@ int main(int argc, char** argv) {
         && std::strcmp(bridge.shared->status, "written by the helper during Prepare") == 0,
         "helper-owned fields written during Prepare survive its publication");
   Check(bridge_api::Prepare(device, 32, 32), "smaller set");
-  Check(bridge.shared->generation == 2 && bridge.shared->rt_positions == 0 && bridge.shared->diffuse_albedo == 0
+  // An exchange publishes two sets: an empty one (the old set goes first), then the new one.
+  Check(bridge.shared->generation == 3 && bridge.shared->rt_positions == 0 && bridge.shared->diffuse_albedo == 0
         && bridge.shared->rt_reflection == 0 && bridge.shared->fg_frame == 0 && bridge.shared->color != 0,
         "a set without guides, ray tracing and frames clears their handles");
   // DLSS without Ray Reconstruction answered, then RR chosen (the guides): the new set's first traced frame goes by the
@@ -1526,10 +1527,10 @@ int main(int argc, char** argv) {
   bridge.reconstruction_answered = true;
   bridge.reconstructing = false;
   Check(bridge_api::Prepare(device, 32, 32, true), "a set with the guides");
-  Check(bridge.shared->generation == 3 && !bridge.reconstruction_answered && !bridge.reconstructing,
+  Check(bridge.shared->generation == 5 && !bridge.reconstruction_answered && !bridge.reconstructing,
         "a new set has no answer on Ray Reconstruction yet");
   bridge_api::Release(true);
-  Check(bridge.shared->generation == 4 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.watchdog.recovery == nullptr,
+  Check(bridge.shared->generation == 6 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.watchdog.recovery == nullptr,
         "another anti-aliasing: an empty set");
   // Path-Traced Torch Light's three textures (PrepareOptions::torch_di, with ray tracing): published with the set, cleared by a
   // set without them and by the empty set; RENODX_TW_DI_NO_SURFACE=1 leaves the light surface out.

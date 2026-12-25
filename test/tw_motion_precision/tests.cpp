@@ -522,14 +522,18 @@ bool PrepareSet(Gpu* gpu, const bridge_api::PrepareOptions& options, bool guides
   const bool prepared = bridge_api::Prepare(gpu->device.Get(), W, H, guides, false, DXGI_FORMAT_UNKNOWN, false, upscaler,
                                             bridge_api::FG_BACKEND_DLSS, 0, false, options);
   auto& bridge = bridge_api::bridge;
-  return prepared && FormatOf(bridge.motion.texture.Get()) == motion_share && FormatOf(bridge.depth.texture.Get()) == depth_format;
+  const bool as_asked = prepared && FormatOf(bridge.motion.texture.Get()) == motion_share && FormatOf(bridge.depth.texture.Get()) == depth_format;
+  if (!as_asked) std::printf("  no set: made %d, status \"%s\"\n", prepared, bridge.status.c_str());
+  return as_asked;
 }
 
 // The helper answering, within 10 s.
 bool HelperReady() {
   auto& bridge = bridge_api::bridge;
   for (const ULONGLONG until = GetTickCount64() + 10000; bridge.shared != nullptr && bridge.shared->ready == 0 && GetTickCount64() < until;) Sleep(1);
-  return bridge.shared != nullptr && bridge.shared->ready != 0;
+  const bool ready = bridge.shared != nullptr && bridge.shared->ready != 0;
+  if (!ready) std::printf("  the helper is not ready: it %s, status \"%s\"\n", WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT ? "runs" : "is gone", bridge.status.c_str());
+  return ready;
 }
 
 // Halton (2, 3) less a half: the requests' jitter, the same in every run.

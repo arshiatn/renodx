@@ -7,7 +7,10 @@
 # default the maintainer's excluded folder tools\tw\testbin\tw_before_tonemap\<worktree>). On the GPU at 3840 x 2160, each run
 # under its own shared ticket of tools\tw's GPU lock (2 GB VRAM, 2 GB RAM); -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py) and holds no ticket.
-param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @())
+# -Step build: every program of the other switches, nothing run (under one hold of the build queue: build_lock.py run -- this);
+# -Step run: those programs.
+param([string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock, [switch]$Mutants, [string[]]$Only = @(),
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -47,6 +50,8 @@ Set-Location -LiteralPath $OutDir
 
 # `$Root`: the src folders' root first (its src\games\twattila\anti_aliasing.hpp), then this tree (the test's headers).
 function Build-Test([string]$Root, [string]$Exe) {
+  if ($Step -eq 'run') { return [int](-not (Test-Path -LiteralPath $Exe)) }
+  if (Test-Path -LiteralPath $Exe) { Remove-Item -LiteralPath $Exe -Force }
   & python -I -B $buildLock run -- 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX `
     /DWIN32=1 -Wno-deprecated-declarations /I $Root /I $repairRoot /I $Include /I "$external\reshade" `
     /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$Exe" `
@@ -58,7 +63,7 @@ function Build-Test([string]$Root, [string]$Exe) {
 # A program's run (`W`: the picture before particles' bars alone): its output lines (also shown) and exit code.
 function Invoke-Test([string]$Exe, [string[]]$Arguments = @()) {
   $record = $null
-  if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_before_tonemap (GPU)' -Kind shared -NeedVramGb 2 -NeedRamGb 2 -SettleS 0 -Lock $Lock }
+  if (-not $NoLock) { $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_before_tonemap (GPU)' -Kind shared -NeedVramGb 3 -NeedRamGb 2 -SettleS 0 -Lock $Lock }
   try {
     $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
@@ -175,13 +180,13 @@ if ($NoLock) {
   Import-Module $lockModule -Force
 }
 $failed = @()
-$run = Invoke-Test $exe
-if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run: exit $($run.Code)" }
+if ($Step -ne 'build') { $run = Invoke-Test $exe }
+if ($Step -ne 'build' -and ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED'))) { $failed += "this tree's run: exit $($run.Code)" }
 
 if ($Mutants) {
   # FSR's masks: the shader's own faults (tests.cpp: the reactive mask at factor 1; the pictures not cut at white).
   foreach ($fault in 'factor', 'white') {
-    if ($Only -and $Only -notcontains $fault) { continue }
+    if ($Step -eq 'build' -or ($Only -and $Only -notcontains $fault)) { continue }
     $faultRun = Invoke-Test $exe @('F', $fault, (Join-Path $repairRoot 'src\games\twattila'))
     if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
   }
@@ -198,6 +203,7 @@ if ($Mutants) {
     [IO.File]::WriteAllText($file, $text.Replace($mutant.Old, $mutant.New))
     $mutantExe = Join-Path $OutDir "before_tonemap_$($mutant.Name).exe"
     if ((Build-Test $mirror $mutantExe) -ne 0) { $failed += "$($mutant.Name): BUILD FAILED"; continue }
+    if ($Step -eq 'build') { continue }
     $mutantRun = Invoke-Test $mutantExe @($mutant.Arguments | Where-Object { $_ })
     $kills = @($mutant.Kills -split ' ')
     $killed = @($mutantRun.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
@@ -209,5 +215,5 @@ if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }
   throw 'BEFORE TONE MAPPING: failed'
 }
-'BEFORE TONE MAPPING: ALL PASSED'
+$(if ($Step -eq 'build') { 'BEFORE TONE MAPPING: ALL BUILT' } else { 'BEFORE TONE MAPPING: ALL PASSED' })
 exit 0  # the last planted fault ended its program with an error, as it must
