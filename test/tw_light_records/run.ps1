@@ -90,7 +90,7 @@ try {
       Get-Content -LiteralPath "$build\last_run.txt"
       if (-not $ended) { throw 'Light records test: no end after 120 s, stopped' }
       $global:LASTEXITCODE = $run.ExitCode
-    } -IsFault (-not $Time -and $Limits -ne 'new') -OtherVerdict $past)
+    } -IsFault (-not $Time -and $Limits -ne 'new') -OtherVerdict $past -MayReset:($Limits -eq 'room'))
   $code = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record }

@@ -22,6 +22,8 @@ foreach ($case in @(
     @('no memory, then missed', @(2, 0), $true, $null, $false, 2, 0, $false),
     @('two crashes', @($crash, $crash, 1), $true, $null, $false, 2, $crash, $true),
     @('a crash with a reset of the card', @($crash, 1), $true, $null, $true, 1, $crash, $true),
+    @('a check failed while the card was reset', @(1), $true, $null, $true, 1, 1, $true),
+    @('missed while the card was reset', @(0), $true, $null, $true, 1, 0, $true),
     @('seven failures, counted by the exit code', @(7), $true, { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL').Count -ne 0 }, $false, 1, 7, $false),
     @('a crash where failures are counted', @($crash, 7), $true, { param($code, $lines) $code -gt 0 -and @($lines -match '^FAIL').Count -ne 0 }, $false, 2, 7, $false),
     @('a fault that crashes by its nature', @($crash), $true, { param($code, $lines) $code -eq $crash -and $lines[-1] -eq 'the last line' }, $false, 1, $crash, $false),
@@ -49,6 +51,14 @@ Check ($answers.Count -eq 4 -and $answers[0].Code -eq 1 -and $answers[0].NoVerdi
 Check ($answers[1].Code -eq $crash -and $answers[1].NoVerdict -like '*0xC0000005') "side by side, two crashes: $($answers[1].NoVerdict)"
 Check ($answers[2].Code -eq $crash -and -not $answers[2].NoVerdict) 'side by side, not a fault: its exit code alone'
 Check ($answers[3].Code -eq 1 -and $answers[3].NoVerdict -eq '') 'side by side, a verdict'
+# A reset of the card while it ran; one long after its end.
+$run = @{ Exe = $env:ComSpec; Arguments = '/c', 'exit 1'; Note = 'a program'; Folder = $OutDir; IsFault = $true }
+foreach ($late in 0, 60) {
+  $script:events = @([pscustomobject]@{ ProviderName = 'nvlddmkm'; Id = 153; TimeCreated = (Get-Date).AddSeconds($late) })
+  $answer = Invoke-SideBySide -Runs $run -NoTicket
+  Check ($answer.Code -eq 1 -and ($answer.NoVerdict -ne '') -eq ($late -eq 0)) "side by side, a reset $late s from its start: '$($answer.NoVerdict)'"
+}
+$script:events = @()
 
 # A script with the trap of the ones whose caller judges the exit code: 3 when nothing was judged, also out of try / finally; 1 for a caught fault.
 $script = Join-Path $OutDir 'judged_by_caller.ps1'

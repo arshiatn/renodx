@@ -569,7 +569,6 @@ int main(int argc, char** argv) {
         {"install", "twattila::ao_readers::Install(AO_READERS);", ""},
     }};
     const auto fault = std::ranges::find_if(FAULTS, [&](const auto& planted) { return std::strcmp(planted[0], argv[5]) == 0; });
-    CHECK(fault != FAULTS.end(), "no fault %s", argv[5]);
     size_t planted = 0;
     for (std::string* addon : {&rome2, &thrones}) {
       if (fault == FAULTS.end()) continue;
@@ -578,7 +577,11 @@ int main(int argc, char** argv) {
         ++planted;
       }
     }
-    CHECK(planted != 0, "the fault %s was not planted", argv[5]);
+    if (planted == 0) {
+      std::printf("the fault %s was not planted\n", argv[5]);
+      std::fflush(stdout);
+      std::_Exit(2);
+    }
     std::printf("PLANTED FAULT %s in %zu add-ons\n", argv[5], planted);
   }
   const std::string rome2_dump = dumps + "/dump_shader_twrome2_pack";

@@ -156,7 +156,7 @@ Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Script $PSComm
     if ($_.Code -ne 0) { throw 'NRD front test failed' }
   } else {
     $fault = $faults[$index]
-    if ($_.Code -ne 1 -or @($_.Lines | Where-Object { $_.StartsWith("FAIL $($fault.Row):") }).Count -ne 1) {
+    if ($_.NoVerdict -or $_.Code -ne 1 -or @($_.Lines | Where-Object { $_.StartsWith("FAIL $($fault.Row):") }).Count -ne 1) {
       ++$missed
       "MUTANT $(if ($_.NoVerdict) { "NOT JUDGED ($($_.NoVerdict))" } else { 'NOT CAUGHT' }) by $($fault.Row)`: $($fault.Before) -> $($fault.After)"
       $_.Lines

@@ -160,7 +160,7 @@ if ($Cost -or $SeaTake -or $CardsTake) {
   Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 3 -RamGb 3 -Minutes 30 -Script $PSCommandPath -NoLock:$NoLock | ForEach-Object {
     $_.Lines
     if ($_.NoVerdict) { "NOT JUDGED: a control, $($_.NoVerdict)" }
-    $exits += $_.Code
+    $exits += $(if ($_.NoVerdict) { -1 } else { $_.Code })
   }
 }
 if (($exits | Where-Object { $_ -ne 0 }).Count -ne 0) { throw "motion rigid test failed (exits $($exits -join ', '))" }

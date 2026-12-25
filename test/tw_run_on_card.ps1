@@ -28,6 +28,7 @@ function Invoke-OnCard {
     $out = Join-Path $folder "$name.last_run.txt"
     $start = @{ FilePath = $Exe; WorkingDirectory = $folder; NoNewWindow = $true; PassThru = $true; RedirectStandardOutput = $out; RedirectStandardError = "$out.err" }
     if ($Arguments.Count -ne 0) { $start.ArgumentList = @($Arguments | ForEach-Object { if ($_ -match '\s') { "`"$_`"" } else { $_ } }) }
+    $global:OnCardBegan = Get-Date  # tw_fault_run.ps1 asks for a reset of the card since then
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process @start
     $null = $process.Handle  # kept, or ExitCode is empty

@@ -68,16 +68,21 @@ function Invoke-SideBySide {
     foreach ($each in $begun) { $each.Shell.Dispose() }
     $pool.Close()
   }
+  # The driver's event may come a moment after the program's end.
+  $judge = {
+    $answer.NoVerdict = Get-NoVerdict $answer.Code $answer.Lines
+    if ($answer.NoVerdict -eq '' -and (Test-CardReset $answer.Began $answer.Began.AddSeconds($answer.Seconds + 2))) { $answer.NoVerdict = 'the graphics card was reset while it ran' }
+  }
   # The repeats when all have ended: a program that had no memory gets it.
   for ($index = 0; $index -lt $begun.Count; ++$index) {
     $answer, $run = $answers[$index], $begun[$index].Run
     if ($run.IsFault) {
-      $answer.NoVerdict = Get-NoVerdict $answer.Code $answer.Lines
+      . $judge
       if ($answer.NoVerdict -ne '' -and $answer.Code -ne -1 -and (Wait-FaultAgain $run.Note $answer.NoVerdict $answer.Began)) {
         $again = @{} + $run
         $again.IsFault = $false
         $answer = Invoke-SideBySide -Runs $again -VramGb $VramGb -RamGb $RamGb -Minutes $Minutes -Script $Script -Lock $Lock -NoLock:$NoLock -NoTicket:$NoTicket
-        $answer.NoVerdict = Get-NoVerdict $answer.Code $answer.Lines
+        . $judge
       }
     }
     $answer

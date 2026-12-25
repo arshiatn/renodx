@@ -252,7 +252,11 @@ int main(int argc, char** argv) {
         ++planted;
       }
     }
-    CHECK(planted != 0, "no fault %s", argv[3]);
+    if (planted == 0) {
+      std::printf("the fault %s was not planted\n", argv[3]);
+      std::fflush(stdout);
+      std::_Exit(2);
+    }
     std::printf("PLANTED FAULT %s, %zu places\n", argv[3], planted);
   }
   const auto says = [&](const char* text) { return addon.find(text) != std::string::npos; };
