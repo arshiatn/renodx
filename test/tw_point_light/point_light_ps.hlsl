@@ -11,8 +11,8 @@
 // bridge v38 kind word (kind_decode.hlsli) and its controls' mutants.
 // PROBE_REAL (tests.cpp RealLights): the same surface under a real torch instead, written out here from what it must be: the light's
 // numbers literal, its window, each lobe's limit; its faults by REAL_FAULT. With probe_shine its shine is RTXPT's specular reflection
-// [NV: BxDF.hlsli:245-309, Microfacet.hlsli:33-38, :232-238], written out here in world space, as wide as the lamp [NV: Donut
-// lighting.hlsli:123-128, brdf.hlsli:100-134]: the direction turned round the mirror's.
+// [NV: BxDF.hlsli:245-309, Microfacet.hlsli:33-38, :232-238], written out here in world space, as wide as the lamp [REF: "Decima Engine:
+// Advances in Lighting and AA", SIGGRAPH 2017, pages 11 to 15 and 68].
 #if defined(PROBE_REAL)
 #define TW_POINT_LIGHT_PARTS 1
 #endif
@@ -91,30 +91,53 @@ void main(float4 v0 : SV_Position0, float4 v1 : TEXCOORD0, float4 v2 : POSITION1
       matte = max(dot(normal, toward), 0.f) * light * TwPointLightMatteColour(surface);
     }
     normal = normalize(normal + (max(-0.05f, -dot(view, normal) + 1e-4f) + 0.05f) / 1.05f * view);  // [NV: ShadingData.hlsli:225-229]
-#if REAL_FAULT == 7
-    const float tangent = 0.f;
-#elif REAL_FAULT == 8  // the lamp's radius in metres, not over its distance
-    const float tangent = min(probe_radius, 1.f);
-#else
-    const float tangent = min(probe_radius / light_distance, 1.f);
-#endif
-    // Without acos: the compiler's is up to 6.7e-5 off, past 0.1 % of a lobe's flank. `left`: the sine of the angle that is left.
-    const float2 half_angle = float2(1.f, tangent) / sqrt(1.f + tangent * tangent);
-    const float3 mirrored = 2.f * dot(normal, view) * normal - view;
-    const float along = dot(mirrored, toward);
-    const float3 aside = toward - along * mirrored;
-    const float left = length(aside) * half_angle.x - along * half_angle.y;
-    const float3 aimed = (left > 0.f) ? ((along * half_angle.x + length(aside) * half_angle.y) * mirrored + left * normalize(aside)) : mirrored;
-    const float3 facet = normalize(view + aimed);
-    const float n_v = dot(normal, view);
-    const float n_l = dot(normal, aimed);
-    const float n_h = dot(normal, facet);
 #if REAL_FAULT == 6
     const float roughness = 1.f - surface.channel_1.w;
 #else
     const float roughness = (surface.channel_1.w <= 0.0031308f) ? (1.f - 12.92f * surface.channel_1.w) : (1.055f - 1.055f * pow(surface.channel_1.w, 1.f / 2.4f));
 #endif
     const float alpha = max(roughness * roughness, 0.0016f);
+#if REAL_FAULT == 7
+    const float tangent = 0.f;
+#elif REAL_FAULT == 8  // the lamp's radius in metres, not over its distance
+    const float tangent = max(min(probe_radius, 1.f) - alpha / 4.f, 0.001f);
+#elif REAL_FAULT == 11  // the lamp not made smaller for rough things
+    const float tangent = min(probe_radius / light_distance, 1.f);
+#else
+    const float tangent = max(min(probe_radius / light_distance, 1.f) - alpha / 4.f, 0.001f);
+#endif
+    // The talk's rule by the textbook (pages 11 to 13): f = p^2 / q, p = n.(V + L), q = |V + L|^2 over x, the tangent of half the way round
+    // the lamp's rim; one Newton step from x = 0, the point toward the mirror's direction. The rest of the lobe at the lamp's centre (page 68).
+    const float2 half_angle = float2(1.f, tangent) / sqrt(1.f + tangent * tangent);
+    const float3 mirrored = 2.f * dot(normal, view) * normal - view;
+    const float along = dot(mirrored, toward);
+    const float3 ahead = normalize(mirrored - along * toward);
+    const float3 beside = cross(ahead, toward);
+    const float3 first = view + half_angle.x * toward + half_angle.y * ahead;
+    const float p = dot(normal, first);
+    const float q = dot(first, first);
+    const float p_1 = 2.f * half_angle.y * dot(normal, beside);
+    const float q_1 = 4.f * half_angle.y * dot(view, beside);
+    const float p_2 = -4.f * half_angle.y * dot(normal, ahead);
+    const float q_2 = -8.f * half_angle.y * dot(view, ahead);
+    const float f_1 = (2.f * p * p_1 - p * p * q_1 / q) / q;
+    const float f_2 = (2.f * p_1 * p_1 + 2.f * p * p_2 - (4.f * p * p_1 * q_1 + p * p * q_2) / q + 2.f * p * p * q_1 * q_1 / (q * q)) / q;
+#if REAL_FAULT == 9
+    const float step_x = 0.f;
+#else
+    const float step_x = clamp(-f_1 / ((f_2 != 0.f) ? f_2 : 1.f), -1e6f, 1e6f);
+#endif
+    const float3 rim = half_angle.x * toward + half_angle.y * ((1.f - step_x * step_x) * ahead + 2.f * step_x * beside) / (1.f + step_x * step_x);
+    const float3 aimed = (along < half_angle.x) ? rim : mirrored;
+#if REAL_FAULT == 10  // the whole lobe at the turned direction, not its density alone
+    const float3 centre = aimed;
+#else
+    const float3 centre = toward;
+#endif
+    const float3 facet = normalize(view + centre);
+    const float n_v = dot(normal, view);
+    const float n_l = dot(normal, centre);
+    const float n_h = (along < half_angle.x) ? dot(normal, normalize(view + aimed)) : 1.f;
     const float square = alpha * alpha;
     const float spread = 1.f + 0.25f * tangent * (3.f * alpha + tangent) / (square * (dot(view, normalize(view + toward)) + 0.001f));
     const float base = (n_h * square - n_h) * n_h + 1.f;

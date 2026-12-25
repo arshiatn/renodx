@@ -71,11 +71,12 @@ float TwPointLightFalloff(float3 position, float4 light, bool linear_falloff, ou
 // normal that turns away from the view is pulled back to it [NV: RTXPT ShadingData.hlsli:225-229]; the matte light keeps the raw
 // normal [OURS OP-451: RTXPT has one normal for both; the sun, the game's other lights and ReSTIR PT's lobes here take the raw one].
 // `lamp_tangent`: of half the angle the lamp's sphere takes up at the pixel (its radius over its distance, 1 at most), for a light draw,
-// whose direction is the one from the lamp's centre; 0: a point of the sphere (the helper's samples). The highlight gets as wide as the
-// lamp: the direction is turned as Donut turns it for lights with a size [NV: Donut brdf.hlsli:105-118, lighting.hlsli:123-128, :150-151;
-// Karis 2013, "Real Shading in Unreal Engine 4"], the lobe lowered by the rule that knows the view's angle [REF: de Carpentier and Ishiyama,
-// "Decima Engine: Advances in Lighting and AA", SIGGRAPH 2017, page 68] [OURS OP-467: a mix of the two: Donut's own lowering holds straight on
-// alone; its masking hides that, RTXPT's does not: 5 times the light at 80 degrees].
+// whose direction is the one from the lamp's centre [NV: Donut lighting.hlsli:123-128]; 0: a point of the sphere (the helper's samples).
+// The highlight gets as wide as the lamp [REF: de Carpentier and Ishiyama, "Decima Engine: Advances in Lighting and AA", SIGGRAPH 2017,
+// pages 11 to 15 and 68], written new from its formulas: the facets' density alone is taken at the point of the lamp's rim with the largest
+// n.h, then the lobe is lowered by what the lamp spreads it, which knows the view's angle; the lamp is smaller for rough things in both. Not
+// Donut's rule (brdf.hlsli:105-127; Karis 2013), the point toward the mirror's direction and a lowering that holds straight on alone: with
+// RTXPT's masking 5 times the light at 80 degrees.
 float3 TwPointLightNvidiaShine(TwPointLightSurface surface, float3 light_to_pixel, float3 camera_position, float lamp_tangent) {
   if (!(dot(light_to_pixel, light_to_pixel) > 0.f)) return 0.f;  // no direction at the lamp's own point
   static const float EARLIER = 0.05f;
@@ -87,22 +88,38 @@ float3 TwPointLightNvidiaShine(TwPointLightSurface surface, float3 light_to_pixe
   const float roughness = GlossRoughness(surface.channel_1.w);
   const float3 f0 = surface.channel_2.w * ((surface.model == TW_POINT_LIGHT_SKIN) ? (float3)1.f : surface.channel_3.rgb);
   const float alpha = max(roughness * roughness, 0.0016f);
-  float3 to_light = -light_to_pixel;
+  const float3 view = mul(basis, -camera_to_pixel);
+  const float3 light = mul(basis, -light_to_pixel);
   float lowered = 1.f;
-  if (lamp_tangent > 0.f) {
-    // Toward the mirror's direction by the half angle, never past it (Donut's slerp by the angle's cosine and sine, the talk's page 14).
-    const float3 mirrored = reflect(camera_to_pixel, normal);
-    const float along = dot(mirrored, to_light);
-    const float3 across = mirrored - along * to_light;
+  if (lamp_tangent > 0.f && light.z >= MATERIAL_SHINE_LEAST_COSINE) {
+    lamp_tangent = max(lamp_tangent - 0.25f * alpha, 0.001f);  // smaller for rough things [page 68, radius_tan]
+    // The rim's axes round the light's direction, as long as the half angle's sine: toward the mirror's direction and beside it.
     const float half_cosine = rsqrt(1.f + lamp_tangent * lamp_tangent);
-    const float3 turned = half_cosine * (to_light + (lamp_tangent * rsqrt(max(dot(across, across), 1e-12f))) * across);
-    to_light = (along < half_cosine) ? turned : mirrored;
-    // The lobe's light spread over the lamp. The talk's `light_radius` is a length; here it is over the distance, as alpha has no unit: seen
-    // straight on the light in all is then right (3 stands for pi). The cosine of view and half vector is the lamp's centre's, as there.
-    const float spread = alpha * alpha * (sqrt(saturate(0.5f + 0.5f * dot(camera_to_pixel, light_to_pixel))) + 0.001f);
+    const float3 mirrored = float3(-view.xy, view.z);
+    const float along = dot(mirrored, light);
+    const float3 across = mirrored - along * light;
+    const float3 toward = (half_cosine * lamp_tangent * rsqrt(max(dot(across, across), 1e-12f))) * across;
+    const float3 beside = cross(toward, light);
+    float3 facet = view + half_cosine * light + toward;  // V + L at the rim's point toward the mirror's direction
+    // (n.h)^2 = up^2 / (2 x half_square). One Newton step to its largest value, over the tangent of half the way round the rim, from 0 to
+    // -f' / f'' = slope / bend: the quotient rule, with V.beside = 2 x n.v x n.beside.
+    const float up = facet.z;
+    const float half_square = dot(view, facet);
+    const float slope = 0.5f * up * half_square * beside.z * (view.z * up - half_square);
+    const float ahead = beside.z * (half_square - 2.f * view.z * up);
+    const float bend = ahead * ahead + up * half_square * (0.5f * up * dot(view, toward) - half_square * toward.z);
+    const float turn = 2.f * slope / max(slope * slope + bend * bend, 1e-36f);
+    facet += turn * (bend * beside - slope * toward);
+    const float n_dot_h = (along < half_cosine) ? normalize(facet).z : 1.f;  // 1: the lamp stands in the mirror's direction
+    // The lobe's light spread over the lamp the direction was turned by: one number in both places, as Unreal's lights with a size have it
+    // (SphereSinAlpha). The talk prints `light_radius` here, a length beside alpha, which has no unit; the whole lamp's radius over its distance
+    // would lose up to half the light. The cosine of view and half vector is the lamp's centre's, as there.
+    const float spread = alpha * alpha * (sqrt(saturate(0.5f + 0.5f * dot(view, light))) + 0.001f);
     lowered = spread / (spread + (0.25f * lamp_tangent * (3.f * alpha + lamp_tangent)));
+    // MaterialShine has the density at the lamp's centre: this one in its place.
+    lowered *= MaterialFacets(alpha, n_dot_h) / MaterialFacets(alpha, normalize(view + light).z);
   }
-  return 3.14159265f * lowered * MaterialShine(mul(basis, -camera_to_pixel), mul(basis, to_light), alpha, f0);
+  return 3.14159265f * lowered * MaterialShine(view, light, alpha, f0);
 }
 #endif
 

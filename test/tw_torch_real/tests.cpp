@@ -24,13 +24,13 @@
 //    gives up to 17 %; without the least alpha four of five are off by more).
 //    Half of these are the game's slm model at a grazing angle with little reflectance, where the game's own shine is over the
 //    reflectance, so that its matte part would show.
-// 6. the highlight of a lamp of 4 cm that a light draw aims at by its middle (Donut's turn, brdf.hlsli:105-118; the lowering of "Decima
-//    Engine: Advances in Lighting and AA", SIGGRAPH 2017, page 68), against the mean over 65,536 points of its sphere, at alpha 0.0016,
-//    0.02 and 0.07 and 1, 3 and 10 m, seen straight on and at 60 and 80 degrees. Bars, written before the first run: the peak between 0.45
-//    and 1.2 of the mean's, the light in all at most 1.12 of it and at least 0.88 straight on, 0.8 at 60 degrees, 0.55 at 80 (the published
-//    lowering takes the whole lobe as narrower at a slant, also its flank). On paper the light is 0.995 to 1.02, 0.86 to 0.99, 0.60 to 0.91,
-//    the peak 0.51 to 0.96; from the middle alone the peak is up to 157, 314 and 902 times too bright, and Donut's own lowering gives up to
-//    1.9 times the light at 60 degrees, 5 times at 80.
+// 6. the highlight of a lamp of 4 cm that a light draw aims at by its middle ("Decima Engine: Advances in Lighting and AA", SIGGRAPH 2017,
+//    pages 11 to 15 and 68: the lobe's density at the rim's point with the largest n.h, one Newton step, its lowering, its smaller lamp for
+//    rough things), against the mean over 65,536 points of its sphere, at alpha 0.0016, 0.02 and 0.07 and 1, 3 and 10 m, seen straight on and
+//    at 60 and 80 degrees. Bars, written before the first run: the peak between 0.45 and 1.2 of the mean's, the light in all at most 1.12 of
+//    it and at least 0.88 straight on and at 60 degrees, 0.75 at 80. On paper the light is 0.997 to 1.02, 0.90 to 1.00, 0.81 to 0.99, the peak
+//    0.61 to 1.08; without the step 0.86 at 60 degrees and 0.63 at 80, lowered by the whole lamp 0.71 and 0.48; from the middle alone the peak
+//    is up to 157, 314 and 902 times too bright, and Donut's lowering gives up to 1.9 times the light at 60 degrees, 5 times at 80.
 // Each planted fault must fail part 3, the three of the rays' end part 4, the shine's part 5, the lamp's part 6.
 #include <DirectXPackedVector.h>
 
@@ -457,7 +457,7 @@ class Test {
     int wrong = 0;
     double brightest = 0., most_light = 0.;
     // The view's angle off the normal, how many ways off the mirror's direction (half of them: the other half is the mirror image), the least light.
-    for (const auto& [degrees, ways, least_light] : {std::tuple{0, 1, 0.88}, std::tuple{60, 6, 0.8}, std::tuple{80, 6, 0.55}}) {
+    for (const auto& [degrees, ways, least_light] : {std::tuple{0, 1, 0.88}, std::tuple{60, 6, 0.88}, std::tuple{80, 6, 0.75}}) {
       const double cosine = std::cos(degrees * PI / 180.), sine = std::sin(degrees * PI / 180.);
       for (const double alpha : {0.0016, 0.02, 0.07}) {
         const double encoded = 1. - std::sqrt(alpha);  // GlossRoughness: 1 - the gloss as sRGB stores it
@@ -695,7 +695,7 @@ int main(int argc, char** argv) {
   };
   const auto lobe_fault = [&](const std::string& name, const std::string& from, const std::string& to) { shine_fault(name, "tw_point_light.hlsli", "LIGHT_FILE", from, to); };
   lobe_fault("shine_without_pi", "return 3.14159265f * lowered", "return lowered");
-  lobe_fault("shine_from_the_wrong_side", "float3 to_light = -light_to_pixel;", "float3 to_light = light_to_pixel;");
+  lobe_fault("shine_from_the_wrong_side", "mul(basis, -light_to_pixel)", "mul(basis, light_to_pixel)");
   lobe_fault("shine_with_the_decoded_gloss", "GlossRoughness(surface.channel_1.w)", "(1.f - surface.channel_1.w)");
   lobe_fault("skin_with_the_specular_colour", "(float3)1.f : surface.channel_3.rgb", "surface.channel_3.rgb : surface.channel_3.rgb");
   lobe_fault("a_mirror_without_the_least_alpha", "max(roughness * roughness, 0.0016f)", "(roughness * roughness)");
@@ -710,11 +710,14 @@ int main(int argc, char** argv) {
   const auto lamp_fault = [&](const std::string& name, const std::string& from, const std::string& to) {
     test.Lamp({"-D", "LIGHT_FILE=" + test.Faulty("tw_point_light.hlsli", name, {{from, to}})}, name);
   };
-  lamp_fault("the_lamp_a_point", "if (lamp_tangent > 0.f) {", "if (false) {");
-  lamp_fault("the_direction_not_turned", "(along < half_cosine) ? turned : mirrored;", "to_light;");
+  lamp_fault("the_lamp_a_point", "if (lamp_tangent > 0.f && light.z >= MATERIAL_SHINE_LEAST_COSINE) {", "if (false) {");
+  lamp_fault("the_direction_not_turned", "MaterialFacets(alpha, n_dot_h)", "MaterialFacets(alpha, normalize(view + light).z)");
   lamp_fault("the_lobe_not_lowered", "lowered = spread / (spread + (0.25f * lamp_tangent * (3.f * alpha + lamp_tangent)));", "lowered = 1.f;");
-  lamp_fault("the_lowering_blind_to_the_angle", "sqrt(saturate(0.5f + 0.5f * dot(camera_to_pixel, light_to_pixel)))", "1.f");
+  lamp_fault("the_lowering_blind_to_the_angle", "sqrt(saturate(0.5f + 0.5f * dot(view, light)))", "1.f");
   lamp_fault("the_lowering_with_a_2", "(3.f * alpha + lamp_tangent)", "(2.f * alpha + lamp_tangent)");
+  lamp_fault("the_lowering_by_the_whole_lamp", "0.25f * lamp_tangent * (3.f * alpha + lamp_tangent)", "0.25f * (lamp_tangent + 0.25f * alpha) * (3.25f * alpha + lamp_tangent)");
+  lamp_fault("the_step_left_out", "2.f * slope / max(slope * slope + bend * bend, 1e-36f)", "0.f");
+  lamp_fault("the_step_the_other_way_round", "(bend * beside - slope * toward)", "(-bend * beside - slope * toward)");
 
   std::printf("%s\n", (failures == 0) ? "ALL OK" : std::format("FAILED: {}", failures).c_str());
   return (failures == 0) ? 0 : 1;

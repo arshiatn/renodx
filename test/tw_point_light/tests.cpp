@@ -49,7 +49,8 @@
 //            Path-Traced Torch Light, and 0 in the shadow of the game's point shadow map. Every run lights at least 5 % of the
 //            pixels. Controls: no window, the other falloff's number, the limit on the lobes' sum, no limit, no bit.
 //            With b9's bit 16 too (R-2787) their shine is RTXPT's lobe, the probe's own writing of it, the gloss from 0 to 0.5 (what the
-//            G-buffer holds; above it 0.1 % is past a float's last bits). Controls: without the x pi, by the decoded gloss, the game's lobe.
+//            G-buffer holds; above it 0.1 % is past a float's last bits). Controls: without the x pi, by the decoded gloss, the game's lobe;
+//            for the lamp's size: none, in metres, the whole lobe at the turned direction, not made smaller; the talk's step left out (1 m alone).
 // tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll> [parts | real: that part alone]; exit 0
 // when every gate passes and every control fails.
 #include <windows.h>
@@ -599,9 +600,9 @@ int RealLights(const std::filesystem::path& repository) {
   };
   const std::filesystem::path probe = repository / "test" / "tw_point_light" / "point_light_ps.hlsl";
   // The reference at the variants' three targets, right and with each fault.
-  std::map<std::string, std::array<Shader, 9>> truths;
+  std::map<std::string, std::array<Shader, 12>> truths;
   for (const char* target : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
-    for (size_t fault = 0; fault < 9; ++fault) {
+    for (size_t fault = 0; fault < 12; ++fault) {
       const std::string number = std::to_string(fault);
       truths[target][fault] = CompilePixel(probe, target, {{"PROBE_REAL", "1"}, {"REAL_FAULT", number.c_str()}});
       if (truths[target][fault].made == nullptr) return 1;
@@ -655,7 +656,7 @@ int RealLights(const std::filesystem::path& repository) {
     size_t right = 0;
     size_t least_lit = PIXELS * 3;
     float largest = 0.f;
-    std::array<size_t, 9> caught = {};
+    std::array<size_t, 12> caught = {};
     size_t game_lobe = 0;
     for (const Variant& variant : VARIANTS) {
       const auto& [ours, without] = shaders[variant.index];
@@ -677,8 +678,8 @@ int RealLights(const std::filesystem::path& repository) {
         if (!dark) std::printf("  %s, %s: light\n", run.what, Name(variant).c_str());
         continue;
       }
-      std::array<RealRow, 9> rows;
-      for (size_t fault = 0; fault < (run.Shine() ? 9u : 5u); ++fault) {
+      std::array<RealRow, 12> rows;
+      for (size_t fault = 0; fault < (run.Shine() ? 12u : 5u); ++fault) {
         const Shader& truth = truths[variant.target][fault];
         const auto drawn = Draw(truth.made.Get(), truth.code.Get(), inputs, constants);
         if (drawn.size() != 4) return 1;
@@ -708,7 +709,9 @@ int RealLights(const std::filesystem::path& repository) {
     // caught[0]: the draws without the bit (and rows[0], which `right` holds at 0).
     say(caught[0] == compared && caught[1] == compared && caught[2] == compared, Format("CONTROL real, %s: no bit, no window, the other falloff caught in %zu, %zu, %zu of %zu", run.what, caught[0], caught[1], caught[2], compared));
     if (run.colour > 1e5f) say(caught[3] >= 20 && caught[4] == compared, Format("CONTROL real, %s: the limit on the sum caught in %zu, no limit in %zu", run.what, caught[3], caught[4]));
-    if (run.Shine()) say(caught[5] == compared && caught[6] == compared && caught[7] == compared && caught[8] == compared && game_lobe == compared, Format("CONTROL real, %s: without the x pi, by the decoded gloss, a lamp without a size, its size in metres, the game's lobe caught in %zu, %zu, %zu, %zu, %zu of %zu", run.what, caught[5], caught[6], caught[7], caught[8], game_lobe, compared));
+    // The step on the rim moves too few of these rough pixels under a lamp of 4 cm, which is made smaller; tw_torch_real part 6 has it there.
+    if (run.radius >= 1.f) say(caught[9] == compared, Format("CONTROL real, %s: no step on the rim caught in %zu of %zu", run.what, caught[9], compared));
+    if (run.Shine()) say(caught[5] == compared && caught[6] == compared && caught[7] == compared && caught[8] == compared && caught[10] == compared && caught[11] == compared && game_lobe == compared, Format("CONTROL real, %s: without the x pi, by the decoded gloss, a lamp without a size, its size in metres, all at the turned direction, not made smaller, the game's lobe caught in %zu, %zu, %zu, %zu, %zu, %zu, %zu of %zu", run.what, caught[5], caught[6], caught[7], caught[8], caught[10], caught[11], game_lobe, compared));
     std::fflush(stdout);
   }
   std::printf("%s\n", (wrong == 0) ? "ALL OK (real)" : "FAILED (real)");
