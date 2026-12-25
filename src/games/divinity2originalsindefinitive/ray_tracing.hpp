@@ -623,6 +623,9 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
   // rt_ibl.hlsli's inputs: LinearDepth (t6), GBuffer1-3 (t2-t4), this frame's DeferredSky LUT.
   std::array<ComPtr<ID3D11ShaderResourceView>, 5> ibl;
   native->PSGetShaderResources(6, 1, ibl[0].GetAddressOf());
+  // What glows, for Ray Reconstruction's diffuse guide: the exposure (t0) and GBuffer0 (t1).
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> glow;
+  for (UINT index = 0; index < 2; ++index) native->PSGetShaderResources(index, 1, glow[index].GetAddressOf());
   for (UINT index = 1; index < 4; ++index) native->PSGetShaderResources(index + 1, 1, ibl[index].GetAddressOf());
   ibl[4] = lut;
   ComPtr<ID3D11DeviceContext1> native1;
@@ -645,13 +648,16 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
       twattila::dlaa_bridge::BeforeSharedWrites(native);
       const talesofarise::dlss::ContextStateScope scope(native1.Get(), objects.private_state.Get());
       native->UpdateSubresource(objects.ibl_view.Get(), 0, nullptr, &view, 0, 0);
-      const std::array<ID3D11ShaderResourceView*, 5> views = {ibl[0].Get(), ibl[1].Get(), ibl[2].Get(), ibl[3].Get(), ibl[4].Get()};
-      const std::array<ID3D11UnorderedAccessView*, 4> outputs = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
-                                                                 bridge.normals.uav.Get(), bridge.roughness.uav.Get()};
+      const std::array<ID3D11ShaderResourceView*, 7> views = {ibl[0].Get(), ibl[1].Get(), ibl[2].Get(), ibl[3].Get(), ibl[4].Get(),
+                                                              glow[1].Get(), glow[0].Get()};
+      const std::array<ID3D11UnorderedAccessView*, 5> outputs = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
+                                                                 bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
+                                                                 bridge.rr_diffuse_albedo.uav.Get()};
+      const std::array<ID3D11Buffer*, 2> guide_constants = {objects.ibl_view.Get(), frame_constants.Get()};
       native->CSSetShader(objects.guides.Get(), nullptr, 0);
       native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
       native->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
-      native->CSSetConstantBuffers(0, 1, objects.ibl_view.GetAddressOf());
+      native->CSSetConstantBuffers(0, static_cast<UINT>(guide_constants.size()), guide_constants.data());
       native->CSSetSamplers(0, 1, objects.linear.GetAddressOf());
       native->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
     }
