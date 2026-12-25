@@ -15,7 +15,7 @@
 - Fixed: with ray tracing, the shadows and reflections of **sails** wave with them; they stood still. **Cloth banners** and the campaign
   map's **flags** in view now have theirs; they were missing. (Tested on an RTX 5090, not run in game.)
 - Fixed: **Smooth Banner Shadows** works on the cloth banners the rays now meet (their cloth has holes in it, which the row
-  did not know). (Tested on an RTX 5090, not run in game.)
+  did not know). (Not run in game.)
 - Changed (HDR): the **glow** around fires, torches and bright skies keeps its strength and its colour. The game cut it at white
   in each colour, so the glow of a big fire was weak and yellow to white; now it is orange as the fire. **Bloom** still scales it.
   The lens flares' ghosts stay nearly as they were; beside very bright fires they differ (Recommended has them off).
