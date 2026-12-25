@@ -353,6 +353,7 @@ constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = RT_GROUND_CONSTANTS_FIRST + RT_G
 constexpr uint32_t RT_GROUND_SUMS = 3;
 constexpr uint32_t RT_GROUND_LEVELS = 8;
 constexpr uint32_t RT_GROUND_MAPS = 13;
+constexpr uint32_t RT_GROUND_REFUSED = 0xFFFFFFFFu;  // Shared::rt_ground_held: this scene's hits read no materials, levels are of no use
 constexpr uint32_t RT_FRAME_TIME = 0;
 constexpr uint32_t RT_FRAME_WIND = 1;  // two
 constexpr uint32_t RT_FRAME_SNOW = 3;
@@ -1267,7 +1268,7 @@ struct Shared {
   uint32_t rt_ground_blends = 0;
   float rt_ground_levels[RT_GROUND_LEVELS][4] = {};
   uint32_t rt_ground_maps[RT_GROUND_MAPS] = {};
-  // The helper's: the number of the textures it holds (0: none).
+  // The helper's: the number of the textures it holds (0: none; RT_GROUND_REFUSED).
   uint32_t rt_ground_held = 0;
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;

@@ -99,6 +99,7 @@ enum class Pass : uint8_t {
   GLOBAL_LAYER,  // under all layers, from the camera's ray: not baked, the hits work it out (AddTerrainGlobalLayer)
   ROCK,
   JOIN,
+  SEA,  // the sea's bed: not baked, the hits read its texture's number from its own constants
 };
 
 struct Shader {
@@ -106,6 +107,9 @@ struct Shader {
   Pass pass = {};
   uint32_t join = 0;
 };
+// The sea floor's pixel shaders, sorted: ground that no level holds, they write a finished pixel (rt_terrain_join.hlsli ReadTerrainSeaFloor).
+constexpr auto SEA_FLOOR = std::to_array<uint32_t>({0x11866356, 0x331434C5});
+
 // By pixel shader; which of its draws are the terrain's on the screen, its vertex shader's constants tell (IsBaked). The
 // shadow maps draw the same tiles with other pixel shaders (E03429AE, F6E184C0).
 constexpr auto SHADERS = std::to_array<Shader>({
@@ -134,10 +138,9 @@ constexpr auto SHADERS = std::to_array<Shader>({
     {.hash = 0xDB48F972, .pass = Pass::JOIN, .join = JOIN_PAGES | JOIN_RAIN_CONSTANTS},
     {.hash = 0x7A90748A, .pass = Pass::JOIN, .join = JOIN_GLOBAL_BLEND | JOIN_RAIN_CONSTANTS},
     {.hash = 0xC4631712, .pass = Pass::JOIN, .join = JOIN_GLOBAL_MESH},
+    {.hash = SEA_FLOOR[0], .pass = Pass::SEA},
+    {.hash = SEA_FLOOR[1], .pass = Pass::SEA},
 });
-
-// The sea floor's pixel shaders, sorted: ground that no level holds, they write a finished pixel (rt_terrain_join.hlsli ReadTerrainSeaFloor).
-constexpr auto SEA_FLOOR = std::to_array<uint32_t>({0x11866356, 0x331434C5});
 
 // What a hit's join reads of the game's, in the order of rt_terrain_join.hlsli's TERRAIN_CONSTANTS_* and TERRAIN_MAP_*; the maps' names
 // without their first two letters (s_ or t_, from shader to shader).
@@ -150,6 +153,8 @@ constexpr auto JOIN_CONSTANTS = std::to_array<std::string_view>({
     "ps_mapping_array",
     "ps_global_blend_mapping_array",
 });
+constexpr size_t JOIN_TEXTURE_ARRAY = 4;
+static_assert(JOIN_CONSTANTS[JOIN_TEXTURE_ARRAY] == "ps_texture_array_cb");
 constexpr auto JOIN_MAPS = std::to_array<std::string_view>({
     "far_diffuse_map",
     "far_normal_map",
@@ -826,7 +831,11 @@ struct Runtime {
   std::vector<Rock> rocks;            // this frame's
 
   std::array<ComPtr<ID3D11Buffer>, JOIN_CONSTANTS.size()> join_copies;  // the constants of `join_inputs`
-  ID3D11Device* join_device = nullptr;                                  // theirs; compared only
+  // JOIN_TEXTURE_ARRAY's constants as the last draw of the sea's bed had them: kept while the ground is drawn, the bed may be out of the picture.
+  ComPtr<ID3D11Buffer> sea;
+  uint64_t sea_frame = 0;
+  std::array<ComPtr<ID3D11Buffer>, JOIN_CONSTANTS.size()> sea_copies;
+  ID3D11Device* join_device = nullptr;  // the copies'; compared only
 
   std::array<uint32_t, static_cast<size_t>(Fault::COUNT)> faults = {};
 };
@@ -859,6 +868,8 @@ inline void FreeBake() {
 inline void FreeJoin() {
   runtime.join_inputs = {};
   runtime.join_copies = {};
+  runtime.sea = {};
+  runtime.sea_copies = {};
   runtime.join_device = nullptr;
 }
 
@@ -888,6 +899,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   runtime.rocks.clear();
   runtime.global_blends = NO_LAYER;
   runtime.join_inputs = {};  // the game's textures are its own again
+  if (runtime.frame >= runtime.join_frame + RETAIN_FRAMES) {
+    runtime.sea = {};  // no ground in the last frame: the next may be another map's
+  }
   if (runtime.bake.size != 0 && runtime.frame >= runtime.begun_frame + RETAIN_FRAMES) {
     FreeBake();
   }
@@ -968,17 +982,24 @@ void AfterDraw(Context& command, const void*) {
     auto& bake = runtime.bake;
     const std::unique_lock lock(runtime.mutex);
     if (runtime.size == 0) return;
-    const auto read_join_inputs = [&]() {
+    // `only_array`: of the constants JOIN_TEXTURE_ARRAY's alone, and no map.
+    const auto read_inputs = [&](bool only_array, std::array<ComPtr<ID3D11Buffer>, JOIN_CONSTANTS.size()>* copies, JoinInputs* inputs) {
       if (!pixel) {
-        internal::NoteFault(Fault::SHADER, std::format("the shader {:08X} of the terrain's join was not seen when it was made: left out.", pixel_hash));
+        internal::NoteFault(Fault::SHADER, std::format("the shader {:08X} of the terrain's join or the sea's bed was not seen when it was made: left out.", pixel_hash));
         return false;
       }
       if (runtime.join_device != device.Get()) {
         internal::FreeJoin();
         runtime.join_device = device.Get();
       }
-      if (ReadJoinInputs(device.Get(), context, *pixel, &runtime.join_copies, &runtime.join_inputs)) return true;
-      internal::NoteFault(Fault::CONSTANTS, "a copy of the join's constants could not be made: no terrain material in that frame.");
+      Places places = *pixel;
+      if (only_array) {
+        places.join_constants.fill(NO_SLOT);
+        places.join_constants[JOIN_TEXTURE_ARRAY] = pixel->join_constants[JOIN_TEXTURE_ARRAY];
+        places.join_maps.fill(NO_SLOT);
+      }
+      if (ReadJoinInputs(device.Get(), context, places, copies, inputs)) return true;
+      internal::NoteFault(Fault::CONSTANTS, "a copy of the join's or the sea bed's constants could not be made: no terrain material in that frame.");
       return false;
     };
     switch (shader->pass) {
@@ -1060,7 +1081,7 @@ void AfterDraw(Context& command, const void*) {
       }
       case Pass::GLOBAL_LAYER:
       case Pass::ROCK: {
-        if (shader->pass == Pass::GLOBAL_LAYER && !read_join_inputs()) return;
+        if (shader->pass == Pass::GLOBAL_LAYER && !read_inputs(false, &runtime.join_copies, &runtime.join_inputs)) return;
         const uint32_t blends = ReadBlends(context);
         if ((blends & BLENDS_UNKNOWN) != 0) {
           internal::NoteFault(Fault::BLEND, std::format("{:08X}'s blend state is none that we know ({:06o}): its own colour and normal replace the ground's.", pixel_hash, blends));
@@ -1083,10 +1104,19 @@ void AfterDraw(Context& command, const void*) {
       }
       case Pass::JOIN:
         // After the whole-map layer: what both bind is the join's.
-        if (!read_join_inputs()) return;
+        if (!read_inputs(false, &runtime.join_copies, &runtime.join_inputs)) return;
         runtime.join = shader->join;
         runtime.join_frame = runtime.frame;
         return;
+      case Pass::SEA: {
+        // The number of its texture: no join reads that field, so the join's buffer need not have it.
+        if (runtime.sea_frame == runtime.frame) return;
+        JoinInputs inputs;
+        if (!read_inputs(true, &runtime.sea_copies, &inputs)) return;
+        runtime.sea = inputs.constants[JOIN_TEXTURE_ARRAY];
+        runtime.sea_frame = runtime.frame;
+        return;
+      }
     }
   }
 }
@@ -1109,6 +1139,7 @@ struct FrameOutput {
   std::array<Level, LEVELS> levels;  // half width 0: not there; the first: nothing baked, every hit takes the join's form for a place without layers
   uint32_t join = NO_JOIN;
   JoinInputs inputs;  // of the join, and of the whole-map layer where `global_blends` is one
+  ComPtr<ID3D11Buffer> sea;  // JOIN_TEXTURE_ARRAY's constants, the sea bed's own; null: not drawn since the ground came
   uint32_t global_blends = NO_LAYER;
   std::vector<uint32_t> rock_blends;  // of each of `captured_rocks`
 };
@@ -1127,7 +1158,7 @@ inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_roc
   JoinInputs inputs = std::exchange(runtime.join_inputs, {});
   const uint32_t held_generation = std::exchange(runtime.held_generation, 0);
   if (runtime.size == 0 || runtime.join_frame != runtime.frame) return {};
-  FrameOutput output = {.join = runtime.join, .inputs = std::move(inputs), .global_blends = global_blends};
+  FrameOutput output = {.join = runtime.join, .inputs = std::move(inputs), .sea = runtime.sea, .global_blends = global_blends};
   if (runtime.bake.size != 0 && runtime.begun_frame == runtime.frame) {
     output.sums = runtime.bake.sums;
     output.generation = runtime.generation;

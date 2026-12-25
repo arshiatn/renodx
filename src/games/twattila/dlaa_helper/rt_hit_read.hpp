@@ -28,7 +28,7 @@ struct HitReadRay {
   std::array<float, 3> origin = {};
   float reach = 0.f;
   std::array<float, 3> direction = {};
-  uint32_t ring = 0;  // rt_hit_decoded.hlsl's: 1: asked as of last frame's scene
+  uint32_t ring = 0;  // rt_hit_decoded.hlsl's: 1: asked as of last frame's scene; more: the cone's angle, a float's bits
 };
 struct HitReadAnswer {
   std::array<uint32_t, 4> hit = {};

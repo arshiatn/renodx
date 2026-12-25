@@ -24,6 +24,8 @@ $Faults = @(
   # A frame without a placed draw says that the row is off.
   @{ Name = 'row_silent'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (surfaces_.empty()) return {.values_generation = values_generation_, .ground = ground_};', 'if (surfaces_.empty()) return {};')) },
   @{ Name = 'fade_kept'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);', 'if (fade != 0.f) native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);')) },
+  # The join's own number of the sea bed's texture stands, not the bed's own draw's.
+  @{ Name = 'sea_join'; Cells = 'ground'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->CopySubresourceRegion(constants_.Get(), 0, SEA_PLACE, 0, 0, sea, 0, &BOX);', '')) },
   @{ Name = 'empty_slot'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (floor && slot == NO_SLOT) {', 'if (slot != NO_SLOT) {')) }
 )
 $HelperFaults = @(
@@ -62,6 +64,13 @@ $HelperFaults = @(
   @{ Name = 'ground_constants'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  uint first = GROUND_CONSTANTS;', '  uint first = GROUND_CONSTANTS + 1u;')) },
   @{ Name = 'ground_maps'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('[map & 3u]; }', '[(map + 1u) & 3u]; }')) },
   @{ Name = 'ground_kept'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('const uint32_t wanted = shared.rt_ground_size != 0 ? shared.rt_ground_generation : 0u;', 'const uint32_t wanted = shared.rt_ground_generation;')) },
+  # The sea bed's layer without "times 4" (also against the game's own shader); the mip without the slope's share, without the textures' bias; the
+  # maps' mips are not asked for; the bits of how a mask is read stand in a word without one, where they are the ground's marks.
+  @{ Name = 'sea_slice'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_terrain_join.hlsli'; Edits = @(, @('float slice = (index.x * 4.f) + index.y;', 'float slice = index.x + index.y;')) },
+  @{ Name = 'ground_slope'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('sqrt(abs(surface_point.face_normal.y) / max(', 'sqrt(1.f / max(')) },
+  @{ Name = 'ground_bias'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('abs(cone_width) * exp2(bias) * sqrt(', 'abs(cone_width) * sqrt(')) },
+  @{ Name = 'ground_mips'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_hit_textures.hpp'; Edits = @(, @('if (texture.every_mip && record.inScene) {', 'if (false) {')) },
+  @{ Name = 'record_word'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('const uint32_t read = (record_flags & RECORD_MASKED) != 0 ? (mask >> 16) & RECORD_MASK_BITS : 0u;', 'const uint32_t read = (mask >> 16) & RECORD_MASK_BITS;')) },
   # A rock's blend word does not come along: it hides the ground's sums; its normal takes the weight, which the game's writer leaves out.
   @{ Name = 'rock_blends'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.rock_blends = job.rock_blends;', 'surface.rock_blends = 0u;')) },
   @{ Name = 'rock_normal'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('rock.normal = float4(decoded.normal, weight);', 'rock.normal = float4(weight * decoded.normal, weight);')) },

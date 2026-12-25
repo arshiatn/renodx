@@ -144,10 +144,14 @@ class Surfaces {
   // The side of the ground's levels (rt_terrain_bake.hpp Use), from the budget that the helper has for the hits' textures: the largest that
   // leaves room for a median battle frame's textures whole, never larger again within a scene. 0: this frame's rays ask for no materials.
   // [OURS OP-458: RTX Remix has 4096 always (a setting) and does not count its levels (rtx_terrain_baker.h:131-144); with their depths they take 3,328 MiB,
-  // its whole texture budget for a card of 8 GiB is 1,024 MiB (rtx_texture_manager.cpp:1589-1665). From 16 GiB on it is her 4096.]
+  // its whole texture budget for a card of 8 GiB is 1,024 MiB (rtx_texture_manager.cpp:1589-1665). Her 4096 needs a budget of 3,834 MiB with
+  // the game's own blocks (a card of 16 GiB at the least), 6,022 MiB where the textures cross decoded (24 GiB).]
   uint32_t GroundSize() {
     const uint64_t budget = hit_textures::pages.Memory().first;
-    if (!on_ || budget == 0) {
+    const auto* shared = dlaa_bridge::bridge.shared;
+    const bool refused = shared != nullptr
+                         && std::atomic_ref(const_cast<uint32_t&>(shared->rt_ground_held)).load(std::memory_order_acquire) == dlaa_bridge::RT_GROUND_REFUSED;
+    if (!on_ || budget == 0 || refused) {
       ground_size_ = 0;
       return 0;
     }
@@ -155,13 +159,18 @@ class Surfaces {
     const uint64_t textures = (hit_textures::pages.Route() == hit_textures::ROUTE_DECODED ? 2694 : 506) * MIB;
     const auto fits = [&](uint32_t size) { return (uint64_t{size} * size * dlaa_bridge::RT_GROUND_LEVELS * ((8 * dlaa_bridge::RT_GROUND_SUMS) + 2)) + textures <= budget; };
     const uint32_t largest = (fits(4096) ? 4096u : (fits(2048) ? 2048u : 1024u));
+    if (largest < ground_size_) {
+      renodx::utils::log::i(std::format("[Total War] Hit materials: the ground's levels go from {} to {} texels a side until the scene ends: the hits' textures have {} MiB.",
+                                        ground_size_, largest, budget / MIB));
+    }
     ground_size_ = (ground_size_ == 0 ? largest : std::min(ground_size_, largest));
     return ground_size_;
   }
 
   // The ground's part of this frame's request, right before it: `ground` without its textures, which are `maps` (the game's views in
-  // TERRAIN_MAP_* order; null: not bound), and `constants`, copies of the game's in TERRAIN_CONSTANTS_* order (null: not bound).
-  void TakeGround(ID3D11DeviceContext* native, const dlaa_bridge::GroundRequest& ground, std::span<ID3D11Buffer* const> constants,
+  // TERRAIN_MAP_* order; null: not bound), and `constants`, copies of the game's in TERRAIN_CONSTANTS_* order (null: not bound). `sea`: the
+  // array's constants as the sea bed's own draw had them (null: none was drawn).
+  void TakeGround(ID3D11DeviceContext* native, const dlaa_bridge::GroundRequest& ground, std::span<ID3D11Buffer* const> constants, ID3D11Buffer* sea,
                   std::span<ID3D11ShaderResourceView* const> maps) {
     ground_ = {};
     if (!on_ || !constants_ || ground.join == 0) return;
@@ -169,8 +178,11 @@ class Surfaces {
     for (size_t sum = 0; sum < ground.sums.size(); ++sum) ground_sums_[sum] = ground.sums[sum];
     for (size_t map = 0; map < maps.size(); ++map) {
       if (maps[map] == nullptr) continue;
-      // The whole map's blend is read by the texel, at its largest mip.
-      const uint32_t id = hit_textures::pages.Use(maps[map], map == GROUND_MAP_COUNT - 1 ? hit_textures::DEFINE_KEEP_TOP : 0u);
+      // No hit counts what it reads of them. The whole map's blend is read by the texel, at its largest mip.
+      const uint32_t id = hit_textures::pages.Use(maps[map], map == GROUND_MAP_COUNT - 1 ? hit_textures::DEFINE_KEEP_TOP : hit_textures::DEFINE_EVERY_MIP);
+      if (id == HIT_TEXTURE_NONE && !std::exchange(ground_map_logged_, true)) {
+        renodx::utils::log::w(std::format("[Total War] Hit materials: map {} of the ground's can not cross: ground that reads it has the colour of a hit without textures (said once).", map));
+      }
       ground_.maps[map] = PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP,
                                               LayersOf(maps[map]));
     }
@@ -195,6 +207,23 @@ class Surfaces {
         ground_constants_ |= 1u << index;
       }
       place += bytes;
+    }
+    // g_sea_texture_index: no join reads it, so the join's buffer need not have it. The bed's own draw's; -1 where none was drawn
+    // (rt_terrain_join.hlsli ReadTerrainSeaFloor).
+    constexpr UINT SEA_REGISTER = GROUND_CONSTANTS_ARRAY - 1;
+    constexpr UINT SEA_PLACE =
+        dlaa_bridge::RT_GROUND_CONSTANTS_FIRST + ((GROUND_CONSTANTS_CAMERA + GROUND_CONSTANTS_WEATHER + GROUND_CONSTANTS_HEIGHT + GROUND_CONSTANTS_SURFACE + SEA_REGISTER) * 16);
+    D3D11_BUFFER_DESC sea_desc = {};
+    if (sea != nullptr) {
+      sea->GetDesc(&sea_desc);
+    }
+    if (sea_desc.ByteWidth >= (SEA_REGISTER + 1) * 16) {
+      constexpr D3D11_BOX BOX = {.left = SEA_REGISTER * 16, .top = 0, .front = 0, .right = (SEA_REGISTER + 1) * 16, .bottom = 1, .back = 1};
+      native->CopySubresourceRegion(constants_.Get(), 0, SEA_PLACE, 0, 0, sea, 0, &BOX);
+    } else {
+      constexpr std::array<float, 4> NONE = {-1.f, -1.f, 0.f, 0.f};
+      constexpr D3D11_BOX BOX = {.left = SEA_PLACE, .top = 0, .front = 0, .right = SEA_PLACE + 16, .bottom = 1, .back = 1};
+      native->UpdateSubresource(constants_.Get(), 0, &BOX, NONE.data(), 0, 0);
     }
   }
 
@@ -725,6 +754,7 @@ class Surfaces {
   uint32_t material_generation_ = 1;
   bool full_logged_ = false;
   bool border_logged_ = false;
+  bool ground_map_logged_ = false;
   bool surfaces_full_logged_ = false;
   std::vector<dlaa_bridge::RtSurface> surfaces_;
   std::vector<Rock> rocks_;  // this frame's, by their depth draws

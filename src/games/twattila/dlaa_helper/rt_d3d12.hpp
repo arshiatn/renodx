@@ -3376,7 +3376,10 @@ class RtScene12 {
     return hit_materials_.Made() || pool_regions_[POOL_STATIC_CORNERS].mapped != 0 || pool_regions_[POOL_BLENDS].mapped != 0;
   }
   // Before its first request: the rays without the hits' materials.
-  void LeaveOutHitMaterials() { hit_materials_refused_ = true; }
+  void LeaveOutHitMaterials() {
+    hit_materials_refused_ = true;
+    hit_materials_.RefuseGround();
+  }
 
 #if defined(RENODX_RECORDER)
   // The bridge recorder (tests: the recorder build's RENODX_TW_RECORD and "play" command, main.cpp; rt_recording.h;
@@ -13776,6 +13779,8 @@ class RtScene12 {
       releases_.push_back({.value = own_value_ + 1, .resource = std::move(room.entries)});
       releases_.push_back({.value = own_value_ + 1, .resource = std::move(room.surfaces)});
     }
+    hit_materials_.RefuseGround();
+    hit_textures_.SetOtherBytes(0);
   }
 
   // For a request that brings materials: what the hits read made with the first one, the add-on's buffers opened when they are new. False: the
@@ -16613,6 +16618,16 @@ class RtScene12 {
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root_signature_.Get());
     BindTables(list, descriptors_->GetGPUDescriptorHandleForHeapStart());
+    // The ground's levels before the textures' budget: the game's memory that this request names has them already (the add-on asks for it
+    // behind their draws), so the budget must count them as paid from the same request on. A budget that misses them once is half their size
+    // too low, and the add-on then makes them smaller for the whole scene (rt_material_table.hpp GroundSize).
+    if (version >= dlaa_bridge::GROUND_VERSION && !hit_materials_refused_) {
+      if (!hit_materials_.OpenGround(shared, std::exchange(material_tables_.ground_sums, {}), [this] { return WaitFor(own_value_); })) {
+        slow_report_ += std::format("{}[TW ray tracing] Hit materials: the ground's levels could not be opened: its hits read the far maps.",
+                                    slow_report_.empty() ? "" : "\n");
+      }
+      hit_textures_.SetOtherBytes(hit_materials_.GroundBytes());
+    }
     ReadHitTextures(list, shared.value);
     // The placed instances past 3/4 of their room: twice it or more, up to the GPU's limit, made on a worker and put in at
     // the first request after, with the old room's descs (all of them: the last trace may still run, R-948, so no count
@@ -16698,13 +16713,6 @@ class RtScene12 {
                                     slow_report_.empty() ? "" : "\n", changes);
       }
 #endif
-      if (version >= dlaa_bridge::GROUND_VERSION) {
-        if (!hit_materials_.OpenGround(shared, std::exchange(material_tables_.ground_sums, {}), [this] { return WaitFor(own_value_); })) {
-          slow_report_ += std::format("{}[TW ray tracing] Hit materials: the ground's levels could not be opened: its hits read the far maps.",
-                                      slow_report_.empty() ? "" : "\n");
-        }
-        hit_textures_.SetOtherBytes(hit_materials_.GroundBytes());
-      }
       hit_materials_.Begin(list, slot_index, shared, brings_materials ? std::exchange(material_tables_, {}) : MaterialTables{});
     }
     std::vector<std::array<uint32_t, 3>> corner_copies;  // of the new placed meshes: first corner, first triangle, triangles

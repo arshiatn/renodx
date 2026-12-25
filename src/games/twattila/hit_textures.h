@@ -144,6 +144,9 @@ constexpr Box RunBox(uint32_t width, uint32_t height, uint32_t first, uint32_t m
 // The add-on's: a texture's first sight, and again with every role that asks for more than the ones before it.
 constexpr uint32_t DEFINE_KEEP_TOP = 1;     // an opacity source in one of its roles: its mip 0 stays (Remix's canDemote false)
 constexpr uint32_t DEFINE_ONE_CHANNEL = 2;  // read as one channel in all of its roles: R8 on route (b)
+// Read where no sample is counted, in one of its roles: as long as it is in the scene it needs all its mips, the budget alone cuts them
+// [RX rtx_texture_manager.cpp:909-929 "A pass without sampler feedback", of its terrain baker's textures: rtx_terrain_baker.cpp:144-147].
+constexpr uint32_t DEFINE_EVERY_MIP = 4;
 struct Define {
   uint32_t id = HIT_TEXTURE_NONE;
   uint32_t size = 0;  // width | height << 16

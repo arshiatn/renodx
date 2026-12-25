@@ -296,6 +296,7 @@ bool ReadTerrainSeaFloor(TERRAIN_INPUTS inputs, TerrainHit hit, out TerrainMater
   material = (TerrainMaterial)0;
   float2 index = inputs.Constant(TERRAIN_CONSTANTS_ARRAY, 404u).xy;  // g_sea_texture_index
   float slice = (index.x * 4.f) + index.y;
+  if (slice < 0.f) return false;  // the bed's own draw, whose number it is, has not been seen (rt_material_table.hpp TakeGround)
   float metres = inputs.Constant(TERRAIN_CONSTANTS_ARRAY, (uint)(slice * 0.25f) + 1u).x;
   if (!(metres > 0.f)) return false;
   float mip = TerrainMip(inputs, TERRAIN_MAP_DIFFUSE_ARRAY, metres, hit.footprint) + TERRAIN_ARRAY_BIAS;

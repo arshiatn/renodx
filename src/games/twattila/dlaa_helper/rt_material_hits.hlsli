@@ -58,8 +58,8 @@ float4 GroundInputs::Constant(uint buffer, uint index) {
   return (index < REGISTERS[buffer]) ? asfloat(hit_ground[first + index]) : 0.f;
 }
 
-// Every read is counted, each slice as the texture of its own it is in the table: nothing relates the ground's maps to one that leads them, and
-// one that nobody counts falls to its smallest mips.
+// Not counted: the add-on asks for every mip of the ground's maps (DEFINE_EVERY_MIP), as dxvk-remix does for the textures of its terrain baker
+// [NV: dxvk-remix a437ee8 rtx_terrain_baker.cpp:144-147, rtx_texture_manager.cpp:909-929].
 float4 GroundInputs::Sample(uint map, float3 place, float level) {
   const uint id = MaterialTexture(GroundMap(map), place.z);
   uint descriptor;
@@ -73,7 +73,6 @@ float4 GroundInputs::Sample(uint map, float3 place, float level) {
     return 0.f;
   }
   const float unit_level = level - (0.5f * log2(size.x * size.y));
-  CountHitTexture(id, unit_level);
   return hit_texture_views[NonUniformResourceIndex(descriptor)].SampleLevel(alpha_sampler, place.xy,
                                                                             max(own_level + MaterialLimitLevel(unit_level, size, mips), 0.f));
 }
@@ -337,8 +336,9 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   const GroundInputs ground_inputs = (GroundInputs)0;
   TerrainHit ground_hit;
   ground_hit.world = place;
-  // The cone's width on the ground, as MaterialUnitLevel takes it.
-  ground_hit.footprint = cone_width * exp2(bias) / sqrt(max(abs(dot(ray, surface_point.face_normal)), 1e-6f));
+    // MaterialUnitLevel's, in metres of the map: the ground's textures lie over x and z, so a triangle's area in them is |y| of its normal
+    // times its own [NV: RTXPT TexLODHelpers.hlsli:114-160].
+    ground_hit.footprint = abs(cone_width) * exp2(bias) * sqrt(abs(surface_point.face_normal.y) / max(abs(dot(ray, surface_point.face_normal)), 1e-6f));
   ground_map_missing = false;
   bool joined = true;
   TerrainMaterial terrain = (TerrainMaterial)0;

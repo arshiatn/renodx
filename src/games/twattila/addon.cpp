@@ -2227,7 +2227,7 @@ void TakeGround(ID3D11DeviceContext* context) {
   const uint32_t held = (shared != nullptr ? std::atomic_ref(const_cast<uint32_t&>(shared->rt_ground_held)).load(std::memory_order_acquire) : 0u);
   const auto output = terrain::EndFrame(twattila::rt_material::surfaces.RockKeys(), held != 0 && held == twattila::dlaa_bridge::bridge.ground_generation);
   if (!output) {
-    twattila::rt_material::surfaces.TakeGround(context, {}, {}, {});
+    twattila::rt_material::surfaces.TakeGround(context, {}, {}, nullptr, {});
     return;
   }
   twattila::rt_material::surfaces.SetRockBlends(output->rock_blends);
@@ -2247,7 +2247,7 @@ void TakeGround(ID3D11DeviceContext* context) {
   static_assert(maps.size() == twattila::dlaa_bridge::RT_GROUND_MAPS && terrain::LEVELS == twattila::dlaa_bridge::RT_GROUND_LEVELS);
   std::ranges::transform(output->inputs.constants, constants.begin(), [](const auto& buffer) { return buffer.Get(); });
   std::ranges::transform(output->inputs.maps, maps.begin(), [](const auto& view) { return view.Get(); });
-  twattila::rt_material::surfaces.TakeGround(context, ground, constants, maps);
+  twattila::rt_material::surfaces.TakeGround(context, ground, constants, output->sea.Get(), maps);
 }
 #endif
 
