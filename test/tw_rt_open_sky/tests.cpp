@@ -1918,11 +1918,11 @@ int main(int argc, char** argv) {
         set_float(&half_paths, "Paths", "bounce_range", 10.f);
         set_float(&half_paths, "Paths", "sky_range", 10.f);
         set_constant(&half_paths, "Paths", "view_projection", to_wall.data(), sizeof(to_wall));
-        bind_pass(&reader, {{"positions", wall_texture.Get()},
-                            {"previous_positions", wall_texture.Get()},
-                            {"sun", sun_texture.Get()},
-                            {"own_sky", kept_texture.Get()},
-                            {"screen_sky", found_texture.Get()}});
+        std::map<std::string, ID3D12Resource*> bound = {
+            {"positions", wall_texture.Get()}, {"sun", sun_texture.Get()}, {"own_sky", kept_texture.Get()}, {"screen_sky", found_texture.Get()}};
+        // ScreenSky reads last frame's places for its depth test alone: the last arm's shader has no such texture.
+        if (arm + 1 != arms.size()) bound["previous_positions"] = wall_texture.Get();
+        bind_pass(&reader, bound);
         set_uint(&reader, "Settings", "height", DOWN);
         set_uint(&reader, "Settings", "frame", 2);
         set_uint(&reader, "Paths", "bounce_height", DOWN);
@@ -4103,7 +4103,9 @@ int main(int argc, char** argv) {
         }
         fill(previous.Get(), last.data(), 16);
         execute();
-        bind_pass(pass, {{"positions", positions.Get()}, {"previous_positions", previous.Get()}, {"sun", sun_texture.Get()}, {"own_sky", own_sky.Get()}, {"screen_sky", sky.Get()}});
+        std::map<std::string, ID3D12Resource*> bound = {{"positions", positions.Get()}, {"sun", sun_texture.Get()}, {"own_sky", own_sky.Get()}, {"screen_sky", sky.Get()}};
+        if (pass != &passes[2]) bound["previous_positions"] = previous.Get();  // without the depth test nothing reads it
+        bind_pass(pass, bound);
         set_uint(pass, "Settings", "width", WIDTH);
         set_uint(pass, "Settings", "height", HEIGHT);
         set_uint(pass, "Settings", "frame", 1);
@@ -4145,7 +4147,8 @@ int main(int argc, char** argv) {
       const std::optional<Count> one_place = skies(&passes[1], Lower::ODD_COLUMNS);
       const std::optional<Count> no_test = skies(&passes[2], Lower::ODD_COLUMNS);
       const std::optional<Count> not_here = skies(&passes[3], Lower::ALL);
-      CHECK(ground && edges && other && one_place && no_test && not_here);
+      const std::optional<Count> edge = skies(&passes[3], Lower::NONE);  // past the edge the four around the reprojected place alone
+      CHECK(ground && edges && other && one_place && no_test && not_here && edge);
       // Last frame's picture showed the other surface at each of these pixels' own places.
       const std::optional<Count> hidden = skies(&passes[0], Lower::BUT_MIDDLES);
       const std::optional<Count> nowhere = skies(&passes[0], Lower::EVERY_PIXEL);
@@ -4170,12 +4173,12 @@ int main(int argc, char** argv) {
       const bool searched = hidden->own_texel == hidden->all && hidden->past_edge == hidden->rows && hidden->rows > 0 && nowhere->this_texel == nowhere->all
                             && behind->this_texel == behind->all && no_history->open == no_history->all && hidden_gate->open == hidden_gate->all
                             && hidden_gate->past_edge == 0 && nowhere_gate->open == nowhere_gate->all && behind_gate->open == behind_gate->all
-                            && any_history->open == 0;
+                            && any_history->open == 0 && edge->past_edge == edge->rows;
       std::printf("%s 23 not seen at its place last frame, %zu pixels: their own texel's at %zu, past the picture's edge the last column's in %zu of %zu rows; no texel of its "
                   "own: this frame's at %zu; behind last frame's camera: this frame's at %zu; without a history: the open one at %zu; CONTROL SeenLastFrame first: open at "
-                  "%zu, %zu, %zu, past the edge %zu rows; CONTROL any history: open at %zu\n",
+                  "%zu, %zu, %zu, past the edge %zu rows; CONTROL any history: open at %zu; past the edge by the four around alone: %zu rows\n",
                   searched ? "PASS" : "FAIL", hidden->all, hidden->own_texel, hidden->past_edge, hidden->rows, nowhere->this_texel, behind->this_texel, no_history->open,
-                  hidden_gate->open, nowhere_gate->open, behind_gate->open, hidden_gate->past_edge, any_history->open);
+                  hidden_gate->open, nowhere_gate->open, behind_gate->open, hidden_gate->past_edge, any_history->open, edge->past_edge);
       if (!searched) ++failures;
     }
   }
