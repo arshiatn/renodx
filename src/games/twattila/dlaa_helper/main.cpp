@@ -2490,10 +2490,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // set) is idle now, let go after this answer as after IDLE_RELEASE: a switch held the one before's memory 10 s beside
       // the new one's (FSR's ~0.5 GB, Ray Reconstruction's device). A set's own requests keep the 10 s (Ray Reconstruction
       // is asked or not per request).
-      if (!other_upscaler()) {
+      // An empty set that another one follows lets nothing go but its textures (Shared::set_exchange).
+      const bool exchanged = version >= twattila::dlaa_bridge::SET_EXCHANGE_VERSION && shared->color == 0 && shared->set_exchange != 0;
+      if (!other_upscaler() && !exchanged) {
         upscale_used = {};
       }
-      if (!reconstruction_wanted()) {
+      if (!reconstruction_wanted() && !exchanged) {
         rr_used = {};
       }
       const bool opens_reconstruction = reconstruction_wanted() && !reconstruction_idle;
@@ -2527,8 +2529,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (shared->color == 0) {
         // Another anti-aliasing took over (dlaa_bridge::Release): no request follows, so DLSS's feature goes now and the
         // flush lets D3D11 destroy what the closed textures held.
-        release_super_resolution("another anti-aliasing (an empty set)", true);
-        set_status("DLSS off");
+        if (exchanged) {
+          release_super_resolution("another set follows", false);
+        } else {
+          release_super_resolution("another anti-aliasing (an empty set)", true);
+          set_status("DLSS off");
+        }
       } else if (FAILED(device5->OpenSharedFence(reinterpret_cast<HANDLE>(shared->fence), IID_PPV_ARGS(fence.GetAddressOf())))) {
         set_status("DLAA helper: the shared textures could not be opened");
         fence.Reset();

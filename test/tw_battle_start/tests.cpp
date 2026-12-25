@@ -203,9 +203,9 @@ int RunCase(std::string_view name) {
     Check(Lines(RAYS_RELEASED) == 0 && Lines(RECONSTRUCTION_RELEASED) == 0, "what was made ahead waits for its first use");
     menus.guides = true;
     menus.rays = true;
-    const auto known = menus.Prepare() ? NgxRenderSizes(RENDER_SIZES_RR) : std::nullopt;
+    const auto known = menus.Prepare() ? NgxRenderSizes(RENDER_SIZES_RR, {bridge.width, bridge.height}) : std::nullopt;
     Check(known.has_value() && (*known)[RENDER_SIZES_PERFORMANCE].width == 960 && (*known)[RENDER_SIZES_PERFORMANCE].height == 540
-              && !NgxRenderSizes(RENDER_SIZES_DLSS).has_value(),
+              && !NgxRenderSizes(RENDER_SIZES_DLSS, {bridge.width, bridge.height}).has_value(),
           "Ray Reconstruction's render sizes known from the warm-up");
     menus.EvaluateSoon(true, "the battle's first picture");
     for (unsigned frame = 0; frame < 60; ++frame) menus.Evaluate(true);
@@ -638,7 +638,7 @@ int RunCase(std::string_view name) {
     Check(bridge.shared->ready == READY_WARMING && bridge.shared->warm_serial == 2, "told while it warms");
     Check(menus.PresentUntil([&] { return Lines(RECONSTRUCTION_MADE) == 1 && bridge.shared->ready == READY_WARMED; }, 30000), "the second change made at the next idle wake");
     menus.guides = true;
-    Check(menus.Prepare() && NgxRenderSizes(RENDER_SIZES_RR).has_value() && NgxRenderSizes(RENDER_SIZES_DLSS).has_value(), "both features' sizes at the new display's size");
+    Check(menus.Prepare() && NgxRenderSizes(RENDER_SIZES_RR, {bridge.width, bridge.height}).has_value() && NgxRenderSizes(RENDER_SIZES_DLSS, {bridge.width, bridge.height}).has_value(), "both features' sizes at the new display's size");
     return end();
   }
   if (name == "low_memory_ends") {
@@ -753,7 +753,7 @@ int main(int argc, char** argv) {
     bool evaluated = false;
     double trace_ms = 0.0;
     if (prepare()) {
-      const auto known = bridge_api::NgxRenderSizes(feature);
+      const auto known = bridge_api::NgxRenderSizes(feature, {bridge.width, bridge.height});
       const uint32_t ready = std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire);
       if (ready == 0 || ready == bridge_api::READY_WARMING) {
         what = "the helper not ready";

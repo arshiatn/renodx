@@ -45,7 +45,9 @@ namespace twattila::dlaa_bridge {
 // v75 (R-2522): the store of torch light in space for smoke, at the block's end (rt_volume_light). Builds with 64 slices called it v73:
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
-constexpr uint32_t VERSION = 76;
+// v77 (R-2535): an empty set that another one follows, at the block's end (set_exchange).
+constexpr uint32_t VERSION = 77;
+constexpr uint32_t SET_EXCHANGE_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -1169,6 +1171,11 @@ struct Shared {
   // v76. The addon's: the G-buffer's specular F0 (R8G8B8A8_UNORM at the textures' size; 0: none): rgb the strength Ray
   // Reconstruction's guide takes, ^(1 / 2.2), the water's 0.02 too; a 1 where the water was drawn over it; 0 on the sky.
   uint64_t specular_f0 = 0;
+  // v77. The addon's, with an empty set: 1, another set follows at once (the inputs' size or another option changed). The helper lets
+  // the old textures go, its upscaler, Ray Reconstruction, frame generation's window and the scene stay [NV: RTXPT v1.9.0
+  // Sample.cpp:2738-2757: only the render targets go]. 0: the anti-aliasing left, its NGX feature goes too.
+  uint32_t set_exchange = 0;
+  uint32_t set_exchange_end = 0;  // padding, the same end in both builds
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1180,7 +1187,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 76) return sizeof(Shared);
+  if (version >= 77) return sizeof(Shared);
+  if (version == 76) return offsetof(Shared, set_exchange);
   if (version >= 75) return offsetof(Shared, specular_f0);
   if (version >= 74) return offsetof(Shared, rt_volume_light);
   if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);
@@ -1263,7 +1271,9 @@ static_assert(SharedBytes(74) == offsetof(Shared, rt_compact_cutoffs) + sizeof(S
               "v75 starts right after v74's block in both builds");
 static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
               "v76 starts right after v75's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
+static_assert(SharedBytes(76) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
+              "v77 starts right after v76's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, set_exchange_end) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

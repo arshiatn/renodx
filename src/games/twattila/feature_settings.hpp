@@ -193,7 +193,7 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
 // without one is not offered]; true while they are not known, and for Ultra Quality and Custom (player choices).
 inline bool OffersMode(const AaSliders& sliders, size_t mode) {
   if (sliders.method != 5.f || mode >= DLSS_MODE_SIZES.size() || DLSS_MODE_SIZES[mode] == dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY) return true;
-  const auto sizes = dlaa_bridge::NgxRenderSizes(anti_aliasing::internal::NgxSizesFeature(AaSettings(sliders)));
+  const auto sizes = dlaa_bridge::NgxRenderSizes(anti_aliasing::internal::NgxSizesFeature(AaSettings(sliders)), anti_aliasing::DisplaySize());
   return !sizes || (*sizes)[DLSS_MODE_SIZES[mode]].width != 0;
 }
 
