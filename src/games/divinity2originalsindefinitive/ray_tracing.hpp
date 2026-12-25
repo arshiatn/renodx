@@ -16,6 +16,7 @@
 #include <shared_mutex>
 #include <span>
 #include <unordered_set>
+#include <utility>
 
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
@@ -45,8 +46,9 @@
 // Ours replaces the game's (ATN 2026-11-16): under Ray-Traced Sun Shadows the mask draw writes the traced visibility in
 // place of the game's filter; under Ray-Traced AO the AO chain isn't drawn and its two blurs write the traced visibility
 // into their targets (the texture both readers take); Skip the Game's Shadow Maps leaves the cascades' draws out under the
-// rays' sun. Global Illumination (the rays' One Bounce or the paths' ReSTIR GI, Expeditions' route): the scene right after
-// ClusteredLightingWithSSAO prepared, traced, resolved over frames and added to it times each pixel's diffuse colour.
+// rays' sun. Global Illumination (the rays' One Bounce or the paths' ReSTIR GI, Expeditions' route): the scene
+// ClusteredLightingWithSSAO lit, once the lamps with shadows are in it too (screen_space.hpp's OnAfterLamps), prepared,
+// traced, resolved over frames and added to it times each pixel's diffuse colour.
 // Path-Traced Ambient (tpa_'s route for a host without rt_core's ambient cube): DeferredSky's distant diffuse cube into the
 // paths' sky (rt_sky: the bridge's sun texels 3-8); once the paths have learned the game's light, the IBL diffuse passes'
 // cubes black (the sky's and the light probes') and the AO chain open (1): the paths bring that light and its occlusion.
@@ -172,7 +174,7 @@ struct Objects {
   bool failed = false;
 };
 
-// The light bounce's textures (the render thread's: Clustered's draw).
+// The light bounce's textures (the render thread's: OnAfterLamps).
 struct Bounce {
   std::array<UINT, 2> size = {};
   twattila::dlaa_bridge::Texture prepared;
@@ -193,6 +195,13 @@ struct Bounce {
   // An ambient pass's own diffuse cubes while black ones stand in (OnAmbientPass to OnAmbientPassDrawn).
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> kept_cubes;
   const AmbientPass* kept_pass = nullptr;
+};
+
+// The scene ClusteredLightingWithSSAO lit and the G-buffer it read (t2 GBuffer1, t3 GBuffer2, t4 GBuffer3, t6 LinearDepth).
+struct Lit {
+  ComPtr<ID3D11Resource> scene;
+  ComPtr<ID3D11RenderTargetView> target;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
 };
 
 struct State {
@@ -218,6 +227,8 @@ struct State {
   ComPtr<ID3D11ShaderResourceView> kept_occlusion;
   ComPtr<ID3D11ShaderResourceView> kept_shadow;
   bool switched = false;
+  // From KeepLit until every lamp has drawn (screen_space.hpp's OnAfterLamps; empty at the present; the render thread's).
+  Lit lit;
 };
 static State state;
 // The G-buffer guides written since the last present (rt_core reads it through HOST under its own lock: no state.mutex).
@@ -852,14 +863,30 @@ inline void OnAmbientPassDrawn(reshade::api::command_list* cmd_list) {
   bounce.kept_pass = nullptr;
 }
 
-// ClusteredLightingWithSSAO drawn (the scene lit): the light bounce from it (Expeditions' route: prepared, traced by the
-// rays or the paths, resolved over frames) added to it, times each pixel's diffuse colour and the strength.
+// ClusteredLightingWithSSAO drawn (the main view's): its scene and G-buffer kept for the light bounce. The lamps with shadows
+// (DeferredPointLightShadow 0xBD601EEB, DeferredSpotLightShadow 0x142179AD) add their light behind it, so the bounce waits.
+inline void KeepLit(reshade::api::command_list* cmd_list) {
+  if (lighting_rows.light_bounce_strength <= 0.f) return;
+  ID3D11DeviceContext* native = dlaa::internal::ImmediateContext(cmd_list);
+  if (native == nullptr) return;
+  internal::Lit lit = {.target = internal::MainViewTarget(native)};
+  if (!lit.target) return;
+  lit.target->GetResource(lit.scene.GetAddressOf());
+  for (size_t index = 0; index < lit.gbuffer.size(); ++index) {
+    native->PSGetShaderResources(std::array<UINT, 4>{2, 3, 4, 6}[index], 1, lit.gbuffer[index].GetAddressOf());
+    if (!lit.gbuffer[index]) return;
+  }
+  internal::state.lit = std::move(lit);
+}
+
+// The light bounce from the scene KeepLit kept (Expeditions' route: prepared, traced by the rays or the paths, resolved over
+// frames) added to it, times each pixel's diffuse colour and the strength.
 inline void LightBounce(reshade::api::command_list* cmd_list) {
   ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;
-  const ComPtr<ID3D11RenderTargetView> target = internal::MainViewTarget(native);
+  const internal::Lit& lit = internal::state.lit;
   dlaa::internal::Camera camera;
-  if (!target || !dlaa::MainCamera(&camera)) return;
+  if (!lit.scene || !dlaa::MainCamera(&camera)) return;
   twattila::rt_scene::Settings settings;
   uint64_t frame = 0;
   {
@@ -868,15 +895,6 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
     frame = internal::state.frame;
   }
   if (!settings.light_bounce || lighting_rows.light_bounce_strength <= 0.f) return;
-  // The G-buffer the lighting read (t2 GBuffer1, t3 GBuffer2, t4 GBuffer3, t6 LinearDepth).
-  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
-  native->PSGetShaderResources(2, 1, gbuffer[0].GetAddressOf());
-  native->PSGetShaderResources(3, 1, gbuffer[1].GetAddressOf());
-  native->PSGetShaderResources(4, 1, gbuffer[2].GetAddressOf());
-  native->PSGetShaderResources(6, 1, gbuffer[3].GetAddressOf());
-  if (!gbuffer[0] || !gbuffer[1] || !gbuffer[2] || !gbuffer[3]) return;
-  ComPtr<ID3D11Resource> scene;
-  target->GetResource(scene.GetAddressOf());
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   const auto render_size = dlaa::SceneSize();
@@ -903,9 +921,9 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
       return;
     }
   }
-  if (bounce.scene != scene) {
-    bounce.scene = scene;
-    if (FAILED(device->CreateShaderResourceView(scene.Get(), nullptr, bounce.scene_view.ReleaseAndGetAddressOf()))) {
+  if (bounce.scene != lit.scene) {
+    bounce.scene = lit.scene;
+    if (FAILED(device->CreateShaderResourceView(lit.scene.Get(), nullptr, bounce.scene_view.ReleaseAndGetAddressOf()))) {
       bounce.scene.Reset();
       return;
     }
@@ -988,10 +1006,10 @@ inline void LightBounce(reshade::api::command_list* cmd_list) {
   };
   native->UpdateSubresource(objects.bounce_constants.Get(), 0, nullptr, &apply_constants, 0, 0);
   const std::array<ID3D11ShaderResourceView*, 7> views = {bounce.resolved[shown].srv.Get(), bounce.resolved_positions[shown].srv.Get(),
-                                                          bridge.rt_positions.srv.Get(), gbuffer[0].Get(),
-                                                          gbuffer[1].Get(), gbuffer[2].Get(),
-                                                          gbuffer[3].Get()};
-  internal::FullScreen(native, target.Get(), render_size, objects.bounce_apply.Get(), views, objects.bounce_constants.Get(), objects.add.Get());
+                                                          bridge.rt_positions.srv.Get(), lit.gbuffer[0].Get(),
+                                                          lit.gbuffer[1].Get(), lit.gbuffer[2].Get(),
+                                                          lit.gbuffer[3].Get()};
+  internal::FullScreen(native, lit.target.Get(), render_size, objects.bounce_apply.Get(), views, objects.bounce_constants.Get(), objects.add.Get());
 }
 
 // DeferredSSR's march (before it; its t0 GBuffer1): not drawn while the rays' reflections replace it this frame (Ray-Traced

@@ -281,8 +281,10 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   Skip the Game's Shadow Maps (Experimental, off): under the rays' sun
   nothing is drawn into the cascades' atlas (learned at the mask's draw).
 - **Global Illumination** (rays or paths, Experimental, Strength 0 = off):
-  the lit scene right after ClusteredLightingWithSSAO prepared, traced by the
-  helper, resolved over frames and added to it, times each pixel's diffuse
+  the scene ClusteredLightingWithSSAO lit, once the lamps with shadows are in it
+  too (before the light beams, the game's screen-space reflections or the fog,
+  whichever is first), prepared, traced by the helper, resolved over frames
+  and added to it, times each pixel's diffuse
   colour as the game's IBL takes it (base colour x (1 - metal); not the sky,
   not unlit materials). Under Ray Reconstruction or NRD that denoiser alone cleans
   it: one frame, each pixel its own texel. **Path-Traced Ambient** (Experimental, not in RT/PT):
@@ -341,9 +343,9 @@ Without the helper (`screen_space.hpp`, Experimental, off until a game run):
 - **GT-VBGI** (Global Illumination's method, Strength above 0 with the rays'
   bounce off): the Total War games' passes (`talesofarise_dlss/ue_light_bounce.hpp`;
   `bounce_gbuffer.hlsli` reads GBuffer1-3 and LinearizeDepth's depth through
-  the main camera, the last frame's for its history) right after
-  ClusteredLightingWithSSAO, from the scene it lit, added to it times each
-  pixel's diffuse colour: where the rays' bounce goes.
+  the main camera, the last frame's for its history) from the scene
+  ClusteredLightingWithSSAO and the lamps with shadows lit, added to it times
+  each pixel's diffuse colour: where the rays' bounce goes.
 - **Bend's screen-space shadows** (Shadows' method): Bend Studio's passes
   (`talesofarise_dlss/ue_screen_space_shadows.hpp`; `host_sss_depth` on the
   G-buffer pass's D24S8 depth, `host_sss_setup` on PerView and PerFrame's sun)

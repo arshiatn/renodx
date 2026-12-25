@@ -53,10 +53,11 @@
 //    and a visibility near 1 on open ground, dark in the corner; the game's shader and bindings back after; the game's blur
 //    keeps them so (CONTROLS: GT-VBAO off, the game's reinterleave writes its slices' AO; the world normal in GBuffer1
 //    (no View rotation) darkens open ground; the blur changed the texture).
-// 11. GT-VBGI (screen_space.hpp OnLit, talesofarise_dlss/ue_light_bounce.hpp's passes on bounce_gbuffer.hlsli) on that
+// 11. GT-VBGI (screen_space.hpp OnAfterLamps, talesofarise_dlss/ue_light_bounce.hpp's passes on bounce_gbuffer.hlsli) on that
 //    scene cast through the jittered camera the upload hook kept: the ground by a lit wall gets the wall's light in its
 //    hue, nothing past the radius, alpha kept, the added light in the ratio of the ground's base colour bytes, none on
-//    metal; a probe of bounce_gbuffer.hlsli through the camera OnLit uploaded: positions, normals, diffuse colour and
+//    metal; the same light when a lamp with a shadow brings it behind the lighting, at the fog, the reflections' march and
+//    the beams' copy, none at a pass on another picture; a probe of bounce_gbuffer.hlsli through the camera uploaded: positions, normals, diffuse colour and
 //    pixels per metre as cast, and with the camera moved a frame later the last frame's pixel and distance (CONTROLS: the
 //    world normal in GBuffer1, Strength 0 and the rays' bounce leave the scene alone, the rows without the jitter, the
 //    moved camera's own view-projection).
@@ -66,7 +67,8 @@
 //    shadows nothing there, Bend off leaves the mask alone).
 // 13. Through OnApplyLut and LightBounce, a helper of the test's own answering the bridge: the upscaler is told to start its
 //    history again on the frame the camera jumped 60 m (CONTROLS: the first frame, a still camera, the frame after); NRD's
-//    bounce goes on screen as it is (CONTROL: without NRD the average of two frames). The colour DLSS gets: the scene's
+//    bounce goes on screen as it is (CONTROL: without NRD the average of two frames); a lamp drawn behind the lighting is in
+//    the light the rays get, the bounce comes once (CONTROL: another picture's fog brings none). The colour DLSS gets: the scene's
 //    light as it is for every preset and Ray Reconstruction, its square root only for L and M with DLSS Square Root on.
 // 14. Bloom (bloom.hpp and bloom00): the row multiplies the glow once, in the chain's last draw, onto that chain's scene
 //    (CONTROLS: another chain's scene, the row in every pass).
@@ -99,6 +101,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <thread>
@@ -2131,20 +2134,38 @@ int main(int argc, char** argv) {
       lit[at] = (scene.from_wall[at] < 0.) ? std::array<uint16_t, 4>{ToHalf(1.f), ToHalf(.5f), ToHalf(.25f), ToHalf(1.f)}
                                            : std::array<uint16_t, 4>{0, 0, 0, ToHalf(1.f)};
     }
-    // ClusteredLightingWithSSAO drawn into a copy of the lit scene (its G-buffer at t2-t4 and t6) through OnLit: the scene
-    // after, a frame later each time (GT-VBGI runs once a frame).
-    const auto run_lit = [&](ID3D11ShaderResourceView* gbuffer1, const std::array<ComPtr<ID3D11ShaderResourceView>, 2>& gbuffer) {
+    // ClusteredLightingWithSSAO drawn into a copy of the lit scene (its G-buffer at t2-t4 and t6: KeepLit), then, its views
+    // gone, the pass behind the lamps (OnAfterLamps): the scene after, a frame later each time (GT-VBGI runs once a frame).
+    // `lamp`: the lighting left the scene black, all its light comes from a lamp with a shadow drawn between the two.
+    enum class Pass { FOG, MARCH, BEAMS, OTHER_FOG };
+    const std::vector<std::array<uint16_t, 4>> black(GI_PIXELS, std::array<uint16_t, 4>{0, 0, 0, ToHalf(1.f)});
+    const auto other_scene = Srv(MakeTexture(GI_WIDTH, GI_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, lit.data(), GI_WIDTH * 8).Get());
+    const auto run_lit = [&](ID3D11ShaderResourceView* gbuffer1, const std::array<ComPtr<ID3D11ShaderResourceView>, 2>& gbuffer, Pass pass = Pass::FOG,
+                             bool lamp = false) {
       screen::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
       const auto target = MakeTexture(GI_WIDTH, GI_HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
-                                      lit.data(), GI_WIDTH * 8);
+                                      (lamp ? black : lit).data(), GI_WIDTH * 8);
       const auto rtv = Rtv(target.Get());
       const std::array<ID3D11ShaderResourceView*, 5> views = {gbuffer1, gbuffer[0].Get(), gbuffer[1].Get(), nullptr, depth.Get()};
       context->PSSetShaderResources(2, static_cast<UINT>(views.size()), views.data());
       context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
-      screen::OnLit(&mock_list);
+      rays::KeepLit(&mock_list);
       const std::array<ID3D11ShaderResourceView*, 5> no_views = {};
       context->PSSetShaderResources(2, static_cast<UINT>(no_views.size()), no_views.data());
       context->OMSetRenderTargets(0, nullptr, nullptr);
+      if (lamp) context->UpdateSubresource(target.Get(), 0, nullptr, lit.data(), GI_WIDTH * 8, 0);
+      if (pass == Pass::BEAMS) {
+        context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+        screen::OnAfterLamps(&mock_list, std::nullopt);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+      } else {
+        const UINT slot = (pass == Pass::MARCH) ? 3 : 1;
+        const auto scene_view = (pass == Pass::OTHER_FOG) ? other_scene : Srv(target.Get());
+        context->PSSetShaderResources(slot, 1, scene_view.GetAddressOf());
+        screen::OnAfterLamps(&mock_list, slot);
+        ID3D11ShaderResourceView* no_view = nullptr;
+        context->PSSetShaderResources(slot, 1, &no_view);
+      }
       return ReadBack<std::array<uint16_t, 4>>(target.Get(), GI_WIDTH, GI_HEIGHT);
     };
     // The light added near the wall (the ground within 0.5 m of it: each channel's sum) and far from it (5 m and more,
@@ -2179,6 +2200,33 @@ int main(int argc, char** argv) {
     const Added lighter = added_of(run_lit(normals.Get(), gbuffer_of(191, 0)));
     const Added metal = added_of(run_lit(normals.Get(), gbuffer_of(64, 255)));
     const Added wrong_frame = added_of(run_lit(world_normals.Get(), grey));
+    // The same light brought by a lamp behind the lighting, before each pass that can come first; another picture's fog (the
+    // inventory portrait's) brings none and leaves the scene waiting, the present lets it go and says so once.
+    {
+      std::array<double, 3> lamp_shares = {};
+      for (size_t index = 0; index < lamp_shares.size(); ++index) {
+        const Added lamp = added_of(run_lit(normals.Get(), grey, std::array{Pass::FOG, Pass::MARCH, Pass::BEAMS}[index], true));
+        lamp_shares[index] = lamp.near_sum[0] / ours.near_sum[0];
+      }
+      const bool vbgi_lamp_light = std::ranges::all_of(lamp_shares, [](double share) { return std::abs(share - 1.) < .01; });
+      const bool vbgi_other_picture_left = !added_of(run_lit(normals.Get(), grey, Pass::OTHER_FOG)).changed && rays::internal::state.lit.scene;
+      screen::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+      const bool lit_let_go = !rays::internal::state.lit.scene;
+      run_lit(normals.Get(), grey, Pass::OTHER_FOG);
+      screen::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+      std::ptrdiff_t told = 0;
+      {
+        const std::unique_lock lock(log_mutex);
+        told = std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("without a pass behind its lamps") != std::string::npos; });
+      }
+      std::printf("GT-VBGI, all the light from a lamp behind the lighting: %.4f / %.4f / %.4f of the same light at the fog, the march, the beams' copy; "
+                  "another picture's fog left alone %d, let go at the present %d, told %td time(s) in two frames\n",
+                  lamp_shares[0], lamp_shares[1], lamp_shares[2], vbgi_other_picture_left, lit_let_go, told);
+      CHECK(vbgi_lamp_light);
+      CHECK(vbgi_other_picture_left);
+      CHECK(lit_let_go);
+      CHECK(told == 1);
+    }
     rows.light_bounce_strength = 0.f;
     const Added off = added_of(run_lit(normals.Get(), grey));
     rows.light_bounce_strength = 1.f;
@@ -2196,7 +2244,7 @@ int main(int argc, char** argv) {
     CHECK(ours.far_most < 1e-3 && ours.alpha_kept && std::abs(ratio - (191. / 64.)) < .01 && std::abs(metal.near_sum[0]) < 1e-3);
     CHECK(wrong_change > .2 && !off.changed && !rays_bounce.changed);
 
-    // bounce_gbuffer.hlsli through the camera OnLit uploaded (b11), its G-buffer at t42-t45: each pixel's camera-space
+    // bounce_gbuffer.hlsli through the camera OnAfterLamps uploaded (b11), its G-buffer at t42-t45: each pixel's camera-space
     // position against the cast's (the jittered rows undone), its normal, its diffuse colour and its pixels per metre;
     // with the camera moved a frame later, its place in the last frame's pixels (the unjittered view-projection) and its
     // distance from the last camera. CONTROLS: the rows without the jitter, GBuffer1's world normal, the moved camera's
@@ -2637,6 +2685,7 @@ int main(int argc, char** argv) {
     ray_state.settings.light_bounce = true;
     ray_state.settings.light_bounce_resolution = 0;
     rays::lighting_rows.light_bounce_strength = 1.f;
+    rays::sliders.light_bounce = 1.f;  // the rays' (0: GT-VBGI)
     // Every pixel's surface 10 m deep, where the camera drew it.
     const size_t pixels = static_cast<size_t>(WIDTH) * HEIGHT;
     std::vector<std::array<float, 4>> surfaces(pixels);
@@ -2664,7 +2713,17 @@ int main(int argc, char** argv) {
     const auto lit_rtv = Rtv(lit.Get());
     const auto& objects = ray_state.objects;
     REQUIRE(objects.bounce_apply);
-    const auto bounce_frame = [&](float light) {
+    const auto lit_view = Srv(lit.Get());
+    const auto other_lit = Srv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE).Get());
+    // The fog's draw, `scene` at its t1.
+    const auto fog_reads = [&](ID3D11ShaderResourceView* scene) {
+      context->PSSetShaderResources(1, 1, &scene);
+      divinity2::screen_space::OnAfterLamps(&mock_list, 1);
+      ID3D11ShaderResourceView* no_view = nullptr;
+      context->PSSetShaderResources(1, 1, &no_view);
+    };
+    // A frame: the lighting leaves `lighting` in the scene (KeepLit), the lamps behind it make it `lamps`, the fog reads it.
+    const auto bounce_frame = [&](float light, float lighting = 0.f, float lamps = 0.f) {
       next_frame();
       ++ray_state.frame;
       ++runtime.frame;
@@ -2672,13 +2731,18 @@ int main(int argc, char** argv) {
       upload_moved(0.f);
       const std::array<float, 4> colour = {light, light, light, 0.f};
       context->ClearUnorderedAccessViewFloat(bridge.rt_bounce.uav.Get(), colour.data());
-      constexpr std::array<float, 4> BLACK = {};
-      context->ClearRenderTargetView(lit_rtv.Get(), BLACK.data());
+      const std::array<float, 4> lit_by_lighting = {lighting, lighting, lighting, 0.f};
+      context->ClearRenderTargetView(lit_rtv.Get(), lit_by_lighting.data());
       for (UINT slot = 0; slot < 3; ++slot) context->PSSetShaderResources(slot + 2, 1, gbuffer[slot].GetAddressOf());
       context->PSSetShaderResources(6, 1, linear_depth.GetAddressOf());
       context->OMSetRenderTargets(1, lit_rtv.GetAddressOf(), nullptr);
-      rays::LightBounce(&mock_list);
+      rays::KeepLit(&mock_list);
       context->OMSetRenderTargets(0, nullptr, nullptr);
+      const std::array<ID3D11ShaderResourceView*, 5> no_views = {};
+      context->PSSetShaderResources(2, static_cast<UINT>(no_views.size()), no_views.data());
+      const std::array<float, 4> lit_by_all = {lamps, lamps, lamps, 0.f};
+      context->ClearRenderTargetView(lit_rtv.Get(), lit_by_all.data());
+      fog_reads(lit_view.Get());
       CHECK(ray_state.bounce.resolved_frame == ray_state.frame);
     };
     struct Resolved {
@@ -2716,6 +2780,40 @@ int main(int argc, char** argv) {
                 denoised.worst, denoised.own_texel, averaged.worst, averaged.own_texel);
     CHECK(denoised.worst < 2e-3 && denoised.own_texel == 1.f);
     CHECK(averaged.worst < 5e-2 && averaged.own_texel == 0.f);
+    // The lighting leaves .25, a lamp behind it makes it .75: the rays get .75 (R11G11B10: the same bits as a texture cleared to
+    // it), the scene .75 + the bounce's 2; a second fog adds nothing. CONTROL: another picture's fog brings no bounce.
+    {
+      bridge.nrd_bounce = true;
+      ray_state.bounce.resolved_frame = UINT64_MAX;
+      bounce_frame(2.f, .25f, .75f);
+      fog_reads(lit_view.Get());
+      const auto want = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET);
+      const auto want_rtv = Rtv(want.Get());
+      constexpr std::array<float, 4> LAMP_LIGHT = {.75f, .75f, .75f, 1.f};
+      context->ClearRenderTargetView(want_rtv.Get(), LAMP_LIGHT.data());
+      const bool rays_lamp_light = ReadBack<uint32_t>(ray_state.bounce.prepared.texture.Get(), WIDTH, HEIGHT) == ReadBack<uint32_t>(want.Get(), WIDTH, HEIGHT);
+      double off = 0.;
+      for (const auto& texel : ReadBack<std::array<uint16_t, 4>>(lit.Get(), WIDTH, HEIGHT)) off = std::max(off, std::abs(Half(texel[0]) - 2.75));
+      const bool rays_bounce_once = off < 2e-3;
+      // KeepLit alone, then another picture's fog: the scene stays as it is.
+      constexpr std::array<float, 4> GREY = {.25f, .25f, .25f, 0.f};
+      context->ClearRenderTargetView(lit_rtv.Get(), GREY.data());
+      for (UINT slot = 0; slot < 3; ++slot) context->PSSetShaderResources(slot + 2, 1, gbuffer[slot].GetAddressOf());
+      context->PSSetShaderResources(6, 1, linear_depth.GetAddressOf());
+      context->OMSetRenderTargets(1, lit_rtv.GetAddressOf(), nullptr);
+      rays::KeepLit(&mock_list);
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      REQUIRE(ray_state.lit.scene);
+      fog_reads(other_lit.Get());
+      const bool rays_other_picture_left = std::ranges::all_of(ReadBack<std::array<uint16_t, 4>>(lit.Get(), WIDTH, HEIGHT), [](const auto& texel) { return texel[0] == ToHalf(.25f); });
+      ray_state.lit = {};
+      std::printf("the rays' bounce behind a lamp: the light they get %s (the lamp's in), the scene within %.2e of light + one bounce; CONTROL another "
+                  "picture's fog left alone %d\n",
+                  (rays_lamp_light ? "bit for bit" : "WRONG"), off, rays_other_picture_left);
+      CHECK(rays_lamp_light);
+      CHECK(rays_bounce_once);
+      CHECK(rays_other_picture_left);
+    }
 
     stop.store(true);
     helper.join();
@@ -2739,6 +2837,7 @@ int main(int argc, char** argv) {
     runtime.settings = {};
     ray_state.settings = {};
     rays::lighting_rows = {};
+    rays::sliders.light_bounce = 0.f;
     // c. All off (the bridge's own set above is gone already): the upscaled picture, the scene's depth and the rays' bounce are
     //    let go at the next present; on, the picture stays.
     {

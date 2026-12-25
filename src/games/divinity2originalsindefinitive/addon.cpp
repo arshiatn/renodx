@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -715,6 +716,8 @@ constexpr uint32_t BLOOM_FIRST_HASH = 0xCB13821E;  // PPBloomScaleBiasDownsample
 constexpr uint32_t BLOOM_ADD_HASH = 0xB2119AB1;    // bloom00, PPBloomUpsampleAndBlur: five a chain, the last onto the scene
 // DeferredFog, the perspective and the orthographic camera's: PerFrame at its b13 (fog.hpp).
 constexpr std::array<uint32_t, 2> DEFERRED_FOG_HASHES = {0xBEB56048, 0xB857D5B4};
+constexpr UINT DEFERRED_FOG_SCENE_SLOT = 1;
+constexpr uint32_t COPY_HASH = 0x03E8A43B;  // PPDefault: the light beams onto the scene, right before DeferredFog (and small pictures)
 constexpr uint32_t SIGHT_HASH = 0xA3A4EC44;        // outlines00, EoCSight_HDR: binds PerView b12
 constexpr uint32_t ORTHO_SIGHT_HASH = 0x5C4137E2;  // outlines02, the orthographic camera's EoCSight_HDR
 constexpr uint32_t OUTLINE_MASK_HASH = 0xA26714D6;  // outlines03, the mask of a hovered object's outline (dlaa.hpp)
@@ -729,6 +732,7 @@ constexpr uint32_t CLUSTERED_LIGHTING_HASH = 0xA6E6A660;
 // DeferredSSR's march and DeferredSSRCombine (perspective; level B, no trace with the game's SSR on yet): left out under
 // the rays' reflections (ray_tracing.hpp).
 constexpr uint32_t REFLECTION_MARCH_HASH = 0xEB5998CF;
+constexpr UINT REFLECTION_MARCH_SCENE_SLOT = 3;
 constexpr uint32_t REFLECTION_COMBINE_HASH = 0x0FA22D5A;
 
 // The graphics page's anti-aliasing: the game's, the helper's DLSS, FSR and XeSS (dlaa.hpp: in DLSS's place).
@@ -1060,11 +1064,21 @@ void ConfigureAddon() {
     custom_shaders[hash] = {
         .crc32 = hash,
         .on_draw = [](reshade::api::command_list* cmd_list) {
+          divinity2::screen_space::OnAfterLamps(cmd_list, DEFERRED_FOG_SCENE_SLOT);
           divinity2::fog::KeepPerFrame(cmd_list);
           return true;
         },
     };
   }
+  // The light bounce comes in once every lamp is in the scene (screen_space.hpp's OnAfterLamps): before the light beams' copy onto
+  // it, the screen-space reflections' march or the fog, whichever is first.
+  custom_shaders[COPY_HASH] = {
+      .crc32 = COPY_HASH,
+      .on_draw = [](reshade::api::command_list* cmd_list) {
+        divinity2::screen_space::OnAfterLamps(cmd_list, std::nullopt);
+        return true;
+      },
+  };
   // After DLAA its input goes back; the rays' Debug View over its output.
   custom_shaders[APPLY_LUT_HASH].on_drawn = [](reshade::api::command_list* cmd_list) {
     divinity2::dlaa::OnApplyLutDrawn(cmd_list);
@@ -1079,7 +1093,6 @@ void ConfigureAddon() {
       },
       .on_drawn = divinity2::ray_tracing::Trace,
   };
-  // After it the light bounce: the rays' or the paths', or GT-VBGI (one method: Global Illumination's).
   custom_shaders[CLUSTERED_LIGHTING_HASH] = {
       .crc32 = CLUSTERED_LIGHTING_HASH,
       .on_draw = [](reshade::api::command_list* cmd_list) {
@@ -1088,13 +1101,15 @@ void ConfigureAddon() {
       },
       .on_drawn = [](reshade::api::command_list* cmd_list) {
         divinity2::ray_tracing::OnLightingDrawn(cmd_list);
-        divinity2::ray_tracing::LightBounce(cmd_list);
-        divinity2::screen_space::OnLit(cmd_list);
+        divinity2::ray_tracing::KeepLit(cmd_list);
       },
   };
   custom_shaders[REFLECTION_MARCH_HASH] = {
       .crc32 = REFLECTION_MARCH_HASH,
-      .on_draw = [](reshade::api::command_list* cmd_list) { return !divinity2::ray_tracing::SkipReflectionMarch(cmd_list); },
+      .on_draw = [](reshade::api::command_list* cmd_list) {
+        divinity2::screen_space::OnAfterLamps(cmd_list, REFLECTION_MARCH_SCENE_SLOT);
+        return !divinity2::ray_tracing::SkipReflectionMarch(cmd_list);
+      },
   };
   custom_shaders[REFLECTION_COMBINE_HASH] = {
       .crc32 = REFLECTION_COMBINE_HASH,

@@ -13,12 +13,14 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <utility>
 
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
+#include "../../utils/log.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
 #include "../talesofarise_dlss/ue_screen_space_shadows.hpp"
@@ -37,8 +39,8 @@
 // (ray_tracing.hpp: their hooks first): one method. Any view, the inventory's portrait too.
 // GT-VBGI, Global Illumination's method without rays (Strength above 0, the rays' bounce off): the shared passes
 // (talesofarise_dlss/ue_light_bounce.hpp, the Total War games' GT-VBGI; bounce_gbuffer.hlsli reads Divinity 2's G-buffer)
-// at the rays' place, ClusteredLightingWithSSAO drawn: from the scene it lit, added to it x each pixel's diffuse colour,
-// once a frame, the main view's (the camera dlaa.hpp keeps, and the last frame's for the history).
+// at the rays' place (OnAfterLamps, every lamp in): from the scene ClusteredLightingWithSSAO lit, added to it x each pixel's
+// diffuse colour, once a frame, the main view's (the camera dlaa.hpp keeps, and the last frame's for the history).
 // Bend's screen-space sun shadows (Shadows' method without rays): Bend Studio's passes through the same host's
 // talesofarise_dlss/ue_screen_space_shadows.hpp (their wrappers here: host_sss_depth on the G-buffer pass's D24S8 depth
 // dlaa.hpp keeps, host_sss_setup on PerView and PerFrame's sun) after the sun's shadow mask is drawn, the occlusion
@@ -237,31 +239,23 @@ inline void OnReinterleaveDrawn(reshade::api::command_list* cmd_list) {
   state.game_constants = {};
 }
 
-// ClusteredLightingWithSSAO drawn (the main view's scene lit; its G-buffer still bound: t2 GBuffer1, t3 GBuffer2, t4
-// GBuffer3, t6 LinearizeDepth's depth): GT-VBGI from the scene, added to it, once a frame.
-inline void OnLit(reshade::api::command_list* cmd_list) {
+// GT-VBGI from the scene ray_tracing.hpp's KeepLit kept, added to it, once a frame.
+inline void LightBounce(reshade::api::command_list* cmd_list) {
   if (!internal::BounceWanted()) return;
   ID3D11DeviceContext* native = dlaa::internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;
-  const ComPtr<ID3D11RenderTargetView> target = ray_tracing::internal::MainViewTarget(native);
+  const auto& lit = ray_tracing::internal::state.lit;
   dlaa::internal::Camera camera;
-  if (!target || !dlaa::MainCamera(&camera)) return;
-  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
-  for (size_t index = 0; index < gbuffer.size(); ++index) {
-    native->PSGetShaderResources(std::array<UINT, 4>{2, 3, 4, 6}[index], 1, gbuffer[index].GetAddressOf());
-    if (!gbuffer[index]) return;
-  }
-  ComPtr<ID3D11Resource> scene;
-  target->GetResource(scene.GetAddressOf());
+  if (!lit.scene || !dlaa::MainCamera(&camera)) return;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   const std::array<UINT, 2> size = dlaa::SceneSize();
   auto& state = internal::state;
   const std::unique_lock lock(state.mutex);
   if (state.bounce_frame == state.frame || !internal::MakeObjects(device.Get())) return;
-  if (state.scene != scene) {
-    state.scene = scene;
-    if (FAILED(device->CreateShaderResourceView(scene.Get(), nullptr, state.scene_view.ReleaseAndGetAddressOf()))) {
+  if (state.scene != lit.scene) {
+    state.scene = lit.scene;
+    if (FAILED(device->CreateShaderResourceView(lit.scene.Get(), nullptr, state.scene_view.ReleaseAndGetAddressOf()))) {
       state.scene.Reset();
       return;
     }
@@ -303,14 +297,38 @@ inline void OnLit(reshade::api::command_list* cmd_list) {
   talesofarise::ue_light_bounce::Apply(native,
                                        {
                                            .light = state.scene_view.Get(),
-                                           .depth = gbuffer[3].Get(),
-                                           .gbuffer_a = gbuffer[0].Get(),
-                                           .gbuffer_b = gbuffer[2].Get(),
-                                           .gbuffer_c = gbuffer[1].Get(),
+                                           .depth = lit.gbuffer[3].Get(),
+                                           .gbuffer_a = lit.gbuffer[0].Get(),
+                                           .gbuffer_b = lit.gbuffer[2].Get(),
+                                           .gbuffer_c = lit.gbuffer[1].Get(),
                                            .view = {.buffer = state.bounce_view},
                                            .render_size = size,
                                        },
-                                       constants, sliders.denoise != 0.f, target.Get());
+                                       constants, sliders.denoise != 0.f, lit.target.Get());
+}
+
+// A pass behind every lamp (before its draw) that reads the lit scene at its pixel shader's `scene_slot` or, without one, draws
+// onto it: the light bounce, once a frame: the rays' or the paths', or GT-VBGI (one method: Global Illumination's). A hit's
+// light is every light's [NV: RTXPT, PathTracerHandleHit.hlsli:443, HandleNEE]; Divinity 1's bounce stands before the same fog.
+inline void OnAfterLamps(reshade::api::command_list* cmd_list, std::optional<UINT> scene_slot) {
+  auto& lit = ray_tracing::internal::state.lit;
+  if (!lit.scene) return;
+  ID3D11DeviceContext* native = dlaa::internal::ImmediateContext(cmd_list);
+  if (native == nullptr) return;
+  ComPtr<ID3D11Resource> scene;
+  if (scene_slot.has_value()) {
+    ComPtr<ID3D11ShaderResourceView> view;
+    native->PSGetShaderResources(*scene_slot, 1, view.GetAddressOf());
+    if (view) view->GetResource(scene.GetAddressOf());
+  } else {
+    ComPtr<ID3D11RenderTargetView> view;
+    native->OMGetRenderTargets(1, view.GetAddressOf(), nullptr);
+    if (view) view->GetResource(scene.GetAddressOf());
+  }
+  if (scene != lit.scene) return;
+  ray_tracing::LightBounce(cmd_list);
+  LightBounce(cmd_list);
+  lit = {};
 }
 
 // A sun shadow mask drawn (the main view's: its target the render size; PerFrame at b13 and PerView at b12 as it read
@@ -357,6 +375,13 @@ inline void OnSunMaskDrawn(reshade::api::command_list* cmd_list) {
 inline void OnPresent(reshade::api::command_queue*, reshade::api::swapchain*, const reshade::api::rect*, const reshade::api::rect*, uint32_t,
                       const reshade::api::rect*) {
   dlaa::screen_effects = internal::BounceWanted() || internal::ShadowsWanted();
+  if (auto& lit = ray_tracing::internal::state.lit; lit.scene) {
+    lit = {};
+    static bool told = false;
+    if (!std::exchange(told, true)) {
+      renodx::utils::log::w("[Divinity 2] Global Illumination: a frame without a pass behind its lamps has no light bounce.");
+    }
+  }
   auto& state = internal::state;
   const std::unique_lock lock(state.mutex);
   ++state.frame;
