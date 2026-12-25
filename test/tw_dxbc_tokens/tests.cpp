@@ -18,7 +18,7 @@
 //    register 13: refused. Bytes only, nothing is drawn (such a shader behind NVIDIA's function stops the card).
 // 9. Those functions on malformed shaders: every 4 bytes of a good one replaced in turn, against the same page.
 // 10. MotionProgram (a thing's place now and in the last frame in one vertex shader): on small shaders of fxc's and on every
-//    vertex shader of the folders given as arguments that places its vertices with PerView's global_ViewProjection: made; the input
+//    vertex shader of the folders given as arguments (but the Xbox's) that places its vertices with PerView's global_ViewProjection: made; the input
 //    signature the game's in bytes; the first half of the program reads each constant buffer at its own slot alone, the second
 //    half at the free one alone, as often; every buffer declared twice with the same size; SV_Position, TEXCOORD0 and TEXCOORD1 the
 //    only outputs; Microsoft's disassembler reads it. Refused: a clip distance, a second ret, eight buffers.
@@ -685,6 +685,9 @@ void main(float4 position : POSITION, uint4 indices : BLENDINDICES, float4 weigh
       if (entry.path().extension() != ".cso" || entry.path().string().find(".vs_") == std::string::npos) continue;
       std::ifstream file(entry.path(), std::ios::binary);
       const std::vector<uint8_t> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      // Divinity: Original Sin 2's package holds the Xbox's programs too: its compiler's own chunk names them.
+      constexpr std::string_view XBOX_HASH = "XHSH";
+      if (!std::ranges::search(code, XBOX_HASH).empty()) continue;
       const auto reflection = dxbc::ReadReflection(code);
       const auto uses = [&](std::string_view name) {
         return reflection && std::ranges::any_of(reflection->variables, [&](const auto& variable) { return variable.used && variable.name == name; });

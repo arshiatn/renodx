@@ -715,6 +715,8 @@ inline void OnPresent(const Frame& frame) {
     objects.constants.Reset();
     objects.copies.Reset();
     objects.copies_size = 0;
+    const std::unique_lock lock(state.mutex);
+    state.destroyed.clear();
   }
   if (frame.recording) {
     constants::TakeKeptWrites();
@@ -746,7 +748,6 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
       renodx::utils::log::w("[Divinity] Object motion: its objects could not be made: the camera's motion alone.");
     }
   }
-  if (objects.failed || state.now.records.empty()) return;
 
   // Meshes whose buffers are gone (another buffer may lie at the address now).
   {
@@ -763,6 +764,7 @@ inline void Draw(ID3D11DeviceContext* context, const Target& target) {
       });
     }
   }
+  if (objects.failed || state.now.records.empty()) return;
 
   // What the match knows of each draw.
   auto& now = state.now;

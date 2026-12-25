@@ -2484,8 +2484,8 @@ int main(int argc, char** argv) {
       }
     });
     constexpr UINT IN_AND_OUT = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    const auto shared_texture = [&](DXGI_FORMAT format) {
-      twattila::dlaa_bridge::Texture made = {.texture = MakeTexture(WIDTH, HEIGHT, format, IN_AND_OUT)};
+    const auto shared_texture = [&](DXGI_FORMAT format, UINT more_bind_flags = 0) {
+      twattila::dlaa_bridge::Texture made = {.texture = MakeTexture(WIDTH, HEIGHT, format, IN_AND_OUT | more_bind_flags)};
       made.srv = Srv(made.texture.Get());
       made.uav = Uav(made.texture.Get());
       return made;
@@ -2505,7 +2505,9 @@ int main(int argc, char** argv) {
     bridge.upscaler = twattila::anti_aliasing::UpscalerOf(aa.method);
     bridge.color = shared_texture(DXGI_FORMAT_R16G16B16A16_FLOAT);
     bridge.depth = shared_texture(DXGI_FORMAT_R32_FLOAT);
-    bridge.motion = shared_texture(DXGI_FORMAT_R16G16_FLOAT);
+    // What moves on its own is drawn into it (object_motion.hpp): the module asks for a render target.
+    bridge.options.motion_target = true;
+    bridge.motion = shared_texture(DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET);
     bridge.output = shared_texture(DXGI_FORMAT_R16G16B16A16_FLOAT);
     const auto lut_input = shared_texture(DXGI_FORMAT_R16G16B16A16_FLOAT);
     const auto lut_target = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_RENDER_TARGET);
