@@ -1,0 +1,9 @@
+// depth_of_field.hlsl pixel_dof_coc: the game's, with Depth of Field (SI.dof: x its amount, 0 = off, 1: the game's) and
+// the depth read right on either side of the upscaler (twattila/dof_coc_ps.hlsli).
+#include "../shared.h"
+#include "../../twattila/dof_coc_ps.hlsli"
+
+void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0)
+{
+  o0 = DofCoc(v0);
+}

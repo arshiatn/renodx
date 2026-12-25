@@ -1452,12 +1452,14 @@ constexpr std::array<twattila::rt_scene::SmokePixelShader, 10> SMOKE_PIXEL_SHADE
 constexpr twattila::rt_scene::LightInstances PARTICLE_LIGHTS = {.stream_shader = __rt_particle_lights};
 
 // Water Clarity and Water Caustics (twattila/water_effects.hpp): every water pixel shader of the dump (water_troy's battle and
-// campaign sea and lake, battle_river_troy; ps_5_0 and ps_4_1; Pharaoh's twins by name, no water props or big river here),
-// each a material water (g_sea_bed_light_scatter unread). Their absorption is exp2(-depth x opacity), no log2(e): Clarity
+// campaign sea and lake, battle_river_troy, the battles' waterplane; not the campaign's river, which has no absorption; ps_5_0 and
+// ps_4_1; Pharaoh's twins by name, no water props or big river here), each a material water (g_sea_bed_light_scatter unread). Their absorption is exp2(-depth x opacity), no log2(e): Clarity
 // scales the mul that reads the opacity, sp_water_opacity (shader_params + 76: cb2[4].w, cb3[4].w or cb4[4].w) or the
 // river's COLOR2.w (v10.w). The caustics after the refraction's colour sample, off in the campaign (its world a twentieth of
 // a battle's). WARP: tools\tw\troy\water (Pharaoh's water_v58 on Troy's bytes; neutral: the game's bits).
-constexpr std::array<twattila::water_effects::WaterShader, 68> WATER_SHADERS = {{
+// A water plane's opacity is a literal in the shader: exp2(depth x -0.0740006).
+constexpr twattila::water_effects::WaterOpacity WATER_PLANE_OPACITY = {.type = 4, .index = {0xBD978DA0, 0}};
+constexpr std::array<twattila::water_effects::WaterShader, 73> WATER_SHADERS = {{
     {.hash = 0x50583F38, .world_input = 1, .refraction_slot = 5, .normal_slot = 6, .material_water = true, .opacity = {.type = 1, .index = {10, 0}, .component = 3}},  // battle_river_high (traced), shadows
     {.hash = 0x50724F56, .world_input = 1, .refraction_slot = 4, .normal_slot = 5, .material_water = true, .opacity = {.type = 8, .index = {3, 4}, .component = 3}},  // battle_sea_ultra (traced), shadows
     {.hash = 0x8B98D7DE, .world_input = 1, .refraction_slot = 4, .caustics = false, .normal_slot = 5, .material_water = true, .opacity = {.type = 8, .index = {3, 4}, .component = 3}},  // campaign_lake_high (traced), shadows
@@ -1526,6 +1528,11 @@ constexpr std::array<twattila::water_effects::WaterShader, 68> WATER_SHADERS = {
     {.hash = 0xDBCA18D4, .world_input = 1, .refraction_slot = 3, .caustics = false, .normal_slot = 5, .material_water = true, .opacity = {.type = 8, .index = {4, 4}, .component = 3}},  // campaign_sea_ultra, baked shadows
     {.hash = 0x5F53DEE8, .world_input = 1, .refraction_slot = 4, .caustics = false, .normal_slot = 6, .material_water = true, .opacity = {.type = 8, .index = {4, 4}, .component = 3}},  // campaign_sea_ultra, ps_4_1
     {.hash = 0x2C1F9FA0, .world_input = 1, .refraction_slot = 1, .caustics = false, .normal_slot = 3, .material_water = true, .opacity = {.type = 8, .index = {3, 4}, .component = 3}},  // campaign_sea_ultra, no shadows
+    {.hash = 0x6110DCF4, .world_input = 3, .refraction_slot = 6, .normal_slot = 5, .material_water = true, .opacity = WATER_PLANE_OPACITY},  // waterplane, high to ultra (traced), shadows
+    {.hash = 0x8C600BE9, .world_input = 3, .refraction_slot = 6, .normal_slot = 5, .material_water = true, .opacity = WATER_PLANE_OPACITY},  // waterplane, high to ultra, ps_4_1
+    {.hash = 0x5786E0F6, .world_input = 3, .refraction_slot = 5, .normal_slot = 4, .material_water = true, .opacity = WATER_PLANE_OPACITY},  // waterplane, high to ultra, baked shadows
+    {.hash = 0xB5E2ED49, .world_input = 3, .refraction_slot = 3, .normal_slot = 2, .material_water = true, .opacity = WATER_PLANE_OPACITY},  // waterplane, low
+    {.hash = 0xCDD49D1D, .world_input = 3, .refraction_slot = 3, .normal_slot = 2, .material_water = true, .opacity = WATER_PLANE_OPACITY},  // waterplane, low, ps_4_1
 }};
 
 // The game's passes that read render-size textures at the display's size (texture slots), below 100%.
