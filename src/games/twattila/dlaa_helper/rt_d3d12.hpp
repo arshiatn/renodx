@@ -5806,6 +5806,23 @@ class RtScene12 {
                              (table[3] == 1) ? "whole" : "not whole", part(0, 4, 12), part(dlaa_bridge::RT_SMOKE_START_ROW, 0, (size_t{TORCH_GRID_CELLS} * TORCH_GRID_CELLS) + 1),
                              part(dlaa_bridge::RT_SMOKE_TORCH_ROW, dlaa_bridge::RT_ALL_LIGHTS * TORCH_WORDS, std::min(table[2], dlaa_bridge::RT_LISTED_LIGHTS) * TORCH_WORDS),
                              part(dlaa_bridge::RT_SMOKE_ENTRY_ROW, 0, std::min(table[1], dlaa_bridge::RT_SMOKE_ENTRIES)));
+      // The copies against what they were made of: the grid once more, and each torch where this frame's eye has it.
+      std::vector<uint32_t> starts;
+      std::vector<uint32_t> entries;
+      const bool gridded = MakeTorchGrid(torch_grid_made_, dlaa_bridge::RT_SMOKE_ENTRIES, &starts, &entries);
+      const auto same = [&](uint32_t row, const std::vector<uint32_t>& words) {
+        return std::ranges::equal(std::span(table).subspan(size_t{row} * dlaa_bridge::RT_SMOKE_ROW_WORDS, words.size()), words);
+      };
+      const auto metres = [&](size_t word) { return double{std::bit_cast<float>(table[word])}; };
+      double off = 0.;
+      for (const GridTorch& torch : torch_grid_made_) {
+        const size_t word = (size_t{dlaa_bridge::RT_SMOKE_TORCH_ROW} * dlaa_bridge::RT_SMOKE_ROW_WORDS) + (torch.number * TORCH_WORDS);
+        off = std::max({off, std::abs(metres(word) + metres(4) - metres(8) - torch.x), std::abs(metres(word + 2) + metres(6) - metres(9) - torch.z),
+                        std::abs(metres(word + 3) - torch.reach)});
+      }
+      *report += std::format("; its copies: the grid {}, {} torches at most {:.5f} m off",
+                             (gridded && same(dlaa_bridge::RT_SMOKE_START_ROW, starts) && same(dlaa_bridge::RT_SMOKE_ENTRY_ROW, entries)) ? "equal" : "DIFFERS",
+                             torch_grid_made_.size(), off);
     }
 #endif
     PlayStamp("finished");

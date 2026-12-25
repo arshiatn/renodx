@@ -1186,6 +1186,8 @@ struct Judged {
   double error = 0.;    // the largest standard error
   std::vector<std::string> lines;  // a line for each puff outside
   bool Right() const { return outside == 0 && std::abs(together) <= 0.01; }
+  // A planted fault with 2 or 3 runs: their own spread puts up to 10 puffs of a sound pass outside, a fault has put 58 and more there.
+  bool Faulty() const { return outside >= PUFFS / 2; }
   std::string Words() const { return std::format("{} of 64 puffs outside, half within {:.2f} %, at most {:.2f} % off (standard error up to {:.2f} %), all together {:+.3f} %", outside, middle * 100., worst * 100., error * 100., together * 100.); }
 };
 
@@ -1432,12 +1434,12 @@ int main(int argc, char** argv) {
   Report(near_off < 1e-3, std::format("2 the near plane out of the camera's registers: {:.6f} m off", near_off));
   const uint32_t more_slices = cells[2] + 16;
   const Judged counted = Judge(whole.Run({.batches = 2, .reader_slices = more_slices}).faulty, expected);
-  Report(!counted.Right(), std::format("fault, a reader that counts {} slices: ", more_slices) + counted.Words());
+  Report(counted.Faulty(), std::format("fault, a reader that counts {} slices: ", more_slices) + counted.Words());
   const Judged few = Judge(whole.Run({.grid_torches = 32, .batches = 2}).real, expected);
-  Report(!few.Right(), "fault, a grid of the first 32 torches: " + few.Words());
+  Report(few.Faulty(), "fault, a grid of the first 32 torches: " + few.Words());
   const std::string no_share = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "no_share", {{"picked_light * (total / picked_weight)", "picked_light"}});
   const Judged share = Judge(whole.Run({.pass_file = no_share, .batches = 2}).real, expected);
-  Report(!share.Right(), "fault, the ray's torch without its share: " + share.Words());
+  Report(share.Faulty(), "fault, the ray's torch without its share: " + share.Words());
 
   // The share's own faults, a standing camera: against the walk where it knows them, else against the light at the very place.
   constexpr double STANDING = 0.05;         // part 10's bars of the wrong place
@@ -1446,7 +1448,7 @@ int main(int argc, char** argv) {
   constexpr double SHADED_TURNED = 0.45;
   const std::string arrived_only = pass_copy("arrived_only", {{"if (in_air) whole = total * held;", "if (in_air && any(light > 0.f)) whole = total * held;"}});
   const Judged no_shadow = JudgeShares(whole.Run({.pass_file = arrived_only, .batches = 2, .shares = true}).shares, shaded);
-  Report(!no_shadow.Right(), "fault, the light without shadows counted only where a ray arrives: " + no_shadow.Words());
+  Report(no_shadow.Faulty(), "fault, the light without shadows counted only where a ray arrives: " + no_shadow.Words());
 
   // Parts 10 and 10b, a standing camera, and the ends of 12: the shipped formats.
   const auto standing = [&](Store* of, const std::string& name, double shaded_bar, bool old_too) {
@@ -1519,12 +1521,12 @@ int main(int argc, char** argv) {
          std::format("fault, the age / 255 in the shipped formats: {:.3f} frames slow, the shipped {:.3f}, of {:.3f} in 16 bits (a cell's mean); its light: ", coarse_slow, shipped_slow, whole_frames) + coarse.Words());
   say_outside("3 age / 255", coarse);
   const Judged half_wired = Judge(turned(&whole, turn_copy("stored_255", {}, {stored_255}), true, FAULT_RUNS), along);
-  Report(!half_wired.Right(), "fault, the age stored / 255 and read as a share of 128: " + half_wired.Words());
+  Report(half_wired.Faulty(), "fault, the age stored / 255 and read as a share of 128: " + half_wired.Words());
   const Judged stuck = Judge(turned(&whole, uncut, false, FAULT_RUNS), along);
-  Report(!stuck.Right(), "fault, last frame's camera left out: " + stuck.Words());
+  Report(stuck.Faulty(), "fault, last frame's camera left out: " + stuck.Words());
   const std::pair<std::string, std::string> turned_slices = {"{w0.z, w1.z, w2.z, w3.z}", "{w3.z, w2.z, w1.z, w0.z}"};
   const Judged swapped = Judge(turned(&whole, turn_copy("turned_slices", {turned_slices}), true, FAULT_RUNS), along);
-  Report(!swapped.Right(), "fault, the slices' shares turned round: " + swapped.Words());
+  Report(swapped.Faulty(), "fault, the slices' shares turned round: " + swapped.Words());
   std::printf("INFO 3 the turn's own softness, NVIDIA's average by the processor against a camera that always stood: %s\n", Judge({along}, expected).Words().c_str());
   std::printf("INFO 3 the same, the store: %s\n", Judge(pictures, expected).Words().c_str());
 
@@ -1753,7 +1755,7 @@ int main(int argc, char** argv) {
   Report(!unlimited.Right(), "8 the limit is reached: against the light without it " + unlimited.Words());
   const std::string each_colour = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "each_colour", {{"light *= held;", "light = min(light, SMOKE_BRIGHTEST / wall_scale);"}});
   const Judged hue = Judge(whole.Run({.pass_file = each_colour, .batches = 2, .diffuse_scale = LIMIT_SCALE}).real, limited);
-  Report(!hue.Right(), "fault, the limit on each colour by itself: " + hue.Words());
+  Report(hue.Faulty(), "fault, the limit on each colour by itself: " + hue.Words());
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }
