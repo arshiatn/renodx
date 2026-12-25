@@ -14,10 +14,11 @@
 // hardware_pcf builds): a map of 1 there. The kept baked map stays the game's unless the game names its sampler slot
 // (baked_sampler_slot: the same ALWAYS sampler there, read lit too; Troy's and Pharaoh's sBakedShadowBuffer, ours replaces
 // the game's): a slot apart from the atlas's whose map is compared by the sampler (sample_c / gather4_c; a map compared by
-// hand would need its view swapped). The atlas's other readers stay the game's. The game's samplers (and view) are bound
-// again after the draw (finalize: the Light Bounce draws the sun draw itself and bypasses). Install after the screen-space
-// shadows' sun draw hooks (they bind t49), before the Light Bounce's. WARP on the game's bytes: tools\tw\pharaoh\sun_test,
-// tools\tw\troy\sun_test and tools\tw\rome2\sun_test (P).
+// hand would need its view swapped); with baked_held set, only in the draws it says yes for. The atlas's other readers stay
+// the game's. The game's samplers (and view) are bound again after the draw (finalize: the Light Bounce draws the sun draw
+// itself and bypasses). Install after the screen-space shadows' sun draw hooks (they bind t49), before the Light Bounce's.
+// WARP on the game's bytes: tools\tw\pharaoh\sun_test, tools\tw\troy\sun_test and tools\tw\rome2\sun_test (P); on the
+// card: test/tw_pharaoh (parts 16 and 18), test/tw_far_shadow.
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -57,6 +58,9 @@ struct AtlasSunShader {
   UINT baked_sampler_slot = UINT_MAX;  // the baked map's comparison sampler, read for it alone (UINT_MAX: the game's kept)
 };
 
+// Whether the rays hold every caster of the baked map now (null: always). Where not, the sun draws keep the game's baked map.
+inline bool (*baked_held)() = nullptr;
+
 namespace internal {
 
 struct AtlasLit {
@@ -68,6 +72,7 @@ struct AtlasLit {
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> lit_map;    // LIGHT's
   Microsoft::WRL::ComPtr<ID3D11SamplerState> game_sampler;     // bound again after the draw
   Microsoft::WRL::ComPtr<ID3D11SamplerState> game_baked_sampler;  // the same, at baked_sampler_slot
+  bool baked_replaced = false;                                    // the running draw's baked sampler is ours
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> game_view;  // DEPTH / LIGHT: bound again after the draw
   bool logged = false;
   bool failure_logged = false;
@@ -87,6 +92,8 @@ constexpr auto OnSunReplaceMaps = []<typename T, typename Context>(Context& comm
   if (!rays || !rt_scene::SunShadowsTraced()) return {};
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
+  const auto& shader = command.template GetCallbackData<T>();
+  const bool replace_baked = shader.baked_sampler_slot != UINT_MAX && (baked_held == nullptr || baked_held());
   auto& state = atlas_lit;
   const std::unique_lock lock(state.mutex);
   if (state.device != device.Get()) {
@@ -132,7 +139,6 @@ constexpr auto OnSunReplaceMaps = []<typename T, typename Context>(Context& comm
     state.device = device.Get();
   }
   if (!state.always) return {};
-  const auto& shader = command.template GetCallbackData<T>();
   native->PSGetSamplers(shader.sampler_slot, 1, state.game_sampler.ReleaseAndGetAddressOf());
   if (shader.read == AtlasRead::COMPARED) {
     native->PSSetSamplers(shader.sampler_slot, 1, state.always.GetAddressOf());
@@ -142,7 +148,8 @@ constexpr auto OnSunReplaceMaps = []<typename T, typename Context>(Context& comm
     native->PSSetShaderResources(shader.texture_slot, 1, map.GetAddressOf());
     native->PSSetSamplers(shader.sampler_slot, 1, state.point.GetAddressOf());
   }
-  if (shader.baked_sampler_slot != UINT_MAX) {
+  state.baked_replaced = replace_baked;
+  if (replace_baked) {
     native->PSGetSamplers(shader.baked_sampler_slot, 1, state.game_baked_sampler.ReleaseAndGetAddressOf());
     native->PSSetSamplers(shader.baked_sampler_slot, 1, state.always.GetAddressOf());
   }
@@ -160,7 +167,7 @@ constexpr auto OnSunReplaceMaps = []<typename T, typename Context>(Context& comm
       if (drawn_shader.read != AtlasRead::COMPARED) {
         drawn_native->PSSetShaderResources(drawn_shader.texture_slot, 1, drawn_state.game_view.GetAddressOf());
       }
-      if (drawn_shader.baked_sampler_slot != UINT_MAX) {
+      if (drawn_state.baked_replaced) {
         drawn_native->PSSetSamplers(drawn_shader.baked_sampler_slot, 1, drawn_state.game_baked_sampler.GetAddressOf());
       }
     }

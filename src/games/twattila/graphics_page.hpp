@@ -180,6 +180,7 @@ struct Bindings {
   // The upscaler's optional inputs, rows under its More Options: Ray Reconstruction's, or a row's own is_visible.
   std::vector<Setting*> rr_inputs = {};
   float* rays_hills_out_of_view = nullptr;  // The terrain out of the view in the scene too; null: no such row
+  bool hills_keep_far_shadows = false;  // that row is also what lets the campaign map's far shadows come from the rays alone (Troy, Pharaoh)
   float* rays_terrain_count_later = nullptr;  // rt_core.hpp Settings::terrain_count_later; null: no such row
   float* rays_grass_counts_later = nullptr;  // rt_core.hpp Settings::indirect_counts_later; null: no such row
   float* water_motion = nullptr;      // The fill's camera motion at the water's own depth; null: no such row
@@ -1424,8 +1425,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Hills Out of View (Experimental)",
           .section = section,
-          .tooltip = b.has_reflections ? "Hills outside the view give ray-traced AO, Light Bounce and reflections."
-                                       : "Hills outside the view give ray-traced AO and Light Bounce.",
+          .tooltip = std::string(b.has_reflections ? "Hills outside the view give ray-traced AO, Light Bounce and reflections"
+                                                   : "Hills outside the view give ray-traced AO and Light Bounce")
+                     + (b.hills_keep_far_shadows ? ", and keep their far shadows." : "."),
           .is_visible = more_rays,
       });
     }

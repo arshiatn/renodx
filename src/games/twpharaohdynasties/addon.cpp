@@ -1739,10 +1739,10 @@ constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renod
 // below: P1-P3 0 of 2,752,512 values, CONTROL P3c 1,486,680): the sun draws reading the per-frame atlas (g_tShadowBuffer_SM50 t3 through
 // sShadowBuffer_SM50 s2, its only reads of s2; six others read the kept baked map alone; the rest read no map and sample another texture with s2) take every comparison there as lit (an ALWAYS sampler) where the rays' shadow is
 // bound at t49, so their patched comparisons (screen_space_shadows.hpp Patch, each x the rays' visibility) give the rays'
-// shadow alone. The kept baked map (t1 by s1: what the game baked for the map, from about 200 m) goes the same way (ATN #30); the
-// game's stay the atlas's other readers (water, rivers, particles, the fog without Fog Shadows). The game's sampler is bound again after
-// the draw (finalize: the Light Bounce draws the sun draw itself and bypasses). Skip the Shadow Maps: rt_scene's
-// Ray-Traced Shadows Only skips the atlas's draws (its learned map is Host::cascade_target's, so never the baked one). WARP on
+// shadow alone. The kept baked map (t1 by s1: what the game baked for the map, from about 200 m) goes the same way (ATN #30) on the
+// campaign map while the rays hold what it holds (baked_held: AttachAddon); the game's stay the atlas's other readers (water,
+// rivers, particles, the fog without Fog Shadows). The game's sampler is bound again after the draw (finalize: the Light Bounce
+// draws the sun draw itself and bypasses). Skip the Shadow Maps: rt_scene's Ray-Traced Shadows Only skips the atlas's draws (its learned map is Host::cascade_target's, so never the baked one). WARP on
 // the game's bytes with the traces' constants: tools\tw\pharaoh\sun_test (P). The hook: twattila/sun_replace_maps.hpp.
 constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 18> ATLAS_SUN_SHADERS = {{
     {.hash = 0xF883F5B2, .baked_sampler_slot = 1},
@@ -2280,13 +2280,13 @@ constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
     // shadow pixel shaders' masks (6CA31B12 t0, 31718466 t2). No sprite soldiers: none drawn in any trace.
     // The cut-out ones carry [OURS OP-234: no opacity micromaps for now: they are streamed out through a geometry shader; NVIDIA bakes them for
     // moving meshes too (dxvk-remix rtx_opacity_micromap_manager.cpp:1106: only sprite sheets and scrolling textures are left out)].
-    {.hash = 0x67E28AF9, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
+    {.hash = 0x67E28AF9, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_farthest = true},
     // The campaign's ground in the shadow pass (in 12 to 13 of 13 traces), Troy's 0D70D820, 38232691 and 86308DEA: the tiles write the world
     // at TEXCOORD0; the tiles with a mesh of their own (FAB7BA95's formula to the letter) and the meshes without a height map (026CBC61's)
     // write SV_Position alone, so their main pass's capture version runs in their place.
-    {.hash = 0x0B28E4BC, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
-    {.hash = 0xBDC503B1, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
-    {.hash = 0x35D229C0, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
+    {.hash = 0x0B28E4BC, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_farthest = true},
+    {.hash = 0xBDC503B1, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true, .cascade_farthest = true},
+    {.hash = 0x35D229C0, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true, .cascade_farthest = true},
     {.hash = 0xDC5FE525, .clip_cut_outs = true, .cut_out_row = &twpharaohdynasties::rt_cut_outs::soldiers_and_branches_row, .dynamic = true, .cascade_keep = __rt_outside_view_world_uv},
     // The campaign's mountains and the dynamic standards (their outputs DC5FE525's).
     {.hash = 0x5DC7A874, .dynamic = true, .cascade_keep = __rt_outside_view_world},
@@ -3276,6 +3276,7 @@ void ConfigureAddon() {
                                              // sheets are always thin here, and the unit banners (76225B91) cast nothing.
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .rays_hills_out_of_view = &rays_hills_out_of_view_row,
+                                             .hills_keep_far_shadows = true,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,
                                              .texts = &PAGE_TEXTS,
                                              .has_foliage_light = true,
@@ -3392,7 +3393,13 @@ bool AttachAddon() {
   // The rays replace the atlas's sun shadow: also after the screen-space shadows' and before the Light Bounce's. Skip the
   // Shadow Maps through Ray-Traced Shadows Only (rt_settings.shadows_only, OnPresent).
   // The baked far map too (s1 sBakedShadowBuffer: in all 12 sun draws only its 10 comparisons of t1; ATN #30, "ours
-  // replaces the game's").
+  // replaces the game's"), by Troy's rule: on the campaign map, while the far trees' cards and the casters and hills out of view are in
+  // the rays (a battle keeps it: no trace shows what the game draws into it).
+  // The two highest in-game Shadows (6144 and 8192, or any Shadow Map Size: it changes these two alone) have the same squares, the last
+  // split 40 units; the setting below them (4096) has 30, and Three Shadow Cascades Under Rays leaves the last square out. Unlike at
+  // Troy's highest the last square ends before the baked map does (87 to 96 units from the camera at the nearest, the map counts to 150):
+  // farther out a hill outside the picture can miss its shadow, on at most 1.3 % of the far ground with 14 unit hills everywhere (14 traces).
+  twattila::sun_replace_maps::baked_held = [] { return twattila::rt_scene::CampaignFarShadowsHeld(6144, 16384); };
   twattila::sun_replace_maps::Install(ATLAS_SUN_SHADERS, &RAYS_REPLACE_MAPS);
   twattila::rt_scene::InstallShadowsOnly();
   // The frame trace (the data run): renodx_trace_now next to the exe traces the next frame, and FrameTrace's frame also

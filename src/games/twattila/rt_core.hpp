@@ -555,6 +555,10 @@ struct SceneShader {
   // capture version (if any) in place of the game's vertex shader; in a clip-space game what it streams out (world positions)
   // goes to the captured buffer's world part, as placed meshes do (Shogun 2's cloth and sprite soldiers out of view).
   bool cascade_world = false;
+  // With cascade_keep: the ground, which every square of the game's 2 x 2 sun map draws again. Each square lies within the next, so the
+  // farthest square's draws alone are captured. [OURS OP-122: RTX Remix only names shadow passes as a possible source (AntiCullingSystem.md,
+  // Future plans), so it has no rule for their squares; each square's draws bring their own instances, so no key finds the repeats.]
+  bool cascade_farthest = false;
   // A mesh's identity in place of `hash`: shaders that draw one mesh (the main pass's and the shadow pass's) share its BLAS and its
   // instances (0: its hash).
   uint32_t key_family = 0;
@@ -1388,6 +1392,11 @@ struct Runtime {
   uint64_t release_line_tick = 0;
   uint64_t address_space_release = 0;
   uint64_t cascade_camera_frame = 0;
+  // SceneShader::cascade_farthest's draws: the farthest square of the sun map with ground (1 to 4, SunMapSquare; 0: none) in the last frame and
+  // so far in this one, and that map's width in this frame (0: no ground from it).
+  uint32_t last_ground_square = 0;
+  uint32_t ground_square = 0;
+  UINT ground_map_width = 0;
   std::vector<Mask> masks;  // each capture's opacity mask
   uint32_t captured_vertices = 0;
   uint32_t world_vertices = WORLD_BASE;  // their end in the captured buffer
@@ -3074,6 +3083,16 @@ inline D3D11_CULL_MODE BoundCullMode(ID3D11DeviceContext* native) {
   return desc.CullMode;
 }
 
+// The square of a 2 x 2 sun map (left to right, then down: 1 to 4, near to far) the viewport bound now starts in.
+inline uint32_t SunMapSquare(ID3D11DeviceContext* native, UINT width, UINT height) {
+  UINT viewport_count = 1;
+  D3D11_VIEWPORT viewport = {};
+  native->RSGetViewports(&viewport_count, &viewport);
+  const bool right = viewport.TopLeftX * 2.f >= static_cast<float>(width);
+  const bool lower = viewport.TopLeftY * 2.f >= static_cast<float>(height);
+  return 1u + (right ? 1u : 0u) + (lower ? 2u : 0u);
+}
+
 // After a scene draw of the main view: a draw not yet in the scene is drawn once more into the stream-output buffer.
 // A cascade's draw before it (OnSceneDraw), and a host's (host.scene_draw: OnAnyDraw): it needs nothing the draw does, and
 // a later callback's skip of that draw would drop a post callback.
@@ -3923,6 +3942,13 @@ void Capture(Context& command, const SceneShader& shader) {
 
   if (cascade_draw) {
     if (runtime.main_view_frame != runtime.frame && !(host.cascade_last_view && runtime.main_view_frame + 1 == runtime.frame)) return;
+    if (shader.cascade_farthest) {
+      const uint32_t square = SunMapSquare(native, depth_desc.Width, depth_desc.Height);
+      runtime.ground_square = std::max(runtime.ground_square, square);
+      runtime.ground_map_width = depth_desc.Width;
+      // The first frame with a sun map takes every square: which one is the farthest is known at its end.
+      if (square < runtime.last_ground_square) return;
+    }
   } else {
     runtime.main_view_projection = camera.view_projection;
     runtime.main_view_frame = runtime.frame;
@@ -6891,6 +6917,19 @@ inline bool SunShadowsTraced() {
   return runtime.settings.sun_shadows && internal::TracedLately();
 }
 
+// Whether the rays hold what a campaign map's baked far shadow map holds (sun_replace_maps.hpp baked_held): the far trees' cards, and the
+// casters and the ground out of the view from all four squares of this frame's sun map. Its width tells the in-game Shadows setting, so how
+// far the last square reaches: `smallest_map` to `largest_map` are the widths of the settings where that is far enough (each game's
+// AttachAddon says how far that is). [OURS OP-354: NVIDIA's own renderers never keep a game's shadow map beside the rays, so they have no
+// rule for when to drop one.]
+inline bool CampaignFarShadowsHeld(UINT smallest_map, UINT largest_map) {
+  auto& runtime = internal::runtime;
+  const std::shared_lock lock(runtime.mutex);
+  return frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && runtime.settings.far_tree_shadows
+         && runtime.settings.casters_out_of_view && runtime.ground_square == 4 && runtime.ground_map_width >= smallest_map
+         && runtime.ground_map_width <= largest_map;
+}
+
 // The sun light's occlusion for the patched sun shaders this frame (the screen-space shadows' `screen_space` mask, or
 // null without it, and the traced sun's, the darker); null: no traced sun this frame (the screen-space mask alone).
 inline ID3D11ShaderResourceView* Occlusion(ID3D11DeviceContext* native, ID3D11ShaderResourceView* screen_space) {
@@ -7125,6 +7164,8 @@ inline void Update(const Settings& settings) {
     }
   }
   ++runtime.frame;
+  runtime.last_ground_square = std::exchange(runtime.ground_square, 0u);
+  runtime.ground_map_width = 0;
   hit_textures::pages.Present();
   runtime.trace_depth.Reset();
   if (runtime.address_space_present == runtime.frame + 1) {

@@ -40,12 +40,22 @@
 - Fixed: **parts of the campaign's ground missing from the rays** (meshes of the map's own, 347B13ED): it blocks the
   ray-traced light and shadows now.
 - Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
+- Fixed: **the campaign's far shadows were darkened twice with ray-traced shadows**: past the middle distance the game's own
+  far shadow map lay on top of ours. With **Far Tree Shadows**, **Shadow Casters Out of View** and **Hills Out of View** on,
+  ours stand alone there, at the two highest in-game Shadows settings with any **Shadow Map Size** (at the second highest a hill
+  outside the picture can miss its shadow on the very farthest ground).
+- Not yet: battles keep the game's far shadow map on top of ours (from about 100 to 200 m on). So does the campaign with one of
+  the three rows off or a lower Shadows setting: the rays would miss shadows of far forests or of hills outside the picture.
+- Changed: **Hills Out of View** takes the ground outside the picture once a frame, not up to four times: less work for the rays.
 - Fixed: **some soldiers' ray-traced shadows** (26A41B7D, the models with four bones a vertex) had parts metres away: the rays now
   see them as the game draws them.
 
 To check in game: god rays and glow against a bright sky in HDR (Extended) and PsychoV35, DOF off and on; HDR (Extended)
 against Rendering Mode SDR; Smoke Shadows in a burning siege with MSAA; photo mode with Depth of Field 0 and 2; Shadow Map
-Size 16384 at the second highest Shadows setting (log: "shadow map size found").
+Size 16384 at the second highest Shadows setting (log: "shadow map size found"). Campaign map, zoomed out, a low sun, the three
+rows on: hills just outside the picture still throw their shadow into it, small trees just outside the picture's edge too, far
+forests have shadows, also those just outside the picture, and the ground past the middle distance is no darker than near the
+camera; the same at the second highest Shadows setting.
 
 ## Next release: notes draft
 
@@ -123,15 +133,12 @@ Size 16384 at the second highest Shadows setting (log: "shadow map size found").
   1000 / 203 nits. In the defaults and Reset; saved values stay until a preset.
 - Written, not on yet: Ray-Traced Water Reflections deciding one pass earlier (with the last frame's light) to also
   leave out the game's height pyramid (4 more passes). Off until its offline tests pass; nothing changes in game.
-- Not yet: the game's baked far shadow map (past ~200 m) still multiplies with ray-traced sun shadows. Replacing it
-  (as Pharaoh's) waits for a far-field check that the rays shadow terrain and buildings out there.
 - In game: RT/PT in a battle, Path-Traced AO: corners as with the paths before, no darker double shade. A burning battle at
   Recommended: fire orange / yellow as the game's SDR.
 - In game: in-game SSAO 1 and 2, each with Ray-Traced AO and with Path-Traced AO: no darker double shade in corners.
 - In game: RT/PT with Ray Reconstruction: grazing reflections on wet stone and metal keep their strength.
 - In game: Water Reflections: Time Each Pass as before (the early decision is off), ReShade.log's hooks line says
   "heights_part1 ... not hooked".
-- In game: far terrain and buildings past the per-frame maps with RT/PT: as before (the baked far map stays).
 
 ### Shared round 2 (2026-11-17; built only, not run in game)
 
