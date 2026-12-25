@@ -1180,9 +1180,11 @@ struct Shared {
   uint32_t rt_places_last = 0;
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
-// The places' textures in turn, so that last frame's need no copy [NV: RTXDI FullSample Source/RenderTargets.cpp:292-294 swaps Depth
-// and PrevDepth each frame]. [OURS: the third texture. That sample has one surface a frame; here the reflections of water start on the
-// water, written after the frame's light was traced from the ground below it, and the next frame compares with both.]
+// The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
+// two textures that change roles each frame; RTXDI FullSample Source/RenderTargets.cpp:292-304]. The water is a second surface with a last
+// frame of its own [NV: RTXPT 1.9.0 Sample.h:498, Sample.cpp:3585-3594: a denoiser with its history for each layer of a pixel]: its
+// reflections start on it, written after the frame's light was traced from the ground below, and the next frame compares with both.
+// [OURS OP-nnn: three textures, not a pair for each surface: of last frame's two only one is still compared with once this frame's water is written.]
 struct PlacesTurn {
   struct Written {
     uint32_t texture = RT_PLACES_NONE;
@@ -1198,6 +1200,7 @@ struct PlacesTurn {
   Written paths_before;      // the frame before's
   Written water;             // a frame's reflections', from the water
   bool water_kept = false;   // `water` is what the next frame's reflections compare with (Softer Water Reflections)
+  bool water_softer = false;  // this frame's asks that; kept once its request went to the helper
 
   // The first of `count` textures that is none of `held`, the last if all are; nothing names what it held any more.
   constexpr void Take(uint32_t count, std::initializer_list<uint32_t> held) {
@@ -1228,7 +1231,8 @@ struct PlacesTurn {
       reflect_last = RT_PLACES_NONE;
     }
     water = {.texture = now, .frame = frame};
-    water_kept = light_first && kept;
+    water_kept = false;
+    water_softer = light_first && kept;
     return now;
   }
   // `frame`'s Light Bounce or reflections go to the helper: what they compare with.
@@ -1238,7 +1242,11 @@ struct PlacesTurn {
       paths_before = paths;
       paths = {.texture = now, .frame = frame};
     }
-    return (water.texture == now && water.frame == frame) ? reflect_last : paths_before.Before(frame);
+    if (water.texture == now && water.frame == frame) {
+      water_kept = water_softer;
+      return reflect_last;
+    }
+    return paths_before.Before(frame);
   }
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;

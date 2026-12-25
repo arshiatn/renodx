@@ -42,7 +42,8 @@ TURN_FAULTS = [
   ("last frame's places written over", "Take(count, {ground.Before(frame), paths.Before(frame), water.Before(frame)});", "Take(count, {paths.Before(frame), water.Before(frame)});"),
   ("the water's not kept", "Take(count, {ground.Before(frame), paths.Before(frame), water.Before(frame)});", "Take(count, {ground.Before(frame), paths.Before(frame)});"),
   ("the trace compares with its own places", "trace_last = ground.Before(frame);\n    ground = {.texture = now, .frame = frame};", "ground = {.texture = now, .frame = frame};\n    trace_last = now;"),
-  ("the reflections compare with this frame's light", "return (water.texture == now && water.frame == frame) ? reflect_last : paths_before.Before(frame);", "return paths_before.Before(frame);"),
+  ("the reflections compare with this frame's light", "      water_kept = water_softer;\n      return reflect_last;\n", "      water_kept = water_softer;\n"),
+  ("a water kept whose request never went", "    water_kept = false;\n    water_softer = light_first && kept;", "    water_kept = water_softer = light_first && kept;"),
 ]
 
 
