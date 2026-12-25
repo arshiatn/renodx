@@ -782,7 +782,7 @@ int wmain(int argc, wchar_t** argv) {
   {
     using cpu_isa::IsaRowFor;
     using perffix_module::PerfFixRowFor;
-    constexpr std::string_view NEEDS = "Needs PerfFix 7.7.1.";
+    constexpr std::string_view NEEDS = "Needs the Engine Performance Fix 7.7.1.";
     constexpr std::string_view WINDOWS = "Windows has this turned off.";
     for (const perffix_module::ModuleState state :
          {perffix_module::PERFFIX_NOT_LOADED, perffix_module::PERFFIX_OTHER_VERSION, perffix_module::PERFFIX_771}) {

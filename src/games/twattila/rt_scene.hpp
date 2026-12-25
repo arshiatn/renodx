@@ -3112,8 +3112,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Torch and Fire Shadow Lights (Experimental)",
           .section = section,
-          .tooltip = "How many torches and fires cast ray-traced shadows, the nearest and brightest first.\n"
-                     "Each spot of the screen traces the 32 that light it most. More: heavier in big fires.",
+          .tooltip = "How many torches and fires cast ray-traced shadows, the nearest and brightest first. More: heavier in big fires.",
 #if defined(RT_LIGHT_LIST)
           .labels = {"32", "64", "128", "All"},
 #else
@@ -3155,7 +3154,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Torch and Fire Light in Fog and Smoke",
           .section = section,
-          .tooltip = "Torches and fires light the fog around them (with Ray-Traced Fog Shadows: their shafts and\n"
+          .tooltip = "Torches and fires light the fog around them (with Fog Shadows on: their shafts and\n"
                      "shadows in it) and the smoke and dust near them. 0: off.",
           .min = 0.f,
           .max = 2.f,
@@ -3470,10 +3469,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = AMBIENT_RATE_DEFAULT,
           .label = "Ray-Traced AO Rate",
           .section = section,
-          .tooltip = "Quarter: one pixel of each 2 x 2 traced a frame, in turn (a quarter of the rays; the upscaler\n"
-                     "smooth it over frames). Faster, a little softer at edges.\n"
-                     "Half Resolution (NVIDIA): NVIDIA's ray-traced AO, one ray for every 2 x 2 pixels, cleaned over\n"
-                     "neighbours and frames.",
+          .tooltip = "Quarter: one pixel of each 2 x 2 is traced each frame, in turn. Faster, a little softer at edges.\n"
+                     "Half Resolution (NVIDIA): one ray for every 2 x 2 pixels, cleaned over neighbours and frames.",
           .labels = {"Every pixel", "Quarter", "Half Resolution (NVIDIA)"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
       },
@@ -3841,7 +3838,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 1.f,
             .label = "Ray-Traced Reflection Samples",
             .section = section,
-            .tooltip = "More rays per pixel smooth rough metal and armour; water and mirrors take one ray. Heavier.",
+            .tooltip = "More rays per pixel smooth rough metal and armour, and water while Softer Water Reflections is on.\n"
+                       "Mirrors take one ray. Heavier.",
             .min = 1.f,
             .max = 8.f,
             .format = "%d",

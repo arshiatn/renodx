@@ -248,6 +248,8 @@ inline constexpr std::array<Choice, 4> FIX_CULLINGS = {{
     {.label = "Strong", .value = "strong"},
 }};
 inline constexpr int FIX_COUNT_MAX = 1024;
+// The tooltip of a FIX_KEYS row without its own: the fix's outputs do not say what these do.
+inline constexpr const char* FIX_TOOLTIP = "A setting of the Engine Performance Fix itself. Leave it as it is unless something breaks.";
 
 // The 64-bit fix 7.7.1's keys, in its file's order (its embedded default ini, nb_ 12-01): sections, defaults; each fix
 // on with the key missing. M: keys of the 32-bit fix's file (ATN's game folder) that 7.7.1 lacks: campaign_rounding,
@@ -543,10 +545,11 @@ inline std::vector<FileRow> FixRows(const std::filesystem::path& ini) {
   };
   for (const FixKey& key : FIX_KEYS) {
     const auto entry = std::ranges::find_if(entries, NamedLike(key.name), &Entry::key);
+    const char* const tooltip = (*key.tooltip != '\0' ? key.tooltip : FIX_TOOLTIP);
     if (entry != entries.end()) {
-      add(entry->section, key.name, key.label, key.tooltip, key.kind, key.default_value, entry->value, found);
+      add(entry->section, key.name, key.label, tooltip, key.kind, key.default_value, entry->value, found);
     } else if (!key.only_in_file) {
-      add((key.section == nullptr ? "" : key.section), key.name, key.label, key.tooltip, key.kind, key.default_value,
+      add((key.section == nullptr ? "" : key.section), key.name, key.label, tooltip, key.kind, key.default_value,
           std::nullopt, found && key.section != nullptr);
     }
   }

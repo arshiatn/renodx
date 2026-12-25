@@ -287,7 +287,7 @@ int main() {
     CHECK(only_in_file == 5 && rows.size() == first_other + 2);
     CHECK(Find(rows, "memory_allocator")->value == 0 && Find(rows, "memory_allocator")->section == "fixes");
     const start_files::FileRow* pools = Find(rows, "small_object_pools");
-    CHECK(pools->value == 1 && pools->editable && pools->tooltip == "(default)" && !pools->text.has_value());
+    CHECK(pools->value == 1 && pools->editable && pools->tooltip == std::string(start_files::FIX_TOOLTIP) + "\n(default)" && !pools->text.has_value());
     CHECK(Find(rows, "culling")->value == 3 && Find(rows, "culling")->editable
           && Find(rows, "culling")->section == "tuning");
     CHECK(Find(rows, "menu_textures_kept")->value == 64 && Find(rows, "menu_textures_kept")->choices.empty());

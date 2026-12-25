@@ -57,7 +57,7 @@ enum ModuleState : uint8_t { PERFFIX_NOT_LOADED, PERFFIX_OTHER_VERSION, PERFFIX_
 // AVX-512 Game Code and Faster Engine Fix Conversions rows, both with the AVX-512F row.
 [[nodiscard]] constexpr cpu_isa::IsaRow PerfFixRowFor(cpu_isa::IsaRow isa_row, ModuleState state) {
   if (!isa_row.shown || !isa_row.enabled || state == PERFFIX_771) return isa_row;
-  return {.shown = true, .enabled = false, .greyed_tooltip = "Needs PerfFix 7.7.1."};
+  return {.shown = true, .enabled = false, .greyed_tooltip = "Needs the Engine Performance Fix 7.7.1."};
 }
 
 }  // namespace twattila::attila64_plugin::perffix_module
