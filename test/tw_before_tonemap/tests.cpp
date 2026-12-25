@@ -1547,7 +1547,7 @@ RWTexture2D<float4> t_rw_output : register(u0);
       for (const auto& [texture, size] : std::initializer_list<std::pair<ID3D11Texture2D*, Size>>{
                {bridge.color.texture.Get(), input}, {bridge.depth.texture.Get(), input}, {bridge.motion.texture.Get(), input},
                {bridge.diffuse_albedo.texture.Get(), input}, {bridge.normals.texture.Get(), input}, {bridge.roughness.texture.Get(), input},
-               {bridge.rt_positions.texture.Get(), input}, {bridge.rt_geo_normal.texture.Get(), input}, {bridge.rt_visibility.texture.Get(), input},
+               {bridge.rt_positions.texture.Get(), input}, {bridge.rt_geo_normal.texture.Get(), (bridge.options.geo_normal ? input : Size{})}, {bridge.rt_visibility.texture.Get(), input},
                {bridge.rt_ambient.texture.Get(), input}, {bridge.rt_light.texture.Get(), input}, {bridge.rt_bounce.texture.Get(), input},
                {bridge.rt_tint.texture.Get(), input}, {bridge.rt_light_mask.texture.Get(), mask}, {bridge.rt_fog.texture.Get(), fog},
                {bridge.rt_fog_lights.texture.Get(), fog}, {bridge.rt_late_visibility.texture.Get(), input}, {bridge.rt_late_tint.texture.Get(), input},
@@ -1592,6 +1592,11 @@ RWTexture2D<float4> t_rw_output : register(u0);
     logged = log_lines.size();
     battle(performance, 8);
     CHECK("S2", sets_since(logged) == 1 && sized_as(HALF));
+    // The triangles' own normals are asked for by the motion shader that knows last frame's places, which this test does not load.
+    twattila::object_motion::internal::by_past.store(true);
+    battle(performance, 3);
+    CHECK("S1", bridge.options.geo_normal && sized_as(HALF));
+    twattila::object_motion::internal::by_past.store(false);
 
     // S3 to S5.
     {
@@ -2819,7 +2824,13 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         hooks_quiet = true;
         const size_t evaluated = evaluations.size();
         draw_battle(performance, scene, {.late = true, .seed = index});
-        CHECK("W11", evaluations.size() == evaluated + 1 && !asked() && !written() && hooks_quiet && !runtime.objects.color_before.texture);
+        // The first of them: without `render_size_inputs` the set without the copy is made in the frame, behind its guides, so that frame
+        // is shown without an evaluation (EvaluateScene; S7 and its planted faults hold that rule).
+        const bool shown_as_drawn = index == 0;
+        std::printf("  W11, frame %u behind the late draw: %zu evaluations, asked %d, written %d, no hook %d, the copy %s\n", index, evaluations.size() - evaluated, asked(),
+                    written(), hooks_quiet, runtime.objects.color_before.texture ? "kept" : "gone");
+        CHECK("W11", hooks_quiet && !runtime.objects.color_before.texture
+                         && (shown_as_drawn ? evaluations.size() == evaluated : (evaluations.size() == evaluated + 1 && !asked() && !written())));
       }
       CHECK("W11", logged_since(logged, "would lack that draw") == 1);
     }
