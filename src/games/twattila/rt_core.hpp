@@ -8181,6 +8181,20 @@ inline void UninstallScene() {
   // without an end (~future), and the D3D11 objects released under the loader lock.
   internal::ForgetScene();
   internal::runtime.objects = {};
+  internal::runtime.batch_draws.clear();
+  internal::runtime.batch_mesh_texels = 0;
+  internal::runtime.batch_instances = 0;
+  internal::runtime.particle_stream = {};
+  internal::runtime.depth_seen = {};
+  internal::runtime.game_ao.Reset();
+  internal::runtime.ambient_off_source.Reset();
+  internal::runtime.ambient_game_lighting.Reset();
+  internal::runtime.trace_depth.Reset();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  internal::runtime.ambient_kept.Reset();
+  internal::runtime.ambient_kept_device.Reset();
+#endif
+  internal::runtime.indirect_arguments_buffer.Reset();
 }
 
 // The game's device is going away: the addon's objects on it with it.
