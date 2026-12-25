@@ -1703,11 +1703,15 @@ int main(int argc, char** argv) {
     };
     bind_paths({});
     // The bounce over every patch's pixels but its edge's.
+    bool passes_ran = true;
     const auto measure = [&] {
       std::vector<std::array<Stats, 3>> measured(surface_normals.size());
       for (uint32_t frame = 1; frame <= SKY_FRAMES; ++frame) {
         set_uint(&paths, "Settings", "frame", frame);
-        CHECK(dispatch(&paths, WIDTH, HEIGHT));
+        if (!dispatch(&paths, WIDTH, HEIGHT)) {
+          passes_ran = false;
+          break;
+        }
         const std::vector<uint8_t> bounce = read(bounce_texture.Get(), 8);
         for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
           for (uint32_t y = 1; y + 1 < cell_height; ++y) {
@@ -1745,6 +1749,7 @@ int main(int argc, char** argv) {
       fill(sun_texture.Get(), sun.data(), 16);
       CHECK(execute());
       const std::vector<std::array<Stats, 3>> measured = measure();
+      CHECK(passes_ran);
       for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
         const Vec3 n = shown_normals[patch];
         // SkyCalibration's 16 directions (rt_scene.hlsli CosineDirection, in float as the shader).
@@ -1864,10 +1869,11 @@ int main(int argc, char** argv) {
       CHECK(execute());
       const auto one_frame = [&] {
         set_uint(&paths, "Settings", "frame", 1);
-        CHECK(dispatch(&paths, WIDTH, HEIGHT));
+        passes_ran = passes_ran && dispatch(&paths, WIDTH, HEIGHT);
         return read(bounce_texture.Get(), 8);
       };
       const std::vector<uint8_t> without = one_frame();
+      CHECK(passes_ran);
       const Cube& cube = cubes.back();  // the sun texture still holds it
       struct Case {
         const char* name;
@@ -1884,11 +1890,13 @@ int main(int argc, char** argv) {
         bind_paths({{"env_map", map.Get()}, {"env_fit", record.Get()}});
         if (run.form == 0) {
           const bool same = one_frame() == without;
+          CHECK(passes_ran);
           std::printf("%s 3b the sky's map, %s: the picture %s\n", same ? "PASS" : "FAIL", run.name, same ? "is the one without its views" : "CHANGED");
           if (!same) ++failures;
           continue;
         }
         const std::vector<std::array<Stats, 3>> measured = measure();
+        CHECK(passes_ran);
         double worst = 0.0;
         for (size_t patch = 0; patch < surface_normals.size(); ++patch) {
           const Vec3 n = shown_normals[patch];
