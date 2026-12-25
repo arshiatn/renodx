@@ -108,6 +108,26 @@ float4 BounceWindowSum(int2 first, int2 last, float2 at, float distance, bool on
   return sum;
 }
 
+// Bounce texel `texel`'s sums alone, by weight 1 (a weight divided out again took some of them one 16-bit step down,
+// BitmaskShPinned), where its trace faced the pixel's side.
+BounceShSum BounceTexelSh(int2 texel, float3 bounce, float3 normal) {
+  BounceShSum sh = (BounceShSum)0;
+  const float3 trace_normal = LoadGeometry(texel, 0u, 0u).normal;
+  [branch]
+  if (dot(trace_normal, normal) > 0.f) {
+    sh.sh = t_bounce_sh.Load(int3(texel, 0));
+    sh.zonal = t_bounce_zonal.Load(int3(texel, 0));
+    const float g_squared = dot(sh.sh.xyz, sh.sh.xyz);
+    const float axis_cosine = (g_squared > 0.f) ? dot(normal, sh.sh.xyz) * rsqrt(g_squared) : 0.f;
+    sh.zonal_at_pixel = sh.zonal * (3.f * axis_cosine * axis_cosine - 1.f);
+    sh.y0 = dot(bounce, BITMASK_SH_LUMINANCE);
+    sh.brightest = sh.y0;
+    sh.trace_normal = trace_normal;
+    sh.weight = 1.f;
+  }
+  return sh;
+}
+
 void main(float4 v0 : SV_Position0,
 #if defined(LIGHT_BOUNCE_MSAA) && !defined(LIGHT_BOUNCE_PIXEL)
           uint sample_index : SV_SampleIndex,
@@ -123,25 +143,12 @@ void main(float4 v0 : SV_Position0,
 #if defined(LIGHT_BOUNCE_DIRECT)
   // The bounce texel is this pixel (scale 1) and a denoiser works on it (light_bounce.hpp): its light alone, as RTXPT's
   // combine takes its denoised or DLSS-RR's irradiance [NV: RTXPT DeferredLightingCombine.hlsl:50, no filter]. Directional
-  // Light Bounce's sums: this texel's alone, by weight 1 (its depth and plane are the pixel's own; a weight divided out
-  // again took some of them one 16-bit step down, BitmaskShPinned), where its trace faced the pixel's side.
+  // Light Bounce's sums: this texel's alone (its depth and plane are the pixel's own).
   float3 bounce = t_bounce.Load(int3(texel, 0)).rgb;
   BounceShSum sh = (BounceShSum)0;
   [branch]
   if (BOUNCE_DIRECTIONAL) {
-    const float3 trace_normal = LoadGeometry(texel, 0u, 0u).normal;
-    [branch]
-    if (dot(trace_normal, normal) > 0.f) {
-      sh.sh = t_bounce_sh.Load(int3(texel, 0));
-      sh.zonal = t_bounce_zonal.Load(int3(texel, 0));
-      const float g_squared = dot(sh.sh.xyz, sh.sh.xyz);
-      const float axis_cosine = (g_squared > 0.f) ? dot(normal, sh.sh.xyz) * rsqrt(g_squared) : 0.f;
-      sh.zonal_at_pixel = sh.zonal * (3.f * axis_cosine * axis_cosine - 1.f);
-      sh.y0 = dot(bounce, BITMASK_SH_LUMINANCE);
-      sh.brightest = sh.y0;
-      sh.trace_normal = trace_normal;
-      sh.weight = 1.f;
-    }
+    sh = BounceTexelSh(texel, bounce, normal);
   }
 #else
   const int scale = (int)LB.scale;
@@ -183,6 +190,38 @@ void main(float4 v0 : SV_Position0,
   if (!window_planar) kept = BounceWindowSum(first, last, at, distance, true, scale, position, normal, sh);
   [branch]
   if (!(kept.a > 0.f)) kept = BounceWindowSum(first, last, at, distance, false, scale, position, normal, sh);
+  // No texel within the window's 3 % of the pixel's distance (level ground from about 139 m on at 4K and Half: the next
+  // texel's row lies farther off than that): the nearest in depth alone, never nothing [NV: NRD README.md:936 (4.18.1),
+  // "Nearest Z" upsampling; NRD-Sample c51b24dc3ab0 Composition.cs.hlsl:34-66]. Not the sky's texels (a 0) nor those past
+  // the view's part (older frames'). A pixel of the sky (light_bounce_trace.hlsli's bound) has none [NV: the same file:98-107].
+  [branch]
+  if (!(kept.a > 0.f) && distance < 1e5f) {
+    uint2 size;
+    t_bounce.GetDimensions(size.x, size.y);
+    const int2 view_last = min(last, int2(BounceRegionLast(0u, size)));
+    int2 nearest = 0;
+    float nearest_difference = 1.e30f;
+    [loop]
+    for (int y = max(first.y, 0); y <= view_last.y; ++y) {
+      [loop]
+      for (int x = max(first.x, 0); x <= view_last.x; ++x) {
+        const float surface = t_bounce.Load(int3(x, y, 0)).a;
+        const float difference = abs(surface - distance);
+        if (surface > 0.f && difference < nearest_difference) {
+          nearest = int2(x, y);
+          nearest_difference = difference;
+        }
+      }
+    }
+    [branch]
+    if (nearest_difference < 1.e30f) {
+      kept = float4(t_bounce.Load(int3(nearest, 0)).rgb, 1.f);
+      [branch]
+      if (BOUNCE_DIRECTIONAL) {
+        sh = BounceTexelSh(nearest, kept.rgb, normal);
+      }
+    }
+  }
   float3 bounce = (kept.a > 0.f) ? (kept.rgb / kept.a) : 0.f;
 #endif
   // Directional: at the pixel's normal. With taps almost 90 degrees off it the sums are tiny: each divided by

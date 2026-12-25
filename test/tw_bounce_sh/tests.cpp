@@ -23,12 +23,17 @@
 //     prepare and apply on a 4x G-buffer.
 //   7 item 3 at pixel normals almost 90 degrees off the texels', at its bar; CONTROLS: the apply with the weighted
 //     normals' sum not divided first, with and without a bound of 1e-12 on the weight.
+//   8 (R-3029) level ground to the horizon at Half and Quarter, 2160 and 1080 rows: each ground pixel has the bounce of its
+//     nearest texel where the window's 3 % finds none; bit for bit the apply without that step wherever that one has any
+//     (posts one pixel wide, MSAA, the directional light, a view smaller than its textures, Full, item 6's room), none in the
+//     sky; CONTROLS: the apply without the step, six planted faults.
 //   t (alone, not V1): on the hardware GPU each pass' time at 3840 x 2160, the build before's and the row off / on.
 // tests.exe <repository> <before root> [items] (the before root: each add-on's shaders that include Light Bounce files
 // built before, <root>\<game>\*.cso; items: which to run, e.g. 24, all by default)
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -579,6 +584,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float4 o1 : 
   const BounceGeometry geometry = LoadGeometry(texel, 0u, 0u);
   const float distance = length(geometry.position);
   const float3 normal = geometry.normal;
+  o0 = 0.f, o1 = 0.f, o2 = 0.f;
+  if (!(distance < 1e5f)) return;  // the sky, as light_bounce_trace.hlsli
   const float3 light = t_inject_light.Load(int3(texel, 0)).rgb;
   const float4 moments = t_inject_moments.Load(int3(texel, 0));
   BitmaskShLight stored;
@@ -1336,6 +1343,20 @@ void UniformSky(const Passes& on) {
   }
 }
 
+// Attila's apply with each of `texts`' first replaced by its second (null: a text is not there once).
+ComPtr<ID3D11PixelShader> ApplyWith(std::initializer_list<std::pair<const char*, const char*>> texts, const Defines& defines) {
+  std::string text = "#include \"./light_bounce.hlsli\"\n";
+  for (const char character : ReadFile(Attila("light_bounce_apply.hlsli"))) {
+    if (character != '\r') text += character;
+  }
+  for (const auto& [now, then] : texts) {
+    const size_t at = text.find(now);
+    if (at == std::string::npos || text.find(now, at + 1) != std::string::npos) return nullptr;
+    text.replace(at, std::strlen(now), then);
+  }
+  return PixelShader(Compile(text, "light_bounce_apply", repository + "\\src\\games\\twattila", defines, "ps_5_0"));
+}
+
 // Item 7: the uniform sky at pixel normals with a cosine of 0 to 0.05 to the texels' normal (a normal map's, steep),
 // against (1 + cos t) / 2 at item 3's bar. A window texel's weight is the cosine's 8th power: under 1e-19 (a cosine of
 // 0.004) the square of the weighted normals' sum is below the least float D3D keeps, its normalize no number, and the
@@ -1362,18 +1383,8 @@ void SteepNormals(const Passes& on) {
   std::vector<std::array<float, 4>> moments;
   for (const V3& n0 : TexelNormals(chain)) moments.push_back(Float4(n0 * 0.5, 0.5));
   Inject(&chain, on, light, moments, 0.f, 1);
-  std::string apply;
-  for (const char character : ReadFile(Attila("light_bounce_apply.hlsli"))) {
-    if (character != '\r') apply += character;
-  }
-  const auto with = [&](std::initializer_list<std::pair<const char*, const char*>> texts) -> ComPtr<ID3D11PixelShader> {
-    std::string text = "#include \"./light_bounce.hlsli\"\n" + apply;
-    for (const auto& [now, then] : texts) {
-      const size_t at = text.find(now);
-      if (at == std::string::npos) return nullptr;
-      text.replace(at, std::strlen(now), then);
-    }
-    return PixelShader(Compile(text, "light_bounce_apply", repository + "\\src\\games\\twattila", {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}}, "ps_5_0"));
+  const auto with = [](std::initializer_list<std::pair<const char*, const char*>> texts) {
+    return ApplyWith(texts, {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}});
   };
   constexpr std::pair<const char*, const char*> SUM = {"normalize(sh.trace_normal / sh.weight)", "normalize(sh.trace_normal)"};
   struct Case {
@@ -1416,6 +1427,299 @@ void SteepNormals(const Passes& on) {
     }
     Verdict((off == 0) == right, "  %s: %zu of %zu pixels off (1 + cos t) / 2 by more than 2e-3 (bar 0%s), at most %.2e; %zu black, %zu within %.1e of 90 degrees at 1",
             name, off, output.size(), right ? "" : ", must fail", most, black, bounded, BOUNDED);
+  }
+}
+
+// Item 8 (R-3029): the window's 3 % leaves every texel out where the ground's next row lies farther off (from 139 m on at 4K
+// and Half, eye 2 m); there the texel of the nearest depth gives its light.
+
+// Level ground 2 m under the camera, a 54-degree vertical field, `normal` its pixels'; the sky (surface -1) above it.
+// `posts`: one pixel wide, 40 m off and 6 m high, on columns no texel lies on; what is behind them is ground or sky.
+Scene LevelGround(UINT width, UINT height, V3 normal, bool posts) {
+  Scene scene = Blank(width, height);
+  scene.camera.b = std::tan(27 * PI / 180);
+  scene.camera.a = scene.camera.b * width / height;
+  for (UINT y = 0; y < height; ++y) {
+    for (UINT x = 0; x < width; ++x) {
+      const size_t i = (size_t{y} * width) + x;
+      const V3 ray = Position(scene.camera, x, y, 1);
+      if (posts && x % 64 == 32 && ray.y * 40 >= -2 && ray.y * 40 <= 4) {
+        SetPixel(&scene, i, {0, 0, -1}, {0.f, 0.f, 0.f}, 1.f, 40, 1);
+      } else if (ray.y < 0) {
+        SetPixel(&scene, i, normal, {0.f, 0.f, 0.f}, 1.f, -2 / ray.y, 0);
+      } else {
+        SetPixel(&scene, i, {0, 1, 0}, {0.f, 0.f, 0.f}, 1.f, 1e9, -1);  // as Ryse, Divinity 2 and Unreal give the sky
+      }
+    }
+  }
+  return scene;
+}
+
+float PixelDistance(const Scene& scene, UINT x, UINT y) {
+  const V3 position = Position(scene.camera, x, y, scene.depth[(size_t{y} * scene.camera.width) + x][0]);
+  return static_cast<float>(std::sqrt(Dot(position, position)));
+}
+
+// The bounce as the rays leave it: each texel its centre pixel's distance (16 bits, as its texture's) and a light, `same` 1
+// for all or each its own; the sky's texels a distance of 0 and a light no surface has. In textures `past` texels larger than
+// the view each way: there texels 4 % farther off than the view's last pixels between two texel rows, with that light too.
+constexpr float WRONG_LIGHT = 9.f;
+std::vector<std::array<float, 4>> GroundBounce(const Scene& scene, Chain* chain, bool same, UINT past) {
+  std::mt19937 random(3029);
+  const UINT width = chain->trace_width + past;
+  const UINT height = chain->trace_height + past;
+  std::vector<std::array<float, 4>> texels(size_t{width} * height);
+  for (UINT y = 0; y < height; ++y) {
+    for (UINT x = 0; x < width; ++x) {
+      const bool in_view = x < chain->trace_width && y < chain->trace_height;
+      const UINT pixel_x = std::min((x * chain->scale) + (chain->scale / 2), scene.camera.width - 1);
+      const UINT pixel_y = std::min((y * chain->scale) + (chain->scale / 2), scene.camera.height - 1);
+      const bool sky = scene.surface[(size_t{pixel_y} * scene.camera.width) + pixel_x] < 0;
+      const float light = same ? 1.f : (0.2f + (static_cast<float>(random() % 4096) / 5120.f));
+      const float distance = in_view ? PixelDistance(scene, pixel_x, pixel_y) : (1.04f * PixelDistance(scene, pixel_x, pixel_y - (chain->scale / 2)));
+      auto& texel = texels[(size_t{y} * width) + x];
+      texel.fill((sky || !in_view) ? WRONG_LIGHT : light);
+      texel[3] = sky ? 0.f : HalfToFloat(DirectX::PackedVector::XMConvertFloatToHalf(distance));
+    }
+  }
+  chain->history[chain->index] = Make(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, texels.data());
+  return texels;
+}
+
+std::vector<std::array<float, 4>> Applied(const Chain& chain, const ComPtr<ID3D11PixelShader>& apply) {
+  ApplyStep(chain, Passes{.apply = apply}, false);
+  return ReadFloats(chain.output);
+}
+
+struct GroundCount {
+  size_t filled = 0;   // pixels without a texel within 3 %
+  size_t empty = 0;    // of them: no surface in the window at all
+  size_t changed = 0;  // other pixels that differ from the apply without the step
+  size_t wrong = 0;    // of the filled: not the nearest texel's light (none: not 0); of the sky: any light
+};
+
+// `now` against `before` (the apply without the step) and the nearest texel worked out here.
+GroundCount CountGround(const Scene& scene, const Chain& chain, const std::vector<std::array<float, 4>>& texels,
+                        const std::vector<std::array<float, 4>>& before, const std::vector<std::array<float, 4>>& now) {
+  GroundCount count;
+  const auto scale = static_cast<double>(chain.scale);
+  const UINT texture_width = chain.history[chain.index].width;
+  for (UINT y = 0; y < scene.camera.height; ++y) {
+    for (UINT x = 0; x < scene.camera.width; ++x) {
+      const size_t i = (size_t{y} * scene.camera.width) + x;
+      if (scene.surface[i] < 0) {
+        count.wrong += (now[i][0] == 0.f) ? 0 : 1;  // the sky: none, whatever its window holds
+        continue;
+      }
+      if (before[i][0] != 0.f) {
+        count.changed += (now[i] == before[i]) ? 0 : 1;
+        continue;
+      }
+      ++count.filled;
+      const float distance = PixelDistance(scene, x, y);
+      const double at_x = (x - (scale / 2)) / scale;
+      const double at_y = (y - (scale / 2)) / scale;
+      std::vector<std::pair<float, float>> found;  // a texel's difference and light
+      for (int ty = std::max(static_cast<int>(std::ceil(at_y - 1.5)), 0); ty <= std::min(static_cast<int>(std::floor(at_y + 1.5)), static_cast<int>(chain.trace_height) - 1); ++ty) {
+        for (int tx = std::max(static_cast<int>(std::ceil(at_x - 1.5)), 0); tx <= std::min(static_cast<int>(std::floor(at_x + 1.5)), static_cast<int>(chain.trace_width) - 1); ++tx) {
+          const auto& texel = texels[(size_t(ty) * texture_width) + tx];
+          if (texel[3] > 0.f) found.emplace_back(std::abs(texel[3] - distance), texel[0]);
+        }
+      }
+      if (found.empty()) {
+        ++count.empty;
+        count.wrong += (now[i][0] == 0.f) ? 0 : 1;
+        continue;
+      }
+      // Two texels of a row may lie equally far off: either's.
+      const float least = std::ranges::min_element(found)->first;
+      const bool right = std::ranges::any_of(found, [&](const auto& texel) {
+        return texel.first <= least + (1e-5f * distance) && std::abs(now[i][0] - texel.second) <= 1e-6f;
+      });
+      count.wrong += right ? 0 : 1;
+    }
+  }
+  return count;
+}
+
+void FarGround(const Passes& on) {
+  std::printf("\n== 8. Level ground to the horizon, eye 2 m, 54 degrees: the nearest texel where none is within 3 %%\n");
+  constexpr std::pair<const char*, const char*> WITHOUT = {"if (!(kept.a > 0.f) && distance < 1e5f) {\n    uint2 size;", "if (false) {\n    uint2 size;"};
+  struct Build {
+    const char* name;
+    Defines defines;
+    float centre_sign;  // LB.texel_centre's: below 0 the rays were asked for a value a pixel and gave their texels
+  };
+  const std::array<Build, 3> builds = {{{"plain", {}, 1.f},
+                                        {"directional", {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}}, 1.f},
+                                        {"Attila's _sh", {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}, {"LIGHT_BOUNCE_MODELS", "1"}, {"LIGHT_BOUNCE_RESOLVED", "1"}}, -1.f}}};
+  struct Size {
+    UINT width, height, scale;
+    size_t lost_rows;  // without the step, within 5 km (tools/tw own4 far_ground.py, worked out apart from this test)
+  };
+  for (const Size& size : {Size{WIDTH, HEIGHT, 2, 15}, Size{WIDTH, HEIGHT, 4, 32}, Size{WIDTH / 2, HEIGHT / 2, 2, 16}, Size{WIDTH / 2, HEIGHT / 2, 4, 32}}) {
+    const Scene ground = LevelGround(size.width, size.height, {0, 1, 0}, false);
+    const Scene posts = LevelGround(size.width, size.height, {0, 1, 0}, true);
+    for (const Build& build : builds) {
+      const auto without = ApplyWith({WITHOUT}, build.defines);
+      const auto apply = ApplyWith({}, build.defines);
+      if (!without || !apply) {
+        Verdict(false, "  %u rows, texel %u, %s: not built", size.height, size.scale, build.name);
+        continue;
+      }
+      {
+        Chain chain = MakeChain(ground, size.scale);
+        chain.lb.texel_centre = build.centre_sign * static_cast<float>(size.scale / 2);
+        GroundBounce(ground, &chain, true, 0);
+        const auto now = Applied(chain, apply);
+        const auto before = Applied(chain, without);
+        size_t off = 0;
+        size_t lost_rows = 0;
+        size_t near_lost = 0;
+        for (size_t i = 0; i < now.size(); ++i) {
+          if (ground.surface[i] < 0) continue;
+          off += (std::abs(now[i][0] - 1.f) <= 1.f / 255.f) ? 0 : 1;
+          const auto x = static_cast<UINT>(i % size.width);
+          const auto y = static_cast<UINT>(i / size.width);
+          const float distance = PixelDistance(ground, x, y);
+          lost_rows += (x == size.width / 2 && distance <= 5000.f && before[i][0] == 0.f) ? 1 : 0;
+          near_lost += (distance < 30.f && before[i][0] == 0.f) ? 1 : 0;
+        }
+        Verdict(off == 0 && lost_rows == size.lost_rows && near_lost == 0,
+                "  %u rows, texel %u, %-12s: a bounce of 1 everywhere: %zu ground pixels off by over 1/255; without the step %zu rows get none (%zu expected), %zu pixels of them nearer than 30 m",
+                size.height, size.scale, build.name, off, lost_rows, size.lost_rows, near_lost);
+      }
+      Chain chain = MakeChain(posts, size.scale);
+      chain.lb.texel_centre = build.centre_sign * static_cast<float>(size.scale / 2);
+      const auto texels = GroundBounce(posts, &chain, false, 0);
+      const GroundCount count = CountGround(posts, chain, texels, Applied(chain, without), Applied(chain, apply));
+      Verdict(count.changed == 0 && count.wrong == 0 && count.empty > 0 && count.filled > count.empty,
+              "  %u rows, texel %u, %-12s: each texel its own light, posts: %zu pixels filled (%zu with no surface about: 0), %zu wrong; %zu others changed",
+              size.height, size.scale, build.name, count.filled, count.empty, count.wrong, count.changed);
+    }
+  }
+
+  // The other forms, each at 4K.
+  const auto without = ApplyWith({WITHOUT}, {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}});
+  if (!without) return Verdict(false, "  the apply without the step: not built");
+  {
+    const Scene full = LevelGround(WIDTH, HEIGHT, {0, 1, 0}, true);
+    Chain chain = MakeChain(full, 1);
+    GroundBounce(full, &chain, false, 0);
+    Verdict(Applied(chain, without) == Applied(chain, on.apply), "  Full: the step changes nothing, the sky included");
+  }
+  for (int msaa = 1; msaa <= 2; ++msaa) {
+    const Scene ground = LevelGround(WIDTH, HEIGHT, {0, 1, 0}, false);
+    Chain chain = MakeChain(ground, 2);
+    chain.lb.texel_centre = 1.f;
+    GroundBounce(ground, &chain, true, 0);
+    ApplyStep(chain, on, false, msaa);
+    const auto now = ReadFloats(chain.output_ms);
+    size_t off = 0;
+    for (size_t i = 0; i < now.size(); ++i) off += (ground.surface[i] < 0 || std::abs(now[i][0] - 1.f) <= 1.f / 255.f) ? 0 : 1;
+    Verdict(off == 0, "  %s: %zu ground pixels off a bounce of 1", (msaa == 1) ? "_ms apply (per sample)" : "_ms_pixel apply", off);
+  }
+
+  // Directional: item 3's uniform sky from texels that face up onto pixels turned 30 degrees: (1 + cos 30) / 2 of it at every
+  // distance.
+  constexpr std::pair<const char*, const char*> NO_DIRECTION = {"sh = BounceTexelSh(nearest, kept.rgb, normal);", ""};
+  const auto directional = [&](const ComPtr<ID3D11PixelShader>& apply, UINT scale, size_t* filled) {
+    const double turn = 30 * PI / 180;
+    const Scene ground = LevelGround(WIDTH, HEIGHT, {0, std::cos(turn), std::sin(turn)}, false);
+    Chain chain = MakeChain(ground, scale);
+    chain.sh = true;
+    chain.lb.directional = 1.f;
+    std::vector<std::array<uint32_t, 2>> geometry(size_t{chain.trace_width} * chain.trace_height);
+    for (UINT y = 0; y < chain.trace_height; ++y) {
+      for (UINT x = 0; x < chain.trace_width; ++x) {
+        geometry[(size_t{y} * chain.trace_width) + x] = {std::bit_cast<uint32_t>(ground.depth[(size_t{y} * scale * WIDTH) + (x * scale)][0]), EncodeNormal({0, 1, 0})};
+      }
+    }
+    chain.prepared_geometry = Make(chain.trace_width, chain.trace_height, DXGI_FORMAT_R32G32_UINT, 1, 1, geometry.data());
+    const std::vector<std::array<float, 4>> light(geometry.size(), {1.f, 1.f, 1.f, 0.f});
+    const std::vector<std::array<float, 4>> moments(geometry.size(), {0.f, 0.5f, 0.f, 0.5f});
+    const Texture light_texture = Make(chain.trace_width, chain.trace_height, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, light.data());
+    const Texture moments_texture = Make(chain.trace_width, chain.trace_height, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 1, moments.data());
+    constexpr std::array<float, 4> INJECT_MODE = {};
+    Use(chain);
+    SetConstants(0, INJECT_MODE.data(), sizeof(INJECT_MODE));
+    Draw(inject.Get(), {chain.history[chain.index].rtvs[0].Get(), chain.history_sh[chain.index].rtvs[0].Get(), chain.history_zonal[chain.index].rtvs[0].Get()},
+         {{0, light_texture.srv.Get()}, {1, moments_texture.srv.Get()}, {47, chain.prepared_geometry.srv.Get()}}, chain.trace_width, chain.trace_height);
+    const auto now = Applied(chain, apply);
+    const auto before = Applied(chain, without);
+    size_t off = 0;
+    *filled = 0;
+    for (size_t i = 0; i < now.size(); ++i) {
+      if (ground.surface[i] < 0) continue;
+      off += (std::abs(now[i][0] - ((1 + std::cos(turn)) / 2)) <= 2e-3) ? 0 : 1;
+      *filled += (before[i][0] == 0.f) ? 1 : 0;
+    }
+    return off;
+  };
+  for (const UINT scale : {2u, 4u}) {
+    size_t filled = 0;
+    const size_t off = directional(on.apply, scale, &filled);
+    Verdict(off == 0 && filled > 0, "  directional, texel %u: %zu ground pixels off (1 + cos 30) / 2 by over 2e-3, %zu filled", scale, off, filled);
+  }
+  {
+    size_t filled = 0;
+    const auto shader = ApplyWith({NO_DIRECTION}, {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}});
+    const size_t off = shader ? directional(shader, 2, &filled) : 0;
+    Verdict(off > 0, "  CONTROL, the nearest texel's direction left out: %zu pixels off (must be some)", off);
+  }
+
+  // A view smaller than its textures (the DLSS render scale), and the planted faults, on the posts' scene.
+  const Scene posts = LevelGround(WIDTH, HEIGHT, {0, 1, 0}, true);
+  struct Fault {
+    const char* name;
+    std::vector<std::pair<const char*, const char*>> texts;
+    bool right;
+  };
+  const std::array<Fault, 6> faults = {{
+      {"a view smaller than its textures", {}, true},
+      {"CONTROL, the farthest texel", {{"surface > 0.f && difference < nearest_difference", "surface > 0.f && (nearest_difference > 1.e29f || difference > nearest_difference)"}}, false},
+      {"CONTROL, a texel of the sky", {{"surface > 0.f && difference < nearest_difference", "difference < nearest_difference"}}, false},
+      {"CONTROL, texels past the view", {{"int2(BounceRegionLast(0u, size))", "int2(size) - 1"}}, false},
+      {"CONTROL, the view depth for the distance", {{"abs(surface - distance);\n", "abs(surface - position.z);\n"}}, false},
+      {"CONTROL, a pixel of the sky", {{" && distance < 1e5f", ""}}, false},
+  }};
+  Chain chain = MakeChain(posts, 2);
+  chain.lb.texel_centre = 1.f;
+  const auto texels = GroundBounce(posts, &chain, false, 8);
+  const auto before = Applied(chain, without);
+  for (const auto& [name, texts, right] : faults) {
+    const auto shader = texts.empty() ? on.apply : ApplyWith({texts.front()}, {{"LIGHT_BOUNCE_DIRECTIONAL", "1"}});
+    if (!shader) {
+      Verdict(false, "  %s: not built", name);
+      continue;
+    }
+    const GroundCount count = CountGround(posts, chain, texels, before, Applied(chain, shader));
+    Verdict(count.filled > 0 && count.changed == 0 && (count.wrong == 0) == right, "  %s: %zu of %zu filled pixels wrong%s; %zu others changed", name, count.wrong,
+            count.filled, right ? "" : " (must be some)", count.changed);
+  }
+
+  // Item 6's room (everything within 7 m) through the real passes: wherever the apply without the step has light, its bits.
+  for (int row = 0; row < 2; ++row) {
+    for (const UINT scale : {2u, 4u}) {
+      Chain room = MakeChain(Room(WIDTH, HEIGHT, 0.35, true), scale);
+      room.sh = (row == 1);
+      room.lb.directional = static_cast<float>(row);
+      RunFrame(&room, on, true);
+      const auto now = ReadFloats(room.output);
+      ApplyStep(room, Passes{.apply = without}, true);
+      const auto old = ReadFloats(room.output);
+      size_t lit = 0;
+      size_t changed = 0;
+      size_t filled = 0;
+      for (size_t i = 0; i < now.size(); ++i) {
+        const bool any = old[i][0] != 0.f || old[i][1] != 0.f || old[i][2] != 0.f;
+        lit += any ? 1 : 0;
+        changed += (any && now[i] != old[i]) ? 1 : 0;
+        filled += (!any && now[i] != old[i]) ? 1 : 0;
+      }
+      Verdict(lit > 0 && changed == 0, "  the bumpy room, texel %u, directional %s: %zu of %zu lit pixels changed, %zu dark ones filled", scale,
+              (row == 1) ? "on" : "off", changed, lit, filled);
+    }
   }
 }
 
@@ -2145,14 +2449,14 @@ void Timing(const Passes& before, const Passes& on) {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: tests.exe <repository> <before root> [items, e.g. 24; all: 1234567; t alone: the GPU time]\n");
+    std::printf("usage: tests.exe <repository> <before root> [items, e.g. 24; all: 12345678; t alone: the GPU time]\n");
     return 2;
   }
   repository = argv[1];
   before_root = (std::string(argv[2]) == "-") ? "" : argv[2];
-  const std::string items = (argc > 3) ? argv[3] : "1234567";
+  const std::string items = (argc > 3) ? argv[3] : "12345678";
   const bool timing = (items == "t");
-  if (!timing) renodx_test::PartNames(items, {"1", "2", "3", "4", "5", "6", "7"});
+  if (!timing) renodx_test::PartNames(items, {"1", "2", "3", "4", "5", "6", "7", "8"});
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                &device, nullptr, &context))) {
     return 3;
@@ -2173,7 +2477,7 @@ int main(int argc, char** argv) {
   if (!inject || !copy || !project || !gather || !wide_filter) return 3;
 
   // Attila's passes with the define; for item 1 and the timing also the build before's (run.ps1 -Before) and these
-  // sources as built (build32\, checked against the build's code). Items 2-7 run the define's passes alone.
+  // sources as built (build32\, checked against the build's code). Items 2-8 run the define's passes alone.
   const bool row_off = timing || (items.find('1') != std::string::npos);
   std::array<std::vector<char>, 9> before_code;
   std::array<std::vector<char>, 9> on_code;
@@ -2215,6 +2519,7 @@ int main(int argc, char** argv) {
   if (items.find('5') != std::string::npos) RewriteOrder(on);
   if (items.find('6') != std::string::npos) Bumpy(on);
   if (items.find('7') != std::string::npos) SteepNormals(on);
+  if (items.find('8') != std::string::npos) FarGround(on);
   std::printf(failures == 0 ? "\nPASS\n" : "\n%d FAILED\n", failures);
   return failures;
 }
