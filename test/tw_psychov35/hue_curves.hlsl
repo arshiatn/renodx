@@ -11,10 +11,12 @@
 // toward the luminance clamped at white (Attila's engine form without its highlight limit), PsychoV35 at 0.18; their SDR
 // picture the stock path: the whiteout toward white from white + `whiteout_start` to white + `whiteout_end`, the
 // luminance clamped at white, each channel clipped. 8 Pharaoh's t00 (976C1C74) as it runs, `white` its burn: the ACES fit
-// with its lift and black, the handoff anchored at mid gray, Hue Clip toward the stock.
+// with its lift and black, the handoff anchored at mid gray, Hue Clip toward the stock; 9 Troy's t00 (0C12E608): curve 8 with
+// Troy's sky.
 // sdr 1: the game's SDR picture (its curve, each channel clipped at 1).
 #include "shared.h"
-// The games whose reference is their own SDR colour move the sky once, the others (HueClip) twice.
+// The games whose reference is their own SDR colour move the sky once, the others (HueClip) twice: RYSE_SKY, TROY_SKY and
+// PHARAOH_SKY are the TW_HUE_SKY_SCALE of those games' own shaders, read there by run.ps1.
 static float sky_scale = 2.f;
 #define TW_HUE_SKY_SCALE sky_scale
 #include "psycho35.hlsli"
@@ -85,7 +87,10 @@ float3 ChannelCurve(float3 c, int kind) {
 float4 main(float4 position : SV_Position) : SV_Target {
   const float3 c = scene.Load(int3(position.xy, 0)).xyz;
   const int kind = int(curve + 0.5f);
-  if (kind == 3 || kind == 4 || kind == 5 || kind == 8) sky_scale = 1.f;
+  if (kind == 3) sky_scale = RYSE_SKY;
+  if (kind == 4) sky_scale = 1.f;
+  if (kind == 5 || kind == 9) sky_scale = TROY_SKY;
+  if (kind == 8) sky_scale = PHARAOH_SKY;
   const float y = renodx::color::y::from::BT709(c);
   float3 hued;
   float mid_gray = 0.18f;
@@ -110,7 +115,7 @@ float4 main(float4 position : SV_Position) : SV_Target {
       return float4(saturate(whited * ((whited_y > 0.f) ? clamp(whited_y, 0.f, 1.f) / whited_y : 1.f)), 1.f);
     }
     hued = (strength > 0.f) ? renodx::tonemap::psychov::AttilaEngineHueClip(c, y, c, 0.f, 0.f, 1.f, false, strength) : c;
-  } else if (kind == 8) {
+  } else if (kind >= 8) {
     // Pharaoh's t00 (twpharaohdynasties/shaders/t00_0x976C1C74.ps_5_0.hlsl) as it runs, exposure 1 and
     // post_processing_strength 0 (both traced): its ACES fit on each channel of the scene plus the lift (0.25 x burn,
     // `white`), its black at the lift taken off; the handoff anchored where the fit reaches mid gray plus that black; Hue Clip

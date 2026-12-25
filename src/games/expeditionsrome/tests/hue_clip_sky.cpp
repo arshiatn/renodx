@@ -13,6 +13,8 @@
  *    below 97 % of Peak.
  * 3. Since the sky is turned to the game's hue after the curve (2026-12-22): its mean error at most 1.5 degrees at 50, 70 and
  *    100 (the review's card run of that form: 0.9 / 0.5 / 1.1; the forms before 1.6 to 5.5). The bars above stay as they were.
+ * 4. PsychoV35 meets Peak where the game's colour table ends (2026-12-25): at Peak 4000 / Paper White 203 the ramp's top (scene 46,
+ *    past the table's 43.7) is at least 99 % of Peak. CONTROL: lut00 with Musa's clip point, 100, must miss it.
  * --fault <lut00.cso>: a lut00 with a planted fault, which must miss a bar.
  * --before <lut00.cso>: the shader before the fix: SDR and UE Extended bit-near equal (1e-4 of the encoded range), and that
  * shader must fail 1 and 2 (controls).
@@ -24,12 +26,15 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "./lut_picture.hpp"
+#include "test/tw_changed_shader.hpp"
 
 namespace {
 
@@ -172,6 +177,10 @@ int Misses(const char* name) {
 }  // namespace
 
 int wmain(int count, wchar_t** arguments) {
+  if (count < 2) {
+    std::printf("hue_clip_sky <src/games/expeditionsrome> [--fault <lut00.cso>] [--before <lut00.cso>]\n");
+    return 2;
+  }
   if (!CreateDevice()) {
     std::printf("no D3D11 device\n");
     return 2;
@@ -179,6 +188,21 @@ int wmain(int count, wchar_t** arguments) {
   const auto sdr = DrawLut(Settings(0.f));
   const auto extended = DrawLut(Settings(1.f), 0.88f);
   CHECK(Misses("now") == 0, "a bar is missed (above)");
+  const auto top_of_peak_4000 = [] {
+    return Luminance(Picture(DrawLut(Settings(3.f, 4000.f)), true, {{46.f, 46.f, 46.f}})[0]) * NITS / 4000.f;
+  };
+  const float top = top_of_peak_4000();
+  const std::filesystem::path source = arguments[1];
+  const auto clip_code = tw_test::CompileChanged(source / "shaders/lut00_0x61F067B4.ps_5_0.hlsl", source / "lutbuilder.hlsli",
+                                                 "max(43.705f * mid_gray / 0.18f, peak)", "100.f");
+  ComPtr<ID3D11PixelShader> musa_clip;
+  device->CreatePixelShader(clip_code->GetBufferPointer(), clip_code->GetBufferSize(), nullptr, musa_clip.GetAddressOf());
+  std::swap(lut00, musa_clip);
+  const float musa_top = top_of_peak_4000();
+  std::swap(lut00, musa_clip);
+  std::printf("   Peak 4000: the ramp's top %.1f %% of Peak; control, Musa's clip point: %.1f %%\n", 100.f * top, 100.f * musa_top);
+  CHECK(top >= 0.99f, "PsychoV35 stops at %.1f %% of Peak 4000", 100.f * top);
+  CHECK(musa_top < 0.99f, "control: Musa's clip point reaches %.1f %% of Peak 4000", 100.f * musa_top);
   for (int index = 1; index + 1 < count; ++index) {
     const bool fault = std::wstring_view(arguments[index]) == L"--fault";
     if (!fault && std::wstring_view(arguments[index]) != L"--before") continue;

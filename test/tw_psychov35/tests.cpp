@@ -25,6 +25,10 @@
 //    own chain too (t00 EE1DA45C -> t01 850AEE44, Rendering Mode 3: its SDR curve is on xyY luminance, then each channel
 //    clipped, not Attila's curve per channel; an identity curve as Attila's, black 10^-4, white 1), and Thrones of
 //    Britannia's (its t00 8BF6B657 -> t01 D0FAF089, Thrones' builds), and WH1's / WH2's real chains (as part 3).
+//    4b: the games whose Hue Clip reference is their own SDR colour move the sky once (TW_HUE_SKY_SCALE 1): R.U.S.E.'s real post at the
+//    median map's grade, Ryse, Pharaoh and Troy through part 5's curves with the scale their own shaders set, each at its Hue Clip
+//    default (tw_shogun2_romer_toe has Shogun 2's). Bar, set before the card's run: the mean hue difference of sky blue, where
+//    SDR's brightest channel is 0.8 or more, at most 5 degrees; CONTROL: moved twice it must miss that (TestSkyHue).
 // 5. The same for the other games' kinds of stock curve (hue_curves.hlsl: a luminance curve then each channel clipped,
 //    or a curve on each channel), PsychoV35 right after Hue Clip as their shaders call it. Its WH3 form agrees with part
 //    4's WH3 (1.00); WH2's own t00 (curve 6: its anchored handoff, at burns 0.1, 0.3 and 0.5) too (1.00); WH1's tone
@@ -75,6 +79,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_hdr_colour.hpp"
 #include "../tw_tiles.hpp"
 
 namespace attila {
@@ -1610,18 +1615,59 @@ static void TestWh2Toe(const Chain& chain, const Shader& power, const Shader& st
 
 static float HueDegrees(const Float3& lab) { return std::atan2(lab[2], lab[1]) * 180.f / std::numbers::pi_v<float>; }
 
-static void ReportHue(const Chain& chain) {
-  // 64 columns: fire 0-7, sky blue 8-15 (b >= g >= r), 24 hues x 2 saturations 16-63; rows 2^-2 .. 2^7.4 of white.
+// 64 columns: fire 0-7, sky blue 8-15 (b >= g >= r), 24 hues x 2 saturations 16-63.
+static std::vector<Float3> HueReportColumns() {
   std::vector<Float3> columns;
   for (const float g : {0.2f, 0.3f, 0.4f, 0.5f}) {
     for (const float b : {0.03f, 0.1f}) columns.push_back({1.f, g, b});
   }
-  for (const float g : {0.45f, 0.55f, 0.65f, 0.75f}) {
-    for (const float r : {0.2f, 0.35f}) columns.push_back({r, g, 1.f});
-  }
+  columns.insert(columns.end(), tw_test::SKY_COLOURS.begin(), tw_test::SKY_COLOURS.end());
   for (int h = 0; h < 24; ++h) {
     for (const float s : {0.8f, 0.95f}) columns.push_back(Hue(h * 15.f, s));
   }
+  return columns;
+}
+
+// hue_curves.hlsl's curve `curve` (its `white`) on `scene`: the game's SDR picture (mode 0) or PsychoV35 behind Hue Clip.
+static std::vector<Float3> RunHueCurve(const Shader& curves, const std::vector<Float4>& scene, int curve, float white, float mode, float hue_clip) {
+  Bindings bindings;
+  bindings.views["scene"] = Texture2D(WIDTH, HEIGHT, scene);
+  bindings.words["curve"] = F({static_cast<float>(curve)});
+  bindings.words["strength"] = F({hue_clip});
+  bindings.words["sdr"] = F({mode == 0.f ? 1.f : 0.f});
+  bindings.words["white"] = F({white});
+  // Curve 7: `white` is the whiteout's end (0: none, its start and end far above white).
+  bindings.words["whiteout_start"] = F({(curve == 7 && white == 0.f) ? 1e6f : 0.f});
+  bindings.words["whiteout_end"] = F({(curve == 7 && white == 0.f) ? 2e6f : white});
+  bindings.injection = Bytes(AttilaInjection(3.f, 0.f));
+  std::vector<Float3> linear;
+  for (const auto& o : Draw(curves, bindings)) linear.push_back({o[0], o[1], o[2]});
+  return linear;
+}
+
+// 4b (the header): each game's shaders and the same with the sky moved twice.
+static void TestSkyHue(const Chain& chain, const Shader& curves_sky_twice, const Shader& ruse_post_sky_twice) {
+  const auto scene = Scene(HueReportColumns(), -2.f, 0.2f, 1.f);
+  const auto check = [](const char* name, const std::vector<Float3>& sdr, const std::vector<Float3>& once, const std::vector<Float3>& twice) {
+    const float error = tw_test::SkyHueError(sdr, once, WIDTH, 8, OkLab);
+    const float control = tw_test::SkyHueError(sdr, twice, WIDTH, 8, OkLab);
+    std::printf("4b. %s: the sky's hue %.2f degrees off the game's SDR picture; CONTROL, moved twice: %.2f\n", name, error, control);
+    CHECK(error <= 5.f);
+    CHECK(control > 5.f);
+  };
+  check("R.U.S.E.", RunRuse(*chain.ruse_post, scene, RUSE_MEDIAN_GRADE, 1.f, RuseInjection(0.f)),
+        RunRuse(*chain.ruse_post, scene, RUSE_MEDIAN_GRADE, 1.f, RuseInjection(3.f)),
+        RunRuse(ruse_post_sky_twice, scene, RUSE_MEDIAN_GRADE, 1.f, RuseInjection(3.f)));
+  for (const auto& [name, curve, white, hue_clip] :
+       {std::tuple{"Ryse", 3, 0.f, 0.8f}, std::tuple{"Pharaoh", 8, 0.2f, 0.8f}, std::tuple{"Troy", 9, 0.2f, 0.7f}}) {
+    check(name, RunHueCurve(*chain.curves, scene, curve, white, 0.f, 0.f), RunHueCurve(*chain.curves, scene, curve, white, 3.f, hue_clip),
+          RunHueCurve(curves_sky_twice, scene, curve, white, 3.f, hue_clip));
+  }
+}
+
+static void ReportHue(const Chain& chain) {
+  // Rows 2^-2 .. 2^7.4 of white.
+  const auto columns = HueReportColumns();
   const float first_stop = -2.f;
   const float stops_per_row = 0.2f;
   const std::vector<float> strengths = {0.f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.f, 1.25f, 1.5f, 2.f};
@@ -1699,19 +1745,8 @@ static void ReportHue(const Chain& chain) {
   curves.emplace_back("5. Pharaoh's and Troy's t00 (976C1C74, 0C12E608), burn 0", 8, 0.f);
   for (const auto& [curve_name, curve, white] : curves) {
     games.push_back({curve_name.c_str(), [&, curve, white](float mode, float hue_clip) {
-                       Bindings bindings;
-                       bindings.views["scene"] = Texture2D(WIDTH, HEIGHT, Scene(columns, first_stop, stops_per_row, (curve == 6) ? std::sqrt(white) : 1.f));
-                       bindings.words["curve"] = F({static_cast<float>(curve)});
-                       bindings.words["strength"] = F({hue_clip});
-                       bindings.words["sdr"] = F({mode == 0.f ? 1.f : 0.f});
-                       bindings.words["white"] = F({white});
-                       // Curve 7: `white` is the whiteout's end (0: none, its start and end far above white).
-                       bindings.words["whiteout_start"] = F({(curve == 7 && white == 0.f) ? 1e6f : 0.f});
-                       bindings.words["whiteout_end"] = F({(curve == 7 && white == 0.f) ? 2e6f : white});
-                       bindings.injection = Bytes(AttilaInjection(3.f, 0.f));
-                       std::vector<Float3> linear;
-                       for (const auto& o : Draw(*chain.curves, bindings)) linear.push_back({o[0], o[1], o[2]});
-                       return linear;
+                       return RunHueCurve(*chain.curves, Scene(columns, first_stop, stops_per_row, (curve == 6) ? std::sqrt(white) : 1.f), curve, white,
+                                          mode, hue_clip);
                      }});
   }
   for (const auto& game : games) {
@@ -2793,6 +2828,7 @@ int main(int argc, char** argv) {
   if (!report_only) TestPsychoV35(chain);
   if (!report_only) TestWh2Toe(chain, LoadPixelShader(after / "w2_t00_power.cso"), LoadPixelShader(after / "w2_t00_stock.cso"));
   if (!report_only) TestEdges(before, after, &chain);
+  TestSkyHue(chain, LoadPixelShader(after / "hue_curves_sky_twice.cso"), LoadPixelShader(after / "ruse_post_sky_twice.cso"));
   ReportHue(chain);
   ReportToe(chain);
   TestWh3Toe(shaders["g_wh3"], LoadPixelShader(after / "w_t00_dimmed.cso"));

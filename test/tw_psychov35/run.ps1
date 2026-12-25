@@ -201,14 +201,33 @@ foreach ($side in @(@{ Root = $repairRoot; Out = $afterShaders }, @{ Root = $bef
       /I (Join-Path $side.Root 'src\games\twattila') /Fo (Join-Path $side.Out 'v35_edges.cso') 2>$null | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: v35_edges.hlsl ($($side.Root))" }
 }
-# Part 5's curves (hue_curves.hlsl), with Attila's folder as the include path.
-& $fxc (Join-Path $testRoot 'hue_curves.hlsl') /T ps_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /E main `
-    /I (Join-Path $repairRoot 'src\games\twattila') /Fo (Join-Path $afterShaders 'hue_curves.cso') 2>$null | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'fxc failed: hue_curves.hlsl' }
+# Part 5's curves (hue_curves.hlsl), with Attila's folder as the include path, and part 4b's: each game's TW_HUE_SKY_SCALE as its
+# own shader sets it before psycho35.hlsli (that file's 2 where it does not); part 4b's control: 2 for all.
+$skyScales = foreach ($file in @('rysesonofrome\shaders\tonemap.hlsli', 'twtroy\shaders\t00_0x0C12E608.ps_5_0.hlsl', 'twpharaohdynasties\shaders\t00_0x976C1C74.ps_5_0.hlsl')) {
+  $match = [regex]::Match([IO.File]::ReadAllText((Join-Path $repairRoot "src\games\$file")),
+                          '(?m)^#define TW_HUE_SKY_SCALE (\S+)\s+#include "\.\./\.\./twattila/psycho35\.hlsli"')
+  if ($match.Success) { $match.Groups[1].Value } else { '2.f' }
+}
+foreach ($side in @(@{ Name = 'hue_curves'; Sky = $skyScales }, @{ Name = 'hue_curves_sky_twice'; Sky = @('2.f', '2.f', '2.f') })) {
+  & $fxc (Join-Path $testRoot 'hue_curves.hlsl') /T ps_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /E main `
+      /D "RYSE_SKY=$($side.Sky[0])" /D "TROY_SKY=$($side.Sky[1])" /D "PHARAOH_SKY=$($side.Sky[2])" `
+      /I (Join-Path $repairRoot 'src\games\twattila') /Fo (Join-Path $afterShaders "$($side.Name).cso") 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "fxc failed: hue_curves.hlsl ($($side.Name))" }
+}
 # R.U.S.E.'s post as ps_5_0 (the build's flags; /Gec takes its D3D9 sampler2D / COLOR syntax).
 & $fxc (Join-Path $repairRoot 'src\games\ruse\shaders\postprocess00_0x232EB5DF.ps_3_0.hlsl') /T ps_5_0 /D __SHADER_TARGET_MAJOR=5 `
     /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /E main /Fo (Join-Path $afterShaders 'ruse_post.cso') 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'fxc failed: R.U.S.E. post' }
+# Part 4b's control: that post with the sky moved twice (copies in the test's folder, its includes found by /I).
+$ruseShaders = Join-Path $repairRoot 'src\games\ruse\shaders'
+$ruseText = [IO.File]::ReadAllText((Join-Path $ruseShaders 'postprocess.hlsli'))
+$ruseLine = '#define TW_HUE_SKY_SCALE 1.f'
+if ($ruseText.Split([string[]]@($ruseLine), [StringSplitOptions]::None).Count -ne 2) { throw 'ruse_post_sky_twice: its line is not in postprocess.hlsli once' }
+[IO.File]::WriteAllText((Join-Path $testBuild 'postprocess.hlsli'), $ruseText.Replace($ruseLine, '#define TW_HUE_SKY_SCALE 2.f'))
+Copy-Item -LiteralPath (Join-Path $ruseShaders 'postprocess00_0x232EB5DF.ps_3_0.hlsl') -Destination (Join-Path $testBuild 'ruse_post_sky_twice.hlsl') -Force
+& $fxc (Join-Path $testBuild 'ruse_post_sky_twice.hlsl') /T ps_5_0 /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /E main `
+    /I $ruseShaders /Fo (Join-Path $afterShaders 'ruse_post_sky_twice.cso') 2>$null | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'fxc failed: R.U.S.E. post, the sky twice' }
 # R.U.S.E.'s replacements as the game runs them (ps_3_0, the build's flags): instruction slots.
 $slots = foreach ($file in Get-ChildItem -LiteralPath (Join-Path $repairRoot 'src\games\ruse\shaders') -Filter '*.ps_3_0.hlsl') {
   $listing = Join-Path $testBuild 'ruse_slots.asm'
