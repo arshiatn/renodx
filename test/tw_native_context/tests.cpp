@@ -322,6 +322,42 @@ int main() {
   CHECK(light_draw(mapped_light.Get()).empty());
   CHECK(map_upload(mapped_light.Get(), rows_of(11)));
   CHECK(only_light(light_draw(mapped_light.Get()), 11));
+  // Whether the draw's light is among the bound ones (DrawnLightTraced: Rome II's builds with the game's shadow map go by it): this
+  // frame's traced ones, or in a frame without a trace the kept bounce's; under and over the match distance; a light no upload told.
+  {
+    const auto near_light = [&](int light, float apart) {
+      const auto rows_there = rows_of(light);
+      return std::array<float, 4>{rows_there[0] + apart, rows_there[1], rows_there[2], rows_there[7]};
+    };
+    const auto told = [&](bool traced_now, std::vector<std::array<float, 4>> traced, std::vector<std::array<float, 4>> bounced) {
+      trace_lights(true);
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.traced_frame = (traced_now ? runtime.frame : runtime.frame - 1);
+        runtime.lights = std::move(traced);
+        runtime.bounced_lights = std::move(bounced);
+      }
+      light_draw(mapped_light.Get());
+      return core::DrawnLightTraced();
+    };
+    const uint64_t kept_traced_frame = runtime.traced_frame;
+    CHECK(map_upload(mapped_light.Get(), rows_of(13)));
+    CHECK(told(true, {near_light(5, 0.f), near_light(13, 0.2f)}, {}));
+    CHECK(!told(true, {near_light(5, 0.f), near_light(13, 0.3f)}, {near_light(13, 0.f)}));
+    CHECK(told(false, {near_light(5, 0.f)}, {near_light(13, 0.f)}));
+    CHECK(!told(false, {near_light(13, 0.f)}, {near_light(5, 0.f)}));
+    CHECK(!told(true, {}, {}));
+    trace_lights(false);
+    CHECK(light_draw(mapped_light.Get()).empty() && !core::DrawnLightTraced());
+    CHECK(!told(true, {near_light(13, 0.f), {}}, {}));  // watched again: its upload not seen
+    CHECK(map_upload(mapped_light.Get(), rows_of(11)));
+    CHECK(told(true, {near_light(11, 0.f)}, {}));
+    const std::unique_lock lock(runtime.mutex);
+    runtime.traced_frame = kept_traced_frame;
+    runtime.lights.clear();
+    runtime.bounced_lights.clear();
+    std::printf("3 the draw's light among the traced ones: at 0.2 m yes, at 0.3 m no, the kept bounce's in a frame without a trace, an untold light no\n");
+  }
   // Room for 4 buffers: the fifth takes the oldest's place (mapped_light, read again from its next upload on).
   for (auto& buffer : more) {
     trace_lights(true);
@@ -331,6 +367,7 @@ int main() {
   }
   trace_lights(true);
   CHECK(map_upload(mapped_light.Get(), rows_of(13)));
+  CHECK(core::internal::light_uploads_full_logged);
   CHECK(light_draw(mapped_light.Get()).empty());
   CHECK(map_upload(mapped_light.Get(), rows_of(14)));
   CHECK(only_light(light_draw(mapped_light.Get()), 14));

@@ -261,7 +261,9 @@ void ApplySdrPreset() {
 // x the light's traced visibility) draw only where the rays are bound (OnLightShadowsDraw), so without the rays the game's own;
 // WARP tools/tw/rome2/lights_r3 on each against the game's bytes. A build with the map is its plain twin's code x the map's share
 // (on stone and cloth it fades out over 15 m from the camera): the rays replace the map, so the plain twin's shader of ours
-// draws it, Attila's form (rt_scene.hpp OnPointShadowLightDraw: the map lit).
+// draws it, Attila's form (rt_scene.hpp OnPointShadowLightDraw: the map lit). A light the rays do not trace keeps its map: a draw
+// here is one light, so the game's own bytes draw it (OnLightShadowsDraw).
+constexpr size_t PLAIN_POINT_LIGHT_SHADERS = 26;
 constexpr std::array<uint32_t, 42> POINT_LIGHT_SHADERS = {
     0xEB8E5349, 0x7CB7BB8A, 0x04DC39EE, 0x9D4260BA, 0xE021B167, 0xE5D3E58F, 0x977F794E, 0xB8658A9B, 0x35C55373,
     0xE6CBBA92, 0x7D38EDEC, 0x1C5F3E24, 0xBFB1B8BE, 0xEEA0895B, 0x7668C232, 0x25EAE821, 0xAED219EE, 0xED9F7ABE,
@@ -330,6 +332,7 @@ constexpr auto OnLightShadowsDraw = []<typename Context>(Context& command) -> re
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> lit_bits;
   native->PSGetShaderResources(42, 1, lit_bits.GetAddressOf());
   if (!lit_bits) return {};
+  if (light >= POINT_LIGHT_SHADERS.begin() + PLAIN_POINT_LIGHT_SHADERS && !twattila::rt_scene::DrawnLightTraced()) return {};
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   auto& state = light_shadows;
