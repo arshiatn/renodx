@@ -8,7 +8,8 @@
 // F1  the sun's share = a processor copy within 1 / 1024, 64 weathers x 256 rays; a ray on whose way a decision hangs on the rounding of 32
 //     bits (three copies, a little moved, differ) is left out: at most a fifth. And at most 1e-5 of the picture outside the stretch, all weathers.
 // F2  fully lit 1, fully dark 0, to the bit, sky rays and a fog without numbers too; no sun sent: 1; no light at all, and a fog that starts
-//     behind the surface: (0, 0, 0, 1) on the screen and no ray; a torch with a wall 1 m behind it: as without the wall.
+//     behind the surface: (0, 0, 0, 1) on the screen and no ray; a torch with a wall 1 m behind it: as without the wall;
+//     a torch 0.3 m behind a wall: no light before it.
 // F3  the tent: a constant and a ramp come back within 1 / 512 with all four marched pixels, in textures larger than the picture.
 // F5  the history = the processor's step within 1 / 1024 (sun) and 1 / 512 (torches), camera turning and walking, in 32 and in 16 bits; the
 //     march's own last camera (L14, the shader's half: the trace's rows are another camera's); what 16 bits store is on average within 0.1 of
@@ -500,11 +501,13 @@ class Card {
     gpu_->Dispatch(march, (texels_[0] + 7) / 8, (texels_[1] + 7) / 8, 1);
     gpu_->Execute();
   }
-  // This frame's march is the next one's last. `whole`: with its torches' light without shadows (false: a planted fault).
+  // This frame's march is the next one's last. `whole`: with its torches' light without shadows (false, a planted fault: nothing ever stands there).
   void Keep(bool whole = true) {
     gpu_->list->CopyResource(last_.Get(), march_.Get());
     if (whole) {
       gpu_->list->CopyResource(whole_last_.Get(), whole_.Get());
+    } else {
+      gpu_->WriteTexture(whole_last_.Get(), std::vector<float>(Texels()).data(), 4);
     }
     gpu_->Execute();
   }
@@ -976,8 +979,13 @@ void Ends(gpu::Device* device, const Paths& paths, const std::vector<Fog>& weath
                                        .slices = 32});
   Caught(!behind(&by_metres), std::format("F2 metres on a ray without fog: {} rays", rays));
 
-  // One torch beside every ray, a wall 1 m behind it: the same picks, so the same light as without it.
-  card.SetPositions(camera, ground);
+  // One torch beside every ray, a wall 1 m behind it: the same picks, so the same light as without it. Every ray of view ends before that
+  // wall: fog behind it would rightly be dark.
+  card.SetPositions(camera, [&](uint32_t x, uint32_t y, const Vector& direction) {
+    const double way = ground(x, y, direction);
+    const double beside = cells_reference::Dot(direction, camera.right);
+    return (beside > 1e-3) ? std::min((way > 0.) ? way : 3000., 10.5 / beside) : way;
+  });
   card.SetSun(sun, false, middle);
   const Vector place = {camera.eye[0] + (camera.forward[0] * 12.) + (camera.right[0] * 10.), camera.eye[1] + 1., camera.eye[2] + (camera.forward[2] * 12.) + (camera.right[2] * 10.)};
   card.SetTorches({{.place = place, .reach = 40.f, .colour = {574.f, 400.f, 200.f}}}, camera.eye);
@@ -1003,9 +1011,23 @@ void Ends(gpu::Device* device, const Paths& paths, const std::vector<Fog>& weath
   const auto [open, unlit] = torch_light(&kernels, WALL_OPEN);
   const auto [walled, unlit_walled] = torch_light(&kernels, WALL_SHEET);
   Report(open > 0. && walled == open && unlit + unlit_walled == 0, std::format("F2 a torch with a wall 1 m behind it: {:.6g} of light, {:.6g} without the wall; {} texels whose sun share is not 1 without a sun", walled, open, unlit + unlit_walled));
-  Card::Kernels long_ray = card.Make({.name = "range_not_shortened", .march = {{"VisibilityReach(lamp_distance, SHADE_RAY_OFFSET) - skip;", "VisibilityReach(lamp_distance, SHADE_RAY_OFFSET);"}}, .slices = 32});
+  const std::string whole_ray = "OCCLUDED_KIND_A(start, way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE)";
+  Card::Kernels long_ray = card.Make({.name = "ray_past_the_lamp", .march = {{whole_ray, "OCCLUDED_KIND_A(start, way / lamp_distance, lamp_distance + 2.f * units_per_metre, NO_GRASS_SMOKE)"}}, .slices = 32});
   const double too_long = torch_light(&long_ray, WALL_SHEET).first;
-  Caught(too_long < 0.99 * open, std::format("F2 the range not shortened by the 2 m left out: {:.6g} of light", too_long));
+  Caught(too_long < 0.99 * open, std::format("F2 the ray 2 m longer than the way to the lamp: {:.6g} of light", too_long));
+
+  // The torch 0.3 m behind a wall that every ray of view ends before: nothing of it comes through.
+  const Vector& ahead = camera.forward;
+  card.SetPositions(camera, [&](uint32_t, uint32_t, const Vector& direction) { return 7.9 / cells_reference::Dot(direction, ahead); });
+  card.SetSun(sun, false, middle, false);
+  card.SetTorches({{.place = camera.eye + (ahead * 8.3), .reach = 40.f, .colour = {574.f, 400.f, 200.f}}}, camera.eye);
+  shot.plane = {static_cast<float>(ahead[0]), static_cast<float>(ahead[1]), static_cast<float>(ahead[2]), 8.f};
+  const double without_wall = torch_light(&kernels, WALL_OPEN).first;
+  const double through = torch_light(&kernels, WALL_SHEET).first;
+  Report(without_wall > 0. && through == 0., std::format("F2 a torch behind a wall: {:.6g} of light, {:.6g} without the wall", through, without_wall));
+  Card::Kernels skipping = card.Make({.name = "first_2_m_left_out", .march = {{whole_ray, "OCCLUDED_KIND_A(start + way * min(MARCH_SKIP * units_per_metre / lamp_distance, 1.f), way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE)"}}, .slices = 32});
+  const double leaked = torch_light(&skipping, WALL_SHEET).first;
+  Caught(leaked > 0.01 * without_wall, std::format("F2 the first 2 m of a torch's ray left out: {:.6g} of light through the wall", leaked));
 }
 
 // F3: the picture smaller than the textures (as with DLSS: they have the display's size), the texels behind it 1000.
@@ -1756,11 +1778,8 @@ void OneLamp(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
     right += weight * 574. * cells_reference::FIT_SMOOTH * lamp.reach * lamp.reach / (distance * distance) * (1. - fog.Opacity(distance, distance, camera.eye[1]));
   }
   right /= whole;
-  const Change no_skip = {"MARCH_SKIP = 2.f;", "MARCH_SKIP = 0.f;"};
   const auto off = [&](const std::string& name, const Changes& changes) {
-    Build build = {.name = name, .march = changes};
-    build.march.push_back(no_skip);
-    Card::Kernels kernels = card.Make(build);
+    Card::Kernels kernels = card.Make({.name = name, .march = changes});
     double sum = 0.;
     constexpr uint32_t FRAMES = 4096;
     card.ClearSums(FRAMES / BLOCK_FRAMES);
@@ -1773,7 +1792,7 @@ void OneLamp(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
     for (const auto& block : card.Sums(FRAMES / BLOCK_FRAMES)) sum += Luminance(block[0]) * BLOCK_FRAMES / FRAMES;
     return (sum / right) - 1.;
   };
-  const double form = off("no_skip", {});
+  const double form = off("as_shipped", {});
   Report(std::abs(form) <= 0.05, std::format("L8 a lamp 3 m beside the ray, its nearest 12 m lit: {:+.2f} % off the sum in pieces", form * 100.));
   const double even = off("even_start", {{"(from + each * Random(uint4(pixel, frame, lane + 6u)));", "lerp(taken.piece.x, taken.piece.y, Random(uint4(pixel, frame, lane + 6u)));"}});
   Caught(std::abs(even) > 0.05, std::format("L8 an even start over the step: {:+.2f} %", even * 100.));
@@ -1919,9 +1938,7 @@ void OneGameTorch(gpu::Device* device, const Paths& paths) {
     if (along < 0.) half_lit += light;
   }
   const auto judge = [&](const std::string& name, const Changes& changes, bool history = false) {
-    Build build = {.name = name, .march = changes, .slices = 16};
-    build.march.push_back({"MARCH_SKIP = 2.f;", "MARCH_SKIP = 0.f;"});
-    Card::Kernels kernels = card.Make(build);
+    Card::Kernels kernels = card.Make({.name = name, .march = changes, .slices = 16});
     constexpr uint32_t BLOCKS = 4096 / BLOCK_FRAMES;
     card.ClearSums(BLOCKS);
     for (uint32_t frame = 0; frame < 4096; ++frame) {
@@ -1943,7 +1960,7 @@ void OneGameTorch(gpu::Device* device, const Paths& paths) {
     const std::string words = std::format("{:.2f} % of the torch's light, right {:.2f} %, standard error {:.2f} %", 100. * sum / whole, 100. * wanted / whole, 100. * error / whole);
     return std::pair{std::abs(sum - wanted) <= (3. * error) + (0.01 * whole), words};
   };
-  const auto [passed, words] = judge("no_skip", {});
+  const auto [passed, words] = judge("as_shipped", {});
   Report(passed, "L6b one torch, a quarter of its stretch lit: " + words);
   const Change even = {"(from + each * saturate(left / max(light, 1e-20f)))", "lerp(taken.piece.x, taken.piece.y, u)"};
   const auto [even_passed, even_words] = judge("even_over_the_piece", {even});
@@ -1966,9 +1983,7 @@ void OneGameTorch(gpu::Device* device, const Paths& paths) {
   shot.plane[3] = static_cast<float>(MIDDLE - (0.75 * half));
   shot.dark = static_cast<float>(0.25 * half);
   const auto falls = [&](const std::string& name, const Changes& changes, bool keep_whole = true) {
-    Build build = {.name = name, .march = changes, .slices = 16};
-    build.march.push_back({"MARCH_SKIP = 2.f;", "MARCH_SKIP = 0.f;"});
-    Card::Kernels kernels = wide.Make(build);
+    Card::Kernels kernels = wide.Make({.name = name, .march = changes, .slices = 16});
     constexpr uint32_t ROUNDS = 4;
     constexpr uint32_t FRAMES = 101;
     std::array<double, 2> glow = {};

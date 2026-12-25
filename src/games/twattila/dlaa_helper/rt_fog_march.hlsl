@@ -39,7 +39,7 @@ Texture2D<float> march_whole_last : register(t9, space4);
 RWTexture2D<float4> march : register(u6, space4);     // rgb the torches' mean light in the fog, a the sun's share of it (../rt_battle_fog.hlsli FogShareOf)
 RWTexture2D<float> march_whole : register(u11, space4);  // the brightness of the game's own torches' light in the fog without their shadows
 
-static const float MARCH_SKIP = 2.f;           // metres a shadow ray leaves out at its start [NV: fog_raymarch.comp.hlsl:103]
+static const float MARCH_SKIP = 2.f;           // metres a ray toward the sun leaves out at its start [NV: fog_raymarch.comp.hlsl:103]
 static const float MARCH_SUN_RANGE = 10000.f;  // metres toward the sun [NV: fog_common.h:335]
 static const float MARCH_NO_FOG = 1e-4f;       // the most fog a ray may hold and still count as one without [OURS: a fortieth of an 8-bit step; hers has no near end]
 static const float MARCH_KEEPS = 0.92f;        // of the last frame [NV: renderer.hpp:998]
@@ -70,13 +70,14 @@ struct TorchStep {
   float share;    // that light's brightness
 };
 
-// Whether a place of the fog sees a lamp's point; the first 2 m are left out of the ray [NV: fog_raymarch.comp.hlsl:99-125].
+// Whether a place of the fog sees a lamp's point, from the place itself, as the light cells ask it [NV: RTX Remix a437ee8
+// RtxdiApplicationBridge.slangh:1508-1527, ray.slangh:92-105, ray.h:58: a volume's ray starts at its point, TMin 0]. The forest sample leaves
+// out the first 2 m here too (fog_raymarch.comp.hlsl:99-125), for lamps that reach tens of metres; of a torch of the game's own that reaches
+// 4 m, a wall 0.3 m behind it would let through three quarters of what it keeps back.
 bool FogSees(float3 start, float3 lamp) {
   const float3 way = lamp - start;
   const float lamp_distance = length(way);
-  const float skip = MARCH_SKIP * units_per_metre;
-  const float range = VisibilityReach(lamp_distance, SHADE_RAY_OFFSET) - skip;
-  return range <= 0.f || !OCCLUDED_KIND_A(start + way * (skip / lamp_distance), way / lamp_distance, range, NO_GRASS_SMOKE);
+  return lamp_distance <= LIGHT_RAY_FLOOR || !OCCLUDED_KIND_A(start, way / lamp_distance, VisibilityReach(lamp_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
 }
 
 // The mean of 1 / distance^2 to a lamp over the stretch `piece` of a ray that passes it at `off`, `middle` units along
