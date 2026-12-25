@@ -16,6 +16,11 @@
 
 namespace twattila::dlaa_helper {
 
+// The Agility SDK beside the helper (D3D12\D3D12Core.dll), for a device factory of its own: ray tracing's device, FSR's where Windows'
+// own D3D12 is too old for FSR 4.
+inline constexpr UINT AGILITY_SDK_VERSION = 621;
+inline constexpr GUID SDK_CONFIGURATION = {0x7cda6aca, 0xa03e, 0x49c8, {0x94, 0x58, 0x03, 0x34, 0xd2, 0x0e, 0x07, 0xce}};  // CLSID_D3D12SDKConfiguration
+
 // The test harnesses' device losses: `variable`=<n> (0: none) removes a device at the n-th call its owner counts, as a
 // GPU hang removes it (main.cpp makes a new one). RENODX_TW_TEST_DEVICE_REMOVAL: Ray Reconstruction's evaluations;
 // RENODX_TW_TEST_FG_DEVICE_REMOVAL: frame generation's presents (Streamline's or FSR's / XeSS's).
