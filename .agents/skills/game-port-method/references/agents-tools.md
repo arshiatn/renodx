@@ -15,6 +15,9 @@ Tools live in the maintainer's `tools/tw`, outside the repo: ask for its path. A
 - Every build runs inside the build queue: `python -I -B tools/tw/lab/build_lock.py run -- <command>`. It lets 8 run at once: measured, more finish fewer an hour. It has its own memory guard, and a running build is never stopped for memory.
 - Never hold a build slot while waiting for the card. One add-on build per finished state, not per commit; a compile check of one file is `clang-cl -fsyntax-only`, inside the queue too.
 - Read a build's last lines before writing "exit 0" anywhere. End a hung build at once: it blocks the queue.
+- The queue's last line "exit 0" is the queue's own. Read the program's line, by its name; a compile check can end with 0 and hold a FAIL in its text, and an exit code that is a multiple of 256 reads as 0 in Bash.
+- Paths over 260 letters fail in the compiler and in git: name a test tree with 7 letters or fewer. `clang-cl` wants `--target` before `--`.
+- A detached Bash needs its PATH set in the script. A stopped chain leaves lock folders and half-made outputs: the next start clears its own, by name. Time limits start when the ticket is held, not when it is asked for.
 - A release, a merge and a speed test build without any build cache.
 - Start scripts with `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`; the script writes its own log.
 
@@ -32,6 +35,10 @@ Tools live in the maintainer's `tools/tw`, outside the repo: ask for its path. A
 - A worktree may link `build\downloads` and `external\*` into the main checkout, never `bin`. Delete the links alone before any recursive delete.
 - Absolute paths and `git -C <worktree>`; never `cd` into another agent's worktree.
 - One branch is merged at a time, then the merged tree is verified once: every target, the suites, the harness, page dumps.
+- **Numbers clash without a conflict**: git joins two branches that both took bridge version 79, the same flag bit, settings revision or own-part number, and it compiles. Before a merge list the new numbers of both sides; the branch that lands second takes the next free one. After it, look for each side's lines in every joined block: a conflict solved by taking one side can drop the other's flag, and no test may see it (found by reading, before the merge). Pin such a line with a text row.
+- **Look at the open branches first** (`git log -S <name> --all`): one cure was written twice, on two branches. A patch says on which commit it stands and which older patch it replaces.
+- A base is a commit, never a branch's name: the name moves while the chain runs. The branch with the most risk goes last in a train.
+- A tool or a page that others are using is replaced by a new file and a rename, never written in place.
 
 ## Reviews
 

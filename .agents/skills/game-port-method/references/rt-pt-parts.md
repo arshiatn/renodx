@@ -38,6 +38,11 @@ A game gets the hybrid first: each part is useful alone and is proven alone. Low
 
 - **A hit is lit by what doesn't depend on the view**: base colour, the game's sun at its own scale, N.L, a traced shadow, the paths' own occluded sky. Never the tone-mapped picture or a screen pixel's highlights. A light term goes into the seen and the unseen route together or into neither.
 - **AO darkens ambient light only**, never the sun's or a torch's direct light (NVIDIA's form; the maintainer, 2026-12-21).
+- **A leaf, a sheet or a sail is one material**: the same front and back share for light samples and for the rays, or it is lit twice (1.33 to 1.54 times too bright, calculated). A torch behind it lights it, as in RTXPT and RTX Remix (path_leaf_1225).
+- **Reuse counts from where the ray starts**, not from the surface point: a start 7 mm off the surface made the shine 0.55 % dark at roughness 0.05 (measured in a test room; the cause calculated, one reader; path_leaf_1225, bfe30c074).
+- **A feature that is off isn't in the kernel**: NEE-AT behind a run-time bit cost the hybrid about 0.5 ms in scenes that never used it. Two builds, as RTXPT's `PT_NEE_ENABLED`. What stays alive over every ray loop costs too: the cut-out masks' five places that sample, one for each address mode, took 1.5 ms (unified, night), gone with one place and a sampler heap; one more read at each candidate that waits for another one, with a branch before it, took 0.2 ms (hybrid, torches). RTXPT's record holds the texture's own number.
+- **The light cache can fill**: cells live 1,800 frames unseen, and in a night battle 98.9 % of the places were taken and 94 % of new cells refused, 84 % of the picture's pixels without one. The cells asked longest ago go first; "asked" counts the rays that read it too, not only the picture [7f5c69b05].
+- **The first picture with rays** comes when the new scene's meshes and masks are ready together; before that the game's own shadows stay (first_ray_pictures_1225).
 - **Rays meet cut-outs**: bounce and reflection rays test leaves too, not only the sun's. Ours once passed through them for weeks: trees and the ground below came out too bright, and crowns were missing in reflections. Grass blocks torch light too, by default (the maintainer, 2026-12-21).
 - **A skinned mesh the game rewrites within a frame** is read before the rewrite. Find last frame's instance by the engine's own number where there is one. By place, a match counts only when it is clearly nearer than the next one; otherwise the instance has no past that frame. A wrong neighbour is worse than none.
 - **Placing by rows**: a rigid mesh is placed once only when its position is rows x vertex. Upright trees, blends of two row sets and wind need their own form, and swaying blends divide by w too.
@@ -59,6 +64,8 @@ A game gets the hybrid first: each part is useful alone and is proven alone. Low
 | Material type | Kinds that must not share light get their own id (NRD's material id: skin, hair and leaves, metal, the rest). The kind is asked from the game's own stencil or G-buffer bit at that moment, skin before water | Bare skin taken for water |
 | Albedo and specular albedo | RR's guides from the surface as lit, layers in front included ([NV: DLSS-RR Integration Guide]) | A guide hole under forward or blended draws |
 | Hit distance | From the ray that made the light, not from a reprojected one | - |
+| Time | This frame's guides for this frame's rays: write normals, roughness and motion before the trace | Under NRD eight games traced against the guides of the frame before (early_guides_1225) |
+| Bits | Enough steps for the darkest light: NVIDIA's own packing where it asks for one | 16-bit steps lost about 0.5 % of the bounce and 1 to 2 % of the reflections |
 | Samples | Independent each frame: every dimension hashed on its own | Repeated paths look like a pattern the denoiser keeps |
 
 ## Which denoiser runs

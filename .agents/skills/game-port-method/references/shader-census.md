@@ -2,6 +2,27 @@
 
 Steps 1 and 2 of [SKILL.md](../SKILL.md)'s The port in one run. Every port starts here, before any feature: the map is read offline from the files the game ships, and a feature built before it misses the permutations no scene drew.
 
+## Where the games keep their shaders
+
+Every game here ships its whole set in its own files. Cut it from there; a DevKit or startup dump holds only what one run compiled.
+
+| Game | Shaders | Files in the game folder |
+|---|---|---|
+| Attila | 3,352 | `data\data.pack`, `data\blood.pack` (820, a DLC pack forgotten once), `data\boot.pack` |
+| Rome II | 2,626 (+ 849 old copies never loaded) | `data_rome2.pack`, `data.pack`, `blood_rome2.pack`, `boot.pack` |
+| Thrones of Britannia | 3,366 | `data.pack`, `blood.pack`, `boot.pack` |
+| Shogun 2 | 673 | `shaders.pack`, `boot.pack` |
+| Warhammer I, II, III | 2,879, 3,818, 2,979 | `shaders.pack`, `boot.pack` |
+| Troy, Pharaoh | 3,098, 3,156 | `shaders.pack`, `shaders_bl.pack` (DLC), `boot.pack` |
+| ROME Remastered | 1,137 | `Contents\Resources\FeralShaders\*.dxbc` |
+| Ryse | 6,421 | `Engine\ShaderCache.pak`, `GameRyse\_FastLoad\ShaderCacheStartup.pak` |
+| Tales of Arise | 48,836 | the plain entries of the `pakchunk` files, all of them; most tone mapping, AO and post shaders stand in the global shader cache in `pakchunk0`. The old `ue_pak_walk.py` lost its place there and skipped 85,394 plain entries: count the bytes no entry covers, they must be 0 |
+| Expeditions: Rome | 54,722 | `pakchunk0*.pak` |
+| Divinity: Original Sin EE, 2 DE | 3,184, 7,187 | `Data\Materials.pak`, `EngineShaders.pak`, `Patch*.pak` (`.bshd`) |
+| R.U.S.E. | 1,803 | `Data\PC\190852\ZZ_Win.dat` (`.shc`) |
+
+A shader that is "missing" in a report is one the add-on's tables do not name; the bytes are there.
+
 ## The shader map
 
 One pass over every shader the game ships gives these files per game:
@@ -64,6 +85,46 @@ What each part does with its columns: [rt-pt-parts.md](rt-pt-parts.md).
 - **Covered means the table that does that job names it.** A motion row says nothing about the shader's fog, a table that only counts or logs, or whose header no source file includes, covers nothing, a row behind a test switch that is off is open (Attila: 1,012 of 1,067 readers of the sun map), and "another build of the same source is in the table" is not covered. Attila's covered cells fell from 24,725 to 984 with this rule. Even then "table" is a claim: one patched read is enough for it, so the reader checks each read. General rules (screen sizes, depth, UI) count as cover too and can hide a missing table row.
 - **The count closes**: packs, dump, records, verdicts, tables: each equals the one before or the difference is named.
 - **A result carries the versions it came from** (tool, dump, add-on tree). A report older than one of them is rerun, not read.
+
+## The second map (cuts, motion, patterns)
+
+The census says what a shader is; the second map asks per shader whether it cuts light, moves without motion vectors, or draws a pattern that swims. Scripts, tables and the reader's brief (`slice_brief.md`): the maintainer's `tools/tw/testbin/scratch/coord_1218/night_1221/mapg/`.
+
+1. The census first, with listings and facts.
+2. One trace each of a battle or play, the menu and the campaign, at 100% and at 50%, with today's trace writer (formats, blend, depth write, cull).
+3. `scan3.py` and `flow3.py` (the listings), `vlight.py`, `trace2.py`, `addon2.py` (every add-on's setting rows, those made by `slider(..)`, `percent(..)` and `vfx(..)` too, comments left out), `mvtab.py <newest commit>`; Total War also `tone2.py`. The game's scene-end pass (its last full-size draw, read by hand) goes into `kinds2.py`.
+4. Before the map runs, at least three known shaders per question that must be found and two that must not, read by hand, go into `truth.tsv`. A wrong case = no table.
+5. In this order: `scan3.py`, `truthfile.py`, `map3.py -dev`, `truth3.py -pilots`, `mkexc.py`, `map3.py`, `chk_slices.py`, `truefinds.py`. Readers take the drawn slice first, one reader per 200 groups.
+6. The bench for cuts, broken numbers and our files against the game's bytes.
+
+**Answers**
+- A cell ends as ok or no with a proof, open with a plan row, or ask with the reading that decides. A general rule of the add-on is a claim, never ok.
+- An effect's kind comes from the shader's own name, whole words (split camel case first). A word in a constant's or texture's name is a guess.
+- Every trace is read, not a sample; a drawn shader without a format is a question, never left out.
+- After readers have answered, read only what a trace shows drawn; undrawn lines wait for a trace. Ask "which setting draws it" before anybody fixes a build nobody draws.
+- A second reader's verdict goes into `second_read.tsv` and stands above the first answer; a first "open" is a claim until then. Two readers can share one mistake: the listing decides.
+- Every find a reader called real goes into `truth.tsv`; `truefinds.py` stops the map when an open one falls silent.
+- A lane names its shaders, and is not done while one has an empty cell, an untreated sibling build, an old hash, or an edited decompile without its bench line. No script checks this yet: go through the list by hand.
+
+**Measuring a rule set**
+- Three steps: tune on some games; read the other games' wrong list once; judge 80 unopened lines at the listing BEFORE looking at the script's word. A share on lines the rules were made from is no result.
+- Give the count beside the share, and how many come from one game (57 of our 80 did). Count by question too: a good total can hide one bad question (wrong finds: cut 74%, motion 24%).
+
+**Cuts**
+- A cut counts only on a target that holds light, only when more than the limit can arrive, and only when three colour parts are cut (together, one by one, or through a table's coordinate).
+- Ask what happens to the value AFTER the cut: multiplied with light = surface colour or a share, no fault; added as light, or the last step = a fault.
+- A pass that runs the game's own bytes BEHIND a display curve we replace gets a picture above 1: ask every cut there; "drawn after the scene" is no excuse (ROME Remastered's upscaler).
+- A limit of 10 or more on unpacked light is a guard; a packed number counts by its steps.
+- Unreal's surface colour: [engines.md](engines.md).
+
+**Motion**
+- First look the shader up in our own motion tables, then at its outputs: only place and texture places, drawn into shadow maps only = no question.
+- "Moves without writing depth" needs a trace or a look at its pixel shaders: with one solid G-buffer pixel shader of the same name it can write depth (Warhammer II 469520B3).
+- Rows that hold an effect's place may also hold its clock: keep both of last frame.
+- Rows only, no time, wind or bones, and the name of a tree, ground or mountain tile = stands still.
+
+**Patterns**
+- A clock turns a pattern only when it is added to the place or the hash, not when it scales something.
 
 ## Step 2: coverage verdicts
 
