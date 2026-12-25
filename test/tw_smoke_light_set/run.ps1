@@ -1,7 +1,8 @@
 # Smoke Light's four arrays: when the add-on makes them and gives them back (tests.cpp). amd64, Attila 64's page. rt_scene.hpp includes
 # the add-on's embedded shaders: build renodx-twattila first (build\twattila.include).
 # -Step build (inside build_lock): the test, four mutants of the rule (rt_core.hpp StoresSmokeLight), one of the new arrays' clear
-# (dlaa_bridge.hpp Prepare) and one of the row's greying (rt_scene.hpp) in a copy of the headers.
+# (dlaa_bridge.hpp Prepare), one of the row's greying (rt_scene.hpp) and one of the grass's capture (rt_core.hpp GrassMet) in a copy of
+# the headers.
 # -Step run: the test on the graphics card (under 1 minute), the mutants' rules on the processor, each of which must fail, then the
 # mutant without the clear on the card: its arrays must be missing from Windows' count, and nothing else may fail.
 param([string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
@@ -44,6 +45,11 @@ if ($Step -ne 'run') {
     Build-Test $mutantRoot "mutant_$($mutant.Key).exe"
   }
   [IO.File]::WriteAllText($core, $text)
+  $met = '         || (GrassInEveryRay(settings) && (settings.local_lights || settings.specular_occlusion));'
+  if (([regex]::Matches($text, [regex]::Escape($met))).Count -ne 1) { throw 'GrassMet''s last line is not in rt_core.hpp exactly once' }
+  [IO.File]::WriteAllText($core, $text.Replace($met, '         ;'))
+  Build-Test $mutantRoot 'mutant_grass_left_out.exe'
+  [IO.File]::WriteAllText($core, $text)
   $bridge = Join-Path $mutantRoot 'src\games\twattila\dlaa_bridge.hpp'
   $text = [IO.File]::ReadAllText($bridge)
   $clear = 'context->ClearUnorderedAccessViewFloat(bridge.rt_volume_'
@@ -72,6 +78,10 @@ $lines = @(& (Join-Path $Out 'mutant_greyed_late.exe') rules)
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
 if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 1 the row, Torch Light at Real')) { $lines; throw "The mutant greyed_late: not the row at Real alone (exit $LASTEXITCODE)" }
 "PASS fault, greyed_late: $($failed[0])"
+$lines = @(& (Join-Path $Out 'mutant_grass_left_out.exe') rules)
+$failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
+if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 1 grass, the torches alone, Every Ray')) { $lines; throw "The mutant grass_left_out: not the torches' row alone (exit $LASTEXITCODE)" }
+"PASS fault, grass_left_out: $($failed[0])"
 $lines = @(Invoke-OnCard -Exe (Join-Path $Out 'mutant_not_cleared.exe') -Minutes 2 -VramGb 2 -RamGb 1)
 $failed = @($lines | Where-Object { "$_".StartsWith('FAIL') })
 if ($LASTEXITCODE -ne 1 -or $failed.Count -ne 1 -or -not $failed[0].StartsWith('FAIL 2 video memory')) { $lines; throw "The mutant not_cleared: not the memory's row alone (exit $LASTEXITCODE)" }

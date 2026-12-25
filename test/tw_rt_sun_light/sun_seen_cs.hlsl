@@ -39,7 +39,7 @@ uint KindMet(float3 origin, float3 direction) {
   ray.Direction = direction;
   ray.TMin = 0.f;
   ray.TMax = 1.0e4f;
-  TRACE_NEAREST_REACHING(query, ray, NO_GRASS_SMOKE)
+  TRACE_NEAREST_REACHING(query, ray, SUN_RAYS_GRASS_APART)
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return 4u;
   const uint record_flags = records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16;
   if ((record_flags & RECORD_GRASS) != 0u) return 4u;

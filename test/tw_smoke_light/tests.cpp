@@ -20,6 +20,8 @@
 //    floats. At the limit most of a cell's frames bring the same light and a few far less; an average in half floats [NV: RTX Remix's
 //    store too] takes the few in and rounds the many small steps back away (a step is 1 / 133 of what is missing): the half store's
 //    distance is reported, not judged.
+// 9. Grass in Ray Tracing (R-2509): the wall as grass (placed, swaying) at Every Ray leaves the solid wall's bytes, as a still copy of
+//    swaying grass the open store's.
 // The bars know no count of slices: the processor's sum goes over the store's own cells (RT_VOLUME_SLICES).
 // Planted faults: the age stored / 255 in the shipped formats: a read between the cells rounds it in every frame of the turn, so it runs
 // slow against an age in 16 bits; twice as coarse a step, 2.2 times as slow around one puff in a processor's model of the pass. Bar: 1.25 times. Judged by
@@ -35,6 +37,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <map>
 #include <string>
 #include <thread>
 #include <utility>
@@ -427,6 +430,8 @@ struct Asked {
   bool ages = false;                                  // read the ages too
   uint32_t reset_step = UINT32_MAX;  // the frame with RT_DI_RESET, as rt_d3d12.hpp takes it: the other set is not last frame's
   float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
+  uint32_t wall_mask = 0x01;            // the wall's instance mask (rt_scene.hlsli)
+  uint32_t settings_last = 0;           // b0's last word: the instances the torches' rays meet, in its top byte
 };
 
 struct Got {
@@ -473,7 +478,7 @@ class Store {
                        {"torch_grid_torches", {entries_.Get(), DXGI_FORMAT_R32_UINT, ENTRY_ROOM}},
                        {"lights_all", {list_.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(LISTED_ROOM * 2), sizeof(bridge::RtLight)}},
                        {"sun", {sun_.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}}},
-               scene_);
+               scenes_.at(asked.wall_mask));
     Reader real = MakeReader("Puffs", {});
     Reader bytes = MakeReader("Bytes", {});
     Reader ages = asked.ages ? MakeReader("Ages", {}) : Reader{};
@@ -506,6 +511,7 @@ class Store {
       const float near_plane = bridge::VolumeNear(world.data());
       near_ = std::max(near_, std::abs(near_plane - NEAR_PLANE));
       gpu::Device::Set(&pass, "Settings", "frame", frame);
+      gpu::Device::Set(&pass, "Settings", "settings_last", asked.settings_last);
       gpu::Device::Set(&pass, "Paths", "view_projection", rows);
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_cells", std::array<uint32_t, 3>{cells_[0], cells_[1], bridge::RT_VOLUME_SLICES});
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_pass", set | ((step != 0 && step != asked.reset_step) ? 2u : 0u));
@@ -702,11 +708,14 @@ class Store {
       wall_.push_back(structure);
       return structure->GetGPUVirtualAddress();
     };
-    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = 0x01};
+    D3D12_RAYTRACING_INSTANCE_DESC instance = {};
     instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
     instance.AccelerationStructure = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry});
-    const gpu::ComPtr<ID3D12Resource> instances = gpu_->Upload(&instance, sizeof(instance));
-    scene_ = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = instances->GetGPUVirtualAddress()});
+    for (const uint32_t mask : {0x01u, 0x08u, 0x10u, 0x20u}) {
+      instance.InstanceMask = mask;
+      const gpu::ComPtr<ID3D12Resource> instances = gpu_->Upload(&instance, sizeof(instance));
+      scenes_[mask] = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = instances->GetGPUVirtualAddress()});
+    }
   }
 
   gpu::Device* gpu_;
@@ -723,7 +732,7 @@ class Store {
   gpu::ComPtr<ID3D12Resource> entries_;
   gpu::ComPtr<ID3D12Resource> puffs_;
   std::vector<gpu::ComPtr<ID3D12Resource>> wall_;
-  D3D12_GPU_VIRTUAL_ADDRESS scene_ = 0;
+  std::map<uint32_t, D3D12_GPU_VIRTUAL_ADDRESS> scenes_;  // by the wall's instance mask
   double near_ = 0.;  // the most VolumeNear was off
 };
 
@@ -886,6 +895,15 @@ int main(int argc, char** argv) {
   const Got began = store.Run({.frames = 160 - RESET_STEP, .first_frame = FIRST_FRAME + RESET_STEP});
   Report(reset.bytes == began.bytes, std::format("7 a reset in frame {}: {:08X}{:08X}, a store that began there {:08X}{:08X}", RESET_STEP, reset.bytes[0], reset.bytes[1], began.bytes[0], began.bytes[1]));
   Report(first.bytes != began.bytes, "fault, the reset left out: other bytes");
+
+  constexpr uint32_t EVERY_RAY = 0xDD000000u;
+  const auto walled = [&](uint32_t mask, uint32_t word) { return store.Run({.frames = 160, .wall_mask = mask, .settings_last = word}).bytes; };
+  const std::array<uint32_t, 2> open = walled(0x10, 0u);
+  Report(open != first.bytes && walled(0x08, 0u) == open && walled(0x20, 0u) == open, "9 grass at the lower step stops no torch");
+  Report(walled(0x01, EVERY_RAY) == first.bytes && walled(0x08, EVERY_RAY) == first.bytes && walled(0x10, EVERY_RAY) == first.bytes, "9 grass at Every Ray stops them as the wall does");
+  Report(walled(0x20, EVERY_RAY) == open, "9 a still copy of swaying grass stops none at Every Ray");
+  Report(walled(0x10, 0xC5000000u) != first.bytes, "fault, the lower step called Every Ray: other bytes");
+  Report(walled(0x20, 0xFD000000u) != open, "fault, the still copies among the rays' instances: other bytes");
 
   const std::vector<Vector> limited = Expected(town, 0, TURN, BRIGHTEST / LIMIT_SCALE);
   const Judged whole_judged = Judge(whole.Run({.batches = 8, .diffuse_scale = LIMIT_SCALE}).real, limited);

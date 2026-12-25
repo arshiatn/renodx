@@ -2926,7 +2926,7 @@ int main(int argc, char** argv) {
     constexpr const char* SOLID_LAST = "return SunSeenConservative(last_place ? previous.sun_origin : current.sun_origin, light_sample.direction, face, last_scene);";
     // The exact ray in the solid one's place (cards block it).
     const std::string exact_ray = "RayDesc ray; ray.Origin = START; ray.Direction = light_sample.direction; ray.TMin = 0.f; ray.TMax = 1.0e4f; "
-                                  "RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q; q.TraceRayInline(scene, 0, NO_GRASS_SMOKE, ray); "
+                                  "RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q; q.TraceRayInline(scene, 0, SUN_RAYS_GRASS_APART, ray); "
                                   "q.Proceed(); return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT; }";
     const auto exact_from = [&](std::string_view start) {
       std::string text = "{ " + exact_ray;
@@ -4184,7 +4184,7 @@ int main(int argc, char** argv) {
         Steps steps;
         CHECK(planted({3}, L"rt_di_shade.hlsl", "const float seen = SunSeen(", "const float seen = UnderLitFace(surface.face, direction) ? 0.f : SunSeen(", {}, &steps)
               && look(steps, sun_behind, &sun_asked));
-        constexpr const char* OWN_RAY = "float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET, start_t_min);";
+        constexpr const char* OWN_RAY = "float2 result = SunRay(start, toward, SUN_RAYS_GRASS_APART, unselfed ? sheet : NO_SHEET, start_t_min);";
         const std::string asked = std::string(OWN_RAY) + " if (UnderLitFace(DrawnFaceAt(int2(id.xy), start_place), toward)) result = 0.f;";
         CHECK(look_by_trace(with_mutant(trace_shader, L"rt_sun_pixel.hlsli", OWN_RAY, asked.c_str()), sun_behind, &sun_asked));
         CHECK(planted({0, 1, 2, 3}, RAYS, OWN_SIDE, "face", {}, &steps) && look(steps, sun_behind, &sun_near_side));

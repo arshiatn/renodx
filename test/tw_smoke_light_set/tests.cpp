@@ -7,6 +7,7 @@
 // values -> rt_scene::SettingsOf -> Configure -> dlaa_bridge::Prepare.
 // 1. the rule, on the processor: made at Game's Look, also with Path-Traced Torch Light; none at Real, without the torches, without
 //    their light in smoke, at Simple, and at Auto until the helper has said what Auto is; the row is open exactly where Ultra makes them;
+//    Grass in Ray Tracing (R-2509): which settings have grass captured (GrassMet);
 // 2. on the graphics card, frame by frame at 4K Ultra, the player switching: made, kept, given back at Real (Windows' count of this
 //    process's video memory falls by the arrays), made again; the same for the torches; a graphics card reset (the fence at all ones)
 //    and another device make them anew, or none if it is Real then. Windows counts a texture from its first use by the card on: new
@@ -140,6 +141,16 @@ void Rules() {
   greyed("without an upscaler", other);
   scene::internal::torch_real_wanted.store(false);
   scene::internal::runtime.traced_size = {};
+  const auto grass = [](const char* what, const scene::Settings& settings, bool wanted) {
+    scene::internal::runtime.settings = settings;
+    Check(scene::internal::GrassMet() == wanted, std::format("1 grass, {}: {}", what, wanted ? "captured" : "left out"));
+  };
+  grass("the torches alone, Sun and Contact", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true}, false);
+  grass("the torches alone, Every Ray", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_every_ray = true}, true);
+  grass("Every Ray, no torch shadows", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = false, .grass_every_ray = true}, false);
+  grass("Every Ray without Swaying Grass Shadows", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_sway = false, .grass_every_ray = true}, false);
+  grass("Every Ray, Swaying Shadows Range 50 m", {.sun_shadows = false, .ambient_occlusion = false, .local_lights = true, .grass_every_ray = true, .sway_range = 50.f}, false);
+  scene::internal::runtime.settings = {};
   row("before the first trace", {}, NONE);
   scene::internal::runtime.traced_size = RENDER_SIZE;
 }

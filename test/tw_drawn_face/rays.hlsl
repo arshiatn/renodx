@@ -31,7 +31,7 @@ struct KeptQuery {
 };
 #define SCENE_QUERY(flags) KeptQuery
 #define OCCLUDED_KIND_A_FROM(origin, direction, t_min, t_max, mask) Kept(origin, direction, t_min, t_max)
-#define NO_GRASS_SMOKE 0u
+uint SceneRays() { return 0u; }
 #define RAY_FLAG_NONE 0u
 #define COMMITTED_TRIANGLE_HIT 1u
 #define DIM_LIGHT_DISK 0u

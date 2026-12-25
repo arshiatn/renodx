@@ -54,7 +54,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
       const float arriving = Luminance(LightArriving(index, surface, normal, direction, light_distance));
 #endif
-      if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE)) exact += arriving;
+      if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), PATH_RAYS_UNTIL_ROUND_2)) exact += arriving;
     }
   }
   probe_out[((frame - 1u) / BLOCK_FRAMES) * points + id.x] += float4(light, light * light, exact, 0.f);
