@@ -9,6 +9,7 @@
 // levels when the screen-space trace follows. Game-neutral: the
 // includer's light_bounce.hlsli first (BounceDepth, BounceViewPositionAt, BounceViewportSize), BOUNCE_SKY_DEPTH (light_bounce_trace) and
 // BOUNCE_LIT_ALIKE(texel): whether the surface there is lit alike from both sides (the sign of its depth value, which is never below 0).
+// Where nothing is drawn the value stays the sky's own, by which the trace leaves it out.
 // The normal is NVIDIA's from depth (depth_normal.hlsli), stored as the prepared geometry, not in 8 bits a channel.
 // R-2784: this replaced a rule that took no side missing by over 5% of its step. That one found no plane on far flat ground, where a
 // pixel's step is under the depth's rounding: on a battle by day it let 0.36 of the light through, this 0.51, right is 0.56.
@@ -28,5 +29,5 @@ void main(float4 v0 : SV_Position0, out uint2 o0 : SV_Target0) {
   if (normal.z < 0.f) octahedron = (1.f - abs(octahedron.yx)) * ((octahedron >= 0.f) ? 1.f : -1.f);
   // precise: the same plane to the last bit in every shader that finds it this way.
   precise const uint2 encoded = uint2(round(saturate(octahedron * 0.5f + 0.5f) * 65535.f));
-  o0 = uint2(asuint(depth) | (BOUNCE_LIT_ALIKE(texel) ? 0x80000000u : 0u), encoded.x | (encoded.y << 16));
+  o0 = uint2(asuint(depth) | ((depth != BOUNCE_SKY_DEPTH && BOUNCE_LIT_ALIKE(texel)) ? 0x80000000u : 0u), encoded.x | (encoded.y << 16));
 }
