@@ -52,6 +52,9 @@ Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game)
 in the Helper too) now uses RTXDI's Basic bias correction; its row stays hidden. About 0.2 ms heavier. The denoiser is
 unchanged: Ray Reconstruction when it is on, NRD when it is off (row hidden).
 
+Broken pixels (2026-12-25; built, not run in game): one broken pixel could stay as a growing black or bright spot in Global
+Illumination and reflections. Fixed.
+
 ## Rendering modes
 
 | Mode | What it does |

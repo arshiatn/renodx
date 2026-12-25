@@ -6,14 +6,19 @@
 // Steadier Water Reflections (dlaa_helper/rt_reflect_filter.cs_6_5.hlsl) against NRD's rule [NV: NRD 8f54396
 // RELAX_AntiFirefly.cs.hlsl runRCRS] written here again: a pixel brighter (darker) than all of its 3 x 3 neighbours takes the
 // brightest (darkest) one's whole colour, by luminance; neighbours past the picture's edge are left out, a pixel without a
-// neighbour stays. A neighbour counts where NRD compares material ids and ours the surface: the same one, and it met something.
+// neighbour stays. A neighbour of any surface counts, as in NRD without material ids, if it met something. The answer is the
+// next frame's history too, with the pixel's own share [NV: Relax_Specular.hpp:199].
 // The scene: a picture of 45 x 37 (its last groups are cut), each pixel at random water, a floor 5 m below it with the same
-// normal, a wall, or sky; random light, one pixel in ten met nothing. The bars, written before the first run:
-// 1. The row off: every water pixel is its sample, within one step of R16G16B16A16_FLOAT.
+// normal, a wall, or sky (its samples 0, as ReflectPixel writes them); random light, one pixel in ten met nothing; 15 pixels of
+// water whose neighbours all met nothing. The bars, written before the first run:
+// 1. The row off: every pixel is its sample, within one step of R16G16B16A16_FLOAT, and so is the history.
 // 2. The row on: every pixel is the rule's answer within one step, and the scene holds what is asked: 100 pixels the rule changes,
 //    10 of them on the picture's edge, 10 pixels without a neighbour.
-// 3. A rough surface: the row changes no bit.
-// CONTROL: a copy with one planted fault each must give other pixels than the rule; without the edge's test only on the edge.
+// 3. The row on: the history is the rule's answer with the sample's own share, within one step.
+// 4. Warhammer III's water (roughness 0.06, Squared Lobe): 2 and 3 again. The same roughness without Squared Lobe and a rough
+//    surface are filtered: the row changes no bit of the picture or the history.
+// CONTROL: a copy with one planted fault each must give other pixels than the rule; without the edge's test only on the edge;
+// without the history's line in the history alone.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <folder for the copies>
 #include "../tw_d3d11_shader.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
@@ -30,6 +35,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -42,6 +48,7 @@ constexpr int HEIGHT = 37;
 constexpr size_t PIXELS = size_t{WIDTH} * HEIGHT;
 constexpr uint32_t PATH_GUIDES = 64;
 constexpr uint32_t PATH_REFLECT_STEADY = 32768;
+constexpr uint32_t PATH_SQUARED_LOBE = 536870912;
 
 int failures = 0;
 
@@ -70,8 +77,12 @@ Scene MakeScene() {
   for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
     const float x = 0.01f * static_cast<float>(pixel % WIDTH);
     const float z = 0.01f * static_cast<float>(pixel / WIDTH);
+    const int beside_x = std::abs(static_cast<int>(pixel % WIDTH % 10) - 3);
+    const int beside_y = std::abs(static_cast<int>(pixel / WIDTH % 12) - 4);
+    const bool lone = beside_x == 0 && beside_y == 0;
+    const bool beside_lone = !lone && beside_x <= 1 && beside_y <= 1;
     const float kind = unit(random);
-    if (kind < 0.8f) {
+    if (lone || kind < 0.8f) {
       scene.surfaces.push_back(Surface::WATER);
       scene.positions.push_back({x, 0.f, z, 10.f});
       scene.normals.push_back({0.f, 1.f, 0.f, 0.f});
@@ -88,8 +99,9 @@ Scene MakeScene() {
       scene.positions.push_back({});
       scene.normals.push_back({});
     }
-    const bool met = unit(random) >= 0.1f;
-    const Float4 sample = {std::exp2(stops(random)), std::exp2(stops(random)), std::exp2(stops(random)), met ? 0.2f + (0.8f * unit(random)) : 0.f};
+    const bool met = lone || (unit(random) >= 0.1f && !beside_lone);
+    Float4 sample = {std::exp2(stops(random)), std::exp2(stops(random)), std::exp2(stops(random)), met ? 0.2f + (0.8f * unit(random)) : 0.f};
+    if (scene.surfaces.back() == Surface::SKY) sample = {};
     Half4 halves;
     DirectX::PackedVector::XMConvertFloatToHalfStream(halves.data(), 2, sample.data(), 4, 4);
     scene.samples.push_back(halves);
@@ -104,18 +116,20 @@ float LuminanceOf(const Half4& sample) {
 
 struct Answer {
   std::vector<Half4> picture;
+  std::vector<Half4> history;
   std::vector<bool> changed;
   size_t alone = 0;  // pixels without a neighbour
 };
 
-// The picture with the rule, or without it (`steady` false): a sky pixel holds nothing, one that met nothing no light.
+// The picture and the history with the rule, or without it (`steady` false): a pixel that met nothing (the sky too) shows
+// nothing and keeps its sample.
 Answer Rule(const Scene& scene, bool steady) {
-  Answer answer = {.picture = scene.samples, .changed = std::vector<bool>(PIXELS)};
+  Answer answer = {.picture = scene.samples, .history = scene.samples, .changed = std::vector<bool>(PIXELS)};
   for (int y = 0; y < HEIGHT; ++y) {
     for (int x = 0; x < WIDTH; ++x) {
       const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
       Half4& result = answer.picture[pixel];
-      if (scene.surfaces[pixel] == Surface::SKY || result[3] == 0) {
+      if (result[3] == 0) {
         result = {};
         continue;
       }
@@ -126,7 +140,7 @@ Answer Rule(const Scene& scene, bool steady) {
       for (int beside_y = std::max(y - 1, 0); beside_y <= std::min(y + 1, HEIGHT - 1); ++beside_y) {
         for (int beside_x = std::max(x - 1, 0); beside_x <= std::min(x + 1, WIDTH - 1); ++beside_x) {
           const size_t beside = (static_cast<size_t>(beside_y) * WIDTH) + beside_x;
-          if (beside == pixel || scene.surfaces[beside] != scene.surfaces[pixel] || scene.samples[beside][3] == 0) continue;
+          if (beside == pixel || scene.samples[beside][3] == 0) continue;
           if (alone || LuminanceOf(scene.samples[beside]) > LuminanceOf(scene.samples[brightest])) brightest = beside;
           if (alone || LuminanceOf(scene.samples[beside]) < LuminanceOf(scene.samples[darkest])) darkest = beside;
           alone = false;
@@ -138,6 +152,7 @@ Answer Rule(const Scene& scene, bool steady) {
       if (own > LuminanceOf(scene.samples[brightest])) taken = brightest;
       if (own < LuminanceOf(scene.samples[darkest])) taken = darkest;
       std::copy_n(scene.samples[taken].begin(), 3, result.begin());
+      answer.history[pixel] = result;
       answer.changed[pixel] = taken != pixel;
     }
   }
@@ -176,6 +191,7 @@ struct Fault {
   const char* now;
   const char* planted;
   bool edge_alone = false;
+  bool history_alone = false;
 };
 
 constexpr std::array FAULTS = {
@@ -186,9 +202,11 @@ constexpr std::array FAULTS = {
           "filtered.rgb = (own > highest) ? brightest : ((own < lowest) ? darkest : filtered.rgb);",
           "filtered.rgb = min(max(filtered.rgb, darkest), brightest);"},
     Fault{"the edge's pixel as its own neighbour", " || any(neighbour_pixel < 0) || any(neighbour_pixel >= int2(width, height))", "", true},
-    Fault{"neighbours that met nothing", "if (neighbour_position.w <= 0.f || neighbour.a <= 0.f\n", "if (neighbour_position.w <= 0.f\n"},
-    Fault{"neighbours of any surface", "|| SurfaceWeight(normal, position, plane_tolerance, neighbour_position, tile_normal[texel]) <= 0.f) continue;", ") continue;"},
+    Fault{"neighbours that met nothing", "if (neighbour.a <= 0.f) continue;", ""},
+    Fault{"neighbours of its own surface alone", "if (neighbour.a <= 0.f) continue;",
+          "if (neighbour.a <= 0.f || SurfaceWeight(normal, position, plane_tolerance, tile_position[texel], tile_normal[texel]) <= 0.f) continue;"},
     Fault{"the brightest one's light for the darkest too", "((own < lowest) ? darkest : filtered.rgb)", "((own < lowest) ? brightest : filtered.rgb)"},
+    Fault{"the unclamped light as the history", "specular_history[id.xy] = float4(filtered.rgb, center.a);", "", false, true},
 };
 
 }  // namespace
@@ -227,23 +245,36 @@ int main(int argc, char** argv) {
                         {"specular_occlusion", {.resource = occlusion.Get(), .format = DXGI_FORMAT_R8_UNORM}}});
     return pass;
   };
-  // `guide`: the roughness guide's byte. 8: Attila's water.
-  const auto run = [&](gpu::Pass* pass, bool steady, uint8_t guide) {
+  struct Outputs {
+    std::vector<Half4> picture;
+    std::vector<Half4> history;
+    bool operator==(const Outputs&) const = default;
+  };
+  // `guide`: the roughness guide's byte. 8: Attila's water; 15: Warhammer III's (0.06).
+  const auto run = [&](gpu::Pass* pass, bool steady, uint8_t guide, uint32_t lobe = 0) {
     device.WriteTexture(roughness.Get(), std::vector<uint8_t>(PIXELS, guide).data(), 1);
     device.Finish();
     device.Set(pass, "Settings", "width", uint32_t{WIDTH});
     device.Set(pass, "Settings", "height", uint32_t{HEIGHT});
-    device.Set(pass, "Paths", "path_flags", PATH_GUIDES | (steady ? PATH_REFLECT_STEADY : 0u));
+    device.Set(pass, "Paths", "path_flags", PATH_GUIDES | lobe | (steady ? PATH_REFLECT_STEADY : 0u));
     device.Dispatch(pass, (WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
     device.Finish();
-    return device.ReadTexture<Half4>(reflection.Get());
+    return Outputs{.picture = device.ReadTexture<Half4>(reflection.Get()), .history = device.ReadTexture<Half4>(history.Get())};
   };
   constexpr uint8_t WATER = 8;
+  constexpr uint8_t SOFTER_WATER = 15;
   constexpr uint8_t ROUGH = 204;
 
   gpu::Pass tree = compile(shader, {});
-  const Apart without = Compare(run(&tree, false, WATER), Rule(scene, false).picture);
-  Check(without.inside + without.edge == 0, std::format("1 the row off: {} of {} pixels are not their sample", without.inside + without.edge, PIXELS));
+  const auto pixels_apart = [](const std::vector<Half4>& picture, const std::vector<Half4>& wanted) {
+    const Apart apart = Compare(picture, wanted);
+    return apart.inside + apart.edge;
+  };
+  const Answer unclamped = Rule(scene, false);
+  const Outputs off = run(&tree, false, WATER);
+  const size_t off_picture = pixels_apart(off.picture, unclamped.picture);
+  const size_t off_history = pixels_apart(off.history, unclamped.history);
+  Check(off_picture + off_history == 0, std::format("1 the row off: {} of {} pixels are not their sample, {} of the history", off_picture, PIXELS, off_history));
 
   const Answer rule = Rule(scene, true);
   size_t changed = 0;
@@ -252,22 +283,35 @@ int main(int argc, char** argv) {
     changed += rule.changed[pixel] ? 1 : 0;
     changed_edge += (rule.changed[pixel] && OnEdge(pixel)) ? 1 : 0;
   }
-  const Apart steady = Compare(run(&tree, true, WATER), rule.picture);
-  Check(steady.inside + steady.edge == 0 && changed >= 100 && changed_edge >= 10 && rule.alone >= 10,
-        std::format("2 NRD's rule: {} of {} pixels are not its answer; it changes {}, {} of them on the edge; {} pixels have no neighbour", steady.inside + steady.edge, PIXELS,
-                    changed, changed_edge, rule.alone));
+  const Outputs on = run(&tree, true, WATER);
+  const size_t on_picture = pixels_apart(on.picture, rule.picture);
+  Check(on_picture == 0 && changed >= 100 && changed_edge >= 10 && rule.alone >= 10,
+        std::format("2 NRD's rule: {} of {} pixels are not its answer; it changes {}, {} of them on the edge; {} pixels have no neighbour", on_picture, PIXELS, changed,
+                    changed_edge, rule.alone));
+  const size_t on_history = pixels_apart(on.history, rule.history);
+  Check(on_history == 0, std::format("3 the next frame's history: {} of {} pixels are not the rule's light with their own share", on_history, PIXELS));
 
-  const std::vector<Half4> rough = run(&tree, false, ROUGH);
-  Check(rough != Rule(scene, false).picture && run(&tree, true, ROUGH) == rough, "3 a rough surface: filtered, and the row changes no bit");
+  const Outputs squared = run(&tree, true, SOFTER_WATER, PATH_SQUARED_LOBE);
+  const size_t squared_picture = pixels_apart(squared.picture, rule.picture);
+  const size_t squared_history = pixels_apart(squared.history, rule.history);
+  Check(squared_picture + squared_history == 0,
+        std::format("4 roughness 0.06 under Squared Lobe: {} of {} pixels are not the rule's answer, {} of the history", squared_picture, PIXELS, squared_history));
+  for (const auto& [guide, name] : {std::pair{SOFTER_WATER, "roughness 0.06 without it"}, std::pair{ROUGH, "a rough surface"}}) {
+    const Outputs filtered = run(&tree, false, guide);
+    Check(filtered.picture != off.picture && run(&tree, true, guide) == filtered, std::format("4 {}: filtered, and the row changes no bit", name));
+  }
 
   const std::string text = tw_d3d11::Changed(tw_d3d11::Source(shader), "#include \"./rt_path.hlsli\"", "#include \"rt_path.hlsli\"");
   const std::string copy = std::string(argv[3]) + "\\planted.hlsl";
   for (const Fault& fault : FAULTS) {
     std::ofstream(copy) << tw_d3d11::Changed(text, fault.now, fault.planted);
     gpu::Pass planted = compile(copy, {"-I", helper});
-    const Apart apart = Compare(run(&planted, true, WATER), rule.picture);
-    Check(apart.edge > 0 && (fault.edge_alone ? apart.inside == 0 : apart.inside > 0),
-          std::format("CONTROL {}: {} pixels inside and {} on the edge are not NRD's answer", fault.name, apart.inside, apart.edge));
+    const Outputs wrong = run(&planted, true, WATER);
+    const Apart apart = (fault.history_alone ? Compare(wrong.history, rule.history) : Compare(wrong.picture, rule.picture));
+    const bool elsewhere = fault.history_alone && pixels_apart(wrong.picture, rule.picture) != 0;
+    Check(apart.edge > 0 && (fault.edge_alone ? apart.inside == 0 : apart.inside > 0) && !elsewhere,
+          std::format("CONTROL {}: {} pixels inside and {} on the edge of the {} are not NRD's answer", fault.name, apart.inside, apart.edge,
+                      fault.history_alone ? "history" : "picture"));
   }
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;

@@ -7,11 +7,12 @@
 // 0x7A1E0D1E in metres): the accumulation kept for the next frame, then filtered across the surface as far as the lobe
 // is wide (none for mirrors, up to 5 x 5 for the roughest traced; weighted by how near each neighbour lies to this
 // pixel's plane and how alike the normals are) into the shared outputs: the reflection (rgb, the share of samples that
-// met a surface) and the specular occlusion. Steadier Water Reflections (PATH_REFLECT_STEADY): a mirror's (one ray, no
-// history: calm water) that is brighter (darker) than all of its 3 x 3 neighbours on its surface that met one too takes the
-// brightest (darkest) one's light (what it shows of a surface the screen doesn't is a few paths' guess each frame: lone dots
-// jumping about) [NV: NRD 8f54396 RELAX_AntiFirefly.cs.hlsl runRCRS, on for reflections in RTXPT NrdConfig.cpp:19]. Not run
-// for a request whose outputs are its samples as they come (PATH_REFLECT_WHOLE: ReflectPixel writes both outputs).
+// met a surface) and the specular occlusion. Steadier Water Reflections (PATH_REFLECT_STEADY): a pixel's the filter does not
+// widen (calm water; under Squared Lobe up to roughness 0.083) that is brighter (darker) than all of its 3 x 3 neighbours that
+// met something too takes the brightest (darkest) one's light, in the kept accumulation too (what it shows of a surface the
+// screen doesn't is a few paths' guess each frame: lone dots jumping about) [NV: NRD 8f54396 RELAX_AntiFirefly.cs.hlsl
+// runRCRS, on for reflections in RTXPT NrdConfig.cpp:19]. Not run for a request whose outputs are its samples as they come
+// (PATH_REFLECT_WHOLE: ReflectPixel writes both outputs).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_reflect_filter.h -Vn RT_REFLECT_FILTER.
 #include "./rt_path.hlsli"
 
@@ -86,7 +87,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
   }
   float4 filtered = (weights > 0.f) ? float4((share > 0.f) ? lit / share : 0.f, share / weights) : center;
   if (radius == 0 && (path_flags & PATH_REFLECT_STEADY) != 0u && filtered.a > 0.f) {
-    // NRD's rule, by luminance and without a margin; its material test is this filter's own surface test.
+    // NRD's rule, by luminance and without a margin. Every neighbour counts, as without material ids or with NRD's least one (4)
+    // [NV: Common.hlsli:246-251, NRDSettings.h:456], but one that met nothing: it holds no light here (OP-248).
     float3 brightest = filtered.rgb;
     float3 darkest = filtered.rgb;
     float highest = -1.f;
@@ -99,10 +101,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
         // Past the edge the tile repeats the edge's pixel.
         if ((x == 0 && y == 0) || any(neighbour_pixel < 0) || any(neighbour_pixel >= int2(width, height))) continue;
         const uint texel = center_texel + y * TILE_SIZE + x;
-        const float4 neighbour_position = tile_position[texel];
         const float4 neighbour = tile_accumulated[texel];
-        if (neighbour_position.w <= 0.f || neighbour.a <= 0.f
-            || SurfaceWeight(normal, position, plane_tolerance, neighbour_position, tile_normal[texel]) <= 0.f) continue;
+        if (neighbour.a <= 0.f) continue;
         const float luminance = Luminance(neighbour.rgb);
         if (luminance > highest) {
           highest = luminance;
@@ -116,6 +116,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread
     }
     const float own = Luminance(filtered.rgb);
     filtered.rgb = (own > highest) ? brightest : ((own < lowest) ? darkest : filtered.rgb);
+    // The clamped light is the next frame's history too [NV: Relax_Specular.hpp:199, SPEC_ILLUM_PREV].
+    specular_history[id.xy] = float4(filtered.rgb, center.a);
   }
   reflection[id.xy] = filtered;
   StoreOpen(id.xy, (weights > 0.f) ? open / weights : center_meta.x);

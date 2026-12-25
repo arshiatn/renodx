@@ -25,8 +25,13 @@
 - Changed: on the campaign map screen-space **Global Illumination** takes its Radius and Thickness at the map's scale: light near
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 - Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
-- Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. (Not run
-  in game.)
+- Changed: **Steadier Water Reflections** takes lone bright or dark dots out of calm water the way NVIDIA's denoiser does. Seen with
+  **Softer Water Reflections** off. (Not run in game.)
+- Fixed: **Screen-Space Shadows** with Resolution below Full lay up to half a pixel too far left and up. (Not run in game.)
+- Changed: **Torch and Fire Shadows** choose their lights the way NVIDIA does: bright and near ones first, those behind you last.
+  (Not run in game.)
+- Fixed: one broken pixel could stay as a growing black or bright spot (TAA, Global Illumination, reflections).
+  (Not run in game.)
 
 ## Dev, review fixes (2026-12-22; built only, not run in game)
 

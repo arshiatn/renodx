@@ -520,8 +520,8 @@ constexpr uint32_t RT_PATH_COLOR_SQUARE_ROOT = 131072;
 // Fog in Reflections (a reflections request's; helpers before 97 ignore it): the game's fog between a pixel and what its rays
 // met, by the numbers the addon wrote into the sun texture's texels 9-13 (rt_leg_fog.hlsli; texel 9's w 0: none).
 constexpr uint32_t RT_REFLECTIONS_FOG = 262144;
-// Steadier Water Reflections (a reflections request's; helpers before 105 ignore it): a mirror's reflection (one ray, no
-// history, no filter: calm water) within the range its neighbours on the same surface show.
+// Steadier Water Reflections (a reflections request's; helpers before 105 ignore it): a reflection too smooth
+// to be filtered (calm water) within the range its neighbours show (rt_reflect_filter.cs_6_5.hlsl).
 constexpr uint32_t RT_REFLECTIONS_STEADY = 524288;
 // Softer Water Reflections (a reflections request's; helpers before 105 ignore it): the positions hold the water's surface,
 // written since the frame's first paths request took them (the riverbed's): the reflections' history from last frame's at
