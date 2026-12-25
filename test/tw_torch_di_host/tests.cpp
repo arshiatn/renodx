@@ -1075,8 +1075,8 @@ static bool MarchKeepsTorches(Scene* scene) {
   const FrameOut away = RunFrame(scene, {.lights = torches, .none_drawn = true, .march = true});
   ok = ok && Asked(away, 1) != nullptr && (Asked(away, 1)->rt_flags & bridge_api::RT_LOCAL_LIGHTS) == 0u && away.all.size() == torches.size();
   ok = ok && away.smoke_lights && away.smoke_count == 0u && away.smoke_glow == 1.7f;
-  RunFrame(scene, {.lights = torches, .none_drawn = true, .real = true, .march = true});
-  const FrameOut real = RunFrame(scene, {.lights = torches, .none_drawn = true, .real = true, .march = true});
+  RunFrame(scene, {.lights = torches, .real = true, .none_drawn = true, .march = true});
+  const FrameOut real = RunFrame(scene, {.lights = torches, .real = true, .none_drawn = true, .march = true});
   ok = ok && Asked(real, 1) != nullptr && (Asked(real, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME) != 0u
        && (Asked(real, 1)->rt_flags & bridge_api::RT_FOG_LIGHTS) != 0u;
   ok = ok && real.fog_bound[1] == bridge_api::bridge.rt_fog_march.srv.Get() && real.fog_bound[3] != nullptr;
