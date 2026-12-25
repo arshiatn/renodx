@@ -51,9 +51,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     const NeeatPath path = {float3(1.f, 1.f, 1.f), 1.f, 1.f};
     [unroll]
     for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
-      const NeeatPick pick = NeeatPickLight(light_sampler, first, rng);
+      NeeatPick pick = NeeatPickLight(light_sampler, first, rng);
       if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
       if (!DiVisible(origin, pick.light_point)) continue;
+      pick.arriving *= TorchSmokeLeft(origin, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));
       light += pick.arriving * NeeatWeight(light_sampler, pick, path, rng);
     }
   }

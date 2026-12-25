@@ -450,6 +450,9 @@ inline const Host TW_HOST = {
 #if __has_include(<embed/rt_positions_eye.h>)
     .positions_code = __rt_positions_eye,  // a game without the shader keeps rt_positions
 #endif
+#if defined(_WIN64) && __has_include(<embed/rt_smoke_cards.h>)
+    .smoke_cards_code = __rt_smoke_cards,  // Attila's: no other game's stream holds the cards
+#endif
 };
 
 namespace internal {
@@ -2874,7 +2877,10 @@ inline void Uninstall() {
 // The strength of the smoke's map (smoke_map.hpp) under these settings, and the particles streamed for it: without the rays'
 // sun the map's own row, `strength`; with it the rays bring the smoke, but at Smoke Shadow Quality's Shadow Map it does in their
 // place: one read a pixel at any number of particles [NVIDIA: Particle Shadow Mapping, Bavoil and Jansen, GDC 2013].
+// Either way torches that shade by rays pay for the smoke before them: its cards go to the helper for those rays alone.
 inline float SmokeMapStrength(Settings* settings, float strength) {
+  settings->smoke_cards = (settings->sun_shadows ? settings->smoke_shadows : strength > 0.f) && settings->torch_di && settings->local_lights
+                          && std::ranges::any_of(internal::smoke_vertex_shaders, &SmokeVertexShader::cards);
   if (settings->sun_shadows) {
     const bool from_map = settings->smoke_shadows && settings->smoke_quality == 0;
     settings->smoke_shadows = settings->smoke_shadows && !from_map;
@@ -3537,7 +3543,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Ray-Traced Smoke Shadows (Experimental)",
           .section = section,
-          .tooltip = "Smoke and dust dim the ray-traced sunlight they drift through (with Ray-Traced Shadows).",
+          .tooltip = "Smoke and dust dim the ray-traced sunlight they drift through (with Ray-Traced Shadows).\n"
+                     "Also dims Path-Traced Torch Light behind smoke (64-bit Attila).",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           .is_visible = [] { return internal::smoke_shadows_installed; },

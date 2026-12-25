@@ -185,6 +185,7 @@ static const uint RECORD_GROUND = 32u;  // the game's ground; only without RECOR
 // How its mask is read (dlaa_bridge.h RT_MASK_*, moved up as one; rt_d3d12.hpp RecordWord).
 static const uint RECORD_CHANNEL_SHIFT = 5u;    // two bits
 static const uint RECORD_KEPT_BELOW = 128u;     // kept at or below the cut-off, else at or above
+static const uint RECORD_SMOKE_CARDS = 128u;    // with RECORD_SMOKE, which reads no mask: its UVs are ../smoke_words.hlsli's
 static const uint RECORD_ADDRESS_U_SHIFT = 8u;  // two bits each: MASK_WRAP to MASK_BORDER
 static const uint RECORD_ADDRESS_V_SHIFT = 10u;
 static const uint MASK_WRAP = 0u;
@@ -536,6 +537,8 @@ float SmokeReach(float opacity) {
   return SMOKE_CORE * (0.5f - sin(asin(2.f * saturate(SMOKE_UNSEEN / max(0.7f * opacity, 1.0000004e-6f)) - 1.f) / 3.f));
 }
 
+#include "./rt_smoke_rays.hlsli"
+
 // The share of the light the smoke along a ray lets through (the sun's; the fog reads a map, rt_smoke_map.hlsli, but at Rays: Maximum),
 // in the smoke's own TLAS:
 // each particle lets its share through, all of them, so the light follows neither a count nor the order the BLAS, rebuilt
@@ -574,20 +577,30 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, bool near
   while (query.Proceed()) {
     const uint4 record = records[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
     if (((record.z >> 16) & RECORD_SMOKE) != 0u) {
-      // rt_smoke: corners +-(1 + opacity, radius), the quad one radius toward the sun of the centre: a soft sphere, only
-      // the share of its chord ahead of the ray's start dims (no straight edge where it meets the ground). The place on the
-      // quad from its two triangles' corners there (CORNERS): one read a puff.
+      // The quad lies one radius toward the sun of the centre: a soft sphere, only the share of its chord ahead of the ray's
+      // start dims (no straight edge where it meets the ground). The place on the quad from its two triangles' corners there
+      // (CORNERS).
       const uint primitive = query.CandidatePrimitiveIndex();
       const float2 hit = query.CandidateTriangleBarycentrics();
-      const float2 scale = abs(UnpackUv(uv_pool[record.x + primitive * 3u]));
       const float2 at = ((primitive & 1u) == 0u) ? float2(hit.x + hit.y, hit.y) : float2(hit.x, hit.x + hit.y);
-      const float across = SmokeReach(scale.x - 1.f) * length(2.f * at - 1.f);
-      if (across < SMOKE_CORE) {
-        const float half_chord = scale.y * sqrt(1.f - across * across);
-        // The disc of smoke_map_splat.ps_5_0.hlsl: the mean opacity and fall-off of the game's smoke and dust pictures
-        // [OURS OP-228, kept: until the picture itself is read (R-2553)].
-        const float density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, SMOKE_CORE, across))
-                              * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
+      float density = 0.f;
+      if (((record.z >> 16) & RECORD_SMOKE_CARDS) != 0u) {
+        // The game's own picture [NV: RTXDI fdbd9b3 RAB_RTShaders.hlsli:26-38].
+        const SmokeWords smoke = SmokeWordsAt(record.x + (primitive >> 1u) * 6u);
+        density = SmokeOpacity(smoke, at) * SmokeAhead(query.CandidateTriangleRayT() - smoke.radius, smoke.radius, length(at * 2.f - 1.f));
+      } else {
+        // rt_smoke: corners +-(1 + opacity, radius), one read a puff.
+        const float2 scale = abs(UnpackUv(uv_pool[record.x + primitive * 3u]));
+        const float across = SmokeReach(scale.x - 1.f) * length(2.f * at - 1.f);
+        if (across < SMOKE_CORE) {
+          const float half_chord = scale.y * sqrt(1.f - across * across);
+          // The disc of smoke_map_splat.ps_5_0.hlsl: the mean opacity and fall-off of the game's smoke and dust pictures
+          // [OURS OP-228, kept: for a game whose stream holds no cards].
+          density = (scale.x - 1.f) * 0.7f * (1.f - smoothstep(0.f, SMOKE_CORE, across))
+                    * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
+        }
+      }
+      if (density > 0.f) {
         if (SMOKE_BY_CHANCE && nearest) {
           // A number a puff: with one for the whole ray, puffs one behind the other let too much through (Falcor 2's note at :82).
           if (Random(uint4(ray_key, record.x + (primitive >> 1u))) < density) query.CommitNonOpaqueTriangleHit();
@@ -1517,6 +1530,7 @@ static const uint DIM_GI_SPATIAL = 47u << 12;   // rt_gi_spatial
 // The Light Bounce's roulette (rt_path.hlsli RouletteEnds): a path vertex's (path x 32 + RTXPT's vertex number).
 static const uint DIM_AO_LEAF = 49u << 12;  // rt_trace (NRD_AO_HIT_DISTANCE): whether a leaf's draw goes through it (ray)
 static const uint DIM_PATH_ROULETTE = 48u << 12;
+static const uint DIM_SMOKE_TORCH = 56u << 12;  // rt_di_shade TorchSmokeLeft's roulette (+ NEE-AT's ray)
 static const uint DIM_SMOKE = 57u << 12;  // SmokeTransmittance by chance (in the frame's lane's place + the ray; the last lane the puff's)
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
