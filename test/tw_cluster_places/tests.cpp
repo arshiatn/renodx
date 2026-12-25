@@ -1295,7 +1295,7 @@ void TestNumbers() {
           if (form == Form::PART_ENDS_COUNT) {
             result.needed.failures = 0;
           }
-          if (spare) {
+          if (spare && !result.needed.Waits(frame)) {
             result.ahead.failures = 0;
           }
         }
