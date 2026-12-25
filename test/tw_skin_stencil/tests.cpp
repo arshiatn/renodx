@@ -100,6 +100,8 @@ int main(int argc, char** argv) {
   Need(argc == 3, "tests.exe <repository> <the folder of the games' shader dumps>");
   const std::string games = std::string(argv[1]) + "\\src\\games\\";
   const std::string dumps = std::string(argv[2]) + "\\dump_shader_";
+  // The compiler looks for the includes of twattila's files (./rr_specular.hlsli) beside the first file, a game's own, or in the current folder.
+  Need(SetCurrentDirectoryA((games + "twattila").c_str()) != 0, "the folder of twattila");
   MakeDevice();
   const auto skin_stencil = Stencil(Everywhere(3));
 
