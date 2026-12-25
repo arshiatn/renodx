@@ -549,6 +549,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     return [unified_on, shown = std::move(shown)] { return shown() && !unified_on(); };
   };
   const std::string part_of_unified = (b.unified ? "\nWith Global Illumination at ReSTIR PT: part of it." : "");
+  // frame_history::EffectSteps: the render scale's steps come off these rows' own.
+  const std::string finer_at_output = (b.has_scale_rows || b.upscaling_mode != nullptr)
+                                          ? "\nBelow 100% render scale with Effects at Output Resolution on, a lower step can run as a higher one."
+                                          : "";
   const auto reflections_are = [b](int method) { return [b, method] { return ReflectionMethodOf(b) == method; }; };
   // Fog Shadows only where a fog is hooked (the RT/PT preset can turn the row on where none is).
   const auto ray_traced = [b] {
@@ -1086,6 +1090,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     const auto more_rays = more(&more_shadows, rays);
     const auto more_lights = [b, more_rays] { return more_rays() && b.rt->local_lights != 0.f; };
+    // ReSTIR PT lights the torches whatever Shadows says (rt_scene::SettingsOf local_lights): the rows of their look act then too.
+    const auto rays_or_unified = [rays, unified_on] { return rays() || unified_on(); };
+    const auto more_torches = more(&more_shadows, [b, rays, unified_on] { return (rays() && b.rt->local_lights != 0.f) || unified_on(); });
+    const auto torches_work = [b, rays_or_unified] { return feature_settings::Upscaling(*b.aa) && rays_or_unified(); };
     const auto torch_di_on = [b, ray_reconstruction, unified_on] {
       return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()) || unified_on();
     };
@@ -1098,16 +1106,24 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedSmokeFastBuild", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedPointLightShadows", .section = section, .shown = more_rays, .only_some_games = true});
     page.Take({.match = "RayTracedParticleLightShadows", .section = section, .shown = more_lights, .only_some_games = true});
-    page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_lights});
+    page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_torches, .enabled = torches_work});
     page.Take({.match = "RayTracedLightImportance", .section = section, .shown = more_lights, .label = "Importance-Sampled Torch Shadows (RIS)",
                .more_tooltip = not_with_torch_di, .enabled = own_torch_rays});
     page.Take({.match = "RayTracedLightSteady", .section = section, .shown = more_lights, .more_tooltip = not_with_torch_di,
                .enabled = own_torch_rays});
-    page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_lights,
+    page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_torches,
                .more_tooltip = (b.torch_di ? "\nWith Path-Traced Torch Light and Torch and Fire Shadows from Path Tracing both on, about a fifth fewer\n"
-                                             "torches keep ray-traced shadows."
-                                           : "")});
-    page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_lights});
+                                             "torches keep ray-traced shadows.\n"
+                                             "All needs Path-Traced Torch Light or ReSTIR PT, else it is 128.\n"
+                                             "With real torches in use (Torch Light): all of them."
+                                           : ""),
+               .enabled = torches_work});
+    page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_torches,
+               .more_tooltip = (b.torch_di ? "\nNot used with real torches in use (Torch Light)." : ""),
+               .enabled = [b, torches_work] {
+                 return torches_work() && b.rt->light_count != 3.f
+                        && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed);  // SettingsOf: real torches have no range
+               }});
     page.Take({.match = "RayTracedGamePointShadows", .section = section, .shown = more_lights, .only_some_games = true});
     if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
@@ -1122,9 +1138,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .tooltip = std::string("Torches and fires lit by the path-traced Light Bounce instead of their own shadow rays: faster with many fires.\n"
                                  "Noisier (most at Half resolution), without the torches' highlights; follows Light Bounce Strength.\n"
                                  "Needs Global Illumination's Path-Traced (ReSTIR GI).")
+                     + "\nNot used with Torch and Fire Shadows from Path Tracing on."
                      + (b.torch_di ? "\nNot used with Path-Traced Torch Light on: that lights these torches then." : "") + part_of_unified,
           .labels = {"Off", "On"},
-          .is_enabled = [path_gi, torch_di_on] { return path_gi() && !torch_di_on(); },
+          .is_enabled = [b, path_gi, torch_di_on] { return path_gi() && !torch_di_on() && *b.light_ratio == 0.f; },
           .is_visible = more_lights,
       });
       page.Add(new Setting{
@@ -1165,9 +1182,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "Torches and fires also light the walls and ground the path-traced bounce reflects: warmer light\n"
                      "around fires. Costs more with many fires."
-                     + part_of_unified,
+                     + std::string(b.torch_di ? "\nWith real torches in use (Torch Light): always on." : "") + part_of_unified,
           .labels = {"Off", "On"},
-          .is_enabled = not_unified,
+          // Real torches light what a path meets whatever it says (rt_core.hpp RT_PATH_TORCH_LIGHT).
+          .is_enabled = [not_unified] { return not_unified() && !rt_scene::internal::torch_real_wanted.load(std::memory_order_relaxed); },
           .is_visible = more_path_lights,
       });
       if (b.torch_di) {
@@ -1204,7 +1222,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                        "torches itself. Not used with Torch and Fire Shadows from Path Tracing on.",
             .labels = {"Real", "Game's Look"},
             .is_enabled = real_possible,
-            .is_visible = more_lights,
+            .is_visible = more_torches,
         });
         page.Add(new Setting{
             .key = "RayTracedTorchBrightness",
@@ -1217,7 +1235,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .max = 400.f,
             .format = "%.0f%%",
             .is_enabled = real_possible,
-            .is_visible = [b, more_lights] { return more_lights() && b.rt->torch_light == 0.f; },
+            .is_visible = [b, more_torches] { return more_torches() && b.rt->torch_light == 0.f; },
         });
       }
     }
@@ -1478,8 +1496,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = more_rays,
       });
     }
-    page.Take({.match = "RayTracedLightGlow", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
-               .label = b.texts->light_glow_label, .tooltip = b.texts->light_glow_tooltip});
+    page.Take({.match = "RayTracedLightGlow", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : more(&more_shadows, rays_or_unified),
+               .label = b.texts->light_glow_label, .tooltip = b.texts->light_glow_tooltip, .enabled = torches_work});
     page.Take({.match = "RayTracedSmokeLight", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
                .only_some_games = true});
     page.Take({.match = "RayTracedSmokeTorchLevel", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
@@ -1538,11 +1556,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "ao-presets", .section = section, .shown = gtvbao});
     page.Take({.match = "ssao_strength", .section = section, .shown = gtvbao});
     page.Take({.match = "ssao_radius", .section = section, .shown = gtvbao});
-    page.Take({.match = "ssao_resolution", .section = section, .shown = gtvbao});
+    page.Take({.match = "ssao_resolution", .section = section, .shown = gtvbao, .more_tooltip = finer_at_output});
     page.Take({.match = "RayTracedAONvidiaReach", .section = section, .shown = rays, .label = "NVIDIA Reach"});
     page.Take({.match = "RayTracedAORange", .section = section, .shown = rays, .label = "Range"});
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
-    page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate"});
+    page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate",
+               .more_tooltip = (finer_at_output.empty() ? "" : "\nBelow 100% render scale with Effects at Output Resolution on, Quarter can trace every pixel.")});
     page.Take({.match = "RayTracedAOForm", .section = section, .shown = rays, .label = "Darkens", .only_some_games = true});
     page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_unified(ao_is(AO_PATHS)), .label = "Own Sky Rays"});
     Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",
@@ -1685,9 +1704,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "gi-presets", .section = section, .shown = gtvbgi});
     page.Take({.match = "light_bounce_strength", .section = section, .shown = on});
     page.Take({.match = "light_bounce_radius", .section = section, .shown = gtvbgi});
-    page.Take({.match = "light_bounce_resolution", .section = section, .shown = gtvbgi});
+    page.Take({.match = "light_bounce_resolution", .section = section, .shown = gtvbgi, .more_tooltip = finer_at_output});
     page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = unless_unified(gi_traced), .label = "Rays"});
-    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_unified(gi_traced), .label = "Resolution"});
+    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_unified(gi_traced), .label = "Resolution",
+               .more_tooltip = finer_at_output});
     page.Take({.match = "RayTracedLightBounceRange", .section = section, .shown = unless_unified(gi_traced), .label = "Range"});
     page.Take({.match = "PathTracingBounces", .section = section, .shown = unless_unified(path_gi), .label = "Bounces"});
     page.Add(MoreOptions(section, &more_gi, on));
@@ -1758,7 +1778,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "ssr_quality", .section = section, .shown = [b] { return ReflectionMethodOf(b) != REFLECTION_RAYS; }, .label = "Quality", .only_some_games = true});
     // Every Pixel alone under Ray Reconstruction (feature_settings.hpp ReflectionRays): no row.
     page.Take({.match = "ssr_rays", .section = section, .shown = [hierarchical, reconstructing] { return hierarchical() && !reconstructing(); },
-               .label = "Rays", .only_some_games = true});
+               .label = "Rays", .more_tooltip = finer_at_output, .only_some_games = true});
     page.Take({.match = "SSRDenoiser", .section = section, .shown = hierarchical, .label = "Denoiser", .only_some_games = true});
     if (b.has_reflections) {
       page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = rays, .label = "Samples"});
@@ -1843,10 +1863,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .default_value = 0.f,
         .label = "Faster AO (Experimental)",
         .section = section,
-        .tooltip = "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.",
+        .tooltip = "Cheaper ambient occlusion: up to 4 ms faster in forests, slightly darker on sides and under objects.\n"
+                   "Not at AO Rate Half Resolution.",
         .labels = {"Off", "On"},
         .is_visible = [more_rt_rows, reconstructing, b] {
-          return more_rt_rows() && !reconstructing() && b.rt->denoiser != 0.f && AoMethodOf(b) == AO_RAYS;
+          return more_rt_rows() && !reconstructing() && b.rt->denoiser != 0.f && b.rt->ambient_quarter != 2.f && AoMethodOf(b) == AO_RAYS;
         },
     });
     page.Take({.match = "RayTracedLeafMicromaps", .section = section, .shown = more_rt_rows, .label = "Opacity Micromaps (Leaves)", .dxr12 = true});

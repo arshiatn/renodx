@@ -14,13 +14,15 @@
 // T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
 // T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own three shown; at ReSTIR GI, and in
-//    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place.
+//    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place. The rows of the torches' look there without
+//    ray-traced shadows too; and the rows Real torches or the torches' shadow ratio leave without effect greyed.
 // T8 ReSTIR GI's reuse check (Balanced ReSTIR Light): each of its three values in the bounce's own word; the RT/PT button
 //    takes Ray Traced, the other two buttons the row's Basic.
 // T9 River Mirror in Rays: the trace's scene flag at its second value alone, the row (the game's 15 % by default) only with a
 //    helper that reads it.
 // T10 The ray-traced ambient occlusion's NVIDIA Reach and Range rows: over the denoiser x Ray Reconstruction x Rate x Faster AO x
-//    Reach, each clickable exactly where the helper reads it (rt_d3d12.hpp `ao_nrd_range`), one of the two always.
+//    Reach, each clickable exactly where the helper reads it (rt_d3d12.hpp `ao_nrd_range`), one of the two always; Faster AO there exactly
+//    where it changes the rays (NRD's ambient occlusion: `ao_hit_distance`, not Half Resolution).
 // T11 The Light Bounce's samples shared (ReSTIR GI): never while Ray Reconstruction denoises them, turned with it in one frame, but
 //    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it. Own Sky Rays asked by their row: in
 //    Attila 64 with the samples shared alone (NVIDIA's paths keep their sky), in the other games always.
@@ -30,6 +32,8 @@
 //    stands at an old default goes, what was chosen stays, once.
 // T14 (the other games) Every ray tracing row's default and start value and the RT/PT preset's values: as before Attila 64's change
 //    (other_games_defaults.hpp).
+// T15 The screen-space Light Bounce's noise: new each frame while Ray Reconstruction denoises it, Temporal Smoothing on or off; without
+//    it, Off stands still as the row says.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -665,6 +669,41 @@ static bool PageInTheMode(Scene* /*scene*/) {
   EXPECT(row("PathTracedUnifiedBounces").default_value == 1.f && row("PathTracedUnifiedBounces").min == 1.f && row("PathTracedUnifiedBounces").max == 3.f);
   EXPECT(row("PathTracedUnifiedRange").default_value == 0.f && row("PathTracedUnifiedRange").labels.size() == 4);
   EXPECT(!shown("PathTracedUnified"));
+  // The torches' look with the game's shadows: ReSTIR PT lights them all the same, ReSTIR GI does not.
+  constexpr std::array TORCH_LOOK = {"RayTracedLightSoftness", "RayTracedLightGlow", "RayTracedTorchLight", "RayTracedTorchBrightness",
+                                     "RayTracedLightCount", "RayTracedLightRange"};
+  const bool lights_installed = std::exchange(core::internal::point_lights_installed, true);
+  const bool fog_installed = std::exchange(core::internal::fog_shadows_installed, true);
+  tw_more_options_open = true;
+  rows.rays.torch_light = 0.f;  // Real: Torch Brightness is there with it alone
+  rows.rays.local_lights = 1.f;
+  rows.rays.light_count = 0.f;
+  rows.rays.torch_di = 0.f;
+  rows.rays.sun_shadows = 0.f;
+  const bool look_in_the_mode = std::ranges::all_of(TORCH_LOOK, shown) && std::ranges::all_of(TORCH_LOOK, enabled);
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  page::ChooseAo(rows.bindings, page::AO_PATHS);
+  const bool look_without = std::ranges::any_of(TORCH_LOOK, shown);
+  rows.rays.sun_shadows = 1.f;
+  const bool look_with_rays = std::ranges::all_of(TORCH_LOOK, shown);
+  tw_more_options_open = false;
+  core::internal::point_lights_installed = lights_installed;
+  core::internal::fog_shadows_installed = fog_installed;
+  EXPECT(look_in_the_mode && !look_without && look_with_rays);
+  // The torches' shadow ratio takes the place of their light from the bounce (rt_core.hpp light_ratio).
+  const bool light_under_the_ratio = enabled("RayTracedLightsInBounce");
+  rows.light_ratio = 0.f;
+  const bool light_alone = enabled("RayTracedLightsInBounce");
+  EXPECT(!light_under_the_ratio && light_alone);
+  // Real torches: no range, and in every path (rt_scene.hpp SettingsOf, rt_core.hpp RT_PATH_TORCH_LIGHT).
+  const bool with_game_torches = enabled("RayTracedLightRange") && enabled("RayTracedPathTorchLight");
+  core::internal::torch_real_wanted = true;
+  const bool range_at_real = enabled("RayTracedLightRange");
+  const bool paths_at_real = enabled("RayTracedPathTorchLight");
+  core::internal::torch_real_wanted = false;
+  rows.light_ratio = 1.f;
+  EXPECT(with_game_torches && !range_at_real && !paths_at_real);
+  page::ChooseGi(rows.bindings, page::GI_UNIFIED);
   // SHaRC's paths have no reordered builds: the cache alone greys Shader Execution Reordering.
   rows.rays.sharc = 1.f;
   EXPECT(!enabled("RayTracedPathSer"));
@@ -861,6 +900,9 @@ static bool AoRows(Scene* /*scene*/) {
   page::ChooseGi(rows.bindings, page::GI_OFF);
   page::ChooseAo(rows.bindings, page::AO_RAYS);
   EXPECT(rows.rays.ambient_occlusion != 0.f);
+  const auto& faster = **std::ranges::find(rows.settings, std::string("RayTracedFasterAo"), &renodx::utils::settings::Setting::key);
+  const bool reconstructing = bridge_api::bridge.reconstructing;
+  tw_more_options_open = true;
   bool as_read = true;
   for (int index = 0; index < 48; ++index) {
     rows.rays.denoiser = static_cast<float>(index & 1);
@@ -868,17 +910,39 @@ static bool AoRows(Scene* /*scene*/) {
     rows.rays.faster_ao = static_cast<float>((index >> 2) & 1);
     rows.rays.ambient_nrd_range = static_cast<float>((index >> 3) & 1);
     rows.rays.ambient_quarter = static_cast<float>(index >> 4);
+    bridge_api::bridge.reconstructing = (((index >> 1) & 1) != 0);
     // NRD's ambient occlusion with its hit distance input: 1, 3, 5, ... of the denoiser, no Ray Reconstruction, no Faster AO,
     // not Half Resolution.
     const bool reach_read = (index & 7) == 1 && (index >> 4) != 2;
     const bool range_read = !reach_read || rows.rays.ambient_nrd_range == 0.f;
-    if (enabled("RayTracedAONvidiaReach") != reach_read || enabled("RayTracedAORange") != range_read) {
+    if (enabled("RayTracedAONvidiaReach") != reach_read || enabled("RayTracedAORange") != range_read
+        || faster.is_visible() != ((index & 3) == 1 && (index >> 4) != 2)) {
       as_read = false;
     }
   }
+  tw_more_options_open = false;
+  bridge_api::bridge.reconstructing = reconstructing;
   rows.rays = {};
   rows.aa.ray_reconstruction = 1.f;
   return as_read;
+}
+
+static bool BounceNoise(Scene* /*scene*/) {
+  namespace bounce = twattila::light_bounce;
+  const bool reconstructing = bridge_api::bridge.reconstructing;
+  bool as_wanted = true;
+  for (const bool denoised : {false, true}) {
+    for (const float temporal : {0.f, 1.f}) {
+      bridge_api::bridge.reconstructing = denoised;
+      bounce::Update(nullptr, {.temporal = temporal});
+      const float before = bounce::internal::runtime.settings.frame;
+      bounce::Update(nullptr, {.temporal = temporal});
+      const bool moves = (bounce::internal::runtime.settings.frame != before);
+      as_wanted = as_wanted && moves == (denoised || temporal != 0.f) && (moves || before == 0.f);
+    }
+  }
+  bridge_api::bridge.reconstructing = reconstructing;
+  return as_wanted;
 }
 
 static bool NvidiaDefaults(Scene* scene) {
@@ -1066,7 +1130,7 @@ struct Gate {
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 17> GATES = {{
+static constexpr std::array<Gate, 18> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1084,6 +1148,7 @@ static constexpr std::array<Gate, 17> GATES = {{
     {"T13 a saved file of an older version", SavedFiles, ATTILA64},
     {"T14 the other games' defaults", OtherGames, !ATTILA64},
     {"T11 again, for the edits of Attila 64's own lines", Sharing, ATTILA64},
+    {"T15 the screen-space bounce's noise", BounceNoise},
 }};
 
 int main(int count, char** /*arguments*/) {

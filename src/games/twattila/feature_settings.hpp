@@ -694,7 +694,8 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
                                             .label = "NVIDIA Reflex",
                                             .section = AA_SECTION,
                                             .tooltip = "Less input lag on NVIDIA GPUs, with any anti-aliasing: each frame starts only as the GPU\n"
-                                                       "needs it. Boost also keeps the GPU's clocks up. Always on with frame generation.",
+                                                       "needs it. Boost also keeps the GPU's clocks up. Always on with DLSS frame generation,\n"
+                                                       "Xe Low Latency in its place with XeSS's.",
                                             .labels = {"Off", "On", "On + Boost"},
                                         },
                                         new renodx::utils::settings::Setting{
