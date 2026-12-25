@@ -180,8 +180,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   packed_normals[id.xy] = float4(0.5f * octahedron + 0.5f, roughness, material);
   // sqrt: H specularAlbedo and diffuseAlbedo, without FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO. The specular one is the whole
   // lobe's, not F0 (G 5.5). [OURS: without the sample's dither of 1 / 1024.]
-  // The steps of its 10 bits: the reflections' light is divided by what is stored.
-  const float3 albedo_root = guides ? (round(1023.f * sqrt(HeldShare(guide_specular_albedo[pixel].rgb))) / 1023.f) : 0.f;
+  float3 albedo_root = guides ? sqrt(HeldShare(guide_specular_albedo[pixel].rgb)) : 0.f;
+#if defined(RRG_REFLECT)
+  // The steps of its 10 bits, rounded here: the reflections' light is divided by what is stored (rt_rrg_finish.hlsl multiplies by it).
+  albedo_root = round(1023.f * albedo_root) / 1023.f;
+#endif
   packed_specular_albedo[id.xy] = float4(albedo_root, 0.f);
   packed_diffuse_albedo[id.xy] = float4(guides ? sqrt(HeldShare(guide_diffuse_albedo[pixel].rgb)) : 1.f, 0.f);
 
@@ -204,7 +207,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(RRG_REFLECT)
   const bool met = isfinite(traced.a) && traced.a < RRG_FAR && !light_left_out;
   const bool with_material = (rrg.flags & RRG_REFLECT_MATERIAL) != 0u && specular_f0_guide[pixel].a < 0.5f;
-  packed_light[id.xy] = float4(light_left_out ? 0.f : HeldLight(with_material ? (traced.rgb / RrgMaterial(albedo_root)) : traced.rgb), met ? HitMetres(traced.a) : RRG_FAR);
+  precise float3 light = traced.rgb;
+  if (with_material) light /= RrgMaterial(albedo_root);
+  packed_light[id.xy] = float4(light_left_out ? 0.f : HeldLight(light), met ? HitMetres(traced.a) : RRG_FAR);
   packed_occlusion[id.xy] = (light_signal && !light_left_out) ? 1.f : HeldOcclusion(traced_occlusion[id.xy]);
 #else
   // A direct light's alpha is "Undefined" (H).
