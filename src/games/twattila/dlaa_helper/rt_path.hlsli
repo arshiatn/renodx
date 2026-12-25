@@ -880,7 +880,7 @@ CensusCrossing CensusCrossingAlong(float3 from, float3 side, float reach) {
   ray.TMin = 0.f;
   ray.TMax = reach;
   SCENE_QUERY(RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, scene_ray_flags, NO_GRASS_SMOKE, ray);
+  query.TraceRayInline(scene, scene_ray_flags, PATH_RAYS_UNTIL_ROUND_2, ray);
   while (query.Proceed()) {
     if (!NeeCensusOwn(query.CandidateInstanceID(), query.CandidateGeometryIndex(), query.CandidatePrimitiveIndex(), query.CandidateObjectToWorld3x4())
         && CANDIDATE_PASSES(query)) {
@@ -975,13 +975,13 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
   const CensusStarts starts = CensusStartsAt(face_side, leaving_normal);
   const float3 posw = vertex.surface.position;
   if (mode == CENSUS_PC) {
-    nee_census += uint4(1u + NeeCensusSelf(posw, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 32u),
-                        NeeCensusSelf(starts.f, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 1u)
-                            + NeeCensusSelf(starts.o, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 32u),
-                        NeeCensusPast(posw, face_side, distance(starts.f, posw), NO_GRASS_SMOKE, 1u)
-                            + NeeCensusPast(vertex.ray_point, leaving_normal, distance(starts.hab, vertex.ray_point), NO_GRASS_SMOKE, 32u),
-                        NeeCensusPast(posw, face_side, 10.f * SurfaceOffset(distance(posw, Camera())), NO_GRASS_SMOKE, 1u)
-                            + NeeCensusSelf(starts.hab, direction, NEE_CENSUS_REACH, NO_GRASS_SMOKE, 32u));
+    nee_census += uint4(1u + NeeCensusSelf(posw, direction, NEE_CENSUS_REACH, PATH_RAYS_UNTIL_ROUND_2, 32u),
+                        NeeCensusSelf(starts.f, direction, NEE_CENSUS_REACH, PATH_RAYS_UNTIL_ROUND_2, 1u)
+                            + NeeCensusSelf(starts.o, direction, NEE_CENSUS_REACH, PATH_RAYS_UNTIL_ROUND_2, 32u),
+                        NeeCensusPast(posw, face_side, distance(starts.f, posw), PATH_RAYS_UNTIL_ROUND_2, 1u)
+                            + NeeCensusPast(vertex.ray_point, leaving_normal, distance(starts.hab, vertex.ray_point), PATH_RAYS_UNTIL_ROUND_2, 32u),
+                        NeeCensusPast(posw, face_side, 10.f * SurfaceOffset(distance(posw, Camera())), PATH_RAYS_UNTIL_ROUND_2, 1u)
+                            + NeeCensusSelf(starts.hab, direction, NEE_CENSUS_REACH, PATH_RAYS_UNTIL_ROUND_2, 32u));
     return;
   }
   // Census v3: base P = posw, base Q = vertex.ray_point. Hab's chord from P has one direction value and one length, both
@@ -997,8 +997,8 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
     const CensusCrossing hab_from_q = CensusSegment(vertex.ray_point, starts.hab);
     nee_census += uint4(1u + 32u * uint(wide_hab_from_p.met), uint(f_from_p.met) + 32u * uint(hab_from_p.met),
                         uint(f_from_q.met) + 32u * uint(hab_from_q.met),
-                        NeeCensusPast(posw, face_side, distance(starts.f, posw), NO_GRASS_SMOKE, 1u)
-                            + NeeCensusPast(vertex.ray_point, leaving_normal, distance(starts.hab, vertex.ray_point), NO_GRASS_SMOKE, 32u));
+                        NeeCensusPast(posw, face_side, distance(starts.f, posw), PATH_RAYS_UNTIL_ROUND_2, 1u)
+                            + NeeCensusPast(vertex.ray_point, leaving_normal, distance(starts.hab, vertex.ray_point), PATH_RAYS_UNTIL_ROUND_2, 32u));
     return;
   }
   const bool d1 = f_from_p.met && !hab_from_p.met;
@@ -1064,7 +1064,7 @@ struct LightPick {
 // Whether a ray from `surface` reaches a local light `light_distance` away toward `direction` (it ends at
 // VisibilityReach). MUTANT_BRIDGE_PATHRADIANCE_REACH (U9-0's per-function control, tests only, unified builds): inverted.
 bool LightReaches(float3 surface, float3 direction, float light_distance) {
-  const bool reaches = !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE);
+  const bool reaches = !NEE_OCCLUDED(surface, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), PATH_RAYS_UNTIL_ROUND_2);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_REACH) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? !reaches : reaches;
 #else
@@ -1119,7 +1119,7 @@ float3 LocalLight(float3 surface, float3 normal, float u) {
 // per-function control, tests only, unified builds): inverted.
 bool SunReaches(float3 surface, float3 behind, float3 normal) {
   const float3 toward_sun = sun[uint2(0, 0)].xyz;
-  const bool reaches = !NEE_OCCLUDED((dot(normal, toward_sun) > 0.f) ? surface : behind, toward_sun, 1.0e4f, NO_GRASS_SMOKE);
+  const bool reaches = !NEE_OCCLUDED((dot(normal, toward_sun) > 0.f) ? surface : behind, toward_sun, 1.0e4f, PATH_RAYS_UNTIL_ROUND_2);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? !reaches : reaches;
 #else
@@ -4810,11 +4810,11 @@ void ReflectPixel(uint2 id) {
         occlusion_ray.TMin = open_begin;
         const bool compressed = (flags & NRD_AMBIENT) != 0u;
         occlusion_ray.TMax = compressed ? NRD_RAY_REACH : reflection_range;
-        TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
+        TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, SceneRays())
         open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
                     ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + reflection_range) : reflection_range))
                     : 1.f;
-      } else if (!OCCLUDED_KIND_A_FROM(open_origin, direction, open_begin, reflection_range, NO_GRASS_SMOKE)) {
+      } else if (!OCCLUDED_KIND_A_FROM(open_origin, direction, open_begin, reflection_range, SceneRays())) {
         open += weight;
       }
     }

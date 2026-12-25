@@ -91,6 +91,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #else
 #define AMBIENT_GRASS near_grass
 #endif
+#define AMBIENT_INSTANCES (AMBIENT_GRASS ? SceneRays() : SOLID_THINGS)
   // At a quarter rate the block's other pixels leave their ambient to the one tracing this frame. [OURS: ATN 12-12
   // R-1581: under NRD's AO too, although NVIDIA advises against such a rotated grid (README.md:936: it "significantly
   // bumps entropy of non-noisy inputs"; its form, quarter-resolution tracing and denoising at pixelPos / 2, is R-1852,
@@ -265,8 +266,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         ray_start = (leaf ? through_leaf : below) ? position.xyz + (position.xyz - RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal))) : ambient_origin;
       }
 #endif
-      // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray
-      // escaping through a field met every blade within the range.
+      // Grass at Every Ray: over the whole range, in the ray that meets everything. Else only within GRASS_AMBIENT_RANGE, with a ray
+      // of its own: its blades darken what they stand on, farther ones barely, and a ray escaping through a field met every blade
+      // within the range.
       RayDesc ao_ray;
       ao_ray.Origin = at_place ? RayStart(ambient_origin, face, direction) : AMBIENT_START;
       ao_ray.Direction = direction;
@@ -278,10 +280,10 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if !defined(WHITE_NOISE_SITES)
         ao_ray.TMax = NRD_RAY_REACH;
 #endif
-        TRACE_NEAREST_REACHING(ao_hit, ao_ray, NO_GRASS_SMOKE)
+        TRACE_NEAREST_REACHING(ao_hit, ao_ray, AMBIENT_INSTANCES)
         bool met = ao_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
         if (met) ao_ray.TMax = ao_hit.CommittedRayT();
-        if (AMBIENT_GRASS) {
+        if (AMBIENT_GRASS && !GrassInEveryRay()) {
           RayDesc grass_ray = ao_ray;
           grass_ray.TMax = min(ao_ray.TMax, GRASS_AMBIENT_RANGE);
           TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)
@@ -299,9 +301,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         continue;
       }
 #endif
-      OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
+      OCCLUDED_REACHING(ao_query, ao_ray, AMBIENT_INSTANCES)
       if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-          && !(AMBIENT_GRASS && Occluded(ao_ray.Origin, direction, min(AMBIENT_RAY_RANGE, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
+          && !(AMBIENT_GRASS && !GrassInEveryRay() && Occluded(ao_ray.Origin, direction, min(AMBIENT_RAY_RANGE, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
         ++escaped;
       }
     }

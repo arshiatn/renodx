@@ -94,8 +94,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     if (picked_weight > 0.f) {
       const float light_distance = length(picked_way);
-      // As the fog's own ray to a torch (rt_fog.cs_6_5.hlsl FogLightAt): nothing of grass or smoke stops it.
-      if (light_distance > 1e-3f && !OCCLUDED_KIND_A(at, picked_way / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), NO_GRASS_SMOKE)) {
+      // As the fog's own ray to a torch (rt_fog.cs_6_5.hlsl FogLightAt): no smoke stops it, grass only at Every Ray.
+      if (light_distance > 1e-3f && !OCCLUDED_KIND_A(at, picked_way / light_distance, VisibilityReach(light_distance, SHADE_RAY_OFFSET), SceneRays())) {
         light = picked_light * (total / picked_weight);
         const float wall_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
         const float brightness = total * ((wall_scale > 0.f) ? wall_scale : 1.f);

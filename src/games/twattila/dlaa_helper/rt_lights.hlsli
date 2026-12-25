@@ -56,5 +56,5 @@ bool LightRayReaches(uint light, float3 from, bool soft, uint2 pixel, uint index
   const float3 to_point = light_point - start;  // aimed again from where the ray leaves
   const float reach = length(to_point);
   return !OCCLUDED_KIND_A_FROM(start, to_point / max(reach, 1e-6f), RayBegin(face, SHADE_RAY_OFFSET),
-                               any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET), NO_GRASS_SMOKE);
+                               any(face.normal != 0.f) ? PlaceReach(reach, SHADE_RAY_OFFSET) : VisibilityReach(reach, SHADE_RAY_OFFSET), SceneRays());
 }

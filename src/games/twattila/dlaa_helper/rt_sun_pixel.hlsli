@@ -246,7 +246,7 @@
       const float3 behind = position.xyz + spot + (toward - (exact ? normal : 0.f)) * offset;
       const float3 start = !sun_side ? ((planar ? origin + toward * offset : origin) + spot)
                            : (sheet != NO_SHEET) ? behind : position.xyz + toward * offset;
-      float2 result = facing ? SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET)
+      float2 result = facing ? SunRay(start, toward, SUN_RAYS_GRASS_APART, unselfed ? sheet : NO_SHEET)
                              : float2(OccludedSolid(behind, toward, 1.0e4f) ? 0.f : 1.f, 0.f);
       const bool asks = facing;
 #else
@@ -258,11 +258,11 @@
       // Several rays a pixel on the ground: each spot asks for the traced ground under itself (no offset covers a slope beside it).
       if (rays > 1u && OnTracedGround(start_place)) start = PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward);
 #endif
-      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET, start_t_min);
+      float2 result = SunRay(start, toward, SUN_RAYS_GRASS_APART, unselfed ? sheet : NO_SHEET, start_t_min);
       if (unselfed && !sheets && sun_sheet_near) {
         if (!sheet_asked) sheet = ShownSheet(position);
         sheet_asked = true;
-        if (sheet != NO_SHEET) result = SunRay(start, toward, NO_GRASS_SMOKE, sheet, start_t_min);
+        if (sheet != NO_SHEET) result = SunRay(start, toward, SUN_RAYS_GRASS_APART, sheet, start_t_min);
       }
 #endif
       if (asks && near_grass && result.x > 0.f) {

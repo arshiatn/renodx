@@ -297,7 +297,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(REF_GAP_CENSUS)
       const float3 behind = surface + normalize(surface - Camera()) * 0.01f;
       const float3 starts[4] = {origin, RefOffset(surface, normal), behind, behind};
-      const uint masks[4] = {GRASS_STILL | NO_GRASS_SMOKE, GRASS_STILL | NO_GRASS_SMOKE, GRASS_STILL | NO_GRASS_SMOKE, ALL_INSTANCES & ~SMOKE};
+      const uint masks[4] = {GRASS_STILL | SOLID_THINGS, GRASS_STILL | SOLID_THINGS, GRASS_STILL | SOLID_THINGS, ALL_INSTANCES & ~SMOKE};
       [unroll]
       for (uint start = 0u; start < 4u; ++start) {
         const float3 to_camera = Camera() - starts[start];
@@ -309,10 +309,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       // R-1537: from the frozen G-buffer point (not RefPrimary's re-hit), 1 cm behind (side 0) and in front (side 1) along
       // the view ray, each instance set on its own (rt_scene.hlsli: 0x08 placed shown, 0x10 swaying, 0x20 still copies,
       // the solids, 0 the empty control): bit side x 5 + set when its segment toward the camera is blocked. R-1537 GRC3:
-      // then NO_GRASS_SMOKE's members one by one (0x01 solids, 0x04 LEAVES, 0x40 CUT_OUTS, 0x80): bit 10 + side x 4 + member.
+      // then SOLID_THINGS's members one by one (0x01 solids, 0x04 LEAVES, 0x40 CUT_OUTS, 0x80): bit 10 + side x 4 + member.
       const float3 view_ray = normalize(position.xyz - Camera());
       const float3 sides[2] = {position.xyz + view_ray * 0.01f, position.xyz - view_ray * 0.01f};
-      const uint instance_sets[9] = {0x08u, 0x10u, 0x20u, NO_GRASS_SMOKE, 0u, 0x01u, LEAVES, CUT_OUTS, 0x80u};
+      const uint instance_sets[9] = {0x08u, 0x10u, 0x20u, SOLID_THINGS, 0u, 0x01u, LEAVES, CUT_OUTS, 0x80u};
       [unroll]
       for (uint side = 0u; side < 2u; ++side) {
         const float3 to_camera = Camera() - sides[side];
@@ -328,7 +328,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       // R-1537 GRC4: the player's own start, RayOrigin from SurfaceNormal and Planar (rt_trace.cs_6_5.hlsl's sun and AO
       // origin; the paths', the bounce's and the reflections' is BounceOrigin; StartPast is a no-op in Attila 64, whose addon
       // binds no Rays Start Past row). Bit 18 when it is blocked toward the camera within GRASS_AMBIENT_RANGE by
-      // NO_GRASS_SMOKE, 19 by the solids 0x01 alone; 20 when its ray along the normal (the AO's and the bounce's hemisphere
+      // SOLID_THINGS, 19 by the solids 0x01 alone; 20 when its ray along the normal (the AO's and the bounce's hemisphere
       // axis) is blocked within that reach; 21 when the sun's centre ray from the sun's planar start (origin + toward the
       // sun x SurfaceOffset, rt_trace.cs_6_5.hlsl's `start`) is, on pixels turned to a sun.
       const float3 start_normal = SurfaceNormal(int2(pixel), position);
@@ -336,13 +336,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float3 player_start = RayOrigin(StartPlace(position), start_normal, start_planar);
       const float3 to_eye = Camera() - player_start;
       const float eye_reach = length(to_eye);
-      if (RefBlocked(player_start, to_eye / eye_reach, min(GRASS_AMBIENT_RANGE, eye_reach), NO_GRASS_SMOKE, overflow)) grass_set_blocked |= 1u << 18;
+      if (RefBlocked(player_start, to_eye / eye_reach, min(GRASS_AMBIENT_RANGE, eye_reach), SOLID_THINGS, overflow)) grass_set_blocked |= 1u << 18;
       if (RefBlocked(player_start, to_eye / eye_reach, min(GRASS_AMBIENT_RANGE, eye_reach), 0x01u, overflow)) grass_set_blocked |= 1u << 19;
-      if (RefBlocked(player_start, start_normal, GRASS_AMBIENT_RANGE, NO_GRASS_SMOKE, overflow)) grass_set_blocked |= 1u << 20;
+      if (RefBlocked(player_start, start_normal, GRASS_AMBIENT_RANGE, SOLID_THINGS, overflow)) grass_set_blocked |= 1u << 20;
       const float4 toward_sun = sun[uint2(0, 0)];
       if (toward_sun.w != 0.f && dot(start_normal, toward_sun.xyz) > 0.f
           && RefBlocked(start_planar ? player_start + toward_sun.xyz * SurfaceOffset(position.w) : player_start, toward_sun.xyz,
-                        GRASS_AMBIENT_RANGE, NO_GRASS_SMOKE, overflow)) {
+                        GRASS_AMBIENT_RANGE, SOLID_THINGS, overflow)) {
         grass_set_blocked |= 1u << 21;
       }
 #endif
@@ -461,14 +461,14 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 hit_normal;
         SurfacePoint hit_point;
         bool solid_inside;  // a surface met either side: specular occlusion's share (no light read)
-        counted = RefNearest(origin, direction, RefFarRange(), RefInstances(NO_GRASS_SMOKE), hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
+        counted = RefNearest(origin, direction, RefFarRange(), RefInstances(SOLID_THINGS), hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
 #if defined(REF_GRASS_HITS)
         RefCountNearest(REF_RAY_FIRST_REFLECTION, origin, direction, counted, hit_distance);
 #endif
       } else if (above && !light) {
-        counted = !RefBlocked(origin, direction, reflection_range, RefInstances(NO_GRASS_SMOKE), overflow);
+        counted = !RefBlocked(origin, direction, reflection_range, RefInstances(SOLID_THINGS), overflow);
 #if defined(REF_GRASS_HITS)
-        RefCountBlocked(REF_RAY_FIRST_REFLECTION, origin, direction, reflection_range, RefInstances(NO_GRASS_SMOKE), !counted, false);
+        RefCountBlocked(REF_RAY_FIRST_REFLECTION, origin, direction, reflection_range, RefInstances(SOLID_THINGS), !counted, false);
 #endif
       }
       if (light) {

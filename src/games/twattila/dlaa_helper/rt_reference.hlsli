@@ -608,7 +608,7 @@ void RefCountNearest(uint kind, float3 origin, float3 direction, bool met, float
 void RefCountBlocked(uint kind, float3 origin, float3 direction, float range, uint instances, bool blocked, bool sun) {
   ref_grass_hits[kind].x += 1u;
   if (!blocked) return;
-  const uint without[2] = {instances & NO_GRASS_SMOKE, instances & ~GRASS_STILL_COPIES};
+  const uint without[2] = {instances & SOLID_THINGS, instances & ~GRASS_STILL_COPIES};
   [unroll]
   for (uint set = 0u; set < 2u; ++set) {
     if (without[set] == instances) continue;
@@ -656,7 +656,7 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   // some steps of the 24-bit depth off (t^2 / 2^24 at Attila's near plane of 1 m; night1's far water 2.7 behind its plane, 99 % within 5.2).
   const float window = max(0.5f, distance_to * distance_to * (8.f / 16777216.f));
   const float before = min(distance_to, window);
-  const uint instances = RefInstances((RefMask() == REF_MASK_NO_GRASS) ? GRASS_ONCE : NO_GRASS_SMOKE);
+  const uint instances = RefInstances((RefMask() == REF_MASK_NO_GRASS) ? GRASS_ONCE : SOLID_THINGS);
   const bool met = RefNearest(camera + direction * (distance_to - before), direction, before + window, instances, hit_distance, record_index,
                               hit_normal, surface_point, inside, overflow);
 #if defined(REF_GRASS_HITS)
@@ -729,7 +729,7 @@ float RefSunVisibility(float3 surface, float3 normal, float2 u, bool path_hit, i
 #if defined(MUTANT_REF_HIT_SUN)  // tests only (test/tw_rt_reference): the path hit's sun ray meets every blade and its still copy
   const uint path_instances = MUTANT_REF_HIT_SUN;
 #else
-  const uint path_instances = RefInstances(NO_GRASS_SMOKE);
+  const uint path_instances = RefInstances(SOLID_THINGS);
 #endif
   const uint instances = as_path ? path_instances : RefInstances((RefMask() == REF_MASK_NO_GRASS) ? GRASS_ONCE : (ALL_INSTANCES & ~SMOKE));
   const float range = RefFarRange();
@@ -762,7 +762,7 @@ bool RefLightReaches(uint index, float3 origin, float3 direction, float light_di
     direction = toward / light_distance;
   }
   const float range = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
-  const uint instances = RefInstances(NO_GRASS_SMOKE);
+  const uint instances = RefInstances(SOLID_THINGS);
   const bool blocked = RefBlocked(origin, direction, range, instances, overflow);
 #if defined(REF_GRASS_HITS)
   RefCountBlocked(REF_RAY_LIGHT, origin, direction, range, instances, blocked, false);
@@ -942,7 +942,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
 #else
     const float range = (vertex == 0u) ? first_range : RefFarRange();
 #endif
-    const bool met = RefNearest(origin, direction, range, RefInstances(NO_GRASS_SMOKE), hit_distance, record_index, normal,
+    const bool met = RefNearest(origin, direction, range, RefInstances(SOLID_THINGS), hit_distance, record_index, normal,
                                 surface_point, solid_inside, overflow);
 #if defined(REF_GRASS_HITS)
 #if defined(REF_REFLECT)
@@ -1038,7 +1038,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     float3 normal;
     SurfacePoint surface_point;
     bool solid_inside;
-    if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, NO_GRASS_SMOKE, hit_distance, record_index, normal, surface_point,
+    if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : bounce_range, SOLID_THINGS, hit_distance, record_index, normal, surface_point,
                     solid_inside, overflow)) {
       if (vertex > 0u) {
         radiance += throughput * SkyLight(direction, shade) * SkyCalibration(leaving_normal);

@@ -818,6 +818,7 @@ class RtScene12 {
     std::optional<uint32_t> noise_seed;
     if (std::string why; !ReadWholeNumber("RENODX_TW_NOISE_SEED", &noise_seed, &why)) return Fail(why);
     noise_seed_ = noise_seed.value_or(0u);
+    if (noise_seed_ > 0xFFFFFFu) return Fail("RENODX_TW_NOISE_SEED: 16777215 at most (b0's last word holds the rays' instances above it).");
 #endif
     // RENODX_TW_TEST_DRAWN_GRASS_RELEASE=<frames> (the GPU harness's KAT, R-1867): the drawn grass's versions released
     // after that many unused frames (Record), 1..RELEASE_FRAMES. Unset: RELEASE_FRAMES. Anything else: RELEASE_FRAMES,
@@ -7798,10 +7799,8 @@ class RtScene12 {
           1u,
           0u,
           std::bit_cast<uint32_t>(nrd_reach),  // rt_scene.hlsli ReblurHitDistanceParameters
-#if defined(NOISE_SEED_TERM)
           0u,
-          noise_seed_,
-#endif
+          SettingsLast(shared),
       };
       uint32_t light_field = 0;  // the checkerboard field this request's paths ran on (PathConstants::bounce_field)
       std::array<uint32_t, 20> bounce = {};
@@ -11317,6 +11316,11 @@ class RtScene12 {
   static constexpr UINT GRASS_INSTANCE = 0x08;       // placed grass (most rays pass it)
   static constexpr UINT GRASS_SWAY_INSTANCE = 0x10;  // the swaying grass's cluster BLAS
   static constexpr UINT CUT_OUT_INSTANCE = 0x40;     // static solid cut-outs (rt_scene.hlsli CUT_OUTS)
+  static constexpr UINT GRASS_STILL_INSTANCE = 0x20;  // a swaying blade's still copy (rt_place.cs_6_5.hlsl)
+  // What a ray without colour meets (rt_scene.hlsli SceneRays): Grass in Ray Tracing at Sun and Contact, and at Every Ray.
+  static constexpr uint32_t SOLID_THINGS = 0xC5;
+  static constexpr uint32_t EVERY_RAY = SOLID_THINGS | GRASS_INSTANCE | GRASS_SWAY_INSTANCE;
+  static_assert(EVERY_RAY == 0xDD && (EVERY_RAY & (GRASS_STILL_INSTANCE | SMOKE_INSTANCE)) == 0);
   static constexpr float LEAF_ALPHA_CUTOFF = 0.5f;
   static constexpr uint32_t PLACE_FOLIAGE = 1;  // rt_place.cs_6_5.hlsl
   static constexpr uint32_t PLACE_HIDDEN = 2;
@@ -15274,6 +15278,7 @@ class RtScene12 {
       run.constants->Unmap(0, nullptr);
       std::array<uint32_t, 12> hashed_settings = run.frozen_settings;
       hashed_settings[0] = 0;
+      hashed_settings[11] &= 0xFFFFFFu;  // SceneRays' instances: no reference ray reads them, so its picture stays the one it was
       run.frozen_constants.assign(reinterpret_cast<const uint8_t*>(hashed_settings.data()), reinterpret_cast<const uint8_t*>(hashed_settings.data() + 12));
       run.frozen_constants.insert(run.frozen_constants.end(), reinterpret_cast<const uint8_t*>(&frozen_paths),
                                   reinterpret_cast<const uint8_t*>(&frozen_paths) + REFERENCE_PATH_BYTES);
@@ -15453,6 +15458,17 @@ class RtScene12 {
   // The world's units a metre: 1, on the campaign its scale (version 33's metres_per_unit).
   static float UnitsPerMetre(const dlaa_bridge::Shared& shared, uint32_t version) {
     return (version >= 33 && shared.metres_per_unit > 0.f) ? 1.f / shared.metres_per_unit : 1.f;
+  }
+
+  // b0's last word (rt_scene.hlsli settings_last), in both fills of b0: the trace request's, and the Light Bounce's and
+  // reflections'. Bits 24 to 31 what a ray without colour meets, a lab build's noise seed below them.
+  uint32_t SettingsLast(const dlaa_bridge::Shared& shared) const {
+    const uint32_t instances = (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_GRASS_EVERY_RAY) != 0) ? EVERY_RAY : SOLID_THINGS);
+#if defined(NOISE_SEED_TERM)
+    return (instances << 24u) | noise_seed_;
+#else
+    return instances << 24u;
+#endif
   }
 
 #if defined(RENODX_RRG)
@@ -20073,9 +20089,7 @@ class RtScene12 {
         std::bit_cast<uint32_t>((version >= 18) ? std::clamp(shared.rt_grass_shadow_range, 0.f, 1.0001666e4f) : 0.f),
         // v31: the light mask's tiles' first row (rt_lights).
         (version >= 31) ? shared.rt_light_tile_row : 0u,
-#if defined(NOISE_SEED_TERM)
-        noise_seed_,  // rt_scene.hlsli noise_seed (lab builds)
-#endif
+        SettingsLast(shared),
     };
     list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
     list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot->lights->GetGPUVirtualAddress());
@@ -26108,7 +26122,7 @@ class RtScene12 {
   uint32_t cache_frame_ = UINT32_MAX;     // the frame the cache was last filled
   uint32_t specular_frame_ = UINT32_MAX;  // the frame of the last reflections
 #if defined(NOISE_SEED_TERM)
-  uint32_t noise_seed_ = 0;  // RENODX_TW_NOISE_SEED (Initialize, lab builds): b0's last word, rt_scene.hlsli noise_seed (0: the game's noise)
+  uint32_t noise_seed_ = 0;  // RENODX_TW_NOISE_SEED (Initialize, lab builds): b0's last word (SettingsLast), rt_scene.hlsli noise_seed (0: the game's noise)
 #endif
 #if defined(NRD_SAMPLER_ARMS)
   uint32_t nrd_sampler_arms_ = 0;        // RENODX_TW_NRD_SAMPLER (Initialize): the sites' arms, a byte each

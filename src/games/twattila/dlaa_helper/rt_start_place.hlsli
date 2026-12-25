@@ -77,7 +77,7 @@ float4 TracedGroundPlace(float4 position, float3 camera) {
   ray.TMax = length(way);
   // Solid shapes alone, as StartPast.
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
+  query.TraceRayInline(scene, RAY_FLAG_NONE, SOLID_THINGS & ~LEAVES, ray);
   query.Proceed();
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return position;
   float3 built[3];
@@ -122,7 +122,7 @@ float4 TracedGroundPlace(float4 position, float3 camera) {
     ray.Direction = -to_camera;
     ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);
     SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) onward;
-    onward.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
+    onward.TraceRayInline(scene, RAY_FLAG_NONE, SOLID_THINGS & ~LEAVES, ray);
     onward.Proceed();
     if (onward.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
       const uint onward_record = onward.CommittedInstanceID() + onward.CommittedGeometryIndex();

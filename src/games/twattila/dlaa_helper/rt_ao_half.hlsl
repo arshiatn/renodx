@@ -8,8 +8,9 @@
 // [NV: :68-93, TMax the radius, accept-first] into ao_raw, that pixel's view z into ao_view_z (sky: 1 and 0 [NV: :55-60]).
 // AO_TRUTH (RENODX_TW_TEST_AO_FORM=truth, tests): every trace pixel its own texel (P the identity), the share into
 // `ambient` (section 9's truth TN). Ours where RTXPT's scene is not this one:
-//   [OURS-2] leaves alpha-tested; grass only within GRASS_AMBIENT_RANGE inside Grass Shadow Range (rt_trace's rule);
-//   [OURS-3] smoke never occludes (NO_GRASS_SMOKE);
+//   [OURS-2] leaves alpha-tested; grass inside Grass Shadow Range: at Every Ray as everything else, else only within
+//            GRASS_AMBIENT_RANGE (rt_trace's rule);
+//   [OURS-3] smoke never occludes (SceneRays);
 //   [OURS-4] the start: where the draw gave its triangle the drawn place, left by vk_lod_clusters' offsetRay (rt_scene.hlsli RayStart), a solid's ray
 //            under that triangle blocked and counted, as RTXPT's, which meets it (:80-93); elsewhere StartPast(RayOrigin(...))
 //            (CONTROL_AO_HALF_START_NV: RTXPT's position + normal x 0.01 m, :44, :82);
@@ -67,6 +68,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     origin = StartPast(RayOrigin(start_place, normal, Planar(int2(pixel), position, normal)), start_place);
   }
 #endif
+  const uint instances = near_grass ? SceneRays() : SOLID_THINGS;
   uint escaped = 0u;
   bool card_asked = false;
   bool card = false;
@@ -94,9 +96,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     ao_ray.Direction = direction;
     ao_ray.TMin = RayBegin(face, AMBIENT_RAY_TMIN);
     ao_ray.TMax = ambient_range;
-    OCCLUDED_REACHING(ao_query, ao_ray, NO_GRASS_SMOKE)
+    OCCLUDED_REACHING(ao_query, ao_ray, instances)
     if (ao_query.CommittedStatus() != COMMITTED_TRIANGLE_HIT
-        && !(near_grass && Occluded(start, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
+        && !(near_grass && !GrassInEveryRay() && Occluded(start, direction, min(ambient_range, GRASS_AMBIENT_RANGE), GRASS_STILL, ao_ray.TMin))) {
       ++escaped;
     }
   }
