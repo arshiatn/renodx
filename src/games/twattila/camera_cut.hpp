@@ -124,15 +124,19 @@ struct TraceCamera {
 inline std::atomic_bool trace_cut = false;
 
 // Such a host's cut, told before its trace reads a history [NV: dxvk-remix rtx_context.cpp:423, before every pass that is
-// given it (:444, :1965 NRD, :2024 DLSS)]. `last`: the host's own. After a frame without a trace every history starts again
-// by itself: no test. frame_cut stays as it is, only NoteCamera's hosts clear it at the present.
+// given it (:444, :1965 NRD, :2024 DLSS)]. `last`: the host's own. frame_cut stays as it is, only NoteCamera's
+// hosts clear it at the present.
 inline void NoteTraceCamera(uint64_t frame, std::chrono::steady_clock::time_point now, const Pose& pose, TraceCamera* last) {
   if (last->frame == frame) return;
-  if (last->frame == UINT64_MAX || last->frame + 1 != frame) {
-    last->tracker = {};
-  } else if (Test(last->pose, pose, std::max(std::chrono::duration<float>(now - last->time).count(), 1e-6f),
-                  move_limit.load(std::memory_order_relaxed), &last->tracker)
-                 .cut) {
+  // After frames without a trace: against the last camera known [NV: RTX Remix rtx_camera.cpp:126-128], from rest (the limits alone
+  // decide). SHaRC's cache is emptied by a told cut alone, not by the gap.
+  const bool joined = last->frame != UINT64_MAX && last->frame + 1 == frame;
+  Tracker rest;
+  if (!joined) last->tracker = {};
+  if (last->frame != UINT64_MAX
+      && Test(last->pose, pose, std::max(std::chrono::duration<float>(now - last->time).count(), 1e-6f),
+              move_limit.load(std::memory_order_relaxed), (joined ? &last->tracker : &rest))
+             .cut) {
     untold_cut.store(true, std::memory_order_relaxed);
   }
   trace_cut.store(untold_cut.load(std::memory_order_relaxed), std::memory_order_relaxed);

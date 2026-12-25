@@ -143,6 +143,7 @@ enum class Told {
   AT_UPSCALER,       // the upscaler's test alone (before cut_at_trace)
   UPSCALER_TOO,      // the trace's, and the upscaler's left in
   NO_ANTI_ALIASING,  // the upscaler's test alone, and no upscaler runs
+  GAP_FORGETS,       // the trace's, which knows no camera after a frame without a trace
 };
 
 // The frames whose request carried the restart on `path`; `gap`: frames without a trace (first, last), or none.
@@ -155,6 +156,7 @@ std::vector<size_t> Restarts(const std::vector<Pose>& path, Told told, std::arra
   for (size_t frame = 0; frame < path.size(); ++frame) {
     const bool tests = told != Told::AT_UPSCALER && told != Told::NO_ANTI_ALIASING;
     if (frame < gap[0] || frame > gap[1]) {
+      if (told == Told::GAP_FORGETS && traced.frame + 1 != frame) traced = {};
       if (tests && told != Told::AFTER_REQUEST) {
         twattila::camera_cut::NoteTraceCamera(frame, at(frame), path[frame], &traced);
       }
@@ -268,8 +270,9 @@ int main() {
     expect("T4 planted: told at the upscaler, a frame late", Restarts(path.poses, Told::AT_UPSCALER), late);
     expect("T4 planted: the upscaler's left in, twice", Restarts(path.poses, Told::UPSCALER_TOO), twice);
     expect("T4 planted: no anti-aliasing, never told", Restarts(path.poses, Told::NO_ANTI_ALIASING), {});
-    // The jump inside frames without a trace: every history starts again by itself.
-    expect("T4 a gap over the jump", Restarts(path.poses, Told::AT_TRACE, {55, 65}), {});
+    // The jump inside frames without a trace: told with the first trace after them (SHaRC's cache starts again on that word alone).
+    expect("T4 a gap over the jump", Restarts(path.poses, Told::AT_TRACE, {55, 65}), (cut ? std::vector<size_t>{66} : std::vector<size_t>{}));
+    expect("T4 planted: the camera before a gap forgotten, never told", Restarts(path.poses, Told::GAP_FORGETS, {55, 65}), {});
   }
   expect("T5 the engine's word at the trace", EngineRestarts(true, false), {20});
   expect("T5 the engine's word at the upscaler alone, a frame late", EngineRestarts(false, false), {21});

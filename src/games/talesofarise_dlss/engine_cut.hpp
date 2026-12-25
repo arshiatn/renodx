@@ -22,7 +22,7 @@ struct CutRows {
   uint32_t previous_pre_view_translation;
 };
 constexpr CutRows UE421_CUT_ROWS = {.pre_view_translation = 62, .previous_translated_world_to_clip = 83, .previous_pre_view_translation = 105};
-// Four rows more from WorldToClip on (row 4): ClipToPrevClip at 118 and the jitter at 122, 4.21's at 114 and 118.
+// Four rows more after WorldToClip (rows 4 to 7): ClipToPrevClip at 118 and the jitter at 122, 4.21's at 114 and 118.
 constexpr CutRows UE423_CUT_ROWS = {.pre_view_translation = 66, .previous_translated_world_to_clip = 87, .previous_pre_view_translation = 109};
 
 // The last camera one asker saw and the one before it, as the View held them.
