@@ -204,7 +204,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // Never under the lobes' narrowest: the guide's 0 marks a mirror for the reflections' rays, a torch's highlight there has the
   // game's width, as NRD_FRONT_REFLECT hands it [NV: ShadingHelpers.hlsli:195, the roughness the light was shaded with].
   // Without guides 1: the slot reads 0 then.
-  const float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f;
+  const float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(ReflectAlphaOf(0.f, (pair_flags & PAIR_SQUARED_LOBE) != 0u))) : 1.f;
   view_z[pixel] = depth;
   normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, NrdMaterialId(guide_texel.a));
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:856-863
@@ -312,7 +312,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
 #if defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
   // The traced lobe's linear roughness, sqrt(alpha), not the G-buffer's: REBLUR took the default lobe's reflections for 2-3
-  // times rougher, blurred sharp ones and kept them longer. The lobe's own below MIRROR_ROUGHNESS too, where its ray is the
+  // times rougher, blurred sharp ones and kept them longer. The lobe's own for a mirror too, where its ray is the
   // mirror's [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5, hands the material's roughness, no delta of its own].
   const float roughness = TracedLobeRoughness(pixel, saturate(guide_roughness[pixel]));
 #if defined(NRD_FRONT_REFLECT)

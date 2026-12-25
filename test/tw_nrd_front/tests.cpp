@@ -22,7 +22,7 @@
 //    the surface's other side to the camera's (a sail or leaf seen from behind) [NV: NRD-Sample RaytracingShared.hlsli:591],
 //    not one bent past the edge (grass); BOUNCE and REFLECT hand it as the paths' rays took it.
 //    "open share": the trace's flags at Faster AO: the sun's normal is the G-buffer's, the ambient's the depth's, as its rays'.
-//    roughness: REFLECT the traced lobe's linear roughness, sqrt(alpha), at every guide value (below MIRROR_ROUGHNESS too).
+//    roughness: REFLECT the traced lobe's linear roughness, sqrt(alpha), at every guide value (a mirror's too).
 //    penumbra, translucency, radiance, hit distance: NRD's own packing worked out here [NV: NRD 8f54396 NRD.hlsli:438-445,
 //    :574-579, :800-876], at the campaign's A too (3 m of 25 m units).
 //    signal: the AO's R16 one as the trace wrote it with PATH_AO_SIGNAL, else twice the R8 `ambient`.
@@ -1094,7 +1094,7 @@ int main(int argc, char** argv) {
     using Half4 = std::array<uint16_t, 4>;
     using namespace twattila::dlaa_helper;
     constexpr uint32_t TORCHES = PAIR_TORCHES, PATHS = PAIR_PATHS, PATHS_SHINE = PAIR_PATHS_SHINE, GUIDES = PAIR_GUIDES, ADD = PAIR_ADD, PACK = PAIR_PACK,
-                       R11G11B10 = PAIR_R11G11B10, COMPRESSED = PAIR_COMPRESSED;
+                       R11G11B10 = PAIR_R11G11B10, COMPRESSED = PAIR_COMPRESSED, SQUARED_LOBE = PAIR_SQUARED_LOBE;
     constexpr float FAR_AWAY = 65504.f;
     std::vector<Half4> torch_raw(WIDTH * HEIGHT), shine_raw(WIDTH * HEIGHT), paths_raw(WIDTH * HEIGHT);
     std::vector<float> metres(WIDTH * HEIGHT);
@@ -1191,7 +1191,7 @@ int main(int argc, char** argv) {
       float a;
       bool apart;
     };
-    const std::array<Case, 18> cases = {{
+    const std::array<Case, 19> cases = {{
         {"both", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, false},
         {"both_half", TORCHES | PATHS | GUIDES | ADD | PACK, 0.5f, 60.f, false},
         {"both_four", TORCHES | PATHS | GUIDES | ADD | PACK, 4.f, 3.f, false},
@@ -1210,6 +1210,7 @@ int main(int argc, char** argv) {
         {"both_compressed", TORCHES | PATHS | GUIDES | ADD | PACK | COMPRESSED, 1.f, 3.f, false},
         {"paths_shine_compressed", PATHS | PATHS_SHINE | GUIDES | ADD | PACK | COMPRESSED, 1.f, 3.f, false},
         {"no_pack_compressed", TORCHES | PATHS | GUIDES | ADD | COMPRESSED, 0.5f, 3.f, false},
+        {"squared_lobe", TORCHES | PATHS | GUIDES | ADD | PACK | SQUARED_LOBE, 1.f, 3.f, false},
     }};
     for (const Case& one : cases) {
       const std::string row = std::string("PAIR.") + one.name;
@@ -1217,6 +1218,8 @@ int main(int argc, char** argv) {
       CHECK(front(one.flags, one.strength, one.a, one.apart, &made));
       const bool pack = (one.flags & PACK) != 0;
       const bool guides = (one.flags & GUIDES) != 0;
+      // Never under the lobes' narrowest (rr_specular.hlsli ReflectAlphaOf).
+      const float least = ((one.flags & SQUARED_LOBE) != 0) ? 0.04f : 0.08f;
       const bool added = (one.flags & (TORCHES | ADD)) == (TORCHES | ADD);
       const bool shine_held = added || (one.flags & PATHS_SHINE) != 0;
       const auto same_light = [&](const Half4& found, const std::array<float, 3>& light) {
@@ -1261,7 +1264,7 @@ int main(int argc, char** argv) {
         float shine_metres = there ? shine(index, 3) : 0.f;
         if (!pack) return !(std::abs(found - shine_metres) <= half_step(shine_metres));
         if (there && (one.flags & PATHS_SHINE) != 0 && path_metres(index) > 0.f) shine_metres = path_metres(index);
-        return !(std::abs(found - normalized(index, shine_metres, one.a, guides ? std::max(lane_rough[index], 0.08f) : 1.f)) <= 1e-3f);
+        return !(std::abs(found - normalized(index, shine_metres, one.a, guides ? std::max(lane_rough[index], least) : 1.f)) <= 1e-3f);
       });
       if (!pack) {
         expect(row + ".view_untouched", [&](size_t index) { return made.result.view_z[index] != 0.f || made.result.normal_roughness[index] != 0u; });
@@ -1270,8 +1273,7 @@ int main(int argc, char** argv) {
       expect_depth(row + ".view_z", made.result.view_z);
       expect_normal(row + ".normal", made.result.normal_roughness, guides, false);
       expect(row + ".roughness", [&](size_t index) {
-        // Never under the lobes' narrowest (rr_specular.hlsli LEAST_REFLECT_ALPHA).
-        const float expected = (guides && positions[index][3] > 0.f) ? std::max(lane_rough[index], 0.08f) : 1.f;
+        const float expected = (guides && positions[index][3] > 0.f) ? std::max(lane_rough[index], least) : 1.f;
         return !(std::abs(decoded(made.result.normal_roughness[index])[3] - expected) <= 1.01f / 511.f);
       });
     }
@@ -1453,7 +1455,7 @@ int main(int argc, char** argv) {
       const Vec3 view = Normalize(Add(camera, {-positions[index][0], -positions[index][1], -positions[index][2]}));
       const Vec3 guide = {lane_normal[index][0], lane_normal[index][1], lane_normal[index][2]};
       const double across = (Dot(guide, guide) > 0.f) ? std::abs(static_cast<double>(Dot(Normalize(guide), view))) : 1.0;
-      const double rough = squared ? std::max(static_cast<double>(lane_rough[index]), 0.08) : static_cast<double>(lobe_roughness(lane_rough[index]));
+      const double rough = squared ? std::max(static_cast<double>(lane_rough[index]), 0.04) : static_cast<double>(lobe_roughness(lane_rough[index]));
       const double m = std::min(rough * rough, 1.0);
       const auto row = [](double a, double b, double c, const std::array<double, 3>& by) { return (a * by[0]) + (b * by[1]) + (c * by[2]); };
       const std::array<double, 3> cubed = {1.0, across, across * across * across};

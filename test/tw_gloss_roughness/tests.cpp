@@ -9,11 +9,15 @@
 // G1 pins: byte 0, 3, 13, 32, 51, 115, 212, 255 -> 1, 0.8893, 0.7497, 0.6107, 0.5155, 0.2979, 0.0781, 0 within 0.0005; and every
 //    byte's within 2e-6 of the sRGB formula in doubles. A gloss over 1 (the forward surfaces' in rain) 0, one under 0: 1.
 // G2 one number: at all 256 bytes the screen-space reflections' roughness, a hit's (armour and skin) and, with Squared Lobe, both
-//    of Ray Reconstruction's guides are GlossRoughness (the guides never under 0.08, 0 from 0.05 down) within 1e-6, the guides
+//    of Ray Reconstruction's guides are GlossRoughness (the guides 0 under 0.04) within 1e-6, the guides
 //    within their 16 bits. Water 0.0300061; the floor and grass 0.7.
 // G3 without Squared Lobe the guides are the game's own highlight's lobe of 1 - the G-buffer's gloss, as before; and with it a
 //    game with TW_RR_PLAIN_GLOSS keeps 1 - the gloss.
-// Planted faults, each of which must fail its bar: the wiring: ssr_nvidia.hlsli alone keeps 1 - the G-buffer's gloss (G2, byte 51:
+// G4 the lobes (R-2541), each byte taken for a roughness: with Squared Lobe a mirror where roughness^2 < 0.0016, alpha else roughness^2
+//    within 1e-6 [NV: RTXPT BxDF.hlsli:52-54, :741-742, :824]; without it a mirror under 0.05 and alpha 0.0064 / gloss^2 (gloss at
+//    least 0.25) within 1e-6, as before.
+// Planted faults, each of which must fail its bar: Squared Lobe's limit back at 0.0064, the other lobe's scale lowered to 0.0016,
+// Squared Lobe's mirrors up to 0.05 (G4 each); the ropes' guide alone with mirrors up to 0.05 (G2); the wiring: ssr_nvidia.hlsli alone keeps 1 - the G-buffer's gloss (G2, byte 51:
 // 0.8 for 0.5155); GlossRoughness that everywhere (G1); encoded twice (G1, byte 51: 0.2749); no saturate (G1).
 // gloss_roughness.exe <repository> <the folder of dxcompiler.dll and dxil.dll>; exit 0 when all of it holds.
 #include <algorithm>
@@ -37,6 +41,7 @@ constexpr uint32_t WIDTH = BYTES + 8;  // then the glosses out of range, whole g
 constexpr uint32_t HEIGHT = 8;
 constexpr double LEAST_LINEAR = 0.08;  // sqrt(LEAST_REFLECT_ALPHA)
 constexpr double MIRROR = 0.05;        // MIRROR_ROUGHNESS
+constexpr double MIRROR_ALPHA = 0.0016;
 
 int failures = 0;
 void Check(bool passed, bool must_fail, const std::string& text) {
@@ -59,8 +64,12 @@ struct Row {
   float floor;
   float grass;
   float unused;
+  float squared_alpha;
+  float alpha;
+  float squared_mirror;
+  float mirror;
 };
-static_assert(sizeof(Row) == 32);
+static_assert(sizeof(Row) == 48);
 
 // A copy of a shared file in the working folder with `from`, found exactly once, replaced; its own includes still the
 // repository's. Without a change: the shipped one's path.
@@ -71,7 +80,7 @@ std::string File(const std::string& folder, const std::string& file, const std::
   const size_t at = text.find(from);
   if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail(std::format("fault {}: its text is not once in {}", name, file));
   text.replace(at, from.size(), to);
-  if (const size_t include = text.find("#include \"./"); include != std::string::npos) text.replace(include, 12, "#include \"" + folder);
+  for (size_t include = 0; (include = text.find("#include \"./", include)) != std::string::npos;) text.replace(include, 12, "#include \"" + folder);
   const std::string path = name + "_" + file;
   std::ofstream(path, std::ios::binary) << text;
   std::array<char, MAX_PATH> whole = {};
@@ -93,7 +102,7 @@ std::vector<Row> Probe(gpu::Device* device, const std::string& root, const std::
   const auto input = device->Upload(glosses.data(), glosses.size() * sizeof(float));
   const auto output = device->Buffer(glosses.size() * sizeof(Row));
   device->Bind(&pass, {{"test_glosses", {.resource = input.Get(), .elements = count, .stride = 4}},
-                       {"test_results", {.resource = output.Get(), .elements = count * 8, .stride = 4}}});
+                       {"test_results", {.resource = output.Get(), .elements = count * 12, .stride = 4}}});
   device->Dispatch(&pass, count, 1, 1);
   device->Execute();
   return device->Read<Row>(output.Get(), glosses.size());
@@ -211,32 +220,56 @@ int main(int argc, char** argv) {
        true, ", encoded twice");
   pins(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "unbounded", value, "const float value = gloss;"), shipped.screen}), true, ", no saturate");
 
+  const auto lobes = [&](const std::vector<Row>& rows, bool must_fail, const std::string& name) {
+    const auto roughness = [&glosses](size_t index) { return double{glosses[index]}; };
+    const double squared = Worst(BYTES, [&](size_t index) { return rows[index].squared_alpha; }, [&](size_t index) { return std::max(roughness(index) * roughness(index), MIRROR_ALPHA); });
+    const double game = Worst(BYTES, [&](size_t index) { return rows[index].alpha; }, [&](size_t index) {
+      const double gloss = std::max(1. - roughness(index), 0.25);
+      return LEAST_LINEAR * LEAST_LINEAR / (gloss * gloss);
+    });
+    const double squared_mirrors = Worst(BYTES, [&](size_t index) { return rows[index].squared_mirror; }, [&](size_t index) { return (roughness(index) * roughness(index) < MIRROR_ALPHA) ? 1. : 0.; });
+    const double mirrors = Worst(BYTES, [&](size_t index) { return rows[index].mirror; }, [&](size_t index) { return (roughness(index) < MIRROR) ? 1. : 0.; });
+    Check(std::max(squared, game) <= 1e-6 && squared_mirrors == 0. && mirrors == 0., must_fail,
+          std::format("G4{}: alpha {:.1e} off with Squared Lobe, {:.1e} without; the mirrors {} and {}", name, squared, game, (squared_mirrors == 0.) ? "right" : "WRONG", (mirrors == 0.) ? "right" : "WRONG"));
+  };
+  lobes(rows, false, "");
+  lobes(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "wide", "MIRROR_ALPHA = 0.0016f;", "MIRROR_ALPHA = 0.0064f;"), shipped.screen}), true, ", Squared Lobe's limit back at 0.0064");
+  lobes(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "scale", "LEAST_REFLECT_ALPHA = 0.0064f;", "LEAST_REFLECT_ALPHA = 0.0016f;"), shipped.screen}), true,
+        ", the other lobe's scale lowered");
+  lobes(Probe(&device, root, glosses, {File(shared, "rr_specular.hlsli", "one_limit", "(roughness * roughness < MIRROR_ALPHA)", "(roughness < MIRROR_ROUGHNESS)"), shipped.screen}), true,
+        ", Squared Lobe's mirrors up to 0.05");
+
   // The guides' own roughness of a surface's: the lobe's linear roughness, 0 for a mirror.
   constexpr double STEP = 1.1 / 65535.;  // their 16 bits here
   const auto lobe = [](double roughness, bool squared) {
-    if (roughness < MIRROR) return 0.;
-    return squared ? std::max(roughness, LEAST_LINEAR) : (LEAST_LINEAR / std::max(1. - roughness, 0.25));
+    if (squared) return (roughness * roughness < MIRROR_ALPHA) ? 0. : roughness;
+    return (roughness < MIRROR) ? 0. : (LEAST_LINEAR / std::max(1. - roughness, 0.25));
   };
   struct Pass {
     const char* name;
     std::string path;
     std::vector<std::string> flags;
     bool plain = false;  // TW_RR_PLAIN_GLOSS
+    bool faulty = false;
   };
-  const std::array<Pass, 5> passes = {{{"Attila's guides", shared + "aa_rr_guides.cs_5_0.hlsl", {}},
+  const std::array<Pass, 6> passes = {{{"Attila's guides", shared + "aa_rr_guides.cs_5_0.hlsl", {}},
                                        {"Attila's with the skin", shared + "aa_rr_guides_models.cs_5_0.hlsl", {}},
                                        {"the ropes' and nets'", shared + "aa_rr_surface_guides.cs_5_0.hlsl", {}},
                                        {"Thrones of Britannia's", games + "twthronesofbritannia/aa_rr_guides.cs_5_0.hlsl", {}},
-                                       {"Warhammer III's", games + "twwarhammer3/aa_rr_guides.cs_5_0.hlsl", {}, true}}};
+                                       {"Warhammer III's", games + "twwarhammer3/aa_rr_guides.cs_5_0.hlsl", {}, true},
+                                       {"the ropes' and nets', their mirrors up to 0.05",
+                                        File(shared, "aa_rr_surface_guides.cs_5_0.hlsl", "ropes_limit", "ReflectsAsMirror(game_roughness, g_reflection_squared_lobe != 0u)", "(game_roughness < MIRROR_ROUGHNESS)"),
+                                        {}, false, true}}};
   for (const Pass& pass : passes) {
     for (const bool squared : {true, false}) {
+      if (pass.faulty && !squared) continue;  // the same there
       const auto guide = Guide(&device, pass.path, pass.flags, glosses, squared);
       const bool stored = squared && !pass.plain;
       const double off = Worst(WIDTH, [&](size_t index) { return guide[index]; }, [&](size_t index) {
         const double plain = 1. - std::clamp(double{glosses[index]}, 0., 1.);
         return lobe(stored ? expected(index) : plain, squared);
       });
-      Check(off <= STEP, false, std::format("{} {} {} Squared Lobe: {:.1e} off {}; byte 51: {:.4f}", stored ? "G2" : "G3", pass.name, squared ? "with" : "without", off,
+      Check(off <= STEP, pass.faulty, std::format("{} {} {} Squared Lobe: {:.1e} off {}; byte 51: {:.4f}", stored ? "G2" : "G3", pass.name, squared ? "with" : "without", off,
                                             stored ? "GlossRoughness" : "the lobe of 1 - the G-buffer's gloss", guide[51]));
     }
   }

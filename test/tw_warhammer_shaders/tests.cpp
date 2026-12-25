@@ -220,7 +220,7 @@
 //    the guides with the bare specular colour. The sky (channels 1 and 3 zero, a colour in channel 2): diffuse 0.5, the rest 0;
 //    a gloss of 0.97 roughness 0 / 0.03. CONTROLS: the Fresnel's specular differs from the bare colour; the other game's
 //    roughness is over 0.05 off without Squared Lobe.
-//    The traced lobe (R-2709, R-2977): at 15 glosses from 0.25 to 0.95 the guide squared (at least 0.0064) is ReflectAlphaOf's alpha
+//    The traced lobe (R-2709, R-2977): at 15 glosses from 0.25 to 0.95 the guide squared (at least 0.0016) is ReflectAlphaOf's alpha
 //    with Squared Lobe, within 1 / 255; Softer Water's roughness keeps the helper's filter radius of 1 with it (rt_reflect_filter:
 //    round(saturate(sqrt(alpha) x 3) x 2)). Source: Warhammer, Warhammer II, Divinity 2, Expeditions and Tales set Squared Lobe
 //    between their last SettingsOf and their Update. CONTROLS: the default lobe over 0.05 off in linear roughness from 0.3 to 0.8;
@@ -5074,7 +5074,7 @@ static void TestSquaredLobe(const std::string& games, bool warhammer) {
     return std::array<float, 2>{texel[0], texel[1]};
   };
   const auto lobe = lobe_shader(lobe_text);
-  const auto linear_alpha = lobe_shader(Without(lobe_text, "return max(roughness * roughness, LEAST_REFLECT_ALPHA);", "return max(roughness, LEAST_REFLECT_ALPHA);"));
+  const auto linear_alpha = lobe_shader(Without(lobe_text, "return max(roughness * roughness, MIRROR_ALPHA);", "return max(roughness, MIRROR_ALPHA);"));
   const std::string path = games + (warhammer ? "/twwarhammer" : "/twwarhammer2") + "/aa_rr_guides.cs_5_0.hlsl";
   const std::string shared_path = games + "/twwarhammer2/aa_rr_guides.cs_5_0.hlsl";
   const auto guides = ComputeShader(ReadText(path), path);
@@ -5092,7 +5092,7 @@ static void TestSquaredLobe(const std::string& games, bool warhammer) {
     const float guide = RunGuides(guides.Get(), scene)[3][0];
     const float alpha_guide = RunGuides(alpha_guides.Get(), scene)[3][0];
     const std::array<float, 2> traced = alphas(lobe.Get(), 1.f - gloss);
-    const auto off = [&](float told, float alpha) { return std::fabs(std::max(told * told, 0.0064f) - alpha); };
+    const auto off = [&](float told, float alpha) { return std::fabs(std::max(told * told, 0.0016f) - alpha); };
     largest = std::max(largest, off(guide, traced[0]));
     misses += (off(guide, traced[0]) > 1.f / 255.f) ? 1 : 0;
     formula_misses += (off(guide, alphas(linear_alpha.Get(), 1.f - gloss)[0]) > 1.f / 255.f) ? 1 : 0;

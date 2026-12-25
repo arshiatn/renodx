@@ -386,7 +386,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (waves && variant == REF_SAME_START) {
       origin = BounceOrigin(StartPlace(position), float3(0.f, 1.f, 0.f), true, view_projection[1], view_projection[3]);  // ReflectPixel's
     }
-    const bool mirror = !waves && roughness < MIRROR_ROUGHNESS;
+    const bool mirror = !waves && ReflectsMirror(roughness);
     // Traced as the helper traces it (rt_path.hlsli ReflectPixel): with reflections up to ROUGH_LIMIT; occlusion alone, every roughness.
     // Whole (PATH_REFLECT_ENVIRONMENT) at every roughness, about the lobe's own normal, nothing from under the surface's plane.
     const bool whole = (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;

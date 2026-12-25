@@ -9,7 +9,7 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
 
-#include "../rr_specular.hlsli"  // ReflectAlphaOf, MIRROR_ROUGHNESS
+#include "../rr_specular.hlsli"  // ReflectAlphaOf, ReflectsAsMirror
 #include "../rt_battle_fog.hlsli"
 
 cbuffer Paths : register(b3) {
@@ -248,14 +248,17 @@ static const uint PATH_REFLECT_ENVIRONMENT = 65536u;
 // request's word, which nothing in a reflections request reads.
 static const uint PATH_REFLECT_MATERIAL = 134217728u;
 
-// A reflection's lobe by the G-buffer's roughness, and MIRROR_ROUGHNESS: rr_specular.hlsli, the formula the
+// A reflection's lobe by the G-buffer's roughness, and whether it is a mirror: rr_specular.hlsli, the formulas the
 // add-ons' Ray Reconstruction roughness guide takes too.
 float ReflectAlpha(float roughness) {
   return ReflectAlphaOf(roughness, (path_flags & PATH_SQUARED_LOBE) != 0u);
 }
+bool ReflectsMirror(float roughness) {
+  return ReflectsAsMirror(roughness, (path_flags & PATH_SQUARED_LOBE) != 0u);
+}
 
 // The G-buffer roughness of a roughness guide's `guide` (rr_specular.hlsli ReflectRoughnessOf), what ReflectAlpha,
-// MIRROR_ROUGHNESS and ROUGH_LIMIT take.
+// ReflectsMirror and ROUGH_LIMIT take.
 float GuideRoughness(float guide) {
   return ReflectRoughnessOf(guide, (lights_in_bounce & LIGHTS_LOBE_GUIDE) != 0u, (path_flags & PATH_SQUARED_LOBE) != 0u);
 }

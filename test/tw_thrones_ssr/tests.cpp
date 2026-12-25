@@ -1007,7 +1007,7 @@ int main(int argc, char** argv) {
             const size_t byte = render / 4 % WIDTH / 15;
             const double gloss = static_cast<double>(byte) / 255.0;
             const double roughness = 1.0 - ((gloss <= 0.0031308) ? (12.92 * gloss) : (1.055 * std::pow(gloss, 1.0 / 2.4) - 0.055));
-            const double lobe = (roughness < 0.05) ? 0.0 : std::max(roughness, 0.08);  // the guide's, the narrowest lobe 0.0064
+            const double lobe = (roughness * roughness < 0.0016) ? 0.0 : roughness;  // the guide's
             const bool traced = std::round(lobe * 255.0) / 255.0 <= 0.75;
             wrong[byte] = wrong[byte] || split.o1[at] != (traced ? white_ao : grey_ao).o1[at];
             ++(*seen)[traced ? 1 : 0];

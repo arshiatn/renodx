@@ -14,8 +14,8 @@ integral(D G2 light) / integral(D G2).
 [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794, Composition.cs.hlsl:177-188: weigh by G2 / G1, divide by the lobe's mean before the
 denoiser, let the reflectance come back after it.] [OURS: a table of the exact integral, not NVIDIA's fit (NRD.hlsli:558-585):
 there the same fit multiplies back and its error cancels, here the game multiplies by a factor of its own, so what E is off by
-stays in the picture: the fit up to 4.8 % below alpha 0.1 and more above, this table 0.032 % at most over alpha 0.0064 to 1 and
-n.v 0.001 to 1.] Its axes are ours too: x = sqrt(n.v (1 + alpha) / (n.v + alpha)), y = (sqrt(alpha) - 0.08) / 0.92, the corners on
+stays in the picture: the fit up to 4.8 % below alpha 0.1 and more above, this table 0.032 % at most over alpha 0.0016 to 1 and
+n.v 0.001 to 1.] Its axes are ours too: x = sqrt(n.v (1 + alpha) / (n.v + alpha)), y = (sqrt(alpha) - 0.04) / 0.96, the corners on
 texel centres (on n.v and the linear roughness, RTXPT's BRDFLUTGenerator.hlsl, this size is 5.9 % off at grazing smooth lobes).
 
 The integral in the visible normals' own cap: z uniform over it, phi uniform. For one theta "the reflected ray rises above the
@@ -28,7 +28,7 @@ import sys
 import numpy as np
 
 SIZE = 64
-LEAST_ALPHA = 0.0064  # rr_specular.hlsli LEAST_REFLECT_ALPHA, the smoothest lobe of either form
+LEAST_ALPHA = 0.0016  # rr_specular.hlsli MIRROR_ALPHA, the smoothest lobe of either form
 HEADER = pathlib.Path(__file__).with_suffix(".h")
 
 

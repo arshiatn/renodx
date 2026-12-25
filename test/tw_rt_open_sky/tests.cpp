@@ -238,7 +238,7 @@ constexpr float CAMERA_HEIGHT = 10.f;  // over the ground (part 1 and 2)
 
 // The helper's GGX width of a roughness (rt_path.hlsli ReflectAlpha), for both lobes.
 double ReflectAlpha(double roughness, bool squared) {
-  if (squared) return std::max(roughness * roughness, 0.0064);
+  if (squared) return std::max(roughness * roughness, 0.0016);
   const double gloss = 1.0 - roughness;
   return 0.0064 / std::max(gloss * gloss, 0.0625);
 }
