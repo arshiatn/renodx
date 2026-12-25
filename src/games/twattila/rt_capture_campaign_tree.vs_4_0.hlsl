@@ -1,5 +1,6 @@
 // Attila's campaign trees (the game's rigidcampaigntrees vs30_main, 0x4657DA8A) with their world position and UV for ray
 // tracing's stream output (rt_core.hpp).
+#define RT_CAPTURE_UV_NEAREST
 #include "./rt_capture.hlsli"
 
 void main(

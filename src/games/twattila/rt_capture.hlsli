@@ -2,7 +2,7 @@
 // its UV as two halves.
 
 // A float as a half's bits (truncated; tiny values 0, huge ones infinite). RT_CAPTURE_UV_NEAREST, defined before this file: the
-// nearest one, for a mesh whose UVs are 32-bit floats (grass). A half stays itself both ways.
+// nearest one, for UVs that are 32-bit floats (grass, the campaign's plants and trees, a card's worked out here). A half stays itself both ways.
 uint RtHalfBits(float value)
 {
 #if defined(RT_CAPTURE_UV_NEAREST)

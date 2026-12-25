@@ -13,6 +13,7 @@
 // register as the game's). WARP against the game's bytes: test/tw_rays_captures.
 // CMake's shader rule takes no gs_ target: after a change run from the repository's root
 // bin\fxc.exe src\games\twattila\rt_capture_imposter_gs.gs_4_0.hlsl -T gs_4_0 -E main /O3 /Qstrip_reflect /nologo /Vn __rt_capture_imposter_gs /Fh src\games\twattila\rt_capture_imposter_gs.h
+#define RT_CAPTURE_UV_NEAREST
 #include "./rt_capture.hlsli"
 
 Texture2D<float4> t_rt_sun : register(t0);
