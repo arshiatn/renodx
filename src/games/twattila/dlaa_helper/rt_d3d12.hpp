@@ -943,6 +943,12 @@ class RtScene12 {
     // Not for good: Windows refuses a process new devices for a while after GPU resets (ATN 2026-10-29: after four, "needs
     // DXR 1.1"); tried again at the next set.
     if (const HRESULT made = device_ ? S_OK : D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())); FAILED(made)) {
+      // A card below feature level 12_0 has no ray tracing either: for good. Asked with no device made (null), and only where a lower
+      // level is granted: Windows' refusals after a GPU reset stay a later set's.
+      if (SUCCEEDED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr))
+          && FAILED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), nullptr))) {
+        return Fail(dlaa_bridge::NO_RAY_TRACING);
+      }
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
@@ -960,11 +966,19 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
     PlayStamp("device");
 #endif
-    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
-    if (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))
-        || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) {
-      return Fail(dlaa_bridge::NO_RAY_TRACING);
+    static const long test_removal_at = TestRemovalAt(L"RENODX_TW_TEST_RAYS_DEVICE_REMOVAL");
+    static std::atomic<long> test_devices = 0;
+    if (++test_devices == test_removal_at) {
+      TestRemove();
     }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
+    const HRESULT answered = device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5));
+#if !defined(CONTROL_REMOVED_RAYS)  // tests only: a removed device's answer taken for the card's
+    // The add-on takes NO_RAY_TRACING for good (RaysRefused): a device a GPU reset just took is not that, a new scene follows it
+    // (main.cpp restart_lost_scene).
+    if (FAILED(device_->GetDeviceRemovedReason())) return Fail("Ray tracing: a GPU reset took its new device");
+#endif
+    if (FAILED(answered) || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) return Fail(dlaa_bridge::NO_RAY_TRACING);
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // ReSTIR PT reads its duplication maps as UAVs: optional in D3D12 for their formats.
     pt_formats_ = std::ranges::all_of(std::array{PT_DUP_MAP_FORMAT, PT_SMOOTHED_FORMAT}, [&](DXGI_FORMAT format) {

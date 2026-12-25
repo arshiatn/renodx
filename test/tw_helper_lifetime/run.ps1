@@ -16,6 +16,11 @@ param(
   # R-2322 Y19: a folder with a helper built with CONTROL_WHOLE_ON_R8: `--real old` there must FAIL (RT_REFLECTION_WHOLE
   # kept on an R8_UNORM specular occlusion, no refusal line), after this one's pass.
   [string]$ControlWholeHelper = '',
+  # A folder with a helper built with CONTROL_REMOVED_RAYS and CONTROL_FSR_AGILITY: `--real cards` there must run FSR on the Agility
+  # SDK's D3D12 and then FAIL (a removed device's answer taken for the card's), after this one's pass.
+  [string]$ControlCardsHelper = '',
+  # With -RealHelper: only `--real cards` (and its control).
+  [switch]$CardsOnly,
   # The runs hold a shared ticket of tools/tw's GPU lock. -NoLock: the caller already holds it. -BuildOnly / -RunOnly: one
   # half (a build slot is not held while the run waits for its ticket).
   [switch]$NoLock,
@@ -59,31 +64,40 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
     Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
     $counts = @('--real', $Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })
-    if (-not $DelayedWarm) {
+    if (-not $DelayedWarm -and -not $CardsOnly) {
       Invoke-LifetimeTest $realRoot $counts (10 + 2 * ($Cold + $Warm))
       if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
     }
-    Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 10
-    if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
-    # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each; Y19: this addon's
-    # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
-    Invoke-LifetimeTest $realRoot @('--real', 'old') 10
-    if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
+    if (-not $CardsOnly) {
+      Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 10
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
+      # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each; Y19: this addon's
+      # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
+      Invoke-LifetimeTest $realRoot @('--real', 'old') 10
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
+    }
+    Invoke-LifetimeTest $realRoot @('--real', 'cards') 10
+    if ($LASTEXITCODE -ne 0) { throw 'Real helper other-cards regression failed' }
     # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
     # earlier on something else proved nothing (NOT PROVEN, thrown).
-    $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },
-                  @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' })
+    $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Mode = 'old'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },
+                  @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Mode = 'old'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' },
+                  @{ Folder = $ControlCardsHelper; Define = 'CONTROL_REMOVED_RAYS'; Mode = 'cards'
+                     Line = "FAIL: a device a GPU reset took is no refusal of the card's" })
     foreach ($control in $controls) {
       if ($control.Folder -eq '') { continue }
       $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-      $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'old') 10)
+      $output = @(Invoke-LifetimeTest $controlRoot @('--real', $control.Mode) 10)
       $output
-      if ($LASTEXITCODE -eq 0) { throw "CONTROL: the $($control.Define) helper passed the older-addon regression" }
+      if ($LASTEXITCODE -eq 0) { throw "CONTROL: the $($control.Define) helper passed '--real $($control.Mode)'" }
       if (-not @($output | Where-Object { $_.StartsWith($control.Line) }).Count) {
         throw "CONTROL $($control.Define): NOT PROVEN, the regression failed before its own check ('$($control.Line)' missing)"
       }
-      "CONTROL $($control.Define): the older-addon regression failed on its own check, as it must"
+      if ($control.Mode -eq 'cards' -and -not @($output | Where-Object { $_ -match "^  FSR: AMD FSR Upscaling .* active.*, on the Agility SDK's D3D12" }).Count) {
+        throw 'CONTROL CONTROL_FSR_AGILITY: FSR did not run on the Agility SDK''s D3D12'
+      }
+      "CONTROL $($control.Define): '--real $($control.Mode)' failed on its own check, as it must"
     }
     return
   }

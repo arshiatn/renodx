@@ -54,7 +54,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) divides ContactShade out of the surfaces' samples, the
   // other builds' paths having it in their light; the sky's are none (their hit's normal 0). Nothing after it holds a bright
   // sample back there [RTX Remix takes those out of its reservoirs too: restir_gi_final_shading.comp.slang:107-111], so its copy is
-  // the filtered one.
+  // the filtered one, as NVIDIA's one reservoir lights the reflections too [NV: RTXDI FullSample GI\TemporalResampling.hlsl:58-65,
+  // GI\FinalShading.hlsl:78, :122; RTXPT GITemporalResampling.hlsl:101-112, GIFinalShading.hlsl:35].
   Reservoir shown = (Reservoir)0;
   const float sample_distance = distance(EyePlace(filtered.position), surface.position);
   if (filtered.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {
