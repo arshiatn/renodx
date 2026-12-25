@@ -8,10 +8,10 @@
 # -Fault <n>: a planted fault in a copy of forward_shadows.hpp or rt_scene.hpp (never in src): the run must fail. 1 a unit
 # (111335DF) in the campaign sea's list; 2 the list without 370647E9 (both without its static_assert); 3 the shadow bound with
 # Ray-Traced Shadows Only off; 4 last frame's shadow bound; 5 the other form's rules; 6 a unit's reader on the whole light;
-# 7 no rule handed over; 8 the seas bound without the whole light.
+# 7 no rule handed over; 8 the seas bound without the whole light; 9 the deferred skins in the other form.
 # -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all (the default): both.
 param([string]$Out = (Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_shadow_reader_gate') (Split-Path -Leaf (Split-Path (Split-Path $PSScriptRoot)))),
-      [string]$Embed = '', [ValidateRange(0, 8)][int]$Fault = 0, [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
+      [string]$Embed = '', [ValidateRange(0, 9)][int]$Fault = 0, [ValidateSet('all', 'build', 'run')][string]$Step = 'all',
       [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
       [string]$Packs = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs'))
 $ErrorActionPreference = 'Stop'
@@ -39,7 +39,9 @@ if ($Step -ne 'run') {
       @('forward_shadows.hpp', '(game_form ? rule.game : rule.nvidia)', '(game_form ? rule.nvidia : rule.game)'),
       @('forward_shadows.hpp', '(game_form || row.family != forward_census::ForwardFamily::WATER)', '(game_form || row.family == forward_census::ForwardFamily::RIGID)'),
       @('forward_shadows.hpp', 'screen_space_shadows::SetForwardSunReads(rule.hashes, reads);', ''),
-      @('forward_shadows.hpp', 'screen_space_shadows::PatchForwardShadows(whole_light, true, true, true);', 'screen_space_shadows::PatchForwardShadows(whole_light, true, true);'))[$Fault - 1]
+      @('forward_shadows.hpp', 'screen_space_shadows::PatchForwardShadows(whole_light, true, true, true);', 'screen_space_shadows::PatchForwardShadows(whole_light, true, true);'),
+      @('forward_shadows.hpp', "  if (game_form) {$([Environment]::NewLine)    screen_space_shadows::PatchSunAsGame(SHADOWLESS_SUN_SKINS);",
+        "  if (!game_form) {$([Environment]::NewLine)    screen_space_shadows::PatchSunAsGame(SHADOWLESS_SUN_SKINS);$([Environment]::NewLine)  }$([Environment]::NewLine)  if (game_form) {"))[$Fault - 1]
     foreach ($file in 'forward_shadows.hpp', 'rt_scene.hpp') {
       $text = [IO.File]::ReadAllText((Join-Path $repairRoot "src\games\twattila\$file"))
       if ($file -eq $faulty) {

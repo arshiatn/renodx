@@ -110,15 +110,21 @@
   // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
   // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
-  // behind trace. [OURS OP-277: what the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
+  // behind trace. So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
+  // behind) [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:458, :491: the light tested is made with LIGHTING | SSS;
+  // RaytracingShared.hlsli:1263-1266: skin is not cut by its facing]; the guides carry a bit for the skin whose light, by the game's own
+  // formula, is not 0. [OURS OP-277:
+  // what else the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
   // record's kind and ShowsGrass; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer
   // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart: what blocks the sun as a solid does
   // (RECORD_GRASS: soldiers' and buildings' cut-outs too; the blades' own instances are not asked) is lit as one.
   bool sun_unlit = false;
 #if !defined(LATE_SURFACE)  // the ray would meet the bed under the water, not the water; its shading is the game's own draw
   if (sun_part && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
-    const float3 shading_normal = guide_normals[id.xy].xyz;
-    if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f && !(near_grass && ShowsGrass(position))) {
+    const float4 guide = guide_normals[id.xy];
+    const float3 shading_normal = guide.xyz;
+    if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f && guide.a < GUIDE_SKIN
+        && !(near_grass && ShowsGrass(position))) {
       RayDesc own;
       own.Direction = normalize(position.xyz - sun[uint2(1, 0)].xyz);
       own.Origin = position.xyz - own.Direction * (2.f * offset);

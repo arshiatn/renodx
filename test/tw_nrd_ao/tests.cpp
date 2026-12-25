@@ -12,7 +12,8 @@
 // - the rays' directions NVIDIA's 8-frame blue noise [NV: RaytracingShared.hlsli:1059-1066; NRD README.md:903]: every
 //   texel's own value worked out from the mask it was given (Texel), not the mean alone.
 // Runs: NVIDIA's parameters; the same at a quarter rate (every block one value); at the campaign's units (A 0.12); the
-// player's own range (A = it, B = 0); without the guides; without the signal bit (its texture stays as it was); without a
+// player's own range (A = it, B = 0); without the guides; the open share without and with the guides (the
+// depth's normal in both); without the signal bit (its texture stays as it was); without a
 // mask, and under Ray Reconstruction (the pass's own noise there: the means alone); AMD FSR Ray Regeneration's build (`amd`, its
 // own noise): `ambient` min(t, f) / f as before NRD's change, the signal NRD's of the same rays. The signal must hold values
 // the R8 `ambient` has not.
@@ -757,7 +758,7 @@ int main(int argc, char** argv) {
     bool mask = true;
     bool amd = false;
   };
-  const std::array<Run, 11> runs = {{
+  const std::array<Run, 12> runs = {{
       {.name = "nvidia"},
       {.name = "quarter", .flags = AMBIENT_QUARTER},
       {.name = "campaign", .range = 0.12f},
@@ -766,6 +767,7 @@ int main(int argc, char** argv) {
       {.name = "no_guides", .path_flags = PATH_AO_NRD_PARAMETERS | PATH_AO_SIGNAL},
       {.name = "no_signal", .path_flags = PATH_GUIDES | PATH_AO_NRD_PARAMETERS},
       {.name = "open_share", .path_flags = PATH_AO_OPEN_SHARE, .range = 2.f},
+      {.name = "open_share_guides", .path_flags = PATH_GUIDES | PATH_AO_OPEN_SHARE, .range = 2.f},  // Faster AO beside the sun's guides: the same rays
       {.name = "no_mask", .mask = false},
       {.name = "reconstructed", .flags = RECONSTRUCTED},
       {.name = "amd", .amd = true},
@@ -802,9 +804,9 @@ int main(int argc, char** argv) {
     std::vector<uint16_t> signal(size_t{WIDTH} * HEIGHT);
     std::memcpy(signal.data(), signal_bytes.data(), signal_bytes.size());
     const bool written = (run.path_flags & PATH_AO_SIGNAL) != 0u;
-    const bool guides = (run.path_flags & PATH_GUIDES) != 0u;
-    const bool quarter = (run.flags & AMBIENT_QUARTER) != 0u;
     const bool open_share = (run.path_flags & PATH_AO_OPEN_SHARE) != 0u;
+    const bool guides = (run.path_flags & PATH_GUIDES) != 0u && !open_share;
+    const bool quarter = (run.flags & AMBIENT_QUARTER) != 0u;
     const bool blue_noise = run.mask && !run.amd && (run.flags & RECONSTRUCTED) == 0u;
     const auto reach_of = [&](size_t index) { return run.range + (((run.path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ? 0.1 * patches[index].depth : 0.0); };
     const auto normal_of = [&](size_t index) { return Hemisphere(patches[index], guides, Scale(Centre(index), -1.0)); };
