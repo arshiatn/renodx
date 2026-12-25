@@ -2,8 +2,8 @@
 
 `src/games/twattila/tw_point_light.hlsli` (`TwPointLight`) against each of Attila's 40 point-light pixel shaders: the
 game's own DXBC (`bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso\<hash>.<target>.cso`, data.pack) run on the
-same inputs at 3840 x 2160. The bits are information; the gate is a smoke bar (no NaN
-against a number, stencil 0 / 2 still 0, the controls caught). The game's bytes as shipped
+same inputs at 3840 x 2160. The bits are information; the gate: every value within 1e-4
+of the game's (relative above 1), as many pixels lit, stencil 0 / 2 still 0, the controls caught (ours x 1.01 and ours black among them). The game's bytes as shipped
 (refactoringAllowed set, the first run) are an info line. Design: `designs/pt_di_rtxdi.md` 2.1, 6 (W1), Revision 2 (R2.1 point 13, R2.5).
 
 - `point_light_ps.hlsl`: the pixel probe, drawn as the game's shaders are (same interpolants, textures, samplers and
