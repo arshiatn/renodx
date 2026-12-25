@@ -178,7 +178,7 @@ if ($Step -ne 'run') {
       if ($LASTEXITCODE -ne 0) { throw "no $file in $Base" }
       [IO.File]::WriteAllText($files[$file], "$text`n")
     }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags (New-Overlay -Name 'base' -Files $files) @includes @sources /Fe:motion_rigid_base.exe @libraries
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags /DMOTION_RIGID_BASE (New-Overlay -Name 'base' -Files $files) @includes @sources /Fe:motion_rigid_base.exe @libraries
     if ($LASTEXITCODE -ne 0) { throw "motion rigid compile with $Base failed" }
   }
   $programs = @(foreach ($control in $Controls) {

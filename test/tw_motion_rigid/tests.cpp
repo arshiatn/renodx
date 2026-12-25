@@ -4465,6 +4465,7 @@ static void TestSoldierNumbers() {
     }
     Check(made == VERSIONS && fetch_layout && order_layout && apart == 0, "T-NUMBERS one input layout for all shaders that read their vertices",
           std::format("{} of {} versions made, {} times another layout", made, VERSIONS, apart));
+#if !defined(MOTION_RIGID_BASE)  // run.ps1 -Base: an older object_motion.hpp has no FreeObjects
     // ReShade holds the device's lock over a present, and a job's create call waits for it: what a present lets go of never waits for a job. Here another
     // thread holds the lock (2 s at most: one that waits comes back, and is seen), a job stands at its create call, and what a present calls must be back
     // before the lock is; with the lock gone, a later call lets go of it.
@@ -4490,7 +4491,7 @@ static void TestSoldierNumbers() {
       const bool kept = held();
       back.set_value();
       present.join();
-      for (int later = 0; later < 2000 && held(); ++later) {
+      for (const auto later = std::chrono::steady_clock::now(); held() && std::chrono::steady_clock::now() - later < std::chrono::seconds(5);) {
         let_go();
         Sleep(1);
       }
@@ -4536,6 +4537,7 @@ static void TestSoldierNumbers() {
                   [] { return fast::internal::state.work != nullptr; });
     fast::internal::state = {};
     twattila::dlaa_bridge::gpu_vendor.store(own_vendor);
+#endif
   }
   const std::vector<Run> arms = {{.name = "by the vertex number", .soldiers = by_vertex},
                                  {.name = "behind a geometry shader", .soldiers = by_card},
