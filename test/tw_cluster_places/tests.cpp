@@ -1309,7 +1309,7 @@ void TestNumbers() {
           "memory: none for plants whose room was refused");
   }
   // No memory for a growth: asked again after 60 frames, then 120, then drawn. The planted forms ask each frame, never forget a refusal,
-  // take no step meanwhile, one only, all in one frame, ask again for a refused one each frame, or end the count with a step.
+  // take no step meanwhile, one only, all in one frame, ask again for a refused one each frame, or end the count, or the plants' own, with a step.
   {
     enum class Form : uint8_t { WAITS,
                                 EACH_FRAME,
@@ -1318,11 +1318,13 @@ void TestNumbers() {
                                 ONE_STEP,
                                 STEPS_AT_ONCE,
                                 STEPS_FOREVER,
-                                PART_ENDS_COUNT };
+                                PART_ENDS_COUNT,
+                                STEP_ENDS_AHEAD };
     struct Card {
       uint32_t free_from = 0;  // the first frame with memory for a growth
       uint32_t fits = CLUSTER_LIMIT;
       uint32_t limit = CLUSTER_LIMIT;
+      uint32_t needed_from = 0;  // the first frame that needs any
     };
     struct Told {
       std::vector<uint32_t> asked;                       // the frames that asked for room for all
@@ -1339,7 +1341,7 @@ void TestNumbers() {
       for (uint32_t frame = start; frame != start + frames; ++frame) {
         const uint32_t now = frame - start;
         for (bool again = true; again && room < wanted;) {
-          const RoomQuestion question = AskForRoom(room, wanted, needed, result.needed.Limit(frame, room, card.limit),
+          const RoomQuestion question = AskForRoom(room, wanted, (now < card.needed_from) ? 0 : needed, result.needed.Limit(frame, room, card.limit),
                                                    (result.ahead.Waits(frame) ? room : card.limit));
           if (question.asked <= room) break;
           ++result.tries;
@@ -1375,7 +1377,7 @@ void TestNumbers() {
           if (form == Form::PART_ENDS_COUNT) {
             result.needed.failures = 0;
           }
-          if (spare && !result.needed.Waits(frame)) {
+          if (spare && (!result.needed.Waits(frame) || form == Form::STEP_ENDS_AHEAD)) {
             result.ahead.failures = 0;
           }
         }
@@ -1420,6 +1422,32 @@ void TestNumbers() {
     const std::vector<uint32_t> doubled = {0, 60, 180, 420, 900};
     Check(told(Form::WAITS, 200000, 200000, short_card, 1, 1000).asked == doubled, "retry: the wait doubles beside steps");
     Check(told(Form::PART_ENDS_COUNT, 200000, 200000, short_card, 1, 1000).asked != doubled, "retry: a count ended by a step isn't seen");
+    // Plants refused at the first frame, 100,000 soldiers' clusters at the 31st, memory from the next one on: at the 61st the soldiers still wait for all
+    // of theirs, the plants ask, get five steps and are refused at 147,456: a second time, so 120 frames.
+    const Card plants_first = {.free_from = 31, .fits = 150000, .limit = 262144, .needed_from = 30};
+    const std::vector<uint32_t> plants = {0, 185};
+    for (const uint32_t start : {1u, UINT32_MAX - 40}) {
+      Check(told(Form::WAITS, 200000, 100000, plants_first, start, 240).asked == plants, "retry: a step beside waiting soldiers doesn't end the plants' count");
+    }
+    Check(told(Form::STEP_ENDS_AHEAD, 200000, 100000, plants_first, 1, 240).asked != plants, "retry: the plants' count ended by a step isn't seen");
+    // Soldiers refused, a step came to 106,496, then the worker's second try is refused: the step after it ends the steps of this wait; one for more
+    // repaired clusters alone (the same room), or one that a request has made itself meanwhile, doesn't. Planted: each refusal told as a step's.
+    const auto next_step = [](uint32_t start, uint32_t refused, bool planted) {
+      constexpr uint32_t ROOM = 106496;
+      AllocationRetry needed;
+      needed.Refused(start, ROOM - CLUSTER_STEP, 200000);
+      needed.Given(start + 1);
+      if (needed.RefusedStep(start + 2, ROOM, refused) || planted) {
+        needed.Refused(start + 2, ROOM, refused);
+      }
+      return needed.Limit(start + 3, ROOM, CLUSTER_LIMIT) - ROOM;
+    };
+    for (const uint32_t start : {1u, UINT32_MAX - 1}) {
+      Check(next_step(start, 114688, false) == 0, "retry: the worker's refused step ends the steps");
+      Check(next_step(start, 106496, false) == CLUSTER_STEP, "retry: more repairs refused on the worker end no steps");
+      Check(next_step(start, 98304, false) == CLUSTER_STEP, "retry: a refused room that was made meanwhile ends no steps");
+    }
+    Check(next_step(1, 106496, true) == 0 && next_step(1, 98304, true) == 0, "retry: a refusal of repairs told as a step's isn't seen");
     // While what nothing stands in for waits, nothing is asked; while only the growth ahead of need waits, exactly what is needed.
     Check(AskForRoom(172032, 571000, 200000, 172032, CLUSTER_LIMIT).asked == 172032 && asks(AskForRoom(172032, 200000, 200000, CLUSTER_LIMIT, 172032), 204800, 204800),
           "retry: soldiers ask beside waiting plants");

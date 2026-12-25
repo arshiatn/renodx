@@ -17071,7 +17071,7 @@ class RtScene12 {
       // told there, so that this request doesn't ask the card for it once more.
       if (!made->exact) {
         room_refused(&cluster_ahead_retry_, made->room);
-      } else if (cluster_needed_retry_.Waits(frame) && made->room > cluster_room_) {
+      } else if (cluster_needed_retry_.RefusedStep(frame, cluster_room_, made->room)) {
         room_refused(&cluster_needed_retry_, made->room);
       }
     };
@@ -17787,10 +17787,11 @@ class RtScene12 {
     uint32_t sway_flags = 0;
     // Outside the reserved room, so a larger one is a new one: made once for all clusters asked for, else a room that grows by a step a frame
     // (AllocationRetry) would make them anew each frame [NV: vk_lod_clusters 5da505b scene_streaming_utils.cpp:204-215, what is held per
-    // cluster is made once, for the most]. No memory for that many: for the room.
+    // cluster is made once, for the most]. No memory for that many: for half again the room, as the room itself grows, else for the room.
     const auto grow_sway = [&](ComPtr<ID3D12Resource>* buffer, uint64_t cluster_bytes) {
       if (*buffer && (*buffer)->GetDesc().Width >= cluster_room_ * cluster_bytes) return true;
-      return GrowBuffer(buffer, std::max(cluster_room_, ExactRoom(clusters_wanted_, cluster_limit_)) * cluster_bytes) || GrowBuffer(buffer, cluster_room_ * cluster_bytes);
+      return std::ranges::any_of(std::array{ExactRoom(clusters_wanted_, cluster_limit_), GrownRoom(cluster_room_, cluster_room_, cluster_limit_), cluster_room_},
+                                 [&](uint32_t room) { return GrowBuffer(buffer, std::max(cluster_room_, room) * cluster_bytes); });
     };
     if (sway_pipeline_ && version >= 18
         && (shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)

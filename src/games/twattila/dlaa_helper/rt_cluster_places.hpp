@@ -226,6 +226,9 @@ struct AllocationRetry {
     if (!Waits(now)) return limit;
     return (static_cast<int32_t>(step_frame - now) > 0) ? room : std::min(room + CLUSTER_STEP, limit);
   }
+  // Whether the worker's refused room of `asked` clusters was a step of this wait: not one for more repaired clusters alone, and not one that
+  // a request has made itself since. Those end no steps.
+  [[nodiscard]] constexpr bool RefusedStep(uint32_t now, uint32_t room, uint32_t asked) const { return Waits(now) && asked > room; }
   // A room came. During the wait it is only a part of what was asked: the count stays, and the next step is the next frame's.
   constexpr void Given(uint32_t now) {
     if (Waits(now)) {
