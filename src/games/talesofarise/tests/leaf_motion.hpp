@@ -12,8 +12,9 @@
  *  With the games' own shaders (arguments: their folder, then the lists moving_base, velocity, pairs and mixed, text files of hashes):
  *   every listed moving base pass shader is found and patched, the card makes it.
  *   Every velocity shader patched the same way gives, to 1e-4, the place that the game's own shader gives on this frame's View and the one it gives on
- *   last frame's (its TEXCOORD6: what the game drew then, for a thing that stands still while the camera and the time go on). Not tessellated ones,
- *   whose places come out of a later stage: as many as the game has.
+ *   last frame's (its TEXCOORD6: what the game drew then, for a thing that stands still while the camera and the time go on), in every point. Last
+ *   frame's View is the rows that the add-on maps: a row that is missing in its table is not seen here. Both programs run every operation as written.
+ *   Not tessellated ones, whose places come out of a later stage: as many as the game has.
  *   Epic's own last place (TEXCOORD7) is the same one, so the table of the View's rows is Epic's; but for `mixed`, shaders whose material reads this
  *   frame's View once for both places, and for the particles (cards, beams, trails: as many as the game has), which take this frame's translation for
  *   both: each of those has to come out apart, or the truth could not tell the two frames from each other.
@@ -959,6 +960,7 @@ class Shipped {
       return false;
     };
     constexpr float LIMIT = 1e-4f;
+    constexpr uint32_t REFACTORING_ALLOWED = 1u << 11;
     size_t particles = 0;
     size_t tessellated = 0;
     size_t same = 0;
@@ -967,7 +969,16 @@ class Shipped {
     float worst = 0.f;
     std::map<std::string, std::vector<std::string>> others;
     for (const std::string& name : listed) {
-      const Code code = Load(name);
+      Code code = Load(name);
+      // Every operation as written, in the patched program too. With the flag the driver may fuse a product and a sum in one of two programs and not in
+      // the other (D3D11.3 functional spec 22.3.2), and a material that takes the fraction of a large number then gives another place.
+      dxbc::Program program = dxbc::Read(code);
+      for (size_t at = 2; at < program.tokens.size(); at += dxbc::Length(program.tokens, at)) {
+        if ((program.tokens[at] & 0x7FF) != dxbc::OP_DCL_GLOBAL_FLAGS) continue;
+        program.tokens[at] &= ~REFACTORING_ALLOWED;
+        break;
+      }
+      code = dxbc::Write(code, program);
       const auto layout = twattila::unreal_meshes::Read(code, game_.host->time_row);
       if (layout.view_slot == twattila::unreal_meshes::NO_SLOT) {
         others["no View"].push_back(name);
@@ -1004,14 +1015,19 @@ class Shipped {
         for (size_t point = 0; point < POINTS; ++point) {
           truth[point] = {moved[point][0], before[point][0]};
         }
-        still += (Apart(truth, truth, true, &finite) < 1e-3f ? 1 : 0);
+        size_t whole = 0;
+        still += (Apart(truth, truth, true, &whole) < 1e-3f ? 1 : 0);
         const float off = Apart(truth, Stream(MakeStreamed(patched, "MOTION", {0, 1}), code, layout, Frames::MOVED, variant), false, &finite);
-        if (off > LIMIT || finite < POINTS / 2) {
+        if (off > LIMIT || finite != whole || whole < POINTS / 2) {
           answer = "another place than the game's own shader on last frame's View";
           break;
         }
         worst = std::max(worst, off);
         const bool epics_apart = Apart(truth, moved, false, &finite) > LIMIT;
+        if (finite != whole) {
+          answer = "Epic's own last place is not finite";
+          break;
+        }
         if (particle && !epics_apart) {
           answer = "a particle whose own last place is the truth";
           break;
