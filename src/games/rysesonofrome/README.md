@@ -614,3 +614,7 @@ folds, unchanged at edges in depth.
 Tests: `test/tw_ryse_forms`, `test/tw_ryse_sun_replace` (the light through ears and leaves).
 To check in game: an ear with the sun behind it, the same with ray-traced sun shadows and Contact Shadows on and off;
 Contact Shadows on feet, armour folds and stones; Specular Anti-Aliasing on armour in motion.
+
+SHaRC on by default (2026-12-25; built only, not run in game):
+Changed: SHaRC radiance cache is on by default with Path Tracing and after the Ray Tracing section's Reset, as in NVIDIA's own
+path tracer. A row saved at Off is cleared once.

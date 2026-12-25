@@ -350,7 +350,7 @@ struct RaySliders {
   float light_bounce_resolution = 0.f;  // full, half, quarter
   float path_tracing = 0.f;
   float path_bounces = 1.f;
-  float sharc = 0.f;
+  float sharc = 1.f;  // [NV: RTXPT 1.9.0 SampleUI.h:359 RadianceCacheMode]
   float sharc_depth = 0.f;  // Radiance cache depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50 [NV: RTX Remix's 0.02 voxelSize]
   float reuse_lean = 1.f;
@@ -732,7 +732,7 @@ const Values RAYS_RESET = {
     {"RayTracedLightBounceRange", 50.f},
     {"RayTracedLightBounceResolution", 0.f},
     {"PathTracingBounces", 1.f},
-    {"RayTracedSharc", 0.f},
+    {"RayTracedSharc", 1.f},
     {"RayTracedSharcDepth", 0.f},
     {"RayTracedSharcDetail", 2.f},
     {"RayTracedReuseLean", 1.f},
@@ -2364,7 +2364,7 @@ void BuildRuntimeData() {
                  "The Global Illumination's and the reflections' rays go on bouncing: lit by what the screen never saw. Heavy.", paths_enabled),
       ray_count("PathTracingBounces", &rt_sliders.path_bounces, 1.f, 2.f, "Path tracing bounces",
                 "Bounces past the first where the camera sees nothing. 1: faster, a little darker.", paths),
-      ray_choice("RayTracedSharc", &rt_sliders.sharc, 0.f, "SHaRC radiance cache (Experimental)", off_on,
+      ray_choice("RayTracedSharc", &rt_sliders.sharc, 1.f, "SHaRC radiance cache (Experimental)", off_on,
                  "NVIDIA's SHaRC for the light of what the screen does not show (more bounces off-screen, paths end sooner).", paths),
       ray_choice("RayTracedSharcDepth", &rt_sliders.sharc_depth, 0.f, "Radiance cache depth (Experimental)", {"2", "3"},
                  "How far back along each path SHaRC passes the light it learns. 2: NVIDIA's default.\n"
@@ -2897,6 +2897,7 @@ void ConfigureAddon() {
   // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
   // 4: NVIDIA Reflex On (R-2016). 5: the rays in place of the shadow maps and the casters they then need (ATN 12-18).
   // 6: the ambient occlusion's Temporal Smoothing and Denoiser on (NVIDIA's filter in place of a fixed average).
+  // 7: SHaRC on (R-811).
   // Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which would skip that copy, and they
   // clear what it brings in at an old default.
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
@@ -2905,6 +2906,7 @@ void ConfigureAddon() {
   twattila::graphics_page::ClearSavedRows(5, {"RayTracedReplaceShadowMaps", "RayTracedSpriteShadows", "RayTracedFarTreeShadows",
                                               "RayTracedUnitsOutOfView", "RayTracedUntracedCasters"});
   twattila::graphics_page::ClearSavedRows(6, {"ssao_temporal", "ssao_denoise"});
+  twattila::graphics_page::ClearSavedRows(7, {"RayTracedSharc"});
   // DLSS preset L (ATN 12-18): a saved K (the old default) or E (gone) cleared once; L and M were never a default, so a saved
   // one is the player's choice.
   twattila::graphics_page::ClearSavedRows(1, {"Preset"}, "DlssPresetRevision", [](const std::string& preset) {

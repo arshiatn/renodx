@@ -261,7 +261,7 @@ struct RtSliders {
   float path_kept_cube = 0.f;
   // Attila's rows (twattila/graphics_page.hpp's keys; Experimental here).
   float denoiser = 1.f;        // RayTracingDenoiser: built-in, NRD (with the helper's upscaler)
-  float sharc = 0.f;           // with path tracing
+  float sharc = 1.f;           // with path tracing [NV: RTXPT 1.9.0 SampleUI.h:359 RadianceCacheMode]
   float sharc_depth = 0.f;     // Radiance Cache Depth, with SHaRC: 0 SHaRC's 2, 1 3
   float sharc_detail = 0.f;    // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;      // with path tracing
@@ -354,7 +354,7 @@ const PresetValues& RaysReset() {
       {"PathTracingBounces", RtPtValue("PathTracingBounces")},
       {"RayTracedPathKeptCube", 0.f},
       {"RayTracingDenoiser", 1.f},
-      {"RayTracedSharc", 0.f},
+      {"RayTracedSharc", 1.f},
       {"RayTracedSharcDepth", 0.f},
       {"RayTracedSharcDetail", 0.f},
       {"RayTracedReuseLean", 1.f},
@@ -2575,6 +2575,8 @@ void ConfigureAddon() {
   twattila::graphics_page::ClearSavedRows(2, {"RayTracingDenoiser"});
   // 3: the rays' sun shadows in place of the shadow maps, with the casters out of view (both off before).
   twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps", "RayTracedUnitsOutOfView"});
+  // 4: SHaRC off (on since R-811).
+  twattila::graphics_page::ClearSavedRows(4, {"RayTracedSharc"});
 
   // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own
   // revision).
