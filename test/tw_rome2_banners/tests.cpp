@@ -627,7 +627,7 @@ int main(int argc, char** argv) {
     std::printf("no height map\n");
     return 2;
   }
-  // A pass's colour and depth, `samples` a pixel (the game's anti-aliasing: its first pass alone has them).
+  // A pass's colour and depth, `samples` a pixel (the game's anti-aliasing: its second pass alone has them).
   const auto ground_target = [&](DXGI_FORMAT format, UINT bind, UINT samples) {
     const D3D11_TEXTURE2D_DESC desc = {.Width = VIEW, .Height = VIEW, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = samples}, .BindFlags = bind};
     ComPtr<ID3D11Texture2D> texture;
@@ -638,7 +638,7 @@ int main(int argc, char** argv) {
     ComPtr<ID3D11RenderTargetView> colour;
     ComPtr<ID3D11DepthStencilView> depth;
   };
-  std::array<GroundTargets, 3> ground_targets;  // the first pass's, the second's over its depth, the first's with four samples
+  std::array<GroundTargets, 3> ground_targets;  // the first pass's, the second's over its depth, the second's with four samples
   for (size_t index = 0; index < ground_targets.size(); ++index) {
     const UINT samples = (index == 2) ? 4u : 1u;
     auto& [colour, depth] = ground_targets[index];
@@ -670,7 +670,7 @@ int main(int argc, char** argv) {
   const std::array<GroundCase, 4> ground_cases = {{
       {"custom ground, shader model 4.1", {{0x50FD2645, 0}, {0x5B7D7DF3, 1}}},
       {"custom ground, shader model 4.0", {{0x1E4E269B, 0}, {0xD8475AB1, 1}}},
-      {"custom ground, the first pass with four samples a pixel", {{0x50FD2645, 2}, {0x5B7D7DF3, 1}}},
+      {"custom ground, the second pass with four samples a pixel", {{0x50FD2645, 0}, {0x5B7D7DF3, 2}}},
       {"custom ground, the second pass alone", {{0x5B7D7DF3, 1}}},
   }};
   {
