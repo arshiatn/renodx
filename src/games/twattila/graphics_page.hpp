@@ -1530,6 +1530,20 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "ssao_strength", .section = section, .shown = gtvbao});
     page.Take({.match = "ssao_radius", .section = section, .shown = gtvbao});
     page.Take({.match = "ssao_resolution", .section = section, .shown = gtvbao});
+#if defined(RENODX_TW_TRACED_GI_FORM) && defined(RENODX_TW_TEST_ONE_MARCH)
+    page.Add(new Setting{
+        .key = "OneMarchTest",
+        .binding = &light_bounce::internal::one_march_row,
+        .value_type = SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "One March (Test)",
+        .section = section,
+        .tooltip = "GT-VBAO and GT-VBGI from one shared search instead of one each.\n"
+                   "To compare: pause, switch, wait a second.",
+        .labels = {"Off", "On"},
+        .is_visible = gtvbao,
+    });
+#endif
     page.Take({.match = "RayTracedAONvidiaReach", .section = section, .shown = rays, .label = "NVIDIA Reach"});
     page.Take({.match = "RayTracedAORange", .section = section, .shown = rays, .label = "Range"});
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});

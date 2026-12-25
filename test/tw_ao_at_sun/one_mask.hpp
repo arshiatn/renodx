@@ -1,6 +1,6 @@
 // One march for GT-VBAO and the drawn Light Bounce through the add-on's own hooks (light_bounce.hpp SharesMask, ao_pass.hpp, ao_at_sun.hpp,
 // rt_scene.hpp, in the order of Attila's addon.cpp), on the recorded frames at 3840 x 2160 (run.ps1 -Part one_mask): <frames.txt> <addon.cpp>
-// [pictures | small | plants | alone] (one part of the rows, a planted fault's: O1 to O4 and O7, O5, O6, O8 to O12 and O14).
+// [pictures | small | plants | alone | switch] (one part of the rows, a planted fault's: O1 to O4 and O7, O5, O6, O8 to O12 and O14, O15).
 // Each bar bit for bit, twice: "shared" (RENODX_TW_ONE_MASK 2 with the Light Bounce drawn) and "alone" (3, Global Illumination off).
 // O1 four frames with the in-game SSAO on and off: the sun draw reads the open share, its light is the same with both, and with the pass
 //    there the pass and both blurs are left out, the AO target and the blurs' are white.
@@ -28,6 +28,8 @@
 //    chance: a texel has 33 values).
 // O13 every binding of the sun draws as before them, and not one message of the D3D11 debug layer.
 // O14 (alone) a camera cut, Temporal Smoothing on: that frame's open share is a first frame's; without the cut it is not (CONTROL).
+// O15 the march switched on in the middle of a battle (behind two frames of today's passes), and off again behind three of its own: the third
+//    frame after each switch has the open share, the AO and the bounce of a battle that begins there; off, none of its textures is kept.
 namespace one_mask {
 
 namespace bounce = twattila::light_bounce;
@@ -639,13 +641,56 @@ void TestAlone(const View& view) {
   }
 }
 
+void TestSwitch(const View& view) {
+  for (const auto& [name, state] : STATES) {
+    Asked off = state;
+    off.one_mask = 0;
+    struct Pictures {
+      Seen seen;
+      std::vector<uint16_t> ao;
+      std::vector<std::array<uint16_t, 4>> bounce;
+    };
+    // `frames` of a battle, the march on in the third to the fifth; the first `undrawn` are presents alone.
+    const auto play = [&](UINT undrawn, UINT frames) {
+      NewBattle();
+      Pictures last;
+      for (UINT frame = 0; frame < frames; ++frame) {
+        if (frame < undrawn) {
+          NextFrame(off);
+        } else {
+          last.seen = OneFrame(view, (frame >= 2 && frame < 5) ? state : off);
+        }
+      }
+      std::array<UINT, 2> size = {};
+      last.ao = Read<uint16_t>(view.scene.ao.srv.Get(), &size);
+      if (state.strength > 0.f) {
+        const module::DeviceObjects& objects = module::runtime.objects;
+        Require(static_cast<bool>(objects.history[objects.history_index].srv), "the bounce");
+        last.bounce = Read<std::array<uint16_t, 4>>(objects.history[objects.history_index].srv.Get(), &size);
+      }
+      return last;
+    };
+    const Pictures fresh_on = play(2, 5);
+    const Pictures on = play(0, 5);
+    Check(on.seen.white && LightNotOpen(on.seen) == 0 && Differing(on.seen.open, fresh_on.seen.open) == 0 && on.bounce == fresh_on.bounce,
+          "O15 %s: switched on in a battle: it runs %d, %zu texels of the open share apart from a battle's that begins so (bar 0), the bounce the same %d", name,
+          (on.seen.white && LightNotOpen(on.seen) == 0) ? 1 : 0, Differing(on.seen.open, fresh_on.seen.open), on.bounce == fresh_on.bounce ? 1 : 0);
+    const Pictures fresh_off = play(5, 8);
+    const Pictures switched_off = play(0, 8);
+    const bool kept = module::runtime.mask.device || module::runtime.objects.form != module::Form::BOUNCE || module::runtime.objects.traced_open.texture;
+    Check(!switched_off.seen.white && Differing(switched_off.ao, fresh_off.ao) == 0 && switched_off.seen.light == fresh_off.seen.light && switched_off.bounce == fresh_off.bounce && !kept,
+          "O15 %s: switched off again: today's pass runs %d, %zu texels of its AO apart from a battle's that begins so (bar 0), the sun draw the same %d, the bounce %d, a texture of the march kept %d (bar 0)", name,
+          switched_off.seen.white ? 0 : 1, Differing(switched_off.ao, fresh_off.ao), switched_off.seen.light == fresh_off.seen.light ? 1 : 0, switched_off.bounce == fresh_off.bounce ? 1 : 0, kept ? 1 : 0);
+  }
+}
+
 // O7's other half: the add-on's own order.
 void TestOrder(const std::string& path) {
   const std::vector<uint8_t> bytes = ReadFile(path);
   const std::string text(bytes.begin(), bytes.end());
   constexpr std::array<const char*, 9> ORDER = {"ao_at_sun::Install(", "material_id::InstallMarks(", "rt_scene::InstallSunDraws(", "ao_pass::Install(", "rt_scene::Install(",
                                                 "ao_pass::InstallShared(", "ao_readers::Install(", "rt_scene::OnTorchAmbientDraw", "light_bounce::Install("};
-  constexpr std::array<const char*, 6> PRESENT = {"light_bounce::Update(", "multi_bounce_ao =", "rt_scene::Configure(", "light_bounce::Share(", "ao_pass::Update(", "ao_at_sun::Update("};
+  constexpr std::array<const char*, 7> PRESENT = {"light_bounce::internal::one_mask =", "light_bounce::Update(", "multi_bounce_ao =", "rt_scene::Configure(", "light_bounce::Share(", "ao_pass::Update(", "ao_at_sun::Update("};
   const auto in_order = [&text](std::span<const char* const> names) {
     size_t at = 0;
     for (const char* name : names) {
@@ -717,6 +762,8 @@ int Run(int argc, char** argv) {
     TakeMessages("the plants");
     if (asked("alone")) TestAlone(view);
     TakeMessages("the march alone");
+    if (asked("switch")) TestSwitch(view);
+    TakeMessages("the switch in a battle");
   }
   Check(bindings_changed == 0, "O13 %zu sun draws with a binding left changed (bar 0)", bindings_changed);
   Check(debug_layer && debug_messages == 0, "O13 the D3D11 debug layer: %zu errors and warnings (bar 0)%s", debug_messages, debug_layer ? "" : ": NOT RUN, no debug layer on this PC");

@@ -365,6 +365,11 @@ static int one_mask = [] {
   const bool told = GetEnvironmentVariableA("RENODX_TW_ONE_MASK", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] >= '0' && value[0] <= '3';
   return told ? value[0] - '0' : 0;
 }();
+#if defined(RENODX_TW_TEST_ONE_MARCH)
+// A test build of the add-on only (CL=/DRENODX_TW_TEST_ONE_MARCH, never shipped): the row One March (Test), which sets one_mask to 0 or 3 at every
+// present, whatever the variable says.
+static float one_march_row = 0.f;
+#endif
 #endif
 // The denoiser's and the apply's half transport (light_bounce_denoise.hlsli, light_bounce_apply.hlsli): 0, as no value
 // kept the quarter trace's mean light within 1% of the full trace's in test/tw_bounce_sh's item 4 (0 the closest).
