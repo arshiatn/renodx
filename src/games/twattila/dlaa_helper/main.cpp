@@ -2519,6 +2519,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
         keep({shared->rt_volume_light[0], shared->rt_volume_light[1], shared->rt_volume_age[0], shared->rt_volume_age[1]});
       }
+      if (version >= twattila::dlaa_bridge::RT_SMOKE_TORCHES_VERSION) {
+        keep({shared->rt_volume_all[0], shared->rt_volume_all[1], shared->rt_volume_torches[0], shared->rt_volume_torches[1]});
+      }
       if (version >= 76) keep({shared->specular_f0});
       if (version >= twattila::dlaa_bridge::RT_FOG_MARCH_VERSION) keep({shared->rt_fog_march});
       ++test_sets;

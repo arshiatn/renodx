@@ -17,7 +17,7 @@ cbuffer FogMarchPass : register(b1) {  // rt_d3d12.hpp RecordFogMarch, 8 words, 
   uint2 march_size;        // texels across and down: (render size + 1) / 2
   uint march_bits;         // 1 the march's history holds, 2 torches asked, 4 they are real ones, 8 the cells' last picks hold
   float units_per_metre;
-  float2 torch_grid_eye;   // the eye from the torch grid's first corner (free: nothing reads it yet)
+  float2 torch_grid_eye;   // the eye from the torch grid's first corner (rt_torch_grid.hlsli; the game's own torches)
   float march_far;         // view depth where a sky ray ends
   uint march_unused;
 };

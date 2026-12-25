@@ -219,8 +219,9 @@ struct FrameOut {
   float smoke_glow = 0.f;
   std::array<std::array<float, 4>, bridge_api::RT_ALL_LIGHTS> smoke_list = {};
   std::array<std::array<float, 4>, 2> smoke_colours = {};  // its first two
-  std::array<const void*, 4> store_bound = {};  // the smoke's draw: the store's light and age (t43, t45), its camera (b10), s11
-  std::array<const void*, 4> store_after = {};  // the same after the draw
+  // The smoke's draw: the store's light, its torches and the light without shadows (t43 to t45), its camera (b10), s11.
+  std::array<const void*, 5> store_bound = {};
+  std::array<const void*, 5> store_after = {};  // the same after the draw
   bool composited = false;
   std::vector<uint8_t> kinds;                 // the request's lights'
   std::vector<bridge_api::RtLight> all;       // the whole list as sent
@@ -376,14 +377,13 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     std::atomic_ref(bridge.shared->rt_volume_frame).store((in.answered < 0) ? 0u : static_cast<uint32_t>(runtime.frame) - static_cast<uint32_t>(in.answered));
     context->PSSetSamplers(11, 1, scene->game_sampler.GetAddressOf());
     const auto bound = [&] {
-      std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
+      std::array<ComPtr<ID3D11ShaderResourceView>, 3> views;
       ComPtr<ID3D11Buffer> camera;
       ComPtr<ID3D11SamplerState> sampler;
-      context->PSGetShaderResources(43, 1, &views[0]);
-      context->PSGetShaderResources(45, 1, &views[1]);
+      for (UINT slot = 0; slot < views.size(); ++slot) context->PSGetShaderResources(43 + slot, 1, &views[slot]);
       context->PSGetConstantBuffers(10, 1, &camera);
       context->PSGetSamplers(11, 1, &sampler);
-      return std::array<const void*, 4>{views[0].Get(), views[1].Get(), camera.Get(), sampler.Get()};
+      return std::array<const void*, 5>{views[0].Get(), views[1].Get(), views[2].Get(), camera.Get(), sampler.Get()};
     };
     const auto drawn = core::OnSmokeLightDraw(smoke);
     out.store_bound = bound();
@@ -555,12 +555,14 @@ static bool SmokeDraw(Scene* scene) {
       {true, false, true, -1, false},
       {true, false, true, 0, true},
   }};
-  const std::array<const void*, 4> none = {nullptr, nullptr, nullptr, scene->game_sampler.Get()};
+  const std::array<const void*, 5> none = {nullptr, nullptr, nullptr, nullptr, scene->game_sampler.Get()};
   const auto make = [&](bool made) {
-    bridge.options.volume_cells = made ? bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 2>{};
+    bridge.options.volume_cells = made ? bridge_api::VolumeCells(QUALITY, WIDTH, HEIGHT) : std::array<uint32_t, 3>{};
     for (size_t set = 0; set < 2; ++set) {
       bridge.rt_volume_light[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT) : bridge_api::Texture{};
       bridge.rt_volume_age[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R8_UNORM) : bridge_api::Texture{};
+      bridge.rt_volume_all[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R16_FLOAT) : bridge_api::Texture{};
+      bridge.rt_volume_torches[set] = made ? MakeTexture(scene->device.Get(), DXGI_FORMAT_R32G32B32A32_UINT) : bridge_api::Texture{};
     }
   };
   scene->settings.torch_di = false;
@@ -572,8 +574,8 @@ static bool SmokeDraw(Scene* scene) {
     const FrameOut frame = RunFrame(scene, {.real = step.real, .store = true, .answered = step.answered});
     const Request* asked = Asked(frame, 1);
     const size_t set = core::internal::runtime.frame & 1u;
-    const std::array<const void*, 4> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_age[set].srv.Get(), objects.smoke_light_constants.Get(),
-                                              objects.linear_clamp.Get()};
+    const std::array<const void*, 5> store = {bridge.rt_volume_light[set].srv.Get(), bridge.rt_volume_torches[set].srv.Get(), bridge.rt_volume_all[set].srv.Get(),
+                                              objects.smoke_light_constants.Get(), objects.linear_clamp.Get()};
     ok = ok && asked != nullptr && ((asked->di_flags & bridge_api::RT_DI_LIGHT_VOLUME_SMOKE) != 0u) == (step.row && !step.real && step.arrays);
     ok = ok && frame.store_bound == (step.store ? store : none) && frame.store_after == none;
     ok = ok && frame.smoke_lights && frame.smoke_count == LIGHTS;
@@ -1070,6 +1072,8 @@ static bool MarchKeepsTorches(Scene* scene) {
     RunFrame(scene, {.lights = torches, .march = true});
     const FrameOut drawn = RunFrame(scene, {.lights = torches, .march = true});
     ok = ok && Asked(drawn, 1) != nullptr && drawn.all.size() == torches.size() && Asked(drawn, 1)->list_flags == bridge_api::RT_LIST_SMOKE;
+    ok = ok && (Asked(drawn, 1)->di_flags & bridge_api::RT_DI_LIGHT_VOLUME) != 0u && (Asked(drawn, 1)->rt_flags & bridge_api::RT_FOG_LIGHTS) != 0u
+         && drawn.fog_bound[1] == bridge_api::bridge.rt_fog_march.srv.Get();
   }
   RunFrame(scene, {.lights = torches, .none_drawn = true, .march = true});
   const FrameOut away = RunFrame(scene, {.lights = torches, .none_drawn = true, .march = true});

@@ -181,6 +181,7 @@ static const uint RECORD_THIN_TWICE = 16384u;  // with RECORD_THIN: each side by
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
 static const uint RECORD_GRASS = 8u;   // grass and units' cut-outs (with RECORD_MASKED): block the sun's rays (no light through them)
 static const uint RECORD_LEAF = 16u;   // a leaves' mesh (its instances LEAF_INSTANCE), not a swaying copy
+static const uint RECORD_GROUND = 32u;  // the game's ground; only without RECORD_MASKED, whose mask has this bit
 // How its mask is read (dlaa_bridge.h RT_MASK_*, moved up as one; rt_d3d12.hpp RecordWord).
 static const uint RECORD_CHANNEL_SHIFT = 5u;    // two bits
 static const uint RECORD_KEPT_BELOW = 128u;     // kept at or below the cut-off, else at or above

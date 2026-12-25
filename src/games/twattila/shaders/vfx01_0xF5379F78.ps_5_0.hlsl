@@ -266,7 +266,7 @@ void main(
         r11.xyz = ambient_cube_tb[0].xyz * r6.xxx;
         // Torches and fires light the smoke near them (ray tracing's local lights, rt_scene.hpp binds them; this path
         // lights with the sun's colour as it is, no phase function: theirs too).
-        r11.xyz += SmokeTorchLight(v4.xyz, v0.xy, 1.f);
+        r11.xyz += SmokeTorchLight(v4.xyz, 1.f);
         r9.xyz = r11.xyz * r9.xyz;
         r9.xyz = r9.xyz * r6.zzz;
         r9.xyz = r10.xyz * r6.zzz + r9.xyz;
@@ -323,7 +323,7 @@ void main(
         r6.xyw = r0.yyy * sun_colour.xyz + r6.xyw;
         // Torches and fires light the smoke near them (ray tracing's local lights, isotropic: 1 / 4 pi, as the sun's
         // phase functions here).
-        r6.xyw += SmokeTorchLight(v4.xyz, v0.xy, 0.0795774683f);
+        r6.xyw += SmokeTorchLight(v4.xyz, 0.0795774683f);
         r7.xyz = r6.xyw * r6.zzz;
         r6.xyz = -r6.xyw * r6.zzz + ps_lighting_legacy_params[r0.x].zzz;
         r0.yzw = r0.www * r6.xyz + r7.xyz;

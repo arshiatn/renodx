@@ -6514,15 +6514,14 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   std::ranges::transform(runtime.masks, mask_cutoffs.begin(), &Mask::cutoff);
   // Torch light for smoke into the set's arrays, made for this render size (Configure). In every frame: after the last torch the
   // store's light fades [NV: RTX Remix's volume pass always runs, dxvk-remix a437ee8 rtx_global_volumetrics.cpp:869-871].
-  const std::array<uint32_t, 2> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
+  const std::array<uint32_t, 3> smoke_light_cells = dlaa_bridge::VolumeCells(std::max(runtime.settings.smoke_light, dlaa_bridge::RT_VOLUME_LOW),
                                                                              render_size[0], render_size[1]);
   const bool smoke_light_ask = StoresSmokeLight(runtime.settings) && runtime.eye[3] != 0.f
                                && objects.smoke_light_constants && dlaa_bridge::bridge.rt_volume_light[0].texture
                                && dlaa_bridge::bridge.light_data != nullptr  // no room for the list: the store would lack torches b9 has
                                && dlaa_bridge::bridge.options.volume_cells == smoke_light_cells;
-  // The fog march. Not yet with the game's own torches to light the fog: it knows real ones alone, the older pass goes on there.
   const bool fog_march_ask = runtime.settings.fog_shadows && runtime.settings.fog_light && runtime.eye[3] != 0.f && objects.smoke_light_constants
-                             && dlaa_bridge::bridge.rt_fog_march.texture && (!MarchesTorches(runtime.settings) || torch_real);
+                             && dlaa_bridge::bridge.rt_fog_march.texture;
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
   // Torch and Fire Lights "All", Smoke Light or the fog march: every torch (light_history), past the range row and the 128; else none.
@@ -6682,9 +6681,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                     .size = {render_size[0], render_size[1], (render_size[0] + 1u) / 2u, (render_size[1] + 1u) / 2u}};
     static_assert(sizeof(view) == 112, "objects.smoke_light_constants' bytes");
     if (smoke_light_ask) {
-      view.grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, dlaa_bridge::RT_VOLUME_SLICES,
-                   1.f / dlaa_bridge::RT_VOLUME_SLICES};
-      view.cells = {smoke_light_cells[0], smoke_light_cells[1], dlaa_bridge::RT_VOLUME_SLICES, 0u};
+      view.grid = {dlaa_bridge::VolumeNear(request.view_projection.data()), dlaa_bridge::RT_VOLUME_RANGE, static_cast<float>(smoke_light_cells[2]),
+                   1.f / static_cast<float>(smoke_light_cells[2])};
+      view.cells = {smoke_light_cells[0], smoke_light_cells[1], smoke_light_cells[2], 0u};
       for (size_t row = 0; row < view.rows.size(); ++row) {
         std::copy_n(request.view_projection.begin() + ((row == 2) ? 12 : (row * 4)), 4, view.rows[row].begin());
       }
@@ -7342,7 +7341,8 @@ inline std::string GameMemory() {
                              &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_geo_normal, &bridge.rt_sun, &bridge.rt_visibility,
                              &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                              &bridge.rt_smoke_map, &bridge.rt_smoke_views,
-                             &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1], &bridge.rt_fog_march,
+                             &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
+                             &bridge.rt_volume_all[0], &bridge.rt_volume_all[1], &bridge.rt_volume_torches[0], &bridge.rt_volume_torches[1], &bridge.rt_fog_march,
                              &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
                              &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
                              &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_depth), &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_surface),

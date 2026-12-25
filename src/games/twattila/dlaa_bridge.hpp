@@ -123,7 +123,7 @@ struct TraceRequest {
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
   std::span<const RtLight> all_lights;  // v46, Torch and Fire Lights "All": RT_LISTED_LIGHTS at most; empty: only `lights`
-  bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store alone (RT_LIST_SMOKE)
+  bool lights_for_smoke = false;        // v75: all_lights are for the smoke's store and the fog march alone (RT_LIST_SMOKE)
   float middle_grey = 0.f;              // Shared::rt_middle_grey
   uint32_t volume_quality = RT_VOLUME_AUTO;  // Shared::rt_volume_quality, with RT_DI_LIGHT_VOLUME_SMOKE or RT_DI_LIGHT_VOLUME
   std::span<const RtLight> air_lights;       // Shared::rt_air_lights, RT_MAX_LIGHTS at most
@@ -251,9 +251,9 @@ struct PrepareOptions {
   bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
   // Late light's (Shared::rt_late_depth and the three after it), with ray tracing: `bridge.rt_late_*`.
   bool late_light = false;
-  // `bridge.rt_volume_light` and `bridge.rt_volume_age` (torch light for smoke), with ray tracing: their cells across and down
-  // (VolumeCells; 0: none).
-  std::array<uint32_t, 2> volume_cells = {};
+  // `bridge.rt_volume_light` and the three after it (torch light for smoke), with ray tracing: the store's cells across and down
+  // and its slices (VolumeCells; 0: none).
+  std::array<uint32_t, 3> volume_cells = {};
   bool fog_march = false;  // `bridge.rt_fog_march` (Fog Light), with ray tracing
 
   bool operator==(const PrepareOptions&) const = default;
@@ -404,9 +404,12 @@ struct Bridge {
   // v68, PrepareOptions::fog_smoke's: the smoke's maps for the fog (no views here: smoke_map.hpp makes its own) and their places.
   Texture rt_smoke_map;
   Texture rt_smoke_views;
-  // v75, PrepareOptions::volume_cells': torch light for smoke, two sets, and their age.
+  // v75, PrepareOptions::volume_cells': torch light for smoke, two sets, and their age; v81: the same light without its shadows and the
+  // torches it came from.
   std::array<Texture, 2> rt_volume_light;
   std::array<Texture, 2> rt_volume_age;
+  std::array<Texture, 2> rt_volume_all;
+  std::array<Texture, 2> rt_volume_torches;
   Texture rt_fog_march;   // PrepareOptions::fog_march's
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
@@ -1116,6 +1119,8 @@ struct SharedSet {
   uint64_t rt_smoke_views = 0;
   std::array<uint64_t, 2> rt_volume_light = {};
   std::array<uint64_t, 2> rt_volume_age = {};
+  std::array<uint64_t, 2> rt_volume_all = {};
+  std::array<uint64_t, 2> rt_volume_torches = {};
   uint64_t rt_fog_march = 0;
   uint64_t rt_tint = 0;
   uint64_t rt_reflection = 0;
@@ -1188,6 +1193,8 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_smoke_views = set.rt_smoke_views;
   std::ranges::copy(set.rt_volume_light, shared.rt_volume_light);
   std::ranges::copy(set.rt_volume_age, shared.rt_volume_age);
+  std::ranges::copy(set.rt_volume_all, shared.rt_volume_all);
+  std::ranges::copy(set.rt_volume_torches, shared.rt_volume_torches);
   shared.rt_fog_march = set.rt_fog_march;
   shared.rt_tint = set.rt_tint;
   shared.rt_reflection = set.rt_reflection;
@@ -1345,6 +1352,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_smoke_views = {};
   bridge.rt_volume_light = {};
   bridge.rt_volume_age = {};
+  bridge.rt_volume_all = {};
+  bridge.rt_volume_torches = {};
   bridge.rt_fog_march = {};
   bridge.rt_tint = {};
   bridge.rt_reflection = {};
@@ -1555,6 +1564,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_smoke_views = {};
     bridge.rt_volume_light = {};
     bridge.rt_volume_age = {};
+    bridge.rt_volume_all = {};
+    bridge.rt_volume_torches = {};
     bridge.rt_fog_march = {};
     bridge.rt_tint = {};
     bridge.rt_reflection = {};
@@ -1775,34 +1786,42 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       renodx::utils::log::w("[Total War] Fog Shadows: the smoke's maps could not be shared: no shade of the smoke in the fog.");
     }
   }
-  // Torch light for smoke: all four or none, no set lost over them (the smoke then keeps the brightest torches).
+  // Torch light for smoke: all eight or none, no set lost over them (the smoke then keeps the brightest torches).
   if (made && options.volume_cells[0] != 0) {
-    const auto [across, down] = options.volume_cells;
+    const auto [across, down, slices] = options.volume_cells;
     const size_t transferred_before = transferred_count;
     bool shared_all = true;
     for (size_t set = 0; set < 2; ++set) {
       shared_all = shared_all
-                   && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_volume_light[set], &shared.rt_volume_light[set], across, down, nullptr, RT_VOLUME_SLICES)
-                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, RT_VOLUME_SLICES);
+                   && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_volume_light[set], &shared.rt_volume_light[set], across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R8_UNORM, &bridge.rt_volume_age[set], &shared.rt_volume_age[set], across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R16_FLOAT, &bridge.rt_volume_all[set], &shared.rt_volume_all[set], across, down, nullptr, slices)
+                   && make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_volume_torches[set], &shared.rt_volume_torches[set], RT_SMOKE_TABLE_WIDTH, RT_SMOKE_TABLE_HEIGHT);
     }
     if (!shared_all) {
       bridge.rt_volume_light = {};
       bridge.rt_volume_age = {};
+      bridge.rt_volume_all = {};
+      bridge.rt_volume_torches = {};
       shared.rt_volume_light = {};
       shared.rt_volume_age = {};
+      shared.rt_volume_all = {};
+      shared.rt_volume_torches = {};
       // The helper is not told of these: its handles alone would hold their memory for the session.
       internal::CloseInHelper(std::span(transferred.data() + transferred_before, transferred_count - transferred_before));
       transferred_count = transferred_before;
-      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down,
-                                        RT_VOLUME_SLICES));
+      renodx::utils::log::w(std::format("[Total War] Smoke Light: its {} x {} x {} cells could not be made: the smoke keeps the brightest torches.", across, down, slices));
     } else {
       // New ones are cleared [NV: dxvk-remix rtx_resources.cpp:125-126]: a frame the helper leaves out must not show what the memory held.
       ComPtr<ID3D11DeviceContext> context;
       device->GetImmediateContext(context.GetAddressOf());
       constexpr std::array<float, 4> DARK = {};
+      constexpr std::array<UINT, 4> NOTHING = {};  // no whole table
       for (size_t set = 0; set < 2; ++set) {
         context->ClearUnorderedAccessViewFloat(bridge.rt_volume_light[set].uav.Get(), DARK.data());
         context->ClearUnorderedAccessViewFloat(bridge.rt_volume_age[set].uav.Get(), DARK.data());
+        context->ClearUnorderedAccessViewFloat(bridge.rt_volume_all[set].uav.Get(), DARK.data());
+        context->ClearUnorderedAccessViewUint(bridge.rt_volume_torches[set].uav.Get(), NOTHING.data());
       }
     }
   }

@@ -21,24 +21,25 @@
  * limitations under the License.
  */
 
-// NVIDIA's fog march (rt_d3d12.hpp Record, bridge v81): a texel for each 2 x 2 render pixels, one of its four pixels a frame in turn. The
+// NVIDIA's fog march (rt_d3d12.hpp Record, bridge v82): a texel for each 2 x 2 render pixels, one of its four pixels a frame in turn. The
 // camera's ray through the stretch that holds fog, in 32 to 96 steps, each weighed by how much more of the picture the game's own fog
-// covers behind it: rays toward the sun on every few steps, one torch a step from the light cells near it (rt_fog_cells.hlsli) with a ray
-// for each group of steps, then the mean with the last frames. The game's fog draw reads it (../rt_fog.hlsli FogMarchAt).
+// covers behind it: rays toward the sun on every few steps; of real torches one a step, from the light cells near it (rt_fog_cells.hlsli),
+// of the game's own all that reach it, by the ground (rt_torch_grid.hlsli); a ray to a torch for each group of steps; then the mean with the
+// last frames. The game's fog draw reads it (../rt_fog.hlsli FogMarchAt).
 // Build (build.ps1, as rt_smoke_light): dxc -T cs_6_5 -D PATH_REGIR -Fh rt_fog_march.h -Vn RT_FOG_MARCH; with -T cs_6_9 -D OPACITY_MICROMAPS
 // RT_FOG_MARCH_OMM. A plain .hlsl: the add-on's CMake glob builds every *.cs_6_5.hlsl here, without RTXDI's include path.
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_smoke_map.hlsli"
+#include "./rt_torch_grid.hlsli"
 #include "./rt_fog_cells.hlsli"
 
 Texture2D<float4> march_last : register(t8, space4);  // last frame's march
-RWTexture2D<float4> march : register(u6, space4);     // rgb the torches' mean light in the fog, a the sun's share of it; a < 0: no fog seen yet
+RWTexture2D<float4> march : register(u6, space4);     // rgb the torches' mean light in the fog, a the sun's share of it (../rt_battle_fog.hlsli FogShareOf)
 
 static const float MARCH_SKIP = 2.f;           // metres a shadow ray leaves out at its start [NV: fog_raymarch.comp.hlsl:103]
 static const float MARCH_SUN_RANGE = 10000.f;  // metres toward the sun [NV: fog_common.h:335]
 static const float MARCH_NO_FOG = 1e-4f;       // the most fog a ray may hold and still count as one without [OURS: a fortieth of an 8-bit step; hers has no near end]
-static const float MARCH_NO_DATA = -1.f;        // the sun's share of a texel without a value
 static const float MARCH_KEEPS = 0.92f;        // of the last frame [NV: renderer.hpp:998]
 static const float MARCH_HIGHEST = 60000.f;    // room in a half float [NV: fog_raymarch.comp.hlsl:315]
 static const float3 MARCH_LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);
@@ -58,14 +59,23 @@ float StepPlace(float share) { return (exp(3.f * share) - 1.f) / (exp(3.f) - 1.f
 // The last frame's value is held to 0.5 to 2 times this one's brightness [NV: fog_raymarch.comp.hlsl:366-369].
 float KeptShare(float last, float now) { return clamp(last, 0.5f * now, 2.f * now) / max(last, 1e-12f); }
 
-// A step of the ray and the torch its light cell gave it.
+// A step of the ray and the torch its light cell gave it, or that the light of the game's own on it kept.
 struct TorchStep {
   uint torch;
-  float2 uv;      // the lamp's point
-  float2 piece;   // units along the ray
-  float3 light;   // on the step, through the fog, times its weight
+  float2 uv;      // a real lamp's point
+  float2 piece;   // units along the ray; of a torch of the game's own the part of the step that it reaches
+  float3 light;   // on the step, times its weight: a real torch's through the fog, of the game's own all
   float share;    // that light's brightness
 };
+
+// Whether a place of the fog sees a lamp's point; the first 2 m are left out of the ray [NV: fog_raymarch.comp.hlsl:99-125].
+bool FogSees(float3 start, float3 lamp) {
+  const float3 way = lamp - start;
+  const float lamp_distance = length(way);
+  const float skip = MARCH_SKIP * units_per_metre;
+  const float range = VisibilityReach(lamp_distance, SHADE_RAY_OFFSET) - skip;
+  return range <= 0.f || !OCCLUDED_KIND_A(start + way * (skip / lamp_distance), way / lamp_distance, range, NO_GRASS_SMOKE);
+}
 
 // The mean of 1 / distance^2 to a lamp over the stretch `piece` of a ray that passes it at `off`, `middle` units along
 // [NV: froxel_sampling.h:126-138, :215; the two angles' difference as one, for the digits of a far lamp].
@@ -125,11 +135,135 @@ bool StepSeesTorch(TorchStep taken, float3 camera, float3 direction, uint2 pixel
     from += each;
   }
   const float3 start = camera + direction * (from + each * Random(uint4(pixel, frame, lane + 6u)));
-  const float3 way = FogLampPoint(torch, start, taken.uv) - start;
-  const float lamp_distance = length(way);
-  const float skip = MARCH_SKIP * units_per_metre;
-  const float range = VisibilityReach(lamp_distance, SHADE_RAY_OFFSET) - skip;
-  return range <= 0.f || !OCCLUDED_KIND_A(start + way * (skip / lamp_distance), way / lamp_distance, range, NO_GRASS_SMOKE);
+  return FogSees(start, FogLampPoint(torch, start, taken.uv));
+}
+
+// The game's own falloff (1 - d / reach, or its square) added up along a ray, `along` units past the torch's nearest point, which lies
+// `beside` units off it [OURS OP-033: the game's torches do not fall off with 1 / d^2, whose sum is NVIDIA's: froxel_sampling.h:126-138].
+float GameFalloffSum(float along, float beside, float reach, bool linear_falloff) {
+  const float slope = along / max(beside, 1e-3f);
+  const float ways = 0.5f * (along * sqrt(along * along + beside * beside) + beside * beside * sign(slope) * log(abs(slope) + sqrt(slope * slope + 1.f)));
+  return linear_falloff ? (along - ways / reach) : (along - 2.f * ways / reach + (along * along * along / 3.f + beside * beside * along) / (reach * reach));
+}
+
+// Where the ray stands in the torches' ground grid; made once a ray, moved on by each step.
+struct GroundWalk {
+  int2 cell;
+  float2 next;  // units along the ray to the cell's next side, x and z
+  float2 each;  // from side to side
+  int2 turn;
+};
+GroundWalk StartWalk(float3 camera, float3 direction) {
+  GroundWalk walk;
+  const float2 ground = (camera.xz + torch_grid_eye) / TORCH_GRID_CELL;
+  walk.cell = int2(floor(ground));
+  walk.turn = int2(sign(direction.xz));
+  walk.each = TORCH_GRID_CELL / max(abs(direction.xz), 1e-9f);
+  walk.next = select(direction.xz > 0.f, 1.f - frac(ground), frac(ground)) * walk.each;
+  return walk;
+}
+
+// The light of all the game's own torches on the step `step_piece` (units along the ray), and one of them with its piece of the step, kept
+// by its share of it. The step is cut where the ray crosses a cell's side and each piece adds up its own cell: every torch once a metre
+// [NV: froxel_sampling.h:155-191, a step adds up every light of its ground cell; hers are 100 m wide and list a light one cell around].
+TorchStep GameTorchesOnStep(inout GroundWalk walk, float3 camera, float3 direction, float2 step_piece, float weight, float u) {
+  TorchStep taken = (TorchStep)0;
+  float3 sum = 0.f;
+  float total = 0.f;
+  float from = step_piece.x;
+  const float to = step_piece.y;
+  [loop]
+  while (from < to) {
+    const float end = min(to, min(walk.next.x, walk.next.y));
+    [branch]
+    if (all(walk.cell >= 0) && all(walk.cell < int(TORCH_GRID_CELLS))) {
+      if (end > from) {
+        const uint cell = (uint)walk.cell.y * TORCH_GRID_CELLS + (uint)walk.cell.x;
+        const uint last = torch_grid_starts[cell + 1u];
+        [loop]
+        for (uint entry = torch_grid_starts[cell]; entry < last; ++entry) {
+          const uint number = torch_grid_torches[entry];
+          const ListedLight torch = ListedLightOf(number, false);
+          const float3 way = torch.place.xyz - camera;
+          const float middle = dot(way, direction);
+          const float3 off_way = way - direction * middle;
+          const float off_squared = dot(off_way, off_way);  // not |way|^2 - middle^2: up to 0.43 m^2 off at 1,200 m
+          const float half_squared = torch.place.w * torch.place.w - off_squared;
+          if (half_squared <= 0.f) continue;
+          const float2 piece = float2(max(from, middle - sqrt(half_squared)), min(end, middle + sqrt(half_squared)));
+          if (piece.y <= piece.x) continue;
+          const bool linear_falloff = (torch.kind & LIGHT_LINEAR) != 0u;
+          const float off = sqrt(off_squared);
+          const float3 light = torch.colour * max(GameFalloffSum(piece.y - middle, off, torch.place.w, linear_falloff)
+                                                  - GameFalloffSum(piece.x - middle, off, torch.place.w, linear_falloff), 0.f);
+          const float bright = dot(light, MARCH_LUMINANCE);
+          if (bright <= 0.f) continue;
+          sum += light;
+          total += bright;
+          const float keep = bright / total;
+          if (u < keep) {
+            taken.torch = number;
+            taken.piece = piece;
+            u /= keep;
+          } else {
+            u = (u - keep) / (1.f - keep);
+          }
+          u = min(u, 0.99999994f);  // a rounded 1 would divide by 0 at the next torch
+        }
+      }
+    } else if (any(and(walk.cell < 0, walk.turn <= 0)) || any(and(walk.cell >= int(TORCH_GRID_CELLS), walk.turn >= 0))) {
+      break;  // left the grid for good
+    }
+    if (end >= to) break;
+    // One side at a time: at a corner the second step has no length.
+    if (walk.next.x <= walk.next.y) {
+      walk.cell.x += walk.turn.x;
+      walk.next.x += walk.each.x;
+    } else {
+      walk.cell.y += walk.turn.y;
+      walk.next.y += walk.each.y;
+    }
+    from = max(from, end);  // behind a step that was left out the walk catches up
+  }
+  taken.light = sum * (weight / (step_piece.y - step_piece.x));
+  taken.share = dot(taken.light, MARCH_LUMINANCE);
+  return taken;
+}
+
+// Whether a kept torch of the game's own is seen from its piece: from one of up to 12 equal parts of it, drawn by its share of the light, an
+// even place in it [NV: froxel_sampling.h:229-239].
+bool PieceSeesTorch(TorchStep taken, float3 camera, float3 direction, float u) {
+  const ListedLight torch = ListedLightOf(taken.torch, false);
+  const float3 way = torch.place.xyz - camera;
+  const bool linear_falloff = (torch.kind & LIGHT_LINEAR) != 0u;
+  const float middle = dot(way, direction);
+  const float off = length(way - direction * middle);
+  const float nearest = length(float2(off, middle - clamp(middle, taken.piece.x, taken.piece.y)));
+  const float parts = clamp(ceil((taken.piece.y - taken.piece.x) / max(0.5f * nearest, 0.5f * units_per_metre)), 1.f, 12.f);
+  const float each = (taken.piece.y - taken.piece.x) / parts;
+  float before = GameFalloffSum(taken.piece.x - middle, off, torch.place.w, linear_falloff);
+  float left = u * (GameFalloffSum(taken.piece.y - middle, off, torch.place.w, linear_falloff) - before);
+  float from = taken.piece.x;
+  float light = 0.f;
+  [loop]
+  for (float part = 1.f; part <= parts; part += 1.f) {
+    const float after = GameFalloffSum(taken.piece.x + each * part - middle, off, torch.place.w, linear_falloff);
+    light = after - before;
+    if (left < light || part == parts) break;
+    left -= light;
+    before = after;
+    from += each;
+  }
+  return FogSees(camera + direction * (from + each * saturate(left / max(light, 1e-20f))), torch.place.xyz);
+}
+
+// The light of a group of steps by its one ray, from the step kept by its share of it [NV: Lin, Wyman, Yuksel 2021, "Fast Volume Rendering
+// with Spatiotemporal Reservoir Resampling"]. Real torches are picked by chance, so the kept one stands for the group; the game's own are
+// all in `light`, their answer alone is by chance.
+float3 GroupLight(TorchStep kept, float group, float3 light, float3 camera, float3 direction, uint2 pixel, uint lane) {
+  if (group <= 0.f) return 0.f;
+  if ((march_bits & 4u) != 0u) return StepSeesTorch(kept, camera, direction, pixel, lane) ? kept.light * (group / kept.share) : 0.f;
+  return PieceSeesTorch(kept, camera, direction, Random(uint4(pixel, frame, lane + 5u))) ? light : 0.f;
 }
 
 [numthreads(8, 8, 1)]
@@ -157,6 +291,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const bool sun_there = toward_sun.w != 0.f;
   const bool torches = (march_bits & 2u) != 0u;
   const bool real_torches = (march_bits & 6u) == 6u && all(fog_cells != 0u) && listed_lights != 0u;
+  const bool game_torches = (march_bits & 6u) == 2u;
   FogRay ray;
   ray.a = sun[uint2(BATTLE_FOG_TEXEL, 0)];
   ray.b = sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)];
@@ -175,7 +310,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 
   // Without a value until a frame has seen fog here, for the next frames and for the tent (../rt_fog.hlsli) [NV: NRD
   // REBLUR_HitDistReconstruction.cs.hlsl:131-133, a sample without data has no weight].
-  float4 now = float4(0.f, 0.f, 0.f, MARCH_NO_DATA);
+  float4 now = float4(0.f, 0.f, 0.f, FOG_MARCH_NO_DATA);
+  bool old = false;  // an older frame's value
   float half_way = no_fog ? way : 0.5f * way;  // where the history is looked up
   if (!no_fog && (sun_there || torches)) {
     const float from = stretch.x;
@@ -186,11 +322,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint sun_each = max((steps + 11u) / 12u, 1u);
     const uint torch_each = max(steps / 12u, 1u);
     float3 torch_sum = 0.f;
-    // A group of steps, one ray: a step kept by its share of the group's light, whose answer stands for the group
-    // [NV: Lin, Wyman, Yuksel 2021, "Fast Volume Rendering with Spatiotemporal Reservoir Resampling"].
+    GroundWalk walk = StartWalk(camera, direction);
+    // The open group of steps, one ray for each (GroupLight): its kept step, its light's brightness, its light.
     TorchStep kept = (TorchStep)0;
     uint kept_lane = 0u;
     float group = 0.f;
+    float3 group_light = 0.f;
     bool grouped = false;
     uint slices;
     const bool smoke_map = SmokeMapSent(slices);
@@ -236,16 +373,23 @@ void main(uint3 id : SV_DispatchThreadID) {
         const bool by_map = smoke_map && (flags & FOG_SMOKE_RAYS) != FOG_SMOKE_RAYS;
         sun_sum += weight * sun_seen * (by_map ? SmokeMapLightAt(at, slices) : 1.f);
       }
-      if (real_torches) {
+      if (real_torches || game_torches) {
         const uint lane = DIM_FOG_LIGHT + index * 16u;
         if (grouped && (index + hash % torch_each) % torch_each == 0u) {
-          if (group > 0.f && StepSeesTorch(kept, camera, direction, pixel, kept_lane)) torch_sum += kept.light * (group / kept.share);
+          torch_sum += GroupLight(kept, group, group_light, camera, direction, pixel, kept_lane);
           group = 0.f;
+          group_light = 0.f;
         }
         grouped = true;
-        const TorchStep taken = TorchOnStep(camera, direction, float2(start, end), weight, pixel, lane);
+        TorchStep taken;
+        if (real_torches) {
+          taken = TorchOnStep(camera, direction, float2(start, end), weight, pixel, lane);
+        } else {
+          taken = GameTorchesOnStep(walk, camera, direction, float2(start, end), weight, Random(uint4(pixel, frame, lane)));
+        }
         if (taken.share > 0.f) {
           group += taken.share;
+          group_light += taken.light;
           if (group * Random(uint4(pixel, frame, lane + 4u)) < taken.share) {
             kept = taken;
             kept_lane = lane;
@@ -253,11 +397,11 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
       }
     }
-    if (group > 0.f && StepSeesTorch(kept, camera, direction, pixel, kept_lane)) torch_sum += kept.light * (group / kept.share);
+    torch_sum += GroupLight(kept, group, group_light, camera, direction, pixel, kept_lane);
     if (weights > 0.f) {
       now = float4(clamp(torch_sum / weights, 0.f, MARCH_HIGHEST), sun_there ? saturate(sun_sum / weights) : 1.f);
     }
-    if (any(isnan(now)) || any(isinf(now))) now = float4(0.f, 0.f, 0.f, MARCH_NO_DATA);
+    if (any(isnan(now)) || any(isinf(now))) now = float4(0.f, 0.f, 0.f, FOG_MARCH_NO_DATA);
   }
 
   if ((march_bits & 1u) != 0u) {
@@ -270,16 +414,30 @@ void main(uint3 id : SV_DispatchThreadID) {
         const float2 texel = there * 0.5f - 0.5f;
         const int2 base = int2(floor(texel));
         const float2 blend = texel - float2(base);
+        // Of this frame's kind first: what an older frame saw behind a near thing must not come back beside it.
         float4 last = 0.f;
         float held = 0.f;
+        float4 older = 0.f;
+        float older_held = 0.f;
         [unroll]
         for (uint corner = 0u; corner < 4u; ++corner) {
           const int2 side = int2(corner & 1u, corner >> 1u);
           const float4 tap = march_last[clamp(base + side, 0, int2(march_size) - 1)];
-          if (any(isnan(tap)) || any(isinf(tap)) || tap.a < 0.f) continue;
-          const float2 share = lerp(1.f - blend, blend, float2(side));
-          last += tap * (share.x * share.y);
-          held += share.x * share.y;
+          if (any(isnan(tap)) || any(isinf(tap)) || tap.a <= FOG_MARCH_NO_DATA) continue;
+          const float2 blends = lerp(1.f - blend, blend, float2(side));
+          const float share = blends.x * blends.y;
+          const float4 light = float4(tap.rgb, FogShareOf(tap.a)) * share;
+          if (tap.a >= 0.f) {
+            last += light;
+            held += share;
+          } else {
+            older += light;
+            older_held += share;
+          }
+        }
+        if (held <= 1e-4f) {
+          last = older;
+          held = older_held;
         }
         if (held > 1e-4f) {
           last /= held;
@@ -288,6 +446,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             // entry without a sample this frame]. The forest sample's fog has no near end, so the case never comes there: this texel
             // marches a near edge in one frame, the hill behind it in the next.
             now = last;
+            old = true;
           } else {
             // The bound, where this frame has little noise: the sun on what the fog shows of it, which never falls under 0.2, and the
             // game's own torches, a sum without chance; real ones are picked by chance (no bound) [NV: RTX Remix averages its picks without one].
@@ -304,6 +463,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (now.a >= 0.f && !sun_there) now.a = 1.f;
   if (!torches) now.rgb = 0.f;
   // Neither light sent: the history ends, and the tent reads the fog as the game has it.
-  if (!sun_there && !torches) now.a = MARCH_NO_DATA;
+  if (!sun_there && !torches) {
+    now.a = FOG_MARCH_NO_DATA;
+  } else if (old) {
+    now.a = OldFogShare(now.a);
+  }
   march[id.xy] = StoredHalf(now);
 }

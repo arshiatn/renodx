@@ -1,5 +1,6 @@
 # Torch light for smoke, the store of light in space (tests.cpp): the grid, the store against the processor's own sum, a slow and a fast turn,
-# no store, the same bytes twice, a reset, the brightness limit; every planted fault must be caught. amd64, on the graphics card (4K, about 2 minutes, most of it the sum).
+# no store, the same bytes twice, a reset, the brightness limit; the smoke's own reader against the light at the very place, beside a wall and over the
+# ground; every planted fault must be caught. amd64, on the graphics card (4K, expected about 3 minutes, half of it the processor's sums).
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root. -Out: the test program's folder.
 # -Torches: a town's own torches, 8 floats each (place, reach, colour, falloff); '' = 300 of the test's own.
 # -Step build (inside build_lock), then -Step run, so no build slot waits for the card; without it both.
@@ -21,5 +22,5 @@ if ($Step -eq 'build') { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $arguments = @($repairRoot, $Bin, "$Rtxdi\Include", $Out)
 if ($Torches -ne '') { $arguments += $Torches }
-Invoke-OnCard -Exe (Join-Path $Out 'smoke_light.exe') -Arguments $arguments -Minutes 4 -VramGb 2 -RamGb 1
+Invoke-OnCard -Exe (Join-Path $Out 'smoke_light.exe') -Arguments $arguments -Minutes 4 -VramGb 3 -RamGb 2
 if ($LASTEXITCODE -ne 0) { throw 'smoke light test failed' }

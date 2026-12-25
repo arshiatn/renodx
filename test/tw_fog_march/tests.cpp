@@ -12,18 +12,24 @@
 // F3  the tent: a constant and a ramp come back within 1 / 512 with all four marched pixels, in textures larger than the picture.
 // F5  the history = the processor's step within 1 / 1024 (sun) and 1 / 512 (torches), camera turning and walking, in 32 and in 16 bits; the
 //     march's own last camera (L14, the shader's half: the trace's rows are another camera's); what 16 bits store is on average within 0.1 of
-//     their steps of it; the sun's bound moves a mean by at most 1 point.
-// F8  the scene in units of 25 m = the same in metres within 1 / 1024 (the sun; real torches have their cells' reach in units).
+//     their steps of it; the sun's bound moves a mean by at most 1 point. A torch put out: of the game's own nothing in the next frame, of
+//     real ones 0.92 of the light a frame.
+// F8  the scene in units of 25 m = the same in metres within 1 / 1024 (the sun, the game's own torches; real ones have their cells' reach in units).
 // F9  far fog beside a near post: glow and sun share of far pixels 40 pixels away, within 2 %, a still camera, 64 frames, rows' means.
+// F10 a post over whole texels, the torch out since it stands: after 64 frames the hill beside it has at most 2 % of the old glow.
 // L1  a town's torches, no rays, no clamp: each ray's mean over 4,096 frames = every torch on every step (truth.hlsl) within 3 standard errors
 //     (blocks of 64 frames) + 1 %, in a middle and a thick weather, with the history too. An error over 2 %: more frames, never a pass.
 // L2  the same with only the list's last torch lit. L3 with the list in another order in every frame; a torch taken out is in no cell at once.
 // L4  one ray a group = a ray a step within 3 standard errors + 1 %. L7 with the clamp = without it within 1 %.
+// L6  the game's own torches, no rays: each ray's glow = a processor sum over the whole list, without a grid (what lies in no cell left out
+//     there too), within 1 / 1024 + 1e-5; a ray left out as in F1.
+// L6b one of them 1.8 m beside a ray of 3 km, a wall that leaves the first quarter of its stretch lit: = the sum in pieces of 0.1 m within
+//     3 standard errors + 1 % of the torch's whole light.
 // L8  one lamp 3 m beside a ray, all but the nearest 12 m of it dark: = the sum in pieces of 0.5 m within 5 %.
 // L9  8 x 8 x 16 cells, walls, 6 frames with a cut: every pick = cells_reference.hpp's; at most a twentieth left out as in F1.
 // L10 the one-frame noise while the camera turns 1 degree a frame at most 1.5 x a still camera's.
 // H4  the older fog pass's far torches (rt_d3d12.hpp CopyAirLights, cut out by run.ps1) = the bytes CopyLights writes for the same torches.
-// Not here: L5, M6, F4, F6, F7 (harness, bytes), L6, L6b and H1 (the game's own torches in the march: step 4 is not written yet).
+// Not here: L5, M6, F4, F6, F7, H1 (harness, bytes).
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -44,6 +50,7 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
+#include "../../src/games/twattila/dlaa_helper/rt_light_list.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 #include "./cells_reference.hpp"
 #include "air_lights.hpp"  // run.ps1's: namespaces shipped and planted
@@ -58,11 +65,15 @@ using cells_reference::operator*;
 using Rows = std::array<float, 16>;
 using Float4 = std::array<float, 4>;
 using Pixel = std::array<uint32_t, 2>;
+using twattila::dlaa_helper::TORCH_GRID_CELL;
+using twattila::dlaa_helper::TORCH_GRID_CELLS;
 
 constexpr float NEAR_PLANE = 0.3f;
 constexpr float FAR_PLANE = 6000.f;
 constexpr float DIFFUSE_SCALE = 0.004f;  // the sun texture's, the game's with its HDR on
 constexpr uint32_t LISTED_ROOM = 32768;  // rt_scene.hlsli
+constexpr uint32_t GRID_STARTS = (TORCH_GRID_CELLS * TORCH_GRID_CELLS) + 1;
+constexpr uint32_t GRID_ROOM = 1u << 21;
 constexpr uint32_t TRUTH_BLOCK = 64;     // truth.hlsl
 constexpr uint32_t BLOCK_FRAMES = 64;
 constexpr uint32_t NOISE_FRAMES = 1024;  // the steps' offsets come again after so many
@@ -80,6 +91,10 @@ void Report(bool passed, const std::string& what) {
   std::fflush(stdout);
 }
 void Caught(bool caught, const std::string& what) { Report(caught, "fault caught: " + what); }
+
+// The sun's share as the march stores it (rt_battle_fog.hlsli FogShareOf): under 0 an older frame's, -1 none.
+bool Older(float stored) { return stored < 0.f && stored > -1.f; }
+double ShareOf(float stored) { return Older(stored) ? -0.5 - (2. * stored) : stored; }
 
 double Luminance(const Float4& light) { return (0.2126 * light[0]) + (0.7152 * light[1]) + (0.0722 * light[2]); }
 
@@ -290,6 +305,7 @@ struct Shot {
   bool history = false;
   bool picks_hold = false;       // the cells' last picks
   bool torches = false;
+  bool game = false;             // they are the game's own (SetGameTorches)
   uint32_t lights = 0;
   uint32_t lights_last = 0;
   float light_size = 0.f;
@@ -297,7 +313,7 @@ struct Shot {
   Wall wall = WALL_OPEN;         // the march's rays
   Wall cells_wall = WALL_OPEN;
   Float4 plane = {1.f, 0.f, 0.f, 1.f};
-  float dark = 0.5f;
+  float dark = 0.5f;             // of the stripes; WALL_NEAREST: units
 };
 
 class Card {
@@ -320,6 +336,8 @@ class Card {
     }
     list_ = gpu_->Buffer(uint64_t{LISTED_ROOM} * 2 * sizeof(bridge::RtLight));
     maps_ = gpu_->Buffer(uint64_t{LISTED_ROOM} * 2 * 4);
+    grid_starts_ = gpu_->Buffer(uint64_t{GRID_STARTS} * 4);
+    grid_entries_ = gpu_->Buffer(uint64_t{GRID_ROOM} * 4);
     counts_ = gpu_->Buffer(256);
     sums_ = gpu_->Buffer(uint64_t{Texels()} * 16 * (MOST_FRAMES / BLOCK_FRAMES));
     shown_ = gpu_->Buffer(uint64_t{render_[0]} * render_[1] * 16);
@@ -405,10 +423,11 @@ class Card {
   }
 
   // The list from the camera's eye; `last_to_now` and its other way when the numbers changed.
-  void SetTorches(const std::vector<Torch>& torches, const Vector& eye, const std::vector<uint32_t>& now_to_last = {}, const std::vector<uint32_t>& last_to_now = {}) {
+  void SetTorches(const std::vector<Torch>& torches, const Vector& eye, const std::vector<uint32_t>& now_to_last = {}, const std::vector<uint32_t>& last_to_now = {},
+                  uint32_t kind = bridge::RT_LIGHT_REAL) {
     std::vector<bridge::RtLight> list;
     for (const Torch& torch : torches) {
-      bridge::RtLight light = {.reach = torch.reach, .kind = (torch.linear ? uint32_t{bridge::RT_LIGHT_LINEAR} : uint32_t{bridge::RT_LIGHT_SMOOTH}) | uint32_t{bridge::RT_LIGHT_REAL}};
+      bridge::RtLight light = {.reach = torch.reach, .kind = (torch.linear ? uint32_t{bridge::RT_LIGHT_LINEAR} : uint32_t{bridge::RT_LIGHT_SMOOTH}) | kind};
       for (size_t axis = 0; axis < 3; ++axis) {
         light.place[axis] = static_cast<float>(torch.place[axis] - eye[axis]);
         light.colour[axis] = torch.colour[axis];
@@ -428,10 +447,30 @@ class Card {
     gpu_->Execute();
   }
 
+  // The game's own torches and their ground grid round the camera's eye, as rt_d3d12.hpp KeepListedLights and Record make them.
+  void SetGameTorches(const std::vector<Torch>& torches, const Vector& eye) {
+    SetTorches(torches, eye, {}, {}, 0);
+    const std::array<double, 2> corner = {twattila::dlaa_helper::TorchGridCorner(static_cast<float>(eye[0])), twattila::dlaa_helper::TorchGridCorner(static_cast<float>(eye[2]))};
+    std::vector<twattila::dlaa_helper::GridTorch> grid;
+    for (uint32_t index = 0; index < torches.size(); ++index) {
+      const Torch& torch = torches[index];
+      if (torch.colour[0] + torch.colour[1] + torch.colour[2] <= 0.f) continue;
+      grid.push_back({.x = static_cast<float>(torch.place[0] - corner[0]), .z = static_cast<float>(torch.place[2] - corner[1]), .reach = torch.reach, .number = index});
+    }
+    std::vector<uint32_t> starts;
+    std::vector<uint32_t> entries;
+    if (!twattila::dlaa_helper::MakeTorchGrid(grid, GRID_ROOM, &starts, &entries)) gpu::Fail("the torches' grid has no room");
+    entries.push_back(0);  // never an empty write
+    gpu_->Write(grid_starts_.Get(), starts.data(), starts.size() * 4);
+    gpu_->Write(grid_entries_.Get(), entries.data(), entries.size() * 4);
+    gpu_->Execute();
+    grid_eye_ = {static_cast<float>(eye[0] - corner[0]), static_cast<float>(eye[2] - corner[1])};
+  }
+
   // The frame's passes in rt_d3d12.hpp's order (Record): the cells, set 0 into set 1 without last frame's picks, last frame's march, the march.
   // `early_last`: a planted fault: last frame's picks as they were before the neighbours joined.
   void Run(Kernels* kernels, const Shot& shot, bool early_last = false) {
-    if (shot.torches) {
+    if (shot.torches && !shot.game) {
       if (early_last && shot.picks_hold) {
         gpu_->list->CopyResource(picks_[1].Get(), early_.Get());
         gpu_->Execute();
@@ -568,6 +607,8 @@ class Card {
                       {"fog_keys[1]", {keys_[1].Get(), DXGI_FORMAT_R32_UINT, CellCount()}},
                       {"lights_all", {list_.Get(), DXGI_FORMAT_UNKNOWN, LISTED_ROOM * 2, sizeof(bridge::RtLight)}},
                       {"light_maps", {maps_.Get(), DXGI_FORMAT_R32_UINT, LISTED_ROOM * 2}},
+                      {"torch_grid_starts", {grid_starts_.Get(), DXGI_FORMAT_R32_UINT, GRID_STARTS}},
+                      {"torch_grid_torches", {grid_entries_.Get(), DXGI_FORMAT_R32_UINT, GRID_ROOM}},
                       {"test_counts", {counts_.Get(), DXGI_FORMAT_UNKNOWN, 3, 4}},
                       {"truth", {truth_.Get(), DXGI_FORMAT_UNKNOWN, Texels() * (LISTED_ROOM / TRUTH_BLOCK), 16}}});
   }
@@ -591,11 +632,12 @@ class Card {
     set("Paths", "previous_view_projection", shot.traced.Registers(shot.camera.eye, shot.unit));
     set("Paths", "eye", Float4{static_cast<float>(shot.camera.eye[0]), static_cast<float>(shot.camera.eye[1]), static_cast<float>(shot.camera.eye[2]), 1.f});
     set("FogMarchPass", "march_size", texels_);
-    set("FogMarchPass", "march_bits", (shot.history ? 1u : 0u) | (shot.torches ? 6u : 0u) | (shot.picks_hold ? 8u : 0u));
+    set("FogMarchPass", "march_bits", (shot.history ? 1u : 0u) | (shot.torches ? 2u : 0u) | ((shot.torches && !shot.game) ? 4u : 0u) | (shot.picks_hold ? 8u : 0u));
+    set("FogMarchPass", "torch_grid_eye", grid_eye_);
     set("FogMarchPass", "units_per_metre", static_cast<float>(shot.unit));
     set("FogMarchPass", "march_far", static_cast<float>(FAR_PLANE * shot.unit));
     set("FogMarchLast", "march_last_rows", last_three);
-    set("FogMarchLast", "fog_cells", shot.torches ? cells_ : Pixel{});
+    set("FogMarchLast", "fog_cells", (shot.torches && !shot.game) ? cells_ : Pixel{});
     set("FogMarchLast", "fog_cells_near", static_cast<float>(NEAR_PLANE * shot.unit));
     set("FogMarchLast", "fog_cells_last_near", static_cast<float>(NEAR_PLANE * shot.unit));
     set("FogMarchLast", "march_last_eye", last_eye);
@@ -621,6 +663,9 @@ class Card {
   gpu::ComPtr<ID3D12Resource> early_;
   gpu::ComPtr<ID3D12Resource> list_;
   gpu::ComPtr<ID3D12Resource> maps_;
+  gpu::ComPtr<ID3D12Resource> grid_starts_;
+  gpu::ComPtr<ID3D12Resource> grid_entries_;
+  std::array<float, 2> grid_eye_ = {};
   gpu::ComPtr<ID3D12Resource> counts_;
   gpu::ComPtr<ID3D12Resource> sums_;
   gpu::ComPtr<ID3D12Resource> shown_;
@@ -651,8 +696,14 @@ struct SunScene {
   double dark = 0.5;
 };
 
-// `nudge` -1, 0, 1: every decision that hangs on a rounding a little earlier or later.
-SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, const Pixel& pixel, uint32_t frame, double nudge) {
+struct Step {
+  double start = 0.;
+  double end = 0.;
+  double weight = 0.;
+};
+
+// `nudge` -1, 0, 1: every decision that hangs on a rounding a little earlier or later. `taken`: the steps that count.
+SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, const Pixel& pixel, uint32_t frame, double nudge, std::vector<Step>* taken = nullptr) {
   const Fog& fog = scene.fog;
   const double level = std::hypot(direction[0], direction[2]);
   const double climb = direction[1];
@@ -707,6 +758,7 @@ SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, cons
     }
     covered += scene.numbers ? weight : 0.;
     weights += weight;
+    if (taken != nullptr) taken->push_back({start, end, weight});
     if (!looked || (step + (hash % each)) % each == 0) {
       double now = 1.;
       if (scene.toward_sun[1] > -0.05) {
@@ -1035,12 +1087,14 @@ void History(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
           const double moved_y = then[1] - here[1];
           const double there_x = pixel[0] + 0.5 + moved_x;
           const double there_y = pixel[1] + 0.5 + moved_y;
+          bool older = false;
+          bool unsure = false;
           if (std::min({std::abs(there_x), std::abs(there_y), std::abs(there_x - SIZE[0]), std::abs(there_y - SIZE[1])}) < 1e-3) continue;
           if (there_x > 0. && there_y > 0. && there_x < SIZE[0] && there_y < SIZE[1] && then[2] > 1e-4) {
             const double at_x = (there_x * 0.5) - 0.5;
             const double at_y = (there_y * 0.5) - 0.5;
             std::array<double, 4> last = {};
-            double shares = 0.;
+            std::array<std::array<double, 5>, 2> kinds = {};  // of this frame's kind, of an older frame's: light, share, how much
             for (int corner = 0; corner < 4; ++corner) {
               const double low_x = std::floor(at_x);
               const double low_y = std::floor(at_y);
@@ -1048,14 +1102,19 @@ void History(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
               const auto tap_x = static_cast<uint32_t>(std::clamp(low_x + (corner & 1), 0., texels[0] - 1.));
               const auto tap_y = static_cast<uint32_t>(std::clamp(low_y + (corner >> 1), 0., texels[1] - 1.));
               const Float4& tap = before[(size_t{tap_y} * texels[0]) + tap_x];
-              if (tap[3] < 0.f) continue;
-              for (size_t channel = 0; channel < 4; ++channel) last[channel] += share * tap[channel];
-              shares += share;
+              if (tap[3] <= -1.f) continue;
+              std::array<double, 5>& sum = kinds[Older(tap[3]) ? 1 : 0];
+              for (size_t channel = 0; channel < 3; ++channel) sum[channel] += share * tap[channel];
+              sum[3] += share * ShareOf(tap[3]);
+              sum[4] += share;
             }
-            if (shares > 1e-4) {
-              for (double& value : last) value /= shares;
+            unsure = std::abs(kinds[0][4] - 1e-4) < 1e-5;  // which of the two counts hangs on a rounding
+            const std::array<double, 5>& kind = kinds[(kinds[0][4] > 1e-4) ? 0 : 1];
+            if (kind[4] > 1e-4) {
+              for (size_t channel = 0; channel < 4; ++channel) last[channel] = kind[channel] / kind[4];
               if (right[3] < 0.) {
                 right = last;
+                older = true;
               } else {
                 const double shown_now = 0.2 + (0.8 * right[3]);
                 last[3] = (std::clamp(0.2 + (0.8 * last[3]), 0.5 * shown_now, 2. * shown_now) - 0.2) / 0.8;
@@ -1063,10 +1122,11 @@ void History(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
                 for (size_t channel = 0; channel < 4; ++channel) right[channel] += (last[channel] - right[channel]) * weight;
               }
               ++result.held;
-              if (right[3] > 0.01) steps_off += (got[index][3] - right[3]) / std::ldexp(1., std::ilogb(right[3]) - 10);
+              if (right[3] > 0.01 && !older) steps_off += (got[index][3] - right[3]) / std::ldexp(1., std::ilogb(right[3]) - 10);
             }
           }
-          double off = std::abs(got[index][3] - right[3]) / BAR;
+          if (unsure) continue;
+          double off = (Older(got[index][3]) == older) ? std::abs(ShareOf(got[index][3]) - right[3]) / BAR : 1000.;
           for (size_t channel = 0; channel < 3; ++channel) off = std::max(off, std::abs(got[index][channel] - right[channel]) * 512. / std::max(right[channel], 1e-3));
           worst = std::max(worst, off);
           if (!(off <= 1.)) ++result.outside;
@@ -1086,6 +1146,7 @@ void History(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
   const Change last_rows = {"{march_last_rows[0], march_last_rows[1], (float4)0.f, march_last_rows[2]};", "{previous_view_projection[0], previous_view_projection[1], (float4)0.f, previous_view_projection[3]};"};
   Caught(judge(&whole, {.name = "sun_bound_on_plain_share", .march = {sun_bound}}, false).outside > 16, "F5 the bound on the plain share");
   Caught(judge(&whole, {.name = "bound_on_real_torches", .march = {{"if ((march_bits & 4u) == 0u) last.rgb", "last.rgb"}}}, false).outside > 16, "F5 the bound on real torches");
+  Caught(judge(&whole, {.name = "older_values_unmarked", .march = {{"    now.a = OldFogShare(now.a);\n", ""}}}, false).outside > 16, "F5 an older frame's value without its mark");
   Caught(judge(&whole, {.name = "traces_last_camera", .march = {last_rows}}, false).outside > 16, "L14 the trace's last camera for the march's");
 
   // Stored in half floats a running mean must not sink: half a step a frame lost is up to 12 steps in the end.
@@ -1144,10 +1205,12 @@ void Units(gpu::Device* device, const Paths& paths, const std::vector<Fog>& weat
     Card::Kernels kernels = card.Make(build);
     size_t wrong = 0;
     size_t judged = 0;
+    size_t lit = 0;
     for (uint32_t index = 0; index < 16; ++index) {
       SunScene scene = {.fog = weathers[(weathers.size() - 1) * index / 15], .eye_height = 5. + (6. * index), .toward_sun = {0.6, 0.64, 0.48}, .along = {0.8, 0., 0.6}, .period = 90.};
       const Camera camera = Camera::At({20., scene.eye_height, 10.}, 0.4 * index, 0.1, 0.6);
       std::array<std::vector<Float4>, 2> march;
+      std::array<std::vector<Float4>, 2> glow;
       std::vector<bool> sure;
       for (const bool in_units : {false, true}) {
         const double unit = in_units ? UNIT : 1.;
@@ -1167,15 +1230,30 @@ void Units(gpu::Device* device, const Paths& paths, const std::vector<Fog>& weat
         card.SetSun(scene.toward_sun, true, scene.fog.Scaled(unit));
         card.Run(&kernels, shot);
         march[in_units ? 1 : 0] = card.ReadMarch();
+        // The game's own torches, along the picture's middle; no walls: a ray's start is drawn from numbers that round.
+        std::vector<Torch> torches;
+        for (int torch = 0; torch < 40; ++torch) {
+          const double depth = 4. * std::pow(100., torch / 39.);
+          const Vector beside = (camera.forward * depth) + (camera.right * (depth * 0.4 * std::sin(torch * 2.4)));
+          torches.push_back({.place = (camera.eye + beside) * unit, .reach = static_cast<float>((8. + (torch % 5)) * unit), .colour = {574.f, 400.f, 200.f}, .linear = torch % 3 == 0});
+        }
+        card.SetGameTorches(torches, shot.camera.eye);
+        shot.wall = WALL_OPEN;
+        shot.torches = shot.game = true;
+        shot.lights = shot.lights_last = 40;
+        card.Run(&kernels, shot);
+        glow[in_units ? 1 : 0] = card.ReadMarch();
       }
       for (uint32_t texel = 0; texel < card.Texels(); ++texel) {
         if (!sure[texel]) continue;
         ++judged;
-        if (!(std::abs(march[0][texel][3] - march[1][texel][3]) <= BAR)) ++wrong;
+        const double light = Luminance(glow[0][texel]);
+        if (light > 0.) ++lit;
+        if (!(std::abs(march[0][texel][3] - march[1][texel][3]) <= BAR) || !(std::abs(light - Luminance(glow[1][texel])) <= (light * BAR) + 1e-5)) ++wrong;
       }
     }
-    std::printf("INFO F8 %s: %zu of %zu rays differ\n", build.name.c_str(), wrong, judged);
-    return (judged > 2000) ? wrong : SIZE_MAX;
+    std::printf("INFO F8 %s: %zu of %zu rays differ, %zu with torch light\n", build.name.c_str(), wrong, judged, lit);
+    return (judged > 2000 && lit > 200) ? wrong : SIZE_MAX;
   };
   Report(outside({}) == 0, "F8 the scene in units of 25 m is the one in metres");
   Caught(outside({.name = "unit_out_of_the_skip", .march = {{"toward_sun.xyz * (MARCH_SKIP * units_per_metre);", "toward_sun.xyz * MARCH_SKIP;"}}}) > 16, "F8 the unit left out of the 2 m");
@@ -1225,6 +1303,82 @@ void BesideAnEdge(gpu::Device* device, const Paths& paths) {
   };
   Report(judge({}), "F9 far fog beside a near post is as far fog elsewhere, within 2 %");
   Caught(!judge({.name = "ray_without_fog_writes_lit", .march = {{"            now = last;\n", "            now = float4(0.f, 0.f, 0.f, 1.f);\n"}}}), "F9 the history thrown away on a ray without fog");
+}
+
+// F10.
+void BehindAPost(gpu::Device* device, const Paths& paths) {
+  constexpr Pixel SIZE = {192, 32};
+  constexpr uint32_t POST_FROM = 80;  // whole texels
+  constexpr uint32_t POST_TO = 112;
+  constexpr uint32_t FRAMES = 64;
+  Card card(device, paths, SIZE, {8, 8}, 128);
+  const Camera camera = Camera::At({0., 5., 0.}, 0., 0., 0.005, 6.);
+  const std::vector<Torch> torch = {{.place = {20., 5., 400.}, .reach = 40.f, .colour = {574.f, 400.f, 200.f}}};
+  std::vector<Torch> out = torch;
+  out.front().colour = {};
+  const auto left = [&](const Build& build) {  // of the old glow, beside the post and away from it
+    Card::Kernels kernels = card.Make(build);
+    card.SetSun({0.6, 0.64, 0.48}, true, DistanceFog(50.f, 200.f));
+    std::array<double, 2> glow = {};
+    double before = 0.;
+    for (uint32_t frame = 0; frame < 2 * FRAMES; ++frame) {
+      if (frame % FRAMES == 0) {
+        const bool post = frame != 0;
+        card.SetPositions(camera, [&](uint32_t x, uint32_t, const Vector&) { return (post && x >= POST_FROM && x < POST_TO) ? 20. : 800.; });
+        card.SetGameTorches(post ? out : torch, camera.eye);
+      }
+      const Shot shot = {.frame = FIRST_FRAME + frame, .camera = camera, .last = camera, .traced = camera, .history = frame != 0, .torches = true, .game = true, .lights = 1, .lights_last = 1};
+      card.Run(&kernels, shot);
+      if (frame % FRAMES >= FRAMES - 4) {  // each of the four marched pixels once
+        const std::vector<Float4> shown = card.Shown(card.ShippedTent(), shot.frame, SIZE);
+        for (uint32_t y = 0; y < SIZE[1]; ++y) {
+          const auto light = [&](uint32_t x) { return Luminance(shown[(size_t{y} * SIZE[0]) + x]) / (2. * 4. * SIZE[1]); };
+          if (frame < FRAMES) {
+            before += light(POST_FROM - 1) + light(POST_TO);
+          } else {
+            glow[0] += light(POST_FROM - 1) + light(POST_TO);
+            glow[1] += light(POST_FROM - 40) + light(POST_TO + 39);
+          }
+        }
+      }
+      card.Keep();
+    }
+    std::printf("INFO F10 %s: %.4g of light, then %.4f %% of it beside the post, %.4f %% away from it\n", build.name.c_str(), before, 100. * glow[0] / before, 100. * glow[1] / before);
+    return (before > 0.) ? glow[0] / before : 1.;
+  };
+  // Without the bound that ends the game's own torches at once, so that what the history hands on shows.
+  const Change no_bound = {"if ((march_bits & 4u) == 0u) last.rgb *= KeptShare(dot(last.rgb, MARCH_LUMINANCE), dot(now.rgb, MARCH_LUMINANCE));", ""};
+  const double kept = left({.name = "no_bound", .march = {no_bound}});
+  Report(kept <= 0.02, std::format("F10 a torch out since a post stands: {:.2f} % of its glow beside the post", kept * 100.));
+  const double unmarked = left({.name = "no_bound_unmarked", .march = {no_bound, {"    now.a = OldFogShare(now.a);\n", ""}}});
+  Caught(unmarked > 0.02, std::format("F10 an older frame's value without its mark: {:.2f} %", unmarked * 100.));
+
+  // F5: a torch put out, no post.
+  card.SetPositions(camera, [](uint32_t, uint32_t, const Vector&) { return 800.; });
+  const auto after = [&](const Build& build, bool game) {
+    Card::Kernels kernels = card.Make(build);
+    std::array<double, 2> glow = {};
+    for (uint32_t frame = 0; frame < 9; ++frame) {
+      const std::vector<Torch>& list = (frame == 8) ? out : torch;
+      if (game) {
+        card.SetGameTorches(list, camera.eye);
+      } else {
+        card.SetTorches(list, camera.eye);
+      }
+      const Shot shot = {.frame = FIRST_FRAME + frame, .camera = camera, .last = camera, .traced = camera, .history = frame != 0, .picks_hold = !game && frame != 0, .torches = true, .game = game, .lights = 1, .lights_last = 1};
+      card.Run(&kernels, shot);
+      if (frame >= 7) {
+        for (const Float4& texel : card.ReadMarch()) glow[frame - 7] += Luminance(texel);
+      }
+      card.Keep();
+    }
+    return glow[1] / glow[0];
+  };
+  const double game_left = after({}, true);
+  const double real_left = after({}, false);
+  Report(game_left == 0. && std::abs(real_left - 0.92) <= 0.01, std::format("F5 a torch put out: the next frame has {:.4f} of the light of the game's own, {:.4f} of a real one", game_left, real_left));
+  const double unbound = after({.name = "no_bound", .march = {no_bound}}, true);
+  Caught(unbound > 0.01, std::format("F5 the game's own torches without the bound: {:.4f}", unbound));
 }
 
 constexpr double TOWN_PITCH = -0.06;
@@ -1483,7 +1637,7 @@ void Torches(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
     };
     const Judged judged = against(&shipped, MOST_FRAMES);
     Report(passes(judged), "L4 one ray a group against a ray a step: " + judged.Words());
-    Card::Kernels no_share = card.Make({.name = "ray_without_its_share", .march = {{"kept.light * (group / kept.share)", "kept.light", 2}}});
+    Card::Kernels no_share = card.Make({.name = "ray_without_its_share", .march = {{"kept.light * (group / kept.share)", "kept.light"}}});
     const Judged without = against(&no_share, 2048);
     Caught(without.outside >= 4, "L4 the ray counted without its share: " + without.Words());
     Card::Kernels always_first = card.Make({.name = "always_the_first_step", .march = {{"if (group * Random(uint4(pixel, frame, lane + 4u)) < taken.share) {", "if (group == taken.share) {"}}});
@@ -1564,7 +1718,7 @@ void OneLamp(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
   card.SetSun({0., 1., 0.}, false, fog);
   const Torch lamp = {.place = camera.eye + Vector{OFF, 0., MIDDLE}, .reach = 10.8f, .colour = {574.f, 574.f, 574.f}};
   card.SetTorches({lamp}, camera.eye);
-  Shot shot = {.camera = camera, .last = camera, .traced = camera, .torches = true, .lights = 1, .lights_last = 1, .wall = WALL_NEAREST, .plane = {0.f, 0.f, 1.f, static_cast<float>(MIDDLE)}};
+  Shot shot = {.camera = camera, .last = camera, .traced = camera, .torches = true, .lights = 1, .lights_last = 1, .wall = WALL_NEAREST, .plane = {0.f, 0.f, 1.f, static_cast<float>(MIDDLE)}, .dark = 6.f};
   double right = 0.;
   double whole = 0.;
   constexpr double PIECE = 0.5;
@@ -1600,6 +1754,172 @@ void OneLamp(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
   Caught(std::abs(even) > 0.05, std::format("L8 an even start over the step: {:+.2f} %", even * 100.));
   const double pieces = off("piece_drawn_evenly", {{"const float light = FalloffMean(float2(from, from + each), middle, off);", "const float light = FalloffMean(taken.piece, middle, off);"}});
   Caught(std::abs(pieces) > 0.05, std::format("L8 the piece drawn evenly: {:+.2f} %", pieces * 100.));
+}
+
+// L6.
+void GameTorches(gpu::Device* device, const Paths& paths, const std::vector<Fog>& weathers, const std::vector<Torch>& town) {
+  constexpr Pixel SIZE = {32, 32};
+  const TownView view = ViewOf(town);
+  Card card(device, paths, SIZE, {8, 8}, 16);
+  struct Case {
+    SunScene scene;
+    Camera camera;
+    uint32_t frame = 0;
+    std::vector<double> distances;
+    std::vector<double> right;  // a texel; under 0: left out
+  };
+  std::mt19937 random(17);
+  std::uniform_real_distribution<double> even(0., 1.);
+  std::vector<Case> cases(3);
+  size_t left_out = 0;
+  size_t lit = 0;
+  for (size_t index = 0; index < cases.size(); ++index) {
+    Case& one = cases[index];
+    // Over the town, then in its streets: a middle and a thick weather, and a fog whose numbers are not known yet.
+    one.camera = (index == 0) ? view.camera : Camera::At({view.camera.eye[0], view.ground + 3., view.camera.eye[2] + 250.}, 1.9 * static_cast<double>(index), 0.02, 0.6);
+    one.scene.fog = weathers[(index == 0) ? weathers.size() / 2 : weathers.size() * 9 / 10];
+    one.scene.numbers = index != 2;
+    one.scene.eye_height = one.camera.eye[1];
+    one.frame = FIRST_FRAME + (random() % 5000u);
+    for (uint32_t pixel = 0; pixel < SIZE[0] * SIZE[1]; ++pixel) one.distances.push_back((even(random) < 0.4) ? 0. : 5. * std::pow(1000., even(random)));
+    card.SetPositions(one.camera, [&](uint32_t x, uint32_t y, const Vector&) { return one.distances[(size_t{y} * SIZE[0]) + x]; });
+    const std::array<double, 2> corner = {twattila::dlaa_helper::TorchGridCorner(static_cast<float>(one.camera.eye[0])), twattila::dlaa_helper::TorchGridCorner(static_cast<float>(one.camera.eye[2]))};
+    for (uint32_t texel = 0; texel < card.Texels(); ++texel) {
+      const Pixel pixel = MarchedPixel(texel % card.TexelSize()[0], texel / card.TexelSize()[0], one.frame, SIZE);
+      const auto [direction, way] = RayOf(card, one.camera, pixel, SIZE);
+      // Where the ray leaves the grid's ground.
+      double grid_end = way;
+      for (const size_t axis : {size_t{0}, size_t{2}}) {
+        const double from = one.camera.eye[axis] - corner[axis / 2];
+        const double side = (direction[axis] > 0.) ? (double{TORCH_GRID_CELL} * TORCH_GRID_CELLS) - from : -from;
+        if (std::abs(direction[axis]) > 1e-9) grid_end = std::min(grid_end, side / direction[axis]);
+      }
+      const auto glow_of = [&](double nudge) {
+        std::vector<Step> steps;
+        MarchSun(one.scene, direction, way, pixel, one.frame, nudge, &steps);
+        double sum = 0.;
+        double weights = 0.;
+        for (const Step& step : steps) weights += step.weight;
+        for (const Torch& torch : town) {
+          const Vector to_torch = torch.place - one.camera.eye;
+          const double middle = cells_reference::Dot(to_torch, direction);
+          const double beside = cells_reference::Length(to_torch - (direction * middle));
+          if (beside >= torch.reach) continue;
+          const double half = std::sqrt((double{torch.reach} * torch.reach) - (beside * beside));
+          double light = 0.;
+          for (const Step& step : steps) {
+            const double low = std::max(step.start, middle - half);
+            const double high = std::min({step.end, middle + half, grid_end});
+            // By Simpson's rule, each side of the torch for itself: the falloff bends where the ray passes it.
+            for (const auto& [from, to] : {std::pair{low, std::min(high, middle)}, std::pair{std::max(low, middle), high}}) {
+              if (to <= from) continue;
+              constexpr int PIECES = 32;
+              double part = 0.;
+              for (int at = 0; at <= PIECES; ++at) {
+                const double along = from + ((to - from) * at / PIECES) - middle;
+                const double left = std::max(1. - (std::hypot(along, beside) / torch.reach), 0.);
+                part += (torch.linear ? left : left * left) * ((at == 0 || at == PIECES) ? 1. : ((at & 1) != 0) ? 4. : 2.);
+              }
+              light += part * (to - from) / (3. * PIECES) * step.weight / (step.end - step.start);
+            }
+          }
+          sum += light * ((0.2126 * torch.colour[0]) + (0.7152 * torch.colour[1]) + (0.0722 * torch.colour[2]));
+        }
+        return (weights > 0.) ? sum / weights : 0.;
+      };
+      const double right = glow_of(0.);
+      const bool sure = std::ranges::all_of(std::array{-1., 1.}, [&](double nudge) { return std::abs(glow_of(nudge) - right) <= (0.25 * BAR * right) + 2.5e-6; });
+      if (!sure) ++left_out;
+      if (sure && right > 0.) ++lit;
+      one.right.push_back(sure ? right : -1.);
+    }
+  }
+  const auto outside = [&](const Build& build) {
+    Card::Kernels kernels = card.Make(build);
+    size_t wrong = 0;
+    double worst = 0.;
+    for (const Case& one : cases) {
+      card.SetPositions(one.camera, [&](uint32_t x, uint32_t y, const Vector&) { return one.distances[(size_t{y} * SIZE[0]) + x]; });
+      card.SetSun({0., 1., 0.}, false, one.scene.fog, one.scene.numbers);
+      card.SetGameTorches(town, one.camera.eye);
+      const auto count = static_cast<uint32_t>(town.size());
+      card.Run(&kernels, {.frame = one.frame, .camera = one.camera, .last = one.camera, .traced = one.camera, .torches = true, .game = true, .lights = count, .lights_last = count});
+      const std::vector<Float4> march = card.ReadMarch();
+      for (size_t texel = 0; texel < march.size(); ++texel) {
+        if (one.right[texel] < 0.) continue;
+        const double off = std::abs(Luminance(march[texel]) - one.right[texel]) / ((one.right[texel] * BAR) + 1e-5);
+        worst = std::max(worst, off);
+        if (!(off <= 1.)) ++wrong;
+      }
+    }
+    std::printf("INFO L6 %s: %zu rays outside, at most %.3f bars off\n", build.name.c_str(), wrong, worst);
+    return wrong;
+  };
+  const size_t rays = size_t{card.Texels()} * cases.size();
+  const size_t wrong = outside({});
+  Report(wrong == 0 && left_out * 5 <= rays && lit > 200, std::format("L6 the game's own torches, all of a town: {} of {} rays outside, {} left out, {} lit", wrong, rays, left_out, lit));
+  const std::vector<Build> faults = {
+      {.name = "first_32_of_a_cell", .march = {{"entry < last; ++entry", "entry < min(last, torch_grid_starts[cell] + 32u); ++entry"}}},
+      {.name = "grid_without_the_eye", .march = {{"(camera.xz + torch_grid_eye) / TORCH_GRID_CELL", "camera.xz / TORCH_GRID_CELL"}}},
+      {.name = "both_sides_at_once", .march = {{"    } else {\n      walk.cell.y += walk.turn.y;", "    }\n    {\n      walk.cell.y += walk.turn.y;"}}},
+      {.name = "piece_to_the_steps_end", .march = {{"min(end, middle + sqrt(half_squared))", "min(to, middle + sqrt(half_squared))"}}},
+  };
+  for (const Build& fault : faults) Caught(outside(fault) > 16, "L6 " + fault.name);
+}
+
+// L6b.
+void OneGameTorch(gpu::Device* device, const Paths& paths) {
+  constexpr double WAY = 3000.;
+  constexpr double MIDDLE = 1000.;
+  constexpr double OFF = 1.8;
+  constexpr double REACH = 6.;
+  Card card(device, paths, {2, 2}, {8, 8}, 16);
+  const Camera camera = Camera::At({6.2, 5., 0.}, 0., 0., 1e-5);  // the four pixels are one ray; the torch stands in the middle of a ground cell
+  card.SetPositions(camera, [&](uint32_t, uint32_t, const Vector&) { return WAY; });
+  card.SetSun({0., 1., 0.}, false, {}, false);
+  card.SetGameTorches({{.place = camera.eye + Vector{OFF, 0., MIDDLE}, .reach = REACH, .colour = {574.f, 574.f, 574.f}}}, camera.eye);
+  const double half = std::sqrt((REACH * REACH) - (OFF * OFF));
+  Shot shot = {.camera = camera, .last = camera, .traced = camera, .torches = true, .game = true, .lights = 1, .lights_last = 1, .wall = WALL_NEAREST,
+               .plane = {0.f, 0.f, 1.f, static_cast<float>(MIDDLE - (0.75 * half))}, .dark = static_cast<float>(0.25 * half)};
+  double right = 0.;
+  double whole = 0.;
+  constexpr double PIECE = 0.1;
+  for (double at = -half; at < half; at += PIECE) {
+    const double along = at + (PIECE * 0.5);
+    const double left = std::max(1. - (std::hypot(along, OFF) / REACH), 0.);
+    const double light = left * left * 574. * PIECE / WAY;
+    whole += light;
+    if (along < -0.5 * half) right += light;
+  }
+  const auto judge = [&](const std::string& name, const Changes& changes) {
+    Build build = {.name = name, .march = changes, .slices = 16};
+    build.march.push_back({"MARCH_SKIP = 2.f;", "MARCH_SKIP = 0.f;"});
+    Card::Kernels kernels = card.Make(build);
+    constexpr uint32_t BLOCKS = 4096 / BLOCK_FRAMES;
+    card.ClearSums(BLOCKS);
+    for (uint32_t frame = 0; frame < 4096; ++frame) {
+      shot.frame = FIRST_FRAME + frame;
+      card.Run(&kernels, shot);
+      card.AddTo(frame / BLOCK_FRAMES);
+    }
+    double sum = 0.;
+    double squares = 0.;
+    for (const auto& block : card.Sums(BLOCKS)) {
+      const double light = Luminance(block[0]);
+      sum += light / BLOCKS;
+      squares += light * light / BLOCKS;
+    }
+    const double error = std::sqrt(std::max(squares - (sum * sum), 0.) / (BLOCKS - 1.));
+    const std::string words = std::format("{:.2f} % of the torch's light, right {:.2f} %, standard error {:.2f} %", 100. * sum / whole, 100. * right / whole, 100. * error / whole);
+    return std::pair{std::abs(sum - right) <= (3. * error) + (0.01 * whole), words};
+  };
+  const auto [passed, words] = judge("no_skip", {});
+  Report(passed, "L6b one torch, a quarter of its stretch lit: " + words);
+  const Change even = {"(from + each * saturate(left / max(light, 1e-20f)))", "lerp(taken.piece.x, taken.piece.y, u)"};
+  const auto [even_passed, even_words] = judge("even_over_the_piece", {even});
+  Caught(!even_passed, "L6b the start even over the piece: " + even_words);
+  const auto [step_passed, step_words] = judge("over_the_whole_step", {{"taken.piece = piece;\n            u /= keep;", "taken.piece = step_piece;\n            u /= keep;"}});
+  Caught(!step_passed, "L6b the start over the whole step: " + step_words);
 }
 
 // L9.
@@ -1789,6 +2109,9 @@ int main(int argc, char** argv) {
   History(&device, paths, weathers, town);
   Units(&device, paths, weathers);
   BesideAnEdge(&device, paths);
+  BehindAPost(&device, paths);
+  GameTorches(&device, paths, weathers, town);
+  OneGameTorch(&device, paths);
   Passes(&device, paths, weathers);
   OneLamp(&device, paths, weathers);
   Torches(&device, paths, weathers, town);

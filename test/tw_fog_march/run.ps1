@@ -1,4 +1,4 @@
-# NVIDIA's fog march and its light cells (tests.cpp): the bars F1, F2, F3, F5, F8, F9, L1 to L4, L7 to L10, L14 (the shader's half) and H4 (the
+# NVIDIA's fog march and its light cells (tests.cpp): the bars F1, F2, F3, F5, F8 to F10, L1 to L4, L6 to L10, L14 (the shader's half) and H4 (the
 # helper's half), every planted fault must be caught. amd64, on the graphics card (small pictures, about 4 minutes, not measured yet).
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root. -Out: the test program's folder.
 # -Weathers: the game's weathers as a table (columns pack, fog_*). -Torches: a town's own torches, 8 floats each (place, reach, colour,

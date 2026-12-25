@@ -33,7 +33,8 @@ void Tent(uint3 id : SV_DispatchThreadID) {
 [numthreads(8, 8, 1)]
 void Add(uint3 id : SV_DispatchThreadID) {
   if (any(id.xy >= screen_size)) return;
-  sums[screen_block * screen_texels + id.y * screen_size.x + id.x] += march_read[id.xy];
+  const float4 march = march_read[id.xy];
+  sums[screen_block * screen_texels + id.y * screen_size.x + id.x] += float4(march.rgb, (march.a <= FOG_MARCH_NO_DATA) ? march.a : FogShareOf(march.a));
 }
 
 // x: the most of the picture the fog covers before the stretch, y: how much more behind it than up to its end; 64 rays a weather.

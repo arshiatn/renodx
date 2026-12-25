@@ -78,6 +78,8 @@ void RtFogCorners(float2 render_pixel, uint width, uint height, out int2 corners
 }
 
 #if defined(TWATTILA_FOG_MARCH)
+#include "./rt_battle_fog.hlsli"
+
 cbuffer rt_fog_view : register(b10) {  // the smoke's own (rt_smoke_light.hlsli), one row more; nothing bound: no march
   uint4 rt_fog_state;     // x bits: 1 the march, 2 the store of torch light in space; y, z the marched pixel in its block of 2 x 2; w the frame
   float4 rt_fog_grid;
@@ -89,7 +91,7 @@ cbuffer rt_fog_view : register(b10) {  // the smoke's own (rt_smoke_light.hlsli)
 // NVIDIA's march at a render pixel: its own texel and the neighbours on its side, by how near their marched pixels are; no test for
 // edges: what is stored belongs to the ray, the game's own fog draw has the pixel's depth [NV: dx12_forest_ray_tracing
 // fog_apply.comp.hlsl:76-133, Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES, Apache License 2.0; changed: a texel without a
-// value (rt_fog_march.hlsl MARCH_NO_DATA) weighs nothing].
+// value weighs nothing, one with an older frame's nothing beside one of this frame (rt_battle_fog.hlsli OldFogShare)].
 float4 FogMarchAt(float2 render_pixel) {
   const int2 pixel = int2(render_pixel);
   const int2 turn = int2(rt_fog_state.yz);
@@ -100,14 +102,26 @@ float4 FogMarchAt(float2 render_pixel) {
   const int2 side = int2((offset.x < 0) ? -1 : 1, (offset.y < 0) ? -1 : 1);
   float4 sum = 0.f;
   float weights = 0.f;
+  float4 old_sum = 0.f;
+  float old_weights = 0.f;
   [unroll]
   for (uint corner = 0u; corner < 4u; ++corner) {
     const int2 texel = clamp(own + int2(corner & 1u, corner >> 1) * side, 0, last_texel);
     const float2 apart = abs(float2(pixel - min(texel * 2 + turn, last_pixel)));
     const float4 march = t_rt_fog_lights.Load(int3(texel, 0));
-    const float weight = (march.a < 0.f) ? 0.f : max(1.f - 0.5f * apart.x, 0.f) * max(1.f - 0.5f * apart.y, 0.f);
-    sum += march * weight;
-    weights += weight;
+    const float weight = max(1.f - 0.5f * apart.x, 0.f) * max(1.f - 0.5f * apart.y, 0.f);
+    const float4 light = float4(march.rgb, FogShareOf(march.a)) * weight;
+    if (march.a >= 0.f) {
+      sum += light;
+      weights += weight;
+    } else if (march.a > FOG_MARCH_NO_DATA) {
+      old_sum += light;
+      old_weights += weight;
+    }
+  }
+  if (weights <= 0.f) {
+    sum = old_sum;
+    weights = old_weights;
   }
   if (weights <= 0.f) return float4(0.f, 0.f, 0.f, 1.f);
   return sum / weights;  // on a marched pixel the three others weigh 0: that texel alone, as in the sample

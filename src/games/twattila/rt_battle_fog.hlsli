@@ -80,6 +80,13 @@ float2 BattleFogStretch(float4 a, float4 b, float4 c, float way, float level, fl
   return clamp(stretch, 0.f, way);
 }
 
+// The fog march's alpha (dlaa_helper/rt_fog_march.hlsl): the sun's share of the fog on the ray, 0 to 1. Under 0 this frame's ray had no fog:
+// -0.25 to -0.75 the share an older frame saw there, FOG_MARCH_NO_DATA none yet. Whoever filters it takes an older value only where no
+// texel of this frame is beside it [NV: NRD REBLUR_HitDistReconstruction.cs.hlsl:129-133, a sample without data has no weight].
+static const float FOG_MARCH_NO_DATA = -1.f;
+float OldFogShare(float share) { return -0.25f - 0.5f * share; }
+float FogShareOf(float stored) { return (stored < 0.f) ? saturate(-0.5f - 2.f * stored) : stored; }
+
 #if !defined(BATTLE_FOG_CURVE_ONLY)  // battlefog00 and 01 (shader models 4.0, 4.1) want the curve alone; cube arrays start at 4.1
 // The light a ray brings from `hit` to `origin` (a point the camera sees) through the game's fog: dimmed, and the fog's own
 // light added, both without the fog's shadows; a ray that meets nothing takes none (the caller's) [NV: dx12_forest_ray_tracing

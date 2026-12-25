@@ -10,7 +10,7 @@
 
 cbuffer TestNumbers : register(b0, space9) {
   uint test_wall;     // TEST_*, tests.cpp Wall
-  float test_dark;    // TEST_STRIPES: the dark share
+  float test_dark;    // TEST_STRIPES: the dark share; TEST_NEAREST
   uint2 test_unused;
   float4 test_plane;
 };
@@ -20,7 +20,7 @@ static const uint TEST_SHUT = 1u;     // every ray meets something
 static const uint TEST_STRIPES = 2u;  // rays from the first `test_dark` of each stripe, w units wide along xyz
 static const uint TEST_SHEET = 3u;    // a plane: dot(place, xyz) = w
 static const uint TEST_SQUARES = 4u;  // the plane x = w with every other square of 8 x 8 units open
-static const uint TEST_NEAREST = 5u;  // rays from more than 6 units along xyz before or behind w
+static const uint TEST_NEAREST = 5u;  // rays from more than test_dark units along xyz before or behind w
 
 static uint test_counted = 0u;  // a planted fault's own counter of steps
 
@@ -28,7 +28,7 @@ bool TestOccluded(float3 origin, float3 direction, float range) {
   InterlockedAdd(test_counts[0], 1u);
   if (test_wall == TEST_SHUT) return true;
   if (test_wall == TEST_STRIPES) return frac(dot(origin, test_plane.xyz) / test_plane.w) < test_dark;
-  if (test_wall == TEST_NEAREST) return abs(dot(origin, test_plane.xyz) - test_plane.w) > 6.f;
+  if (test_wall == TEST_NEAREST) return abs(dot(origin, test_plane.xyz) - test_plane.w) > test_dark;
   if (test_wall == TEST_SHEET || test_wall == TEST_SQUARES) {
     const float before = dot(origin, test_plane.xyz) - test_plane.w;
     const float behind = before + dot(direction, test_plane.xyz) * range;
