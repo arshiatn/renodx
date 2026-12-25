@@ -60,7 +60,8 @@ float3 PixelLift(uint2 pixel, float4 position, DrawnFace face) {
   for (corner = 0u; corner < 3u; ++corner) corners[corner] = mul(object_to_world, float4(corners[corner], 1.f));
   const float3 flat_normal = normalize(cross(corners[1] - corners[0], corners[2] - corners[0]));
   if (!(abs(dot(flat_normal, face.normal)) >= SAME_FACE)) return 0.f;
-  const MaterialWords words = HitCornerWords(hit_corners[records[record].y + query.CommittedPrimitiveIndex()], entry, (float3x3)object_to_world);
+  const HitCorners painted = hit_corners[records[record].y + query.CommittedPrimitiveIndex()];
+  HIT_CORNER_WORDS(words, corner, painted, entry, (float3x3)object_to_world)
   float3 normals[3];
   [unroll]
   for (corner = 0u; corner < 3u; ++corner) {

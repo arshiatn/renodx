@@ -105,18 +105,18 @@ static const uint HIT_LAYOUT_KINDS[HIT_LAYOUTS] = {
 };
 
 #if defined(MATERIAL_INPUTS)
-// A triangle's corners with its copy's words, as rt_material.hlsli's MaterialUnpack and MaterialVectors read them.
-MaterialWords HitCornerWords(HitCorners corners, HitEntry entry, float3x3 object_to_world) {
-  MaterialWords words = (MaterialWords)0;  // whole before its loop: dxc carries an unset one around the paths' vertex loop
-  for (uint i = 0u; i < 3u; ++i) {
-    words.low[i] = corners.words[2u * i];
-    words.high[i] = corners.words[(2u * i) + 1u];
-    words.rows[i] = entry.rows[i];
-  }
-  words.instance = entry.instance;
+// `words`: a triangle's corners with its copy's words, as rt_material.hlsli's MaterialUnpack and MaterialVectors read them; `i`: the caller's
+// loop number. A macro: as a function it gave every pass that reads the hits' materials other bytes (dxc orders an inlined function's blocks
+// otherwise). Whole before its loop: dxc carries an unset one around the paths' vertex loop.
+#define HIT_CORNER_WORDS(words, i, corners, entry, object_to_world) \
+  MaterialWords words = (MaterialWords)0;                           \
+  for (i = 0u; i < 3u; ++i) {                                       \
+    words.low[i] = corners.words[2u * i];                           \
+    words.high[i] = corners.words[(2u * i) + 1u];                   \
+    words.rows[i] = entry.rows[i];                                  \
+  }                                                                 \
+  words.instance = entry.instance;                                  \
   words.placement = object_to_world;
-  return words;
-}
 
 // The draw's constants as rt_material.hlsli reads them.
 MaterialDraw HitMaterialDraw(HitSurface surface, uint form) {
