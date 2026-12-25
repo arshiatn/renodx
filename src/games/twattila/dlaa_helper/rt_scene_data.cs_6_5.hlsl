@@ -10,11 +10,24 @@
 // without a place (normal offset ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
 // captured as drawn (every frame: Rome II's, WH1's, WH2's) goes empty past it, a triangle at its first vertex (placed
 // and compact grass: rt_compact.cs_6_5.hlsl). What is left out of a structure updated in place becomes a point (CAPTURE_UPDATED).
-// Build (build.ps1): dxc -T cs_6_5 -Fh rt_scene_data.h -Vn RT_SCENE_DATA.
+// With RT_HIT_MATERIALS each capture that brings a surface its records' word and its instances' entries (rt_hit_materials.hlsli).
+// Build (build.ps1): dxc -T cs_6_5 -Fh rt_scene_data.h -Vn RT_SCENE_DATA, and with -D RT_HIT_MATERIALS -Fh rt_scene_data_materials.h
+// -Vn RT_SCENE_DATA_MATERIALS.
 #define SCENE_GROUP 64
 #define SCENE_POSITIONS
 #include "./rt_scene_data.hlsli"
 #include "./rt_sway.hlsli"
+
+#if defined(RT_HIT_MATERIALS)
+#define HIT_MATERIALS_WRITTEN
+#include "./rt_hit_materials.hlsli"
+
+RWStructuredBuffer<HitEntry> entries_written : register(u0, space5);
+RWStructuredBuffer<uint2> hit_words_written : register(u2, space5);
+StructuredBuffer<HitSurface> hit_surfaces : register(t2, space5);
+StructuredBuffer<uint4> hit_instance_values : register(t14, space5);  // four an instance
+static const uint NO_INSTANCE_VALUES = 0xFFFFFFFFu;                   // dlaa_bridge.h RT_NO_CORNERS
+#endif
 
 static const uint CAPTURE_INSTANCED = 8u;  // dlaa_bridge.h RT_INSTANCED
 static const uint CAPTURE_GRASS = 64u;     // RT_GRASS
@@ -25,7 +38,8 @@ static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and 
 static const uint CAPTURE_UPDATED = 0x80000000u;
 
 // Per capture, three each: first vertex, vertex count, normal offset, UV offset; record, its mask's id | flags << 16, its first
-// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off.
+// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off, and with
+// RECORD_ENTRY its surface's number in hit_surfaces, its first entry and its first instance's values (NO_INSTANCE_VALUES: none).
 StructuredBuffer<uint4> capture_table : register(t8);
 
 cbuffer Dispatch : register(b1) {
@@ -120,6 +134,25 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
           position_pool_written.Store2(CORNER_PLACES_OFFSET + placement.x * 8u, uint2(capture.x, CORNERS_IN_ORDER));
         }
       }
+#if defined(RT_HIT_MATERIALS)
+      [branch] if (((placement.y >> 16) & RECORD_ENTRY) != 0u) {
+        const uint3 word = capture_table[low * 3u + 2u].yzw;
+        const uint corners = hit_surfaces[word.x].instance_corners;
+        if (local == 0u) hit_words_written[placement.x] = word.xy;
+        // An instance's first triangle's thread writes its entry; its rows stand behind all corners, four texels each.
+        if ((local * 3u) % corners == 0u) {
+          const uint instance = local * 3u / corners;
+          HitEntry entry = (HitEntry)0;
+          entry.surface = word.x;
+          if (word.z != NO_INSTANCE_VALUES) {
+            uint i;
+            for (i = 0u; i < 4u; ++i) entry.instance[i] = hit_instance_values[(word.z + instance) * 4u + i];
+            for (i = 0u; i < 3u; ++i) entry.rows[i] = asfloat(vertices_written.Load4((capture.x + capture.y + instance * 4u + i) * 16u));
+          }
+          entries_written[word.y + instance] = entry;
+        }
+      }
+#endif
     }
   }
   AllMemoryBarrierWithGroupSync();  // the staged words and the vertices (StoreEmpty)

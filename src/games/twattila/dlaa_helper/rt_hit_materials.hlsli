@@ -3,15 +3,16 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The placed draws' materials for a ray's hit (rt_hit_material_data.hpp; R-2386), space 5: a hit's place in the TLAS finds its entry
+// The draws' materials for a ray's hit (rt_hit_material_data.hpp; R-2386), space 5: a hit's place in the TLAS finds its entry
 // [NV: Donut DonutGeometryHelpers.hlsli:146, RTXPT FastHitShaders.hlsl:43-49], the entry its surface (one a draw [NV: dxvk-remix
-// rtx_accel_manager.cpp:1080, :1612]), the surface its material and the draw's constants, the triangle its corners.
+// rtx_accel_manager.cpp:1080, :1612]), the surface its material and the draw's constants, the triangle its corners. What moves is captured as
+// drawn, many draws in one BLAS: there the hit's record finds the surface and the entry (RECORD_ENTRY).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_HIT_MATERIALS_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_HIT_MATERIALS_HLSLI_
 
 #include "../rt_material_forms.h"
 
-// Of an instance of the TLAS.
+// Of an instance of the TLAS, or of an instance of a draw that is captured as drawn.
 struct HitEntry {
   uint4 instance[4];  // rt_material_inputs.hpp's INSTANCE words
   uint surface;       // 0: none; HIT_SURFACE_BESIDE: hit_own_surfaces, the same index; else a number in hit_surfaces
@@ -28,7 +29,11 @@ struct HitSurface {
   // MATERIAL_KIND_ROCK: how its targets join the ground's sums, for rt_terrain_join.hlsli AddTerrainTargets; with layout 0 and
   // TERRAIN_BLENDS_UNKNOWN: a rock that had no material draw.
   uint rock_blends;
-  uint padding[3];
+  // Of what is captured as drawn, 0 for a placed draw's: its first corner's place in the scene's vertices and in hit_moving_values, where they stand
+  // in the same order, and an instance's corners.
+  uint first_vertex;
+  uint first_value;
+  uint instance_corners;
   uint constants[24];  // by the material's kind: HIT_CONSTANT_*
 };
 static const uint HIT_DRAW_UNLIT = 1u;
@@ -73,6 +78,11 @@ struct HitBlend {
 struct HitCorners {
   uint4 words[6];  // low, high
 };
+// The same of one corner.
+struct HitCorner {
+  uint4 low;
+  uint4 high;
+};
 
 // The trace's.
 struct HitFrame {
@@ -92,11 +102,13 @@ struct HitFrame {
 static const uint HIT_NO_ENTRIES = 0xFFFFFFFFu;
 
 #if !defined(HIT_MATERIALS_WRITTEN)
-StructuredBuffer<HitEntry> hit_entries : register(t0, space5);  // two halves, the last trace's at HitFrame::entries_first
+StructuredBuffer<HitEntry> hit_entries : register(t0, space5);  // two halves, the last trace's at HitFrame::entries_first, then what moves'
+StructuredBuffer<uint2> hit_words : register(t1, space5);        // with RECORD_ENTRY, by record: its surface's number, its first entry
 StructuredBuffer<HitSurface> hit_own_surfaces : register(t21, space5);
 StructuredBuffer<HitBlend> hit_blends : register(t16, space5);
 StructuredBuffer<HitCorners> hit_corners : register(t4, space5);  // at a still triangle's place in position_pool
 StructuredBuffer<HitFrame> hit_frame : register(t8, space5);
+StructuredBuffer<HitCorner> hit_moving_values : register(t26, space5);
 #endif
 StructuredBuffer<HitMaterialRecord> hit_materials : register(t3, space5);
 

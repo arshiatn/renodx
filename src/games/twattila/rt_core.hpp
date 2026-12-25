@@ -3672,10 +3672,10 @@ void Capture(Context& command, const SceneShader& shader) {
   // read yet too: made later, its set would want its corners captured twice): its mesh's key (its index buffer and range) and that buffer.
   // Placed grass always: its set's list of kept triangles is its still copies' too (ClusterMesh::kept), with Swaying Grass Shadows off and a
   // helper without compact draws as well.
-  const bool compactable = INDEXED
-                           && (placed ? ((shader.foliage || shader.sways) && !shader.capture_shader.empty() && !shader.still) : dynamic)
-                           && !strip && !shader.sun_facing && !shader.tessellated && !cascade_draw && index_buffer != nullptr
-                           && (dlaa_bridge::CompactState() != 0 || (shader.grass && placed));
+  bool compactable = INDEXED
+                     && (placed ? ((shader.foliage || shader.sways) && !shader.capture_shader.empty() && !shader.still) : dynamic)
+                     && !strip && !shader.sun_facing && !shader.tessellated && !cascade_draw && index_buffer != nullptr
+                     && (dlaa_bridge::CompactState() != 0 || (shader.grass && placed));
   uint64_t set_key = 14695981039346656037ull;
   ComPtr<ID3D11Buffer> compact_indices;
   if constexpr (INDEXED) {
@@ -3744,6 +3744,24 @@ void Capture(Context& command, const SceneShader& shader) {
   };
   uint64_t geometry = 0;  // a thing's mesh without its shape (Runtime::things)
   const std::unique_lock lock(runtime.mutex);
+#ifdef TWATTILA_HIT_MATERIALS
+  // What moves and is captured as drawn (cloth, sails, ropes, what comes from a dynamic vertex buffer): a surface of its own for the rays' hits, one a
+  // draw [NV: dxvk-remix rtx_accel_manager.cpp:1080, :1612]. Not the cards that the sun's rays alone meet (RT_SUN_ONLY), nor grass: no hit reads
+  // theirs. A compact draw brings no surface, so these stay whole captures, but where the frame's shares have no room for one: the blocks take a
+  // quarter of its texels and fewer clusters (as many triangles), and a draw past a share is out of every ray.
+  const auto* moving_values =
+      (rt_material::surfaces.On() && dynamic && !cascade_draw && !shader.sun_facing && !shader.grass) ? rt_material::surfaces.ShadersOf(shader.hash) : nullptr;
+  if (moving_values != nullptr
+      && (runtime.dynamic_vertices + texels + runtime.tessellated_reserved > MAX_DYNAMIC_VERTICES
+          || runtime.dynamic_clusters + clusters + (runtime.tessellated_reserved / 3 / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES) > dlaa_bridge::RT_DYNAMIC_CLUSTERS
+          || (unit && (runtime.unit_vertices + texels > MaxUnitVertices() || runtime.unit_clusters + clusters > MAX_UNIT_CLUSTERS))
+          || !rt_material::surfaces.MovingFits(
+              *moving_values, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
+              vertex_count, draw_instances, runtime.captures.size()))) {
+    moving_values = nullptr;
+  }
+  compactable = compactable && moving_values == nullptr;
+#endif
   // This draw, or a placed one's swaying copy, in the frame's counts (Runtime::scene).
   const auto count_scene = [&](size_t answer) {
     if (!runtime.timed || answer == SCENE_NOT_ASKED) return;
@@ -4408,6 +4426,15 @@ void Capture(Context& command, const SceneShader& shader) {
                          // A rigid mesh the game's shadow pass alpha-tests too (a fence, a thatched house): as leaves a house let a
                          // quarter of the sun through.
                          | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u);
+#ifdef TWATTILA_HIT_MATERIALS
+  if (moving_values != nullptr && !(cut_out ? moving_values->cut_out : moving_values->capture).output) {
+    moving_values = nullptr;
+  }
+  // Its instances' rows behind its corners, as a placed capture's.
+  if (moving_values != nullptr && moving_values->rows.output) {
+    row_texels = draw_instances * 4;
+  }
+#endif
   // A clip-space game's card with a capture version turned to the sun (Warhammer III's far trees): that version, in world space. The
   // game's own shader turns the card to the camera: its shadow changed with the view, and its place shook with each frame's jitter.
   const bool sun_card = clip_captures && !placed && !cascade_draw && host.scene_draw == nullptr && shader.sun_facing && !shader.capture_shader.empty();
@@ -4422,6 +4449,13 @@ void Capture(Context& command, const SceneShader& shader) {
       || joined->vertex_count % 3 != 0) {
     joined = nullptr;
   }
+#ifdef TWATTILA_HIT_MATERIALS
+  // Neither does it join another's capture nor another it.
+  if (const auto& surfaces = rt_material::surfaces.capture_surfaces;
+      moving_values != nullptr || (joined != nullptr && surfaces.size() == runtime.captures.size() && surfaces.back() != 0u)) {
+    joined = nullptr;
+  }
+#endif
   // No room for the swaying copy: its placed copies alone.
   if (sway && runtime.compact.size() >= dlaa_bridge::RT_COMPACT_DRAWS) {
     sway_answer = MISSING_COMPACT_LIST;
@@ -4465,6 +4499,8 @@ void Capture(Context& command, const SceneShader& shader) {
     } else if (room_answer == SCENE_IN && !rt_material::surfaces.CornersFit(vertex_count)) {
       room_answer = MISSING_CORNER_ROOM;
     }
+  } else if (moving_values != nullptr) {
+    corner_values = &(cut_out ? moving_values->cut_out : moving_values->capture);
   }
 #endif
   if (room_answer != SCENE_IN) {
@@ -4746,6 +4782,19 @@ void Capture(Context& command, const SceneShader& shader) {
         surface = {};
       }
     }
+  } else if (moving_values != nullptr) {
+    dlaa_bridge::BeforeSharedWrites(native);
+    surface = rt_material::surfaces.TakeMoving(native, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
+                                               moving_values->layout, vertex_count, vertex_count / draw_instances);
+    if (moving_values->rows.output) {
+      instance_values = &moving_values->rows;
+      surface.first_instance = rt_material::surfaces.TakeInstances(draw_instances);
+    }
+    // A strip-cut index in the range streams fewer corners out: a later instance's then stand where an earlier one's are looked for.
+    static std::atomic_bool strip_logged = false;
+    if (INDEXED && strip && draw_instances > 1 && !strip_logged.exchange(true, std::memory_order_relaxed)) {
+      renodx::utils::log::i(std::format("[Total War] Hit materials: vs {:08X} draws {} instances of an indexed strip with {} corners (said once).", shader.hash, draw_instances, vertex_count));
+    }
   }
 #endif
 
@@ -4822,8 +4871,10 @@ void Capture(Context& command, const SceneShader& shader) {
       native->SOSetTargets(clip_uv ? 2 : 1, targets.data(), stream_offsets.data());
 #ifdef TWATTILA_HIT_MATERIALS
       if (corner_values != nullptr) {
-        const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(), rt_material::surfaces.VertexValues()};
-        const std::array<UINT, 2> value_offsets = {next_vertex * 16, corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
+        const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(),
+                                                            moving_values != nullptr ? rt_material::surfaces.MovingValues() : rt_material::surfaces.VertexValues()};
+        const std::array<UINT, 2> value_offsets = {
+            next_vertex * 16, (moving_values != nullptr ? rt_material::surfaces.FirstValue(surface) : corners_first) * dlaa_bridge::RT_VERTEX_VALUE_BYTES};
         native->VSSetShader(corner_values->shader.Get(), nullptr, 0);
         native->GSSetShader(corner_values->output.Get(), nullptr, 0);
         native->SOSetTargets(static_cast<UINT>(value_targets.size()), value_targets.data(), value_offsets.data());
@@ -5116,6 +5167,25 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     native->IASetPrimitiveTopology(topology);
   }
+#ifdef TWATTILA_HIT_MATERIALS
+  if (moving_values != nullptr) {
+    native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    if (instance_values != nullptr) {
+      const std::array<ID3D11Buffer*, 2> value_targets = {objects.captured.Get(), rt_material::surfaces.InstanceValues()};
+      const std::array<UINT, 2> value_offsets = {rows_vertex * 16, surface.first_instance * dlaa_bridge::RT_INSTANCE_VALUE_BYTES};
+      native->VSSetShader(instance_values->shader.Get(), nullptr, 0);
+      native->GSSetShader(instance_values->output.Get(), nullptr, 0);
+      native->SOSetTargets(static_cast<UINT>(value_targets.size()), value_targets.data(), value_offsets.data());
+      if constexpr (INDEXED) {
+        native->DrawIndexedInstanced(1, draw_instances, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
+      } else {
+        native->DrawInstanced(1, draw_instances, arguments.first_vertex, arguments.first_instance);
+      }
+    }
+    rt_material::surfaces.WriteConstants(native, surface);
+    native->IASetPrimitiveTopology(topology);
+  }
+#endif
   // Log Details: what the rows' records say, read back (a wait each; ROWS_READS draws of a kind a session, ROWS_LINES lines). A faded
   // draw's (w: the fade of 1000): those with an instance left out. A second-rows draw's (SceneShader::second_rows): those whose instances'
   // second rows lie apart from their first, and how far from one instance to the next (alike: one shape fits all its places).
@@ -5279,11 +5349,11 @@ void Capture(Context& command, const SceneShader& shader) {
                                 .instances = ((placed && build_texels == 0) ? instances : 0u)});
     runtime.masks.push_back(opacity);
 #ifdef TWATTILA_HIT_MATERIALS
-    if (corners_first != dlaa_bridge::RT_NO_CORNERS) {
+    if (corners_first != dlaa_bridge::RT_NO_CORNERS || moving_values != nullptr) {
       rt_material::surfaces.capture_surfaces.resize(runtime.captures.size(), 0u);
       rt_material::surfaces.capture_values.resize(runtime.captures.size(), dlaa_bridge::RT_NO_CORNERS);
-      rt_material::surfaces.capture_surfaces.back() = surface.Word();
-      rt_material::surfaces.capture_values.back() = corners_first;
+      rt_material::surfaces.capture_surfaces.back() = moving_values != nullptr ? surface.number : surface.Word();
+      rt_material::surfaces.capture_values.back() = moving_values == nullptr ? corners_first : (instance_values != nullptr ? surface.first_instance : dlaa_bridge::RT_NO_CORNERS);
     }
 #endif
     if (build_texels != 0) {
@@ -6797,7 +6867,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
 #ifdef TWATTILA_HIT_MATERIALS
         // A request without one surface brings no materials (Surfaces::Request): the helper took no corners from it.
-        seen.held = {.corners = !request.materials.surfaces.empty() && index < rt_material::surfaces.capture_values.size()
+        seen.held = {.corners = !(request.materials.surfaces.empty() && request.materials.moving_surfaces.empty()) && index < rt_material::surfaces.capture_values.size()
                                 && rt_material::surfaces.capture_values[index] != dlaa_bridge::RT_NO_CORNERS};
         if (const uint32_t word = (seen.held.corners ? rt_material::surfaces.capture_surfaces[index] : 0u);
             word != 0u && !rt_material::surfaces.Hold(&seen.held, rt_material::surfaces.MaterialOfWord(word))) {

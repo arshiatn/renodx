@@ -101,14 +101,14 @@ class Surfaces {
     uint32_t samplers = 0;
     ComPtr<ID3D11Buffer> points;  // rt_surface_constants' b8
   };
-  // One captured draw's: its surface in this frame's list + 1 (0: none), its material.
+  // One captured draw's: its surface's number (0: none; past RT_SURFACES a moving draw's), its material.
   struct Draw {
     uint32_t number = 0;
     uint32_t material = 0;
     const Writer* writer = nullptr;
     uint32_t first_instance = dlaa_bridge::RT_NO_VALUES;
 
-    // RtPlacement::surface.
+    // RtPlacement::surface: a placed draw's.
     [[nodiscard]] uint32_t Word() const { return number != 0 ? (number | (first_instance << dlaa_bridge::RT_VALUES_FIRST_SHIFT)) : 0u; }
   };
   // What a known mesh keeps (rt_core.hpp Runtime::Known).
@@ -235,6 +235,7 @@ class Surfaces {
     ++material_generation_;
     full_logged_ = false;
     surfaces_full_logged_ = false;
+    moving_full_logged_ = false;
     EndFrame();
   }
 
@@ -246,6 +247,7 @@ class Surfaces {
     vertex_values_.Reset();
     instance_values_.Reset();
     constants_.Reset();
+    moving_values_.Reset();
     ground_constants_ = ~0u;  // the next buffer's bytes are not known
     constants_shader_ = {};
     shaders_.clear();
@@ -257,10 +259,12 @@ class Surfaces {
   // After the frame's request.
   void EndFrame() {
     surfaces_.clear();
+    moving_surfaces_.clear();
     rocks_.clear();
     capture_surfaces.clear();
     capture_values.clear();
     corners_ = 0;
+    moving_corners_ = 0;
     instances_ = 0;
     frame_written_ = 0;
     ground_ = {};
@@ -280,6 +284,7 @@ class Surfaces {
   uint32_t TakeInstances(uint32_t count) { return std::exchange(instances_, instances_ + count); }
 
   [[nodiscard]] ID3D11Buffer* VertexValues() const { return vertex_values_.Get(); }
+  [[nodiscard]] ID3D11Buffer* MovingValues() const { return moving_values_.Get(); }
   [[nodiscard]] ID3D11Buffer* InstanceValues() const { return instance_values_.Get(); }
 
   // The surface of the draw whose pixel shader (the game's hash) and state are bound, of a mesh kept in `layout`. None: that shader writes
@@ -290,6 +295,33 @@ class Surfaces {
     surfaces_.emplace_back();
     return FillSurface(native, pixel_shader, layout, writer, static_cast<uint32_t>(surfaces_.size()));
   }
+
+  // Whether a moving draw whose vertex shader has `shaders` can have a surface of its own: `corners` corners in all, `captures` in the frame's
+  // list so far. A quarter of that list stays free of them: a draw with a surface joins no other's capture, and a piece of ground or grass that
+  // finds no place there has no shadow. Without one it is captured as with the row off.
+  [[nodiscard]] bool MovingFits(const Shaders& shaders, uint32_t pixel_shader, uint32_t corners, uint32_t instances, size_t captures) {
+    // A rock's material comes with a later draw, which looks for a mesh that stays.
+    if (shaders.is_depth_draw || corners % instances != 0 || (corners / instances) % 3 != 0 || WriterOf(pixel_shader) == nullptr) return false;
+    if (captures < dlaa_bridge::RT_CAPTURES / 4 * 3 && moving_surfaces_.size() < dlaa_bridge::RT_MOVING_SURFACES && corners <= dlaa_bridge::RT_MOVING_VALUES - moving_corners_
+        && (!shaders.rows.output || InstancesFit(instances))) {
+      return true;
+    }
+    if (!std::exchange(moving_full_logged_, true)) {
+      renodx::utils::log::w(std::format("[Total War] Hit materials: no room for more of what moves ({} draws with {} corners, {} captures in the frame): the others have no material (said once a scene).",
+                                        moving_surfaces_.size(), moving_corners_, captures));
+    }
+    return false;
+  }
+
+  // As Take, of a moving draw that fits: `corners` in the moving values, `instance_corners` of them an instance's.
+  Draw TakeMoving(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout, uint32_t corners, uint32_t instance_corners) {
+    moving_surfaces_.emplace_back();
+    const Draw draw = FillSurface(native, pixel_shader, layout, WriterOf(pixel_shader), dlaa_bridge::RT_SURFACES + static_cast<uint32_t>(moving_surfaces_.size()));
+    moving_surfaces_.back().first_value = std::exchange(moving_corners_, moving_corners_ + corners);
+    moving_surfaces_.back().instance_corners = instance_corners;
+    return draw;
+  }
+  [[nodiscard]] uint32_t FirstValue(const Draw& draw) const { return moving_surfaces_[draw.number - dlaa_bridge::RT_SURFACES - 1].first_value; }
 
   // The surface of a rock's depth draw (`key`), for the captured mesh `mesh`: without a material until FillRock.
   Draw ReserveRock(const rt_terrain::RockKey& key, uint64_t mesh, Layout layout) {
@@ -376,7 +408,7 @@ class Surfaces {
   void WriteConstants(ID3D11DeviceContext* native, const Draw& draw) {
     if (draw.writer == nullptr) return;  // none, or a rock's until its material draw
     const Map& map = draw.writer->map;
-    if (const auto& surface = surfaces_[draw.number - 1]; surface.registers != 0) {
+    if (const auto& surface = SurfaceOf(draw.number); surface.registers != 0) {
       // [OURS OP-288: D3D11 keeps a draw's constants on the card, and a copy out of them stands between two draws: 140 such copies took
       // 1.24 ms. Remix has D3D9's in its own memory (dxvk-remix d3d9_state.h:289).]
       BoundConstants<9> game;
@@ -404,7 +436,7 @@ class Surfaces {
       // From the row itself, once every frame, also where it is 0: the buffer that grass_fade.hpp binds keeps the last other value while the row
       // stands at 100 %.
       const float fade = grass_fade.load(std::memory_order_relaxed);
-      constexpr UINT LEFT = (dlaa_bridge::RT_SURFACES * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES) + (dlaa_bridge::RT_FRAME_GRASS_FADE * 4);
+      constexpr UINT LEFT = dlaa_bridge::RT_FRAME_CONSTANTS_FIRST + (dlaa_bridge::RT_FRAME_GRASS_FADE * 4);
       constexpr D3D11_BOX BYTES = {.left = LEFT, .top = 0, .front = 0, .right = LEFT + 4, .bottom = 1, .back = 1};
       native->SOSetTargets(0, nullptr, nullptr);
       native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);
@@ -427,15 +459,15 @@ class Surfaces {
       if (left + (words * 4) > desc.ByteWidth) continue;
       native->SOSetTargets(0, nullptr, nullptr);
       const D3D11_BOX bytes = {.left = left, .top = 0, .front = 0, .right = left + (words * 4), .bottom = 1, .back = 1};
-      native->CopySubresourceRegion(constants_.Get(), 0, (dlaa_bridge::RT_SURFACES * dlaa_bridge::RT_SURFACE_CONSTANT_BYTES) + (word * 4), 0, 0, from.buffers[0], 0, &bytes);
+      native->CopySubresourceRegion(constants_.Get(), 0, dlaa_bridge::RT_FRAME_CONSTANTS_FIRST + (word * 4), 0, 0, from.buffers[0], 0, &bytes);
       frame_written_ |= 1u << index;
     }
   }
 
   [[nodiscard]] dlaa_bridge::MaterialRequest Request() const {
     if (!on_) return {};
-    // Nothing placed this frame: the number alone says that the row is on.
-    if (surfaces_.empty()) return {.values_generation = values_generation_, .ground = ground_};
+    // Nothing placed or moving this frame: the number alone says that the row is on.
+    if (surfaces_.empty() && moving_surfaces_.empty()) return {.values_generation = values_generation_, .ground = ground_};
     return {.vertex_values = handles_[0],
             .instance_values = handles_[1],
             .constants = handles_[2],
@@ -444,6 +476,8 @@ class Surfaces {
             .materials = records_,
             .places = place_rows_,
             .surfaces = surfaces_,
+            .moving_values = handles_[3],
+            .moving_surfaces = moving_surfaces_,
             .capture_surfaces = capture_surfaces,
             .capture_values = capture_values,
             .ground = ground_};
@@ -533,7 +567,7 @@ class Surfaces {
     }
   }
 
-  // The three shared buffers and the shaders, once a device. False: one could not be made, said once, the rays go on without materials.
+  // The shared buffers and the shaders, once a device. False: one could not be made, said once, the rays go on without materials.
   bool Prepare(ID3D11Device* device) {
     if (device_.Get() == device) return static_cast<bool>(constants_shader_.output);
     ForgetDevice();
@@ -563,6 +597,7 @@ class Surfaces {
     share(dlaa_bridge::RT_VERTEX_VALUES * dlaa_bridge::RT_VERTEX_VALUE_BYTES, &vertex_values_, &handles_[0]);
     share(dlaa_bridge::RT_INSTANCE_VALUES * dlaa_bridge::RT_INSTANCE_VALUE_BYTES, &instance_values_, &handles_[1]);
     share(dlaa_bridge::RT_MATERIAL_CONSTANT_BYTES, &constants_, &handles_[2]);
+    share(dlaa_bridge::RT_MOVING_VALUES * dlaa_bridge::RT_VERTEX_VALUE_BYTES, &moving_values_, &handles_[3]);
     ++values_generation_;
     // Each version's first output is what the one without the values writes (rt_core.hpp PrepareDevice).
     constexpr std::array<D3D11_SO_DECLARATION_ENTRY, 3> CORNER = {{
@@ -652,6 +687,10 @@ class Surfaces {
     return false;
   }
 
+  [[nodiscard]] dlaa_bridge::RtSurface& SurfaceOf(uint32_t number) {
+    return number > dlaa_bridge::RT_SURFACES ? moving_surfaces_[number - dlaa_bridge::RT_SURFACES - 1] : surfaces_[number - 1];
+  }
+
   // The surface `number` from what the draw has bound.
   Draw FillSurface(ID3D11DeviceContext* native, uint32_t pixel_shader, Layout layout, Writer* writer, uint32_t number) {
     uint32_t form = writer->map.form;
@@ -667,11 +706,11 @@ class Surfaces {
       }
     }
     const uint32_t material = MaterialOf(native, *writer, form);
-    surfaces_[number - 1] = {.material = material,
-                             .constants_first = (number - 1) * dlaa_bridge::RT_SURFACE_REGISTERS,
-                             .registers = (form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR ? writer->map.registers : 0u,
-                             .places_row = writer->places_row,
-                             .layout = static_cast<uint32_t>(layout)};
+    SurfaceOf(number) = {.material = material,
+                         .constants_first = (number - 1) * dlaa_bridge::RT_SURFACE_REGISTERS,
+                         .registers = (form & MATERIAL_KIND) != MATERIAL_KIND_FLOOR ? writer->map.registers : 0u,
+                         .places_row = writer->places_row,
+                         .layout = static_cast<uint32_t>(layout)};
     return {.number = number, .material = material, .writer = writer};
   }
 
@@ -756,9 +795,10 @@ class Surfaces {
   ComPtr<ID3D11Device> device_;
   ComPtr<ID3D11DeviceContext1> context1_;
   ComPtr<ID3D11Buffer> vertex_values_;    // RT_VERTEX_VALUES corners of a frame's new meshes
-  ComPtr<ID3D11Buffer> instance_values_;  // RT_INSTANCE_VALUES instances of a frame's placed draws
+  ComPtr<ID3D11Buffer> instance_values_;  // RT_INSTANCE_VALUES instances of a frame's draws
   ComPtr<ID3D11Buffer> constants_;        // a surface's registers each, then RT_FRAME_*
-  std::array<uint64_t, 3> handles_ = {};
+  ComPtr<ID3D11Buffer> moving_values_;    // RT_MOVING_VALUES corners of a frame's moving draws
+  std::array<uint64_t, 4> handles_ = {};
   uint32_t values_generation_ = 0;
   Streamed constants_shader_;
   std::unordered_map<uint32_t, Shaders> shaders_;  // by the game's vertex shader
@@ -771,9 +811,12 @@ class Surfaces {
   bool border_logged_ = false;
   bool ground_map_logged_ = false;
   bool surfaces_full_logged_ = false;
+  bool moving_full_logged_ = false;
   std::vector<dlaa_bridge::RtSurface> surfaces_;
+  std::vector<dlaa_bridge::RtSurface> moving_surfaces_;
   std::vector<Rock> rocks_;  // this frame's, by their depth draws
   uint32_t corners_ = 0;
+  uint32_t moving_corners_ = 0;
   uint32_t instances_ = 0;
   uint32_t frame_written_ = 0;
   dlaa_bridge::GroundRequest ground_;  // this frame's

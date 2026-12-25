@@ -19,7 +19,7 @@
 
 #include "../dlaa_bridge.h"
 
-// Recorder builds' check of the placed draws' materials (test/tw_placed_materials): RENODX_TW_TEST_HIT_READ names a mapping of the
+// Recorder builds' check of the draws' materials (test/tw_placed_materials): RENODX_TW_TEST_HIT_READ names a mapping of the
 // test's, a HitReadBlock. Each trace whose frame it asks for sends its rays into the scene just built and gives back what a hit reads there.
 namespace twattila::dlaa_helper {
 
@@ -40,7 +40,10 @@ struct HitReadAnswer {
   uint32_t blend = 0;
   uint32_t flags = 0;
   uint32_t layout = 0;
-  std::array<uint32_t, 4> surface_padding = {};
+  uint32_t rock_blends = 0;
+  uint32_t first_vertex = 0;  // of what is captured as drawn, as the two below
+  uint32_t first_value = 0;
+  uint32_t instance_corners = 0;
   std::array<uint32_t, 24> constants = {};
   dlaa_bridge::RtMaterial record;
   std::array<std::array<uint32_t, 8>, 3> corners = {};

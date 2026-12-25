@@ -92,6 +92,8 @@ struct MaterialRequest {
   std::span<const RtMaterial> materials;
   std::span<const std::array<uint8_t, RT_CONSTANT_ROW_BYTES>> places;
   std::span<const RtSurface> surfaces;
+  uint64_t moving_values = 0;
+  std::span<const RtSurface> moving_surfaces;  // RT_SURFACES + 1 on
   std::span<const uint32_t> capture_surfaces;  // as TraceRequest::captures
   std::span<const uint32_t> capture_values;
   GroundRequest ground;
@@ -2167,7 +2169,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     // The helper copies the tables before it answers (dlaa_helper/main.cpp), so they are free to write again here. A material stays as
     // it is under its number: only the new ones go in.
     const MaterialRequest& materials = request.materials;
-    const bool has_materials = bridge.material_data != nullptr && !materials.surfaces.empty();
+    const bool has_materials = bridge.material_data != nullptr && !(materials.surfaces.empty() && materials.moving_surfaces.empty());
     if (has_materials) {
       auto& data = *bridge.material_data;
       if (std::exchange(bridge.material_generation, materials.material_generation) != materials.material_generation) {
@@ -2179,6 +2181,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       bridge.material_count = count;
       std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS) * RT_CONSTANT_ROW_BYTES);
       std::copy_n(materials.surfaces.begin(), std::min<size_t>(materials.surfaces.size(), RT_SURFACES), data.surfaces);
+      std::copy_n(materials.moving_surfaces.begin(), std::min<size_t>(materials.moving_surfaces.size(), RT_MOVING_SURFACES), data.surfaces + RT_SURFACES);
     }
     shared->rt_vertex_values = materials.vertex_values;
     shared->rt_instance_values = materials.instance_values;
@@ -2188,6 +2191,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_material_count = has_materials ? bridge.material_count : 0u;
     shared->rt_place_row_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS)) : 0u;
     shared->rt_surface_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.surfaces.size(), RT_SURFACES)) : 0u;
+    shared->rt_moving_surface_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.moving_surfaces.size(), RT_MOVING_SURFACES)) : 0u;
+    shared->rt_moving_values = materials.moving_values;
     std::fill_n(shared->rt_capture_surfaces, shared->rt_capture_count, 0u);
     std::fill_n(shared->rt_capture_values, shared->rt_capture_count, RT_NO_CORNERS);
     if (has_materials) {

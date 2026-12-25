@@ -81,15 +81,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, ray.direction, cone);
     pt_asks_last = false;
     if (material.there) {
-      const uint at = hit_frame[0].entries_first + query.CommittedInstanceIndex();
-      const uint surface = hit_entries[at].surface;
-      uint number;
-      if (surface == HIT_SURFACE_BESIDE) {
-        number = hit_own_surfaces[at].material;
-      } else {
-        number = hit_surfaces[surface].material;
-      }
-      const HitMaterialRecord record = hit_materials[number];
+      HitEntry entry;
+      HitSurface surface;
+      uint triangle_place;
+      ReadHitEntry(query.CommittedInstanceIndex(), query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), entry, surface,
+                   triangle_place);
+      const HitMaterialRecord record = hit_materials[surface.material];
       answer.state |= DECODED_THERE;
       answer.form = record.form;
       for (uint map = 0u; map < MATERIAL_MAPS; ++map) {

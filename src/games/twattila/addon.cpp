@@ -1975,8 +1975,8 @@ renodx::utils::settings::Setting* DrawRecordingGroupRow(const char* key, const c
 #endif
 
 #ifdef TWATTILA_HIT_MATERIALS
-// The placed scene shaders' versions that bring a hit's values too (rt_material_table.hpp). A tree's still copy and its rows are of one
-// kind, along the ground or upright: one of each would lean.
+// The scene shaders' versions that bring a hit's values too (rt_material_table.hpp): of what is placed, and of the cloth, sails and ropes that are
+// captured as drawn. A tree's still copy and its rows are of one kind, along the ground or upright: one of each would lean.
 constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>({
     {.hash = 0x347F3DD9, .layout = twattila::rt_material::Layout::RIGID, .capture = __rt_capture_rigid_sm3_values, .cut_out = __rt_capture_rigid_cut_out_sm3_values, .rows = __rt_rows_rigid_values},
     {.hash = 0xD830AD9B, .layout = twattila::rt_material::Layout::RIGID, .capture = __rt_capture_rigid_sm41_values, .cut_out = __rt_capture_rigid_cut_out_sm41_values, .rows = __rt_rows_rigid_values},
@@ -1995,6 +1995,12 @@ constexpr auto HIT_VALUES = std::to_array<twattila::rt_material::ValuesShaders>(
     {.hash = 0x924D7813, .layout = twattila::rt_material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
     {.hash = 0x819A414C, .layout = twattila::rt_material::Layout::CAMPAIGN_VEGETATION, .capture = __rt_capture_campaign_vegetation_values},
     {.hash = 0x4657DA8A, .layout = twattila::rt_material::Layout::CAMPAIGN_TREE, .capture = __rt_capture_campaign_tree_values, .rows = __rt_rows_campaign_tree_values},
+    {.hash = 0x772B26FF, .layout = twattila::rt_material::Layout::CLOTH, .capture = __rt_capture_cloth_sm3_values},
+    {.hash = 0x902253FD, .layout = twattila::rt_material::Layout::CLOTH, .capture = __rt_capture_cloth_sm41_values},
+    {.hash = 0xD11B5EC7, .layout = twattila::rt_material::Layout::SAIL, .capture = __rt_capture_sail_sm3_values},
+    {.hash = 0x202FA188, .layout = twattila::rt_material::Layout::SAIL, .capture = __rt_capture_sail_sm41_values},
+    {.hash = 0x8D0D26B9, .layout = twattila::rt_material::Layout::ROPE, .capture = __rt_capture_rope_sm3_values},
+    {.hash = 0x3926A823, .layout = twattila::rt_material::Layout::ROPE, .capture = __rt_capture_rope_rigid_sm3_values, .rows = __rt_rows_rope_rigid_values},
 });
 #endif
 
