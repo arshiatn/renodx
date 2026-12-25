@@ -1,5 +1,17 @@
 # A Total War Saga: TROY (RenoDX HDR, ATN)
 
+### Second look at every setting (2026-12-24; built only, not run in game)
+
+- Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes then had no shadow under
+  ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
+- Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
+  one side, at in-game SSAO 1 or 2.
+- Fixed: after a camera cut our AO and Light Bounce start fresh with Anti-Aliasing Off, SMAA and CMAA2 too; they kept the old picture.
+- Fixed: **Peak** goes down to 100 nits (was 400): a display under 400 nits can be matched, and its value stays after a restart.
+- Changed: **Reset** also resets Particle Resolution, Full-Resolution Particle Edges, Smooth Half-Size Particles and Video Dithering.
+- Changed: **Shadow Map Size** rests under ray-traced shadows, where its row is hidden: up to about 1 GB of video memory less. The
+  shadows on water and in lit smoke then have the game's own size.
+
 ### Review fixes: HDR picture, smoke, photo mode, sky (2026-12-22; built only, not run in game)
 
 - Fixed: **HDR (Extended)** changed the normal tones too. Up to about two thirds of SDR white (Highlight Expansion on) or

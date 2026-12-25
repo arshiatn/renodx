@@ -21,6 +21,13 @@ SHADERS = (
     "twpharaohdynasties/ao_bitmask_blur.cs_5_0.hlsl", "twwarhammer/ao_bitmask_blur.cs_5_0.hlsl",
     "twwarhammer2/ao_bitmask_collect.cs_5_0.hlsl", "twwarhammer3/ao_bitmask_collect01.cs_5_0.hlsl",
     "twwarhammer3/ao_bitmask_collect02.cs_5_0.hlsl", "twshogun2completeedition/ao_bitmask_collect.cs_5_0.hlsl")
+# --share: tests.cpp's SHARE_JOBS and SHARE_SAME_CODE.
+SHARE_SHADERS = (
+    "twtroy/ao_bitmask_blur.cs_5_0.hlsl", "twtroy/ao_upsample_blur.cs_5_0.hlsl", "twtroy/depth_levels.cs_5_0.hlsl",
+    "twpharaohdynasties/ao_bitmask_blur.cs_5_0.hlsl", "twpharaohdynasties/ao_upsample_blur.cs_5_0.hlsl",
+    "twwarhammer/ao_bitmask_blur.cs_5_0.hlsl", "twwarhammer/ao_upsample_blur.cs_5_0.hlsl",
+    "twwarhammer2/ao_bitmask_collect.cs_5_0.hlsl", "twwarhammer2/ao_upsample_collect.cs_5_0.hlsl",
+    "twwarhammer3/ao_bitmask_collect01.cs_5_0.hlsl", "twwarhammer3/ao_bitmask_collect02.cs_5_0.hlsl")
 
 
 def main():
@@ -28,7 +35,9 @@ def main():
     parser.add_argument("--base", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--fxc", type=Path, default=Path(r"D:\Dev\renodx\bin\fxc.exe"))
+    parser.add_argument("--share", action="store_true", help="the passes of tests.cpp --share")
     arguments = parser.parse_args()
+    shaders = SHARE_SHADERS if arguments.share else SHADERS
     sources = arguments.out / "before_src"
     archive = subprocess.run(["git", "-C", str(ROOT), "archive", arguments.base, "--", "src/shaders", *sorted({f"src/games/{name.split('/')[0]}" for name in SHADERS})],
                              capture_output=True, check=True).stdout
@@ -36,7 +45,7 @@ def main():
         tar.extractall(sources, members=[member for member in tar if member.name.endswith((".hlsl", ".hlsli", ".h"))], filter="data")
     failed = 0
     for side, root in (("before", sources), ("after", ROOT)):
-        for name in SHADERS:
+        for name in shaders:
             game, file = name.split("/")
             shader, target, _ = file.split(".")
             out = arguments.out / side / game / f"{shader}.cso"
@@ -46,7 +55,7 @@ def main():
             if result.returncode != 0:
                 failed += 1
                 print(f"FAIL {side} {name}: {(result.stdout + result.stderr)[-400:]}")
-    print(f"{2 * len(SHADERS) - failed} of {2 * len(SHADERS)} compiled")
+    print(f"{2 * len(shaders) - failed} of {2 * len(shaders)} compiled")
     return 1 if failed else 0
 
 

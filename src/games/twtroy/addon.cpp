@@ -128,6 +128,7 @@ void ApplyResetPreset() {
       {"tonemapper", 1.f},
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
 
       // PsychoV30
       {"exposure", 1.f},
@@ -177,6 +178,9 @@ void ApplyResetPreset() {
       {"sky_deband", 0.f},
 
       // Active experimental controls
+      {"VfxHalfResolution", 0.f},
+      {"VfxFullResolutionEdges", 1.f},
+      {"VfxParticleSmoothing", 0.f},
       {"distortion", 1.f},
       {"filmgrain", 1.f},
       {"auto_exposure_meter_fix", 1.f},
@@ -604,7 +608,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
     },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
@@ -1090,7 +1094,7 @@ void BuildRuntimeData() {
         .default_value = 0.f,
         .label = "Sky Debanding",
         .section = "Extra",
-        .tooltip = "Smooths the sky's banding and adds fine dither.\n"
+        .tooltip = "Smooths the battle sky's banding and adds fine dither (not the campaign map's).\n"
                    "Higher: removes wider bands, softens sky details more.",
         .labels = {"Off", "Low", "Medium", "High"},
     },
@@ -1608,7 +1612,8 @@ constexpr std::array<twattila::light_bounce::SunDraw, 25> LIGHT_BOUNCE_DRAWS = {
 // The shadow map size and cascades, before the game builds its shadows (Pharaoh's place); Ray-Traced Shadows Only as OnPresent's.
 void OnInitDevice(reshade::api::device*) {
   const bool sun_shadows = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
-  twtroy::shadow_map::Install(SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
+  // Under the rays the game's size: the row is hidden there, and only the water and the smoke still read the maps.
+  twtroy::shadow_map::Install(sun_shadows ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
                               shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f);
 }
 
@@ -1674,10 +1679,12 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twtroy::vfx_brightness::Update(vfx_brightness_row);
   twattila::rt_scene::Update(rt_settings);
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
+  aa_settings.camera_cut = true;  // the AO and Light Bounce histories start again on a camera cut under every method
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
-  twtroy::shadow_map::Set(SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)], shadow_cascades_row != 0.f && rt_settings.shadows_only);
+  twtroy::shadow_map::Set(rt_settings.sun_shadows ? 0u : SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
+                          shadow_cascades_row != 0.f && rt_settings.shadows_only);
   twattila::light_count::OnPresent(rt_sliders.debug_log != 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
@@ -1790,7 +1797,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .reflections_tooltip = "Reflections on water. Need in-game Screen Space Reflections on.\n"
                            "Game's SSR: the original. DXR: from rays, also what is off screen or hidden (turn Water Reflections\n"
                            "on below). Needs an upscaler.",
-    .untraced_casters_tooltip = "Ropes also cast ray-traced shadows.",
+    .untraced_casters_tooltip = "Ropes also cast ray-traced shadows. Off: under ray-traced shadows they cast none.",
 };
 
 void ConfigureAddon() {
@@ -2132,11 +2139,12 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(3, {"auto_exposure_meter_fix"});
   // Rarer Objects in the Rays, the same.
   twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
+  // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
+  twattila::graphics_page::ClearSavedRows(5, {"RayTracedUntracedCasters"});
 
-  // Rarer Objects in the Rays on: the rays always replace the game's shadow maps here, so its ropes would have no shadow.
+  // Rarer Objects in the Rays: on (its row's start value), as the rays always replace the game's shadow maps here.
   for (auto* setting : settings) {
     if (setting->key == "RayTracedUntracedCasters") {
-      setting->default_value = 1.f;
       setting->label = "Rarer Objects in the Rays";
     }
   }

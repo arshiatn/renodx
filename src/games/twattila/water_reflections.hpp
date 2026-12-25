@@ -213,6 +213,12 @@ inline bool OnBackwardSsr(reshade::api::command_list* cmd_list) {
   auto* native = WaterContext(cmd_list);
   if (native == nullptr) {
     water_rays.store(false, std::memory_order_relaxed);
+    if constexpr (EARLY_DECISION) {
+      // Water Reflections or the rays went off: the light kept for the next heights_part1 goes with them.
+      const std::unique_lock lock(water_reflections.mutex);
+      water_reflections.light.Reset();
+      water_reflections.light_frame = UINT64_MAX;
+    }
     return true;
   }
   const uint64_t frame = Frame();
