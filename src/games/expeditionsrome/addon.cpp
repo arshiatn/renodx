@@ -9,9 +9,11 @@
 #define RENODX_MODS_SWAPCHAIN_VERSION 2
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cwchar>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,6 +32,7 @@
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
+#include "../twattila/d3d11_alone.hpp"
 #include "../talesofarise/hdr_only.hpp"
 #include "../talesofarise/test_hooks.hpp"
 #include "../twattila/device_loss.hpp"
@@ -654,6 +657,18 @@ bool AttachAddon() {
     renodx::utils::log::w("[Rome] Off: the game was started with ", option, ", this add-on is for Direct3D 11. Remove it from the launch options.");
     return true;
   }
+  // Without an option for its renderer, Unreal takes the player's Engine.ini's.
+  if (command_line.find("-d3d11") == std::string::npos && command_line.find("-dx11") == std::string::npos) {
+    std::array<wchar_t, 1024> engine_ini = {};
+    ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\ExpeditionsRome\\Saved\\Config\\WindowsNoEditor\\Engine.ini", engine_ini.data(), static_cast<DWORD>(engine_ini.size()));
+    std::array<wchar_t, 64> renderer = {};
+    GetPrivateProfileStringW(L"/Script/WindowsTargetPlatform.WindowsTargetSettings", L"DefaultGraphicsRHI", L"", renderer.data(), static_cast<DWORD>(renderer.size()),
+                             engine_ini.data());
+    if (_wcsicmp(renderer.data(), L"DefaultGraphicsRHI_DX12") == 0 || _wcsicmp(renderer.data(), L"DefaultGraphicsRHI_Vulkan") == 0) {
+      renodx::utils::log::w("[Rome] Off: DirectX 12 or Vulkan is set in the game's Engine.ini, this add-on is for Direct3D 11. Remove the line DefaultGraphicsRHI there.");
+      return true;
+    }
+  }
   // Time Each Pass: before every other draw hook (a skipped draw still gets its stamp).
   twattila::pass_timing::Install("expeditionsrome");
 
@@ -668,6 +683,8 @@ bool AttachAddon() {
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
   // Scripted runs (RENODX_TW_SET / SHOT / PROFILE, twattila/test_hooks.hpp): nothing without them.
   twattila::test_hooks::Install(&settings, true, "[Rome]");
+  // A DirectX 12 start that neither of the two above names: no constants of ours in its root signatures.
+  twattila::d3d11_alone::Configure(&custom_shaders);
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   // The fast draw dispatch, with the gate of view cloning's command-wide callback (resource upgrades).

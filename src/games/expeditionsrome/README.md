@@ -3,6 +3,8 @@
 ## Next release: notes draft
 
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: with DirectX 12 or Vulkan set in the game's Engine.ini (`DefaultGraphicsRHI`) the add-on stays off and says so in
+  ReShade.log, as with the launch options: it is for Direct3D 11. Before, the game could freeze there. (Not run in game.)
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Fixed: with the upscaler off and frame generation off, the video memory of the add-on's DLSS, FSR or XeSS is given back. Before,
   it stayed taken until the game was restarted. (Not run in game.)
@@ -55,7 +57,8 @@ Without it the game renders at the scaled size (4K at 175%: 2194x1234). HDR work
 its buffers up to 4 pixels, 2196x1236, which the add-on now takes for the picture's shape: 1366x768 too); DLSS, FSR and XeSS
 start there too (built only, not run in game), at the smaller size.
 
-Launch options: Direct3D 11 only. With `-d3d12`, `-dx12`, `-vulkan` or `-opengl` the add-on stays off and says so in
+Direct3D 11 only. With the launch option `-d3d12`, `-dx12`, `-vulkan` or `-opengl`, or with
+`DefaultGraphicsRHI=DefaultGraphicsRHI_DX12` (or `_Vulkan`) in the game's Engine.ini, the add-on stays off and says so in
 ReShade.log.
 
 ## Rendering modes
