@@ -38,6 +38,9 @@
 //    march stays and the resolve gets no mask.
 //    Ray Reconstruction's guides (TestDecalColour): what the lit decals wrote into the G-buffer's colour after the sun light draw stands in the
 //    diffuse albedo once the game copies its lit scene (0xA205FC84, whose draw has the callback), with Ray Reconstruction only.
+//    The light of what the rays meet (TestKeptLight): last frame's picture is taken from the game's copy of the lit scene, which then has to
+//    run, with the reflections or the paths on and no evaluation of the helper's in the last frame. The sun light draw's G-buffer is let go
+//    one frame after the last such draw.
 // The D3D11 debug layer (where installed) stays silent.
 // tests.exe <the game's csos> [plain: no debug layer, as players run it]
 #include <windows.h>
@@ -1188,6 +1191,49 @@ void TestDecalColour() {
   twshogun2::upscaling::SetUse({.ray_tracing = true});
 }
 
+void TestKeptLight() {
+  WaterFrame frame;
+  auto& state = rays::internal::state;
+  auto& upscaler = twshogun2::upscaling::internal::state;
+  struct LightCase {
+    const char* name;
+    bool reflections;
+    bool path_tracing;
+    uint64_t evaluated_frame;  // the helper's last evaluation, this frame being the 10th
+    bool kept;
+  };
+  constexpr std::array<LightCase, 6> CASES = {{
+      {.name = "the reflections, no evaluation ever", .reflections = true, .path_tracing = false, .evaluated_frame = UINT64_MAX, .kept = true},
+      {.name = "the paths, no evaluation ever", .reflections = false, .path_tracing = true, .evaluated_frame = UINT64_MAX, .kept = true},
+      {.name = "the reflections, evaluated in the last frame", .reflections = true, .path_tracing = false, .evaluated_frame = 9, .kept = false},
+      {.name = "the reflections, evaluated two frames ago", .reflections = true, .path_tracing = false, .evaluated_frame = 8, .kept = true},
+      {.name = "both rows off", .reflections = false, .path_tracing = false, .evaluated_frame = UINT64_MAX, .kept = false},
+      {.name = "both rows off, evaluated in the last frame", .reflections = false, .path_tracing = false, .evaluated_frame = 9, .kept = false},
+  }};
+  const uint64_t upscaler_frame = upscaler.frame;
+  const uint64_t evaluated_frame = upscaler.evaluated_frame;
+  upscaler.frame = 10;
+  for (const auto& light : CASES) {
+    state.settings = {};
+    state.settings.reflections = light.reflections;
+    state.settings.path_tracing = light.path_tracing;
+    upscaler.evaluated_frame = light.evaluated_frame;
+    const bool kept = rays::KeepsColor();
+    Check(kept == light.kept, "light: %s: last frame's light is %s (%s)", light.name, kept ? "taken from the game's copy" : "not taken",
+          light.kept ? "taken" : "not taken");
+  }
+  upscaler.frame = upscaler_frame;
+  upscaler.evaluated_frame = evaluated_frame;
+
+  frame.Begin(false);
+  rays::Update({});
+  const bool held = state.gbuffer[0] && state.gbuffer_camera;
+  rays::Update({});
+  const bool gone = !state.gbuffer[0] && !state.gbuffer[3] && !state.gbuffer_camera;
+  Check(held && gone, "textures: the G-buffer is %s one present after its sun light draw (held), %s two after it (let go)", held ? "held" : "gone",
+        gone ? "let go" : "held");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1219,6 +1265,7 @@ int main(int argc, char** argv) {
   TestMenuFigures();
   TestWaterSurface();
   TestDecalColour();
+  TestKeptLight();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
     size_t bad = 0;
     for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {

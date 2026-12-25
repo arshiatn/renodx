@@ -910,21 +910,34 @@ inline void Update(twattila::rt_scene::Settings settings) {
     }
     internal::state.settings = settings;
     ++internal::state.frame;
+    // No sun light draw in the last frame: the game's textures are let go.
+    if (internal::state.gbuffer_frame + 1 < internal::state.frame) {
+      internal::state.gbuffer = {};
+      internal::state.gbuffer_camera.Reset();
+    }
   }
   twattila::rt_scene::Update(settings);
 }
 
+// Whether the next frame's rays take the light of what they meet from the resolve's t9 (KeepColor): its writer, the game's copy of the lit
+// scene (0xBC3CB71D), then runs under the rays too. Not while the helper upscales: its input colour is that light.
+inline bool KeepsColor() {
+  {
+    const std::unique_lock lock(internal::state.mutex);
+    if (!(internal::state.settings.reflections || internal::state.settings.path_tracing)) return false;
+  }
+  return !upscaling::Upscaled();
+}
+
 // After the screen-space reflections' resolve (its t9: this frame's lit scene, with mips): the render pixels of its first
-// level are the helper's colour, last frame's light for the next frame's reflections and paths. Not while the helper
-// upscales: its input colour is that light.
+// level are the helper's colour, last frame's light for the next frame's reflections and paths.
 inline void KeepColor(reshade::api::command_list* cmd_list) {
+  if (!KeepsColor()) return;
   std::array<UINT, 2> render_size;
   {
     const std::unique_lock lock(internal::state.mutex);
-    if (!(internal::state.settings.reflections || internal::state.settings.path_tracing)) return;
     render_size = internal::state.render_size;
   }
-  if (upscaling::Upscaled()) return;
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   auto& bridge = twattila::dlaa_bridge::bridge;

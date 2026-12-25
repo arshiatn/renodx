@@ -851,10 +851,10 @@ void BuildRuntimeData() {
   // Reflections: the ray-traced ones in the resolve (ssrresolve00, twattila/rt_reflection.hlsli), its lit scene kept for
   // the next frame's; while they replace the screen-space march, what only the march reads is left out: its HiZ
   // (ssrhiz00 and its levels, cs 0xE2CE69ED), the lit scene's copy into the radiance (cs50_preconvolve_copy 0xBC3CB71D:
-  // read by the scene's mip chain and the resolve's t9 alone, which the rays' light replaces: test/tw_shogun2_shaders
-  // part 21 (e)), the scene's and the hit buffer's mip chains (cs 0x13A7F7D0, 0x4B546569, 0x80196ECA: generic, left out
-  // only between the HiZ and the resolve), the march (ssrray00) and its blurs. All of it runs while the water has no rays of its own
-  // (WaterKeepsMarch): the resolve then takes the march there.
+  // read by the scene's mip chain, the resolve's t9, which the rays' light replaces (test/tw_shogun2_shaders part 21 (e)),
+  // and KeepColor: it runs while KeepColor takes it (KeepsColor)), the scene's and the hit buffer's mip chains
+  // (cs 0x13A7F7D0, 0x4B546569, 0x80196ECA: generic, left out only between the HiZ and the resolve), the march (ssrray00)
+  // and its blurs. All of it runs while the water has no rays of its own (WaterKeepsMarch): the resolve then takes the march there.
   custom_shaders[0x97624E56].on_draw = [](auto* cmd_list) {
     reflection_passes = ray_tracing_installed;
     if (ray_tracing_installed) twshogun2::ray_tracing::WaterSurface(cmd_list);
@@ -897,8 +897,9 @@ void BuildRuntimeData() {
     custom_shaders[hash] = {
         .crc32 = hash,
         .on_replace = [](reshade::api::command_list*) { return false; },
-        .on_draw = [](auto* cmd_list) {
-          return !reflection_passes || twattila::rt_scene::OnReflectionMarch(cmd_list) || twshogun2::ray_tracing::WaterKeepsMarch();
+        .on_draw = [hash](auto* cmd_list) {
+          return !reflection_passes || twattila::rt_scene::OnReflectionMarch(cmd_list) || twshogun2::ray_tracing::WaterKeepsMarch()
+                 || (hash == 0xBC3CB71Du && twshogun2::ray_tracing::KeepsColor());
         },
     };
   }

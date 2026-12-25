@@ -38,8 +38,10 @@
 // 24. The glow's passes (glowbright00, glowblur00 / 01, hdrflare00) and waterrefraction00 against the game's (TestGlow; the csos' folder
 //     third).
 // 25. The reflections' lobe (ReflectAlphaOf as the add-on asks for it) against the game's torch light 0x5CBF4FB6 and the filter of its
-//     environment 0x0FA2C317 (TestReflectionLobe; the csos' folder third).
-// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 7, 13, 17, 19, 21 to 25: that part
+//     environment 0x0FA2C317 (TestReflectionLobe; the csos' folder third). The three hooks of the game's reflection passes in addon.cpp ask
+//     for the water's march and the kept light.
+// 26. dofcoc00's bokeh discs against the game's 0xB25F26C7 at 100 % and 50 % render scale (TestBokeh; the csos' folder third).
+// tests <repo root> <capture folder or none> [the csos' folder] [a water shader's hash: the waters alone; 7, 13, 17, 19, 21 to 26: that part
 // alone, each within 8 GB]
 #include <windows.h>
 #include <d3d11.h>
@@ -63,6 +65,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -877,7 +880,8 @@ static void TestImposter(const std::string& games, const std::string& folder) {
 //    in columns: open sea over its bed (y -3; the sky's far depth in the top eighth), waves already in the depth (y 1), a river under a
 //    mesh (y 2.5 over its bed at 2), and land with the marks 1 and 33: at y -3 under the sea's plane (a hollow), and at y 2 with a mesh
 //    drawn over it. Where the water's mark (64, alone or with others) stands: the plane's, the waves' or the mesh's depth (the CPU's), the
-//    guides of water with its own normal and roughness (0 the sea's, 0.05 the river's), mask 1; land keeps its depth and guides, mask 0.
+//    guides of water with its own normal and roughness (0 the sea's, the river's 0.05 as 12 / 255, under the helper's mirror limit of 0.05
+//    in the 8-bit guide too), mask 1; land keeps its depth and guides, mask 0.
 //    With no plane and no meshes (the water in the game's depth) every depth is the scene's, the water marked as before. CONTROL: a plane
 //    over the camera moves no depth.
 static std::array<std::array<double, 4>, 4> Inverse(std::array<std::array<double, 4>, 4> matrix) {
@@ -1051,7 +1055,7 @@ static void TestWaterPlane(const std::string& games) {
     const auto normals = Read(targets[3].Get(), 16);
     const auto roughness = Read(targets[4].Get(), 1);
     const auto mask = Read(targets[5].Get(), 1);
-    size_t depth_bad = 0, guides_bad = 0, land_bad = 0;
+    size_t depth_bad = 0, guides_bad = 0, land_bad = 0, no_mirrors = 0;
     for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
       float surface_depth = 0.f;
       std::array<float, 4> normal = {};
@@ -1074,13 +1078,16 @@ static void TestWaterPlane(const std::string& games) {
         n_dot_v += water_normal[axis] * to_camera[axis];
         good = good && std::fabs(normal[axis] - water_normal[axis]) < 1e-3;
       }
-      const double rough = std::max(static_cast<double>(constants[(pixel * 4) + 1]), variant.soft ? 22.0 / 255.0 : 0.0);
+      const double own_rough = constants[(pixel * 4) + 1];
+      const double rough = variant.soft ? std::max(own_rough, 22.0 / 255.0) : std::min(own_rough, 12.0 / 255.0);
+      no_mirrors += (!variant.soft && roughness[pixel] > 12) ? 1 : 0;
       good = good && std::fabs(roughness[pixel] - (rough * 255.0)) <= 1.0
              && std::fabs(specular[pixel * 4] - SpecularGuide(0.02, 0.02, rough, n_dot_v)) <= 1.0;
       guides_bad += good ? 0 : 1;
     }
     CHECK(depth_bad == 0 && guides_bad == 0 && land_bad == 0, "rt_water_plane, %s: %zu depths and %zu guides of water wrong, %zu pixels of land", variant.name, depth_bad,
           guides_bad, land_bad);
+    CHECK(no_mirrors == 0, "rt_water_plane, %s: %zu pixels of water past the helper's mirrors (a roughness over 12 / 255)", variant.name, no_mirrors);
     std::printf("rt_water_plane %ux%u, %s: water's depth %zu, guides %zu, land %zu apart\n", WIDTH, HEIGHT, variant.name, depth_bad, guides_bad, land_bad);
   }
 }
@@ -4564,6 +4571,158 @@ static void TestReflectionLobe(const std::string& games, const std::string& fold
     std::printf("reflections' lobe, roughness %.1f: the environment's filter takes %.3f within 20 degrees, ours %.3f\n", ROUGHNESSES[y], share, inside / whole);
   }
   CHECK(squared, "addon.cpp's RaySettings does not ask for alpha = roughness squared");
+  // The game's reflection passes: the HiZ, the march with its blurs and the copies each ask whether the water still needs the march; the copy
+  // of the lit scene also whether it is last frame's light.
+  const auto count = [&addon](std::string_view asked) {
+    size_t found = 0;
+    for (size_t at = addon.find(asked); at != std::string::npos; at = addon.find(asked, at + asked.size())) ++found;
+    return found;
+  };
+  const size_t march_hooks = count("|| twshogun2::ray_tracing::WaterKeepsMarch()");
+  const size_t light_hooks = count("|| (hash == 0xBC3CB71Du && twshogun2::ray_tracing::KeepsColor())");
+  CHECK(march_hooks == 3, "addon.cpp: %zu of 3 hooks ask WaterKeepsMarch", march_hooks);
+  CHECK(light_hooks == 1, "addon.cpp: %zu of 1 hooks ask KeepsColor for the lit scene's copy", light_hooks);
+}
+
+// 26. dofcoc00 (depth of field High) against the game's 0xB25F26C7: eight bright pixels over a grey picture, each at its own depth past the
+//     focus, so each with its own circle of confusion. The disc's radius (m_info.w) counts in render pixels, as its vertex shader 0x9FA16635
+//     takes it: at 100 % the game's, at 50 % (the picture in the top left quarter) half the game's: as wide on the screen.
+static void TestBokeh(const std::string& games, const std::string& folder) {
+  std::ifstream file(folder + "/0xB25F26C7.cs_5_0.cso", std::ios::binary);
+  const std::vector<char> game_code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  const std::wstring path(games.begin(), games.end());
+  FolderInclude include(path + L"/twshogun2completeedition/shaders");
+  ComPtr<ID3DBlob> ours_code;
+  ComPtr<ID3DBlob> errors;
+  if (game_code.empty()
+      || FAILED(D3DCompileFromFile((path + L"/twshogun2completeedition/shaders/dofcoc00_0xB25F26C7.cs_5_0.hlsl").c_str(), nullptr, &include,
+                                   "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, ours_code.GetAddressOf(), errors.GetAddressOf()))) {
+    std::printf("missing 0xB25F26C7, or %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+    std::exit(2);
+  }
+  ComPtr<ID3D11ComputeShader> game;
+  ComPtr<ID3D11ComputeShader> ours;
+  device->CreateComputeShader(game_code.data(), game_code.size(), nullptr, game.GetAddressOf());
+  device->CreateComputeShader(ours_code->GetBufferPointer(), ours_code->GetBufferSize(), nullptr, ours.GetAddressOf());
+  constexpr UINT SIZE = 128;  // the textures', square
+  constexpr UINT DISCS = 8;
+  constexpr UINT SPACING = 8;
+  std::vector<float> picture(static_cast<size_t>(SIZE) * SIZE * 4, 0.1f);
+  std::vector<float> depth(static_cast<size_t>(SIZE) * SIZE);
+  for (UINT y = 0; y < SIZE; ++y) {
+    for (UINT x = 0; x < SIZE; ++x) {
+      const size_t pixel = (static_cast<size_t>(y) * SIZE) + x;
+      depth[pixel] = 0.4f + (0.08f * static_cast<float>(std::min(x / SPACING, DISCS - 1)));
+      if (x < DISCS * SPACING && x % SPACING == 4 && y == 20) std::fill_n(picture.begin() + static_cast<std::ptrdiff_t>(pixel * 4), 4, 10.f);
+    }
+  }
+  const std::vector<float> still(static_cast<size_t>(SIZE) * SIZE * 4);
+  const std::array<float, 4> grey = {0.1f, 0.1f, 0.1f, 0.1f};
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 4> views = {
+      Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, picture.data(), SIZE * 16, D3D11_BIND_SHADER_RESOURCE).Get()),
+      Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32_FLOAT, depth.data(), SIZE * 4, D3D11_BIND_SHADER_RESOURCE).Get()),
+      Srv(Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, still.data(), SIZE * 16, D3D11_BIND_SHADER_RESOURCE).Get()),
+      Srv(Texture(1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, grey.data(), 16, D3D11_BIND_SHADER_RESOURCE).Get())};
+  const std::array<ID3D11ShaderResourceView*, 4> bound_views = {views[0].Get(), views[1].Get(), views[2].Get(), views[3].Get()};
+  // Depth_of_field_cb: the largest radius 30 pixels, a hotspot from twice the grey on, no tilt shift.
+  std::array<float, 37 * 4> field = {};
+  field[4] = 30.f;
+  field[5] = 2.f;
+  const auto field_buffer = Constants(field.data(), sizeof(field));
+  struct Disc {
+    std::array<float, 4> info;
+    std::array<float, 4> colour;
+  };
+  // The discs by their column, radius 0 where there is none.
+  const auto run = [&](ID3D11ComputeShader* shader, float scale) {
+    const float render = SIZE * scale;
+    std::array<float, 44 * 4> camera = {};
+    for (int matrix = 0; matrix < 8; ++matrix) {
+      for (int row = 0; row < 4; ++row) camera[((2 + (matrix * 4) + row) * 4) + row] = 1.f;  // the identity: the depth is the way
+    }
+    camera[38 * 4] = render;
+    camera[(38 * 4) + 1] = render;
+    const auto camera_buffer = Constants(camera.data(), sizeof(camera));
+    ShaderInjectData data = {};
+    data.render_scale_x = scale;
+    data.render_scale_y = scale;
+    data.heat_haze = 1.f;
+    std::array<float, ((sizeof(ShaderInjectData) + 15) / 16) * 4> registers = {};
+    std::memcpy(registers.data(), &data, sizeof(data));
+    const auto injection = Constants(registers.data(), sizeof(registers));
+    // In focus from 0.1 to 0.2, wholly out of it from 1 on.
+    const std::array<float, 6> focus = {0.15f, 0.f, 0.1f, 0.05f, 0.2f, 1.f};
+    const std::array<uint32_t, 4> arguments = {4, 0, 0, 0};
+    const std::vector<Disc> none(static_cast<size_t>(DISCS) * 4);
+    const auto buffer = [](const void* values, UINT bytes, UINT stride) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS,
+                                      .MiscFlags = static_cast<UINT>((stride != 0) ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED : D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS),
+                                      .StructureByteStride = stride};
+      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = values};
+      ComPtr<ID3D11Buffer> made;
+      device->CreateBuffer(&desc, &initial, made.GetAddressOf());
+      return made;
+    };
+    const auto focus_buffer = buffer(focus.data(), sizeof(focus), sizeof(focus));
+    const auto disc_buffer = buffer(none.data(), static_cast<UINT>(none.size() * sizeof(Disc)), sizeof(Disc));
+    const auto argument_buffer = buffer(arguments.data(), sizeof(arguments), 0);
+    std::array<ComPtr<ID3D11UnorderedAccessView>, 7> targets;
+    device->CreateUnorderedAccessView(focus_buffer.Get(), nullptr, targets[0].GetAddressOf());
+    for (const UINT slot : {1u, 2u}) targets[slot] = Uav(Texture(SIZE, SIZE, DXGI_FORMAT_R32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS).Get());
+    for (const UINT slot : {3u, 4u}) targets[slot] = Uav(Texture(SIZE, SIZE, DXGI_FORMAT_R32G32B32A32_FLOAT, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS).Get());
+    D3D11_UNORDERED_ACCESS_VIEW_DESC append = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
+    append.Buffer = {.FirstElement = 0, .NumElements = static_cast<UINT>(none.size()), .Flags = D3D11_BUFFER_UAV_FLAG_APPEND};
+    device->CreateUnorderedAccessView(disc_buffer.Get(), &append, targets[5].GetAddressOf());
+    D3D11_UNORDERED_ACCESS_VIEW_DESC raw = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
+    raw.Buffer = {.FirstElement = 0, .NumElements = 4, .Flags = D3D11_BUFFER_UAV_FLAG_RAW};
+    device->CreateUnorderedAccessView(argument_buffer.Get(), &raw, targets[6].GetAddressOf());
+    std::array<ID3D11UnorderedAccessView*, 7> bound = {};
+    for (size_t slot = 0; slot < targets.size(); ++slot) bound[slot] = targets[slot].Get();
+    const std::array<UINT, 7> counters = {};
+    const std::array<ID3D11Buffer*, 2> buffers = {camera_buffer.Get(), field_buffer.Get()};
+    context->CSSetShader(shader, nullptr, 0);
+    context->CSSetShaderResources(0, static_cast<UINT>(bound_views.size()), bound_views.data());
+    context->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+    context->CSSetConstantBuffers(13, 1, injection.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, static_cast<UINT>(bound.size()), bound.data(), counters.data());
+    context->Dispatch(static_cast<UINT>(render) / 32, static_cast<UINT>(render) / 32, 1);
+    context->ClearState();
+    const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = static_cast<UINT>(none.size() * sizeof(Disc)), .Usage = D3D11_USAGE_STAGING,
+                                            .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> staging;
+    device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
+    context->CopyResource(staging.Get(), disc_buffer.Get());
+    std::vector<Disc> written(none.size());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    std::memcpy(written.data(), mapped.pData, written.size() * sizeof(Disc));
+    context->Unmap(staging.Get(), 0);
+    std::array<Disc, DISCS> discs = {};
+    for (const auto& disc : written) {
+      if (disc.info[3] > 0.f) discs[std::min(static_cast<UINT>(disc.info[0]) / SPACING, DISCS - 1)] = disc;
+    }
+    return discs;
+  };
+  for (const float scale : {1.f, 0.5f}) {
+    const auto games_discs = run(game.Get(), scale);
+    const auto our_discs = run(ours.Get(), scale);
+    size_t radius_apart = 0;
+    size_t rest_apart = 0;
+    size_t wide = 0;  // CONTROL: over the least radius, where the scale shows
+    for (UINT index = 0; index < DISCS; ++index) {
+      const auto& wanted = games_discs[index];
+      const auto& got = our_discs[index];
+      wide += (wanted.info[3] * scale > 0.5f) ? 1 : 0;
+      radius_apart += Near(got.info[3], std::max(wanted.info[3] * scale, 0.5f), 1e-5f) ? 0 : 1;
+      const bool same = got.info[0] == wanted.info[0] && got.info[1] == wanted.info[1] && got.info[2] == wanted.info[2] && got.colour == wanted.colour;
+      rest_apart += same ? 0 : 1;
+    }
+    CHECK(radius_apart == 0 && wide == DISCS, "bokeh at scale %.1f: %zu of %u discs not as wide on the screen as the game's at 100 %% (%zu wide)", scale,
+          radius_apart, DISCS, wide);
+    CHECK(rest_apart == 0, "bokeh at scale %.1f: place or light of %zu discs off the game's", scale, rest_apart);
+    std::printf("dofcoc00, scale %.1f: the widest disc's radius %.3f render pixels, the game's %.3f\n", scale, our_discs[DISCS - 1].info[3],
+                games_discs[DISCS - 1].info[3]);
+  }
 }
 
 int main(int argc, char** argv) {
@@ -4599,8 +4758,10 @@ int main(int argc, char** argv) {
       TestGlow(games, argv[3]);
     } else if (part == "25") {
       TestReflectionLobe(games, argv[3]);
+    } else if (part == "26") {
+      TestBokeh(games, argv[3]);
     } else {
-      std::printf("no part %s by itself (7, 11, 13, 17, 19, 21 to 25)\n", part.c_str());
+      std::printf("no part %s by itself (7, 11, 13, 17, 19, 21 to 26)\n", part.c_str());
       return 2;
     }
     std::printf(failures == 0 ? "PART %s PASS\n" : "PART %s FAILED: %d\n", part.c_str(), failures);
@@ -4648,6 +4809,7 @@ int main(int argc, char** argv) {
     TestResolve(games, argv[3]);
     TestGlow(games, argv[3]);
     TestReflectionLobe(games, argv[3]);
+    TestBokeh(games, argv[3]);
   }
   TestSunTint(games);
   TestParticleQuads(games);

@@ -5,7 +5,8 @@
 // on, the haze is drawn into the scene here as well, before DLSS (the tonemap distorts it again). Truncated to whole
 // pixels, so only strong haze shows (ATN: haze stayed over burning houses at Heat Haze 0). HDR: x VFX Distortion: Heat
 // Haze. Render scale: the offsets are in screen UV, but the image only fills the top-left render scale of
-// the full-size textures: x the scale. At full size and Heat Haze 1 the same as the game's.
+// the full-size textures: x the scale. The bokeh discs' radius counts in render pixels (vs 0x9FA16635): x the scale too.
+// At full size and Heat Haze 1 the same as the game's.
 #include "../shared.h"
 
 struct Focal_info
@@ -96,7 +97,7 @@ void main(int3 dispatch_thread_id : SV_DispatchThreadID)
   if (coc > 0.1f && pixel_index.x < g_viewport_dimensions.x && pixel_index.y < g_viewport_dimensions.y && is_hotspot)
   {
     Bokeh_struct bokeh;
-    bokeh.m_info = float4(out_pixel_index.xy, center_depth, max(coc * g_dof_bokeh_sprite_radius, 0.5f));
+    bokeh.m_info = float4(out_pixel_index.xy, center_depth, max(coc * g_dof_bokeh_sprite_radius * render_scale.x, 0.5f));
     bokeh.m_color = center_color;
     t_bokeh_hotspots_draw_indirect.InterlockedAdd(4, 1);
     t_bokeh_hotspots_append.Append(bokeh);

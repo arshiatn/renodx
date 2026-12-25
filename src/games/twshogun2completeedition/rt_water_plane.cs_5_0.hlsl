@@ -6,8 +6,8 @@
 // Shogun 2's Ray-Traced Water Reflections (ray_tracing.hpp WaterSurface, before the reflections' first pass ssrhiz00): the water (the
 // sea, rivers and lakes, the campaign map's) is drawn after the sun light draw, which the guides come from, and before the reflections,
 // its normal, roughness and mark in the G-buffer. Where the mark stands: the guides of water (u1-u4: no diffuse albedo, specular albedo
-// F0 0.02 pre-integrated at this view and roughness (RrSpecularAlbedo), the water's own normal and roughness, 0 the sea's, 0.05 the
-// rivers', or Softer Water Reflections' more), its depth (u0) and the water mask (u5: 1); elsewhere the scene's depth, the guides as
+// F0 0.02 pre-integrated at this view and roughness (RrSpecularAlbedo), the water's own normal and roughness, 0 the sea's, 12 / 255 the
+// rivers' 0.05, or Softer Water Reflections' more), its depth (u0) and the water mask (u5: 1); elsewhere the scene's depth, the guides as
 // written, mask 0. The depth is the game's, or where a water's draw did not write it the nearer of it and: the sea's plane (its vertex
 // shader's g_decal_ocean_projection_plane; g_sea), each pixel's view ray against it where the scene lies under it; the water planes'
 // meshes, drawn again depth-only (t1, g_meshes).
@@ -73,7 +73,8 @@ void main(uint3 id : SV_DispatchThreadID)
     diffuse_albedo[id.xy] = float4(0.f, 0.f, 0.f, 1.f);
     const float4 on_water = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), surface, 1.f), inv_view_projection);
     const float3 to_camera = normalize(camera_position - on_water.xyz / on_water.w);
-    const float water_roughness = max(constants.y, g_water_roughness);
+    // [OURS] The rivers' 0.05 rounds up in the 8-bit guide, past the helper's mirrors (under 0.05): one ray in a lobe that nothing smooths.
+    const float water_roughness = (g_water_roughness > 0.f) ? max(constants.y, g_water_roughness) : min(constants.y, 12.f / 255.f);
     specular_albedo[id.xy] = float4(RrSpecularAlbedo((float3)0.02f, water_roughness, dot(normal, to_camera)), 1.f);
     normals[id.xy] = float4(normal, 0.f);
     roughness[id.xy] = water_roughness;

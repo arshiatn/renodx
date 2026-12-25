@@ -38,6 +38,10 @@ What a player notices:
   left from the bottom under the water). Off: water keeps the game's own reflections beside the rays (it lost them).
 - **Ray-traced reflections** are as soft as the game's own on rough surfaces; they were far too sharp. (Not run in game.)
 - **Ray Reconstruction** is told the colour of roads, tracks and blood (it was told the bare ground's under them).
+- Fixed: **ray-traced reflections** without ray-traced Global Illumination and without the add-on's DLSS, FSR or XeSS showed an old,
+  frozen picture (or black) in what they met. (Not run in game.)
+- Fixed: **Depth of Field** at High: the bright discs were twice as wide at 50 % render scale; now they are as wide as at 100 %.
+  (Not run in game.)
 - With ray-traced sun shadows, roads, blood and other marks on the ground take the traced shadow too (they kept the game's shadow
   map, also where it had none).
 - In the rays: ropes keep their shadow and follow the ship, soldiers and horses count as moving, objects half in the shroud are whole,
@@ -154,7 +158,8 @@ Not to be fixed here: the campaign's crash on quitting (2026-11-14) is the game'
   the game's SSAO target after the sun draw, and the game's line-sweep SSAO (sweep and collect) no longer runs under it
   (faster). Where the rays have no AO for a frame the target reads open (no occlusion), never the old frame's.
 - Faster: under Ray-traced reflections the lit scene's copy into the reflections' radiance (cs50_preconvolve_copy) is
-  left out too, as its HiZ, mip chains, march and blurs were (the rays' light replaces what it fed).
+  left out too while the water has its own rays and the helper upscales, as its HiZ, mip chains, march and blurs were (the
+  rays' light replaces what it fed; without the helper's upscaler it is last frame's light for the rays).
 - Changed: Auto Thickness (Experimental) off by default in Ambient Occlusion and Global Illumination, as the other
   games.
 - Fixed: changing the render scale or the DLSS preset releases the game's DLSS feature and its parameters through the
