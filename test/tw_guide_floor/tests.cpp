@@ -7,7 +7,10 @@
 // pass (the guides of water mixed with its bed) and Warhammer III's writer, into R11G11B10_FLOAT as the bridge has them.
 // - late: water without a reflectance over a black bed gets 0.0001 for a diffuse albedo; the game's own water (reflectance 0.02) keeps 0.
 // - warhammer3: the sky 0.5 and no specular albedo whatever colour the G-buffer holds there; a black surface without a reflectance 0.0001.
-// Two planted faults, each a text of the shader left out, which their own row must catch: the late pass without the rule, the sky without its 0.5.
+// - pharaoh: a unit banner (flags 2 + 8, which the sun draws 4 x its colour) keeps 0.0001 in the rays' guide and has RTXPT's mix of its light in
+//   Ray Reconstruction's own (u6; the numbers by hand from DenoisingGuidesBaker.hlsl:354-357, :475-479); a lit surface, water and the sky the same in both.
+// Planted faults, each a text of the shader changed, which their own row must catch: the late pass without the rule, the sky without its 0.5; Pharaoh's
+// light not weighed (the formula), taken x 1 (the wiring) and mixed into the rays' guide (the wiring).
 // tests.exe <repository>
 #include <d3d11.h>
 #include <DirectXPackedVector.h>
@@ -20,6 +23,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -77,8 +81,8 @@ struct Surface {
   Texel material = {};
 };
 
-// Both albedo guides (diffuse, specular) of one surface, the same at every pixel. `settings`: b0's or b1's floats.
-std::array<Texel, 2> Guides(ID3D11ComputeShader* shader, const Surface& surface, const std::array<std::vector<float>, 2>& settings) {
+// The albedo guides (diffuse, specular, Ray Reconstruction's own diffuse) of one surface, the same at every pixel. `settings`: b0's or b1's floats.
+std::array<Texel, 3> Guides(ID3D11ComputeShader* shader, const Surface& surface, const std::array<std::vector<float>, 2>& settings) {
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> inputs;
   std::array<ID3D11ShaderResourceView*, 3> input_views = {};
   const std::array<Texel, 3> values = {surface.normal, surface.colour, surface.material};
@@ -87,16 +91,18 @@ std::array<Texel, 2> Guides(ID3D11ComputeShader* shader, const Surface& surface,
     Need(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &inputs[index])), "an input");
     input_views[index] = inputs[index].Get();
   }
-  constexpr std::array<DXGI_FORMAT, 4> FORMATS = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
-  std::array<ComPtr<ID3D11Texture2D>, 4> outputs;
-  std::array<ComPtr<ID3D11UnorderedAccessView>, 4> views;
-  std::array<ID3D11UnorderedAccessView*, 4> output_views = {};
+  constexpr std::array<DXGI_FORMAT, 5> FORMATS = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT,
+                                                  DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
+  constexpr std::array<size_t, 5> SLOTS = {0, 1, 6, 2, 3};
+  std::array<ComPtr<ID3D11Texture2D>, 5> outputs;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 5> views;
+  std::array<ID3D11UnorderedAccessView*, 7> output_views = {};
   for (size_t index = 0; index < outputs.size(); ++index) {
     outputs[index] = Texture(FORMATS[index], D3D11_BIND_UNORDERED_ACCESS);
     Need(SUCCEEDED(device->CreateUnorderedAccessView(outputs[index].Get(), nullptr, &views[index])), "an output");
-    output_views[index] = views[index].Get();
+    output_views[SLOTS[index]] = views[index].Get();
     constexpr std::array<float, 4> UNWRITTEN = {1.f, 1.f, 1.f, 1.f};
-    context->ClearUnorderedAccessViewFloat(output_views[index], UNWRITTEN.data());
+    context->ClearUnorderedAccessViewFloat(views[index].Get(), UNWRITTEN.data());
   }
   std::array<ComPtr<ID3D11Buffer>, 2> constants;
   std::array<ID3D11Buffer*, 2> constant_views = {};
@@ -112,7 +118,7 @@ std::array<Texel, 2> Guides(ID3D11ComputeShader* shader, const Surface& surface,
   context->CSSetUnorderedAccessViews(0, static_cast<UINT>(output_views.size()), output_views.data(), nullptr);
   context->Dispatch(1, 1, 1);
   context->ClearState();
-  std::array<Texel, 2> guides = {};
+  std::array<Texel, 3> guides = {};
   for (size_t index = 0; index < guides.size(); ++index) {
     D3D11_TEXTURE2D_DESC desc = {};
     outputs[index]->GetDesc(&desc);
@@ -147,7 +153,7 @@ int main(int argc, char** argv) {
   const auto adapter = tw_test::Adapter();
   Need(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)), "a D3D11 device");
   bool failed = false;
-  const auto row = [&](const std::string& name, bool holds, bool planted, const std::array<Texel, 2>& guides) {
+  const auto row = [&](const std::string& name, bool holds, bool planted, const std::array<Texel, 3>& guides) {
     failed |= holds == planted;
     std::printf("%s %s%s: diffuse %.6f %.6f %.6f, specular %.6f %.6f %.6f\n", holds != planted ? "PASS" : "FAIL", planted ? "planted fault, " : "", name.c_str(), guides[0][0], guides[0][1],
                 guides[0][2], guides[1][0], guides[1][1], guides[1][2]);
@@ -188,6 +194,40 @@ int main(int argc, char** argv) {
     if (planted) continue;
     const auto black = Guides(shader.Get(), {.normal = {0.5f, 0.5f, 0.f, 0.f}}, warhammer3_settings);
     row("warhammer3, black without a reflectance", Holds(black[0], 0.0001f) && Holds(black[1], 0.f), false, black);
+  }
+
+  // Pharaoh: b0 as the late pass's.
+  const std::string pharaoh = games + "twpharaohdynasties\\aa_rr_guides.cs_5_0.hlsl";
+  const Texel upright = {0.5f, 0.5f, 0.f, 1.f};
+  const Surface banner = {.normal = upright, .colour = {0.5f, 0.25f, 0.f, 1.f}, .material = {0.f, 0.f, 0.f, 10.f / 255.f}};
+  const std::string light = "RrGlowAlbedo(diffuse, 4.f * colour)";
+  const std::array<std::array<std::string, 3>, 4> pharaoh_faults = {{
+      {"", "", ""},
+      {"its light not weighed", light, "sqrt(4.f * colour / (1.f + 4.f * max(colour.r, max(colour.g, colour.b))))"},
+      {"its light x 1", light, "RrGlowAlbedo(diffuse, colour)"},
+      {"its light in the rays' guide", "RrDiffuseAlbedo(diffuse, reflectance)", "RrDiffuseAlbedo(4.f * colour, reflectance)"},
+  }};
+  for (const auto& [fault, text, becomes] : pharaoh_faults) {
+    const auto shader = Shader(pharaoh, "", text, becomes);
+    const auto guides = Guides(shader.Get(), banner, late_settings);
+    // 4 x the colour, (2, 1, 0): sqrt(ReinhardMax) (0.8165, 0.5774, 0), its mean's root 0.68163 the weight, 0.8 x + 0.1 the mix.
+    constexpr std::array<float, 3> MIXED = {0.51340f, 0.38299f, 0.06816f};
+    bool mixed = true;
+    for (size_t channel = 0; channel < MIXED.size(); ++channel) {
+      mixed = mixed && std::abs(guides[2][channel] - MIXED[channel]) <= MIXED[channel] / 32.f;
+    }
+    row(fault.empty() ? "pharaoh, a unit banner" : "pharaoh, a unit banner, " + fault, mixed && Holds(guides[0], 0.0001f) && Holds(guides[1], 0.f), !fault.empty(), guides);
+    std::printf("  Ray Reconstruction's own diffuse guide %.6f %.6f %.6f\n", guides[2][0], guides[2][1], guides[2][2]);
+    if (!fault.empty()) continue;
+    const std::array<std::pair<std::string, Surface>, 3> others = {{
+        {"pharaoh, a lit surface", {.normal = upright, .colour = banner.colour, .material = {0.04f, 0.04f, 0.04f, 0.f}}},
+        {"pharaoh, water", {.normal = {0.5f, 0.5f, 1.f, 1.f}, .colour = {1.f, 1.f, 1.f, 1.f}, .material = {0.f, 0.f, 0.f, 64.f / 255.f}}},
+        {"pharaoh, the sky", {}},
+    }};
+    for (const auto& [name, surface] : others) {
+      const auto same = Guides(shader.Get(), surface, late_settings);
+      row(name + " the same in both", same[0] == same[2], false, same);
+    }
   }
   std::printf("%s\n", failed ? "FAIL" : "PASS");
   return failed ? 1 : 0;
