@@ -892,7 +892,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // A primary surface whose base colour is 0 has no lobe and no path, but its first ray's sky all the same (own_sky:
     // PathTraceTexel's estimator at every surface). [OURS] 35.
     bool sky_only = primary && initial && !shiny && !any(from.albedo > 0.f);
-    if (!sky_only && !ctx.ValidContinuationRayBrdfOverPdf()) break;
+    if (!sky_only && !ctx.ValidContinuationRayBrdfOverPdf()) {
+#if defined(PT_NRD)
+      // No ray left: NVIDIA's 0 [NV: RTXDI FullSample PSRUtils.hlsli:167-170, :296; NRD-Sample TraceOpaque.cs.hlsl:173].
+      if (primary && initial && user_data.nrd_distance == PT_NRD_FAR) user_data.nrd_distance = 0.f;
+#endif
+      break;
+    }
     if (shiny) {
       // A shiny primary's path carries all the light of its pixel, so its own draw is cut at 0.01 at most, as in RTXCR, whose paths
       // carry it all too (spec:rtxcr@9db7dd3:samples/pathtracer/shaders/PathtracingPass.rgs.hlsl:397-401, src/Ui/PathtracerUi.h:106);
@@ -961,7 +967,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
 #if defined(PT_NRD)
     // A sharp draw's too, whose segment stays the traced ray [NV: RTXDI FullSample PSRUtils.hlsli:167-170, :220-223: the first ray that is no mirror's].
-    if (primary && initial && sharp && !mirrored && hit && user_data.nrd_distance == PT_NRD_FAR) user_data.nrd_distance = query.CommittedRayT();
+    if (primary && initial && sharp && !mirrored && hit && (user_data.nrd_distance == PT_NRD_FAR || user_data.nrd_distance == 0.f)) user_data.nrd_distance = query.CommittedRayT();
 #endif
     if (sky_only) break;
     SurfacePoint surface_point = (SurfacePoint)0;
@@ -975,8 +981,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     if (primary && !sharp) {
       // [OURS] 30, until R-2381's eye at 0: the primary's segment runs from its surface point (RAB_GetSurfaceWorldPos) to
       // the hit, with that direction's lobe density (a cosine lobe's base colour / pdf is the same in every direction, so
-      // the throughput keeps its factor; a shiny primary's is not, and is multiplied below). Reason: its rays leave SurfaceOffset off the depth buffer's point, millimetres to
-      // decimetres, so with the traced ray's own start the shift's Jacobian and reconnection, which start at the surface
+      // the throughput keeps its factor; a shiny primary's is not, and is multiplied below). Reason: its rays leave off the surface point (RayStart; without a
+      // drawn triangle by up to decimetres), so with the traced ray's own start the shift's Jacobian and reconnection, which start at the surface
       // point (HybridShift.hlsli:80-111), would differ from the initial path's by about offset / distance, and the shift
       // onto a path's own surface would not return the path. The break fires only at a degenerate segment: a hit behind
       // the surface's plane, from a start moved toward the camera at an edge pixel.
@@ -991,7 +997,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if defined(MUTANT_LAST_DISTANCE)
         if (initial) user_data.nrd_distance = payload.hit_distance;
 #else
-        if (initial && user_data.nrd_distance == PT_NRD_FAR) user_data.nrd_distance = payload.hit_distance;
+        if (initial && (user_data.nrd_distance == PT_NRD_FAR || user_data.nrd_distance == 0.f)) user_data.nrd_distance = payload.hit_distance;
 #endif
 #endif
         segment.Direction = (surface_point.position - PT_LEAVING_PLACE(from)) / max(payload.hit_distance, 1e-6f);

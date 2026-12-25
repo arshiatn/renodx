@@ -15,7 +15,7 @@ static const float GUIDE_BEHIND = -0.5f;
 // from the surface toward the camera, any length.
 // NVIDIA turns the normal of a triangle seen from behind [NV: NRD-Sample RaytracingShared.hlsli:591, :614, :747, :767,
 // sandbox 515d0d5]. The games' G-buffer normals are not turned: a sail, a flag or a leaf seen from behind holds its front's.
-// [OURS: the G-buffer holds no front-face bit, so the depth's normal stands for it, from GUIDE_BEHIND on: the games' grass
+// [OURS OP-073: the G-buffer holds no front-face bit, so the depth's normal stands for it, from GUIDE_BEHIND on: the games' grass
 // holds the ground's up normal on upright blades, at about 90 degrees to the blade's own side and a little past it, and
 // that normal turned round would point into the ground.] A triangle seen from behind has its own side away from the camera:
 // a guide that faces it is never turned, whatever the depth's normal says at an outline or on something thin.

@@ -219,6 +219,7 @@ class Picture {
   std::optional<Row4> scene_eye;
   bool lamps_lit = true;
   bool sun_up = true;
+  std::array<float, 3> toward_sun = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
   std::optional<std::array<float, 6>> sky_cube;
@@ -340,7 +341,7 @@ class Picture {
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
-    sun[0] = {0.36f, 0.8f, 0.48f, sun_up ? 1.f : 0.f};
+    sun[0] = {toward_sun[0], toward_sun[1], toward_sun[2], sun_up ? 1.f : 0.f};
     sun[1] = scene_eye ? Row4{} : now.eye;
     if (game_sun_given) sun[2] = {3.f, 2.8f, 2.4f, 1.f};
     if (sky_cube) {

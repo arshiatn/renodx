@@ -11,7 +11,8 @@
 //   P3   the share of the rays that meet their OWN triangle; the place exact but for the raster's 1 / 256 pixel grid and float32, 60 m to 6 km, 2160 and
 //        720 lines, any view tilt from cosine 0.05: sun, torches (both rays), ambient (also from spots across a pixel whose neighbour shows another
 //        triangle), short bounce, a path's first ray, the rays toward a kept sample (reuse, shading, ReSTIR GI) at most 0.1 %. PLANTED: the place itself, 1 mm on; a spot not put onto the triangle's plane. Told without a bar, for the
-//        steps and the begins are NVIDIA's: 2 to 15 m, with float32's noise of a camera 900 m from the map's middle.
+//        steps and the begins are NVIDIA's: 2 to 15 m, with float32's noise of a camera 900 m from the map's middle; but a path's first ray, whose step and begin
+//        have to be one sample's, at most 0.1 % at 8 and 15 m. PLANTED: vk_lod_clusters' step with RTXDI's begin.
 //   P3b  the share of the torch rays (the paths' texel's too), of those toward a kept sample and of the module's toward a path's vertex that meet the TARGET's own
 //        triangle, a ceiling 5 m over a floor, the point on it: at most 0.1 %. PLANTED: not aimed again from where the ray leaves.
 // Usage: drawn_face.exe <this folder> <src\games\twattila> <vk_lod_clusters\shaders\render_shading.glsl>
@@ -264,7 +265,7 @@ void TestOwnTriangle(const std::string& source, const std::string& functions) {
                                         {"PLANTED a spot off the triangle's plane", SPOT, false, true, true}}};
   const std::string spots_off_the_plane = Changed(functions, "return off - face.normal * dot(off, face.normal);", "return off;");
   // The share of a row's rays that meet their own triangle, and whether enough were sent.
-  const auto met = [&](const Row& row, double distance, double lines, double noise) {
+  const auto met = [&](const Row& row, const std::string& text, double distance, double lines, double noise) {
     std::vector<Ask> asks(COUNT);
     std::vector<Seen> seen(COUNT);
     for (size_t index = 0; index < COUNT; ++index) {
@@ -276,7 +277,7 @@ void TestOwnTriangle(const std::string& source, const std::string& functions) {
     }
     size_t rays = 0;
     size_t own = 0;
-    const std::vector<Answer> answers = Run(source, (row.planted && row.kind == SPOT) ? spots_off_the_plane : functions, asks, row.conservative);
+    const std::vector<Answer> answers = Run(source, text, asks, row.conservative);
     for (size_t index = 0; index < COUNT; ++index) {
       rays += answers[index].made;
       own += Meets(answers[index], Along(Double(asks[index].place), -seen[index].before, seen[index].normal), seen[index].normal) ? 1u : 0u;
@@ -288,7 +289,7 @@ void TestOwnTriangle(const std::string& source, const std::string& functions) {
       std::string shares;
       bool good = true;
       for (const double distance : {60.0, 220.0, 500.0, 1000.0, 6000.0}) {
-        const auto [share, enough] = met(row, distance, lines, 3e-5);
+        const auto [share, enough] = met(row, (row.planted && row.kind == SPOT) ? spots_off_the_plane : functions, distance, lines, 3e-5);
         shares += std::format(" {:.0f} m {:.4f} %", distance, share);
         good = good && enough && (row.planted ? share > 0.1 : share <= 0.1);
       }
@@ -298,9 +299,15 @@ void TestOwnTriangle(const std::string& source, const std::string& functions) {
   for (const Row& row : ROWS) {
     if (row.planted) continue;
     std::string shares;
-    for (const double distance : {2.0, 4.0, 8.0, 15.0}) shares += std::format(" {:.0f} m {:.4f} %", distance, met(row, distance, 2160.0, 5e-5).first);
+    for (const double distance : {2.0, 4.0, 8.0, 15.0}) shares += std::format(" {:.0f} m {:.4f} %", distance, met(row, functions, distance, 2160.0, 5e-5).first);
     std::printf("  told P3  near, %s: meet their own triangle%s\n", row.name, shares.c_str());
   }
+  constexpr Row PATHS = {"a path's first ray", PATH, false, true};
+  const auto [at_8, enough_8] = met(PATHS, functions, 8.0, 2160.0, 5e-5);
+  const auto [at_15, enough_15] = met(PATHS, functions, 15.0, 2160.0, 5e-5);
+  Bar(enough_8 && enough_15 && at_8 <= 0.1 && at_15 <= 0.1, std::format("P3  near, {}: meet their own triangle 8 m {:.4f} % 15 m {:.4f} %", PATHS.name, at_8, at_15));
+  const auto [mixed, enough_mixed] = met(PATHS, Changed(functions, "PATH_RAY_TMIN = 1e-4f;", "PATH_RAY_TMIN = 1e-5f;"), 8.0, 2160.0, 5e-5);
+  Bar(enough_mixed && mixed > 0.1, std::format("P3  near, PLANTED {} with RTXDI's begin: meet their own triangle 8 m {:.4f} %", PATHS.name, mixed));
 }
 
 void TestTarget(const std::string& source, const std::string& functions) {

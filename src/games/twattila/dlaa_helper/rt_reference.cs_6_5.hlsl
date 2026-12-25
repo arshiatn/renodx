@@ -265,6 +265,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 normal;
     float3 origin;
     float3 surface = position.xyz;
+#if defined(REF_PATHS)
+    float3 game_normal = 0.f;  // with REF_DRAWN_NORMAL: the G-buffer's, unturned
+#endif
     bool met_masked = false;
 #if defined(REF_PATHS)
     RefPrimaryStart primary = REF_NO_PRIMARY;
@@ -291,6 +294,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       origin = LeavingOrigin(surface, primary_point.face_normal, primary_point.error_scale);
       if ((ref_word & REF_DRAWN_NORMAL) != 0u) {
         normal = PixelNormal(pixel, position);
+        game_normal = normal;
         primary.face = DrawnFaceOf(geo_normals[pixel]);
         if (all(primary.face.normal == 0.f)) {  // a take without drawn normals: its record's mark (fences and units' cut-outs count as plants there)
           primary.face.normal = primary_point.face_normal;
@@ -436,7 +440,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         // its disk) and every local light's, no bounce; `sun` and `torches` the one half's light arriving.
         float3 arriving = 0.f;
         if (variant != REF_TORCHES) {
-          arriving = RefSunLight() * max(dot(normal, sun[uint2(0, 0)].xyz), 0.f) * RefSunVisibility(origin, normal, u, false, overflow);
+          // The game multiplies its sun by its own normal, and the ray leaves on the sun's side of the triangle (rt_camera.hlsli PixelSunStart).
+          const float3 sun_normal = any(game_normal != 0.f) ? game_normal : normal;
+          const float3 sun_start = RefStartToward(origin, primary, sun[uint2(0, 0)].xyz);
+          arriving = RefSunLight() * max(dot(sun_normal, sun[uint2(0, 0)].xyz), 0.f) * RefSunVisibility(sun_start, sun_normal, u, false, overflow);
         }
         if (variant != REF_SUN && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefLights(origin, normal, true, true, u, primary, overflow);
         sum += float4((variant == REF_LOUT) ? screen_albedo * arriving : arriving, 1.f);

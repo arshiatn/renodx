@@ -6,7 +6,8 @@
 // The drawn triangle's rules (R-2725 N2b) where sky.hpp and temporal.hpp do not ask them: in the hybrid's own passes (rt_path.cs_6_5.hlsl) and in the exact picture
 // (rt_reference.cs_6_5.hlsl) on this program's pictures, and for a shining plant in the module. The scenes are turned so that the triangle lies level and the pixel's
 // normal leans as it leans from the triangle.
-//   P7b  one sheet seen from behind, its pixel holding its front's normal, in the exact picture: the whole sky (1 +- 2 %), by its own start and by the helper's.
+//   P7b  one sheet seen from behind, its pixel holding its front's normal, in the exact picture: the whole sky (1 +- 2 %), by its own start and by the helper's;
+//        with the sun on its front the game's sun light by that front's normal (+- 2 %), none with the sun on the side the camera sees.
 //   P7c  a standing card, the pixel's normal straight up, F0 0.04, roughness 0.5, sky above and below, seen from 20 degrees over the ground: the shine's light the
 //        same with the plant's bit and without it (1 %) in the hybrid's whole reflections and in the module; the matte light 1 +- 2 % with it, 0.5 +- 2 % without,
 //        in the hybrid and in the module's frames without the shine. In a frame with it both of the module's lobes stand about the bent normal (rt_lobe_normal.hlsli):
@@ -54,6 +55,7 @@ class FaceTest {
     gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
     if (!gpu_->Execute()) return Check(false, "Faces: the cube");
     ExactSheet();
+    ExactSun();
     FirstRays();
     HybridCard();
     ModuleCard();
@@ -119,6 +121,51 @@ class FaceTest {
         const bool enough = samples >= double{SAMPLES} * PICTURE_PIXELS / 2;
         Check(enough && (planted ? light < 0.1 * samples : std::abs((light / samples) - 1.) <= MATTE_LIMIT), (planted ? "PLANTED its normal not turned, is found: " : "") + text);
       }
+    }
+  }
+
+  // The game's sun on that sheet: its own shader multiplies by the front's normal, unturned, so it lights the sheet from the front alone, and the light shows on both sides.
+  void ExactSun() const {
+    constexpr uint32_t REF_SUN = 11;  // rt_reference.hlsli's
+    constexpr uint32_t REF_DRAWN_NORMAL = 1u << 20;
+    constexpr uint32_t REF_STATE_WORDS = 260;
+    constexpr uint32_t SAMPLES = 4;
+    constexpr double GREEN = 2.8;  // Picture::Run's sun
+    struct Look {
+      const char* name;
+      float height;  // the sun's direction: below, on the sheet's front, or above
+      double cosine;
+      std::optional<Fault> fault;
+    };
+    const PictureCamera camera = PictureCameraAt({0., 3., 0.}, 0.3, -0.7);
+    for (const Look& look : {Look{.name = "P7b the sun on a sheet's front, seen from behind", .height = -0.8f, .cosine = 0.8}, Look{.name = "P7b the sun on a sheet's back, seen from there", .height = 0.8f, .cosine = 0.},
+                             Look{.name = "PLANTED the sun by the turned normal, is found", .height = -0.8f, .cosine = 0.8, .fault = Fault{"rt_reference.cs_6_5.hlsl", "any(game_normal != 0.f) ? game_normal : normal;", "normal;"}},
+                             Look{.name = "PLANTED the sun's ray from the camera's side, is found", .height = -0.8f, .cosine = 0.8, .fault = Fault{"rt_reference.cs_6_5.hlsl", "RefStartToward(origin, primary, sun[uint2(0, 0)].xyz);", "origin;"}}}) {
+      Picture picture = Level("float3(0.f,-1.f,0.f)");
+      picture.sun_up = true;
+      picture.game_sun_given = true;
+      picture.toward_sun = {0.36f, look.height, 0.48f};
+      if (!picture.CreateUnderSky(SkyScene::OPEN) || !picture.SetDrawnNormals(LevelTriangle(false))) return Check(false, "Faces, the sun on a sheet: the scene");
+      picture.shared_defines = {"PATH_REGIR"};
+      const ComPtr<ID3D12Resource> state = gpu_->Writable(uint64_t{REF_STATE_WORDS} * 4);
+      picture.added["ref_state"] = {.resource = state.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = REF_STATE_WORDS};
+      const ComPtr<ID3D12Resource> sums = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      picture.added["ref_group_sum"] = {.resource = sums.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT};
+      picture.more_constants["ReferenceParameters"] = std::vector<uint8_t>(80);
+      picture.more_constants["Reference"] = BytesOf(std::array<uint32_t, 8>{REF_SUN | REF_DRAWN_NORMAL, SAMPLES, 0, 0, SAMPLES, 300, PICTURE_WIDTH, PICTURE_HEIGHT});
+      if (!picture.Run("", {"PICTURE_GBUFFER"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "Faces, the sun on a sheet: its G-buffer");
+      picture.fault = look.fault;
+      if (!picture.Run("rt_reference.cs_6_5.hlsl", {"REF_PATHS"}, ConstantsAt(1, camera), camera, camera)) return Check(false, "Faces, the sun on a sheet: the kernel");
+      double light = 0.;
+      double samples = 0.;
+      for (const Row4& sum : gpu_->ReadTexture<Row4>(sums.Get(), sizeof(Row4))) {
+        light += sum[1];
+        samples += sum[3];
+      }
+      const double expected = GREEN * look.cosine;
+      const double mean = light / std::max(samples, 1.);
+      const bool enough = samples >= double{SAMPLES} * PICTURE_PIXELS / 2;
+      Check(enough && (look.fault ? mean < 0.1 * expected : std::abs(mean - expected) <= MATTE_LIMIT * GREEN * 0.8), std::format("{}: {:.5f} for {:.5f} ({:.0f} samples)", look.name, mean, expected, samples));
     }
   }
 

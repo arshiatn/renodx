@@ -302,7 +302,9 @@ bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 // sit inside a beam or wall of their house and lose most of their light (8,381 places in two recordings).
 static const float SHADE_RAY_OFFSET = 0.01f;   // a ray that shades [NV: the same, :84]
 static const float REUSE_RAY_OFFSET = 0.001f;  // a visibility test inside reuse [NV: the same, :19, :34] or at a path's hit [NV: RAB_PathTracer.hlsli:365]
-static const float PATH_RAY_TMIN = 1e-5f;        // a path's first ray [NV: RTXDI FullSample RAB_PathTracer.hlsli:171]
+// A path's first ray, the begin that belongs to OffsetRay's step [NV: vk_lod_clusters render_pathtrace_raygen.glsl:898-900]. RTXDI's 1e-5 belongs to its own,
+// larger one (RAB_PathTracer.hlsli:146-173, AdjustRayOrigin).
+static const float PATH_RAY_TMIN = 1e-4f;
 // A light nearer than two offsets gets a ray of no length and is seen: NVIDIA's same text holds the end at the offset, where its
 // rays begin (:24-25), so its ray is empty too; ours begin at 0. (Ended at the offset, they went past a near lamp's point into
 // the lit wall itself: a wall 3 to 5 m from the eye lost 9/10 of the light of a 0.25 m torch less than that before it.)
@@ -315,8 +317,8 @@ float BounceRayTMin(float distance_to_camera) { return 0.001f * max(1.f, 0.1f * 
 // The ambient's [NV: vk_lod_clusters render_pathtrace_raygen.glsl:343].
 static const float AMBIENT_RAY_TMIN = 0.001f;
 // Off the drawn place along its triangle's normal on the ray's side, by its distance from the eye [NV: vk_lod_clusters shaders/render_shading.glsl:548-562,
-// for the sun, the ambient and the paths: render_pathtrace_raygen.glsl:314, :343, :898]. RTXDI's rays leave from the place itself, whose own error past
-// 3 km lets a third of them meet their own triangle.
+// for the sun, the ambient and the paths: render_pathtrace_raygen.glsl:314, :343, :898]. RTXDI's shadow and bounce rays leave from the place itself, whose own
+// error past 3 km lets a third of them meet their own triangle.
 float3 OffsetRay(float3 place, float3 face, float3 direction) {
   return place + ((dot(direction, face) >= 0.f) ? face : -face) * (length(place) / 65536.f);
 }
