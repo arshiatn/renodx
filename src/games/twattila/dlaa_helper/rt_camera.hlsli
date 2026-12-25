@@ -308,6 +308,21 @@ DrawnFace DrawnFaceAt(int2 pixel, float4 start_place) {
   return face;
 }
 
+// rt_lift.hlsl's TerminatorLift of each pixel: one slice, or this trace's and the last one's (SMOOTH_EDGES_KEPT).
+Texture2DArray<float4> terminator_lift : register(t89);
+
+// terminator_lift's slice of this trace, or of the last one: di_origin's turn while both are kept.
+uint LiftSlice(bool last) {
+  if ((smooth_edges & SMOOTH_EDGES_KEPT) == 0u) return 0u;
+  return (((path_flags & PATH_AMBIENT_PARITY) != 0u) != last) ? 0u : 1u;
+}
+
+// A pixel's DrawnFace::lift. 0 where its rays do not start at the drawn place: `moved` = kept start - place.
+float3 LiftOf(uint2 pixel, bool last, DrawnFace face, float3 moved) {
+  if (smooth_edges == 0u || !any(face.normal != 0.f) || any(moved != 0.f)) return 0.f;
+  return terminator_lift[uint3(pixel, LiftSlice(last))].xyz;
+}
+
 // Whether the surface the last trace showed at `place` (w its distance), its rays' start `start`, is gone from there in this
 // trace's picture: a body that moved, what RTX Remix has from its objects (hasStaticObjectMotion, rtxdi_temporal_reuse.comp.slang:93).
 // From its last place its own body blocks its rays now, so they start at this trace's [NV: RTX Remix
@@ -403,10 +418,12 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
 // render_pathtrace_raygen.glsl:835, :849, render_raytrace_clusters_hit.glsl:203-212: the shading normal alone, then the ray from offsetRay's start]. The
 // game multiplies with its own normal, and that question would paint a sail's coarse triangles black where it still sees the sun.
 float3 PixelSunStart(int2 pixel, float4 position, float3 normal, float3 toward, out float t_min) {
-  const DrawnFace face = DrawnFaceAt(pixel, position);
+  DrawnFace face = DrawnFaceAt(pixel, position);
   if (any(face.normal != 0.f)) {
     t_min = SHADE_RAY_OFFSET;
-    return LightRayStart(PastHidden(position), face, toward);
+    const float3 place = PastHidden(position);
+    face.lift = LiftOf(uint2(pixel), false, face, place - position.xyz);
+    return LightRayStart(place, face, toward);
   }
   t_min = 0.f;
   return PixelSunStart(position, normal, toward);

@@ -101,15 +101,16 @@ cbuffer Settings : register(b0) {
   // reflections' request, which reads no such range: ReblurHitDistanceParameters' A.
   float grass_shadow_range;
   uint light_tile_row;       // the light mask's tiles' first row (v31, rt_lights; 0: none)
-#if defined(NOISE_SEED_TERM)
-  uint noise_seed;  // a harness seed (lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED; 0: the game's noise): InterleavedGradientNoise's term
-#else
-  uint settings_padding;
-#endif
+  uint settings_last;        // bits 0 to 7: `smooth_edges`; lab builds: a harness seed
 };
 
+// Smooth Shadow Edges (SMOOTH_EDGES_*, 0: off). Defines: a library has no static of a cbuffer's value.
 #if defined(NOISE_SEED_TERM)
+#define smooth_edges 0u
+#define noise_seed settings_last  // lab builds: rt_d3d12.hpp RENODX_TW_NOISE_SEED (0: the game's noise), InterleavedGradientNoise's term
 static const float NOISE_SEED_SLOPE = 1.f / 128.f;  // a seed's IGN tilt: at most half this many cycles a pixel each way (igs_spec.md)
+#else
+#define smooth_edges (settings_last & 0xFFu)
 #endif
 
 static const uint SUN_SHADOWS = 1u;
@@ -1247,11 +1248,13 @@ bool FaceNormal(int2 pixel, out float3 face) {
 struct DrawnFace {
   float3 normal;
   bool plant;
+  float3 lift;  // TerminatorLift, for the rays toward the lights (rt_camera.hlsli LiftOf; 0: none)
 };
 static const DrawnFace NO_DRAWN_FACE = (DrawnFace)0;  // for a caller with a finished start
 DrawnFace DrawnFaceOf(uint texel) {
   DrawnFace face;
   if (!UnpackFace(texel, face.normal)) face.normal = 0.f;
+  face.lift = 0.f;
   face.plant = texel == 0xFFFFFFFFu || (texel < 0xFFFF0000u && (texel & 0x10000u) != 0u);  // a far tree's card is one without a normal
   return face;
 }
@@ -1266,10 +1269,60 @@ bool UnderFace(DrawnFace face, float3 direction) { return !face.plant && UnderTr
 // the point's own surface.
 float3 RayStart(float3 start, DrawnFace face, float3 direction) { return any(face.normal != 0.f) ? OffsetRay(start, face.normal, direction) : start; }
 float RayBegin(DrawnFace face, float offset) { return any(face.normal != 0.f) ? offset : 0.f; }
-// The same two toward a lamp or the sun at the surface on screen, `direction` of length 1, and nowhere else: the lift of round things (R-2638) changes
-// these alone.
-float3 LightRayStart(float3 start, DrawnFace face, float3 direction) { return RayStart(start, face, direction); }
-bool UnderLitFace(DrawnFace face, float3 direction) { return UnderFace(face, direction); }
+
+// The start of a ray toward a lamp or the sun at the surface on screen, and nowhere else, on a flat triangle that is painted round (R-2638): NVIDIA's lift, how
+// much of it a ray takes by Blender Cycles' rule. For the ray's start alone: the light, its chance and its distance stay those of the place itself
+// [NV: vk_gltf_renderer gltf_pathtrace.slang:823-841]. `toward`: of length 1.
+
+// How far the round surface stands over the triangle at `weights`, along the corners' blended normal: length and direction in one vector
+// [NV: RTX Remix surface_interaction.slangh:172-201, :481-505, :520-521; the same formula without Remix's two size limits: vk_lod_clusters
+// render_shading.glsl:568-585, vk_gltf_renderer get_hit.h.slang:142-152 (Hanika 2021, "Hacking the Shadow Terminator")].
+// `corners`, `normals`: the triangle's, in the rays' space, normals of any length; `face`: DrawnFace::normal, toward the camera.
+float3 TerminatorLift(float3 corners[3], float3 normals[3], float3 weights, float3 face) {
+  const float3 place = corners[0] * weights.x + corners[1] * weights.y + corners[2] * weights.z;
+  float3 lift = 0.f;
+  float3 painted = 0.f;
+  [unroll]
+  for (uint corner = 0u; corner < 3u; ++corner) {
+    const float size = dot(normals[corner], normals[corner]);
+    float3 normal = (size > 1e-12f) ? (normals[corner] * rsqrt(size)) : face;  // none, or no number: the triangle's [NV: Remix :489-496]
+    if (dot(normal, face) < 0.f) normal = -normal;                             // [NV: Remix :499-502]
+    lift -= weights[corner] * min(0.f, dot(place - corners[corner], normal)) * normal;
+    painted += weights[corner] * normal;
+  }
+  painted = (dot(painted, painted) > 1e-12f) ? normalize(painted) : face;  // [NV: Remix :504 safeNormalize]
+  return max(0.f, dot(lift, painted)) * painted;
+}
+
+// The share of `lift` a ray along `toward` takes: all where the flat side looks away from the light, none from 0.1 (about 6 degrees) inside
+// its lit half on: a lifted ray there starts past the small things that stand on the surface. [Blender Cycles, Apache-2.0:
+// kernel/light/sample.h shadow_ray_offset; 0.1 is its default.] 0 where the light is behind the painted surface [NV: gltf_pathtrace.slang:826-828].
+static const uint SMOOTH_EDGES_RULE = 1u;    // `smooth_edges` (b0's last word; 0: off): the edge rule
+static const uint SMOOTH_EDGES_NVIDIA = 2u;  // the whole lift
+static const uint SMOOTH_EDGES_KEPT = 4u;    // terminator_lift has two slices, this trace's and the last one's
+static const uint SMOOTH_EDGES_FRESH = 8u;   // the last one's is of no use: rt_lift.hlsl clears it
+float LiftShare(float3 lift, float3 face, float3 toward) {
+  if (!any(lift != 0.f)) return 0.f;
+  const float painted_side = dot(normalize(lift), toward);
+  if (painted_side <= 0.f) return 0.f;
+  if ((smooth_edges & 3u) == SMOOTH_EDGES_NVIDIA) return 1.f;  // the row's second choice: NVIDIA's lift alone
+  static const float EDGE = 0.1f;
+  const float flat_side = dot(face, toward);
+  return saturate((painted_side < EDGE) ? (2.f - (flat_side + painted_side) / EDGE) : (1.f - flat_side / EDGE));
+}
+
+// RayStart with the lift. A lifted ray's step off the face goes to the camera's side, not to the ray's
+// [NV: gltf_pathtrace.slang:826-829; Remix ray.slangh:50-60]: on the ray's side it is back under the facets beside it from about 100 m on.
+float3 LightRayStart(float3 start, DrawnFace face, float3 toward) {
+  const float share = LiftShare(face.lift, face.normal, toward);
+  return (share > 0.f) ? (OffsetRay(start, face.normal, face.normal) + face.lift * share) : RayStart(start, face, toward);
+}
+
+// UnderFace for a light: a lifted surface asks its painted side, as Remix does
+// [NV: RtxdiApplicationBridge.slangh:873, :903 with surface_interaction.slangh:505-507, :524].
+bool UnderLitFace(DrawnFace face, float3 toward) {
+  return UnderFace(face, toward) && !(LiftShare(face.lift, face.normal, toward) > 0.f);
+}
 
 Neighbours LoadNeighbours(int2 pixel) {
   const int2 last = int2(width, height) - 1;

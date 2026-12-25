@@ -52,6 +52,7 @@
     face = DrawnFaceAt(int2(id.xy), start_place);
     if (any(face.normal != 0.f)) {
       light_origin = PastHidden(start_place);
+      face.lift = LiftOf(id.xy, false, face, light_origin - start_place.xyz);
     } else {
       light_origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
     }

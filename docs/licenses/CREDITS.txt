@@ -51,6 +51,8 @@ Upscaling, frame generation and ray tracing (the full download)
   [OMM_THIRD_PARTY_LICENSES.txt]
 - NVIDIA MathLib (its sampling sequence also in this mod's shaders) and ShaderMake, which are part of NRD, MIT License.
   [MATHLIB_LICENSE.txt, SHADERMAKE_LICENSE.txt]
+- Blender Cycles: how a shadow ray leaves a smooth-shaded triangle near the shadow's edge (kernel/light/sample.h), Apache License 2.0. Changed by
+  this mod. [APACHE_LICENSE-2.0.txt]
 - NVIDIA Falcor: the neighbor patterns for sharing light between pixels and the blue-noise masks of the sun
   shadows and Ray-Traced AO, Copyright (c) 2020
   NVIDIA Corporation, BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]

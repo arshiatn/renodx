@@ -334,6 +334,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     } else {
       surface.face = DrawnFaceOf(geo_normals[pixel]);
     }
+    surface.face.lift = LiftOf(uint2(at), previous, surface.face, kept_start.xyz);
   }
   if ((di_flags & DI_SUN) != 0u) surface.sun_origin = position.xyz + di_sun_origin[previous ? 1u - DiParity() : DiParity()][at].xyz;
   surface.position = position.xyz;
