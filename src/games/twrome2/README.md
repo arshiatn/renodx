@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: **Ray Reconstruction** gets skin's real colour and shine (it was told a much darker, redder skin). With NRD, sunlight
+  fades softly round skin again. With **Multi-Bounce**, skin passes light on in its own colour. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,

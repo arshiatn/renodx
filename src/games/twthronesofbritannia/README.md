@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: **Ray Reconstruction** gets skin's real colour and shine (it was told a much darker, redder skin). With NRD, sunlight
+  fades softly round skin again. With **Multi-Bounce**, skin passes light on in its own colour. (Not run in game.)
 - Changed: **DLSS**, **Ray Reconstruction**, **FSR** and **XeSS** work on the picture before the game's bloom, automatic exposure
   and tone mapping, where NVIDIA wants them. **DLSS Input** (new, Graphics) gives DLSS its old place back: After, Square Root.
   (Not run in game.)

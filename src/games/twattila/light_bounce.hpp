@@ -45,6 +45,9 @@
 #include "./material_id.hpp"
 #include "./output_bindings.hpp"
 #endif
+#if defined(RENODX_TW_SKIN_STENCIL)
+#include "./material_id.hpp"
+#endif
 #include "./bound_slots.hpp"
 #include "./camera_cut.hpp"
 #include "./device_end.hpp"
@@ -257,7 +260,7 @@ constexpr size_t LIGHT_VIEW = 0;     // the light copy
 constexpr size_t HISTORY_VIEW = 1;   // the trace's last output, then the apply's bounce
 constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
-constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare: material_id::Stencil
+constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's, Rome II's and Thrones' prepare: material_id::Stencil
 constexpr size_t RECEIVER_VIEW = 8;  // PLANES_BUILT's trace: the prepared geometry, its samples' at PREPARED_VIEW + 1
 constexpr UINT VIEW_COUNT = 9;
 // Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
@@ -1613,7 +1616,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         inputs[internal::HISTORY_VIEW] = objects.nrd->Texels();
       }
 #endif
-#if defined(RENODX_TW_TRACED_GI_FORM)
+#if defined(RENODX_TW_TRACED_GI_FORM) || defined(RENODX_TW_SKIN_STENCIL)
       native->OMSetRenderTargets(0, nullptr, nullptr);  // the game's depth-stencil texture among them
       inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), gbuffer.back());
 #endif
