@@ -25,6 +25,8 @@ inline constexpr float TEXELS_A_MICRO_TRIANGLE = 64.f;
 inline constexpr float KEPT_TRIANGLES_SHARE = 0.75f;
 // A refused triangle's three corners in the bake: (-3, -3) as halves, no area, so no texels to go through.
 inline constexpr uint32_t COLLAPSED_CORNER = 0xC200C200u;
+// In the card's count of kept triangles: a corner of the bake was severed (rt_omm_uvs.cs_6_5.hlsl).
+inline constexpr uint32_t KEPT_SEVERED = 0x80000000u;
 inline constexpr uint32_t MICROMAP_UNKNOWN_OPAQUE = 0xFFFFFFFCu;  // D3D12's special micromap index -4: the alpha test decides
 
 // Whether a triangle (a packed half UV a corner) has at most that many texels of a mask of `texels` (width, height) in a micro-triangle at the

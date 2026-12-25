@@ -55,7 +55,10 @@ uint BodyBarycentrics(float2 barycentrics) {
 
 // The point `hit` {body, triangle, BodyBarycentrics} of this scene, or while pt_asks_last of last frame's: its place from the map's origin, its face's normal (`back`:
 // turned against the corners' order, as the path met it), the triangle's area in the world, its record, with
-// -D PT_BODY_POINTS=3 its `geometry`'s, and the error scale of its rays' starts (LeavingOrigin). False: no triangle there.
+// -D PT_BODY_POINTS=3 its `geometry`'s, and the error scale of its rays' starts (LeavingOrigin). False: no triangle there,
+// or a soldier's cut took this point of it since: such a path is undefined in today's scene, its weight 0, its confidence kept [NV: Wyman et
+// al. 2023, A Gentle Introduction to ReSTIR, side note 8 (a path's points glued to their triangles), 5.1.1 and Algorithm 4, lines 6 and 7;
+// the test at the point is the rays' own, StandsAt: RTX Remix a437ee8 opaque_surface_material_blending.slangh:73-74].
 // HitSurfacePoint's sums in its order (rt_scene.hlsli); precise: every pass gives the point the same bits.
 #if PT_BODY_POINTS == 3
 bool BodyPlace(uint3 hit, uint geometry, bool back, out float3 position, out float3 normal, out float area, out uint record, out float error_scale) {
@@ -114,7 +117,7 @@ bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out
   precise const float3 world_cross = cross(mul((float3x3)to_world, v1 - v0), mul((float3x3)to_world, v2 - v0));
   precise const float world_area = 0.5f * length(world_cross);
   area = world_area;
-  return area > 0.f && area < 1.0e30f;  // left-out triangles' corners are no numbers
+  return area > 0.f && area < 1.0e30f && StandsAt(SCENE_RECORD(record), record, primitive, barycentrics);  // left-out triangles' corners are no numbers
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_BODY_PLACE_HLSLI_

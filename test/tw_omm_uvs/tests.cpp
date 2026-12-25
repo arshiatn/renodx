@@ -4,13 +4,15 @@
 // 2. 10,000 triangles (random, tiny, up to 4 texture widths, long and thin, far from 0, not finite) at the levels 8, 6 and 5 of
 //    512 x 512 texels, and at level 8 of 2048 x 256 with at most 100,000 texels in a triangle's box: the same corners to the bit, the same
 //    count, unknown opaque exactly at the refused ones' indices;
-// 3. a mesh keeps its micromaps from 75 % kept triangles on.
-// CONTROLS, must fail: the shader told one level less; without the limit.
-// omm_uvs.exe <rt_omm_uvs.cso>
+// 3. a mesh keeps its micromaps from 75 % kept triangles on;
+// 4. a triangle with a severed corner: no texels, unknown opaque, and the count says so; the one beside it as ever.
+// CONTROLS, must fail: the shader told one level less; without the limit; one that does not look at the severed corner's mark.
+// omm_uvs.exe <rt_omm_uvs.cso> <the last control's .cso>
 #include <windows.h>
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../src/games/twattila/dlaa_helper/rt_corner_places.h"
 #include "../../src/games/twattila/dlaa_helper/rt_micromap_texels.hpp"
 #include "../tw_device.hpp"
 
@@ -141,9 +144,7 @@ uint32_t Pack(float u, float v) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 2) return 2;
-  std::ifstream file(argv[1], std::ios::binary);
-  const std::vector<char> code{std::istreambuf_iterator<char>(file), {}};
+  if (argc < 3) return 2;
   Need(D3D12CreateDevice(tw_test::Adapter().Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "device");
   const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
   Need(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "queue");
@@ -157,8 +158,13 @@ int main(int argc, char** argv) {
   ComPtr<ID3DBlob> blob, error;
   Need(D3D12SerializeRootSignature(&root, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error), "root signature");
   Need(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&signature)), "root signature");
-  const D3D12_COMPUTE_PIPELINE_STATE_DESC pso = {.pRootSignature = signature.Get(), .CS = {code.data(), code.size()}};
-  Need(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&pipeline)), "rt_omm_uvs");
+  const auto load = [](const char* path) {
+    std::ifstream file(path, std::ios::binary);
+    const std::vector<char> code{std::istreambuf_iterator<char>(file), {}};
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC pso = {.pRootSignature = signature.Get(), .CS = {code.data(), code.size()}};
+    Need(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(pipeline.ReleaseAndGetAddressOf())), path);
+  };
+  load(argv[1]);
 
   // 1. Two texels a micro-triangle's side and texture width at level 8; 16 at level 5.
   constexpr float NAN_VALUE = std::numeric_limits<float>::quiet_NaN();
@@ -237,6 +243,18 @@ int main(int argc, char** argv) {
 
   // 3.
   Say("75 of 100 kept is enough, 74 is not", EnoughTrianglesKept(75, 100) && !EnoughTrianglesKept(74, 100) && EnoughTrianglesKept(3, 4) && !EnoughTrianglesKept(0, 1));
+  // 4.
+  {
+    const std::vector<uint32_t> corners = {Pack(0.f, 0.f), Pack(1.f, 0.f), Pack(0.f, 1.f), Pack(0.f, 0.f), RT_SEVERED_UV, Pack(0.f, 1.f)};
+    const Result card = Run(corners, {.level = 8});
+    Say("a severed corner: the count says so, one triangle kept", card.kept == (KEPT_SEVERED | 1u));
+    Say("the triangle beside it: its own corners, its own index", std::equal(corners.begin(), corners.begin() + 3, card.corners.begin()) && card.indices[0] == OTHER * 0x01010101u);
+    Say("the severed one: no texels, unknown opaque",
+        card.corners[3] == 0xC201C201u && card.corners[4] == 0xC201C201u && card.corners[5] == 0xC201C201u && card.indices[1] == MICROMAP_UNKNOWN_OPAQUE);
+    load(argv[2]);
+    const Result unmarked = Run(corners, {.level = 8});
+    Say("CONTROL the mark not looked at: the count does not say so", unmarked.kept == 1u && unmarked.corners[3] != 0xC201C201u);
+  }
   Say("the device stands", device->GetDeviceRemovedReason() == S_OK);
   std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
   return failures == 0 ? 0 : 1;

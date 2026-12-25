@@ -55,7 +55,8 @@ Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): th
 // A still mesh's triangles at 36 x their slot: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
 // record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
-Buffer<float4> scene_vertices : register(t7);    // the scene's vertices as its structures were built from them (w: a leaf's UV as two halves)
+// The scene's vertices as its structures were built from them (w: a leaf's UV as two halves, a soldier's cut: rt_capture.hlsli RtSevered).
+Buffer<float4> scene_vertices : register(t7);
 ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
 // The scene a path asks: today's, or last frame's while pt_asks_last. Its record `index` and its rays; its
 // corners behind TriangleCorners. Macros, so that every other build keeps its bytes.
@@ -182,6 +183,9 @@ static const uint RECORD_THIN_TWICE = 16384u;  // with RECORD_THIN: each side by
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
 static const uint RECORD_GRASS = 8u;   // grass and units' cut-outs (with RECORD_MASKED): block the sun's rays (no light through them)
 static const uint RECORD_LEAF = 16u;   // a leaves' mesh (its instances LEAF_INSTANCE), not a swaying copy
+// In a record's last word, beside its cut-off (never negative: rt_d3d12.hpp cutoff_of): a corner of the cluster is cut, or a solid soldier
+// captured as drawn may be (dlaa_bridge.h RT_SEVERED).
+static const uint RECORD_SEVERED = 0x80000000u;
 // How its mask is read (dlaa_bridge.h RT_MASK_*, moved up as one; rt_d3d12.hpp RecordWord).
 static const uint RECORD_CHANNEL_SHIFT = 5u;    // two bits
 static const uint RECORD_KEPT_BELOW = 128u;     // kept at or below the cut-off, else at or above
@@ -423,12 +427,43 @@ void SceneRayFlags() {
 #endif
 }
 
+// Where triangle `primitive` of a record whose corners are the scene's own vertices has its three in scene_vertices.
+uint3 CornerPlaces(uint record_index, uint primitive) {
+  const uint2 place = position_pool.Load2(CORNER_PLACES_OFFSET + record_index * 8u);
+  uint3 corner = primitive * 3u + uint3(0u, 1u, 2u);
+  if (place.y != CORNERS_IN_ORDER) {
+    // Its three bytes, from the two words around them (rt_compact.cs_6_5.hlsl reads them the same way).
+    const uint at = place.y + primitive * 3u;
+    const uint2 words = cluster_sets.Load2(at & ~3u);
+    const uint shift = (at & 3u) * 8u;
+    const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
+    corner = uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
+  }
+  return place.x + corner;
+}
+
+// Whether a soldier's cut leaves this point of its triangle (RECORD_SEVERED): the corners' value mixed by the barycentrics against the game's
+// limit, at the hit [NV: RTX Remix a437ee8 opaque_surface_material_blending.slangh:73-74, visibility.slangh:392-433]. [OURS OP-312: the value
+// less its limit in the corner's fourth number; Remix has it in a colour buffer.]
+bool StandsAt(uint4 record, uint record_index, uint primitive, float2 barycentrics) {
+  if ((record.w & RECORD_SEVERED) == 0u) return true;
+#if defined(PT_LAST_SCENE_BUILD)
+  if (pt_asks_last) return true;  // corners_last holds no fourth number yet: the step that writes it has to bring last frame's cuts
+#endif
+  const uint3 places = CornerPlaces(record_index, primitive);
+  const float3 fourth = float3(scene_vertices[places.x].w, scene_vertices[places.y].w, scene_vertices[places.z].w);
+  if (((record.z >> 16) & RECORD_MASKED) != 0u) return !any(asuint(fourth) == RT_SEVERED_UV);  // [OURS OP-313 TEMP: the whole triangle; its w holds the UV]
+  return !(dot(fourth, float3(1.f - barycentrics.x - barycentrics.y, barycentrics)) < 0.f);
+}
+
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
+// A soldier's cut first (StandsAt).
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
+  if (!StandsAt(record, record_index, primitive, barycentrics)) return false;
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
   const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
   // Its texture is not on the card yet: a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
@@ -467,7 +502,8 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   const uint channel = (record_flags >> RECORD_CHANNEL_SHIFT) & 3u;
   const float2 pair = ((channel & 2u) != 0u) ? texel.zw : texel.xy;
   const float value = ((channel & 1u) != 0u) ? pair.y : pair.x;
-  return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= asfloat(record.w)) : (value >= asfloat(record.w));
+  const float cutoff = asfloat(record.w & ~RECORD_SEVERED);
+  return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= cutoff) : (value >= cutoff);
 }
 
 #define CANDIDATE_PASSES(query) \
@@ -1124,22 +1160,13 @@ void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float
     v1 = asfloat(position_pool.Load3(slot * 36u + 12u));
     v2 = asfloat(position_pool.Load3(slot * 36u + 24u));
   } else {
-    const uint2 place = position_pool.Load2(CORNER_PLACES_OFFSET + record_index * 8u);
-    uint3 corner = primitive * 3u + uint3(0u, 1u, 2u);
-    if (place.y != CORNERS_IN_ORDER) {
-      // Its three bytes, from the two words around them (rt_compact.cs_6_5.hlsl reads them the same way).
-      const uint at = place.y + primitive * 3u;
-      const uint2 words = cluster_sets.Load2(at & ~3u);
-      const uint shift = (at & 3u) * 8u;
-      const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
-      corner = uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
-    }
-    v0 = scene_vertices[place.x + corner.x].xyz;
+    uint3 places = CornerPlaces(record_index, primitive);
+    v0 = scene_vertices[places.x].xyz;
 #if defined(MUTANT_CORNERS_SWAPPED)
-    corner = corner.xzy;  // tests only
+    places = places.xzy;  // tests only
 #endif
-    v1 = scene_vertices[place.x + corner.y].xyz;
-    v2 = scene_vertices[place.x + corner.z].xyz;
+    v1 = scene_vertices[places.y].xyz;
+    v2 = scene_vertices[places.z].xyz;
   }
 }
 

@@ -13,13 +13,17 @@
 // follows the area [omm_common.hlsli GetDynamicSubdivisionLevel], its raster walks each micro-triangle's box
 // [omm_rasterize_cs.hlsli], so a thin triangle across the mask is one micro-triangle and walks all of it). After the bake
 // (`indices`): `source` the bake's UVs, `target` its micromap indices; a collapsed triangle's becomes unknown opaque (the
-// rays' alpha test decides there), the others are counted in `kept_triangles` (rt_micromap_texels.hpp EnoughTrianglesKept).
+// rays' alpha test decides there), the others are counted in `kept_triangles` (rt_micromap_texels.hpp EnoughTrianglesKept). A triangle
+// with a severed corner (RT_SEVERED_UV) goes to SEVERED and says so in KEPT_SEVERED: the bake was read from a cut man, not from the
+// form's own UVs (rt_d3d12.hpp MicromapBake::cut).
 // rt_micromap_texels.hpp has the same rule for the processor's bakes.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_omm_uvs.h -Vn RT_OMM_UVS.
 
+#include "./rt_corner_places.h"
+
 ByteAddressBuffer source : register(t0);
 RWByteAddressBuffer target : register(u6);
-RWByteAddressBuffer kept_triangles : register(u7);  // one count
+RWByteAddressBuffer kept_triangles : register(u7);  // one count, KEPT_SEVERED
 
 cbuffer Dispatch : register(b1) {
   uint triangles;
@@ -31,6 +35,8 @@ cbuffer Dispatch : register(b1) {
 
 static const float TEXELS_A_MICRO_TRIANGLE = 64.f;
 static const uint COLLAPSED = 0xC200C200u;  // (-3, -3) as halves in every corner: a kept triangle of them has no area either
+static const uint SEVERED = 0xC201C201u;  // as COLLAPSED, another number: the second run knows it
+static const uint KEPT_SEVERED = 0x80000000u;  // rt_micromap_texels.hpp
 static const uint UNKNOWN_OPAQUE = 0xFFFFFFFCu;  // D3D12's special micromap index -4
 
 [numthreads(64, 1, 1)]
@@ -38,7 +44,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= triangles) return;
   const uint3 packed = source.Load3(id.x * 12u);
   if (indices != 0u) {
-    if (all(packed == COLLAPSED)) {
+    if (all(packed == SEVERED)) {
+      target.Store(id.x * 4u, UNKNOWN_OPAQUE);
+      kept_triangles.InterlockedOr(0u, KEPT_SEVERED);
+    } else if (all(packed == COLLAPSED)) {
       target.Store(id.x * 4u, UNKNOWN_OPAQUE);
     } else {
       kept_triangles.InterlockedAdd(0u, 1u);
@@ -46,6 +55,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   if (id.x == 0u) kept_triangles.Store(0u, 0u);
+  if (any(packed == RT_SEVERED_UV)) {
+    target.Store3(id.x * 12u, SEVERED.xxx);
+    return;
+  }
   const float2 texels = float2(mask_size & 0xFFFFu, mask_size >> 16);
   const float2 first = float2(f16tof32(packed.x), f16tof32(packed.x >> 16));
   float2 low = first;

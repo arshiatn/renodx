@@ -507,6 +507,7 @@ struct SceneShader {
   bool moving = false;
   bool terrain = false;
   bool dynamic = false;
+  bool severed = false;  // its capture versions give the game's cut in the corner's fourth number (RT_SEVERED)
   bool foliage = false;
   // A placed plant the wind bends that nothing cuts out (Attila's trunks and branches; with `plant_facts_shader`): swaying copies near the
   // camera as leaves have, solid and without a slice of the atlas; none for a mesh whose facts say that no wind moves it. A mesh bent a
@@ -4446,7 +4447,7 @@ void Capture(Context& command, const SceneShader& shader) {
                          | (shader.sun_facing ? dlaa_bridge::RT_SUN_ONLY : 0u) | (shader.far_tree ? dlaa_bridge::RT_SCATTERED : 0u)
                          // A rigid mesh the game's shadow pass alpha-tests too (a fence, a thatched house): as leaves a house let a
                          // quarter of the sun through.
-                         | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u);
+                         | (cut_out ? dlaa_bridge::RT_SOLID_CUT_OUT : 0u) | (shader.severed ? dlaa_bridge::RT_SEVERED : 0u);
   // A clip-space game's card with a capture version turned to the sun (Warhammer III's far trees): that version, in world space. The
   // game's own shader turns the card to the camera: its shadow changed with the view, and its place shook with each frame's jitter.
   const bool sun_card = clip_captures && !placed && !cascade_draw && host.scene_draw == nullptr && shader.sun_facing && !shader.capture_shader.empty();
@@ -5225,7 +5226,8 @@ void Capture(Context& command, const SceneShader& shader) {
   // after), more of its instances; its set sent with this frame's trace when the helper lacks it.
   const auto add_blocks = [&] {
     // A placed draw's swaying copy marked (its rows follow its blocks: never joined to another draw's).
-    const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT))
+    const uint32_t compact_flags = (flags & (dlaa_bridge::RT_TERRAIN | dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_THIN | dlaa_bridge::RT_THIN_TWICE | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT
+                                             | dlaa_bridge::RT_SEVERED))
                                    | (place ? dlaa_bridge::RT_INSTANCED : 0u) | (unit ? dlaa_bridge::RT_UNIT : 0u);
     if (auto* last = (runtime.compact.empty() ? nullptr : &runtime.compact.back());
         last != nullptr && last->set == set_key && last->flags == compact_flags && last->slice == opacity.word

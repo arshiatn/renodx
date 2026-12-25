@@ -20,7 +20,7 @@ namespace twattila::dlaa_helper {
 RT_DRAW_NUMBER RT_DRAW_ROOM = 16384u;  // dlaa_bridge.h RT_COMPACT_DRAWS
 RT_DRAW_NUMBER RT_DRAW_ROWS = 5u;
 // A draw's row of its clusters' places, one from templates only: the GPU address of its first instance's first cluster (low, high), its
-// set's blocks of 128 bytes an instance.
+// set's blocks of 128 bytes an instance, its set's first asking template beside its own (0xFFFFFFFF: none).
 RT_DRAW_NUMBER RT_DRAW_PLACE = 4u;
 // The clusters the instantiated run has room for: the places stand behind so many arguments of 32 bytes.
 RT_DRAW_NUMBER RT_DRAW_HEAD = RT_DRAW_ROOM * RT_DRAW_ROWS;

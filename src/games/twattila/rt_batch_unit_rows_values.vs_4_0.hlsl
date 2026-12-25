@@ -32,8 +32,8 @@ void main(
   o0 = rows0;
   o1 = rows1;
   o2 = rows2;
-  // z: the cut limb the dismemberment builds make TEXCOORD8.x of.
-  o3 = float4(first.x, g_animation_texture_width.x, third.x, 0);
+  // z, w: the place of the soldier's list of cut limbs and its limit, what the dismemberment builds make TEXCOORD8.xz of.
+  o3 = float4(first.x, g_animation_texture_width.x, third.xy);
   rt_values.words0 = asuint(float4(first.zw, second.x, 0.f));
   rt_values.words4 = asuint(float4(second.zw, last.x, first.y));
   rt_values.words8 = asuint(float4(third.yzw, 0.f));

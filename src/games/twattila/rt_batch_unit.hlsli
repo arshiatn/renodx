@@ -4,10 +4,11 @@
 // The includer includes its capture version (main renamed: its GameMain, bones at t0 and the width at b2 as its draws had
 // them) and defines RT_BATCH_MESH_TEXELS (float4s a streamed vertex): 2 for vs30_main's (POSITION0-1: the place, two bones'
 // weight and indices; rt_batch_unit_mesh), 3 for main_4_bones' (POSITION0-2: the place, four bones' indices, three weights;
-// rt_batch_unit_4_bones_mesh). The rows are TEXCOORD0-2 and TEXCOORD3.x in both (rt_batch_unit_rows, _4_bones_rows).
+// rt_batch_unit_4_bones_mesh). The rows are TEXCOORD0-2, TEXCOORD3.x and TEXCOORD5.xy in both (rt_batch_unit_rows, _4_bones_rows).
 
 // The capture version's world position from a streamed vertex and an instance's 4 rows: GameMain with identity rows (the
-// world position comes out as the clip position, as in its main), the inputs its position doesn't read 0.
+// world position comes out as the clip position, as in its main), the inputs its position and its cut (RT_UNIT_SEVERS: in w, as in
+// its main) don't read 0.
 // With RT_CAPTURE_VALUES (the *_values builds) also the vertex's values as its values version packs them: `extra` its UV and
 // three vectors (rt_batch_unit*_mesh_values).
 float4 RtBatchWorld(float4 mesh[RT_BATCH_MESH_TEXELS], float4 rows[4]
@@ -39,7 +40,7 @@ float4 RtBatchWorld(float4 mesh[RT_BATCH_MESH_TEXELS], float4 rows[4]
   const float4 y = float4(extra[1].yzw, 0.f);
   const float4 z = float4(extra[2].xyz, 0.f);
   const float4 base = float4(rows[3].x, 0.f, 0.f, 0.f);
-  const float4 cut = float4(rows[3].z, 0.f, 0.f, 0.f);
+  const float4 cut = float4(rows[3].zw, 0.f, 0.f);
 #if RT_BATCH_MESH_TEXELS == 3
   GameMain(mesh[0], mesh[1], mesh[2], x, uv, y, z, rows[0], rows[1], rows[2], base, 0, cut, 0, 0, 0, o0, o1, o2, o3, o4, o5, o6, o7, o8,
            o9, o10, p10, o11);
@@ -49,17 +50,22 @@ float4 RtBatchWorld(float4 mesh[RT_BATCH_MESH_TEXELS], float4 rows[4]
 #endif
   values = RtFrameValues(o2.xy, asuint(o9.x), o3.xyz, o4.xyz, o6.xyz);
 #elif RT_BATCH_MESH_TEXELS == 3
-  GameMain(mesh[0], mesh[1], mesh[2], 0, 0, 0, 0, rows[0], rows[1], rows[2], float4(rows[3].x, 0, 0, 0), 0, 0, 0, 0, 0, o0, o1, o2, o3,
-           o4, o5, o6, o7, o8, o9, o10, p10, o11);
+  GameMain(mesh[0], mesh[1], mesh[2], 0, 0, 0, 0, rows[0], rows[1], rows[2], float4(rows[3].x, 0, 0, 0), 0, float4(rows[3].zw, 0, 0), 0, 0, 0,
+           o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, p10, o11);
 #else
-  GameMain(mesh[0], mesh[1], 0, 0, 0, 0, rows[0], rows[1], rows[2], float4(rows[3].x, 0, 0, 0), 0, 0, 0, 0, 0, o0, o1, o2, o3, o4, o5,
-           o6, o7, o8, o9, o10, p10, o11);
+  GameMain(mesh[0], mesh[1], 0, 0, 0, 0, rows[0], rows[1], rows[2], float4(rows[3].x, 0, 0, 0), 0, float4(rows[3].zw, 0, 0), 0, 0, 0, o0, o1,
+           o2, o3, o4, o5, o6, o7, o8, o9, o10, p10, o11);
 #endif
+#if defined(RT_UNIT_SEVERS)
+  return float4(o0.xyz, RtSevered(o9.x, o9.z));
+#else
   return o0;
+#endif
 }
 
 Buffer<float4> rt_batch_meshes : register(t2);  // RT_BATCH_MESH_TEXELS a vertex
-Buffer<float4> rt_batch_rows : register(t3);    // 4 an instance: TEXCOORD0-2, then (bone base, its draw's animation width)
+// 4 an instance: TEXCOORD0-2, then (bone base, its draw's animation width, the place of its list of cut limbs, its limit).
+Buffer<float4> rt_batch_rows : register(t3);
 // 2 a draw: (its mesh's first texel, vertices, its rows' first instance, instances), (its output's first texel, its first
 // group in the run, stale, with RT_CAPTURE_VALUES its mesh's first vertex in rt_batch_mesh_values: meshes of two and three
 // texels a vertex share rt_batch_meshes).

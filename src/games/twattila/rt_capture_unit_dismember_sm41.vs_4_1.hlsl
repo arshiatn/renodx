@@ -1,6 +1,7 @@
 // Attila world motion (anti_aliasing.hpp): the game's 0xEA1AEB0E with its world position for ray tracing's stream output
 // (rt_scene.hpp).
-// Made by tools\tw\attila_motion\make_wind_motion_vs.py.
+// Made by make_wind_motion_vs.py, then changed by hand (UV, values, cut): don't run it again.
+#define RT_UNIT_SEVERS
 
 #include "./rt_capture.hlsli"
 
@@ -298,8 +299,9 @@ void main(
   const float4 world = o0;
 #if defined(RT_CAPTURE_UV)
   motion_world = RtWorldUv(world.xyz, o2.xy);
+  if (o9.x < o9.z) motion_world.w = asfloat(RT_SEVERED_UV);
 #else
-  motion_world = world;
+  motion_world = float4(world.xyz, RtSevered(o9.x, o9.z));
 #endif
 #if defined(RT_CAPTURE_VALUES)
   rt_values = RtFrameValues(o2.xy, asuint(o9.x), o3.xyz, o4.xyz, o6.xyz);

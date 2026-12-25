@@ -30,6 +30,8 @@ RWByteAddressBuffer position_pool_written : register(u0, space1);
 
 static const uint CAPTURE_TERRAIN = 1u;  // dlaa_bridge.h RT_TERRAIN
 static const uint CAPTURE_DYNAMIC = 2u;  // RT_DYNAMIC
+static const uint CAPTURE_FOLIAGE = 4u;  // RT_FOLIAGE
+static const uint CAPTURE_SEVERED = 1048576u;  // RT_SEVERED: the corners' fourth numbers say what the game cuts off (CutCorners)
 // What counts as garbage [OURS OP-280: the numbers; that a NaN corner leaves a triangle out is DXR's].
 static const float MAX_COORDINATE = 2.0e5f;  // metres (battle maps: a few kilometres)
 static const float MAX_PART = 200.f;         // a unit's, grass's or cloth's triangle edge at most
@@ -52,14 +54,33 @@ groupshared uint staged_slots[SCENE_GROUP];
 
 static const uint3 INACTIVE = 0x7FC00000u;  // a left-out triangle's vertices: out of the structure (NaN)
 
+// Whether the fourth numbers of a draw's corners hold a cut (`flags`: dlaa_bridge.h's; the add-on says so a draw [NV: RTX Remix a437ee8
+// rtx_instance_manager.cpp:1032]). An alpha-tested part counted as solid (no room for its UVs) has its UV there, not the cut.
+bool Severs(uint flags, bool masked) {
+  return (flags & CAPTURE_SEVERED) != 0u && ((flags & CAPTURE_FOLIAGE) != 0u) == masked;
+}
+
+// Which corners of such a draw's triangle are cut, by their fourth numbers (rt_capture.hlsli RtSevered).
+bool3 CutCorners(float3 fourth, bool masked) {
+  return masked ? (asuint(fourth) == RT_SEVERED_UV) : (fourth < 0.f);
+}
+
+// Whether nothing of a triangle with those corners is left: below 0 at all three is below 0 all over it. Else a solid part's is met and
+// tested at the hit (rt_scene.hlsli AlphaPasses); an alpha-tested part's goes as a whole [OURS OP-313 TEMP].
+bool NothingLeft(bool3 cut_corners, bool masked) {
+  return masked ? any(cut_corners) : all(cut_corners);
+}
+
 // The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source` (true: StoreEmpty leaves it out); with
 // `positions`, its three vertices staged for 36 x `slot` (garbage's INACTIVE, as its first
 // structure gets it: a static leaf mesh's may be built again from here, rt_d3d12.hpp MicromapRead), a leaf's UVs from `uv`
 // (NO_UVS: none). `positions` is for still meshes alone: what moves has its corners read from the vertices (TriangleCorners).
-bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint slot, uint uv, bool positions) {
+// `fourth`: the three corners' fourth numbers.
+bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint slot, uint uv, bool positions, out float3 fourth) {
   const float4 a = asfloat(vertices_written.Load4(vertex.x * 16u));
   const float4 b = asfloat(vertices_written.Load4(vertex.y * 16u));
   const float4 c = asfloat(vertices_written.Load4(vertex.z * 16u));
+  fourth = float3(a.w, b.w, c.w);
   const bool far_off = any(abs(a.xyz) > MAX_COORDINATE) || any(abs(b.xyz) > MAX_COORDINATE) || any(abs(c.xyz) > MAX_COORDINATE);
   const float longest = max(max(distance(a.xyz, b.xyz), distance(b.xyz, c.xyz)), distance(c.xyz, a.xyz));
   const bool garbage = far_off || longest > (part ? MAX_PART : MAX_EDGE);

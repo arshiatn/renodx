@@ -22,7 +22,8 @@
 //           half a texel of its place, all of them together at it. Fault: the capture without RT_CAPTURE_UV_NEAREST (halves cut off).
 //   CONTROLS  the clamped mask read as wrapped, the kept-below one as kept-above, each red mask by its next channel: each wrong
 //           on more than 2 % of its rays.
-// Cells: gpu, cpu (the baker), moving (the cards captured every frame: no micromaps, their cut-offs by the units' way), still (gpu,
+// Cells: gpu, cpu (the baker), moving (the cards captured every frame: no micromaps, their cut-offs by the units' way), below
+// (moving, with cut-offs below 0: a record has a soldier's cut's mark in that bit; fault: a helper whose cutoff_of gives `own`), still (gpu,
 // nothing captured after the first request: a view without soldiers), ramp, rewrite, waiting, grass (all four gpu), hundred (gpu; 100 new masks at
 // once, behind COLOURS new textures that are no masks: the helper has the smallest mips of all of them from one list [NV: RTX Remix
 // rtx_texture_manager.cpp:1577-1579], the others 32 a list; the frames until they are whole are printed, no bar; fault: DEFINE_KEEP_TOP left out), late (gpu; the textures come LATE_AT frames after the captures: until then every
@@ -391,20 +392,27 @@ int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 1 ? arguments[1] : "");
   const bool fault = argc > 2 && std::string_view(arguments[2]) == "fault";
   const bool untold = argc > 2 && std::string_view(arguments[2]) == "untold";
-  constexpr std::array<std::string_view, 12> CELLS = {"gpu", "cpu", "moving", "still", "ramp", "rewrite", "waiting", "grass", "hundred", "late", "start", "idle"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | still | ramp | rewrite | waiting | grass | hundred | late | start | idle [fault | untold]");
-  const bool moving = cell == "moving";
+  constexpr std::array<std::string_view, 13> CELLS = {"gpu", "cpu", "moving", "below", "still", "ramp", "rewrite", "waiting", "grass", "hundred", "late", "start", "idle"};
+  if (std::ranges::find(CELLS, cell) == CELLS.end()) End("mask_rays.exe gpu | cpu | moving | below | still | ramp | rewrite | waiting | grass | hundred | late | start | idle [fault | untold]");
+  const bool below = cell == "below";
+  const bool moving = cell == "moving" || below;
   const bool ramp = cell == "ramp";
   const bool rewrite = cell == "rewrite";
   const bool late = cell == "late";
   const bool start = cell == "start" || cell == "idle";
   if (late && fault) End("cell late has no planted fault here: an older helper is its fault");
+  if (below && fault) End("cell below has no planted fault here: a helper is its fault, whose cutoff_of gives the game's number as it is");
   const auto wall = [](uint32_t card) { return card % 2 == 0; };  // cell late
   const bool waiting = cell == "waiting";
   const bool grass = cell == "grass";
   const uint32_t bakes_from = waiting ? WAITING_FROM : BAKES_FROM;
   const uint32_t frames = waiting ? WAITING_FRAMES : (rewrite ? REWRITE_FRAMES : FRAMES);
   std::array<Mask, CARDS> cards = grass ? GRASS : (ramp ? RAMP : MASKS);
+  if (below) {
+    for (uint32_t card = 0; card < CARDS; ++card) {
+      if (!cards[card].kept_below) cards[card].cutoff = (card % 2 == 0) ? -0.25f : -0.f;
+    }
+  }
   ComPtr<IDXGIFactory6> factory;
   ComPtr<IDXGIAdapter1> adapter;
   ComPtr<ID3D11Device> device;
@@ -805,6 +813,26 @@ int main(int argc, char** arguments) {
     }
   }
   bar(moving ? "no bakes" : "micromaps for all cards but the two with two address modes", baked == (moving ? 0u : ((ramp || grass) ? CARDS : CARDS - 2)) && not_baked == 0);
+  if (below) {
+    // No mask has a value below 0: each of these cards is whole, as the game keeps it.
+    for (uint32_t card = 0; card < CARDS; ++card) {
+      const Mask& mask = cards[card];
+      const Judged judged = Judge(mask, made[card].held[mask.channel], card, pictures.back());
+      std::printf("  at %5.2f %-32s %u of %u rays lit, %u wrong\n", mask.cutoff, mask.name, judged.lit, judged.rays, judged.wrong);
+      bar(mask.kept_below ? "every ray as the CPU reads the mask" : "a card whose cut-off is below 0 is whole", mask.kept_below ? judged.wrong == 0u : judged.lit == 0u);
+    }
+    // -0.25 with its sign taken for the mark is 0.25.
+    Mask positive = cards[0];
+    positive.cutoff = 0.25f;
+    const Judged control = Judge(positive, made[0].held[positive.channel], 0, pictures.back());
+    std::printf("  CONTROL the first card at 0.25: %.1f %% wrong\n", 100. * control.wrong / control.rays);
+    bar("the control is seen", static_cast<double>(control.wrong) / control.rays > CONTROL_WRONG);
+    std::printf("%s: %s\n", arguments[1], (failed == 0 ? "PASS" : "FAIL"));
+    writer.Reset();
+    bridge_api::Shutdown();
+    std::fflush(stdout);
+    std::_Exit(failed == 0 ? 0 : 1);
+  }
   if (grass) {
     // Each tooth is kept from its cut-off on: texel i's middle (i + 0.5) holds 8 i / 255. Every row of pixels, every edge into the shadow.
     double worst = 0.;

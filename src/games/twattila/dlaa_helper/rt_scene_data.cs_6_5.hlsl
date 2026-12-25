@@ -91,8 +91,12 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
           left_out_at = first;
         }
       } else {
+        float3 fourth;
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
-                                          capture.z + local, masked ? capture.w + local * 3u : NO_UVS, (placement.w & CAPTURE_DYNAMIC) == 0u);
+                                          capture.z + local, masked ? capture.w + local * 3u : NO_UVS, (placement.w & CAPTURE_DYNAMIC) == 0u, fourth);
+        // What the game cuts off a soldier: left out as DXR has it (in a BLAS: Raytracing.md "Inactive primitives and instances"; in a cluster built
+        // from triangles: Raytracing2.md "non-participating", an x that is no number).
+        left_out_triangle = left_out_triangle || (Severs(placement.w, masked) && NothingLeft(CutCorners(fourth, masked), masked));
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
         // shade (SmokeReach); its corners keep their UVs.
         if (((placement.y >> 16) & RECORD_SMOKE) != 0u && !left_out_triangle) {
@@ -115,7 +119,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         }
       }
       if (local == 0u) {
-        records_written[placement.x] = uint4(capture.w, capture.z, placement.y, masked ? capture_table[low * 3u + 2u].x : 0u);
+        records_written[placement.x] = uint4(capture.w, capture.z, placement.y,
+                                             masked ? capture_table[low * 3u + 2u].x : (Severs(placement.w, false) ? RECORD_SEVERED : 0u));
         if ((placement.w & CAPTURE_DYNAMIC) != 0u) {
           position_pool_written.Store2(CORNER_PLACES_OFFSET + placement.x * 8u, uint2(capture.x, CORNERS_IN_ORDER));
         }
