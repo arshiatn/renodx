@@ -7938,6 +7938,10 @@ class RtScene12 {
         // The history at the frame's first request: last frame's positions (copied then) kept, this frame's copied.
         const uint32_t width = std::max(shared.rt_width, 1u);
         const uint32_t height = std::max(shared.rt_height, 1u);
+        // Paths with reuse ask last frame's surfaces: their drawn triangles' normals too (t31).
+        if (path_traced && (pt_asked || (requested & dlaa_bridge::RT_PATH_REUSE) != 0)) {
+          EnsureKeptGeoNormals(frame);
+        }
         const bool first_paths_request = frame != paths_frame_;
         if (first_paths_request) {
           history_valid_ = paths_copied_frame_ != UINT32_MAX && paths_copied_frame_ + 1 == frame && previous_color_;
@@ -8050,6 +8054,14 @@ class RtScene12 {
         auto to_previous = Transition(kept_positions_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         to_previous.Transition.Subresource = previous_positions_slice_;
         list->ResourceBarrier(1, &to_previous);
+        const bool last_faces = kept_geo_normals_ && (geo_normals_held_ & (1u << previous_positions_slice_)) != 0;
+        // A slice without them: no history this frame, for last frame's starts would be of the other kind (requests in flight still read the view).
+        const bool last_faces_fit = !kept_geo_normals_ || last_faces;
+        auto to_previous_faces = Transition(kept_geo_normals_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        to_previous_faces.Transition.Subresource = previous_positions_slice_;
+        if (last_faces) {
+          list->ResourceBarrier(1, &to_previous_faces);
+        }
         if (!reflections) light_frame_ = frame;
         uint32_t flags = 0;
         if (path_traced) flags |= PATH_TRACING;
@@ -8336,7 +8348,7 @@ class RtScene12 {
           if ((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) flags |= PATH_PERMUTE;
           // RENODX_TW_REUSE_NO_TEMPORAL (tests): no history merged.
           static const bool no_temporal = GetEnvironmentVariableW(L"RENODX_TW_REUSE_NO_TEMPORAL", nullptr, 0) != 0;
-          if (history_valid_ && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 == frame && reuse_size_ == reuse_size && !no_temporal) {
+          if (history_valid_ && reuse_frame_ != UINT32_MAX && reuse_frame_ + 1 == frame && reuse_size_ == reuse_size && !no_temporal && last_faces_fit) {
             flags |= PATH_REUSE_HISTORY;
           }
         }
@@ -9016,7 +9028,7 @@ class RtScene12 {
           const bool torches_same = std::exchange(pt_torches_real_, torches_real) == torches_real;  // kept in every frame, whatever else says
           pt_frame.lobes = lobes_sent;
           pt_frame.shine_whole = lobes_sent && (reflection_flags & dlaa_bridge::RT_REFLECTION_MATERIAL) != 0;
-          pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_)
+          pt_frame.history = torches_same && pt_frame.lobes == pt_lobes_ && pt_frame.shine_whole == pt_shine_whole_ && history_valid_ && pt_frame_ != UINT32_MAX && pt_frame_ + 1 == frame && (keep_sky || pt_frame.sky_first == pt_sky_first_) && last_faces_fit
                              && (unified_events_ & (UNIFIED_EVENT_CUT | UNIFIED_EVENT_SIZE | UNIFIED_EVENT_GAP | UNIFIED_EVENT_NEW_SCENE)) == 0;
 #if defined(RENODX_PT_REUSE_TESTS)
           pt_frame.history = pt_frame.history && pt_bodies == pt_bodies_;  // the kept paths' words are the other form's
@@ -10246,6 +10258,10 @@ class RtScene12 {
         }
         std::swap(to_previous.Transition.StateBefore, to_previous.Transition.StateAfter);
         list->ResourceBarrier(1, &to_previous);
+        if (last_faces) {
+          std::swap(to_previous_faces.Transition.StateBefore, to_previous_faces.Transition.StateAfter);
+          list->ResourceBarrier(1, &to_previous_faces);
+        }
         rrg_first_range = (((constants.flags & PATH_AMBIENT) != 0) ? std::min(constants.bounce_range, constants.sky_range) : constants.bounce_range);
       }
 #if defined(RENODX_RRG)
@@ -15114,7 +15130,7 @@ class RtScene12 {
       add({.name = "previous_positions", .source = kept_positions_.Get(), .state = SHADER_READ, .subresource = previous_positions_slice_,
            .descriptor = PREVIOUS_POSITIONS, .view = ReferenceView::ARRAY, .format = DXGI_FORMAT_R32G32B32A32_FLOAT});
       add({.name = "previous_geo_normals", .source = ((geo_normals_held_ & (1u << previous_positions_slice_)) != 0) ? kept_geo_normals_.Get() : nullptr,
-           .state = D3D12_RESOURCE_STATE_COMMON, .subresource = previous_positions_slice_, .descriptor = PREVIOUS_GEO_NORMALS, .view = ReferenceView::ARRAY,
+           .state = SHADER_READ, .subresource = previous_positions_slice_, .descriptor = PREVIOUS_GEO_NORMALS, .view = ReferenceView::ARRAY,
            .format = DXGI_FORMAT_R32_UINT});
       add({.name = "guide_normals", .source = guide_normals_.Get(), .state = guide_state, .descriptor = GUIDE_NORMALS, .format = DXGI_FORMAT_R16G16B16A16_FLOAT,
            .written = true});
