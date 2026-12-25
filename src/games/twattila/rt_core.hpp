@@ -865,8 +865,6 @@ static_assert(kept_casters::UNSEEN_FRAMES == PLACE_TURNS * 2);
 // The local lights a frame keeps for the next trace to pick from: all a full POINT_LIGHT_BYTES ring holds (rt_scene.hpp). They
 // come sorted by x: a smaller limit drops every light east of a line over the map, those beside the camera too.
 constexpr size_t MAX_LOCAL_LIGHTS = 32768;
-// Compact draws (bridge v16): the cluster sets made a frame at most (a battle's first frames bring hundreds of meshes).
-constexpr uint32_t MAX_SET_BUILDS = 16;
 // Where a placed grass vertex has its place, UV and sway weight (POSITION0, TEXCOORD0 and COLOR0's alpha, all in slot 0).
 struct GrassLayout {
   UINT place = 0;
@@ -1584,7 +1582,7 @@ struct Runtime {
   uint32_t tree_corners = 0;
   uint32_t trunk_vertices = 0;  // swaying trunks' texels (MAX_TRUNK_VERTICES)
   uint32_t set_builds = 0;
-  uint32_t left_out_sets = 0;  // of the frame's left-out draws, those whose mesh began its set or got its corners (Capture)
+  int64_t set_main_ticks = 0;  // the game's thread's time for the frame's new sets: copies, read-backs, buffers (SetMainTicks)
   SceneCounts scene;  // this frame's draws, counted while `timed`
   // Since the scene began, counted while `timed`: the first frame with a draw that can be small, the first where each of them was.
   uint64_t first_set_frame = 0;
@@ -2889,14 +2887,22 @@ inline void KeepMasks() {
   std::erase_if(runtime.mask_writes, [&pages](const auto& entry) { return !pages.Holds(entry.first); });
 }
 
+// Where the game's thread's time for new cluster sets is added (CpuTime; null: nobody asks). runtime.mutex held.
+inline int64_t* SetMainTicks() {
+  return runtime.timed ? &runtime.set_main_ticks : nullptr;
+}
+
 // A compact draw's mesh (v16) without its cluster set yet: its index range copied for the CPU (new; Capture copies its
-// first instance's captured corners after), those copies read (two frames on, never waiting; MAX_SET_BUILDS a frame) and
-// its set made on a worker from its triangles in order of place (SortTriangles; MakeClusterSet took up to milliseconds a
-// mesh on the game's busy thread), at a later draw its set and remap index buffer taken. `corners_only`: never made without
+// first instance's captured corners after), those copies read (two frames on, never waiting) and its set made on a worker
+// from its triangles in order of place (SortTriangles; MakeClusterSet took up to milliseconds a mesh on the game's busy
+// thread), at a later draw its set and remap index buffer taken. All of a frame's new meshes at once, however many: rays
+// through a mesh without its set cost many times as much [NV: RTX Remix a437ee8 rtx_blas_build_budget.h:41 "Skinned draws do
+// not wait"; vk_animated_clusters renderer_raytrace_clusters.cpp:466-471]. `corners_only`: never made without
 // its corners (a draw left out: they come as soon as the captured buffer has room for one instance). `grass`: placed grass's vertices
 // (null: another mesh), copied and read after the indices, so that its set has each triangle once. runtime.mutex held.
 inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3D11Buffer* index_buffer, DXGI_FORMAT format, UINT offset,
                               UINT first_index, UINT index_count, bool corners_only = false, const GrassVertices* grass = nullptr) {
+  const CpuTime timed(SetMainTicks());
   const auto [entry, added] = runtime.cluster_meshes.try_emplace(set_key);
   auto& mesh = entry->second;
   mesh.used_frame = runtime.frame;
@@ -3027,7 +3033,7 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     });
   };
   if (mesh.vertex_staging) {
-    if (runtime.frame < mesh.vertices_frame + 2 || runtime.set_builds >= MAX_SET_BUILDS) return;
+    if (runtime.frame < mesh.vertices_frame + 2) return;
     D3D11_MAPPED_SUBRESOURCE mapped_vertices = {};
     const HRESULT read = native->Map(mesh.vertex_staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped_vertices);
     if (read == DXGI_ERROR_WAS_STILL_DRAWING) return;
@@ -3074,7 +3080,7 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     mesh.copied_frame = runtime.frame;
     return;
   }
-  if (runtime.frame < mesh.copied_frame + 2 || runtime.set_builds >= MAX_SET_BUILDS) return;
+  if (runtime.frame < mesh.copied_frame + 2) return;
   if (!mesh.corners && (corners_only || runtime.frame < mesh.copied_frame + CORNER_FRAMES)) return;
   // Its corners (copied with its indices or at a later full capture; not yet read back: the next frame).
   std::vector<std::array<float, 4>> corners;
@@ -4201,6 +4207,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // orders its set's triangles by place).
   const auto copy_corners = [&]([[maybe_unused]] Runtime::ClusterMesh* mesh, [[maybe_unused]] UINT first_vertex) {
     if constexpr (INDEXED) {
+      const CpuTime timed(SetMainTicks());
       const D3D11_BUFFER_DESC corners_desc = {.ByteWidth = arguments.index_count * 16, .Usage = D3D11_USAGE_STAGING,
                                               .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
       if (SUCCEEDED(runtime.objects.device->CreateBuffer(&corners_desc, nullptr, mesh->corners.GetAddressOf()))) {
@@ -4231,23 +4238,9 @@ void Capture(Context& command, const SceneShader& shader) {
           || !objects.capture_outputs[listed_index]) {
         return;
       }
-      // A mesh that begins, or that gets its corners now, takes one of the frame's places [OURS: MAX_SET_BUILDS, the sets'
-      // own limit]: a battle's first frame left out would otherwise make hundreds of staging buffers.
-      const bool corner_room = runtime.captured_vertices + arguments.index_count <= MAX_VERTICES;
-      const auto [entry, added] = runtime.cluster_meshes.try_emplace(set_key);
-      auto& mesh = entry->second;
-      if (added) {
-        mesh.first_frame = runtime.frame;
-        mesh.used_frame = runtime.frame;
-      }
-      const bool takes_place = (mesh.rewritten_frame != 0) ? runtime.frame >= mesh.rewritten_frame + 2
-                                                           : !mesh.remap && !mesh.failed && !mesh.making.valid() && !mesh.corners && (!mesh.staging || corner_room);
-      if (takes_place) {
-        if (runtime.left_out_sets >= MAX_SET_BUILDS) return;
-        ++runtime.left_out_sets;
-      }
       PrepareClusterSet(native, set_key, compact_indices.Get(), index_format, index_offset, arguments.first_index, arguments.index_count, true);
-      if (!mesh.staging || mesh.corners || mesh.rewritten_frame != 0 || !corner_room) return;
+      auto& mesh = runtime.cluster_meshes.at(set_key);
+      if (!mesh.staging || mesh.corners || mesh.rewritten_frame != 0 || runtime.captured_vertices + arguments.index_count > MAX_VERTICES) return;
       ComPtr<ID3D11VertexShader> game_vertex_shader;
       ComPtr<ID3D11GeometryShader> game_geometry_shader;
       ComPtr<ID3D11PixelShader> game_pixel_shader;
@@ -8206,7 +8199,7 @@ inline void Update(const Settings& settings) {
       for (size_t reason = internal::MISSING_CAPTURE_LIST; reason <= internal::MISSING_CORNER_ROOM; ++reason) missing_lists.Add(scene.missing[reason][kind]);
     }
     profile.file << std::format("{},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}"
-                                ",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}\n",
+                                ",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}\n",
                                 runtime.frame - 1, ms(now.QuadPart - profile.started.QuadPart), ms(now.QuadPart - profile.presented.QuadPart),
                                 ms(costs.capture_ticks - profile.capture_ticks), ms(costs.trace_ticks - profile.trace_ticks),
                                 ms(dlaa_bridge::bridge.answer_ticks - profile.answer_ticks), ms(set_ticks - profile.set_ticks), runtime.set_builds,
@@ -8217,7 +8210,7 @@ inline void Update(const Settings& settings) {
                                 ms(dlaa_bridge::bridge.present_answer_ticks - profile.present_answer_ticks), profile.part_ms[0],
                                 profile.part_ms[1], profile.part_ms[2], profile.part_ms[3], profile.light_order,
                                 ms(costs.torch_di_part_ticks - profile.torch_di_part_ticks),
-                                ms(costs.di_request_ticks - profile.di_request_ticks),
+                                ms(costs.di_request_ticks - profile.di_request_ticks), ms(runtime.set_main_ticks),
                                 static_cast<double>(asked.triangles) / 1.0e6, static_cast<double>(in.triangles) / 1.0e6,
                                 static_cast<double>(asked.small_corners) / 1.0e6,
                                 static_cast<double>(scene.missing_by_set[internal::SET_NOT_YET].triangles) / 1.0e6,
@@ -8574,7 +8567,7 @@ inline void Update(const Settings& settings) {
   runtime.tree_corners = 0;
   runtime.trunk_vertices = 0;
   runtime.set_builds = 0;
-  runtime.left_out_sets = 0;
+  runtime.set_main_ticks = 0;
   runtime.scene = {};
   runtime.plant_reads = 0;
   runtime.drawn.clear();
@@ -8772,7 +8765,7 @@ inline void StartProfile() {
   profile.file << "frame,time_ms,frame_ms,capture_ms,trace_ms,answer_wait_ms,set_worker_ms,sets_started,captures,compact_draws,placements,"
                   "new_sets,captured_mtexels,dynamic_mtexels,left_out_mtexels,no_room_mtexels,lights,traced,gpu_frame,gpu_passes_ms,"
                   "gpu_helper_wait_ms,present_pacing_ms,gpu_vertices_ms,gpu_smoke_ms,gpu_positions_ms,gpu_lights_ms,light_order,"
-                  "torch_di_light_draws_ms,torch_di_request_ms,"
+                  "torch_di_light_draws_ms,torch_di_request_ms,set_main_ms,"
                   "asked_mtriangles,in_mtriangles,asked_small_mcorners,missing_no_set,missing_has_set,missing_never,missing_lists,draws_no_set\n";
   profile.end_time = GetTickCount64() + internal::PROFILE_MS;
   QueryPerformanceCounter(&profile.started);
