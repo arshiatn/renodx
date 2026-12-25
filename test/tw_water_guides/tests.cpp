@@ -61,7 +61,8 @@
 //    is one code of a channel. F1 64 weathers, 5 ways, 3 heights, Fog Strength 1 and 0.5: a CPU copy in double, at most a step off.
 //    F2 T is the game's own fog draw's (A6A0F887). F3 behind a black fog that hides everything no channel is under 2^-10. F4 clear air
 //    keeps its bytes. F5 ropes at their own distance, F6 water at its own, F10 the sky at the far plane (the gray arm leaves its 0.5).
-//    F7 a frame without a fog draw keeps its bytes. F8 the helper gets the fogged guides, the next frame's rays the others. F9 off.
+//    F7 a frame without a fog draw keeps its bytes. F8 the helper gets the fogged guides, the next frame's rays (its trace request,
+//    before its sun light draws, too) the others. F9 off.
 //    F11 DLSS 50 %. fog_time: the pass's GPU time, no bar. Each with its planted faults ("arm", named by the bar that must catch it).
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
@@ -2237,15 +2238,20 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       look_level(stripes[0]);
       const GuideWords bare = shoot_stripes(stripes[0], nullptr);
       const GuideWords after = shoot_stripes(stripes[0], &near_fog);
-      Bar(after == bare && runtime.fog_numbers_frame == runtime.frame && judge_fog(stripes[0], bare, bare, near_fog, 1.).off > 100000, false,
-          "F9 RENODX_TW_RR_FOG_GUIDES=0: the fog's numbers written, the guides' bytes as without a fog draw");
+      Bar(after == bare && runtime.fog_numbers_frame != runtime.frame, false,
+          "F9 RENODX_TW_RR_FOG_GUIDES=0: nobody asks for the fog's numbers, the guides' bytes as without a fog draw");
+      rays.settings.reflections = rays.settings.reflection_fog = true;
+      const GuideWords beside = shoot_stripes(stripes[0], &near_fog);
+      rays.settings.reflections = rays.settings.reflection_fog = false;
+      Bar(beside == bare && runtime.fog_numbers_frame == runtime.frame && judge_fog(stripes[0], bare, bare, near_fog, 1.).off > 100000, false,
+          "F9 RENODX_TW_RR_FOG_GUIDES=0: the fog's numbers written for the reflections, the guides' bytes as without a fog draw");
     } else if (fog_mode == "fog_gray") {
       look_level(stripes[0]);
       const auto gray_row = [&](const std::string& name, bool must_fail) {
         const GuideWords after = shoot_stripes(stripes[0], &near_fog);
         const Tally sky = judge_fog(stripes[0], sun_words, after, near_fog, 1., EYE, OVER_SKY);
         const Tally ground = judge_fog(stripes[0], sun_words, after, near_fog, 1., EYE, OVER_GROUND);
-        Bar((must_fail ? sky.Unseen() : sky.Right(10000)) && !ground.Unseen(), must_fail, std::format("{}: the sky {}; the ground changed by the arm at {}", name, sky.Text(), ground.off));
+        Bar(must_fail ? (sky.Unseen() || ground.Unseen()) : (sky.Right(10000) && !ground.Unseen()), must_fail, std::format("{}: the sky {}; the ground changed by the arm at {}", name, sky.Text(), ground.off));
       };
       gray_row("F10 the gray arm, the sky's 0.5 as without it", false);
       last_mutant({{" && depth < 1.f", ""}});
@@ -2419,6 +2425,18 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       Bar(shoot_stripes(stripes[0], &near_fog) != bare, false, "F8 this frame's guides at the evaluation are the fogged ones");
       const GuideWords next = shoot_stripes(stripes[0], nullptr);
       Bar(sun_words == bare_sun, false, "F8 the next frame's rays get the guides without the fog");
+      // F8, the trace request: before the frame's sun light draws, cloth's colour looked up in the guides (rt_sun.hlsli ThinColour).
+      const auto trace_row = [&](const std::string& name, bool rewritten, bool must_fail) {
+        shoot_stripes(stripes[0], &near_fog);
+        aa::Settings next = settings;
+        next.trace_guides = scene_rays::TraceTakesGuides({.coloured_shadows = true, .ray_reconstruction = true, .guides_rewritten = rewritten}, false);
+        aa::Update(&swapchain, next);
+        fill(stripes[0].drawn.bed);
+        aa::TraceGuides(context.Get(), depth_view.Get());
+        Bar(GuideWords{.diffuse = read_rows(bridge.diffuse_albedo.texture.Get()), .specular = read_rows(bridge.specular_albedo.texture.Get())} == bare_sun, must_fail, name);
+      };
+      trace_row("F8 the next frame's trace request meets the guides without the fog", true, false);
+      trace_row("the last frame's guides left to it (F8)", false, true);
       Bar(next == bare, false, "F7 a frame without a fog draw after one with it: the bytes as without the pass");
       shoot_stripes(stripes[0], &near_fog);
       Bar(shoot_stripes(stripes[0], nullptr, [&] { runtime.fog_numbers_frame = runtime.frame; }) == bare, true, "the mark alone asked, not whose frame wrote it (F7)");

@@ -319,6 +319,7 @@ struct Settings {
   // [OURS: faster (up to 4 ms in forests), slightly darker; ATN 12-11 16:49].
   bool faster_ao = false;
   bool ray_reconstruction = false;  // Ray Reconstruction is the chosen upscaler (NrdAsked before a set's first answer)
+  bool guides_rewritten = false;  // its colour guides hold more than the surfaces' colours after it ran (anti_aliasing.hpp LastGuidesAsked)
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
   // The lit particles streamed out with no ray tracing (smoke_map.hpp: any GPU, no helper).
@@ -2030,9 +2031,11 @@ inline bool SharesSamples(const Settings& settings, bool reconstructed, bool uni
 // Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
 // Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
 // and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
-// for the AO, the sun and the path-traced Light Bounce's SH mode.
+// for the AO, the sun and the path-traced Light Bounce's SH mode. Coloured Shadows look a cloth's colour up in the last frame's guides
+// (rt_sun.hlsli ThinColour): in new ones where the last frame's were rewritten for Ray Reconstruction (Settings::guides_rewritten).
 inline bool TraceTakesGuides(const Settings& settings, bool nrd) {
   return (settings.ambient_occlusion && settings.ambient_half)
+         || (settings.coloured_shadows && settings.guides_rewritten)
          || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && settings.path_tracing)));
 }
 

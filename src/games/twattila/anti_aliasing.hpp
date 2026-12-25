@@ -135,6 +135,23 @@ static std::span<const uint8_t> surface_guides_shader = {};
 // aa_rr_guides_last.cs_5_0.hlsl, a host's whose fog lies in the picture Ray Reconstruction gets (64-bit Attila): that fog over
 // its two colour guides too. Empty: they stay.
 static std::span<const uint8_t> last_guides_shader = {};
+// Its test switches, read once. RENODX_TW_RR_FOG_GUIDES=1: the fog, until test F has passed, then on for all (0: the guides without it [NV: RTX
+// Remix's and the glTF renderer's]). RENODX_TW_RR_GRAY_GUIDES=1: the forest's bright and gray guide.
+struct LastGuides {
+  bool fogged = false;
+  bool gray = false;
+};
+inline const LastGuides& LastGuidesAsked() {
+  static const LastGuides asked = [] {
+    const auto on = [](const wchar_t* name) {
+      std::array<wchar_t, 4> value = {};
+      GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size()));
+      return value[0] == L'1';
+    };
+    return LastGuides{.fogged = on(L"RENODX_TW_RR_FOG_GUIDES"), .gray = on(L"RENODX_TW_RR_GRAY_GUIDES")};
+  }();
+  return asked;
+}
 
 // Settings::water_guide's values, aa_rr_guides' g_water_guide (its comment says what each writes).
 constexpr uint32_t WATER_GUIDE_NVIDIA = 0;
@@ -2335,16 +2352,10 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     }
     // The last writer of the two colour guides: the fog in the picture lies over them too, "inseparable" [NV:
     // dx12_forest_ray_tracing fog_apply.comp.hlsl:39, renderer.cpp:2466-2475]. Only by this frame's numbers: a frame without a
-    // fog draw has none in its picture. RENODX_TW_RR_FOG_GUIDES=1 until test F has passed, then on for all (0: the guides
-    // without it [NV: RTX Remix's and the glTF renderer's]); RENODX_TW_RR_GRAY_GUIDES=1 the forest's bright and gray guide.
-    static const auto test_value = [](const wchar_t* name) {
-      std::array<wchar_t, 4> value = {};
-      GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size()));
-      return value[0];
-    };
-    static const bool fog_guides = test_value(L"RENODX_TW_RR_FOG_GUIDES") == L'1';
-    static const bool gray_guides = test_value(L"RENODX_TW_RR_GRAY_GUIDES") == L'1';
-    const bool fogged = fog_guides && runtime.fog_numbers_frame == runtime.frame && dlaa_bridge::bridge.rt_sun.srv;
+    // fog draw has none in its picture. The next frame's trace request comes before its sun light draws write the guides again and
+    // looks cloth's colour up in them: rt_core.hpp TraceTakesGuides has them written before it.
+    const bool gray_guides = LastGuidesAsked().gray;
+    const bool fogged = LastGuidesAsked().fogged && runtime.fog_numbers_frame == runtime.frame && dlaa_bridge::bridge.rt_sun.srv;
     if (reconstruct && objects.rr_last_guides && (fogged || gray_guides)) {
       const auto& bridge = dlaa_bridge::bridge;
       const GuidesCamera guides_camera = {
