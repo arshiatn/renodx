@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+#include "./rt_compact_draws.h"
+
 // Where a frame's ray tracing clusters (CLASes) lie, each at its real size (R-2514): the numbers rt_d3d12.hpp records with,
 // in plain C++, so that test/tw_cluster_places can prove them without a graphics card (a CLAS written at a wrong place can
 // hang one). NVIDIA's form: each template's size is asked once without corners, a running sum gives its instances their
@@ -39,13 +41,41 @@ inline constexpr uint64_t RoomBytes(uint64_t explicit_answer, uint32_t count) {
 // cluster_args_ (and the sway's copy): the template arguments, the places, the arguments of the clusters built from triangles, each for
 // the whole room, so one count holds both runs however they share it [NV: vk_tessellated_clusters 6cebbf7
 // renderer_raytrace_clusters_tess.cpp:290-301, :693, :727]. The room grows once a request, before the compact pass writes any of them.
+// Behind them, for `repairs` clusters with a garbage triangle, what rt_compact writes to build them from their triangles: the count,
+// the places, the arguments, the lists, the corners.
 struct ArgumentsLayout {
   uint32_t room = 0;
+  uint32_t repairs = 0;
 
   [[nodiscard]] constexpr uint64_t Places() const { return uint64_t{room} * 32; }
   [[nodiscard]] constexpr uint64_t Built() const { return uint64_t{room} * 40; }
-  [[nodiscard]] constexpr uint64_t Bytes() const { return uint64_t{room} * 104; }
+  [[nodiscard]] constexpr uint64_t Repairs() const { return uint64_t{room} * RT_CLUSTER_ARGS_BYTES; }
+  [[nodiscard]] constexpr uint64_t RepairPlaces() const { return Repairs() + RT_REPAIR_COUNT_BYTES; }
+  [[nodiscard]] constexpr uint64_t RepairArguments() const { return RepairPlaces() + (uint64_t{repairs} * RT_REPAIR_PLACE_BYTES); }
+  [[nodiscard]] constexpr uint64_t RepairLists() const { return RepairArguments() + (uint64_t{repairs} * RT_REPAIR_ARGS_BYTES); }
+  [[nodiscard]] constexpr uint64_t RepairCorners() const { return RepairLists() + (uint64_t{repairs} * RT_REPAIR_LIST_BYTES); }
+  [[nodiscard]] constexpr uint64_t Bytes() const {
+    return ((repairs != 0) ? RepairCorners() + (uint64_t{repairs} * RT_REPAIR_CORNERS_BYTES) : Repairs());
+  }
 };
+
+// The clusters with a garbage triangle that a room can repair: at first and a step more at a time, and the most, 54 MB of clusters and
+// arguments [OURS OP-326: the three numbers].
+inline constexpr uint32_t REPAIR_STEP = 256;
+inline constexpr uint32_t REPAIRS_MOST = 4096;
+
+// The repairs wanted from now on, `wanted` before, `live` in the room now: a request with room for `had` asked for `asked`. Past three
+// quarters a step more; an answer older than the last growth doesn't count [NV: vk_lod_clusters 5da505b scene_streaming.cpp:2640-2683
+// tryGrowClas, a fixed step up to a most; :542-551, :2644-2647, :2676-2680].
+inline constexpr uint32_t GrownRepairs(uint32_t wanted, uint32_t live, uint32_t had, uint32_t asked) {
+  if (had != live || uint64_t{asked} * 4 <= uint64_t{live} * 3) return wanted;
+  return std::min(live + REPAIR_STEP, REPAIRS_MOST);
+}
+
+// Whether the worker's room is put in: the request may have grown past it meanwhile, and neither part may shrink.
+inline constexpr bool RoomIsMore(const ArgumentsLayout& made, const ArgumentsLayout& live) {
+  return made.room >= live.room && made.repairs >= live.repairs && (made.room != live.room || made.repairs != live.repairs);
+}
 
 // Each of a set's clusters' first block in one instance, and the instance's blocks. `asked`: from the driver's sizes, else
 // every cluster has the driver's most.
@@ -250,7 +280,7 @@ inline constexpr ClusterMemory MemoryFor(const RequestCount& count, const Cluste
           .needed_waiting = placed_waiting * most_bytes};
 }
 
-// Where a request's runs start in clas_, in bytes: the clusters built from triangles (one IMPLICIT batch, its size known before the
+// Where a request's runs start in clas_, in bytes: behind `front_bytes` (the repaired clusters) those built from triangles (one IMPLICIT batch, its size known before the
 // draws are placed), the templates' instances of the draws without RT_UNIT, then the RT_UNIT ones, the open end. The first two starts
 // are known before the draw loop, the last one behind it. Each run's blocks count from its own start.
 struct ClusterStarts {
