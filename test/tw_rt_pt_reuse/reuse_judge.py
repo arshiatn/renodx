@@ -7,6 +7,7 @@ python -I reuse_judge.py judge <file>     one word a line: PASS, FAIL, UNJUDGED 
 
 The file, a line each, key=value; paths from its own folder:
   view  name= [regions=<labels.npy>] [names=front,back,..] [classes=<labels.npy>] [clock=moves] [edge=rows|cols]
+        [turns=4: a scene with the radiance cache; a start's frames must meet each of the four frame numbers of its cells' colours equally often]
   truth view= file=<h x w x 8 floats: two halves of (sum of rgb, sum of squared luminance)> paths=<a half's>,<the other's>
         [without=<the same, without the board>]
   play  view= form= setting=s|u start= [set=1: other random numbers, for A / A] [word=<reuse word, else the form's name>]
@@ -125,6 +126,15 @@ def check_samples(plays):
             if digest in seen:
                 raise Invalid(f"start {key[0]} frame {key[1]} = start {seen[digest][0]} frame {seen[digest][1]}, bit for bit: one sample, not two")
             seen[digest] = key
+
+
+def check_turns(samples, turns):
+    """A cache cell's base colour is one pixel's, from another quarter of the pixels in each of four frames (rt_cache_fill.cs_6_5.hlsl).
+    The truth holds all four: frames that are always the same one of them differ from it by more than their noise, with every reuse form."""
+    for start in sorted({key[0] for key, _ in samples}):
+        met = np.bincount([key[1] % turns for key, _ in samples if key[0] == start], minlength=turns)
+        if met.min() != met.max():
+            raise Invalid(f"start {start}: frame numbers modulo {turns} met {met.tolist()} times; keep every 41st frame, not every 40th")
 
 
 # ---- bars A and M ------------------------------------------------------------------------------------------------------------
@@ -608,6 +618,8 @@ def judge(path):
         if "rr" in found[0]:
             return pictures(found[0]), found[0]
         samples = sorted((s for p in found for s in samples_of(p, folder)), key=lambda s: s[0])
+        if "turns" in views[view]:
+            check_turns(samples, int(views[view]["turns"]))
         return samples, found[0]
 
     def one(line):
@@ -964,6 +976,9 @@ def selftest():
         expect(write([*shown, after + ",D3"]) == INVALID, "the file: bar N with a point of the curve missing is INVALID")
         expect(write([*plays[:4], plays[4].replace("p0", "gone"), plays[5], ask]) == INVALID, "the file: a picture that is not there is INVALID")
         expect(write([*plays[:4], plays[4].replace(",320", ""), plays[5], ask]) == INVALID, "the file: another number of frames than the pictures' is INVALID")
+        turned = ["view name=v turns=4", "truth view=v file=t.npy paths=2048,2048"]
+        every = lambda step: [p.replace("40,80,120,160,200,240,280,320", ",".join(str(63 + step * i) for i in range(8))) for p in plays]
+        expect(write([*turned, *every(40), ask]) == INVALID and write([*turned, *every(41), ask]) == PASS and write([*every(40), ask]) == PASS, "the file: turns=4 refuses every 40th frame, takes every 41st")
         expect(write([*(p + " of=2" for p in plays), ask]) == PASS and write([*plays[:4], plays[4] + " of=2", ask]) == INVALID, "the file: one of two starts missing is INVALID")
     print(f"{bad} FAIL")
     return PASS if bad == 0 else FAIL
