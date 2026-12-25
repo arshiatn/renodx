@@ -460,6 +460,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> depth;
   ComPtr<ID3D11ShaderResourceView> depth_srv;
   DXGI_FORMAT depth_format = DXGI_FORMAT_UNKNOWN;
+  AskAgain depth_again;
   size_t history_index = 0;  // the one written this frame
   bool history_valid = false;
   // DLSS below 100%: the depth stretched for the 3D sprites after the tone mapper (UpscaleDepth; made at its first use,
@@ -1698,6 +1699,9 @@ inline ID3D11ShaderResourceView* CopyDepth(ID3D11Device* device, ID3D11DeviceCon
     return nullptr;
   }
   if (objects.depth_format != desc.Format) {
+    objects.depth_again = {};
+  }
+  if (objects.depth_format != desc.Format || (!objects.depth_srv && !objects.depth_again.Waits(runtime.frame))) {
     objects.depth.Reset();
     objects.depth_srv.Reset();
     objects.depth_format = desc.Format;
@@ -1716,11 +1720,15 @@ inline ID3D11ShaderResourceView* CopyDepth(ID3D11Device* device, ID3D11DeviceCon
     const bool made = (typeless != DXGI_FORMAT_UNKNOWN)
                       && SUCCEEDED(device->CreateTexture2D(&copy_desc, nullptr, objects.depth.GetAddressOf()))
                       && SUCCEEDED(device->CreateShaderResourceView(objects.depth.Get(), &view_desc, objects.depth_srv.GetAddressOf()));
-    renodx::utils::log::i("[Total War] Anti-aliasing: the scene's depth (format ", static_cast<int>(desc.Format), ") ",
-                          (made ? "copied for TAA." : "unusable."));
-    if (!made) {
+    if (made) {
+      objects.depth_again = {};
+    } else {
       objects.depth.Reset();
       objects.depth_srv.Reset();
+    }
+    if (made || objects.depth_again.Failed(runtime.frame)) {
+      renodx::utils::log::i("[Total War] Anti-aliasing: the scene's depth (format ", static_cast<int>(desc.Format), ") ",
+                            (made ? "copied for TAA." : "could not be copied: off until it can."));
     }
   }
   if (!objects.depth_srv) return nullptr;

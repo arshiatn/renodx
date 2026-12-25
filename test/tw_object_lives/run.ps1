@@ -9,11 +9,12 @@ if (-not $Include) { $Include = Join-Path $root 'build\twattila.include' }
 if (-not $OutDir) { $OutDir = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_object_lives\$(Split-Path -Leaf $root)" }
 $external = Join-Path $root 'external'
 $again = 'what was refused is asked for again after 60 frames, then 120, one line'
-$features = 'anti-aliasing', 'AO filter', 'Light Bounce', 'screen-space shadows', "reflections' pyramid", "reflections' hit target", "reflections' resolve",
+$features = 'anti-aliasing', "anti-aliasing's depth", 'AO filter', 'Light Bounce', 'screen-space shadows', "reflections' pyramid", "reflections' hit target", "reflections' resolve",
             'half-size particles', "half-size particles' edges", "half-size particles' history", 'late light', "late light's water", "smoke's map"
 $planted = @(
   # A feature that does not wait.
   @{ File = 'anti_aliasing.hpp'; Old = '    if (objects.again.Waits(runtime.frame)) return false;'; New = ''; Rows = @("anti-aliasing: $again") }
+  @{ File = 'anti_aliasing.hpp'; Old = '(!objects.depth_srv && !objects.depth_again.Waits(runtime.frame))'; New = '!objects.depth_srv'; Rows = @("anti-aliasing's depth: $again") }
   @{ File = 'ao_filter.hpp'; Old = '    if (objects.again.Waits(runtime.frame)) return false;'; New = ''; Rows = @("AO filter: $again") }
   @{ File = 'ao_filter.hpp'; Old = '      objects.history = {};'; New = ''; Rows = @('AO filter: nothing half made stays') }
   @{ File = 'light_bounce.hpp'; Old = '    if (objects.again.Waits(runtime.frame)) return false;'; New = ''; Rows = @("Light Bounce: $again") }

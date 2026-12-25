@@ -1,5 +1,5 @@
 // When the add-on's Direct3D 11 objects are asked for and let go of, on the graphics card:
-// 1. Textures that could not be made (anti-aliasing, AO filter, Light Bounce, screen-space shadows, the reflections' pyramid, hit
+// 1. Textures that could not be made (anti-aliasing and its copy of the depth, AO filter, Light Bounce, screen-space shadows, the reflections' pyramid, hit
 //    target and resolve, half-size particles, their edges and history, late light, smoke's map): asked for again 60 frames later,
 //    then after 120 (ask_again.hpp), not at every frame or draw; one line in the log; another size at once, and then the refused one
 //    at once again; nothing half made stays. The refused size is 20000 wide (Direct3D 11's limit is 16384), the refused resolve has
@@ -190,6 +190,20 @@ int main() {
     return buffer;
   };
   const ComPtr<ID3D11Buffer> constants = make_buffer(4096, D3D11_BIND_CONSTANT_BUFFER);
+  {
+    namespace aa = twattila::anti_aliasing::internal;
+    AskedAgain("anti-aliasing's depth", &aa::runtime.frame, aa::runtime.objects.depth_again, [&](bool refused) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = (refused ? 128u : 64u), .Height = 16, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D32_FLOAT, .SampleDesc = {.Count = 1},
+                                         .BindFlags = D3D11_BIND_DEPTH_STENCIL};
+      ComPtr<ID3D11Texture2D> depth;
+      device->CreateTexture2D(&desc, nullptr, &depth);
+      refused_format = (refused ? twattila::frame_history::DepthFormats(desc.Format).first : DXGI_FORMAT_UNKNOWN);
+      const bool copied = aa::PrepareSize(device.Get(), desc.Width, desc.Height, twattila::anti_aliasing::Method::TAA) && aa::CopyDepth(device.Get(), context.Get(), depth.Get()) != nullptr;
+      refused_format = DXGI_FORMAT_UNKNOWN;
+      return copied;
+    });
+    aa::ReleaseStorage();
+  }
   {
     namespace particles = twattila::particle_history;
     particles::History history;
