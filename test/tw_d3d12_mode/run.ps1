@@ -1,6 +1,7 @@
 # A game's DirectX 12 mode under the add-on (tests.cpp as d3d12_mode.exe beside ReShade as dxgi.dll), on the graphics card:
 #   d3d11_plain, d3d12_plain        ReShade alone: the game's own pictures and swap chain
-#   d3d11, d3d12                    with -Addon (Warhammer's, or -Game's; its rays' shadows and Two Shadow Cascades Under Rays on)
+#   d3d11, d3d12                    with -Addon (Warhammer's, or -Game's; its rays' shadows and Two Shadow Cascades Under Rays on; Fog, Indicators
+#                                   and Vignette at half)
 #   d3d12_start                     the same up to the pipelines, nothing sent to the card: an add-on that puts its constants into the
 #                                   game's root signatures resets the graphics card at its first draw, so d3d12 then does not run
 #   d3d11_trace, d3d12_trace        with the file renodx_trace_now beside the exe: the add-on traces a frame in Direct3D 11; in DirectX 12,
@@ -86,6 +87,7 @@ foreach ($name in $arms.Keys) {
   $rows = if ($Game -eq 'twwarhammer3') { 'VfxParticleSmoothing=1', 'RayReconstructionParticleLayer=1' }  # its particle hooks' switches
   @('[ADDON]', 'DisabledAddons=', '[GENERAL]', 'EffectSearchPaths=', 'TextureSearchPaths=', 'PresetPath=.\ReShadePreset.ini', '[OVERLAY]', 'TutorialProgress=4',
     '[renodx]', 'SwapChainEncoding=0', "RaysShadowTheSun=$([int]($name -ne 'd3d11_unanswered'))", '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203',
+    'fog_strength=0.5', 'some_indicators=0.5', 'vignette=0.5',  # sliders off their 1, where these shaders draw the game's own picture
     'RayTracedShadowCascades=1', 'RayTracedSunShadows=1', 'RayTracedSkipCascades=1', 'AntiAliasing=5', 'auto_exposure_meter_fix=1') + $rows |
     Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
   if ($name -like '*_trace') { New-Item -ItemType File -Path (Join-Path $dir 'renodx_trace_now') | Out-Null }
