@@ -5657,6 +5657,9 @@ bool AttachAddon() {
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
   if constexpr (ATTILA64) {
+    twattila::rt_scene::InstallSkyCover();  // whatever the rows say: the sky's cube is drawn at a change of weather alone
+  }
+  if constexpr (ATTILA64) {
     // Its own registration, after the fog shadows' on the same draw, before the particles' layer. The fog of the game's MSAA
     // (A538288B) makes no copy: no upscaler there.
     twattila::anti_aliasing::InstallColorBefore(twattila::rt_scene::FOG_SHADERS, ColorBeforeDraws());

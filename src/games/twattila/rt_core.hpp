@@ -1392,6 +1392,20 @@ struct Mask {
   [[nodiscard]] bool SameCut(const Mask& other) const { return word == other.word && std::bit_cast<uint32_t>(cutoff) == std::bit_cast<uint32_t>(other.cutoff); }
 };
 
+// How much of the bare sky is seen past the clouds in the cube the game's reflections read, by the game's own cloud draws (rt_scene.hpp
+// OnSkyDomeDraw, OnSkyCloudDraw). The game draws that cube when the weather changes alone, often while a battle loads: not in `objects`,
+// which go at the first PrepareDevice and after a while without rays.
+struct SkyCover {
+  ComPtr<ID3D11Device> device;
+  ComPtr<ID3D11Resource> cube;  // the game's, held: a later texture at its address would pass for it
+  uint32_t side = 0;
+  uint32_t begun = 0;   // its faces with a dome, a bit each
+  uint32_t clouds = 0;  // the cloud draws since the cube was met
+  ComPtr<ID3D11ShaderResourceView> seen;  // six slices of R8_UNORM, 1 where no cloud is
+  std::array<ComPtr<ID3D11RenderTargetView>, 6> faces;
+  ComPtr<ID3D11BlendState> blend;  // what stands there x (1 - the cloud's alpha)
+};
+
 struct Runtime {
   std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
@@ -1861,6 +1875,9 @@ struct Runtime {
   uint64_t fog_sky_frame = UINT64_MAX;    // the frame the fog's cube was copied in (OnFogDraw), `fog_sky_size` a side
   uint32_t fog_sky_size = 0;
   bool fog_sky_logged = false;
+  SkyCover sky_cover;
+  bool sky_cover_logged = false;
+  std::chrono::steady_clock::time_point sky_cover_missing = {};  // a battle's fog, and no cover for its sky: since then
   std::string_view whole_missing;         // what the last frame's whole reflections lacked, as logged
   bool light_copy_logged = false;
   bool light_missing_logged = false;
@@ -7576,9 +7593,30 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         if (side != 0 && side <= dlaa_bridge::RT_ENVIRONMENT_SIZE && objects.environment_faces && objects.environment_copy_shader
             && bridge.rt_environment.texture) {
           const internal::ComputeState kept(native);
-          const std::array<uint32_t, 4> constants = {side, 0, 0, 0};
-          internal::Dispatch(native, objects.environment_copy_shader.Get(), {objects.environment_faces.Get()}, {bridge.rt_environment.uav.Get()},
-                             constants.data(), sizeof(constants), (side + 7) / 8, (side + 7) / 8);
+          // At the lowest Sky setting the fog reads this cube too, clouds and all: the game's fog lies on all of it.
+          const auto& cover = runtime.sky_cover;
+          const bool covered = cover.cube.Get() == cube.Get() && cover.side == side && cover.begun == 0x3Fu;
+          uint32_t seen_kind = (covered ? 2u : 0u);
+          if (objects.fog_sky_resource == cube.Get()) {
+            seen_kind = 1;
+          }
+          const std::array<uint32_t, 4> constants = {side, 0, 0, seen_kind};
+          internal::Dispatch(native, objects.environment_copy_shader.Get(), {objects.environment_faces.Get(), covered ? cover.seen.Get() : nullptr},
+                             {bridge.rt_environment.uav.Get()}, constants.data(), sizeof(constants), (side + 7) / 8, (side + 7) / 8);
+          if (seen_kind == 0 && runtime.settings.reflection_fog && objects.fog_sky_side > 1 && runtime.fog_sky_frame + 1 >= runtime.frame) {
+            const auto now = std::chrono::steady_clock::now();
+            if (runtime.sky_cover_missing == std::chrono::steady_clock::time_point{}) {
+              runtime.sky_cover_missing = now;
+            }
+            if (now - runtime.sky_cover_missing >= std::chrono::seconds(60) && !std::exchange(runtime.sky_cover_logged, true)) {
+              renodx::utils::log::w("[Total War] Fog in Reflections: the mirrored sky stays without fog, its clouds' cover is not known.");
+            }
+          } else {
+            runtime.sky_cover_missing = {};
+            if (seen_kind == 2 && !std::exchange(runtime.sky_cover_logged, true)) {
+              renodx::utils::log::i(std::format("[Total War] Fog in Reflections: the sky's cube of {} with its clouds' cover: six faces, {} cloud draws.", side, cover.clouds));
+            }
+          }
           environment_side = side;
           ++runtime.environment_count;
         } else {
@@ -9271,6 +9309,7 @@ inline void UninstallScene() {
   internal::runtime.ambient_off_source.Reset();
   internal::runtime.ambient_game_lighting.Reset();
   internal::runtime.trace_depth.Reset();
+  internal::runtime.sky_cover = {};
 #if defined(RENODX_TW_TRACED_GI_FORM)
   internal::runtime.ambient_kept.Reset();
   internal::runtime.ambient_kept_device.Reset();
@@ -9291,6 +9330,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   internal::runtime.game_ao.Reset();
   internal::runtime.ambient_off_source.Reset();
   internal::runtime.trace_depth.Reset();
+  if (internal::runtime.sky_cover.device.Get() == native) {
+    internal::runtime.sky_cover = {};
+  }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   if (internal::runtime.ambient_kept_device.Get() == native) {
     internal::runtime.ambient_kept.Reset();
