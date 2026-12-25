@@ -14,7 +14,7 @@
 
 #if defined(TWATTILA_SMOKE_LIGHT)
 
-Texture2DArray<float4> t_rt_volume_light : register(t43);  // a cell: the torches' light (not their glow setting); w the sun's share
+Texture2DArray<float4> t_rt_volume_light : register(t43);  // a cell: x the brightness of the torches' light (not their glow setting), y and z its colour; w the sun's share
 Texture2D<uint4> t_rt_smoke_torches : register(t44);       // the torches the set was lit by, and their places on the ground (dlaa_bridge.h)
 Texture2DArray<float> t_rt_volume_all : register(t45);     // the torches' brightness without their shadows
 SamplerState s_rt_volume_linear : register(s11);           // linear, clamp
@@ -82,9 +82,8 @@ float SmokeTorchShare(float2 place, float depth) {
   const float slice = clamp(sqrt((depth - rt_fog_grid.x) / rt_fog_grid.y) * rt_fog_grid.z - 0.5f, 0.f, rt_fog_grid.z - 1.f);
   const float lower = floor(slice);
   const float upper = min(lower + 1.f, rt_fog_grid.z - 1.f);
-  const float arrives = dot(lerp(t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(held, lower), 0.f).rgb,
-                                 t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(held, upper), 0.f).rgb, slice - lower),
-                            float3(0.2126f, 0.7152f, 0.0722f));
+  const float arrives = lerp(t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(held, lower), 0.f).x,
+                             t_rt_volume_light.SampleLevel(s_rt_volume_linear, float3(held, upper), 0.f).x, slice - lower);
   const float whole = lerp(t_rt_volume_all.SampleLevel(s_rt_volume_linear, float3(held, lower), 0.f),
                            t_rt_volume_all.SampleLevel(s_rt_volume_linear, float3(held, upper), 0.f), slice - lower);
   return (whole > 1e-3f) ? saturate(arrives / whole) : 1.f;
