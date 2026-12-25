@@ -33,6 +33,14 @@
 #ifndef SRC_GAMES_TWATTILA_TW_POINT_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_TW_POINT_LIGHT_HLSLI_
 
+#if defined(TW_POINT_LIGHT_NVIDIA_SHINE)
+#include "./material_shine.hlsli"
+#include "./rr_specular.hlsli"
+#if !defined(TW_POINT_LIGHT_PARTS)
+#define TW_POINT_LIGHT_PARTS  // the shine takes the place of one of the two parts
+#endif
+#endif
+
 // A pixel's stencil & 3 (TwPointLightSurface::model).
 static const uint TW_POINT_LIGHT_SLM = 1u;
 static const uint TW_POINT_LIGHT_SKIN = 3u;
@@ -55,6 +63,25 @@ float TwPointLightFalloff(float3 position, float4 light, bool linear_falloff, ou
   return linear_falloff ? reach_left : (reach_left * reach_left);
 }
 
+#if defined(TW_POINT_LIGHT_NVIDIA_SHINE)
+// A real lamp's shine by NVIDIA's GGX (material_shine.hlsli), in units of colour x diffuse scale x falloff. The falloff holds the
+// matte surface's 1 / pi (torch_falloff.hlsli), a lobe has none: x pi. Roughness and F0 as Ray Reconstruction's guide and the
+// reflections take them (rr_specular.hlsli GlossRoughness, aa_rr_guides.cs_5_0.hlsl), alpha at least RTXPT's 0.0016, its form
+// without mirrors [NV: BxDF.hlsli:744: a lamp is no mesh, a mirror's ray would never find it]. A normal that turns away from the
+// view is pulled back to it [NV: RTXPT ShadingData.hlsli:225-229].
+float3 TwPointLightNvidiaShine(TwPointLightSurface surface, float3 light_to_pixel, float3 camera_position) {
+  static const float EARLIER = 0.05f;
+  const float3 camera_to_pixel = normalize(surface.position - camera_position);
+  float3 normal = normalize(surface.channel_1.xyz * 2.f - 1.f);
+  normal = normalize(normal - ((max(-EARLIER, dot(camera_to_pixel, normal) + 1e-4f) + EARLIER) / (1.f + EARLIER)) * camera_to_pixel);
+  const float3 tangent = normalize(cross((abs(normal.y) < 0.999f) ? float3(0.f, 1.f, 0.f) : float3(1.f, 0.f, 0.f), normal));
+  const float3x3 basis = float3x3(tangent, cross(normal, tangent), normal);
+  const float roughness = GlossRoughness(surface.channel_1.w);
+  const float3 f0 = surface.channel_2.w * ((surface.model == TW_POINT_LIGHT_SKIN) ? (float3)1.f : surface.channel_3.rgb);
+  return 3.14159265f * MaterialShine(mul(basis, -camera_to_pixel), mul(basis, -light_to_pixel), max(roughness * roughness, 0.0016f), f0);
+}
+#endif
+
 // One light's rgb at the pixel: `light_to_pixel` the direction from it, `falloff` its share there (TwPointLightFalloff's: the
 // game's), `colour` as the add-on sends it (unscaled), `diffuse_scale` the sun texture's texel 2 w (0.004: the game's HDR, g_hdr_on > 0;
 // 1: its SDR constants; 0: unknown, the sun texel not written yet: do not shade, as any value outside (0, 1) takes the
@@ -66,6 +93,9 @@ float TwPointLightFalloff(float3 position, float4 light, bool linear_falloff, ou
 // value (highdef, ssao 1). The colour is left out, not divided out: a black one loses nothing.
 float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, float falloff, float3 colour, float3 camera_position,
                          float diffuse_scale, float ssao, bool low_def
+#if defined(TW_POINT_LIGHT_NVIDIA_SHINE)
+                         , bool nvidia_shine  // a real lamp's: its shine in the game's place, the matte light without the game's (highdef)
+#endif
 #if defined(TW_POINT_LIGHT_PARTS)
                          , out float3 matte, out float3 shine
 #endif
@@ -155,6 +185,16 @@ float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, flo
     shine_light = specular_light * diffuse_hdr * falloff;
 #endif
   }
+#if defined(TW_POINT_LIGHT_NVIDIA_SHINE)
+  if (nvidia_shine) {
+    const float3 whole = colour * diffuse_hdr * falloff;
+    const bool slm = surface.model == TW_POINT_LIGHT_SLM;
+    // skinlm's matte light has no part of its shine in it; slm's gave the game's shine away, so it is made anew.
+    if (slm) matte_light = lit_n_dot_l * whole;
+    shine_light = (slm || surface.model == TW_POINT_LIGHT_SKIN) ? TwPointLightNvidiaShine(surface, light_to_pixel, camera_position) * whole : 0.f;
+    lit = (slm ? surface.channel_2.rgb * surface.channel_2.rgb * (1.f - surface.channel_2.w) : surface.channel_2.rgb) * matte_light + shine_light;
+  }
+#endif
 #if defined(TW_POINT_LIGHT_PARTS)
   matte = matte_light;
   shine = shine_light;
@@ -172,6 +212,9 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
   float3 light_to_pixel;
   const float falloff = TwPointLightFalloff(surface.position, light, linear_falloff, light_to_pixel);
   return TwPointLightAlong(surface, light_to_pixel, falloff, colour, camera_position, diffuse_scale, ssao, low_def
+#if defined(TW_POINT_LIGHT_NVIDIA_SHINE)
+                           , false
+#endif
 #if defined(TW_POINT_LIGHT_PARTS)
                            , matte, shine
 #endif

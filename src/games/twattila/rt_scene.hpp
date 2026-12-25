@@ -391,6 +391,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   };
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);
+  // Without the rays' reflections, whose lobe comes first, the guides tell Ray Reconstruction the roughness real torches shine by
+  // (tw_point_light.hlsli TwPointLightNvidiaShine) [NV: DLSS-RR guide 3.4.4: the surface's linear roughness].
+  settings.reflection_squared_lobe = settings.reflection_squared_lobe
+                                     || (settings.torch_real && !settings.reflections && dlaa_bridge::bridge.reconstructing && internal::TorchShines());
   return settings;
 }
 
@@ -429,7 +433,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
   aa->water_roughness = settings.water_soft ? WATER_SOFT_ROUGHNESS : 0.f;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
-  aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain);
+  aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain || settings.torch_real);
 }
 
 // The TW games' view: DLAA's (anti_aliasing.hpp); a rigid draw DLAA's motion saw moving stays out of the scene.

@@ -95,6 +95,7 @@ void main(
   r0.z = dot(r1.xyzw, inv_view_projection._m03_m13_m23_m33);
   r1.xyz = r2.xyz / r0.zzz;
   r2.xyz = -camera_position.xyz + r1.xyz;
+  const float3 real_place = r1.xyz;
   r1.xyz = -v3.xyz + r1.xyz;
   r0.z = dot(r2.xyz, r2.xyz);
   r0.z = rsqrt(r0.z);
@@ -106,7 +107,8 @@ void main(
   r0.z = saturate(r0.z / v3.w);
   r0.z = 1 + -r0.z;
   r1.xyz = r1.xyz * r0.www;
-  r3.xyzw = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r0.xy, r0.y).xyzw;
+  const float4 real_channel_1 = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r0.xy, r0.y);
+  r3.xyzw = real_channel_1.xyzw;
   r3.xyz = mad(r3.xyz, float3(2,2,2), float3(-1,-1,-1));
   r0.w = mad(r3.w, 63, 1.60000002);
   r1.w = dot(r3.xyz, r3.xyz);
@@ -122,8 +124,10 @@ void main(
   r0.w = r1.y * r0.w;
   r0.w = exp2(r0.w);
   r0.w = min(1, r0.w);
-  r2.xyzw = gbuffer_channel_2_sampler.SampleLevel(gbuffer_channel_2_sampler_s, r0.xy, r0.y).xyzw;
-  r3.xyzw = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r0.xy, r0.y).xyzw;
+  const float4 real_channel_2 = gbuffer_channel_2_sampler.SampleLevel(gbuffer_channel_2_sampler_s, r0.xy, r0.y);
+  r2.xyzw = real_channel_2.xyzw;
+  const float4 real_channel_3 = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r0.xy, r0.y);
+  r3.xyzw = real_channel_3.xyzw;
   r0.x = r2.w * r0.w;
   r0.y = max(0, r1.x);
   r0.xz = r0.xz * r0.yz;
@@ -155,7 +159,8 @@ void main(
   o0.w = 1;
 #if defined(RT_LIGHT_REAL_FORM)
   if ((rt_light_count.w & RT_LIGHT_WORDS_REAL) != 0u) {
-    o0.xyz = RtRealLight(real_matte, real_shine, false, real_distance, v3.w, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1));
+    const TwPointLightSurface real_surface = {real_channel_1, real_channel_2, real_channel_3, real_place, TW_POINT_LIGHT_SKIN};
+    o0.xyz = RtRealLight(real_surface, camera_position, real_matte, real_shine, false, real_distance, v3, v2.xyz * (0 < g_hdr_on ? 0.00400000019 : 1));
   }
 #endif
   o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
