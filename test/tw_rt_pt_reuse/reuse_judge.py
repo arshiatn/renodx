@@ -15,9 +15,10 @@ The file, a line each, key=value; paths from its own folder:
         rr=<R11G11B10 pictures> [size=3840x2160]    for bar D instead of path=
   judge bar=A|B|C|D|M|COLOUR|FRESH view=<one, or for C several with commas> setting= arm= [base=near1]
   judge bar=BODY|NOISE view=<one, or several: the worst counts> setting= arm= [expect=FAIL: a control, caught in one view at least] and for BODY
-        report=1 | against=<form> | [whole=<share>] [within=<errors>] [ahead=<errors>] [behind=<errors, or a name in limits.txt>] [third=<form>]
+        report=1 | against=<form> | [whole=<share>] [within=<errors>] [ahead=<errors>] [behind=<errors, or a name in limits.txt>] [body=<errors>] [third=<form>]
         for C: [rule=good] as good is enough; [axis=0|1|2] brightness or a colour axis; base= another form than near1: both read on the near curve
         bar=N setting= arm= curve=<forms with commas> [clock=t4k]   noise after Ray Reconstruction, start against start (the plays have rr=)
+        for NOISE: [still=<the standing body's plays: views <still>_<frame>> sight=<frames each pixel's surface has been in sight, .npy>]
 Exit: 0 PASS, 1 FAIL, 2 UNJUDGED, 3 INVALID; the worst line decides, in the order INVALID, FAIL, UNJUDGED, PASS.
 """
 import glob, hashlib, os, re, shlex, struct, sys
@@ -496,7 +497,7 @@ def body(truth, regions, names, arm, line, limits, others):
         faults.append("whole")
     if "within" in line and abs(share[0]) > float(line["within"]) * spread[0]:
         faults.append("whole")
-    for side in ("ahead", "behind"):
+    for side in ("ahead", "behind", "body"):
         if side not in line:
             continue
         i, rule = 1 + names.index(side), line[side]
@@ -512,6 +513,8 @@ def body(truth, regions, names, arm, line, limits, others):
         if abs(share[0]) > abs(base) / 3:
             faults.append(f"whole over a third of {base:+.2%}")
     text = ", ".join(f"{name_of(i)} {share[i]:+.2%} +- {spread[i]:.2%}" + (f" ({count[i]} px, light {t[i]:.4f})" if i else "") for i in range(rules) if count[i])
+    apart = [f"{name_of(i)} {share[i]:+.1%} +- {spread[i]:.1%}" for i in range(rules, len(t)) if lit[i] and abs(share[i]) > ERRORS * spread[i]]
+    text += f"; tiles over {ERRORS} errors (no verdict): " + (", ".join(apart) or "none")
     if "report" in line:
         return PASS, "REPORT " + text
     return (FAIL if faults else UNJUDGED if unsure else PASS), text + "".join(f"; {word.upper()}" for word in faults) + "".join(f"; unsure {word}" for word in unsure)
@@ -525,6 +528,26 @@ def body_noise(truth, regions, names, arm, base):
         return (planes.var(0, ddof=1) / truth.scale[ring] ** 2).mean()
     ratio = spread(arm) / spread(base)
     return (PASS if ratio <= 1.10 else FAIL), f"{ratio:.3f} x the base's noise in the ring ({int(ring.sum())} pixels, {len(arm)} and {len(base)} starts)"
+
+
+def still_noise(truth, regions, names, arm, sight, still, walks=1.):
+    """M-5 beside the same body standing there from the start (`still`: its plays by their number of frames; it loses no light), a pixel's
+    after no more frames than its ground has been in sight: half the mean distance between two starts (Gini), which few bright samples
+    can not carry, over the exact light: at most 1.10 x `walks`, what the walk itself adds with every step of the reuse exact. No verdict for a form that loses light there: it looks calm."""
+    ring = np.isin(regions, [1 + names.index("ahead"), 1 + names.index("behind")]) & truth.lit
+    planes = lambda samples: np.array([np.nan_to_num(np.asarray(p[..., :3], "f8")) @ LUMA for _, p in samples])[:, ring]
+    def gini(a):
+        n = len(a)
+        return ((2 * np.arange(n) - n + 1)[:, None] * np.sort(a, 0)).sum(0) / (n * (n - 1))
+    own, frames, base = planes(arm), sorted(still), 0.
+    for i, frame in enumerate(frames):
+        seen = (sight[ring] >= frame) & (sight[ring] < (frames[i + 1] if i + 1 < len(frames) else np.inf))
+        base = base + np.where(seen, gini(planes(still[frame])), 0.)
+    ratio = (gini(own) / truth.scale[ring]).mean() / (base / truth.scale[ring]).mean()
+    light = own.mean(1) / truth.y[ring].mean() - 1
+    error = np.hypot(light.std(ddof=1) / len(own) ** .5, truth.var[ring].sum() ** .5 / truth.y[ring].sum())
+    text = f"{ratio:.3f} x the standing body's noise in the ring ({int(ring.sum())} pixels, {len(own)} starts), light there {light.mean():+.2%} +- {error:.2%}"
+    return (UNJUDGED if abs(light.mean()) > ERRORS * error else PASS if ratio <= 1.10 * walks else FAIL), text
 
 
 def noise(pictures):
@@ -622,6 +645,12 @@ def judge(path):
                 view, tested = views[name], pick(name, setting, arm)[0]
                 check_samples([tested])
                 about = (truth_of(name), np.asarray(load(view["regions"])), view["names"].split(","), tested)
+                if "still" in line:
+                    frames = {int(v.rsplit("_", 1)[1]): pick(v, setting, base)[0] for v in {p["view"] for p in plays} if v.rsplit("_", 1)[0] == line["still"]}
+                    verdict, words = still_noise(*about, np.asarray(load(line["sight"])), frames, float(line.get("walks", 1)))
+                    worst.append(verdict)
+                    said.append(f"{verdict} {name}: {words}")
+                    continue
                 verdict, words = body(*about, line, limits, lambda form: pick(name, setting, form)[0]) if line["bar"] == "BODY" else body_noise(*about, pick(name, setting, base)[0])
                 worst.append(verdict)
                 said.append(f"{verdict} {name}: {words}")

@@ -157,10 +157,9 @@ $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REU
               @('rt_path', 'REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_one_graze_rows', 'RT_REFLECT_ONE_GRAZE_ROWS'),
               @('rt_path', 'REFLECT_RESERVOIR BACK_FACING_COSINE=0.05f PATH_TEST_ROWS', 'rt_reflect_reservoir_graze_rows', 'RT_REFLECT_RESERVOIR_GRAZE_ROWS'))
 # The whole form's twins (REFLECT_WHOLE_FORM, rt_path.hlsli: bit 512's samples as they come, the game's environment,
-# NVIDIA's bounded cap) of every reflection build above, made on the first request that asks it (rt_d3d12.hpp), so the
+# NVIDIA's bounded cap) of the two reflection builds, whose own lobe pulls from 0.05 (no graze twins), made on the first request that asks it (rt_d3d12.hpp), so the
 # builds above carry none of its code (R-2322 Y13).
-foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one'), @('REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_graze'),
-                       @('REFLECT_ONE_SAMPLE REFLECT BACK_FACING_COSINE=0.05f', 'rt_reflect_one_graze'))) {
+foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one'))) {
   foreach ($rows in @(@('', ''), @(' PATH_TEST_ROWS', '_rows'))) {
     $variants += , @('rt_path', "$($reflect[0]) REFLECT_WHOLE_FORM$($rows[0])", "$($reflect[1])_whole$($rows[1])", "$($reflect[1])_whole$($rows[1])".ToUpper())
   }
@@ -213,15 +212,20 @@ if ($rtxdi_found) {
   }
 }
 # The unified mode's ReSTIR PT module (R-1865): its passes as rt_pt_host.hpp PtPassesOf names them, those that trace rays with
-# their OMM twin. PT_MATCHED: Matched ReSTIR Neighbours' choice and the spatial pass that reads it. The spatial pass's test arm
-# is PT_NEIGHBOURS_BY_HISTORY=0 (rt_pt_spatial.hlsl). uint16_t in the bridge's lobes: 16-bit types.
+# their OMM twin. PT_NRD: the first pass for NRD, which takes the light's distance too (R-2801). PT_MATCHED: Matched ReSTIR Neighbours' choice and the spatial pass that reads it. The spatial pass's test arm
+# is PT_NEIGHBOURS_BY_HISTORY=0 (rt_pt_spatial.hlsl). uint16_t in the bridge's lobes: 16-bit types. PT_MATTE: the frames without the
+# shine (PT_LOBES), without its code; the path reuse tests' forms never have it.
 $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temporal', '', 'rt_pt_temporal', $true), @('rt_pt_spatial', '', 'rt_pt_spatial', $true),
                    @('rt_pt_spatial', 'PT_MATCHED', 'rt_pt_spatial_matched', $true), @('rt_pt_select', 'PT_MATCHED', 'rt_pt_select', $false),
-                   @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false))
+                   @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false),
+                   @('rt_pt_initial', 'PT_NRD', 'rt_pt_initial_nrd', $true), @('rt_pt_initial', 'PT_NRD PT_MATTE', 'rt_pt_initial_nrd_matte', $true),
+                   @('rt_pt_initial', 'PT_MATTE', 'rt_pt_initial_matte', $true), @('rt_pt_temporal', 'PT_MATTE', 'rt_pt_temporal_matte', $true),
+                   @('rt_pt_spatial', 'PT_MATTE', 'rt_pt_spatial_matte', $true), @('rt_pt_spatial', 'PT_MATCHED PT_MATTE', 'rt_pt_spatial_matched_matte', $true),
+                   @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $false), @('rt_pt_select', 'PT_MATCHED PT_MATTE', 'rt_pt_select_matte', $false))
 # RENODX_TW_RECORDER_BUILD set: the path reuse forms that tests play against NVIDIA's shipped one too (rt_pt_host.hpp PtReuse; a
 # player's helper has none).
-$module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3', 'rt_pt_pair_spatial', $false),
-                  @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_COLOUR', 'rt_pt_pair_spatial_colour', $false), @('rt_pt_final', 'PT_COLOUR', 'rt_pt_final_colour', $false),
+$module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_spatial', $false),
+                  @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_COLOUR PT_MATTE', 'rt_pt_pair_spatial_colour', $false), @('rt_pt_final', 'PT_COLOUR PT_MATTE', 'rt_pt_final_colour', $false),
                   @('rt_pt_truth', '', 'rt_pt_truth', $false))
 # And its passes that keep a bounce point as a triangle of its body (rt_body_place.hlsli; RENODX_TW_TEST_PT_BODIES).
 foreach ($pass in @(@('rt_pt_initial', '', $true), @('rt_pt_temporal', '', $true), @('rt_pt_spatial', '', $true), @('rt_pt_spatial', 'PT_MATCHED', $true), @('rt_pt_final', '', $false))) {
@@ -312,6 +316,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_reflect = foreach ($reflect in @(@('REFLECT', 'rt_reflect'), @('REFLECT_ONE_SAMPLE REFLECT', 'rt_reflect_one'))) {
     foreach ($graze in @(@('', ''), @(' BACK_FACING_COSINE=0.05f', '_graze'))) {
       foreach ($whole in @(@('', ''), @(' REFLECT_WHOLE_FORM', '_whole'))) {
+        if ($graze[0] -and $whole[0]) { continue }
         , @('rt_path.cs_6_5', "SHARC_QUERY=1 $($reflect[0])$($graze[0])$($whole[0])", "$($reflect[1])$($graze[1])$($whole[1])_sharc", "$($reflect[1])$($graze[1])$($whole[1])_sharc".ToUpper())
       }
     }
@@ -337,7 +342,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
 # Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_MIPS and LIGHT_POWER_TILES builds, rt_regir_presample), rt_lights'
 # twins with its T1 (TORCH_IRRADIANCE) and rt_sharc_update's with its T2 (PATH_REGIR: in rt_sharc_update it took local
 # memory from every SHaRC update).
-Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_*.h", "$out\rt_regir_presample.h", "$out\rt_smoke_light*.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin) but for
@@ -355,6 +360,9 @@ if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_MIPS=5 -Fh "$out\rt_light_power_mips_5.h" -Vn RT_LIGHT_POWER_MIPS_5 "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D LIGHT_POWER_TILES -Fh "$out\rt_light_power_tiles.h" -Vn RT_LIGHT_POWER_TILES "$PSScriptRoot\rt_light_pdf.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_regir_presample.h" -Vn RT_REGIR_PRESAMPLE "$PSScriptRoot\rt_regir_presample.hlsl"
+  # Torch light for smoke (bridge v75): the store of light in space, which reads the torches' whole list.
+  Dxc -nologo -T cs_6_5 -E main -O3 @regir -Fh "$out\rt_smoke_light.h" -Vn RT_SMOKE_LIGHT "$PSScriptRoot\rt_smoke_light.hlsl"
+  Dxc -nologo -T cs_6_9 -E main -O3 @regir -D OPACITY_MICROMAPS -Fh "$out\rt_smoke_light_omm.h" -Vn RT_SMOKE_LIGHT_OMM "$PSScriptRoot\rt_smoke_light.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -Fh "$out\rt_lights_torch.h" -Vn RT_LIGHTS_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D TORCH_IRRADIANCE -D OPACITY_MICROMAPS -Fh "$out\rt_lights_torch_omm.h" -Vn RT_LIGHTS_TORCH_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -D TORCHES_IN_BOUNCE -Fh "$out\rt_lights_bounce_torch.h" -Vn RT_LIGHTS_BOUNCE_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
@@ -483,6 +491,7 @@ foreach ($shader in @(@('rt_cache_fill', 'RT_CACHE_FILL'), @('rt_cache_resolve',
 # The filter's whole-form twin (REFLECT_WHOLE_FORM: its specular occlusion into the R16_FLOAT one too, StoreOpen), for an
 # add-on whose occlusion is that format (the environment's); the build above keeps the R8_UNORM store alone (R-2322 Y13).
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_filter_whole.h" -Vn RT_REFLECT_FILTER_WHOLE "$PSScriptRoot\rt_reflect_filter.cs_6_5.hlsl"
+Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_normal.h" -Vn RT_REFLECT_NORMAL "$PSScriptRoot\rt_reflect_normal.cs_6_5.hlsl"
 # rt_cache_fill's ray queries (SeenDiffuseLight's rays) meet the micromapped TLAS: its DXR 1.2 twin (without
 # RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS a query that meets an OMM is undefined, D3D12 Raytracing spec "Opacity micromaps and
 # TraceRayInline"). rt_cache_resolve and rt_reflect_filter trace nothing (no ray query in their DXIL): no twin.

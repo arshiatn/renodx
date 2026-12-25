@@ -8,6 +8,7 @@ RWTexture2D<float4> picture_normals : register(u201);
 RWTexture2D<unorm float4> picture_albedo : register(u202);
 RWTexture2D<unorm float> picture_roughness : register(u203);
 RWStructuredBuffer<float4> picture_rows : register(u204);
+RWTexture2D<unorm float4> picture_f0 : register(u205);
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
@@ -29,6 +30,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     picture_normals[pixel] = 0.f;
     picture_albedo[pixel] = 0.f;
     picture_roughness[pixel] = 0.f;
+    picture_f0[pixel] = 0.f;
     return;
   }
   const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
@@ -70,6 +72,29 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_roughness[pixel] = float(number * 16u + 15u) / 255.f;
 #if defined(PICTURE_ONE_COLOUR)
   picture_roughness[pixel] = 0.5f;
+#endif
+#if defined(PICTURE_F0)
+  picture_f0[pixel] = PICTURE_F0;
+#else
+  picture_f0[pixel] = 0.f;
+#endif
+#if defined(PICTURE_SHINE)
+  // The shine's tiles (shine.hpp): ten on the ground, five along x, two along z; the rest of the scene matte. In the first row F0 0.04
+  // on a base colour of 0.5, the last tile a dark one; in the second F0 1 without a base colour, the last tile's normal turned by 30
+  // degrees.
+  picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
+  picture_roughness[pixel] = 0.5f;
+  const int column = int(floor((position.x + 3.25f) / 1.3f));
+  if (surface_point.face_normal.y > 0.99f && abs(position.y) < 0.001f && column >= 0 && column < 5 && position.z >= 0.3f && position.z < 5.5f) {
+    const bool second = position.z >= 2.f;
+    const uint rough_codes[4] = {0u, 13u, 77u, 224u};
+    const bool turned = second && column == 4;
+    const bool dark = !second && column == 4;
+    picture_roughness[pixel] = float(dark ? 128u : rough_codes[turned ? 2 : column]) / 255.f;
+    picture_albedo[pixel] = float4(((dark ? 5.f : ((second && !turned) ? 0.f : 128.f)) / 255.f).xxx, 1.f);
+    picture_f0[pixel] = float4(((dark ? 23.f : ((second && !turned) ? 255.f : 59.f)) / 255.f).xxx, 0.f);
+    if (turned) picture_normals[pixel] = float4(0.5f, 0.8660254f, 0.f, 0.f);
+  }
 #endif
 #elif defined(PICTURE_PLANT)
   RTXDI_PTReservoir reservoir = RTXDI_EmptyPTReservoir();
@@ -146,6 +171,23 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     count += uint4(1u, joined ? 1u : 0u, (!joined && abs(dot(ray.Direction, across)) < 0.1f) ? 1u : 0u, (abs(dot(vertex - from.position, across)) < 1.5f) ? 1u : 0u);
   }
   picture_rows[first] = float4(count);
+#elif defined(PICTURE_FIRST_RAYS)
+  // The surface, its rays' start and the first ray of each of the pixel's first four paths, as long as the ones before met nothing (the
+  // library goes on with the same random numbers: PT/InitialSampling.hlsli GenerateInitialSamples; a path that leaves at its first ray
+  // takes no further one of `replay`). Each path's reconnection limits take theirs before its first ray (PathReconnectibility.hlsli
+  // RTXDI_CalculateFootprintParameters).
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  RTXDI_PathTracerRandomContext random = RTXDI_InitializePathTracerRandomContext(
+      pixel, g_Const.runtime.frameIndex, RTXDI_PT_GENERATE_INITIAL_SAMPLES_RANDOM_SEED, RTXDI_PT_GENERATE_INITIAL_SAMPLES_REPLAY_RANDOM_SEED);
+  picture_rows[first * 6u] = float4(surface.position, surface.view_depth);
+  picture_rows[first * 6u + 1u] = float4(surface.origin, 0.f);
+  for (uint path = 0u; path < 4u; ++path) {
+    RTXDI_GaussRand(1.f, 1.f, random.replayRandomSamplerState);
+    RTXDI_GaussRand(1.f, 1.f, random.replayRandomSamplerState);
+    float3 direction;
+    RAB_SurfaceImportanceSampleBrdf(surface, random.replayRandomSamplerState, direction);
+    picture_rows[first * 6u + 2u + path] = float4(direction, 0.f);
+  }
 #elif defined(PICTURE_SURFACE)
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), (g_Const.flags & PT_HISTORY) != 0u);
   picture_rows[first * 6u] = float4(surface.position, surface.view_depth);

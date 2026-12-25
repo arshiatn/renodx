@@ -65,8 +65,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
 }
 #else
-#if defined(NRD_FINISH_REFLECT_OCCLUSION)
-#define NRD_FINISH_VIEW_Z  // the pixels left out are the front's
+// CONTROL_REFLECT_OLD_FINISH (tests): NRD's light on them too, what an older frame left there.
+#if (defined(NRD_FINISH_REFLECT) && !defined(CONTROL_REFLECT_OLD_FINISH)) || defined(NRD_FINISH_REFLECT_OCCLUSION)
+#define NRD_FINISH_VIEW_Z  // the pixels left out are the front's: the sky, and those without a ray (their own values stay)
 #endif
 #if defined(NRD_FINISH_VIEW_Z)
 // SUN and AMBIENT (R-876; RENODX_TW_TEST_NRD_OLD_FINISH: the positions variant): the sky from the front's view depth

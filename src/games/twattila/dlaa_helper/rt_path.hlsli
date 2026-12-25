@@ -24,6 +24,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PATH_HLSLI_
 
 #include "./rt_scene.hlsli"
+#include "./rt_lobe_normal.hlsli"
 #include "./rt_camera.hlsli"
 #include "./rt_checkerboard.hlsli"
 #include "../rt_leg_fog.hlsli"
@@ -60,6 +61,9 @@ RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the
 // PATH_REFLECT_ENVIRONMENT: the cube the game's reflection pass reads, this frame's copy, and the mean weight of a lobe's
 // samples (rt_lobe_weight.py).
 TextureCube<float3> environment : register(t19);
+#if !defined(UNIFIED_PT)  // rt_pt_common.hlsli's there
+Texture2D<unorm float4> specular_f0_guide : register(t35);  // dlaa_bridge.h Shared::specular_f0
+#endif
 Texture2D<unorm float> reflect_lobe_weight : register(t20);
 #if !defined(NRD_SAMPLER_ARMS)  // rt_nrd_sampler.hlsli's there
 Texture2DArray<float2> sun_blue_noise : register(t17);     // rt_sun.hlsli's (OcclusionNoise)
@@ -387,7 +391,7 @@ static const uint REUSE_MAX_AGE = 30u;
 // The fidelity fixes' controls (11-26 wave 3; -D in a build of its own: a lab stem swap, the WARP tests, or a whole control
 // helper from build.ps1 with RENODX_TW_CONTROL_DEFINES, which it announces; one build A / B against the shipped one,
 // never a player's): CONTROL_TARGET_PAST_RANGE (X02, ReuseTarget), CONTROL_HISTORY_NO_DEPTH
-// (X05, HistoryDepthMatches' callers), CONTROL_TEMPORAL_NO_SHIFT (X04, PathTraceTexel), CONTROL_TEMPORAL_OWN_OFFSET
+// (X05, HistoryDepthMatches' callers for a reservoir), CONTROL_TEMPORAL_NO_SHIFT (X04, PathTraceTexel), CONTROL_TEMPORAL_OWN_OFFSET
 // (F-T1, PathTraceTexel), CONTROL_TEMPORAL_REBUILT_START (F-T1K, PathTraceTexel; these three, CONTROL_TEMPORAL_U58,
 // move this frame's origins from u86-u87 to u58 in every stem that writes or reads them: a whole control helper only,
 // never a single-stem lab swap, which would split the writer from its readers), CONTROL_F16_STORE_RAW (X11,
@@ -1485,15 +1489,23 @@ float3 OpenSky(float3 normal) {
   return AmbientCube(cube_normal) * sun[uint2(4, 0)].w;
 }
 
+// The game's ambient on a surface facing `normal`, in its place where Path-Traced Ambient took it away: OpenSky, of no view, as
+// KeptShade, which stands in without the game's cube [NV: RTXGI-DDGI ProbeTraceRGS.hlsl:199, the indirect light at a ray's hit
+// by the hit's own normal].
+float3 AmbientAt(float3 normal) {
+  return (sun[uint2(3, 0)].w != 0.f) ? OpenSky(normal) : KeptShade();
+}
+
 // The sky's light along a path that escapes: the game's own ambient cube by the direction, scaled so its mean over
 // directions is the learned shade light (`shade`, which stood for the whole sky before: bluer from above, the ground's
 // colour from below now); the shade where the game gave none. With Path-Traced Ambient (the screen's shade the paths' own
-// sky then) the cube by the scale learned before it (light_kept[2]).
+// sky then) the cube by the scale learned before it (light_kept[2]), for the reflections' paths too: their requests have
+// PATH_KEEP_LIGHT alone.
 float3 SkyLight(float3 direction, float3 shade) {
   if (sun[uint2(3, 0)].w == 0.f) return shade;
   if ((path_flags & PATH_KEEP_CUBE) != 0u) return AmbientCube(direction) * sun[uint2(4, 0)].w * KEPT_CUBE_SHARE;
   const float4 scale = light_kept[2];
-  if ((path_flags & PATH_AMBIENT) != 0u && scale.w > 0.f) return scale.rgb * AmbientCube(direction);
+  if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) != 0u && scale.w > 0.f) return scale.rgb * AmbientCube(direction);
   return shade * AmbientCube(direction) / max(AmbientCubeMean(), 1.00006895e-4f);
 }
 
@@ -1504,7 +1516,7 @@ float3 SkyLight(float3 direction, float3 shade) {
 // for face a+ and (1 + n_a^2) / 8 - n_a / 4 for a- (16 fixed directions left open walls 1.6% dark under the harness's
 // cube, colours shifted up to 1.7%: reference suite I4, test/tw_rt_open_sky).
 float3 SkyCalibration(float3 normal) {
-  if ((path_flags & PATH_AMBIENT) == 0u || sun[uint2(3, 0)].w == 0.f) return 1.f;
+  if ((path_flags & (PATH_AMBIENT | PATH_KEEP_LIGHT)) == 0u || sun[uint2(3, 0)].w == 0.f) return 1.f;
   const float3 shade = light_kept[0].rgb;
   const float3 base = (1.f + normal * normal) * 0.125f;
   const float3 side = normal * 0.25f;
@@ -1514,16 +1526,31 @@ float3 SkyCalibration(float3 normal) {
   return OpenSky(normal) / max(open, 1.0001094e-4f);
 }
 
+// A history reservoir's own surface `held` (last frame's position at the pixel it was made for) at `world`'s depth in last
+// frame's view, within 10 % (X05). src: RTXDI-Library GI/TemporalResampling.hlsli:107-110, RTXDI_IsValidNeighbor's depth
+// test (Utils/Math.hlsli:22, :27-31: |a - b| <= threshold max(a, b), linear depths); 0.1 = ours, the spatial merge's.
+// SeenLastFrame tests the reprojected pixel, not the reservoir texel's own one (nor, under PATH_PERMUTE, the texel
+// taken): a reservoir made at another depth leaked across edges (fidelity restir_gi_sharc_fog.md B5).
+bool HistoryDepthMatches(float4 held, float3 world) {
+  const float expected = ClipOf(world, previous_view_projection).w;
+  const float seen = ClipOf(held.xyz, previous_view_projection).w;
+  return held.w > 0.f && abs(seen - expected) <= 0.1f * max(seen, expected);
+}
+
 // Path-Traced Ambient's sky arriving at a surface the screen shows (`world`, facing `normal`): the last paths' own there
 // (own_sky at its bounce texel where last frame saw it), else the open sky as the game's ambient (or the learned shade
 // without the game's cube).
 float3 ScreenSky(float3 world, float3 normal) {
   uint2 previous_pixel;
   if ((path_flags & PATH_SKY_HISTORY) != 0u && SeenLastFrame(world, previous_pixel)) {
-    const float4 kept = own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u][min(previous_pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)];
-    if (kept.w > 0.f) return kept.rgb;
+    const uint2 texel = min(previous_pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u);
+    // That texel's own surface, its middle pixel's (TexelSurface).
+    if (HistoryDepthMatches(KeptPosition(min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), world)) {
+      const float4 kept = own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u][texel];
+      if (kept.w > 0.f) return kept.rgb;
+    }
   }
-  return (sun[uint2(3, 0)].w != 0.f) ? OpenSky(normal) : KeptShade();
+  return AmbientAt(normal);
 }
 
 // With Path-Traced Ambient and the game's sun light (SunLightGiven) the light a surface the screen shows at `pixel` sends
@@ -1601,9 +1628,9 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
 #endif
       light_there = SeenDiffuseLight(pixel, hit, hit_normal, albedo, uint4(asuint(hit_key.xy), asuint(hit_key.z) ^ (by_frame ? frame * 2654435769u : 0u), DIM_SEEN_LIGHTS));
     } else {
-      // Path-Traced Ambient took the game's ambient away from the screen's light: the surface's base colour x the kept
-      // shade (as an unseen surface's) in its place (walls a path met brought back almost nothing: ATN's debug29, dark).
-      light_there = screen_light + albedo * KeptShade();
+      // Path-Traced Ambient took the game's ambient away from the screen's light: the surface's base colour x that ambient
+      // in its place (walls a path met brought back almost nothing: ATN's debug29, dark).
+      light_there = screen_light + albedo * AmbientAt(hit_normal);
     }
     return true;
   }
@@ -1721,7 +1748,9 @@ static const uint PROBE_REFERENCE_BOUNCES = 6u;
 static const float PROBE_GRAZING = 0.01f;
 static uint probe_left = 0u;       // the furnace path: 0 stayed in the box, 1 left it, 2 left it after a grazing hit
 static bool probe_grazed = false;  // a furnace hit of the path's within PROBE_GRAZING of its surface
-#if !defined(MUTANT_BRIDGE_PROBE_ONLY)
+#if defined(PT_TEST_FURNACE)
+static bool probe_running = true;  // the module's own passes in the furnace (test\tw_rt_pt, part shine)
+#elif !defined(MUTANT_BRIDGE_PROBE_ONLY)
 static bool probe_running = false;
 #endif
 static bool probe_seen = false;  // the first surface's light came by the screen's route
@@ -2616,7 +2645,7 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
   const float3 hit = EyePlace(previous.hit);
   const float3 to_hit = hit - origin;
   const float hit_distance = length(to_hit);
-  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f))) {
+  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET)))) {
     previous.count = 0.f;
     return 0.f;
   }
@@ -2697,30 +2726,20 @@ float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {
 #endif
 }
 
-// A history reservoir's own surface `held` (last frame's position at the pixel it was made for) at `world`'s depth in last
-// frame's view, within 10 % (X05). src: RTXDI-Library GI/TemporalResampling.hlsli:107-110, RTXDI_IsValidNeighbor's depth
-// test (Utils/Math.hlsli:22, :27-31: |a - b| <= threshold max(a, b), linear depths); 0.1 = ours, the spatial merge's.
-// SeenLastFrame tests the reprojected pixel, not the reservoir texel's own one (nor, under PATH_PERMUTE, the texel
-// taken): a reservoir made at another depth leaked across edges (fidelity restir_gi_sharc_fog.md B5).
-bool HistoryDepthMatches(float4 held, float3 world) {
-  const float expected = ClipOf(world, previous_view_projection).w;
-  const float seen = ClipOf(held.xyz, previous_view_projection).w;
-  return held.w > 0.f && abs(seen - expected) <= 0.1f * max(seen, expected);
-}
-
 // The surface a bounce texel shows: its render pixel, world position (w: depth; 0: the sky), normal, rays' origin.
 float4 TexelSurface(uint2 id, out float3 normal, out float3 origin) {
   const uint2 pixel = min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
-  // Its screen loads at once (LoadNeighbours).
+  // The two loads every texel needs at once; the neighbours' eight only where the guide holds no normal or BounceOrigin asks `planar`
+  // (places from the map's origin).
   const float4 position = positions[pixel];
   const float3 guide = GuideNormal(pixel);
-  const Neighbours neighbours = LoadNeighbours(int2(pixel));
   normal = 0.f;
   origin = position.xyz;
   if (position.w <= 0.f) return position;
-  normal = PixelNormalOf(pixel, position, guide, neighbours);
+  normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(int2(pixel), position);
   const float4 start_place = StartPlace(position);
-  origin = StartPast(BounceOrigin(start_place, normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]), start_place);
+  const bool planar = !PlacesFromEye() && Planar(int2(pixel), position, normal);
+  origin = StartPast(BounceOrigin(start_place, normal, planar, view_projection[1], view_projection[3]), start_place);
   return position;
 }
 
@@ -3377,9 +3396,9 @@ void PathTraceTexel(uint2 id) {
     // ReSTIR PT's temporal inverse shift traces it always (PT\TemporalResampling.hlsli :353, checkVisibility true); its
     // forward shift none (enableVisibilityBeforeCombine off, Source\ReSTIRPT.cpp :74-90). [OURS, as B6 above: this
     // frame's scene.]
-    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) {
+    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET))) {
 #else
-    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), length(to_hit) * 0.99f)) {
+    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET))) {
 #endif
       history_target = 0.f;
     }
@@ -3771,7 +3790,7 @@ bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
 }
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
   const float3 to_sample = EyePlace(position) - surface.origin;
-  return !SURFACE_OCCLUDED(surface.origin, normalize(to_sample), length(to_sample) * 0.99f);
+  return !SURFACE_OCCLUDED(surface.origin, normalize(to_sample), VisibilityReach(length(to_sample), SHADE_RAY_OFFSET));
 }
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
 #include "Rtxdi/GI/SpatialResampling.hlsli"
@@ -3904,7 +3923,7 @@ float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
 #if defined(UNIFIED_CW_V)
   const float3 to_hit = EyePlace(candidate.hit) - origin;
   const float hit_distance = length(to_hit);
-  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) return 0.f;
+  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) return 0.f;
 #endif
   return weight * candidate.light / (3.14159265f * Luminance(candidate.light));
 }
@@ -4111,7 +4130,7 @@ void ReuseTexel(uint2 id) {
     float target = ReuseTarget(origin, normal, other_origin, other);
     if ((REUSE_SUSPECTS & REUSE_TEST_NEIGHBOUR_VISIBILITY) != 0u && target > 0.f) {
       const float3 to_other = EyePlace(other.hit) - origin;
-      if (SURFACE_OCCLUDED(origin, normalize(to_other), length(to_other) * 0.99f)) target = 0.f;
+      if (SURFACE_OCCLUDED(origin, normalize(to_other), VisibilityReach(length(to_other), SHADE_RAY_OFFSET))) target = 0.f;
     }
     merged |= 1u << neighbour;
     if (pairwise) {
@@ -4176,7 +4195,7 @@ void ReuseTexel(uint2 id) {
 #endif
       if ((REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) != 0u && target_there > 0.f) {
         const float3 to_hit = EyePlace(there.hit) - other_origin;
-        if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), length(to_hit) * 0.99f)) target_there = 0.f;
+        if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET))) target_there = 0.f;
       }
       if (chosen == neighbour) chosen_target = target_there;
       targets += target_there * LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], texel).count;
@@ -4217,7 +4236,7 @@ void ReuseTexel(uint2 id) {
   // centre's, as HitTorchLight's); the ray stops short of its lamp.
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
-  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
+  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
   float total = 0.f;  // the lights' unshadowed light here (luminance)
@@ -4277,7 +4296,11 @@ void ReuseTexel(uint2 id) {
     float4 kept = 0.f;
     uint2 previous_pixel;
     if ((lights_in_bounce & LIGHTS_RATIO_VALID) != 0u && SeenLastFrame(position.xyz, previous_pixel)) {
-      kept = light_ratio[1u - written][min(previous_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u)];
+      // That texel's own surface, its middle pixel's (TexelSurface): SeenLastFrame asked the reprojected pixel, which may lie across an edge.
+      const uint2 previous_texel = min(previous_pixel / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+      if (HistoryDepthMatches(KeptPosition(min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), position.xyz)) {
+        kept = light_ratio[1u - written][previous_texel];
+      }
     }
     const float most_frames = ((lights_in_bounce & LIGHTS_RATIO_FOLLOW) != 0u) ? RATIO_FRAMES_MOVING / (float)min(bounce_scale, 2u) : RATIO_FRAMES;
     const float frames = min(kept.z + 1.f, most_frames);
@@ -4290,7 +4313,7 @@ void ReuseTexel(uint2 id) {
     if (combined.count > 0.f) arriving += colour_sum / combined.count;
   } else
 #endif
-  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
+  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
 #endif
@@ -4565,12 +4588,23 @@ void ReflectReservoirTexel(uint2 id) {
 // Reflections and specular occlusion of a render pixel (accumulated by world position).
 void ReflectPixel(uint2 id) {
   if (id.x >= width || id.y >= height) return;
+#if !defined(UNIFIED_PT)
+  // Until the water's own pass (step W): the paths' pixels are done, the sky's too; the water's mark is specular_f0's alpha.
+  if ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && specular_f0_guide[id].a < 0.5f) return;
+#endif
   // Its screen loads at once (LoadNeighbours).
   const float4 position = positions[id];
   const float3 guide = GuideNormal(id);
   const float raw_roughness = ((path_flags & PATH_GUIDES) != 0u) ? guide_roughness[id] : 0.f;
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const bool whole_outputs = REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_WHOLE) != 0u;
+  // With the game's environment (PATH_REFLECT_ENVIRONMENT; not with Own ReSTIR below, whose light is the met surfaces'
+  // alone: the host) a ray that meets nothing brings it, and a pixel is the sum of weight x light over its draws x the
+  // lobe's mean weight (LobeMeanWeight), its share 1 [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794, RaytracingShared.hlsli
+  // :958-967; RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-114]. Not over the sum of the weights, the split's form:
+  // at one ray that is the plain light, so the brightness moved with the number of rays (up to 4 % at alpha 0.04-0.1, 10 %
+  // at 0.55 where bright and dark split the lobe). Without it (older hosts, no cube) the split below, as it was [OURS].
+  const bool whole = REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
   if (position.w <= 0.f || (path_flags & PATH_GUIDES) == 0u) {
     if (whole_outputs) {
 #if !defined(MUTANT_REFLECT_WHOLE_SKY)
@@ -4585,33 +4619,49 @@ void ReflectPixel(uint2 id) {
     if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(0.f, 0.f, 0.f, SKY_HIT_DISTANCE);
     return;
   }
-  const float3 view = normalize(Camera() - position.xyz);
-  const float3 normal = ViewFacingNormal(PixelNormalOf(id, position, guide, neighbours), view);
-  const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
-  // Only where the depth's plane is a real one (water, the ground): at concave corners the depth's normal mixes two faces,
-  // and a ray toward the wall folded off it came back open (the reference: concave edges 1.35x its open share, traced
-  // reflections leaking at the bases of walls). The neighbours on its surface only (the sky and those past a depth edge
-  // left out, ReuseTexel's 10 %): water beside a wading unit, a hull or the horizon still folds (ATN's debug36).
-  // Nor is there a plane without a neighbour on each axis (a tree's tip before the sky; at the screen's edge one is the pixel itself).
-  bool fold = true;
-  bool2 beside = false;
-  const float4 sides[4] = {neighbours.left, neighbours.right, neighbours.above, neighbours.below};
-  [unroll]
-  for (uint side = 0u; side < 4u; ++side) {
-    const float3 to_neighbour = sides[side].xyz - position.xyz;
-    beside[side / 2u] = beside[side / 2u] || (sides[side].w > 0.f && any(to_neighbour != 0.f));
-    if (sides[side].w > 0.f && abs(sides[side].w - position.w) <= 0.1f * position.w
-        && abs(dot(to_neighbour, surface_normal)) > 0.2f * length(to_neighbour)) {
-      fold = false;
+  // Whole, a pixel whose material does not shine (the add-on's mark, alpha 1; 0 from hosts without it, -1 on water) gets no ray:
+  // its light is multiplied by 0. Share 1: neither the game's environment nor its blur shows; the denoisers leave it out.
+  if (whole && guide_normals[id].a >= 1.f) {
+    if (whole_outputs) {
+      reflection[id] = float4(0.f, 0.f, 0.f, 1.f);
+      StoreOpen(id, 1.f);
+    } else {
+      specular_accumulated[id] = 0.f;
+      specular_meta[id] = float2(1.f, 0.f);
     }
+    if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = 0.f;
+    if ((path_flags & PATH_NRD) != 0u) nrd_reflection[id] = float4(0.f, 0.f, 0.f, -1.f);
+    return;
   }
-  fold = fold && all(beside);
+  const float3 view = normalize(Camera() - position.xyz);
+  const float3 pixel_normal = PixelNormalOf(id, position, guide, neighbours);
+  const float3 facing_normal = ViewFacingNormal(pixel_normal, view);
+  const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
+  // Only where the depth's plane is a real one: at concave corners a ray toward the wall folded off a mixed normal came back open
+  // (the reference: concave edges 1.35x its open share, traced reflections leaking at the bases of walls; ATN's debug36).
+  const bool fold = PlaneTrusted(position, surface_normal, neighbours, whole);
+  // Whole, the lobe's normal is bent until its mirror leaves the plane (rt_lobe_normal.hlsli); the ray still starts along the
+  // surface's own, never the repaired one [NV: RTXPT ShadingData.hlsli:129-135 faceNCorrected].
+  const float3 plane = fold ? surface_normal : 0.f;
+#if defined(CONTROL_REFLECT_FOLD)
+  const float3 normal = facing_normal;  // tests: neither bend nor pull, and a draw under the plane folded back up, as before
+  const bool plane_ends = false;
+#else
+  const float3 normal = whole ? LobeNormal(pixel_normal, plane, view) : facing_normal;
+  const bool plane_ends = whole;
+#endif
+  const float3 leaving = (whole && fold) ? plane : facing_normal;
   const float n_dot_v = max(dot(normal, view), BACK_FACING_COSINE);  // the clamp: CONTROL_N_DOT_V_CLAMP's alone
-  const float3 origin = BounceOrigin(StartPlace(position), normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]);
+  const float3 origin = BounceOrigin(StartPlace(position), leaving, PlanarOf(position, leaving, neighbours), view_projection[1], view_projection[3]);
   const float roughness = GuideRoughness(saturate(raw_roughness));
   const float alpha = ReflectAlpha(roughness);
   const bool mirror = roughness < MIRROR_ROUGHNESS;
+  // Whole, a ray at every roughness [NV: RTXPT RTReflections.hlsl:27-78]. CONTROL_REFLECT_LIMIT (tests): the split's limit left in.
+#if defined(CONTROL_REFLECT_LIMIT)
   const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && roughness <= ROUGH_LIMIT;
+#else
+  const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && (whole || roughness <= ROUGH_LIMIT);
+#endif
   const bool occlusion = (path_flags & PATH_SPECULAR_OCCLUSION) != 0u && !traced;
 #if defined(REFLECT_ONE_SAMPLE)
   // Its build for a request of one sample a pixel (rt_reflect_one): the loop's sums and the lobe's basis are not kept across
@@ -4622,13 +4672,6 @@ void ReflectPixel(uint2 id) {
 #endif
   const float3x3 basis = Basis(normal);
   const float3 view_local = float3(dot(view, basis[0]), dot(view, basis[1]), n_dot_v);
-  // With the game's environment (PATH_REFLECT_ENVIRONMENT; not with Own ReSTIR below, whose light is the met surfaces'
-  // alone: the host) a ray that meets nothing brings it, and a pixel is the sum of weight x light over its draws x the
-  // lobe's mean weight (LobeMeanWeight), its share 1 [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794, RaytracingShared.hlsli
-  // :958-967; RTXPT Rtxpt\Shaders\IntroSample\RTReflections.hlsl:96-114]. Not over the sum of the weights, the split's form:
-  // at one ray that is the plain light, so the brightness moved with the number of rays (up to 4 % at alpha 0.04-0.1, 10 %
-  // at 0.55 where bright and dark split the lobe). Without it (older hosts, no cube) the split below, as it was [OURS].
-  const bool whole = REFLECT_WHOLE_BUILD && (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
   // A request without history (PATH_REFLECT_WHOLE) or with the environment draws as NVIDIA does: the bounded cap
   // (GgxVisibleNormal), one draw a sample, a draw still below the horizon counted with nothing [NV: RTXPT
   // Rtxpt\Shaders\PathTracer\BSDFs\BxDF.hlsli:340-356 `return false`; NRD-Sample RaytracingShared.hlsli:913, NoL 0], each kept
@@ -4655,7 +4698,13 @@ void ReflectPixel(uint2 id) {
   const bool nrd_occlusion = whole && occlusion && (path_flags & PATH_NRD) != 0u;
   float3 gathered = 0.f;
   float weights = 0.f;
-  float nearest = SKY_HIT_DISTANCE;  // of the samples that met a surface (NRD's NRD_FrontEnd_SpecHitDistAveraging)
+  // Of the samples that met a surface (NRD's NRD_FrontEnd_SpecHitDistAveraging). Whole, 0 until a ray is traced: a pixel whose
+  // draws all fell under its surface sent none [NV: RTXPT PathTracerBridgeDonut.hlsli:279]. CONTROL_REFLECT_HIT_SKY (tests): 65504.
+#if defined(CONTROL_REFLECT_HIT_SKY)
+  float nearest = SKY_HIT_DISTANCE;
+#else
+  float nearest = whole ? 0.f : SKY_HIT_DISTANCE;
+#endif
   uint met = 0u;
   // The shares (met, open) are of the samples' G2 / G1 weights, the lobe's own (0 below the horizon: the lobe has none
   // there). Of the sample count they were the lobe's share above the horizon: an open plane's specular occlusion 0.965 to
@@ -4710,6 +4759,8 @@ void ReflectPixel(uint2 id) {
     // A normal map can turn a ray into its own surface: on waves, the more the view grazes them (the sides of the screen),
     // the riverbed under the water showed in them (ATN's debug36). Such a ray bounces off the surface, as off the next wave.
     // src: reference suite E5 names it a model term (for its `model` variant, or water reads BIAS); REF_REFLECT has no fold yet.
+    // Whole, a draw under the plane counts with nothing [NV: RTXDI FullSample RAB_Surface.hlsli:316], as one under the lobe's horizon.
+    if (plane_ends && dot(plane, direction) < 0.f) continue;
     const bool folded = fold && dot(direction, surface_normal) < 0.f;
     if (fold) {
       direction -= 2.f * min(dot(direction, surface_normal), 0.f) * surface_normal;
@@ -4744,9 +4795,10 @@ void ReflectPixel(uint2 id) {
         gathered += ThroughFog(sample_light, origin, origin + direction * first_distance) * (weight * own_share);
 #endif
         weights += weight;
-        nearest = min(nearest, first_distance);
+        nearest = (whole && nearest == 0.f) ? first_distance : min(nearest, first_distance);
         ++met;
       } else if (whole) {
+        if (nearest == 0.f) nearest = SKY_HIT_DISTANCE;
         // No fog on it: the game adds none. CONTROL_REFLECT_HORIZON (tests): the missed rays below and above the horizon
         // counted in red and green. MUTANT_REFLECT_MIRROR_ENVIRONMENT (tests): read along the mirror direction.
 #if defined(CONTROL_REFLECT_HORIZON)
@@ -4854,7 +4906,7 @@ void ReflectPixel(uint2 id) {
                             ? REFLECT_REUSE_SHARE * draws * LobeDensity(origin, normal, view, alpha, hit)
                                   * GgxSampleWeight(n_dot_v, n_dot_l, alpha) * bounce.weight * jacobian
                             : 0.f;
-    if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
+    if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
       // The stored light carries the Light Bounce's ContactShade at the texel's rays' start (PathTraceTexel); the
       // reflections' rays carry none: out, as ReuseTarget's move takes it out (its 1e-3 floor).
       // MUTANT_REFLECT_REUSE_CONTACT_KEPT (tests): kept (the contact bar's must-fail).
@@ -4982,7 +5034,7 @@ void ReflectPixel(uint2 id) {
     }
     const float3 to_hit = EyePlace(combined.hit) - origin;
     const float hit_distance = length(to_hit);
-    if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, hit_distance * 0.99f)) {
+    if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
       const float3 reused = ThroughFog(combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted), origin, EyePlace(combined.hit));
       const float own_count = (weights > 0.f) ? (float)met : 0.f;
       gathered = (((weights > 0.f) ? gathered / weights : 0.f) * own_count + reused * counted) / (own_count + counted);
@@ -4999,6 +5051,9 @@ void ReflectPixel(uint2 id) {
   if (whole) {
     current = (traced && lobe > 0.f) ? float4(gathered / lobe, 1.f) : 0.f;
   }
+  // The game's light buffer can hold an Inf, and the history would keep it: no light then [NV: RTXPT GIFinalShading.hlsl:116]. The split's share
+  // goes too (last frame's light stays whole); the whole form's stays 1, 0 would say that no ray was traced.
+  if (!all(isfinite(current))) current = float4(0.f, 0.f, 0.f, whole ? 1.f : 0.f);
   // The share of the lobe open to the game's environment: where the rays were traced what they met stands in for it
   // (the reflection pass dims the rest by this too: 1), without Specular Occlusion 1. `bounded`: one frame's may read above
   // 1 (at most 1.63 a draw: GgxSampleWeight x cap_share over the table, at roughness 1 head-on) and is not clamped, or its
@@ -5043,9 +5098,10 @@ void ReflectPixel(uint2 id) {
     previous = specular_history[previous_pixel];
     previous_meta = specular_meta_history[previous_pixel];
   }
-  // Every draw below the horizon (Squared Lobe's widest lobes, few samples): nothing known this frame, last frame's shares
-  // stay (else none met and none open: an open plane blocked that frame).
+  // Every draw below the horizon (Squared Lobe's widest lobes, few samples): nothing known this frame, last frame's light
+  // and shares stay (else none met and none open: an open plane blocked that frame).
   if (lobe <= 0.f && !mirror && previous_meta.y > 0.f) {
+    if (weights <= 0.f) current.rgb = previous.rgb;
     current.a = previous.a;
     if (occlusion) current_open = previous_meta.x;
   }

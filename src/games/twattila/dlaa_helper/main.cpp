@@ -818,6 +818,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const bool denoiser_changed = std::exchange(ao_denoiser_reset, false);
     const bool restir_pt_changed = std::exchange(restir_pt_reset, false);
+    if (restir_pt_changed && (shared->rt_flags & twattila::dlaa_bridge::RT_DETAILS) != 0) {
+      LogWithTime(std::format("[TW DLAA helper] The upscale's history starts again at frame {}: ReSTIR PT runs with {:X} (0: not).", shared->rt_frame, restir_pt).c_str());
+    }
     return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
@@ -1241,6 +1244,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       shared->rt_dynamic_uvs = scene->DynamicUvs();
     }
     if (version >= 23) shared->rt_nrd_off = scene->NrdOff();
+    if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
+      shared->rt_volume_auto = scene->SmokeLightAuto();
+      std::atomic_ref(shared->rt_volume_frame).store(scene->SmokeLightFrame(), std::memory_order_release);
+    }
     if (version >= 32) {
       uint32_t answer = scene->DiOk() | (scene_losses != 0 ? twattila::dlaa_bridge::RT_DI_OK_UNIFIED_PAUSED : 0u);
 #if defined(RENODX_RRG)
@@ -2460,6 +2467,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 71) keep({shared->fg_haze});
       if (version >= 72) keep({shared->rt_late_depth, shared->rt_late_surface, shared->rt_late_visibility, shared->rt_late_tint});
       if (version >= twattila::dlaa_bridge::RT_BODIES_VERSION) keep({shared->rt_bodies_texture});
+      if (version >= twattila::dlaa_bridge::RT_VOLUME_VERSION) {
+        keep({shared->rt_volume_light[0], shared->rt_volume_light[1], shared->rt_volume_age[0], shared->rt_volume_age[1]});
+      }
+      if (version >= 76) keep({shared->specular_f0});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
@@ -2664,7 +2675,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 31) shared->rt_grass_range = 0.f;
         if (version >= 32) {
           shared->rt_di_flags &= ~twattila::dlaa_bridge::RT_DI_UNIFIED;
-          shared->rt_restir_flags &= ~twattila::dlaa_bridge::RT_RESTIR_UNIFIED;
+          shared->rt_restir_flags &= ~(twattila::dlaa_bridge::RT_RESTIR_UNIFIED | twattila::dlaa_bridge::RT_RESTIR_PT_BOUNCE);
         }
       }
       if (kind(*shared) == 0) {
@@ -2677,6 +2688,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 #if defined(RENODX_UNIFIED_PT_MODULE)
       if (kind(*shared) == 1 && version >= 32) {
         const uint32_t asked = scene->StartPt(*shared);
+#if defined(CONTROL_RESTART_EVERY_FRAME)  // tests only: the histories never last
+        restir_pt = ~asked;
+#endif
         if (asked != std::exchange(restir_pt, asked)) {
           restir_pt_reset = true;
         }

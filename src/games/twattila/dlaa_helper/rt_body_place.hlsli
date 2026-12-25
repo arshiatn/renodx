@@ -32,6 +32,19 @@ uint BodyLast(uint now) {
   return BODIES_KNOWN ? last : BODY_NONE;
 }
 
+// Which of `scene_instances` and which header word the scene a path asks has. Where nothing was built anew since the last trace, last
+// frame's scene is this one, and the other set the one before it.
+#if defined(PT_LAST_SCENE_BUILD) && !defined(MUTANT_LAST_PLACE_TODAY)
+#define BODY_ROWS(today) ((pt_asks_last && !BODIES_SAME_SCENE) ? 1u - (today) : (today))
+#else
+#define BODY_ROWS(today) (today)  // MUTANT_LAST_PLACE_TODAY, tests only: today's rows for last frame's
+#endif
+#if defined(PT_LAST_SCENE_BUILD)
+#define BODY_FIRST_CLUSTER_WORD ((pt_asks_last && !BODIES_SAME_SCENE) ? BODY_MAP_FIRST_CLUSTER_RECORD_LAST : BODY_MAP_FIRST_CLUSTER_RECORD)
+#else
+#define BODY_FIRST_CLUSTER_WORD BODY_MAP_FIRST_CLUSTER_RECORD
+#endif
+
 uint BodyBarycentrics(float2 barycentrics) {
   const uint2 quantized = uint2(round(saturate(barycentrics) * 65535.f));
 #if defined(MUTANT_BODY_SWAPPED)
@@ -40,29 +53,50 @@ uint BodyBarycentrics(float2 barycentrics) {
   return quantized.x | (quantized.y << 16);
 }
 
-// The point `hit` {body, triangle, BodyBarycentrics} of this scene: its place from the map's origin, its face's normal (`back`:
-// turned against the corners' order, as the path met it), the triangle's area in the world and its record. False: no triangle there.
+// The point `hit` {body, triangle, BodyBarycentrics} of this scene, or while pt_asks_last of last frame's: its place from the map's origin, its face's normal (`back`:
+// turned against the corners' order, as the path met it), the triangle's area in the world, its record, with
+// -D PT_BODY_POINTS=3 its `geometry`'s, and the error scale of its rays' starts (LeavingOrigin). False: no triangle there.
 // HitSurfacePoint's sums in its order (rt_scene.hlsli); precise: every pass gives the point the same bits.
+#if PT_BODY_POINTS == 3
+bool BodyPlace(uint3 hit, uint geometry, bool back, out float3 position, out float3 normal, out float area, out uint record, out float error_scale) {
+#else
 bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out float area, out uint record) {
+#endif
   // A compact cluster's corners lie at their places in the world.
   float3x4 to_world = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f};
   if ((hit.x & BODY_CLUSTER) != 0u) {
-    record = body_map.Load(BODY_MAP_FIRST_CLUSTER_RECORD) + (hit.x & ~BODY_CLUSTER);
+    record = body_map.Load(BODY_FIRST_CLUSTER_WORD) + (hit.x & ~BODY_CLUSTER);
   } else {
     // D3D12_RAYTRACING_INSTANCE_DESC: 48 bytes of rows, then the InstanceID's 24 bits.
-    const uint set = body_map.Load(BODY_MAP_PLACED_LAST) & 1u;
+    const uint set = BODY_ROWS(body_map.Load(BODY_MAP_PLACED_LAST) & 1u);
     const uint desc = hit.x * 64u;
     to_world = float3x4(asfloat(scene_instances[set].Load4(desc)), asfloat(scene_instances[set].Load4(desc + 16u)), asfloat(scene_instances[set].Load4(desc + 32u)));
     record = scene_instances[set].Load(desc + 48u) & 0xFFFFFFu;
   }
+#if PT_BODY_POINTS == 3
+  // `hit`'s triangle counts through the whole mesh, from its first geometry's; a corner is found by its geometry's own record.
+  const uint primitive = hit.y + SCENE_RECORD(record).y - SCENE_RECORD(record + geometry).y;
+  record += geometry;
+#else
+  const uint primitive = hit.y;
+#endif
   float3 v0;
   float3 v1;
   float3 v2;
-  TriangleCorners(record, hit.y, v0, v1, v2);
+  SCENE_CORNERS(record, primitive, v0, v1, v2);
   const float2 barycentrics = float2(hit.z & 0xFFFFu, hit.z >> 16) / 65535.f;
   precise const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
   precise const float3 place = mul(to_world, float4(object_position, 1.f));
   position = place;
+#if PT_BODY_POINTS == 3
+  const float3 extent = mul(abs((float3x3)to_world), max(abs(v0), max(abs(v1), abs(v2))));
+#if defined(PT_LAST_SCENE_BUILD)
+  const float3 seen = abs(EyePlace(place) - (pt_asks_last ? pt_last_step : 0.f));
+#else
+  const float3 seen = abs(EyePlace(place));
+#endif
+  error_scale = max(max(seen.x, max(seen.y, seen.z)), max(extent.x, max(extent.y, extent.z)));
+#endif
 #if defined(MUTANT_BODY_LAST_NORMAL)
   // tests only: the face as last frame's pose of the body has it.
   const uint last = BodyLast(hit.x);

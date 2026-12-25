@@ -42,7 +42,10 @@ namespace twattila::dlaa_bridge {
 // v74 (R-2786): an alpha-tested draw names its mask (RT_MASK_*) where it had an atlas slice, with its own
 // cut-off at the block's end (rt_capture_cutoffs). A slice read as a mask would be another texture's: a helper of this version traces
 // nothing for an older add-on, and says so.
-constexpr uint32_t VERSION = 74;
+// v75 (R-2522): the store of torch light in space for smoke, at the block's end (rt_volume_light). Builds with 64 slices called it v73:
+// such a helper does not count them and would write past the 48, so the number is a new one.
+// v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
+constexpr uint32_t VERSION = 76;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -76,6 +79,8 @@ constexpr uint32_t RT_ALL_LIGHTS = 128;
 // mapping <name>_lights; `rt_light_flags`: the list is whole (false: the mapping is missing).
 constexpr uint32_t RT_LISTED_LIGHTS = 32768;
 constexpr uint32_t RT_LIST_WHOLE = 1;
+// v75, Smoke Light with fewer torches than "All": the whole list is there for the smoke's store alone, nothing else takes it.
+constexpr uint32_t RT_LIST_SMOKE = 2;
 struct RtLight {
   float place[3];
   float reach;
@@ -152,6 +157,48 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_PRIMARY = 32;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_DI = 64;
 constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 constexpr uint32_t RT_DI_SUN = 512;
+// Torch light for smoke, the store of light in space (v75, a trace request's; R-2522): the helper writes one of the two sets of
+// Shared::rt_volume_light, the one `rt_frame` & 1 names, and answers that frame's number in rt_volume_frame when it records the
+// pass. A steady request is recorded after the add-on draws with it, and only once its slot is free: several frames later while the
+// game is ahead of the graphics card (up to 3 frames [MS: IDXGIDevice1::SetMaximumFrameLatency, the default]). So the add-on takes
+// an answer for a promise while it is younger than 8 frames, RTX Remix's window for what comes late from another thread with its
+// frame's number: kMaxFramesInFlight x 2 [NV: dxvk-remix a437ee8 rtx_objectpicking.cpp:28-31, rtx_utils.h:50]; a broken promise reads
+// the light that set was written with last.
+constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
+constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
+constexpr uint32_t RT_VOLUME_VERSION = 75;  // its own landing's number; a later one moves VERSION alone
+// Shared::rt_volume_quality and rt_volume_auto: RTX Remix's four steps and its choice by the graphics card [NV: dxvk-remix a437ee8
+// rtx_global_volumetrics.cpp:202-208, rtx_gpu_profile.cpp:176-233].
+constexpr uint32_t RT_VOLUME_AUTO = 0;
+constexpr uint32_t RT_VOLUME_LOW = 1;
+constexpr uint32_t RT_VOLUME_MEDIUM = 2;
+constexpr uint32_t RT_VOLUME_HIGH = 3;
+constexpr uint32_t RT_VOLUME_ULTRA = 4;
+// The store's slices [NV: the same .cpp:202-208, 48 in every quality step] and its reach behind the near plane in
+// metres [NV: a setting of each game (.h:106), to be raised where the store ends inside the picture; 800: Attila's smoke].
+constexpr uint32_t RT_VOLUME_SLICES = 48;
+constexpr float RT_VOLUME_RANGE = 800.f;
+// The store's cells across and down at `quality` (not Auto): one for 32, 16, 8 or 4 render pixels each way.
+constexpr std::array<uint32_t, 2> VolumeCells(uint32_t quality, uint32_t width, uint32_t height) {
+  const uint32_t pixels = 64u >> quality;
+  return {(width + pixels - 1) / pixels, (height + pixels - 1) / pixels};
+}
+// Where the store begins, for the helper and the add-on alike: the near plane of a camera's registers (rows 0 to 3), the view depth
+// at which clip z = slope x w + offset reaches the near end of the depth range (0; reversed: 1). 0: none inside the store.
+constexpr float VolumeNear(const float* view_projection) {
+  const auto at = [&](size_t row, size_t column) { return double{view_projection[(row * 4) + column]}; };
+  const double axis = (at(3, 0) * at(3, 0)) + (at(3, 1) * at(3, 1)) + (at(3, 2) * at(3, 2));
+  if (axis <= 0.0) return 0.f;
+  const double slope = ((at(2, 0) * at(3, 0)) + (at(2, 1) * at(3, 1)) + (at(2, 2) * at(3, 2))) / axis;
+  const double offset = at(2, 3) - (slope * at(3, 3));
+  double near_plane = 0.0;
+  if (offset > 0.0 && slope < 1.0) {
+    near_plane = offset / (1.0 - slope);
+  } else if (offset < 0.0 && slope > 0.0) {
+    near_plane = -offset / slope;
+  }
+  return (near_plane < RT_VOLUME_RANGE) ? static_cast<float>(near_plane) : 0.f;
+}
 // Shared::rt_di_ok (the helper's): a set of values, each reader tests its own with & (never rt_di_ok != 0). The trace request
 // clears its own values at its start and sets them; the Light Bounce and reflections requests only OR theirs in, never clear
 // (a plain store from either request would clear the other's bits). Close clears every value.
@@ -162,7 +209,8 @@ constexpr uint32_t RT_DI_SUN = 512;
 //   answer comes before the helper runs the request).
 // - RT_DI_OK_UNIFIED: the trace request ran the unified primary (its route's pipelines ready): never without listed torches.
 // - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
-//   request without RT_DI_UNIFIED clears it too).
+//   request without RT_DI_UNIFIED clears it too, but where the last Light Bounces asked RT_RESTIR_PT_BOUNCE: once two traces in a row
+//   had none before them).
 // - RT_DI_OK_UNIFIED_NO_ROOM: ReSTIR PT was asked and the card had too little free video memory for it; set and cleared where
 //   _PATHS is. It is looked at again at a new set, in a new scene and when the mode is chosen again.
 // - RT_DI_OK_UNIFIED_PAUSED: a GPU reset removed ray tracing's device in this game session: ReSTIR PT stays off until the game
@@ -200,12 +248,15 @@ constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // light back along 3 path vertices with cache resampling from depth 2, RTXPT 1.9.0's pair (SharcBindings.hlsli:23-26),
 // not SHaRC's default depth 2 (SharcCommon.h:94-99); the same buffers.
 constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
-// With RT_RESTIR_UNIFIED, read by ReSTIR PT alone (R-2411), two bits each, 0 NVIDIA's default: its preset (0 Medium, 1 Fast,
+// With RT_RESTIR_UNIFIED or RT_RESTIR_PT_BOUNCE, read by ReSTIR PT alone (R-2411), two bits each, 0 NVIDIA's default: its preset (0 Medium, 1 Fast,
 // 2 Ultra [NV: RTXDI FullSample UserInterface.cpp:364-426, the default UserInterface.h:215]) and how far its rays reach (0 no
 // limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). An end for the rays is NVIDIA's too [NV: KickstartRT 1.0.0 KickstartRT_inl.h:546
 // maxRayLength]. [OURS OP-284: the bits' numbers and the three stops]
 constexpr uint32_t RT_RESTIR_UNIFIED_QUALITY_SHIFT = 8;
 constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
+// The Light Bounce alone by NVIDIA's ReSTIR PT, everything else the hybrid's (R-2801); RT_RESTIR_UNIFIED_QUALITY / _RANGE count for it too.
+// A helper that does not know it runs the request's other bits: today's form.
+constexpr uint32_t RT_RESTIR_PT_BOUNCE = 32768;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
 // run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = true;
@@ -520,7 +571,10 @@ constexpr uint32_t RT_PATH_SHORT_RANGE = 1u << 31;
 // builds with rt_path.hlsli's BACK_FACING_COSINE at 0.05: RTXPT's start).
 constexpr uint32_t RT_REFLECTION_GRAZE = 1;
 // The unified mode's reflections stream (helpers from U1 on; helpers read it behind v33), and that stream alone back to the
-// hybrid. 2, 4 and 8 are the RT reflections step's (rtrefl): kept free.
+// hybrid. In a bounce request RT_REFLECTION_UNIFIED asks ReSTIR PT for the surfaces' shine too (v76; with `specular_f0` and the
+// environment's fields filled): it goes into `rt_reflection`, and its reflections request then draws the water alone. Its roughness guide
+// must be the traced lobe's (RT_REFLECTION_LOBE_GUIDE's unit): the paths take its square as the lobe's width.
+// 2, 4 and 8 are the RT reflections step's (rtrefl): kept free.
 constexpr uint32_t RT_REFLECTION_UNIFIED = 16;
 constexpr uint32_t RT_REFLECTION_UNIFIED_HYBRID = 32;
 // The G-buffer guides' roughness holds the traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides
@@ -542,6 +596,9 @@ constexpr uint32_t RT_REFLECTION_WHOLE = 512;
 // radiance cache, while the paths fill it (without them the picture stays: nothing else is there). A game that passes no light
 // buffer never sets it.
 constexpr uint32_t RT_REFLECTION_LIGHT_MISSING = 8192;
+// The shine is NVIDIA's material whole: its light comes with the Fresnel in it (`rt_reflection`'s alpha 2), so the game's reflection
+// pass multiplies no strength of its own on. Without it the light is the game's to multiply.
+constexpr uint32_t RT_REFLECTION_MATERIAL = 4096;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
 // BLAS, built anew each request, built for a fast build, not fast rays (helpers before R-854
 // counted other particles then).
@@ -634,6 +691,9 @@ constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
 // SH mode can not take a Light Bounce like the last one, asked or not: no guides, or no light direction that belongs to its
 // light (ReSTIR GI in another form than RTXDI's, the test rows, the unified mode), or it failed (version 40).
 constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
+// The game's environment came with RT_REFLECTION_WHOLE and the rays could not take it (no memory for its copy, a specular occlusion
+// of 8 bits, Own ReSTIR): the add-on sends the split's request until the textures are made again.
+constexpr uint32_t RT_NRD_OFF_REFLECT_WHOLE = 16;
 // The upscaler (v22): NVIDIA's DLSS and Ray Reconstruction, AMD's FSR or Intel's XeSS (dlaa_helper/upscale_d3d12.hpp).
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;
@@ -1095,6 +1155,20 @@ struct Shared {
   // v74: the alpha cut-off of each capture's and each compact draw's mask, as rt_capture_slices and rt_compact.
   float rt_capture_cutoffs[RT_CAPTURES] = {};
   float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};
+  // v75, torch light for smoke (RT_DI_LIGHT_VOLUME_SMOKE; dlaa_helper/rt_smoke_light.hlsl). The addon's: the two sets, texture arrays
+  // of VolumeCells x RT_VOLUME_SLICES: the light (RGBA16F: rgb the torches' as a white wall facing them shows it, a the sun's
+  // share), its age in frames (R8_UNORM, / 255); 0: none. And the step asked (RT_VOLUME_*).
+  uint64_t rt_volume_light[2] = {};
+  uint64_t rt_volume_age[2] = {};
+  uint32_t rt_volume_quality = 0;
+  // The helper's: what Auto is on this graphics card (RT_VOLUME_LOW to _ULTRA; 0: not known yet), and the last frame it wrote a set
+  // in (0: none).
+  uint32_t rt_volume_auto = 0;
+  uint32_t rt_volume_frame = 0;
+  uint32_t rt_volume_fill = 0;
+  // v76. The addon's: the G-buffer's specular F0 (R8G8B8A8_UNORM at the textures' size; 0: none): rgb the strength Ray
+  // Reconstruction's guide takes, ^(1 / 2.2), the water's 0.02 too; a 1 where the water was drawn over it; 0 on the sky.
+  uint64_t specular_f0 = 0;
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
@@ -1106,7 +1180,9 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 74) return sizeof(Shared);
+  if (version >= 76) return sizeof(Shared);
+  if (version >= 75) return offsetof(Shared, specular_f0);
+  if (version >= 74) return offsetof(Shared, rt_volume_light);
   if (version >= 73) return offsetof(Shared, rt_capture_cutoffs);
   if (version >= 72) return offsetof(Shared, rt_bodies_texture);
   if (version >= 71) return offsetof(Shared, rt_late_depth);
@@ -1183,7 +1259,11 @@ static_assert(SharedBytes(72) == offsetof(Shared, rt_late_fill) + sizeof(uint32_
               "v73 starts right after v72's block in both builds");
 static_assert(SharedBytes(73) == offsetof(Shared, rt_bodies_end) + sizeof(uint32_t),
               "v74 starts right after v73's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_compact_cutoffs) + sizeof(Shared::rt_compact_cutoffs),
+static_assert(SharedBytes(74) == offsetof(Shared, rt_compact_cutoffs) + sizeof(Shared::rt_compact_cutoffs),
+              "v75 starts right after v74's block in both builds");
+static_assert(SharedBytes(75) == offsetof(Shared, rt_volume_fill) + sizeof(uint32_t),
+              "v76 starts right after v75's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, specular_f0) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

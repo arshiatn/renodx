@@ -8,6 +8,8 @@
 // FFX_SSSR_VALIDATE_AT_MIP0, SSR_NO_REFINEMENT), judged against g1_scene.cs's reference.
 // G1_UNITS: the march in a world of that many units a metre (a campaign map), G1_FIELD: what SI.units_per_metre says of it;
 // G1_RAY_END: where its ray ends, in units (10000 m by SI.units_per_metre, as shipped).
+// G1_WHOLE: AMD's own march and hit test in its place (ffx_sssr_intersect.h, as ssr_amd_intersect.cs runs it), that many metres thick;
+// G1_GROWS: and that much of the ray's length.
 // main: per pixel (u0) the march's hit (view pixels), its confidence and the hit pixel's id; the counters (u1, below).
 // compare: two main outputs (t0, t1): the pixels apart, those whose confidence differs, the largest hit move in texels, the
 // pixels to see: something shown in one of them, and a hit over half a texel or a confidence over 1/256 away.
@@ -37,6 +39,55 @@ float3 FFX_SSSR_LoadWorldSpaceNormal(int2 pixel)
 {
   return t_normal.Load(int3(pixel, 0)).xyz;
 }
+
+#ifdef G1_WHOLE
+
+#include "../../src/games/twattila/ffx_words.hlsli"
+
+Texture2D<float> t_ssr_hiz : register(t10);
+static uint2 own_pixel;
+static float3 own_hit;  // its pixel, its confidence
+
+uint2 RenderSize() { return uint2(g_view_size); }
+float2 InverseRenderSize() { return 1.f / g_view_size; }
+float RoughnessThreshold() { return 0.2f; }
+uint MostDetailedMip() { return 0u; }
+uint MinTraversalOccupancy() { return 0u; }
+uint MaxTraversalIntersections() { return 128u; }
+float DepthBufferThickness() { return G1_WHOLE; }
+// The depth turned round, 1 near and 0 far, as ssr_amd.hlsli's.
+float4x4 Projection() { return float4x4(1.f / g_projection.x, 0.f, 0.f, 0.f, 0.f, 1.f / g_projection.y, 0.f, 0.f, 0.f, 0.f, 1.f - g_projection.z, 1.f, 0.f, 0.f, -g_projection.w, 0.f); }
+float4x4 InvProjection()
+{
+  return float4x4(g_projection.x, 0.f, 0.f, 0.f, 0.f, g_projection.y, 0.f, 0.f, 0.f, 0.f, 0.f, -1.f / g_projection.w, 0.f, 0.f, 1.f,
+                  (1.f - g_projection.z) / g_projection.w);
+}
+// The scene's normals are the view's: the world is it.
+static const float4x4 SAME = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+float4x4 ViewMatrix() { return SAME; }
+float4x4 InvView() { return SAME; }
+float4x4 InvViewProjection() { return InvProjection(); }
+
+float FFX_SSSR_LoadDepth(int2 pixel, int mip) { return 1.f - t_ssr_hiz.Load(int3(pixel, mip)); }
+float FFX_SSSR_LoadExtractedRoughness(int3 pixel) { return 0.f; }
+float2 FFX_SSSR_SampleRandomVector2D(uint2 pixel) { return 0.f; }
+float3 FFX_SSSR_SampleEnvironmentMap(float3 direction, float roughness) { return 0.f; }
+float3 FFX_SSSR_LoadInputColor(int3 pixel)
+{
+  own_hit.xy = pixel.xy;
+  return 0.f;
+}
+void FFX_SSSR_StoreRadiance(uint2 pixel, float4 value) {}
+bool IsRayIndexValid(uint index) { return true; }
+#include "../../src/games/twattila/ffx_sssr/ffx_sssr_common.h"
+uint GetRaylist(uint index) { return PackRayCoords(own_pixel, false, false, false); }
+#define FFX_SSSR_STORE_HIT(coords, length, confidence) own_hit.z = confidence
+#ifdef G1_GROWS
+#define FFX_SSSR_THICKNESS(ray) (G1_WHOLE + G1_GROWS * length(ray))
+#endif
+#include "../../src/games/twattila/ffx_sssr/ffx_sssr_intersect.h"
+
+#else
 
 float3 FFX_SSSR_ScreenSpaceToViewSpace(float3 screen_position)
 {
@@ -101,6 +152,8 @@ float DepthShareConfidence(float3 hit, float3 origin, float3 direction, float3 d
 }
 #endif
 
+#endif  // G1_WHOLE
+
 // Counters (u1), uint each, masses in 1/256: [band 4][truth class 6][quantity 7]. Band by the truth's distance from the
 // camera (0-30, 30-100, 100-300, 300+ m; a sky truth: the march hit's, else the water point's). Truth class: ground
 // / hill, building, soldier, pole, ship, sky. Quantities: pixels, visible truths, correct, found mass (c), hole mass,
@@ -135,15 +188,23 @@ void main(uint2 pixel : SV_DispatchThreadID)
     return;
   }
   // As ssr_hiz.hlsli's SsrHierarchical: the view-space reflection of the view ray, its end in front of the near plane.
-  const float3 origin = float3((float2(pixel) + 0.5f) / g_view_size, t_ssr_hiz.Load(int3(pixel, 0)));
+  const float3 origin = float3((float2(pixel) + 0.5f) / g_view_size, FFX_SSSR_LoadDepth(int2(pixel), 0));
   const float3 start_view = FFX_SSSR_ScreenSpaceToViewSpace(origin);
   const float3 direction_view = reflect(normalize(start_view), t_normal.Load(int3(pixel, 0)).xyz);
+#ifdef G1_WHOLE
+  own_pixel = pixel;
+  own_hit = 0.f;
+  Intersect(0u, 0u);
+  const float c = own_hit.z;
+  const float3 hit = float3((own_hit.xy + 0.5f) / g_view_size, (c > 0.f) ? FFX_SSSR_LoadDepth(int2(own_hit.xy), 0) : 0.f);
+#else
   float ray_length = G1_RAY_END;
   const float near_plane = -(g_projection.w * G1_UNITS) / g_projection.z;
   if (direction_view.z < 0.f) ray_length = min(ray_length, (start_view.z - near_plane * 1.01f) / -direction_view.z);
   float3 hit;
   const float c = SsrTrace(origin, ViewToScreen(start_view + direction_view * ray_length) - origin, direction_view,
                            g_cap, 0.f, hit);
+#endif
   const float2 hit_pixel = hit.xy * g_view_size;
   const uint hit_id = (c > 0.f) ? t_id.Load(int3(hit_pixel, 0)) : ID_SKY;
   u_out[index] = float4(hit_pixel, c, float(hit_id));

@@ -107,7 +107,14 @@ void main(uint thread : SV_DispatchThreadID) {
   float3 normal;
   float area;
   uint record;
+#if PT_BODY_POINTS == 3
+  float error_scale;
+  BodyPlace(uint3(one.body, one.face, one.barycentrics), 0u, one.back != 0u, position, normal, area, record, error_scale);
+  pt_named_light = PT_SUN_LIGHT;
+  pt_named_odds = 1.f;
+#else
   BodyPlace(uint3(one.body, one.face, one.barycentrics), one.back != 0u, position, normal, area, record);
+#endif
   pt_named_body = uint4(one.body, one.face, one.barycentrics, PT_BODY_MOVES | ((one.back != 0u) ? PT_BODY_BACK : 0u));
   RAB_Surface surface = RAB_EmptySurface();
   surface.normal = normal;
@@ -122,7 +129,12 @@ void main(uint thread : SV_DispatchThreadID) {
 #else
   RTXDI_PTReservoir kept = RTXDI_LoadPTReservoir(buffer, pixel, slot);
   const RTXDI_PTReservoir again = RTXDI_UnpackPTReservoir(RTXDI_PackPTReservoir(kept));
-  const bool other = any(asuint(again.radiance) != asuint(kept.radiance)) || again.arriving != kept.arriving || asuint(again.rcWiPdf) != asuint(kept.rcWiPdf);
+#if PT_BODY_POINTS == 3
+  const bool other_light = any(abs(again.radiance - kept.radiance) > 1.0e-6f * kept.radiance);  // kept without the point's share: one more product
+#else
+  const bool other_light = any(asuint(again.radiance) != asuint(kept.radiance));
+#endif
+  const bool other = other_light || again.arriving != kept.arriving || asuint(again.rcWiPdf) != asuint(kept.rcWiPdf);
   const float stored_term = kept.partialJacobian;
   float factor = CalculateJacobianWithCachedJacobian(one.receiver, kept);
 #if defined(BODY_TERM_KEPT)

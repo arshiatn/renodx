@@ -31,6 +31,14 @@
 #define PT_MINIMUM_THROUGHPUT ((float)((probe_mode >> 27) & 15u) * 0.01f)
 #define PT_ROULETTE_CONTINUE (((probe_mode >> 31) != 0u) ? 0.8f : 1.f)
 #define PT_FIRST_SKY true  // the first ray's sky too goes back onto its own surface
+// -D PT_LAB_SHINE: every surface with F0 0.04; its shine's paths go back onto their own surface too.
+#if defined(PT_LAB_SHINE)
+#define PT_SHINE_ON true
+#else
+#define PT_SHINE_ON false
+#endif
+#define PT_GUIDE_F0(pixel) float3(0.2314f, 0.2314f, 0.2314f)
+#define PT_MIRROR_BOUNCES 1u
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/HybridShift.hlsli"

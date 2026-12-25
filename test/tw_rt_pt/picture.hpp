@@ -81,7 +81,9 @@ struct PathConstants {
   uint32_t previous_positions_slice = 0;
   uint32_t lights_in_bounce = 0;
   uint32_t reuse_tests = 0;
-  std::array<uint32_t, 3> padding = {};
+  std::array<uint32_t, 16> others = {};
+  uint32_t probe_mode = 0;  // word 61
+  std::array<uint32_t, 2> padding = {};
 };
 // HangSheet's sheets. rt_scene.hlsli RECORD_MASKED (leaves without holes: their triangles are opaque) and RECORD_THIN.
 inline constexpr uint32_t LEAVES = 1;
@@ -197,6 +199,16 @@ class Picture {
   std::array<float, 3> lamp_power = {1.f, 1.f, 1.f};
   std::array<float, 3> lamp_shift = {};  // all three lamps this far from their places
   std::map<std::string, Bound> added;
+  // Last frame's list of the lamps where it is told (else this frame's lamps in their own order): their light, places and order.
+  struct LampList {
+    std::array<float, 3> power = {1.f, 1.f, 1.f};
+    std::array<float, 3> shift = {};
+    bool turned = false;
+  };
+  std::optional<LampList> lamps_before;
+  // Every place the shaders read stands from the camera (PathConstants' eye.w 1), the scene from here on from `scene_eye`; last frame's
+  // from its own camera. Not told: from the map's origin.
+  std::optional<Row4> scene_eye;
   bool lamps_lit = true;
   bool sun_up = true;
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
@@ -206,6 +218,7 @@ class Picture {
   Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
   // The module's passes are built with these too (not the picture's own).
   std::vector<std::string> module_defines;
+  uint32_t probe_mode = 0;  // rt_path.hlsli ProbeKind's, for passes built with PATH_PROBE
 
   // The lamps as real torches, spheres of 1.5 m whose light comes from the point a path picked (rt_light_point.hlsli); or not.
   void LightWithRealTorches(bool real) {
@@ -282,6 +295,14 @@ class Picture {
     return Fill();
   }
 
+  // A closed room of 16 x 6 x 14 m.
+  bool CreateRoom() {
+    for (const float height : {0.f, 6.f}) Quad({-8.f, height, -4.f}, {0.f, 0.f, 14.f}, {16.f, 0.f, 0.f});
+    for (const float side : {-8.f, 8.f}) Quad({side, 0.f, -4.f}, {0.f, 6.f, 0.f}, {0.f, 0.f, 14.f});
+    for (const float end : {-4.f, 10.f}) Quad({-8.f, 0.f, end}, {0.f, 6.f, 0.f}, {16.f, 0.f, 0.f});
+    return Fill();
+  }
+
   // A pass of the module (`file`, "" the picture's own units) with `constants` in b6, seen by `now` after `before`.
   bool Run(const std::string& file, std::vector<std::string> defines, const twattila::dlaa_helper::PtConstants& constants, const PictureCamera& now, const PictureCamera& before) {
     defines.insert(defines.end(), more_defines.begin(), more_defines.end());
@@ -303,7 +324,7 @@ class Picture {
     }
     std::array<Row4, 16> sun = {};
     sun[0] = {0.36f, 0.8f, 0.48f, sun_up ? 1.f : 0.f};
-    sun[1] = now.eye;
+    sun[1] = scene_eye ? Row4{} : now.eye;
     if (game_sun_given) sun[2] = {3.f, 2.8f, 2.4f, 1.f};
     if (sky_cube) {
       for (size_t side = 0; side < 6; ++side) sun[3 + side] = {(*sky_cube)[side], (*sky_cube)[side], (*sky_cube)[side], 1.f};  // w: known (3), the scale (4), Attila's normal (6)
@@ -317,10 +338,28 @@ class Picture {
     constexpr uint32_t PATH_KEEP_LIGHT = 524288;
     constexpr uint32_t PATH_SUN_LIGHT = 2097152;
     constexpr uint32_t LIGHTS_IN_PATHS = 128;
-    const PathConstants paths = {.view_projection = now.registers,
+    PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
                                  .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
-                                 .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u};
+                                 .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u,
+                                 .probe_mode = probe_mode};
+    std::vector<uint8_t> path_bytes(1024);
+    std::array<float, 3> stands = {};
+    std::array<float, 3> stood = {};
+    if (scene_eye) {
+      Row4 step = {0.f, 0.f, 0.f, 1.f};
+      for (size_t axis = 0; axis < 3; ++axis) {
+        stands[axis] = now.eye[axis];
+        stood[axis] = before.eye[axis];
+        step[axis] = stood[axis] - stands[axis];
+      }
+      for (std::array<Row4, 4>* rows : {&paths.view_projection, &paths.previous_view_projection}) {
+        for (Row4& row : *rows) row[3] = static_cast<float>((double{row[0]} * stands[0]) + (double{row[1]} * stands[1]) + (double{row[2]} * stands[2]) + row[3]);
+      }
+      const std::array<Row4, 3> places = {{{stands[0], stands[1], stands[2], 1.f}, step, step}};  // rt_camera.hlsli eye, history_step, trace_step
+      std::memcpy(path_bytes.data() + 256, places.data(), sizeof(places));
+    }
+    std::memcpy(path_bytes.data(), &paths, sizeof(paths));
     LightConstants lights;
     lights.light_count = lamps_lit ? 3 : 0;
     lights.lights = {{{-6.f, 2.5f, 6.f, 14.f}, {3.f, 4.f, -2.f, 12.f}, {-20.f, 3.f, 20.f, 18.f}}};
@@ -343,10 +382,22 @@ class Picture {
       }
     };
     list_lamps(LISTED_ROOM);
+    if (lamps_before) {
+      for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
+        ListedTorch& torch = listed_written_[LISTED_ROOM + (lamps_before->turned ? 2 - lamp : lamp)];
+        torch = {.place = lights.lights[lamp], .colour = {lights.light_colours[lamp][0], lights.light_colours[lamp][1], lights.light_colours[lamp][2]}};
+        for (size_t axis = 0; axis < 3; ++axis) {
+          torch.place[axis] += lamps_before->shift[axis] - lamp_shift[axis] - stood[axis];
+          torch.colour[axis] *= (lamp_power[lamp] > 0.f) ? lamps_before->power[lamp] / lamp_power[lamp] : 1.f;
+        }
+        lights.light_previous[lamps_turned ? 2 - lamp : lamp] = static_cast<uint8_t>(lamps_before->turned ? 2 - lamp : lamp);
+        for (size_t axis = 0; axis < 3; ++axis) lights.lights[lamp][axis] -= stands[axis];
+      }
+    }
     if (lamps_turned) {
       std::swap(lights.lights[0], lights.lights[2]);
       std::swap(lights.light_colours[0], lights.light_colours[2]);
-      if (lamps_mapped) {
+      if (lamps_mapped && !lamps_before) {
         std::swap(lights.light_previous[0], lights.light_previous[2]);
       }
     }
@@ -364,18 +415,22 @@ class Picture {
         {"picture_positions", texture(positions_)},
         {"previous_positions", texture(previous_positions_)},
         {"sun", texture(sun_)},
-        {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = NEXT_TRIANGLE_RECORD + 1}},
+        {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = RECORDS}},
         {"uv_pool", {.resource = uv_pool_.Get(), .elements = static_cast<UINT>(uvs_.size())}},
         {"hit_texture_table", {.resource = mask_table_.Get(), .elements = 2, .stride = sizeof(HitTextureEntry)}},
         {"hit_texture_views", texture(alpha_)},
         {"normal_pool", {.resource = normals_.Get(), .elements = static_cast<UINT>(packed_normals_.size())}},
-        {"position_pool", {.resource = vertices_.Get(), .elements = static_cast<UINT>(corners_.size())}},
+        {"position_pool", {.resource = pool_.Get(), .elements = static_cast<UINT>(corners_.size() + cluster_corners_.size())}},
         {"guide_normals", texture(guide_normals_)},
         {"picture_normals", texture(guide_normals_)},
         {"guide_albedo", texture(guide_albedo_)},
         {"picture_albedo", texture(guide_albedo_)},
         {"guide_roughness", texture(guide_roughness_)},
         {"picture_roughness", texture(guide_roughness_)},
+        {"specular_f0", texture(specular_f0_)},
+        {"picture_f0", texture(specular_f0_)},
+        {"reflection", texture(reflection_)},
+        {"specular_hit_distance", texture(hit_distance_)},
         {"light_kept", {.resource = kept_light_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 4}},
         {"bounce", texture(bounce_)},
         {"own_sky[0]", texture(own_sky_)},
@@ -398,7 +453,7 @@ class Picture {
     UINT group_y = 1;
     UINT group_z = 1;
     kernel->second.reflection->GetThreadGroupSize(&group_x, &group_y, &group_z);
-    return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", BytesOf(paths)}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}},
+    return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}},
                      {(PICTURE_WIDTH + group_x - 1) / group_x, (PICTURE_HEIGHT + group_y - 1) / group_y, 1});
   }
 
@@ -421,9 +476,49 @@ class Picture {
     return BuildTopLevel();
   }
   const std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& Instances() const { return instances_; }
+  // Last frame's scene for the temporal pass (-D PT_BODY_POINTS=3): `top` it had; its records are today's, and no mesh here changes its corners.
+  struct Scene {
+    ComPtr<ID3D12Resource> top, records, moving_corners, cluster;
+  };
+  Scene Kept() const { return {.top = top_, .records = records_, .moving_corners = moving_corners_, .cluster = cluster_}; }
+  void TellLastScene(Scene scene) {
+    last_ = std::move(scene);
+    added["smoke_scene"] = {.resource = last_.top.Get()};
+    added["records_last"] = {.resource = last_.records.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = RECORDS};
+    added["corners_last"] = {.resource = last_.moving_corners.Get(), .elements = static_cast<UINT>(std::max<size_t>(cluster_corners_.size(), 9))};
+  }
+  // The box as `pose` has it (its axes kept) as a compact cluster: its corners written anew at their places in the world, behind the
+  // meshes' (PLACED_TRIANGLES of a build that reads last frame's), under one of two records in turn. With the next PlaceBodies.
+  static constexpr uint32_t CLUSTER_RECORD = 5;
+  static constexpr uint32_t RECORDS = CLUSTER_RECORD + 2;
+  uint32_t ClusterTriangle() const { return static_cast<uint32_t>(corners_.size() / 9); }
+  uint32_t ClusterRecord() const { return CLUSTER_RECORD + cluster_turn_; }
+  bool WriteCluster(const BodyPose& pose) {
+    const uint32_t count = sheet_triangle_ - box_triangle_;
+    if (packed_normals_.size() == ClusterTriangle()) {
+      packed_normals_.insert(packed_normals_.end(), packed_normals_.begin() + box_triangle_, packed_normals_.begin() + sheet_triangle_);
+      normals_ = gpu_->Upload(packed_normals_.data(), packed_normals_.size() * 4);
+    }
+    cluster_corners_.assign(corners_.begin() + (size_t{box_triangle_} * 9), corners_.begin() + (size_t{sheet_triangle_} * 9));
+    for (size_t corner = 0; corner < cluster_corners_.size(); corner += 3) {
+      const Vector p = {cluster_corners_[corner], cluster_corners_[corner + 1], cluster_corners_[corner + 2]};
+      for (size_t axis = 0; axis < 3; ++axis) cluster_corners_[corner + axis] = (pose.rows[axis][0] * p[0]) + (pose.rows[axis][1] * p[1]) + (pose.rows[axis][2] * p[2]) + pose.rows[axis][3];
+    }
+    cluster_turn_ ^= 1u;
+    moving_corners_ = gpu_->Upload(cluster_corners_.data(), cluster_corners_.size() * 4);
+    std::vector<float> all = corners_;
+    all.insert(all.end(), cluster_corners_.begin(), cluster_corners_.end());
+    pool_ = gpu_->Upload(all.data(), all.size() * 4);
+    SetRecords();
+    return BuildMesh(ClusterTriangle(), count, &cluster_, D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE, nullptr, pool_.Get());
+  }
   static constexpr uint32_t NEXT_TRIANGLE_RECORD = 4;  // tests only: the box's, one triangle on
 
   // The sheet hung up as LEAVES, CLOTH or HOLED_LEAVES, or taken down (0).
+  void DropCluster() {
+    cluster_ = nullptr;
+    cluster_corners_.clear();
+  }
   bool HangSheet(uint32_t sheet) {
     sheet_ = sheet;
     SetRecords();
@@ -479,6 +574,11 @@ class Picture {
   std::vector<Row4> Positions() { return As<Row4>(gpu_->ReadTexture(positions_.Get(), 16)); }
   std::vector<Row4> Bounce() { return As<Row4>(gpu_->ReadTexture(bounce_.Get(), 16)); }
   std::vector<Row4> OwnSky() { return As<Row4>(gpu_->ReadTexture(own_sky_.Get(), 16)); }
+  std::vector<Row4> Normals() { return As<Row4>(gpu_->ReadTexture(guide_normals_.Get(), 16)); }
+  std::vector<uint8_t> Roughness() { return gpu_->ReadTexture(guide_roughness_.Get(), 1); }
+  std::vector<std::array<uint8_t, 4>> SpecularF0() { return As<std::array<uint8_t, 4>>(gpu_->ReadTexture(specular_f0_.Get(), 4)); }
+  std::vector<Row4> Reflection() { return As<Row4>(gpu_->ReadTexture(reflection_.Get(), 16)); }
+  std::vector<float> HitDistance() { return As<float>(gpu_->ReadTexture(hit_distance_.Get(), 4)); }
   std::vector<std::array<uint8_t, 4>> Albedo() { return As<std::array<uint8_t, 4>>(gpu_->ReadTexture(guide_albedo_.Get(), 4)); }
 
  private:
@@ -519,7 +619,8 @@ class Picture {
 
   // The scene's buffers and the picture's.
   bool Fill() {
-    vertices_ = gpu_->Upload(corners_.data(), corners_.size() * 4);
+    vertices_ = pool_ = gpu_->Upload(corners_.data(), corners_.size() * 4);
+    moving_corners_ = gpu_->Upload(corners_.data(), 36);  // none
     normals_ = gpu_->Upload(packed_normals_.data(), packed_normals_.size() * 4);
     const auto triangles = static_cast<uint32_t>(packed_normals_.size());
     if (box_triangle_ == 0) box_triangle_ = sheet_triangle_ = holed_triangle_ = triangles;
@@ -547,6 +648,9 @@ class Picture {
     guide_normals_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     guide_albedo_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
     guide_roughness_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8_UNORM);
+    specular_f0_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+    reflection_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    hit_distance_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
     bounce_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     own_sky_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     for (ComPtr<ID3D12Resource>& texture : previous_) texture = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_UINT);
@@ -578,7 +682,8 @@ class Picture {
 
   static constexpr uint32_t HOLED_MASK = 1;  // the leaves with holes' mask: its id in the table of hit textures
   void SetRecords() {
-    const std::array<std::array<uint32_t, 4>, NEXT_TRIANGLE_RECORD + 1> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED_MASK | (LEAVES << 16), std::bit_cast<uint32_t>(0.5f)}, {0, box_triangle_ + 1, 0, 0}}};
+    std::array<std::array<uint32_t, 4>, RECORDS> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_ << 16, 0}, {0, holed_triangle_, HOLED_MASK | (LEAVES << 16), std::bit_cast<uint32_t>(0.5f)}, {0, box_triangle_ + 1, 0, 0}}};
+    records[ClusterRecord()] = {0, ClusterTriangle(), 0, 0};
     records_ = gpu_->Upload(records.data(), sizeof(records));
   }
 
@@ -593,11 +698,11 @@ class Picture {
   }
 
   // `micromap_states`: each triangle's, whole (no micromap array, as the helper builds a mesh whose states are all whole).
-  bool BuildMesh(uint32_t first_triangle, uint32_t triangles, ComPtr<ID3D12Resource>* target, D3D12_RAYTRACING_GEOMETRY_FLAGS flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE, ID3D12Resource* micromap_states = nullptr) {
+  bool BuildMesh(uint32_t first_triangle, uint32_t triangles, ComPtr<ID3D12Resource>* target, D3D12_RAYTRACING_GEOMETRY_FLAGS flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE, ID3D12Resource* micromap_states = nullptr, ID3D12Resource* corners = nullptr) {
     if (triangles == 0) return true;
     const D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC mesh = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
                                                            .VertexCount = triangles * 3,
-                                                           .VertexBuffer = {.StartAddress = vertices_->GetGPUVirtualAddress() + (uint64_t{first_triangle} * 36), .StrideInBytes = 12}};
+                                                           .VertexBuffer = {.StartAddress = (corners != nullptr ? corners : vertices_.Get())->GetGPUVirtualAddress() + (uint64_t{first_triangle} * 36), .StrideInBytes = 12}};
     D3D12_RAYTRACING_GEOMETRY_OMM_LINKAGE_DESC linkage = {};
     D3D12_RAYTRACING_GEOMETRY_DESC geometry = {.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES, .Flags = flags, .Triangles = mesh};
     if (micromap_states != nullptr) {
@@ -626,7 +731,19 @@ class Picture {
         instances_.push_back(instance);
       }
     }
-    const ComPtr<ID3D12Resource> upload = gpu_->Upload(instances_.data(), instances_.size() * sizeof(instances_[0]));
+    if (cluster_ != nullptr) {
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = ClusterRecord(), .InstanceMask = 1u, .AccelerationStructure = cluster_->GetGPUVirtualAddress()};
+      for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][axis] = 1.f;
+      instances_.push_back(instance);
+    }
+    // `instances_` stay from the map's origin, as the helper keeps its rows.
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> placed = instances_;
+    if (scene_eye) {
+      for (D3D12_RAYTRACING_INSTANCE_DESC& instance : placed) {
+        for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][3] -= (*scene_eye)[axis];
+      }
+    }
+    const ComPtr<ID3D12Resource> upload = gpu_->Upload(placed.data(), placed.size() * sizeof(placed[0]));
     return Build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL, .NumDescs = static_cast<UINT>(instances_.size()), .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .InstanceDescs = upload->GetGPUVirtualAddress()}, &top_);
   }
 
@@ -635,7 +752,10 @@ class Picture {
   std::string units_;
   std::string include_;
   std::vector<std::string> shared_defines_ = {"UNIFIED_PT", "PATH_REGIR"};  // every pass's
+  Scene last_;
   std::vector<float> corners_;
+  std::vector<float> cluster_corners_;  // WriteCluster's
+  uint32_t cluster_turn_ = 0;
   std::vector<uint32_t> packed_normals_;
   std::vector<uint32_t> uvs_;             // the leaves with holes'
   std::vector<int32_t> micromap_states_;  // a triangle's
@@ -650,8 +770,8 @@ class Picture {
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances_;  // the TLAS's
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;
-  ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
-  ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, bounce_, own_sky_;
+  ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, pool_, moving_corners_, cluster_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
+  ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, specular_f0_, reflection_, hit_distance_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
   uint8_t lamp_kind_ = 0;

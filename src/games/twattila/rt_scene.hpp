@@ -110,12 +110,16 @@ constexpr float AMBIENT_RAYS_DEFAULT = 2.f;
 constexpr float AMBIENT_RATE_DEFAULT = 0.f;
 #endif
 
+// Smoke Light: Simple until the maintainer has seen the picture and its cost (R-2522); then Auto, 1.
+constexpr float SMOKE_LIGHT_DEFAULT = 0.f;
+
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
 struct Sliders {
   float sun_shadows = 0.f;
   float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard)
   float light_softness = graphics_page::LIGHT_SOFTNESS_DEFAULT;  // the torches' and fires' radius (metres; 0: hard)
   float light_glow = 1.f;          // torch and fire light in fog and smoke (0: none)
+  float smoke_light = SMOKE_LIGHT_DEFAULT;  // Smoke Light: 0 Simple, then RT_VOLUME_AUTO to _ULTRA + 1
   float output_rays = 0.f;         // Rays a Pixel: 0 one, 1 the output pixels a render pixel stands for, 2-8 that many
   float rays_shadows = 1.f;        // what it counts for
   float rays_ambient = 1.f;
@@ -211,6 +215,7 @@ namespace internal {
 // The sun draws' lighting buffer's ambient cube, its first float (InstallSunDraws; 0: none): the paths' sky.
 static UINT ambient_cube = 0;
 static bool fog_shadows_installed = false;
+static bool smoke_light_installed = false;
 static bool smoke_shadows_installed = false;
 static bool unified_installed = false;  // the host has ReSTIR PT's place and its helper runs it (dlaa_bridge.h RT_UNIFIED_PATHS)
 
@@ -256,6 +261,15 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                           && !(sliders.light_ratio != 0.f && !unified && sliders.light_bounce == 2.f && bounce);
 #endif
   const auto rays_of = [density](float on) { return (on != 0.f) ? density : 1u; };
+  // Smoke Light's step: the row's own, or what the helper calls Auto on this card (0 until its first trace said so).
+  uint32_t smoke_light = 0;
+  if (internal::smoke_light_installed && sliders.sun_shadows != 0.f && dlaa) {
+    if (sliders.smoke_light >= 2.f) {
+      smoke_light = static_cast<uint32_t>(sliders.smoke_light) - 1;
+    } else if (sliders.smoke_light == 1.f && dlaa_bridge::bridge.shared != nullptr) {
+      smoke_light = dlaa_bridge::bridge.shared->rt_volume_auto;
+    }
+  }
   Settings settings = {
       .sun_shadows = sliders.sun_shadows != 0.f && dlaa,
       .ambient_occlusion = sliders.ambient_occlusion != 0.f && dlaa && !path_ambient,
@@ -273,6 +287,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .light_size = sliders.light_softness,
       .shadow_rays = rays_of(sliders.rays_shadows),
       .light_glow = sliders.light_glow,
+      .smoke_light = smoke_light,
       .light_bounce = sliders.light_bounce != 0.f && bounce,
       .light_bounce_rays = std::min(static_cast<uint32_t>(sliders.light_bounce_rays) * rays_of(sliders.rays_paths), 16u),
       .light_bounce_range = sliders.light_bounce_range,
@@ -390,6 +405,14 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // None at Rays: Maximum, whose fog takes the rays too.
   aa->fog_smoke = settings.fog_shadows && ((settings.smoke_shadows && settings.smoke_quality < SMOKE_QUALITY_MAXIMUM) || settings.stream_particles)
                   && internal::fog_smoke != nullptr;
+  // Torch light for smoke, in cells of the last trace's render size: another size makes the set again.
+  aa->volume_cells = {};
+  if (internal::StoresSmokeLight(settings)) {
+    const std::shared_lock lock(internal::runtime.mutex);
+    if (const auto [across, down] = internal::runtime.traced_size; across != 0) {
+      aa->volume_cells = dlaa_bridge::VolumeCells(settings.smoke_light, across, down);
+    }
+  }
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
@@ -2352,7 +2375,50 @@ constexpr std::array<uint32_t, 1> FOG_SHADERS = {0xA6A0F887};
 constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (!internal::active.load(std::memory_order_relaxed)) return {};
   auto* native = internal::NativeContext(command.cmd_list);
-  if (native == nullptr || !BindFogShadows(native)) return {};
+  if (native == nullptr) return {};
+  if (!internal::host.fog_numbers.empty()) {
+    // The fog's numbers for the helper, at a frame's first fog draw. Before BindFogShadows, which returns early with Fog
+    // Shadows off and takes this lock itself.
+    auto& runtime = internal::runtime;
+    auto& objects = runtime.objects;
+    const std::unique_lock lock(runtime.mutex);
+    const auto& bridge = dlaa_bridge::bridge;
+    // Who reads the numbers: Fog in Reflections. Each new reader adds its own: the fog's march, lit smoke, Ray
+    // Reconstruction's guides, real torches.
+    const bool wanted = runtime.settings.reflections && runtime.settings.reflection_fog;
+    ComPtr<ID3D11Buffer> lighting;
+    ComPtr<ID3D11Buffer> fog;
+    if (wanted) {
+      native->PSGetConstantBuffers(1, 1, lighting.GetAddressOf());
+      native->PSGetConstantBuffers(2, 1, fog.GetAddressOf());
+    }
+    if (wanted && runtime.fog_numbers_frame != runtime.frame && bridge.ray_tracing && bridge.rt_sun.uav && objects.constants && lighting && fog) {
+      if (!objects.fog_numbers_shader) {
+        ComPtr<ID3D11Device> device;
+        native->GetDevice(device.GetAddressOf());
+        device->CreateComputeShader(internal::host.fog_numbers.data(), internal::host.fog_numbers.size(), nullptr, objects.fog_numbers_shader.GetAddressOf());
+      }
+      if (objects.fog_numbers_shader) {
+        const internal::ComputeState kept(native);  // the shader, b0, t0, t1, u0, u1
+        ComPtr<ID3D11Buffer> game_second;
+        ComPtr<ID3D11Buffer> game_third;
+        native->CSGetConstantBuffers(1, 1, game_second.GetAddressOf());
+        native->CSGetConstantBuffers(2, 1, game_third.GetAddressOf());
+        const std::array<float, 24> numbers = {*internal::host.fog_strength};  // objects.constants' 96 bytes
+        native->UpdateSubresource(objects.constants.Get(), 0, nullptr, numbers.data(), 0, 0);
+        dlaa_bridge::BeforeSharedWrites(native);
+        const std::array<ID3D11Buffer*, 3> constants = {lighting.Get(), fog.Get(), objects.constants.Get()};
+        native->CSSetConstantBuffers(0, 3, constants.data());
+        native->CSSetUnorderedAccessViews(0, 1, bridge.rt_sun.uav.GetAddressOf(), nullptr);
+        native->CSSetShader(objects.fog_numbers_shader.Get(), nullptr, 0);
+        native->Dispatch(1, 1, 1);
+        native->CSSetConstantBuffers(1, 1, game_second.GetAddressOf());
+        native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
+        runtime.fog_numbers_frame = runtime.frame;
+      }
+    }
+  }
+  if (!BindFogShadows(native)) return {};
   return {.post_callback = [](Context& post, const void*) {
     auto* post_native = internal::NativeContext(post.cmd_list);
     if (post_native != nullptr) UnbindFogShadows(post_native);
@@ -2452,8 +2518,10 @@ constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> re
   if (internal::active.load(std::memory_order_relaxed)) {
     const std::shared_lock lock(internal::runtime.mutex);
     if (occlusion != nullptr && internal::runtime.settings.coloured_shadows) tint = dlaa_bridge::bridge.rt_tint.srv.Get();
-    if (internal::runtime.lights_traced && internal::runtime.traced_frame == internal::runtime.frame) {
-      lights = internal::runtime.objects.light_constants.Get();
+    if (internal::runtime.air_lights && internal::runtime.traced_frame == internal::runtime.frame) {
+      const auto& objects = internal::runtime.objects;
+      const auto& constants = (internal::runtime.air_apart ? objects.air_light_constants : objects.light_constants);
+      lights = constants.Get();
     }
   }
   native->PSSetShaderResources(49, 1, &occlusion);
@@ -2493,6 +2561,51 @@ inline void InstallShadowReaders(std::span<const uint32_t> shader_hashes, bool m
     } else {
       renodx::utils::command_action::Register(OnShadowReaderDraw, filter);
     }
+  }
+}
+
+// A lit particle's draw (rt_smoke_light.hlsli), after OnShadowReaderDraw gave it the torches' b9: the store of torch light in space
+// where this frame's trace writes it, else nothing at b10 (the shader's sign for the brightest torches). The answer to this
+// frame's request is still on its way: one of the last frames' stands for it (dlaa_bridge.h RT_DI_LIGHT_VOLUME_SMOKE).
+constexpr auto OnSmokeLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  static thread_local ComPtr<ID3D11SamplerState> game_sampler;
+  auto* native = internal::NativeContext(command.cmd_list);
+  if (native == nullptr || !internal::active.load(std::memory_order_relaxed)) return {};
+  {
+    const std::shared_lock lock(internal::runtime.mutex);
+    const auto& runtime = internal::runtime;
+    const auto& bridge = dlaa_bridge::bridge;
+    if (runtime.smoke_light_frame != runtime.frame || !bridge.rt_volume_light[0].srv || bridge.shared == nullptr) return {};
+    const uint32_t written = std::atomic_ref(bridge.shared->rt_volume_frame).load(std::memory_order_acquire);
+    const auto frame = static_cast<uint32_t>(runtime.frame);
+    if (written == 0 || frame - written > dlaa_bridge::RT_VOLUME_ANSWER_FRAMES) return {};
+    const uint32_t set = frame & 1u;
+    native->PSSetShaderResources(43, 1, bridge.rt_volume_light[set].srv.GetAddressOf());
+    native->PSSetShaderResources(45, 1, bridge.rt_volume_age[set].srv.GetAddressOf());
+    native->PSSetConstantBuffers(10, 1, runtime.objects.smoke_light_constants.GetAddressOf());
+    // The game's own sampler goes back after the draw.
+    native->PSGetSamplers(11, 1, game_sampler.ReleaseAndGetAddressOf());
+    native->PSSetSamplers(11, 1, runtime.objects.linear_clamp.GetAddressOf());
+  }
+  return {.post_callback = [](Context& post, const void*) {
+    auto* post_native = internal::NativeContext(post.cmd_list);
+    if (post_native == nullptr) return;
+    ID3D11ShaderResourceView* const no_view = nullptr;
+    ID3D11Buffer* const no_buffer = nullptr;
+    post_native->PSSetShaderResources(43, 1, &no_view);
+    post_native->PSSetShaderResources(45, 1, &no_view);
+    post_native->PSSetConstantBuffers(10, 1, &no_buffer);
+    post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());
+    game_sampler.Reset();
+  }};
+};
+
+// The lit particles' pixel shaders that read the store (after InstallShadowReaders of the same ones): Smoke Light shown.
+inline void InstallSmokeLight(std::span<const uint32_t> shader_hashes) {
+  internal::smoke_light_installed = true;
+  for (const uint32_t shader_hash : shader_hashes) {
+    renodx::utils::command_action::Register(
+        OnSmokeLightDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 }
 
@@ -2724,6 +2837,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnMultiBounceDraw);
 #endif
   if (std::exchange(internal::fog_shadows_installed, false)) renodx::utils::command_action::Unregister(OnFogDraw);
+  if (std::exchange(internal::smoke_light_installed, false)) renodx::utils::command_action::Unregister(OnSmokeLightDraw);
   if (std::exchange(internal::smoke_shadows_installed, false)) {
     renodx::utils::command_action::Unregister(OnParticleDraw);
     if (!internal::clip_captures) reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
@@ -3010,6 +3124,23 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f; },
           // Its readers: the fog shadows' (RT_FOG_LIGHTS) and the lit particles' b9.y, bound only by the shadow readers' hook (Attila's vfx00 / vfx01).
           .is_visible = [] { return internal::point_lights_installed && (internal::fog_shadows_installed || internal::shadow_readers_installed); },
+      },
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSmokeLight",
+          .binding = &sliders->smoke_light,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = SMOKE_LIGHT_DEFAULT,
+          .label = "Smoke Light",
+          .section = section,
+          .tooltip = "How finely torches light smoke and dust, with their shadows.\n"
+                     "Simple: only the 32 brightest torches, no shadows.\n"
+                     "Ultra needs up to 510 MB of graphics memory.",
+          .labels = {"Simple", "Auto", "Low", "Medium", "High", "Ultra"},
+          .is_enabled = [sliders, aa] {
+            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->light_glow > 0.f
+                   && !internal::torch_real_wanted.load(std::memory_order_relaxed);  // as StoresSmokeLight, by the choice
+          },
+          .is_visible = [] { return internal::smoke_light_installed; },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracingOutputResolution",
