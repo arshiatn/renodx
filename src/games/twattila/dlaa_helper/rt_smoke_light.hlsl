@@ -104,6 +104,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
     }
   }
+  // [NV: RTXDI volumetrics volume_integrator.slangh:77-82, sanitize: a rare NaN would stay in the volume and spread]
+  if (!all(isfinite(light))) light = 0.f;
   const uint set = smoke_pass & 1u;
   float age = 0.f;
   if ((smoke_pass & 2u) != 0u) {

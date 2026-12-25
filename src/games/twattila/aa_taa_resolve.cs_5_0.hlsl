@@ -96,7 +96,10 @@ void main(uint2 pixel : SV_DispatchThreadID)
     for (int x = -1; x <= 1; ++x)
     {
       const int2 texel = clamp(int2(pixel) + int2(x, y), 0, size - 1);
-      const float3 rgb = t_current.Load(int3(texel, 0)).rgb;
+      float3 rgb = t_current.Load(int3(texel, 0)).rgb;
+      // Not a number or infinite: black, or the history would keep it for ever and its filter spread it [NV: Donut
+      // taa_cs.hlsl:80 max(L, 0), :283 the history clamped with min and max, which drop a NaN].
+      if (!all(isfinite(rgb))) rgb = 0.f;
       const float2 offset = float2(x, y) - g_taa_jitter;
       const float weight = exp(-2.29f * dot(offset, offset));
       centred += rgb * weight;

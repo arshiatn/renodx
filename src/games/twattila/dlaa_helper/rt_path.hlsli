@@ -1588,10 +1588,10 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
   uint2 pixel;
   if ((path_flags & PATH_LIGHT) != 0u && SeenNow(hit, hit_normal, pixel)) {
     if ((path_flags & PATH_LIGHT_FINAL) != 0u) {
-      light_there = max(light[pixel], 0.f);
+      light_there = clamp(light[pixel], 0.f, 65504.f);  // an infinite pixel too [NV: RTXPT RTReflections.hlsl:110, min(65504)]
       return true;
     }
-    const float3 screen_light = max(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f);
+    const float3 screen_light = clamp(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f, 65504.f);
     if ((path_flags & PATH_KEEP_LIGHT) == 0u) {
       light_there = screen_light;
       return true;

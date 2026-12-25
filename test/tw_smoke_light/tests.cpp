@@ -30,6 +30,7 @@
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <random>
 #include <string>
 #include <thread>
@@ -420,6 +421,7 @@ struct Asked {
   uint32_t reader_slices = bridge::RT_VOLUME_SLICES;  // the count that one gets
   uint32_t reset_step = UINT32_MAX;  // the frame with RT_DI_RESET, as rt_d3d12.hpp takes it: the other set is not last frame's
   float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
+  uint32_t broken_step = UINT32_MAX;    // the frame whose light has an infinite torch in it
 };
 
 struct Got {
@@ -488,6 +490,7 @@ class Store {
       const double before = asked.moving - std::min<double>(step, asked.moving);
       const Camera camera = town_.CameraAt(before, asked.turn);
       if (step == 0 || before > 0. || step == asked.moving) SetTorches(&pass, camera, asked.grid_torches);
+      if (step == asked.broken_step || step == asked.broken_step + 1) SetTorches(&pass, camera, asked.grid_torches, step == asked.broken_step);
       const Rows rows = camera.Registers(camera.eye);
       const Rows world = camera.Registers({});
       const Rows last_rows = (asked.last_camera ? last : camera).Registers(camera.eye);
@@ -637,7 +640,7 @@ class Store {
   }
 
   // The frame's list from this eye and its grid, as rt_d3d12.hpp makes them.
-  void SetTorches(gpu::Pass* pass, const Camera& camera, size_t grid_torches) {
+  void SetTorches(gpu::Pass* pass, const Camera& camera, size_t grid_torches, bool broken = false) {
     const std::array<float, 3> eye = {static_cast<float>(camera.eye[0]), static_cast<float>(camera.eye[1]), static_cast<float>(camera.eye[2])};
     const std::array<double, 2> corner = {twattila::dlaa_helper::TorchGridCorner(eye[0]), twattila::dlaa_helper::TorchGridCorner(eye[2])};
     std::vector<bridge::RtLight> list;
@@ -647,7 +650,7 @@ class Store {
       bridge::RtLight light = {.reach = static_cast<float>(torch.reach), .kind = torch.linear ? bridge::RT_LIGHT_LINEAR : bridge::RT_LIGHT_SMOOTH};
       for (size_t axis = 0; axis < 3; ++axis) {
         light.place[axis] = static_cast<float>(torch.place[axis] - camera.eye[axis]);
-        light.colour[axis] = static_cast<float>(torch.colour[axis]);
+        light.colour[axis] = broken ? std::numeric_limits<float>::infinity() : static_cast<float>(torch.colour[axis]);
       }
       list.push_back(light);
       if (index < grid_torches) grid.push_back({static_cast<float>(torch.place[0] - corner[0]), static_cast<float>(torch.place[2] - corner[1]), light.reach, index});
@@ -854,6 +857,12 @@ int main(int argc, char** argv) {
   const std::string each_colour = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "each_colour", "light *= min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);", "light = min(light, SMOKE_BRIGHTEST / wall_scale);");
   const Judged hue = Judge(whole.Run({.pass_file = each_colour, .batches = 2, .diffuse_scale = LIMIT_SCALE}).real, limited);
   Report(!hue.Right(), "fault, the limit on each colour by itself: " + hue.Words());
+  constexpr uint32_t BROKEN_STEP = 40;
+  const Judged healed = Judge(store.Run({.batches = 4, .broken_step = BROKEN_STEP}).real, expected);
+  Report(healed.Right(), std::format("9 infinite torches in frame {} alone: ", BROKEN_STEP) + healed.Words());
+  const std::string unguarded = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "unguarded", "  if (!all(isfinite(light))) light = 0.f;\n", "");
+  const Judged broken = Judge(store.Run({.pass_file = unguarded, .batches = 1, .broken_step = BROKEN_STEP}).real, expected);
+  Report(!broken.Right(), std::format("fault, the store takes them as they are: {} of 64 puffs outside", broken.outside));
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }
