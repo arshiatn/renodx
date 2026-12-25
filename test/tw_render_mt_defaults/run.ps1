@@ -101,10 +101,12 @@ Check ($text.Contains('instance_fill_on = (pool_room && instance_fill_row != 0.f
 Check ($text.Contains('fill_fold_on = (pool_room && fill_fold_row != 0.f);')) 'fill fold gated by pool_room'
 Check ($text.Contains('((animation_rows_row == 0.f || !pool_room)')) 'animation rows gated by pool_room'
 Check ($text -match '\.env_generation = env_generation,\s+\.game_cpus = game_cpus\}\);') 'the pool gets .game_cpus = game_cpus, last'
-# PK1-64 (the 64-bit port only): Fewer Driver Waits hidden and forced off there; Fewer Constant Uploads on there, alone
+# PK1-64 (the 64-bit port only): Fewer Driver Waits hidden there, its ring in the 32-bit game alone; Fewer Constant Uploads on there, alone
 # moved to the CPU page's section CPU, its saved Off cleared once under the port's own revision key, and its once-line.
 Check ($text.Contains('{.match = "FewerDriverWaits"},')) 'FewerDriverWaits in GAME_CODE_ROWS (hidden on the port)'
-Check ($text.Contains('twattila::buffer_pool::Update(context, !ATTILA64 && fewer_driver_waits_row != 0.f, traced);')) 'FewerDriverWaits forced off on the port'
+Check ($text -match 'if constexpr \(!ATTILA64\) \{\n    //[^\n]*\n    if \(queue->get_device\(\)->get_api\(\) == reshade::api::device_api::d3d11\) \{\n(?:      [^\n]*\n)+?      twattila::buffer_pool::Update\(context, fewer_driver_waits_row != 0\.f, traced\);\n' `
+       -and $text -match 'if constexpr \(!ATTILA64\) \{\n    //[^\n]*\n    twattila::buffer_pool::Use\(\);\n  \}' `
+       -and [regex]::Matches($text, 'buffer_pool::(Use|Update)\(').Count -eq 2) 'FewerDriverWaits: its ring in the 32-bit game alone'
 Check ($text.Contains('const auto moved = std::ranges::find(settings, "FewerConstantUploads", &renodx::utils::settings::Setting::key);') `
        -and -not $text.Contains('{"FewerConstantUploads", "FewerDriverWaits"}') `
        -and -not ($text -match '"FewerDriverWaits"[^\n]*&renodx::utils::settings::Setting::key')) 'FewerConstantUploads alone moved to section CPU on the port (no find of FewerDriverWaits)'
