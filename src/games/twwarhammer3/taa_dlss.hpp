@@ -1409,14 +1409,15 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
     D3D11_TEXTURE2D_DESC desc = {};
     color->GetDesc(&desc);
     const std::unique_lock lock(state.mutex);
-    if (IsRrColor(desc, false)) KeepColorBefore(native, color.Get(), desc);
+    if (IsRrColor(desc, false)) {
+      KeepColorBefore(native, color.Get(), desc);
+    }
   }};
 };
 
 // The particles' composite (43606BB8, trace bm_siege lines 1305-1315; two targets, t0-t4 its layers; 1EF17B33, in no trace, brings
-// the half-size layer up by depth and writes the same): the colour as it was before
-// for Colour Before Particles; for the particle layer the same draw into a texture of the addon's without blending (o0: the light,
-// and in alpha the transmittance), which leaves the colour without particles for the depth of field and the upscaler. The layer only
+// the half-size layer up by depth and writes the same): the colour as it was before for Colour Before Particles; for the particle layer
+// the same draw into a texture of the addon's without blending (o0: the light, and in alpha the transmittance), which leaves the colour without particles for the depth of field and the upscaler. The layer only
 // while the last evaluation was Ray Reconstruction's: nothing else would put them back. For FSR's masks both, the particles staying in
 // the picture; the colour before is the fog's then (OnFog), without one this draw's.
 constexpr auto OnParticleComposite = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
