@@ -11,11 +11,13 @@
 // B5. (a) The sky turned by half its width, its random numbers with it: the same picture turned. Must fail: a sampler that clamps.
 //     (b) The same bytes as an sRGB and as a UNORM view: the same codes. Must fail: the UNORM view decoded.
 //     (c) No change: the copy holds what the game's view gives, in as many mips.
-// B6. Life: 100 changes of level, Off, a sky not drawn at Off, a texture ended on another thread, two skies at once, no video memory: every
-//     object goes, and Off leaves the game's own view.
+// B6. Life: 100 changes of level, Off, a sky not drawn at Off, a texture ended on another thread, two skies at once, no video memory and room
+//     again later: every object goes, and Off leaves the game's own view.
 // B7. The context's state after a tile and after the draw is the game's.
 // B9. The game writes its picture anew, on the immediate context and by a deferred list: its own view at once, then a fresh copy.
 // V.  Pharaoh's vignette: the game's to the bit with the row Off, no step where it starts with it on.
+// S.  The stairs of an 8-bit output (SDR) on a smooth sky: how much of them the grain in the copy hides, told only. Its bars: the measure sees
+//     all of them without any noise, none behind NVIDIA's dither (output_dither.hlsli), and fewer with the grain than without.
 // T.  The card's time for one picture, told only.
 // tests.exe <repository>
 // tests.exe <repository> <list>: pieces of the games' own skies for a judge outside; a line each:
@@ -217,12 +219,12 @@ int DrawUntilClean(ID3D11ShaderResourceView* view, int level, ComPtr<ID3D11Shade
   std::exit(2);
 }
 
-Result Read(ID3D11ShaderResourceView* view) {
-  ComPtr<ID3D11Resource> resource;
-  view->GetResource(&resource);
+// The first mip of `resource`, a 2D texture of `format`.
+template <typename TexelType>
+std::vector<TexelType> ReadTexels(ID3D11Resource* resource, DXGI_FORMAT format) {
   D3D11_TEXTURE2D_DESC desc = {};
-  static_cast<ID3D11Texture2D*>(resource.Get())->GetDesc(&desc);
-  Result result = {.levels = desc.MipLevels, .texels = std::vector<Halves>(size_t{desc.Width} * desc.Height)};
+  static_cast<ID3D11Texture2D*>(resource)->GetDesc(&desc);
+  std::vector<TexelType> texels(size_t{desc.Width} * desc.Height);
   desc.MipLevels = 1;
   desc.Usage = D3D11_USAGE_STAGING;
   desc.BindFlags = 0;
@@ -230,17 +232,24 @@ Result Read(ID3D11ShaderResourceView* view) {
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
   ComPtr<ID3D11Texture2D> copy;
   device->CreateTexture2D(&desc, nullptr, &copy);
-  context->CopySubresourceRegion(copy.Get(), 0, 0, 0, 0, resource.Get(), 0, nullptr);
+  context->CopySubresourceRegion(copy.Get(), 0, 0, 0, 0, resource, 0, nullptr);
   D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || FAILED(context->Map(copy.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+  if (desc.Format != format || FAILED(context->Map(copy.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
     Bar(false, "the copy was not read back");
     std::exit(2);
   }
   for (UINT row = 0; row < desc.Height; ++row) {
-    std::memcpy(result.texels.data() + (size_t{row} * desc.Width), static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), desc.Width * sizeof(Halves));
+    std::memcpy(texels.data() + (size_t{row} * desc.Width), static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), desc.Width * sizeof(TexelType));
   }
   context->Unmap(copy.Get(), 0);
-  return result;
+  return texels;
+}
+Result Read(ID3D11ShaderResourceView* view) {
+  ComPtr<ID3D11Resource> resource;
+  view->GetResource(&resource);
+  D3D11_TEXTURE2D_DESC desc = {};
+  static_cast<ID3D11Texture2D*>(resource.Get())->GetDesc(&desc);
+  return {.levels = desc.MipLevels, .texels = ReadTexels<Halves>(resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT)};
 }
 
 Result Clean(const Picture& picture, DXGI_FORMAT format, int level, uint32_t rounds, const std::string& planted = "", UINT levels = 1) {
@@ -577,18 +586,26 @@ void Life() {
   level_row = 0.f;
   EndFrame();
 
-  // No video memory: the game's picture, one line; and again with room.
+  // No video memory: the game's picture and one line, however often it is asked; with room again the copy comes with the row left alone.
   SetHost(2, "");
   log_lines.clear();
   const UINT64 kept_free = std::exchange(sky::memory_kept_free, UINT64{1} << 60);
   level_row = 2.f;
   bool none = true;
-  for (int frame = 0; frame < 10; ++frame) {
+  constexpr int NEXT_TRY = static_cast<int>(sky::FRAMES_TO_NEXT_TRY);
+  for (int frame = 0; frame < (2 * NEXT_TRY) + 10; ++frame) {
     none = none && !sky::CleanView(context.Get(), view.Get(), 0, 2);
     EndFrame();
   }
   sky::memory_kept_free = kept_free;
-  Bar(none && log_lines.size() == 1, std::format("B6 no video memory: the game's view, {} line(s) in the log", log_lines.size()));
+  Bar(none && log_lines.size() == 1, std::format("B6 no video memory, asked three times: the game's view, {} line(s) in the log", log_lines.size()));
+  int waited = 0;
+  while (waited < 2 * NEXT_TRY && !sky::CleanView(context.Get(), view.Get(), 0, 2)) {
+    EndFrame();
+    ++waited;
+  }
+  EndFrame();
+  Bar(waited >= 4 && waited <= NEXT_TRY + 4, std::format("B6 room again: the copy after {} frames, the row left alone (at most {})", waited, NEXT_TRY + 4));
   level_row = 0.f;
   EndFrame();
   DrawUntilClean(view.Get(), 2, &clean);
@@ -739,18 +756,141 @@ void Writes() {
   Bar(Read(clean.Get()).texels == fresh.texels, "B9 then a copy equal to a fresh one");
 }
 
+ComPtr<ID3D11VertexShader> FullScreenTriangle() {
+  constexpr char TRIANGLE[] = "void main(uint id : SV_VertexID, out float4 p : SV_Position, out float2 uv : TEXCOORD0) {"
+                              " uv = float2((id << 1) & 2, id & 2); p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }";
+  ComPtr<ID3DBlob> code;
+  D3DCompile(TRIANGLE, sizeof(TRIANGLE) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &code, nullptr);
+  ComPtr<ID3D11VertexShader> shader;
+  device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader);
+  return shader;
+}
+
+// A smooth sky, kept as whole codes as a file is, cleaned and drawn larger onto an 8-bit target, `gain` output codes for one of the file's.
+// Its stairs = the target less the smooth sky, against the stairs that sky makes there by itself: 1 = all of them, 0 = none (what stands
+// beside them, the noise, falls out of the sum).
+void Stairs() {
+  constexpr UINT WIDTH = 2048;
+  constexpr UINT HEIGHT = 512;
+  constexpr double FIRST_TEXEL = 100.;  // the drawn part's, each way: far from the picture's edges
+  constexpr char PIXEL[] = R"(
+#include "./output_dither.hlsli"
+Texture2D<float4> sky : register(t0);
+SamplerState linear_sampler : register(s0);
+cbuffer Draw : register(b0) { float first_texel; float pixels_a_texel; float gain; float bare; float dither; float3 unused; };
+float4 main(float4 position : SV_Position) : SV_Target {
+  const float2 at = first_texel + position.xy / pixels_a_texel;
+  float2 size;
+  sky.GetDimensions(size.x, size.y);
+  const float3 meant = 100.f + (at.x - 0.5f) / 36.3f + (at.y - 0.5f) / 181.f + float3(0.f, 1.f, 2.f) / 3.f;
+  const float3 codes = (bare != 0.f) ? meant : sky.SampleLevel(linear_sampler, at / size, 0.f).rgb * 255.f;
+  const float3 shown = (60.f + gain * (codes - 100.f)) / 255.f;
+  return float4(shown + dither * OutputDither(uint2(position.xy), shown) / 255.f, 1.f);
+}
+)";
+  const auto meant = [](double x, double y, int channel) { return 100. + (x / 36.3) + (y / 181.) + (channel / 3.); };
+  Picture picture = {.width = 1900, .height = 640, .texels = std::vector<Texel>(size_t{1900} * 640)};
+  for (UINT y = 0; y < picture.height; ++y) {
+    for (UINT x = 0; x < picture.width; ++x) {
+      Texel& texel = picture.texels[(size_t{y} * picture.width) + x];
+      for (int channel = 0; channel < 3; ++channel) texel[channel] = static_cast<uint8_t>(std::lround(meant(x, y, channel)));
+    }
+  }
+  Includes includes(repository / "src/games/twattila/output_dither.hlsli");
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(PIXEL, sizeof(PIXEL) - 1, "stairs", nullptr, &includes, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
+    Bar(false, std::string("S the draw's shader: ") + (errors ? static_cast<const char*>(errors->GetBufferPointer()) : "not compiled"));
+    return;
+  }
+  const auto vertex_shader = FullScreenTriangle();
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &pixel_shader);
+  const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                     .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11RenderTargetView> target;
+  device->CreateTexture2D(&desc, nullptr, &texture);
+  device->CreateRenderTargetView(texture.Get(), nullptr, &target);
+
+  // What Pharaoh's own SDR curve makes of one code of its battle skies: 0.7 to 2.
+  constexpr std::array<double, 4> GAINS = {0.7, 1., 1.5, 2.};
+  // Of the stairs, for each gain. `sky_view` null: the smooth sky itself.
+  const auto left = [&](ID3D11ShaderResourceView* sky_view, double pixels_a_texel, bool dither) {
+    std::array<double, 4> shares = {};
+    for (size_t i = 0; i < GAINS.size(); ++i) {
+      const std::array<float, 8> numbers = {float(FIRST_TEXEL), float(pixels_a_texel), float(GAINS[i]), (sky_view == nullptr) ? 1.f : 0.f, dither ? 1.f : 0.f};
+      const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(numbers), .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA content = {.pSysMem = numbers.data()};
+      ComPtr<ID3D11Buffer> constants;
+      device->CreateBuffer(&constants_desc, &content, &constants);
+      const D3D11_VIEWPORT viewport = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+      BindSampler(D3D11_TEXTURE_ADDRESS_CLAMP);
+      context->RSSetViewports(1, &viewport);
+      context->OMSetRenderTargets(1, target.GetAddressOf(), nullptr);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+      context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+      context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+      context->PSSetShaderResources(0, 1, &sky_view);
+      context->Draw(3, 0);
+      context->ClearState();
+      const auto shown = ReadTexels<Texel>(texture.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+      double together = 0.;
+      double alone = 0.;
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          for (int channel = 0; channel < 3; ++channel) {
+            const double wanted = 60. + (GAINS[i] * (meant(FIRST_TEXEL + ((x + 0.5) / pixels_a_texel) - 0.5, FIRST_TEXEL + ((y + 0.5) / pixels_a_texel) - 0.5, channel) - 100.));
+            const double stairs = std::round(wanted) - wanted;
+            together += (shown[(size_t{y} * WIDTH) + x][channel] - wanted) * stairs;
+            alone += stairs * stairs;
+          }
+        }
+      }
+      shares[i] = together / alone;
+    }
+    return shares;
+  };
+  struct Arm {
+    const char* name = "";
+    int level = 0;
+    const char* planted = "";
+    ComPtr<ID3D11ShaderResourceView> view;
+  };
+  std::array<Arm, 5> arms = {{{.name = "Off", .view = GameView(picture, DXGI_FORMAT_R8G8B8A8_UNORM)},
+                              {.name = "Low", .level = 1},
+                              {.name = "Medium", .level = 2},
+                              {.name = "High", .level = 3},
+                              {.name = "Medium without its grain", .level = 2, .planted = "no_grain"}}};
+  BindSampler(D3D11_TEXTURE_ADDRESS_CLAMP);
+  for (Arm& arm : std::span(arms).subspan(1)) {
+    SetHost(2, arm.planted);
+    DrawUntilClean(arms.front().view.Get(), arm.level, &arm.view);
+  }
+  // Pixels a texel: 1.3 as a Pharaoh sky of 8192 x 2048 stands on a recorded 4K screen, 2.2 and 4.5 for smaller pictures or a closer view.
+  for (const double pixels_a_texel : {1.3, 2.2, 4.5}) {
+    const auto bare = left(nullptr, pixels_a_texel, false);
+    const auto dithered = left(nullptr, pixels_a_texel, true);
+    Bar(std::ranges::min(bare) >= 0.98 && std::ranges::max(bare) <= 1.02, std::format("S {} pixels a texel, a smooth sky by itself: {:.3f} / {:.3f} / {:.3f} / {:.3f} of the stairs seen", pixels_a_texel, bare[0], bare[1], bare[2], bare[3]));
+    Bar(std::ranges::all_of(dithered, [](double share) { return std::abs(share) <= 0.02; }),
+        std::format("S {} pixels a texel, the smooth sky behind NVIDIA's dither: {:.3f} / {:.3f} / {:.3f} / {:.3f}", pixels_a_texel, dithered[0], dithered[1], dithered[2], dithered[3]));
+    std::map<std::string, std::array<double, 4>> shares;
+    for (const Arm& arm : arms) {
+      const auto& share = shares[arm.name] = left(arm.view.Get(), pixels_a_texel, false);
+      std::printf("REPORT S 8-bit stairs left at %.1f pixels a texel, 0.7 / 1 / 1.5 / 2 output codes a file code: %.2f / %.2f / %.2f / %.2f %s\n", pixels_a_texel, share[0], share[1], share[2], share[3], arm.name);
+    }
+    Bar(std::abs(shares["Medium"][1]) < std::abs(shares["Medium without its grain"][1]), std::format("S {} pixels a texel: the grain hides some of the stairs", pixels_a_texel));
+  }
+}
+
 // Pharaoh's vignette over a target of its own: a full-screen triangle, no blending, cleared to 9.
 void Vignette() {
   constexpr UINT SIDE = 512;
-  constexpr char TRIANGLE[] = "void main(uint id : SV_VertexID, out float4 p : SV_Position, out float2 uv : TEXCOORD0) {"
-                              " uv = float2((id << 1) & 2, id & 2); p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }";
   const std::filesystem::path path = repository / "src/games/twpharaohdynasties/shaders/vignette00_0x424EEBCC.ps_5_0.hlsl";
-  ComPtr<ID3DBlob> vertex_code;
-  D3DCompile(TRIANGLE, sizeof(TRIANGLE) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vertex_code, nullptr);
   const auto pixel_code = Compile(path, "ps_5_0", false, "");
-  ComPtr<ID3D11VertexShader> vertex_shader;
+  const auto vertex_shader = FullScreenTriangle();
   ComPtr<ID3D11PixelShader> pixel_shader;
-  device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, &vertex_shader);
   device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, &pixel_shader);
   const auto draw = [&](float row) {
     // lense_flare_PS: strength .5, falloff 1.5, the whole screen.
@@ -892,6 +1032,7 @@ int main(int argc, char** argv) {
   Life();
   StateKept();
   Writes();
+  Stairs();
   Vignette();
   Time();
 

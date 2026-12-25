@@ -1,7 +1,8 @@
 # Sky Debanding (twattila/sky_clean.hpp + its shaders) on the graphics card (tests.cpp). No game, no build needed.
 # -Step build: the exe alone (the build queue); -Step run: the exe made before. -Plant: a fault in the header, its test must fail:
-# no_restore (the game's compute bindings not put back: B7), no_writes (the game's writes not seen: B9).
-param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('', 'no_restore', 'no_writes')][string]$Plant = '', [string]$OutDir = '')
+# no_restore (the game's compute bindings not put back: B7), no_writes (the game's writes not seen: B9), no_retry (a sky once without room
+# is never asked about again: B6).
+param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('', 'no_restore', 'no_writes', 'no_retry')][string]$Plant = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_sky_clean') (Split-Path -Leaf $repoRoot) }
@@ -14,6 +15,7 @@ if ($Step -ne 'run') {
   $faults = @{
     no_restore = "  const ComputeBindings<1, 1, 3> game_bindings(native);`n"
     no_writes = "    (*picture)->shown = {};`n    (*picture)->making = {};`n"
+    no_retry = " && state.frame < picture->next_try"
   }
   if ($Plant -ne '') {
     if (-not $header.Contains($faults[$Plant])) { throw "The place of the planted fault $Plant changed" }

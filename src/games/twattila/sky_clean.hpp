@@ -51,7 +51,7 @@ struct Host {
   std::span<const SkyDraw> draws;
   const float* level = nullptr;  // the row: 0 off, 1 to 3
   // How often the filter runs, each time over its own result, limited from the file's codes: Google's once; twice where one round leaves
-  // wide bands, as libplacebo's and mpv's debanding count iterations. [OURS: which game takes two, by its own sky files]
+  // wide bands, as libplacebo's and mpv's debanding count iterations. [OURS OP-422: which game takes two, by its own sky files]
   uint32_t rounds = 1;
   std::span<const uint8_t> sums_code;    // sky_clean_sums.cs_5_0.hlsl
   std::span<const uint8_t> filter_code;  // sky_clean.cs_5_0.hlsl
@@ -61,13 +61,14 @@ constexpr UINT TILE = 512;
 constexpr UINT LARGEST_WINDOW = 64;  // sky_clean.hlsli
 constexpr UINT GROUP_LINES = 64;     // sky_clean_sums' group
 constexpr UINT GROUP_TEXELS = 8;     // sky_clean's group, each way
+constexpr uint64_t FRAMES_TO_NEXT_TRY = 600;  // after a copy without room: memory short for a moment does not cost a whole battle
 // Test seam: the video memory left free beside the copies.
 static UINT64 memory_kept_free = 256ull << 20;
 
 // The filter's numbers at each level, from one number k. k = 1 (Low): Google's limits, for steps of one 8-bit code; above it steps of
 // one and a half and two codes, for skies packed with 7 bits a colour.
-// [OURS: k = 1.5 and 2: at 1 the night sky keeps its rings]
-// [OURS: the grain's 0.25 and 0.5 codes: Google's 1 code shows on dark, stretched skies]
+// [OURS OP-423: k = 1.5 and 2: at 1 the night sky keeps its rings]
+// [OURS OP-424: the grain's 0.25 and 0.5 codes: Google's 1 code shows on dark, stretched skies]
 struct Strength {
   uint32_t variance_limit;  // 4 k^2
   float change_limit;       // 2 k
@@ -122,7 +123,8 @@ struct Picture {
   D3D11_TEX2D_SRV mips = {};                 // the view's
   Copy shown;
   Copy making;
-  int refused_level = 0;  // no room for its copy
+  int refused_level = 0;  // no room for its copy, not asked again before `next_try` (State::frame)
+  uint64_t next_try = 0;
   uint64_t last_frame = 0;
   std::vector<reshade::api::command_list*> writing_lists;  // recorded a write to it, not yet run
 };
@@ -271,7 +273,8 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CleanView(ID3D11DeviceCo
     making = {};  // of a level left again
     return shown.view;
   }
-  if (picture->refused_level == level || state.worked || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return shown.view;
+  const bool waits = (picture->refused_level == level && state.frame < picture->next_try);
+  if (waits || state.worked || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return shown.view;
   state.worked = true;
 
   D3D11_TEXTURE2D_DESC game_desc = {};
@@ -289,6 +292,7 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> CleanView(ID3D11DeviceCo
     const auto refuse = [&](bool* logged, const char* reason) {
       making = {};
       picture->refused_level = level;
+      picture->next_try = state.frame + FRAMES_TO_NEXT_TRY;
       if (!std::exchange(*logged, true)) {
         renodx::utils::log::w(std::format("[Total War] Sky Debanding: {}, the game's own sky picture stays ({} x {}).", reason, width, height));
       }

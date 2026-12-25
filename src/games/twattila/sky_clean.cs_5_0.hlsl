@@ -6,8 +6,8 @@
 // Sky Debanding's filter (sky_clean.hlsli), changed by us from Google's find_adaptive_window_size.m and video_postproc_deband_frame.m:
 // 1. Half a window of 64 texels, halved while the variance of the file's codes in it is over the limit, for each colour (first round).
 // 2. The mean over a window of random size up to that, one draw a texel for good, limited to `change_limit` codes from the file's.
-// The last round adds the grain before the limit, keeps the file's value on texture (the paper's rule: a gradient over 12 codes in at
-// least 5 of 3 x 3 texels) and writes the copy as the game's view gives its numbers, alpha too.
+// The last round adds the grain before the limit, keeps the file's value on texture (the paper's rule; what counts as texture is
+// BBAD_I.m's: a gradient over 12 codes in at least 5 of 3 x 3 texels) and writes the copy as the game's view gives its numbers, alpha too.
 #include "../../shaders/color/srgb.hlsl"
 #include "./output_dither.hlsli"
 #include "./sky_clean.hlsli"

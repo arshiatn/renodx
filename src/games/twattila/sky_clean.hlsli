@@ -8,10 +8,11 @@
 
 // Sky Debanding: Google's Adaptive Debanding Filter (github.com/google/bband-adaband; Tu, Lin, Wang, Adsumilli, Bovik: arXiv
 // 2009.10804) over a game's sky picture, once, changed by us:
-// - It runs on every texel but texture, as the paper, with the largest window to start with.
-//   [OURS: without the original's band finder: a packed block holds four values, so no area of one code exists for it]
+// - It runs on every texel but texture (the original: on the pixels of a band it found), with the largest window to start with.
+//   [OURS OP-420: without the original's band finder: a packed block holds four values, so no area of one code exists for it]
 // - Each colour alone, where the original filters a video's brightness.
-//   [OURS: the file is RGB and its colours step at different places; one window for all leaves more rings]
+//   The file is RGB and its colours step at different places [REF: the paper, section III: it "could also be applied to each color";
+//   FFmpeg vf_deband.c without coupling: each plane by its own test].
 // - The change is limited, not refused (projection onto the allowed interval: Zakhor 1992; Luzardo and others 2017).
 // In tiles, by the CPU's order (sky_clean.hpp): for each round the tile's running sums (sky_clean_sums), then the filter (sky_clean).
 
