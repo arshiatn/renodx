@@ -1093,7 +1093,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
   outside 0..1, a bound = MUST 2 form change = own round), 9 NIT. [ ] NEXT: ONE Opus xHigh check of D0 + this ruling (points:
   the suffix ruling, SHOULD 6) when fewer than 3 agents run (cap 3 + 1; running: RU1 fix, 4a, P2 (e) Opus check).
   [x] 01:3x Opus D0 check STARTED (S\opus_d0_check_1215.md).
-  [x] 01:3x CAESAR RU1 FIX DONE (cpatch_1214\fix3_ru1_1215.md): new RU1 block 0x8026d0 (SOFT_COLLISION_OBJECT::fill_object_lists,
+  [x] 01:3x CAESAR RU1 FIX DONE (cpatch_1214\fix3_ru1_1215.md): new RU1 block (the
   2nd hottest A1 block; clear of all 3689 windows + 4411 literals of B1r, windows_b1r.tsv fa67288d; only 17 A1 blocks sit in
   windows, all contact masks); DLL 057aeb74 (.text 4e8288e9c029bae5), census_expect_ru1 2367058f, pins a8bf6a0e; preflight
   window_guard.py 567c9b62 (P / P2 / RU1); C-G1 prints the 'contact split: off' cause; runner f19119f3 '-Only RU1 -O1Start
@@ -2511,7 +2511,7 @@ the in-game CPU work (memory: feedback_agent_cap_1205, feedback_no_game_tests). 
 - [x] R-1542: the template source captures (10 PNGs, 96 MB) copied to turnbot\sources\ (make_templates.py <dir> = sources\ re-cuts them).
 - [ ] 00:1x ATN: NO NEW SUBAGENTS until he says. Running: c17q_1212 (Fable Medium), fq3c_1213 (Fable xHigh: r1858 judge + S3 ruling), rrb7_1213 (Opus High). Waiting as boxes: Opus check of fq3c's ruling, c17q 2 reviews, rrb-7 Opus xHigh review.
 - [ ] R-1542 00:1x: cetc_1212 done: `camp` can't load a campaign (reads a loaded one; Sol turns it off with attila_8p64) -> realclick step (SendInput, game in front, NOT SENT otherwise) + real End Turn input (a64_ab c8e85c16, quiet_job -JobArgs f0a17f0a). RHCET-only window RUNNING hidden (b11r_1212\qj_cet_1213.ps1 pid 10176, .log); queue HELD as #HELDCET (.before_heldcet) for it.
-  ENGINE ROUTE (ATN prefers it, faster): `game_startup_mode campaign_load "<save>";` in the loader's startup script (used_mods_64.txt from mod_list.txt; a64_ab :4220 moves mod_list aside) = one trial start; else plugin FRONTEND::FRONT_END::load_campaign (Fable Medium). Owner coord, after RHCET.
+  ENGINE ROUTE (ATN prefers it, faster): `game_startup_mode campaign_load "<save>";` in the loader's startup script (used_mods_64.txt from mod_list.txt; a64_ab :4220 moves mod_list aside) = one trial start; else the plugin calls the menu's own load (Fable Medium). Owner coord, after RHCET.
 - [ ] R-969 00:1x ATN: Q1 = (a) Full under RR (official way); keep Half / Quarter + an ini test arm for Half / Quarter under RR (his check after the GPU plan). rrb-7 (Opus High) at the NEXT FREE agent slot.
 - [ ] R-1858 00:0x: r3b done (judge AF75C727, 48/48, 30/30 mutants); builds old3 79BF55EA / new3 30B3A00D / mutant B462961E pinned, byte gate PASS, dry run clean; r1858-idle HELD as #HELDFQ3C until fq3c_1213 (Fable xHigh: judge + S3 ruling) says YES.
 - [ ] R-1858 23:4x: rv1858 round 3 APPROVE (code: no findings; judge D1973B0B fine); r3b_1212 (Opus xHigh) applying SHOULD 1-2 + NIT 1-6 to judge / job / finish_r3; then the judge's Fable check; build_r3 + finish_r3 after the window.

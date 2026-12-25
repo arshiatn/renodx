@@ -4589,7 +4589,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         batch 1 ~70 min), A, C prototype (batch 2 ~60 min), B (HSG2 / animation rows / ready split), full C, final bench
         (batch 3). 9 decisions for ATN in section 9. Waits for ATN's go (~11-23).
         LINUX DEPOT (ATN downloaded 325624): 64-bit ELF with FULL debug info (313k symbols, DWARF); same engine source, same
-        one-render-thread design (OPENGL_DEVICE_CONTEXT = the D3D11-style interface on GL), x87 nearly gone. Plan addendum:
+        one-render-thread design (the game's own device layer = the D3D11-style interface on GL), x87 nearly gone. Plan addendum:
         Phase 0 step P0.f = Windows-to-Linux name map. Symbol dump + imports: tools/tw/attila64/. Memory
         reference_linux_attila_symbols (read-only; derived data never in the public repo or player files).
       - [x] SUPERSEDED (audit 11-27: own ELF-loader port replaced by Sol's 64-bit port: PORT PROOF (line 6), all...): OWN 64-BIT ATTILA (ATN 11-19 go for the plan): a64f_ (Fable 5.2 xHigh, read-only) STARTED 07:24: verdict +
@@ -4605,7 +4605,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         64-BIT PLAN DONE 07:53 (a64f2_, clean, no safety stop): tools/tw/round_notes/attila64/plan.md (+ attila64/a64f2_work/).
         VERDICT GO-LATER: feasible, no blocker (no PT_TLS, only %fs:0x28 canaries = 210 in-place patches, no syscalls, 433
         imports; own guest C library (musl base), Linux libstdc++ / libgcc_s needed (download = ATN), Steam shim to a real
-        steam_api64.dll, stage 2 = own D3D11 device behind create_opengl_render_device with the Windows DXBC = same hashes);
+        steam_api64.dll, stage 2 = own D3D11 device behind the game's own device creation with the Windows DXBC = same hashes);
         effort 12-18 weeks to parity, 5 game batches; does NOT fix the single render thread. Recommended: name map now, the
         32-bit render_mt plan first, the loader after its final bench. 9 decisions for ATN (section 10). -> no 64-bit
         re-plan of render_mt yet (only on a GO).
@@ -4619,9 +4619,9 @@ heading text are in HANDOFF_ARCHIVE.md)
         NAME MAP nm1s_ DONE 08:24 (tools/tw/attila64/namemap/report.md, private): 84 rows (46 high / 20 medium / 18 low),
         layouts.md, notes.md. Plan-changing (added to render_mt/plan.md "Name map findings"): 0x17ae480 is only the WEIGHTED
         (soldier) driver of ~10 drivers -> track C must cut the other 9 families too; per-pass state = 248-byte
-        RENDER_INSTANCED_STATE_TRACKER (per-chunk copies work); shared writes = set_dirty cookies, faction CB, technique
+        the instanced draws' state keeper (per-chunk copies work); shared writes = change marks, faction CB, technique
         binds, context cache, draw counter, ring cursor; B3a dead (B3b only); VFX unit = one VFX instance, own RNG per
-        emitter; new item: cache total_drawn_particles per frame. P0.b p0b_ (Sonnet xHigh, read-only) STARTED -> namemap/
+        emitter; new item: cache the count of drawn particles per frame. P0.b p0b_ (Sonnet xHigh, read-only) STARTED -> namemap/
         census.md. Still running: p0a_ (driver timeline). Rule ATN 11-19: fresh session per round (memory).
         P0.a p0a_ DONE 08:42 (bench/analysis_p0a/report.md): the driver holds each WRITE_DISCARD Map until the GPU has run
         all queued packets (GPU fence) = reading (a); no backlog, no CPU starvation; Reflex untested (W3r stays). In W3 14.9 of
@@ -4919,7 +4919,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         every dispatch, no string alloc, +0x58 / +0x78 entry checks, op buffer size, K + chunk sizes in trace, CreateThread
         retry, no per-present lock / copy, atomic detached, cpu_sets publish order, fake flush writes); F14 slot size per v3;
         F15 for C.3 (one caller of 0x17b17f0, TLS, VF68 vtable check). Coordinator's Linux-name check: GameCalls fields
-        set_animation / set_dirty / set_shader_resource / set_faction_colours / texture_view + SetAnimationFn match Linux
+        five more setters of the draw state match
         method names -> RENAME to neutral (in the fix round).
         c1o_ DONE 13:2x (reports/c1o_design_C_full_v3.md, PRIVATE): full build, no blockers. Groups Depth A 1.8-2.3 / Colour A
         1.7-2.5 / Depth B 0.5-0.8 / Colour B 0.5-0.9 ms at K=4 (E), total 4.5-6.5 ms. 52 sites in C's own 2nd site table
@@ -15670,7 +15670,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         only; window 3 ~75 min + 15 spare (probe + WPR + placement), rule lines in design section 10.
         - [x] a64p0r_ DONE (hand-back attila64/a64p0r_review_handback.md; p0/design_review.md): GO WITH CHANGES. M1 probe
         uses Sol's battle clock (beside steps from 1748 on) + game tick for determinism lines; M2 checksum read before
-        SYNC_LOGGER clear (137 sites); M3 ATN's ruling: no all32 / caps / spinoff / finetimer / 24 threads; caps' job
+        the multiplayer log is cleared (137 sites); M3 ATN's ruling: no all32 / caps / spinoff / finetimer / 24 threads; caps' job
         moves to 5 release-function wrappers (who woke the step) + WPR; M4 window 3 = 3 starts (+ up to 3 on triggers:
         TT8, L2B with ATN's yes, NOPROBE), case A ~30 min / case B ~28 min; M5 round-2 arm lists in the rule line, not
         a file. MEASURE cannot see the step thread; tt8 unreadable without the probe -> window 1 needs no stage B;
