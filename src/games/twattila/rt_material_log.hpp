@@ -25,6 +25,7 @@
 
 #include "./frame_trace.hpp"
 #include "./rt_material.hpp"
+#include "./vertex_fetch.hpp"
 
 // The hit materials' one-frame log (R-2386; debug: ReShade.ini [renodx] FrameTraceReads=1 with FrameTrace=1 or
 // renodx_trace_now, frame_trace.hpp's draw_reads): what no shader's code tells of the game's materials. After a traced
@@ -231,7 +232,7 @@ inline std::string Read(const frame_trace::Draw& draw) {
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     for (UINT slot = 0; slot < 2; ++slot) context->IAGetVertexBuffers(slot, 1, vertices[slot].GetAddressOf(), &strides[slot], &offsets[slot]);
     context->IAGetIndexBuffer(indices.GetAddressOf(), &format, nullptr);
-    current.mesh = {vertices[0].Get(), offsets[0], indices.Get(), draw.first, draw.count, draw.base_vertex};
+    current.mesh = {vertices[0].Get(), offsets[0], vertex_fetch::GameIndexBuffer({.buffer = indices.Get(), .format = format}).buffer, draw.first, draw.count, draw.base_vertex};
     current.instance_buffer = vertices[1].Get();
     current.instance_offset = offsets[1];
     if (draw.vertex_shader == pair->depth) {

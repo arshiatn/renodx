@@ -53,6 +53,7 @@
 #include "./output_bindings.hpp"
 #endif
 #include "./object_motion.hpp"
+#include "./provoking_index.hpp"
 #include "./reflex.hpp"
 #include "./smaa/AreaTex.h"
 #include "./smaa/SearchTex.h"
@@ -3389,6 +3390,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     const std::unique_lock lock(object_motion::internal::state.mutex);
     if (object_motion::internal::state.objects.device) {
       object_motion::internal::state.objects = {};
+      // No present steps it from here on: it holds none of the game's index buffers. A refusal stays (Begin).
+      provoking_index::internal::Release();
       for (auto& view : object_motion::internal::drawn_target_views) {
         view.store(0, std::memory_order_relaxed);
       }

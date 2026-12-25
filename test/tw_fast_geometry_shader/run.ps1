@@ -71,11 +71,12 @@ if ($Step -ne 'run') {
     [IO.File]::WriteAllText((Join-Path $changed $file), $header)
   }
   $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O1', '/MT', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations')
-  $includes = @('/I', $repairRoot, '/I', $twattila, '/I', $Include, '/I', "$repairRoot\external\reshade", '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include", '/I', "$repairRoot\external\gtl\include")
+  $includes = @('/I', $repairRoot, '/I', $twattila, '/I', $Include, '/I', "$repairRoot\external\reshade", '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include", '/I', "$repairRoot\external\gtl\include", '/I', "$repairRoot\external\meshoptimizer\src")
+  $sources = @("$PSScriptRoot\tests.cpp", "$repairRoot\external\meshoptimizer\src\indexgenerator.cpp")
   $libraries = @('/link', '/OPT:REF', '/OPT:ICF', 'user32.lib', 'advapi32.lib', 'shell32.lib', 'ole32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'dxguid.lib', 'd3dcompiler.lib', 'dbghelp.lib')
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @includes "$PSScriptRoot\tests.cpp" /Fe:fast_geometry_shader.exe @libraries
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @includes @sources /Fe:fast_geometry_shader.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'fast geometry shader test compile failed' }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags /I (Join-Path $testBuild 'faults') @includes "$PSScriptRoot\tests.cpp" /Fe:fast_geometry_shader_faults.exe @libraries
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags /I (Join-Path $testBuild 'faults') @includes @sources /Fe:fast_geometry_shader_faults.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'fast geometry shader faults compile failed' }
 }
 if ($Step -eq 'build') { return }

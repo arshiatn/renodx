@@ -340,6 +340,10 @@ inline std::string DescribeDrawState(reshade::api::command_list* cmd_list, ID3D1
   ComPtr<ID3D11Buffer> index_buffer;
   DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
   context->IAGetIndexBuffer(index_buffer.GetAddressOf(), &index_format, nullptr);
+  if (const auto game = vertex_fetch::GameIndexBuffer({.buffer = index_buffer.Get(), .format = index_format}); game.buffer != index_buffer.Get()) {
+    index_buffer = game.buffer;
+    index_format = game.format;
+  }
   if (index_buffer) {
     D3D11_BUFFER_DESC desc = {};
     index_buffer->GetDesc(&desc);

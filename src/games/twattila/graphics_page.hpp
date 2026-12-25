@@ -26,6 +26,7 @@
 #include "./rays_preset.hpp"
 #include "./rt_scene.hpp"
 #include "./settings_pages.hpp"
+#include "./vertex_fetch.hpp"
 
 // Graphics 1 of 2 (ATN; Attila's, and with Bindings another game's): one section per job (anti-aliasing, shadows, ambient occlusion, Global Illumination,
 // reflections, ray tracing), each with a method slider and only that method's settings, the less important ones under
@@ -903,7 +904,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // The vendor is read at the first present, after the page is made.
       setting->is_visible = [setting, shown = more(&more_aa, upscaling)] {
         setting->tooltip = (dlaa_bridge::OnNvidia() ? "Reads soldier vertices the way NVIDIA's own renderer does.\n+ Faster in big battles, same picture."
-                                                    : "Reads soldier vertices the way NVIDIA's own renderer does.\nNVIDIA cards only for now.");
+                            : vertex_fetch::numbers_by_order.load(std::memory_order_relaxed)
+                                ? "Reads soldier vertices the way NVIDIA's own renderer does.\nNVIDIA cards only for now.\nSoldier motion here: a triangle list made for RX 5000 cards."
+                                : "Reads soldier vertices the way NVIDIA's own renderer does.\nNVIDIA cards only for now.\nSoldier motion here: the card's own triangle numbers.");
         return shown();
       };
       page.Add(setting);

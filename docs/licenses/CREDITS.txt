@@ -38,6 +38,8 @@ Anti-aliasing and sharpening
   [APACHE_LICENSE-2.0.txt] It uses a part of Microsoft's MiniEngine, MIT License. [CMAA2_LICENSE_MINIENGINE.txt]
 - DLSS Sharpness: NVIDIA Image Scaling 1.0.3, Copyright (c) 2022-2023 NVIDIA CORPORATION & AFFILIATES, MIT License.
   [NIS_LICENSE.txt]
+- The soldiers' triangle numbers on AMD's RX 5000 cards: meshoptimizer, Copyright (c) 2016-2026 Arseny Kapoulkine,
+  MIT License. [MESHOPTIMIZER_LICENSE.md]
 
 
 Upscaling, frame generation and ray tracing (the full download)

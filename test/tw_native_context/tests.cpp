@@ -1071,6 +1071,50 @@ int main() {
     const bool captured_once = captured();
     capture(streamed, full_key(streamed.hash, vertices.Get(), false));
     const bool captured_key_found = captured();
+    // Behind a soldier's draw with provoking_index.hpp's index buffer still bound (R-2718): the same draw is the same known scene, and captured anew it has the
+    // same key and triangles, whether the host puts the game's binding back first (object_motion::RestoreInputLayout) or not. CONTROL: the reader not told.
+    const std::vector<uint32_t> pool_values(4096, 1);
+    const D3D11_BUFFER_DESC pool_desc = {.ByteWidth = static_cast<UINT>(pool_values.size() * 4), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_INDEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA pool_data = {.pSysMem = pool_values.data()};
+    ComPtr<ID3D11Buffer> pool;
+    CHECK(SUCCEEDED(device->CreateBuffer(&pool_desc, &pool_data, &pool)));
+    namespace fetch = twattila::vertex_fetch;
+    const auto behind_order = [&](bool told) {
+      ComPtr<ID3D11Buffer> game;
+      DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+      UINT offset = 0;
+      immediate->IAGetIndexBuffer(&game, &format, &offset);
+      fetch::replaced_indices = game.Get();
+      fetch::replaced_index_format = format;
+      fetch::replaced_index_offset = offset;
+      fetch::order_indices = (told ? pool.Get() : nullptr);
+      immediate->IASetIndexBuffer(pool.Get(), DXGI_FORMAT_R32_UINT, 16);
+      capture(streamed, full_key(streamed.hash, vertices.Get(), false));
+      const bool same = captured();
+      fetch::order_indices = nullptr;
+      immediate->IASetIndexBuffer(game.Get(), format, offset);
+      return same;
+    };
+    const bool order_known = behind_order(true);
+    const auto forget_capture = [&] {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.captured_vertices = 0;
+      runtime.captures.clear();
+      runtime.masks.clear();
+      runtime.captured_keys.clear();
+    };
+    forget_capture();
+    const auto kept_host_layout = core::internal::host.game_input_layout;
+    core::internal::host.game_input_layout = [](ID3D11DeviceContext* native) {
+      native->IASetIndexBuffer(fetch::replaced_indices, fetch::replaced_index_format, fetch::replaced_index_offset);
+    };
+    const bool order_put_back = behind_order(true);
+    core::internal::host.game_input_layout = kept_host_layout;
+    const auto kept_unexpected = keys_unexpected;
+    const bool order_control = !behind_order(false);
+    keys_unexpected = kept_unexpected;
+    std::printf("5 behind a soldier's draw with the provoking indices bound: the same scene known %d, captured anew behind the put back %d; CONTROL the reader not told %d\n", order_known, order_put_back, order_control);
+    CHECK(order_known && order_put_back && order_control);
     immediate->VSSetShader(nullptr, nullptr, 0);
     immediate->IASetInputLayout(nullptr);
     {

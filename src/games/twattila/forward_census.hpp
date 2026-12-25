@@ -46,6 +46,7 @@
 #include "./light_bounce.hpp"
 #include "./object_motion.hpp"
 #include "./rt_scene.hpp"
+#include "./vertex_fetch.hpp"
 
 // Forward Census (a button; G1 I0, d_g1_forward_shadow_1218.md section 6; information, it gates no code): the next
 // frame's draws of the census's forward rows (FORWARD_ROWS: the sun-map readers, their shadowless twins, the never
@@ -476,10 +477,11 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
     DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
     UINT index_offset = 0;
     native->IAGetIndexBuffer(index_buffer.GetAddressOf(), &index_format, &index_offset);
+    const vertex_fetch::Bound game_indices = vertex_fetch::GameIndexBuffer({.buffer = index_buffer.Get(), .format = index_format, .offset = index_offset});
     mix(reinterpret_cast<uintptr_t>(buffers[0]));
     mix((uint64_t{strides[0]} << 32) | offsets[0]);
-    mix(reinterpret_cast<uintptr_t>(index_buffer.Get()));
-    mix((uint64_t{static_cast<uint32_t>(index_format)} << 32) | index_offset);
+    mix(reinterpret_cast<uintptr_t>(game_indices.buffer));
+    mix((uint64_t{static_cast<uint32_t>(game_indices.format)} << 32) | game_indices.offset);
     for (const uint64_t value : {uint64_t{count}, uint64_t{first}, uint64_t{static_cast<uint32_t>(base)}}) mix(value);
     const uint64_t mesh = key;
     for (UINT slot = 1; slot < 4; ++slot) {

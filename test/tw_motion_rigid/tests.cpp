@@ -86,6 +86,7 @@
 //           game's draw timed with the motion in 32 and in 16 bits (half_motion's exe). Untimed numbers, no bar.
 //   CPU     (R-2372; part "cpu", only when named: this exe and one with the header before) DrawObjectMotion's CPU time a frame over the
 //           12-20 stress replay's moving draws, and its push_descriptors listener's an event. Numbers, no bar here.
+//   T-PROVOKING (part "provoking") the triangle numbers from meshoptimizer's provoking index buffer: provoking.hpp has its bars.
 //   T-SEA   (parts "sea", "sea_p7") the battle sea's own motion: sea.hpp has its bars; with soldiers in one frame: T-PASSES' last rows.
 // tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all] [the name
 // of the line this exe's header has changed]
@@ -113,6 +114,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../part_names.hpp"
@@ -123,16 +125,23 @@
 #include "src/games/twattila/fast_geometry_shader.hpp"
 #include "src/games/twattila/object_motion.hpp"
 #include "src/games/twattila/pass_dump.hpp"
+#include "src/games/twattila/soldier_host.hpp"
 
 #include "../tw_particle_history/mock_reshade.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "Attila rigid motion by place test";
 static size_t growth_lines = 0;  // the soldiers' records' (T-NUMBERS)
 static size_t pair_lines = 0;    // no second pair of targets (T-PASSES)
+static size_t right_lines = 0;    // the picture check of provoking_index.hpp (T-PROVOKING): right
+static size_t refusal_lines = 0;  // and given up
+static size_t deferred_lines = 0;  // a mesh written on a deferred context
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
   std::printf("log: %s\n", message);
   growth_lines += (std::string_view(message).find("soldiers' records have room") != std::string_view::npos ? 1u : 0u);
   pair_lines += (std::string_view(message).find("second pair of targets") != std::string_view::npos ? 1u : 0u);
+  right_lines += (std::string_view(message).find("check right.") != std::string_view::npos ? 1u : 0u);
+  refusal_lines += (std::string_view(message).find("the card's own from now on") != std::string_view::npos ? 1u : 0u);
+  deferred_lines += (std::string_view(message).find("written on a deferred context keeps") != std::string_view::npos ? 1u : 0u);
 }
 
 // ReShade's events: who listens to each now, and an event raised to them.
@@ -806,6 +815,7 @@ static void Report(bool good, const std::string& name, const Result& result) {
 }
 static void Check(bool good, const std::string& name, const std::string& what = "") {
   std::printf("%s %s%s%s\n", (good ? "PASS" : "FAIL"), name.c_str(), (what.empty() ? "" : ": "), what.c_str());
+  std::fflush(stdout);  // before a later row can end the process
   failures += (good ? 0 : 1);
 }
 
@@ -3226,30 +3236,51 @@ struct ContextCalls {
   size_t binds = 0;
   size_t draws = 0;
   size_t asks = 0;
+  size_t others = 0;  // no bar of T-PRICE's
 };
 static ContextCalls context_calls;
+static std::array<size_t, 134> slot_calls = {};  // the same, each method by itself
+static std::array<void*, 134> slot_functions = {};  // the runtime's own, behind the counters
+static std::array<void*, 134> slot_counters = {};
+static void** counted_table = nullptr;
+// Inside a call the D3D11 runtime may put another function of its own into the table: it is the one to call from then on, and its slot is counted again.
+struct CountAgain {
+  ~CountAgain() {
+    static std::array<bool, 134> told = {};
+    for (size_t slot = 0; slot < slot_counters.size(); ++slot) {
+      if (slot_counters[slot] == nullptr || counted_table[slot] == slot_counters[slot]) continue;
+      slot_functions[slot] = std::exchange(counted_table[slot], slot_counters[slot]);
+      if (!std::exchange(told[slot], true)) {
+        std::printf("the runtime changes slot %zu of the context's table while its calls are counted\n", slot);
+      }
+    }
+  }
+};
 template <size_t SLOT, size_t ContextCalls::*KIND, typename Function>
 struct CountedCall;
 template <size_t SLOT, size_t ContextCalls::*KIND, typename Interface, typename Returned, typename... Arguments>
 struct CountedCall<SLOT, KIND, Returned (STDMETHODCALLTYPE Interface::*)(Arguments...)> {
   using Function = Returned(STDMETHODCALLTYPE*)(Interface*, Arguments...);
-  static inline Function original = nullptr;
   static Returned STDMETHODCALLTYPE Call(Interface* self, Arguments... arguments) {
     ++(context_calls.*KIND);
-    return original(self, arguments...);
+    ++slot_calls[SLOT];
+    const CountAgain again;
+    return reinterpret_cast<Function>(slot_functions[SLOT])(self, arguments...);
   }
   static void Set(void** table, bool counted) {
+    slot_counters[SLOT] = reinterpret_cast<void*>(&Call);
     if (counted) {
-      original = reinterpret_cast<Function>(table[SLOT]);
+      slot_functions[SLOT] = std::exchange(table[SLOT], slot_counters[SLOT]);
+    } else if (table[SLOT] == slot_counters[SLOT]) {
+      table[SLOT] = slot_functions[SLOT];
     }
-    DWORD protection = 0;
-    Require(VirtualProtect(&table[SLOT], sizeof(void*), PAGE_READWRITE, &protection) != 0, "the context's table");
-    table[SLOT] = reinterpret_cast<void*>(counted ? &Call : original);
-    VirtualProtect(&table[SLOT], sizeof(void*), protection, &protection);
   }
 };
 static void CountContextCalls(ID3D11DeviceContext1* counted_context, bool counted) {
   void** const table = *reinterpret_cast<void***>(counted_context);
+  counted_table = table;
+  DWORD protection = 0;
+  Require(VirtualProtect(table, slot_counters.size() * sizeof(void*), PAGE_READWRITE, &protection) != 0, "the context's table");
 #define COUNTED(SLOT, KIND, METHOD) CountedCall<SLOT, &ContextCalls::KIND, decltype(&ID3D11DeviceContext1::METHOD)>::Set(table, counted)
   COUNTED(14, maps, Map);
   COUNTED(48, maps, UpdateSubresource);
@@ -3265,6 +3296,21 @@ static void CountContextCalls(ID3D11DeviceContext1* counted_context, bool counte
   COUNTED(37, binds, SOSetTargets);
   COUNTED(43, binds, RSSetState);
   COUNTED(119, binds, VSSetConstantBuffers1);
+  COUNTED(8, others, PSSetShaderResources);
+  COUNTED(15, others, Unmap);
+  COUNTED(16, others, PSSetConstantBuffers);
+  COUNTED(17, others, IASetInputLayout);
+  COUNTED(18, others, IASetVertexBuffers);
+  COUNTED(19, others, IASetIndexBuffer);
+  COUNTED(34, others, OMSetRenderTargetsAndUnorderedAccessViews);
+  COUNTED(41, others, Dispatch);
+  COUNTED(46, others, CopySubresourceRegion);
+  COUNTED(47, others, CopyResource);
+  COUNTED(50, others, ClearRenderTargetView);
+  COUNTED(67, others, CSSetShaderResources);
+  COUNTED(68, others, CSSetUnorderedAccessViews);
+  COUNTED(69, others, CSSetShader);
+  COUNTED(71, others, CSSetConstantBuffers);
   COUNTED(20, draws, DrawIndexedInstanced);
   COUNTED(21, draws, DrawInstanced);
   COUNTED(72, asks, VSGetConstantBuffers);
@@ -3285,6 +3331,7 @@ static void CountContextCalls(ID3D11DeviceContext1* counted_context, bool counte
   COUNTED(94, asks, RSGetState);
   COUNTED(125, asks, VSGetConstantBuffers1);
 #undef COUNTED
+  VirtualProtect(table, slot_counters.size() * sizeof(void*), protection, &protection);
 }
 
 // Every slot of the compute stage.
@@ -4104,6 +4151,8 @@ static void TestSoldierNumbers() {
   // The first second after a start (SoldierNumber=first): NVIDIA's shader has no answer yet, nor is it gone.
   const twattila::soldier_motion::GeometryNumbers no_answer_yet = {
       .primitive_id_first = true, .ask = fast::Ask, .find = [](uint32_t) -> ID3D11GeometryShader* { return nullptr; }, .gone = [](uint32_t) { return false; }};
+  auto card_first = by_card;
+  card_first.primitive_id_first = true;
   auto nvidia_first = with_nvidia;
   nvidia_first.primitive_id_first = true;
   const Seen game = run({.name = "the game's own draws", .motion = false});
@@ -4137,6 +4186,40 @@ static void TestSoldierNumbers() {
   };
   constexpr std::string_view TITLE = "T-NUMBERS ";
   const int failures_before = failures;
+  // Every shader that reads its vertices itself draws with one input layout, made with the first of them: the worker makes later ones while the game's
+  // thread draws with it. Here on this thread, one after the other.
+  {
+    namespace numbers = twattila::soldier_motion;
+    const auto said = std::make_shared<numbers::InputLayout>();
+    std::array<UINT, 2> next_offsets = {};
+    for (const auto& element : ELEMENTS) {
+      said->elements.push_back({.name = element.semantic, .index = element.semantic_index, .format = static_cast<DXGI_FORMAT>(element.format), .slot = element.buffer_binding,
+                                .offset = twattila::vertex_fetch::ElementOffset(element.offset, reshade::api::format_row_pitch(element.format, 1), &next_offsets[element.buffer_binding]),
+                                .step = element.instance_step_rate});
+    }
+    numbers::NumberShaders shaders;
+    shaders.device = device;
+    shaders.ordered = true;
+    const auto ask = [&] { return numbers::AskFetch(said, sizeof(Vertex), sizeof(Instance), &shaders, shaders.untrimmed.back()); };
+    ComPtr<ID3D11InputLayout> fetch_layout;
+    ComPtr<ID3D11InputLayout> order_layout;
+    size_t made = 0;
+    size_t apart = 0;
+    constexpr size_t VERSIONS = 3;
+    for (size_t version = 0; version < VERSIONS; ++version) {
+      numbers::AddNumberShader(hosts[UNITS].game_code, &shaders);
+      ask();
+      numbers::internal::MakeWanted(&shaders);
+      made += (ask() == numbers::GameWay::NONE && shaders.untrimmed.back()->fetch->with_order ? 1u : 0u);
+      if (version == 0) {
+        fetch_layout = shaders.fetch_layout;
+        order_layout = shaders.order_layout;
+      }
+      apart += (shaders.fetch_layout != fetch_layout ? 1u : 0u) + (shaders.order_layout != order_layout ? 1u : 0u);
+    }
+    Check(made == VERSIONS && fetch_layout && order_layout && apart == 0, "T-NUMBERS one input layout for all shaders that read their vertices",
+          std::format("{} of {} versions made, {} times another layout", made, VERSIONS, apart));
+  }
   const std::vector<Run> arms = {{.name = "by the vertex number", .soldiers = by_vertex},
                                  {.name = "behind a geometry shader", .soldiers = by_card},
                                  {.name = "by SV_PrimitiveID", .soldiers = by_primitive_id},
@@ -4144,6 +4227,7 @@ static void TestSoldierNumbers() {
                                  {.name = "behind NVIDIA's fast geometry shader, the vertices read by the shader", .soldiers = with_nvidia, .fetch = true, .wait_checked = true},
                                  {.name = "by SV_PrimitiveID, the vertices read by the shader", .soldiers = by_primitive_id, .fetch = true},
                                  {.name = "another card's: SV_PrimitiveID, the vertices the game's way", .soldiers = by_card, .fetch = true, .vendor = 0x1002},
+                                 {.name = "another card's, as the add-on installs it", .soldiers = card_first, .fetch = true, .vendor = 0x1002},
                                  {.name = "the vertices read by the shader", .soldiers = by_vertex, .fetch = true},
                                  {.name = "the vertices read by the shader, behind a geometry shader", .soldiers = with_geometry, .fetch = true},
                                  {.name = "by the vertex number, 16-bit motion asked for", .soldiers = by_vertex, .half = true},
@@ -5164,6 +5248,7 @@ static void TestSurface() {
 }
 
 #include "./cards.hpp"
+#include "./provoking.hpp"
 
 int main(int argc, char** argv) try {
   Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts] [0xDF98CBDF's folder] [control]");
@@ -5178,7 +5263,7 @@ int main(int argc, char** argv) try {
     const auto adapter = tw_test::Adapter();
     Require(adapter != nullptr, "no adapter");
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-    Require(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "no device");
+    Require(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (GetEnvironmentVariableA("RENODX_TW_TEST_LAYER", nullptr, 0) != 0 ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "no device");
   }
   mock_device.native = device;
   cmd_list.owner = &mock_device;
@@ -5221,7 +5306,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake},
+      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake}, {"provoking", provoking::Test}, {"provoking_same", provoking::TestSame},
   };
   if (only != "all") {
     std::vector<std::string> names;
