@@ -50,6 +50,8 @@
   sail or a banner, in its colour (the colour needs Ray Reconstruction or Path Tracing). Two layers let through less than one, so
   a banner's emblem casts a darker shadow. **Light Through Leaves** is gone: leaves block the sun's rays, so the shade under
   trees is darker. (Not run in game.)
+- Changed (64-bit): sun shadows in bounced light and ray-traced reflections have the same soft edge as on the ground
+  (Ray-Traced Shadow Softness). Not in ReSTIR PT yet. (Not run in game.)
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
   its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)

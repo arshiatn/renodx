@@ -7783,7 +7783,9 @@ class RtScene12 {
           std::clamp(shared.rt_bounce_rays, 1u, 32u),
           shared.rt_width,
           shared.rt_height,
-          0u,
+          // The sun's size at the paths' hits (rt_path.hlsli SunLit), with every denoiser and beside the game's own shadow maps: the
+          // trace's formula, whose word is 0 without Ray-Traced Sun Shadows.
+          std::bit_cast<uint32_t>(std::tan(((version >= 6) ? std::clamp(shared.rt_sun_softness, 0.f, 5.000012f) : 0.f) * 3.14159265f / 180.f)),
           1u,
           0u,
           std::bit_cast<uint32_t>(nrd_reach),  // rt_scene.hlsli ReblurHitDistanceParameters

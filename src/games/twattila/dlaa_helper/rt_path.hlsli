@@ -26,6 +26,7 @@
 #include "./rt_scene.hlsli"
 #include "./rt_lobe_normal.hlsli"
 #include "./rt_camera.hlsli"
+#include "./rt_sun_point.hlsli"
 #include "./rt_checkerboard.hlsli"
 #include "../rt_leg_fog.hlsli"
 
@@ -1114,11 +1115,10 @@ float3 LocalLight(float3 surface, float3 normal, float u) {
   return pick.arriving * (total / pick.weight);
 }
 
-// Whether a shadow ray toward the sun leaves a surface facing `normal`: from its `surface` point, or from `behind` it where
-// the sun is at its back (leaves, cloth and sails pass it through). MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH (U9-0's
+// Whether a shadow ray `toward_sun` (a point of its disk) leaves a surface facing `normal`: from its `surface` point, or from
+// `behind` it where that point is at its back (leaves, cloth and sails pass it through). MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH (U9-0's
 // per-function control, tests only, unified builds): inverted.
-bool SunReaches(float3 surface, float3 behind, float3 normal) {
-  const float3 toward_sun = sun[uint2(0, 0)].xyz;
+bool SunReaches(float3 surface, float3 behind, float3 normal, float3 toward_sun) {
   const bool reaches = !NEE_OCCLUDED((dot(normal, toward_sun) > 0.f) ? surface : behind, toward_sun, 1.0e4f, NO_GRASS_SMOKE);
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SUN_REACH) && defined(UNIFIED_PT)
   return MUTANT_LIVE ? !reaches : reaches;
@@ -1129,15 +1129,22 @@ bool SunReaches(float3 surface, float3 behind, float3 normal) {
 
 // The sun's light a surface sends back (its base colour lit) once the sun's light is known (light_kept[1]: the game's, else
 // learned): by the screen's traced `visibility` there (0 to 1), else (below 0) where SunReaches (from its `surface`, or from
-// `behind` it through leaves, cloth and sails at their `transmittance`).
-float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, float visibility) {
-  const float4 toward_sun = sun[uint2(0, 0)];
-  const float n_dot_l = dot(normal, toward_sun.xyz);
+// `behind` it through leaves, cloth and sails at their `transmittance`) along one point of its disk, `disk`, which gives the
+// angle too [NV: RTXPT Rtxpt\Shaders\IntroSample\IntroHitLighting.hlsli:98-111]. The screen's visibility is of all its points.
+float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, float visibility, float2 disk) {
+  const float4 centre = sun[uint2(0, 0)];
+  const float3 toward_sun = (visibility >= 0.f) ? centre.xyz : SunLightPoint(centre.xyz, disk);
+  const float n_dot_l = dot(normal, toward_sun);
   const float sun_share = (n_dot_l > 0.f) ? n_dot_l : (-n_dot_l * transmittance);
-  if (toward_sun.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
+  if (centre.w == 0.f || sun_share <= 0.f || light_kept[1].w <= 0.f) return 0.f;
   if (visibility >= 0.f) return albedo * light_kept[1].rgb * (sun_share * visibility);
-  if (!SunReaches(surface, behind, normal)) return 0.f;
+  if (!SunReaches(surface, behind, normal, toward_sun)) return 0.f;
   return albedo * light_kept[1].rgb * sun_share;
+}
+
+// A hit's point of the sun's disk for SunLit, on its light picks' lanes `light_seed`: the picks and the sun have own numbers.
+float2 HitSunDisk(uint4 light_seed) {
+  return float2(Random(light_seed + uint4(0u, 0u, 0u, HIT_SUN_KIND_SHIFT)), Random(light_seed + uint4(0u, 0u, 0u, HIT_SUN_KIND_SHIFT + 1u)));
 }
 
 // Torch Light in Path-Traced GI (a request's LIGHTS_IN_PATHS). The reflections are asked with it where they read SHaRC (a voxel holds
@@ -1474,7 +1481,7 @@ float3 TorchLightSent(float3 light) {
 // The light a surface the screen never saw sends back (its base colour lit): the sun's (SunLit) and, where
 // UnseenLocalLights, the local lights' (TorchLight by `light_seed`).
 float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, uint4 light_seed) {
-  float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);
+  float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f, HitSunDisk(light_seed));
 #if defined(PATH_NEEAT)
   if (UnseenLocalLights()) emitted += albedo * NeeatTorchLight(surface, normal, albedo, light_seed);
 #else
@@ -1557,7 +1564,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   // (rt_trace, rt_lights) start at that pixel's RayOrigin, and rt_cache_fill passes the pixel's depth-buffer point
   // itself, so its start follows the primary's (R-1946 P1 / P2, ATN's)]
   const float3 surface = world + normal * SurfaceOffset(distance(world, Camera()));
-  float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility) + albedo * ScreenSky(world, normal);
+  float3 light_leaving = SunLit(surface, world, normal, albedo, 0.f, visibility, HitSunDisk(light_seed)) + albedo * ScreenSky(world, normal);
   if (TORCH_LIGHT_IN_PATHS && (path_flags & PATH_LOCAL_LIGHTS) != 0u) {
 #if defined(SEEN_TORCH_LIGHT)
     // The reference build's (rt_reference.hlsli RefSeenTorchLight): every light's exact sum, not T1 / T2's draw.
@@ -3473,15 +3480,16 @@ void ProbeTexel(uint2 id) {
     const float visibility = ((path_flags & PATH_SUN_TRACED) != 0u) ? traced_visibility[pixel] : -1.f;
     const float3 surface = position.xyz + normal * SurfaceOffset(distance(position.xyz, Camera()));
     float3 value = base;
-    if (kind == PROBE_SEEN_SUN) value = SunLit(surface, position.xyz, normal, base, 0.f, visibility);
+    if (kind == PROBE_SEEN_SUN) value = SunLit(surface, position.xyz, normal, base, 0.f, visibility, HitSunDisk(uint4(id, frame, DIM_PROBE_LIGHTS)));
     if (kind == PROBE_SEEN_SKY) value = base * ScreenSky(position.xyz, normal);
     if (kind == PROBE_ALBEDO_UNSEEN) value = HitAlbedo(position.xyz, normal);
-    if (kind == PROBE_UNSEEN_SUN) value = SunLit(surface, position.xyz, normal, base, 0.f, -1.f);
+    if (kind == PROBE_UNSEEN_SUN) value = SunLit(surface, position.xyz, normal, base, 0.f, -1.f, HitSunDisk(uint4(id, frame, DIM_PROBE_LIGHTS)));
     if (kind == PROBE_UNSEEN_LOCAL) {
       value = 0.f;
       [loop]
       for (uint ray = 0u; ray < rays && (path_flags & PATH_LOCAL_LIGHTS) != 0u; ++ray) {
-        value += UnseenLight(surface, position.xyz, normal, base, 0.f, uint4(id, frame, DIM_PROBE_LIGHTS + ray * 2u)) - SunLit(surface, position.xyz, normal, base, 0.f, -1.f);
+        const uint4 ray_seed = uint4(id, frame, DIM_PROBE_LIGHTS + ray * 2u);
+        value += UnseenLight(surface, position.xyz, normal, base, 0.f, ray_seed) - SunLit(surface, position.xyz, normal, base, 0.f, -1.f, HitSunDisk(ray_seed));
       }
       value /= rays;
     }
