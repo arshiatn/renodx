@@ -50,6 +50,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/games/twattila/dlaa_bridge.hpp"
@@ -565,8 +566,9 @@ int main(int argc, char** arguments) {
   std::array<uint32_t, 2> counted = {};
   std::array<std::array<double, 2>, 2> ambient_means = {};  // the same two parts: of the first picture that is used and of the last
   bool untold_cut = false;                                  // rt_core.hpp Trace: camera_cut::untold_cut
+  bool paused = false;
   for (uint32_t frame = 0; frame < frames; ++frame) {
-    if (start && frame == IDLE_AT) {
+    if (start && frame == IDLE_AT && !std::exchange(paused, true)) {
       Sleep(IDLE_MS);
       if (bridge_api::RayTracingDevice() == helper_device) End("the helper kept its scene through the pause");
       helper_device = bridge_api::RayTracingDevice();
@@ -675,6 +677,13 @@ int main(int argc, char** arguments) {
                                                                .di_flags = (untold_cut && !untold) ? bridge_api::RT_DI_RESET : 0u});
     if (bridge.failed) End(bridge.status.c_str());
     if (!traced) {
+      if (start && bridge_api::TraceStarting()) {
+        // rt_core.hpp Trace: the wait for the masks begins with the scene. Its programs take seconds on a busy PC: no frame of the cell's goes by.
+        if (!fault || cell == "start") {
+          writer.NewScene();
+        }
+        --frame;
+      }
       Sleep(20);
       continue;
     }
