@@ -13,8 +13,8 @@
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 50 m and Path Tracing Bounces 1.
 - Changed: with the launch option `-d3d12`, `-dx12`, `-vulkan` or `-opengl` the add-on stays off and says so in ReShade.log: it is
   for Direct3D 11. Before, the game could freeze there. (Not run in game.)
-- Fixed: seven more materials with holes, on enemies and in the scenery, let the light through them in the in-game ray tracing; before,
-  they were solid there. (Not run in game.)
+- Fixed: seven more materials, on enemies and in the scenery, are in the in-game ray tracing: three with their holes, four whole.
+  Before, they threw no ray-traced shadow and got no ray-traced corner shade. (Not run in game.)
 
 The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy. Built from the
 Expeditions: Rome mod: its CombineLUTs is the same UE 4.21 shader (only two HDR output-device branches differ),

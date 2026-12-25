@@ -84,7 +84,7 @@ constexpr std::array<uint32_t, 6> SKINNED_MASKED_SHADERS = {0x00E012F5, 0x75224F
 // The masked depth prepass's pixel shaders (tools\toa\rt_tests\scan_masked.py over the 3Dmigoto dumps): alpha-tested
 // against t0's alpha at a TEXCOORD (scaled by a material register), times a material opacity factor, below 0.3333
 // discarded; dithered LOD fades only and a noise picture's fine holes (12F0B9A2, 53DA3379, 922F503E, 9F45485B: UV x 10, no shape):
-// opaque for rays; one never draws.
+// opaque for rays, also while the noise dissolves them; one never draws.
 enum class Opacity : uint8_t {
   MASK,
   DITHER,
