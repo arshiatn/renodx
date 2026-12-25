@@ -169,7 +169,7 @@ bool GiSampleVisible(RAB_Surface surface, float3 direction, float sample_distanc
   if (GiSampleIsSky(sample_distance)) {
     return !SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && FirstSkyOpen(surface.position, direction, FirstRange());
   }
-  return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END));
+  return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END * UnitsPerMetre()));
 }
 bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
   const float3 to_sample = EyePlace(sample_position) - surface.position;

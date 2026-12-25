@@ -2709,7 +2709,7 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
   const float3 hit = EyePlace(previous.hit);
   const float3 to_hit = hit - origin;
   const float hit_distance = length(to_hit);
-  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET)))) {
+  if (hit_distance <= 9.999733e-4f || ((REUSE_SUSPECTS & REUSE_TEST_VALIDATE_DROP) != 0u && SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre())))) {
     previous.count = 0.f;
     return 0.f;
   }
@@ -3447,9 +3447,9 @@ void PathTraceTexel(uint2 id) {
     // ReSTIR PT's temporal inverse shift traces it always (PT\TemporalResampling.hlsli :353, checkVisibility true); its
     // forward shift none (enableVisibilityBeforeCombine off, Source\ReSTIRPT.cpp :74-90). [OURS, as B6 above: this
     // frame's scene.]
-    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET))) {
+    if (history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()))) {
 #else
-    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET))) {
+    if ((reuse_tests & REUSE_UNIFIED_B6) != 0u && history_target > 0.f && SURFACE_OCCLUDED(history_start, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()))) {
 #endif
       history_target = 0.f;
     }
@@ -3833,7 +3833,7 @@ bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
 }
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
   const float3 to_sample = EyePlace(position) - surface.origin;
-  return !SURFACE_OCCLUDED(surface.origin, normalize(to_sample), VisibilityReach(length(to_sample), SHADE_RAY_OFFSET));
+  return !SURFACE_OCCLUDED(surface.origin, normalize(to_sample), VisibilityReach(length(to_sample), SHADE_RAY_OFFSET * UnitsPerMetre()));
 }
 #include "Rtxdi/Utils/RandomSamplerState.hlsli"
 #include "Rtxdi/GI/SpatialResampling.hlsli"
@@ -3966,7 +3966,7 @@ float3 ColourShare(float3 origin, Reservoir candidate, float weight) {
 #if defined(UNIFIED_CW_V)
   const float3 to_hit = EyePlace(candidate.hit) - origin;
   const float hit_distance = length(to_hit);
-  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) return 0.f;
+  if (!(hit_distance > 1e-3f) || SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) return 0.f;
 #endif
   return weight * candidate.light / (3.14159265f * Luminance(candidate.light));
 }
@@ -4173,7 +4173,7 @@ void ReuseTexel(uint2 id) {
     float target = ReuseTarget(origin, normal, other_origin, other);
     if ((REUSE_SUSPECTS & REUSE_TEST_NEIGHBOUR_VISIBILITY) != 0u && target > 0.f) {
       const float3 to_other = EyePlace(other.hit) - origin;
-      if (SURFACE_OCCLUDED(origin, normalize(to_other), VisibilityReach(length(to_other), SHADE_RAY_OFFSET))) target = 0.f;
+      if (SURFACE_OCCLUDED(origin, normalize(to_other), VisibilityReach(length(to_other), SHADE_RAY_OFFSET * UnitsPerMetre()))) target = 0.f;
     }
     merged |= 1u << neighbour;
     if (pairwise) {
@@ -4238,7 +4238,7 @@ void ReuseTexel(uint2 id) {
 #endif
       if ((REUSE_SUSPECTS & REUSE_BIAS_RAYTRACED) != 0u && target_there > 0.f) {
         const float3 to_hit = EyePlace(there.hit) - other_origin;
-        if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET))) target_there = 0.f;
+        if (SURFACE_OCCLUDED(other_origin, normalize(to_hit), VisibilityReach(length(to_hit), SHADE_RAY_OFFSET * UnitsPerMetre()))) target_there = 0.f;
       }
       if (chosen == neighbour) chosen_target = target_there;
       targets += target_there * LoadReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], texel).count;
@@ -4279,7 +4279,7 @@ void ReuseTexel(uint2 id) {
   // centre's, as HitTorchLight's); the ray stops short of its lamp.
   const uint lights_mode = lights_in_bounce & LIGHTS_MODE;
   float3 arriving = ((path_flags & PATH_SKY_APART) != 0u && (reuse_tests & REUSE_TEST_NO_SKY) == 0u && lights_mode != 2u) ? bounce[id].rgb : 0.f;
-  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
+  if (lights_mode != 2u && combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
   float total = 0.f;  // the lights' unshadowed light here (luminance)
@@ -4359,7 +4359,7 @@ void ReuseTexel(uint2 id) {
     if (combined.count > 0.f) arriving += colour_sum / combined.count;
   } else
 #endif
-  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
+  if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
     arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;
   }
 #endif
@@ -5023,7 +5023,7 @@ void ReflectPixel(uint2 id) {
                             ? REFLECT_REUSE_SHARE * draws * LobeDensity(origin, normal, view, alpha, hit)
                                   * GgxSampleWeight(n_dot_v, n_dot_l, alpha) * bounce.weight * jacobian
                             : 0.f;
-    if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
+    if (share > 0.f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
       // The stored light carries the Light Bounce's ContactShade at the texel's rays' start (PathTraceTexel); the
       // reflections' rays carry none: out, as ReuseTarget's move takes it out (its 1e-3 floor).
       // MUTANT_REFLECT_REUSE_CONTACT_KEPT (tests): kept (the contact bar's must-fail).
@@ -5151,7 +5151,7 @@ void ReflectPixel(uint2 id) {
     }
     const float3 to_hit = EyePlace(combined.hit) - origin;
     const float hit_distance = length(to_hit);
-    if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {
+    if (combined.weight > 0.f && hit_distance > 1e-3f && !SURFACE_OCCLUDED(origin, to_hit / hit_distance, VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {
       const float3 reused = ThroughFog(combined.light / max(Luminance(combined.light), 1e-6f) * (weight_sum / counted), origin, EyePlace(combined.hit));
       const float own_count = (weights > 0.f) ? (float)met : 0.f;
       gathered = (((weights > 0.f) ? gathered / weights : 0.f) * own_count + reused * counted) / (own_count + counted);
