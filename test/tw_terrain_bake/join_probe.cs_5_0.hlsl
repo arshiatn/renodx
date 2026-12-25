@@ -26,6 +26,7 @@ cbuffer Probe : register(b7) {
 
 #define FLAG_ROCK_NORMAL_WEIGHTED 1u  // planted
 #define FLAG_EMPTY_THROUGH_SUMS   2u  // planted
+#define FLAG_ROCK                 4u  // HITS: a rock's three targets lie over the sums, a texel a place
 
 Texture2DArray<float4> level_sums[3] : register(t0);
 Texture2D<float4> maps[9] : register(t3);  // TERRAIN_MAP_FAR_DIFFUSE .. SNOW_NORMALS
@@ -107,7 +108,7 @@ struct Inputs {
 #include "../../src/games/twattila/dlaa_helper/rt_terrain_join.hlsli"
 
 #if defined(HITS)
-// test/tw_placed_materials cell ground: the join's whole answer at given places. w: the footprint, negative on the sea's bed.
+// test/tw_placed_materials cells ground and rock: the join's whole answer at given places. w: the footprint, negative on the sea's bed.
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   uint count;
@@ -122,7 +123,15 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (places[id.x].w < 0.f) {
     ReadTerrainSeaFloor(inputs, hit, material);
   } else {
-    material = JoinTerrain(inputs, probe_join, AddTerrainGlobalLayer(inputs, hit, probe_global_blends, ReadTerrainSums(inputs, hit.world.xz)), hit);
+    TerrainSums sums = AddTerrainGlobalLayer(inputs, hit, probe_global_blends, ReadTerrainSums(inputs, hit.world.xz));
+    if ((probe_flags & FLAG_ROCK) != 0u) {
+      TerrainSums rock;
+      rock.colour = rock_targets[0][uint2(id.x, 0u)];
+      rock.normal = rock_targets[1][uint2(id.x, 0u)];
+      rock.gloss = rock_targets[2][uint2(id.x, 0u)];
+      sums = AddTerrainTargets(sums, rock, probe_rock_blends);
+    }
+    material = JoinTerrain(inputs, probe_join, sums, hit);
   }
   hit_answers[3u * id.x] = float4(material.colour, material.gloss);
   hit_answers[(3u * id.x) + 1u] = float4(material.normal, material.reflectance);

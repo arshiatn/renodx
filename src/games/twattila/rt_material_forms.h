@@ -30,6 +30,9 @@
 #define MATERIAL_KIND_CAMPAIGN_PLANT 11u
 #define MATERIAL_KIND_CAMPAIGN_TREE  12u
 #define MATERIAL_KIND_BLEND          13u
+// A rock that adds its colour, normal and weight to the ground's sums (MATERIAL_KIND_RIGID's layers): the game's join of the ground finishes
+// its material (rt_material_hits.hlsli). 14 stays free for water.
+#define MATERIAL_KIND_ROCK           15u
 
 #define MATERIAL_FACTION      0x10u    // a colour mask and three faction colours
 #define MATERIAL_BODY         0x20u    // a unit's skin: no colours of its own, a fourth faction colour over it

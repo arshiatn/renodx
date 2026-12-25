@@ -25,7 +25,8 @@ struct HitSurface {
   uint blend;  // MATERIAL_KIND_BLEND: its place in hit_blends + 1; 0: none
   uint flags;  // HIT_DRAW_*
   uint layout;  // the mesh's, rt_material_inputs.hpp Layout: its corners' words, whatever the material's kind (MATERIAL_KIND_FLOOR lies on any)
-  uint padding[4];
+  uint rock_blends;  // MATERIAL_KIND_ROCK: how its targets join the ground's sums, for rt_terrain_join.hlsli AddTerrainTargets
+  uint padding[3];
   uint constants[24];  // by the material's kind: HIT_CONSTANT_*
 };
 static const uint HIT_DRAW_UNLIT = 1u;
@@ -46,7 +47,7 @@ static const uint HIT_CONSTANT_CLOTH_BACK = 3u;
 static const uint HIT_CONSTANT_SAIL_SCALE = 6u;
 static const uint HIT_CONSTANT_GAMMA = 7u;
 static const uint HIT_CONSTANT_CAMPAIGN_TREE_FADE = 8u;
-// MATERIAL_KIND_RIGID and _UNIT.
+// MATERIAL_KIND_RIGID, _UNIT and _ROCK.
 static const uint HIT_CONSTANT_FACTION = 0u;  // four colours
 static const uint HIT_CONSTANT_DECAL_RECT = 12u;
 static const uint HIT_CONSTANT_TILE_INTERVAL = 16u;
@@ -120,7 +121,7 @@ MaterialDraw HitMaterialDraw(HitSurface surface, uint form) {
   draw.unlit = (surface.flags & HIT_DRAW_UNLIT) != 0u;
   draw.dissolves = (surface.flags & HIT_DRAW_DISSOLVES) != 0u;
   draw.untextured = (surface.flags & HIT_DRAW_UNTEXTURED) != 0u;
-  if (kind == MATERIAL_KIND_RIGID || kind == MATERIAL_KIND_UNIT) {
+  if (kind == MATERIAL_KIND_RIGID || kind == MATERIAL_KIND_UNIT || kind == MATERIAL_KIND_ROCK) {
     draw.faction[0] = values[0].xyz;
     draw.faction[1] = float3(values[0].w, values[1].xy);
     draw.faction[2] = float3(values[1].zw, values[2].x);

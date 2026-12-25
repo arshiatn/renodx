@@ -7,7 +7,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,counted,ground,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,counted,ground,rock,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -58,10 +58,13 @@ $HelperFaults = @(
   @{ Name = 'slice'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);',
       'MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(Texture(map, 0.f), unit_level);')) },
   # The sea's bed read as ground; the game's constants a register on; the maps a place on; the sums kept when a frame has no levels.
-  @{ Name = 'sea_as_ground'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if ((record_flags & RECORD_SEA_FLOOR) != 0u) {', 'if (false) {')) },
+  @{ Name = 'sea_as_ground'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if (on_ground && (record_flags & RECORD_SEA_FLOOR) != 0u) {', 'if (false) {')) },
   @{ Name = 'ground_constants'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  uint first = GROUND_CONSTANTS;', '  uint first = GROUND_CONSTANTS + 1u;')) },
   @{ Name = 'ground_maps'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('[map & 3u]; }', '[(map + 1u) & 3u]; }')) },
   @{ Name = 'ground_kept'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_hit_material_data.hpp'; Edits = @(, @('const uint32_t wanted = shared.rt_ground_size != 0 ? shared.rt_ground_generation : 0u;', 'const uint32_t wanted = shared.rt_ground_generation;')) },
+  # A rock's blend word does not come along: it hides the ground's sums; its normal takes the weight, which the game's writer leaves out.
+  @{ Name = 'rock_blends'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.rock_blends = job.rock_blends;', 'surface.rock_blends = 0u;')) },
+  @{ Name = 'rock_normal'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('rock.normal = float4(decoded.normal, weight);', 'rock.normal = float4(weight * decoded.normal, weight);')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )

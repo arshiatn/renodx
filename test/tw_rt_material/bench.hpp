@@ -30,8 +30,8 @@ constexpr size_t MAPS = MATERIAL_MAPS;
 constexpr size_t SLICES = 16;
 // The emblem sail's multisampled builds write a literal white (truth_tests.cpp's WHITE): their cut alone is compared.
 constexpr std::array<uint32_t, 2> WHITE = {0x8575BBE1, 0xF7E3D5C9};
-// These three write no G-buffer of a material: the terrain's rocks add to its sums (rt_terrain_join.hlsli), one writes nothing.
-constexpr std::array<uint32_t, 3> NO_MATERIAL = {0x17F0F5DC, 0x41741DC5, 0x3FE6A9E7};
+// It writes nothing.
+constexpr std::array<uint32_t, 1> NO_MATERIAL = {0x3FE6A9E7};
 
 struct Run {
   bool rain = false;
@@ -785,7 +785,8 @@ class Bench {
     }
   }
 
-  std::vector<Truth> ReadTruth(size_t which, bool skin) {
+  // The three targets as the shader wrote them.
+  std::array<std::vector<Floats>, 3> ReadTargets(size_t which) {
     std::array<std::vector<Floats>, 3> raw;
     for (size_t i = 0; i < 3; ++i) {
       raw[i].resize(truth::TEXELS);
@@ -797,6 +798,12 @@ class Bench {
       }
       context_->Unmap(texture, 0);
     }
+    return raw;
+  }
+
+  std::vector<Truth> ReadTruth(size_t which, bool skin) {
+    const auto raw = ReadTargets(which);
+    if (raw[2].empty()) return {};
     std::vector<Truth> texels(truth::TEXELS);
     for (size_t i = 0; i < texels.size(); ++i) {
       Truth& texel = texels[i];

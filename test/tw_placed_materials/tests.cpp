@@ -44,6 +44,9 @@
 //   ground   tiles of ground, one of the sea's bed and a square that is neither, met in each of the join's twelve forms: colour, normal, gloss,
 //            reflectance and the third target as the same join gives them over the add-on's own textures; the levels let go of, sent again, new
 //            ones, a frame without the join. Faults: sea_as_ground, ground_constants, ground_maps, ground_kept.
+//   rock     a triangle of the rocks' own writer over the ground's sums, by its depth draw's place in the frame and its material draw later: as the
+//            same join gives it over the game's own three targets there; without the material draw or the join it has no material.
+//            Faults: rock_blends, rock_normal.
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
 
@@ -150,6 +153,7 @@ struct Given {
   material::Layout layout = {};
   std::array<std::array<uint32_t, material::VERTEX_WORDS>, 3> corners = {};
   std::array<std::array<float, 3>, 3> places = {};  // the mesh's own space
+  bool is_rock = false;
 };
 
 struct Mesh {
@@ -200,6 +204,7 @@ class Scene {
   uint32_t frame = 1000;
   uint32_t kept_frames = twattila::kept_casters::KEPT_FOREVER;
   bool grass_whole = false;  // the caller has set Grass Height Distance
+  bool rock_material_comes = true;
   uint32_t sea_tile = TILES;             // the tile that is the sea's bed; before the first trace
   std::function<void()> before_request;  // right before each trace's request
 
@@ -334,7 +339,18 @@ class Scene {
       const Given* const given = draw.mesh->given;
       Expected expected = (given != nullptr ? Expected{.mesh = draw.mesh} : Bind(draw, program));
       material::Surfaces::Draw taken = {};
-      if (given != nullptr) {
+      const bool is_rock = given != nullptr && given->is_rock;
+      if (is_rock) {
+        // As rt_core.hpp's depth draw, then its FillRock.
+        const twattila::rt_terrain::RockKey key = {.count = 3, .instances = static_cast<UINT>(draw.copies.size())};
+        taken = surfaces.ReserveRock(key, draw.mesh->key, given->layout);
+        if (rock_material_comes) {
+          uint64_t mesh = 0;
+          if (!surfaces.HasRock(key)) End("the rock's surface is not there");
+          taken = surfaces.FillRock(context.Get(), given->hash, key, &mesh);
+          if (mesh != draw.mesh->key || surfaces.HasRock(key)) End("the rock's material went to another mesh, or it is still open");
+        }
+      } else if (given != nullptr) {
         taken = surfaces.Take(context.Get(), given->hash, given->layout);
       } else {
         taken = surfaces.Take(context.Get(), draw.mesh->blend ? BLEND_WRITER : RIGID_WRITER, draw.mesh->blend ? material::Layout::BLEND : material::Layout::RIGID);
@@ -345,7 +361,7 @@ class Scene {
       if (!surfaces.Hold(&draw.mesh->held, taken.material)) End("a texture is gone");
       expected.ring = taken.number;
       expected.surface = true;
-      surfaces.WriteConstants(context.Get(), taken);
+      if (!is_rock) surfaces.WriteConstants(context.Get(), taken);
       if (given == nullptr && !frame_values_known_) {
         frame_values_known_ = true;
         const auto value = [&](material::Constant constant, uint32_t word) {
@@ -976,7 +992,7 @@ struct WriterCase {
     for (const std::string_view name : {"g_billboard_cull_distance_begin", "g_billboard_cull_distance_end"}) {
       if (const auto found = shader.variables.find(name); found != shader.variables.end()) constants[found->second.slot][found->second.offset / 4] = std::bit_cast<uint32_t>(name.ends_with("begin") ? 1000.f : 1001.f);
     }
-    given = {.hash = writer.hash, .layout = shader.layout, .corners = made.vertex, .places = given.places};
+    given = {.hash = writer.hash, .layout = shader.layout, .corners = made.vertex, .places = given.places, .is_rock = (form & MATERIAL_KIND) == MATERIAL_KIND_ROCK};
     const auto parameters = decode_bench::Bench::MakeParameters(shader, made, constants);
     return decode_bench::Bench::MakeValues(shader, made, parameters, &values, error);
   }
@@ -1050,6 +1066,7 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
   uint32_t last_scene = 0;  // hits that found a surface though asked as of last frame's scene
   uint32_t key = 20000;
   for (const auto& writer : material::WRITER_FORMS) {
+    if ((writer.form & MATERIAL_KIND) == MATERIAL_KIND_ROCK) continue;  // cell rock
     decode_bench::Differences all;
     uint32_t strange = 0;
     bool made = true;
@@ -1301,8 +1318,31 @@ class Ground {
     return rays;
   }
 
-  // Three float4 a ray: colour and gloss; normal and reflectance; the third target.
-  [[nodiscard]] std::vector<std::array<float, 12>> Truth(std::span<const helper::HitReadRay> rays, bool has_levels) const {
+  // A rock's own targets at the rays, and rt_terrain_bake.hpp's word of its blend state.
+  struct Rock {
+    std::array<std::vector<decode_bench::Floats>, 3> targets;
+    uint32_t blends = 0;
+  };
+
+  using Answer = std::array<float, 12>;  // colour and gloss; normal and reflectance; the third target
+  static Answer AnswerOf(const helper::HitReadDecoded& decoded) {
+    // bench.hpp Result: colour, alpha, normal, gloss, specular, reflectance.
+    const auto& got = decoded.result;
+    return {got[0], got[1], got[2], got[7], got[4], got[5], got[6], got[11], got[8], got[9], got[10], 0.f};
+  }
+  // The largest difference of a value, and the degrees between the normals.
+  static std::array<float, 2> Apart(const Answer& a, const Answer& b) {
+    float value = 0.f;
+    for (const size_t at : {0, 1, 2, 3, 7, 8, 9, 10}) {
+      const float difference = std::abs(a[at] - b[at]);
+      value = std::max(value, std::isfinite(difference) ? difference : 1.f);
+    }
+    const float cosine = (a[4] * b[4]) + (a[5] * b[5]) + (a[6] * b[6]);
+    return {value, std::isfinite(cosine) ? std::acos(std::clamp(cosine, -1.f, 1.f)) * 57.29578f : 180.f};
+  }
+
+  // An answer a ray. With `rock` the rays are WriterCase::Rays, half a metre long, else Rays().
+  [[nodiscard]] std::vector<Answer> Truth(std::span<const helper::HitReadRay> rays, bool has_levels, const Rock* rock = nullptr) const {
     struct Probe {
       std::array<std::array<float, 4>, 8> levels = {};
       std::array<std::array<float, 4>, 8> ranges = {};
@@ -1317,10 +1357,16 @@ class Ground {
     if (has_levels) {
       probe.levels = request.levels;
     }
+    if (rock != nullptr) {
+      probe.rock_blends = rock->blends;
+      probe.flags = 4;  // join_probe's FLAG_ROCK
+    }
     std::vector<std::array<float, 4>> places;
     for (size_t ray = 0; ray < rays.size(); ++ray) {
-      const bool sea = ray / (RAYS_BY * RAYS_BY) == SEA_TILE;
-      places.push_back({rays[ray].origin[0], 0.f, rays[ray].origin[2], sea ? -1e-5f : 1e-5f});
+      const bool sea = rock == nullptr && ray / (RAYS_BY * RAYS_BY) == SEA_TILE;
+      const auto& [origin, reach, direction, ring] = rays[ray];
+      const float distance = rock != nullptr ? 0.5f : 1.f;
+      places.push_back({origin[0] + (distance * direction[0]), origin[1] + (distance * direction[1]), origin[2] + (distance * direction[2]), sea ? -1e-5f : 1e-5f});
     }
     const auto make = [&](const void* data, size_t bytes, UINT bind, UINT stride, D3D11_USAGE usage) {
       const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(bytes), .Usage = usage, .BindFlags = bind, .CPUAccessFlags = usage == D3D11_USAGE_STAGING ? UINT{D3D11_CPU_ACCESS_READ} : 0u,
@@ -1330,7 +1376,7 @@ class Ground {
       Check(device_->CreateBuffer(&desc, data != nullptr ? &initial : nullptr, &buffer), "a buffer of the probe's");
       return buffer;
     };
-    std::vector<std::array<float, 12>> answers(rays.size());
+    std::vector<Answer> answers(rays.size());
     const size_t bytes = answers.size() * sizeof(answers[0]);
     const auto probe_buffer = make(&probe, sizeof(probe), D3D11_BIND_CONSTANT_BUFFER, 0, D3D11_USAGE_DEFAULT);
     const auto places_buffer = make(places.data(), places.size() * 16, D3D11_BIND_SHADER_RESOURCE, 16, D3D11_USAGE_DEFAULT);
@@ -1351,6 +1397,16 @@ class Ground {
     context_->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
     context_->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
     context_->CSSetShaderResources(32, 1, places_view.GetAddressOf());
+    for (UINT target = 0; rock != nullptr && target < 3; ++target) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = static_cast<UINT>(rays.size()), .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
+                                         .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = rock->targets[target].data(), .SysMemPitch = desc.Width * 16};
+      ComPtr<ID3D11Texture2D> texture;
+      ComPtr<ID3D11ShaderResourceView> view;
+      Check(device_->CreateTexture2D(&desc, &data, &texture), "a rock's target");
+      Check(device_->CreateShaderResourceView(texture.Get(), nullptr, &view), "a rock's target");
+      context_->CSSetShaderResources(29 + target, 1, view.GetAddressOf());
+    }
     const std::array<ID3D11SamplerState*, 2> samplers = {samplers_[0].Get(), samplers_[1].Get()};
     context_->CSSetSamplers(0, 2, samplers.data());
     context_->CSSetUnorderedAccessViews(3, 1, written_view.GetAddressOf(), nullptr);
@@ -1418,7 +1474,7 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
     std::array<float, 2> degrees = {};
     std::array<float, 2> spread = {};  // of the truth's own red: a truth that is one colour shows nothing
   };
-  const auto compare = [&](std::span<const helper::HitReadDecoded> answers, std::span<const std::array<float, 12>> truth) {
+  const auto compare = [&](std::span<const helper::HitReadDecoded> answers, std::span<const Ground::Answer> truth) {
     Off off;
     std::array<std::array<float, 2>, 2> ends = {{{2.f, -1.f}, {2.f, -1.f}}};
     for (size_t ray = 0; ray + 1 < rays.size(); ++ray) {
@@ -1429,15 +1485,9 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
         off.degrees[part] = 180.f;
         continue;
       }
-      // bench.hpp Result: colour, alpha, normal, gloss, specular, reflectance.
-      const auto& got = answers[ray].result;
-      const auto& want = truth[ray];
-      for (const auto& [ours, theirs] : {std::pair{0, 0}, {1, 1}, {2, 2}, {7, 3}, {11, 7}, {8, 8}, {9, 9}, {10, 10}}) {
-        const float difference = std::abs(got[ours] - want[theirs]);
-        off.value[part] = std::max(off.value[part], std::isfinite(difference) ? difference : 1.f);
-      }
-      const float cosine = (got[4] * want[4]) + (got[5] * want[5]) + (got[6] * want[6]);
-      off.degrees[part] = std::max(off.degrees[part], std::isfinite(cosine) ? std::acos(std::clamp(cosine, -1.f, 1.f)) * 57.29578f : 180.f);
+      const auto [value, degrees] = Ground::Apart(Ground::AnswerOf(answers[ray]), truth[ray]);
+      off.value[part] = std::max(off.value[part], value);
+      off.degrees[part] = std::max(off.degrees[part], degrees);
     }
     for (size_t part = 0; part < 2; ++part) off.spread[part] = ends[part][1] - ends[part][0];
     return off;
@@ -1498,6 +1548,134 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
   std::printf("ground: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
+
+// Bars, written before the first run: tw_rt_material's (2/255 a value, a degree of the normal) at every ray, but those where the game's own answer
+// moves by half of that when its inputs move by a millionth, at most LEFT_OUT of all.
+int RockCell(Scene* scene, const std::filesystem::path& shaders) {
+  constexpr uint32_t WAIT_FRAMES = 400;
+  // rt_terrain_join.hlsli's TERRAIN_BLEND_*, three bits a part: colour and alpha of the colour's, the normal's and the gloss' target.
+  constexpr uint32_t ALL_ADD = 0b001'001'001'001'001'001;
+  constexpr uint32_t NORMAL_BY_ALPHA = 0b001'001'001'010'001'001;
+  struct State {
+    uint32_t join;
+    uint32_t blends;
+    size_t run;
+  };
+  constexpr auto STATES = std::to_array<State>({{0, ALL_ADD, 0}, {3, NORMAL_BY_ALPHA, 1}, {1, NORMAL_BY_ALPHA, 2}, {8, ALL_ADD, 9}});
+  decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
+  SmoothMaps maps;
+  maps.Make(scene->device.Get(), 64, 1);
+  Ground ground;
+  ground.Make(scene);
+  uint32_t blends = 0;
+  scene->before_request = [&] {
+    ground.Give(scene);
+    if (scene->surfaces.RockKeys().size() != 1) End("not one rock in the frame");
+    scene->surfaces.SetRockBlends(std::span(&blends, 1));
+  };
+  bool passed = true;
+  const auto say = [&](bool good, const std::string& what) {
+    std::printf("  %s: %s\n", good ? "ok" : "BAD", what.c_str());
+    passed = passed && good;
+  };
+  uint64_t key = 20000;
+  size_t compared = 0;
+  size_t left_out = 0;
+  uint32_t writers = 0;
+  for (const auto& writer : material::WRITER_FORMS) {
+    if ((writer.form & MATERIAL_KIND) != MATERIAL_KIND_ROCK) continue;
+    for (const State& state : STATES) {
+      WriterCase rock;
+      std::string error;
+      if (!rock.Make(&bench, shaders, writer, decode_bench::RUNS[state.run], {}, &error)) {
+        if (!error.empty()) End(error);
+        std::printf("  0x%08X is not in the dump\n", writer.hash);
+        break;
+      }
+      writers += (&state == STATES.data() ? 1u : 0u);
+      std::vector<decode_bench::Truth> unused;
+      std::vector<uint8_t> unused_too;
+      rock.DrawGame(scene, &bench, maps, &unused, &unused_too);
+      ground.request.join = state.join + 1;
+      ground.request.blends = UINT32_MAX;
+      ground.SetConstants(state.run == 1, state.run == 2);
+      for (auto& level : ground.request.levels) {
+        level[0] = static_cast<float>(rock.made.places[0][0]);
+        level[1] = static_cast<float>(rock.made.places[0][2]);
+      }
+      blends = state.blends;
+      const auto rays = rock.Rays();
+      const auto truth_of = [&](size_t which, uint32_t word, float share) {
+        const auto whole = bench.ReadTargets(which);
+        Ground::Rock given = {.blends = word};
+        for (size_t target = 0; target < 3; ++target) {
+          for (uint32_t ray = 0; ray < rays.size(); ++ray) {
+            auto& texel = given.targets[target].emplace_back(whole[target][WriterCase::TexelOf(ray)]);
+            for (float& value : texel) value *= share;
+          }
+        }
+        return ground.Truth(rays, true, &given);
+      };
+      const auto truth = truth_of(0, state.blends, 1.f);
+      const auto rock_alone = truth_of(0, 0u, 1.f);
+      const auto ground_alone = truth_of(0, ALL_ADD, 0.f);
+      std::vector<uint8_t> moves(rays.size());
+      for (size_t which = 1; which <= decode_bench::MOVED; ++which) {
+        const auto moved = truth_of(which, state.blends, 1.f);
+        for (size_t ray = 0; ray < rays.size(); ++ray) {
+          const auto [value, degrees] = Ground::Apart(truth[ray], moved[ray]);
+          moves[ray] |= (value > decode_bench::COLOUR_BAR / 2 || degrees > decode_bench::NORMAL_BAR / 2) ? 1 : 0;
+        }
+      }
+
+      Mesh mesh = {.key = ++key, .given = &rock.given};
+      const auto trace = [&] {
+        rock.DrawGame(scene, &bench, maps, nullptr, nullptr);
+        return TraceCase(scene, &rock, &mesh, &bench, maps, rays, false);
+      };
+      const auto is_there = [](const auto& answer) { return (answer.state & helper::HIT_READ_THERE) != 0; };
+      std::vector<helper::HitReadDecoded> answers;
+      for (uint32_t frame = 0; frame < WAIT_FRAMES; ++frame) {
+        answers = trace();
+        // Once more after all are there: the ground's sums are said to be held after the frame that opened them.
+        if (frame != 0 && std::atomic_ref(bridge_api::bridge.shared->rt_ground_held).load(std::memory_order_acquire) == ground.request.generation
+            && std::ranges::all_of(answers, [&](const auto& answer) { return is_there(answer) && (answer.state & helper::HIT_READ_MISSING) == 0; })) break;
+        Sleep(5);
+      }
+      std::array<float, 2> off = {};
+      std::array<float, 2> to_rock = {};
+      std::array<float, 2> to_ground = {};
+      const auto widen = [](std::array<float, 2>* most, const std::array<float, 2>& apart) { *most = {std::max((*most)[0], apart[0]), std::max((*most)[1], apart[1])}; };
+      for (size_t ray = 0; ray < rays.size(); ++ray) {
+        widen(&to_rock, Ground::Apart(truth[ray], rock_alone[ray]));
+        widen(&to_ground, Ground::Apart(truth[ray], ground_alone[ray]));
+        if (moves[ray] != 0) {
+          ++left_out;
+          continue;
+        }
+        ++compared;
+        widen(&off, is_there(answers[ray]) ? Ground::Apart(Ground::AnswerOf(answers[ray]), truth[ray]) : std::array{1.f, 180.f});
+      }
+      const auto differs = [](const std::array<float, 2>& apart) { return apart[0] > 4.f * decode_bench::COLOUR_BAR && apart[1] > 4.f * decode_bench::NORMAL_BAR; };
+      say(off[0] <= decode_bench::COLOUR_BAR && off[1] <= decode_bench::NORMAL_BAR && differs(to_rock) && differs(to_ground),
+          std::format("0x{:08X}, join {}, blends {:05X}, run {}: {:.5f} off at most, normals {:.3f} degrees; the truth is {:.3f}, {:.1f} from the rock's own and {:.3f}, {:.1f} from the ground's", writer.hash,
+                      state.join, state.blends, state.run, off[0], off[1], to_rock[0], to_rock[1], to_ground[0], to_ground[1]));
+
+      if (&state != STATES.data()) continue;
+      scene->rock_material_comes = false;
+      answers = trace();
+      scene->rock_material_comes = true;
+      say(std::ranges::none_of(answers, is_there), "a rock whose material draw does not come has no material");
+      ground.request.join = 0;
+      answers = trace();
+      say(std::ranges::none_of(answers, is_there), "a rock without the game's join has no material");
+    }
+  }
+  say(writers != 0 && static_cast<double>(left_out) <= decode_bench::LEFT_OUT * static_cast<double>(left_out + compared), std::format("{} writers, {} rays compared, {} left out", writers, compared, left_out));
+  scene->before_request = nullptr;
+  std::printf("rock: %s\n", passed ? "PASS" : "FAIL");
+  return passed ? 0 : 1;
+}
 #endif
 
 }  // namespace
@@ -1505,9 +1683,9 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 12> CELLS = {"decoded", "counted", "ground", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 13> CELLS = {"decoded", "counted", "ground", "rock", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | rock | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
@@ -1541,8 +1719,9 @@ int main(int argc, char** arguments) {
   }
   ++scene.frame;
 #if !defined(PLANTED_HEADERS)
-  if (cell == "decoded" || cell == "counted" || cell == "ground") {
-    const int code = (cell == "decoded" ? DecodedCell(&scene, arguments[1]) : cell == "counted" ? CountedCell(&scene, arguments[1]) : GroundCell(&scene, arguments[1]));
+  if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "rock") {
+    const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : &RockCell);
+    const int code = run(&scene, arguments[1]);
     bridge_api::Shutdown();
     std::fflush(stdout);
     std::_Exit(code);

@@ -142,6 +142,13 @@ struct HitMaterial {
   MaterialNormals normals;
 };
 
+// A surface without a material of the game's.
+void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
+  result.surface.base_colour = HitColour(surface_point.position, surface_point.face_normal);
+  result.surface.diffuse = result.surface.base_colour;
+  result.surface.roughness = 1.f;
+}
+
 // Of a triangle hit: a trace's `query` (SurfaceHit or RayQuery) committed it, `surface_point` is HitSurfacePoint's there, `ray` the direction it
 // was met from, `cone` the path's there (ConeReaches).
 #define READ_HIT_MATERIAL(query, surface_point, ray, cone)                                                                              \
@@ -172,138 +179,151 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
 
   // The ground, by its record's mark: it has no surface, its material is the game's own join of the sums drawn from above [NV: dxvk-remix
   // a437ee8 rtx_terrain_baker.cpp:276-560], the bed of the sea its own texture. Without the game's join in this frame, or with a map that
-  // is not on the card: a surface without a material, as below.
+  // is not on the card: a surface without a material, as below. A rock has a surface, whose three targets go over those sums before the join.
   const uint record_flags = SCENE_RECORD(record_index).z >> 16;
   const uint2 ground = hit_ground[GROUND_FRAME].xy;
-  [branch] if (scene_now && ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND) {
-    const GroundInputs ground_inputs = (GroundInputs)0;
-    TerrainHit ground_hit;
-    ground_hit.world = place;
-    // The cone's width on the ground, as MaterialUnitLevel takes it.
-    ground_hit.footprint = cone_width * exp2(bias) / sqrt(max(abs(dot(ray, surface_point.face_normal)), 1e-6f));
-    ground_map_missing = false;
-    bool joined = true;
-    TerrainMaterial terrain = (TerrainMaterial)0;
-    [branch] if ((record_flags & RECORD_SEA_FLOOR) != 0u) {
-      joined = ReadTerrainSeaFloor(ground_inputs, ground_hit, terrain);
-    } else {
-      const TerrainSums sums = AddTerrainGlobalLayer(ground_inputs, ground_hit, ground.y, ReadTerrainSums(ground_inputs, place.xz));
-      terrain = JoinTerrain(ground_inputs, ground.x - 1u, sums, ground_hit);
+  const bool on_ground = scene_now && ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND;
+  TerrainSums rock = (TerrainSums)0;
+  uint rock_blends = 0u;
+  // The side that is its front: the ground's upper one.
+  float3 front = surface_point.face_normal.y < 0.f ? -surface_point.face_normal : surface_point.face_normal;
+  [branch] if (!on_ground) {
+    const bool traced_now = scene_now && frame.entries_first != HIT_NO_ENTRIES;
+    HitEntry entry = (HitEntry)0;
+    HitSurface surface = (HitSurface)0;
+    [branch] if (traced_now) {
+      const uint at = frame.entries_first + instance_index;
+      entry = hit_entries[at];
+      if (entry.surface == HIT_SURFACE_BESIDE) {
+        surface = hit_own_surfaces[at];
+      } else if (entry.surface != 0u) {
+        surface = hit_surfaces[entry.surface];
+      }
     }
-    [branch] if (joined && !ground_map_missing) {
-      result.there = true;
-      result.kind = MATERIAL_KIND_FLOOR;
-      result.surface = MaterialConvert(terrain.colour, terrain.reflectance * terrain.specular, terrain.gloss);
-      // Its front is its upper side.
-      const float3 up = surface_point.face_normal.y < 0.f ? -surface_point.face_normal : surface_point.face_normal;
-      result.normals = MaterialTurnNormals(surface_point.face_normal, up, terrain.normal, ray);
-#if defined(HIT_DECODED)
-      hit_decoded = (MaterialDecoded)0;
-      hit_decoded.colour = terrain.colour;
-      hit_decoded.alpha = 1.f;
-      hit_decoded.normal = terrain.normal;
-      hit_decoded.gloss = terrain.gloss;
-      hit_decoded.specular = terrain.specular;
-      hit_decoded.reflectance = terrain.reflectance;
-      hit_decoded.fade = 1.f;
-#endif
+    const uint form = hit_materials[surface.material].form;
+    const uint kind = form & MATERIAL_KIND;
+    // Asked before the decode: form 0 decodes too, it is the floor's. rt_material_inputs.hpp Layout NONE: water, decals and particles; grass
+    // without its instance's words has no size to take out of its normal; a rock without the game's join in this frame.
+    result.there = entry.surface != 0u && surface.layout != 0u && surface.layout < HIT_LAYOUTS
+                   && (kind != MATERIAL_KIND_GRASS || asfloat(entry.instance[0].y) != 0.f) && (kind != MATERIAL_KIND_ROCK || ground.x != 0u);
+    [branch] if (!result.there) {
+      TakeHitColour(surface_point, result);
       return result;
     }
+    result.kind = kind;
+
+    // The corners' words lie as the mesh's layout says, whatever the material (the floor lies on any).
+    const uint words_kind = HIT_LAYOUT_KINDS[surface.layout];
+    const HitCorners corners = hit_corners[records[record_index].y + primitive];
+    MaterialWords words = (MaterialWords)0;  // as `uvs` below whole before its loop: dxc carries an unset one around the paths' vertex loop
+    uint i;
+    for (i = 0u; i < 3u; ++i) {
+      words.low[i] = corners.words[2u * i];
+      words.high[i] = corners.words[(2u * i) + 1u];
+      words.rows[i] = entry.rows[i];
+    }
+    words.instance = entry.instance;
+    words.placement = object_to_world;
+    MaterialPoint hit = MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
+
+    // One level for all textures of the material, by the cone against the flat triangle.
+    float3 positions_there[3];
+    TriangleCorners(record_index, primitive, positions_there[0], positions_there[1], positions_there[2]);
+    const bool halves = words_kind == MATERIAL_KIND_BRANCH || words_kind == MATERIAL_KIND_LEAF;
+    float4 uvs[3] = (float4[3])0;
+    for (i = 0u; i < 3u; ++i) uvs[i] = halves ? float4(MaterialHalves(words.low[i].x), MaterialHalves(words.high[i].w)) : asfloat(words.low[i]);
+    const float3 edges[2] = {mul(object_to_world, positions_there[1] - positions_there[0]), mul(object_to_world, positions_there[2] - positions_there[0])};
+    const float2 first_uvs[2] = {uvs[1].xy - uvs[0].xy, uvs[2].xy - uvs[0].xy};
+    const float2 second_uvs[2] = {uvs[1].zw - uvs[0].zw, uvs[2].zw - uvs[0].zw};
+    const float2 grounds[2] = {edges[0].xz, edges[1].xz};
+    hit.level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, first_uvs, bias);
+    if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, second_uvs, bias);
+    hit.world_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, grounds, bias);
+
+    HitInputs inputs;
+    inputs.material = surface.material;
+    inputs.blend = surface.blend;
+    inputs.stand_in = 0.f;
+    // The colour texture's read is counted once a hit; the add-on has related the material's others to it [NV: Remix a437ee8
+    // opaque_surface_material_interaction.slangh:788, :484-497]. A blend of textures has none: its first layer that is there, as
+    // rt_material_table.hpp MaterialOf relates them.
+    uint colour_map = MATERIAL_MAP_DIFFUSE;
+    if (kind == MATERIAL_KIND_BLEND) {
+      colour_map = MATERIAL_MAP_BLEND_0;
+      for (i = 0u; i < 7u && !IS_HIT_TEXTURE(inputs.Texture(colour_map, 0.f)); ++i) ++colour_map;
+    }
+    const uint colour_id = inputs.Texture(colour_map, 0.f);
+    if (IS_HIT_TEXTURE(colour_id)) CountHitTexture(colour_id, hit.level);
+    // Its stand-in is looked up only where a map that takes it is not on the card.
+    static const uint STANDS_IN[3] = {MATERIAL_MAP_DIFFUSE, MATERIAL_MAP_BURNT, MATERIAL_MAP_FAR_DIFFUSE};
+    bool missing = false;
+    for (i = 0u; i < 3u; ++i) {
+      const uint id = inputs.Texture(STANDS_IN[i], 0.f);
+      missing = missing || (id != 0u && (id == MATERIAL_TEXTURE_NUMBER || hit_texture_table[id].mips == 0u));
+    }
+    [branch] if (missing) inputs.stand_in = HitAlbedo(surface_point.position, surface_point.face_normal);
+
+    MaterialFrame now;
+    now.camera = frame.camera;
+    now.time = frame.time;
+    now.wind = frame.wind;
+    now.snow = frame.snow;
+    now.rain = frame.weather == 1u;
+    now.rain_gloss = frame.rain_gloss;
+    now.rain_specular = frame.rain_specular;
+    now.grass_fade = frame.grass_fade;
+    const MaterialDecoded decoded = MaterialDecode(inputs, form, HitMaterialDraw(surface, form), now, hit);
+#if defined(HIT_DECODED)
+    hit_decoded = decoded;
+#endif
+    [branch] if (kind != MATERIAL_KIND_ROCK) {
+      result.alpha = decoded.alpha;
+      result.fade = decoded.fade;
+      result.surface = MaterialSurfaceOf(form, decoded);
+      result.normals = MaterialTurnNormals(surface_point.face_normal, hit.normal, decoded.normal, ray);
+      return result;
+    }
+    // What the game's writer (17F0F5DC, The Dawnless Days' 41741DC5) puts into the sums: ten times its reflectance as the weight, which its
+    // normal does not have.
+    const float weight = 10.f * decoded.reflectance;
+    rock.colour = float4(weight * decoded.colour, weight);
+    rock.normal = float4(decoded.normal, weight);
+    rock_blends = surface.rock_blends;
+    front = hit.normal;
   }
 
-  const bool traced_now = scene_now && frame.entries_first != HIT_NO_ENTRIES;
-  HitEntry entry = (HitEntry)0;
-  HitSurface surface = (HitSurface)0;
-  [branch] if (traced_now) {
-    const uint at = frame.entries_first + instance_index;
-    entry = hit_entries[at];
-    if (entry.surface == HIT_SURFACE_BESIDE) {
-      surface = hit_own_surfaces[at];
-    } else if (entry.surface != 0u) {
-      surface = hit_surfaces[entry.surface];
-    }
+  const GroundInputs ground_inputs = (GroundInputs)0;
+  TerrainHit ground_hit;
+  ground_hit.world = place;
+  // The cone's width on the ground, as MaterialUnitLevel takes it.
+  ground_hit.footprint = cone_width * exp2(bias) / sqrt(max(abs(dot(ray, surface_point.face_normal)), 1e-6f));
+  ground_map_missing = false;
+  bool joined = true;
+  TerrainMaterial terrain = (TerrainMaterial)0;
+  [branch] if (on_ground && (record_flags & RECORD_SEA_FLOOR) != 0u) {
+    joined = ReadTerrainSeaFloor(ground_inputs, ground_hit, terrain);
+  } else {
+    TerrainSums sums = AddTerrainGlobalLayer(ground_inputs, ground_hit, ground.y, ReadTerrainSums(ground_inputs, place.xz));
+    if (!on_ground) sums = AddTerrainTargets(sums, rock, rock_blends);
+    terrain = JoinTerrain(ground_inputs, ground.x - 1u, sums, ground_hit);
   }
-  const uint form = hit_materials[surface.material].form;
-  const uint kind = form & MATERIAL_KIND;
-  // Asked before the decode: form 0 decodes too, it is the floor's. rt_material_inputs.hpp Layout NONE: water, decals and particles; grass
-  // without its instance's words has no size to take out of its normal.
-  result.there = entry.surface != 0u && surface.layout != 0u && surface.layout < HIT_LAYOUTS && (kind != MATERIAL_KIND_GRASS || asfloat(entry.instance[0].y) != 0.f);
+  result.there = joined && !ground_map_missing;
   [branch] if (!result.there) {
-    result.surface.base_colour = HitColour(surface_point.position, surface_point.face_normal);
-    result.surface.diffuse = result.surface.base_colour;
-    result.surface.roughness = 1.f;
+    TakeHitColour(surface_point, result);
     return result;
   }
-  result.kind = kind;
-
-  // The corners' words lie as the mesh's layout says, whatever the material (the floor lies on any).
-  const uint words_kind = HIT_LAYOUT_KINDS[surface.layout];
-  const HitCorners corners = hit_corners[records[record_index].y + primitive];
-  MaterialWords words = (MaterialWords)0;  // as `uvs` below whole before its loop: dxc carries an unset one around the paths' vertex loop
-  uint i;
-  for (i = 0u; i < 3u; ++i) {
-    words.low[i] = corners.words[2u * i];
-    words.high[i] = corners.words[(2u * i) + 1u];
-    words.rows[i] = entry.rows[i];
-  }
-  words.instance = entry.instance;
-  words.placement = object_to_world;
-  MaterialPoint hit = MaterialUnpack(words_kind, words, float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);
-
-  // One level for all textures of the material, by the cone against the flat triangle.
-  float3 positions_there[3];
-  TriangleCorners(record_index, primitive, positions_there[0], positions_there[1], positions_there[2]);
-  const bool halves = words_kind == MATERIAL_KIND_BRANCH || words_kind == MATERIAL_KIND_LEAF;
-  float4 uvs[3] = (float4[3])0;
-  for (i = 0u; i < 3u; ++i) uvs[i] = halves ? float4(MaterialHalves(words.low[i].x), MaterialHalves(words.high[i].w)) : asfloat(words.low[i]);
-  const float3 edges[2] = {mul(object_to_world, positions_there[1] - positions_there[0]), mul(object_to_world, positions_there[2] - positions_there[0])};
-  const float2 first_uvs[2] = {uvs[1].xy - uvs[0].xy, uvs[2].xy - uvs[0].xy};
-  const float2 second_uvs[2] = {uvs[1].zw - uvs[0].zw, uvs[2].zw - uvs[0].zw};
-  const float2 grounds[2] = {edges[0].xz, edges[1].xz};
-  hit.level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, first_uvs, bias);
-  if ((form & MATERIAL_TILED_DIRT) != 0u) hit.second_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, second_uvs, bias);
-  hit.world_level = MaterialUnitLevel(cone_width, ray, surface_point.face_normal, edges, grounds, bias);
-
-  HitInputs inputs;
-  inputs.material = surface.material;
-  inputs.blend = surface.blend;
-  inputs.stand_in = 0.f;
-  // The colour texture's read is counted once a hit; the add-on has related the material's others to it [NV: Remix a437ee8
-  // opaque_surface_material_interaction.slangh:788, :484-497]. A blend of textures has none: its first layer that is there, as
-  // rt_material_table.hpp MaterialOf relates them.
-  uint colour_map = MATERIAL_MAP_DIFFUSE;
-  if (kind == MATERIAL_KIND_BLEND) {
-    colour_map = MATERIAL_MAP_BLEND_0;
-    for (i = 0u; i < 7u && !IS_HIT_TEXTURE(inputs.Texture(colour_map, 0.f)); ++i) ++colour_map;
-  }
-  const uint colour_id = inputs.Texture(colour_map, 0.f);
-  if (IS_HIT_TEXTURE(colour_id)) CountHitTexture(colour_id, hit.level);
-  // Its stand-in is looked up only where a map that takes it is not on the card.
-  static const uint STANDS_IN[3] = {MATERIAL_MAP_DIFFUSE, MATERIAL_MAP_BURNT, MATERIAL_MAP_FAR_DIFFUSE};
-  bool missing = false;
-  for (i = 0u; i < 3u; ++i) {
-    const uint id = inputs.Texture(STANDS_IN[i], 0.f);
-    missing = missing || (id != 0u && (id == MATERIAL_TEXTURE_NUMBER || hit_texture_table[id].mips == 0u));
-  }
-  [branch] if (missing) inputs.stand_in = HitAlbedo(surface_point.position, surface_point.face_normal);
-
-  MaterialFrame now;
-  now.camera = frame.camera;
-  now.time = frame.time;
-  now.wind = frame.wind;
-  now.snow = frame.snow;
-  now.rain = frame.weather == 1u;
-  now.rain_gloss = frame.rain_gloss;
-  now.rain_specular = frame.rain_specular;
-  now.grass_fade = frame.grass_fade;
-  const MaterialDecoded decoded = MaterialDecode(inputs, form, HitMaterialDraw(surface, form), now, hit);
+  result.surface = MaterialConvert(terrain.colour, terrain.reflectance * terrain.specular, terrain.gloss);
+  result.normals = MaterialTurnNormals(surface_point.face_normal, front, terrain.normal, ray);
 #if defined(HIT_DECODED)
-  hit_decoded = decoded;
+  hit_decoded = (MaterialDecoded)0;
+  hit_decoded.colour = terrain.colour;
+  hit_decoded.alpha = 1.f;
+  hit_decoded.normal = terrain.normal;
+  hit_decoded.gloss = terrain.gloss;
+  hit_decoded.specular = terrain.specular;
+  hit_decoded.reflectance = terrain.reflectance;
+  hit_decoded.fade = 1.f;
 #endif
-  result.alpha = decoded.alpha;
-  result.fade = decoded.fade;
-  result.surface = MaterialSurfaceOf(form, decoded);
-  result.normals = MaterialTurnNormals(surface_point.face_normal, hit.normal, decoded.normal, ray);
   return result;
 }
 

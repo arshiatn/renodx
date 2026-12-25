@@ -391,6 +391,7 @@ int main(int argc, char** argv) {
       continue;
     }
     if (only != 0 && hash != only) continue;
+    if ((form & MATERIAL_KIND) == MATERIAL_KIND_ROCK) continue;  // no G-buffer but a part of the ground's sums: tw_placed_materials, cell rock
     std::vector<uint8_t> code;
     for (const char* model : {"4_0", "4_1", "5_0"}) {
       const std::string name = std::format("0x{:08X}.ps_{}.cso", hash, model);

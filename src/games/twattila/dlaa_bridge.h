@@ -328,8 +328,9 @@ struct RtSurface {
   uint32_t constants_first = 0;  // register
   uint32_t registers = 0;
   uint32_t places_row = 0;
-  uint32_t layout = 0;  // rt_material_inputs.hpp Layout
-  uint32_t padding[3] = {};
+  uint32_t layout = 0;  // rt_material_inputs.hpp Layout; 0: none, its hits have no material
+  uint32_t padding[2] = {};  // the helper's own
+  uint32_t rock_blends = 0;  // MATERIAL_KIND_ROCK: rt_terrain_bake.hpp FrameOutput::rock_blends
 };
 constexpr uint32_t RT_MATERIALS = 16384;
 constexpr uint32_t RT_SURFACES = 3072;  // a frame; the battles counted had 2,306 at most

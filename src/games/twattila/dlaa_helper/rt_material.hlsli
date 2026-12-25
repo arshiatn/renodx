@@ -312,7 +312,7 @@ float3 MaterialTint(float3 tints[3], float where) {
 
 // ---- The families
 
-// Rigid objects and units: one chain of layers, their numbers in other places of the instance's words.
+// Rigid objects, rocks and units: one chain of layers, their numbers in other places of the instance's words.
 MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, MaterialDraw draw, MaterialFrame frame, MaterialPoint hit) {
   const bool unit = (form & MATERIAL_KIND) == MATERIAL_KIND_UNIT;
   const float2 uv = hit.uv.xy;
@@ -767,6 +767,7 @@ MaterialDecoded MaterialDecode(MATERIAL_INPUTS inputs, uint form, MaterialDraw d
       decoded.normal = 0.f;
       break;
     case MATERIAL_KIND_RIGID:
+    case MATERIAL_KIND_ROCK:
     case MATERIAL_KIND_UNIT:
       decoded = MaterialDecodeObject(inputs, form, draw, frame, hit);
       break;

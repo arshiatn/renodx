@@ -10,8 +10,7 @@
 
 #include "./rt_material_forms.h"
 
-// Attila's G-buffer writers with a material of their own, by hash, and its form (rt_material_forms.h). Not in it: water, terrain
-// and its rocks, sky, decals, particles, the editor's (rt_material_writers.hpp has them). A hit on one of those keeps its old
+// Attila's G-buffer writers with a material of their own, by hash, and its form (rt_material_forms.h). Not in it: water, terrain, sky, decals, particles, the editor's (rt_material_writers.hpp has them). A hit on one of those keeps its old
 // material: they must not be decoded, 0 is the floor's form.
 // Made by the maintainer's make_forms.py from the shader census' listings. Leaves, grass and branches that are drawn after a depth
 // pre-pass (E8FFBC07, 125A0DD5, DF0D149E) discard nothing themselves: they have their clipping sibling's form.
@@ -23,7 +22,7 @@ struct WriterForm {
 };
 
 // In rising order of the hashes.
-constexpr std::array<WriterForm, 541> WRITER_FORMS = {{
+constexpr std::array<WriterForm, 543> WRITER_FORMS = {{
     {.hash = 0x0056B78C, .form = MATERIAL_KIND_RIGID | MATERIAL_FACTION | MATERIAL_DIRT | MATERIAL_FIRE | MATERIAL_SNOW | MATERIAL_RAIN | MATERIAL_TDD_WEATHER | MATERIAL_DIVIDES | MATERIAL_CUTS},
     {.hash = 0x0069F57A, .form = MATERIAL_KIND_RIGID | MATERIAL_FACTION | MATERIAL_DECAL | MATERIAL_DIRT | MATERIAL_SNOW | MATERIAL_RAIN | MATERIAL_DIVIDES | MATERIAL_CUTS},
     {.hash = 0x00A9A07A, .form = MATERIAL_KIND_RIGID | MATERIAL_FACTION | MATERIAL_VERTEX_GLOSS | MATERIAL_SNOW},
@@ -77,6 +76,7 @@ constexpr std::array<WriterForm, 541> WRITER_FORMS = {{
     {.hash = 0x1733561B, .form = MATERIAL_KIND_RIGID | MATERIAL_FACTION | MATERIAL_TILED_DIRT | MATERIAL_FIRE | MATERIAL_SNOW | MATERIAL_RAIN | MATERIAL_DIVIDES | MATERIAL_CUTS},
     {.hash = 0x177E6A22, .form = MATERIAL_KIND_FLOOR},
     {.hash = 0x17AA8426, .form = MATERIAL_KIND_UNIT | MATERIAL_DECAL | MATERIAL_DECAL_ARRAY | MATERIAL_BLOOD | MATERIAL_CUTS | MATERIAL_NO_CLIP},
+    {.hash = 0x17F0F5DC, .form = MATERIAL_KIND_ROCK | MATERIAL_FACTION | MATERIAL_VERTEX_GLOSS | MATERIAL_SNOW},
     {.hash = 0x1875F130, .form = MATERIAL_KIND_RIGID | MATERIAL_FACTION | MATERIAL_DIRT | MATERIAL_FIRE | MATERIAL_SNOW | MATERIAL_RAIN | MATERIAL_CUTS},
     {.hash = 0x18CEF270, .form = MATERIAL_KIND_RIGID | MATERIAL_FACTION | MATERIAL_DECAL | MATERIAL_FIRE | MATERIAL_SNOW | MATERIAL_RAIN | MATERIAL_TDD_WEATHER | MATERIAL_CUTS},
     {.hash = 0x18D5D4C1, .form = MATERIAL_KIND_RIGID | MATERIAL_FACTION | MATERIAL_DECAL | MATERIAL_SNOW | MATERIAL_RAIN | MATERIAL_CUTS},
@@ -164,6 +164,7 @@ constexpr std::array<WriterForm, 541> WRITER_FORMS = {{
     {.hash = 0x41293490, .form = MATERIAL_KIND_UNIT | MATERIAL_SKIN | MATERIAL_DECAL | MATERIAL_DECAL_ARRAY | MATERIAL_BODY},
     {.hash = 0x41311B0A, .form = MATERIAL_KIND_UNIT | MATERIAL_DECAL | MATERIAL_DECAL_ARRAY | MATERIAL_DIRT | MATERIAL_BODY},
     {.hash = 0x416891E1, .form = MATERIAL_KIND_UNIT | MATERIAL_FACTION | MATERIAL_DIRT | MATERIAL_BODY},
+    {.hash = 0x41741DC5, .form = MATERIAL_KIND_ROCK | MATERIAL_FACTION | MATERIAL_VERTEX_GLOSS | MATERIAL_SNOW | MATERIAL_TDD_WEATHER},
     {.hash = 0x431C6548, .form = MATERIAL_KIND_BRANCH | MATERIAL_TDD_WEATHER | MATERIAL_CUTS},
     {.hash = 0x44DC5130, .form = MATERIAL_KIND_RIGID | MATERIAL_FACTION | MATERIAL_FIRE | MATERIAL_SNOW | MATERIAL_RAIN | MATERIAL_DIVIDES | MATERIAL_CUTS},
     {.hash = 0x45A698A6, .form = MATERIAL_KIND_UNIT | MATERIAL_FACTION | MATERIAL_DECAL | MATERIAL_DIRT | MATERIAL_BODY},

@@ -4725,8 +4725,18 @@ void Capture(Context& command, const SceneShader& shader) {
     if (corner_values != nullptr) {
       corners_first = rt_material::surfaces.TakeCorners(vertex_count);
     }
-    surface = rt_material::surfaces.Take(native, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
-                                         values->layout);
+    if (!values->is_depth_draw) {
+      surface = rt_material::surfaces.Take(native, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache),
+                                           values->layout);
+    } else if constexpr (INDEXED) {
+      // Its material's draw comes later in the frame (FillRock).
+      surface = rt_material::surfaces.ReserveRock(rt_terrain::ReadRockKey(native, {.first = arguments.first_index,
+                                                                                  .count = arguments.index_count,
+                                                                                  .base_vertex = arguments.vertex_offset,
+                                                                                  .first_instance = arguments.first_instance,
+                                                                                  .instances = arguments.instance_count}),
+                                                  key, values->layout);
+    }
     const auto& streamed = (plant != nullptr && plant->upright) ? values->upright_rows : values->rows;
     if (surface.number != 0 && streamed.output) {
       if (rt_material::surfaces.InstancesFit(instances)) {
@@ -5677,6 +5687,57 @@ void CaptureDraw(Context& command, const void*) {
   }
   Capture(command, masked);
 }
+
+#ifdef TWATTILA_HIT_MATERIALS
+// After a rock's material draw (rt_material::ROCK_MATERIALS), its state bound: the surface that its captured depth draw reserved gets the material.
+template <typename Context>
+void FillRock(Context& command, const void*) {
+  if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
+    auto* native = NativeContext(command.cmd_list);
+    if (native == nullptr) return;
+    if (host.game_input_layout != nullptr) {
+      host.game_input_layout(native);
+    }
+    const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache);
+    const auto& arguments = command.arguments;
+    const auto rock = rt_terrain::ReadRockKey(native, {.first = arguments.first_index,
+                                                       .count = arguments.index_count,
+                                                       .base_vertex = arguments.vertex_offset,
+                                                       .first_instance = arguments.first_instance,
+                                                       .instances = arguments.instance_count});
+    const std::unique_lock lock(runtime.mutex);
+    if (!rt_material::surfaces.On() || !rt_material::surfaces.HasRock(rock)) return;
+    ComPtr<ID3D11VertexShader> game_vertex_shader;
+    ComPtr<ID3D11GeometryShader> game_geometry_shader;
+    ComPtr<ID3D11PixelShader> game_pixel_shader;
+    ComPtr<ID3D11Buffer> game_output;
+    D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    native->VSGetShader(game_vertex_shader.GetAddressOf(), nullptr, nullptr);
+    native->GSGetShader(game_geometry_shader.GetAddressOf(), nullptr, nullptr);
+    native->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
+    native->SOGetTargets(1, game_output.GetAddressOf());
+    native->IAGetPrimitiveTopology(&topology);
+    native->PSSetShader(nullptr, nullptr, 0);
+    native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    dlaa_bridge::BeforeSharedWrites(native);
+    uint64_t mesh = 0;
+    const auto surface = rt_material::surfaces.FillRock(native, pixel_shader, rock, &mesh);
+    constexpr UINT APPEND = UINT_MAX;
+    ID3D11Buffer* output = game_output.Get();
+    native->SOSetTargets(1, &output, &APPEND);
+    native->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
+    native->GSSetShader(game_geometry_shader.Get(), nullptr, 0);
+    native->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+    native->IASetPrimitiveTopology(topology);
+    // As at a placed draw: of a mesh captured this frame Trace holds the material.
+    if (const auto known = runtime.known.find(mesh);
+        surface.number != 0 && known != runtime.known.end() && !known->second.gone && !rt_material::surfaces.Hold(&known->second.held, surface.material)) {
+      known->second.gone = true;
+      known->second.captured_again = false;
+    }
+  }
+}
+#endif
 
 // An indirect draw of a listed shader (SceneShader::indirect): the GPU has made its numbers, the whole buffer read once a frame (a
 // wait for the GPU, 1.2 ms on the replay at 4K, so not for a draw that was empty lately: it joins a frame or so late), then it is
@@ -8870,6 +8931,14 @@ constexpr auto OnAnyDraw = []<typename Context>(Context& command) -> renodx::uti
   }
   return {};
 };
+
+#ifdef TWATTILA_HIT_MATERIALS
+// On rt_material::ROCK_MATERIALS, as the add-on registers it.
+constexpr auto OnRockDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!internal::active.load(std::memory_order_relaxed) || !dlaa_bridge::bridge.ray_tracing) return {};
+  return {.post_callback = &internal::FillRock<Context>};
+};
+#endif
 
 // Host::object_engine: the engine's write of changed objects into their buffer.
 constexpr auto OnObjectScatter = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {

@@ -22,6 +22,7 @@
 
 #include "./dxbc.hpp"
 #include "./output_bindings.hpp"
+#include "./rt_rock_key.hpp"
 
 #ifdef TWATTILA_HIT_MATERIALS
 #include <atomic>
@@ -227,20 +228,6 @@ struct Level {
   float sign = 1.f;  // -1: north down, where the game's own view is mirrored that way (the tiles and boxes cull one side)
 };
 
-// A rock's draw, the same in the depth pass (which ray tracing's capture sees) and in the pass that has its material and blend state.
-struct RockKey {
-  std::array<ID3D11Buffer*, 4> vertex_buffers = {};
-  std::array<UINT, 4> offsets = {};
-  ID3D11Buffer* index_buffer = nullptr;
-  UINT index_offset = 0;
-  UINT first = 0;
-  UINT count = 0;
-  INT base_vertex = 0;
-  UINT first_instance = 0;
-  UINT instances = 0;
-
-  bool operator==(const RockKey&) const = default;
-};
 struct Rock {
   RockKey key;
   uint32_t blend = 0;
@@ -748,35 +735,13 @@ inline uint32_t ReadBlends(ID3D11DeviceContext* context) {
   return blends;
 }
 
-// `first`, `count`, `base_vertex`, `first_instance`, `instances`: the draw's; what is bound completes it.
-inline RockKey ReadRockKey(ID3D11DeviceContext* context, RockKey draw) {
-  std::array<ComPtr<ID3D11Buffer>, 4> vertex_buffers;
-  std::array<UINT, 4> strides = {};
-  std::array<ID3D11Buffer*, 4> bound = {};
-  context->IAGetVertexBuffers(0, static_cast<UINT>(bound.size()), bound.data(), strides.data(), draw.offsets.data());
-  ComPtr<ID3D11Buffer> index_buffer;
-  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
-  context->IAGetIndexBuffer(index_buffer.GetAddressOf(), &format, &draw.index_offset);
-  // Compared within the frame only, never followed: the references go back.
-  for (size_t slot = 0; slot < bound.size(); ++slot) {
-    draw.vertex_buffers[slot] = bound[slot];
-    vertex_buffers[slot].Attach(bound[slot]);
-  }
-  draw.index_buffer = index_buffer.Get();
-  return draw;
-}
-
 // A captured rock's blending among the frame's material draws. The game fills the instances of its depth and its material pass on their
 // own, so the two draws may lie at other places of their buffers: then the same mesh's, which has the same material and state
 // (`by_mesh`). BLENDS_UNKNOWN: no material draw of it.
 inline uint32_t FindRockBlends(std::span<const Rock> rocks, const RockKey& key, bool* by_mesh) {
   *by_mesh = false;
   if (const auto rock = std::ranges::find(rocks, key, &Rock::key); rock != rocks.end()) return rock->blend;
-  const auto rock = std::ranges::find_if(rocks, [&](const Rock& other) {
-    return other.key.vertex_buffers[0] == key.vertex_buffers[0] && other.key.offsets[0] == key.offsets[0] && other.key.index_buffer == key.index_buffer
-           && other.key.index_offset == key.index_offset && other.key.first == key.first && other.key.count == key.count
-           && other.key.base_vertex == key.base_vertex;
-  });
+  const auto rock = std::ranges::find_if(rocks, [&](const Rock& other) { return other.key.SameMesh(key); });
   if (rock == rocks.end()) return BLENDS_UNKNOWN;
   *by_mesh = true;
   return rock->blend;
@@ -1177,7 +1142,7 @@ inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_roc
     if (by_mesh) {
       internal::NoteFault(Fault::ROCK_BY_MESH, "a rock's depth and material draws have other instances: paired by the mesh.");
     } else if (output.rock_blends.back() == BLENDS_UNKNOWN) {
-      internal::NoteFault(Fault::ROCK_ALONE, "a rock without a material draw that we know: its own colour and normal alone.");
+      internal::NoteFault(Fault::ROCK_ALONE, "a rock without a material draw that we know: the rays keep the colour of a hit without textures.");
     }
   }
   return output;
