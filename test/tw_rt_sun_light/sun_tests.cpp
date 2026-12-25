@@ -17,6 +17,9 @@
 // 3's z 0: no lobe), in the half shadow over in the whole sun.
 // Must fail: the skin's light past the horizon cut to 0; the sun's colour x 0.5; 2 % of the skin's rest counted as lobe (their
 // sum stays right).
+// The sun's share out of the torches' memory at the sun draws (R-2545, step A3): the same builds as the add-on patches them for Attila 64
+// (screen_space_shadows.hpp Patch, `above_one`) with 1 - K at t49, in the whole sun and in a half shadow. K 0 to 1: the picture of the patch
+// before, bit for bit. K 4: 4 times K 1's, relative 1e-4, the skins' light from behind included. Must fail: the patch before at K 4.
 // SunLightWeight: above 0 wherever the game adds light, 0 for a texel without a normal (NaN), never below 0.
 // Not drawn: the 12 multisampled builds (the same steps once a sample, read side by side with their twins here).
 
@@ -41,7 +44,8 @@
 #include <string>
 #include <vector>
 
-#include "../../src/games/twattila/dxbc.hpp"
+#include "../../src/games/twattila/screen_space_shadows.hpp"
+#include "../tw_particle_history/mock_reshade.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 
 namespace {
@@ -216,12 +220,21 @@ class Game {
     ComPtr<ID3D11PixelShader> pixel;
   };
 
-  Loaded Load(const Shader& shader, bool as_shipped) {
+  // What the add-on makes of the shader for the sun's occlusion at t49 (screen_space_shadows.hpp OnCreatePipeline for this row).
+  enum class SunPatch { NONE, TO_ONE, ABOVE_ONE };
+
+  Loaded Load(const Shader& shader, bool as_shipped, SunPatch patch = SunPatch::NONE) {
     std::ifstream file(folder_ / std::format("0x{:08X}.{}.cso", shader.hash, shader.target), std::ios::binary);
     std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     if (bytes.empty()) gpu::Fail(std::format("no {:08X} in the dump", shader.hash));
     Loaded loaded;
     Check(D3DReflect(bytes.data(), bytes.size(), IID_PPV_ARGS(&loaded.reflection)), "reflection");
+    if (patch != SunPatch::NONE) {
+      const bool whole_light = shader.model == SKIN && shader.shadow;  // light_bounce::SunDraw::whole_light; without a shadow: shadowless
+      bytes = twattila::screen_space_shadows::internal::Patch(bytes, false, 1, false, whole_light, whole_light || !shader.shadow, 0, {}, false,
+                                                              patch == SunPatch::ABOVE_ONE);
+      if (bytes.empty()) gpu::Fail(std::format("{:08X} takes no patch", shader.hash));
+    }
     if (!as_shipped) {
       twattila::dxbc::Program program = twattila::dxbc::Read(bytes);
       // A shader without the declaration has no flag set: it is the unfused form already.
@@ -237,7 +250,8 @@ class Game {
   // The shader's rgb over the case's surfaces. `cascades` 0: shadow 1; else every pixel in the first one, at the middle of a
   // map whose neighbours, columns and channels, have the two depths by turns: the builds average four neighbours, four channels
   // of one texel, or (BA04D236) take the map's own number for the shadow.
-  std::vector<Float4> Draw(const Loaded& shader, const Case& surfaces, float cascades, std::array<float, 2> map_depths) {
+  // `occlusion`: the patched builds' at t49 (0: the whole sun, as with nothing bound).
+  std::vector<Float4> Draw(const Loaded& shader, const Case& surfaces, float cascades, std::array<float, 2> map_depths, float occlusion = 0.f) {
     context_->ClearState();
     std::vector<ComPtr<ID3D11Buffer>> buffers;
     std::vector<ComPtr<ID3D11SamplerState>> samplers;
@@ -289,6 +303,10 @@ class Game {
         views.push_back(View(texels, bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE, shadow_map && compares));
         context_->PSSetShaderResources(bind.BindPoint, 1, views.back().GetAddressOf());
       }
+    }
+    if (occlusion != 0.f) {
+      views.push_back(View(std::vector<Float4>(PIXELS, Float4{occlusion, occlusion, occlusion, occlusion}), false, true));
+      context_->PSSetShaderResources(twattila::screen_space_shadows::internal::MASK_SLOT, 1, views.back().GetAddressOf());
     }
     const D3D11_TEXTURE2D_DESC target_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
     ComPtr<ID3D11Texture2D> target;
@@ -600,6 +618,51 @@ int main(int argc, char** argv) {
       }
     }
   }
+  size_t cut_at_one = 0;  // channels the patch before draws wrong at K 4
+  for (const Shader& shader : SHADERS) {
+    if (shader.hash == 0x9ECED7F8) continue;  // the water's mirror view: never given a share
+    const Game::Loaded before = game.Load(shader, true, Game::SunPatch::TO_ONE);
+    const Game::Loaded now = game.Load(shader, true, Game::SunPatch::ABOVE_ONE);
+    size_t compared = 0;
+    size_t apart = 0;    // K 0 to 1
+    size_t lit = 0;
+    size_t not_four = 0;  // K 4
+    double worst = 0.0;
+    for (uint32_t seed = 0; seed < 4; ++seed) {
+      for (const float cascades : {0.f, 4.f}) {
+        const std::array<float, 2> map = (cascades == 0.f) ? std::array{1.f, 1.f} : std::array{0.25f, 0.75f};
+        for (const bool ambient : {false, true}) {
+          const Case surfaces = MakeCase(seed, shader.model, seed % 4 != 3, ambient);
+          for (const float share : {0.f, 0.3f, 0.75f, 1.f}) {
+            const std::vector<Float4> old_picture = game.Draw(before, surfaces, cascades, map, 1.f - share);
+            const std::vector<Float4> picture = game.Draw(now, surfaces, cascades, map, 1.f - share);
+            for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+              ++compared;
+              if (std::memcmp(&old_picture[pixel], &picture[pixel], sizeof(Float4)) != 0) ++apart;
+            }
+          }
+          if (ambient) continue;  // K 4 with the sun's own light alone in the picture
+          const std::vector<Float4> once = game.Draw(now, surfaces, cascades, map);
+          const std::vector<Float4> four = game.Draw(now, surfaces, cascades, map, -3.f);
+          const std::vector<Float4> old_four = game.Draw(before, surfaces, cascades, map, -3.f);
+          for (uint32_t pixel = 0; pixel < PIXELS; ++pixel) {
+            if (pixel == NO_NORMAL) continue;
+            for (int channel = 0; channel < 3; ++channel) {
+              const double wanted = 4.0 * double(once[pixel][channel]);
+              if (!(wanted >= std::ldexp(1.0, -14))) continue;
+              ++lit;
+              const double off = std::abs(double(four[pixel][channel]) - wanted) / wanted;
+              worst = std::max(worst, off);
+              if (!(off <= 1e-4)) ++not_four;
+              if (!(std::abs(double(old_four[pixel][channel]) - wanted) / wanted <= 1e-4)) ++cut_at_one;
+            }
+          }
+        }
+      }
+    }
+    report(apart == 0 && not_four == 0 && lit >= PIXELS, std::format("A3 {:08X} the sun's share at the draw: {} pixels at K 0 to 1, {} not as before; {} channels at K 4, {} not 4 times K 1's, worst {:.2e}", shader.hash, compared, apart, lit, not_four, worst));
+  }
+  report(cut_at_one > 0, std::format("planted, must be caught: the shadow still cut at 1: {} channels outside at K 4", cut_at_one));
   std::printf("INFO fxc and dxc apart by at most %llu ulp\n", static_cast<unsigned long long>(fxc_dxc_ulp));
   report(weights_wrong == 0 && weights > 0, std::format("SunLightWeight: {} surfaces, {} wrong", weights, weights_wrong));
   for (const Fault& fault : faults) report(fault.outside > 0, std::format("planted, must be caught: {}: {} surfaces outside", fault.name, fault.outside));

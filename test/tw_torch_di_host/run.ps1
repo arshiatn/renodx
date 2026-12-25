@@ -31,8 +31,8 @@ $mutants = @(
      Edit = '| ((di_ask && tw_host_mutant != 3) ? 2u : 0u) |' },
   @{ N = 4; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the ratio bit'; Anchor = 'std::bit_cast<float>((light_ratio ? 1u : 0u)'
      Edit = 'std::bit_cast<float>(((light_ratio && tw_host_mutant != 4) ? 1u : 0u)' },
-  @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)'
-     Edit = '.di_flags = ((di_ask && tw_host_mutant != 5) ? dlaa_bridge::RT_DI_LIGHTS : 0u)' },
+  @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = ((di_ask || sun_ask) ? dlaa_bridge::RT_DI_LIGHTS : 0u)'
+     Edit = '.di_flags = (((di_ask || sun_ask) && tw_host_mutant != 5) ? dlaa_bridge::RT_DI_LIGHTS : 0u)' },
   @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((counts && di_ask) ?'
      Edit = 'runtime.di_frame = (((counts || tw_host_mutant == 6) && di_ask) ?' },
   @{ N = 7; Gate = 3; File = 'rt_core.hpp'; What = 'the later light draws of a refused frame bound'
@@ -50,8 +50,8 @@ $mutants = @(
   @{ N = 12; Gate = 12; File = 'rt_core.hpp'; What = 'a deferred context taken'
      Anchor = "auto* native = internal::NativeContext(cmd_list);`n  if (native == nullptr) return on;"
      Edit = "auto* native = (tw_host_mutant == 12) ? reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()) : internal::NativeContext(cmd_list);`n  if (native == nullptr) return on;" },
-  @{ N = 13; Gate = 2; File = 'rt_core.hpp'; What = 'the trace''s depth not handed on'; Anchor = 'asked, runtime.trace_depth.Get(),'
-     Edit = 'asked, (tw_host_mutant == 13 ? nullptr : runtime.trace_depth.Get()),' },
+  @{ N = 13; Gate = 2; File = 'rt_core.hpp'; What = 'the trace''s depth not handed on'; Anchor = "        runtime.trace_depth.Get(),`n        [&](const"
+     Edit = "        (tw_host_mutant == 13 ? nullptr : runtime.trace_depth.Get()),`n        [&](const" },
   @{ N = 14; Gate = 2; File = 'torch_di_host.hpp'; What = 'the copy named its own source'; Anchor = '.stencil_copy_of = anti_aliasing::DepthCopySource(trace_depth)'
      Edit = '.stencil_copy_of = (tw_host_mutant == 14 ? trace_depth : anti_aliasing::DepthCopySource(trace_depth))' },
   @{ N = 15; Gate = 10; File = 'torch_di_host.hpp'; What = 'off: the light draws'' state kept'; Anchor = 'if (internal::state.objects.device != nullptr) {'
@@ -122,8 +122,8 @@ $mutants = @(
      Edit = 'pixel_shader) != UNLIT_SUN_SHADERS.end() && tw_host_mutant != 47 &&' },
   @{ N = 48; Gate = 19; File = 'rt_core.hpp'; What = 'a real smooth torch told as a linear one'; Anchor = 'colour[2], static_cast<float>(falloff)};'
      Edit = 'colour[2], static_cast<float>(tw_host_mutant == 48 ? runtime.light_kinds.back() : falloff)};' },
-  @{ N = 49; Gate = 20; File = 'torch_di_host.hpp'; What = 'our passes under the game''s predicate'; Anchor = "const PredicateOff predicate_off(native);`n        return torch_di::OnLightDraw("
-     Edit = "std::optional<PredicateOff> predicate_off;`n        if (tw_host_mutant != 49) predicate_off.emplace(native);`n        return torch_di::OnLightDraw(" },
+  @{ N = 49; Gate = 20; File = 'torch_di_host.hpp'; What = 'our passes under the game''s predicate'; Anchor = "const PredicateOff predicate_off(native);`n        return run("
+     Edit = "std::optional<PredicateOff> predicate_off;`n        if (tw_host_mutant != 49 && tw_host_mutant != 71) predicate_off.emplace(native);`n        return run(" },
   @{ N = 50; Gate = 21; File = 'rt_core.hpp'; What = 'the smoke''s store asked by the row''s torches'; Anchor = 'StoresSmokeLight(runtime.settings) && runtime.eye[3]'
      Edit = 'StoresSmokeLight(runtime.settings) && (tw_host_mutant != 50 || lights) && (tw_host_mutant != 53 || !runtime.light_history.Lights().empty()) && runtime.eye[3]' },
   @{ N = 51; Gate = 21; File = 'rt_scene.hpp'; What = 'smoke with the row''s torches alone'; Anchor = '(internal::runtime.air_apart ? objects.air_light_constants'
@@ -138,7 +138,29 @@ $mutants = @(
   @{ N = 56; Gate = 22; File = 'rt_scene.hpp'; What = 'the store in a frame that did not ask for it'; Anchor = 'if (runtime.smoke_light_frame != runtime.frame || '
      Edit = 'if ((tw_host_mutant != 56 && runtime.smoke_light_frame != runtime.frame) || ' },
   @{ N = 57; Gate = 22; File = 'rt_scene.hpp'; What = 'the game''s sampler not put back'; Anchor = 'post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());'
-     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' }
+     Edit = 'if (tw_host_mutant != 57) post_native->PSSetSamplers(11, 1, game_sampler.GetAddressOf());' },
+  # The sun in the torches' memory (from 70 on: other branches count on from 57).
+  @{ N = 70; Gate = 23; File = 'torch_di_host.hpp'; What = 'no checks at the sun draws'; Anchor = '.sun_checks = sun.checks,'
+     Edit = '.sun_checks = sun.checks && tw_host_mutant != 70,' },
+  # 71's edit is mutant 49's line.
+  @{ N = 71; Gate = 24; What = 'the sun draws'' passes under the game''s predicate' },
+  @{ N = 72; Gate = 23; File = 'rt_core.hpp'; What = 'the sun in the light request alone'; Anchor = '| (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)'
+     Edit = '| ((sun_ask && tw_host_mutant != 72) ? dlaa_bridge::RT_DI_SUN : 0u)' },
+  @{ N = 73; Gate = 23; File = 'rt_core.hpp'; What = 'the sun asked while the mode does not run'; Anchor = 'unified_ask && runtime.unified_runs && runtime.settings.sun_shadows'
+     Edit = 'unified_ask && (runtime.unified_runs || tw_host_mutant == 73) && runtime.settings.sun_shadows' },
+  @{ N = 74; Gate = 23; File = 'rt_core.hpp'; What = 'the sun in a frame whose masks are on their way'; Anchor = 'runtime.sun_ask_frame = ((counts && sun_ask)'
+     Edit = 'runtime.sun_ask_frame = (((counts || (traced && tw_host_mutant == 74)) && sun_ask)' },
+  @{ N = 75; Gate = 23; File = 'rt_core.hpp'; What = 'the sun asked where the list''s torches did not'; Anchor = 'const bool sun_ask = sun_wanted && (di_ask ||'
+     Edit = 'const bool sun_ask = sun_wanted && (tw_host_mutant == 75 || di_ask ||' },
+  @{ N = 76; Gate = 23; File = 'rt_core.hpp'; What = 'an older frame''s share at the sun draws'; Anchor = 'screen_space == nullptr && runtime.sun_share_frame == runtime.frame;'
+     Edit = 'screen_space == nullptr && (runtime.sun_share_frame == runtime.frame || (tw_host_mutant == 76 && objects.sun_occlusion_srv != nullptr));' },
+  @{ N = 77; Gate = 23; File = 'rt_core.hpp'; What = 'every reader gets the share'; Anchor = 'const bool share = high_definition &&'
+     Edit = 'const bool share = (high_definition || tw_host_mutant == 77) &&' }
+)
+# Not mutants: what the tests hold still, off unless a gate says so.
+$switches = @(
+  @{ File = 'rt_core.hpp'; Anchor = 'return SUN_IN_MEMORY || asked;'; Edit = 'return SUN_IN_MEMORY || asked || tw_host_sun_in_memory;' },
+  @{ File = 'hit_texture_pages.hpp'; Anchor = 'return !masks_there_ && !by_resource_.empty()'; Edit = 'return tw_host_masks_wait || !masks_there_ && !by_resource_.empty()' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
@@ -149,6 +171,12 @@ foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_
     if ($count -ne 1) { throw "mutant $($mutant.N): its line in $($file.Name) found $count times (want 1): $($mutant.Anchor)" }
     $text = $text.Replace($mutant.Anchor, $mutant.Edit)
   }
+  foreach ($switch in $switches) {
+    if ($switch.File -ne $file.Name) { continue }
+    $count = ([regex]::Matches($text, [regex]::Escape($switch.Anchor))).Count
+    if ($count -ne 1) { throw "a switch's line in $($file.Name) found $count times (want 1): $($switch.Anchor)" }
+    $text = $text.Replace($switch.Anchor, $switch.Edit)
+  }
   # The copies' includes: the headers beside them, everything else from the repository.
   $text = $text.Replace('#include "../../../external/', '#include "external/').Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/')
   $text = [regex]::Replace($text, '#include "\./([^"/]+/)', '#include "src/games/twattila/$1')
@@ -156,7 +184,7 @@ foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_
   if (-not (Test-Path -LiteralPath $copy) -or [IO.File]::ReadAllText($copy) -cne $text) { [IO.File]::WriteAllText($copy, $text, $utf8) }
 }
 $list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`")" }) -join ' '
-[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_host_mutant = 0;`n#define HOST_MUTANTS(X) $list`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_host_mutant = 0;`ninline bool tw_host_sun_in_memory = false;`ninline bool tw_host_masks_wait = false;`n#define HOST_MUTANTS(X) $list`n", $utf8)
 
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

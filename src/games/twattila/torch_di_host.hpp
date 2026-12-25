@@ -8,7 +8,8 @@
 // Path-Traced Torch Light's host half on the 64-bit port (torch_di.hpp is its core, design d_s8_1205.md 3.2-3.6): the
 // light-draw state, asked by each trace request (rt_core.hpp Host::torch_di_ask) and fed every point-light draw (the 40
 // light shaders, any view: a lowdef one in any view stops the next asks) under the ray tracing's lock. With real torches also at
-// the end of the main view's sun draws, before the light draws (OnSunEnd).
+// the end of the main view's sun draws, before the light draws (OnSunEnd). With the sun in the torches' memory (rt_core.hpp
+// SUN_IN_MEMORY) the request goes out before the main view's first sun draw (OnFirstSunDraw), which takes the sun's share out of it.
 
 #include <windows.h>
 
@@ -18,6 +19,7 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <span>
@@ -76,11 +78,11 @@ struct SunBindings {
 };
 static SunBindings sun_bindings;
 
-// The frame's pass at a light draw (`shader_hash`), or at the sun draws' end (0).
-inline void RunPass(reshade::api::command_list* cmd_list, uint32_t shader_hash) {
+// The frame's pass at a light draw (`shader_hash`), at a sun draw (`sun_draw`), or at the sun draws' end (neither).
+inline void RunPass(reshade::api::command_list* cmd_list, uint32_t shader_hash, const light_bounce::SunDraw* sun_draw = nullptr) {
   const bool on = rt_scene::TorchDiLightDraw(
-      cmd_list, shader_hash != 0u, [&](ID3D11DeviceContext* native, uint64_t frame, bool asked, ID3D11Resource* trace_depth, const auto& trace_di,
-                                       const auto& time_part) {
+      cmd_list, shader_hash != 0u, [&](ID3D11DeviceContext* native, uint64_t frame, bool asked, const rt_scene::SunShare& sun,
+                                       ID3D11Resource* trace_depth, const auto& trace_di, const auto& time_part) {
         // RENODX_TW_DI_LIVE_STENCIL=1 (a test switch, off): where the game made no copy (its own SSAO off), the light draws'
         // stencil read where it lies instead of through a copy of ours.
         static const bool live_stencil = [] {
@@ -89,19 +91,26 @@ inline void RunPass(reshade::api::command_list* cmd_list, uint32_t shader_hash) 
         }();
         const auto& bridge = dlaa_bridge::bridge;
         const auto render_size = rt_scene::TW_HOST.render_size();
-        // The copy, the clears, the pack and the composite always run: the frame's torches are dark already (as RecordSurface below).
+        const auto run = [&](const torch_di::LightDraw& draw, const torch_di::SetViews& set, const auto& request_di, const auto& mark_pass) {
+          if (sun_draw != nullptr) return torch_di::OnSunDraw(&internal::state, native, draw, set, request_di, mark_pass);
+          return torch_di::OnLightDraw(&internal::state, native, draw, set, request_di, mark_pass);
+        };
+        // The copy, the clears, the pack, the sun's share and the composite always run: the frame's torches are dark already (as
+        // RecordSurface below), and last frame's share would stand.
         const PredicateOff predicate_off(native);
-        return torch_di::OnLightDraw(
-            &internal::state, native,
+        return run(
             {.shader_hash = shader_hash, .frame = frame, .main_view = frame_history::MainViewport(native),
-             .asked = asked, .torch_real = rt_scene::internal::TorchReal(), .sun_end = (shader_hash == 0u), .render_width = render_size[0], .render_height = render_size[1],
+             .asked = asked, .sun_asked = sun.asked, .sun_checks = sun.checks,
+             .low_definition = (sun_draw != nullptr && sun_draw->low_definition), .channel_slot = (sun_draw != nullptr ? sun_draw->gbuffer_slot : 0u),
+             .torch_real = rt_scene::internal::TorchReal(), .sun_end = (shader_hash == 0u), .render_width = render_size[0], .render_height = render_size[1],
              // The ambient occlusion pass's depth: the game's copy of the depth-stencil the lights test. No draw writes its
              // stencil between that copy and the lights (12-21: 0 of 2066 draws in 34 frame traces, night and day, skinned
              // units, SSAO on and off; both stencils equal at every pixel of 24 dumped 4K frames).
              .stencil_copy = trace_depth, .stencil_copy_of = anti_aliasing::DepthCopySource(trace_depth), .live_stencil = live_stencil},
             {.light_surface = bridge.rt_light_surface.uav.Get(),
              .di_light_uavs = {bridge.rt_di_light[0].uav.Get(), bridge.rt_di_light[1].uav.Get()},
-             .di_light_views = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()}},
+             .di_light_views = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()},
+             .sun_share_uavs = {bridge.rt_sun_share.uav.Get(), bridge.rt_sun_share_tint.uav.Get()}},
             [&](uint32_t di_flags) {
               return trace_di({.frame = static_cast<uint32_t>(frame), .width = render_size[0], .height = render_size[1], .di_flags = di_flags});
             },
@@ -133,6 +142,15 @@ inline void RunPass(reshade::api::command_list* cmd_list, uint32_t shader_hash) 
 
 constexpr auto OnLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   internal::RunPass(command.cmd_list, command.matched_shader_hash);
+  return {};
+};
+
+// A sun draw (pre), after rt_scene's own hook (it writes the frame's sun) and before the screen-space shadows' (it binds what the sun
+// draw reads at t49): the torches' memory with the sun in it, asked before the main view's first one.
+constexpr auto OnFirstSunDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (rt_scene::internal::SunInMemory()) {
+    internal::RunPass(command.cmd_list, 0u, std::addressof(command.template GetCallbackData<T>()));
+  }
   return {};
 };
 
@@ -225,6 +243,9 @@ inline bool Ask(uint64_t frame, bool torch_real) {
   return false;
 }
 
+// Host::torch_sun_ask: the sun draws' verdict.
+inline bool AskSun(uint64_t frame) { return torch_di::SunAllowed(internal::state, frame); }
+
 // Host::record_surface (a recording's, tests only): the light surface as the light draws' pack writes it (torch_di.hpp), at
 // the trace, so every recorded trace has it: with the row off, by day, without a torch in view. With the row on the light
 // draws write the same texture again before the DI request.
@@ -295,6 +316,14 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   }
 }
 
+// After rt_scene::InstallSunDraws and before screen_space_shadows::Install (OnFirstSunDraw).
+inline void InstallFirstSunDraw(std::span<const light_bounce::SunDraw> sun_draws) {
+  for (const light_bounce::SunDraw& draw : sun_draws) {
+    renodx::utils::command_action::Register(
+        OnFirstSunDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
+  }
+}
+
 // After rt_scene's InstallPointLights and InstallPointShadowLights: their hooks bind the trace's mask at the same draws first; and
 // before light_bounce::Install, which draws some of `sun_draws` (its own) again itself.
 inline void Install(std::span<const light_bounce::SunDraw> sun_draws) {
@@ -319,6 +348,7 @@ inline void Install(std::span<const light_bounce::SunDraw> sun_draws) {
 inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnLightDraw);
   renodx::utils::command_action::Unregister(OnSunDraw);
+  renodx::utils::command_action::Unregister(OnFirstSunDraw);
   light_bounce::internal::sun_end_due.store(false);
   {
     const std::unique_lock lock(internal::sun_bindings.mutex);

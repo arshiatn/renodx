@@ -245,6 +245,9 @@ struct PrepareOptions {
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
   // no DI, rt_di_ok reads 0).
   bool torch_di = false;
+  // With `torch_di`: `bridge.rt_sun_share` (Shared::rt_sun_share, RT_DI_SUN), and with Coloured Shadows its colour, `bridge.rt_sun_share_tint`.
+  bool sun_share = false;
+  bool sun_share_tint = false;
   bool geo_normal = false;  // `bridge.rt_geo_normal` (Shared::rt_geo_normal), with ray tracing
   bool fog_smoke = false;  // `bridge.rt_smoke_map` and `bridge.rt_smoke_views` (Fog Shadows with Smoke Shadows), with ray tracing
   bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
@@ -422,6 +425,9 @@ struct Bridge {
   // PrepareOptions::torch_di's (v32 fields): the light surface the add-on packs, the two DI textures the helper writes.
   Texture rt_light_surface;
   std::array<Texture, 2> rt_di_light;
+  // PrepareOptions::sun_share's and sun_share_tint's (v67 fields), cleared by the add-on, written by the helper.
+  Texture rt_sun_share;
+  Texture rt_sun_share_tint;
   // PrepareOptions::late_light's (v72 fields): the late surfaces the add-on draws, the sun on them the helper writes. Empty where they
   // could not be made (the set is whole without them).
   struct DrawnTexture : Texture {
@@ -1347,6 +1353,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rr_hit_distance = {};
   bridge.rt_light_surface = {};
   bridge.rt_di_light = {};
+  bridge.rt_sun_share = {};
+  bridge.rt_sun_share_tint = {};
   bridge.rt_late_depth = {};
   bridge.rt_late_surface = {};
   bridge.rt_late_visibility = {};
@@ -1458,6 +1466,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.environment = options.environment && reflections;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
+  options.sun_share = options.sun_share && options.torch_di;
+  options.sun_share_tint = options.sun_share_tint && options.sun_share;
   options.geo_normal = options.geo_normal && ray_tracing;
   options.fog_smoke = options.fog_smoke && ray_tracing;
   options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
@@ -1555,6 +1565,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rr_hit_distance = {};
     bridge.rt_light_surface = {};
     bridge.rt_di_light = {};
+    bridge.rt_sun_share = {};
+    bridge.rt_sun_share_tint = {};
     bridge.rt_late_depth = {};
     bridge.rt_late_surface = {};
     bridge.rt_late_visibility = {};
@@ -1724,6 +1736,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                         || ((!make_light_surface || make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_light_surface, &shared.rt_light_surface))
                             && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[0], &shared.rt_di_light[0])
                             && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[1], &shared.rt_di_light[1])))
+                    && (!options.sun_share || make(DXGI_FORMAT_R16G16_FLOAT, &bridge.rt_sun_share, &shared.rt_sun_share))
+                    && (!options.sun_share_tint || make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_sun_share_tint, &shared.rt_sun_share_tint))
                     && make_extra()
                     && (!options.exposure_texture
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.dlss_exposure_texture, &shared.dlss_exposure_texture, 1, 1))

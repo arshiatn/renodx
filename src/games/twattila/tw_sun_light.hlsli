@@ -17,8 +17,9 @@
 //   draw's (they need the ambient light too);
 // - the low-definition builds: each of them cuts its sum at 1 (mov_sat, mad_sat, add_sat), so the sun's part has no value
 //   of its own there.
-// The skin's light comes in two parts because the shader puts the shadow on the lobe twice: a pixel that gets K of the sun
-// through a visibility of V adds rest x K + lobe x V x K. At K = V = 1 that is the game's lit pixel.
+// The skin's light comes in two parts because the game's shader puts its own shadow on the lobe twice. The add-on's patch puts what the
+// rays bring on the whole of the sun's light once (screen_space_shadows.hpp Patch, SunDraw::whole_light): a pixel that gets K of the
+// sun adds (rest + lobe) x K. At K = 1 that is the game's lit pixel.
 #ifndef SRC_GAMES_TWATTILA_TW_SUN_LIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_TW_SUN_LIGHT_HLSLI_
 

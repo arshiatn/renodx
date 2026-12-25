@@ -174,6 +174,9 @@ struct Settings {
   // Path-Traced Torch Light's textures in the set (dlaa_bridge PrepareOptions::torch_di; rt_scene.hpp Configure: the row with
   // Ray Reconstruction).
   bool torch_di = false;
+  // The sun's share out of the torches' memory in the set, and its colour (dlaa_bridge PrepareOptions::sun_share, sun_share_tint).
+  bool sun_share = false;
+  bool sun_share_tint = false;
   // The smoke's maps for the fog in the set (dlaa_bridge PrepareOptions::fog_smoke; rt_scene.hpp Configure).
   bool fog_smoke = false;
   bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
@@ -1966,6 +1969,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
        .fg_haze = frame_generation::HazeInstalled(),
        .torch_di = settings.torch_di,
+       .sun_share = settings.sun_share,
+       .sun_share_tint = settings.sun_share_tint,
        .geo_normal = object_motion::KnowsPast(),
        .fog_smoke = settings.fog_smoke,
        .fsr_masks = settings.method == Method::FSR && !fsr_masks_shader.empty(),

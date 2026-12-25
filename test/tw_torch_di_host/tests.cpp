@@ -66,8 +66,10 @@ constexpr uint32_t SKIN = 0x90981DA1;
 constexpr uint32_t LOWDEF = 0x89FF812E;
 constexpr uint32_t LIGHTS = 6;
 constexpr uint32_t SUN = 0xC64DB947;
+constexpr uint32_t LOWDEF_SUN = 0x9A79AB20;
 constexpr uint32_t UNLIT_SUN = 0xD54F2D3F;
-static constexpr std::array<twattila::light_bounce::SunDraw, 1> SUN_DRAWS = {{{.shader_hash = SUN, .standard = true}}};
+static constexpr std::array<twattila::light_bounce::SunDraw, 2> SUN_DRAWS = {{{.shader_hash = SUN, .standard = true},
+                                                                              {.shader_hash = LOWDEF_SUN, .standard = true, .low_definition = true}}};
 
 // What the stand-in helper was asked.
 struct Request {
@@ -201,6 +203,12 @@ struct FrameIn {
   int answered = -1;              // the helper's last answer on Smoke Light's store, so many frames before this one (-1: none)
   uint32_t sun_draws = 0;         // the main view's, before the light draws; 2: the game's unlit model's between them
   ID3D11Predicate* predicate = nullptr;  // the game's over the light draws, skipping them where its result is FALSE
+  ID3D11Predicate* sun_predicate = nullptr;  // the same over the sun draws
+  bool sun_channels = true;       // the G-buffer's first channel bound at the sun draws
+  bool sun_low_definition = false;  // one of the low-definition sun draws besides
+  bool unified = false;           // unified path tracing chosen,
+  bool unified_runs = true;       // and the helper's last answer has it running
+  bool masks_wait = false;        // the cut-out masks still on their way: the trace goes out, its picture is not shown
 };
 struct FrameOut {
   uint32_t words = 0;   // b9's word of the mask's kind
@@ -224,6 +232,9 @@ struct FrameOut {
   bool lit_early = false;                     // composited before the last sun draw
   bool bindings_back = true;                  // what the command after the sun draws has bound, as it was
   bool predicate_back = false;                // the game's predicate after the light draws, as it was
+  size_t asked_at_sun = 0;                    // the light requests after the first sun draw
+  bool share_at_sun = false;                  // a high-definition sun draw's occlusion is the share out of the memory,
+  bool share_elsewhere = false;               // any other reader's is
 };
 static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   auto& runtime = core::internal::runtime;
@@ -235,7 +246,10 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   }
   // Between presents only (Update's rows).
   scene->settings.light_bounce = in.ratio;
-  scene->settings.path_tracing = in.ratio;
+  scene->settings.path_tracing = in.ratio || in.unified;
+  scene->settings.unified = in.unified;
+  tw_host_masks_wait = in.masks_wait;
+  std::atomic_ref(bridge.shared->rt_di_ok).store(in.unified_runs ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u);
   scene->settings.light_ratio = in.ratio;
   scene->settings.all_lights = in.all;
   scene->settings.torch_real = in.real;
@@ -302,13 +316,30 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     const std::shared_lock lock(host::internal::state.mutex);
     return host::internal::state.composited_frame == runtime.frame;
   };
+  const auto light_requests = [] {
+    const std::unique_lock lock(requests_mutex);
+    return static_cast<size_t>(std::ranges::count(requests, 4u, &Request::kind));
+  };
+  context->SetPredication(in.sun_predicate, FALSE);
+  if (in.sun_low_definition) RunLightDraw(scene, {.hash = LOWDEF_SUN, .channels = in.sun_channels});
   for (uint32_t draw = 0; draw < in.sun_draws; ++draw) {
-    RunLightDraw(scene, {.hash = SUN});
+    RunLightDraw(scene, {.hash = SUN, .channels = in.sun_channels});
+    if (draw == 0) {
+      out.asked_at_sun = light_requests();
+      if (tw_host_sun_in_memory) {
+        const auto& objects = runtime.objects;
+        const auto* at_sun = core::Occlusion(context, nullptr, true);
+        out.share_at_sun = at_sun != nullptr && at_sun == objects.sun_occlusion_srv.Get();
+        const auto* elsewhere = core::Occlusion(context, nullptr);
+        out.share_elsewhere = elsewhere != nullptr && elsewhere == objects.sun_occlusion_srv.Get();
+      }
+    }
     if (draw + 1 < in.sun_draws) {
       host::OnSunEnd(&scene->cmd_list, UNLIT_SUN);
       out.lit_early = out.lit_early || composited();
     }
   }
+  context->SetPredication(nullptr, FALSE);
   if (in.sun_draws != 0) {
     // The next command, its own bindings in place: the sun draws' end comes before it.
     const D3D11_VIEWPORT own = {0.f, 0.f, 7.f, 5.f, 0.f, 1.f};
@@ -386,6 +417,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   }
   context->ClearState();
   refused_kind.store(0);
+  tw_host_masks_wait = false;
   bridge.light_data = nullptr;
   out.composited = composited();
   const std::unique_lock lock(requests_mutex);
@@ -402,6 +434,7 @@ static void Restart(Scene* scene) {
     const std::unique_lock lock(state.mutex);
     di::Release(&state);
     state.lowdef_frame = di::NO_FRAME;
+    state.sun_lowdef_frame = di::NO_FRAME;
     state.composite_frame = di::NO_FRAME;
     state.composited_frame = di::NO_FRAME;
   }
@@ -410,6 +443,9 @@ static void Restart(Scene* scene) {
     runtime.lights_last.clear();
     runtime.lights_drawn.clear();
     runtime.di_frame = UINT64_MAX;
+    runtime.sun_ask_frame = UINT64_MAX;
+    runtime.sun_share_frame = UINT64_MAX;
+    runtime.unified_runs = false;
     runtime.lights_back_frame = UINT64_MAX;
     runtime.trace_depth.Reset();
     runtime.applied_bounce_frame = UINT64_MAX;
@@ -983,6 +1019,24 @@ static bool RealTorches(Scene* scene) {
   return states == 192 && std::ranges::all_of(wrong, [](uint32_t count) { return count == 0; });
 }
 
+// The first texel's bits of a texture of 4 bytes a texel or 2 (0: no copy of it).
+static uint32_t FirstWord(Scene* scene, ID3D11Texture2D* source) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  source->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> read;
+  uint32_t word = 0u;
+  if (FAILED(scene->device->CreateTexture2D(&desc, nullptr, &read))) return word;
+  scene->context->CopyResource(read.Get(), source);
+  if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(scene->context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+    std::memcpy(&word, mapped.pData, (desc.Format == DXGI_FORMAT_R16_FLOAT) ? sizeof(uint16_t) : sizeof(word));
+    scene->context->Unmap(read.Get(), 0);
+  }
+  return word;
+}
+
 // Light draws the game's own predicate skips: the clears and the pack run all the same (the torches are dark in the game's shaders
 // already), and the game has its predicate back.
 static bool UnderPredicate(Scene* scene) {
@@ -996,37 +1050,176 @@ static bool UnderPredicate(Scene* scene) {
   constexpr std::array<FLOAT, 4> OLD_LIGHT = {5.f, 5.f, 5.f, 5.f};
   constexpr std::array<FLOAT, 4> SKIPPED_LIGHT = {7.f, 7.f, 7.f, 7.f};
   constexpr std::array<UINT, 4> OLD_SURFACE = {171u, 171u, 171u, 171u};
-  const auto first_word = [&](ID3D11Texture2D* source) {
-    D3D11_TEXTURE2D_DESC desc = {};
-    source->GetDesc(&desc);
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.BindFlags = 0;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Texture2D> read;
-    uint32_t word = 0u;
-    if (FAILED(scene->device->CreateTexture2D(&desc, nullptr, &read))) return word;
-    context->CopyResource(read.Get(), source);
-    if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
-      std::memcpy(&word, mapped.pData, sizeof(word));
-      context->Unmap(read.Get(), 0);
-    }
-    return word;
-  };
   RunFrame(scene, {});
   context->ClearUnorderedAccessViewFloat(bridge.rt_di_light[0].uav.Get(), OLD_LIGHT.data());
   context->ClearUnorderedAccessViewUint(bridge.rt_light_surface.uav.Get(), OLD_SURFACE.data());
-  const uint32_t old_light = first_word(bridge.rt_di_light[0].texture.Get());
+  const uint32_t old_light = FirstWord(scene, bridge.rt_di_light[0].texture.Get());
   // This predicate does skip.
   context->SetPredication(nothing_drawn.Get(), FALSE);
   context->ClearUnorderedAccessViewFloat(bridge.rt_di_light[0].uav.Get(), SKIPPED_LIGHT.data());
   context->SetPredication(nullptr, FALSE);
-  const bool skips = old_light != 0u && first_word(bridge.rt_di_light[0].texture.Get()) == old_light;
+  const bool skips = old_light != 0u && FirstWord(scene, bridge.rt_di_light[0].texture.Get()) == old_light;
   const FrameOut frame = RunFrame(scene, {.predicate = nothing_drawn.Get()});
-  return skips && frame.composited && frame.predicate_back && first_word(bridge.rt_di_light[0].texture.Get()) == 0u
-         && first_word(bridge.rt_light_surface.texture.Get()) != OLD_SURFACE[0];
+  return skips && frame.composited && frame.predicate_back && FirstWord(scene, bridge.rt_di_light[0].texture.Get()) == 0u
+         && FirstWord(scene, bridge.rt_light_surface.texture.Get()) != OLD_SURFACE[0];
 }
 
-static constexpr std::array<Gate, 23> GATES = {{
+// The set with the sun's share (Settings::sun_share) and the constant on, for one gate.
+struct SunInMemorySet {
+  explicit SunInMemorySet(Scene* scene) {
+    auto& bridge = bridge_api::bridge;
+    bridge.options.sun_share = true;
+    bridge.rt_sun_share = MakeTexture(scene->device.Get(), DXGI_FORMAT_R16G16_FLOAT);
+    bridge.rt_sun_share_tint = MakeTexture(scene->device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
+    tw_host_sun_in_memory = true;
+  }
+  ~SunInMemorySet() {
+    auto& bridge = bridge_api::bridge;
+    bridge.options.sun_share = false;
+    bridge.rt_sun_share = {};
+    bridge.rt_sun_share_tint = {};
+    tw_host_sun_in_memory = false;
+  }
+  SunInMemorySet(const SunInMemorySet&) = delete;
+  SunInMemorySet& operator=(const SunInMemorySet&) = delete;
+};
+
+// The sun in the torches' memory: what the frame's trace and its light request carry of RT_DI_LIGHTS and RT_DI_SUN, by day and by
+// night, in a hybrid frame, with torches that did not ask, with the constant off, with the mode not running, with the masks on their
+// way; the request at the first sun draw; the share for that frame's high-definition sun draws alone; the checks that let it begin.
+static bool SunAsks(Scene* scene) {
+  constexpr uint32_t BOTH = bridge_api::RT_DI_LIGHTS | bridge_api::RT_DI_SUN;
+  constexpr uint32_t NONE = UINT32_MAX;
+  const FrameIn day = {.draws = {}, .none_drawn = true, .sun_draws = 2, .unified = true};
+  const FrameIn night = {.sun_draws = 2, .unified = true};
+  const auto with = [](FrameIn frame, const auto& change) {
+    change(&frame);
+    return frame;
+  };
+  const auto hybrid = [](FrameIn* frame) { frame->unified = false; };
+  const auto refused = [](FrameIn* frame) { frame->unified_runs = false; };
+  struct Row {
+    const char* name;
+    FrameIn before;  // twice, from a fresh start
+    FrameIn frame;
+    bool constant;  // SUN_IN_MEMORY
+    uint32_t trace;
+    uint32_t request;
+  };
+  const std::array<Row, 11> rows = {{
+      {"by day", day, day, true, BOTH, BOTH},
+      {"by night", night, night, true, BOTH, BOTH},
+      {"hybrid, by night", with(night, hybrid), with(night, hybrid), true, bridge_api::RT_DI_LIGHTS, bridge_api::RT_DI_LIGHTS},
+      {"hybrid, by day", with(day, hybrid), with(day, hybrid), true, 0u, NONE},
+      {"a torch listed that did not ask", with(night, [](FrameIn* frame) { frame->draws.clear(); }), night, true, 0u, NONE},
+      {"the constant off, by night", night, night, false, bridge_api::RT_DI_LIGHTS, bridge_api::RT_DI_LIGHTS},
+      {"the constant off, by day", day, day, false, 0u, NONE},
+      {"the mode not running, by night", with(night, refused), with(night, refused), true, bridge_api::RT_DI_LIGHTS, bridge_api::RT_DI_LIGHTS},
+      {"the mode not running, by day", with(day, refused), with(day, refused), true, 0u, NONE},
+      {"masks on their way", day, with(day, [](FrameIn* frame) { frame->masks_wait = true; }), true, BOTH, NONE},
+      {"after a low-definition sun draw", with(day, [](FrameIn* frame) { frame->sun_low_definition = true; }), day, true, 0u, NONE},
+  }};
+  bool ok = true;
+  const auto expect = [&ok](bool right, const char* what, const FrameOut& frame) {
+    ok = ok && right;
+    if (right || tw_host_mutant != 0) return;
+    const Request* const trace = Asked(frame, 1);
+    const Request* const request = Asked(frame, 4);
+    std::printf("  the sun, %s: trace %x, request %x (%zu, %zu at the first sun draw), composite %d, share %d, elsewhere %d\n", what,
+                (trace != nullptr) ? trace->di_flags : NONE, (request != nullptr) ? request->di_flags : NONE, Kinds(frame, 4), frame.asked_at_sun,
+                frame.composited, frame.share_at_sun, frame.share_elsewhere);
+  };
+  const SunInMemorySet set(scene);
+  for (const Row& row : rows) {
+    Restart(scene);
+    tw_host_sun_in_memory = row.constant;
+    RunFrame(scene, row.before);
+    RunFrame(scene, row.before);
+    const FrameOut frame = RunFrame(scene, row.frame);
+    const Request* const trace = Asked(frame, 1);
+    const Request* const request = Asked(frame, 4);
+    const bool sun = row.request == BOTH;
+    const bool torches = !row.frame.draws.empty() && row.request != NONE;
+    const bool asked = trace != nullptr && (trace->di_flags & BOTH) == row.trace
+                       && (((trace->rt_flags & bridge_api::RT_LOCAL_LIGHTS) != 0u) || row.trace == 0u)
+                       && ((request != nullptr) ? (request->di_flags & BOTH) : NONE) == row.request && Kinds(frame, 4) == (request != nullptr ? 1u : 0u);
+    expect(asked && frame.asked_at_sun == (sun ? 1u : 0u) && frame.composited == torches && (!torches || AllBound(frame)) && frame.share_at_sun == sun
+               && !frame.share_elsewhere,
+           row.name, frame);
+  }
+  tw_host_sun_in_memory = true;
+  // From a fresh start: the first frame's checks, the second one asks.
+  Restart(scene);
+  const FrameOut first = RunFrame(scene, day);
+  expect(Kinds(first, 4) == 0, "the first frame", first);
+  const FrameOut second = RunFrame(scene, day);
+  expect(Kinds(second, 4) == 1 && second.share_at_sun, "the second frame", second);
+  // No trace: no check, though this frame's would fail; the next frame that traces asks as before.
+  const auto& state = host::internal::state;
+  const uint64_t failures = state.check_failures;
+  const FrameOut untraced = RunFrame(scene, with(day, [](FrameIn* frame) {
+                                       frame->traced = false;
+                                       frame->sun_channels = false;
+                                     }));
+  expect(state.checks_ok && state.check_failures == failures && Kinds(untraced, 4) == 0 && !untraced.share_at_sun, "a frame without a trace", untraced);
+  const FrameOut after = RunFrame(scene, day);
+  expect(Kinds(after, 4) == 1 && after.share_at_sun, "the frame after it", after);
+  // The checks fail after the ask: no pass takes an old share, the exact ray's sun.
+  const FrameOut unchecked = RunFrame(scene, with(day, [](FrameIn* frame) { frame->sun_channels = false; }));
+  expect(Kinds(unchecked, 4) == 1 && Asked(unchecked, 4)->di_flags == 0u && !unchecked.share_at_sun, "checks that fail", unchecked);
+  // The helper has no result for the light request: the same, and by night the torches come back whole.
+  RunFrame(scene, night);
+  RunFrame(scene, night);
+  const FrameOut refused_request = RunFrame(scene, with(night, [](FrameIn* frame) { frame->refuse = 4; }));
+  expect(Kinds(refused_request, 4) == 1 && !refused_request.composited && NoneBound(refused_request) && !refused_request.share_at_sun, "a request refused", refused_request);
+  return ok;
+}
+
+// The sun draws' own passes: under a predicate of the game's that skips draws the clears, the pack and rt_sun_share.cs run all the same;
+// the occlusion they leave is 1 - the exact ray's visibility where no share came (the stand-in writes none), 1 - the share where one
+// did, 0 past the render size.
+static bool SunShareUnderPredicate(Scene* scene) {
+  auto* context = scene->context.Get();
+  const auto& bridge = bridge_api::bridge;
+  const auto& objects = core::internal::runtime.objects;
+  constexpr D3D11_QUERY_DESC DESC = {D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+  constexpr uint32_t NO_SHARE = 0xBC00BC00u;     // -1, -1 as 16-bit floats
+  constexpr uint32_t THREE_QUARTERS = 0x3A00u;   // 0.75
+  constexpr uint32_t MINUS_THREE = 0xC200u;
+  constexpr std::array<FLOAT, 4> OLD = {5.f, 5.f, 5.f, 5.f};
+  constexpr std::array<UINT, 4> OLD_SURFACE = {171u, 171u, 171u, 171u};
+  ComPtr<ID3D11Predicate> nothing_drawn;
+  if (FAILED(scene->device->CreatePredicate(&DESC, &nothing_drawn))) return false;
+  context->Begin(nothing_drawn.Get());
+  context->End(nothing_drawn.Get());
+  const SunInMemorySet set(scene);
+  const FrameIn day = {.draws = {}, .none_drawn = true, .sun_draws = 1, .unified = true};
+  RunFrame(scene, day);
+  RunFrame(scene, day);
+  if (objects.sun_occlusion == nullptr) return false;
+  context->ClearUnorderedAccessViewFloat(bridge.rt_visibility.uav.Get(), std::array{0.25f, 0.25f, 0.25f, 0.25f}.data());
+  context->ClearUnorderedAccessViewFloat(bridge.rt_sun_share.uav.Get(), OLD.data());
+  context->ClearUnorderedAccessViewUint(bridge.rt_light_surface.uav.Get(), OLD_SURFACE.data());
+  context->ClearUnorderedAccessViewFloat(objects.sun_occlusion_uav.Get(), OLD.data());
+  FrameIn skipped = day;
+  skipped.sun_predicate = nothing_drawn.Get();
+  const FrameOut frame = RunFrame(scene, skipped);
+  bool ok = frame.share_at_sun && FirstWord(scene, bridge.rt_sun_share.texture.Get()) == NO_SHARE
+            && FirstWord(scene, bridge.rt_light_surface.texture.Get()) != OLD_SURFACE[0]
+            && FirstWord(scene, objects.sun_occlusion.Get()) == THREE_QUARTERS;
+  // The pass alone: a share above 1 goes through whole; nothing past the render size.
+  context->ClearUnorderedAccessViewFloat(bridge.rt_sun_share.uav.Get(), std::array{4.f, 0.f, 0.f, 0.f}.data());
+  for (const auto& [width, wanted] : {std::pair{WIDTH, MINUS_THREE}, std::pair{0u, 0u}}) {
+    const std::array<uint32_t, 4> size = {width, HEIGHT, 0u, 0u};
+    core::internal::Dispatch(context, objects.sun_share_shader.Get(), {bridge.rt_visibility.srv.Get(), bridge.rt_sun_share.srv.Get()},
+                             {objects.sun_occlusion_uav.Get(), nullptr}, size.data(), sizeof(size), WIDTH / 8, HEIGHT / 8);
+    context->ClearState();
+    ok = ok && FirstWord(scene, objects.sun_occlusion.Get()) == wanted;
+  }
+  return ok;
+}
+
+static constexpr std::array<Gate, 25> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -1050,6 +1243,8 @@ static constexpr std::array<Gate, 23> GATES = {{
     {"light draws the game's predicate skips: our passes run", UnderPredicate},
     {"torches past the range row: their light stays in smoke", RangeKeepsSmoke},
     {"the smoke's draw around a switch and a lost helper device", SmokeDraw},
+    {"the sun in the torches' memory: who asks, when, and who reads its share", SunAsks},
+    {"sun draws the game's predicate skips: our passes run; the share as an occlusion", SunShareUnderPredicate},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.
@@ -1123,6 +1318,8 @@ int main() {
   // As addon.cpp on the 64-bit port.
   core::internal::host = core::TW_HOST;
   core::internal::host.torch_di_ask = host::Ask;
+  core::internal::host.torch_sun_ask = host::AskSun;
+  core::internal::host.sun_share_code = __rt_sun_share;
   core::internal::host.camera = [](ID3D11Buffer* buffer, core::Camera* main) {
     for (size_t axis = 0; axis < 4; ++axis) {
       main->view_projection[axis * 5] = 1.f;
@@ -1135,6 +1332,7 @@ int main() {
   std::ranges::fill(core::internal::point_shadow_codes, std::span<const uint8_t>(NOT_MADE));
   core::InstallPointLights(core::POINT_LIGHT_SHADERS);
   core::InstallPointShadowLights(&POINT_SHADOWS_REPLACED);
+  host::InstallFirstSunDraw(SUN_DRAWS);
   host::Install(SUN_DRAWS);
   {
     const std::unique_lock lock(runtime.mutex);
@@ -1220,12 +1418,16 @@ int main() {
           callbacks += static_cast<size_t>(std::ranges::count(entry.second, ours, &action::internal::CallbackRegistration::callback));
         });
       }
+      const void* const at_sun = &action::internal::CALLBACK_IDENTITY<std::remove_cvref_t<decltype(host::OnFirstSunDraw)>>;
+      action::internal::shared.data->callback_registrations_by_shader_hash.if_contains(SUN, [&](const auto& entry) {
+        callbacks += static_cast<size_t>(std::ranges::count(entry.second, at_sun, &action::internal::CallbackRegistration::callback));
+      });
       return std::pair{callbacks, host::internal::state.objects.device != nullptr};
     };
     const auto before = left();
     host::Uninstall();
     const auto after = left();
-    const bool ok = before.first == 8 && before.second && after.first == 0 && !after.second;
+    const bool ok = before.first == 10 && before.second && after.first == 0 && !after.second;
     std::printf("%s the add-on's end: %zu callbacks and the objects %s before, %zu and %s after\n", ok ? "PASS" : "FAIL", before.first,
                 before.second ? "there" : "gone", after.first, after.second ? "there" : "gone");
     failed += ok ? 0 : 1;

@@ -129,6 +129,9 @@ static uint32_t foliage_material_bit = 0;
 // multiplies (Attila's, Thrones', Rome II's and Warhammer III's c1; Pharaoh's c3, its c1 the sun's direction). Set before
 // the game makes its sun shaders.
 static uint32_t sun_colour_register = 1;
+// The visibility at t49 may be above 1 at the deferred sun draws (Attila 64: rt_scene::Occlusion's share of the sun out of the torches'
+// memory): their patched shadow is not cut at 1 (Patch's `above_one`). Set before the game makes its sun shaders.
+static bool share_above_one = false;
 
 // One read of the sun's colour under a rule of its own (Patch's `reads`): its power k (0 to 2) and floor f, the read x
 // (f + (1 - f) v)^k at the visibility v = 1 - t49. {1, 0}: the whole light once; {0, 0}: light without the shadow, still
@@ -143,8 +146,9 @@ constexpr UINT TINT_SLOT = 50;      // their sun colour's filter (Coloured Shado
 constexpr UINT AMBIENT_SLOT = 51;   // their diffuse ambient's share taken away (texel 0's x; unbound reads 0: the game's)
 
 // Another occlusion of the sun's light (Attila's ray-traced sun shadows: rt_scene::Occlusion): given the screen-space
-// shadow's mask this frame (null: off), the occlusion to bind instead (the darker of both), or null (the mask alone).
-using ExtraOcclusion = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*);
+// shadow's mask this frame (null: off) and whether the main-view draw is a high-definition one (light_bounce::SunDraw), the occlusion
+// to bind instead (the darker of both), or null (the mask alone).
+using ExtraOcclusion = ID3D11ShaderResourceView* (*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*, bool high_definition);
 static ExtraOcclusion extra_occlusion = nullptr;
 // The smoke's dimming over all that (Attila: smoke_map::Occlusion): given the occlusion so far (null: none), the draw and
 // its G-buffer depth, the occlusion to bind instead, or null (no smoke).
@@ -267,11 +271,13 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 // - `on_clouds` (with `shadowless` alone; SunDraw::shadowless_clouds): the clouds' shadow (t_cloud_shadow) x rT after its last step
 //   (the first min rN.c, rN.c, l(1) past its read), as the shadowed twins have t_shadow x rT there, and the sun colour from rC
 //   alone. No such step: empty.
+// - `above_one` (not `forward`, without `end_site`): the scale after the shadow's last step without its saturate. The step before it
+//   has one, so with rT in 0..1 the number is the same; rT above 1 goes through whole, as the other sites have it.
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
                                   uint32_t lobe_reads = 0, std::span<const std::pair<uint8_t, float>> reads = {},
-                                  bool on_clouds = false) {
+                                  bool on_clouds = false, bool above_one = false) {
   using dxbc::OP_CUSTOMDATA;
   using dxbc::OP_DCL_GLOBAL_FLAGS;
   using dxbc::OP_DCL_TEMPS;
@@ -657,7 +663,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
         source = (source & ~0xFFCu) | (2u << 2) | (component << 4);
       }
       instruction(&scale, OP_MUL, {{dest, tokens[saturate_at + 2]}, {source, tokens[saturate_at + 4]}, swizzled(TYPE_TEMP, temp, XXXX)},
-                  SATURATE);
+                  (above_one && !forward) ? 0u : SATURATE);
     }
     tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(saturate_at + ((tokens[saturate_at] >> 24) & 0x7F)), scale.begin(),
                   scale.end());
@@ -2014,7 +2020,7 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       const bool end_site = (forward ? std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end() : (ruled || whole_light));
       const bool on_clouds = shadowless && std::ranges::find(runtime.cloud_hashes, hash) != runtime.cloud_hashes.end();
       entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
-                            (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds);
+                            (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds, share_above_one);
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
       if (entry->second.empty()) {
@@ -2154,7 +2160,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         // The rays' and the smoke's masks take their modules' own locks: not under this one.
         lock.unlock();
         if (internal::extra_occlusion != nullptr) {
-          if (auto* combined = internal::extra_occlusion(native, occlusion); combined != nullptr) occlusion = combined;
+          if (auto* combined = internal::extra_occlusion(native, occlusion, !sun_draw.low_definition); combined != nullptr) occlusion = combined;
         }
         if (internal::smoke_occlusion != nullptr) {
           if (auto* smoked = internal::smoke_occlusion(native, occlusion, sun_draw, depth_view.Get()); smoked != nullptr) occlusion = smoked;

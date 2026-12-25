@@ -131,6 +131,8 @@ struct SunDraw {
   bool whole_light = false;
   // For its light_bounce.hlsli's BounceDiffuseAlbedo, where a game's sun shaders differ (Attila's: 0 standard, 1 skin).
   float diffuse_rule = 0.f;
+  // Attila's builds that cut the sum of their light at 1: no share of the sun above 1 goes there (torch_di_host.hpp).
+  bool low_definition = false;
   // Warhammer III: its t_world_spherical_harmonics, for the sky rt_sun builds (UINT_MAX: rt_sun reads no texture).
   UINT sky_harmonics_slot = UINT_MAX;
   // Warhammer III: the slot of its environment_PS constants, its t_specular_array and its sampler (the same in its sun
