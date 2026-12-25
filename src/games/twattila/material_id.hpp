@@ -24,7 +24,8 @@
 #include "./pass_timing.hpp"
 
 // The frame's lighting models, a byte a pixel: the stencil the game's sun light draws test. Stencil: the game's own, as the
-// passes read it that have its targets off (Ray Reconstruction's guides, the Light Bounce's prepare) [NV: RTXPT's 8-bit
+// passes read it that have its targets off (Ray Reconstruction's guides, the Light Bounce's prepare; Rome II's and Thrones' too:
+// RENODX_TW_SKIN_STENCIL) [NV: RTXPT's 8-bit
 // shader id in its G-buffer, GBufferBindings.hlsli:30, :41-46, :61-63: read per pixel, no copy]. Write: a copy of it, for the
 // Light Bounce's composite alone (light_bounce.hpp material_id_of).
 // Under NRD the add-on marks what each draw is in two bits the game leaves free (InstallMarks), for NRD's material id: the draw
@@ -138,6 +139,7 @@ inline ID3D11ShaderResourceView* Stencil(ID3D11Device* device, ID3D11ShaderResou
   return state.stencil.Get();
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
 // This frame's plane over the view's `size` pixels, once a frame: at the first main view's sun draw, where no guides pass
 // writes it beside its own. False: no stencil to read.
 inline bool Write(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11ShaderResourceView* depth, const std::array<UINT, 2>& size) {
@@ -176,6 +178,7 @@ inline bool Write(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11Shade
   state.written = true;
   return true;
 }
+#endif
 
 // This frame's plane (null: not written yet): light_bounce::internal::material_id_of.
 inline ID3D11ShaderResourceView* View() {

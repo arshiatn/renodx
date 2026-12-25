@@ -47,7 +47,7 @@
 #include "./frame_trace.hpp"
 #include "./light_bounce.hpp"
 #include "./middle_grey.hpp"
-#if defined(RENODX_TW_TRACED_GI_FORM)
+#if defined(RENODX_TW_TRACED_GI_FORM) || defined(RENODX_TW_SKIN_STENCIL)
 #include "./material_id.hpp"
 #include "./output_bindings.hpp"
 #endif
@@ -1003,7 +1003,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     return view != nullptr && view_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D;
   });
   if (!single_sample) return false;
-#if defined(RENODX_TW_TRACED_GI_FORM)
+#if defined(RENODX_TW_TRACED_GI_FORM) || defined(RENODX_TW_SKIN_STENCIL)
   // The game's stencil as it is now (the skin; the water drawn over it since): its texture may be the game's target here. And the sun
   // the rays take, for the skin it lights.
   constexpr UINT MODEL_SLOT = 11;  // aa_rr_guides.cs game_stencil, rt_sun
@@ -1111,7 +1111,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
           counts[3], counts[4], counts[5], counts[6], counts[7], counts[8]));
     }
   }
-#if defined(RENODX_TW_TRACED_GI_FORM)
+#if defined(RENODX_TW_TRACED_GI_FORM) || defined(RENODX_TW_SKIN_STENCIL)
   native->CSSetShaderResources(MODEL_SLOT, MODEL_VIEWS, game_model_views.data());
   for (auto* view : game_model_views) {
     if (view != nullptr) view->Release();
@@ -4094,7 +4094,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   frame_generation::OnDestroyDevice(native);
   reflex::OnDestroyDevice(native);
   view_share::OnDestroyDevice(native);
-#if defined(RENODX_TW_TRACED_GI_FORM)
+#if defined(RENODX_TW_TRACED_GI_FORM) || defined(RENODX_TW_SKIN_STENCIL)
   material_id::OnDestroyDevice(native);
 #endif
   const std::unique_lock lock(internal::runtime.mutex);

@@ -7,6 +7,8 @@
 
 #define RENODX_MODS_SWAPCHAIN_VERSION 2
 #define DEBUG_LEVEL_0
+// The guides and the Light Bounce's prepare read the skin out of the game's stencil (twattila/material_id.hpp).
+#define RENODX_TW_SKIN_STENCIL
 
 #include <algorithm>
 #include <atomic>
