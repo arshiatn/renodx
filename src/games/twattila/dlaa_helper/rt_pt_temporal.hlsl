@@ -36,6 +36,7 @@
 
 [numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
+  fade_pixel = pixel;
   RTXDI_PTTemporalResamplingRuntimeParameters parameters = RTXDI_EmptyPTTemporalResamplingRuntimeParameters();
   parameters.pixelPosition = pixel;
   parameters.reservoirPosition = pixel;

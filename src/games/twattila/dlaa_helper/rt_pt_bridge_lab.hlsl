@@ -74,6 +74,7 @@ float ErrorScaleAt(float3 position, float3 normal) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   probe_running = true;  // ProbeKind(): the probe mode's kind (the furnace's, PATH_BOUNCES's reference depth)
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(min(id.xy * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), false);

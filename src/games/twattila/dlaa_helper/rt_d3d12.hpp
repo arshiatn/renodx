@@ -563,6 +563,7 @@
 #include "rt_material_draws_check.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_moments.h"       // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_decoded.h"   // dxc -Fh (build.ps1, recorder builds)
+#include "rt_hit_decoded_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
 #include "./rt_hit_read.hpp"
 #define RENODX_RECORDER 1
@@ -5881,13 +5882,14 @@ class RtScene12 {
     }
     return true;
   }
-  // rt_place's frame stamps in placed instance descs (the low 24 bits of each one's word at +52) `shift` frames later, as a
-  // frame played `shift` frames later writes them.
+  // The frame's bits in a placed instance desc's word at +52 (rt_fade_word.hlsli): a fading thing's share stands above its few.
+  static constexpr uint32_t PlacedStamp(uint32_t word) { return (word & 0x800000u) != 0 ? 0x1FFFu : 0x7FFFFFu; }
+  // rt_place's frame stamps in placed instance descs `shift` frames later, as a frame played `shift` frames later writes them.
   static void ShiftPlacedStamps(std::span<uint8_t> descs, uint32_t shift) {
     for (size_t at = 52; at + sizeof(uint32_t) <= descs.size(); at += sizeof(D3D12_RAYTRACING_INSTANCE_DESC)) {
       uint32_t word = 0;
       std::memcpy(&word, descs.data() + at, sizeof(word));
-      word = ((word + shift) & 0xFFFFFFu) | (word & 0xFF000000u);
+      word = ((word + shift) & PlacedStamp(word)) | (word & ~PlacedStamp(word));
       std::memcpy(descs.data() + at, &word, sizeof(word));
     }
   }
@@ -5989,7 +5991,7 @@ class RtScene12 {
       std::memcpy(&cpu_descs, body(&payloads[0]).data() + 12, sizeof(cpu_descs));
       kept_descs = body(&payloads[1]).subspan(std::min(uint64_t{cpu_descs} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), descs));
     }
-    // The stamps' ranges as the shifts read them (0: none): the radiance's w, the albedo's y, the kept descs' low 24 bits.
+    // The stamps' ranges as the shifts read them (0: none): the radiance's w, the albedo's y, the kept descs' (PlacedStamp).
     const auto ranges = [&] {
       struct StampRange {
         uint32_t low = UINT32_MAX;
@@ -6017,7 +6019,7 @@ class RtScene12 {
       for (size_t at = 52; at + sizeof(uint32_t) <= kept_descs.size(); at += sizeof(D3D12_RAYTRACING_INSTANCE_DESC)) {
         uint32_t word = 0;
         std::memcpy(&word, kept_descs.data() + at, sizeof(word));
-        add(2, word & 0xFFFFFFu);
+        add(2, word & PlacedStamp(word));
       }
       return std::format("cache radiance stamps {}..{} ({} cells), cache albedo stamps {}..{} ({} cells), placed stamps {}..{} ({} descs)", found[0].low,
                          found[0].high, found[0].count, found[1].low, found[1].high, found[1].count, found[2].low, found[2].high, found[2].count);
@@ -11329,6 +11331,7 @@ class RtScene12 {
   static constexpr uint32_t PLACE_CUT_OUT = 8;
   static constexpr uint32_t PLACE_THIN = 16;
   static constexpr uint32_t PLACE_LISTED = 64;
+  static constexpr uint32_t PLACE_OMMS_OFF = 128;
   // Opacity micromaps (NVIDIA's OMM SDK): a leaf mesh's data at most (the SDK makes micromaps coarser to fit), its
   // triangles at most, the bakes on their way at most.
   static constexpr uint32_t MICROMAP_MESH_BYTES = 8u << 20;
@@ -12850,6 +12853,7 @@ class RtScene12 {
     bool moved = false;  // ever drawn moving (rt_place's MOVED_KEPT_FRAMES)
     bool drawn_again = false;  // in a frame after its first
     bool listed = false;  // RT_PLACE_LISTED once: none of its instances outlives its request
+    bool omms_off = false;  // its BLAS lets an instance leave its micromaps out: rt_place does while the game fades that one (OmmsOff)
     uint64_t rested_frame = UINT64_MAX;  // named in the drawn list: drawn, its turn rested
 #if defined(RENODX_RECORDER)
     bool baked = false;  // its BLAS built with its micromaps' indices (R-1968's bake census)
@@ -18022,11 +18026,12 @@ class RtScene12 {
       uint64_t scratch_needed = 0;
       // A static BLAS (built for tracing, then compacted) of `geometry` among the builds: its buffer (null: no room) and
       // size.
-      const auto build_static = [&](const D3D12_RAYTRACING_GEOMETRY_DESC* geometry, uint64_t* bytes) {
+      const auto build_static = [&](const D3D12_RAYTRACING_GEOMETRY_DESC* geometry, uint64_t* bytes, bool omms_off) {
         const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
             .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
-                     | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION,
+                     | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION
+                     | (omms_off ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_DISABLE_OMMS : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE),
             .NumDescs = 1,
             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
             .pGeometryDescs = geometry,
@@ -18114,7 +18119,8 @@ class RtScene12 {
           continue;
         }
         uint64_t bytes = 0;
-        BlasPlace blas = build_static(&geometries[index], &bytes);
+        const bool omms_off = OmmsOff(placement.masked && version >= 14 && (capture.flags & (dlaa_bridge::RT_INSTANCED | dlaa_bridge::RT_GRASS)) == dlaa_bridge::RT_INSTANCED);
+        BlasPlace blas = build_static(&geometries[index], &bytes, omms_off);
         if (blas.address == 0) {
           // No room: its place goes back now (nothing references it).
           free_records_.push_back(placement.record);
@@ -18129,7 +18135,8 @@ class RtScene12 {
                 .uv_offset = placement.uv_offset, .terrain = (capture.flags & dlaa_bridge::RT_TERRAIN) != 0, .foliage = placement.masked,
                 .grass = placement.masked && (capture.flags & dlaa_bridge::RT_GRASS) != 0,
                 .solid_cut_out = placement.masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) == dlaa_bridge::RT_SOLID_CUT_OUT,
-                .thin = version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0};
+                .thin = version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0,
+                .omms_off = omms_off};
         if (version >= 14 && (capture.flags & dlaa_bridge::RT_INSTANCED) != 0) {
           mesh.placed = true;
           built_placed.push_back({.key = capture.key, .first_vertex = capture.first_vertex + capture.vertex_count, .instances = capture.instances});
@@ -18220,8 +18227,9 @@ class RtScene12 {
         };
         uint64_t bytes = 0;
         BlasPlace blas;
+        const bool omms_off = mesh.omms_off || OmmsOff(mesh.placed && !mesh.grass);
         if (!TestBakeNoRoom(2)) {
-          blas = build_static(&micromap_geometries[index], &bytes);
+          blas = build_static(&micromap_geometries[index], &bytes, omms_off);
         }
         if (blas.address == 0) {
           // Read by the array's build alone, and let go past it above.
@@ -18239,6 +18247,7 @@ class RtScene12 {
         mesh.blas = std::move(blas);
         mesh.bytes = bytes;
         mesh.build = ++builds_;
+        mesh.omms_off = omms_off;
         if (mesh.micromaps) HoldByScene("micromaps", {.resource = std::move(mesh.micromaps)});
         mesh.micromaps = std::move(made.array);
         LifeMade("micromaps", mesh.micromaps.Get());
@@ -19137,7 +19146,7 @@ class RtScene12 {
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
                                                  | ((sway_clustered && swaying_rows.contains(draw.first_vertex)) ? PLACE_HIDDEN : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u)
-                                                 | (mesh.thin ? PLACE_THIN : 0u) | (listed ? PLACE_LISTED : 0u),
+                                                 | (mesh.thin ? PLACE_THIN : 0u) | (listed ? PLACE_LISTED : 0u) | (mesh.omms_off ? PLACE_OMMS_OFF : 0u),
 #if defined(RENODX_PT_REUSE_TESTS)
                                              mesh.record, bodies ? first_body : surface,
                                              bodies ? (std::ranges::find(built_placed, draw.key, &dlaa_bridge::RtPlacement::key) != built_placed.end() ? BODY_RIGID_NEW : 0u)
@@ -19810,7 +19819,9 @@ class RtScene12 {
     }
 #if defined(RENODX_RECORDER)
     const auto hit_read_pipeline = [this](uint32_t which, ComPtr<ID3D12PipelineState>* made) {
-      return which == 0 ? MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made) : MakePso(std::data(RT_HIT_DECODED), std::size(RT_HIT_DECODED), made);
+      if (which == 0) return MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made);
+      if (dxr12_ && QUERY_TWINS) return MakePso(std::data(RT_HIT_DECODED_OMM), std::size(RT_HIT_DECODED_OMM), made);
+      return MakePso(std::data(RT_HIT_DECODED), std::size(RT_HIT_DECODED), made);
     };
     if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, hit_read_pipeline)) {
       Mark(list, L"hit read");
@@ -22487,6 +22498,10 @@ class RtScene12 {
            | ((masked && (capture.flags & (dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SOLID_CUT_OUT)) != 0) ? RECORD_GRASS : 0u)
            | ((masked && (capture.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_GRASS | dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SOLID_CUT_OUT)) == 0) ? RECORD_LEAF : 0u);
   }
+
+  // Whether a placed alpha-tested mesh's BLAS is built so that an instance may leave its micromaps out: only while the hits read materials, which
+  // say what fades ("may result in some reductions in traversal performance", DirectX-Specs Raytracing.md:4218).
+  [[nodiscard]] bool OmmsOff(bool placed_cut_out) const { return placed_cut_out && dxr12_ && hit_materials_.Made(); }
 
   // A static mesh's instances' group: grass, leaves (alpha-tested), solid cut-outs (a fence, a thatched wall), or solid.
   static UINT InstanceMask(const Mesh& mesh) {

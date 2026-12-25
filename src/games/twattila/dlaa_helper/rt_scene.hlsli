@@ -13,6 +13,7 @@
 
 #include "../torch_falloff.hlsli"
 #include "./rt_corner_places.h"
+#include "./rt_fade_word.hlsli"
 #include "./rt_hit_textures.hlsli"
 #include "./rt_surface_normal.hlsli"
 
@@ -86,6 +87,7 @@ SamplerState mask_clamp_u : register(s2);
 SamplerState mask_clamp_v : register(s3);
 SamplerState mask_clamp : register(s4);
 SamplerState mask_border : register(s5);
+Texture2DArray<float2> sun_blue_noise : register(t17);  // rt_sun.hlsli's masks and FadeNumber's (R: 128 x 128 x 64); a null view: none
 
 cbuffer Settings : register(b0) {
   uint frame;
@@ -441,12 +443,43 @@ void SceneRayFlags() {
     }                                                                                      \
   }
 
+float Random(uint4 lanes);  // below, with its hash
+
+// The number that says whether a pixel's rays meet a thing that is fading: one a pixel and frame for all things and rays [NV: dxvk-remix
+// a437ee8 opaque_surface_material_interaction.slangh:567-573, :600; noise.slangh:149-157, :173-180, :227-242: blue noise at the dispatch's own
+// index, moved by the 1033rd place of the R2 sequence, a place on every 64 frames, as n / 256]. So both sides of a closed wall ask the same
+// one, and it lets through 1 - its share, not the square of that.
+static const uint DIM_FADE = 58u << 12;  // of the numbers at DIM_PATH_DIRECTION: where the masks are not made, and the reference's
+static uint2 fade_pixel = 0u;   // every kernel whose rays ask sets it first: its dispatch's own index
+static uint fade_sample = 0u;  // the reference's sample + 1: it takes many in one frame
+float FadeNumber() {
+  uint mask_width;
+  uint mask_height;
+  uint mask_slices;
+  sun_blue_noise.GetDimensions(mask_width, mask_height, mask_slices);
+  if (mask_width == 0u || fade_sample != 0u) return Random(uint4(fade_pixel, (fade_sample != 0u) ? fade_sample : frame, DIM_FADE));
+  static const float R2 = 1.32471795724474602596f;
+  const uint2 moved = uint2(frac(float(frame / 64u + 1033u) / float2(R2, R2 * R2)) * 128.f);
+  return sun_blue_noise[uint3((fade_pixel + moved) & 127u, frame & 63u)].x * (255.f / 256.f);
+}
+
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
-bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
+// `instance_word`: its instance's (rt_fade_word.hlsli). A thing that the game fades out is an alpha test against one number a pixel
+// [NV: dxvk-remix a437ee8 rtx_instance_manager.cpp:1001-1007], for every ray alike: what does not meet it goes on by itself.
+bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word) {
   const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
+  float share = 1.f;
+  [branch] if ((instance_word & FADE_MARK) != 0u) {
+    share = FadeShare(instance_word);
+    if ((instance_word & FADE_BY_NUMBER) != 0u) {
+      if (FadeNumber() >= share) return false;
+      share = 1.f;
+    }
+    if ((instance_word & FADE_ASKS_MASK) == 0u) return true;
+  }
   if (((record.z >> 16) & RECORD_MASKED) == 0u) return true;
   const HitTextureEntry mask = hit_texture_table[record.z & 0xFFFFu];
   // Its texture is not on the card yet: a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
@@ -461,11 +494,12 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
   float4 texel;
   SAMPLE_ADDRESSED(texel, view, address, uv, 0.f)
   const float value = texel[(record_flags >> RECORD_CHANNEL_SHIFT) & 3u];
-  return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= asfloat(record.w)) : (value >= asfloat(record.w));
+  return ((record_flags & RECORD_KEPT_BELOW) != 0u) ? (value <= asfloat(record.w)) : (value * share >= asfloat(record.w));
 }
 
 #define CANDIDATE_PASSES(query) \
-  AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics())
+  AlphaPasses((query).CandidateInstanceID() + (query).CandidateGeometryIndex(), (query).CandidatePrimitiveIndex(), (query).CandidateTriangleBarycentrics(), \
+              (query).CandidateInstanceContributionToHitGroupIndex())
 
 // Alpha-tested surfaces a ray toward a light meets at most before it counts as blocked (dense grass at a grazing angle:
 // each ray's cost bounded). Still so in Occluded, TRACE_NEAREST, the smoke's cards and their callers outside the trace
@@ -533,8 +567,6 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 #else
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
-
-float Random(uint4 lanes);  // below, with its hash
 
 // How far a puff's disc reaches, a share of its radius: to where what it takes falls under SMOKE_UNSEEN, less far for a thin puff.
 // rt_scene_data makes its square only as large, so that few rays ask what lets all light through [NVIDIA: 3D Gaussian Ray Tracing,

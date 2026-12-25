@@ -35,13 +35,15 @@ struct Decoded {
   float3 shading;
   uint form;
   float3 kept;  // READ_HIT_MESH_NORMAL's, what the hybrid GI keeps with a sample
-  uint unused;
+  uint met_numbers;  // of FADE_NUMBERS pixels, how many meet something along the ray as the rays' own alpha test has it
   uint4 finest;  // the finest mip on the card of the colour map, the normal map, slice 2 of the decals' colours and of their normals; NO_MIP: none there
 };
 static const uint DECODED_MET = 1u;
 static const uint DECODED_THERE = 2u;    // HitMaterial::there
 static const uint DECODED_MISSING = 4u;  // a texture the game binds is not on the card yet
+static const uint DECODED_ASKED = 8u;    // a ray had to ask the alpha test: no opaque triangle, no micromap's opaque part
 static const uint NO_MIP = 0xFFFFFFFFu;
+static const uint FADE_NUMBERS = 4096u;  // 64 x 64 pixels
 
 ByteAddressBuffer rays : register(t8);
 RWStructuredBuffer<Decoded> answers : register(u0, space1);
@@ -50,7 +52,7 @@ RWStructuredBuffer<Decoded> answers : register(u0, space1);
 void main(uint3 id : SV_DispatchThreadID) {
   const Ray ray = rays.Load<Ray>(id.x * 32u);
   Decoded answer = (Decoded)0;
-  RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+  SCENE_QUERY(RAY_FLAG_FORCE_OPAQUE) query;
   RayDesc desc;
   desc.Origin = ray.origin;
   desc.TMin = 0.f;
@@ -58,8 +60,18 @@ void main(uint3 id : SV_DispatchThreadID) {
   desc.TMax = ray.reach;
   query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFFu, desc);
   query.Proceed();
+  for (uint number = 0u; number < FADE_NUMBERS; ++number) {
+    fade_pixel = uint2(number & 63u, number >> 6u);
+    SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) tested;
+    tested.TraceRayInline(scene, RAY_FLAG_NONE, 0xFFu, desc);
+    while (tested.Proceed()) {
+      answer.state |= DECODED_ASKED;
+      if (CANDIDATE_PASSES(tested)) tested.CommitNonOpaqueTriangleHit();
+    }
+    answer.met_numbers += (tested.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 1u : 0u;
+  }
   if (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-    answer.state = DECODED_MET;
+    answer.state |= DECODED_MET;
     const SurfacePoint surface_point = HitSurfacePoint(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
                                                        query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), ray.direction);
     PathCone cone = (PathCone)0;

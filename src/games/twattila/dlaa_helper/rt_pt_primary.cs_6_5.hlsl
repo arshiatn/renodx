@@ -26,6 +26,7 @@
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
+  fade_pixel = id.xy;
   // The sun's part (rt_trace main's, its sky branch without the profile's PART_SUN: the mode's sun slot times this
   // dispatch whole), in its own scope: the lights' text below declares its own `position`, `normal` and `planar`.
   if (id.x < width && id.y < height) {

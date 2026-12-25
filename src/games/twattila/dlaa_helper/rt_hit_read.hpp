@@ -62,12 +62,14 @@ struct HitReadDecoded {
   std::array<float, 3> shading = {};
   uint32_t form = 0;
   std::array<float, 3> kept = {};  // the normal a GI sample keeps
-  uint32_t unused = 0;
+  uint32_t met_numbers = 0;  // of HIT_READ_NUMBERS pixels, how many meet something along the ray
   std::array<uint32_t, 4> finest = {};  // the finest mip there of the colour map, the normal map, slice 2 of each decal array; UINT32_MAX: none
 };
+constexpr uint32_t HIT_READ_NUMBERS = 4096;
 constexpr uint32_t HIT_READ_MET = 1;
 constexpr uint32_t HIT_READ_THERE = 2;
 constexpr uint32_t HIT_READ_MISSING = 4;
+constexpr uint32_t HIT_READ_ASKED = 8;  // a ray had to ask the alpha test
 static_assert(sizeof(HitReadRay) == 32 && sizeof(HitReadAnswer) == 1056 && sizeof(HitReadDecoded) == 160);
 
 constexpr uint32_t HIT_READ_RAYS = 256;

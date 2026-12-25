@@ -7,7 +7,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,counted,ground,rock,curved,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,counted,ground,rock,curved,fade,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -86,6 +86,17 @@ $HelperFaults = @(
   @{ Name = 'kept_flat'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (!(squared > 0.f && squared <= 3.402823466e+38f)) return surface_point.face_normal;', '  return surface_point.face_normal;')) },
   @{ Name = 'kept_not_turned'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  return dot(normal, ray) < 0.f ? normal : -normal;', '  return normal;')) },
   @{ Name = 'kept_unplaced'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if (words_kind == MATERIAL_KIND_CAMPAIGN_TREE) {', 'if (false) {')) },
+  # What is left of a fading thing: the fade itself, not the pattern's share; it stays opaque (wiring); a number for each thing that a ray meets; the
+  # words of its draw's first placement (wiring); one that is not drawn is whole again; its mask is asked without the fade;
+  # its micromaps stay on (wiring).
+  @{ Name = 'fade_share'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('return float(kept) / float(PATTERN_SIDE * PATTERN_SIDE);', 'return fade;')) },
+  @{ Name = 'fade_opaque'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('flags = (flags & ~INSTANCE_FORCE_OPAQUE) | INSTANCE_FORCE_NON_OPAQUE;', '')) },
+  @{ Name = 'fade_face'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('if (FadeNumber() >= share) return false;',
+      'if (Random(uint4(fade_pixel, record_index, DIM_FADE)) >= share) return false;')) },
+  @{ Name = 'fade_instance'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('asfloat(hit_instance_values[(drawn_values + drawn_place) * 4u]);', 'asfloat(hit_instance_values[drawn_values * 4u]);')) },
+  @{ Name = 'fade_lost'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('  uint drawn = before.y;', '  uint drawn = before.y & ~FADE_MARK;')) },
+  @{ Name = 'fade_mask'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('(value * share >= asfloat(record.w))', '(value >= asfloat(record.w))')) },
+  @{ Name = 'fade_omms'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('flags |= INSTANCE_DISABLE_OMMS;', '')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )

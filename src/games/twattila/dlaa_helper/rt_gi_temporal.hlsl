@@ -20,6 +20,7 @@ static const float GI_BOIL_REFLECTIONS = 0.35f;  // [REF RTXPT Rtxpt\RTXDI\Rtxdi
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
+  fade_pixel = id.xy;
   // Every thread reaches the boiling filter's barriers: past the edge and in the sky with an empty reservoir.
   const uint2 texel = GiPixel(id.xy);
   const bool inside = texel.x < bounce_width && texel.y < bounce_height;

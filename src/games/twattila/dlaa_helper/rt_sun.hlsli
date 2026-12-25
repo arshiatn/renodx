@@ -29,13 +29,10 @@ RWTexture2D<float> ambient_history[2] : register(u28);  // the ambient visibilit
 RWTexture2D<unorm float4> tint : register(u35);         // Coloured Shadows (PATH_TINT): 1 - the sun light's filter
 #endif
 Texture2D<float4> guide_albedo : register(t13);          // Ray Reconstruction's diffuse albedo guide (PATH_TINT_GUIDES)
-// SIGMA's sun-disk samples (rt_sun_pixel.hlsli, NRD_SUN; the default, R-1819): NVIDIA Falcor's 2Dx1D spatio-temporal
+// SIGMA's sun-disk samples (rt_sun_pixel.hlsli, NRD_SUN; the default, R-1819; rt_scene.hlsli sun_blue_noise): NVIDIA Falcor's 2Dx1D spatio-temporal
 // blue-noise masks (blue_noise\LICENSE.md, BSD-3), uploaded once by rt_d3d12.hpp: R the 128 x 128 x 64 mask, G the
 // 64 x 64 x 64 one tiled 2 x 2, z the frame. Null (ReShade.ini [Total War] SigmaSunNoise=1, or a failed upload): the
-// gradient noise. R-1931's lab builds (NRD_SAMPLER_ARMS) declare it in rt_nrd_sampler.hlsli, for every site's M arm.
-#if !defined(NRD_SAMPLER_ARMS)
-Texture2DArray<float2> sun_blue_noise : register(t17);
-#endif
+// gradient noise. R-1931's lab builds (NRD_SAMPLER_ARMS) read it at every site's M arm (rt_nrd_sampler.hlsli).
 // The frames a cycle: NRD-Sample's 4 [NV: NRD README.md:596; NRD-Sample TraceOpaque.cs.hlsl:659,
 // RaytracingShared.hlsli:769] (CONTROL_SIGMA_SPP4 is a no-op: this is the default); it matches NRD-Sample's sequence
 // length only, not its stratification (4 consecutive slices of a 64-deep 1D blue-noise sequence are not a stratified

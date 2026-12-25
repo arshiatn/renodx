@@ -475,7 +475,7 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
       break;
     }
     const uint record_index = query.CandidateInstanceID() + query.CandidateGeometryIndex();
-    if (!AlphaPasses(record_index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics())) continue;
+    if (!CANDIDATE_PASSES(query)) continue;
     const uint record_flags = records[record_index].z >> 16;
     if ((flags & CLOTH_LIGHT) != 0u && (record_flags & RECORD_THIN) != 0u) {
       transmittance *= ThinFilter(record_flags, 1.f).x;
@@ -488,8 +488,7 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, uint ins
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) cards;
   cards.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SUN_CARDS, ray);
   while (cards.Proceed()) {
-    const uint record_index = cards.CandidateInstanceID() + cards.CandidateGeometryIndex();
-    if (AlphaPasses(record_index, cards.CandidatePrimitiveIndex(), cards.CandidateTriangleBarycentrics())) cards.CommitNonOpaqueTriangleHit();
+    if (CANDIDATE_PASSES(cards)) cards.CommitNonOpaqueTriangleHit();
   }
   return (cards.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : transmittance;
 }

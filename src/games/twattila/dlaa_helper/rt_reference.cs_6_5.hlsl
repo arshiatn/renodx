@@ -65,6 +65,7 @@ RWTexture2D<unorm float> ref_fog_output : register(u27);  // rt_fog.cs_6_5.hlsl'
 [numthreads(8, 8, 1)]
 #endif
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
 #if defined(REF_ACCUMULATE)
   if (id.x >= ref_f || id.y >= ref_g) return;
   float4 value;
@@ -159,11 +160,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   // lane and summed without its place: the same scene in another order is the same digest (placed instances come in the
   // order the GPU wrote them). An instance desc's BLAS address is left out (another in every process), and so is its
   // frame stamp (rt_place's low 24 bits at +52: the frame it was drawn in; a CPU instance's place there); its flags byte
-  // is kept.
+  // is kept, and what is left of a fading one (rt_fade_word.hlsli).
   if (id.x >= ref_a) return;
   uint4 words[4] = {ref_digest_input.Load4(id.x * 64u), ref_digest_input.Load4(id.x * 64u + 16u), ref_digest_input.Load4(id.x * 64u + 32u),
                     ref_digest_input.Load4(id.x * 64u + 48u)};
-  if (ref_word == 0u) words[3].yzw = uint3(words[3].y & 0xFF000000u, 0u, 0u);
+  if (ref_word == 0u) words[3].yzw = uint3(words[3].y & (((words[3].y & FADE_MARK) != 0u) ? ~FADE_FRAMES : 0xFF000000u), 0u, 0u);
   uint4 hash = Pcg4d(words[0] ^ uint4(ref_word, 0x85EBCA6Bu, 0xC2B2AE35u, 0x27D4EB2Fu));
   hash = Pcg4d(hash ^ words[1]);
   hash = Pcg4d(hash ^ words[2]);
@@ -408,6 +409,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint sample = 0u; sample < ref_a; ++sample) {
       const uint in_group = ref_b + sample;
       const uint sample_index = ref_c * ref_d + in_group;
+      fade_sample = sample_index + 1u;
       const float2 u = RefSobol(in_group, sobol_seeds);
 #if defined(REF_PATHS)
 #if defined(PATH_CONE)

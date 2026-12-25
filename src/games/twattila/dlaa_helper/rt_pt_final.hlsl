@@ -48,6 +48,7 @@ void PtSplit(RAB_Surface surface, PtLobes lobes, RTXDI_PTReservoir reservoir, ou
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
+  fade_pixel = pixel;
   if (any(pixel >= uint2(bounce_width, bounce_height))) return;
   const uint slot = g_Const.restirPT.bufferIndices.finalShadingInputBufferIndex;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
