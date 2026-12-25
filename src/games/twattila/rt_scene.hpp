@@ -510,7 +510,7 @@ inline bool PrepareReflectionDraw(reshade::api::command_list* cmd_list, [[maybe_
   const bool reflected = BindReflections(cmd_list, false, true, depth_stencil.Get(), light_buffer.Get(), environment.Get());
 #if defined(RENODX_TW_TRACED_GI_FORM)
   if (reflected && ReflectionsWhole()) {
-    ssr_nvidia::OnWholeReflections(cmd_list);
+    ssr_nvidia::OnWholeReflections(cmd_list, (anti_aliasing::internal::water_lobe != nullptr ? anti_aliasing::internal::water_lobe() : nullptr));
   }
 #endif
   bool water_traced = false;
@@ -3875,7 +3875,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .default_value = 0.f,
             .label = "Far Water From Waves (Experimental)",
             .section = section,
-            .tooltip = "Far rivers reflect as rough water, not as glitter.\n"
+            .tooltip = "Far rivers reflect as rough water, not as glitter, and brighter: all their waves count.\n"
                        "All reflections then follow NVIDIA's form (their own sky, wider on rough things), and Reuse rests.\nHeavier.",
             .labels = {"Off", "On"},
             .is_enabled = [sliders, aa] {

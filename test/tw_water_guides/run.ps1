@@ -5,9 +5,9 @@
 # Needs a twattila build's include folder (-Include, by default build\twattila.include) and the game's own shaders
 # (-GameShaders, the pack's .cso dump: B9 draws four of them; never in the repository). Programs and the base's two
 # shaders in -OutDir (by default the maintainer's excluded folder tools\tw\testbin\tw_water_guides\<worktree>). 3840 x 2160; on the
-# card under a shared ticket of tools\tw's GPU lock (about 2 min; never WARP); -NoLock: the caller holds it.
+# card under a shared ticket of tools\tw's GPU lock (about 2 min; never WARP); -NoLock: the caller holds it. -BuildOnly, then -NoBuild: apart.
 # -Time <rounds>: no bars, the added passes' GPU time, alone (an exclusive ticket). Builds go through tools\tw's build queue. Peak memory: the program's last line.
-param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [int]$Time = 0, [switch]$NoLock, [switch]$NoBuild)
+param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [int]$Time = 0, [switch]$NoLock, [switch]$NoBuild, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -50,6 +50,7 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw "$shader (the base's) did not compile" }
   }
 }
+if ($BuildOnly) { exit 0 }
 
 $record = $null
 $failed = @()

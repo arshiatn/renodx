@@ -127,6 +127,8 @@
 - New: **Far Water From Waves (Experimental)**, under Ray-Traced Water Reflections, off by default: rivers and water planes far away reflect as
   rough water, with all the waves a pixel holds, instead of one random wave a pixel, which glitters. NVIDIA WaveWorks' way to filter
   waves; the rays and Ray Reconstruction (or the other denoisers) get the same waves. Not with ReSTIR PT, whose water stays as it is.
+  How much a far river reflects is the mean over the same waves too (the game's own curve), so it is brighter than before: the one random
+  wave often looked away from the eye and reflected little. The river's bed under it and the sun's glitter stay the game's.
   All ray-traced reflections then follow NVIDIA's form (RTXPT): they see the sky along their own rays and spread wider on rough things.
   Reflection Reuse rests meanwhile (greyed), and the path-traced Light Bounce shares no samples for it.
   About 87 MB of video memory at 4K while it is on.

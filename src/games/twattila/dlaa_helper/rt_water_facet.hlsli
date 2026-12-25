@@ -65,7 +65,7 @@ float ErfInverse(float x) {
 }
 
 // The mirrored ray of a facet drawn from the waves' slopes as `view` (to the eye) sees them, each by the area it shows and none by less than
-// LEAST_SEEN [NV: WaveWorks 2.0 OceanSurfacePS.hlsl:495-544 MicrofacetReflection, f542135, MIT: the slopes' whole covariance round their mean,
+// LEAST_SEEN [NV: WaveWorks 2.2.0 OceanSurfacePS.hlsl:495-544 MicrofacetReflection, f542135, MIT: the slopes' whole covariance round their mean,
 // in the frame of the level water; Heitz and d'Eon 2014, drawn by Jakob's "sample11" as the MDL SDK writes it]. The draws' plain mean of a
 // picture is its sum over the facets. The mean may look away from the eye (`seen_mean` below 0: its sign stays, the MDL SDK's caller takes
 // its size). A ray that would go down is turned up at the level water, the game's rule (2E9F5935 `mov r4.w, |r4.y|`).

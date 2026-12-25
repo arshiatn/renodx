@@ -196,6 +196,9 @@ void main(
   r1.w = r2.z * r1.w;
   r2.z = r2.w + -r2.x;
   r1.w = r1.w * r2.z + r2.x;
+#ifdef RENODX_ATTILA_REFLECT
+  if (rt_reflected) r1.w = RtWaterAmount(rt_pixel, r3.xyw, r2.x, r0.y, r1.w);
+#endif
   // For the second blur (reflections_blur_y): this pass's factor without its occlusion, and whether the chain counts here.
   if (SsrNvidiaBound()) o2 = float2(r1.w, rt_reflected ? 0.f : 1.f);
   r2.x = cmp(0 < r1.w);

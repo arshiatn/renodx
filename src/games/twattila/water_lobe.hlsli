@@ -29,4 +29,23 @@ float WaterGuideRoughness(WaterLobe lobe) {
   return pow(2.f * max(spread.x * spread.x, dot(spread.yz, spread.yz)), 0.25f);
 }
 
+// The amount of reflection a river's waves have together in a pixel: the game's own (ssr01_0x47D75349: `reflectance` rising with the tenth power)
+// over 5 x 5 slopes, each by the area it shows [NV: WaveWorks 2.2.0 OceanSurfacePS.hlsl:393-407, the amount averaged over the slopes; :509-541, the
+// slopes]. `view`: to the eye.
+float WaterAmount(WaterLobe lobe, float3 view, float reflectance, float roughness) {
+  const float rise = (saturate(60.f * reflectance) - reflectance) * sqrt(cos(1.53938043f * roughness));
+  const float2 mean = lobe.normal.xz / lobe.normal.y;
+  float amount = 0.f;
+  float sum = 0.f;
+  for (uint index = 0u; index < 25u; ++index) {
+    const float2 at = float2(index % 5u, index / 5u) * 0.9f - 1.8f;
+    const float3 up = float3(mean.x + lobe.spread.x * at.x, 1.f, mean.y + lobe.spread.y * at.x + lobe.spread.z * at.y);
+    const float weight = exp(-0.5f * dot(at, at)) * max(dot(view, up), 0.001f);
+    const float3 ray = reflect(-view, normalize(up));
+    amount += weight * (reflectance + rise * pow(max(-dot(view, float3(ray.x, abs(ray.y), ray.z)), 0.f), 10.f));
+    sum += weight;
+  }
+  return amount / sum;
+}
+
 #endif  // SRC_GAMES_TWATTILA_WATER_LOBE_HLSLI_

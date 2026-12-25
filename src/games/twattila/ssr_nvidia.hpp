@@ -49,7 +49,8 @@ static std::array<std::span<const uint8_t>, BLUR_SHADERS.size()> blur_codes = {}
 namespace internal {
 
 constexpr UINT FLAGS_SLOT = 10;         // rt_reflection.hlsli rt_reflection_flags
-constexpr UINT FIRST_BLUR_SLOT = 47;    // the blurs': the rays' light, the material, the chain, the mark (half size: the stencil)
+constexpr UINT FIRST_BLUR_SLOT = 47;    // the blurs': the rays' light, the material, the chain, the mark (half size: the stencil), WATER_LOBE_SLOT
+constexpr UINT WATER_LOBE_SLOT = 51;    // rt_reflection.hlsli t_water_lobe, the reflection pass's too
 constexpr UINT CHAIN_SAMPLER_SLOT = 8;  // ssr_nvidia.hlsli s_ssr_chain
 constexpr float MOST_STEPS = 512.f;     // the march's, at Reflection Quality 1 [NV: RTXPT IntroSample/ReflectionRenderer.cpp RenderSSR]
 constexpr uint32_t IDLE_FRAMES = 600;   // without a chain, then its textures go (made again at the next one)
@@ -118,10 +119,12 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> rays_view;
   ComPtr<ID3D11ShaderResourceView> material_view;
   ComPtr<ID3D11ShaderResourceView> stencil_view;
+  ComPtr<ID3D11ShaderResourceView> water_lobe_view;  // OnWholeReflections'
+  bool water_lobe_bound = false;                     // in the reflection pass, until OnReflectionDrawn
   // The game's bindings a blur draw changed, put back after it.
   struct {
     ComPtr<ID3D11PixelShader> shader;
-    std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 5> views;
     ComPtr<ID3D11SamplerState> sampler;
     ComPtr<ID3D11Buffer> flags;
   } game_blur;
@@ -142,6 +145,7 @@ inline void ReleaseFrame() {
   runtime.rays_view.Reset();
   runtime.material_view.Reset();
   runtime.stencil_view.Reset();
+  runtime.water_lobe_view.Reset();
 }
 
 inline bool MakeLevels(ID3D11Device* device, std::array<UINT, 2> size, UINT levels, DXGI_FORMAT format, LevelledTexture* made) {
@@ -324,9 +328,10 @@ constexpr auto OnBlurDraw = []<typename Context>(Context& command) -> renodx::ut
   native->PSGetSamplers(CHAIN_SAMPLER_SLOT, 1, game.sampler.ReleaseAndGetAddressOf());
   native->PSGetConstantBuffers(FLAGS_SLOT, 1, game.flags.ReleaseAndGetAddressOf());
   const auto shader = std::ranges::find(BLUR_SHADERS, command.matched_shader_hash) - BLUR_SHADERS.begin();
-  const std::array<ID3D11ShaderResourceView*, 4> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
+  const std::array<ID3D11ShaderResourceView*, 5> views = {runtime.rays_view.Get(), runtime.material_view.Get(),
                                                           objects.chain.view.Get(),
-                                                          (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get()};
+                                                          (runtime.half_size ? runtime.stencil_view : objects.mark_view).Get(),
+                                                          runtime.water_lobe_view.Get()};
   native->PSSetShader(objects.game_blurs[shader].Get(), nullptr, 0);
   native->PSSetShaderResources(FIRST_BLUR_SLOT, static_cast<UINT>(views.size()), views.data());
   native->PSSetSamplers(CHAIN_SAMPLER_SLOT, 1, objects.trilinear_clamp.GetAddressOf());
@@ -359,8 +364,9 @@ inline bool BlursReady(ID3D11DeviceContext* native) {
 }
 
 // The game's reflection draw with the rays' whole reflections bound (rt_core.hpp BindReflections; BlursReady before them): this
-// frame's blurs leave them alone (rt_reflection_blur.hlsli).
-inline void OnWholeReflections(reshade::api::command_list* cmd_list) {
+// frame's blurs leave them alone (rt_reflection_blur.hlsli). `water_lobe`: the rivers' waves (Far Water From Waves), whose amount of
+// reflection the draw and the half-size blur take together (rt_reflection.hlsli RtWaterAmount); null: none.
+inline void OnWholeReflections(reshade::api::command_list* cmd_list, ID3D11ShaderResourceView* water_lobe) {
   auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;
   auto& runtime = internal::runtime;
@@ -369,6 +375,9 @@ inline void OnWholeReflections(reshade::api::command_list* cmd_list) {
   native->PSGetShaderResources(2, 1, runtime.material_view.ReleaseAndGetAddressOf());
   constexpr std::array<uint32_t, 4> WHOLE = {1u, 1u, 0u, 0u};
   native->UpdateSubresource(runtime.objects.flags.Get(), 0, nullptr, WHOLE.data(), 0, 0);
+  native->PSSetShaderResources(internal::WATER_LOBE_SLOT, 1, &water_lobe);
+  runtime.water_lobe_view = water_lobe;
+  runtime.water_lobe_bound = true;
   runtime.whole = true;
 }
 
@@ -470,7 +479,7 @@ inline bool HitsAsked() {
   return internal::runtime.drawing && internal::runtime.measures;
 }
 
-// After it (its flags are the rays' unbind's): the game's targets back and, with `hit_distance_target` (R16F, the display's size,
+// After it (its flags are the rays' unbind's): the rivers' waves off, the game's targets back and, with `hit_distance_target` (R16F, the display's size,
 // its top-left render size) and Ray Reconstruction's `roughness` guide, its specular hit distance. `keep_rays`: the target
 // holds the ray-traced reflections' distances of this frame. True: it was written.
 inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11UnorderedAccessView* hit_distance_target,
@@ -478,9 +487,13 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   auto& runtime = internal::runtime;
   auto& objects = runtime.objects;
   const std::unique_lock lock(runtime.mutex);
+  auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
+  if (std::exchange(runtime.water_lobe_bound, false)) {
+    constexpr ID3D11ShaderResourceView* NO_VIEW = nullptr;
+    native->PSSetShaderResources(internal::WATER_LOBE_SLOT, 1, &NO_VIEW);
+  }
   if (!runtime.drawing) return false;
   runtime.drawing = false;
-  auto* native = ssr_hiz::internal::ImmediateContext(cmd_list);
   if (!runtime.half_size) {
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets = {};
     std::ranges::transform(runtime.game_targets, targets.begin(), [](const auto& target) { return target.Get(); });

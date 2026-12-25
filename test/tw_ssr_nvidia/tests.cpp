@@ -907,8 +907,8 @@ void TestBlurs() {
           if (taken) result.finalize_callback(command, nullptr);
           ComPtr<ID3D11PixelShader> bound;
           context->PSGetShader(bound.GetAddressOf(), nullptr, nullptr);
-          std::array<ID3D11ShaderResourceView*, 4> left = {};
-          context->PSGetShaderResources(47, 4, left.data());
+          std::array<ID3D11ShaderResourceView*, 5> left = {};
+          context->PSGetShaderResources(47, 5, left.data());
           const bool clean = std::ranges::all_of(left, [](const auto* resource) { return resource == nullptr; }) && bound == game_blurs[index];
           for (auto* resource : left) {
             if (resource != nullptr) resource->Release();
@@ -1015,7 +1015,7 @@ void TestBlurs() {
       const bool ready = nv::BlursReady(context.Get());
       context->PSSetShaderResources(2, 1, gbuffer_material.srv.GetAddressOf());
       context->PSSetShaderResources(47, 1, rays.srv.GetAddressOf());
-      nv::OnWholeReflections(&commands);
+      nv::OnWholeReflections(&commands, nullptr);
       Unbind();
       draw(0, false, small_b, pass.view);
       const auto blurred = Read<uint32_t>(small_b.srv.Get());

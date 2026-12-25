@@ -206,7 +206,7 @@ struct Field {
     constexpr std::array<ID3D11ShaderResourceView*, 2> NO_VIEWS = {};
     context->CSSetUnorderedAccessViews(0, 2, NO_WRITES.data(), nullptr);
     context->CSSetShaderResources(0, 2, NO_VIEWS.data());
-    // Far pixels read the waves' means, as WaveWorks' local waves [NV: LocalWavesSimulation.hpp "Generate mips for gradients"].
+    // Far pixels read the waves' means [NV: RTX Remix's wind waves, mips + SampleGrad]; WaveWorks' library makes such mips, its sample reads level 0.
     context->GenerateMips(shown.Get());
   }
 

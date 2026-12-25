@@ -150,6 +150,9 @@ void main(
   r0.w = dot(r0.xyz, r0.xyz);
   r0.w = rsqrt(r0.w);
   r0.xyz = r0.xyz * r0.www;
+#ifdef RENODX_ATTILA_REFLECT
+  const float3 to_eye = r0.xyz;
+#endif
   r0.w = dot(-r0.xyz, r1.xyz);
   r0.w = r0.w + r0.w;
   r1.xyz = r1.xyz * -r0.www + -r0.xyz;
@@ -167,6 +170,7 @@ void main(
   r0.y = r0.z + -r2.w;
   r0.x = r0.x * r0.y + r2.w;
 #ifdef RENODX_ATTILA_REFLECT
+  if (rt_blur == RT_BLUR_NONE) r0.x = RtWaterAmount(v0.xy, to_eye, r2.w, 1.f - r1.w, r0.x);
   const float fresnel = r0.x;
 #endif
   r0.x = r3.y * r0.x;
