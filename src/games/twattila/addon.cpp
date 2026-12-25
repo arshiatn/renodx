@@ -5349,7 +5349,8 @@ bool AttachAddon() {
                                                .lobe_writes = bridge.rt_water_lobe.uav.Get(),
                                                .width = bridge.width,
                                                .height = bridge.height,
-                                               .mip_bias = mip_bias};
+                                               .mip_bias = mip_bias,
+                                               .flat = runtime.settings.flat_water};
         },
         .before_shared_writes = twattila::dlaa_bridge::BeforeSharedWrites};
   }

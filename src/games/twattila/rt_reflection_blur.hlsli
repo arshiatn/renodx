@@ -7,7 +7,7 @@
 // whole reflection (rt_reflection_flags.y): their light is one sample of the lobe or already denoised, and NVIDIA's
 // reflections have no blur behind them (RTXPT Shaders/IntroSample/RTReflections.hlsl:13-14), so those pixels take the
 // centre's light alone. Water keeps the game's blur, its own look; a river under Far Water From Waves less of it the more waves a pixel holds
-// (RtRiverLight). Without RENODX_ATTILA_REFLECT the three shaders are the game's code.
+// (RtRiverLight), under Flatter Waves none, as NVIDIA's. Without RENODX_ATTILA_REFLECT the three shaders are the game's code.
 #ifndef SRC_GAMES_TWATTILA_RT_REFLECTION_BLUR_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_REFLECTION_BLUR_HLSLI_
 
@@ -24,7 +24,11 @@ static const uint RT_BLUR_CENTRE = 3u;  // the centre's tap alone: a reflection 
 uint RtBlur(float2 render_pixel, float material, int pass_flags) {
   if (rt_reflection_flags.z == 2u) return RT_BLUR_CENTRE;
   if (rt_reflection_flags.y == 0u || RtWholeBarred(pass_flags)) return RT_BLUR_GAME;
-  if (((uint)floor(material * 255.f + 0.5f) & 4u) != 0u) return RT_BLUR_LIT;
+  if (((uint)floor(material * 255.f + 0.5f) & 4u) != 0u) {
+    const uint2 waves = RtRiverWaves(render_pixel);
+    if (waves.x != 0u && FlatWaves(UnpackWaterLobe(waves))) return RT_BLUR_NONE;
+    return RT_BLUR_LIT;
+  }
   // No roughness to give: with flags.y set the mark alone decides.
   return RtTracedHere(render_pixel, 0.f) ? RT_BLUR_NONE : RT_BLUR_GAME;
 }

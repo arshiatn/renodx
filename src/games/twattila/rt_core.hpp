@@ -178,6 +178,7 @@ struct Settings {
   bool water_soft = false;
   // Far Water From Waves (Experimental): a river's rays and guides by the mean and the spread of its waves in the pixel (water_builds.hpp).
   bool far_water = false;
+  bool flat_water = false;  // with it: Flatter Waves (water_effects.hpp PatchFlatWaves)
   // The rays' whole reflections (RT_REFLECTION_WHOLE): the sky from the game's cube along each ray, no blur behind them. Their host has
   // `environment_copy` and draws the pass's blurs itself (ssr_nvidia.hpp).
   bool reflections_whole = false;

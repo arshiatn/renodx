@@ -203,7 +203,7 @@ struct Sliders {
   float reflection_reuse = 0.f;  // 0 off, 1 from ReSTIR GI, 2 Own ReSTIR
   float water_steady = 1.f;  // Steadier Water Reflections
   float water_soft = 1.f;    // Softer Water Reflections
-  float far_water = 0.f;     // Far Water From Waves (Experimental)
+  float far_water = 0.f;     // Far Water (Experimental): 1 From Waves, 2 Flatter Waves
   float reflection_graze = 0.f;  // Grazing-Angle Reflections (Experimental)
   float debug_view = 0.f;  // games whose tone mapper hook calls OnTonemapDrawn
   float scene_test = 0.f;  // with the Debug View on
@@ -271,7 +271,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       smoke_light = dlaa_bridge::bridge.shared->rt_volume_auto;
     }
   }
-  // Far Water From Waves needs the sky along its rays: every reflection is whole then, one fresh ray and no reuse
+  // Far Water, both of its forms, needs the sky along its rays: every reflection is whole then, one fresh ray and no reuse
   // [NV: RTXPT IntroSample/RTReflections.hlsl:54-102].
   const bool whole = sliders.far_water != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa && !unified;
   Settings settings = {
@@ -314,6 +314,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
       .far_water = whole,
+      .flat_water = whole && sliders.far_water == 2.f,
       // The split's sky is the environment along the pixel's one random wave: a river's rays bring theirs only whole.
       .reflections_whole = whole,
       .reflection_graze = sliders.reflection_graze != 0.f,
@@ -3871,13 +3872,15 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
         new renodx::utils::settings::Setting{
             .key = "RayTracedFarWater",
             .binding = &sliders->far_water,
-            .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+            .value_type = renodx::utils::settings::SettingValueType::INTEGER,
             .default_value = 0.f,
-            .label = "Far Water From Waves (Experimental)",
+            .label = "Far Water (Experimental)",
             .section = section,
-            .tooltip = "Far rivers reflect as rough water, without specks: all their waves count.\n"
-                       "All reflections then follow NVIDIA's form (their own sky, wider on rough things), and Reuse rests.\nHeavier.",
-            .labels = {"Off", "On"},
+            .tooltip = "How rivers reflect when you look low over them.\n"
+                       "From Waves: no specks far away, soft up close.\n"
+                       "Flatter Waves: a calm mirror far away, sharper up close.\n"
+                       "Both: every reflection sees its own sky, and Reuse rests. Heavier.",
+            .labels = {"Off", "From Waves", "Flatter Waves"},
             .is_enabled = [sliders, aa] {
               return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f
                      && !SettingsOf(*sliders, *aa, 1.f).unified;

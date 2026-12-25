@@ -614,8 +614,8 @@ struct WaveBend {
   size_t colour_at = 0;
 };
 
-// None: not as expected.
-inline std::optional<WaveBend> FindWaveBend(const std::vector<uint32_t>& tokens, Bend bend) {
+// None: not as expected. `colour`: with that write of o1 (gone from a shader PatchWaveNormal made).
+inline std::optional<WaveBend> FindWaveBend(const std::vector<uint32_t>& tokens, Bend bend, bool colour = true) {
   constexpr uint32_t COLOUR = 0x001020F2;  // o1.xyzw
   // The game's compiler rounds 1 / 120 the other way: not by its bits.
   const auto is_scale = [&](uint32_t value) { return std::abs(std::bit_cast<float>(value) - (bend == Bend::RIVER ? 1.f / 120.f : 0.02f)) < 1e-6f; };
@@ -650,13 +650,122 @@ inline std::optional<WaveBend> FindWaveBend(const std::vector<uint32_t>& tokens,
     before = {before[1], at};
     at += length;
   }
-  if (found.temps_at == 0 || bends != 1 || found.at == 0 || colours != 1 || found.colour_at < found.at) return {};
+  if (found.temps_at == 0 || bends != 1 || found.at == 0 || (colour && (colours != 1 || found.colour_at < found.at))) return {};
   const size_t end = found.at + dxbc::Length(tokens, found.at);
   const size_t destination = dxbc::internal::FirstOperand(tokens, found.at);
   dxbc::Operand operand;
   found.normal_at = destination + dxbc::ParseOperand(tokens, destination, end, &operand);
   if (dxbc::ParseOperand(tokens, found.normal_at, end, &operand) != 2 || operand.type != 0 || operand.mode != 1 || operand.modified) return {};
   return found;
+}
+
+// Flatter Waves (water_builds.hpp): a river's or a plane's shader whose wave normal is NVIDIA's at low views, and which writes that normal as
+// water_lobe.hlsli's two words with no spread (empty: not as expected). Behind the waves' sum (FindWaveSum), G the level water and V to the eye:
+//   G.V >= .4: the game's n, its bits; else n = normalize(lerp(G, n, max(0, G.V) / .4))
+// [NV: Godot fork 49a825d shaders/raytracing/brdf_inc.glsl:1005 clampShadingNormal, its threshold :196, on by default :187]. Everything of the
+// shader that reflects takes it: the mirrored ray, the amount, the sun, the G-buffer's normal (:1002-1004: one normal for sampling, evaluation, direct
+// light and the denoiser's inputs). The bed's picture is bent by the game's n as before (hers does not refract, scene_raytracing_raygen.glsl:551), and
+// so is the wave normal PatchWaveNormal writes for the bed's guides. With PatchWaterWaves: this first, its mix goes in at the same place, before it.
+inline std::vector<uint8_t> PatchFlatWaves(std::span<const uint8_t> code, const WaterShader& water) {
+  namespace parts = dxbc::internal;
+  constexpr float THRESHOLD = 0.4f;
+  constexpr uint32_t LEVEL_WATER = 1024u << 11;  // the second word: no spread (its middle part is stored + 1024)
+  constexpr uint32_t X = 0x1;
+  constexpr uint32_t Y = 0x2;
+  constexpr uint32_t XY = 0x3;
+  constexpr uint32_t XYZ = 0x7;
+  constexpr uint32_t W = 0x8;
+  dxbc::Program program = dxbc::Read(code);
+  auto& tokens = program.tokens;
+  if (tokens.empty()) return {};
+  const auto sum = FindWaveSum(tokens, water.normal_slot);
+  const auto bend = FindWaveBend(tokens, water.bend, false);
+  // The normal's third part stands in z or in w.
+  if (!sum || !bend || bend->at < sum->behind || tokens[bend->normal_at + 1] != sum->normal) return {};
+  if (sum->normal_mask != XYZ && sum->normal_mask != (XY | W)) return {};
+  const size_t input_chunk = parts::FindChunk(code, program, "ISGN");
+  const size_t output_chunk = parts::FindChunk(code, program, "OSGN");
+  std::vector<parts::Element> inputs;
+  std::vector<parts::Element> outputs;
+  if (input_chunk == program.offsets.size() || output_chunk == program.offsets.size()) return {};
+  if (!parts::ReadElements(code, program, input_chunk, &inputs) || !parts::ReadElements(code, program, output_chunk, &outputs)) return {};
+  if (outputs.size() != WATER_LOBE_TARGET) return {};
+  for (uint32_t target = 0; target < WATER_LOBE_TARGET; ++target) {
+    if (!parts::Named(outputs[target], "sv_target") || outputs[target].reg != target) return {};
+  }
+  outputs.push_back({.name = outputs[0].name, .index = WATER_LOBE_TARGET, .system_value = outputs[0].system_value, .component_type = parts::TYPE_UINT,
+                     .reg = WATER_LOBE_TARGET, .mask = 0x3, .rw_mask = 0xC});
+
+  // Swizzles: the normal's x, y, z, and its x and z, out of the temporary as the game lays it out.
+  const bool in_z = sum->normal_mask == XYZ;
+  constexpr uint32_t ALL = 0xE4;                    // xyzw
+  constexpr uint32_t XYZX = 0x24;                   // xyzx
+  const uint32_t normal_xyz = in_z ? 0x24u : 0x34u;  // xyzx or xywx
+  const uint32_t ends = in_z ? 0x08u : 0x0Cu;        // xzxx or xwxx
+  constexpr uint32_t XYZZ = 0xA4;                   // xyzz
+  const uint32_t game = tokens[sum->temps_at + 1];  // the game's n, laid out as it was
+  const uint32_t view = game + 1;                   // to the eye; w: G.V, then its share of .4
+  const uint32_t flat = game + 2;                   // hers; w: whether the game's stays
+  const auto temp = [](uint32_t reg, uint32_t swizzle) -> std::vector<uint32_t> { return {0x00100006u | (swizzle << 4), reg}; };
+  const auto lane = [](uint32_t reg, uint32_t index) -> std::vector<uint32_t> { return {0x0010000Au | (index << 4), reg}; };
+  const auto into = [](uint32_t reg, uint32_t mask) -> std::vector<uint32_t> { return {parts::MaskedOperand(parts::OPERAND_TEMP, mask), reg}; };
+  const auto target = [](uint32_t mask) -> std::vector<uint32_t> { return {parts::MaskedOperand(parts::OPERAND_OUTPUT, mask), WATER_LOBE_TARGET}; };
+  const auto number = [](float value) -> std::vector<uint32_t> { return {dxbc::IMMEDIATE_SCALAR, std::bit_cast<uint32_t>(value)}; };
+  const auto bits = [](uint32_t value) -> std::vector<uint32_t> { return {dxbc::IMMEDIATE_SCALAR, value}; };
+  const auto up = [](float value) -> std::vector<uint32_t> { return {0x00004002u, 0u, std::bit_cast<uint32_t>(value), 0u, 0u}; };
+  std::vector<uint32_t> added;
+  const auto emit = [&added](uint32_t opcode, std::initializer_list<std::vector<uint32_t>> operands) {
+    const size_t at = added.size();
+    added.push_back(opcode);
+    for (const auto& operand : operands) added.insert(added.end(), operand.begin(), operand.end());
+    added[at] |= static_cast<uint32_t>(added.size() - at) << 24;
+  };
+  emit(dxbc::OP_MOV, {into(game, sum->normal_mask), temp(sum->normal, ALL)});
+  // camera_VS_PS c0.xyz (b0 in all five) less the water's place
+  emit(dxbc::OP_ADD, {into(view, XYZ), {0x00208246u, 0u, 0u}, {0x80101246u, 0x00000041u, water.world_input}});
+  emit(dxbc::OP_DP3, {into(view, W), temp(view, XYZX), temp(view, XYZX)});
+  emit(dxbc::OP_RSQ, {into(view, W), lane(view, 3)});
+  emit(dxbc::OP_MUL, {into(view, W), lane(view, 3), lane(view, 1)});
+  emit(dxbc::OP_GE, {into(flat, W), lane(view, 3), number(THRESHOLD)});
+  emit(dxbc::OP_MAX, {into(view, W), lane(view, 3), number(0.f)});
+  emit(dxbc::OP_MUL, {into(view, W), lane(view, 3), number(1.f / THRESHOLD)});
+  // G + share x (n - G)
+  emit(dxbc::OP_ADD, {into(flat, XYZ), temp(sum->normal, normal_xyz), up(-1.f)});
+  emit(dxbc::OP_MAD, {into(flat, XYZ), temp(flat, XYZX), temp(view, 0xFF), up(1.f)});
+  emit(dxbc::OP_DP3, {into(view, X), temp(flat, XYZX), temp(flat, XYZX)});
+  emit(dxbc::OP_RSQ, {into(view, X), lane(view, 0)});
+  emit(dxbc::OP_MUL, {into(flat, XYZ), temp(flat, XYZX), temp(view, 0x00)});
+  emit(dxbc::OP_MOVC, {into(sum->normal, sum->normal_mask), temp(flat, 0xFF), temp(sum->normal, ALL), temp(flat, XYZZ)});
+  // o4.x = ftou(n.x 32767 + 32768.5) | ftou(n.z 32767 + 32768.5) << 16, as PatchWaterWidths: never 0; o4.y: no spread
+  emit(dxbc::OP_MAD, {into(view, XY), temp(sum->normal, ends), number(32767.f), number(32768.5f)});
+  emit(dxbc::OP_FTOU, {into(view, XY), temp(view, ALL)});
+  emit(dxbc::OP_ISHL, {into(view, Y), lane(view, 1), bits(16)});
+  emit(dxbc::OP_OR, {target(X), lane(view, 0), lane(view, 1)});
+  emit(dxbc::OP_MOV, {target(Y), bits(LEVEL_WATER)});
+
+  // The bend, and what PatchWaveNormal reads right before it: the game's n.
+  tokens[bend->normal_at + 1] = game;
+  int written = 0;
+  for (size_t at = sum->behind; at < bend->at; at += dxbc::Length(tokens, at)) {
+    if ((tokens[at] & 0x7FF) != dxbc::OP_MAD) continue;
+    const size_t end = at + dxbc::Length(tokens, at);
+    size_t next = parts::FirstOperand(tokens, at);
+    std::array<dxbc::Operand, 3> operands;
+    for (auto& operand : operands) next += dxbc::ParseOperand(tokens, next, end, &operand);
+    const auto& [destination, source, scale] = operands;
+    if (source.type != 0 || source.index[0] != sum->normal || scale.type != dxbc::OPERAND_IMMEDIATE) continue;
+    if (scale.values[0] != std::bit_cast<uint32_t>(2047.f)) continue;
+    if (source.modified) return {};
+    tokens[source.at + 1] = game;
+    ++written;
+  }
+  if (written > 1) return {};
+  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(sum->behind), added.begin(), added.end());
+  const std::array<uint32_t, 3> declaration = {dxbc::OP_DCL_OUTPUT | (3u << 24), parts::MaskedOperand(parts::OPERAND_OUTPUT, XY), WATER_LOBE_TARGET};
+  tokens[sum->temps_at + 1] += 3;
+  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(sum->temps_at), declaration.begin(), declaration.end());
+  tokens[1] = static_cast<uint32_t>(tokens.size());
+  return parts::ReplaceChunks(code, program, input_chunk, output_chunk, inputs, outputs);
 }
 
 // A water shader cut off right behind its wave's normal, for the map of the waves (water_light.hpp): o0 = (normal.x, 0, normal.z, 1),

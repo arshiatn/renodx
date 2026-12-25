@@ -23,13 +23,28 @@
 //    without a lobe half of it within 1 / 1024, the others by the likeness within 1 / 500. Eye 6 m up, a sky of 1 over a bank of .05: nearer than 30 m at most 3 closed dark rims more than under the game's own blur, and the bare rays at least
 //    20 more (else the count is blind).
 // B11 a river draw with blending on, or with a view for writing: not taken, nothing changed, the debug layer silent.
+// Flatter Waves (PatchFlatWaves; F4 is tw_rt_open_sky's part 17, F8 tw_unified_paths'), the shaders with their wave's normal in them (PatchWaveNormal), as in the game:
+// F1 the two words, eye 60, 23, 10 and 3 degrees down, five shaders: the shader's own wave through NVIDIA's clampShadingNormal in double, x and z within .001 on
+//    every pixel, no spread; 100,000 pixels or more on both sides of the threshold.
+// F2 the same draws, 99.9 % of the pixels: seen at .4 or steeper the game's bits in all four targets; lower the game's in o1 (the wave the bed is bent by) and
+//    o2, in o0 the half vector of the view and the new normal's ray, within 1.5 / 255.
+// F3 for such a draw no moments and no sampler are bound, and every binding stands after it; From Waves, Flatter Waves, From Waves in three frames: each its own words.
+// F5 the amount (the pass's and the half-size blur's), eye 6 m up: the game's curve at the one wave's ray before it is turned up, within .002; 1,000 turned rays or more.
+// F6 B15's views and light: a river the rays' light x the amount within 1 / 1024, water without a lobe the game's blur within 1 / 500, every pixel without a lobe
+//    out of the blurs' reach of a river the bits it has when nothing has one. (A lake's pixel right beside a river takes the river's bare rays into its blur.)
+// F7 the guides, eye 6 m up, each setting of the water guide: the ray's own normal within .001, roughness 0, RrSpecularAlbedo at both within 1 / 255; 10,000 turned
+//    rays or more.
+// F10 the late guides: the bed's weight, read off a white bed 1.5 m deep, by the same normal in double, within 1 / 255; 10,000 turned rays or more.
 // (B10, an older helper: it refuses a block of a newer version, main.cpp; tw_bridge_old_block.)
 // Planted faults, each must turn its bar red: P1 GGX's slopes in place of Beckmann's, P2 the root of 2 left out, P4 the normal map itself read as the moments
 // (B2) | P8 the clean dispatch left out, P13 it asks for the water's flag alone, P14 the hit distance by the waves' width (B8) | P9 Softer Water alone
 // asked (B9) | P15 the pass's cube not handed over (the add-on before), P16 one face in all six slices (B13) | P17 the lobe not handed to the pass and
 // its blur (the add-on before: the one wave's amount), P18 the pass's gloss as its roughness, P19 the blur's (B14) |
 // P20 the waves across the first axis left out of the likeness, P21 the lobe not handed to the blurs, P22 no blur on water (the add-on before), P23 the half-size
-// blur keeps all of the game's blur far away, P24 it lays the pass's occlusion on the rays' light too (the add-on before) (B15).
+// blur keeps all of the game's blur far away, P24 it lays the pass's occlusion on the rays' light too (the add-on before) (B15) |
+// FF1 a threshold of .2, FF2 the game's own wave in the words (F1; the card's words judged by them) | FF3 the bed bent by the flatter wave (F2) | FF4 the choice not
+// handed to the frame (F3) | FF5 the lobe not handed over: the amount at the turned ray (F5) | FF6 a flat river blurred as near water (F6) | FF7 the half vector for
+// the normal (F7) | FF10 the bed's share by the game's own wave (F10).
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <out> [<the parent's aa_rr_guides_models.cso>]
 #include "test/tw_particle_history/mock_reshade.hpp"  // first: scene.hpp has a `device` of its own, the mock means ReShade's
 
@@ -555,6 +570,207 @@ void NotTakenTests() {
   }
 }
 
+// What Flatter Waves makes of a wave (`wave`, `view`: of length 1), in double [NV: Godot fork 49a825d shaders/raytracing/brdf_inc.glsl:1005
+// clampShadingNormal over the level water].
+Vec Flattened(const Vec& view, const Vec& wave, double threshold) {
+  if (view[1] >= threshold) return wave;
+  const double share = std::max(view[1], 0.) / threshold;
+  const Vec mixed = {share * wave[0], 1. + (share * (wave[1] - 1.)), share * wave[2]};
+  const double length = std::sqrt(Dot(mixed, mixed));
+  return {mixed[0] / length, mixed[1] / length, mixed[2] / length};
+}
+
+// The normal in the first word.
+Vec NormalOf(const Words& words) {
+  const double x = (static_cast<double>(words[0] & 0xFFFFu) - 32768.) / 32767.;
+  const double z = (static_cast<double>(words[0] >> 16) - 32768.) / 32767.;
+  return {x, std::sqrt(std::max(1. - (x * x) - (z * z), 0.)), z};
+}
+
+// The view mirrored by `normal`, turned up at the level water; and whether it had to be.
+std::pair<Vec, bool> RayOff(const Vec& view, const Vec& normal) {
+  const double twice = 2. * Dot(view, normal);
+  const double up = (twice * normal[1]) - view[1];
+  return {Vec{(twice * normal[0]) - view[0], std::abs(up), (twice * normal[2]) - view[2]}, up < 0.};
+}
+
+// To the eye from the water at the texel `at`, of length 1; none above the horizon.
+std::optional<Vec> ViewFrom(const WaterPlaces& places, size_t at) {
+  const auto place = places.At(static_cast<double>(at % W) + 0.5, static_cast<double>(at / W) + 0.5);
+  if (!place) return std::nullopt;
+  const double distance = std::sqrt(Dot(*place, *place));
+  return Vec{-(*place)[0] / distance, -(*place)[1] / distance, -(*place)[2] / distance};
+}
+
+constexpr uint32_t ONE_WAVE = 0x200000;  // Flatter Waves' second word: no spread
+
+// F1 to F3. It leaves the five builds of Flatter Waves made as in the game, for F5 to F10.
+void FlatTests() {
+  // As in the game: the shaders write their wave's normal for Ray Reconstruction (PatchWaveNormal) before this patch comes.
+  const auto kept_codes = builds::internal::codes;
+  const auto kept_pixels = scene.pixels;
+  for (const uint32_t hash : builds::SHADERS) {
+    auto& code = builds::internal::codes[hash];
+    code = water::PatchWaveNormal(code, water::Bend::RIVER);
+    Must(device->CreatePixelShader(code.data(), code.size(), nullptr, scene.pixels[hash].ReleaseAndGetAddressOf()), "a shader that writes its wave's normal");
+  }
+  constexpr std::array<double, 3> THRESHOLDS = {0.4, 0.2, 0.};  // NVIDIA's; FF1's; FF2: the game's own wave
+  struct Judged {
+    size_t river = 0, steep = 0, low = 0;                // pixels: all, seen at .4 or steeper, lower
+    std::array<size_t, 3> off = {};                      // of all: further than .001 off the normal by each threshold
+    double worst = 0.;                                   // by NVIDIA's
+    size_t spread = 0;                                   // of all: a second word that is not ONE_WAVE
+    size_t as_game = 0, bed_as_game = 0, half_as_hers = 0;  // of the steep: all four targets; of the low: o1 and o2; o0
+    bool bound = true;
+  };
+  const auto judge = [&](uint32_t hash, double degrees, Judged* sum) {
+    const double down = degrees * std::numbers::pi / 180.;
+    LookFrom({EYE[0], SURFACE + 3., EYE[2]}, {0.8 * std::cos(down), -std::sin(down), 0.6 * std::cos(down)}, SURFACE - 1.5);
+    const auto texels = [&](bool ours) {
+      NextFrame();
+      Bind(hash);
+      context->PSSetShaderResources(water::WATER_SLOPES_SLOT, 1, scene.white.GetAddressOf());  // what the game might have there
+      context->PSSetShaderResources(water::WATER_SQUARES_SLOT, 1, scene.black.GetAddressOf());
+      ClearTargets(-1.f);
+      const Bound before = NowBound();
+      const bool taken = ours && builds::internal::TakeDraw(context.Get(), hash);
+      const Bound during = NowBound();
+      context->Draw(6, 0);
+      if (taken) builds::internal::PutBack(context.Get());
+      if (ours) sum->bound = sum->bound && taken && during.views == before.views && during.sampler == before.sampler && NowBound() == before;
+      std::array<std::vector<Half4>, 4> read;
+      std::ranges::transform(scene.targets, read.begin(), [](const auto& target) { return Read<Half4>(target.Get()); });
+      return read;
+    };
+    const auto once = texels(false);
+    const auto again = texels(false);
+    frame.flat = true;
+    const auto ours = texels(true);
+    frame.flat = false;
+    const auto words = Read<Words>(lobe_view.Get());
+    ClearTargets();
+    Bind(hash);
+    ComPtr<ID3D11PixelShader> own;
+    const auto& code = water::wave_map_shaders[hash];
+    Must(device->CreatePixelShader(code.data(), code.size(), nullptr, own.GetAddressOf()), "the shader's own normal");
+    context->PSSetShader(own.Get(), nullptr, 0);
+    context->Draw(6, 0);
+    const auto waves = Read<Half4>(scene.targets[0].Get());
+    const WaterPlaces places;
+    for (size_t at = 0; at < words.size(); at += 7) {
+      const auto view = ViewFrom(places, at);
+      if (Half(waves[at][3]) != 1.f || !view) continue;
+      ++sum->river;
+      sum->spread += (words[at][1] != ONE_WAVE) ? 1 : 0;
+      const double x = Half(waves[at][0]);
+      const double z = Half(waves[at][2]);
+      const Vec wave = {x, std::sqrt(std::max(1. - (x * x) - (z * z), 0.)), z};
+      const Vec normal = NormalOf(words[at]);
+      for (size_t index = 0; index < THRESHOLDS.size(); ++index) {
+        const Vec expected = Flattened(*view, wave, THRESHOLDS[index]);
+        const double off = std::max(std::abs(expected[0] - normal[0]), std::abs(expected[2] - normal[2]));
+        sum->off[index] += (off > 0.001) ? 1 : 0;
+        if (index == 0) sum->worst = std::max(sum->worst, off);
+      }
+      if (std::abs((*view)[1] - 0.4) < 1e-4) continue;  // either side, by the last bit
+      const auto as_game = [&](std::initializer_list<size_t> targets) {
+        const auto equals = [&](const auto& picture) { return std::ranges::all_of(targets, [&](size_t target) { return ours[target][at] == picture[target][at]; }); };
+        return equals(once) || equals(again);
+      };
+      if ((*view)[1] >= 0.4) {
+        ++sum->steep;
+        sum->as_game += as_game({0, 1, 2, 3}) ? 1 : 0;
+        continue;
+      }
+      ++sum->low;
+      sum->bed_as_game += as_game({1, 2}) ? 1 : 0;
+      // The shaders store the half vector of the view and the ray over its largest part.
+      const auto [ray, turned] = RayOff(*view, normal);
+      const Vec half = {(*view)[0] + ray[0], (*view)[1] + ray[1], (*view)[2] + ray[2]};
+      const double largest = std::max({std::abs(half[0]), std::abs(half[1]), std::abs(half[2])});
+      double half_off = std::abs(Half(ours[0][at][3]) - Half(once[0][at][3]));
+      for (size_t axis = 0; axis < 3; ++axis) half_off = std::max(half_off, std::abs((half[axis] / largest * 0.5) + 0.5 - Half(ours[0][at][axis])));
+      sum->half_as_hers += (half_off <= 1.5 / 255.) ? 1 : 0;
+    }
+  };
+  const auto share = [](size_t part, size_t all) { return 100. * static_cast<double>(part) / static_cast<double>(std::max<size_t>(all, 1)); };
+  std::array<size_t, 3> all_off = {};
+  for (const uint32_t hash : builds::SHADERS) {
+    Judged sum;
+    for (const double degrees : {60., 23., 10., 3.}) judge(hash, degrees, &sum);
+    for (size_t index = 0; index < all_off.size(); ++index) all_off[index] += sum.off[index];
+    Bar(sum.steep >= 100000 && sum.low >= 100000 && sum.off[0] == 0 && sum.spread == 0,
+        std::format("F1 {:08X}: of {} pixels ({} seen at .4 or steeper, {} lower) {} have another normal than NVIDIA's (at most {:.5f} off), {} a spread", hash, sum.river, sum.steep, sum.low,
+                    sum.off[0], sum.worst, sum.spread));
+    Bar(share(sum.as_game, sum.steep) >= 99.9 && share(sum.bed_as_game, sum.low) >= 99.9 && share(sum.half_as_hers, sum.low) >= 99.9,
+        std::format("F2 {:08X}: {:.3f} % of the steep pixels have the game's bits; of the lower {:.3f} % its bed's wave and material, {:.3f} % the half vector of hers", hash,
+                    share(sum.as_game, sum.steep), share(sum.bed_as_game, sum.low), share(sum.half_as_hers, sum.low)));
+    Bar(sum.bound, std::format("F3 {:08X}: taken, no moments and no sampler bound for it, every binding back after it: {}", hash, sum.bound ? "yes" : "NO"));
+  }
+  Bar(all_off[1] > 1000, std::format("F1 planted fault FF1 a threshold of .2, must be red: {} pixels off it", all_off[1]));
+  Bar(all_off[2] > 1000, std::format("F1 planted fault FF2 the game's own wave in the words, must be red: {} pixels off it", all_off[2]));
+
+  // FF3: the game's wave copied behind the patch, not before it: the bed is bent by hers.
+  {
+    const auto& code = builds::internal::codes[PLANE];
+    const auto patched = water::PatchFlatWaves(code, *std::ranges::find(WATERS, PLANE, &water::WaterShader::hash));
+    Must(patched.empty() ? E_FAIL : S_OK, "the plane's build of Flatter Waves");
+    auto program = twattila::dxbc::Read(patched);
+    auto& tokens = program.tokens;
+    uint32_t game = 0;  // the temporary it is copied to: the first of the patch's three, the last three
+    size_t copy = 0;
+    bool moved = false;
+    for (size_t at = 2; at < tokens.size() && !moved; at += twattila::dxbc::Length(tokens, at)) {
+      const uint32_t opcode = tokens[at] & 0x7FF;
+      if (opcode == twattila::dxbc::OP_DCL_TEMPS) game = tokens[at + 1] - 3;
+      if (opcode == twattila::dxbc::OP_MOV && copy == 0 && tokens[at + 2] == game) copy = at;
+      if (opcode != twattila::dxbc::OP_MOVC || copy == 0) continue;
+      const auto first = tokens.begin() + static_cast<ptrdiff_t>(copy);
+      std::rotate(first, first + static_cast<ptrdiff_t>(twattila::dxbc::Length(tokens, copy)), tokens.begin() + static_cast<ptrdiff_t>(at + twattila::dxbc::Length(tokens, at)));
+      moved = true;
+    }
+    const auto late_code = twattila::dxbc::Write(patched, program);
+    ComPtr<ID3D11PixelShader> late;
+    Must(device->CreatePixelShader(late_code.data(), late_code.size(), nullptr, late.GetAddressOf()), "a planted fault");
+    auto& build = builds::internal::runtime.builds[1][PLANE];
+    const auto kept = std::exchange(build, late);
+    Judged sum;
+    judge(PLANE, 10., &sum);
+    build = kept;
+    Bar(moved && share(sum.bed_as_game, sum.low) < 99.9,
+        std::format("F2 planted fault FF3 the bed bent by the flatter wave, must be red: {:.3f} % have the game's", share(sum.bed_as_game, sum.low)));
+  }
+
+  // The row's two choices in turns, a frame each.
+  const auto chosen = [&](bool flat) {
+    NextFrame();
+    ClearTargets();
+    frame.flat = flat;
+    const bool taken = DrawRiver(PLANE);
+    frame.flat = false;
+    if (!taken) Bar(false, "F3: the plane's draw is not taken");
+    return Read<Words>(lobe_view.Get());
+  };
+  const auto from_waves = chosen(false);
+  const auto flatter = chosen(true);
+  const auto from_waves_again = chosen(false);
+  size_t river = 0, same = 0;
+  std::array<size_t, 2> one_wave = {};
+  for (size_t at = 0; at < flatter.size(); ++at) {
+    if (flatter[at][0] == 0) continue;
+    ++river;
+    same += (from_waves[at] == from_waves_again[at]) ? 1 : 0;
+    one_wave[0] += (from_waves[at][1] == ONE_WAVE) ? 1 : 0;
+    one_wave[1] += (flatter[at][1] == ONE_WAVE) ? 1 : 0;
+  }
+  Bar(river > 100000 && share(same, river) >= 99.9 && one_wave == std::array<size_t, 2>{0, river},
+      std::format("F3 From Waves, Flatter Waves, From Waves: {} river pixels, {} and {} say one wave, the third frame has {:.3f} % of the first's words", river, one_wave[0], one_wave[1],
+                  share(same, river)));
+  Bar(one_wave[0] != river, "F3 planted fault FF4 the choice not handed to the frame (the first frame judged as Flatter Waves), must be red");
+  builds::internal::codes = kept_codes;
+  scene.pixels = kept_pixels;
+}
+
 bridge_ns::Texture Storage(DXGI_FORMAT format) {
   bridge_ns::Texture storage;
   storage.texture = Texture(W, H, format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
@@ -598,10 +814,13 @@ void GuidesTests(const fs::path& parents_guides) {
   runtime.frame = 5;
   runtime.objects.guides_frame = 5;
 
-  LookFrom({EYE[0], SURFACE + 30., EYE[2]}, {240., -30., 180.}, SURFACE - 1.5);
   scene.SetWater(EYE[0], EYE[2], SURFACE, 3000., 3000.);
-  std::copy_n(scene.camera.begin() + (21 * 4), 16, runtime.camera.inverse_view_projection.begin());
-  runtime.camera.position = scene.seen.position;
+  const auto look = [&](double up, const Vec& way) {
+    LookFrom({EYE[0], SURFACE + up, EYE[2]}, way, SURFACE - 1.5);
+    std::copy_n(scene.camera.begin() + (21 * 4), 16, runtime.camera.inverse_view_projection.begin());
+    runtime.camera.position = scene.seen.position;
+  };
+  look(30., {240., -30., 180.});
   const auto hull_code = Compile("struct Targets { float4 a : SV_Target0; float4 b : SV_Target1; float4 c : SV_Target2; float4 d : SV_Target3; };"
                                  "Targets main() { Targets o; o.a = float4(0.5, 1, 0.5, 0.3); o.b = float4(0.4, 0.3, 0.2, 0.04); o.c = float4(0.1, 0.1, 0.1, 0); o.d = 0; return o; }",
                                  "ps_5_0");
@@ -734,6 +953,111 @@ void GuidesTests(const fs::path& parents_guides) {
   const auto [sea_kept, sea_text] = judge();
   Bar(!sea_kept, "B8 planted fault P13 the water's flag alone asked, must be red: " + sea_text);
   builds::internal::runtime.clean = kept;
+
+  // F7 and F10: Flatter Waves, low over the water, where a part of the rays is turned up.
+  frame.flat = true;
+  look(6., {96., -6., 72.});
+  const auto planted_guides = [&](const std::string& defines, const std::string& old_text, const std::string& new_text) {
+    std::string faulty = defines + std::string(guides_text.begin(), guides_text.end());
+    if (const size_t found = faulty.find(old_text); found == std::string::npos || faulty.find(old_text, found + 1) != std::string::npos) {
+      Bar(false, "F7, F10: the planted fault's text is not there once");
+    } else {
+      faulty.replace(found, old_text.size(), new_text);
+    }
+    const auto code = Compile(faulty, "cs_5_0", guides_path.string().c_str());
+    return ComputeShader(code->GetBufferPointer(), code->GetBufferSize());
+  };
+  const auto judge_flat = [&](const ComPtr<ID3D11ComputeShader>& shader) {
+    draw();
+    const Guides now = guides(shader);
+    const auto words = Read<Words>(lobe_view.Get());
+    const WaterPlaces places;
+    size_t river = 0, turned_rays = 0, rough = 0;
+    double off = 0.;
+    double albedo_off = 0.;
+    for (size_t at = 0; at < words.size(); ++at) {
+      const auto view = ViewFrom(places, at);
+      if (words[at][1] != ONE_WAVE || !view) continue;
+      ++river;
+      rough += (now.roughness[at] != 0) ? 1 : 0;
+      const Vec normal = NormalOf(words[at]);
+      turned_rays += RayOff(*view, normal).second ? 1 : 0;
+      const auto parts = std::bit_cast<Half4>(now.normals[at]);
+      for (size_t axis = 0; axis < 3; ++axis) off = std::max(off, std::abs(normal[axis] - Half(parts[axis])));
+      // rr_specular.hlsli RrSpecularAlbedo at roughness 0 and F0 .02.
+      const double seen = std::max(Dot(*view, normal), 0.0001);
+      const double squared = seen * seen;
+      const double bias = (0.99044 - (1.28514 * seen)) / (1. + (2.92338 * seen) + (59.4188 * squared * seen));
+      const double scale = (0.0365463 + (3.32707 * seen)) / (1. + (3.59685 * squared) - (1.36772 * squared * seen));
+      albedo_off = std::max(albedo_off, std::abs(((now.specular[at] & 0xFFu) / 255.) - std::clamp((0.02 * std::max(scale, 0.)) + std::max(bias, 0.), 0., 1.)));
+    }
+    return std::pair{river > 1000000 && turned_rays >= 10000 && rough == 0 && off <= 0.001 && albedo_off <= 1.01 / 255.,
+                     std::format("{} river pixels, {} rays turned up: normal at most {:.5f} off the ray's own, {} not of roughness 0, specular albedo {:.4f}", river, turned_rays, off, rough, albedo_off)};
+  };
+  for (const auto& [guide, name] : {std::pair{aa::WATER_GUIDE_NVIDIA, "NVIDIA's"}, std::pair{aa::WATER_GUIDE_CONSTANT, "Constant"}, std::pair{aa::WATER_GUIDE_FADED, "Faded"}}) {
+    runtime.settings.water_guide = guide;
+    const auto [flat_right, flat_text] = judge_flat(now_guides);
+    Bar(flat_right, std::format("F7 water guide {}: {}", name, flat_text));
+  }
+  runtime.settings.water_guide = aa::WATER_GUIDE_NVIDIA;
+  const auto [half_right, half_text] = judge_flat(planted_guides("#define TW_RR_MODELS\n", "guide_normal = lobe.normal;", ""));
+  Bar(!half_right, "F7 planted fault FF7 the half vector for the normal, must be red: " + half_text);
+
+  // F10: the late guides (aa_rr_late_guides) over a white bed 1.5 m deep in clear water: their diffuse albedo is the bed's weight.
+  auto& bed = runtime.objects.water_bed;
+  bed.frame = runtime.frame;
+  for (auto& texture : bed.textures) texture.srv = scene.white;
+  bed.textures[0].srv = scene.bed_depth;
+  constexpr double CLEAR = 0.99;  // of a metre
+  auto clear_water = scene.lighting;
+  std::ranges::copy(std::array{static_cast<float>(CLEAR), static_cast<float>(CLEAR), static_cast<float>(CLEAR), 1.f}, clear_water.begin() + 40);
+  bed.lighting = Constants(clear_water.data(), sizeof(clear_water));
+  bed.sea = scene.sea_constants;
+  runtime.objects.linear_clamp = scene.wrap;
+  runtime.water_refraction = scene.white;
+  const auto judge_late = [&](const ComPtr<ID3D11ComputeShader>& shader) {
+    draw();
+    guides(now_guides);
+    const auto words = Read<Words>(lobe_view.Get());
+    const WaterPlaces places;
+    const auto& rows = scene.seen.view_projection;
+    std::vector<float> depth(words.size(), 1.f);
+    for (size_t at = 0; at < depth.size(); ++at) {
+      const auto place = places.At(static_cast<double>(at % W) + 0.5, static_cast<double>(at / W) + 0.5);
+      if (!place) continue;
+      const double away = (rows[12] * (*place)[0]) + (rows[13] * (*place)[1]) + (rows[14] * (*place)[2]);
+      if (away > 1.) depth[at] = static_cast<float>(1. - (1. / away));
+    }
+    runtime.objects.rr_late_guides = shader;
+    aa::internal::WriteGuides(context.Get(), {gbuffer.views[0].Get(), gbuffer.views[1].Get(), gbuffer.views[2].Get()}, nullptr, nullptr,
+                              ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, depth.data(), W * 4).Get()).Get());
+    const auto albedo = Read<uint32_t>(bridge.diffuse_albedo.uav.Get());
+    size_t river = 0, darker = 0;
+    double off = 0.;
+    for (size_t at = 0; at < words.size(); ++at) {
+      const auto view = ViewFrom(places, at);
+      if (words[at][1] != ONE_WAVE || !view) continue;
+      ++river;
+      const Vec normal = NormalOf(words[at]);
+      const auto [ray, turned] = RayOff(*view, normal);
+      const double fold = std::clamp(1. + (turned ? -ray[1] : ray[1]), 0., 1.);
+      darker += (fold < 1.) ? 1 : 0;
+      const double fresnel = 0.15 + (0.25 * std::pow(std::max(-Dot(*view, ray), 1e-4), 5.));
+      const double weight = ((std::pow(CLEAR, 1.5) * (1. - (fresnel * fold)) * 0.2) + 0.01) / 0.27;
+      off = std::max(off, std::abs(((albedo[at] & 0xFFu) / 255.) - weight));
+    }
+    return std::pair{river > 1000000 && darker >= 10000 && off <= 1.01 / 255.,
+                     std::format("{} river pixels, {} with a ray turned up: the bed's weight at most {:.4f} off the one by the flatter wave", river, darker, off)};
+  };
+  const auto [bed_right, bed_text] = judge_late(ComputeShader(__aa_rr_late_guides.data(), __aa_rr_late_guides.size()));
+  Bar(bed_right, "F10 " + bed_text);
+  const auto [game_bed_right, game_bed_text] =
+      judge_late(planted_guides("#define TW_RR_LATE\n#define TW_RR_MODELS\n", "if (flat_waves) fold =", "if (false) fold ="));
+  Bar(!game_bed_right, "F10 planted fault FF10 the bed's share by the game's own wave, must be red: " + game_bed_text);
+  bed = {};
+  runtime.water_refraction.Reset();
+  runtime.objects.rr_late_guides.Reset();
+  frame.flat = false;
 }
 
 // The amount of reflection of the mirrored rays off `lobe`'s slopes, each by the area it shows.
@@ -1080,8 +1404,16 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
       const size_t place = ((at / W) * (W + 1)) + (at % W);
       others[place + W + 2] = others[place + W + 1] + others[place + 1] - others[place] + ((words[at][0] == 0) ? 1 : 0);
     }
+    // Whether a river stands in the blurs' reach of a pixel: under Flatter Waves its rays are bare there, and a tap brings them.
+    const auto near_river = [&](size_t at) {
+      const size_t left = (at % W) - std::min<size_t>(at % W, REACH);
+      const size_t top = (at / W) - std::min<size_t>(at / W, REACH);
+      const size_t right = std::min<size_t>((at % W) + REACH + 1, W);
+      const size_t bottom = std::min<size_t>((at / W) + REACH + 1, H);
+      return others[(bottom * (W + 1)) + right] + others[(top * (W + 1)) + left] - others[(top * (W + 1)) + right] - others[(bottom * (W + 1)) + left] != (right - left) * (bottom - top);
+    };
     for (size_t at = 0; at < words.size(); ++at) {
-      if (words[at][0] == 0) {
+      if (words[at][0] == 0 && !(frame.flat && near_river(at))) {
         ++sum->others;
         sum->changed += (std::memcmp(&card[at], &bare[at], 3 * sizeof(float)) != 0) ? 1 : 0;
       }
@@ -1096,7 +1428,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
         if (others[high + WIDE] + others[low] != others[high] + others[low + WIDE]) continue;
       }
       const Lobe waves = Unpack(words[at]);
-      const double unlike = Dot(waves.spread, waves.spread);
+      const double unlike = frame.flat ? 1. : Dot(waves.spread, waves.spread);  // Flatter Waves: no blur
       const double kept = sea ? 1. : likeness(unlike);
       const size_t kind = kind_of(sea, unlike, kept);
       ++sum->pixels[kind];
@@ -1117,7 +1449,8 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
                        sum.pixels[0], sum.off[0], sum.worst[0], sum.pixels[1], sum.off[1], sum.worst[1], sum.pixels[2], sum.off[2], sum.worst[2], sum.pixels[3], sum.off[3], sum.worst[3]);
   };
   const auto verdict = [&](const Blurred& sum) {
-    return std::pair{std::ranges::min(sum.pixels) >= 10000 && sum.off == std::array<size_t, 4>{} && sum.others > 420000 && sum.changed == 0,
+    return std::pair{(frame.flat ? std::min(sum.pixels[0], sum.pixels[3]) : std::ranges::min(sum.pixels)) >= 10000 && sum.off == std::array<size_t, 4>{} && sum.others > 420000
+                         && sum.changed == 0,
                      std::format("{}; {} of {} others changed", kinds_text(sum), sum.changed, sum.others)};
   };
   // Closed dark rims: patches of lit river of 4 pixels or more, nearer than 30 m, that dark river closes in on every side.
@@ -1249,12 +1582,65 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   const auto [bare_occluded, bare_occluded_text] = judge_occlusion();
   Bar(!bare_occluded, "B15 planted fault P24 the pass's occlusion on the rays' light too, must be red: " + bare_occluded_text);
   our_blurs = right_blurs;
-  for (const size_t index : {size_t{0}, size_t{1}}) our_blurs[index] = planted(BLUR_FILES[index], "ps_4_0", "& 4u) != 0u) return RT_BLUR_LIT;", "& 4u) == 8u) return RT_BLUR_LIT;");
+  for (const size_t index : {size_t{0}, size_t{1}}) our_blurs[index] = planted(BLUR_FILES[index], "ps_4_0", "& 4u) != 0u) {", "& 4u) == 8u) {");
   wrong(1, true, "P22 no blur on water (the add-on before)");
   const auto [bare_few, bare_text] = count_rims(1);
   Bar(!bare_few, "B15 planted fault P22 no blur on water (the add-on before), must be red: " + bare_text);
   our_blurs = right_blurs;
   context->ClearUnorderedAccessViewFloat(bridge_ns::bridge.rt_reflection.uav.Get(), ONES.data());
+
+  // F5: Flatter Waves' amount, in double: the game's curve once, by the one wave's ray before it is turned up.
+  frame.flat = true;
+  look(6., NEAR_WAY);
+  const auto judge_flat = [&] {
+    const Amounts amounts = draw();
+    const auto words = Read<Words>(lobe_view.Get());
+    const auto normals = Read<Half4>(scene.targets[0].Get());
+    const auto colours = Read<Half4>(scene.targets[1].Get());
+    const WaterPlaces seen_places;
+    size_t judged = 0, turned_rays = 0;
+    std::array<double, 2> off = {};  // the pass's, the half-size blur's
+    for (size_t at = 0; at < words.size(); at += 7) {
+      const auto view = ViewFrom(seen_places, at);
+      if (words[at][1] != ONE_WAVE || !view) continue;
+      ++judged;
+      const Vec normal = NormalOf(words[at]);
+      turned_rays += RayOff(*view, normal).second ? 1 : 0;
+      const double reflectance = Half(colours[at][3]);
+      const double rise = (std::clamp(60. * reflectance, 0., 1.) - reflectance) * std::sqrt(std::cos(1.53938043 * (1. - Half(normals[at][3]))));
+      const double seen = std::max(Dot(*view, normal), 0.00001);
+      const double expected = reflectance + (rise * std::pow(std::max(1. - (2. * seen * seen), 0.), 10.));
+      const std::array<double, 2> card = {amounts.pass[at][1], amounts.blur[at]};
+      for (size_t part = 0; part < 2; ++part) off[part] = std::max(off[part], std::isfinite(card[part]) ? std::abs(card[part] - expected) : 1e9);
+    }
+    return std::pair{amounts.whole && amounts.unbound && judged > 100000 && turned_rays >= 1000 && off[0] <= 0.002 && off[1] <= 0.002,
+                     std::format("{} river pixels, {} rays turned up: amount at most {:.5f} (pass) and {:.5f} (half-size blur) off the game's curve at the ray before the turn", judged, turned_rays,
+                                 off[0], off[1])};
+  };
+  const auto [flat_amount, flat_amount_text] = judge_flat();
+  Bar(flat_amount, "F5 " + flat_amount_text);
+  aa::internal::water_lobe = nullptr;
+  const auto [turned_amount, turned_amount_text] = judge_flat();
+  aa::internal::water_lobe = kept_lobe;
+  Bar(!turned_amount, "F5 planted fault FF5 the lobe not handed over (the pass's own amount, at the ray turned up), must be red: " + turned_amount_text);
+
+  // F6: no blur on a river, the game's own on water without a lobe.
+  for (const size_t last : {size_t{1}, size_t{2}}) {
+    const char* size = (last == 1) ? "full size" : "half size";
+    Blurred sum;
+    look_blurred(30., FAR_WAY);
+    add_view(last, true, &sum);
+    look_blurred(6., NEAR_WAY);
+    add_view(last, true, &sum);
+    const auto [bare_rays, bare_rays_text] = verdict(sum);
+    Bar(bare_rays, std::format("F6 {}: {}", size, bare_rays_text));
+    for (const size_t index : {size_t{0}, last}) {
+      our_blurs[index] = planted(BLUR_FILES[index], "ps_4_0", "if (waves.x != 0u && FlatWaves(UnpackWaterLobe(waves))) return RT_BLUR_NONE;", "");
+    }
+    wrong(last, true, std::format("FF6 {}: Flatter Waves blurred as near water", size));
+    our_blurs = right_blurs;
+  }
+  frame.flat = false;
   rt::internal::active = false;
 }
 
@@ -1505,6 +1891,7 @@ int main(int argc, char** argv) {
   NearTests();
   GameBitsTests();
   NotTakenTests();
+  FlatTests();
   GuidesTests(argc > 5 ? fs::path(argv[5]) : fs::path{});
   RequestTests();
   Pictures();

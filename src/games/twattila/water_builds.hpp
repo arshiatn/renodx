@@ -8,7 +8,8 @@
 
 // Far Water From Waves (R-2824): a river's or a plane's draw runs a build of its shader that also writes the mean and the spread of its waves into
 // a fifth target (water_effects.hpp PatchWaterWidths, water_lobe.hlsli), which the rays and Ray Reconstruction's guides read in place of the one
-// random wave a far pixel shows. The builds come from the shaders' final bytes (caustics and wave normal in them); Waves Around Wading Units takes
+// random wave a far pixel shows; with Flatter Waves another build (PatchFlatWaves), one wave of no spread in the same target, no moments. The
+// builds come from the shaders' final bytes (caustics and wave normal in them); Waves Around Wading Units takes
 // its own from here too (PatchWaterWaves before PatchWaterWidths). The addon sets `host`, registers OnInitWater, and OnWaterBuild for each of
 // SHADERS in front of water_effects::OnWaterDraw (finalize runs backwards: these bindings come off last); it forwards OnDestroyDevice.
 
@@ -52,6 +53,7 @@ struct Frame {
   uint32_t width = 0;
   uint32_t height = 0;
   float mip_bias = 0.f;  // log2(drawn / shown)
+  bool flat = false;     // Flatter Waves
 };
 struct Host {
   Frame (*frame)() = nullptr;
@@ -69,7 +71,7 @@ struct Moments {
 };
 struct Runtime {
   ComPtr<ID3D11Device> device;
-  std::unordered_map<uint32_t, ComPtr<ID3D11PixelShader>> builds;     // by the game's hash; null: not as expected
+  std::array<std::unordered_map<uint32_t, ComPtr<ID3D11PixelShader>>, 2> builds;  // From Waves', Flatter Waves', by the game's hash; null: not as expected
   std::unordered_map<ID3D11Resource*, Moments> moments;               // by the game's map
   ComPtr<ID3D11ComputeShader> make_moments;
   ComPtr<ID3D11Buffer> constants;
@@ -203,13 +205,13 @@ inline bool TakeDraw(ID3D11DeviceContext* native, uint32_t hash) {
   native->GetDevice(device.GetAddressOf());
   if (runtime.device != device) runtime = {.device = device};
   const auto& water = *std::ranges::find(water_effects::water_shaders, hash, &water_effects::WaterShader::hash);
-  const auto [build, added] = runtime.builds.try_emplace(hash);
+  const auto [build, added] = runtime.builds.at(frame.flat ? 1 : 0).try_emplace(hash);
   if (added) {
     std::vector<uint8_t> code;
     {
       const std::unique_lock lock(codes_mutex);
       if (const auto found = codes.find(hash); found != codes.end()) {
-        code = water_effects::PatchWaterWidths(found->second, water, false);
+        code = (frame.flat ? water_effects::PatchFlatWaves(found->second, water) : water_effects::PatchWaterWidths(found->second, water, false));
       }
     }
     if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, build->second.GetAddressOf()))) {
@@ -219,33 +221,37 @@ inline bool TakeDraw(ID3D11DeviceContext* native, uint32_t hash) {
   }
   if (!build->second) return false;
 
-  // The map's moments: the game's map never changes, at most one a frame.
-  ComPtr<ID3D11ShaderResourceView> map;
-  native->PSGetShaderResources(water.normal_slot, 1, map.GetAddressOf());
-  if (!map) return false;
-  ComPtr<ID3D11Resource> map_resource;
-  map->GetResource(map_resource.GetAddressOf());
-  auto moments = runtime.moments.find(map_resource.Get());
-  if (moments == runtime.moments.end()) {
-    if (runtime.moments_frame == frame.number) return false;
-    runtime.moments_frame = frame.number;
-    std::erase_if(runtime.moments, [](const auto& entry) {
-      const auto& [resource, kept] = entry;
-      kept.game_view->AddRef();
-      return kept.game_view->Release() == 1;
-    });
-    ComPtr<ID3D11Texture2D> texture;
-    D3D11_TEXTURE2D_DESC desc = {};
-    if (SUCCEEDED(map_resource.As(&texture))) texture->GetDesc(&desc);
-    moments = runtime.moments.emplace(map_resource.Get(), (desc.Width != 0 && desc.ArraySize == 1) ? MakeMoments(native, map.Get(), desc) : Moments{}).first;
-    moments->second.game_view = map;
-    if (!moments->second.views[1]) renodx::utils::log::w("[Total War] Far Water From Waves: no moments of a water normal map, its water keeps today's look.");
-  }
-  if (!moments->second.views[1]) return false;
-  if (!runtime.sampler || runtime.sampler_bias != frame.mip_bias) {
-    const D3D11_SAMPLER_DESC desc = water_effects::WaterSampler(frame.mip_bias);
-    if (FAILED(device->CreateSamplerState(&desc, runtime.sampler.ReleaseAndGetAddressOf()))) return false;
-    runtime.sampler_bias = frame.mip_bias;
+  std::array<ID3D11ShaderResourceView*, 2> moment_views = {};  // Flatter Waves reads none, nor their sampler
+  if (!frame.flat) {
+    // The map's moments: the game's map never changes, at most one a frame.
+    ComPtr<ID3D11ShaderResourceView> map;
+    native->PSGetShaderResources(water.normal_slot, 1, map.GetAddressOf());
+    if (!map) return false;
+    ComPtr<ID3D11Resource> map_resource;
+    map->GetResource(map_resource.GetAddressOf());
+    auto moments = runtime.moments.find(map_resource.Get());
+    if (moments == runtime.moments.end()) {
+      if (runtime.moments_frame == frame.number) return false;
+      runtime.moments_frame = frame.number;
+      std::erase_if(runtime.moments, [](const auto& entry) {
+        const auto& [resource, kept] = entry;
+        kept.game_view->AddRef();
+        return kept.game_view->Release() == 1;
+      });
+      ComPtr<ID3D11Texture2D> texture;
+      D3D11_TEXTURE2D_DESC desc = {};
+      if (SUCCEEDED(map_resource.As(&texture))) texture->GetDesc(&desc);
+      moments = runtime.moments.emplace(map_resource.Get(), (desc.Width != 0 && desc.ArraySize == 1) ? MakeMoments(native, map.Get(), desc) : Moments{}).first;
+      moments->second.game_view = map;
+      if (!moments->second.views[1]) renodx::utils::log::w("[Total War] Far Water From Waves: no moments of a water normal map, its water keeps today's look.");
+    }
+    if (!moments->second.views[1]) return false;
+    if (!runtime.sampler || runtime.sampler_bias != frame.mip_bias) {
+      const D3D11_SAMPLER_DESC desc = water_effects::WaterSampler(frame.mip_bias);
+      if (FAILED(device->CreateSamplerState(&desc, runtime.sampler.ReleaseAndGetAddressOf()))) return false;
+      runtime.sampler_bias = frame.mip_bias;
+    }
+    moment_views = {moments->second.views[0].Get(), moments->second.views[1].Get()};
   }
 
   if (runtime.cleared_frame != frame.number) {
@@ -267,8 +273,10 @@ inline bool TakeDraw(ID3D11DeviceContext* native, uint32_t hash) {
   bound.back() = frame.lobe_target;
   native->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), draw.depth.Get());
   native->PSSetShader(build->second.Get(), nullptr, 0);
-  native->PSSetSamplers(water_effects::WATER_SAMPLER_SLOT, 1, runtime.sampler.GetAddressOf());
-  native->PSSetShaderResources(water_effects::WATER_SLOPES_SLOT, 2, moments->second.views[0].GetAddressOf());
+  if (!frame.flat) {
+    native->PSSetSamplers(water_effects::WATER_SAMPLER_SLOT, 1, runtime.sampler.GetAddressOf());
+    native->PSSetShaderResources(water_effects::WATER_SLOPES_SLOT, 2, moment_views.data());
+  }
   taken = std::move(draw);
   return true;
 }
