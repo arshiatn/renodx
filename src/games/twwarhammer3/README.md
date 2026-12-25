@@ -23,8 +23,10 @@
   Part of Object Motion Vectors (on by default). To see it: such a wave or flag past a still camera, with Upscaling Debug View.
 - Cost: one more draw of each, every frame, and about 75 MB of video memory at 4K (reckoned, not measured); nothing with the row off.
 - `test/tw_wh3_placed_motion` holds it against the game's own shaders with last frame's places, at 100 %, below 100 %, at the campaign
-  map's scale with a fast army, from the first frame they move and with several at one place.
-- Log Details writes the campaign banners' places twice a second for half a minute (how fast an army goes in map units).
+  map's scale with a fast army, from the first frame they move, with several at one place and with one that comes beside another.
+- One that appears within 3 m of an equal one has that one's motion in its first frame.
+- Log Details writes the campaign banners' places twice a second for half a minute, once a session, from the first banner drawn with
+  it on (how fast an army goes in map units): turn Log Details on as an army marches.
 
 ### Motion of unit banners and three monsters (2026-12-24; built only, not run in game)
 

@@ -12,14 +12,16 @@
  * The truth: the game's own shader with this frame's instances and camera and again with last frame's (stream output); both places drawn with
  * the same indices, their motion worked out per pixel. The game's velocity (what the upscaler gets elsewhere) is made here from the depth.
  * Bars, written before any run, for each thing over frames 3, 4, 10 and 11 of 12 (the first upscaler's pass ends frame 1, so the first draws are
- * recorded in frame 2 and their motion is known from the next one on):
+ * recorded in frame 2 and their motion is known from the next one on; the arm where one comes beside another: 6 to 9):
  *   at least 500 pixels; at most 0.1 % of them more than 0.01 px + 0.2 % of the motion off (the motion is kept as 16-bit floats, cut off);
  *   where nothing of these is drawn, exactly the game's velocity; and what moves on its own moves at least 0.05 px against the camera's.
  *   the motion's target is never found uncleared after a present; the placement tables take at most 5 MB.
  * Arms: 100 %, 66 % (both input shaders; all four in one draw), the campaign map's scale at 100 % (a twentieth); all stand and go from frame 10 on;
  * two of one mesh at one place, turned a and -a, and two a quarter turn apart, in one draw, standing and then flying; an army on the campaign map at
- * 0.12 units a frame, every other step 40 % shorter, the camera with it; flags where a battle has them (x -152, y 141, z 334, far 972800: Log
- * Details of a real one). Else each thing is a mesh and a draw of its own, so none hides behind another. Planted faults: each must miss a bar.
+ * 0.12 units a frame, every other step 40 % shorter, the camera with it; eight of one mesh in one draw that fly 0.25 m a frame, and from frame 5
+ * on another beside each, 1.3 or 1.15 m away, judged from its second frame on (in its first it has the other's motion, a known fault); flags
+ * where a battle has them (x -152, y 141, z 334, far 972800: Log Details of a real one). Else each thing is a mesh and a draw of its own, so none
+ * hides behind another. Planted faults: each must miss a bar.
  * And the game's device ends: the held depth goes without being asked for its device (ReShade's GetDevice hands out its own, a second time gone).
  */
 #include <d3d11.h>
@@ -66,11 +68,14 @@ constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
 constexpr UINT FAMILIES = 3;
 constexpr UINT THINGS = 4;
+constexpr UINT COMERS = 8;  // that come beside COMERS others
+constexpr UINT COMES_AT = 5;
+constexpr UINT MOST_THINGS = 2 * COMERS;
 constexpr UINT FRAMES = 12;
 constexpr std::array<UINT, 4> JUDGED = {3, 4, 10, 11};
 constexpr UINT MOST_TABLE_BYTES = 5'000'000;
 constexpr UINT GRID = 49;  // vertices a side
-constexpr UINT WALL_ID = FAMILIES * THINGS;
+constexpr UINT WALL_ID = FAMILIES * MOST_THINGS;
 constexpr std::array<const char*, THINGS> THING_NAMES = {"stands, clock runs", "turns, clock still", "flies, clock runs", "stands, clock still"};
 
 ComPtr<ID3D11Device> device;
@@ -395,10 +400,16 @@ struct Arm {
   bool pairs = false;               // two at one place, twice
   bool army = false;                // all go fast along x, the camera with them
   bool battle_place = false;
+  bool comers = false;              // COMERS that fly, and from frame COMES_AT on one beside each
+  std::array<UINT, 4> judged = JUDGED;
   void (*present)(bool) = placed::OnPresent;
 };
 
 constexpr double ARMY_STEP = 2.4;  // m of a battle: 0.12 units on the campaign map
+// The comers' flight and how far beside the others they come. The way and the flight are in the recorded velocity, whose halves may be cut or
+// rounded: with these numbers and MotionNearer without its width 12 of the 24 keep the other's place on a card that cuts, all on one that rounds.
+constexpr std::array<double, 2> COMERS_STEP = {0.15006, 0.2};
+constexpr std::array<double, 2> COMERS_APART = {1.3, -1.15008};
 
 // A planted fault's view: the add-on's with other copies of the camera's constants.
 std::vector<twattila::frame_history::CameraRun> planted_copies;
@@ -485,8 +496,20 @@ Frame MakeFrame(const Arm& arm, UINT number, const Frame& last) {
   frame.camera[(65 * 4) + 1] = static_cast<float>(last.jitter[1]);
   frame.constants = MakeBuffer(frame.camera.data(), sizeof(frame.camera), D3D11_BIND_CONSTANT_BUFFER);
   for (UINT family = 0; family < FAMILIES; ++family) {
-    std::array<Instance, THINGS> instances = {};
-    for (UINT thing = 0; thing < THINGS; ++thing) {
+    std::array<Instance, MOST_THINGS> instances = {};
+    for (UINT thing = 0; arm.comers && thing < MOST_THINGS; ++thing) {
+      const UINT spot = thing % COMERS;
+      const bool comes = thing >= COMERS;
+      const std::array<double, 3> place = {middle[0] + std::array{-16.0, -10.5, 1.0, 7.0, -13.0, -7.5, 4.0, 10.0}[spot] + (0.3 * family) + (COMERS_STEP[0] * at) + (comes ? COMERS_APART[spot % 2] : 0.0),
+                                           middle[1] + (5.0 * (1.0 - family)) + (spot < 4 ? 1.25 : -1.25), middle[2] + (COMERS_STEP[1] * at)};
+      constexpr float SIZE = 0.25f;  // 1 m wide: none hides another
+      instances[thing] = {.rows = {{{SIZE, 0.f, 0.f, static_cast<float>(place[0])}, {0.f, SIZE, 0.f, static_cast<float>(place[1])}, {0.f, 0.f, SIZE, static_cast<float>(place[2])}}},
+                          .effect = {{{1.f, 2.f, 3.f, 4.f}, {5.f, 6.f, 7.f, 8.f}, {9.f, 8.f, 7.f, 4.f + static_cast<float>(0.05 * (at - (comes ? COMES_AT : 0)))}, {1.f, 1.f, 1.f, 1.f}}},
+                          .material = {1, 5, 5, 5},
+                          .fade = {1.f, 1.f, 1.f, 1.f},
+                          .texture_blend = {1.f, 1.f, 1.f, 1.f}};
+    }
+    for (UINT thing = 0; !arm.comers && thing < THINGS; ++thing) {
       const bool flies = thing == 2 && !arm.army;
       double angle = (thing == 1 ? 0.03 * moving : 0.2 * thing);
       double across_x = std::array{-9.0, -3.5, 1.5, 13.0}[thing] + (flies ? 0.5 * moving : 0.0) + marched;
@@ -589,6 +612,7 @@ int Run(const Arm& arm) {
   size_t uncleared_frames = 0;
   size_t cleared_frames = 0;
   UINT table_bytes = 0;
+  const UINT things = (arm.comers ? MOST_THINGS : THINGS);
   Frame last = MakeFrame(arm, 0, {});
   for (UINT number = 1; number <= FRAMES; ++number) {
     arm.present(true);
@@ -609,6 +633,7 @@ int Run(const Arm& arm) {
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       context->PSSetShader(rig.game_pixels.Get(), nullptr, 0);
     };
+    const UINT drawn = (arm.comers && number < COMES_AT ? COMERS : things);
     for (UINT family = 0; family < FAMILIES; ++family) {
       bind_output();
       BindFamily(rig.families[family], frame, family);
@@ -617,7 +642,7 @@ int Run(const Arm& arm) {
       for (UINT thing = 0; thing < (arm.one_draw ? 1 : THINGS); ++thing) {
         context->IASetIndexBuffer(rig.families[family].indices[thing].Get(), DXGI_FORMAT_R16_UINT, 0);
         Command command = {.cmd_list = &commands,
-                           .arguments = {.index_count = rig.index_count, .instance_count = (arm.one_draw ? THINGS : 1), .first_instance = thing},
+                           .arguments = {.index_count = rig.index_count, .instance_count = (arm.one_draw ? drawn : 1), .first_instance = thing},
                            .callback_data = (row != rows.end() ? &*row : nullptr)};
         const auto result = (row != rows.end() ? om::internal::OnMovingDraw.operator()<om::MotionShader>(command) : renodx::utils::command_action::CallbackResult<Command>{});
         context->DrawIndexedInstanced(rig.index_count, command.arguments.instance_count, 0, 0, thing);
@@ -669,9 +694,15 @@ int Run(const Arm& arm) {
     context->End(done.Get());
     while (context->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) {}
 
-    if (std::ranges::find(JUDGED, number) != JUDGED.end()) {
+    if (std::ranges::find(arm.judged, number) != arm.judged.end()) {
       std::vector<std::array<ComPtr<ID3D11Buffer>, 2>> places;
-      for (UINT id = 0; id < WALL_ID; ++id) places.push_back({GamePlaces(id / THINGS, id % THINGS, frame), GamePlaces(id / THINGS, id % THINGS, last)});
+      for (UINT id = 0; id < WALL_ID; ++id) {
+        if (id % MOST_THINGS < things) {
+          places.push_back({GamePlaces(id / MOST_THINGS, id % MOST_THINGS, frame), GamePlaces(id / MOST_THINGS, id % MOST_THINGS, last)});
+        } else {
+          places.emplace_back();
+        }
+      }
       places.push_back(wall);
       context->ClearState();
       constexpr std::array<float, 4> NONE = {};
@@ -685,6 +716,7 @@ int Run(const Arm& arm) {
       context->VSSetShader(rig.truth_shader.Get(), nullptr, 0);
       context->PSSetShader(rig.truth_pixels.Get(), nullptr, 0);
       for (UINT id = 0; id <= WALL_ID; ++id) {
+        if (!places[id][0]) continue;
         const std::array<float, 8> constants = {velocity.jitter[0], velocity.jitter[1], velocity.jitter[2], velocity.jitter[3], velocity.size[0], velocity.size[1], static_cast<float>(id), 0.f};
         const auto buffer = MakeBuffer(constants.data(), sizeof(constants), D3D11_BIND_CONSTANT_BUFFER);
         const std::array<ID3D11Buffer*, 2> streams = {places[id][0].Get(), places[id][1].Get()};
@@ -733,12 +765,16 @@ int Run(const Arm& arm) {
   }
   int missed = 0;
   for (UINT id = 0; id <= WALL_ID; ++id) {
+    const UINT number = id % MOST_THINGS;
+    if (id != WALL_ID && number >= things) continue;
     const Seen& thing = seen[id];
-    const bool moves = id != WALL_ID && (arm.pairs || arm.army || id % THINGS == 1 || id % THINGS == 2 || id / THINGS == 1 || (id / THINGS == 0 && id % THINGS == 0));
+    const UINT family = id / MOST_THINGS;
+    const char* name = (arm.comers ? (number < COMERS ? "flies" : "comes beside it") : THING_NAMES[number % THINGS]);
+    const bool moves = id != WALL_ID && (arm.pairs || arm.army || arm.comers || number == 1 || number == 2 || family == 1 || (family == 0 && number == 0));
     const bool good = thing.pixels >= 500 && thing.wrong * 1000 <= thing.pixels && (!moves || thing.own >= 0.05);
     missed += (good ? 0 : 1);
     std::printf("  %s %s: %s, %s: %zu px, %zu wrong, worst %.4f px, up to %.2f px against the camera's\n", (good ? "ok " : "off"), arm.name,
-                (id == WALL_ID ? "wall" : std::format("{:08X}", rig.families[id / THINGS].hash).c_str()), (id == WALL_ID ? "stands" : THING_NAMES[id % THINGS]), thing.pixels, thing.wrong, thing.worst, thing.own);
+                (id == WALL_ID ? "wall" : std::format("{:08X}", rig.families[family].hash).c_str()), (id == WALL_ID ? "stands" : name), thing.pixels, thing.wrong, thing.worst, thing.own);
   }
   const bool same_elsewhere = elsewhere != 0 && elsewhere_wrong == 0;
   missed += (same_elsewhere ? 0 : 1);
@@ -821,6 +857,7 @@ int main(int argc, char** argv) try {
       {.name = "all stand, then go", .inputs = __dlss_inputs, .stands_until = 9},
       {.name = "several at one place", .one_draw = true, .inputs = __dlss_inputs, .stands_until = 9, .pairs = true},
       {.name = "campaign map, a fast army", .campaign = true, .one_draw = true, .inputs = __dlss_inputs, .army = true},
+      {.name = "one comes beside another", .one_draw = true, .inputs = __dlss_inputs, .comers = true, .judged = {6, 7, 8, 9}},
       {.name = "where a battle has them", .inputs = __dlss_inputs, .battle_place = true},
       {.name = "PLANTED no jitters", .inputs = __dlss_inputs, .plant = [] { PlantCopies([](Copies* copies) { copies->resize(3); }); }, .must_miss = true},
       {.name = "PLANTED last frame's jitter is this one's", .inputs = __dlss_inputs, .plant = [] { PlantCopies([](Copies* copies) { copies->back().source = (64 * 16) + 4; }); }, .must_miss = true},
@@ -839,6 +876,9 @@ int main(int argc, char** argv) try {
       {.name = "PLANTED one record a place, whatever its turn", .one_draw = true, .inputs = __dlss_inputs, .plant = [] {
          PlantShaders(__motion_rigid_tidecall_turn, __motion_rigid_capture_flag_turn, __motion_rigid_texture_blend_turn, __motion_rigid_turn);
        }, .must_miss = true, .stands_until = 9, .pairs = true},
+      {.name = "PLANTED no width of a tie", .one_draw = true, .inputs = __dlss_inputs, .plant = [] {
+         PlantShaders(__motion_rigid_tidecall_width, __motion_rigid_capture_flag_width, __motion_rigid_texture_blend_width, __motion_rigid_width);
+       }, .must_miss = true, .comers = true, .judged = {6, 7, 8, 9}},
       {.name = "PLANTED a turn's sign in the key's top bit", .one_draw = true, .inputs = __dlss_inputs, .plant = [] {
          om::internal::state.shaders.rigid_compute_shader = __motion_rigid_sign;
        }, .must_miss = true, .stands_until = 9, .pairs = true},

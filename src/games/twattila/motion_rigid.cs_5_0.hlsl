@@ -73,7 +73,7 @@ void main(uint3 id : SV_DispatchThreadID)
             const float3 offset = float3(row0.w, row1.w, row2.w) + velocity - position;
             const float distance_squared = dot(offset, offset);
             const float pose_apart = abs(MotionRigidClock(candidate_extra) - clock) + MotionTurnApart(rows, row0, row1, row2);
-            if (distance_squared < nearest || (distance_squared == nearest && pose_apart < nearest_pose)) {
+            if (MotionNearer(distance_squared, nearest, pose_apart, nearest_pose)) {
               nearest = distance_squared;
               nearest_pose = pose_apart;
               previous_clock = MotionRigidClock(candidate_extra);

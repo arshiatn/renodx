@@ -35,6 +35,8 @@ if ($Step -in 'all', 'shaders', 'build') {
   $motion = @('motion_rigid_tidecall.vs_5_0', 'motion_rigid_capture_flag.vs_5_0', 'motion_rigid_texture_blend.vs_5_0', 'motion_rigid.cs_5_0')
   foreach ($plant in @(@{ Name = 'reach'; File = 'twwarhammer3\motion.hlsli'; From = '#define MOTION_PLACEMENT_REACH 3.f'; To = ''; Shaders = $motion },
                        @{ Name = 'turn'; File = 'twwarhammer3\motion.hlsli'; From = '#define MOTION_OWN_TURN'; To = ''; Shaders = $motion },
+                       @{ Name = 'width'; File = 'twattila\motion.hlsli'; From = 'distance_squared < nearest * 0.99f || (distance_squared <= nearest * 1.01f && pose_apart < nearest_pose)'
+                          To = 'distance_squared < nearest || (distance_squared == nearest && pose_apart < nearest_pose)'; Shaders = $motion },
                        @{ Name = 'sign'; File = 'twattila\motion_rigid.cs_5_0.hlsl'; From = '(turn ^ (turn >> 16))'; To = 'turn'; Shaders = @('motion_rigid.cs_5_0') })) {
     $root = Join-Path $OutDir "plant_$($plant.Name)\games"
     foreach ($copy in @(@{ Folder = 'twwarhammer3'; Files = 'motion*.hls*', 'placement_table.h' }, @{ Folder = 'twattila'; Files = 'motion.hlsli', 'motion_rigid.cs_5_0.hlsl' })) {
@@ -77,7 +79,7 @@ if ($Step -in 'all', 'run') {
   }
   $code = $LASTEXITCODE
   $lines
-  $passed = $code -eq 0 -and $lines -contains 'ALL PASS (0 failures)' -and @($lines -match '^PASS PLANTED ').Count -eq 18 -and @($lines -match '^PASS ').Count -eq 27
+  $passed = $code -eq 0 -and $lines -contains 'ALL PASS (0 failures)' -and @($lines -match '^PASS PLANTED ').Count -eq 19 -and @($lines -match '^PASS ').Count -eq 29
   Set-Content -LiteralPath $verdict -Value "$(if ($passed) { 'PASS' } else { 'FAIL' }) exit $code, $(@($lines -match '^PASS ').Count) arms as they must be, $(@($lines -match '^FAIL ').Count) not" -Encoding ascii
   if (-not $passed) { throw 'WARHAMMER III PLACED MOTION: failed' }
   'WARHAMMER III PLACED MOTION: ALL PASSED'

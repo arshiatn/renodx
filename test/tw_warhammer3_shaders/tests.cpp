@@ -2153,7 +2153,7 @@ static void TestFarTrees(const std::string& pack, const std::string& built, cons
 //     stream without last frame's rows.
 //     PLANTED, each must miss A: this frame's time (where the shader reads it), each of the four loads left out alone, this frame's pose; with the rows
 //     in the vertex stream each of the three this frame's, and the game's own last place (its wave left out).
-//     The staff's swing is judged with the game's ten points and strengths (its other numbers random); wind is 0 here, so its push is not judged.
+//     The staff's swing is judged with the game's ten points and strengths (its other numbers random); wind is 0 here: it reaches o4.w and o5.w alone, never the place.
 //     C (the banners, the chalice's liquid, the staff and marked weapons, each of their pixel shaders, all of GAP_PS): drawn over 3840 x 2160 under two cameras with jitter, rt3 = the closed form
 //     of both places (as they reach the pixel, read by a shader of ours) within 1e-3 px, the game's flag byte with bit 4, every other target the game's
 //     bits. PLANTED: last and now the wrong way round; for the marked banner's also the other families' registers (v1 and v2, here the normal); for a

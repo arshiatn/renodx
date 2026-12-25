@@ -292,17 +292,31 @@ float MotionRigidClock(uint4 extra)
 }
 
 // MOTION_OWN_TURN (a game whose equal things stand at one place, each turned its own way: a banner's sides): how far apart two
-// placements at one place are by turn and size. Of those that match equally well the nearest one is taken, the same one first
+// placements are by turn, size and the way from the place itself. Of those that match equally well the nearest one is taken, the same one first
 // [NV: RTX Remix rtx_draw_call_tracker.cpp findOrCreateReplacementInstance: the exact transform first]. Without the define: 0.
 float MotionTurnApart(float4 rows[3], float4 row0, float4 row1, float4 row2)
 {
 #ifdef MOTION_OWN_TURN
-  const float3 x = rows[0].xyz - row0.xyz;
-  const float3 y = rows[1].xyz - row1.xyz;
-  const float3 z = rows[2].xyz - row2.xyz;
+  const float4 x = rows[0] - row0;
+  const float4 y = rows[1] - row1;
+  const float4 z = rows[2] - row2;
   return dot(x, x) + dot(y, y) + dot(z, z);
 #else
   return 0.f;
+#endif
+}
+
+// Whether a candidate is nearer than the nearest one so far, by their squared distances from the prediction. MOTION_OWN_TURN: distances
+// within 1 % are equal, and then clock, turn and the way from the place itself decide. One that came beside an equal one took that
+// one's place in its first frame; from then on both records are equally far by their predictions, and the rounding of the recorded
+// velocity's halves would decide [OURS OP-393: the 1 %. RTX Remix predicts nothing, it measures the way from the place itself alone:
+// rtx_draw_call_tracker.cpp:320].
+bool MotionNearer(float distance_squared, float nearest, float pose_apart, float nearest_pose)
+{
+#ifdef MOTION_OWN_TURN
+  return distance_squared < nearest * 0.99f || (distance_squared <= nearest * 1.01f && pose_apart < nearest_pose);
+#else
+  return distance_squared < nearest || (distance_squared == nearest && pose_apart < nearest_pose);
 #endif
 }
 
@@ -331,7 +345,7 @@ bool MotionPreviousRigidPlacement(float4 rows[3], out float4 previous[3], inout 
     const float3 offset = float3(row0.w, row1.w, row2.w) + MotionRigidVelocity(extra) - position;
     const float distance_squared = dot(offset, offset);
     const float pose_apart = abs(MotionRigidClock(extra) - clock) + MotionTurnApart(rows, row0, row1, row2);
-    if (distance_squared < nearest || (distance_squared == nearest && pose_apart < nearest_pose)) {
+    if (MotionNearer(distance_squared, nearest, pose_apart, nearest_pose)) {
       nearest = distance_squared;
       nearest_pose = pose_apart;
       previous[0] = row0;
