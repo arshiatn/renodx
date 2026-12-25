@@ -939,7 +939,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     ray.Origin = (dot(ray_sample.outDirection, from.normal) < 0.f) ? from.behind : from.origin;
     ray.Direction = ray_sample.outDirection;
     ray.TMin = 0.f;
-    ray.TMax = PT_REACH;
+#if defined(MUTANT_MIRROR_PLAYER_RANGE)
+    ray.TMax = PT_REACH;  // tests only: the mirrored ray too
+#else
+    // The player's Range is how far light travels, not how far a mirror shows: its ray goes as far as the hybrid's (rt_path.hlsli).
+    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GlassPass.hlsl:119-122 (the mirrored ray's own end).
+    ray.TMax = mirrored ? max(PT_REACH, 1.0e4f) : PT_REACH;
+#endif
 #if defined(PT_LAB_IDENTITY)
     if (initial) pt_drawn_rays[min((uint)ctx.GetBounceDepth(), 15u)] = ray.Direction;
 #endif

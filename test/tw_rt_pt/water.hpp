@@ -11,6 +11,7 @@
 //    (RTXPT's stable radiance: the share on it, squeezed by the brightest channel, its root) with its mark;
 //  - the game's fog in doubles, the same paths with and without it;
 //  - a sky of three strengths with grass over the left half: each channel its own, none for the one below 0, and the grass hides nothing.
+// A Range of 3 m, nearer than every wall, takes nothing out of the water (MUTANT_MIRROR_PLAYER_RANGE: the mirrored ray ends there too).
 // The land keeps every byte of the passes before. Planted faults: Schlick's share and no fog (the formulas), the sky with a layer's
 // colours, without any, and with the share left out (the wiring), the land lit too, no guard against what is no light, and the paths' torches missing in the words the pass runs with or the land's word for
 // grass left in them (the wiring).
@@ -62,6 +63,8 @@ class WaterTest {
     for (const std::string mutant : {"", "MUTANT_WATER_SCHLICK", "MUTANT_WATER_SKY_COLOURED", "MUTANT_WATER_SKY_BARE", "MUTANT_WATER_SKY_WHOLE"}) UnderTheSky(mutant);
     InTheRoom("");
     InTheRoom("MUTANT_WATER_EVERYWHERE");
+    InTheRoom("", SHORT_RANGE);
+    InTheRoom(PLAYER_RANGE, SHORT_RANGE);
     ThroughTheFog("");
     ThroughTheFog("MUTANT_WATER_NO_FOG");
     for (const std::string fault : {"", "MUTANT_WATER_NO_GUARD", GRASS_ASKED}) UnderGrass(fault);
@@ -74,6 +77,8 @@ class WaterTest {
   static constexpr double WATER_ROUGHNESS = 0.0300061;
   static constexpr uint32_t FIRST_INDEX = 700'000;
   static constexpr const char* GRASS_ASKED = "the land's word for grass";
+  static constexpr const char* PLAYER_RANGE = "MUTANT_MIRROR_PLAYER_RANGE";
+  static constexpr float SHORT_RANGE = 3.f;  // the nearest wall is 4.5 m from the strip
 
   static double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
   static Vector Of(const Row4& row) { return {row[0], row[1], row[2]}; }
@@ -296,14 +301,16 @@ class WaterTest {
   }
 
   // What a flat water shows of the room: the wall's place, its colour, no shine of its own; and the land beside it, byte by byte.
-  void InTheRoom(const std::string& mutant) const {
+  // `range`: the player's, how far the paths' light travels.
+  void InTheRoom(const std::string& mutant, float range = RTXDI_MAX_FLOAT32) const {
     Picture picture(gpu_, repository_, include_);
     Planes planes;
     picture.hit_colour = {102.f / 255.f, 92.f / 255.f, 77.f / 255.f, 1.f};
-    const std::string title = std::format("{}Water in a room: ", mutant.empty() ? "" : mutant + ": ");
+    const std::string title = std::format("{}Water in a room{}: ", mutant.empty() ? "" : mutant + ": ", range == SHORT_RANGE ? ", Range 3 m" : "");
     if (!Fill(&picture, {.room = true, .mutant = mutant}, &planes)) return Check(false, title + "the scene");
     Chain chain(&picture);
     Set({.room = true}, &chain);
+    chain.frame.reach = range;
     chain.Restart(FIRST_INDEX);
     if (!chain.WholeFrame(PictureCameraAt({0., 3., 0.}, 0., -1.0))) return Check(false, title + "the passes");
     struct Left {
@@ -344,8 +351,10 @@ class WaterTest {
       off[1] += known ? 0 : 1;
       off[2] += (now.motion[pixel][3] == -stamp && now.motion[pixel][1] == 0.f && now.normal[pixel][3] == 1.f && now.specular[pixel] == 0u) ? 0 : 1;
     }
-    Check(mutant.empty() ? (land >= 5000 && changed == 0) : changed >= 5000, std::format("{}{} of {} pixels of the land changed", title, changed, land));
-    if (mutant.empty()) {
+    Check(mutant != "MUTANT_WATER_EVERYWHERE" ? (land >= 5000 && changed == 0) : changed >= 5000, std::format("{}{} of {} pixels of the land changed", title, changed, land));
+    if (mutant == PLAYER_RANGE) {
+      Check(water >= 1000 && off[0] == water, std::format("{}{} of {} pixels do not show the wall: seen", title, off[0], water));
+    } else if (mutant.empty()) {
       Check(water >= 1000 && off[0] == 0 && off[1] * 1000 <= water && off[2] == 0, std::format("{}{} pixels; off: the way to the wall {}, its colour {}, the stamp or the wall's roughness {}", title, water, off[0], off[1], off[2]));
     }
   }
