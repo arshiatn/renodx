@@ -100,7 +100,9 @@ class HitTextures {
     }
   }
 
-  // The table's and the feedback's views in the caller's heap, empty ones before Open: every row reads as nothing there.
+  // The table's and the feedback's views in the caller's heap, empty ones before Open: every row reads as nothing there. The first
+  // texture's place holds an empty view for good: what a row without a texture names, so a read of it gives 0 [NV: RTX Remix
+  // rtx_bindless_resource_manager.cpp:63, :67: a dummy view where there is no texture].
   void MakeViews(ID3D12Device* device, ID3D12DescriptorHeap* heap, uint32_t first_descriptor) {
     heap_ = heap;
     first_descriptor_ = first_descriptor;
@@ -111,6 +113,9 @@ class HitTextures {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC feedback_view = {.ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                             .Buffer = {.NumElements = static_cast<UINT>(FEEDBACK_BYTES / sizeof(UINT)), .StructureByteStride = sizeof(UINT)}};
     device->CreateUnorderedAccessView(feedback_.Get(), nullptr, &feedback_view, Descriptor(1));
+    constexpr D3D12_SHADER_RESOURCE_VIEW_DESC NO_TEXTURE = {.Format = DXGI_FORMAT_R8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                            .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+    device->CreateShaderResourceView(nullptr, &NO_TEXTURE, Descriptor(2));
   }
 
   // `heap`: the shader-visible heap the traces bind; this takes DESCRIPTORS places from `first_descriptor` on (RANGES). False:
@@ -1769,7 +1774,7 @@ class HitTextures {
   std::array<Pool, POOLS> pools_;
   std::vector<Stored> retired_;
   std::deque<uint32_t> free_descriptors_;
-  uint32_t next_descriptor_ = 0;
+  uint32_t next_descriptor_ = 1;  // 0: the empty view (MakeViews)
   uint32_t resident_count_ = 0;
   uint32_t short_tops_ = 0;
   uint64_t largest_cut_ = 0;  // the reserve below the budget: the largest new texture a cut can make

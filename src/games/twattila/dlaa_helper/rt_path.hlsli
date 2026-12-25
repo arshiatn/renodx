@@ -4576,7 +4576,7 @@ void ReflectPixel(uint2 id) {
   if (id.x >= width || id.y >= height) return;
 #if !defined(UNIFIED_PT)
   // Until the water's own pass (step W): the paths' pixels are done, the sky's too; the water's mark is specular_f0's alpha.
-  if ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && specular_f0_guide[id].a < 0.5f) return;
+  if (REFLECT_WHOLE_BUILD && (lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && specular_f0_guide[id].a < 0.5f) return;
 #endif
   // Its screen loads at once (LoadNeighbours).
   const float4 position = positions[id];
