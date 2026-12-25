@@ -6,10 +6,10 @@
 # -OutDir: where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
 # -Include: the embedded shaders of another Attila build. -Fault: part 3c's planted faults, in a mirror of src in the test folder, each
 # must fail at a line of 3b, 3c or 5b: `sun` (the sun's draw not noted without the helper, as before), `msaa` (the game's MSAA not
-# asked), `drawn` (the rays' sun shadows count only while the map's casters are skipped), `rows`, `frames` (under the game's MSAA the
+# asked), `drawn` (the rays' sun shadows count only while the map's casters are skipped), `map` (only while the map is known), `rows`, `frames` (under the game's MSAA the
 # rows still ask for rays, for generated frames).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$OutDir = '', [string]$Include = '',
-      [ValidateSet('', 'sun', 'msaa', 'drawn', 'rows', 'frames')][string]$Fault = '')
+      [ValidateSet('', 'sun', 'msaa', 'drawn', 'map', 'rows', 'frames')][string]$Fault = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_unit_shadows'
@@ -32,7 +32,8 @@ if ($Fault) {
   $name, $before, $after, $killedBy = @{
     sun = @('rt_scene.hpp', '  runtime.sun_drawn_frame = runtime.frame;', '', 'rays_shadow_the_sun|RaysShadowTheSun')
     msaa = @('rt_scene.hpp', '  if (game_msaa) return false;', '', 'rays_shadow_the_sun|RaysShadowTheSun')
-    drawn = @('rt_scene.hpp', 'const bool casters_drawn = runtime.settings.sun_shadows && !runtime.settings.shadows_only;', 'const bool casters_drawn = false;', 'answer_drawn')
+    drawn = @('rt_scene.hpp', '  if (runtime.settings.sun_shadows && !runtime.masks_wait &&', '  if (runtime.settings.shadows_only && !runtime.masks_wait &&', 'answer_drawn')
+    map = @('rt_scene.hpp', '  if (runtime.settings.sun_shadows && !runtime.masks_wait &&', '  if (internal::shadow_map.load(std::memory_order_relaxed) != 0 && !runtime.masks_wait &&', 'answer_after')
     rows = @('rt_scene.hpp', '  const bool dlaa = feature_settings::Upscaling(aa);', '  const bool dlaa = aa_rows.method >= 5.f;', 'rays_wanted')
     frames = @('feature_settings.hpp', '.frame_generation = (anti_aliasing::GameMsaa()        ? 0u', '.frame_generation = (false                             ? 0u', 'generated_wanted')
   }[$Fault]

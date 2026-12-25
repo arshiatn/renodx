@@ -2670,19 +2670,18 @@ inline bool CastersSkipped() {
 }
 
 // Whether the rays shadow this game's sun, for what the game prepares ahead (Attila's Two Shadow Cascades Under Rays): yes
-// after a frame whose sun draws took their shadows, whether its map's casters are skipped then or still drawn (Pharaoh's
-// Skip the Shadow Maps off); no at once under the game's MSAA (no upscaler, so no rays), and once
-// SUN_FRAMES_WITHOUT_RAYS frames had sun draws without them, none with them in between (no helper, a GPU without ray
-// tracing); else unknown (the menus, a battle's first frames). Every present after Update.
+// after a frame whose sun draws took their shadows, whether its map's casters are skipped then, still drawn (Pharaoh's
+// Skip the Shadow Maps off), or there is no map (the in-game shadows off: SunDraw::shadowless); no at once under the
+// game's MSAA (no upscaler, so no rays), and once SUN_FRAMES_WITHOUT_RAYS frames had sun draws without them, none with
+// them in between (no helper, a GPU without ray tracing); else unknown (the menus, a battle's first frames). Every
+// present after Update.
 inline std::optional<bool> RaysShadowTheSun() {
   constexpr uint32_t SUN_FRAMES_WITHOUT_RAYS = 600;  // [OURS: ten seconds at 60 fps, longer than the helper takes to start]
   static uint32_t without = 0;
-  const bool casters_skipped = CastersSkipped();
   const bool game_msaa = anti_aliasing::GameMsaa();
   const auto& runtime = internal::runtime;
   const std::shared_lock lock(internal::runtime.mutex);
-  const bool casters_drawn = runtime.settings.sun_shadows && !runtime.settings.shadows_only;
-  if (casters_skipped || (casters_drawn && !runtime.masks_wait && runtime.occlusion_frame + 1 >= runtime.frame)) {
+  if (runtime.settings.sun_shadows && !runtime.masks_wait && runtime.occlusion_frame + 1 >= runtime.frame) {
     without = 0;
     return true;
   }

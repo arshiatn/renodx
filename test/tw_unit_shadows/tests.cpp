@@ -274,6 +274,12 @@ int main(int argc, char** argv) {
   CHECK(!answer_after(false, false).has_value());
   CHECK(answer_after(true, true) == true);
   std::printf("the rays shadow the sun: yes after one frame with them, no after 600 without\n");
+  // The in-game shadows off: no map to learn, and the rays shadow that sun all the same.
+  scene::internal::shadow_map = 0;
+  for (int frame = 0; frame < 700; ++frame) {
+    CHECK(answer_after(true, true) == true && !scene::CastersSkipped());
+  }
+  scene::internal::shadow_map = MAP;
   // The same with the map's casters still drawn (Pharaoh's Three Shadow Cascades Under Rays, Skip the Shadow Maps off).
   const auto answer_drawn = [&](bool occlusion) {
     scene::internal::runtime.sun_drawn_frame = scene::internal::runtime.frame;
