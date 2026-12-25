@@ -52,4 +52,4 @@ Invoke-SideBySide -Runs $runs -AtOnce $AtOnce -VramGb 2 -RamGb 2 -Minutes ($Hard
   if ($_.Code -ne 0) { throw "ReSTIR PT module test failed ($part)" }
 }
 $open = @(Select-String -LiteralPath ($Parts | ForEach-Object { Join-Path $Out "rt_pt_$_.txt" }) -Pattern '^FAIL \(open').Count
-"RT PT: every counted gate PASS$(if ($open) { "; $open open FAIL above, not counted, waits for a ruling" })"
+"RT PT: every counted gate PASS$(if ($open) { "; $open open FAIL above, not counted: each line says why" })"
