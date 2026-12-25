@@ -135,6 +135,8 @@ Ray tracing:
 - Akenine-Moller et al. 2021: Improved Shader and Texture Level-of-Detail using Ray Cones
 - Cigolle et al. 2014: A Survey of Efficient Representations for Independent Unit Vectors
 - Heitz et al. 2019: A Low-Discrepancy Sampler that Distributes Monte Carlo Errors as a Blue Noise in Screen Space
+- Wolfe et al. 2022: Spatiotemporal Blue Noise Masks
+- Stephenson, Rangan 2021: PGZ: Automatic Zero-Value Code Specialization (texture reads behind a factor of 0)
 CPU work in the 64-bit version:
 - Berger et al. 2000: Hoard: A Scalable Memory Allocator for Multithreaded Applications, and Leijen, Zorn, de Moura 2019:
   Mimalloc: Free List Sharding in Action (memory pools for many threads)

@@ -831,7 +831,8 @@ struct DispatchParameters
 	void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int inGroupThreadID, int inSampleCount)
 	{
 #ifdef BEND_SSS_SCREEN_STEPS
-		// RenoDX render scale, apd_ O2 [OURS: one shared screen grid: Bend has no render scale] (round_notes
+		// RenoDX render scale, apd_ O2 [OURS: one shared screen grid: Bend has no render scale; steps in screen pixels as
+		// Community Shaders' DynamicRes] (round_notes
 		// designs\sss_aprime_cheaper.md 3.1, 3.4):
 		// grid point j lies j x grid_u / grid_v render pixels past entry 0 (lane 0's own read), the lane's sample n is
 		// point grid_base + n x grid_p. A value there depends on the entries and uniform constants alone, not on the lane,

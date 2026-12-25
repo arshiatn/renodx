@@ -219,6 +219,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       result.colour.y = max(result.colour.y, abs(hit.level - level));
       result.colour.z += 1.f;
     }
+    result.normal.x = counts[0];
   } else {
     if (mutant == MUTANT_REFLECTANCE) decoded.reflectance = 1.f;
     const MaterialSurface surface = MaterialSurfaceOf(form, decoded);
