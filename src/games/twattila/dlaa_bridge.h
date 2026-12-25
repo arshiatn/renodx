@@ -1184,7 +1184,7 @@ constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // two textures that change roles each frame; RTXDI FullSample Source/RenderTargets.cpp:292-304]. The water is a second surface with a last
 // frame of its own [NV: RTXPT 1.9.0 Sample.h:498, Sample.cpp:3585-3594: a denoiser with its history for each layer of a pixel]: its
 // reflections start on it, written after the frame's light was traced from the ground below, and the next frame compares with both.
-// [OURS OP-nnn: three textures, not a pair for each surface: of last frame's two only one is still compared with once this frame's water is written.]
+// [OURS OP-402: three textures, not a pair for each surface: of last frame's two only one is still compared with once this frame's water is written.]
 struct PlacesTurn {
   struct Written {
     uint32_t texture = RT_PLACES_NONE;
