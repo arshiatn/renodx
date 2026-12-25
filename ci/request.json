@@ -1,13 +1,15 @@
 {
- "commit": "0ca56da029e6bc7f18fd8c2a57f8dc2f9d935fec",
- "epoch": 1798157919,
- "asked": 1798158066,
+ "commit": "c1e8e0b7bffe497c8c3c5ab0886f77a421605e21",
+ "epoch": 1798154833,
+ "asked": 1798158093,
  "jobs": [
   {
-   "target": "twattila",
+   "target": "tests",
    "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "bridge_old_block"
+ ],
  "plants": []
 }
