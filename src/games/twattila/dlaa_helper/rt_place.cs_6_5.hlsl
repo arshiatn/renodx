@@ -289,7 +289,8 @@ uint UnseenFrames(uint drawn) {
 #if defined(RT_HIT_MATERIALS)
 // The share of its pixels that the game keeps of a thing at `fade`: it reads the pattern `map` once a pixel, over 64 of them (0x066ED02C: the
 // place on the screen in pixels / 64), so these 64 x 64 points are all that it can meet, in a map of any size.
-// [OURS OP-470: RTX Remix's opacity is the draw's alpha, which the game's pattern does not follow: a wall is whole down to .75 and gone at .5.]
+// The count is NVIDIA's [NV: NVIDIA Texture Tools FloatImage.cpp alphaTestCoverage: the share of an image's points that pass the alpha test].
+// [OURS OP-470: it stands in for the draw's alpha in RTX Remix's test, which the game's pattern does not follow: a wall is whole down to .75 and gone at .5.]
 float KeptShare(uint kind, uint map, float fade, float burn) {
   static const uint PATTERN_SIDE = 64u;
   uint descriptor;
