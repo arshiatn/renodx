@@ -1515,7 +1515,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbgi = true, .bend = true, .smaa = true, .cmaa2 = true, .sssr = true,
-                                               .detours = true}) +
+                                               .detours = true, .joint_bilateral = true}) +
                    "\nUpscaler below 100% Resolution Scale: AMD FidelityFX CAS, Copyright (c) 2017-2019 Advanced Micro Devices, Inc., MIT License."
                    "\nUC2 Extended by Musa and Jon.",
           .section = "About",

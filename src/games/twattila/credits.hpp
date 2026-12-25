@@ -32,6 +32,7 @@ struct Shipped {
   bool loader_sort = false;      // the plugin's list sort (list_sort.hpp)
   bool nis = false;              // DLSS Sharpness (NVIDIA Image Scaling's NVSharpen)
   bool joint_bilateral = false;  // the screen-space shadows' upsample (svgf/joint_bilateral.hlsli)
+  bool minhook = false;          // hooks through MinHook (utils/gpu_fence.hpp)
 };
 
 // About's line of those methods, with their authors and licences (Attila's texts; a game's own lines follow it).
@@ -61,6 +62,7 @@ inline std::string Methods(const Shipped& shipped) {
            std::pair{shipped.dnsr, "AMD FidelityFX reflections: AMD FidelityFX SSSR and its denoiser, Copyright (c) 2024 Advanced Micro Devices, MIT License; "
                                    "part of the denoiser after Temporal Reprojection Anti-Aliasing, Copyright (c) 2015 Playdead, MIT License."},
            std::pair{shipped.detours, "Hooks: Microsoft Detours, Copyright (c) Microsoft Corporation, MIT License."},
+           std::pair{shipped.minhook, "MinHook, Copyright (C) 2009-2017 Tsuda Kageyu, BSD 2-Clause License."},
            std::pair{shipped.core_math, "Game-code atan2: CORE-MATH, Copyright (c) 2022-2026 Alexei Sibidanov and Paul Zimmermann, MIT License."},
            std::pair{shipped.donut, "Modded Auto Exposure: NVIDIA Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION, MIT License."},
            std::pair{shipped.loader_sort, "Scenery list sort: after the 64-bit Attila loader 1.3.28, Copyright (c) 2026 Sol Invictus, MIT License."},
@@ -84,9 +86,10 @@ constexpr const char* HELPER =
     "RTX, NVIDIA RTX, DLSS and Reflex are trademarks and/or registered trademarks of NVIDIA Corporation. DirectX "
     "Agility SDK: Microsoft. Ray tracing: ideas from Embark Studios' kajiya (MIT) and Bustanity's "
     "Phantom FX (MIT). Paired-neighbour reuse patterns and the blue-noise masks of the sun shadows and Ray-Traced AO: NVIDIA Falcor, Copyright "
-    "(c) 2020 NVIDIA Corporation, BSD 3-Clause License (its text: FALCOR_PAIRING_LICENSE.md). AMD FSR: Advanced Micro Devices, Inc. (MIT License). "
+    "(c) 2020 NVIDIA Corporation, BSD 3-Clause License (its text: FALCOR_PAIRING_LICENSE.md). AMD FSR with Ray Regeneration: Advanced Micro Devices, Inc. (MIT License). "
     "XeSS: Intel Corporation (Intel Simplified Software License). NRD's shader packing: NVIDIA ShaderMake, Copyright (c) 2014-2023 "
-    "NVIDIA CORPORATION, MIT License. Every license ships with the mod.";
+    "NVIDIA CORPORATION, MIT License. Surface directions from the depth buffer: NVIDIA's vk_animated_clusters sample, Copyright (c) "
+    "2018-2026 NVIDIA CORPORATION, Apache License 2.0. Every license ships with the mod.";
 
 // The main published methods behind Attila's lighting; docs/licenses/CREDITS.txt (it ships with the mod) names them all.
 constexpr const char* PAPERS =

@@ -691,7 +691,7 @@ void ConfigureAddon() {
   settings.insert(settings.end(), {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
-          .label = twattila::credits::Methods({.psycho_v30 = false, .bend = true, .smaa = true, .cmaa2 = true, .detours = true}),
+          .label = twattila::credits::Methods({.psycho_v30 = false, .bend = true, .smaa = true, .cmaa2 = true, .detours = true, .joint_bilateral = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{

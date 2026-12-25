@@ -2445,7 +2445,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.psycho_v30 = false, .gtvbao = true, .gtvbgi = true, .auto_thickness = true,
-                                               .detours = true}) +
+                                               .bend = true, .detours = true}) +
                    "\nUC2 Extended by Musa and Jon.",
           .section = "About",
       },

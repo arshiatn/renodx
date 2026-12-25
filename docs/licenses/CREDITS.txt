@@ -18,6 +18,8 @@ Ambient occlusion, light bounce, shadows and reflections on the screen
 - GT-VBAO and GT-VBGI: Mirko Salm (2024), CC0. Auto Thickness: Bjorn Ottosson, CC0.
 - Noise pattern of the light bounce: after XeGTAO, Copyright (C) 2016-2021 Intel Corporation, MIT License.
   [XEGTAO_LICENSE.txt]
+- The light bounce's denoiser NRD, with MathLib and ShaderMake, inside the 64-bit version's add-on: NVIDIA Corporation, NVIDIA
+  RTX SDKs License and MIT License. [NRD_LICENSE.txt, MATHLIB_LICENSE.txt, SHADERMAKE_LICENSE.txt]
 - Screen-space shadows: Bend Studio, Copyright 2023 Sony Interactive Entertainment, Apache License 2.0.
   Changed by this mod. [APACHE_LICENSE-2.0.txt]
 - Joint bilateral upsampling of those shadows: Toru, from a RenoDX mod, Copyright (c) 2025 Carlos Lopez Jr., MIT License.
@@ -44,7 +46,7 @@ Anti-aliasing and sharpening
 
 Upscaling, frame generation and ray tracing (the full download)
 - NVIDIA DLSS Super Resolution, Ray Reconstruction and Frame Generation, and NVIDIA Reflex: NVIDIA Corporation.
-  [NVIDIA_DLSS_LICENSE.txt, NVIDIA_REFLEX_LICENSE.txt, NVIDIA_NOTICE.txt]
+  [NVIDIA_DLSS_LICENSE.txt, NVIDIA_REFLEX_LICENSE.txt, NVIDIA_NOTICE.txt or NVIDIA_DLSS_NOTICE.txt]
 - Inside NVIDIA's DLSS files: CURL (Daniel Stenberg), the 8x13 bitmap font (Silicon Graphics, Inc.), d3dx12.h and
   DirectX-Graphics-Samples (Microsoft; changed by NVIDIA), pugixml (Arseny Kapoulkine), libnpy (Leon Merten Lohse), stb
   (Sean Barrett) and Vulkan-Headers (The Khronos Group Inc.). [NVIDIA_DLSS_THIRD_PARTY.txt]
@@ -131,6 +133,7 @@ Ray tracing:
 - Dupuy, Benyoub 2023: Sampling Visible GGX Normals with Spherical Caps
 - Eto, Tokuyoshi 2023: Bounded VNDF Sampling for Smith-GGX Reflections
 - Turquin 2019: Practical multiple scattering compensation for microfacet models
+- d'Eon, Weidlich 2024: VMF Diffuse: A Unified Rough Diffuse BRDF
 - Waechter, Binder 2019: A Fast and Robust Method for Avoiding Self-Intersection (Ray Tracing Gems)
 - Hillaire 2015: Physically Based and Unified Volumetric Rendering in Frostbite
 - Akenine-Moller et al. 2019: Strategies for Texture Level-of-Detail for Real-Time Ray Tracing (Ray Tracing Gems)

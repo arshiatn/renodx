@@ -178,11 +178,11 @@ inline std::vector<renodx::utils::settings::Setting*> AmbientOcclusionRows(const
 }
 
 // What both add-ons build in of the shared methods (About's credits::Methods line): GT-VBAO / GT-VBGI with auto
-// thickness, UE Filmic Extended, Bend's shadows, the SMAA / CMAA2 / FidelityFX SSSR passes they compile, and Microsoft
-// Detours (the engine hooks).
+// thickness, UE Filmic Extended, Bend's shadows, their upsample, the SMAA / CMAA2 / FidelityFX SSSR passes they compile, and
+// Microsoft Detours (the engine hooks).
 constexpr twattila::credits::Shipped SHIPPED_METHODS = {.psycho_v30 = false, .gtvbao = true, .gtvbgi = true, .auto_thickness = true,
                                                         .ue_extended = true, .bend = true, .smaa = true, .cmaa2 = true,
-                                                        .sssr = true, .detours = true};
+                                                        .sssr = true, .detours = true, .joint_bilateral = true};
 
 // Ko-fi, the game's NexusMods page (none: no button) and GitHub (Downloads), on one line of the About section.
 inline std::vector<renodx::utils::settings::Setting*> AboutButtons(const std::string& nexus_url) {

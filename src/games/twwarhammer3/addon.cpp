@@ -3761,7 +3761,7 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .detours = true})
+                                               .cmaa2 = true, .detours = true, .joint_bilateral = true})
                    + "\nDepth of field: NVIDIA Compute Filter sample, Copyright (c) 2014 NVIDIA Corporation, BSD 3-Clause License.",
           .section = "About",
       },
