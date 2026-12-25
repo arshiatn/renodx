@@ -29,6 +29,7 @@ namespace {
 
 enum class Word {
   BEGIN,        // a trace that builds `scene` starts; `keep`: the scene before it stays as the last trace's
+  UNKEPT,       // that trace gives up the scene before it after all, before it builds over it
   UNSUBMITTED,  // that trace's list never ran: there is no such scene
   REQUEST,      // a request that asks `scene` and `last` (0: none): torches, late light, bounce light, reflections
   HELD,         // a thing is let go and put away until `scene` is asked no more
@@ -85,13 +86,14 @@ struct Verdict {
 struct Trace {
   uint64_t scene;
   bool keep;
+  bool begun_keep;  // as `begin` said: what the helper let things go by, whatever `unkept` said after it
   uint64_t request;
   size_t order;  // among the traces and requests
 };
 
-// The first trace whose start ends `scene`'s last use.
-std::optional<Trace> SceneOver(const std::vector<Trace>& traces, uint64_t scene) {
-  const auto over = std::ranges::find_if(traces, [&](const Trace& trace) { return trace.scene >= scene + (trace.keep ? 2 : 1); });
+// The first trace whose start ends `scene`'s last use (`keep`: by which word of the trace).
+std::optional<Trace> SceneOver(const std::vector<Trace>& traces, uint64_t scene, bool Trace::*keep = &Trace::keep) {
+  const auto over = std::ranges::find_if(traces, [&](const Trace& trace) { return trace.scene >= scene + (trace.*keep ? 2 : 1); });
   return (over == traces.end()) ? std::nullopt : std::optional(*over);
 }
 
@@ -114,7 +116,7 @@ Verdict Check(const std::vector<Event>& events) {
   // What a trace had to give back at its start: asked once the trace is over (the next trace, request or drop).
   const auto judge_late = [&] {
     for (auto& [thing, hold] : held) {
-      const std::optional<Trace> over = SceneOver(traces, hold.scene);
+      const std::optional<Trace> over = SceneOver(traces, hold.scene, &Trace::begun_keep);
       if (hold.late || !over.has_value() || traces.back().order < over->order + REQUESTS_IN_FLIGHT) continue;
       hold.late = true;
       broke(LATE, std::format("{} of scene {} still kept in trace {}", thing, hold.scene, traces.back().scene));
@@ -134,8 +136,11 @@ Verdict Check(const std::vector<Event>& events) {
     switch (event.word) {
       case Word::BEGIN:
         if (event.keep && (traces.empty() || lost_scene == newest)) broke(KEPT_NOTHING, std::format("trace {}", event.scene));
-        traces.push_back({.scene = event.scene, .keep = event.keep, .request = event.request, .order = order++});
+        traces.push_back({.scene = event.scene, .keep = event.keep, .begun_keep = event.keep, .request = event.request, .order = order++});
         giving_back = true;
+        break;
+      case Word::UNKEPT:
+        traces.back().keep = false;
         break;
       case Word::UNSUBMITTED:
         lost_scene = event.scene;
@@ -219,6 +224,10 @@ bool Read(std::istream& log, Objects* objects, std::string* why) {
       event.keep = keep == "keep";
       right = right && (event.keep || keep == "off") && event.scene == scene + 1;
       scene = event.scene;
+    } else if (word == "unkept") {
+      words >> event.scene;
+      event.word = Word::UNKEPT;
+      right = right && scene != 0 && event.scene == scene;
     } else if (word == "unsubmitted") {
       words >> event.scene;
       event.word = Word::UNSUBMITTED;
@@ -262,6 +271,9 @@ void Write(uint32_t object, const std::vector<Event>& events, std::ostream* log)
     switch (event.word) {
       case Word::BEGIN:
         *log << std::format("begin {} {} {} {}\n", event.scene, (event.keep ? "keep" : "off"), event.request, event.done);
+        break;
+      case Word::UNKEPT:
+        *log << std::format("unkept {}\n", event.scene);
         break;
       case Word::UNSUBMITTED:
         *log << std::format("unsubmitted {}\n", event.scene);
@@ -564,6 +576,25 @@ int SelfTest() {
   const bool refused = !Read(untold, &objects, &why);
   failures += refused ? 0 : 1;
   std::printf("%s a thing put away whose making was never told is refused\n", refused ? "PASS" : "FAIL");
+  // Trace 3 builds over scene 2 after all and says so first; what trace 2 let go still goes when trace 4 starts, as trace 3 began.
+  constexpr const char* UNKEPT_LOG =
+      "[life 1] begin 1 off 1 0\n[life 1] write units 9\n[life 1] begin 2 off 2 1\n[life 1] write units 9\n[life 1] held blas 7 2\n"
+      "[life 1] begin 3 keep 3 2\n[life 1] unkept 3\n[life 1] write units 9\n[life 1] request 4 torches 3 0\n[life 1] request 5 bounce 3 0\n"
+      "[life 1] begin 4 off 6 5\n[life 1] begin 5 off 7 6\n[life 1] back blas 7 6\n";
+  constexpr std::string_view UNKEPT_LINE = "[life 1] unkept 3\n";
+  for (const bool said : {true, false}) {
+    std::string text = UNKEPT_LOG;
+    if (!said) {
+      text.erase(text.find(UNKEPT_LINE), UNKEPT_LINE.size());
+    }
+    std::stringstream log(text);
+    Objects read;
+    const bool readable = Read(log, &read, &why);
+    const Verdict verdict = Check(read[1]);
+    const bool right = readable && (said ? verdict.Passes() : (verdict.broken[WRITTEN_OVER] == 1));
+    failures += right ? 0 : 1;
+    std::printf("%s a last scene given up in its trace, %s\n", right ? "PASS" : "FAIL", said ? "said: a right log" : "not said: caught by its rule");
+  }
   std::printf(failures == 0 ? "ALL PASSED\n" : "FAILED\n");
   return failures == 0 ? 0 : 1;
 }

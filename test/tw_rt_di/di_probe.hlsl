@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19 and 23-30 and 33: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19, 23-30, 33 and 35: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS

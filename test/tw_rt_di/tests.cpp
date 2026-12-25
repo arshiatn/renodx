@@ -133,6 +133,9 @@
 // 36. The torches against their tile's box first (rt_lights): every word as with every torch asked by every pixel, in all its builds, also
 //    where the rays start past a hidden sheet. Mutants: the box not grown, too short a reach, half of the torches, places below 0
 //    out of order, a corner left out, one lane's place for the wave's. TW_RT_DI_BEFORE=<repository>: its shader's words beside them.
+// 37. Another eye than the last trace's (trace_step): the last trace's scene stands from its own eye, the kept places and lights are moved to this
+//    trace's. The bias ray and the sun's give part 25's and 29's answers. Mutants: a ray's start left where it is, or moved the wrong way; the kept
+//    light moved the wrong way.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -1428,9 +1431,9 @@ int main(int argc, char** argv) {
     }
     return resource;
   };
-  // `camera_rows`: both traces' view projection.
+  // `camera_rows`: both traces' view projection; `trace_step`: this trace's eye against the last one's (w 0: none).
   const auto probe = [&](const Shader& shader, const std::vector<Float4>& inputs, uint32_t flags, std::vector<Float4>* outputs, uint32_t di_flags = 0,
-                         std::span<const Float4> camera_rows = {}) {
+                         std::span<const Float4> camera_rows = {}, const Float4& trace_step = {}) {
     Pass pass;
     if (!make_pass(shader, &pass)) return false;
     const size_t size = inputs.size() / 2 * sizeof(Float4);
@@ -1445,6 +1448,9 @@ int main(int argc, char** argv) {
     if (!camera_rows.empty()) {
       set_bytes(&pass, "Paths", "view_projection", camera_rows.data(), camera_rows.size_bytes());
       set_bytes(&pass, "Paths", "previous_view_projection", camera_rows.data(), camera_rows.size_bytes());
+    }
+    if (trace_step[3] != 0.f) {
+      set_bytes(&pass, "Paths", "trace_step", trace_step.data(), sizeof(trace_step));
     }
     if (!dispatch(&pass, static_cast<UINT>((inputs.size() / 2 + 63) / 64), 1)) return false;
     const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, size);
@@ -3294,6 +3300,61 @@ int main(int argc, char** argv) {
                 part25 ? "PASS" : "FAIL", last[0], last[1], last[2], last[3], now[0], now[1], now[2], now[3], wrong_scene[0], wrong_scene[1], wrong_scene[2],
                 wrong_scene[3], wrong_surface[0], wrong_surface[1], wrong_surface[2], wrong_surface[3]);
     failures += part25 ? 0 : 1;
+    // 37. The same rays with the eye STEP further back than at the last trace: this trace's places are the last trace's + STEP.
+    {
+      constexpr Float4 STEP = {3.f, 5.f, -2.f, 1.f};
+      const auto from_here = [&](std::vector<Float4> places) {
+        for (Float4& place : places) {
+          for (size_t axis = 0; axis < 3; ++axis) place[axis] += STEP[axis];
+        }
+        return places;
+      };
+      const std::array<float, 4> kept = lights[0];
+      keep_lights();  // the last trace's list holds it from that trace's eye
+      for (size_t axis = 0; axis < 3; ++axis) lights[0][axis] += STEP[axis];
+      last_scene_tlas = last_scene.tlas.Get();
+      const std::vector<Float4> moved = from_here(surfaces);
+      const std::vector<Float4> moved_sun = from_here({{0.3f, 2.f, 0.2f, 0.f}, {0.3f, 1.f, 0.1f, 0.f}});
+      const std::vector<Float4> first_light = {{0.f, 0.f, 0.f, 0.f}, {}};  // light 0, its place
+      const auto torch_ray = [&](const Shader& shader, std::array<float, 4>* seen) {
+        std::vector<Float4> results;
+        if (!probe(shader, moved, RECONSTRUCTED, &results, DI_LAST_SCENE, {}, STEP)) return false;
+        for (size_t at = 0; at < seen->size(); ++at) (*seen)[at] = results[at][0];
+        return true;
+      };
+      const auto one = [&](const Shader& shader, const std::vector<Float4>& asked, Float4* result) {
+        std::vector<Float4> results;
+        if (!probe(shader, asked, RECONSTRUCTED, &results, DI_LAST_SCENE, {}, STEP)) return false;
+        *result = results[0];
+        return true;
+      };
+      constexpr const char* START = "ray.Origin -= trace_step.xyz;";
+      const Shader sun_ray = probe_shader({L"PROBE_LAST_SCENE", L"PROBE_SUN_RAY", L"DI_CONSERVATIVE"});
+      const Shader last_light = probe_shader({L"PROBE_LAST_LIGHT"});
+      std::array<std::array<float, 4>, 3> torch = {};  // the shipped text, no step, the wrong way
+      std::array<Float4, 3> sun_seen = {};
+      std::array<Float4, 2> light = {};
+      CHECK(torch_ray(bias_ray, &torch[0]));
+      CHECK(torch_ray(with_mutant(bias_ray, SURFACE, START, "ray.Origin -= 0.f;"), &torch[1]));
+      CHECK(torch_ray(with_mutant(bias_ray, SURFACE, START, "ray.Origin += trace_step.xyz;"), &torch[2]));
+      CHECK(one(sun_ray, moved_sun, &sun_seen[0]));
+      CHECK(one(with_mutant(sun_ray, L"rt_sun_light.hlsli", START, "ray.Origin -= 0.f;"), moved_sun, &sun_seen[1]));
+      CHECK(one(with_mutant(sun_ray, L"rt_sun_light.hlsli", START, "ray.Origin += trace_step.xyz;"), moved_sun, &sun_seen[2]));
+      CHECK(one(last_light, first_light, &light[0]));
+      CHECK(one(with_mutant(last_light, SURFACE, "light.place.xyz += trace_step.xyz;", "light.place.xyz -= trace_step.xyz;"), first_light, &light[1]));
+      const std::array<float, 4> here = lights[0];
+      const bool part35 = torch[0] == IN_LAST && torch[1] != IN_LAST && torch[2] != IN_LAST && sun_seen[0][0] == 0.f && sun_seen[1][0] == 1.f
+                          && sun_seen[2][0] == 1.f && std::equal(here.begin(), here.begin() + 3, light[0].begin())
+                          && !std::equal(here.begin(), here.begin() + 3, light[1].begin());
+      std::printf("%s 37 another eye than the last trace's: the bias ray %g, %g, %g, %g (0, 1, 0, 1), the sun's %g (0), the kept light at %g, %g, %g (%g, %g, %g); "
+                  "mutants: no step %g, %g, %g, %g, the wrong way %g, %g, %g, %g (neither 0, 1, 0, 1), the sun's %g, %g (1, 1), the light's x %g\n",
+                  part35 ? "PASS" : "FAIL", torch[0][0], torch[0][1], torch[0][2], torch[0][3], sun_seen[0][0], light[0][0], light[0][1], light[0][2], here[0],
+                  here[1], here[2], torch[1][0], torch[1][1], torch[1][2], torch[1][3], torch[2][0], torch[2][1], torch[2][2], torch[2][3], sun_seen[1][0],
+                  sun_seen[2][0], light[1][0]);
+      failures += part35 ? 0 : 1;
+      lights[0] = kept;
+      last_scene_tlas = nullptr;
+    }
   }
 
   // 31-34 (their own floor, lights and scenes; every constant and texture back at their end). The camera 20 m over the picture's middle,

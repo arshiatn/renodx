@@ -1400,10 +1400,10 @@ class RtScene12 {
     build_rows_ = Buffer(uint64_t{STATIC_RECORDS} * 48, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_COMMON);
     kept_boxes_ = Buffer(uint64_t{STATIC_RECORDS} * 32, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    if (PlacedRoom room; MakePlacedRoom(MAX_INSTANCES, &room)) {
+    if (PlacedRoom room; MakePlacedRoom(MAX_INSTANCES, 1, &room)) {
       UsePlacedRoom(&room);
     }
-    if (!vertex_buffer_ || !left_out_start_ || !tlas_ || !tlas_scratch_ || !records_ || !uvs_ || !position_pool_ || !build_rows_ || !kept_boxes_
+    if (!vertex_buffer_ || !left_out_start_ || !scene_sets_[0].tlas || !tlas_scratch_ || !records_ || !uvs_ || !position_pool_ || !build_rows_ || !kept_boxes_
         || !placed_instances_[0] || !placed_instances_[1] || !placed_state_ || !placed_scratch_) {
       return Fail("Ray tracing: D3D12 buffers failed");
     }
@@ -3123,6 +3123,7 @@ class RtScene12 {
 
   void Close() {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
+    ForgetLastScene();
 #if defined(RENODX_RRG)
     // Before the shared textures: AMD's contexts and what they read go to its library, which ends them (the card is done with them).
     rrg_hosts_ = {};
@@ -3870,7 +3871,8 @@ class RtScene12 {
         UseName{"environment_cube", ENVIRONMENT, [](RtScene12* scene) { return std::addressof(scene->environment_cube_); }},
         UseName{"lobe_weight", LOBE_WEIGHT, [](RtScene12* scene) { return std::addressof(scene->lobe_weight_); }},
         buffer("kept_boxes", [](RtScene12* scene) { return std::addressof(scene->kept_boxes_); }),
-        buffer("tlas", [](RtScene12* scene) { return std::addressof(scene->tlas_); }),
+        buffer("tlas", [](RtScene12* scene) { return std::addressof(scene->scene_sets_[0].tlas); }),
+        buffer("tlas_second", [](RtScene12* scene) { return std::addressof(scene->scene_sets_[1].tlas); }),
         buffer("tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->tlas_scratch_); }),
         buffer("scratch", [](RtScene12* scene) { return std::addressof(scene->scratch_); }),
         buffer("left_out_start", [](RtScene12* scene) { return std::addressof(scene->left_out_start_); }),
@@ -3878,9 +3880,12 @@ class RtScene12 {
         buffer("smoke_tlas", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_); }),
         buffer("smoke_tlas_scratch", [](RtScene12* scene) { return std::addressof(scene->smoke_tlas_scratch_); }),
         buffer("placed_scratch", [](RtScene12* scene) { return std::addressof(scene->placed_scratch_); }),
-        buffer("units_blas", [](RtScene12* scene) { return std::addressof(scene->units_.blas); }),
-        buffer("drawn_grass_blas_0", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[0].blas); }),
-        buffer("drawn_grass_blas_1", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[1].blas); }),
+        buffer("units_blas", [](RtScene12* scene) { return std::addressof(scene->units_.blas[0]); }),
+        buffer("units_blas_second", [](RtScene12* scene) { return std::addressof(scene->units_.blas[1]); }),
+        buffer("drawn_grass_blas_0", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[0].blas[0]); }),
+        buffer("drawn_grass_blas_0_second", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[0].blas[1]); }),
+        buffer("drawn_grass_blas_1", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[1].blas[0]); }),
+        buffer("drawn_grass_blas_1_second", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[1].blas[1]); }),
         buffer("smoke_blas", [](RtScene12* scene) { return std::addressof(scene->smoke_blas_); }),
         buffer("sun_cards_blas", [](RtScene12* scene) { return std::addressof(scene->sun_cards_blas_); }),
         nvapi("clas", [](RtScene12* scene) { return std::addressof(scene->clas_); }),
@@ -4215,8 +4220,12 @@ class RtScene12 {
       *why = std::format("its {} placed instances' room is past this GPU's {}", recorded_capacity, placed_limit_);
       return false;
     }
+    // The card is idle here. A recording's room brings one top level: the second set goes first.
+    GiveLastSceneBack();
+    scene_turn_ = 0;
+    ForgetLastScene();
     if (PlacedRoom room; recorded_capacity != placed_capacity_) {
-      if (!MakePlacedRoom(recorded_capacity, &room)) {
+      if (!MakePlacedRoom(recorded_capacity, 1, &room)) {
         *why = "no memory for the placed instances' room";
         return false;
       }
@@ -6454,9 +6463,9 @@ class RtScene12 {
     for (Slot& slot : slots_) TakeJournalReads(&slot);
     const size_t bakes = MicromapsUnderWay();
 #if defined(RENODX_NVAPI_CLUSTERS)
-    const bool growing = placed_growing_.valid() || cluster_growing_.valid() || clas_growing_.valid();
+    const bool growing = placed_growing_.valid() || last_scene_making_.valid() || cluster_growing_.valid() || clas_growing_.valid();
 #else
-    const bool growing = placed_growing_.valid();
+    const bool growing = placed_growing_.valid() || last_scene_making_.valid();
 #endif
     if (bakes != 0 || growing) {
       *why = std::format("waiting for {} micromap bakes{} (no new bakes meanwhile)", bakes,
@@ -7543,10 +7552,20 @@ class RtScene12 {
     // A new scene, the one this trace's top level will be. What was let go in a scene no request asks any more goes at the end of this
     // request: every request that could ask one was sent before it on the same queue.
     ++scene_;
+    const bool last_scene_kept_before = scenes_kept_ == 2;
+    const bool last_scene_goes = DecideLastScene(shared, version);
+    // The last trace's scene is whole and stands from the frame before: ray traced last frame, not cleared, kept [NV: dxvk-remix
+    // rtx_scene_manager.cpp:819]. From here on it can only fall.
+    const SceneSet& last_set = scene_sets_[scene_turn_];
+    last_scene_valid_ = scenes_kept_ == 2 && last_scene_kept_before && last_set.whole && last_set.scene + 1 == scene_
+                        && last_set.frame + 1 == shared.rt_frame && !(version >= 24 && shared.rt_kept_frames == 1);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-    if (life_) life_->Line(std::format("begin {} off {} {}", scene_, own_value_ + 1, completed));
+    if (life_) life_->Line(std::format("begin {} {} {} {}", scene_, ((scenes_kept_ == 2) ? "keep" : "off"), own_value_ + 1, completed));
 #endif
-    const auto kept_from = std::ranges::find_if(held_by_scene_, [&](const SceneHold& hold) { return hold.scene + SCENES_KEPT > scene_; });
+    if (last_scene_goes) {
+      GiveLastSceneBack();
+    }
+    const auto kept_from = std::ranges::find_if(held_by_scene_, [&](const SceneHold& hold) { return hold.scene + scenes_kept_ > scene_; });
     for (auto hold = held_by_scene_.begin(); hold != kept_from; ++hold) {
       hold->release.value = own_value_ + 1;
       releases_.push_back(std::move(hold->release));
@@ -7554,6 +7573,9 @@ class RtScene12 {
     held_by_scene_.erase(held_by_scene_.begin(), kept_from);
     std::erase_if(releases_, [&](const Release& release) {
       if (release.value > completed) return false;
+      if (release.last_scene) {
+        last_scene_ended_ = scene_;
+      }
       if (release.units != 0) {
         // A chunk left empty (but a pool's first) lets its buffer go: a burst of builds keeps no memory.
         BlasChunk& chunk = blas_pools_[release.pool][release.chunk];
@@ -7624,6 +7646,7 @@ class RtScene12 {
     if (recorded) {
       traced_frame_ = shared.rt_frame;
     }
+    scene_sets_[scene_turn_].whole = recorded;
     if (recorded && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0) sun_traced_frame_ = shared.rt_frame;
     LARGE_INTEGER submit_start;
     QueryPerformanceCounter(&submit_start);
@@ -7934,15 +7957,15 @@ class RtScene12 {
       list->SetComputeRootSignature(root_signature_.Get());
       BindTables(list, LiveTable());
       ReadHitTextures(list, shared.value);
-      list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(ROOT_SCENE, SceneTop()->GetGPUVirtualAddress());
       // The path hits' vertices (R-1974: PathRadiance, the SHaRC update, the reference's paths).
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
       // Unused root descriptors still point at a buffer, the smoke's (the reference's paths name it, no request of these asks
       // it) at the scene, as the trace's without smoke.
-      list->SetComputeRootShaderResourceView(ROOT_SMOKE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
+      list->SetComputeRootShaderResourceView(ROOT_SMOKE, SceneTop()->GetGPUVirtualAddress());
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-      if (life_) life_->Ask((ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress(), 0);
+      if (life_) life_->Ask(SceneTop()->GetGPUVirtualAddress(), 0);
 #endif
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
@@ -10712,9 +10735,9 @@ class RtScene12 {
         BindHeaps(list);
         list->SetComputeRootSignature(root_signature_.Get());
         BindTables(list, LiveTable());
-        list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(ROOT_SCENE, SceneTop()->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
-        list->SetComputeRootShaderResourceView(ROOT_SMOKE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(ROOT_SMOKE, SceneTop()->GetGPUVirtualAddress());
         list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
         for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
           list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
@@ -10925,7 +10948,8 @@ class RtScene12 {
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_PATHS);
       }
-      if (!pt_ready_ && pt_refused_bytes_ != UINT64_MAX && !PtWantsRoom(frame)) {
+      // From its first final no on, also while a later look waits for the last frame's scene to go: the player reads one word.
+      if (!pt_ready_ && pt_refused_bytes_ != UINT64_MAX && (pt_refusals_ != 0 || !PtWantsRoom(frame))) {
         di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
@@ -10957,6 +10981,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     if (life_) life_->Asked(reflections ? "reflections" : "bounce", own_value_);
 #endif
+    ReadVideoRoom();
 #if defined(RENODX_RRG)
     EndRrg(reflections ? RrgPlaceKind::REFLECT : RrgPlaceKind::BOUNCE);
 #endif
@@ -11071,9 +11096,22 @@ class RtScene12 {
           list->ResourceBarrier(1, &uav_barrier);
         }
         for (size_t pass = 0; decided.neeat == nullptr && pass < di_passes.size(); ++pass) {
+          // The temporal pass asks the last frame's scene, in the smoke's slot (the root signature is full); the shading reads the smoke.
+          const bool asks_last_scene = pass == 1 && decided.last_scene != 0;
+          if (asks_last_scene) {
+            list->SetComputeRootShaderResourceView(ROOT_SMOKE, decided.last_scene);
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+            if (life_) {
+              life_->AskLast(decided.last_scene);
+            }
+#endif
+          }
           list->SetPipelineState(di_passes[pass]);
           list->Dispatch((decided.size[0] + 7) / 8, (decided.size[1] + 7) / 8, 1);
           list->ResourceBarrier(1, &uav_barrier);
+          if (asks_last_scene) {
+            list->SetComputeRootShaderResourceView(ROOT_SMOKE, decided.smoke);
+          }
           // The profile's parts: initial, temporal, spatial (the shading and the surface's copy to the end).
           if (pass + 1 < di_passes.size()) ProfileStamp(list, slot_index, pass);
         }
@@ -11150,6 +11188,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (life_) life_->Asked("torches", own_value_);
 #endif
+      ReadVideoRoom();
       // The next trace's DI history (RTXDI's passes ran), and its AO and lights' history (H2's copy made).
       if (passes && decided.neeat == nullptr) {
         di_frame_ = decided.frame;
@@ -11366,6 +11405,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (life_) life_->Asked("late", own_value_);
 #endif
+      ReadVideoRoom();
       LARGE_INTEGER submit_end;
       QueryPerformanceCounter(&submit_end);
       recorded->profile = profiling_ ? std::format("{},{},late {},{:.3f},{:.3f},{:.3f}{}", own_value_, traced.frame, layer, CpuMs(cpu_start, cpu_waited),
@@ -11400,6 +11440,7 @@ class RtScene12 {
       if (baking.valid()) baking.wait();
     }
     if (placed_growing_.valid()) placed_growing_.wait();
+    if (last_scene_making_.valid()) last_scene_making_.wait();
     if (pool_heaps_coming_.valid()) pool_heaps_coming_.wait();
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (cluster_growing_.valid()) cluster_growing_.wait();
@@ -11740,9 +11781,23 @@ class RtScene12 {
   static constexpr UINT CLUSTER_RECORDS = 1u << 18;
   static constexpr UINT RECORD_COUNT = CLUSTER_RECORDS + SLOTS * MAX_CLUSTERS;
 #if defined(RENODX_RTXDI_DI)
-  // How the torches' memory reuses the last frame. Its last scene is not kept yet (R-2520): RTX Remix's form without one. With it
-  // HISTORY_F4, for the sun too: neither light's solid ray asks a record there (cloth and leaves are not opaque).
-  static constexpr DiHistoryForm DI_FORM = HISTORY_R;
+  // How the torches' memory reuses the last frame while its scene is not there (last_scene_valid_): RTX Remix's form without one. With
+  // it HISTORY_F4, for the sun too: neither light's solid ray asks a record there (cloth and leaves are not opaque).
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+  // RENODX_TW_TEST_LAST_SCENE (tests): off, form R though the scene is kept; today, this frame's top level bound as the last one's (the
+  // planted fault).
+  enum class LastSceneTest { NONE, OFF, TODAY };
+  static LastSceneTest TestLastScene() {
+    static const LastSceneTest test = [] {
+      std::array<wchar_t, 8> value = {};
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_LAST_SCENE", value.data(), static_cast<DWORD>(value.size()));
+      const std::wstring_view word = value.data();
+      if (word == L"off") return LastSceneTest::OFF;
+      return (word == L"today") ? LastSceneTest::TODAY : LastSceneTest::NONE;
+    }();
+    return test;
+  }
+#endif
 #endif
   // The last trace's records beside its scene (KeepLastRecords, 48 MB): off until path reuse's rays read them (rt_scene.hlsli records_last).
 #if defined(CONTROL_KEEP_LAST_RECORDS)  // tests: the copy alone, read by nothing
@@ -13413,6 +13468,7 @@ class RtScene12 {
     uint32_t chunk = 0;
     uint32_t offset = 0;
     uint32_t units = 0;
+    bool last_scene = false;  // the second set's (GiveLastSceneBack)
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     uint64_t life = 0;  // the place's (BlasPlace)
 #endif
@@ -13423,7 +13479,6 @@ class RtScene12 {
     uint64_t scene = 0;
     Release release;
   };
-  static constexpr uint64_t SCENES_KEPT = 1;  // traces a scene is asked for: its own (its followers' requests until the next one)
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
   // RENODX_TW_TEST_LIFETIMES=<file>: the lines test\tw_scene_lifetimes judges (its README.md), of every scene object of the process in
   // one file. A thing's `back` line comes from its own end (a callback on the buffer, the chunk that takes a place back), so a place that
@@ -13448,6 +13503,11 @@ class RtScene12 {
         return (top != tops.end()) ? top->second : uint64_t{0};
       };
       asked = {built(scene), (second != scene) ? built(second) : 0};
+    }
+    // The last frame's top level, bound later in the same list: beside the pair's first, never in its place.
+    void AskLast(D3D12_GPU_VIRTUAL_ADDRESS last) {
+      const auto top = tops.find(last);
+      asked.second = (top != tops.end()) ? top->second : UINT64_MAX;  // never built: the checker says "asked a scene that is over"
     }
     void Asked(const char* name, uint64_t request) {
       if (const auto [scene, last] = std::exchange(asked, {}); scene != 0 || last != 0) Line(std::format("request {} {} {} {}", request, name, scene, last));
@@ -14396,12 +14456,194 @@ class RtScene12 {
     ComPtr<ID3D12Resource> state;
     ComPtr<ID3D12Resource> scratch;
     ComPtr<ID3D12Resource> tlas;
+    ComPtr<ID3D12Resource> other_tlas;  // the other set's, when there are two or the second one was on its way (MakePlacedRoom `sets`)
     ComPtr<ID3D12Resource> tlas_scratch;
     HitMaterialData::Room materials;  // once a request brought materials
   };
+  // A top level and what its trace knew of it. Two in turns, so that the last frame's scene stands while this one's is built [NV: RTXDI
+  // FullSample SampleScene.cpp:185-200, :359-363; dxvk-remix rtx_accel_manager.cpp:2551-2568]: the first is always there, the second
+  // comes and goes (DecideLastScene). `next_tlas`: a bigger one waiting for the set's turn, in no scene yet.
+  struct SceneSet {
+    ComPtr<ID3D12Resource> tlas;
+    uint32_t capacity = 0;
+    ComPtr<ID3D12Resource> next_tlas;
+    uint32_t next_capacity = 0;
+    uint64_t scene = 0;
+    uint32_t frame = UINT32_MAX;
+    std::array<float, 4> eye = {};
+    bool whole = false;  // its trace was recorded and sent
+  };
+  // The scene the last trace built, this one's once it is built.
+  [[nodiscard]] ID3D12Resource* SceneTop() const { return (ptlas_ != nullptr ? ptlas_ : scene_sets_[scene_turn_].tlas.Get()); }
+
+  // The video memory still free: what Windows' budget leaves, and the card's own number (`card`: it is known), for the budget does not see
+  // the game's process (20,958 MB "left" with 7,297 MB free on the card, RTX 5090).
+  struct VideoRoom {
+    uint64_t bytes = UINT64_MAX;
+    bool card = false;
+  };
+  // What stays free beside anything optional that is made, and where last frame's scene goes [NV: dxvk-remix
+  // rtx_opacity_micromap_manager.cpp:157-209, .h:57-62: nothing new from the last 512 + 384 MiB].
+  static constexpr uint64_t VIDEO_ROOM_FLOOR = uint64_t{512} << 20;
+  static constexpr uint64_t VIDEO_ROOM_KEPT = VIDEO_ROOM_FLOOR + (uint64_t{384} << 20);
+  [[nodiscard]] VideoRoom FreeVideoRoom() const {
+    VideoRoom room;
+    DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+    if (memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
+      room.bytes = video.Budget - std::min(video.CurrentUsage, video.Budget);
+    }
+    if (const std::optional<uint64_t> on_card = CardFree()) {
+      room = {.bytes = std::min(room.bytes, *on_card), .card = true};
+    }
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB>[,<first>,<last>] (tests only): no more than that free on the card, in these traces (scene_) or
+    // in all. RENODX_TW_TEST_VIDEO_CARD_MB=<MB>: a card with that much for this process, all it holds taken from it.
+    if (std::array<wchar_t, 32> value = {};
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+      std::array<uint64_t, 3> numbers = {0, 0, UINT64_MAX};
+      wchar_t* at = value.data();
+      for (uint64_t& number : numbers) {
+        number = std::wcstoul(at, &at, 10);
+        if (*at != L',') break;
+        ++at;
+      }
+      if (scene_ >= numbers[1] && scene_ <= numbers[2]) {
+        room.bytes = std::min(room.bytes, numbers[0] << 20);
+      }
+    }
+    if (std::array<wchar_t, 16> value = {};
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+      const uint64_t card = uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20;
+      room.bytes = std::min(room.bytes, card - std::min(card, video.CurrentUsage));
+    }
+#endif
+    return room;
+  }
+  // The frame's last request's reading, for the next trace beside its own [NV: rtx_opacity_micromap_manager.cpp:170-178].
+  void ReadVideoRoom() {
+    if (scenes_kept_ == 2 || last_scene_making_.valid()) {
+      video_room_last_ = FreeVideoRoom().bytes;
+    }
+  }
+
+  // The second set's bytes: the size of the first's, for both are made alike.
+  [[nodiscard]] uint64_t LastSceneBytes() const {
+    uint64_t bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width + units_.bytes[units_.written];
+    for (const DynamicBlas& grass : drawn_grass_) bytes += grass.bytes[grass.written];
+    return bytes;
+  }
+  // Its memory is on its way out, or went in this very trace: the card's number can be one frame old [NV: dxvk-remix
+  // rtx_opacity_micromap_manager.cpp:122-141, :246-256: what is on its way out counts first].
+  [[nodiscard]] bool LastSceneLeaving() const {
+    return last_scene_ended_ == scene_ || std::ranges::any_of(held_by_scene_, [](const SceneHold& hold) { return hold.release.last_scene; })
+           || std::ranges::any_of(releases_, &Release::last_scene);
+  }
+  // The second set let go, once no request can ask a scene that points at it. What moves keeps the buffer written last.
+  void GiveLastSceneBack() {
+    SceneSet& second = scene_sets_[1];
+    if (second.tlas) {
+      HoldByScene("top", {.resource = std::move(second.tlas), .last_scene = true});
+    }
+    if (second.next_tlas) {
+      HoldByScene(nullptr, {.resource = std::move(second.next_tlas), .last_scene = true});
+    }
+    second = {};
+    for (DynamicBlas* const dynamic : {&units_, &drawn_grass_[0], &drawn_grass_[1]}) {
+      const uint32_t other = 1 - dynamic->written;
+      if (dynamic->blas[other]) {
+        HoldByScene("units", {.resource = std::move(dynamic->blas[other]), .last_scene = true});
+      }
+      dynamic->bytes[other] = 0;
+    }
+  }
+  static_assert(DRAWN_GRASS_VERSIONS == 2);
+  // The frame numbers jump (a play's start, Close): no scene is the last frame's, and nobody has asked yet.
+  void ForgetLastScene() {
+    for (SceneSet& set : scene_sets_) set.whole = false;
+    last_scene_user_frame_ = UINT32_MAX;
+    last_scene_asked_back_frame_ = UINT32_MAX;
+    last_scene_failures_ = 0;
+  }
+  // At a trace's start: does the second set stand in this trace (scenes_kept_ 2), is it taken into use, thrown away or asked for? True:
+  // it goes, once this trace has said so (GiveLastSceneBack). Wanted while the player's row is on and RTXDI's temporal pass runs. Not
+  // with Mega Geometry's clusters (one set of them yet) nor the partitioned top level.
+  // [OURS OP-276: last frame's scene is given back when video memory is short. RTXDI FullSample always keeps it, RTX Remix by its settings
+  // alone (rtx_options.h:652-654), neither gives it back for memory; a mod shares the card with a game whose memory it does not own
+  // (ATN's yes, 12-23). The limits, 512 + 384 MiB, are RTX Remix's for its
+  // optional opacity micromaps (rtx_opacity_micromap_manager.cpp:157-209, .h:57-62): it grows only while 896 MiB stay free, and under 512
+  // its budget falls to what is in use; here the set goes then, for half a kept scene is none. What runs then is RTXDI's documented second
+  // choice (RtxdiApplicationBridge.md:182) in RTX Remix's form: this frame's scene. Torches then keep 62 to 92 % of the light a leaving
+  // shadow gives back, against 97 to 98 %.]
+  [[nodiscard]] bool DecideLastScene(const dlaa_bridge::Shared& shared, uint32_t version) {
+    const uint32_t frame = shared.rt_frame;
+    const uint64_t room_last = std::exchange(video_room_last_, UINT64_MAX);
+#if defined(RENODX_NVAPI_CLUSTERS)
+    const bool clusters = clusters_;
+#else
+    constexpr bool clusters = false;
+#endif
+    const bool row = version >= 24 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_KEEP_LAST) != 0 && !clusters && ptlas_ == nullptr;
+    const bool asked_back = placed_waits_ || PtWantsRoom(frame) || (last_scene_asked_back_frame_ != UINT32_MAX && last_scene_asked_back_frame_ + 2 >= frame);
+    SceneSet& second = scene_sets_[1];
+    // Made only for a user in the trace before (the frame its set was built for); an idle row then costs nothing.
+    const bool wanted = row && last_scene_user_frame_ != UINT32_MAX && last_scene_user_frame_ == scene_sets_[scene_turn_].frame;
+    VideoRoom room;
+    if (second.tlas || last_scene_making_.valid() || wanted) {
+      room = FreeVideoRoom();
+      room.bytes = std::min(room.bytes, room_last);
+    }
+    const auto say = [&](std::string_view what) {
+      slow_report_ += std::format("{}[TW ray tracing] Last frame's scene: {} at trace {} ({} MB, {} MB free).\n{}", (slow_report_.empty() ? "" : "\n"), what, scene_,
+                                  LastSceneBytes() >> 20, room.bytes >> 20, MemoryLine(memory_adapter_.Get(), "last frame's scene"));
+    };
+    bool goes = false;
+    if (second.tlas) {
+      const bool used = last_scene_user_frame_ != UINT32_MAX && last_scene_user_frame_ + HISTORY_FRAMES >= frame;
+      goes = !row || !used || asked_back || room.bytes < VIDEO_ROOM_FLOOR;
+      if (goes) {
+        say(!row ? "given back, its row is off" : (!used ? "given back, nobody asks it" : "given back for its memory"));
+      }
+    } else if (last_scene_making_.valid()) {
+      last_scene_unwanted_ = last_scene_unwanted_ || !row || asked_back;
+      if (Lockstep()) {
+        last_scene_making_.wait();
+      }
+      if (last_scene_making_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const std::unique_ptr<SceneSet> made = last_scene_making_.get();
+        if (!made) {
+          // Tried again after 60 frames, then twice as long each time, up to 64 times [NV: dxvk-remix rtx_geometry_initializer.cpp:192-222].
+          last_scene_again_frame_ = frame + (60u << std::min(last_scene_failures_, 6u));
+          ++last_scene_failures_;
+          say("could not be made");
+        } else if (last_scene_unwanted_ || room.bytes < VIDEO_ROOM_FLOOR || made->capacity != placed_capacity_) {
+          // No scene ever pointed at it; its memory is gone with this trace.
+          last_scene_ended_ = scene_;
+          say("thrown away as it came");
+        } else {
+          LifeMade("top", made->tlas.Get());
+          second = std::move(*made);
+          last_scene_failures_ = 0;
+          say("kept from now on");
+        }
+      }
+    } else if (wanted && !asked_back && room.card && !placed_growing_.valid() && !LastSceneLeaving()
+               && (last_scene_failures_ == 0 || static_cast<int32_t>(last_scene_again_frame_ - frame) <= 0)
+               && room.bytes >= LastSceneBytes() + VIDEO_ROOM_KEPT) {
+      // Not while a placed room is on its way: begun with one top level it would land beside two.
+      last_scene_unwanted_ = false;
+      last_scene_making_ = std::async(std::launch::async, [this, capacity = placed_capacity_, bytes = scene_sets_[scene_turn_].tlas->GetDesc().Width]() -> std::unique_ptr<SceneSet> {
+        auto made = std::make_unique<SceneSet>();
+        made->capacity = capacity;
+        made->tlas = Buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+        return (made->tlas ? std::move(made) : nullptr);
+      });
+    }
+    scenes_kept_ = ((second.tlas && !goes) ? 2 : 1);
+    return goes;
+  }
 
   // Its buffers (any thread). False: no memory for them.
-  bool MakePlacedRoom(uint32_t capacity, PlacedRoom* made, bool with_materials = false) const {
+  bool MakePlacedRoom(uint32_t capacity, uint32_t sets, PlacedRoom* made, bool with_materials = false) const {
     if (capacity > std::max(TestRoom().most, MAX_INSTANCES)) return false;
     // The TLAS and its scratch hold either flag's build (the larger prebuild): TLAS Build can change between requests
     // (Record: "TLAS").
@@ -14433,13 +14675,17 @@ class RtScene12 {
                            D3D12_RESOURCE_STATE_COMMON);
     made->tlas = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    if (sets == 2) {
+      made->other_tlas = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    }
     made->tlas_scratch = Buffer(info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                                 D3D12_RESOURCE_STATE_COMMON);
     // Without memory for the materials' the rays' own room stands: the request that puts it in asks once more, then lets the materials go.
     if (with_materials && !MakeMaterialRoom(capacity, &made->materials)) {
       made->materials = {};
     }
-    return made->instances[0] && made->instances[1] && made->state && made->scratch && made->tlas && made->tlas_scratch;
+    return made->instances[0] && made->instances[1] && made->state && made->scratch && made->tlas && (sets == 1 || made->other_tlas) && made->tlas_scratch;
   }
 
   bool MakeMaterialRoom(uint32_t capacity, HitMaterialData::Room* made) const {
@@ -14508,30 +14754,39 @@ class RtScene12 {
   }
 
   // In place of the room before (released once the GPU is past this request, its top level once no request can ask it).
+  // The set this trace writes takes its top level now, the other one's waits for its turn (thrown away without a second set).
   void UsePlacedRoom(PlacedRoom* made) {
+    SceneSet& set = scene_sets_[scene_turn_];
+    if (SceneSet& other = scene_sets_[1 - scene_turn_]; other.tlas && made->other_tlas) {
+      other.next_tlas = std::move(made->other_tlas);
+      other.next_capacity = made->capacity;
+    }
     const std::array<std::pair<ComPtr<ID3D12Resource>*, ComPtr<ID3D12Resource>*>, 6> room = {{
         {std::addressof(placed_instances_[0]), std::addressof(made->instances[0])},
         {std::addressof(placed_instances_[1]), std::addressof(made->instances[1])},
         {std::addressof(placed_state_), std::addressof(made->state)},
         {std::addressof(placed_scratch_), std::addressof(made->scratch)},
-        {std::addressof(tlas_), std::addressof(made->tlas)},
+        {std::addressof(set.tlas), std::addressof(made->tlas)},
         {std::addressof(tlas_scratch_), std::addressof(made->tlas_scratch)},
     }};
-    if (tlas_) HoldByScene("top", {.resource = std::move(tlas_)});
+    if (set.tlas) HoldByScene("top", {.resource = std::move(set.tlas)});
     for (const auto& [now, next] : room) {
       if (*now) {
         releases_.push_back({.value = own_value_ + 1, .resource = std::move(*now)});
       }
       *now = std::move(*next);
     }
-    LifeMade("top", tlas_.Get());
+    LifeMade("top", set.tlas.Get());
+    set.capacity = made->capacity;
+    set.next_tlas.Reset();  // one that still waited (a recording's room comes without a turn) is too small now
+    set.next_capacity = 0;
     placed_capacity_ = made->capacity;
   }
 
   // The placed room's buffers in MB (PKG-F F0's room lines; ours).
   [[nodiscard]] std::string PlacedRoomBuffers() const {
     const auto mb = [](const ComPtr<ID3D12Resource>& buffer) { return buffer ? (buffer->GetDesc().Width >> 20) : uint64_t{0}; };
-    return std::format("TLAS {} MB, its scratch {} MB, descs 2 x {} MB", mb(tlas_), mb(tlas_scratch_), mb(placed_instances_[0]));
+    return std::format("TLAS {} MB, its scratch {} MB, descs 2 x {} MB", mb(scene_sets_[scene_turn_].tlas), mb(tlas_scratch_), mb(placed_instances_[0]));
   }
 
 #if defined(RENODX_NVAPI_CLUSTERS)
@@ -16987,7 +17242,6 @@ class RtScene12 {
              + (pt_previous_surface_[0] ? 0u : pixels * 12)  // three R32
              + ((maps && !pt_dup_map_) ? pixels * 10 : 0u);  // R32, R8G8, two R16
     };
-    constexpr uint64_t KEPT_FREE = uint64_t{512 + 384} << 20;
     uint64_t room = UINT64_MAX;  // as last read
     // What ReSTIR GI holds in ReSTIR PT's place meanwhile is free for it [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:199-201: the
     // free memory less 896 MiB, plus what it holds itself].
@@ -17000,56 +17254,42 @@ class RtScene12 {
       gi_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
     }
     const auto fits = [&] {
-      room = UINT64_MAX;
-      DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
-      if (memory_adapter_ && SUCCEEDED(memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video))) {
-        room = video.Budget - std::min(video.CurrentUsage, video.Budget);
-      }
-      if (const std::optional<uint64_t> on_card = CardFree()) {
-        room = std::min(room, *on_card);
-      }
+      room = FreeVideoRoom().bytes;
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-      // RENODX_TW_TEST_VIDEO_ROOM_MB=<MB>[,<first>,<last>] (tests only): no more than that free on the card, in these traces (scene_) or
-      // in all. RENODX_TW_TEST_VIDEO_CARD_MB=<MB>: a card with that much for this process, all it holds taken from it.
-      bool tested = false;
-      if (std::array<wchar_t, 32> value = {};
-          GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
-        std::array<uint64_t, 3> numbers = {0, 0, UINT64_MAX};
-        wchar_t* at = value.data();
-        for (uint64_t& number : numbers) {
-          number = std::wcstoul(at, &at, 10);
-          if (*at != L',') break;
-          ++at;
-        }
-        if (scene_ >= numbers[1] && scene_ <= numbers[2]) {
-          room = std::min(room, numbers[0] << 20);
-        }
-        tested = true;
-      }
-      if (std::array<wchar_t, 16> value = {};
-          GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
-        const uint64_t card = uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20;
-        room = std::min(room, card - std::min(card, video.CurrentUsage));
-        tested = true;
-      }
-      if (tested) {
+      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", nullptr, 0) != 0 || GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", nullptr, 0) != 0) {
         slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR PT looked for room at frame {}: {} MB (trace {}).", (slow_report_.empty() ? "" : "\n"), frame, room >> 20, scene_);
       }
 #endif
       // Nothing new to make (a lower quality only lets memory go): no room asked for.
       const uint64_t bytes_needed = needed();
-      const uint64_t bytes_asked = bytes_needed + KEPT_FREE;
+      const uint64_t bytes_asked = bytes_needed + VIDEO_ROOM_KEPT;
       return bytes_needed == 0 || room >= bytes_asked - std::min(gi_bytes, bytes_asked);
     };
     const auto refuse = [&] {
-      pt_refusals_ = (again ? pt_refusals_ + 1 : 0u);
+      const bool scene_standing = scenes_kept_ == 2 || last_scene_making_.valid();
+      const bool scene_there = scene_standing || LastSceneLeaving();
+      const uint64_t scene_bytes = (scene_standing ? LastSceneBytes() : 0u);
+      const bool waited = again && pt_wants_room_;
+      const uint64_t bytes_asked = needed() + VIDEO_ROOM_KEPT;
+      // No final no: the first look; a look of this wait while last frame's scene is there or was at the look before (the card's number
+      // can be a frame old); a later look that would fit with that scene's memory.
+      pt_wants_room_ = !again || (waited && (scene_there || pt_scene_was_there_))
+                       || (!waited && scene_bytes != 0 && room >= bytes_asked - std::min(scene_bytes + gi_bytes, bytes_asked));
+      pt_scene_was_there_ = scene_there;
+      if (!again) {
+        pt_refusals_ = 0;
+      } else if (!pt_wants_room_) {
+        ++pt_refusals_;
+      }
       pt_refused_bytes_ = bytes;
-      pt_again_frame_ = frame + ((pt_refusals_ == 0) ? PT_ROOM_FRAMES : (60u << std::min(pt_refusals_ - 1, 6u)));
-      if (pt_refusals_ == 1) {
+      pt_again_frame_ = frame + (pt_wants_room_ ? PT_ROOM_FRAMES : (60u << std::min(pt_refusals_ - 1, 6u)));
+      if (pt_wants_room_) {
+        last_scene_asked_back_frame_ = frame;
+      } else if (pt_refusals_ == 1) {
         slow_report_ += std::format(
             "{}[TW ray tracing] ReSTIR PT has no memory (it needs {} MB of video memory with {} MB more left free, {} MB are "
             "free): path tracing goes on without it until there is.",
-            (slow_report_.empty() ? "" : "\n"), needed() >> 20, KEPT_FREE >> 20, room >> 20);
+            (slow_report_.empty() ? "" : "\n"), needed() >> 20, VIDEO_ROOM_KEPT >> 20, room >> 20);
       }
     };
     // Asked again: the card's numbers alone, before anything waits or goes.
@@ -17102,7 +17342,7 @@ class RtScene12 {
     const bool fitted = again || fits();
     // The yes counted ReSTIR GI's: that goes before the new is made [NV: dxvk-remix rtx_resources.cpp:772-800]. Refused, it stays: its
     // light would start again for nothing.
-    if (fitted && needed() != 0 && room < needed() + KEPT_FREE) {
+    if (fitted && needed() != 0 && room < needed() + VIDEO_ROOM_KEPT) {
       DropGi();
       gi_bytes = 0;
       pt_short_ = true;
@@ -17234,7 +17474,7 @@ class RtScene12 {
   // Sample.cpp:2796-2801, :2834-2837; dxvk-remix rtx_resources.cpp:772-800].
   [[nodiscard]] bool PtWantsRoom([[maybe_unused]] uint32_t frame) const {
 #if defined(RENODX_UNIFIED_PT_MODULE)
-    return pt_refused_bytes_ != UINT64_MAX && pt_refusals_ == 0 && pt_used_ + 1 >= frame;
+    return pt_refused_bytes_ != UINT64_MAX && pt_wants_room_ && pt_used_ + 1 >= frame;
 #else
     return false;
 #endif
@@ -17558,6 +17798,39 @@ class RtScene12 {
     list->SetComputeRootSignature(root_signature_.Get());
     BindTables(list, LiveTable());
     ReadHitTextures(list, shared.value);
+    // The last requests' rays read what this list builds over [NV: RTXDI FullSample SampleScene.cpp:283-289].
+    list->ResourceBarrier(1, &uav_barrier);
+    // The set this trace writes: with two the one the last trace did not. Decided before any address of it is taken.
+    scene_turn_ = ((scenes_kept_ == 2) ? 1 - scene_turn_ : 0);
+    SceneSet& write_set = scene_sets_[scene_turn_];
+    if (write_set.next_tlas) {
+      HoldByScene("top", {.resource = std::move(write_set.tlas)});
+      write_set.tlas = std::move(write_set.next_tlas);
+      write_set.capacity = std::exchange(write_set.next_capacity, 0);
+      LifeMade("top", write_set.tlas.Get());
+    }
+    if (write_set.capacity < placed_capacity_) {
+      // Compared before every build, as NVIDIA's [NV: dxvk-remix rtx_accel_manager.cpp:2555-2568]: a smaller one would be written past
+      // its end. The other set's holds the room's places, for a room never lands without one.
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      slow_report_ += std::format("{}[TW ray tracing] Test: FAULT, a top level for {} places at a room of {} (trace {}).", (slow_report_.empty() ? "" : "\n"),
+                                  write_set.capacity, placed_capacity_, scene_);
+#endif
+      ComPtr<ID3D12Resource> bigger;
+      if (const SceneSet& other = scene_sets_[1 - scene_turn_]; other.tlas && other.capacity >= placed_capacity_) {
+        bigger = Buffer(other.tlas->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+      }
+      if (!bigger) return skip("Ray tracing: no memory for the scene's top level");
+      HoldByScene("top", {.resource = std::move(write_set.tlas)});
+      write_set.tlas = std::move(bigger);
+      write_set.capacity = placed_capacity_;
+      LifeMade("top", write_set.tlas.Get());
+    }
+    write_set.scene = scene_;
+    write_set.frame = frame;
+    write_set.eye = eye_;
+    write_set.whole = false;
     // The placed instances past 3/4 of their room: twice it or more, up to the GPU's limit, made on a worker and put in at
     // the first request after, with the old room's descs (all of them: the last trace may still run, R-948, so no count
     // read here says how many it wrote; this list's copy runs after it) and the counters (paths requests on their way hold
@@ -17605,18 +17878,24 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] Room for {} placed instances now ({} written; {}).\n{}", (slow_report_.empty() ? "" : "\n"),
                                     placed_capacity_, placed_written_, PlacedRoomBuffers(), MemoryLine(memory_adapter_.Get(), "a placed room growth"));
         need_event_ = "a placed room growth";
+      } else if (placed_growing_sets_ == 2) {
+        // The other set's top level may be what found no room: the last frame's scene goes first, then the room is asked for with one.
+        placed_waits_ = true;
       } else if (!RefusedByRemoval("the placed instances' room was being made")) {
         placed_limit_ = std::max(placed_capacity_, placed_limit_ / 2);
         room_note_ = std::format("No memory: {} placed instances at most | ", placed_limit_);
         slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), room_note_.substr(0, room_note_.size() - 3));
       }
     }
-    if (!placed_growing_.valid() && uint64_t{placed_written_} * 4 > uint64_t{placed_capacity_} * 3 && placed_capacity_ < placed_limit_) {
+    const bool two_sets = scenes_kept_ == 2 || last_scene_making_.valid();
+    placed_waits_ = placed_waits_ && (two_sets || LastSceneLeaving());
+    if (!placed_growing_.valid() && !placed_waits_ && uint64_t{placed_written_} * 4 > uint64_t{placed_capacity_} * 3 && placed_capacity_ < placed_limit_) {
       const auto capacity = static_cast<uint32_t>(std::min<uint64_t>(
           std::max<uint64_t>(uint64_t{placed_capacity_} * 2, std::bit_ceil(uint64_t{placed_written_} * 2)), placed_limit_));
-      placed_growing_ = std::async(std::launch::async, [this, capacity, with_materials = hit_materials_.Made()]() -> std::unique_ptr<PlacedRoom> {
+      placed_growing_sets_ = (two_sets ? 2 : 1);
+      placed_growing_ = std::async(std::launch::async, [this, capacity, sets = placed_growing_sets_, with_materials = hit_materials_.Made()]() -> std::unique_ptr<PlacedRoom> {
         auto made = std::make_unique<PlacedRoom>();
-        if (!MakePlacedRoom(capacity, made.get(), with_materials)) return nullptr;
+        if (!MakePlacedRoom(capacity, sets, made.get(), with_materials)) return nullptr;
         return made;
       });
     }
@@ -19704,11 +19983,16 @@ class RtScene12 {
       drawn_grass_record = units_record + static_cast<uint32_t>(unit_count);
       smoke_record = drawn_grass_record + static_cast<uint32_t>(drawn_grass_count);
       unit_layout.resize(unit_count);
-      // A BLAS of these draws refitted in place while they are those of its last build (rebuilt every
-      // UNITS_REBUILD_FRAMES); false: no room for it.
+      // A BLAS of these draws refitted while they are those of its last build (rebuilt every UNITS_REBUILD_FRAMES), in place or, while
+      // the last frame's scene points at that one, into the other buffer; false: no room for it.
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      bool last_scene_unkept = false;  // said once a trace
+#endif
       const auto build_dynamic = [&](DynamicBlas* dynamic, const D3D12_RAYTRACING_GEOMETRY_DESC* first_geometry, size_t count,
                                      std::vector<uint64_t>* layout, bool* refitted) {
-        const bool refit = dynamic->blas && *layout == dynamic->layout && dynamic->refits < UNITS_REBUILD_FRAMES;
+        const uint32_t source = dynamic->written;
+        uint32_t target = ((scenes_kept_ == 2) ? 1 - source : source);
+        const bool refit = dynamic->blas[source] && *layout == dynamic->layout && dynamic->refits < UNITS_REBUILD_FRAMES;
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
             .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
@@ -19719,26 +20003,40 @@ class RtScene12 {
         };
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
         device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
-        if (!refit && info.ResultDataMaxSizeInBytes > dynamic->bytes) {
-          if (dynamic->blas) {
-            HoldByScene("units", {.resource = std::move(dynamic->blas)});
+        // The buffer written now, a refit's too: the other one can be smaller than the one the refit reads.
+        if (info.ResultDataMaxSizeInBytes > dynamic->bytes[target]) {
+          if (dynamic->blas[target]) {
+            HoldByScene("units", {.resource = std::move(dynamic->blas[target])});
           }
-          dynamic->bytes = info.ResultDataMaxSizeInBytes + info.ResultDataMaxSizeInBytes / 4;
-          dynamic->blas = Buffer(dynamic->bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                 D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-          if (!dynamic->blas) {
-            dynamic->bytes = 0;
+          dynamic->bytes[target] = info.ResultDataMaxSizeInBytes + info.ResultDataMaxSizeInBytes / 4;
+          dynamic->blas[target] = Buffer(dynamic->bytes[target], D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+          if (!dynamic->blas[target]) {
+            dynamic->bytes[target] = 0;
           }
-          LifeMade("units", dynamic->blas.Get());
+          LifeMade("units", dynamic->blas[target].Get());
         }
-        if (!dynamic->blas) return false;
+        if (!dynamic->blas[target]) {
+          // The last frame's scene goes before a soldier does: at the next trace, whichever buffer there was no memory for.
+          last_scene_asked_back_frame_ = frame;
+          if (target == source || info.ResultDataMaxSizeInBytes > dynamic->bytes[source]) return false;
+          // No memory for a second one: nobody is left out for the last frame's scene, this frame writes the one there is.
+          target = source;
+          last_scene_valid_ = false;
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+          if (life_ && !std::exchange(last_scene_unkept, true)) {
+            life_->Line(std::format("unkept {}", scene_));
+          }
+#endif
+        }
         if (refit) {
           inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
         }
         dynamic->used_frame = scene_frame;
-        LifeWritten("units", dynamic->blas.Get());
-        builds.push_back({.desc = {.DestAccelerationStructureData = dynamic->blas->GetGPUVirtualAddress(), .Inputs = inputs,
-                                   .SourceAccelerationStructureData = refit ? dynamic->blas->GetGPUVirtualAddress() : 0,
+        dynamic->written = target;
+        LifeWritten("units", dynamic->blas[target].Get());
+        builds.push_back({.desc = {.DestAccelerationStructureData = dynamic->blas[target]->GetGPUVirtualAddress(), .Inputs = inputs,
+                                   .SourceAccelerationStructureData = refit ? dynamic->blas[source]->GetGPUVirtualAddress() : 0,
                                    .ScratchAccelerationStructureData = scratch_needed}});
         scratch_needed = Align(scratch_needed + (refit ? info.UpdateScratchDataSizeInBytes : info.ScratchDataSizeInBytes), 256);
         dynamic->refits = refit ? dynamic->refits + 1 : 0;
@@ -19756,7 +20054,7 @@ class RtScene12 {
         auto drawn_grass_slot = std::ranges::find(drawn_grass_, drawn_grass_layout, &DynamicBlas::layout);
         if (drawn_grass_slot == drawn_grass_.end()) {
           drawn_grass_slot = std::ranges::min_element(drawn_grass_, std::ranges::less{}, [](const DynamicBlas& held) {
-            return std::pair{held.blas != nullptr, held.used_frame};
+            return std::pair{held.blas[held.written] != nullptr, held.used_frame};
           });
         }
         if (build_dynamic(std::to_address(drawn_grass_slot), unit_geometries.data() + unit_count, drawn_grass_count,
@@ -20478,7 +20776,7 @@ class RtScene12 {
       }
       triangles += units_triangles;
     } else if (units_built && instance_count < CPU_INSTANCES) {
-      AddInstance(slot, &instance_count, units_.blas->GetGPUVirtualAddress(), units_record_, units_masked_, nullptr, MAX_INSTANCES, SOLID_INSTANCE);
+      AddInstance(slot, &instance_count, units_.blas[units_.written]->GetGPUVirtualAddress(), units_record_, units_masked_, nullptr, MAX_INSTANCES, SOLID_INSTANCE);
       triangles += units_triangles;
     }
     // R-1867: the drawn grass in the grass's group, which the solids' rays (NO_GRASS) pass [OURS, ATN's S1 pick: with Mega
@@ -20486,7 +20784,7 @@ class RtScene12 {
     // comes and goes as its cluster set gets ready); without it GRASS_INSTANCE, the bridge's RT_GRASS contract]. Its
     // partitioned TLAS place is the smoke's (SMOKE_PLACE), free there: the smoke is in a TLAS of its own (below).
     if (drawn_grass_version != nullptr && instance_count < CPU_INSTANCES) {
-      AddInstance(slot, &instance_count, drawn_grass_version->blas->GetGPUVirtualAddress(), drawn_grass_record, true, nullptr, SMOKE_PLACE,
+      AddInstance(slot, &instance_count, drawn_grass_version->blas[drawn_grass_version->written]->GetGPUVirtualAddress(), drawn_grass_record, true, nullptr, SMOKE_PLACE,
                   clusters_ ? GRASS_SWAY_INSTANCE : GRASS_INSTANCE);
       triangles += drawn_grass_triangles;
     }
@@ -20989,7 +21287,7 @@ class RtScene12 {
       // su0d_\dl\bp_updated\text.txt:30, :85]. U12c (4K, 6 views): mixed, 3 views faster and 3 slower, within +-0.12 ms;
       // ATN chose fast trace as the default (12-03).
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top_build = {
-          .DestAccelerationStructureData = tlas_->GetGPUVirtualAddress(),
+          .DestAccelerationStructureData = write_set.tlas->GetGPUVirtualAddress(),
           .Inputs = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
                      .Flags = (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD) != 0)
                                    ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
@@ -21001,7 +21299,7 @@ class RtScene12 {
       };
       Mark(list, L"TLAS");
       list->BuildRaytracingAccelerationStructure(&top_build, 0, nullptr);
-      LifeWritten("top", tlas_.Get());
+      LifeWritten("top", write_set.tlas.Get());
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (life_) life_->tops[top_build.DestAccelerationStructureData] = scene_;
 #endif
@@ -21055,6 +21353,9 @@ class RtScene12 {
 #else
     constexpr bool sun_asked = false;
 #endif
+    if (sun_asked) {
+      last_scene_user_frame_ = frame;
+    }
     const bool local_lights = (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0 && light_mask_ && (lights_sent || sun_asked);
     // The fog shadows (v11): a quarter of the render pixels each way.
     const bool fog = (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_;
@@ -21205,7 +21506,7 @@ class RtScene12 {
       barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
     }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
-    const D3D12_GPU_VIRTUAL_ADDRESS scene_address = (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress();
+    const D3D12_GPU_VIRTUAL_ADDRESS scene_address = SceneTop()->GetGPUVirtualAddress();
     const D3D12_GPU_VIRTUAL_ADDRESS smoke_address = (smoke_scene ? smoke_tlas_->GetGPUVirtualAddress() : scene_address);
     list->SetComputeRootShaderResourceView(ROOT_SCENE, scene_address);
     list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke_address);
@@ -21935,11 +22236,10 @@ class RtScene12 {
         constants.bounce_scale = ratio_size_[2];
       }
       SetEye(shared, ambient_view_projection_, &constants);
-      if (last_places_) {
-        constants.trace_step = EyeStep(last_places_eye_);
-      } else {
-        constants.trace_step = EyeStep(history_kept ? kept_eyes_.slices[trace_positions_slice_] : kept_eyes_.ambient);
-      }
+      const auto& trace_eye = (last_places_ ? last_places_eye_ : (history_kept ? kept_eyes_.slices[trace_positions_slice_] : kept_eyes_.ambient));
+      constants.trace_step = EyeStep(trace_eye);
+      // Every top level stands from its own trace's eye: from another one its rays would start beside the surface.
+      last_scene_valid_ = last_scene_valid_ && scene_sets_[1 - scene_turn_].eye == trace_eye;
       std::memcpy(slot->paths_data, &constants, sizeof(constants));
       late_trace_ = {.constants = constants};
       list->SetComputeRootConstantBufferView(ROOT_PATHS, slot->paths->GetGPUVirtualAddress());
@@ -22040,14 +22340,25 @@ class RtScene12 {
 #else
       const DiPreset di_preset = di_sun ? WithoutSky(FULLSAMPLE_UNBIASED) : TORCHES_ONLY;
 #endif
+      D3D12_GPU_VIRTUAL_ADDRESS last_scene = (last_scene_valid_ ? scene_sets_[1 - scene_turn_].tlas->GetGPUVirtualAddress() : 0);
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (last_scene != 0) {
+        switch (TestLastScene()) {
+          case LastSceneTest::OFF:   last_scene = 0; break;
+          case LastSceneTest::TODAY: last_scene = scene_address; break;
+          case LastSceneTest::NONE: break;
+        }
+      }
+#endif
+      const DiHistoryForm& di_form = ((last_scene != 0) ? HISTORY_F4 : HISTORY_R);
       if (static bool said = false; di_sun && !std::exchange(said, true)) {
         slow_report_ += std::format("{}[TW ray tracing] The sun is in the torches' memory: FullSample's {} settings, a history of {} frames in {} scene, "
                                     "{} MB for its rays' starts.",
-                                    slow_report_.empty() ? "" : "\n", (di_preset.torch_pick == TorchPick::CELLS) ? "Ultra" : "Unbiased", DI_FORM.frames,
-                                    (DI_FORM.scene == HistoryScene::LAST_FRAME) ? "the last frame's" : "this frame's",
+                                    slow_report_.empty() ? "" : "\n", (di_preset.torch_pick == TorchPick::CELLS) ? "Ultra" : "Unbiased", di_form.frames,
+                                    (di_form.scene == HistoryScene::LAST_FRAME) ? "the last frame's" : "this frame's",
                                     (di_size.Width * di_size.Height * 16) >> 20);
       }
-      const RTXDI_Parameters di_settings = MakeDiParameters(di_preset, DI_FORM, di_test,
+      const RTXDI_Parameters di_settings = MakeDiParameters(di_preset, di_form, di_test,
                                                             {.reservoirs = di_layout,
                                                              .arrays = {.initialSamplingOutputBufferIndex = (di_last_array + 1) % DI_RESERVOIR_ARRAYS,
                                                                         .temporalResamplingInputBufferIndex = di_last_array,
@@ -22061,7 +22372,7 @@ class RtScene12 {
                    .size = {shared.rt_width, shared.rt_height},
                    .slot = slot_index,
                    .settings = settings,
-                   .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats | DiHistoryFlags(DI_FORM) | (di_sun ? DI_SUN : 0u),
+                   .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats | DiHistoryFlags(di_form) | (di_sun ? DI_SUN : 0u),
                                NEIGHBOR_OFFSETS - 1, di_last_array, std::bit_cast<uint32_t>(di_last_eye[0]), std::bit_cast<uint32_t>(di_last_eye[1]),
                                std::bit_cast<uint32_t>(di_last_eye[2])},
                    .scene = scene_address,
@@ -22072,7 +22383,8 @@ class RtScene12 {
                    .places = positions_,
                    .last_places = last_places_,
                    .copy_positions = positions_to_di,
-                   .sun = di_sun};
+                   .sun = di_sun,
+                   .last_scene = last_scene};
       if (di_sun) {
         di_trace_.textures.emplace_back(sun_share_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         if (sun_share_tint_) di_trace_.textures.emplace_back(sun_share_tint_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -22080,6 +22392,9 @@ class RtScene12 {
 #if defined(RENODX_NEEAT)
       di_trace_.neeat = neeat_first;
 #endif
+      if (di_trace_.neeat == nullptr) {
+        last_scene_user_frame_ = frame;
+      }
       di_decided_frame_ = frame;
     }
 #endif
@@ -22595,7 +22910,7 @@ class RtScene12 {
     if (probe_pipeline_) {
       Mark(list, L"first-hit probe");
       const auto probe_count = static_cast<uint32_t>(probe_labels_.size());
-      ID3D12Resource* const traced_scene = (ptlas_ != nullptr ? ptlas_ : tlas_.Get());
+      ID3D12Resource* const traced_scene = SceneTop();
       list->SetPipelineState(probe_pipeline_.Get());
       list->SetComputeRootShaderResourceView(ROOT_SCENE, traced_scene->GetGPUVirtualAddress());
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, probe_rays_->GetGPUVirtualAddress());
@@ -22683,8 +22998,10 @@ class RtScene12 {
     // The drawn grass's versions unused for as long go too (R-1867: a burst of first-sight draws held its size for the
     // session; drawn_grass_release_frames_: RELEASE_FRAMES, or the KAT's switch, Initialize).
     for (DynamicBlas& idle : drawn_grass_) {
-      if (!idle.blas || idle.used_frame + drawn_grass_release_frames_ >= scene_frame) continue;
-      HoldByScene("units", {.resource = std::move(idle.blas)});
+      if (!idle.blas[idle.written] || idle.used_frame + drawn_grass_release_frames_ >= scene_frame) continue;
+      for (auto& blas : idle.blas) {
+        if (blas) HoldByScene("units", {.resource = std::move(blas)});
+      }
       idle = {};
     }
 #if defined(RENODX_RECORDER)
@@ -26389,10 +26706,12 @@ class RtScene12 {
       for (size_t blas = 0; blas < CLUSTER_BLASES; ++blas) {
         if (cluster_blases_[blas]) blas_names[cluster_blases_[blas]->GetGPUVirtualAddress()] = 0xC1A5000000000000ull + blas;
       }
-      if (units_.blas) blas_names[units_.blas->GetGPUVirtualAddress()] = 0x0417500000000000ull;
+      for (const auto& blas : units_.blas) {
+        if (blas) blas_names[blas->GetGPUVirtualAddress()] = 0x0417500000000000ull;
+      }
       for (size_t drawn_grass_slot = 0; drawn_grass_slot < drawn_grass_.size(); ++drawn_grass_slot) {
-        if (drawn_grass_[drawn_grass_slot].blas) {
-          blas_names[drawn_grass_[drawn_grass_slot].blas->GetGPUVirtualAddress()] = 0xD4A3600000000000ull + drawn_grass_slot;
+        for (const auto& blas : drawn_grass_[drawn_grass_slot].blas) {
+          if (blas) blas_names[blas->GetGPUVirtualAddress()] = 0xD4A3600000000000ull + drawn_grass_slot;
         }
       }
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
@@ -26551,7 +26870,18 @@ class RtScene12 {
   ComPtr<ID3D12Resource> vertex_buffer_;
   ComPtr<ID3D12Resource> scratch_;
   uint64_t scratch_bytes_ = 0;
-  ComPtr<ID3D12Resource> tlas_;
+  std::array<SceneSet, 2> scene_sets_;
+  uint32_t scene_turn_ = 0;    // the set written last
+  uint64_t scenes_kept_ = 1;   // traces a scene is asked for: its own and its followers', with the second set the next one's too
+  bool last_scene_valid_ = false;
+  std::future<std::unique_ptr<SceneSet>> last_scene_making_;  // the second set on its worker (null: no memory)
+  bool last_scene_unwanted_ = false;         // its row went off or its memory was asked back meanwhile
+  uint32_t last_scene_user_frame_ = UINT32_MAX;        // the last frame a trace decided RTXDI's temporal pass or the sun's (UINT32_MAX: never)
+  uint32_t last_scene_asked_back_frame_ = UINT32_MAX;  // the last frame something lacked memory beside it
+  uint64_t last_scene_ended_ = 0;                      // the trace that ended the last of its memory
+  uint32_t last_scene_failures_ = 0;
+  uint32_t last_scene_again_frame_ = 0;
+  uint64_t video_room_last_ = UINT64_MAX;  // the last request's reading (ReadVideoRoom)
   ComPtr<ID3D12Resource> tlas_scratch_;
   ComPtr<ID3D12Resource> records_;
   ComPtr<ID3D12Resource> records_last_;               // RECORDS_LAST
@@ -26636,6 +26966,8 @@ class RtScene12 {
   ComPtr<ID3D12Resource> eye_instances_;  // the TLAS's descs from eye_ (rt_tlas_instances.hlsl; made with the first eye)
   uint32_t placed_capacity_ = MAX_INSTANCES;  // their room now (PlacedRoom)
   uint32_t placed_limit_ = MAX_INSTANCES;     // the most (by the GPU's memory)
+  uint32_t placed_growing_sets_ = 1;          // the top levels the growing room brings (MakePlacedRoom `sets`)
+  bool placed_waits_ = false;                 // no memory for a room with two: asked again with one, once last frame's scene is gone
   uint32_t placed_written_ = 0;               // the newest finished trace's, fitting or not (rt_place's counter)
 #if defined(TRACE_WAIT_OFF)
   uint32_t placed_taken_trace_ = 0;           // the overlap proof's: the trace placed_written_ is of (0: none read yet)
@@ -26649,12 +26981,14 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> place_pipeline_;
   ComPtr<ID3D12PipelineState> kept_boxes_pipeline_;
   ComPtr<ID3D12PipelineState> tlas_instances_pipeline_;
-  // A BLAS of the frame's dynamic draws, refitted in place: its buffer, its draws' layout at its last build (each draw's
+  // A BLAS of the frame's dynamic draws, refitted: in place, or while the last frame's scene is kept from the buffer `written` last into
+  // the other one [NV: RTXDI FullSample SampleScene.cpp:171-180, :271-306]; its draws' layout at its last build (each draw's
   // vertices, bit 31: alpha-tested; the drawn grass's with each draw's key after them), refits since, the frame that last
   // built or refitted it.
   struct DynamicBlas {
-    ComPtr<ID3D12Resource> blas;
-    uint64_t bytes = 0;
+    std::array<ComPtr<ID3D12Resource>, 2> blas;
+    std::array<uint64_t, 2> bytes = {};
+    uint32_t written = 0;
     std::vector<uint64_t> layout;
     uint32_t refits = 0;
     uint32_t used_frame = 0;
@@ -27068,6 +27402,8 @@ class RtScene12 {
   std::array<uint32_t, 2> pt_size_ = {};    // the render size they were made for ({}: none)
   uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (EnsurePt; UINT64_MAX: none refused)
   uint32_t pt_refusals_ = 0;                // while refused: how often in a row, 0 the first time (not said, not the answer yet)
+  bool pt_wants_room_ = false;              // while refused: it waits for what is going (EnsurePt), not for another day
+  bool pt_scene_was_there_ = false;         // at the look before: last frame's scene, or its memory on its way out
   uint32_t pt_again_frame_ = 0;             // while refused: the frame that asks again
   bool pt_short_ = false;                   // its memory was made where room was short: ReSTIR GI's not made again before it runs
   // From the first no to the next look: the frames the GPU may lag [NV: dxvk-remix rtx_utils.h:50 kMaxFramesInFlight]. The next trace
@@ -27458,6 +27794,7 @@ class RtScene12 {
     ComPtr<ID3D12Resource> last_places;
     bool copy_positions = false;  // H2: its positions' copy over the last ones, and ambient_frame_, are Di's
     bool sun = false;             // every surface pixel has a memory for the sun (RT_DI_SUN)
+    D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
   };
   DiTrace di_trace_;
@@ -27918,6 +28255,7 @@ class RtScene12 {
       slot.placed_value = 0;
     }
     ForgetDynamicBlases();
+    ForgetLastScene();
     for (const auto& [key, drawn_frame, moved] : objects.meshes) {
       Mesh& mesh = meshes_.at(key);
       mesh.drawn_frame = shifted(drawn_frame);

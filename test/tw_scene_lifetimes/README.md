@@ -17,6 +17,7 @@ one buffer among its sets, and they go in the same statement as their array.
 | Line after `[life <object>] ` | Written |
 |---|---|
 | `begin <scene> <keep or off> <request> <done>` | where the trace starts to record, once nothing can end it any more without the object ending too, and before it lets anything go. `scene`: from 1, up by one. `keep`: the scene before it stays whole as the last trace's scene. `request`: this request's fence value. `done`: the newest value the card has finished, as read from the fence (a removed device: all ones) |
+| `unkept <scene>` | trace `<scene>` said `keep` and gives the last trace's scene up after all: once, before it builds into anything of that scene. What it let go by `keep` still goes a trace later ("late" reads the `begin` line) |
 | `unsubmitted <scene>` | that trace's list never ran |
 | `request <request> <name> <scene> <last>` | every other request (torches, late light, bounce light, reflections), with the scenes its list really binds: this trace's and the last trace's, 0 for none. From the addresses bound, not from what was meant |
 | `held <kind> <id> <scene>` | a thing is let go and put away; `scene`: the newest scene that can point at it (inside a trace, that trace's own). `id`: a number used once only, not an address (an address comes back) |
@@ -50,6 +51,12 @@ Scene n is asked until the start of the next trace that does not keep it, at the
 
 A log in which nothing was given back fails: it proves nothing.
 
+## Places no run reached
+
+A log says nothing about a place that no run came through, nor about a thing that got no number when it was made. `python -I let_go.py
+<rt_d3d12.hpp>` reads the source instead and names every line that lets go of a bottom or top level, a cluster buffer or a micromap array
+without `HoldByScene`. Run it after every change of those places; its file says what to add for a new member or function.
+
 ## Faults
 
 `lifetimes.exe --plant <fault> <log> <copy>` writes a copy with one fault; the checker must then fail by that fault's rule.
@@ -75,7 +82,9 @@ says nothing about "the card still ran". Take logs of live scenes without lock s
 | `top` | the placed instances fill 3/4 of their room (524,288 at first) | more than 393,216 placed instances, rising over the run |
 | `clusters` | the clusters' room grows, its buffers committed | `RENODX_TW_TEST_COMMITTED_POOLS=1`, `RENODX_TW_TEST_CLUSTER_LIMIT=131072` (starts at 32,768), clusters rising past 18,432 |
 | `units` | the drawn units outgrow their structure | `RENODX_TW_NO_CLUSTERS=1`, drawn triangles rising |
+| `units` | drawn grass unused for long | GPU harness: `HARNESS_VANISH=10:12:u`, `RENODX_TW_TEST_DRAWN_GRASS_RELEASE=3` |
 | `micromaps` | a cluster set is baked again, or sent again under its key | `RENODX_TW_OMM_CHURN=<frames>` with Opacity Micromaps on, or the sets sent twice |
+| `micromaps` | a static mesh with micromaps goes | GPU harness: `HARNESS_KEPT=1`, `HARNESS_LEAF_STRESS=4`, `HARNESS_LEAF_STRESS_TRIANGLES=64`, `RT_EXTRA_TRACE_FLAGS=131200` |
 
 For each kind take its `held` lines out of a copy: the checker must fail by "never put away" and name that kind.
 

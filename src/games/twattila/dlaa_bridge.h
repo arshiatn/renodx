@@ -774,6 +774,9 @@ constexpr uint32_t RT_SCENE_MOTION_DEPTH = 16384;
 // This frame has no last one (a camera cut, or the first frame after a gap): the event RT_DI_RESET names for the lights'
 // reservoirs alone. No add-on sends it and no helper reads it before R-2381's step M.
 constexpr uint32_t RT_SCENE_RESET = 32768;
+// rt_scene_flags (an older helper ignores it): last frame's top level and what moves in it are kept for the shadow rays of the torches
+// and of the sun in their memory.
+constexpr uint32_t RT_SCENE_KEEP_LAST = 65536;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;

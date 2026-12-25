@@ -434,9 +434,9 @@ RTXDI_RuntimeParameters DiRuntimeParameters() {
 // The temporal reuse's settings (rt_di_temporal) at a pixel: the host's block (rt_di_settings.hpp)
 // and the two rules of RTX Remix's that NVIDIA's block has no field for (DI_HISTORY_REMIX). The history's length goes with the
 // bias ray (RAB_GetTemporalConservativeVisibility); NVIDIA's pairs:
-// - RTX Remix's, the default (HISTORY_R): 4 frames, the history's surface in this trace's scene. Remix drops the last frame's scene only
-//   under Ray Reconstruction with a bounce other than ReSTIR GI (rtx_options.h:652-654); else 4 frames in the last frame's
-//   scene. The helper's path-traced bounce is ReSTIR GI, so the last frame's scene (R-2520) is the open step.
+// - RTX Remix's without the kept scene (HISTORY_R): 4 frames, the history's surface in this trace's scene. Remix drops the last frame's
+//   scene only under Ray Reconstruction with a bounce other than ReSTIR GI (rtx_options.h:652-654); else 4 frames in the last frame's
+//   scene (HISTORY_F4).
 // - RTXDI FullSample's (HISTORY_F20; runs with R-2520's scene alone): 20 frames, the ray in the last frame's scene (LightingPasses.h:81
 //   enablePrevTLAS; the library's default, ReSTIRDI.cpp:56), so no trail behind a moving shadow. Its direct pass sets that
 //   scene but does not run the ray: its DI\TemporalResampling.hlsl never defines RTXDI_ALLOWED_BIAS_CORRECTION (RTXDI
