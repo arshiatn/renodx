@@ -51,6 +51,7 @@ FAULTS = [
     ('the matrix\'s offset taken', 'twwarhammer3', LAST_STEPS, 'float4(added, 0.f)', 'float4(added, 1.f)'),
     ('WIRING: the matrix at every flag', 'twwarhammer3', LAST_STEPS, 'LB.last_steps == 2.f || (flags & 96u) == 0u', 'true'),
     ('WIRING: the review\'s gate, below', 'twwarhammer3', LAST_STEPS, 'world.y > -0.1f', 'world.y < -0.1f'),
+    ('WIRING: the normal of its other G-buffer', 'twwarhammer3', 'twwarhammer3/light_bounce.hlsli', '(LB.diffuse_rule > 0.f) ?', '(false) ?'),
     ('WIRING: the cover read as a share', 'twwarhammer3', LAST_STEPS, 'added *= 1.f - weight * t_mask', 'added *= 1.f - weight + weight * t_mask'),
 ]
 
@@ -177,7 +178,7 @@ class Scene:
         self.blank = {'g_fog_of_war_blend': bytes(4), 'g_saturation_matrix': columns(np.eye(4))}
         self.base = {(block, name): self.values(kind, count, size) for block, variables in listing.constants.items() for kind, name, count, _, size, _ in variables}
         # Below 1 with the paint, where the shaders without HDR cut; far above its glow (255 x the albedo) in Warhammer III.
-        scale = 100 if 'shared_fog_of_war_PS' in listing.constants else 0.2
+        scale = 1000 if 'shared_fog_of_war_PS' in listing.constants else 0.2
         self.lights = [{key: (np.frombuffer(self.values('float', 1, len(value)), np.float32) * np.float32(scale)).tobytes()
                         for key, value in self.base.items() if LIGHT.search(key[1])} for _ in range(2)]
         self.gbuffers = random.uniform(0.02, 1, (listing.samples, 4, SIZE, SIZE, 4))
@@ -290,7 +291,8 @@ def check(device, programs, game, row, listing, ours, seed, share):
             slots['t'][53] = device.texture(scene.larger(scene.overlay))
             slots['t'][45] = device.texture(scene.larger([scene.gbuffers[0, 3]]))
     constants = np.zeros(24, np.float32)
-    constants[23] = read  # LightBounceConstants::last_steps
+    constants[15] = row.get('diffuse_rule', 0)  # LightBounceConstants::diffuse_rule: which G-buffer (Warhammer III's normals)
+    constants[23] = read  # last_steps
     slots['b'][12] = device.buffer(constants.tobytes())
     ours = device.pixel_shader(ours)
     wrong = judged = changed = lit = 0
