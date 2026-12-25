@@ -5,7 +5,8 @@
 
 // Screen-space shadows' Resolution below Full: where twattila/sss_upsample.cs_5_0.hlsl puts what the low march found. A plane
 // facing the camera (every edge weight 1, the bilinear ones alone); each low pixel holds the place of the render pixel it was
-// marched from (sss_resolution.hlsli LowRenderPixel), so each render pixel's answer says where it was read. The occlusion holds x, the
+// marched from (the one twattila/sss_downsample.cs_5_0.hlsl reads: the card's own division, whose last bit C++'s does not share), so each
+// render pixel's answer says where it was read. The occlusion holds x, the
 // penumbra y, the filter both. Render sizes even and odd, 1/2, 1/4 and 3/4 (the module's low sizes: rounded up).
 // Bars: between the first and the last marched pixel every answer at most 0.02 render pixels from the pixel's own place (the
 // textures' 16 bits hold 0.01); a marched pixel's own value to the bit. CONTROL: the place before (between the low pixels'
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -34,16 +36,25 @@ int main(int argc, char** argv) {
                                "  const int2 corner = int2(floor(place));\n"
                                "  const float2 fraction = place - corner;\n"
                              + tree.substr(end);
+  const std::string downsample_path = std::string(argv[1]) + "\\src\\games\\twattila\\sss_downsample.cs_5_0.hlsl";
+  tw_d3d11::Shader downsample = device.Compile(downsample_path, tw_d3d11::Source(downsample_path), "cs_5_0");
   int failures = 0;
   for (const bool control : {false, true}) {
     tw_d3d11::Shader shader = device.Compile(path, control ? before : tree, "cs_5_0", {{"BEND_SSS_TEST_UNROUNDED", "1"}});
     for (const auto& [width, height] : {std::array{640u, 360u}, std::array{641u, 361u}, std::array{639u, 359u}}) {
       for (const float share : {0.5f, 0.25f, 0.75f}) {
-        const std::array<UINT, 2> render = {width, height};
         const std::array<UINT, 2> low = {static_cast<UINT>(std::ceil(static_cast<float>(width) * share)), static_cast<UINT>(std::ceil(static_cast<float>(height) * share))};
-        // The render pixel each low pixel was marched from.
+        // The render pixel each low pixel was marched from: the downsample of a depth that numbers the render pixels.
+        std::vector<float> numbers(size_t{width} * height);
+        std::iota(numbers.begin(), numbers.end(), 0.f);
+        const auto numbered = device.MakeTexture(width, height, DXGI_FORMAT_R32_FLOAT, 0, numbers.data(), 4);
+        const auto low_numbers = device.MakeTexture(low[0], low[1], DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
+        device.Set(&downsample, "sss_settings", "g_sss_render_size", std::array{static_cast<float>(width), static_cast<float>(height)});
+        device.Set(&downsample, "sss_low_settings", "g_sss_low_size", std::array{static_cast<float>(low[0]), static_cast<float>(low[1])});
+        device.Run(downsample, {{"t_sss_depth", &numbered}, {"t_rw_depth", &low_numbers}}, (low[0] + 7) / 8, (low[1] + 7) / 8);
+        const auto taken = device.Read<float>(low_numbers);
         const auto marched = [&](size_t axis, UINT place) {
-          return std::min(static_cast<UINT>((static_cast<float>(place) + 0.5f) * (static_cast<float>(render[axis]) / static_cast<float>(low[axis]))), render[axis] - 1);
+          return (axis == 0) ? static_cast<UINT>(taken[place]) % width : static_cast<UINT>(taken[size_t{place} * low[0]]) / width;
         };
         // A place as a 16-bit code: 64 a pixel (641 fit).
         const auto code = [](UINT place) { return static_cast<uint16_t>(place * 64u); };

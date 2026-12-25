@@ -421,7 +421,7 @@ struct Asked {
   uint32_t reader_slices = bridge::RT_VOLUME_SLICES;  // the count that one gets
   uint32_t reset_step = UINT32_MAX;  // the frame with RT_DI_RESET, as rt_d3d12.hpp takes it: the other set is not last frame's
   float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
-  uint32_t broken_step = UINT32_MAX;    // the frame whose light has an infinite torch in it
+  uint32_t broken_step = UINT32_MAX;    // the frame in which every second torch is infinite
 };
 
 struct Got {
@@ -650,7 +650,7 @@ class Store {
       bridge::RtLight light = {.reach = static_cast<float>(torch.reach), .kind = torch.linear ? bridge::RT_LIGHT_LINEAR : bridge::RT_LIGHT_SMOOTH};
       for (size_t axis = 0; axis < 3; ++axis) {
         light.place[axis] = static_cast<float>(torch.place[axis] - camera.eye[axis]);
-        light.colour[axis] = broken ? std::numeric_limits<float>::infinity() : static_cast<float>(torch.colour[axis]);
+        light.colour[axis] = (broken && index % 2 == 1) ? std::numeric_limits<float>::infinity() : static_cast<float>(torch.colour[axis]);
       }
       list.push_back(light);
       if (index < grid_torches) grid.push_back({static_cast<float>(torch.place[0] - corner[0]), static_cast<float>(torch.place[2] - corner[1]), light.reach, index});
@@ -857,12 +857,22 @@ int main(int argc, char** argv) {
   const std::string each_colour = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "each_colour", "light *= min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);", "light = min(light, SMOKE_BRIGHTEST / wall_scale);");
   const Judged hue = Judge(whole.Run({.pass_file = each_colour, .batches = 2, .diffuse_scale = LIMIT_SCALE}).real, limited);
   Report(!hue.Right(), "fault, the limit on each colour by itself: " + hue.Words());
+  // Against the store of part 2 that never saw them, the same frames. Every second torch: a torch picked before an infinite one makes the
+  // cell's light not a number; where all are infinite none is picked, and the light is 0 without a guard.
   constexpr uint32_t BROKEN_STEP = 40;
-  const Judged healed = Judge(store.Run({.batches = 4, .broken_step = BROKEN_STEP}).real, expected);
-  Report(healed.Right(), std::format("9 infinite torches in frame {} alone: ", BROKEN_STEP) + healed.Words());
+  constexpr uint32_t BROKEN_BATCHES = 4;
+  std::vector<Vector> untouched(PUFFS);
+  for (size_t puff = 0; puff < PUFFS; ++puff) {
+    for (size_t axis = 0; axis < 3; ++axis) {
+      for (uint32_t batch = 0; batch < BROKEN_BATCHES; ++batch) untouched[puff][axis] += still.real[batch][puff][axis] / BROKEN_BATCHES;
+    }
+  }
+  const Judged healed = Judge(store.Run({.batches = BROKEN_BATCHES, .broken_step = BROKEN_STEP}).real, untouched);
+  Report(healed.Right(), std::format("9 infinite torches in frame {} alone, against the store without them: ", BROKEN_STEP) + healed.Words());
   const std::string unguarded = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "unguarded", "  if (!all(isfinite(light))) light = 0.f;\n", "");
-  const Judged broken = Judge(store.Run({.pass_file = unguarded, .batches = 1, .broken_step = BROKEN_STEP}).real, expected);
-  Report(!broken.Right(), std::format("fault, the store takes them as they are: {} of 64 puffs outside", broken.outside));
+  const std::vector<Vector> broken = store.Run({.pass_file = unguarded, .batches = 1, .broken_step = BROKEN_STEP}).real[0];
+  const auto lost = std::ranges::count_if(broken, [](const Vector& puff) { return !std::ranges::all_of(puff, [](double value) { return std::isfinite(value); }); });
+  Report(lost > 0, std::format("fault, the store takes them as they are: {} of 64 puffs not a number", lost));
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }
