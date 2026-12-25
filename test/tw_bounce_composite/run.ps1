@@ -1,6 +1,7 @@
 # The Light Bounce's apply at the render resolution and its composite (tests.cpp: G4 and G6 of R-2385), light_bounce.hpp itself on
 # a D3D11 device. Needs a twattila build's include folder (the embedded shaders): -Include, by default build\twattila.include.
-# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it). -Step build / run: one half (the build queue's part, the GPU lock's part).
+# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it).
+# -Moving: bars 24 and 25 alone, then its row W9 with D3D11's debug layer. -Step build / run: one half (the build queue's part, the GPU lock's part).
 # -Mutants: the planted faults instead, each a build of its own with one place of the module changed (clang's file overlay; no
 # file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
 # -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for bar 12 (proxy.cpp), copied beside it as
@@ -9,7 +10,7 @@
 # release build has it, for every bar; without them bar 18 is left out, with a line.
 param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$ReShade = '', [string]$Nrd = '')
+      [string]$ReShade = '', [string]$Nrd = '', [switch]$Moving)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -103,6 +104,46 @@ $faults = @(
   @('M61', 19, 'light_bounce_trace.hlsli', 'if (dot(front, source.normal) > 0.f) source.normal = -source.normal;', '', 'light_bounce_trace_screen_reach'),
   # The sky with a plant's mark: no sky any more for the trace.
   @('M77', 19, 'light_bounce_planes.hlsli', '(depth != BOUNCE_SKY_DEPTH && BOUNCE_LIT_ALIKE(texel))', '(BOUNCE_LIT_ALIKE(texel))', 'light_bounce_planes'),
+  # The history that follows what moves on its own (moving.hpp; the last field: the row of bar 24 that must fail, run alone): his motion turned
+  # in x, in y; a flat angle's wider limit; the old 11 % of the distance; the thing's own way left out of the parallax; the material not asked;
+  # the weights not made whole; his motion read at the texel, without the jitter's change, of the frame before; the surfaces of the wrong frame,
+  # not written without a history, with the texel's material; the count from the camera's place; no stencil; no marks asked for; the last
+  # view's edge, its size; Multi-Bounce after a resolved bounce; a unit's mark as the ground's; marks under paths; a history through a cut.
+  @('M91', 24, 'light_bounce_history.hlsli', '+ 0.5f + motion + float2(', '+ 0.5f + motion * float2(-1.f, 1.f) + float2(', 'light_bounce_resolve_motion', 'W2'),
+  @('M92', 24, 'light_bounce_history.hlsli', '+ 0.5f + motion + float2(', '+ 0.5f + motion * float2(1.f, -1.f) + float2(', 'light_bounce_resolve_motion', 'W2'),
+  @('M93', 24, 'light_bounce_history.hlsli', 'saturate(share / max(0.05f, facing))', 'saturate(share)', 'light_bounce_resolve_motion', 'W5'),
+  @('M94', 24, 'light_bounce_history.hlsli', 'abs(last_distance - previous.z) <= tolerance', 'abs(last_distance - previous.z) <= 0.11f * previous.z', 'light_bounce_resolve_motion', 'W7'),
+  @('M95', 24, 'light_bounce_history.hlsli', 'max(length(turned - previous.xy), length(turned - place))', 'length(turned - previous.xy)', 'light_bounce_resolve_motion', 'W7b'),
+  @('M96', 24, 'light_bounce_history.hlsli', '&& uint(last_surface.w * 3.f + 0.5f) == material', '', 'light_bounce_resolve_motion', 'W3'),
+  @('M97', 24, 'light_bounce_history.hlsli', 'float4(sum / taps.sum, taps.sum)', 'float4(sum, taps.sum)', 'light_bounce_resolve_motion', 'W3m'),
+  @('M98', 24, 'light_bounce_resolve.hlsli', 'BounceTapsAt(texel * (int)LB.scale,', 'BounceTapsAt(texel,', 'light_bounce_resolve_motion', 'W2'),
+  @('M99', 24, 'light_bounce_history.hlsli', ' + float2(LB.jitter_change_x, LB.jitter_change_y)', '', 'light_bounce_resolve_motion', 'W2'),
+  @('M100', 24, $bounce, 'last_surfaces = objects.history_surfaces[objects.history_index].srv.Get();', 'last_surfaces = objects.history_surfaces[objects.history_index ^ 1].srv.Get();', '', 'W4'),
+  @('M101', 24, 'light_bounce_resolve.hlsli', 'o4 = BouncePackedSurface(', 'if (LB.history > 0.f) o4 = BouncePackedSurface(', 'light_bounce_resolve_motion', 'W6'),
+  @('M102', 24, 'light_bounce_resolve.hlsli', 't_history_frames.Load(int3(taps.base + int2(index & 1u, index >> 1), 0))', 't_history_frames.Load(int3(int2(floor(BouncePrevious(geometry.position).xy / LB.scale)), 0))', 'light_bounce_resolve_motion', 'W4'),
+  @('M103', 24, $bounce, '      own_motion = own_motion_now(native, camera.Get());', "      static frame_history::OwnMotion kept;`n      own_motion = own_motion_now(native, camera.Get());`n      std::swap(kept.views, own_motion.views);", '', 'W2'),
+  @('M104', 24, $bounce, 'own_motion.views[2].Get(), inputs[internal::FRAMES_VIEW]};', 'own_motion.views[2].Get(), nullptr};', '', 'W3'),
+  @('M105', 24, 'light_bounce_resolve.hlsli', 'BounceMaterial(texel * (int)LB.scale)', 'BounceMaterial(texel)', 'light_bounce_resolve_motion', 'W6'),
+  @('M106', 24, $bounce, 'internal::OWN_MOTION_BUILT && sliders.strength > 0.f && (keeps_history || sliders.multi_bounce > 0.f)', 'false', '', 'W11'),
+  @('M107', 24, 'light_bounce_history.hlsli', ' && all(float2(texel.xy) < last_texels)', '', 'light_bounce_resolve_motion', 'W12'),
+  @('M108', 24, 'light_bounce_history.hlsli', 'if (any(last_viewport != viewport)) place *=', 'if (false) place *=', 'light_bounce_resolve_motion', 'W12'),
+  @('M109', 24, $bounce, 'if (objects.resolved_bounce && !nrd) {', 'if (false) {', '', 'W13'),
+  @('M110', 24, 'light_bounce.hlsli', 'return (uint)MaterialId(bounce_stencil.Load(int3(pixel, 0)).g);', 'return (uint)MaterialId(bounce_stencil.Load(int3(pixel, 0)).g) % 3u;', 'light_bounce_resolve_motion', 'W6'),
+  @('M111', 24, $bounce, '      material_id::SetMarks(material_id::MARKS_HISTORY, false);', '', '', 'W11'),
+  @('M112', 24, $bounce, "      runtime.settings.history = 0.f;`n      runtime.settings.checkerboard = 0.f;`n      runtime.settings.bounces = 0.f;`n    }`n    // The ray tracing", "      runtime.settings.checkerboard = 0.f;`n      runtime.settings.bounces = 0.f;`n    }`n    // The ray tracing", '', 'W14'),
+  # The one march's host (bar 25, moving.hpp): the kept light not moved, without the jitter's change, without his motion where no history is
+  # asked for; no march behind the sun draw after a cut, Checkerboard left on there; shared with NRD, not shared for the rays' hook alone;
+  # a missing march never refused; under Ray Reconstruction the open share raw at Half, smoothed at Full.
+  @('M113', 25, 'light_bounce_prepare.hlsli', 'light += t_light.Load(int3(moved.base + int2(tap & 1u, tap >> 1), 0)).rgb * moved.weights[tap];', 'light += t_light.Load(int3(moved_texel, 0)).rgb * moved.weights[tap];', 'light_bounce_prepare_moved', 'T4'),
+  @('M114', 25, $bounce, 'settings->jitter_change_x = own_motion.jitter_change[0] * 0.5f * view.Width;', 'settings->jitter_change_x = 0.f;', '', 'T4'),
+  @('M115', 25, $bounce, 'own_motion_now != nullptr && runtime.objects.traced_frame + 1 == runtime.frame) {', 'own_motion_now != nullptr && runtime.settings.history > 0.f && runtime.objects.traced_frame + 1 == runtime.frame) {', '', 'T4'),
+  @('M116', 25, $bounce, 'if (!traced || objects.march_again) {', 'if (!traced) {', '', 'T6'),
+  @('M117', 25, $bounce, "    settings.checkerboard = 0.f;`n    settings.bounces = 0.f;`n  }`n  if (objects.resolved_bounce) {", "    settings.bounces = 0.f;`n  }`n  if (objects.resolved_bounce) {", '', 'T6'),
+  @('M118', 25, $bounce, '&& !runtime.rays && !runtime.nrd && !runtime.share_refused', '&& !runtime.rays && !runtime.share_refused', '', 'T8'),
+  @('M119', 25, $bounce, '&& ao && !runtime.rays && !runtime.nrd', '&& ao && internal::ray_traced_trace.load() == nullptr && !runtime.rays && !runtime.nrd', '', 'T9'),
+  @('M120', 25, $bounce, '  if (runtime.share_missed >= 2u) {', '  if (false) {', '', 'T10'),
+  @('M121', 25, $bounce, 'const bool raw = (objects->bounce_scale == 1u && dlaa_bridge::bridge.reconstructing);', 'const bool raw = dlaa_bridge::bridge.reconstructing;', '', 'T11'),
+  @('M122', 25, $bounce, '((objects->bounce_scale == 1u && (raw || runtime.open_denoise)) ? objects->open_share_direct : objects->open_share).Get()', 'objects->open_share.Get()', '', 'T11'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
@@ -134,7 +175,7 @@ if ($Step -ne 'run') {
   Set-Location -LiteralPath $OutDir
   $fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
   foreach ($program in $programs) {
-    $name, $bar, $file, $from, $to, $shader = $program
+    $name, $bar, $file, $from, $to, $shader, $row = $program
     $overlay = @()
     if ($name -ne '') {
       $source = Join-Path $repairRoot "src\games\twattila\$file"
@@ -172,7 +213,7 @@ if ($Step -ne 'run') {
 $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_composite (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_composite (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 2 -NeedRamGb 2
 }
 try {
   $missed = 0
@@ -190,7 +231,15 @@ try {
       $code = $LASTEXITCODE
       Pop-Location
     } else {
-      $lines = @(& $path $repairRoot $Dump)
+      if ($Moving) {
+        foreach ($part in @(@('moving'), @('moving', 'debug'))) {
+          & $path $repairRoot $Dump @part
+          if ($LASTEXITCODE -ne 0) { $missed++ }
+        }
+        continue
+      }
+      $alone = @(if ($program.Count -gt 6) { 'moving'; $program[6] })
+      $lines = @(& $path $repairRoot $Dump @alone)
       $code = $LASTEXITCODE
     }
     if ($program[0] -eq '') {
@@ -200,10 +249,11 @@ try {
     }
     $failed = @($lines | Where-Object { $_ -match '^FAIL bar (\d+)' } | ForEach-Object { [int]([regex]::Match($_, '^FAIL bar (\d+)').Groups[1].Value) } | Sort-Object -Unique)
     $caught = $code -eq 1 -and $failed -contains $program[1]
+    if ($program.Count -gt 6) { $caught = $code -eq 1 -and @($lines | Where-Object { $_ -match "^FAIL bar $($program[1]): $($program[6])[: ]" }).Count -gt 0 }
     if (-not $caught) { $missed++ }
     '{0} {1}: bar {2} must fail; failing bars: {3} (exit {4})' -f $(if ($caught) { 'CAUGHT' } else { 'MISSED' }), $program[0], $program[1], ($failed -join ', '), $code
   }
-  if ($missed -ne 0) { throw "$missed planted fault(s) not caught" }
+  if ($missed -ne 0) { throw "$missed planted fault(s) not caught, or bar 24 or 25 failed" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }

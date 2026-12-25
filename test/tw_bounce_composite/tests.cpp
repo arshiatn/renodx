@@ -79,8 +79,10 @@
 //     same 4 of 10, and the number a second writing of the trace works out for this scene, 138 and 150 of 192, within 28 (five standard
 //     deviations over the random normals).
 //     Where nothing is drawn (12-25) the planes hold the sky's own depth value whatever the mark, by which the trace leaves it out.
+// 24. (12-25, R-2965; written before any number) The history follows what moves on its own: moving.hpp, its rows W1 to W14.
+// 25. (12-25, R-745; written before any number) One march for GT-VBAO and this bounce: moving.hpp, its rows T4 to T11.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
-// tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
+// tests.exe <repository root> <the game's shader dump> [moving [<row> | debug]]: all, or bars 24 and 25 (one of their rows); exit 0 = every bar holds.
 
 #define RENODX_TW_TRACED_GI_FORM
 #define ImTextureID ImU64
@@ -105,10 +107,12 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <optional>
 #include <random>
 #include <regex>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -538,6 +542,9 @@ void SetFrame(const Scene& scene, const Texture& light) {
   context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), scene.dsv.Get());
 }
 
+// What another hook of the add-on does at the draw first (bar 25).
+std::function<void(const bounce::SunDraw&)> before_sun_draw;
+
 // The game's sun draw as the add-on's callback sees it: the module draws it, or the test does after it (no bypass).
 void DrawSun(const Scene& scene, const Texture& light, const Sun& sun) {
   D3D11_DEPTH_STENCIL_DESC stencil = {.DepthEnable = sun.tests_depth, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_GREATER_EQUAL,
@@ -573,6 +580,7 @@ void DrawSun(const Scene& scene, const Texture& light, const Sun& sun) {
     twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height});
   }
   const bounce::SunDraw row = {.standard = sun.standard, .gbuffer_slot = 0, .camera_slot = 0, .diffuse_rule = sun.rule};
+  if (before_sun_draw) before_sun_draw(row);
   action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &row};
   if (!bounce::OnSunDraw.template operator()<bounce::SunDraw>(command).bypass) context->Draw(3, 0);
 }
@@ -2618,16 +2626,20 @@ void Guides() {
   context->ClearState();
 }
 
+#include "moving.hpp"
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash loses no line
-  Need(argc > 2, "tests.exe <repository root> <the game's shader dump>");
+  Need(argc > 2, "tests.exe <repository root> <the game's shader dump> [moving [<row> | debug]]");
+  const bool moving_alone = argc > 3;
+  const std::string moving_row = (argc > 4 ? argv[4] : "");
   // False where the embed folder is older than the history that follows what moves: every bar would judge the build before.
   Need(twattila::light_bounce::internal::OWN_MOTION_BUILT, "OWN_MOTION_BUILT: light_bounce_resolve_motion among the embedded shaders");
   const std::string root(argv[1]);
   attila_folder = std::wstring(root.begin(), root.end()) + L"\\src\\games\\twattila\\";
   const auto adapter = tw_test::Adapter();
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_1;
-  Need(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)),
+  Need(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (moving_row == "debug" ? D3D11_CREATE_DEVICE_DEBUG : 0u), &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)),
        "a D3D11.1 device");
   mock_device.native = device;
   commands.owner = &mock_device;
@@ -2641,6 +2653,12 @@ int main(int argc, char** argv) {
   Need(SUCCEEDED(device->CreateComputeShader(read3->GetBufferPointer(), read3->GetBufferSize(), nullptr, &shaders.read3)), "Read3Cs");
   shaders.references = {Pixel(REFERENCE, "main"), Pixel((std::string("#define SKIN\n") + REFERENCE).c_str(), "main")};
 
+  if (moving_alone) {
+    moving::Run(moving_row);
+    Need(device->GetDeviceRemovedReason() == S_OK, "the device");
+    std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+  }
   OneTexel();
   Forms();
   NextCommand();
