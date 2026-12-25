@@ -130,7 +130,8 @@
   How much a far river reflects is the mean over the same waves too (the game's own curve), so it is about as bright as before (in some
   directions up to a fifth brighter), without the glitter. Near water, lakes and the sea keep the game's blur; on a river it fades out
   where a pixel holds many waves.
-  The river's bed under it and the sun's glitter stay the game's.
+  The sun's path on a far river comes from all its waves too (WaveWorks' way, with the game's own highlight in it): wide and soft to the
+  horizon, where the game's breaks up into sparks and ends. Near by it is the game's, and so is the river's bed.
   All ray-traced reflections then follow NVIDIA's form (RTXPT): they see the sky along their own rays and spread wider on rough things.
   Reflection Reuse rests meanwhile (greyed), and the path-traced Light Bounce shares no samples for it.
   About 87 MB of video memory at 4K while it is on.

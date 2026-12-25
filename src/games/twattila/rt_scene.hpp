@@ -3877,7 +3877,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .label = "Far Water (Experimental)",
             .section = section,
             .tooltip = "How rivers reflect when you look low over them.\n"
-                       "From Waves: no specks far away, soft up close.\n"
+                       "From Waves: no specks far away, soft up close, the sun's path up to the horizon.\n"
                        "Flatter Waves: a calm mirror far away, sharper up close.\n"
                        "Both: every reflection sees its own sky, and Reuse rests. Heavier.",
             .labels = {"Off", "From Waves", "Flatter Waves"},

@@ -37,7 +37,8 @@ uint RtBlur(float2 render_pixel, float material, int pass_flags) {
 // alike, by the game's own measure of two taps (their normals' dot from `min_normal_dot` to 1); the rest is the rays' own light. Near by a pixel
 // holds one wave: the game's look, which blurs the thin dark rings a mirrored bank makes where a wave's ray passes the horizon and is folded up
 // again (the game's own way, and NVIDIA's: her Godot fork's brdf_inc.glsl:1036 mirrorDirectionAcrossPlane). Far away the waves in one pixel are
-// less alike than any two taps the game would mix, and NVIDIA's reflections have no blur [RTXPT RTReflections.hlsl:13-14].
+// less alike than any two taps the game would mix, and NVIDIA's reflections have no blur [RTXPT RTReflections.hlsl:13-14]. The same share keeps the
+// game's highlight of the sun near by (water_effects.hpp PatchWaterWidths).
 // The mean dot is 1 - |spread|^2: two slopes of a pixel are sqrt(2) deviations apart along each axis (it is the squared length of their mean
 // normal, NVIDIA's measure of how unlike the normals of a texel are: Toksvig, "Mipmapping Normal Maps")
 // [OURS OP-438: the game's blur has no form in NVIDIA's water, whose near waves are bare mirrors].

@@ -434,10 +434,20 @@ constexpr UINT WATER_SQUARES_SLOT = 62;
 constexpr uint32_t WATER_LOBE_TARGET = 4;
 
 // A river's or a plane's shader that also writes the mean and the spread of its waves, as NVIDIA WaveWorks takes them (OceanSurfacePS.hlsl; empty: not
-// as expected). Its own targets are not touched. Before each of the normal map's three samples, at that sample's own coordinates (2E9F5935 writes the
+// as expected). Of its own targets only the sun's highlight changes, on far water. Before each of the normal map's three samples, at that sample's own coordinates (2E9F5935 writes the
 // result over them): the moments m and q there, faded to m x m where the map is magnified (:110-122, :227), summed with the shader's weights 1, 1, .3
 // (CombineMoments, :196-202). Behind the waves' sum (FindWaveSum): divided by the sum's up part, at least 1e-5 wide (:500-501, :614), and packed.
 // `waves`: a build PatchWaterWaves made; the wading units' waves bend the mean and bring no spread (:312, :321).
+//
+// The sun's highlight comes from all of those waves too, in WaveWorks' form (:427-448): the density of the slopes that mirror the sun to the eye, over
+// 4 (seen area + the waves in each other's shade) H.y^4. What stands in her numbers' places keeps the game's look:
+// - her smallest roughness: the widths of the game's two highlights as variances of the slope (added to the waves': Olano, Baker, "LEAN Mapping", 2010);
+// - her sun's strength: the light the game's two highlights hold together, and the game's fresnel, colour and shadow, which come after this;
+// - her V.y (1 + Lambda V): the seen area of the waves about their mean, as WaterAmount has it (Heitz, "Understanding the Masking-Shadowing Function in
+//   Microfacet-Based BRDFs", 2014). Hers holds for waves that are level on the whole; a far pixel of a river is tilted.
+// Near water keeps the game's one wave a pixel, by the share the game's own blur has there (rt_reflection_blur.hlsli RtRiverLight, .98: the game's
+// g_min_normal_dot), and so do a sun at or under the horizon and a picture without HDR, whose highlight is another. Where a pixel's one wave looks away
+// from the sun the game's block is not run: neither light there.
 inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, const WaterShader& water, bool waves) {
   namespace parts = dxbc::internal;
   dxbc::Program program = dxbc::Read(code);
@@ -448,6 +458,52 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
   if (!sum || sum->samples.size() != WEIGHTS.size() || sum->samples.back() >= sum->behind) return {};
   if (sum->samplers.contains(WATER_SAMPLER_SLOT) != waves || sum->resources.contains(WADING_WAVES_SLOT) != waves) return {};
   if (sum->resources.contains(WATER_SLOPES_SLOT) || sum->resources.contains(WATER_SQUARES_SLOT)) return {};
+  // The game's two highlights, each once behind the sum: mad rN, rN, l(its .453991 or .809017), l(1), soon after it mul rD, |the highlight|, rN (either
+  // order), one lane each.
+  constexpr std::array<float, 2> FACING = {0.453991f, 0.809017f};  // how much of each hangs on the wave's N.L
+  std::array<size_t, 2> highlights = {};                           // the muls
+  std::array<int, 2> highlight_counts = {};
+  std::array<uint32_t, 2> facing_temps = {};  // rN's register and lane while its mul is looked for
+  std::array<int, 2> left = {};               // for so many instructions more
+  for (size_t at = 2; at < tokens.size(); at += dxbc::Length(tokens, at)) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode != dxbc::OP_MAD && opcode != dxbc::OP_MUL) {
+      for (int& more : left) more = std::max(more - 1, 0);
+      continue;
+    }
+    const size_t end = at + dxbc::Length(tokens, at);
+    size_t next = parts::FirstOperand(tokens, at);
+    std::array<dxbc::Operand, 4> operands;
+    for (size_t index = 0; index < (opcode == dxbc::OP_MAD ? 4u : 3u); ++index) next += dxbc::ParseOperand(tokens, next, end, &operands.at(index));
+    const auto& [destination, one, other, added_number] = operands;
+    const bool one_lane = destination.type == parts::OPERAND_TEMP && std::popcount(destination.select) == 1;
+    const uint32_t written = (destination.index[0] << 2) | static_cast<uint32_t>(std::countr_zero(destination.select | 0x8u));
+    for (size_t index = 0; index < FACING.size(); ++index) {
+      if (opcode == dxbc::OP_MAD) {
+        const bool facing = one_lane && other.type == dxbc::OPERAND_IMMEDIATE && std::abs(std::bit_cast<float>(other.values[0]) - FACING.at(index)) < 1e-6f
+                            && added_number.type == dxbc::OPERAND_IMMEDIATE && added_number.values[0] == std::bit_cast<uint32_t>(1.f);
+        if (facing) {
+          facing_temps.at(index) = written;
+          left.at(index) = 10;
+          continue;
+        }
+      } else if (left.at(index) != 0 && one_lane) {
+        const auto reads = [&](const dxbc::Operand& operand) {
+          return operand.type == parts::OPERAND_TEMP && !operand.modified && operand.mode == 2 && ((operand.index[0] << 2) | operand.select) == facing_temps.at(index);
+        };
+        const auto is_highlight = [](const dxbc::Operand& operand) { return operand.type == parts::OPERAND_TEMP && operand.modified && !operand.negated; };
+        if ((reads(one) && is_highlight(other)) || (reads(other) && is_highlight(one))) {
+          highlights.at(index) = at;
+          ++highlight_counts.at(index);
+          left.at(index) = 0;
+          continue;
+        }
+      }
+      left.at(index) = std::max(left.at(index) - 1, 0);
+    }
+  }
+  if (highlight_counts != std::array<int, 2>{1, 1} || highlights[0] < sum->behind || highlights[1] < highlights[0]) return {};
+
   const size_t input_chunk = parts::FindChunk(code, program, "ISGN");
   const size_t output_chunk = parts::FindChunk(code, program, "OSGN");
   std::vector<parts::Element> inputs;
@@ -463,20 +519,33 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
 
   using Tokens = std::vector<uint32_t>;
   constexpr uint32_t SATURATE = 1u << 13;
+  constexpr uint32_t OP_EXP = 25;
   constexpr uint32_t OP_LOG = 47;
   constexpr uint32_t OP_SQRT = 75;
   const uint32_t mean = tokens[sum->temps_at + 1];  // the sum of the normals' x, z and up parts
   const uint32_t spread = mean + 1;                 // of the slopes' variances x x, z z and x z
   const uint32_t first = mean + 2;
   const uint32_t second = mean + 3;
+  const uint32_t sun = mean + 4;      // at last the game's share of its highlights, then the waves' light in each of the two
+  const uint32_t scratch = mean + 5;
   const uint32_t derivative = ((tokens[0] >> 4) & 0xF) >= 5 ? dxbc::OP_DERIV_RTX_COARSE : dxbc::OP_DERIV_RTX;
   const uint32_t derivative_y = ((tokens[0] >> 4) & 0xF) >= 5 ? dxbc::OP_DERIV_RTY_COARSE : dxbc::OP_DERIV_RTY;
   // A temporary's parts by name ("xyxx"), `negated` or not; a number for every lane.
-  const auto temp = [](uint32_t reg, std::string_view lanes, bool negated = false) -> Tokens {
-    uint32_t swizzle = 0;
-    for (size_t lane = 0; lane < 4; ++lane) swizzle |= (lanes[lane] == 'w' ? 3u : static_cast<uint32_t>(lanes[lane] - 'x')) << (2 * lane);
-    const uint32_t operand = 0x00100006 | (swizzle << 4);
+  const auto swizzle = [](std::string_view lanes) {
+    uint32_t bits = 0;
+    for (size_t lane = 0; lane < 4; ++lane) bits |= (lanes[lane] == 'w' ? 3u : static_cast<uint32_t>(lanes[lane] - 'x')) << (2 * lane);
+    return bits << 4;
+  };
+  const auto temp = [&](uint32_t reg, std::string_view lanes, bool negated = false) -> Tokens {
+    const uint32_t operand = 0x00100006 | swizzle(lanes);
     return negated ? Tokens{operand | 0x80000000u, 0x00000041u, reg} : Tokens{operand, reg};
+  };
+  const auto magnitude = [&](uint32_t reg, std::string_view lanes, bool negated = false) -> Tokens {
+    return {0x80100006 | swizzle(lanes), (negated ? 0x000000C1u : 0x00000081u), reg};
+  };
+  const auto to_sun = [&](std::string_view lanes) -> Tokens { return {0x80208006 | swizzle(lanes), 0x00000041u, water.lighting_slot, 0}; };  // -sun_direction: c0.yzw
+  const auto numbers = [](float x, float y, float z, float w) -> Tokens {
+    return {0x00004002, std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(y), std::bit_cast<uint32_t>(z), std::bit_cast<uint32_t>(w)};
   };
   const auto number = [](float value) -> Tokens { return {dxbc::IMMEDIATE_SCALAR, std::bit_cast<uint32_t>(value)}; };
   const auto into = [](uint32_t reg, uint32_t mask) -> Tokens { return {parts::MaskedOperand(parts::OPERAND_TEMP, mask), reg}; };
@@ -531,6 +600,102 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
   emit(dxbc::OP_DIV, {into(spread, Z), temp(spread, "zzzz"), temp(spread, "wwww")});
   emit(dxbc::OP_MAX, {into(spread, Z), temp(spread, "zzzz"), number(-0.999f)});
   emit(dxbc::OP_MIN, {into(spread, Z), temp(spread, "zzzz"), number(0.999f)});
+
+  // The sun. The game's two highlights: the light each holds over all directions (its curve's integral) and its width as a variance of the slope, out of
+  // the shader's own constants (tw_far_water works them out again).
+  constexpr std::array<float, 2> HELD = {6.1766e-4f, 1.86273e-3f};
+  constexpr std::array<float, 2> WIDTHS = {4.9489e-5f, 4.52425e-4f};
+  constexpr float HALF_IN_BITS = -0.72134752f;  // exp(-x / 2) = 2^(this x)
+  // first = (m.x, 1, m.y), m the mean slope
+  emit(dxbc::OP_MAX, {into(spread, W), temp(mean, "yyyy"), number(1e-4f)});
+  emit(dxbc::OP_DIV, {into(first, X | Y | Z), temp(mean, "xyzx"), temp(spread, "wwww")});
+  // scratch = V to the eye (camera_VS_PS c0.xyz, b0 in all five), second = H between V and L to the sun; second.w = H.L
+  emit(dxbc::OP_ADD, {into(scratch, X | Y | Z), {0x00208246, 0u, 0u}, {0x80101246, 0x00000041, water.world_input}});
+  emit(dxbc::OP_DP3, {into(scratch, W), temp(scratch, "xyzx"), temp(scratch, "xyzx")});
+  emit(dxbc::OP_RSQ, {into(scratch, W), temp(scratch, "wwww")});
+  emit(dxbc::OP_MUL, {into(scratch, X | Y | Z), temp(scratch, "xyzx"), temp(scratch, "wwww")});
+  emit(dxbc::OP_ADD, {into(second, X | Y | Z), temp(scratch, "xyzx"), to_sun("yzwy")});
+  emit(dxbc::OP_DP3, {into(second, W), temp(second, "xyzx"), temp(second, "xyzx")});
+  emit(dxbc::OP_RSQ, {into(second, W), temp(second, "wwww")});
+  emit(dxbc::OP_MUL, {into(second, X | Y | Z), temp(second, "xyzx"), temp(second, "wwww")});
+  emit(dxbc::OP_DP3, {into(second, W), temp(second, "xyzx"), to_sun("yzwy")});
+  emit(dxbc::OP_MAX, {into(second, Y), temp(second, "yyyy"), number(1e-4f)});
+  // sun.xy = V and L against the mean, u = D.y + D.xz.m; second.xz = d, the slope that mirrors the sun less m; spread.w = V.y / L.y
+  emit(dxbc::OP_DP3, {into(sun, X), temp(scratch, "xyzx"), temp(first, "xyzx")});
+  emit(dxbc::OP_DP3, {into(sun, Y), to_sun("yzwy"), temp(first, "xyzx")});
+  emit(dxbc::OP_DIV, {into(second, X | Z), temp(second, "xxzx"), temp(second, "yyyy")});
+  emit(dxbc::OP_ADD, {into(second, X | Z), temp(second, "xxzx"), temp(first, "xxzx", true)});
+  emit(dxbc::OP_DIV, {into(spread, W), temp(scratch, "yyyy"), to_sun("zzzz")});
+  // first = the slopes' variances xx and zz, and xz; sun.zw = s, the deviation of u from wave to wave, along V and along L
+  emit(dxbc::OP_MUL, {into(first, X | Y | Z), temp(spread, "xyxx"), temp(spread, "xyyx")});
+  emit(dxbc::OP_MUL, {into(first, Z), temp(first, "zzzz"), temp(spread, "zzzz")});
+  emit(dxbc::OP_MUL, {into(scratch, X | Y | Z), temp(scratch, "xzxx"), temp(scratch, "xzzx")});
+  emit(dxbc::OP_DP4, {into(sun, Z), temp(scratch, "xyzz"), temp(first, "xyzz")});
+  emit(dxbc::OP_MUL, {into(scratch, X | Y | Z), to_sun("ywyy"), to_sun("ywwy")});
+  emit(dxbc::OP_DP4, {into(sun, W), temp(scratch, "xyzz"), temp(first, "xyzz")});
+  emit(dxbc::OP_MAX, {into(sun, Z | W), temp(sun, "zzzw"), number(1e-10f)});
+  emit(OP_SQRT, {into(sun, Z | W), temp(sun, "zzzw")});
+  // The mean of max(u, 0) over the waves is s (max(q, 0) + R), q = u / s, R = phi(q) - |q| Q(|q|), phi and Q the normal density and its tail (Q by
+  // Abramowitz, Stegun 7.1.26); that of max(-u, 0) has max(-q, 0). scratch.z = the area seen from V, scratch.w = what lies in shade seen from L
+  emit(dxbc::OP_DIV, {into(sun, X | Y), temp(sun, "xyxx"), temp(sun, "zwzz")});
+  emit(dxbc::OP_MAD, {into(scratch, X | Y), magnitude(sun, "xyxx"), number(0.23164189f), number(1.f)});
+  emit(dxbc::OP_DIV, {into(scratch, X | Y), number(1.f), temp(scratch, "xyxx")});
+  emit(dxbc::OP_MAD, {into(scratch, Z | W), temp(scratch, "xxxy"), number(0.530702715f), number(-0.726576014f)});
+  emit(dxbc::OP_MAD, {into(scratch, Z | W), temp(scratch, "zzzw"), temp(scratch, "xxxy"), number(0.710706871f)});
+  emit(dxbc::OP_MAD, {into(scratch, Z | W), temp(scratch, "zzzw"), temp(scratch, "xxxy"), number(-0.142248368f)});
+  emit(dxbc::OP_MAD, {into(scratch, Z | W), temp(scratch, "zzzw"), temp(scratch, "xxxy"), number(0.127414796f)});
+  emit(dxbc::OP_MUL, {into(scratch, Z | W), temp(scratch, "zzzw"), temp(scratch, "xxxy")});
+  emit(dxbc::OP_MAD, {into(scratch, Z | W), magnitude(sun, "xxxy", true), temp(scratch, "zzzw"), number(0.39894228f)});
+  emit(dxbc::OP_MUL, {into(scratch, X | Y), temp(sun, "xyxx"), temp(sun, "xyxx")});
+  emit(dxbc::OP_MUL, {into(scratch, X | Y), temp(scratch, "xyxx"), number(HALF_IN_BITS)});
+  emit(OP_EXP, {into(scratch, X | Y), temp(scratch, "xyxx")});
+  emit(dxbc::OP_MAX, {into(sun, X), temp(sun, "xxxx"), number(0.f)});
+  emit(dxbc::OP_MAX, {into(sun, Y), temp(sun, "yyyy", true), number(0.f)});
+  emit(dxbc::OP_MAD, {into(scratch, Z | W), temp(scratch, "zzzw"), temp(scratch, "xxxy"), temp(sun, "xxxy")});
+  emit(dxbc::OP_MUL, {into(scratch, Z | W), temp(scratch, "zzzw"), temp(sun, "zzzw")});
+  // scratch.z = 2 pi 4 (seen area + V.y / L.y x shade) H.y^4
+  emit(dxbc::OP_MAX, {into(scratch, W), temp(scratch, "wwww"), number(0.f)});
+  emit(dxbc::OP_MAD, {into(scratch, Z), temp(scratch, "wwww"), temp(spread, "wwww"), temp(scratch, "zzzz")});
+  emit(dxbc::OP_MAX, {into(scratch, Z), temp(scratch, "zzzz"), number(1e-6f)});
+  emit(dxbc::OP_MUL, {into(scratch, W), temp(second, "yyyy"), temp(second, "yyyy")});
+  emit(dxbc::OP_MUL, {into(scratch, W), temp(scratch, "wwww"), temp(scratch, "wwww")});
+  emit(dxbc::OP_MUL, {into(scratch, Z), temp(scratch, "zzzz"), temp(scratch, "wwww")});
+  emit(dxbc::OP_MUL, {into(scratch, Z), temp(scratch, "zzzz"), number(25.1327412f)});
+  // With each highlight's width: a = xx + w in sun.xy, b = zz + w in sun.zw, the determinant a b - xz xz in first.xy; then in sun.xy
+  // its light x exp(-(d.x d.x b + d.y d.y a - 2 d.x d.y xz) / (2 determinant)) / (sqrt(determinant) scratch.z) x the game's facing at H
+  emit(dxbc::OP_ADD, {into(sun, X | Y | Z | W), temp(first, "xxyy"), numbers(WIDTHS[0], WIDTHS[1], WIDTHS[0], WIDTHS[1])});
+  emit(dxbc::OP_MUL, {into(spread, W), temp(first, "zzzz"), temp(first, "zzzz")});
+  emit(dxbc::OP_MAD, {into(first, X | Y), temp(sun, "xyxx"), temp(sun, "zwzz"), temp(spread, "wwww", true)});
+  emit(dxbc::OP_MUL, {into(scratch, X | Y | W), temp(second, "xzxx"), temp(second, "xzzz")});
+  emit(dxbc::OP_MUL, {into(scratch, W), temp(scratch, "wwww"), temp(first, "zzzz")});
+  emit(dxbc::OP_MUL, {into(sun, X | Y), temp(sun, "xyxx"), temp(scratch, "yyyy")});
+  emit(dxbc::OP_MAD, {into(sun, X | Y), temp(sun, "zwzz"), temp(scratch, "xxxx"), temp(sun, "xyxx")});
+  emit(dxbc::OP_MAD, {into(sun, X | Y), temp(scratch, "wwww"), number(-2.f), temp(sun, "xyxx")});
+  emit(dxbc::OP_DIV, {into(sun, X | Y), temp(sun, "xyxx"), temp(first, "xyxx")});
+  emit(dxbc::OP_MUL, {into(sun, X | Y), temp(sun, "xyxx"), number(HALF_IN_BITS)});
+  emit(OP_EXP, {into(sun, X | Y), temp(sun, "xyxx")});
+  emit(OP_SQRT, {into(first, X | Y), temp(first, "xyxx")});
+  emit(dxbc::OP_MUL, {into(first, X | Y), temp(first, "xyxx"), temp(scratch, "zzzz")});
+  emit(dxbc::OP_DIV, {into(sun, X | Y), temp(sun, "xyxx"), temp(first, "xyxx")});
+  emit(dxbc::OP_MUL, {into(sun, X | Y), temp(sun, "xyxx"), numbers(HELD[0], HELD[1], 0.f, 0.f)});
+  emit(dxbc::OP_ADD, {into(first, X), temp(second, "wwww"), number(-1.f)});
+  emit(dxbc::OP_MAD, {into(first, X | Y), temp(first, "xxxx"), numbers(FACING[0], FACING[1], 0.f, 0.f), number(1.f)});
+  emit(dxbc::OP_MUL, {into(sun, X | Y), temp(sun, "xyxx"), temp(first, "xyxx")});
+  // The game's share, smoothstep(.98, 1, 1 - |spread|^2); the waves' two lights x the rest move on to y and z
+  emit(dxbc::OP_DP2, {into(first, Z), temp(spread, "xyxx"), temp(spread, "xyxx")});
+  emit(dxbc::OP_MAD | SATURATE, {into(first, Z), temp(first, "zzzz"), number(-50.f), number(1.f)});
+  emit(dxbc::OP_MAD, {into(first, W), temp(first, "zzzz"), number(-2.f), number(3.f)});
+  emit(dxbc::OP_MUL, {into(first, Z), temp(first, "zzzz"), temp(first, "zzzz")});
+  emit(dxbc::OP_MUL, {into(first, Z), temp(first, "zzzz"), temp(first, "wwww")});
+  emit(dxbc::OP_ADD, {into(first, W), temp(first, "zzzz", true), number(1.f)});
+  emit(dxbc::OP_MUL, {into(sun, Y | Z), temp(sun, "xxyx"), temp(first, "wwww")});
+  // Without a sun over the horizon or without HDR (g_hdr_on, c11.x) all of the game's: 1, 0, 0
+  emit(dxbc::OP_LT, {into(first, X), number(0.f), to_sun("zzzz")});
+  emit(dxbc::OP_LT, {into(first, Y), number(0.f), {0x0020800A, water.lighting_slot, 11u}});
+  emit(dxbc::OP_AND, {into(first, X), temp(first, "xxxx"), temp(first, "yyyy")});
+  emit(dxbc::OP_MOVC, {into(sun, X), temp(first, "xxxx"), temp(first, "zzzz"), number(1.f)});
+  emit(dxbc::OP_AND, {into(sun, Y | Z), temp(sun, "xyzx"), temp(first, "xxxx")});
+
   // o4.x = ftou(mean.x 32767 + 32768.5) | ftou(mean.z 32767 + 32768.5) << 16: never 0
   const auto target = [](uint32_t mask) -> Tokens { return {parts::MaskedOperand(parts::OPERAND_OUTPUT, mask), WATER_LOBE_TARGET}; };
   const auto shift = [](uint32_t bits) -> Tokens { return {dxbc::IMMEDIATE_SCALAR, bits}; };
@@ -555,6 +720,17 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
   emit(dxbc::OP_ISHL, {into(first, Z), temp(first, "zzzz"), shift(22)});
   emit(dxbc::OP_OR, {into(first, X), temp(first, "xxxx"), temp(first, "yyyy")});
   emit(dxbc::OP_OR, {target(Y), temp(first, "xxxx"), temp(first, "zzzz")});
+  // Behind each highlight's mul, the later one first: mad rD, rD, the game's share, the waves' light
+  for (size_t index = highlights.size(); index-- > 0;) {
+    const size_t at = highlights.at(index);
+    const size_t operand = parts::FirstOperand(tokens, at);
+    const uint32_t destination = tokens[operand];
+    const uint32_t reg = tokens[operand + 1];
+    const uint32_t lane = static_cast<uint32_t>(std::countr_zero((destination >> 4) & 0xFu));
+    const std::array<uint32_t, 9> mixed = {dxbc::OP_MAD | (9u << 24), destination, reg, parts::ComponentOperand(parts::OPERAND_TEMP, lane), reg,
+                                           parts::ComponentOperand(parts::OPERAND_TEMP, 0), sun, parts::ComponentOperand(parts::OPERAND_TEMP, static_cast<uint32_t>(index) + 1), sun};
+    tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(at + dxbc::Length(tokens, at)), mixed.begin(), mixed.end());
+  }
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(sum->behind), added.begin(), added.end());
 
   // The samples, the last one first.
@@ -599,7 +775,7 @@ inline std::vector<uint8_t> PatchWaterWidths(std::span<const uint8_t> code, cons
     declarations.insert(declarations.end(), {dxbc::OP_DCL_RESOURCE | (3u << 11) | (4u << 24), 0x00107000, slot, 0x5555});
   }
   declarations.insert(declarations.end(), {dxbc::OP_DCL_OUTPUT | (3u << 24), parts::MaskedOperand(parts::OPERAND_OUTPUT, X | Y), WATER_LOBE_TARGET});
-  tokens[sum->temps_at + 1] += 4;
+  tokens[sum->temps_at + 1] += 6;
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(sum->temps_at), declarations.begin(), declarations.end());
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return parts::ReplaceChunks(code, program, input_chunk, output_chunk, inputs, outputs);
