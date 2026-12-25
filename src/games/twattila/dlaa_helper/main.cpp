@@ -1803,8 +1803,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // remarks (synchronous destruction: release all references, ClearState, then Flush) and IDXGIDevice3::Trim (the
   // driver's internal buffers, after ClearState).
   // `release_feature`: the feature goes first (NVIDIA's DLSS Programming Guide 5.5 order, no evaluation still running), NGX with it
-  // unless the settings still ask for DLSS (also with Ray Reconstruction on: a switch back then makes the feature alone, R-2956), else
-  // the feature the request just made again (Evaluate let the one before go). The textures stay with the set: the game's, opened here.
+  // unless the settings still ask for DLSS (also with Ray Reconstruction on: a switch back then makes the feature alone, R-2956) or
+  // Streamline runs (its next evaluation crashes after an NGX shutdown: release_idle, Ray Reconstruction's), else the feature the
+  // request just made again (Evaluate let the one before go). The textures stay with the set: the game's, opened here.
   // Its line: this process's video memory / private bytes at each step.
   const auto release_super_resolution = [&](std::string_view why, bool release_feature) {
     const auto private_mb = [] {
@@ -1817,7 +1818,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::string feature_released;
     if (release_feature) {
       // A failed one starts again whole.
-      if (settings_ask(twattila::dlaa_bridge::WARM_DLSS) && !backend.Failed()) {
+      if ((settings_ask(twattila::dlaa_bridge::WARM_DLSS) || streamline_used) && !backend.Failed()) {
         backend.ReleaseFeature();
       } else {
         backend.Reset();

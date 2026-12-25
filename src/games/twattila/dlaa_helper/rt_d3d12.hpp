@@ -12576,7 +12576,7 @@ class RtScene12 {
   }
 
   // The frame's row of rt_neeat_host.hpp NEEAT_PICKS: NVIDIA's mode for its size (ngx_mode.hpp), by the sizes NGX gave for Ray
-  // Reconstruction where the last evaluation was its, else DLSS; DLAA's at full size and without them.
+  // Reconstruction where it ran last, else DLSS; DLAA's at full size and without them.
   // RENODX_TW_TEST_DLSS_MODE=<RENDER_SIZES_*> (tests): that row.
   uint32_t NeeatMode(const dlaa_bridge::Shared& shared, uint32_t version) const {
 #if defined(RENODX_RECORDER)
