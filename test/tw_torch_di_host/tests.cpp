@@ -977,9 +977,11 @@ static bool RealTorches(Scene* scene) {
                && settings_of(0.f, 1.f, 0.f, 0.f) == off && settings_of(0.f, 1.f, 1.f, 1.f) == off)
                   ? 0
                   : 1;
-  // Rule 6: without the rays' reflections the guides hold the roughness a real torch shines by, only with Ray Reconstruction.
-  const auto guides_of = [](float torch_light, float reflections, bool reconstructing) {
+  // Rule 6: without the rays' reflections the guides hold the roughness a real torch shines by, only with Ray Reconstruction and
+  // only where the rays light the torches (Ray-Traced Shadows on).
+  const auto guides_of = [](float torch_light, float reflections, bool reconstructing, float sun_shadows) {
     core::Sliders sliders;
+    sliders.sun_shadows = sun_shadows;
     sliders.torch_light = torch_light;
     sliders.torch_di = 1.f;
     sliders.light_bounce = 2.f;
@@ -996,8 +998,9 @@ static bool RealTorches(Scene* scene) {
     return std::pair{settings.reflection_squared_lobe, aa.reflection_squared_lobe};
   };
   core::internal::whole_ready.store(false);
-  wrong[6] += (guides_of(0.f, 0.f, true) == std::pair{true, true} && guides_of(1.f, 0.f, true) == std::pair{false, false}
-               && guides_of(0.f, 1.f, true) == std::pair{false, false} && guides_of(0.f, 0.f, false) == std::pair{false, false})
+  wrong[6] += (guides_of(0.f, 0.f, true, 1.f) == std::pair{true, true} && guides_of(1.f, 0.f, true, 1.f) == std::pair{false, false}
+               && guides_of(0.f, 1.f, true, 1.f) == std::pair{false, false} && guides_of(0.f, 0.f, false, 1.f) == std::pair{false, false}
+               && guides_of(0.f, 0.f, true, 0.f) == std::pair{false, false})
                   ? 0
                   : 1;
   // Rule 7: Real is what 64-bit Attila starts with, by the row and by the RT/PT button.

@@ -143,10 +143,11 @@ $mutants = @(
      Edit = '((torch_real && TorchShines() && tw_host_mutant != 58) ? LIGHT_WORDS_SHINE' },
   @{ N = 59; Gate = 19; File = 'rt_core.hpp'; What = 'rule 1: a real torch without lit bits with the game''s shine'; Anchor = 'LIGHT_WORDS_REAL | (TorchShines() ? LIGHT_WORDS_SHINE'
      Edit = 'LIGHT_WORDS_REAL | ((TorchShines() && tw_host_mutant != 59) ? LIGHT_WORDS_SHINE' },
-  @{ N = 60; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides at the game''s lobe beside real torches'; Anchor = '|| (settings.torch_real && !settings.reflections'
-     Edit = '|| (settings.torch_real && tw_host_mutant != 60 && !settings.reflections' },
+  @{ N = 60; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides at the game''s lobe beside real torches'; Anchor = '|| (settings.torch_real && settings.local_lights && !settings.reflections'
+     Edit = '|| (settings.torch_real && tw_host_mutant != 60 && (settings.local_lights || tw_host_mutant == 62) && !settings.reflections' },
   @{ N = 61; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides'' pass not told'; Anchor = 'settings.screen_chain || settings.torch_real);'
-     Edit = 'settings.screen_chain || (settings.torch_real && tw_host_mutant != 61));' }
+     Edit = 'settings.screen_chain || (settings.torch_real && tw_host_mutant != 61));' },
+  @{ N = 62; Gate = 19; What = 'rule 6: the guides at NVIDIA''s lobe where the game lights its torches' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

@@ -967,6 +967,9 @@ static bool SavedFiles(Scene* /*scene*/) {
   // From revision 14 only the torches' row and the battle rows fall: a cache turned off since 13 was a choice.
   start("14", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"SoldiersAhead", "0"}});
   ok = left("the torches' old default", {{"RayTracedSharc", "0"}}) && ok;
+  // From revision 18 Torch Light alone.
+  start("18", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}, {"RayTracedTorchLight", "1"}});
+  ok = left("Torch Light's old default", {{"RayTracedSharc", "0"}, {"RayTracedPathTorchLight", "0"}}) && ok;
   start(nullptr, {});
   ok = left("a new player", {}) && ok;
   struct Case {

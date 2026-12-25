@@ -66,10 +66,13 @@ float TwPointLightFalloff(float3 position, float4 light, bool linear_falloff, ou
 #if defined(TW_POINT_LIGHT_NVIDIA_SHINE)
 // A real lamp's shine by NVIDIA's GGX (material_shine.hlsli), in units of colour x diffuse scale x falloff. The falloff holds the
 // matte surface's 1 / pi (torch_falloff.hlsli), a lobe has none: x pi. Roughness and F0 as Ray Reconstruction's guide and the
-// reflections take them (rr_specular.hlsli GlossRoughness, aa_rr_guides.cs_5_0.hlsl), alpha at least RTXPT's 0.0016, its form
-// without mirrors [NV: BxDF.hlsli:744: a lamp is no mesh, a mirror's ray would never find it]. A normal that turns away from the
-// view is pulled back to it [NV: RTXPT ShadingData.hlsli:225-229].
+// reflections take them (rr_specular.hlsli GlossRoughness, aa_rr_guides.cs_5_0.hlsl; the guide holds 0.08 below that), alpha at
+// least RTXPT's 0.0016, its form without mirrors [NV: BxDF.hlsli:744: a lamp is no mesh, a mirror's ray would never find it]. A
+// normal that turns away from the view is pulled back to it [NV: RTXPT ShadingData.hlsli:225-229]; the matte light keeps the raw
+// normal [OURS OP-451: RTXPT has one normal for both; the sun, the game's other lights and ReSTIR PT's lobes here take the raw one].
+// The light shaders come with the direction from the lamp's centre [OURS OP-452: one draw a pixel, no samples; the lamp is 4 cm].
 float3 TwPointLightNvidiaShine(TwPointLightSurface surface, float3 light_to_pixel, float3 camera_position) {
+  if (!(dot(light_to_pixel, light_to_pixel) > 0.f)) return 0.f;  // no direction at the lamp's own point
   static const float EARLIER = 0.05f;
   const float3 camera_to_pixel = normalize(surface.position - camera_position);
   float3 normal = normalize(surface.channel_1.xyz * 2.f - 1.f);
@@ -189,7 +192,8 @@ float3 TwPointLightAlong(TwPointLightSurface surface, float3 light_to_pixel, flo
   if (nvidia_shine) {
     const float3 whole = colour * diffuse_hdr * falloff;
     const bool slm = surface.model == TW_POINT_LIGHT_SLM;
-    // skinlm's matte light has no part of its shine in it; slm's gave the game's shine away, so it is made anew.
+    // skinlm's matte light has no part of its shine in it; slm's gave the game's shine away, so it is made anew: Lambert
+    // [NV: RTXDI FullSample RAB_Surface.hlsli:233], weighed by the game's reflectance [OURS OP-450: real light, the game's materials].
     if (slm) matte_light = lit_n_dot_l * whole;
     shine_light = (slm || surface.model == TW_POINT_LIGHT_SKIN) ? TwPointLightNvidiaShine(surface, light_to_pixel, camera_position) * whole : 0.f;
     lit = (slm ? surface.channel_2.rgb * surface.channel_2.rgb * (1.f - surface.channel_2.w) : surface.channel_2.rgb) * matte_light + shine_light;

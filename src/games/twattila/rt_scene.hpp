@@ -394,7 +394,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   // Without the rays' reflections, whose lobe comes first, the guides tell Ray Reconstruction the roughness real torches shine by
   // (tw_point_light.hlsli TwPointLightNvidiaShine) [NV: DLSS-RR guide 3.4.4: the surface's linear roughness].
   settings.reflection_squared_lobe = settings.reflection_squared_lobe
-                                     || (settings.torch_real && !settings.reflections && dlaa_bridge::bridge.reconstructing && internal::TorchShines());
+                                     || (settings.torch_real && settings.local_lights && !settings.reflections && dlaa_bridge::bridge.reconstructing && internal::TorchShines());
   return settings;
 }
 

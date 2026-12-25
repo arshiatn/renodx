@@ -1188,7 +1188,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .label = "Torch Light",
             .section = section,
             .tooltip = "How torches, fires and lamps light the world. Real: like a real flame, very bright close by and fading\n"
-                       "naturally (NVIDIA RTX Remix). Game's Look: the game's softer, wider glow.\n"
+                       "naturally (NVIDIA RTX Remix), with NVIDIA's shine on metal, wet stone and skin. Game's Look: the game's\n"
+                       "softer, wider glow and its small bright shine.\n"
                        "Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT. Without them the game lights its\n"
                        "torches itself. Not used with Torch and Fire Shadows from Path Tracing on.",
             .labels = {"Real", "Game's Look"},
