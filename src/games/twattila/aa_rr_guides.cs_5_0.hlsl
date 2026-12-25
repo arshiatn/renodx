@@ -300,7 +300,7 @@ void main(uint3 id : SV_DispatchThreadID)
   // For the whole reflections: water, whose rays keep its own normal, and what does not shine, in any channel: without F0 for NVIDIA's
   // material, without the factor of the game's second blur for its look. That factor (reflectance + a share of at least 0 of the way up
   // to saturate(60 x reflectance), x the specular colour, on skin too) is 0 only where one of the two is.
-  const bool shines = any(((g_shine_marks == SHINE_MARKS_NVIDIA) ? f0 : colour.a * material.rgb) > 0.f);
+  const bool shines = colour.a > 0.f && ((skin && g_shine_marks == SHINE_MARKS_NVIDIA) || any(material.rgb > 0.f));
   const float marks = MaterialId(game_stencil[id.xy].g) + (sun_lit_skin ? GUIDE_SKIN : 0.f)
                       + ((g_shine_marks != 0u && !sky && !shines) ? NO_SHINE_MARK : 0.f);
   normals[id.xy] = float4(world_normal, (g_shine_marks != 0u && water) ? -1.f : marks);
@@ -311,7 +311,10 @@ void main(uint3 id : SV_DispatchThreadID)
   roughness[id.xy] = given_roughness;
 #if defined(TW_RR_MODELS)
   specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(given_roughness);
-  specular_f0[id.xy] = float4(sky ? (float3)0.f : pow(max(f0, 0.f), 1.f / 2.2f), water ? 1.f : 0.f);
+  // Not from f0 (nor `shines` above): with a second reader of that product the driver rounds the specular albedo otherwise, 16 of 8,294,400
+  // random texels by one step of 8 bits (test/tw_trace_guides T5).
+  const float3 coded_f0 = pow(max(colour.a, 0.f), 1.f / 2.2f) * pow(max(skin ? (float3)1.f : material.rgb, 0.f), 1.f / 2.2f);
+  specular_f0[id.xy] = float4(sky ? (float3)0.f : coded_f0, water ? 1.f : 0.f);
 #endif
 #endif
 }

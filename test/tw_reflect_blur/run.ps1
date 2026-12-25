@@ -111,9 +111,9 @@ $models = & $read (Join-Path $twattila 'aa_rr_guides_models.cs_5_0.hlsl')
 $guides = & $read (Join-Path $twattila 'aa_rr_guides.cs_5_0.hlsl')
 Build-Shader 'guides' 'cs_5_0' $models
 $guideFaults = [ordered]@{
-  red = @('colour.a * material.rgb) > 0.f);', 'colour.a * material.rrr) > 0.f);')
-  f0 = @('? f0 : colour.a * material.rgb) > 0.f);', '? f0 : f0) > 0.f);')
-  gamma = @('pow(max(f0, 0.f), 1.f / 2.2f)', 'max(f0, 0.f)')
+  red = @('any(material.rgb > 0.f)', 'any(material.rrr > 0.f)')
+  f0 = @('(skin && g_shine_marks == SHINE_MARKS_NVIDIA)', 'skin')
+  gamma = @('pow(max(colour.a, 0.f), 1.f / 2.2f) * pow(max(skin ? (float3)1.f : material.rgb, 0.f), 1.f / 2.2f)', 'f0')
   water = @('water ? 1.f : 0.f);', '0.f);')
 }
 foreach ($fault in $guideFaults.Keys) {
