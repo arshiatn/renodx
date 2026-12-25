@@ -294,6 +294,20 @@ static int NewerAddon() {
     output::Decide(HDR_OFF);
     CHECK(sdr_applied == 2 && State() == "sdr rows");
   }
+  // The player changes the brought row itself, at a later start than its first: a change too.
+  Fresh();
+  rows = shipped;
+  Start();
+  output::Decide(HDR_OFF);
+  rows.push_back(&row);
+  Start();
+  output::Decide(HDR_OFF);
+  CHECK(sdr_applied == 1 && State() == "sdr rows");
+  PlayerSets("new_row", 0.9f);
+  Start();
+  CHECK(added == 0.9f);
+  output::Decide(HDR_ON);
+  CHECK(recommended_applied == 0 && State() == "off");
   rows = shipped;
   for (const bool player_changed : {false, true}) {
     Fresh();
