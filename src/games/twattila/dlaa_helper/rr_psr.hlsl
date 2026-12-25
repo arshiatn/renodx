@@ -14,6 +14,9 @@
 // src: spec:rtxpt@303b408:Rtxpt/ProcessingPasses/DenoisingGuidesBaker.hlsl:366-452 (the weights :392-408, a sky without colours :415-437).
 // The guides hold two of its layers, the water W and its bed B (aa_rr_guides.cs_5_0.hlsl): (1 - b) W + b B with b = (0.2 T + 0.01) / 0.27,
 // T the bed's light through the water. The third, M, takes the share F of the water's 0.2 (1 - T): all three weigh 0.28.
+// A sky in the water (1 in the record's motion.y) has no layer's colours; its light, without noise, is mixed into the matte colour of the
+// three's sum: the root of what ReinhardMax leaves of it stands in the albedo's place.
+// src: DenoisingGuidesBaker.hlsl:354-357, :475-479 (MIX_STABLE_RADIANCE, on as shipped).
 Texture2D<float4> psr_motion : register(t0);
 Texture2D<float4> psr_normal : register(t1);
 Texture2D<uint> psr_albedo : register(t2);
@@ -41,6 +44,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const float4 seen_normal = psr_normal[pixel];
   if (seen_motion.w == -stamp && mark == -1.f) {
     const float share = seen_motion.x;
+    const bool sky = seen_motion.y != 0.f;
 #if defined(MUTANT_WATER_KEPT)
     const float taken = 0.f;  // tests only: the water keeps the share its mirrored layer takes
 #else
@@ -51,10 +55,22 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     const float3 mirrored_diffuse = Colour(psr_specular[pixel]).rgb;  // tests only: the two planes taken for each other
     const float3 mirrored_specular = Colour(psr_albedo[pixel]).rgb;
 #else
-    const float3 mirrored_diffuse = Colour(psr_albedo[pixel]).rgb;
+    const float3 mirrored_diffuse = sky ? (float3)0.f : Colour(psr_albedo[pixel]).rgb;
     const float3 mirrored_specular = Colour(psr_specular[pixel]).rgb;
 #endif
-    diffuse_albedo[pixel] = float4(max((0.27f * diffuse_albedo[pixel].rgb + brought * mirrored_diffuse) / 0.28f, 0.f), 1.f);
+    float3 diffuse = (0.27f * diffuse_albedo[pixel].rgb + brought * mirrored_diffuse) / 0.28f;
+    if (sky) {
+      const float3 stable = Colour(psr_albedo[pixel]).rgb;
+      const float mean = dot(stable, 1.f / 3.f);
+#if defined(MUTANT_WATER_SKY_FIRST)
+      diffuse = diffuse_albedo[pixel].rgb;  // tests only: mixed in before the three's sum
+#endif
+      diffuse = lerp(diffuse, lerp(stable, (float3)0.5f, 0.2f), mean / (dot(diffuse, 1.f / 3.f) + sqrt(mean) + 1e-7f));
+#if defined(MUTANT_WATER_SKY_FIRST)
+      diffuse *= 0.27f / 0.28f;
+#endif
+    }
+    diffuse_albedo[pixel] = float4(max(diffuse, 0.f), 1.f);
     specular_albedo[pixel] = float4(max((0.27f * specular_albedo[pixel].rgb - taken * seen_normal.rgb + brought * mirrored_specular) / 0.28f, 0.f), 1.f);
     // The water's own: aa_rr_guides.cs_5_0.hlsl water_roughness without Softer Water.
     roughness[pixel] = max((0.27f * roughness[pixel] - taken * 0.0300061f + brought * seen_normal.w) / 0.28f, 0.f);

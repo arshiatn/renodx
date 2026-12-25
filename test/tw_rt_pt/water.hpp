@@ -7,11 +7,12 @@
 // its own, F0 0.02 on its left half and 0.15 on its right. What it mirrors is judged against
 //  - the same pixels as polished metal through the module's own first and last pass (shine.hpp proved those), three lamps in a closed room;
 //  - open ground's one sky, 2 from everywhere, a pixel at a time, with the four planes: the game's share of the mirrored light and the
-//    water's own specular albedo in doubles, under waves' normals, down to 3 degrees, and no colours of the sky;
+//    water's own specular albedo in doubles, under waves' normals, down to 3 degrees, and the sky's light on its way to the matte guide
+//    (RTXPT's stable radiance: the share on it, squeezed by the brightest channel, its root) with its mark;
 //  - the game's fog in doubles, the same paths with and without it;
 //  - a sky of three strengths with grass over the left half: each channel its own, none for the one below 0, and the grass hides nothing.
-// The land keeps every byte of the passes before. Planted faults: Schlick's share and no fog (the formulas), the sky with colours, the
-// land lit too, no guard against what is no light, and the paths' torches missing in the words the pass runs with or the land's word for
+// The land keeps every byte of the passes before. Planted faults: Schlick's share and no fog (the formulas), the sky with a layer's
+// colours, without any, and with the share left out (the wiring), the land lit too, no guard against what is no light, and the paths' torches missing in the words the pass runs with or the land's word for
 // grass left in them (the wiring).
 
 #pragma once
@@ -58,7 +59,7 @@ class WaterTest {
     KnownShares();
     AsPolishedMetal("");
     AsPolishedMetal("no torches");
-    for (const std::string mutant : {"", "MUTANT_WATER_SCHLICK", "MUTANT_WATER_SKY_COLOURED"}) UnderTheSky(mutant);
+    for (const std::string mutant : {"", "MUTANT_WATER_SCHLICK", "MUTANT_WATER_SKY_COLOURED", "MUTANT_WATER_SKY_BARE", "MUTANT_WATER_SKY_WHOLE"}) UnderTheSky(mutant);
     InTheRoom("");
     InTheRoom("MUTANT_WATER_EVERYWHERE");
     ThroughTheFog("");
@@ -95,6 +96,19 @@ class WaterTest {
     const double bias = ((0.99044 + (1.29678 * a)) - (c * (1.28514 + (0.755907 * a)))) / (row(1., 20.3225, 121.563) + (c * row(2.92338, -27.0302, 626.13)) + (c3 * row(59.4188, 222.592, 316.627)));
     const double scale = ((0.0365463 + (9.0632 * a)) + (c * (3.32707 - (9.04756 * a)))) / (row(1., 9.04401, 5.56589) + (c * c * row(3.59685, -16.3174, 19.7886)) + (c3 * row(-1.36772, 9.22949, -20.2123)));
     return std::clamp((f0 * std::max(scale, 0.)) + std::max(bias * std::clamp(f0 * 50., 0., 1.), 0.), 0., 1.);
+  }
+
+  static Vector ColourOf(uint32_t packed) { return {(packed & 2047u) / 2047., ((packed >> 11) & 2047u) / 2047., (packed >> 22) / 1023.}; }
+  // Whether `packed` is what RTXPT makes of a noise-free light on the way to the matte guide (DenoisingGuidesBaker.hlsl:355,
+  // Utils.hlsli:97-102): the root of light x share / (1 + the brightest of the three). Within the share's own limit and one step of 10 bits.
+  static bool IsStable(uint32_t packed, double share, const Vector& light) {
+    const double most = share * std::ranges::max(light);
+    const Vector colour = ColourOf(packed);
+    for (size_t part = 0; part < 3; ++part) {
+      const double right = std::sqrt(share * light[part] / (most + 1.));
+      if (std::abs(colour[part] - right) > (LIMIT * right) + (1. / 1023.)) return false;
+    }
+    return true;
   }
 
   // The numbers the step was ruled with.
@@ -265,11 +279,11 @@ class WaterTest {
         off[1] += (distances[pixel] == 65504.f) ? 0 : 1;
         const double share = std::abs((motions[pixel][0] / ShareOf(f0, n_dot_v)) - 1.);
         worst[0] = std::max(worst[0], share);
-        off[2] += (share <= LIMIT && motions[pixel][1] == 0.f && motions[pixel][2] == 0.f && motions[pixel][3] == -stamp) ? 0 : 1;
+        off[2] += (share <= LIMIT && motions[pixel][1] == 1.f && motions[pixel][2] == 0.f && motions[pixel][3] == -stamp) ? 0 : 1;
         const double own = std::abs(waters[pixel][1] - SpecularAlbedoOf(f0, WATER_ROUGHNESS, n_dot_v));
         worst[1] = std::max(worst[1], own);
         off[3] += (own <= LIMIT * SpecularAlbedoOf(f0, WATER_ROUGHNESS, n_dot_v) && waters[pixel][0] == waters[pixel][1] && waters[pixel][2] == waters[pixel][1]) ? 0 : 1;
-        off[4] += (waters[pixel][3] == 0.f && albedos[pixel] == 0u && speculars[pixel] == 0u) ? 0 : 1;
+        off[4] += (waters[pixel][3] == 0.f && IsStable(albedos[pixel], ShareOf(f0, n_dot_v), {2., 2., 2.}) && speculars[pixel] == 0u) ? 0 : 1;
       }
       const std::string text = std::format("{}{} pixels, n.v from {:.3f}; off: light {}, distance {}, the share {} (at most {:.1e} of itself), the water's own colour {} (at most {:.1e}), the sky's colours {}", title, pixels, least, off[0], off[1], off[2], worst[0], off[3], worst[1], off[4]);
       if (mutant.empty()) {
@@ -323,12 +337,12 @@ class WaterTest {
       ++water;
       const double way = WayOf(positions[pixel], chain.Now().eye);
       off[0] += (std::abs((now.distance[pixel] / way) - 1.) <= LIMIT) ? 0 : 1;
-      const Vector colour = {(now.albedo[pixel] & 2047u) / 2047., ((now.albedo[pixel] >> 11) & 2047u) / 2047., (now.albedo[pixel] >> 22) / 1023.};
+      const Vector colour = ColourOf(now.albedo[pixel]);
       const bool known = std::ranges::any_of(std::array<Vector, 2>{{{128. / 255., 128. / 255., 128. / 255.}, {102. / 255., 92. / 255., 77. / 255.}}}, [&](const Vector& one) {
         return std::abs(one[0] - colour[0]) <= 1e-3 && std::abs(one[1] - colour[1]) <= 1e-3 && std::abs(one[2] - colour[2]) <= 1e-3;
       });
       off[1] += known ? 0 : 1;
-      off[2] += (now.motion[pixel][3] == -stamp && now.normal[pixel][3] == 1.f && now.specular[pixel] == 0u) ? 0 : 1;
+      off[2] += (now.motion[pixel][3] == -stamp && now.motion[pixel][1] == 0.f && now.normal[pixel][3] == 1.f && now.specular[pixel] == 0u) ? 0 : 1;
     }
     Check(mutant.empty() ? (land >= 5000 && changed == 0) : changed >= 5000, std::format("{}{} of {} pixels of the land changed", title, changed, land));
     if (mutant.empty()) {
@@ -399,8 +413,12 @@ class WaterTest {
     chain.Restart(FIRST_INDEX);
     if (!chain.WholeFrame(PictureCameraAt({0., 3., 0.}, 0., -1.0)) || !Pass(&chain, grass_asked)) return Check(false, title + "the passes");
     const std::vector<Row4> positions = picture.Positions();
+    const std::vector<Row4> normals = picture.Normals();
+    const std::vector<std::array<uint8_t, 4>> strength = picture.SpecularF0();
     const std::vector<Row4> reflection = picture.Reflection();
+    const std::vector<uint32_t> albedos = gpu_->ReadTexture<uint32_t>(planes.at("pt_psr_albedo").Get(), 4);
     constexpr Row4 SKY = {2.f, 0.f, 4.f, 1.f};
+    size_t colours = 0;  // the sky's on their way to the matte guide: off
     std::array<size_t, 2> pixels = {};  // under the grass, beside it
     std::array<size_t, 2> off = {};
     std::array<size_t, 2> black = {};
@@ -411,11 +429,13 @@ class WaterTest {
       ++pixels[half - 1];
       off[half - 1] += std::ranges::equal(shown, SKY, [](float is, float right) { return std::abs(is - right) <= 0.005f; }) ? 0 : 1;
       black[half - 1] += (shown[0] == 0.f && shown[1] == 0.f && shown[2] == 0.f) ? 1 : 0;
+      const double share = ShareOf(std::pow(strength[pixel][0] / 255., 2.2), Dot(Of(normals[pixel]), ViewFrom(positions[pixel], chain.Now().eye)));
+      colours += IsStable(albedos[pixel], share, Of(SKY)) ? 0 : 1;
     }
-    const std::string text = std::format("{}{} pixels under the grass, {} of them off, {} black; {} beside it, {} off, {} black", title, pixels[0], off[0], black[0], pixels[1], off[1], black[1]);
+    const std::string text = std::format("{}{} pixels under the grass, {} of them off, {} black; {} beside it, {} off, {} black; the sky's colour for the guide {} off", title, pixels[0], off[0], black[0], pixels[1], off[1], black[1], colours);
     const bool enough = pixels[0] >= 500 && pixels[1] >= 500;
     if (fault.empty()) {
-      Check(enough && off[0] == 0 && off[1] == 0, text);
+      Check(enough && off[0] == 0 && off[1] == 0 && colours == 0, text);
     } else if (grass_asked) {
       Check(enough && black[0] == pixels[0] && off[1] == 0, text + ": seen under the grass");
     } else {

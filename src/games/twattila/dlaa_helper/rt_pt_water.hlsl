@@ -26,13 +26,13 @@ static const float WATER_GUIDE_ROUGHNESS = 0.0300061f;
 // The share of the mirrored light in the picture: the game's own, for its second blur multiplies this light by it (0x81D33CEF :144-158,
 // at the gloss and colour every water shader writes: sqrt(cos(1.53938 * 0.88))). Not Schlick's: a layer weighs by the light it brings.
 // src: spec:rtxpt@303b408:Rtxpt/ProcessingPasses/DenoisingGuidesBaker.hlsl:392-408.
-float WaterShare(float3 f0, float n_dot_v) {
+float3 WaterShare(float3 f0, float n_dot_v) {
 #if defined(MUTANT_WATER_SCHLICK)
   const float grazing = pow(1.f - saturate(n_dot_v), 5.f);  // tests only
 #else
   const float grazing = 0.4631f * pow(max(1.f - 2.f * n_dot_v * n_dot_v, 0.f), 10.f);
 #endif
-  return dot(f0 + (1.f - f0) * grazing, 1.f / 3.f);
+  return f0 + (1.f - f0) * grazing;
 }
 
 [numthreads(8, 8, 1)]
@@ -77,15 +77,36 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (!PT_PSR_ON) return;
   // For rr_psr.hlsl, over what the paths left of the surface below: minus the stamp marks the water's. Its own motion, depth, normal and
   // hit distance stay Ray Reconstruction's, so the planes hold the two layers' weights and colours instead (RTXPT's :366-452). A mirrored
-  // sky brings its weight without colours (:415-437).
+  // sky brings its weight without colours (:415-437), and is light without noise, RTXPT's stable radiance (PathTracer.hlsli:141-142): the
+  // light the picture gets from it, the way's share on it, squeezed below 1 by its brightest channel (Shaders/PathTracer/Utils/
+  // Utils.hlsli:97-102 ReinhardMax) and its root taken, goes along for the matte colour (:348-357), with a mark in the motion's y.
+  // No exposure, as there.
   const float n_dot_v = dot(PixelNormal(pixel, positions[pixel]), surface.view_direction);
+  const float3 share = WaterShare(f0, n_dot_v);
 #if defined(MUTANT_WATER_SKY_COLOURED)
-  const bool seen = true;  // tests only
+  const bool sky = false;  // tests only
+  const bool seen = true;
   user_data.psr.albedo = 0xFFFFFFFFu;
 #else
-  const bool seen = user_data.psr.recorded;
+#if defined(MUTANT_WATER_SKY_BARE)
+  const bool sky = false;  // tests only: no colour of the sky at all
+#else
+  const bool sky = user_data.first_distance == SKY_HIT_DISTANCE;
 #endif
-  pt_psr_motion[pixel] = float4(WaterShare(f0, n_dot_v), 0.f, 0.f, -PT_PSR_STAMP);
+  const bool seen = sky || user_data.psr.recorded;
+#endif
+  if (sky) {
+#if defined(MUTANT_WATER_SKY_WHOLE)
+    const float3 stable = light;  // tests only: the way's share left out
+#else
+    const float3 stable = share * light;
+#endif
+    const uint3 colour = uint3(sqrt(stable / (max(stable.r, max(stable.g, stable.b)) + 1.f)) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
+    user_data.psr.albedo = colour.r | (colour.g << 11) | (colour.b << 22);
+    user_data.psr.specular_albedo = 0u;
+    user_data.psr.roughness = 0.f;
+  }
+  pt_psr_motion[pixel] = float4(dot(share, 1.f / 3.f), sky ? 1.f : 0.f, 0.f, -PT_PSR_STAMP);
   pt_psr_normal[pixel] = float4(RrSpecularAlbedo(f0, WATER_GUIDE_ROUGHNESS, n_dot_v), seen ? user_data.psr.roughness : 0.f);
   pt_psr_albedo[pixel] = seen ? user_data.psr.albedo : 0u;
   pt_psr_specular[pixel] = seen ? user_data.psr.specular_albedo : 0u;

@@ -1,5 +1,5 @@
 # The hand-over of what the mirrors show to Ray Reconstruction (tests.cpp), on the graphics card under a shared ticket of the maintainer's
-# GPU lock where there is one: the test, then its four planted faults, each of which must fail at the check it names.
+# GPU lock where there is one: the test, then its five planted faults, each of which must fail at the check it names.
 # -Bin: the folder of dxc.exe (the repository's bin; a worktree without one: the main checkout's). -Out: the programs' folder.
 # -BuildOnly: the programs only; -RunOnly: the tests with the programs as they are (a build slot is not held while the run waits).
 param([string]$Bin = '', [string]$Out = '', [switch]$BuildOnly, [switch]$RunOnly)
@@ -13,6 +13,7 @@ Set-Location -LiteralPath $Out
 $programs = @(@{ Name = 'rr_psr'; Define = @(); Line = '' },
               @{ Name = 'rr_psr_water_kept'; Define = @(); Shader = 'MUTANT_WATER_KEPT'; Line = "FAIL the water's third layer, R8G8B8A8_UNORM: " },
               @{ Name = 'rr_psr_water_turned'; Define = @(); Shader = 'MUTANT_WATER_COLOURS_TURNED'; Line = "FAIL the water's third layer, R8G8B8A8_UNORM: " },
+              @{ Name = 'rr_psr_water_sky_first'; Define = @(); Shader = 'MUTANT_WATER_SKY_FIRST'; Line = 'FAIL a sky in the water, R8G8B8A8_UNORM: ' },
               @{ Name = 'rr_psr_frame_before'; Define = @('/DCONTROL_PSR_FRAME_BEFORE'); Line = 'FAIL the planes after them' },
               @{ Name = 'rr_psr_none_is_a_fault'; Define = @('/DCONTROL_PSR_NONE_IS_A_FAULT'); Line = 'FAIL the planes after them' })
 if (-not $RunOnly) {
@@ -44,5 +45,5 @@ foreach ($program in $programs) {
     throw "planted fault not seen: $($program.Name)"
   }
 }
-'MIRROR GUIDES: the hand-over PASS, all four planted faults seen'
+'MIRROR GUIDES: the hand-over PASS, all five planted faults seen'
 $global:LASTEXITCODE = 0  # the last program's was its planted fault's
