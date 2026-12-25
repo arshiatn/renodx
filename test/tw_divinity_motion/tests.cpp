@@ -931,7 +931,7 @@ static void DrawThing(const Draw& draw, int frame) {
   context->IASetInputLayout(shader.layout.Get());
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->RSSetState(game.rasterizers[static_cast<size_t>(draw.raster)].Get());
-  context->PSSetShaderResources(0, 1, game.exposures[draw.id % 2 == 0 && !game.crowd ? static_cast<size_t>(frame % 2) : 0].GetAddressOf());
+  context->PSSetShaderResources(0, 1, game.exposures[draw.id % 2 == 0 && draw.id != 22 && !game.crowd ? static_cast<size_t>(frame % 2) : 0].GetAddressOf());
   const std::array<ID3D11ShaderResourceView*, 2> noise = {game.noise[0].Get(), game.noise[1].Get()};
   context->VSSetShaderResources(0, 2, noise.data());
   context->VSSetSamplers(0, 1, game.sampler.GetAddressOf());
