@@ -2448,12 +2448,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       renodx::utils::log::i("[Total War] Fewer Constant Uploads: on.");
     }
   }
-  // A traced frame's full-ring line waits (its own work fills the ring).
-  if (queue->get_device()->get_api() == reshade::api::device_api::d3d11) {
-    auto* context = reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native());
-    const bool traced = twattila::frame_trace::Tracing()
-                        || twattila::frame_trace::MapTraceRecording();
-    twattila::buffer_pool::Update(context, !ATTILA64 && fewer_driver_waits_row != 0.f, traced);
+  if constexpr (!ATTILA64) {
+    // A traced frame's full-ring line waits (its own work fills the ring).
+    if (queue->get_device()->get_api() == reshade::api::device_api::d3d11) {
+      auto* context = reinterpret_cast<ID3D11DeviceContext*>(queue->get_immediate_command_list()->get_native());
+      const bool traced = twattila::frame_trace::Tracing()
+                          || twattila::frame_trace::MapTraceRecording();
+      twattila::buffer_pool::Update(context, fewer_driver_waits_row != 0.f, traced);
+    }
   }
   talesofarise::pixel_trace::OnPresent(queue);
   if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
@@ -5093,8 +5095,10 @@ bool AttachAddon() {
   }
 
   twattila::device_loss::Install();
-  // The game's constant buffers are known from their creation on (the row may come on later).
-  twattila::buffer_pool::Use();
+  if constexpr (!ATTILA64) {
+    // The game's constant buffers are known from their creation on (the row may come on later).
+    twattila::buffer_pool::Use();
+  }
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
