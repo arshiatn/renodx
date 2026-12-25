@@ -62,7 +62,8 @@ float3 ThinColour(float3 world) {
   const uint2 pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
   const float4 seen = positions[pixel];
   if (seen.w <= 0.f || distance(seen.xyz, world) > 0.05f + 0.009999653f * seen.w) return 1.f;
-  const float3 albedo = guide_albedo[pixel].rgb;
+  // To eight bits: black cloth (the guide's 0.0001, rr_specular.hlsli RrDiffuseAlbedo) lets no sun through.
+  const float3 albedo = round(saturate(guide_albedo[pixel].rgb) * 255.f) / 255.f;
   return albedo / max(max(albedo.r, max(albedo.g, albedo.b)), 1.0004024e-3f);
 }
 

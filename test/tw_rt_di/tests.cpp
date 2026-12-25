@@ -83,7 +83,8 @@
 //    within one step of R11G11B10; the metres to the picked point within 1 mm (or a half float's step) of the point
 //    di_probe.hlsl gives; 0 and 0 without a light; the reservoirs as they were. Mutants: the metres to the lamp's centre; no
 //    floor under F0; the matte light without its division by 1 - reflectance; none at a reflectance of 1; the matte light without
-//    the reservoir's weight.
+//    the reservoir's weight. Then real torches in the battle fog: the two parts are the shipped build's light again. Mutant: the
+//    parts without the fog.
 // 24. The history's tests: RTX Remix's, by the angle between the view and the floor's own plane, the light surface's normal
 //    tilted off it: nine pixels from three camera places. Mutants: no cosine; the light surface's normal; no floor under
 //    the cosine.
@@ -3064,7 +3065,7 @@ int main(int argc, char** argv) {
       const ComPtr<ID3D12Resource> kinds_of_things = default_buffer(cloth.data(), sizeof(cloth));
       const ComPtr<ID3D12Resource> guide = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       const ComPtr<ID3D12Resource> tint = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
-      fill(guide.Get(), std::vector<Float4>(size_t{WIDTH} * HEIGHT, {0.8f, 0.2f, 0.1f, 1.f}).data(), 16);
+      fill(guide.Get(), std::vector<Float4>(size_t{WIDTH} * HEIGHT, {204.f / 255.f, 51.f / 255.f, 24.f / 255.f, 1.f}).data(), 16);  // in whole bytes, as rt_sun.hlsli ThinColour reads it
       CHECK(execute());
       const std::array<Float4, 4> no_sun = {};
       const ComPtr<ID3D12Resource> last_sun = default_buffer(no_sun.data(), sizeof(no_sun));
@@ -3111,7 +3112,7 @@ int main(int argc, char** argv) {
         return true;
       };
       const auto as_promised = [&](const std::array<std::array<double, 4>, 2>& found) {
-        constexpr std::array<std::array<double, 4>, 2> PROMISED = {{{CLOTH_SEEN, 0.0, 0.75, 0.875}, {1.0, 0.0, 0.0, 0.0}}};
+        constexpr std::array<std::array<double, 4>, 2> PROMISED = {{{CLOTH_SEEN, 0.0, 0.75, 1.0 - (24.0 / 204.0)}, {1.0, 0.0, 0.0, 0.0}}};
         bool good = true;
         for (size_t place_of = 0; place_of < 2; ++place_of) {
           for (size_t value = 0; value < 4; ++value) good = good && std::abs(found[place_of][value] - PROMISED[place_of][value]) <= ((value == 0) ? 0.01 : 0.003);
@@ -3123,7 +3124,7 @@ int main(int argc, char** argv) {
       CHECK(shades(shipped[3], &found));
       CHECK(shades(with_mutant(shipped[3], L"rt_di_shade.hlsl", "float4(1.f - colour, 0.f)", "float4(colour, 0.f)"), &planted));
       const bool part30 = as_promised(found) && !as_promised(planted);
-      std::printf("%s 30 under red cloth K %.4f, its colour %.4f, %.4f, %.4f (0.35; 0, 0.75, 0.875), beside it K %.4f, %.4f, %.4f, %.4f (1; 0, 0, 0); mutant (the filter itself) caught %d\n",
+      std::printf("%s 30 under red cloth K %.4f, its colour %.4f, %.4f, %.4f (0.35; 0, 0.75, 0.8824), beside it K %.4f, %.4f, %.4f, %.4f (1; 0, 0, 0); mutant (the filter itself) caught %d\n",
                   part30 ? "PASS" : "FAIL", found[0][0], found[0][1], found[0][2], found[0][3], found[1][0], found[1][1], found[1][2], found[1][3], as_promised(planted) ? 0 : 1);
       failures += part30 ? 0 : 1;
     }
@@ -3858,8 +3859,12 @@ int main(int argc, char** argv) {
           asked_pixels.push_back(pixel);
         }
       }
+      if (asked.empty()) {
+        std::printf("23: no asked pixel has a light\n");
+        return false;
+      }
       std::vector<Float4> samples;
-      if (asked.empty() || !probe(probe_shader({L"PROBE_SPHERE"}), asked, RECONSTRUCTED, &samples)) return false;
+      if (!probe(probe_shader({L"PROBE_SPHERE"}), asked, RECONSTRUCTED, &samples)) return false;
       found->read = samples.size();
       for (size_t index = 0; index < samples.size(); ++index) {
         const std::array<float, 4>& position = positions[asked_pixels[index]];
@@ -3900,7 +3905,7 @@ int main(int argc, char** argv) {
         {"no division by 1 - reflectance", L"tw_point_light.hlsli", "(1.f - max(specular, reflectance)) / (1.f - reflectance)", "(1.f - max(specular, reflectance))", LIGHT_APART},
         {"no matte light at reflectance 1", L"tw_point_light.hlsli", "/ (1.f - reflectance) : 1.f)", "/ (1.f - reflectance) : 0.f)", [](const Parts& found) { return found.metal == 0; }},
         {"half the matte light at reflectance 1", L"tw_point_light.hlsli", "/ (1.f - reflectance) : 1.f)", "/ (1.f - reflectance) : 0.5f)", [](const Parts& found) { return found.apart == 0 && found.metal > 1000 && found.metal_off > 1000; }},
-        {"the matte light without the weight", L"rt_di_shade.hlsl", "DiKept(matte.rgb * weight)", "DiKept(matte.rgb)", LIGHT_APART},
+        {"the matte light without the weight", L"rt_di_shade.hlsl", "DiKept(matte.rgb * reaching)", "DiKept(matte.rgb)", LIGHT_APART},
     }};
     for (const PairMutant& mutant : MUTANTS) {
       Parts found;
@@ -3909,6 +3914,28 @@ int main(int argc, char** argv) {
       std::printf("%s 23 mutant (%s; must fail): %s\n", caught ? "PASS" : "FAIL", mutant.what, text(found).c_str());
       failures += caught ? 0 : 1;
     }
+
+    // Real torches in the battle fog (rt_battle_fog.hlsli's texels), a twentieth of the light by their reach: no pair value may pass 65504 at an
+    // F0 of 0.01, and a colour under 1 / 255 with the scale would give no light at all (torch_falloff.hlsli TorchGivesLight). The metres and
+    // Lambert's light are not judged: a real torch's ray starts elsewhere, and `lambert` has no fog.
+    std::ranges::fill(kinds, 0x08080808u);  // RT_LIGHT_REAL, a byte a light
+    for (auto& light : lights) light[3] = 0.9f;
+    auto foggy = sun;
+    foggy[10] = {0.f, 0.f, 0.f, 100.f};
+    foggy[11] = {0.5f, 0.02f, 0.f, 0.9f};
+    foggy[12] = {1.f, 0.f, 1.f, 2.f};
+    fill(sun_texture.Get(), foggy.data(), 16);
+    CHECK(run(false, PAIR_FRAME, DI_NO_TEMPORAL, &initial, &shaded, &slm, &skin));
+    constexpr const char* FOG = "weight * TorchFogLeft(torch.real, light_sample.position, surface.position)";
+    for (const bool without : {false, true}) {
+      Parts found;
+      CHECK(judge(without ? with_mutant(pair_shader, L"rt_di_shade.hlsl", FOG, "weight") : pair_shader, &found));
+      const bool right = found.lit > 1000000 && found.stray == 0 && (without ? found.apart > 0 : found.apart == 0);
+      std::printf("%s 23 %s: %s\n", right ? "PASS" : "FAIL", without ? "mutant (real torches, the parts without the fog; must fail)" : "real torches in the battle fog", text(found).c_str());
+      failures += right ? 0 : 1;
+    }
+    fill(sun_texture.Get(), sun.data(), 16);
+    kinds = {};
   }
   if (ComPtr<ID3D12InfoQueue> messages; checked) {
     CHECK(SUCCEEDED(device.As(&messages)));

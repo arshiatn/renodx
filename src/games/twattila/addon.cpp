@@ -5262,6 +5262,7 @@ bool AttachAddon() {
     twattila::ssr_hiz::hit_distance_shader = __ssr_rr_hits;
     twattila::ssr_hiz::resolve_shader = __ssr_resolve_scene_pixel;
     twattila::anti_aliasing::late_guides_shader = __aa_rr_late_guides;
+    twattila::anti_aliasing::last_guides_shader = __aa_rr_guides_last;
   }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
 

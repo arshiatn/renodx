@@ -66,6 +66,8 @@ $faults = @(
   @('M31', 13, 'aa_rr_guides.cs_5_0.hlsl', 'const float3 diffuse = skin ? colour.rgb : (water ?',
     'const float3 diffuse = (skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) == 0u) ? colour.rgb : ((water || skin) ?', 'aa_rr_guides_models'),
   @('M32', 13, 'aa_rr_guides.cs_5_0.hlsl', '(skin ? (float3)1.f : material.rgb)', 'material.rgb', 'aa_rr_guides_models'),
+  # Both albedos 0 on black without a reflectance.
+  @('M56', 13, 'aa_rr_guides.cs_5_0.hlsl', 'RrDiffuseAlbedo(diffuse, specular)', 'diffuse', 'aa_rr_guides_models'),
   # The samples' planes: the trace's own normal from the planes, the planes without levels of their own, no planes without Back-Face
   # Rejection.
   @('M33', 14, $bounce, "inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();`n          }", "inputs[internal::RECEIVER_VIEW] = sampled_geometry.srv.Get();`n          }"),

@@ -46,7 +46,11 @@ namespace twattila::dlaa_bridge {
 // such a helper does not count them and would write past the 48, so the number is a new one.
 // v76 (R-2059): the G-buffer's specular F0, at the block's end (specular_f0).
 // v77 (R-2386): the materials of the placed draws, at the block's end (rt_vertex_values) and in the mapping <name>_materials.
-constexpr uint32_t VERSION = 77;
+// v78 (no bytes, R-2806): the add-on takes the battle fog's mark (rt_battle_fog.hlsli) away when the fog is gone, and the helper dims
+// a real torch by the fog between it and what it lights. An older helper would leave the torch as bright as through clear air: refused.
+// v80 (no bytes): the two albedo guides are R11G11B10_FLOAT, NVIDIA's RTXPT's format, where they were R8G8B8A8_UNORM. An older helper
+// would read them through views of the old format.
+constexpr uint32_t VERSION = 80;
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
@@ -578,7 +582,7 @@ constexpr uint32_t RT_PATH_CACHE_FILL = 65536;
 // The colour (`color`, last frame's when the paths read it) holds the light's square root (DLSS L, M, Ray Reconstruction).
 constexpr uint32_t RT_PATH_COLOR_SQUARE_ROOT = 131072;
 // Fog in Reflections (a reflections request's; helpers before 97 ignore it): the game's fog between a pixel and what its rays
-// met, by the numbers the addon wrote into the sun texture's texels 9-13 (rt_leg_fog.hlsli; texel 9's w 0: none).
+// met, by the numbers the addon wrote into the sun texture's texels 9-13 (rt_battle_fog.hlsli's head has all their forms).
 constexpr uint32_t RT_REFLECTIONS_FOG = 262144;
 // Steadier Water Reflections (a reflections request's; helpers before 105 ignore it): a mirror's reflection (one ray, no
 // history, no filter: calm water) within the range its neighbours on the same surface show.
@@ -846,7 +850,7 @@ struct Shared {
   uint32_t output_height = 0;
   // The addon's (v3): Ray Reconstruction (NVIDIA's denoising upscaler in place of DLAA / DLSS) when `ray_reconstruction`
   // is 1: its guides at the input's size (made with the other textures, opened with them: diffuse and specular albedo
-  // RGBA8, world normals RGBA16F, roughness R8), its preset, and the camera (row vectors; view x right, y up, z forward).
+  // R11G11B10F, RGBA8 before v80, world normals RGBA16F, roughness R8), its preset, and the camera (row vectors; view x right, y up, z forward).
   uint64_t diffuse_albedo = 0;
   uint64_t specular_albedo = 0;
   uint64_t normals = 0;

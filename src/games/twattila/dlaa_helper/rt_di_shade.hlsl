@@ -110,27 +110,28 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
       if (light_sample.light != RTXDI_InvalidLightIndex && light_sample.light != SUN_LIGHT && weight > 0.f
           && RAB_GetConservativeVisibility(surface, light_sample)) {
-#if defined(DI_PAIR)
         const DiLocalLight torch = DiLightOf(light_sample.light, false);
+        // With the fog between the lamp's point and here, before each lobe is cut [NV: dxvk-remix integrator_direct.slangh:234, :557-559].
+        const float reaching = weight * TorchFogLeft(torch.real, light_sample.position, surface.position);
+#if defined(DI_PAIR)
         DiLight(surface.texel, surface.position, torch, light_sample.position, matte.rgb, shine.rgb);
         if (torch.real) {
           // Each lobe as the picture gets it, the material's colour in it, is cut to TORCH_SAMPLE_MOST [NV: dxvk-remix
           // integrator_direct.slangh:556-559].
-          matte.rgb *= TorchSampleShare(matte.rgb * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * weight);
-          shine.rgb *= TorchSampleShare(shine.rgb * weight);
+          matte.rgb *= TorchSampleShare(matte.rgb * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * reaching);
+          shine.rgb *= TorchSampleShare(shine.rgb * reaching);
         }
         const float light_distance = distance(surface.position, light_sample.position);
-        matte = float4(DiKept(matte.rgb * weight), light_distance);
-        shine = float4(DiKept(shine.rgb * weight / TwPointLightShineColour(DiLightSurface(surface.texel, surface.position))), light_distance);
+        matte = float4(DiKept(matte.rgb * reaching), light_distance);
+        shine = float4(DiKept(shine.rgb * reaching / TwPointLightShineColour(DiLightSurface(surface.texel, surface.position))), light_distance);
 #else
-        const DiLocalLight torch = DiLightOf(light_sample.light, false);
         if (torch.real) {
           // Each lobe is cut alone [NV: dxvk-remix integrator_direct.slangh:556-559].
           float3 matte, shine;
           DiLight(surface.texel, surface.position, torch, light_sample.position, matte, shine);
-          light = TorchSampleKept(matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * weight) + TorchSampleKept(shine * weight);
+          light = TorchSampleKept(matte * TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * reaching) + TorchSampleKept(shine * reaching);
         } else {
-          light = DiLight(surface.texel, surface.position, torch, light_sample.position) * weight;
+          light = DiLight(surface.texel, surface.position, torch, light_sample.position) * reaching;
         }
 #endif
       }

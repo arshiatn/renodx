@@ -1457,8 +1457,8 @@ int main(int argc, char** argv) {
   CheckClosed();
   std::puts("PASS: failed acknowledgement stops Prepare before resource mutation");
 
-  // The guides, ray tracing, reflections and frame generation transfers too: 4 + 4 + 12 + 3 + 2, then the fence.
-  for (unsigned failure : {1u, 2u, 5u, 9u, 20u, 23u, 25u, 26u}) {
+  // The guides, ray tracing, reflections and frame generation transfers too: 4 + 4 + 11 + 3 + 2, then the fence.
+  for (unsigned failure : {1u, 2u, 5u, 9u, 19u, 22u, 24u, 25u}) {
     StartReady(game, "start transfer rollback test");
     bridge.shared->generation = 321;
     bridge.shared->color = 654;
@@ -1476,7 +1476,7 @@ int main(int argc, char** argv) {
     Check(bridge.shared->generation == 322 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.shared->rt_positions == 0
           && bridge.width == 0 && !bridge.color.texture && !bridge.fence && bridge.watchdog.recovery == nullptr,
           "partial resources discarded, the helper's last set replaced by an empty one");
-    Check(bridge.failed == (failure == 26u), "a texture's failure is tried again, the fence's turns the bridge off");
+    Check(bridge.failed == (failure == 25u), "a texture's failure is tried again, the fence's turns the bridge off");
     bridge_api::Shutdown();
     CheckClosed();
   }
@@ -1484,7 +1484,7 @@ int main(int argc, char** argv) {
 
   // The helper ends while Prepare transfers a set (a texture's handle, then the fence's): said as the stopped helper with
   // its own status and its log, once, and nothing is closed in a process that is gone (no rollback warnings).
-  for (unsigned ending : {20u, 26u}) {
+  for (unsigned ending : {19u, 25u}) {
     StartReady(game, "start helper-ends-in-Prepare test");
     const unsigned warnings_before_end = warnings.load();
     const unsigned exits_before_end = exit_lines.load();
@@ -1529,6 +1529,13 @@ int main(int argc, char** argv) {
   Check(bridge_api::Prepare(device, 32, 32, true), "a set with the guides");
   Check(bridge.shared->generation == 3 && !bridge.reconstruction_answered && !bridge.reconstructing,
         "a new set has no answer on Ray Reconstruction yet");
+  const auto format_of = [](const bridge_api::Texture& guide) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    guide.texture->GetDesc(&desc);
+    return desc.Format;
+  };
+  Check(format_of(bridge.diffuse_albedo) == DXGI_FORMAT_R11G11B10_FLOAT && format_of(bridge.specular_albedo) == DXGI_FORMAT_R11G11B10_FLOAT,
+        "both albedo guides in RTXPT's format");
   bridge_api::Release(true);
   Check(bridge.shared->generation == 4 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.watchdog.recovery == nullptr,
         "another anti-aliasing: an empty set");

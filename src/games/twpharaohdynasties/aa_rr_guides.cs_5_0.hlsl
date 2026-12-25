@@ -19,8 +19,8 @@
 Texture2D<float4> gbuffer_normal : register(t0);     // world normal (encoded in xy), gloss
 Texture2D<float4> gbuffer_colour : register(t1);     // albedo (an sRGB view: linear here)
 Texture2D<float4> gbuffer_constants : register(t2);  // specular colour, flags (w x 255)
-RWTexture2D<unorm float4> diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> specular_albedo : register(u1);
+RWTexture2D<float4> diffuse_albedo : register(u0);
+RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
 cbuffer guides_camera : register(b0) {
@@ -52,10 +52,10 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
   const float n_dot_v = dot(world_normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
   const float3 diffuse = (emissive || water) ? (float3)0.f : gbuffer_colour[id.xy].rgb * saturate(1.f - specular);
-  diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : diffuse, 1.f);
   float3 reflectance = RrSpecularAlbedo(saturate(specular), linear_roughness, n_dot_v);
   if (water) reflectance = 0.02f;
   if (sky || emissive) reflectance = 0.f;
+  diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : RrDiffuseAlbedo(diffuse, reflectance), 1.f);
   specular_albedo[id.xy] = float4(reflectance, 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = sky ? 0.f : (water ? max(0.009999897f, g_water_roughness) : linear_roughness);

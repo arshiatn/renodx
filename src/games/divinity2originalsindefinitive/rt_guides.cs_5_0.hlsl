@@ -12,10 +12,11 @@
 // [NV: DLSS-RR Integration Guide 310.9.16 3.4.1 - 3.4.4], as twattila/aa_rr_guides. The unlit shading model: no colours,
 // roughness 1 [OURS: the guide names no value for unlit surfaces; the paths and the reflections read this guide too, and
 // roughness 1 keeps them from tracing a mirror there].
+#include "../twattila/rr_specular.hlsli"
 #include "./rt_ibl.hlsli"
 
-RWTexture2D<unorm float4> u_diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> u_specular_albedo : register(u1);
+RWTexture2D<float4> u_diffuse_albedo : register(u0);
+RWTexture2D<float4> u_specular_albedo : register(u1);
 RWTexture2D<float4> u_normals : register(u2);
 RWTexture2D<unorm float> u_roughness : register(u3);
 
@@ -25,14 +26,15 @@ void main(uint3 id : SV_DispatchThreadID) {
   const IblSurface surface = ReadIblSurface(id.xy);
   if (!surface.lit) {
     const bool sky = ibl_linear_depth.Load(int3(id.xy, 0)) == 1.f;
-    u_diffuse_albedo[id.xy] = sky ? float4(0.5f.xxx, 1.f) : 0.f;
+    u_diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(sky ? 0.5f : 0.f, 0.f), 1.f);
     u_specular_albedo[id.xy] = 0.f;
     u_normals[id.xy] = 0.f;
     u_roughness[id.xy] = sky ? 0.f : 1.f;
     return;
   }
-  u_diffuse_albedo[id.xy] = float4(saturate(surface.diffuse), 1.f);
-  u_specular_albedo[id.xy] = float4(saturate(surface.specular), 1.f);
+  const float3 specular = saturate(surface.specular);
+  u_diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(saturate(surface.diffuse), specular), 1.f);
+  u_specular_albedo[id.xy] = float4(specular, 1.f);
   u_normals[id.xy] = float4(surface.normal, 0.f);
   u_roughness[id.xy] = surface.roughness;
 }

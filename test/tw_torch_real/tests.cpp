@@ -11,7 +11,9 @@
 //    shrunk to 0.99 of the distance (squared) that gives the same light in all (Falcor 2);
 // 4. a wall of 5 cm that stands 0.3 m from the torch: a surface behind it gets no ray through, one on the torch's side all; so
 //    does the wall's own face from a torch 2 cm before it (its rays start 5 mm off the face, its points lie nearer to it).
-// Each planted fault must fail part 3, the three of the rays' end part 4.
+// 5. what the game's fog leaves of a torch's light on its way (rt_camera.hlsli TorchFogLeft) against battlefog00's curve worked out
+//    here, at two Fog Strengths; all of it without the fog's mark and for the game's own light.
+// Each planted fault must fail part 3, the three of the rays' end part 4, those named fog_ part 5.
 #include <DirectXPackedVector.h>
 
 #include <algorithm>
@@ -23,6 +25,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -328,6 +331,52 @@ class Test {
     return wrong;
   }
 
+  // Part 5; how many rows are wrong. `fault`: only that number is said.
+  int Fog(const std::vector<std::string>& flags = {}, const std::string& fault = "") {
+    // From the eye; the height fog asks the wall's height in the world.
+    constexpr std::array<double, 3> EYE = {1000., 40., 2000.};
+    constexpr std::array<double, 3> LAMP = {-60., 5., 80.};
+    constexpr std::array<double, 3> PLACE = {0., -20., 0.};
+    constexpr double SPAN = 100.;
+    constexpr double HEIGHT_STRENGTH = 0.3;
+    constexpr double PER_METRE = 0.002;
+    constexpr double START = 0.;
+    constexpr double SHARE = 0.9;
+    constexpr double PER_CLEAR = 0.005;
+    const double across = std::hypot(PLACE[0] - LAMP[0], PLACE[2] - LAMP[2]);
+    const double way = std::hypot(across, PLACE[1] - LAMP[1]);
+    const double low = std::clamp((SPAN - (EYE[1] + PLACE[1])) / SPAN, 0., 1.);
+    const double amount = HEIGHT_STRENGTH * low * low * (3. - 2. * low) + std::clamp(SHARE - SHARE / std::exp2(1.44269502 * (way * PER_METRE + START)), 0., 1.);
+    const double clear = std::min(across * PER_CLEAR, 1.);
+    const double left = 1. - std::clamp(clear * clear * (3. - 2. * clear) * amount, 0., 1.);
+
+    gpu::Pass pass = Compile("Fog", flags);
+    const std::array<std::array<float, 4>, 2> inputs = {{{static_cast<float>(LAMP[0]), static_cast<float>(LAMP[1]), static_cast<float>(LAMP[2]), 0.f}, {static_cast<float>(PLACE[0]), static_cast<float>(PLACE[1]), static_cast<float>(PLACE[2]), 0.f}}};
+    const gpu::ComPtr<ID3D12Resource> input_buffer = gpu_->Upload(inputs.data(), sizeof(inputs));
+    int wrong = 0;
+    // Fog Strength is the fog's density: what is left takes it as its power.
+    for (const auto& [strength, mark, expected] : {std::tuple{1., 2., left}, {0.5, 2., std::sqrt(left)}, {1., 0., 1.}}) {
+      std::vector<std::array<float, 4>> texels(16);
+      texels[10] = {0.f, 0.f, 0.f, static_cast<float>(SPAN)};
+      texels[11] = {static_cast<float>(HEIGHT_STRENGTH), static_cast<float>(PER_METRE), static_cast<float>(START), static_cast<float>(SHARE)};
+      texels[12] = {static_cast<float>(PER_CLEAR), 0.5f, static_cast<float>(strength), static_cast<float>(mark)};
+      const gpu::ComPtr<ID3D12Resource> sun = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      gpu_->WriteTexture(sun.Get(), texels.data(), 16);
+      gpu_->Bind(&pass, {{"cases", {input_buffer.Get(), DXGI_FORMAT_UNKNOWN, 2, 16}},
+                         {"sun", {sun.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT}},
+                         {"results", {results_.Get(), DXGI_FORMAT_UNKNOWN, 128 * 3, 16}}});
+      gpu::Device::Set(&pass, "Paths", "eye", std::array<float, 4>{static_cast<float>(EYE[0]), static_cast<float>(EYE[1]), static_cast<float>(EYE[2]), 1.f});
+      gpu_->Dispatch(&pass, 1, 1, 1);
+      gpu_->Execute();
+      const auto got = gpu_->Read<std::array<float, 4>>(results_.Get(), 1);
+      const bool right = std::abs(got[0][0] - expected) <= 2e-4 && got[0][1] == 1.f;
+      if (!right) ++wrong;
+      if (fault.empty()) Report(right, std::format("5 the fog, strength {}, mark {}: {:.4f} of a real torch's light is left, by hand {:.4f}; of the game's {:.4f}", strength, mark, got[0][0], expected, got[0][1]));
+    }
+    if (!fault.empty()) Report(wrong != 0, std::format("fault {}: {} of 3 rows wrong", fault, wrong));
+    return wrong;
+  }
+
   // A copy of a source file with a planted fault, to be included in its place.
   std::string Faulty(const std::string& file, const std::string& name, const std::vector<std::pair<std::string, std::string>>& changes) const {
     std::string text = Text(paths_.Source(file));
@@ -431,6 +480,18 @@ int main(int argc, char** argv) {
   wall_fault("rays_end_half_a_metre_short", "reach - min(0.5f, 0.5f * reach)");
   wall_fault("rays_go_past_the_lamp", "reach + 0.5f");
   wall_fault("rays_never_shorter_than_their_offset", "max(offset, reach - 2.f * offset)");
+
+  test.Fog();
+  const auto fog_fault = [&](const std::string& name, const std::string& from, const std::string& to) {
+    test.Fog({"-D", "CAMERA_FILE=" + test.Faulty("dlaa_helper\\rt_camera.hlsli", name, {{from, to}})}, name);
+  };
+  fog_fault("fog_eye_left_out", "GlobalPlace(place).y).x;", "place.y).x;");
+  fog_fault("fog_the_lamps_height", "GlobalPlace(place).y).x;", "GlobalPlace(lamp).y).x;");
+  fog_fault("fog_whole_way_for_the_level_one", "length(way), length(way.xz), ", "length(way), length(way), ");
+  fog_fault("fog_opacity_for_what_is_left", "return 1.f - BattleFogOf(", "return BattleFogOf(");
+  fog_fault("fog_strength_left_out", " 0)], c, length(way), ", " 0)], float4(c.xy, 1.f, c.w), length(way), ");
+  fog_fault("fog_mark_not_asked", "if (!real || c.w != BATTLE_FOG_MARK) return 1.f;", "if (!real) return 1.f;");
+  fog_fault("fog_on_the_games_light", "if (!real || c.w != BATTLE_FOG_MARK) return 1.f;", "if (c.w != BATTLE_FOG_MARK) return 1.f;");
 
   std::printf("%s\n", (failures == 0) ? "ALL OK" : std::format("FAILED: {}", failures).c_str());
   return (failures == 0) ? 0 : 1;

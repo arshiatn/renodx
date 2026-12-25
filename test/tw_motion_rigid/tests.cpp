@@ -118,6 +118,7 @@
 #include "../part_names.hpp"
 #include "../tw_cpu_clock.hpp"
 #include "../tw_device.hpp"
+#include "../tw_guide_albedo.hpp"
 #include "../tw_fxc_cache.hpp"
 
 #include "src/games/twattila/fast_geometry_shader.hpp"
@@ -4860,8 +4861,8 @@ static void TestSurface() {
     Require(!control || changes[0].found == 1, "the control's text");
     ComPtr<ID3D11ComputeShader> shader;
     Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())), "the guides' shader");
-    constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
-    constexpr std::array<UINT, 4> GUIDE_BYTES = {4, 4, 8, 1};
+    constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
+    constexpr std::array<UINT, 4> GUIDE_BYTES = {8, 8, 8, 1};
     std::array<ComPtr<ID3D11Texture2D>, 4> guides;
     std::array<ComPtr<ID3D11UnorderedAccessView>, 4> guide_views;
     std::array<ID3D11UnorderedAccessView*, 4> uavs = {};
@@ -4883,8 +4884,8 @@ static void TestSurface() {
     context->CSSetConstantBuffers(0, 1, guides_buffer.GetAddressOf());
     context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
     context->ClearState();
-    const auto diffuse = ReadTexture(guides[0].Get(), GUIDE_BYTES[0]);
-    const auto specular = ReadTexture(guides[1].Get(), GUIDE_BYTES[1]);
+    const auto diffuse = tw_test::AlbedoBytes<uint8_t>(ReadTexture(guides[0].Get(), GUIDE_BYTES[0]));
+    const auto specular = tw_test::AlbedoBytes<uint8_t>(ReadTexture(guides[1].Get(), GUIDE_BYTES[1]));
     const auto normals = ReadTexture(guides[2].Get(), GUIDE_BYTES[2]);
     const auto roughness = ReadTexture(guides[3].Get(), GUIDE_BYTES[3]);
     size_t ours = 0;

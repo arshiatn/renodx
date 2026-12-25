@@ -31,7 +31,7 @@
 //   roughness guide stores it in 8 bits. d_water_1210 4.11 item 4's check: equal bytes at the roughness settings, but one
 //   step apart on Faded's mid-fade at Softer Water's 0.06.
 //   1 Constant [OURS: the old guide, bare F0 (no view Fresnel), as the 8-bit guide stores 0.02 (5 / 255): kept as the
-//   default for the add-ons not ported or tested with NVIDIA's (32-bit Attila, the other games' includes, R-1565's scope)].
+//   default for the add-ons not ported or tested with NVIDIA's (32-bit Attila, the other games' includes, R-1565's scope)]. The guide is a float now, the value the same.
 //   2 Faded [OURS: d_water_1210 rev 14 4.10 / 4.11, an Experimental choice; RRG and NRD give no motion term]:
 //   lerp(NVIDIA's, Constant, saturate(|motion| / g_water_fade_motion)), the motion t3: the AA pass's form (aa_dlaa_prepare)
 //   made at the reflection pass from its depth (the water in it) and the object motion drawn so far (anti_aliasing.hpp
@@ -101,8 +101,8 @@ cbuffer OceanSharedConstants : register(b2) {
   float g_transparency_exponential_scale : packoffset(c3);
 };
 #endif
-RWTexture2D<unorm float4> diffuse_albedo : register(u0);
-RWTexture2D<unorm float4> specular_albedo : register(u1);
+RWTexture2D<float4> diffuse_albedo : register(u0);
+RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
 RWTexture2D<unorm float> roughness : register(u3);
 RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a traced frame's nine counts (WriteGuides)
@@ -174,7 +174,6 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 normal = gbuffer_normal[id.xy];
   const float4 colour = gbuffer_colour[id.xy];
   const float4 material = gbuffer_material[id.xy];
-  const float3 albedo = colour.rgb * colour.rgb;
   const bool sky = all(normal.xyz == 0.f);
 #if defined(TW_RR_MODELS)
   const bool skin = (game_stencil[id.xy].g & 3u) == 3u;
@@ -186,9 +185,6 @@ void main(uint3 id : SV_DispatchThreadID)
   const float depth = drawn_depth[id.xy];
   const bool drawn_since = (g_late_layers & LATE_PASS_DEPTH) != 0u && depth != pass_depth[id.xy];
   if (!water && !drawn_since) return;
-#else
-  const float3 diffuse = skin ? colour.rgb : (water ? (float3)0.f : albedo * (1.f - colour.a));
-  diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : diffuse, 1.f);
 #endif
   const float3 world = normal.xyz * 2.f - 1.f;
   const float3 world_normal = (sky || dot(world, world) == 0.f) ? (float3)0.f : normalize(world);
@@ -272,14 +268,18 @@ void main(uint3 id : SV_DispatchThreadID)
     }
     bed_place = clamp(bed_place + shift, 0.5f / size, (1.f / g_inverse_render_size - 0.5f) / size);
   }
-  diffuse_albedo[id.xy] = float4(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, 1.f);
-  specular_albedo[id.xy] = float4(lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight), 1.f);
+  const float3 specular = lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight);
+  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, specular), 1.f);
+  specular_albedo[id.xy] = float4(specular, 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
   if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(water_roughness);
 #else
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
-  specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
+  const float3 specular = sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v));
+  const float3 diffuse = skin ? colour.rgb : (water ? (float3)0.f : colour.rgb * colour.rgb * (1.f - colour.a));
+  diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : RrDiffuseAlbedo(diffuse, specular), 1.f);
+  specular_albedo[id.xy] = float4(specular, 1.f);
 #if defined(TW_RR_MODELS)
   // Skin the sun lights by the game's own formula, turned from it too: only that gets a sun ray [NV: NRD-Sample a4f1be9
   // TraceOpaque.cs.hlsl:491, `Luminance( Ldirect ) != 0`].

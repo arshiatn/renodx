@@ -2820,7 +2820,7 @@ class RtScene12 {
       if (shared.normals != 0 && shared.diffuse_albedo != 0 && shared.roughness != 0 && open(shared.normals, &guide_normals_)
           && open(shared.diffuse_albedo, &guide_albedo_) && open(shared.roughness, &guide_roughness_)) {
         const auto normals_view = view(DXGI_FORMAT_R16G16B16A16_FLOAT);
-        const auto albedo_view = view(DXGI_FORMAT_R8G8B8A8_UNORM);
+        const auto albedo_view = view(AlbedoFormat(guide_albedo_.Get()));
         const auto roughness_view = view(DXGI_FORMAT_R8_UNORM);
         device_->CreateShaderResourceView(guide_normals_.Get(), &normals_view, Descriptor(GUIDE_NORMALS));
         guide_normals_writable_ = (guide_normals_->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
@@ -2836,7 +2836,7 @@ class RtScene12 {
       // rr_specular.hlsli) for ReSTIR GI's test of like materials, and to record it (older recordings have none, their player
       // block's handle 0).
       if (shared.specular_albedo != 0 && open(shared.specular_albedo, &guide_specular_albedo_)) {
-        const auto specular_view = view(DXGI_FORMAT_R8G8B8A8_UNORM);
+        const auto specular_view = view(AlbedoFormat(guide_specular_albedo_.Get()));
         device_->CreateShaderResourceView(guide_specular_albedo_.Get(), &specular_view, Descriptor(GUIDE_SPECULAR_ALBEDO));
       } else {
         guide_specular_albedo_.Reset();
@@ -5159,6 +5159,7 @@ class RtScene12 {
     const PlaybackRequest& request = playback_.requests[index];
     ID3D12GraphicsCommandList4* list = RecorderList();
     ComPtr<ID3D12Resource> sun_upload;
+    ComPtr<ID3D12Resource> fog_upload;
     const auto sun_texture = playback_.textures.find("sun");
     if (list != nullptr) {
       ServeStamp(list, SERVE_INPUTS);
@@ -5169,24 +5170,39 @@ class RtScene12 {
                                                                && !PlaySlices(list, report)) {
         return false;
       }
-      if (sun != nullptr && sun_texture != playback_.textures.end()) {
-        sun_upload = Buffer(256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      // `texels` over the sun texture's from `first` on, in the first row.
+      const auto write_sun = [&](ComPtr<ID3D12Resource>* upload, UINT first, std::span<const std::array<float, 4>> texels) {
+        *upload = Buffer(256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
         void* mapped = nullptr;
-        if (!sun_upload || sun_texture->second->GetDesc().Format != DXGI_FORMAT_R32G32B32A32_FLOAT || FAILED(sun_upload->Map(0, nullptr, &mapped))) {
-          *report = "the sun's texel could not be written (not RGBA32F, or no memory)";
+        if (!*upload || sun_texture->second->GetDesc().Format != DXGI_FORMAT_R32G32B32A32_FLOAT || FAILED((*upload)->Map(0, nullptr, &mapped))) {
+          *report = "the sun texture's texels could not be written (not RGBA32F, or no memory)";
           return false;
         }
-        std::memcpy(mapped, sun->data(), sizeof(*sun));
-        sun_upload->Unmap(0, nullptr);
+        std::memcpy(mapped, texels.data(), texels.size_bytes());
+        (*upload)->Unmap(0, nullptr);
         const auto to_copy = Transition(sun_texture->second.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         list->ResourceBarrier(1, &to_copy);
         const D3D12_TEXTURE_COPY_LOCATION destination = {.pResource = sun_texture->second.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
         const D3D12_TEXTURE_COPY_LOCATION source = {
-            .pResource = sun_upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .Width = 1, .Height = 1, .Depth = 1, .RowPitch = 256}}};
-        list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+            .pResource = upload->Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            .PlacedFootprint = {.Footprint = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .Width = static_cast<UINT>(texels.size()), .Height = 1, .Depth = 1, .RowPitch = 256}}};
+        list->CopyTextureRegion(&destination, first, 0, 0, &source, nullptr);
         const auto copied = Transition(sun_texture->second.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
         list->ResourceBarrier(1, &copied);
+        return true;
+      };
+      if (sun != nullptr && sun_texture != playback_.textures.end() && !write_sun(&sun_upload, 0, {sun, 1})) return false;
+      // RENODX_TW_PLAY_BATTLE_FOG=<a file of 64 bytes>: the battle fog's four texels (rt_battle_fog.hlsli) in every request, for a
+      // recording made without them. Another size: a run without its fog would read as one with it.
+      if (std::array<wchar_t, MAX_PATH> fog_path = {};
+          sun_texture != playback_.textures.end() && GetEnvironmentVariableW(L"RENODX_TW_PLAY_BATTLE_FOG", fog_path.data(), static_cast<DWORD>(fog_path.size())) != 0) {
+        std::array<std::array<float, 4>, 4> fog = {};
+        std::ifstream file(fog_path.data(), std::ios::binary);
+        if (!file.read(reinterpret_cast<char*>(fog.data()), sizeof(fog)) || file.peek() != std::ifstream::traits_type::eof()) {
+          *report = "RENODX_TW_PLAY_BATTLE_FOG: not a file of 64 bytes";
+          return false;
+        }
+        if (!write_sun(&fog_upload, 10, fog)) return false;
       }
       ServeStamp(list, SERVE_END);
     }
@@ -15094,7 +15110,8 @@ class RtScene12 {
            .descriptor = PREVIOUS_POSITIONS, .view = ReferenceView::ARRAY, .format = DXGI_FORMAT_R32G32B32A32_FLOAT});
       add({.name = "guide_normals", .source = guide_normals_.Get(), .state = guide_state, .descriptor = GUIDE_NORMALS, .format = DXGI_FORMAT_R16G16B16A16_FLOAT,
            .written = true});
-      add({.name = "guide_albedo", .source = guide_albedo_.Get(), .state = guide_state, .descriptor = GUIDE_ALBEDO, .format = DXGI_FORMAT_R8G8B8A8_UNORM, .written = true});
+      add({.name = "guide_albedo", .source = guide_albedo_.Get(), .state = guide_state, .descriptor = GUIDE_ALBEDO,
+           .format = AlbedoFormat(guide_albedo_.Get()), .written = true});
       add({.name = "guide_roughness", .source = guide_roughness_.Get(), .state = guide_state, .descriptor = GUIDE_ROUGHNESS, .format = DXGI_FORMAT_R8_UNORM,
            .written = true});
       add({.name = "visibility", .source = visibility_.Get(), .state = WRITTEN, .descriptor = VISIBILITY, .view = ReferenceView::TEXTURE_UAV,
@@ -15485,6 +15502,11 @@ class RtScene12 {
     return host.context->Begin(ask);
   }
 
+  // An albedo guide's own format: 8 bits a channel from an add-on or a take before v80.
+  static DXGI_FORMAT AlbedoFormat(ID3D12Resource* guide) {
+    return (guide != nullptr) ? guide->GetDesc().Format : DXGI_FORMAT_R11G11B10_FLOAT;
+  }
+
   // What each place's Record takes alike. The guides' and the motion's states as they are on `list` now.
   RrgRequest RrgRequestOf(const dlaa_bridge::Shared& shared, uint32_t version, ID3D12GraphicsCommandList* list, UINT slot, const std::array<D3D12_RESOURCE_STATES, 4>& guides,
                           D3D12_RESOURCE_STATES motion) const {
@@ -15507,8 +15529,8 @@ class RtScene12 {
     }
     request.inputs[0] = {.resource = guide_normals_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT, .state = guides[0]};
     request.inputs[1] = {.resource = guide_roughness_.Get(), .format = DXGI_FORMAT_R8_UNORM, .state = guides[1]};
-    request.inputs[2] = {.resource = guide_albedo_.Get(), .format = DXGI_FORMAT_R8G8B8A8_UNORM, .state = guides[2]};
-    request.inputs[3] = {.resource = guide_specular_albedo_.Get(), .format = DXGI_FORMAT_R8G8B8A8_UNORM, .state = guides[3]};
+    request.inputs[2] = {.resource = guide_albedo_.Get(), .format = AlbedoFormat(guide_albedo_.Get()), .state = guides[2]};
+    request.inputs[3] = {.resource = guide_specular_albedo_.Get(), .format = AlbedoFormat(guide_specular_albedo_.Get()), .state = guides[3]};
     if (moved != nullptr) {
       request.inputs[4] = {.resource = moved, .format = moved->GetDesc().Format, .state = motion};
     }
@@ -20058,7 +20080,10 @@ class RtScene12 {
     // Torch Light in Path-Traced GI's T1 (PT DI step 3): rt_lights' torch light at the render pixels while the row's paths
     // asked within HISTORY_FRAMES (ExpireHistory gives it back after), for this frame's paths (torch_irradiance_frame_).
     // Not with the whole list: rt_lights knows b4's 128 alone, a torch past them would be missing in it.
-    const bool torch_written = local_lights && SentLights(shared, version).empty() && lights_torch_pipelines_[0] && torch_light_frame_ != UINT32_MAX
+    // Nor of real torches (a list that found no room): this light knows neither the fog on a torch's way nor the most one sample may bring,
+    // the paths' own ray does (rt_path.hlsli TorchLight).
+    const bool torch_written = local_lights && SentLights(shared, version).empty() && (version < 32 || (shared.rt_light_kinds[0] & dlaa_bridge::RT_LIGHT_REAL) == 0)
+                               && lights_torch_pipelines_[0] && torch_light_frame_ != UINT32_MAX
                                && torch_light_frame_ + HISTORY_FRAMES >= frame
                                && (torch_irradiance_ || Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, &torch_irradiance_));
     if (torch_written) {

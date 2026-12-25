@@ -48,7 +48,9 @@
 // 13. (12-22, R-2610) Ray Reconstruction's guides (aa_rr_guides_models) over random channel 3 bytes, on skin its mask: a skin pixel
 //     has its colour as the diffuse albedo, the specular albedo of a grey F0 (channel 2's alpha) and its own roughness, whatever
 //     channel 3 holds; another pixel its own model's colour, or with the flag 4 water's (none); each to its 8 bits. Without the
-//     stencil most skin pixels miss.
+//     stencil most skin pixels miss. (12-24) In the bridge's own format, R11G11B10_FLOAT, over black and nearly black colours with and
+//     without a reflectance: no pixel has both albedos 0; where their mean is under 0.0001 the diffuse one has 0.0001 more [NV: RTXPT
+//     DenoisingGuidesBaker.hlsl:492-495], elsewhere it is the surface's own, each within the format's step.
 // 14. (12-22, R-1959; written before its data) The samples' planes, through OnSunDraw: with Back-Face Rejection on, the planes' first level has
 //     every texel's own depth and the made surface's plane (where it is flat, within 0.01), its levels the depths the geometry's levels
 //     have; the trace is the module's trace shader on them with the prepared geometry at t48, bit for bit, and not the one with either
@@ -102,6 +104,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_guide_albedo.hpp"
 #if defined(RENODX_NRD_D3D11)
 #include <NRD.h>
 
@@ -2394,15 +2397,16 @@ void Guides() {
   const Texture white = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, bytes.data(), 4);  // F0 = channel 2's alpha, no flags
   for (uint32_t& texel : bytes) texel = static_cast<uint32_t>(random());
   const Texture masks = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, bytes.data(), 4);
-  const std::array guides = {Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS),
-                             Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8_UNORM, ALL_BINDS)};
+  std::array guides = {Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS),
+                       Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8_UNORM, ALL_BINDS)};
+  const auto albedo_bytes = [](const Texture& guide) { return tw_test::AlbedoBytes<std::array<uint8_t, 4>>(Read<std::array<float, 4>>(guide.texture.Get())); };
   std::array<float, 32> camera = {};
   for (size_t index = 0; index < 4; ++index) camera[index * 5] = 1.f;
   const auto constants = Constants(camera.data(), sizeof(camera));
   const auto colours = Read<std::array<uint8_t, 4>>(scene.gbuffer[1].texture.Get());
-  const auto dispatch = [&](const Texture& channel_3, ID3D11ShaderResourceView* stencil) {
+  const auto dispatch = [&](const Texture& channel_2, const Texture& channel_3, ID3D11ShaderResourceView* stencil) {
     context->ClearState();
-    const std::array<ID3D11ShaderResourceView*, 3> inputs = {scene.gbuffer[0].srv.Get(), scene.gbuffer[1].srv.Get(), channel_3.srv.Get()};
+    const std::array<ID3D11ShaderResourceView*, 3> inputs = {scene.gbuffer[0].srv.Get(), channel_2.srv.Get(), channel_3.srv.Get()};
     const std::array<ID3D11UnorderedAccessView*, 4> outputs = {guides[0].uav.Get(), guides[1].uav.Get(), guides[2].uav.Get(), guides[3].uav.Get()};
     context->CSSetShader(shader.Get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
@@ -2411,13 +2415,13 @@ void Guides() {
     context->CSSetUnorderedAccessViews(0, 4, outputs.data(), nullptr);
     context->Dispatch((scene.width + 7) / 8, (scene.height + 7) / 8, 1);
   };
-  dispatch(white, nullptr);
-  const auto grey = Read<std::array<uint8_t, 4>>(guides[1].texture.Get());
+  dispatch(scene.gbuffer[1], white, nullptr);
+  const auto grey = albedo_bytes(guides[1]);
   const auto plain_roughness = Read<uint8_t>(guides[3].texture.Get());
   for (const bool bound : {true, false}) {
-    dispatch(masks, bound ? twattila::material_id::Stencil(device.Get(), scene.depth_view.Get()) : nullptr);
-    const auto got = Read<std::array<uint8_t, 4>>(guides[0].texture.Get());
-    const auto specular = Read<std::array<uint8_t, 4>>(guides[1].texture.Get());
+    dispatch(scene.gbuffer[1], masks, bound ? twattila::material_id::Stencil(device.Get(), scene.depth_view.Get()) : nullptr);
+    const auto got = albedo_bytes(guides[0]);
+    const auto specular = albedo_bytes(guides[1]);
     const auto roughness = Read<uint8_t>(guides[3].texture.Get());
     // Standard, skin; the skin whose mask has the water flag's bit.
     std::array<size_t, 2> right = {};
@@ -2449,6 +2453,61 @@ void Guides() {
       Bar(13, right[0] == pixels[0] && right[1] * 2 < pixels[1], Text("control: without the stencil %zu of %zu skin pixels do", right[1], pixels[1]));
     }
   }
+  constexpr std::array<uint8_t, 8> DARK = {0, 0, 0, 0, 1, 2, 11, 200};
+  std::vector<std::array<uint8_t, 4>> dark(bytes.size());
+  for (auto& texel : dark) {
+    const uint32_t bits = random();
+    texel = {DARK[bits & 7u], DARK[(bits >> 3) & 7u], DARK[(bits >> 6) & 7u], DARK[(bits >> 9) & 7u]};
+    if ((bits & 0x7000u) == 0) {
+      texel = {};
+    }
+  }
+  const Texture blacks = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, dark.data(), 4);
+  for (size_t guide = 0; guide < 2; ++guide) guides[guide] = Make(scene.width, scene.height, DXGI_FORMAT_R11G11B10_FLOAT, ALL_BINDS);
+  dispatch(blacks, masks, twattila::material_id::Stencil(device.Get(), scene.depth_view.Get()));
+  const auto unpacked = [](const Texture& guide) {
+    const auto words = Read<uint32_t>(guide.texture.Get());
+    std::vector<DirectX::XMFLOAT3> values(words.size());
+    std::ranges::transform(words, values.begin(), [](uint32_t word) {
+      const DirectX::PackedVector::XMFLOAT3PK packed(word);
+      DirectX::XMFLOAT3 value = {};
+      DirectX::XMStoreFloat3(&value, DirectX::PackedVector::XMLoadFloat3PK(&packed));
+      return value;
+    });
+    return values;
+  };
+  const auto diffuse = unpacked(guides[0]);
+  const auto specular = unpacked(guides[1]);
+  size_t both_black = 0;
+  size_t both_zero = 0;
+  size_t raised = 0;
+  size_t off = 0;
+  for (size_t index = 0; index < diffuse.size(); ++index) {
+    const bool skin = (scene.stencil[index] & 3) == 3;
+    const bool water = !skin && ((bytes[index] >> 24) & 4u) != 0;
+    const std::array<double, 3> got = {diffuse[index].x, diffuse[index].y, diffuse[index].z};
+    const std::array<double, 3> beside = {specular[index].x, specular[index].y, specular[index].z};
+    std::array<double, 3> own = {};
+    double mean = 0;
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const double colour = dark[index][channel] / 255.0;
+      own[channel] = skin ? colour : (water ? 0.0 : colour * colour * (1.0 - dark[index][3] / 255.0));
+      mean += (own[channel] + beside[channel]) / 3.0;
+    }
+    both_black += (mean == 0.0) ? 1 : 0;
+    both_zero += (got == std::array<double, 3>{} && beside == std::array<double, 3>{}) ? 1 : 0;
+    if (std::abs(mean - 0.0001) < 0.000004) continue;  // the specular one is read after its rounding
+    const double added = (mean < 0.0001) ? 0.0001 : 0.0;
+    raised += (added != 0.0) ? 1 : 0;
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const double wanted = own[channel] + added;
+      // One step of the format at this value: 6 bits of mantissa (blue 5) under the value's power of 2, whose least is 2^-14.
+      const double step = std::ldexp(1.0, std::ilogb(std::max(wanted, 0x1p-14)) - (channel == 2 ? 5 : 6));
+      off += ((wanted == 0.0) ? got[channel] == 0.0 : std::abs(got[channel] - wanted) <= step) ? 0 : 1;
+    }
+  }
+  Bar(13, both_black > 1000 && both_zero == 0 && raised >= both_black && off == 0,
+      Text("the guides in R11G11B10_FLOAT: %zu black surfaces without a reflectance, %zu pixels with both albedos 0, %zu raised, %zu channels off", both_black, both_zero, raised, off));
   context->ClearState();
 }
 
