@@ -3203,15 +3203,18 @@ int main(int argc, char** argv) {
     if (!one_lookup) ++failures;
   }
 
-  // 14. The mark and the starts, in the text.
+  // 14. The mark and the starts, in the text; and the host's side of the occlusion round the normal (part 19 sets the bit itself).
   {
     struct Pin {
       const char* file;
       const char* text;
       size_t times;
     };
-    constexpr std::array<Pin, 23> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+    constexpr std::array<Pin, 26> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
                                            {"rt_core.hpp", "(host.ground_lifted ? POSITIONS_GROUND_LIFTED : 0u)}", 1},
+                                           {"addon.cpp", "host.occlusion_round_normal = true;", 1},
+                                           {"rt_core.hpp", "(internal::host.occlusion_round_normal ? dlaa_bridge::RT_REFLECTION_OCCLUSION_NORMAL : 0u)", 1},
+                                           {"rt_core.hpp", "(internal::host.occlusion_round_normal ? 50.f : 10.f) * internal::RangeScale()", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(0.f, 0.f, 0.f, 1.f + (float)(size.w & POSITIONS_GROUND_LIFTED));", 1},
                                            {"dlaa_helper\\rt_start_place.hlsli", "const float height = place.y + eye.y;", 1},
