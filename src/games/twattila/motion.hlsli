@@ -28,6 +28,7 @@ cbuffer motion_VS : register(b12)
   float4 motion_game_jitter;  // in-draw motion (motion_draw_*.vs): the jitter the game's rows hold (xy, clip per w)
 #ifdef MOTION_PAST
   float4 motion_eye;  // xyz this frame's eye: both cameras' rows above take places from it (motion_past.hlsli MotionClip)
+  float4 motion_previous_eye;  // xyz last frame's eye (no past: this frame's), where a vertex's place hangs on it (grass)
 #endif
 }
 

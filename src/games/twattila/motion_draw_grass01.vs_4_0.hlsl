@@ -48,6 +48,7 @@ cbuffer wind_VS : register(b1)
 #include "./motion.hlsli"
 
 static float motion_time;
+static float3 motion_camera;  // where a blade's height is seen from
 static float4 motion_rows[4];
 
 void GameMain(
@@ -77,7 +78,7 @@ void GameMain(
   r0.x = v5.w;
   r0.y = v6.w;
   r0.z = v7.w;
-  r0.xyz = -camera_position.xyz + r0.xyz;
+  r0.xyz = -motion_camera + r0.xyz;
   r0.x = dot(r0.xyz, r0.xyz);
   r0.x = sqrt(r0.x);
   r0.x = (0.00999999978 / SI.grass_height_distance) * r0.x;  // RenoDX: Grass Height Distance
@@ -193,6 +194,7 @@ void main(
   motion_rows[2] = view_projection._m02_m12_m22_m32;
   motion_rows[3] = view_projection._m03_m13_m23_m33;
   motion_time = time_in_sec;
+  motion_camera = camera_position;
   GameMain(v0, v1, v2, v3, v4, v5, v6, v7, v8, o0, o1, o2, o3, p3, o4, o5, o6, o7);
   draw_o0 = o0.xyzw;
   draw_o1 = o1.xyzw;
@@ -215,6 +217,9 @@ void main(
   const float4 world = o0;
 #endif
   motion_time = motion_times.x;
+#ifdef MOTION_PAST
+  motion_camera = motion_previous_eye.xyz;
+#endif
   GameMain(v0, v1, v2, v3, v4, v5, v6, v7, v8, o0, o1, o2, o3, p3, o4, o5, o6, o7);
   const float4 previous_world = o0;
   // Both clip positions with x and y in render pixels; this frame's without the jitter (x w).

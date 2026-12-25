@@ -2543,7 +2543,8 @@ inline bool MotionView(ID3D11Buffer* camera, object_motion::View* view) {
                     .times = {previous.time, upload->camera.time, static_cast<float>(runtime.render_width),
                               static_cast<float>(runtime.render_height)},
                     .game_jitter = {upload->camera.jitter_clip[0], upload->camera.jitter_clip[1], 0.f, 0.f},
-                    .eye = {upload->camera.position[0], upload->camera.position[1], upload->camera.position[2], 0.f}},
+                    .eye = {upload->camera.position[0], upload->camera.position[1], upload->camera.position[2], 0.f},
+                    .previous_eye = {previous.position[0], previous.position[1], previous.position[2], 0.f}},
       .camera_cut = camera_cut::frame_cut.load(std::memory_order_relaxed),
   };
   return true;
