@@ -7726,7 +7726,7 @@ inline void StartProfile() {
   auto& profile = runtime.profile;
   if (profile.file.is_open()) return;
   profile = {};
-  profile.path = renodx::utils::platform::GetCurrentProcessPath().parent_path() / "tw_rt_profile.csv";
+  profile.path = renodx::utils::path::GetExecutableBasePath() / "tw_rt_profile.csv";
   profile.file.open(profile.path, std::ios::trunc);
   if (!profile.file) {
     renodx::utils::log::w("[Total War] Ray tracing profile: ", renodx::utils::path::ToUtf8(profile.path), " could not be written.");
