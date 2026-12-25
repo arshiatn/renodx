@@ -79,6 +79,7 @@
 #include "./forward_shadows.hpp"
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
+#include "./grass_once.hpp"
 #include "./graphics_page.hpp"
 #include "./psycho35_settings.hpp"
 #include "./late_light.hpp"
@@ -967,6 +968,7 @@ bool SteadyShadowMaps(const twattila::rt_scene::Settings& rt_settings) {
   return steady_shadow_maps_row != 0.f && !(rt_settings.shadows_only && rays_shadow_the_sun);
 }
 float soldiers_out_of_view_row = twattila::soldier_reach::DEFAULT_PLACE;
+float faster_grass_row = 0.f;
 twattila::soldier_reach::State soldier_reach_state;
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
@@ -2506,6 +2508,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::particle_layer::Update(swapchain);
   if constexpr (ATTILA64) {
     twattila::water_light::OnPresent();
+    twattila::grass_once::OnPresent();
   }
   // Before any setting is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS
   // on Intel's, else FSR.
@@ -3926,6 +3929,19 @@ void ConfigureAddon() {
     settings.push_back(setting);
   }
 
+  if constexpr (ATTILA64) {
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "FasterGrass",
+        .binding = &faster_grass_row,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Faster Grass (Experimental)",
+        .section = "Graphics (Experimental)",
+        .tooltip = "Each blade of grass is drawn once for both of its sides, not twice. Same picture, faster in tall grass.\n"
+                   "Works while ray tracing is on.",
+        .labels = {"Off", "On"},
+    });
+  }
   // Appended Settings (About)
   settings.insert(settings.end(), {
       new renodx::utils::settings::Setting{
@@ -5404,6 +5420,14 @@ bool AttachAddon() {
     // 64-bit only: the 32-bit add-on is frozen.
     twattila::view_share::SetTargetSizes(std::array<const char*, 1>{"g_page_touch_constants"});
   }
+  for (const uint32_t shader_hash : GRASS_VERTEX_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnGrassDumpDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  if constexpr (ATTILA64) {
+    // Before every hook that reads a grass draw after it (the rays' capture, the motion's redraw): they find the game's own draw again.
+    twattila::grass_once::Install(GRASS_VERTEX_SHADERS, &faster_grass_row);
+  }
   twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
@@ -5497,10 +5521,6 @@ bool AttachAddon() {
       renodx::utils::command_action::Register(
           OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
     }
-  }
-  for (const uint32_t shader_hash : GRASS_VERTEX_SHADERS) {
-    renodx::utils::command_action::Register(
-        OnGrassDumpDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
 #ifdef TWATTILA_HIT_MATERIALS
   twattila::rt_terrain::Install(__rt_terrain_heights);
@@ -5760,6 +5780,9 @@ void DetachAddon() {
 #endif
   renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
+  if constexpr (ATTILA64) {
+    twattila::grass_once::Uninstall();
+  }
   if constexpr (ATTILA64) {
     twattila::torch_di_host::Uninstall();
   }
