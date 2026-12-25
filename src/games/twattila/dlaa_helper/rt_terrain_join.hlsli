@@ -56,6 +56,7 @@
 #define TERRAIN_BLEND_ALPHA_ADD 2u
 #define TERRAIN_BLEND_ALPHA     3u
 #define TERRAIN_BLEND_UNKNOWN   4u
+#define TERRAIN_BLENDS_UNKNOWN  0x24924u  // all six parts: no material draw came for the rock
 #define TERRAIN_NO_LAYER        0xFFFFFFFFu  // rt_terrain_bake.hpp's NO_LAYER: 78D5A2EC was not drawn
 
 static const uint TERRAIN_LEVELS = 8u;
@@ -273,7 +274,8 @@ void ReadTerrainGlobalBlend(TERRAIN_INPUTS inputs, TerrainHit hit, out float3 co
 
 // 78D5A2EC under the ground's sums, where the game drew it (`blends`: its blend state, or TERRAIN_NO_LAYER). It takes its place from
 // the camera's ray, so the bake can't draw it from above. Its own state puts it over nothing, the game's first draw into the sums;
-// the boxes and tiles add to that, whatever that state is. Rocks go over all of it (AddTerrainTargets), after this.
+// the boxes and tiles add to that, whatever that state is. The game draws the rocks before the boxes; all of them add, so a hit's rock
+// may come after this (AddTerrainTargets).
 TerrainSums AddTerrainGlobalLayer(TERRAIN_INPUTS inputs, TerrainHit hit, uint blends, TerrainSums sums) {
   if (blends == TERRAIN_NO_LAYER) return sums;
   float3 colour;

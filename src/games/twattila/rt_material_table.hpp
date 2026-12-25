@@ -300,23 +300,43 @@ class Surfaces {
     return {.number = number};
   }
 
-  [[nodiscard]] bool HasRock(const rt_terrain::RockKey& key) { return OpenRock(key) != rocks_.end(); }
+  // Whether a rock of that mesh has no material yet.
+  [[nodiscard]] bool HasRock(const rt_terrain::RockKey& key) const {
+    return std::ranges::any_of(rocks_, [&](const Rock& rock) { return !rock.filled && rock.key.SameMesh(key); });
+  }
 
   // A rock's material draw, its state bound: the material and constants of the first surface reserved for that mesh with as many instances that has
-  // none yet [OURS OP-281: a pass's n-th draw of a mesh is the n-th one captured]. The caller has the pipeline as for WriteConstants. `*mesh`: the
-  // captured one. Number 0: there is none, or the shader writes no material that the rays know.
-  Draw FillRock(ID3D11DeviceContext* native, uint32_t pixel_shader, const rt_terrain::RockKey& key, uint64_t* mesh) {
-    const auto rock = OpenRock(key);
-    Writer* const writer = (rock != rocks_.end() ? WriterOf(pixel_shader) : nullptr);
+  // none yet [OURS OP-281: a pass's n-th draw of a mesh is the n-th one captured]. Where none has as many, the game shared the mesh's instances out
+  // otherwise in its two passes: the draw fills the open ones in their order until its instances are used up. The caller has the pipeline as for
+  // WriteConstants. `*material`: theirs. The captured meshes; none: no rock is open, or the shader writes no material that the rays know.
+  std::vector<uint64_t> FillRock(ID3D11DeviceContext* native, uint32_t pixel_shader, const rt_terrain::RockKey& key, uint32_t* material) {
+    Writer* const writer = WriterOf(pixel_shader);
     if (writer == nullptr) return {};
-    const Draw draw = FillSurface(native, pixel_shader, rock->layout, writer, rock->number);
-    WriteConstants(native, draw);
-    *mesh = rock->mesh;
-    rock->filled = true;
-    if ((writer->map.form & MATERIAL_KIND) != MATERIAL_KIND_ROCK) {
-      rocks_.erase(rock);  // a finished pixel's: nothing of the ground in it
+    const bool joins_ground = (writer->map.form & MATERIAL_KIND) == MATERIAL_KIND_ROCK;
+    auto rock = std::ranges::find_if(rocks_, [&](const Rock& open) { return !open.filled && open.key.instances == key.instances && open.key.SameMesh(key); });
+    if (rock == rocks_.end()) {
+      rock = rocks_.begin();
     }
-    return draw;
+    std::vector<uint64_t> meshes;
+    uint32_t left = key.instances;
+    while (rock != rocks_.end() && left != 0) {
+      if (rock->filled || !rock->key.SameMesh(key)) {
+        ++rock;
+        continue;
+      }
+      const Draw draw = FillSurface(native, pixel_shader, rock->layout, writer, rock->number);
+      WriteConstants(native, draw);
+      *material = draw.material;
+      meshes.push_back(rock->mesh);
+      rock->filled = true;
+      left -= std::min(left, rock->key.instances);
+      if (joins_ground) {
+        ++rock;
+      } else {
+        rock = rocks_.erase(rock);  // a finished pixel's: nothing of the ground in it
+      }
+    }
+    return meshes;
   }
 
   // This frame's rocks whose targets join the ground's sums, or that no material draw came for, in the order of SetRockBlends.
@@ -622,11 +642,6 @@ class Surfaces {
     }
     entry->second = std::move(writer);
     return entry->second.get();
-  }
-
-  // The first rock of that mesh with as many instances that has no material yet.
-  std::vector<Rock>::iterator OpenRock(const rt_terrain::RockKey& key) {
-    return std::ranges::find_if(rocks_, [&](const Rock& rock) { return !rock.filled && rock.key.instances == key.instances && rock.key.SameMesh(key); });
   }
 
   [[nodiscard]] bool SurfaceFits() {

@@ -180,8 +180,8 @@ MaterialPoint ReadHitPoint(HitEntry entry, uint words_kind, uint record_index, u
 }
 
 // The normal a GI sample keeps of its hit, for the reuse's Jacobian: the mesh's own between its corners, turned to the ray [NV: RTXDI
-// FullSample BrdfRayTracing.hlsl:244-246; dxvk-remix a437ee8 integrator_indirect.slangh:353], the triangle's where the mesh brings none
-// [NV: dxvk-remix surface_interaction.slangh:436].
+// FullSample BrdfRayTracing.hlsl:246, SceneGeometry.hlsli:114-116; dxvk-remix a437ee8 integrator_indirect.slangh:350 keeps the mesh's too, turned to
+// the triangle's side and bent], the triangle's where the mesh brings none [NV: dxvk-remix surface_interaction.slangh:436].
 #define READ_HIT_MESH_NORMAL(query, surface_point, ray)                                                                                   \
   ReadHitMeshNormal((query).CommittedInstanceIndex(), (query).CommittedInstanceID() + (query).CommittedGeometryIndex(),                   \
                     (query).CommittedPrimitiveIndex(), (query).CommittedTriangleBarycentrics(), (float3x3)(query).CommittedObjectToWorld3x4(), \
@@ -198,10 +198,15 @@ float3 ReadHitMeshNormal(uint instance_index, uint record_index, uint primitive,
     if (words_kind != MATERIAL_KIND_GRASS || asfloat(entry.instance[0].y) != 0.f) {
       MaterialWords words;
       normal = ReadHitPoint(entry, words_kind, record_index, primitive, barycentrics, object_to_world, surface_point.position, words).normal;
+      // The game leaves a campaign tree's as the mesh has it (rt_capture_campaign_tree.vs_4_0.hlsl): here by the rows that place its shape
+      // [NV: RTXDI FullSample SceneGeometry.hlsli:115].
+      if (words_kind == MATERIAL_KIND_CAMPAIGN_TREE) {
+        normal = mul(float3x3(asfloat(entry.instance[0].xyz), asfloat(entry.instance[1].xyz), asfloat(entry.instance[2].xyz)), normal);
+      }
     }
   }
   const float squared = dot(normal, normal);
-  if (squared <= 0.f) return surface_point.face_normal;
+  if (!(squared > 0.f)) return surface_point.face_normal;  // none, or not a number
   normal *= rsqrt(squared);
   return dot(normal, ray) < 0.f ? normal : -normal;
 }
@@ -238,7 +243,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
 
   // The ground, by its record's mark: it has no surface, its material is the game's own join of the sums drawn from above [NV: dxvk-remix
   // a437ee8 rtx_terrain_baker.cpp:276-560], the bed of the sea its own texture. Without the game's join in this frame, or with a map that
-  // is not on the card: a surface without a material, as below. A rock has a surface, whose three targets go over those sums before the join.
+  // is not on the card: a surface without a material, as below. A rock has a surface, whose three targets add to those sums before the join.
   const uint record_flags = SCENE_RECORD(record_index).z >> 16;
   const uint2 ground = hit_ground[GROUND_FRAME].xy;
   const bool on_ground = HitSceneIsNow() && ground.x != 0u && (record_flags & (RECORD_MASKED | RECORD_GROUND)) == RECORD_GROUND;
@@ -246,10 +251,13 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   uint rock_blends = 0u;
   // The side that is its front: the ground's upper one.
   float3 front = surface_point.face_normal.y < 0.f ? -surface_point.face_normal : surface_point.face_normal;
-  [branch] if (!on_ground) {
-    HitEntry entry;
-    HitSurface surface;
-    ReadHitEntry(instance_index, entry, surface);
+  HitEntry entry = (HitEntry)0;
+  HitSurface surface = (HitSurface)0;
+  [branch] if (!on_ground) ReadHitEntry(instance_index, entry, surface);
+  // A rock with a depth draw and no material draw, as far out on the campaign map: the game's join colours it as ground.
+  const bool bare_rock = surface.layout == 0u && surface.rock_blends == TERRAIN_BLENDS_UNKNOWN && ground.x != 0u;
+  const bool ground_alone = on_ground || bare_rock;
+  [branch] if (!ground_alone) {
     const uint form = hit_materials[surface.material].form;
     const uint kind = form & MATERIAL_KIND;
     // Asked before the decode: form 0 decodes too, it is the floor's. rt_material_inputs.hpp Layout NONE: water, decals and particles; grass
@@ -336,9 +344,9 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   const GroundInputs ground_inputs = (GroundInputs)0;
   TerrainHit ground_hit;
   ground_hit.world = place;
-    // MaterialUnitLevel's, in metres of the map: the ground's textures lie over x and z, so a triangle's area in them is |y| of its normal
-    // times its own [NV: RTXPT TexLODHelpers.hlsli:114-160].
-    ground_hit.footprint = abs(cone_width) * exp2(bias) * sqrt(abs(surface_point.face_normal.y) / max(abs(dot(ray, surface_point.face_normal)), 1e-6f));
+  // MaterialUnitLevel's, in metres of the map: the ground's textures lie over x and z, so a triangle's area in them is |y| of its normal
+  // times its own [NV: RTXPT TexLODHelpers.hlsli:114-160].
+  ground_hit.footprint = abs(cone_width) * exp2(bias) * sqrt(abs(surface_point.face_normal.y) / max(abs(dot(ray, surface_point.face_normal)), 1e-6f));
   ground_map_missing = false;
   bool joined = true;
   TerrainMaterial terrain = (TerrainMaterial)0;
@@ -346,7 +354,7 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
     joined = ReadTerrainSeaFloor(ground_inputs, ground_hit, terrain);
   } else {
     TerrainSums sums = AddTerrainGlobalLayer(ground_inputs, ground_hit, ground.y, ReadTerrainSums(ground_inputs, place.xz));
-    if (!on_ground) sums = AddTerrainTargets(sums, rock, rock_blends);
+    if (!ground_alone) sums = AddTerrainTargets(sums, rock, rock_blends);
     terrain = JoinTerrain(ground_inputs, ground.x - 1u, sums, ground_hit);
   }
   result.there = joined && !ground_map_missing;

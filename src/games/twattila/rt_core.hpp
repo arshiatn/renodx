@@ -5689,7 +5689,7 @@ void CaptureDraw(Context& command, const void*) {
 }
 
 #ifdef TWATTILA_HIT_MATERIALS
-// After a rock's material draw (rt_material::ROCK_MATERIALS), its state bound: the surface that its captured depth draw reserved gets the material.
+// After a rock's material draw (rt_material::ROCK_MATERIALS), its state bound: the surfaces that its captured depth draws reserved get the material.
 template <typename Context>
 void FillRock(Context& command, const void*) {
   if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>) {
@@ -5720,8 +5720,8 @@ void FillRock(Context& command, const void*) {
     native->PSSetShader(nullptr, nullptr, 0);
     native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     dlaa_bridge::BeforeSharedWrites(native);
-    uint64_t mesh = 0;
-    const auto surface = rt_material::surfaces.FillRock(native, pixel_shader, rock, &mesh);
+    uint32_t material = 0;
+    const auto meshes = rt_material::surfaces.FillRock(native, pixel_shader, rock, &material);
     constexpr UINT APPEND = UINT_MAX;
     ID3D11Buffer* output = game_output.Get();
     native->SOSetTargets(1, &output, &APPEND);
@@ -5730,8 +5730,9 @@ void FillRock(Context& command, const void*) {
     native->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
     native->IASetPrimitiveTopology(topology);
     // As at a placed draw: of a mesh captured this frame Trace holds the material.
-    if (const auto known = runtime.known.find(mesh);
-        surface.number != 0 && known != runtime.known.end() && !known->second.gone && !rt_material::surfaces.Hold(&known->second.held, surface.material)) {
+    for (const uint64_t mesh : meshes) {
+      const auto known = runtime.known.find(mesh);
+      if (known == runtime.known.end() || known->second.gone || rt_material::surfaces.Hold(&known->second.held, material)) continue;
       known->second.gone = true;
       known->second.captured_again = false;
     }

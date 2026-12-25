@@ -2127,9 +2127,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #endif
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     // RTXPT's one point at the vertex (R-1974): posW from the triangle's vertices for everything here, its error scale and
-    // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal`, for the shading, the sides
-    // and the stored hit, is that face normal too (R-2365; RTXPT's faceNCorrected, PathTracerNEE.hlsli:180,
-    // PathTracerHandleHit.hlsli:223), not the pool's rounded one ([OURS, existing: no vertex normals at path hits]).
+    // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal`, for the sides and the caches, is
+    // that face normal too (R-2365; RTXPT's faceNCorrected, PathTracerNEE.hlsli:180), not the pool's rounded one; without the hits'
+    // materials the shading's and the stored hit's as well ([OURS, existing: no vertex normals there]).
     const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
@@ -2733,7 +2733,8 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
 // A neighbour's sample moved to this receiver: the Jacobian of its surface's solid angles from here over from there (the
 // sky's samples, no surface, as far as the sky: the same solid angle from either). The cosines saturated (X06): the hit's
 // normal faces the ray that made it (rt_scene.hlsli HitSurfacePoint), so a receiver behind its surface (a thin two-sided card)
-// gets 0, cut, not the front's light. src: RTXDI-Library Utils/Math.hlsli:144-151 (RTXDI_CalculatePartialJacobian's
+// gets 0, cut, not the front's light (with the hits' materials: behind the plane of the mesh's normal there).
+// src: RTXDI-Library Utils/Math.hlsli:144-151 (RTXDI_CalculatePartialJacobian's
 // saturate), :153-166 (RTXDI_CalculateJacobian). Today's abs() is the control: REUSE_TEST_JACOBIAN_ABS's bit
 // selects it (RENODX_TW_REUSE_JACOBIAN_ABS, rt_d3d12.hpp).
 float ReuseJacobian(Reservoir other, float3 other_origin, float3 origin) {

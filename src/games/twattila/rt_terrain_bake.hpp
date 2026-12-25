@@ -868,7 +868,7 @@ inline void FreeBake() {
 inline void FreeJoin() {
   runtime.join_inputs = {};
   runtime.join_copies = {};
-  runtime.sea = {};
+  runtime.sea.Reset();
   runtime.sea_copies = {};
   runtime.join_device = nullptr;
 }
@@ -900,7 +900,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   runtime.global_blends = NO_LAYER;
   runtime.join_inputs = {};  // the game's textures are its own again
   if (runtime.frame >= runtime.join_frame + RETAIN_FRAMES) {
-    runtime.sea = {};  // no ground in the last frame: the next may be another map's
+    runtime.sea.Reset();  // no ground in the last frame: the next may be another map's
   }
   if (runtime.bake.size != 0 && runtime.frame >= runtime.begun_frame + RETAIN_FRAMES) {
     FreeBake();
@@ -1173,7 +1173,7 @@ inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_roc
     if (by_mesh) {
       internal::NoteFault(Fault::ROCK_BY_MESH, "a rock's depth and material draws have other instances: paired by the mesh.");
     } else if (output.rock_blends.back() == BLENDS_UNKNOWN) {
-      internal::NoteFault(Fault::ROCK_ALONE, "a rock without a material draw that we know: the rays keep the colour of a hit without textures.");
+      internal::NoteFault(Fault::ROCK_ALONE, "a rock without a material draw that we know: the rays give it the ground's material.");
     }
   }
   return output;

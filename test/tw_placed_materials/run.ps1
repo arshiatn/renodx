@@ -26,6 +26,8 @@ $Faults = @(
   @{ Name = 'fade_kept'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);', 'if (fade != 0.f) native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);')) },
   # The join's own number of the sea bed's texture stands, not the bed's own draw's.
   @{ Name = 'sea_join'; Cells = 'ground'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->CopySubresourceRegion(constants_.Get(), 0, SEA_PLACE, 0, 0, sea, 0, &BOX);', '')) },
+  # A rock's material draw fills a depth draw with as many instances alone.
+  @{ Name = 'rock_split'; Cells = 'rock'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @("      rock = rocks_.begin();`n", '')) },
   @{ Name = 'empty_slot'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (floor && slot == NO_SLOT) {', 'if (slot != NO_SLOT) {')) }
 )
 $HelperFaults = @(
@@ -74,9 +76,12 @@ $HelperFaults = @(
   # A rock's blend word does not come along: it hides the ground's sums; its normal takes the weight, which the game's writer leaves out.
   @{ Name = 'rock_blends'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.rock_blends = job.rock_blends;', 'surface.rock_blends = 0u;')) },
   @{ Name = 'rock_normal'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('rock.normal = float4(decoded.normal, weight);', 'rock.normal = float4(weight * decoded.normal, weight);')) },
-  # A GI sample keeps the triangle's normal; the mesh's own, whichever way it looks.
-  @{ Name = 'kept_flat'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (squared <= 0.f) return surface_point.face_normal;', '  return surface_point.face_normal;')) },
+  # A rock without a material draw is no ground.
+  @{ Name = 'rock_bare'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('const bool ground_alone = on_ground || bare_rock;', 'const bool ground_alone = on_ground;')) },
+  # A GI sample keeps the triangle's normal; the mesh's own, whichever way it looks; a campaign tree's as the mesh has it.
+  @{ Name = 'kept_flat'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (!(squared > 0.f)) return surface_point.face_normal;', '  return surface_point.face_normal;')) },
   @{ Name = 'kept_not_turned'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  return dot(normal, ray) < 0.f ? normal : -normal;', '  return normal;')) },
+  @{ Name = 'kept_unplaced'; Cells = 'curved'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('if (words_kind == MATERIAL_KIND_CAMPAIGN_TREE) {', 'if (false) {')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )

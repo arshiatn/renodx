@@ -50,10 +50,12 @@
 //            Faults: sea_as_ground, ground_constants, ground_maps, ground_kept, sea_slice, ground_slope, ground_bias, ground_mips, record_word;
 //            sea_join (the add-on's).
 //   rock     a triangle of the rocks' own writer over the ground's sums, by its depth draw's place in the frame and its material draw later: as the
-//            same join gives it over the game's own three targets there; without the material draw or the join it has no material.
-//            Faults: rock_blends, rock_normal.
+//            same join gives it over the game's own three targets there, also where the two passes share the mesh's instances out otherwise;
+//            without the material draw it is the ground, without the join it has no material.
+//            Faults: rock_blends, rock_normal, rock_bare; rock_split (the add-on's).
 //   curved   the normal that a GI sample keeps of a hit on a bent triangle (three corners' normals): the corners' own, interpolated and turned to
-//            the ray, worked out here from their bytes; seen from both sides. Faults: kept_flat, kept_not_turned.
+//            the ray, worked out here from their bytes; seen from both sides. The last is a campaign tree's, whose normal the game does not turn
+//            with the tree. Faults: kept_flat, kept_not_turned, kept_unplaced.
 // As addon.cpp: without it the bridge makes no mapping for the materials.
 #define TWATTILA_HIT_MATERIALS
 
@@ -211,7 +213,7 @@ class Scene {
   uint32_t frame = 1000;
   uint32_t kept_frames = twattila::kept_casters::KEPT_FOREVER;
   bool grass_whole = false;  // the caller has set Grass Height Distance
-  bool rock_material_comes = true;
+  std::optional<std::vector<UINT>> rock_materials;  // the instances of the rocks' material draws; not set: one for each depth draw, as many
   uint32_t sea_tile = TILES;             // the tile that is the sea's bed; before the first trace
   uint32_t steep_tile = TILES;           // the tile that rises by STEEP a metre along x; before the first trace
   bool shows_leaf = false;               // a masked leaf's square at x 904, and mask words with every bit of how a mask is read
@@ -357,6 +359,7 @@ class Scene {
     for (const Draw& draw : draws) copies += static_cast<uint32_t>(draw.copies.size());
     if (!surfaces.InstancesFit(copies)) End("no room for the instances' values");
     uint32_t first_instance = surfaces.TakeInstances(copies);
+    std::vector<UINT> rock_instances;
     for (const Draw& draw : draws) {
       Program& program = programs_[draw.mesh->blend ? 1 : 0];
       const Given* const given = draw.mesh->given;
@@ -364,15 +367,9 @@ class Scene {
       material::Surfaces::Draw taken = {};
       const bool is_rock = given != nullptr && given->is_rock;
       if (is_rock) {
-        // As rt_core.hpp's depth draw, then its FillRock.
-        const twattila::rt_terrain::RockKey key = {.count = 3, .instances = static_cast<UINT>(draw.copies.size())};
-        taken = surfaces.ReserveRock(key, draw.mesh->key, given->layout);
-        if (rock_material_comes) {
-          uint64_t mesh = 0;
-          if (!surfaces.HasRock(key)) End("the rock's surface is not there");
-          taken = surfaces.FillRock(context.Get(), given->hash, key, &mesh);
-          if (mesh != draw.mesh->key || surfaces.HasRock(key)) End("the rock's material went to another mesh, or it is still open");
-        }
+        // As rt_core.hpp's depth draw.
+        rock_instances.push_back(static_cast<UINT>(draw.copies.size()));
+        taken = surfaces.ReserveRock({.count = 3, .instances = rock_instances.back()}, draw.mesh->key, given->layout);
       } else if (given != nullptr) {
         taken = surfaces.Take(context.Get(), given->hash, given->layout);
       } else {
@@ -381,10 +378,12 @@ class Scene {
       if (taken.number == 0) End("a draw got no surface");
       taken.first_instance = first_instance;
       first_instance += static_cast<uint32_t>(draw.copies.size());
-      if (!surfaces.Hold(&draw.mesh->held, taken.material)) End("a texture is gone");
       expected.ring = taken.number;
       expected.surface = true;
-      if (!is_rock) surfaces.WriteConstants(context.Get(), taken);
+      if (!is_rock) {
+        if (!surfaces.Hold(&draw.mesh->held, taken.material)) End("a texture is gone");
+        surfaces.WriteConstants(context.Get(), taken);
+      }
       if (given == nullptr && !frame_values_known_) {
         frame_values_known_ = true;
         const auto value = [&](material::Constant constant, uint32_t word) {
@@ -447,6 +446,16 @@ class Scene {
       }
       expected_.push_back(std::move(expected));
     }
+    // As rt_core.hpp's FillRock: the rocks of a frame are one mesh's.
+    for (const UINT instances : rock_materials.value_or(rock_instances)) {
+      const twattila::rt_terrain::RockKey key = {.count = 3, .instances = instances};
+      Mesh* const mesh = draws.front().mesh;
+      uint32_t material = 0;
+      const auto meshes = (surfaces.HasRock(key) ? surfaces.FillRock(context.Get(), mesh->given->hash, key, &material) : std::vector<uint64_t>{});
+      if (std::ranges::any_of(meshes, [&](uint64_t filled) { return filled != mesh->key; })) End("the rock's material went to another mesh");
+      if (!meshes.empty() && !surfaces.Hold(&mesh->held, material)) End("a texture is gone");
+    }
+    if (!rock_materials && !rock_instances.empty() && surfaces.HasRock({.count = 3})) End("a rock has no material though its material draw came");
     if (!corner_words.empty()) StreamCorners(corner_words, new_meshes);
     if (!instance_words.empty()) StreamInstances(instance_words);
 
@@ -589,6 +598,14 @@ class Scene {
 
  public:
   static constexpr std::array<float, 3> EYE = {MIDDLE[0], EYE_HEIGHT, MIDDLE[1]};
+  static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> errors;
+    if (const HRESULT result = D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
+      End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "a shader does not compile", result);
+    }
+    return code;
+  }
 
  private:
   static constexpr std::array<float, 16> VIEW_PROJECTION = {EYE_HEIGHT / MIDDLE[0], 0.f, 0.f, -EYE_HEIGHT,
@@ -601,14 +618,6 @@ class Scene {
     constexpr std::array<std::array<float, 2>, 6> SQUARE = {{{0.f, 0.f}, {1.f, 0.f}, {1.f, 1.f}, {0.f, 0.f}, {1.f, 1.f}, {0.f, 1.f}}};
     const uint32_t cell = corner / 6;
     return {-1.f + static_cast<float>(cell % 2) + SQUARE[corner % 6][0], 0.f, -1.f + static_cast<float>(cell / 2) + SQUARE[corner % 6][1]};
-  }
-  static ComPtr<ID3DBlob> Compile(const char* source, const char* target) {
-    ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> errors;
-    if (const HRESULT result = D3DCompile(source, std::strlen(source), nullptr, nullptr, nullptr, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
-      End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "a shader does not compile", result);
-    }
-    return code;
   }
   ComPtr<ID3D11Buffer> MakeBuffer(const void* data, UINT bytes, UINT bind, UINT stride) const {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind, .MiscFlags = stride != 0 ? UINT{D3D11_RESOURCE_MISC_BUFFER_STRUCTURED} : 0u, .StructureByteStride = stride};
@@ -958,6 +967,7 @@ struct WriterCase {
   uint32_t turn = 0;
   uint32_t form = 0;  // as the add-on sends it
 
+  bool no_alpha = false;  // before Make: the corners' colour (rt_material_inputs.hpp's layout RIGID, word 4) has alpha 0
   // False: a writer that this cell leaves out (`error`: why, where it should not be).
   bool Make(decode_bench::Bench* bench, const std::filesystem::path& shaders, const material::WriterForm& writer, const decode_bench::Run& run, std::optional<float> slice, std::string* error) {
     const auto family = material::FamilyOf(writer.hash);
@@ -979,6 +989,11 @@ struct WriterCase {
     std::mt19937 rng((static_cast<uint32_t>(&run - decode_bench::RUNS.data() + 1) * 7919u) ^ writer.hash);
     made = decode_bench::MakeCase(shader.layout, run, &rng);
     if (slice) made.instance[4] = std::bit_cast<uint32_t>(*slice);
+    for (auto& words : made.vertex) {
+      if (no_alpha) {
+        words[4] &= 0x00FFFFFFu;
+      }
+    }
     decode_bench::Vector step = {};
     for (size_t axis = 0; axis < 3; ++axis) {
       step[axis] = Scene::EYE[axis] - made.camera[axis];
@@ -1060,9 +1075,12 @@ struct WriterCase {
   }
 };
 
-// The scene's next frame with the case's triangle alone, its textures on the card.
-std::vector<helper::HitReadDecoded> TraceCase(Scene* scene, WriterCase* writer, Mesh* mesh, decode_bench::Bench* bench, const SmoothMaps& maps, std::span<const helper::HitReadRay> rays, bool wait) {
-  const std::vector<Draw> draws = {{.mesh = mesh, .copies = {writer->copy}}};
+// The scene's next frame with the case's triangle alone (or `draws` of it), its textures on the card.
+std::vector<helper::HitReadDecoded> TraceCase(Scene* scene, WriterCase* writer, Mesh* mesh, decode_bench::Bench* bench, const SmoothMaps& maps, std::span<const helper::HitReadRay> rays, bool wait,
+                                              std::vector<Draw> draws = {}) {
+  if (draws.empty()) {
+    draws.push_back({.mesh = mesh, .copies = {writer->copy}});
+  }
   for (uint32_t tries = 0; tries < 400; ++tries) {
     if (tries != 0) writer->DrawGame(scene, bench, maps, nullptr, nullptr);
     scene->Ask(rays, 0u, true);
@@ -1750,22 +1768,26 @@ int GroundCell(Scene* scene, const std::filesystem::path& shaders) {
 // Bar, written before the first run: 0.05 degrees at every ray. The triangle's own normal must be 5 degrees and more away at most of them.
 int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
   constexpr double BAR = 0.05;
-  constexpr uint32_t CASES = 6;
-  constexpr size_t NORMAL_WORD = 5;  // rt_material_inputs.hpp's layout RIGID: a byte each of x, y and z
+  constexpr uint32_t RIGID_CASES = 6;
+  constexpr size_t NORMAL_WORD = 5;  // rt_material_inputs.hpp's layouts RIGID and CAMPAIGN_TREE: a byte each of x, y and z
   decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
   SmoothMaps maps;
   maps.Make(scene->device.Get(), 64, 1);
+  scene->kept_frames = 1;
   uint32_t cases = 0;
+  uint32_t trees = 0;
   uint32_t turned = 0;
   size_t hits = 0;
   size_t flat = 0;  // where the triangle's normal is no answer
   double worst = 0;
   for (const auto& writer : material::WRITER_FORMS) {
-    if (cases == CASES) break;
+    const bool tree = (writer.form & MATERIAL_KIND) == MATERIAL_KIND_CAMPAIGN_TREE;
+    if (tree ? trees != 0 : cases - trees == RIGID_CASES) continue;
     WriterCase one;
     std::string error;
-    if ((writer.form & MATERIAL_KIND) != MATERIAL_KIND_RIGID || !one.Make(&bench, shaders, writer, decode_bench::RUNS[0], {}, &error)) continue;
+    if ((!tree && (writer.form & MATERIAL_KIND) != MATERIAL_KIND_RIGID) || !one.Make(&bench, shaders, writer, decode_bench::RUNS[0], {}, &error)) continue;
     ++cases;
+    trees += tree ? 1 : 0;
     one.DrawGame(scene, &bench, maps, nullptr, nullptr);
     auto rays = one.Rays();
     const size_t side = rays.size();
@@ -1781,8 +1803,10 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
       const uint32_t word = one.given.corners[corner][NORMAL_WORD];
       decode_bench::Vector own;
       for (size_t axis = 0; axis < 3; ++axis) own[axis] = (static_cast<double>((word >> (8 * axis)) & 0xFFu) / 127.5) - 1.0;
-      for (size_t row = 0; row < 3; ++row) normals[corner][row] = (one.copy.rows[row][0] * own[0]) + (one.copy.rows[row][1] * own[1]) + (one.copy.rows[row][2] * own[2]);
-      normals[corner] = decode_bench::Normalized(normals[corner]);
+      // A tree's rows are its instance's first twelve words, and the game's normal is not of unit length before it is interpolated.
+      const auto of_row = [&](size_t row, size_t axis) -> double { return tree ? std::bit_cast<float>(one.copy.words[row][axis]) : one.copy.rows[row][axis]; };
+      for (size_t row = 0; row < 3; ++row) normals[corner][row] = (of_row(row, 0) * own[0]) + (of_row(row, 1) * own[1]) + (of_row(row, 2) * own[2]);
+      if (!tree) normals[corner] = decode_bench::Normalized(normals[corner]);
     }
     Mesh mesh = {.key = 20000 + cases, .given = &one.given};
     const auto answers = TraceCase(scene, &one, &mesh, &bench, maps, rays, true);
@@ -1808,7 +1832,7 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
     }
   }
   std::printf("  %u bent triangles, %zu hits, %u of them turned round: %.4f degrees off at most; the triangle's normal is more than 5 degrees away at %zu\n", cases, hits, turned, worst, flat);
-  const bool passed = cases == CASES && worst <= BAR && flat > hits / 2 && turned > hits / 10 && turned < hits - (hits / 10);
+  const bool passed = cases == RIGID_CASES + 1 && trees == 1 && worst <= BAR && flat > hits / 2 && turned > hits / 10 && turned < hits - (hits / 10);
   std::printf("curved: %s\n", passed ? "PASS" : "FAIL");
   return passed ? 0 : 1;
 }
@@ -1817,25 +1841,34 @@ int CurvedCell(Scene* scene, const std::filesystem::path& shaders) {
 // moves by half of that when its inputs move by a millionth, at most LEFT_OUT of all.
 int RockCell(Scene* scene, const std::filesystem::path& shaders) {
   constexpr uint32_t WAIT_FRAMES = 400;
+  constexpr uint32_t FAR_MAP_FRAMES = 100;  // the ground under a rock's weight reads no far map: they may still be on their way
   // rt_terrain_join.hlsli's TERRAIN_BLEND_*, three bits a part: colour and alpha of the colour's, the normal's and the gloss' target.
   constexpr uint32_t ALL_ADD = 0b001'001'001'001'001'001;
   constexpr uint32_t NORMAL_BY_ALPHA = 0b001'001'001'010'001'001;
+  constexpr uint32_t BLENDS_UNKNOWN = 0b100'100'100'100'100'100;  // rt_terrain_bake.hpp's: no material draw came
   struct State {
     uint32_t join;
     uint32_t blends;
     size_t run;
+    bool no_alpha = false;  // most of the game's rocks: the ground's colour with the rock's normal added to its own
   };
-  constexpr auto STATES = std::to_array<State>({{0, ALL_ADD, 0}, {3, NORMAL_BY_ALPHA, 1}, {1, NORMAL_BY_ALPHA, 2}, {8, ALL_ADD, 9}});
+  constexpr auto STATES = std::to_array<State>({{0, ALL_ADD, 0}, {3, NORMAL_BY_ALPHA, 1}, {1, NORMAL_BY_ALPHA, 2}, {8, ALL_ADD, 9}, {0, ALL_ADD, 0, true}});
+  // How the game shares a mesh's rocks out: the instances of its depth draws and of its material draws.
+  struct Shares {
+    std::vector<UINT> depth;
+    std::vector<UINT> materials;
+  };
+  const std::array<Shares, 2> SPLIT = {{{.depth = {2, 3}, .materials = {5}}, {.depth = {5}, .materials = {2, 3}}}};
   decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
   SmoothMaps maps;
   maps.Make(scene->device.Get(), 64, 1);
+  scene->kept_frames = 1;
   Ground ground;
   ground.Make(scene);
   uint32_t blends = 0;
   scene->before_request = [&] {
     ground.Give(scene);
-    if (scene->surfaces.RockKeys().size() != 1) End("not one rock in the frame");
-    scene->surfaces.SetRockBlends(std::span(&blends, 1));
+    scene->surfaces.SetRockBlends(std::vector<uint32_t>(scene->surfaces.RockKeys().size(), blends));
   };
   bool passed = true;
   const auto say = [&](bool good, const std::string& what) {
@@ -1850,6 +1883,7 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
     if ((writer.form & MATERIAL_KIND) != MATERIAL_KIND_ROCK) continue;
     for (const State& state : STATES) {
       WriterCase rock;
+      rock.no_alpha = state.no_alpha;
       std::string error;
       if (!rock.Make(&bench, shaders, writer, decode_bench::RUNS[state.run], {}, &error)) {
         if (!error.empty()) End(error);
@@ -1908,7 +1942,6 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
             && std::ranges::all_of(answers, [&](const auto& answer) { return is_there(answer) && (answer.state & helper::HIT_READ_MISSING) == 0; })) break;
         Sleep(5);
       }
-      std::array<float, 2> off = {};
       std::array<float, 2> to_rock = {};
       std::array<float, 2> to_ground = {};
       const auto widen = [](std::array<float, 2>* most, const std::array<float, 2>& apart) { *most = {std::max((*most)[0], apart[0]), std::max((*most)[1], apart[1])}; };
@@ -1917,21 +1950,68 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
         widen(&to_ground, Ground::Apart(truth[ray], ground_alone[ray]));
         if (moves[ray] != 0) {
           ++left_out;
-          continue;
+        } else {
+          ++compared;
         }
-        ++compared;
-        widen(&off, is_there(answers[ray]) ? Ground::Apart(Ground::AnswerOf(answers[ray]), truth[ray]) : std::array{1.f, 180.f});
       }
+      // `answers` against `right`, without the rays left out.
+      const auto off_from = [&](const std::vector<Ground::Answer>& right) {
+        std::array<float, 2> off = {};
+        for (size_t ray = 0; ray < rays.size(); ++ray) {
+          if (moves[ray] != 0) continue;
+          widen(&off, is_there(answers[ray]) ? Ground::Apart(Ground::AnswerOf(answers[ray]), right[ray]) : std::array{1.f, 180.f});
+        }
+        return off;
+      };
+      const auto within = [](const std::array<float, 2>& off) { return off[0] <= decode_bench::COLOUR_BAR && off[1] <= decode_bench::NORMAL_BAR; };
       const auto differs = [](const std::array<float, 2>& apart) { return apart[0] > 4.f * decode_bench::COLOUR_BAR && apart[1] > 4.f * decode_bench::NORMAL_BAR; };
-      say(off[0] <= decode_bench::COLOUR_BAR && off[1] <= decode_bench::NORMAL_BAR && differs(to_rock) && differs(to_ground),
-          std::format("0x{:08X}, join {}, blends {:05X}, run {}: {:.5f} off at most, normals {:.3f} degrees; the truth is {:.3f}, {:.1f} from the rock's own and {:.3f}, {:.1f} from the ground's", writer.hash,
-                      state.join, state.blends, state.run, off[0], off[1], to_rock[0], to_rock[1], to_ground[0], to_ground[1]));
+      const auto off = off_from(truth);
+      say(within(off) && (state.no_alpha ? to_ground[1] > 4.f * decode_bench::NORMAL_BAR : differs(to_rock) && differs(to_ground)),
+          std::format("0x{:08X}, join {}, blends {:05X}, run {}{}: {:.5f} off at most, normals {:.3f} degrees; the truth is {:.3f}, {:.1f} from the rock's own and {:.3f}, {:.1f} from the ground's", writer.hash,
+                      state.join, state.blends, state.run, state.no_alpha ? ", no alpha" : "", off[0], off[1], to_rock[0], to_rock[1], to_ground[0], to_ground[1]));
 
-      if (&state != STATES.data()) continue;
-      scene->rock_material_comes = false;
+      // Its depth draw's surface alone, and what rt_terrain_bake.hpp's EndFrame says then.
+      scene->rock_materials.emplace();
+      blends = BLENDS_UNKNOWN;
+      std::array<float, 2> off_ground = {};
+      for (uint32_t frame = 0; frame < FAR_MAP_FRAMES; ++frame) {
+        answers = trace();
+        off_ground = off_from(ground_alone);
+        if (within(off_ground)) break;
+        Sleep(5);
+      }
+      say(within(off_ground), std::format("a rock whose material draw does not come is the ground: {:.5f} off at most, normals {:.3f} degrees", off_ground[0], off_ground[1]));
+      if (&state != STATES.data()) {
+        scene->rock_materials.reset();
+        continue;
+      }
+      const uint32_t join = std::exchange(ground.request.join, 0u);
       answers = trace();
-      scene->rock_material_comes = true;
-      say(std::ranges::none_of(answers, is_there), "a rock whose material draw does not come has no material");
+      say(std::ranges::none_of(answers, is_there), "nor has it a material without the game's join");
+      ground.request.join = join;
+      blends = state.blends;
+      for (const Shares& shares : SPLIT) {
+        for (size_t met = 0; met < shares.depth.size(); ++met) {
+          // The rays meet the first copy of depth draw `met`; the others stand over it, out of their way.
+          std::vector<Draw> draws;
+          uint32_t above = 0;
+          for (size_t draw = 0; draw < shares.depth.size(); ++draw) {
+            draws.push_back({.mesh = &mesh, .copies = std::vector<Copy>(shares.depth[draw], rock.copy)});
+            for (UINT copy = 0; copy < shares.depth[draw]; ++copy) {
+              if (draw != met || copy != 0) {
+                draws.back().copies[copy].rows[1][3] += 8.f * static_cast<float>(++above);
+              }
+            }
+          }
+          scene->rock_materials = shares.materials;
+          rock.DrawGame(scene, &bench, maps, nullptr, nullptr);
+          answers = TraceCase(scene, &rock, &mesh, &bench, maps, rays, false, draws);
+          const auto off_split = off_from(truth);
+          say(within(off_split), std::format("{} depth draws, {} material draws, a rock of depth draw {}: {:.5f} off at most, normals {:.3f} degrees", shares.depth.size(), shares.materials.size(), met,
+                                             off_split[0], off_split[1]));
+        }
+      }
+      scene->rock_materials.reset();
       ground.request.join = 0;
       answers = trace();
       say(std::ranges::none_of(answers, is_there), "a rock without the game's join has no material");
