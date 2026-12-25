@@ -1743,7 +1743,8 @@ constexpr std::array<uint32_t, 1> PARTICLE_LAYER_DISPATCH_READERS = {0xBAF987B3}
 constexpr twattila::rt_scene::LightInstances PARTICLE_LIGHTS = {.stream_shader = __rt_particle_lights, .enabled = &particle_light_shadows_row};
 
 // Ray Reconstruction's guides again after the water (water_troy 833E7963 writes the G-buffer after the sun draws, and the
-// sky dome draws after it, once a frame in every data-run trace: 9CF980D0 in battle, 0EB1D26A on the campaign map): from the first sun draw's channels.
+// sky dome draws after it, once a frame in every data-run trace: 9CF980D0 in battle, 0EB1D26A on the campaign map; 5AF21C6C, the battle sky
+// with a flow map, is in no trace): from the first sun draw's channels.
 constexpr auto OnSkyDomeGuides = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
@@ -3553,7 +3554,7 @@ bool AttachAddon() {
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
-  for (const uint32_t sky_dome : {0x9CF980D0u, 0x0EB1D26Au}) {
+  for (const uint32_t sky_dome : {0x9CF980D0u, 0x5AF21C6Cu, 0x0EB1D26Au}) {
     renodx::utils::command_action::Register(
         OnSkyDomeGuides, {.shader_hash = sky_dome, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
