@@ -750,8 +750,10 @@ constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::uti
     state.depth_size = {depth_desc.Width, depth_desc.Height};
     state.campaign = draw.lighting_slot == CAMPAIGN_LIGHTING_SLOT;
   }
-  // The frame's first write into the shared textures.
-  twattila::dlaa_bridge::BeforeSharedWrites(native);
+  // The frame's first write into the shared textures. No ray on: the helper reads none of them, no wait for its copies of the last frame.
+  if (twattila::rt_scene::RaysBesideSpecularOcclusion(settings)) {
+    twattila::dlaa_bridge::BeforeSharedWrites(native);
+  }
   WriteSun(native, draw);
   // Coloured Shadows: the helper colours the sun's filter by the albedo guide where the screen shows the cloth.
   if (settings.reflections || settings.path_tracing || settings.coloured_shadows || upscaling::Reconstructing()

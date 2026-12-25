@@ -18,12 +18,13 @@ if (-not $NoCompile) {
   # The shaders with a fault each for the part skin: changed copies in a folder each, their other files the helper's own.
   $planted = Join-Path $testBuild 'planted'
   $face = 'HitNormal(own_record, own_query.CommittedPrimitiveIndex(), own.Direction, own_query.CommittedObjectToWorld3x4())'
-  $away = "dot($face, toward_sun.xyz) <= 0.f"
+  $away = "dot($face, toward_sun.xyz) <= -sun_cone"
   foreach ($fault in @(@('skin', 'rt_sun_pixel.hlsli', '!GuideHas(guide.a, GUIDE_LIT_BEHIND)', 'guide.a < 3.f'),
                        @('skin', 'rt_nrd_front.hlsl', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, guide_texel.a)'),
                        @('no_face', 'rt_sun_pixel.hlsli', $away, 'true'),
                        @('always_lit', 'rt_sun_pixel.hlsli', $away, 'false'),
                        @('depth_normal', 'rt_sun_pixel.hlsli', $face, 'normal'),
+                       @('no_disk', 'rt_sun_pixel.hlsli', '<= -sun_cone', '<= 0.f'),
                        @('glint_8', 'rt_sun_pixel.hlsli', 'GuideHas(guide.a, GUIDE_GLINT)', 'GuideHas(guide.a, 8.f)'))) {
     $text = [IO.File]::ReadAllText("$helper\$($fault[1])")
     if ($text.Split([string[]]@($fault[2]), [StringSplitOptions]::None).Count -ne 2) { throw "$($fault[1]) must say once: $($fault[2])" }
@@ -40,6 +41,7 @@ if (-not $NoCompile) {
     @('trace_no_face', "$planted\no_face\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('trace_always_lit', "$planted\always_lit\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('trace_depth_normal', "$planted\depth_normal\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
+    @('trace_no_disk', "$planted\no_disk\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('trace_glint_8', "$planted\glint_8\rt_trace.cs_6_5.hlsl", @('-D', 'NRD_AO_HIT_DISTANCE', '-I', $helper)),
     @('front', "$helper\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN')),
     @('front_skin_fault', "$planted\skin\rt_nrd_front.hlsl", @('-D', 'NRD_FRONT_SUN', '-I', $helper)),

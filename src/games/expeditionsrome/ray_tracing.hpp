@@ -394,8 +394,10 @@ inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array
       .position = {static_cast<float>(origin[0] / CENTIMETRES), static_cast<float>(origin[1] / CENTIMETRES),
                    static_cast<float>(origin[2] / CENTIMETRES)},
   };
-  // The frame's first write into the shared textures.
-  twattila::dlaa_bridge::BeforeSharedWrites(context);
+  // The frame's first write into the shared textures. No ray on: the helper reads none of them, no wait for its copies of the last frame.
+  if (twattila::rt_scene::RaysBesideSpecularOcclusion(settings)) {
+    twattila::dlaa_bridge::BeforeSharedWrites(context);
+  }
   twattila::rt_scene::WriteSun(context, sun.toward, sun.light);
   auto& bridge = twattila::dlaa_bridge::bridge;
   // Path-Traced Ambient's sky (dlaa_helper/rt_path.hlsli SkyLight, OpenSky): Unreal's sky light toward +x, -x, +y, -y,

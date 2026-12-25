@@ -20,9 +20,8 @@ float MaterialId(uint stencil) {
 // Skin, leaves, hair: light through them or round them. In Attila the pixels its skin model lights (stencil & 3 = 3) [NV: NRD-Sample
 // Shared.hlsli:150 FLAG_SKIN] where tw_sun_light.hlsli's SunLightWeight is above 0 (aa_rr_guides.cs).
 static const float GUIDE_LIT_BEHIND = 4.f;
-// The sun's highlight does not end at N.L = 0 (Warhammer III, Shogun 2): no ray only where the face is turned away too [NV: NRD-Sample
-// a4f1be9 RaytracingShared.hlsli:1261-1266: the light ends by the vertex normal] [OURS OP-277: here by the triangle's]. Never
-// together with GUIDE_LIT_BEHIND. 8 is NO_SHINE_MARK (reflections_round_1225).
+// The sun's highlight does not end at N.L = 0 (Warhammer III, Shogun 2): no ray only where the sun's whole disk is under the surface's own triangle too
+// [NV: RTX Remix a437ee8 sphere_light.slangh:41-47]. Never together with GUIDE_LIT_BEHIND. 8 is NO_SHINE_MARK (reflections_round_1225).
 static const float GUIDE_GLINT = 16.f;
 
 // Whether the guides' fourth channel carries `mark` (4, 8 or 16); water's -1: none.

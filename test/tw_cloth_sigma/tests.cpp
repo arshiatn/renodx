@@ -37,13 +37,16 @@
 //    rounds the tap's place, `uv != mirrorUv` is true though nothing was mirrored, and most taps weigh 1 [NV: Common.hlsli:314-320,
 //    SIGMA_Blur.cs.hlsl:269]: 1.6 % lost, one step of the 8 bits less, 251 (printed).
 // S7 a solid and a soldier whose highlight has no end at the horizon (GUIDE_GLINT, R-3049; bars before the first run, 12-25), normals turned from
-//    the sun on ground that faces it: the ray's (1, 0) and the finished visibility 1 at every pixel [NV: NRD-Sample a4f1be9
-//    RaytracingShared.hlsli:1261-1266, the light ends by the vertex normal]; the trace that does not ask for the face must fail it.
+//    the sun on ground that faces it: the ray's (1, 0) and the finished visibility 1 at every pixel [NV: RTX Remix a437ee8
+//    sphere_light.slangh:41-47, the light ends by the triangle]; the trace that does not ask for the face must fail it.
 // S8 the same with the sun under the ground's plane: no ray, (0, 0), at every pixel of those two; the soldier's skin and the skin keep theirs; the
 //    trace that takes the glint for GUIDE_LIT_BEHIND must fail it.
 // S9 such a solid whose drawn places lie in steps of 0.37 mm a pixel, 2.0 to 4.6 mm over the ground, with the sun 2.9 degrees over the ground's
-//    plane (bars before the first run, 12-25): the triangle's normal is turned to the sun (N.L +0.05), the one from the depth away from it (-0.05).
+//    plane (so far over it that the ray's start, a quarter pixel along the depth's normal, stays above; bars before the first run, 12-25): the triangle's normal is turned to the sun (N.L +0.05), the one from the depth away from it (-0.05).
 //    The ray's (1, 0) and the finished visibility 1 at every pixel; the trace that asks the depth's normal must send no ray at any.
+// S10 the solid and the soldier of S7 with the sun's middle 0.23 degrees under the ground's plane, its disk half a degree to each side (bars before the
+//    first run, 12-25): part of the disk still lights the triangle, so a ray goes at every pixel [NV: RTX Remix a437ee8 sphere_light.slangh:41-47]; the
+//    trace whose limit is the disk's middle must send none at any. What the ray meets is not asked: the ground here is one open sheet.
 // tests.exe <folder of the .cso files and mask.bin> <dxcompiler.dll's folder> [folder for the pictures: raw, now, lit, truth, or skin]
 #include <windows.h>
 
@@ -85,6 +88,7 @@ constexpr std::array<float, 2> HALF_VIEW = {4.f * WIDTH / HEIGHT, 4.f};  // metr
 constexpr std::array<float, 3> TOWARD_SUN = {0.6f, 0.8f, 0.f};
 constexpr std::array<float, 3> UNDER_GROUND = {0.6f, -0.8f, 0.f};  // the part skin's second sun
 constexpr std::array<float, 3> OVER_GROUND = {0.99874922f, 0.05f, 0.f};  // its third, S9
+constexpr std::array<float, 3> TOUCHING_GROUND = {0.999992f, -0.004f, 0.f};  // its fourth, S10: less than SUN_CONE under the plane
 constexpr float SUN_CONE = 0.0087f;  // half a degree
 constexpr float FLAG_HEIGHT = 3.f;
 constexpr float BOARD_HEIGHT = 9.f;
@@ -606,7 +610,7 @@ int main(int argc, char** argv) {
       std::vector<uint8_t> normals = {};
       std::vector<uint8_t> shown = {};
     };
-    std::array<Arm, 12> arms = {{{"now", "trace", "front", true, true},
+    std::array<Arm, 14> arms = {{{"now", "trace", "front", true, true},
                                  {"no_bit", "trace", "front", true, false},
                                  {"to_the_sun", "trace", "front", false, true},
                                  {"trace_fault", "trace_skin_fault", "front", true, true},
@@ -617,7 +621,9 @@ int main(int argc, char** argv) {
                                  {"always_lit", "trace_always_lit", "front", true, true, false, UNDER_GROUND},
                                  {"low", "trace", "front", true, true, false, OVER_GROUND},
                                  {"depth_face", "trace_depth_normal", "front", true, true, false, OVER_GROUND},
-                                 {"glint_8", "trace_glint_8", "front", true, true}}};
+                                 {"glint_8", "trace_glint_8", "front", true, true},
+                                 {"touching", "trace", "front", true, true, false, TOUCHING_GROUND},
+                                 {"no_disk", "trace_no_disk", "front", true, true, false, TOUCHING_GROUND}}};
     for (Arm& arm : arms) {
       const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit, arm.all_skin, arm.toward_sun);
       sun_texels[0] = {arm.toward_sun[0], arm.toward_sun[1], arm.toward_sun[2], 1.f};
@@ -654,7 +660,7 @@ int main(int argc, char** argv) {
     const auto same = [&](const std::vector<uint8_t>& left, const std::vector<uint8_t>& right) {
       return [&](size_t texel) { return std::memcmp(left.data() + (texel * 4), right.data() + (texel * 4), 4) == 0; };
     };
-    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8] = arms;
+    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk] = arms;
     for (const Arm& arm : arms) {
       for (size_t place = 0; place < PLACES.size(); ++place) {
         std::printf("%-11s %-38s %zu pixels, lit %zu, without light %zu, SIGMA's normal as without the bit %zu\n", arm.name, PLACES[place].name, count(place, is_lit(arm))[0],
@@ -709,6 +715,8 @@ int main(int argc, char** argv) {
     say(none(GLINT, no_ray(always_lit)) && none(GLINT_ARMOUR, no_ray(always_lit)), "S8 PLANTED FAULT the glint taken for GUIDE_LIT_BEHIND: seen");
     say(all(GLINT_STEPPED, is_lit(low)), "S9 a highlight on a triangle turned to the sun keeps its ray where the depth's normal is turned away");
     say(all(GLINT_STEPPED, no_ray(depth_face)), "S9 PLANTED FAULT the trace that asks the depth's normal: seen");
+    say(none(GLINT, no_ray(touching)) && none(GLINT_ARMOUR, no_ray(touching)), "S10 it keeps its ray while a part of the sun's disk is over its triangle");
+    say(all(GLINT, no_ray(no_disk)) && all(GLINT_ARMOUR, no_ray(no_disk)), "S10 PLANTED FAULT the limit at the disk's middle: seen");
     std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
     return (failures == 0) ? 0 : 1;
   }
