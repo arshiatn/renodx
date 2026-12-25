@@ -4,13 +4,15 @@
 # -Moving: bars 24 and 25 alone, then its row W9 with D3D11's debug layer. -Step build / run: one half (the build queue's part, the GPU lock's part).
 # -Mutants: the planted faults instead, each a build of its own with one place of the module changed (clang's file overlay; no
 # file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
+# -Callers: the faults of light_bounce_history.hlsli once in each of its four callers beside the resolve, the shaders alone (rows W15, W15o, by
+# the program of a run without -Callers in the same -OutDir): -Step build compiles them, run judges them.
 # -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for bar 12 (proxy.cpp), copied beside it as
 # d3d11.dll; without one bar 12 is left out, with a line.
 # -Nrd: NVIDIA's NRD, built (build\downloads\nrd\NRD_d3d11), its passes' headers beside -Include (twattila.nrd): the module as Attila 64's
 # release build has it, for every bar; without them bar 18 is left out, with a line.
 param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$ReShade = '', [string]$Nrd = '', [switch]$Moving)
+      [string]$ReShade = '', [string]$Nrd = '', [switch]$Moving, [switch]$Callers)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -20,7 +22,8 @@ $external = Join-Path $repairRoot 'external'
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_composite') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-# Name, the bar that must fail, file, the text (once in it), its replacement; of a shader file: the composite's build it changes.
+# Name, the bar that must fail, file, the text (once in it), its replacement; of a shader file: the composite's build it changes; of
+# moving.hpp's: what is run alone, and its row where that has another name.
 $bounce = 'light_bounce.hpp'
 $faults = @(
   @('M1', 5, $bounce, "  for (const BoundView& bound : light_views) {`n    (native->*bound.set)(bound.slot, 1, bound.view.GetAddressOf());`n  }`n", ''),
@@ -136,14 +139,35 @@ $faults = @(
   # a missing march never refused; under Ray Reconstruction the open share raw at Half, smoothed at Full.
   @('M113', 25, 'light_bounce_prepare.hlsli', 'light += t_light.Load(int3(moved.base + int2(tap & 1u, tap >> 1), 0)).rgb * moved.weights[tap];', 'light += t_light.Load(int3(moved_texel, 0)).rgb * moved.weights[tap];', 'light_bounce_prepare_moved', 'T4'),
   @('M114', 25, $bounce, 'settings->jitter_change_x = own_motion.jitter_change[0] * 0.5f * view.Width;', 'settings->jitter_change_x = 0.f;', '', 'T4'),
-  @('M115', 25, $bounce, 'own_motion_now != nullptr && runtime.objects.traced_frame + 1 == runtime.frame) {', 'own_motion_now != nullptr && runtime.settings.history > 0.f && runtime.objects.traced_frame + 1 == runtime.frame) {', '', 'T4'),
+  @('M115', 25, $bounce, 'own_motion_now != nullptr && objects.traced_frame + 1 == runtime.frame) {', 'own_motion_now != nullptr && settings.history > 0.f && objects.traced_frame + 1 == runtime.frame) {', '', 'T4'),
   @('M116', 25, $bounce, 'if (!traced || objects.march_again) {', 'if (!traced) {', '', 'T6'),
   @('M117', 25, $bounce, "    settings.checkerboard = 0.f;`n    settings.bounces = 0.f;`n  }`n  if (objects.resolved_bounce) {", "    settings.bounces = 0.f;`n  }`n  if (objects.resolved_bounce) {", '', 'T6'),
-  @('M118', 25, $bounce, '&& !runtime.rays && !runtime.nrd && !runtime.share_refused', '&& !runtime.rays && !runtime.share_refused', '', 'T8'),
+  @('M118', 25, $bounce, '&& !runtime.rays && !runtime.nrd && !shared_refused', '&& !runtime.rays && !shared_refused', '', 'T8'),
   @('M119', 25, $bounce, '&& ao && !runtime.rays && !runtime.nrd', '&& ao && internal::ray_traced_trace.load() == nullptr && !runtime.rays && !runtime.nrd', '', 'T9'),
-  @('M120', 25, $bounce, '  if (runtime.share_missed >= 2u) {', '  if (false) {', '', 'T10'),
+  @('M120', 25, $bounce, 'refusal->refused = refusal->refused || refusal->missed >= 2u;', '', '', 'T10'),
   @('M121', 25, $bounce, 'const bool raw = (objects->bounce_scale == 1u && dlaa_bridge::bridge.reconstructing);', 'const bool raw = dlaa_bridge::bridge.reconstructing;', '', 'T11'),
-  @('M122', 25, $bounce, '((objects->bounce_scale == 1u && (raw || runtime.open_denoise)) ? objects->open_share_direct : objects->open_share).Get()', 'objects->open_share.Get()', '', 'T11'),
+  @('M122', 25, $bounce, '((objects->bounce_scale == 1u && (raw || options.denoise)) ? objects->open_share_direct : objects->open_share).Get()', 'objects->open_share.Get()', '', 'T11'),
+  # The march's own bindings: no stencil for the history's material; the jitter's change the wrong way round; the surfaces and the counts of the
+  # wrong frame; the open share not from the denoised texels; its Strength not told; no resolve where no history is asked for; a plant's
+  # body solid while Back-Face Rejection is off.
+  @('M123', 25, $bounce, 'inputs[OWN_MOTION_SLOT + 4 - VIEWS_SLOT] = stencil;', 'inputs[OWN_MOTION_SLOT + 4 - VIEWS_SLOT] = nullptr;', '', 'W3o'),
+  @('M124', 25, $bounce, 'settings->jitter_change_x = own_motion.jitter_change[0] * 0.5f * view.Width;', 'settings->jitter_change_x = own_motion.jitter_change[0] * -0.5f * view.Width;', '', 'T4'),
+  @('M125', 25, $bounce, 'inputs[OWN_MOTION_SLOT - VIEWS_SLOT] = objects->history_surfaces[last_index].srv.Get();', 'inputs[OWN_MOTION_SLOT - VIEWS_SLOT] = objects->history_surfaces[last_index ^ 1].srv.Get();', '', 'W4o'),
+  @('M126', 25, $bounce, 'inputs[FRAMES_VIEW] = objects->history_frames[last_index].srv.Get();', 'inputs[FRAMES_VIEW] = objects->history_frames[last_index ^ 1].srv.Get();', '', 'W4o'),
+  @('M127', 25, $bounce, '(options.denoise ? objects->denoised_open : objects->history_open[index])', 'objects->history_open[index]', '', 'T11'),
+  @('M128', 25, $bounce, '  settings.open_strength = rows.strength;', '  settings.open_strength = 0.f;', '', 'T11'),
+  @('M129', 25, $bounce, 'passes.Draw("light_bounce_resolve_open",', 'if (objects->bounce_scale != 1u || !dlaa_bridge::bridge.reconstructing) passes.Draw("light_bounce_resolve_open",', '', 'T11'),
+  @('M130', 25, 'light_bounce_trace.hlsli', 'const bool leaf = source.lit_alike;', 'const bool leaf = LB.backface > 0.f && source.lit_alike;', 'light_bounce_trace_open', 'T14'),
+  # Thin plants: Multi-Bounce and the moved light without the reading by the distance alone, and its share by the strict one.
+  @('M131', 24, 'light_bounce_prepare.hlsli', 'BounceLightTaps(BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, trace_texel)));', 'BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, trace_texel));', 'light_bounce_prepare_motion', 'T13'),
+  @('M132', 24, 'light_bounce_prepare.hlsli', '    history.a = dot(taps.placed, 1.f);', '', 'light_bounce_prepare_motion', 'T13'),
+  @('M133', 25, 'light_bounce_prepare.hlsli', 'BounceLightTaps(BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, moved_texel)));', 'BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, moved_texel));', 'light_bounce_prepare_moved', 'T13o'),
+  # The history with NVIDIA's NRD: its surfaces not bound; each texel's material left 0; no Multi-Bounce beside its resolved light. (That its
+  # surfaces are unbound before they are written: W9n, M137, on a device with the debug layer.)
+  @('M134', 18, $bounce, 'last_surfaces = objects.nrd->Surfaces();', 'last_surfaces = nullptr;', '', 'W16'),
+  @('M135', 18, 'nrd\light_bounce_nrd_texels.hlsl', 'const uint stencil = t_stencil.Load(int3(id.xy * (uint)LB.scale, 0)).g;', 'const uint stencil = 0u;', 'light_bounce_nrd_texels', 'W16'),
+  @('M136', 18, $bounce, 'if (objects.resolved_bounce && !nrd) {', 'if (objects.resolved_bounce) {', '', 'W16'),
+  @('M137', 18, $bounce, "        native->PSSetShaderResources(internal::OWN_MOTION_SLOT, 1, &no_view);`n", '', '', 'debug', 'W9n'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
@@ -160,6 +184,8 @@ if ((Test-Path -LiteralPath (Join-Path $Nrd '_Bin\NRD.lib')) -and (Test-Path -Li
   $faults = @($faults | Where-Object { $_[1] -ne 18 })
 }
 if ($Only) { $Only = Get-PartNames $Only ($faults | ForEach-Object { $_[0] }) }
+$games = Join-Path $repairRoot 'src\games\twattila'
+$callersFolder = Join-Path $OutDir 'callers'
 # Bar 12 is proxy.cpp's.
 $programOf = { param($name, $bar) if ($bar -eq 12) { "twin_proxy$name" } else { "bounce_composite$name" } }
 $programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { @('', 0, '', '', '', ''), @('', 12, '', '', '', '') })
@@ -168,21 +194,49 @@ if ($ReShade -eq '') {
   $programs = @($programs | Where-Object { $_[1] -ne 12 })
   if ($programs.Count -eq 0) { throw 'NOTHING RAN: every fault asked for needs -ReShade' }
 }
+if ($Callers) { $programs = @() }
 
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $OutDir
   $fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
+  if ($Callers) {
+    $history = 'light_bounce_history.hlsli'
+    $text = [IO.File]::ReadAllText((Join-Path $games $history)) -replace "`r`n", "`n"
+    New-Item -ItemType Directory -Force -Path $callersFolder | Out-Null
+    foreach ($fault in @(, @('none', 0, $history, '', '')) + @($faults | Where-Object { $_[2] -eq $history })) {
+      $name, $null, $null, $from, $to = $fault[0..4]
+      if ($from -ne '' -and ($text.Length - $text.Replace($from, '').Length) -ne $from.Length) { throw "$name`: its place in $history changed" }
+      $folder = Join-Path $OutDir "callers_$name"
+      New-Item -ItemType Directory -Force -Path $folder | Out-Null
+      Copy-Item -Force -Path (Join-Path $games 'light_bounce*.hlsl*') -Destination $folder
+      if ($from -ne '') { [IO.File]::WriteAllText((Join-Path $folder $history), $text.Replace($from, $to)) }
+      foreach ($shader in 'light_bounce_prepare_motion', 'light_bounce_trace_screen_reach', 'light_bounce_prepare_moved', 'light_bounce_trace_open') {
+        & $fxc /nologo /O3 /T ps_5_0 /E main /I $games /Fo (Join-Path $callersFolder "$name.$shader.cso") (Join-Path $folder "$shader.ps_5_0.hlsl") | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "$name in $shader`: fxc failed" }
+      }
+    }
+  }
   foreach ($program in $programs) {
-    $name, $bar, $file, $from, $to, $shader, $row = $program
+    $name, $bar, $file, $from, $to, $shader = $program[0..5]
     $overlay = @()
     if ($name -ne '') {
       $source = Join-Path $repairRoot "src\games\twattila\$file"
       $text = [IO.File]::ReadAllText($source) -replace "`r`n", "`n"
       if (($text.Length - $text.Replace($from, '').Length) -ne $from.Length) { throw "$name`: its place in $file changed" }
       $changed = Join-Path $OutDir "$name.hpp"
-      if ($shader) {
+      if ($file.StartsWith('nrd\')) {
+        # A pass beside NVIDIA's denoiser: its header as the build writes it (CMakeLists.txt).
+        $folder = Join-Path $OutDir $name
+        New-Item -ItemType Directory -Force -Path (Join-Path $folder 'nrd') | Out-Null
+        Copy-Item -Force -Path (Join-Path $games 'light_bounce*.hlsl*') -Destination $folder
+        Copy-Item -Force -Path (Join-Path $games 'nrd\*.hlsl*') -Destination (Join-Path $folder 'nrd')
+        [IO.File]::WriteAllText((Join-Path $folder $file), $text.Replace($from, $to))
+        & $fxc /nologo /O3 /WX /Qstrip_reflect /Qstrip_debug /T cs_5_0 /E main /I $games /I (Join-Path $Nrd 'Shaders') /I (Join-Path (Split-Path -Parent $Nrd) 'NRD\_Build\_deps\mathlib-src') /Vn "__$shader" /Fh $changed (Join-Path $folder $file) | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
+        $source = Join-Path $nrdHeaders "$shader.h"
+      } elseif ($shader) {
         # A shader file changed: the build its bar is about, from a copy of the Light Bounce's and the guides' shader files, into a
         # copy of that build's embedded header.
         $folder = Join-Path $OutDir $name
@@ -217,6 +271,10 @@ if (-not $NoLock) {
 }
 try {
   $missed = 0
+  if ($Callers) {
+    & (Join-Path $OutDir 'bounce_composite.exe') $repairRoot $Dump moving "callers=$callersFolder"
+    if ($LASTEXITCODE -ne 0) { $missed++ }
+  }
   foreach ($program in $programs) {
     $path = Join-Path $OutDir "$(& $programOf $program[0] $program[1]).exe"
     if ($program[1] -eq 12) {
@@ -249,7 +307,7 @@ try {
     }
     $failed = @($lines | Where-Object { $_ -match '^FAIL bar (\d+)' } | ForEach-Object { [int]([regex]::Match($_, '^FAIL bar (\d+)').Groups[1].Value) } | Sort-Object -Unique)
     $caught = $code -eq 1 -and $failed -contains $program[1]
-    if ($program.Count -gt 6) { $caught = $code -eq 1 -and @($lines | Where-Object { $_ -match "^FAIL bar $($program[1]): $($program[6])[: ]" }).Count -gt 0 }
+    if ($program.Count -gt 6) { $caught = $code -eq 1 -and @($lines | Where-Object { $_ -match "^FAIL bar $($program[1]): $($program[-1])[: ]" }).Count -gt 0 }
     if (-not $caught) { $missed++ }
     '{0} {1}: bar {2} must fail; failing bars: {3} (exit {4})' -f $(if ($caught) { 'CAUGHT' } else { 'MISSED' }), $program[0], $program[1], ($failed -join ', '), $code
   }

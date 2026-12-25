@@ -10,7 +10,8 @@
 //      W3n the same on him without a stencil; W3m no noise: every texel .30 within 1e-3; W3t one frame without the clamp: <= .01 on 99.9 %;
 //      W3c the build before: whole >= 10 %, the front third >= 15 % (the control: else the scene shows nothing). W3g, W3r, W10: reported.
 //  W4  counts: his texels' = the frames since he came, the uncovered wall's = the frames since he left, on 99 %.
-//  W5  ground at facing .08 to .12, the camera 5 m/s forward: count 32 on 99 % after 40 frames.
+//  W5  ground at facing .04 to .12, the camera 5 m/s forward: count 32 on 99 % after 40 frames. (Below .08 the next row of texels lies further
+//      than the limit of a surface seen at a right angle.)
 //  W6  the kept surfaces: the G-buffer's world normal within 4e-3, the material exactly, also with a history of 0.
 //  W7  a depth step of 5 % each second frame: plants, branches keep their history, solids and units do not; another material starts new.
 //      W7b a step of .15 of the view's height: grass that moves 2 texels a frame loses its history, still grass keeps it.
@@ -19,6 +20,14 @@
 //  W11 the marks: a unit's, grass' and a branch's draw 0x20, 0x10, 0x30 for the history alone; none with the row off or paths under RR.
 //  W12 a view half as large: its first frame reads the old picture at the same place; nothing past its edge from the second on.
 //  W13 after a resolved bounce one frame without Multi-Bounce. W14 a camera cut keeps nothing; the count goes on after it and after RR.
+//  W15 the prepare's Multi-Bounce and Checkerboard, both of one frame, in every scene of W2, W5, W7, W7b and W12, and at the border of two
+//      materials: a painted history comes back as the four texels that count make it, or not at all, on 99 % of each scene's texels (of the
+//      border's by themselves). The shader's faults, one in each of its callers: Callers().
+//  W16 (bar 18) NVIDIA's NRD as the denoiser, a plane that moves half a texel, solid and unit columns, NRD's kept light 1 on the units and 0 on
+//      the solids: Multi-Bounce gives the units 1 and the solids 0 within .01, also where the four texels lie on both, on 99 % of those.
+//  W9n (bar 18) with "debug": NRD's frames leave no texture bound as an input that becomes an output (the debug layer's hazards).
+//  T13 blades of grass thinner than a texel, the camera still under its jitter, the last bounce 1 everywhere, the sun draw black: Multi-Bounce
+//      gives 1 within 1 / 64 on 99.9 % of the blades' texels in each of the jitter's 8 frames (12-24, 21:1x: it was 0 to .8 on a fifth of them).
 
 namespace moving {
 
@@ -29,6 +38,7 @@ cbuffer pose : register(b2) {
   float4 what;     // x kind (0 the ground, 1 a plane facing the camera, 2 a ball round it), y the thing drawn, z columns, w how its motion is told
   float4 men[2];   // xy where he stands (x, z), zw the last frame's
   float4 there;    // x how many men, y the wall's z (0: none), z the plane's distance, w the ball's radius
+                   // what.x 3: blades of grass (5) .9 cm wide, every 3 cm, half a metre high at z 0 on the ground, all normals upwards
   float4 flow;     // xy the plane's own motion in pixels; w 1: every motion points to the column z
   float4 jitters;  // in clip space: xy this frame's, zw the last one's
 }
@@ -69,10 +79,16 @@ void ThingPs(float4 position : SV_Position, out float4 o0 : SV_Target0, out floa
   float thing = 0.f;
   float3 normal = float3(0.f, 1.f, 0.f);
   float2 way = 0.f;
-  if (what.x == 0.f) {
+  if (what.x == 0.f || what.x == 3.f) {
     if (ray.y < 0.f) {
       nearest = -now[0].y / ray.y;
       thing = 1.f;
+    }
+    const float upright = -now[0].z / ray.z;
+    const float2 blade = now[0].xy + upright * ray.xy;
+    if (what.x == 3.f && blade.y >= 0.f && blade.y < 0.5f && frac(blade.x / 0.03f) < 0.3f) {
+      nearest = upright;
+      thing = 5.f;
     }
     const float wall = (there.y - now[0].z) / ray.z;
     if (there.y != 0.f && wall > 0.f && wall < nearest) {
@@ -247,8 +263,16 @@ struct {
   float resolution = 3.f;      // the ambient occlusion's row
   bool left_out = false;       // no TraceBefore
   std::optional<float> noise;  // LightBounceConstants::frame
+  bool given = false;          // its trace hands on the stand-in's light, every direction open
+  float backface = 0.f;        // Back-Face Rejection
   Texture open;
 } march;
+// The march's trace with `given`, and a planted fault's build in the place of one of the module's own (Callers): what Open puts there.
+ComPtr<ID3D11PixelShader> given_trace;
+struct {
+  ComPtr<ID3D11PixelShader> module::DeviceObjects::* place = nullptr;
+  ComPtr<ID3D11PixelShader> shader;
+} planted;
 
 ID3D11Texture2D* stand_in = nullptr;
 bool StandIn(ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced, bool, bool* held) {
@@ -312,7 +336,16 @@ void Open(UINT width, UINT height, UINT scale, bool directional = false, bool st
   runtime.directional = directional;
   runtime.denoise = false;
   const D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, ALL_BINDS, 0, 0};
-  Need(module::Prepare(context.Get(), device.Get(), desc, DXGI_FORMAT_R16G16B16A16_FLOAT, scale, directional, {}), "the module's objects");
+  Need(module::Prepare(context.Get(), device.Get(), desc, DXGI_FORMAT_R16G16B16A16_FLOAT, scale, directional, {}, (march.on ? module::Form::SHARED : module::Form::BOUNCE)),
+       "the module's objects");
+  if (march.given) {
+    if (!given_trace) {
+      given_trace = Pixel("Texture2D<float4> given : register(t20);\nvoid main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float4 o1 : SV_Target1, out float o2 : SV_Target2,"
+                          " out float o3 : SV_Target3) {\n  o0 = given.Load(int3(v0.xy, 0));\n  o1 = 0.f;\n  o2 = 0.f;\n  o3 = 1.f;\n}\n", "main");
+    }
+    runtime.objects.trace_open = given_trace;
+  }
+  if (planted.place != nullptr) runtime.objects.*planted.place = planted.shader;
   if (!old) return;
   auto& shaders_before = rig.before[directional ? 1 : 0];
   if (!shaders_before[0]) {
@@ -409,12 +442,16 @@ void Show(const Shot& shot, const std::function<void()>& at_the_draw = {}) {
                       .frame = static_cast<float>(rig.frame % 64), .bounces = shot.bounces, .checkerboard = shot.checkerboard, .units_per_metre = 1.f};
   if (march.on) {
     runtime.sliders = {.strength = 1.f, .temporal = (shot.history > 0.f ? 1.f : 0.f)};
-    bounce::Share(true, march.resolution, 1.f);
+    bounce::Share(true, {.resolution = march.resolution, .strength = 1.f});
     if (march.noise) runtime.settings.frame = *march.noise;
+    runtime.settings.backface = march.backface;
     if (!march.open.texture || rig.frame == 0) march.open = Make(rig.width, rig.height, DXGI_FORMAT_R16_FLOAT, ALL_BINDS);
   }
   before_sun_draw = [](const bounce::SunDraw& draw) {
-    if (march.on && !march.left_out) bounce::TraceBefore(context.Get(), draw, march.open.rtv.Get());
+    if (!march.on || march.left_out) return;
+    ID3D11ShaderResourceView* const given = (march.given ? rig.stand_in.srv.Get() : nullptr);
+    if (given != nullptr) context->PSSetShaderResources(20, 1, &given);  // stays for a second march behind the draw (a cut, a first frame)
+    bounce::TraceBefore(context.Get(), draw, march.open.rtv.Get());
   };
   twattila::camera_cut::frame_cut.store(shot.cut);
   module::ray_traced_trace.store(shot.traced ? nullptr : &StandIn);
@@ -543,8 +580,23 @@ std::array<double, 9> ForeignShares(double metres, double speed, bool jitter, bo
   for (size_t band = 0; band < shares.size(); ++band) shares[band] = (runs[band < 4 ? 1 : 2].light[band] - runs[0].light[band]) / 0.3;
   return shares;
 }
+constexpr std::array<double, 9> LIMITS = {.01, .02, .02, .02, .01, .01, .01, .01, .03};
+// W3's middle cells with the one march's own bindings and passes (bar 25).
+void ForeignLightOfTheMarch() {
+  module::one_mask = 2;
+  march = {.on = true, .given = true};
+  size_t over = 0;
+  for (const bool grass : {false, true}) {
+    const auto shares = ForeignShares(30., 3., true, grass, true, false);
+    std::printf("  W3o 3.0 m/s 30 m jitter 1 grass %d: him %.4f (%.4f %.4f %.4f) behind %.4f %.4f %.4f %.4f feet %.4f\n", grass, shares[0], shares[1], shares[2], shares[3], shares[4], shares[5],
+                shares[6], shares[7], shares[8]);
+    for (size_t band = 0; band < shares.size(); ++band) over += std::abs(shares[band]) <= LIMITS[band] ? 0 : 1;
+  }
+  Bar(25, over == 0, Text("W3o: the one march: foreign light over W3's limits in %zu bands of 2 cells", over));
+  march = {};
+  module::one_mask = 0;
+}
 void ForeignLight(bool quick) {
-  constexpr std::array<double, 9> LIMITS = {.01, .02, .02, .02, .01, .01, .01, .01, .03};
   struct Arm {
     const char* name;
     bool stencilled;
@@ -892,7 +944,40 @@ void NothingMoves() {
 }
 
 // ---- W4, W5: the counts ----
-void CountsGoOn() {
+// Flat ground from 3 m above, the camera 5 m/s forward.
+Shot Grazing(size_t frame) {
+  Shot shot;
+  shot.eye.pitch = 0.1;
+  shot.eye.place = {0., 3., 5. * static_cast<double>(frame) / 60.};
+  shot.things = {{1, uint8_t{0x01}}};
+  return shot;
+}
+struct OnGround {
+  double facing = 0.;
+  bool seen = false;                 // by `then`, off its very edge
+  std::array<double, 2> texel = {};  // where, in its texels at Quarter
+};
+OnGround OnTheGround(size_t index, const std::array<Row, 30>& now, const std::array<Row, 30>& then) {
+  const std::array<double, 2> pixel = {static_cast<double>(index % 960) * 4. + .5, static_cast<double>(index / 960) * 4. + .5};
+  const std::array<double, 3> seen = {(pixel[0] / 1920. - 1.) * now[17][0], (1. - pixel[1] / 1080.) * now[18][1], 1.};
+  std::array<double, 3> ray = {};
+  for (size_t axis = 0; axis < 3; ++axis) ray[axis] = now[13 + axis][0] * seen[0] + now[13 + axis][1] * seen[1] + now[13 + axis][2] * seen[2];
+  const double hit = -now[0][1] / ray[1];
+  const std::array<double, 4> place = {now[0][0] + hit * ray[0], 0., now[0][2] + hit * ray[2], 1.};
+  std::array<double, 4> clip = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t part = 0; part < 4; ++part) clip[row] += then[9 + row][part] * place[part];
+  }
+  return {.facing = -ray[1] / std::sqrt(ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]),
+          .seen = std::abs(clip[0]) <= .99 * clip[3] && std::abs(clip[1]) <= .99 * clip[3],
+          .texel = {((clip[0] / clip[3] * .5 + .5) * 3840. - .5) / 4., ((.5 - clip[1] / clip[3] * .5) * 2160. - .5) / 4.}};
+}
+// `one_march`: the same of its history (bar 25).
+void CountsGoOn(bool one_march) {
+  const int bar = (one_march ? 25 : 24);
+  const char* const name = (one_march ? "o" : "");
+  module::one_mask = (one_march ? 2 : 0);
+  march = {.on = one_march, .given = one_march};
   for (const double wall : {10., 0.3}) {
     std::array<size_t, 2> judged = {};
     std::array<size_t, 2> off = {};
@@ -923,21 +1008,14 @@ void CountsGoOn() {
         }
       }
     }
-    Bar(24, judged[0] > 1000 && judged[1] > 300 && off[0] * 100 <= judged[0] && off[1] * 100 <= judged[1],
-        Text("W4: a wall %.1f m behind him: the count is wrong on %zu of %zu of his inner texels, on %zu of %zu of the wall he uncovers", wall, off[0], judged[0], off[1], judged[1]));
+    Bar(bar, judged[0] > 1000 && judged[1] > 300 && off[0] * 100 <= judged[0] && off[1] * 100 <= judged[1],
+        Text("W4%s: a wall %.1f m behind him: the count is wrong on %zu of %zu of his inner texels, on %zu of %zu of the wall he uncovers", name, wall, off[0], judged[0], off[1], judged[1]));
   }
 
   Open(3840, 2160, 4);
   std::vector<Eye> eyes;
-  const auto grazing = [](size_t frame) {
-    Shot shot;
-    shot.eye.pitch = 0.1;
-    shot.eye.place = {0., 3., 5. * static_cast<double>(frame) / 60.};
-    shot.things = {{1, uint8_t{0x01}}};
-    return shot;
-  };
   for (size_t frame = 0; frame < 41; ++frame) {
-    Show(grazing(frame));
+    Show(Grazing(frame));
     eyes.push_back(rig.last.eye);
   }
   const auto told = Told();
@@ -948,24 +1026,15 @@ void CountsGoOn() {
   size_t off = 0;
   for (size_t index = 0; index < told.size(); ++index) {
     if (told[index][0] != 1.f) continue;
-    const std::array<double, 2> pixel = {static_cast<double>(index % 960) * 4. + .5, static_cast<double>(index / 960) * 4. + .5};
-    const std::array<double, 3> seen = {(pixel[0] / 1920. - 1.) * now[17][0], (1. - pixel[1] / 1080.) * now[18][1], 1.};
-    std::array<double, 3> ray = {};
-    for (size_t axis = 0; axis < 3; ++axis) ray[axis] = now[13 + axis][0] * seen[0] + now[13 + axis][1] * seen[1] + now[13 + axis][2] * seen[2];
-    const double facing = -ray[1] / std::sqrt(ray[0] * ray[0] + ray[1] * ray[1] + ray[2] * ray[2]);
-    if (facing < .08 || facing > .12) continue;
-    const double hit = -now[0][1] / ray[1];
-    const std::array<double, 4> place = {now[0][0] + hit * ray[0], 0., now[0][2] + hit * ray[2], 1.};
-    std::array<double, 4> clip = {};
-    for (size_t row = 0; row < 4; ++row) {
-      for (size_t part = 0; part < 4; ++part) clip[row] += then[9 + row][part] * place[part];
-    }
+    const auto ground = OnTheGround(index, now, then);
     // Off the old view's very edge: a texel there has fewer than four.
-    if (std::abs(clip[0]) > .99 * clip[3] || std::abs(clip[1]) > .99 * clip[3]) continue;
+    if (ground.facing < .04 || ground.facing > .12 || !ground.seen) continue;
     ++judged;
     off += Un(counts[index]) != 32.f ? 1 : 0;
   }
-  Bar(24, judged > 10000 && off * 100 <= judged, Text("W5: ground at facing .08 to .12, 5 m/s forward: %zu of %zu texels without a count of 32", off, judged));
+  Bar(bar, judged > 10000 && off * 100 <= judged, Text("W5%s: ground at facing .04 to .12, 5 m/s forward: %zu of %zu texels without a count of 32", name, off, judged));
+  march = {};
+  module::one_mask = 0;
 }
 
 // ---- W6 to W8, W12 to W14 ----
@@ -1351,6 +1420,360 @@ void AfterOthers() {
       Text("W14 b: Ray Reconstruction's second frame holds the first one's bounce on %zu of %zu texels; the first frame after it goes on with a count of 2 on %zu", second, all, goes_on));
 }
 
+// ---- W15: every caller of the history's test ----
+// The history painted by a pattern that tells the right way from the left: 0, 1/3, 2/3, 1 over four texels across and down, 1.
+std::array<double, 3> Pattern(int64_t x, int64_t y) { return {static_cast<double>(x & 3) / 3., static_cast<double>(y & 3) / 3., 1.}; }
+void PaintPattern() {
+  Paint([](UINT x, UINT y) {
+    const auto pattern = Pattern(x, y);
+    return std::array<float, 3>{static_cast<float>(pattern[0]), static_cast<float>(pattern[1]), 1.f};
+  });
+}
+// What a texel is to read: at this place of the last frame's texels, of those of its own material alone (`materials`: the last frame's,
+// empty: all alike), or nothing.
+struct Wanted {
+  bool judged = false;
+  bool nothing = false;
+  std::array<double, 2> place = {};
+  uint8_t material = 0;
+};
+// The frame's prepare (Multi-Bounce over a black sun draw) and its Checkerboard against that. {judged, off} of: the prepare; its border texels;
+// Checkerboard; its border texels.
+using Tally = std::array<std::array<size_t, 2>, 4>;
+void Compare(const std::vector<uint8_t>& materials, const std::function<Wanted(size_t)>& wanted_at, Tally* tally) {
+  const auto prepared = PreparedWords();
+  const auto traced = Read<Half4>(module::runtime.objects.traced.texture.Get());
+  const auto across = static_cast<int64_t>(TexelsAcross());
+  const auto down = static_cast<int64_t>(prepared.size()) / across;
+  const auto turn = static_cast<int64_t>(module::runtime.settings.frame);
+  for (size_t index = 0; index < prepared.size(); ++index) {
+    const Wanted wanted = wanted_at(index);
+    if (!wanted.judged) continue;
+    std::array<double, 3> strict = {};
+    std::array<double, 3> all = {};
+    double weight = (wanted.nothing ? 0. : 1.);
+    if (!wanted.nothing) {
+      const std::array<int64_t, 2> base = {static_cast<int64_t>(std::floor(wanted.place[0])), static_cast<int64_t>(std::floor(wanted.place[1]))};
+      if (base[0] < 0 || base[1] < 0 || base[0] + 1 >= across || base[1] + 1 >= down) continue;
+      weight = 0.;
+      for (int64_t tap = 0; tap < 4; ++tap) {
+        const std::array<int64_t, 2> texel = {base[0] + (tap & 1), base[1] + (tap >> 1)};
+        double share = 1.;
+        for (size_t axis = 0; axis < 2; ++axis) {
+          const double blend = wanted.place[axis] - static_cast<double>(base[axis]);
+          share *= (texel[axis] == base[axis] ? 1. - blend : blend);
+        }
+        const bool same = materials.empty() || materials[static_cast<size_t>(texel[1] * across + texel[0])] == wanted.material;
+        const auto pattern = Pattern(texel[0], texel[1]);
+        weight += same ? share : 0.;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          all[channel] += pattern[channel] * share;
+          strict[channel] += same ? pattern[channel] * share : 0.;
+        }
+      }
+      for (double& channel : strict) channel /= std::max(weight, 1e-9);
+      // At the limits themselves either is right: the prepare takes others below 1 %, Checkerboard keeps above a half.
+      if ((weight > 1e-9 && weight < .02) || std::abs(weight - .5) < .02) continue;
+    }
+    const size_t border = (!wanted.nothing && weight < 1. - 1e-6 ? 1 : 0);
+    const auto is_off = [](const std::array<double, 3>& got, const std::array<double, 3>& right, double limit) {
+      double apart = 0.;
+      for (size_t channel = 0; channel < 3; ++channel) apart = std::max(apart, std::abs(got[channel] - right[channel]));
+      return !(apart <= limit);
+    };
+    const auto light = Colour(prepared[index]);
+    auto& prepare = (*tally)[border];
+    ++prepare[0];
+    // R11G11B10's step below 1 is 1 / 128, cut off; .02 is a place .24 render pixel off on the pattern's slope.
+    prepare[1] += is_off({light[0], light[1], light[2]}, (wanted.nothing ? std::array<double, 3>{} : (weight > 0. ? strict : all)), .02) ? 1 : 0;
+    const auto x = static_cast<int64_t>(index) % across;
+    const auto y = static_cast<int64_t>(index) / across;
+    if (((x / 16 + y / 16 + turn) & 1) == 0) continue;
+    auto& kept = (*tally)[2 + border];
+    ++kept[0];
+    const bool keeps = Un(traced[index][3]) < 0.f;
+    const bool right = (wanted.nothing || weight <= .5) ? !keeps
+                                                       : (keeps && !is_off({Un(traced[index][0]), Un(traced[index][1]), Un(traced[index][2])}, strict, .01));
+    kept[1] += right ? 0 : 1;
+  }
+}
+struct CallersSeen {
+  std::array<Tally, 6> scenes = {};  // the place, the flat angle, the step, the step in motion, the last view's size, its edge
+  bool Good() const {
+    constexpr std::array<size_t, 4> LEAST = {5000, 500, 2000, 200};
+    bool good = true;
+    for (size_t scene = 0; scene < scenes.size(); ++scene) {
+      for (size_t part = 0; part < 4; ++part) {
+        const auto& [judged, off] = scenes[scene][part];
+        // Only the first scene has a border.
+        good = good && off * 100 <= judged && ((part & 1) != 0 && scene != 0 || judged >= LEAST[part]);
+      }
+    }
+    return good;
+  }
+  std::string Words() const {
+    constexpr std::array<const char*, 6> NAMES = {"place", "flat angle", "step", "step in motion", "size", "edge"};
+    std::string words;
+    for (size_t scene = 0; scene < scenes.size(); ++scene) {
+      const auto& of = scenes[scene];
+      words += Text("%s%s: prepare %zu/%zu, Checkerboard %zu/%zu", scene == 0 ? "" : "; ", NAMES[scene], of[0][1], of[0][0], of[2][1], of[2][0]);
+      if (scene == 0) words += Text(", at borders %zu/%zu, %zu/%zu", of[1][1], of[1][0], of[3][1], of[3][0]);
+    }
+    return words;
+  }
+};
+CallersSeen EveryCaller() {
+  CallersSeen seen;
+  const std::vector<std::pair<int, uint8_t>> columns = {{5, uint8_t{0x11}}, {6, uint8_t{0x31}}, {7, uint8_t{0x01}}, {8, uint8_t{0x21}}};
+  constexpr std::array<uint8_t, 4> MATERIALS = {2, 2, 0, 3};  // W6's
+  const auto materials_of = [&](const std::vector<Float4>& told) {
+    std::vector<uint8_t> materials(told.size());
+    std::ranges::transform(told, materials.begin(), [&](const Float4& texel) { return MATERIALS[std::clamp(static_cast<int>(texel[0]) - 5, 0, 3)]; });
+    return materials;
+  };
+  const auto asks = [](Shot shot) {
+    shot.traced = true;
+    shot.checkerboard = 1.f;
+    shot.bounces = 1.f;
+    return shot;
+  };
+  // The place: a plane that moves by a texel each way, under another jitter than the last frame's.
+  {
+    Open(3840, 2160, 4);
+    const auto moving_plane = [&](size_t frame) {
+      Shot shot = Stepped(20., columns);
+      shot.flow = {4.f, 4.f, 0.f, 0.f};
+      shot.eye.jitter = (frame & 1) != 0 ? std::array<double, 2>{-.4, .3} : std::array<double, 2>{.4, -.3};
+      return shot;
+    };
+    for (size_t frame = 0; frame < 2; ++frame) Show(moving_plane(frame));
+    PaintPattern();
+    const auto last = materials_of(Told());
+    Show(asks(moving_plane(2)));
+    const auto now = materials_of(Told());
+    Compare(last, [&](size_t index) {
+      return Wanted{.judged = true, .place = {static_cast<double>(index % 960) + (4. - .8) / 4., static_cast<double>(index / 960) + (4. + .6) / 4.}, .material = now[index]};
+    }, &seen.scenes[0]);
+  }
+  {
+    Open(3840, 2160, 4);
+    for (size_t frame = 0; frame < 3; ++frame) Show(Grazing(frame));
+    PaintPattern();
+    const auto then = rig.last.eye.Constants();
+    Show(asks(Grazing(3)));
+    const auto now = rig.last.eye.Constants();
+    const auto told = Told();
+    Compare({}, [&](size_t index) {
+      if (told[index][0] != 1.f) return Wanted{};
+      const auto ground = OnTheGround(index, now, then);
+      return Wanted{.judged = ground.facing >= .04 && ground.facing <= .12 && ground.seen, .place = ground.texel};
+    }, &seen.scenes[1]);
+  }
+  // A step of 5 %: plants keep their history, solids and units do not. One of .15 of the view's height under grass that moves 2 texels: it
+  // loses it.
+  for (const bool moves : {false, true}) {
+    Open(3840, 2160, 4);
+    for (size_t frame = 0; frame < 3; ++frame) {
+      Shot shot = Stepped(frame < 2 ? 20. : (moves ? 20. + .15 * 20. * 2. / Eye{}.up : 21.), columns);
+      if (moves) {
+        shot.things = {{5, uint8_t{0x11}}};
+        shot.flow = {8.f, 0.f, 0.f, 0.f};
+      }
+      if (frame == 2) {
+        PaintPattern();
+        shot = asks(shot);
+      }
+      Show(shot);
+    }
+    const auto told = Told();
+    Compare({}, [&](size_t index) {
+      return Wanted{.judged = true, .nothing = moves || told[index][0] >= 7.f, .place = {static_cast<double>(index % 960), static_cast<double>(index / 960)}};
+    }, &seen.scenes[moves ? 3 : 2]);
+  }
+  // A view half as large reads the large one's picture at the same place, the next one nothing past its own edge.
+  {
+    Open(3840, 2160, 4);
+    const auto ball = [](bool half_size) {
+      Shot shot;
+      shot.kind = 2;
+      shot.distance = 20.;
+      shot.things = {{5, uint8_t{0x01}}};
+      if (half_size) {
+        shot.eye.width = 1920;
+        shot.eye.height = 1080;
+      }
+      return shot;
+    };
+    const auto inside = [](size_t index) { return index % 960 >= 2 && index % 960 < 478 && index / 960 >= 2 && index / 960 < 268; };
+    for (size_t frame = 0; frame < 3; ++frame) Show(ball(false));
+    PaintPattern();
+    Show(asks(ball(true)));
+    Compare({}, [&](size_t index) {
+      return Wanted{.judged = inside(index), .place = {((static_cast<double>(index % 960) * 4. + .5) * 2. - .5) / 4., ((static_cast<double>(index / 960) * 4. + .5) * 2. - .5) / 4.}};
+    }, &seen.scenes[4]);
+    PaintPattern();
+    Shot past = asks(ball(true));
+    past.flow = {0.f, 0.f, 1920.f + 8.5f, 1.f};
+    Show(past);
+    Compare({}, [&](size_t index) { return Wanted{.judged = inside(index), .nothing = true}; }, &seen.scenes[5]);
+  }
+  return seen;
+}
+void Callers(bool one_march) {
+  module::one_mask = (one_march ? 2 : 0);
+  march = {.on = one_march, .resolution = 3.f};
+  const CallersSeen seen = EveryCaller();
+  Bar(one_march ? 25 : 24, seen.Good(), Text("W15%s: texels that read another history than theirs: ", one_march ? "o" : "") + seen.Words());
+  march = {};
+  module::one_mask = 0;
+}
+// The planted faults of light_bounce_history.hlsli, one in each build of a caller (<folder>\<fault>.<entry>.cso, run.ps1 -Callers), W15 or W15o
+// with it alone; "none" is the build without a fault and has to pass. 0: each fault seen.
+int FaultyCallers(const std::string& folder) {
+  struct Caller {
+    const char* entry;
+    ComPtr<ID3D11PixelShader> module::DeviceObjects::* place;
+    bool one_march;
+  };
+  constexpr std::array<Caller, 4> CALLERS = {Caller{"light_bounce_prepare_motion", &module::DeviceObjects::prepare, false},
+                                             Caller{"light_bounce_trace_screen_reach", &module::DeviceObjects::trace, false},
+                                             Caller{"light_bounce_prepare_moved", &module::DeviceObjects::prepare_moved, true},
+                                             Caller{"light_bounce_trace_open", &module::DeviceObjects::trace_open, true}};
+  bounce::SetOwnMotion(&Handed);
+  int missed = 0;
+  size_t faults = 0;
+  for (const auto& file : std::filesystem::directory_iterator(folder)) {
+    if (file.path().extension() != ".cso") continue;
+    const std::string name = file.path().stem().string();
+    const std::string fault = name.substr(0, name.find('.'));
+    const auto caller = std::ranges::find_if(CALLERS, [&](const Caller& one) { return name == fault + "." + one.entry; });
+    Need(caller != CALLERS.end(), ("a caller for " + name).c_str());
+    std::ifstream stream(file.path(), std::ios::binary);
+    const std::vector<char> code{std::istreambuf_iterator<char>(stream), {}};
+    planted.place = caller->place;
+    Need(SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, planted.shader.ReleaseAndGetAddressOf())), ("the build " + name).c_str());
+    module::one_mask = (caller->one_march ? 2 : 0);
+    march = {.on = caller->one_march, .resolution = 3.f};
+    const CallersSeen seen = EveryCaller();
+    const bool right = seen.Good() == (fault == "none");
+    std::printf("%s %s in %s: %s\n", right ? (fault == "none" ? "PASS  " : "CAUGHT") : "MISSED", fault.c_str(), caller->entry, seen.Words().c_str());
+    missed += right ? 0 : 1;
+    faults += fault == "none" ? 0 : 1;
+  }
+  planted = {};
+  march = {};
+  module::one_mask = 0;
+  std::printf("CALLERS %s: %zu faults planted, %d wrong\n", missed == 0 && faults != 0 ? "PASS" : "FAIL", faults, missed);
+  return missed == 0 && faults != 0 ? 0 : 1;
+}
+
+#if defined(RENODX_NRD_D3D11)
+// ---- W16, W9n: the history with NRD as the denoiser (no cameras told: NRD itself does not run, its texels' pass does) ----
+void NrdBorders(bool debug) {
+  auto& runtime = module::runtime;
+  runtime.nrd = true;
+  runtime.rays = false;
+  ComPtr<ID3D11InfoQueue> says;
+  if (debug) Need(SUCCEEDED(device.As(&says)), "the debug layer");
+  const std::vector<std::pair<int, uint8_t>> columns = {{5, uint8_t{0x01}}, {6, uint8_t{0x21}}, {7, uint8_t{0x01}}, {8, uint8_t{0x21}}};
+  Open(3840, 2160, 4);
+  size_t hazards = 0;
+  for (size_t frame = 0; frame < 4; ++frame) {
+    Shot shot = Stepped(20., columns);
+    shot.flow = {2.f, 0.f, 0.f, 0.f};
+    shot.traced = true;
+    shot.bounces = 1.f;
+    if (frame == 3) {
+      Need(runtime.objects.nrd != nullptr && runtime.objects.nrd->Texels() != nullptr, "NRD's texels");
+      ComPtr<ID3D11Resource> resource;
+      runtime.objects.nrd->Texels()->GetResource(&resource);
+      ComPtr<ID3D11Texture2D> texture;
+      Need(SUCCEEDED(resource.As(&texture)), "their texture");
+      auto texels = Read<Half4>(texture.Get());
+      for (size_t index = 0; index < texels.size(); ++index) {
+        const uint16_t light = ((index % 960) / 240) % 2 != 0 ? packed::XMConvertFloatToHalf(1.f) : uint16_t{0};
+        for (size_t channel = 0; channel < 3; ++channel) texels[index][channel] = light;
+      }
+      context->UpdateSubresource(texture.Get(), 0, nullptr, texels.data(), 960 * 8, 0);
+    }
+    Show(shot, [&] {
+      if (says) says->ClearStoredMessages();
+    });
+    for (UINT64 index = 0; says && index < says->GetNumStoredMessages(); ++index) {
+      SIZE_T bytes = 0;
+      says->GetMessage(index, nullptr, &bytes);
+      std::vector<char> room(bytes);
+      auto* message = reinterpret_cast<D3D11_MESSAGE*>(room.data());
+      says->GetMessage(index, message, &bytes);
+      if (std::strstr(message->pDescription, "HAZARD") == nullptr) continue;
+      if (++hazards <= 5) std::printf("  the debug layer: %s\n", message->pDescription);
+    }
+  }
+  if (debug) {
+    Bar(18, hazards == 0, Text("W9n: NRD's frames: %zu inputs unbound because their texture became an output", hazards));
+  } else {
+    const auto told = Told();
+    const auto prepared = PreparedWords();
+    std::array<size_t, 2> judged = {};
+    std::array<size_t, 2> off = {};
+    for (size_t index = 0; index < told.size(); ++index) {
+      if (index % 960 >= 958) continue;
+      const bool unit = ((index % 960) / 240) % 2 != 0;
+      const size_t border = (index % 240 == 239 ? 1 : 0);
+      ++judged[border];
+      off[border] += std::abs(Colour(prepared[index])[0] - (unit ? 1.f : 0.f)) > .01f ? 1 : 0;
+    }
+    Bar(18, judged[1] == 3 * 540 && off[0] * 100 <= judged[0] && off[1] * 100 <= judged[1],
+        Text("W16: NRD's kept light: %zu of %zu texels inside a column and %zu of %zu at a border are not given their own thing's", off[0], judged[0], off[1], judged[1]));
+  }
+  runtime.nrd = false;
+}
+#endif
+
+// ---- T13: thin blades under the jitter ----
+Shot Meadow(size_t frame, uint8_t stencil) {
+  Shot shot;
+  shot.kind = 3;
+  shot.eye.pitch = DOWN;
+  shot.eye.place = {0., 0.25 + 10. * std::sin(DOWN), -10. * std::cos(DOWN)};
+  shot.eye.jitter = Jitter(frame);
+  shot.things = {{1, uint8_t{0x01}}, {5, stencil}};
+  return shot;
+}
+// `one_march`: last frame's light, moved (light_bounce_prepare_moved), in the place of Multi-Bounce.
+void Blades(bool one_march) {
+  module::one_mask = (one_march ? 2 : 0);
+  march = {.on = one_march, .resolution = 3.f};
+  Open(3840, 2160, 4);
+  size_t blades = 0;
+  size_t dim = 0;
+  double least = 1.;
+  for (size_t frame = 0; frame < 11; ++frame) {
+    Shot shot = Meadow(frame, 0x51);
+    shot.bounces = (one_march ? 0.f : 1.f);
+    if (frame >= 3) {
+      Paint([](UINT, UINT) { return std::array<float, 3>{1.f, 1.f, 1.f}; });
+      constexpr Float4 WHITE = {1.f, 1.f, 1.f, 1.f};
+      if (one_march) context->ClearRenderTargetView(module::runtime.objects.kept_light.rtv.Get(), WHITE.data());
+    }
+    Show(shot);
+    if (frame < 3) continue;
+    const auto told = Told();
+    const auto prepared = PreparedWords();
+    for (size_t index = 0; index < told.size(); ++index) {
+      if (told[index][0] != 5.f) continue;
+      const auto light = Colour(prepared[index]);
+      ++blades;
+      dim += std::abs(light[0] - 1.f) > 1.f / 64.f || std::abs(light[2] - 1.f) > 1.f / 64.f ? 1 : 0;
+      least = std::min(least, static_cast<double>(light[0]));
+    }
+  }
+  Bar(one_march ? 25 : 24, blades > 20000 && dim * 1000 <= blades,
+      Text("T13%s: %zu of %zu texels of thin blades are not given %s of 1 (least %.3f)", one_march ? "o" : "", dim, blades, one_march ? "the last frame's light" : "Multi-Bounce's light", least));
+  march = {};
+  module::one_mask = 0;
+}
+
 // ---- Bar 25: the one march for GT-VBAO and this bounce (R-745, RENODX_TW_ONE_MASK), its host ----
 // Bars written before any number (N's gtv1.md, section 4):
 //  T4  the kept light at its right place within .04 render pixel on 99.9 % of his inner texels, none of them without light; no history asked for.
@@ -1359,6 +1782,10 @@ void AfterOthers() {
 //  T8  the Denoiser NRD, or rays: no shared march. T9 the rays' hook installed, the rays off: shared.
 //  T10 no march before the sun draws: today's passes after two frames, a bounce in every frame, no texture made again after that.
 //  T11 Ray Reconstruction at Half: V = V without it for the same noise, bit for bit; at Full: V = the trace's own texel within a step.
+//      At Full too: the frame after the first finds its light on 99 % of the surface (the resolve keeps the places also without a history); and
+//      without Ray Reconstruction, the Denoiser on: V = the denoised texel within a step.
+//  T14 blades of grass: V with Back-Face Rejection on is V with it off, bit for bit, and another one than with the blades as solids.
+//  W3o, W4o, W5o, W15o, T13o: bar 24's rows with the march's own bindings and its own builds, by the same limits.
 Shot Before(size_t frame, double yaw = 0.) {
   Shot shot = Walk(frame, 12., 0., false, false);
   shot.eye.yaw = yaw;
@@ -1437,7 +1864,7 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
     const auto shared = [&](bool nrd, bool rays) {
       runtime.nrd = nrd;
       runtime.rays = rays;
-      bounce::Share(true, 3.f, 1.f);
+      bounce::Share(true, {.resolution = 3.f, .strength = 1.f});
       runtime.nrd = false;
       runtime.rays = false;
       return bounce::SharesMask();
@@ -1462,13 +1889,18 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
       last = runtime.objects.traced.texture;
     }
     march.left_out = false;
-    Bar(25, dark == 0 && made_again == 0 && !runtime.shares && runtime.share_refused, Text("T10: without the march before: %zu frames without a bounce, textures made again in %zu, %s", dark, made_again,
-                                                                                         runtime.shares ? "still SHARED" : "two marches"));
-    runtime.share_refused = false;
-    runtime.share_missed = 0;
-    runtime.refused_for.reset();
+    Bar(25, dark == 0 && made_again == 0 && !runtime.shares && runtime.share_refusal.refused,
+        Text("T10: without the march before: %zu frames without a bounce, textures made again in %zu, %s", dark, made_again, runtime.shares ? "still SHARED" : "two marches"));
+    runtime.share_refusal = {};
   }
   if (asked({"T11"})) {
+    // V at Full against the texel it is said to come from.
+    const auto steps_off = [](const std::vector<uint16_t>& full, const std::vector<uint16_t>& texels) {
+      const auto told = Told();
+      size_t apart = 0;
+      for (size_t index = 0; index < full.size(); ++index) apart += told[index][0] != 0.f && std::abs(int{full[index]} - int{texels[index]}) > 1 ? 1 : 0;
+      return apart;
+    };
     std::array<std::vector<uint16_t>, 2> open;
     march.resolution = 2.f;
     for (size_t arm = 0; arm < 2; ++arm) {
@@ -1487,16 +1919,46 @@ void OneMarch(const std::function<bool(std::initializer_list<const char*>)>& ask
     for (size_t frame = 0; frame < 2; ++frame) Show(Before(frame));
     bridge.reconstructing = false;
     const auto full = Read<uint16_t>(march.open.texture.Get());
-    const auto traced = Read<uint16_t>(runtime.objects.traced_open.texture.Get());
+    const size_t apart = steps_off(full, Read<uint16_t>(runtime.objects.traced_open.texture.Get()));
+    // A power of 0 is 1 everywhere, as the trace of an open field: the wall behind him has to be seen in it.
+    const auto covered = std::ranges::count_if(full, [](uint16_t value) { return Un(value) < 0.9f; });
     const auto told = Told();
-    size_t apart = 0;
-    for (size_t index = 0; index < full.size(); ++index) apart += told[index][0] != 0.f && std::abs(int{full[index]} - int{traced[index]}) > 1 ? 1 : 0;
-    Bar(25, open[0] == open[1] && apart == 0, Text("T11: Ray Reconstruction at Half: V %s the one without it; at Full %zu pixels over a step off the trace's own", open[0] == open[1] ? "is" : "is NOT", apart));
+    const auto prepared = PreparedWords();
+    size_t surfaces = 0;
+    size_t found = 0;
+    for (size_t index = 0; index < told.size(); ++index) {
+      surfaces += told[index][0] != 0.f ? 1 : 0;
+      found += told[index][0] != 0.f && prepared[index] != 0 ? 1 : 0;
+    }
+    Open(3840, 2160, 1);
+    runtime.denoise = true;
+    for (size_t frame = 0; frame < 2; ++frame) Show(Before(frame));
+    const size_t undenoised = steps_off(Read<uint16_t>(march.open.texture.Get()), Read<uint16_t>(runtime.objects.denoised_open.texture.Get()));
+    runtime.denoise = false;
+    Bar(25, open[0] == open[1] && apart == 0 && covered > 10000 && found * 100 >= surfaces * 99 && undenoised == 0,
+        Text("T11: Ray Reconstruction at Half: V %s the one without it; at Full %zu pixels over a step off the trace's own (%td under .9), the last light found on %zu of %zu; the Denoiser at Full: %zu off its texel",
+             open[0] == open[1] ? "is" : "is NOT", apart, static_cast<ptrdiff_t>(covered), found, surfaces, undenoised));
+  }
+  if (asked({"T14"})) {
+    std::array<std::vector<uint16_t>, 3> open;
+    march.resolution = 2.f;
+    for (size_t arm = 0; arm < 3; ++arm) {
+      march.backface = (arm == 1 ? 1.f : 0.f);
+      march.noise = 7.f;
+      Open(3840, 2160, 2);
+      for (size_t frame = 0; frame < 2; ++frame) Show(Meadow(0, arm == 2 ? uint8_t{0x01} : uint8_t{0x51}));
+      open[arm] = Read<uint16_t>(march.open.texture.Get());
+    }
+    march.noise.reset();
+    march.backface = 0.f;
+    size_t as_solids = 0;
+    for (size_t index = 0; index < open[0].size(); ++index) as_solids += open[0][index] != open[2][index] ? 1 : 0;
+    Bar(25, open[0] == open[1] && as_solids > 10000, Text("T14: blades of grass: V with Back-Face Rejection on %s the one with it off; %zu pixels other than with the blades as solids", open[0] == open[1] ? "is" : "is NOT", as_solids));
   }
   march = {};
   module::one_mask = 0;
   runtime.shares = false;
-  module::shares_mask.store(false);
+  module::mask_of.store(module::MaskOf::NONE);
 }
 
 // `row`: that row alone (a planted fault's; W3 with its middle cells), "debug": W9 on a device with the debug layer, else all.
@@ -1511,16 +1973,26 @@ void Run(const std::string& row) {
   if (asked({"W2"})) Places(false);
   if (asked({"W3", "W3m", "W3t"})) ForeignLight(!row.empty());
   if (row.empty()) Reports();
-  if (asked({"W4", "W5"})) CountsGoOn();
+  if (asked({"W4", "W5"})) CountsGoOn(false);
   if (asked({"W6"})) KeptSurfaces();
   if (asked({"W7", "W7b"})) Steps();
   if (asked({"W8"})) WithoutMotion();
   if (asked({"W11"})) Marks();
   if (asked({"W12"})) SmallerView();
   if (asked({"W13", "W14"})) AfterOthers();
+  if (asked({"W15"})) Callers(false);
+  if (asked({"T13"})) Blades(false);
+  if (asked({"W3o"})) ForeignLightOfTheMarch();
+  if (asked({"W4o", "W5o"})) CountsGoOn(true);
+  if (asked({"W15o"})) Callers(true);
+  if (asked({"T13o"})) Blades(true);
   if (asked({"T4"})) Places(true);
-  if (asked({"T5", "T6", "T8", "T9", "T10", "T11"})) OneMarch(asked);
+  if (asked({"T5", "T6", "T8", "T9", "T10", "T11", "T14"})) OneMarch(asked);
   if (asked({"W9", "debug"})) SlotsAgain(row == "debug");
+#if defined(RENODX_NRD_D3D11)
+  if (asked({"W16"})) NrdBorders(false);
+  if (row == "debug") NrdBorders(true);
+#endif
   bounce::SetOwnMotion(nullptr);
   module::ray_traced_trace.store(nullptr);
   runtime.settings = {};

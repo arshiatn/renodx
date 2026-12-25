@@ -79,10 +79,12 @@
 //     same 4 of 10, and the number a second writing of the trace works out for this scene, 138 and 150 of 192, within 28 (five standard
 //     deviations over the random normals).
 //     Where nothing is drawn (12-25) the planes hold the sky's own depth value whatever the mark, by which the trace leaves it out.
-// 24. (12-25, R-2965; written before any number) The history follows what moves on its own: moving.hpp, its rows W1 to W14.
-// 25. (12-25, R-745; written before any number) One march for GT-VBAO and this bounce: moving.hpp, its rows T4 to T11.
-// Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
-// tests.exe <repository root> <the game's shader dump> [moving [<row> | debug]]: all, or bars 24 and 25 (one of their rows); exit 0 = every bar holds.
+// 24. (12-25, R-2965; written before any number) The history follows what moves on its own: moving.hpp, its rows W1 to W15 and T13.
+// 25. (12-25, R-745; written before any number) One march for GT-VBAO and this bounce: moving.hpp, its rows T4 to T11 and those with an o.
+// Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there); those of the
+// history's test in each of its callers: run.ps1 -Callers (this test as it is, one shader exchanged).
+// tests.exe <repository root> <the game's shader dump> [moving [<row> | debug | callers=<folder>]]: all, or bars 24 and 25 (one of their rows; the
+// folder's planted builds); exit 0 = every bar holds.
 
 #define RENODX_TW_TRACED_GI_FORM
 #define ImTextureID ImU64
@@ -104,6 +106,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -112,6 +115,7 @@
 #include <regex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -2654,6 +2658,8 @@ int main(int argc, char** argv) {
   shaders.references = {Pixel(REFERENCE, "main"), Pixel((std::string("#define SKIN\n") + REFERENCE).c_str(), "main")};
 
   if (moving_alone) {
+    constexpr std::string_view CALLERS = "callers=";
+    if (moving_row.starts_with(CALLERS)) return moving::FaultyCallers(moving_row.substr(CALLERS.size()));
     moving::Run(moving_row);
     Need(device->GetDeviceRemovedReason() == S_OK, "the device");
     std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);

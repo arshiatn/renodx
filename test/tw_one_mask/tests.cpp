@@ -34,6 +34,8 @@
 //   FLAT   open flat ground: no texel's open share under 30 / 32, their mean at least .995
 //   MASK   the open share is the same with Back-Face Rejection on, to the bit
 //   OPEN   as above, by the march's own open share
+// Printed, no bar (T12, "TILT"): the open share of one place, the ground 8 m before the 15 m wall, with the camera 0, 10 and 25 degrees down: how
+// much it hangs on what the picture shows (the tilted camera sees 5 m of the wall).
 // Its planted faults (FAULTS; run.ps1 -Faults): each fails in the row named there.
 //
 // tests.exe --compile <src\games\twattila> <cso folder> [<fault>]    the shaders (no card)
@@ -238,6 +240,8 @@ struct Frame {
   std::vector<std::array<float, 4>> normal;   // world normal x 0.5 + 0.5
   std::array<float, 120> camera = {};         // camera_VS_PS c0-c29
   std::vector<double> exact_open;             // the street's ground at the bounce's texels: its exact open share (-1: not judged)
+  double pitch = 0;                           // down
+  double told_place = 0;                      // above 0: the open share of the ground at this z is printed, nothing else (T12)
 };
 
 constexpr double EYE_HEIGHT = 6.0;
@@ -256,16 +260,16 @@ double StreetOpen(double across) {
   return 0.5 * ((left / std::hypot(left, STREET_WALL)) + (right / std::hypot(right, STREET_WALL)));
 }
 
-Frame MakeFrame(const std::string& name, const std::vector<Plane>& planes, bool street) {
-  Frame frame = {.name = name};
+Frame MakeFrame(const std::string& name, const std::vector<Plane>& planes, bool street, double pitch = PITCH) {
+  Frame frame = {.name = name, .pitch = pitch};
   const size_t count = size_t{WIDTH} * HEIGHT;
   frame.depth.assign(count, 1.f);
   frame.normal.resize(count);
   if (street) frame.exact_open.assign(size_t{TRACE_WIDTH} * TRACE_HEIGHT, -1.0);
   const double tan_y = std::tan(22.5 * std::numbers::pi / 180.0);
   const double tan_x = tan_y * WIDTH / HEIGHT;
-  const double c = std::cos(PITCH);
-  const double s = std::sin(PITCH);
+  const double c = std::cos(pitch);
+  const double s = std::sin(pitch);
   const auto set = [&](int index, std::array<double, 4> values) {
     for (int i = 0; i < 4; ++i) frame.camera[(static_cast<size_t>(index) * 4) + i] = static_cast<float>(values[i]);
   };
@@ -736,6 +740,30 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, bool flat)
            width, height);
     };
 
+    if (frame.told_place > 0) {
+      double sum = 0;
+      size_t texels = 0;
+      for (UINT turn = 0; turn < 64; ++turn) {
+        settings.frame = static_cast<float>(turn);
+        tell();
+        trace(TRACE_OPEN, 0);
+        const Marched one(traced, traced_open);
+        for (size_t i = 0; i < one.open.size(); ++i) {
+          const double tan_y = std::tan(22.5 * std::numbers::pi / 180.0);
+          const double right = ((((static_cast<double>(i % width) * scale) + 0.5) / WIDTH * 2) - 1) * tan_y * WIDTH / HEIGHT;
+          const double up = (1 - (((static_cast<double>(i / width) * scale) + 0.5) / HEIGHT * 2)) * tan_y;
+          const double down = std::sin(frame.pitch) - (up * std::cos(frame.pitch));  // at view depth 1
+          if (!(down > 0)) continue;
+          const double away = EYE_HEIGHT / down * ((up * std::sin(frame.pitch)) + std::cos(frame.pitch));
+          if (std::abs(away - frame.told_place) > 0.25 || std::abs(EYE_HEIGHT / down * right) > 1) continue;
+          sum += Marched::Value(one.open[i]);
+          ++texels;
+        }
+      }
+      std::printf("TILT one, %s: the open share %.0f m away %.3f (%zu texels, 64 turns; no bar)\n", where.c_str(), frame.told_place, sum / static_cast<double>(std::max<size_t>(texels, 1)), texels);
+      return true;
+    }
+
     // The mask of both rows of Back-Face Rejection, and the sum with it on where what it refuses still sends.
     settings.frame = 5.f;
     tell();
@@ -962,7 +990,15 @@ int main(int argc, char** argv) {
     Control(NearerThanToday(one, today, exact), frame.name + ", one mask by construction passes OPEN");
     Control(SumIsOne("", "", all_open, nothing, found.surface, true) && !NearerThanToday(1.0, today, exact), frame.name + ", an empty mask passes SUM and fails OPEN");
   }
-  if (one_march) all_pass = OneMarch(MakeFrame("open flat ground", ground, false), passes, 0.0, true) && all_pass;
+  if (one_march) {
+    all_pass = OneMarch(MakeFrame("open flat ground", ground, false), passes, 0.0, true) && all_pass;
+    for (const int degrees : {0, 10, 25}) {
+      Frame tilted = MakeFrame("a wall 15 m high, the camera " + std::to_string(degrees) + " degrees down", {ground[0], {.axis = 2, .at = 24, .low = 0, .high = 15}}, false,
+                               degrees * std::numbers::pi / 180.0);
+      tilted.told_place = 16;
+      OneMarch(tilted, passes, 0.0, false);
+    }
+  }
   Require(SUCCEEDED(device->GetDeviceRemovedReason()), "the device was removed");
   if (broken_controls != 0) {
     std::printf("ONE MASK NOT JUDGED (%d controls broken)\n", broken_controls);

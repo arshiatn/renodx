@@ -49,6 +49,7 @@
 // The same file built on the tree before the change (run.ps1 -Tree) has to fail T1, T2, T3, T10, T12 and T13; with a planted fault
 // (run.ps1 -Fault) the line named there.
 // tests.exe <frames.txt> <addon.cpp> <the dumped csos folders (the game's packs', blood.pack's, The Dawnless Days')>
+// Built with AO_ONE_MASK (run.ps1 -Part one_mask) it is one_mask.hpp's test instead: GT-VBAO and the Light Bounce from one march.
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3d11shader.h>
@@ -1466,10 +1467,18 @@ int Run(int argc, char** argv) {
   return failures == 0 ? 0 : 1;
 }
 
+#if defined(AO_GAME_ATTILA) && AO_AT_SUN_THERE && defined(AO_ONE_MASK)
+#include "./one_mask.hpp"
+#endif
+
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(AO_GAME_ATTILA) && AO_AT_SUN_THERE && defined(AO_ONE_MASK)
+  const int result = one_mask::Run(argc, argv);
+#else
   const int result = Run(argc, argv);
+#endif
   // Past the statics' own ends: the modules' ComPtrs outlive the devices' order here.
   std::fflush(stdout);
   std::quick_exit(result);
