@@ -314,7 +314,7 @@ class HitMaterialData {
     std::array<float, 3> camera = {};
     std::array<float, dlaa_bridge::RT_FRAME_VALUES> values = {};
     float level_bias = 0.f;
-    std::array<uint32_t, 4> padding = {};
+    std::array<uint32_t, 3> padding = {};
   };
   static_assert(sizeof(Frame) == 64);
   struct Upload {

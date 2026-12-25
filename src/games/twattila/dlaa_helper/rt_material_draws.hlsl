@@ -78,6 +78,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     surface.constants[HIT_CONSTANT_GRASS_MIDDLE_NORMAL + 1u] = ReadWord(job, MATERIAL_CONSTANT_HEIGHT_BUFFER, 8u);
     surface.constants[HIT_CONSTANT_GRASS_FAR_ADDITION] = ReadWord(job, MATERIAL_CONSTANT_GRASS_FAR_ADDITION, 0u);
     for (i = 0u; i < 2u; ++i) surface.constants[HIT_CONSTANT_GRASS_FAR_SCALE + i] = ReadWord(job, MATERIAL_CONSTANT_GRASS_FAR_SCALE, i);
+    for (i = 0u; i < 2u; ++i) surface.constants[HIT_CONSTANT_GRASS_ALPHA + i] = ReadWord(job, MATERIAL_CONSTANT_GRASS_ALPHA, i);
   } else if (kind == MATERIAL_KIND_BLEND) {
     if (job.blend != 0u) {
       surface.blend = job.blend;

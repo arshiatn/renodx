@@ -7,7 +7,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,counted,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -20,6 +20,8 @@ $Faults = @(
       @('{part[0], part[1], mip, texture.layer,', '{part[0], part[1], mip - (mip > 0 && texture.define.id >= FIRST_ID ? 1u : 0u), texture.layer,')) },
   # A texture without a page is said to be an empty slot, and the other way round.
   @{ Name = 'no_page'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('PackMaterialTexture(id != HIT_TEXTURE_NONE ? id : MATERIAL_TEXTURE_NUMBER,', 'PackMaterialTexture(id,')) },
+  # The grass' fade is written where it is not the game's alone: the word of the frame before stays.
+  @{ Name = 'fade_kept'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);', 'if (fade != 0.f) native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);')) },
   @{ Name = 'empty_slot'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (floor && slot == NO_SLOT) {', 'if (slot != NO_SLOT) {')) }
 )
 $HelperFaults = @(
@@ -36,6 +38,21 @@ $HelperFaults = @(
   @{ Name = 'entries_left'; Cells = 'refused,refused_first'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("      hit_materials_.NoEntries(slot_index);`n", '')) },
   # The new scene asks for the materials again, which cost the last one its memory: the traces fail one after the other (the test's setup ends it).
   @{ Name = 'asks_again'; Cells = 'refused_rays'; Exit = 3; File = 'dlaa_helper\main.cpp'; Edits = @(, @("      made->LeaveOutHitMaterials();`n", '')) },
+  # A path's hit: every map read one role on.
+  @{ Name = 'roles'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('return MaterialTexture(hit_materials[material].textures[map], slice);',
+      'return MaterialTexture(hit_materials[material].textures[(map + 1u) % MATERIAL_MAPS], slice);')) },
+  # Every texture read with wrap.
+  @{ Name = 'address'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('const uint2 address = uint2(word >> MATERIAL_ADDRESS_SHIFT, word >> (MATERIAL_ADDRESS_SHIFT + 2u)) & 3u;',
+      'const uint2 address = 0u;')) },
+  # Wiring: the second and third corners' words the other way round.
+  @{ Name = 'corners'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('float3(1.f - barycentrics.x - barycentrics.y, barycentrics), place);',
+      'float3(1.f - barycentrics.x - barycentrics.y, barycentrics.yx), place);')) },
+  # A hit of last frame's scene reads this trace's entries.
+  @{ Name = 'last_scene'; Cells = 'decoded'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @("  if (pt_asks_last) traced_now = false;`n", '')) },
+  # The colour map's read is not counted; a decal's slice counts the array's first one.
+  @{ Name = 'not_counted'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('  if (IS_HIT_TEXTURE(colour_id)) CountHitTexture(colour_id, hit.level);', '')) },
+  @{ Name = 'slice'; Cells = 'counted'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(id, unit_level);',
+      'MATERIAL_MAP_DECAL_NORMALS) CountHitTexture(Texture(map, 0.f), unit_level);')) },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )
@@ -71,6 +88,7 @@ if ($Step -eq 'build') {
   foreach ($planted in @(@{ Name = '' }) + $Faults) {
     $folders = @($root, $out)
     $exe = 'placed_materials.exe'
+    $defines = @()
     if ($planted.Name) {
       $changed = Join-Path $out "$($planted.Name)\src\games\twattila"
       New-Item -ItemType Directory -Force -Path $changed | Out-Null
@@ -78,9 +96,10 @@ if ($Step -eq 'build') {
       [IO.File]::WriteAllText((Join-Path $changed $planted.File), (Get-Planted $planted))
       $folders = @((Join-Path $out $planted.Name)) + $folders + $twattila
       $exe = "placed_materials_$($planted.Name).exe"
+      $defines = @('/DPLANTED_HEADERS')
     }
     $include = $folders + @("$root\external\reshade", "$root\external\reshade\include", "$root\external\Detours\include", "$root\external\frozen\include", "$root\external\gtl\include") | ForEach-Object { '/I', $_ }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /DNOMINMAX /DWIN32=1 -Wno-missing-field-initializers @include "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /bigobj /DNOMINMAX /DWIN32=1 -Wno-missing-field-initializers @defines @include "$PSScriptRoot\tests.cpp" "/Fo:$exe.obj" "/Fe:$exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib user32.lib advapi32.lib
     if ($LASTEXITCODE -ne 0) { throw "compile failed: $exe" }
   }
   exit 0

@@ -562,6 +562,7 @@
 #include "rt_drop.h"          // dxc -Fh (build.ps1, recorder builds)
 #include "rt_material_draws_check.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_moments.h"       // dxc -Fh (build.ps1, recorder builds)
+#include "rt_hit_decoded.h"   // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
 #include "./rt_hit_read.hpp"
 #define RENODX_RECORDER 1
@@ -19779,7 +19780,10 @@ class RtScene12 {
       material_pools_refused_ = true;
     }
 #if defined(RENODX_RECORDER)
-    if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, [this](ComPtr<ID3D12PipelineState>* made) { return MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made); })) {
+    const auto hit_read_pipeline = [this](uint32_t which, ComPtr<ID3D12PipelineState>* made) {
+      return which == 0 ? MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made) : MakePso(std::data(RT_HIT_DECODED), std::size(RT_HIT_DECODED), made);
+    };
+    if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, hit_read_pipeline)) {
       Mark(list, L"hit read");
       hit_read_.Read(list, frame, placed_capacity_, hit_materials_.JobConstants()[0], ROOT_CAPTURE_TABLE, ROOT_SCRATCH, ROOT_DISPATCH);
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());

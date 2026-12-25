@@ -39,6 +39,7 @@ static const uint HIT_CONSTANT_GRASS_NEAR = 4u;
 static const uint HIT_CONSTANT_GRASS_MIDDLE_NORMAL = 7u;
 static const uint HIT_CONSTANT_GRASS_FAR_ADDITION = 9u;
 static const uint HIT_CONSTANT_GRASS_FAR_SCALE = 10u;
+static const uint HIT_CONSTANT_GRASS_ALPHA = 12u;
 // MATERIAL_KIND_CLOTH, _SAIL, _IMPOSTER and _CAMPAIGN_TREE.
 static const uint HIT_CONSTANT_CLOTH_FRONT = 0u;
 static const uint HIT_CONSTANT_CLOTH_BACK = 3u;
@@ -81,8 +82,9 @@ struct HitFrame {
   uint weather;  // the game's g_weather_type is a whole number: 1 rain
   float rain_gloss;
   float rain_specular;
+  float grass_fade;  // 1 / Grass Height Distance - 1
   float level_bias;  // rt_material.hlsli MaterialLevelBias of the frame's display and render sizes
-  uint padding[4];
+  uint padding[3];
 };
 static const uint HIT_NO_ENTRIES = 0xFFFFFFFFu;
 
@@ -135,6 +137,7 @@ MaterialDraw HitMaterialDraw(HitSurface surface, uint form) {
     draw.grass_middle_normal = float2(values[1].w, values[2].x);
     draw.grass_far_addition = values[2].y;
     draw.grass_far_scale = values[2].zw;
+    draw.grass_alpha = values[3].xy;
   } else {
     draw.cloth_front = values[0].xyz;
     draw.cloth_back = float3(values[0].w, values[1].xy);

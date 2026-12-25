@@ -34,6 +34,7 @@ struct MaterialFrame {
   bool rain;
   float rain_gloss;  // TDD's
   float rain_specular;
+  float grass_fade;  // 1 / Grass Height Distance - 1 (../grass_fade.hpp)
 };
 
 // The draw's (rt_material.hpp's constants).
@@ -55,6 +56,7 @@ struct MaterialDraw {
   float4 grass_middle;         // g_mid_distance_details
   float2 grass_middle_normal;  // its slope, its strength
   float3 grass_near;           // g_near_distance_details
+  float2 grass_alpha;          // g_alpha
   float3 tree_camera;          // MATERIAL_CAMERA_CUT: g_billboard_cull_camera_position,
   float2 tree_range;           // g_billboard_cull_distance_begin and _end
 };
@@ -564,8 +566,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
 // Grass: its writer stores blend weights where others store gloss and reflectance, so it has none of its own.
 // Not here: the cut of cards that the camera sees edge-on (campaign plants and trees have it too); it is the picture's view, not a
 // ray's.
-// Nor g_clip_bias (grass_PS, byte 40), which one depth pre-pass adds to its cut (125A0DD5) and its colour pass does not: the wiring
-// reads it once, and where it is not 0 adds it to grass' cut.
+// Nor g_clip_bias (grass_PS, byte 40), which one depth pre-pass adds to its cut (125A0DD5) and its colour pass does not: 0 while rays run.
 MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialDraw draw, MaterialFrame frame, MaterialPoint hit) {
   const float2 uv = hit.uv.xy;
   const float burn = saturate(hit.instance[0].x);
@@ -598,6 +599,11 @@ MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialD
   const float3 far_place = float3(0.5f + float2(hit.place.x, -hit.place.z) / draw.grass_far_scale, 0.f);
   const float3 ground = inputs.Sample(MATERIAL_MAP_FAR_DIFFUSE, far_place, MaterialScaledLevel(hit.world_level, 1.f / draw.grass_far_scale)).rgb;
   colour = lerp(colour, ground * ground, saturate(1.f - hit.uv.z + draw.grass_far_addition));
+  // The game lays the blade over the ground it stands on, in the G-buffer and so on the colours' roots: what stays of the blade. (It keeps
+  // the whole blade where the terrain behind its pixel is far away; a ray's hit has no such pixel.)
+  const float blade = saturate(hit.uv.z * draw.grass_alpha.x + draw.grass_alpha.y) * (1.f - saturate(distance_to_camera * 0.01f * (1.f + frame.grass_fade)));
+  const float3 laid = lerp(ground, min(sqrt(max(colour, 0.f)), 1.f), blade);
+  colour = laid * laid;
 
   float3 world = hit.normal;
   const float slope = MaterialSmooth(saturate((world.y - draw.grass_middle_normal.x) / (1.f - draw.grass_middle_normal.x)));

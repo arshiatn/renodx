@@ -56,6 +56,10 @@ float4 HitInputs::Sample(uint map, float3 place, float unit_level) {
   return texel;
 }
 
+#if defined(HIT_DECODED)
+static MaterialDecoded hit_decoded;  // rt_hit_decoded.hlsl reads it
+#endif
+
 struct HitMaterial {
   bool there;  // false: a surface that has none (water, moving things, what the add-on could not send): HitColour's colour, the triangle's normal
   uint kind;   // MATERIAL_KIND_*
@@ -175,7 +179,11 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
   now.rain = frame.weather == 1u;
   now.rain_gloss = frame.rain_gloss;
   now.rain_specular = frame.rain_specular;
+  now.grass_fade = frame.grass_fade;
   const MaterialDecoded decoded = MaterialDecode(inputs, form, HitMaterialDraw(surface, form), now, hit);
+#if defined(HIT_DECODED)
+  hit_decoded = decoded;
+#endif
   result.alpha = decoded.alpha;
   result.fade = decoded.fade;
   result.surface = MaterialSurfaceOf(form, decoded);
