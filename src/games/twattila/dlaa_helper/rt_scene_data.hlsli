@@ -4,8 +4,9 @@
  */
 
 // The Total War ray tracing's scene data passes (dlaa_helper/rt_d3d12.hpp): rt_scene_data.cs_6_5.hlsl for the captures,
-// rt_compact.cs_6_5.hlsl for the compact draws (bridge v16). Per triangle its normal into the normal pool and a leaf's
-// three UVs (the vertex texture's w: two halves) into the UV pool. Garbage triangles (rt_scene.hlsli GarbageTriangle) are left out
+// rt_compact.cs_6_5.hlsl for the compact draws (bridge v16). Per triangle its normal into the normal pool and a still leaf's
+// three UVs (the vertex texture's w: two halves) into the UV pool, a moving one's only for a micromap bake (the rays take them from its
+// vertices: rt_scene.hlsli TriangleUvs). Garbage triangles (rt_scene.hlsli GarbageTriangle) are left out
 // of the structures and counted with the first capture or draw that had one: a corner that is no number or past MAX_COORDINATE, or an
 // edge past a part's size (MAX_PART: a unit's, grass's or cloth's) or MAX_EDGE. A vertex millions of metres out spread the scene's
 // bounds until every ray met every instance (traces of a second, GPU resets, ATN 2026-10-28).

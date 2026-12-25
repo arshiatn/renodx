@@ -4,7 +4,7 @@
  */
 
 // The Total War ray tracing's scene data (dlaa_helper/rt_d3d12.hpp), after the request's vertices reach D3D12: per
-// captured triangle its normal and a leaf's UVs (rt_scene_data.hlsli), and each capture's record (the first triangle's
+// captured triangle its normal and a still leaf's UVs (rt_scene_data.hlsli), and each capture's record (the first triangle's
 // thread): where its UVs and normals are, its opacity mask and flags, the alpha cut-off; a moving one's place of its
 // corners, a still one's corners. Captures
 // without a place (normal offset ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
@@ -24,7 +24,7 @@ static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and 
 // point is active and may become any other: a left-out one's three vertices go to one place.
 static const uint CAPTURE_UPDATED = 0x80000000u;
 
-// Per capture, three each: first vertex, vertex count, normal offset, UV offset; record, its mask's id | flags << 16, its first
+// Per capture, three each: first vertex, vertex count, normal offset, UV offset (NO_UVS: it moves); record, its mask's id | flags << 16, its first
 // triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off.
 StructuredBuffer<uint4> capture_table : register(t8);
 
@@ -92,7 +92,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         }
       } else {
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
-                                          capture.z + local, masked ? capture.w + local * 3u : NO_UVS, (placement.w & CAPTURE_DYNAMIC) == 0u);
+                                          capture.z + local, (masked && capture.w != NO_UVS) ? capture.w + local * 3u : NO_UVS,
+                                          (placement.w & CAPTURE_DYNAMIC) == 0u);
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
         // shade (SmokeReach); its corners keep their UVs.
         if (((placement.y >> 16) & RECORD_SMOKE) != 0u && !left_out_triangle) {

@@ -29,7 +29,7 @@
 #endif
 
 ByteAddressBuffer instances_before : register(t0);  // the last dispatch's descs (the kept ones' source)
-Buffer<float4> vertex_positions : register(t7);     // the request's vertices: an instance's rows 0-2 in four texels
+ByteAddressBuffer vertex_positions : register(t7);  // the request's vertices, 16 bytes each: an instance's rows 0-2 in four of them
 // The records' BLAS addresses (two uints each: 0 not a placed mesh now, bit 0 drawn moving now, bit 1 grass, bit 2 drawn
 // this frame, bit 3 all its instances placed this frame, bit 4 ever drawn moving, bit 5 a solid cut-out, bit 6 drawn in one
 // frame alone so far, bit 7 drawn, its turn rested this frame), then the jobs (two uint4 each: first drawn instance, instances,
@@ -274,9 +274,10 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   const float4 build0 = build_rows[record * 3u];
   const float4 build1 = build_rows[record * 3u + 1u];
   const float4 build2 = build_rows[record * 3u + 2u];
-  const float4 now0 = vertex_positions[job.z + instance * 4u];
-  const float4 now1 = vertex_positions[job.z + instance * 4u + 1u];
-  const float4 now2 = vertex_positions[job.z + instance * 4u + 2u];
+  const uint rows = (job.z + instance * 4u) * 16u;
+  const float4 now0 = asfloat(vertex_positions.Load4(rows));
+  const float4 now1 = asfloat(vertex_positions.Load4(rows + 16u));
+  const float4 now2 = asfloat(vertex_positions.Load4(rows + 32u));
   // The build's 3 x 3 inverted (its cofactors' columns over its determinant), then its translation.
   const float3 cofactor0 = cross(build1.xyz, build2.xyz);
   const float3 cofactor1 = cross(build2.xyz, build0.xyz);

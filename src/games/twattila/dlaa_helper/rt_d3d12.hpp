@@ -1276,7 +1276,6 @@ class RtScene12 {
     placed_limit_ = (video_memory > (size_t{20} << 30))   ? D3D12_RAYTRACING_MAX_INSTANCES_PER_TOP_LEVEL_ACCELERATION_STRUCTURE
                     : (video_memory > (size_t{12} << 30)) ? (1u << 23)
                                                           : (1u << 22);
-    uv_pool_ = STATIC_UVS + (SLOTS * dynamic_uvs_);
     // What Smoke Light's Auto is here, RTX Remix's choice by the graphics card [NV: dxvk-remix a437ee8 rtx_gpu_profile.cpp:84-155 (the
     // adapter's NVAPI GPU by LUID, else the only one's architecture), :157-233]: an RTX Spark (an integrated NVIDIA GPU of exactly
     // GB200) Medium; else Blackwell Ultra, Ada High, Ampere Medium, Turing, older and unknown ones and other vendors Low; at 8 GB
@@ -1327,7 +1326,7 @@ class RtScene12 {
       smoke_light_auto_ = std::min(std::max(smoke_light_auto_ - 1, dlaa_bridge::RT_VOLUME_LOW), dlaa_bridge::RT_VOLUME_MEDIUM);
     }
     records_ = pool_buffer(uint64_t{RECORD_COUNT} * 16, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    uvs_ = pool_buffer(uint64_t{uv_pool_} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    uvs_ = pool_buffer(uint64_t{UV_POOL} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     normals_ = pool_buffer(uint64_t{NORMAL_POOL} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     // R-1974: each still triangle's three BLAS input vertices (36 bytes) at its normal's slot, for RTXPT's start at path hits, and behind
     // them where each moving record's lie in vertex_buffer_ (rt_scene.hlsli TriangleCorners).
@@ -1637,6 +1636,7 @@ class RtScene12 {
     pool_regions_[POOL_VERTICES] = {.buffer = vertex_buffer_.Get(), .room = uint64_t{TRANSFER_VERTICES} * 16};
     pool_regions_[POOL_STATIC_NORMALS] = {.buffer = normals_.Get(), .room = uint64_t{STATIC_TRIANGLES} * 4};
     pool_regions_[POOL_STATIC_UVS] = {.buffer = uvs_.Get(), .room = uint64_t{STATIC_UVS} * 4};
+    pool_regions_[POOL_MICROMAP_UVS] = {.buffer = uvs_.Get(), .base = uint64_t{STATIC_UVS} * 4, .room = uint64_t{MICROMAP_UVS} * 4};
     pool_regions_[POOL_TEMPLATES] = {.buffer = templates_.Get(), .room = TEMPLATE_POOL_BYTES};
     pool_regions_[POOL_SETS] = {.buffer = set_pool_.Get(), .room = uint64_t{SET_POOL_BYTES} + 16};
     pool_regions_[POOL_STATIC_POSITIONS] = {.buffer = position_pool_.Get(), .room = CORNER_PLACES_OFFSET};
@@ -1649,7 +1649,6 @@ class RtScene12 {
       pool_regions_[POOL_CLUSTER_RECORDS + slot] = {.buffer = records_.Get(), .base = first_record * 16, .room = uint64_t{MAX_CLUSTERS} * 16};
       pool_regions_[POOL_CLUSTER_PLACES + slot] = {.buffer = position_pool_.Get(), .base = CORNER_PLACES_OFFSET + (first_record * 8),
                                                    .room = uint64_t{MAX_CLUSTERS} * 8};
-      pool_regions_[POOL_DYNAMIC_UVS + slot] = {.buffer = uvs_.Get(), .base = (uint64_t{STATIC_UVS} + (slot * dynamic_uvs_)) * 4, .room = uint64_t{dynamic_uvs_} * 4};
     }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
     // Every pool tile at the open: a recording's resources are written before its first request, and its dumps and
@@ -2579,16 +2578,15 @@ class RtScene12 {
       return D3D12_UNORDERED_ACCESS_VIEW_DESC{.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = elements}};
     };
     const auto records_view = buffer_view(DXGI_FORMAT_R32G32B32A32_UINT, RECORD_COUNT);
-    const auto uvs_view = buffer_view(DXGI_FORMAT_R32_UINT, uv_pool_);
+    const auto uvs_view = buffer_view(DXGI_FORMAT_R32_UINT, UV_POOL);
     const auto normals_view = buffer_view(DXGI_FORMAT_R32_UINT, NORMAL_POOL);
-    const auto vertices_view = buffer_view(DXGI_FORMAT_R32G32B32A32_FLOAT, TRANSFER_VERTICES);
     device_->CreateShaderResourceView(records_.Get(), &records_view, Descriptor(RECORDS));
     device_->CreateShaderResourceView(uvs_.Get(), &uvs_view, Descriptor(UVS));
     device_->CreateShaderResourceView(normals_.Get(), &normals_view, Descriptor(NORMALS));
-    device_->CreateShaderResourceView(vertex_buffer_.Get(), &vertices_view, Descriptor(VERTICES));
+    device_->CreateShaderResourceView(vertex_buffer_.Get(), &VERTICES_VIEW, Descriptor(VERTICES));
     device_->CreateShaderResourceView(set_pool_.Get(), &CLUSTER_SETS_VIEW, Descriptor(CLUSTER_SETS));
     const auto records_written = buffer_uav(DXGI_FORMAT_R32G32B32A32_UINT, RECORD_COUNT);
-    const auto uvs_written = buffer_uav(DXGI_FORMAT_R32_UINT, uv_pool_);
+    const auto uvs_written = buffer_uav(DXGI_FORMAT_R32_UINT, UV_POOL);
     const auto normals_written = buffer_uav(DXGI_FORMAT_R32_UINT, NORMAL_POOL);
     device_->CreateUnorderedAccessView(records_.Get(), nullptr, &records_written, Descriptor(RECORDS_WRITTEN));
     device_->CreateUnorderedAccessView(uvs_.Get(), nullptr, &uvs_written, Descriptor(UVS_WRITTEN));
@@ -3114,11 +3112,11 @@ class RtScene12 {
     });
     return std::format(
         "[TW ray tracing] Pools at {}: vertices {} of {} MB; normals {} of {} MB (static {}, a slot's share {} MB); UVs {} of {} MB "
-        "(static {}, a slot's share {} MB); positions {} of {} MB (static {}, places {} MB); {}.",
+        "(static {}, a micromap bake's {} MB); positions {} of {} MB (static {}, places {} MB); {}.",
         event, (uint64_t{vertex_peak_} * 16) / MB, (uint64_t{TRANSFER_VERTICES} * 16) / MB,
         (static_normals + (uint64_t{SLOTS} * dynamic_triangles_peak_ * 4)) / MB, (uint64_t{NORMAL_POOL} * 4) / MB, static_normals / MB,
-        (uint64_t{dynamic_triangles_peak_} * 4) / MB, (static_uvs + (uint64_t{SLOTS} * dynamic_uvs_peak_ * 4)) / MB, (uint64_t{uv_pool_} * 4) / MB,
-        static_uvs / MB, (uint64_t{dynamic_uvs_peak_} * 4) / MB, (static_positions + places) / MB,
+        (uint64_t{dynamic_triangles_peak_} * 4) / MB, (static_uvs + (uint64_t{micromap_uvs_peak_} * 4)) / MB, (uint64_t{UV_POOL} * 4) / MB,
+        static_uvs / MB, (uint64_t{micromap_uvs_peak_} * 4) / MB, (static_positions + places) / MB,
         (CORNER_PLACES_OFFSET + CORNER_PLACES_BYTES) / MB, static_positions / MB, places / MB, mapped);
   }
 
@@ -10900,11 +10898,11 @@ class RtScene12 {
     POOL_VERTICES,
     POOL_STATIC_NORMALS,
     POOL_STATIC_UVS,
+    POOL_MICROMAP_UVS,  // behind them in the same buffer
     POOL_TEMPLATES,
     POOL_SETS,
     POOL_DYNAMIC_NORMALS,
-    POOL_DYNAMIC_UVS = POOL_DYNAMIC_NORMALS + SLOTS,
-    POOL_RECORDS = POOL_DYNAMIC_UVS + SLOTS,  // the listed ones (LISTED_RECORDS)
+    POOL_RECORDS = POOL_DYNAMIC_NORMALS + SLOTS,  // the listed ones (LISTED_RECORDS)
     POOL_STATIC_POSITIONS,  // R-1974: the position pool (from here on never mapped whole at the open)
     POOL_CORNER_PLACES,     // behind them in the same buffer: the listed records' places, then each slot's clusters'
     POOL_CLUSTER_PLACES,
@@ -10989,10 +10987,11 @@ class RtScene12 {
                                        {"cluster addresses"}, {"cluster arguments"}, {"cluster structures"}, {"records"}}};
     // The pools' static parts and, NO_SHARES or not, the first of the slots' shares: a request's need is every slot's.
     constexpr size_t NO_SHARES = POOL_REGIONS;
-    constexpr std::array<std::array<size_t, 3>, 8> POOLS = {{{0, POOL_VERTICES, NO_SHARES}, {1, POOL_STATIC_NORMALS, POOL_DYNAMIC_NORMALS},
-                                                             {2, POOL_STATIC_UVS, POOL_DYNAMIC_UVS}, {3, POOL_STATIC_POSITIONS, NO_SHARES},
-                                                             {3, POOL_CORNER_PLACES, POOL_CLUSTER_PLACES}, {4, POOL_TEMPLATES, NO_SHARES},
-                                                             {5, POOL_SETS, NO_SHARES}, {11, POOL_RECORDS, POOL_CLUSTER_RECORDS}}};
+    constexpr std::array<std::array<size_t, 3>, 9> POOLS = {{{0, POOL_VERTICES, NO_SHARES}, {1, POOL_STATIC_NORMALS, POOL_DYNAMIC_NORMALS},
+                                                             {2, POOL_STATIC_UVS, NO_SHARES}, {2, POOL_MICROMAP_UVS, NO_SHARES},
+                                                             {3, POOL_STATIC_POSITIONS, NO_SHARES}, {3, POOL_CORNER_PLACES, POOL_CLUSTER_PLACES},
+                                                             {4, POOL_TEMPLATES, NO_SHARES}, {5, POOL_SETS, NO_SHARES},
+                                                             {11, POOL_RECORDS, POOL_CLUSTER_RECORDS}}};
     for (const auto& [index, whole, shares] : POOLS) {
       const auto held = [&](size_t region) { return tiled_pools_ ? pool_regions_[region].mapped : pool_regions_[region].room; };
       parts[index].held += held(whole);
@@ -11080,7 +11079,7 @@ class RtScene12 {
   static constexpr uint64_t PTLAS_COUNT_OFFSET = PTLAS_OPS_OFFSET + 64;
   static constexpr uint64_t PTLAS_UPLOAD_BYTES = PTLAS_COUNT_OFFSET + 16;
   // Records (InstanceID + geometry index): static meshes first, then each slot's units in turn, then each slot's
-  // clusters; the pools: a normal per triangle, a UV per leaf vertex (static meshes first, then each slot's units).
+  // clusters; the pools: a normal per triangle (static meshes first, then each slot's units), a UV per static leaf vertex.
   static constexpr UINT STATIC_RECORDS = 16384;
   // Placed meshes (rt_place.cs_6_5.hlsl): a request's jobs at most (its new captures', its placements'), after the
   // records' BLAS addresses in its upload buffer; the dedupe table's keys.
@@ -11105,17 +11104,20 @@ class RtScene12 {
   static constexpr uint64_t CORNER_PLACES_BYTES = uint64_t{RECORD_COUNT} * 8;
   static constexpr UINT NORMAL_POOL = STATIC_TRIANGLES + SLOTS * DYNAMIC_TRIANGLES;
   static constexpr UINT STATIC_UVS = 8u << 20;
-  static constexpr UINT DYNAMIC_UVS = dlaa_bridge::RT_DYNAMIC_UVS;  // a slot's at most (grass, swaying leaves: dynamic_uvs_)
-  // F2's region bases (Initialize) and the three dynamic_uvs_ levels on whole map steps: no two regions share a tile (a
-  // tile mapped again would move its neighbour's bytes to other memory).
+  // Behind them: the UVs a request's micromap bakes of moving sets read, three in a row a triangle, one set behind the other from the start
+  // each request; what doesn't fit waits for its next draw [OURS OP-298: the region; NV: RTX Remix and RTXMU bake from the mesh's own UV
+  // buffer, which is gone here]. The largest set fits alone (MICROMAP_TRIANGLES).
+  static constexpr UINT MICROMAP_UVS = 1u << 20;
+  static constexpr UINT UV_POOL = STATIC_UVS + MICROMAP_UVS;
+  static constexpr UINT DYNAMIC_UVS = dlaa_bridge::RT_DYNAMIC_UVS;  // a request's alpha-tested corners at most (dynamic_uvs_)
+  // F2's region bases (Initialize) on whole map steps: no two regions share a tile (a tile mapped again would move its neighbour's bytes to
+  // other memory).
   static_assert((uint64_t{STATIC_TRIANGLES} * 4) % POOL_MAP_STEP_BYTES == 0 && (uint64_t{DYNAMIC_TRIANGLES} * 4) % POOL_MAP_STEP_BYTES == 0);
   static_assert(CORNER_PLACES_OFFSET % POOL_MAP_STEP_BYTES == 0);
   static_assert(LISTED_RECORDS <= CLUSTER_RECORDS && (uint64_t{CLUSTER_RECORDS} * 8) % POOL_MAP_STEP_BYTES == 0
                 && (uint64_t{MAX_CLUSTERS} * 8) % POOL_MAP_STEP_BYTES == 0);
   static_assert(RECORD_COUNT <= 1u << 24);  // an instance's InstanceID
-  static_assert((uint64_t{STATIC_UVS} * 4) % POOL_MAP_STEP_BYTES == 0);
-  static_assert((uint64_t{DYNAMIC_UVS} * 4) % POOL_MAP_STEP_BYTES == 0 && (uint64_t{DYNAMIC_UVS / 2} * 4) % POOL_MAP_STEP_BYTES == 0
-                && (uint64_t{DYNAMIC_UVS / 4} * 4) % POOL_MAP_STEP_BYTES == 0);
+  static_assert((uint64_t{STATIC_UVS} * 4) % POOL_MAP_STEP_BYTES == 0 && (uint64_t{MICROMAP_UVS} * 4) % POOL_MAP_STEP_BYTES == 0);
   static constexpr uint32_t RECORD_MASKED = 1;  // rt_scene.hlsli
   static constexpr uint32_t RECORD_THIN = 2;
   static constexpr uint32_t RECORD_SMOKE = 4;
@@ -11156,6 +11158,7 @@ class RtScene12 {
   // triangles at most, the bakes on their way at most.
   static constexpr uint32_t MICROMAP_MESH_BYTES = 8u << 20;
   static constexpr uint32_t MICROMAP_TRIANGLES = 1u << 18;
+  static_assert(MICROMAP_TRIANGLES * 3 <= MICROMAP_UVS);
   static constexpr size_t MICROMAP_BAKES = 128;
   // The BLASes a request can build for compaction: a new one each capture, one with its micromaps each bake finished.
   static constexpr size_t COMPACTIONS = dlaa_bridge::RT_CAPTURES + MICROMAP_BAKES;
@@ -11460,6 +11463,12 @@ class RtScene12 {
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC CLUSTER_SETS_VIEW = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+  // The request's vertices, raw as RTXPT's [NV: DonutGeometryHelpers.hlsli:161-163]: a leaf's UV is bits in the fourth word. All of it: the
+  // most elements one view may have.
+  static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC VERTICES_VIEW = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+                                                                    .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                                    .Buffer = {.NumElements = TRANSFER_VERTICES * 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+  static_assert(TRANSFER_VERTICES * 4 == 1u << D3D12_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP);
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
   static constexpr size_t TABLE_RANGES = 31;
@@ -15191,13 +15200,12 @@ class RtScene12 {
                                                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Buffer = {.NumElements = elements}};
       };
       const auto records_view = buffer_view(DXGI_FORMAT_R32G32B32A32_UINT, RECORD_COUNT);
-      const auto uvs_view = buffer_view(DXGI_FORMAT_R32_UINT, uv_pool_);
+      const auto uvs_view = buffer_view(DXGI_FORMAT_R32_UINT, UV_POOL);
       const auto normals_view = buffer_view(DXGI_FORMAT_R32_UINT, NORMAL_POOL);
-      const auto vertices_view = buffer_view(DXGI_FORMAT_R32G32B32A32_FLOAT, TRANSFER_VERTICES);
       device_->CreateShaderResourceView(records_.Get(), &records_view, Descriptor(DESCRIPTOR_COUNT + RECORDS));
       device_->CreateShaderResourceView(uvs_.Get(), &uvs_view, Descriptor(DESCRIPTOR_COUNT + UVS));
       device_->CreateShaderResourceView(normals_.Get(), &normals_view, Descriptor(DESCRIPTOR_COUNT + NORMALS));
-      device_->CreateShaderResourceView(vertex_buffer_.Get(), &vertices_view, Descriptor(DESCRIPTOR_COUNT + VERTICES));
+      device_->CreateShaderResourceView(vertex_buffer_.Get(), &VERTICES_VIEW, Descriptor(DESCRIPTOR_COUNT + VERTICES));
       device_->CreateShaderResourceView(set_pool_.Get(), &CLUSTER_SETS_VIEW, Descriptor(DESCRIPTOR_COUNT + CLUSTER_SETS));
       device_->CreateShaderResourceView(nullptr, &uvs_view, Descriptor(DESCRIPTOR_COUNT + UNUSED_T6));
       std::vector<D3D12_RESOURCE_BARRIER> to_copy;
@@ -17120,8 +17128,9 @@ class RtScene12 {
       need_.missing[need_kind(flags)] += sum;
       need_.why[reason] += sum;
     };
-    uint32_t dynamic_triangles_used = 0;  // this slot's turn of the normal and UV pools
+    uint32_t dynamic_triangles_used = 0;  // this slot's turn of the normal pool
     uint32_t dynamic_uvs_used = 0;
+    uint32_t micromap_uvs_used = 0;
     uint64_t cluster_vertices = 0;  // the units' CLASes' (at most TRANSFER_VERTICES: clas_inputs_)
     uint32_t compact_drawn = 0;
     uint32_t compact_clusters = 0;
@@ -17652,13 +17661,13 @@ class RtScene12 {
         add_pool(POOL_STATIC_NORMALS, normals_end * 4);
         add_pool(POOL_STATIC_POSITIONS, normals_end * 36);
         add_pool(POOL_STATIC_UVS, (TakenEnd(free_uvs_, STATIC_UVS) + still_corners) * 4);
+        add_pool(POOL_MICROMAP_UVS, uint64_t{MICROMAP_UVS} * 4);
         add_pool(POOL_TEMPLATES, templates_end());
         add_pool(POOL_SETS, sets_end());
         add_pool(POOL_RECORDS, uint64_t{LISTED_RECORDS} * 16);
         add_pool(POOL_CORNER_PLACES, uint64_t{LISTED_RECORDS} * 8);
         for (size_t slot_share = 0; slot_share < SLOTS; ++slot_share) {
           add_pool(POOL_DYNAMIC_NORMALS + slot_share, triangles * 4);
-          add_pool(POOL_DYNAMIC_UVS + slot_share, request_count.masked_triangles * 12);
           add_pool(POOL_CLUSTER_RECORDS + slot_share, clusters_wanted_ * 16);
           add_pool(POOL_CLUSTER_PLACES + slot_share, clusters_wanted_ * 8);
         }
@@ -17886,10 +17895,10 @@ class RtScene12 {
         if (templated_run && masked && set.micromaps) {
           micromaps = {set.micromaps->GetGPUVirtualAddress(), set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices};
         }
-        const std::array<uint32_t, RT_DRAW_ROWS * 4>& entry = entries.emplace_back(std::array<uint32_t, RT_DRAW_ROWS * 4>{
+        std::array<uint32_t, RT_DRAW_ROWS * 4>& entry = entries.emplace_back(std::array<uint32_t, RT_DRAW_ROWS * 4>{
             compact_clusters, draw.first_vertex, set.offset * 16, set.clusters,
             set.vertices, set.triangles, STATIC_TRIANGLES + (static_cast<uint32_t>(slot_index) * DYNAMIC_TRIANGLES) + dynamic_triangles_used,
-            masked ? STATIC_UVS + (static_cast<uint32_t>(slot_index) * dynamic_uvs_) + dynamic_uvs_used : UINT32_MAX,
+            UINT32_MAX,  // its first instance's UVs: below
             RecordWord(draw.slice, RecordFlags({.flags = draw.flags | dlaa_bridge::RT_DYNAMIC}, masked, version)), capture_count + compact_drawn,
             draw.flags,
             templated_run ? set.template_first : 0u,
@@ -17905,12 +17914,15 @@ class RtScene12 {
             static_cast<uint32_t>(micromaps[1] >> 32),
         });
         sheets_met_ = sheets_met_ || (version >= 11 && (draw.flags & dlaa_bridge::RT_THIN) != 0);
-        // A mask not whole yet: asked again at the set's next draw.
+        // A mask not whole yet, or no room for the UVs in this request: asked again at the set's next draw.
         // Not cloth's: an opaque micro-triangle commits without a candidate (DXR spec, Opacity micromaps), so a cut-out sheet
         // would block the sun instead of passing its share (rt_sun.hlsli SunRay).
-        if (masked && (draw.flags & dlaa_bridge::RT_THIN) == 0 && set_micromap_room != 0 && !set.micromaps_tried && set.triangles <= MICROMAP_TRIANGLES && MaskBakes(draw.slice)) {
+        if (masked && (draw.flags & dlaa_bridge::RT_THIN) == 0 && set_micromap_room != 0 && !set.micromaps_tried && set.triangles <= MICROMAP_TRIANGLES && MaskBakes(draw.slice)
+            && micromap_uvs_used + (set.triangles * 3) <= MICROMAP_UVS) {
           set.micromaps_tried = true;
           --set_micromap_room;
+          entry[7] = STATIC_UVS + micromap_uvs_used;
+          micromap_uvs_used += set.triangles * 3;
           set_micromap_reads.push_back({.key = draw.set, .build = set.generation, .triangles = set.triangles, .uv_offset = entry[7],
                                         .mask = draw.slice, .set = true, .grass = (draw.flags & dlaa_bridge::RT_GRASS) != 0,
                                         .cutoff = cutoff, .gpu = gpu_bakes});
@@ -18152,8 +18164,7 @@ class RtScene12 {
         }
 #endif
         placement.masked = (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0;
-        // The frame's units in this slot's turn of the records and pools (grass alpha-tested: its UVs at its triangles'
-        // place in the slot's UVs, ATN 2026-10-28: blocky grass shadows).
+        // The frame's units in this slot's turn of the records and the normal pool.
         if (dynamic) {
           const bool mask_asked = placement.masked;
           placement.masked = placement.masked && dynamic_uvs_used + triangles * 3 <= dynamic_uvs_;
@@ -18173,10 +18184,7 @@ class RtScene12 {
           cluster_vertices += triangles * 3;
           placement.record = STATIC_RECORDS + static_cast<uint32_t>(slot_index) * dlaa_bridge::RT_CAPTURES + dynamic_records++;
           placement.normal_offset = STATIC_TRIANGLES + static_cast<uint32_t>(slot_index) * DYNAMIC_TRIANGLES + dynamic_triangles_used;
-          if (placement.masked) {
-            placement.uv_offset = STATIC_UVS + static_cast<uint32_t>(slot_index) * dynamic_uvs_ + dynamic_uvs_used;
-            dynamic_uvs_used += triangles * 3;
-          }
+          if (placement.masked) dynamic_uvs_used += triangles * 3;
           dynamic_triangles_used += triangles;
           continue;
         }
@@ -18542,7 +18550,6 @@ class RtScene12 {
         uint32_t triangles = 0;
         uint32_t normal_offset = 0;
         uint32_t record_flags = 0;
-        uint32_t uv_offset = 0;
         uint32_t mask = 0;
         uint32_t capture_flags = 0;
         float cutoff = 0.f;
@@ -18633,9 +18640,8 @@ class RtScene12 {
           const uint64_t layout_word = (capture.vertex_count / 3 * 3) | (asked ? 0x80000000u : 0u);
           unit_layout.push_back(layout_word);
           unit_sources.push_back({.first_vertex = capture.first_vertex, .triangles = capture.vertex_count / 3, .normal_offset = placement.normal_offset,
-                                  .record_flags = RecordFlags(capture, placement.masked, version), .uv_offset = placement.uv_offset,
-                                  .mask = shared.rt_capture_slices[index], .capture_flags = capture.flags,
-                                  .cutoff = cutoff_of(shared.rt_capture_cutoffs[index])});
+                                  .record_flags = RecordFlags(capture, placement.masked, version), .mask = shared.rt_capture_slices[index],
+                                  .capture_flags = capture.flags, .cutoff = cutoff_of(shared.rt_capture_cutoffs[index])});
           if (capture_part[index] == CapturePart::DRAWN_GRASS) {
             drawn_grass_layout.insert(drawn_grass_layout.end(), {layout_word, capture.key});
             drawn_grass_triangles += capture.vertex_count / 3;
@@ -18977,7 +18983,7 @@ class RtScene12 {
         const uint64_t places_offset = ClusterPlacesOffset(slot->cluster_captures);
         auto* corner_places = reinterpret_cast<std::array<uint32_t, 2>*>(data + places_offset);
         for (size_t source = 0; source < unit_count; ++source) {
-          const auto& [first_vertex, unit_triangles, normal_offset, record_flags, uv_offset, mask, capture_flags, cutoff] = unit_sources[source];
+          const auto& [first_vertex, unit_triangles, normal_offset, record_flags, mask, capture_flags, cutoff] = unit_sources[source];
           const bool masked = (record_flags & RECORD_MASKED) != 0;
           const bool asked = (record_flags & RECORDS_ASKED) != 0;
           const uint32_t cluster_triangles = cluster_triangles_of(capture_flags);
@@ -19000,8 +19006,8 @@ class RtScene12 {
                 .indexBuffer = cluster_indices_->GetGPUVirtualAddress(),
                 .vertexBuffer = vertex_buffer_->GetGPUVirtualAddress() + (uint64_t{first_vertex} + uint64_t{first} * 3) * 16,
             };
-            cluster_records[cluster_count - compact_clusters] = {(masked ? uv_offset + first * 3 : UINT32_MAX), normal_offset + first,
-                                                                 RecordWord(mask, record_flags), (masked ? std::bit_cast<uint32_t>(cutoff) : 0u)};
+            cluster_records[cluster_count - compact_clusters] = {UINT32_MAX, normal_offset + first, RecordWord(mask, record_flags),
+                                                                 (masked ? std::bit_cast<uint32_t>(cutoff) : 0u)};
             corner_places[cluster_count - compact_clusters] = {first_vertex + (first * 3), CORNERS_IN_ORDER};
             ++cluster_count;
           }
@@ -20350,7 +20356,7 @@ class RtScene12 {
         {.region = POOL_STATIC_NORMALS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 4},
         {.region = POOL_DYNAMIC_NORMALS + slot_index, .end = uint64_t{dynamic_triangles_used} * 4},
         {.region = POOL_STATIC_UVS, .end = uint64_t{TakenEnd(free_uvs_, STATIC_UVS)} * 4},
-        {.region = POOL_DYNAMIC_UVS + slot_index, .end = uint64_t{dynamic_uvs_used} * 4},
+        {.region = POOL_MICROMAP_UVS, .end = uint64_t{micromap_uvs_used} * 4},
         {.region = POOL_TEMPLATES, .end = templates_end()},
         {.region = POOL_SETS, .end = sets_end()},
         {.region = POOL_STATIC_POSITIONS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * 36},
@@ -20365,7 +20371,7 @@ class RtScene12 {
     }
     vertex_peak_ = std::max(vertex_peak_, vertex_end);
     dynamic_triangles_peak_ = std::max(dynamic_triangles_peak_, dynamic_triangles_used);
-    dynamic_uvs_peak_ = std::max(dynamic_uvs_peak_, dynamic_uvs_used);
+    micromap_uvs_peak_ = std::max(micromap_uvs_peak_, micromap_uvs_used);
     uint32_t need_reasons = 0;
     for (size_t reason = 0; reason < need_.why.size(); ++reason) {
       need_reasons |= (need_.why[reason].draws + need_.why[reason].triangles != 0) ? 1u << reason : 0u;
@@ -25668,7 +25674,6 @@ class RtScene12 {
   bool opening_waits_ = true;  // for new templates' sizes, until an answer came too late in this opening
   uint32_t cluster_reserved_ = 0;  // reserved: the limit the room's buffers hold (Initialize's cluster_limit_)
   uint32_t dynamic_uvs_ = DYNAMIC_UVS;     // a request's alpha-tested corners (by the GPU's memory)
-  uint32_t uv_pool_ = STATIC_UVS + (SLOTS * DYNAMIC_UVS);
 #if defined(RENODX_NVAPI_CLUSTERS)
   NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS clas_inputs_ = {};
   NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS cluster_blas_inputs_ = {};
@@ -26610,7 +26615,7 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> omm_mask_pipeline_;  // rt_omm_mask
   uint32_t vertex_peak_ = 0;
   uint32_t dynamic_triangles_peak_ = 0;
-  uint32_t dynamic_uvs_peak_ = 0;
+  uint32_t micromap_uvs_peak_ = 0;
   bool pools_said_ = false;
   ComPtr<ID3D12Fence> fence_;
   std::unordered_map<uint64_t, Mesh> meshes_;

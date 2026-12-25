@@ -6,7 +6,8 @@
 //    empty), none for what moves; behind them the place of its corners for each record of what moves (rt_corner_places.h): a
 //    capture's first vertex, a cluster's and the first byte of its triangles in the sets.
 // 2. The counts of left-out triangles are exact, their example is one of them; the vertices after the pass, UVs, records
-//    and cluster arguments are the model's byte for byte, the normals within NORMAL_ANGLE.
+//    and cluster arguments are the model's byte for byte, the normals within NORMAL_ANGLE. UVs: a still capture's, and of a draw
+//    those of its first instance where a micromap bake reads them. CONTROLS: what has none counted on from NONE (over other meshes').
 // 3. The stores as whole lines (R-2364) write what a thread's own three stores do (CONTROL_LANE_POSITION_STORES).
 // 4. A cluster with a garbage triangle, some on vertices good ones use: its own list (the garbage one index three times), its own
 //    corners (one no good triangle uses holds a good one), the arguments of its build; past the room for such builds, or without one good
@@ -100,6 +101,8 @@ constexpr float MAX_COORDINATE = 2.0e5f;
 // The left_out words of the counts: far off, stretched parts, stretched others, not finite, clusters with a garbage triangle.
 constexpr std::array<size_t, 5> COUNT_WORDS = {0, 1, 2, 16, 17};
 constexpr size_t LEFT_OUT_WORDS = 20;
+// The first words of the UV pool, no capture's or draw's: where UVs counted on from NONE would land.
+constexpr uint32_t FREE_UVS = 600;
 // The host's addresses, each near a carry into the high word.
 constexpr uint64_t ARGUMENTS_ADDRESS = 0x4FFFF0000ull;
 constexpr uint64_t CLAS_ADDRESS = 0x5FFFF8000ull;
@@ -325,7 +328,7 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
   };
   Scene scene;
   std::vector<Capture> captures;
-  uint32_t uvs = 0;
+  uint32_t uvs = FREE_UVS;
   uint32_t count = 0;
   if (shared) {
     for (uint32_t triangle = 0; triangle < 200; ++triangle) {
@@ -366,7 +369,8 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
         }
       }
     }
-    if ((capture.kind.record_flags & RECORD_MASKED) != 0) {
+    // The still ones': the rays take a moving one's from its vertices.
+    if ((capture.kind.record_flags & RECORD_MASKED) != 0 && (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) == 0) {
       capture.uv = uvs;
       uvs += capture.triangles * 3;
     }
@@ -416,7 +420,8 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
       } else {
         left_out = ModelTriangle(&scene, {first, first + 1, first + 2},
                                  (capture.kind.flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_TERRAIN)) == dlaa_bridge::RT_DYNAMIC, index,
-                                 capture.slot + triangle, masked ? capture.uv + (triangle * 3) : NONE, (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) == 0);
+                                 capture.slot + triangle, (capture.uv != NONE) ? capture.uv + (triangle * 3) : NONE,
+                                 (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) == 0);
       }
       if (left_out) {
         for (uint32_t corner = 0; corner < 3; ++corner) std::ranges::copy(at, scene.vertices_after[first + corner].begin());
@@ -505,7 +510,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
     uint32_t rows = NONE;
     uint32_t set_bytes = 0;
     uint32_t slot = 0;
-    uint32_t uv = NONE;
+    uint32_t uv = NONE;  // its first instance's, for a micromap bake
     uint32_t slice = 0;
     float cutoff = 0.f;
     uint32_t template_first = 0;
@@ -515,7 +520,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
   std::vector<uint8_t> sets;
   std::vector<Made> draws;
   uint32_t slots = 3;
-  uint32_t uvs = 0;
+  uint32_t uvs = FREE_UVS;
   for (uint32_t index = 0; index < draw_count; ++index) {
     Made made = {.kind = DRAWS[index % DRAWS.size()], .instances = (instances != 0) ? instances : Pick(1, 4), .slice = Pick(0, 0xFFFF), .cutoff = Between(-0.5f, 1.5f), .template_first = Pick(0, 900)};
     const uint32_t cluster_count = (instances != 0) ? 1 : Pick(1, 4);
@@ -583,9 +588,9 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
     }
     made.slot = slots;
     slots += made.triangles * made.instances + ((Pick(0, 1) == 0) ? 5 : 0);
-    if ((made.kind.record_flags & RECORD_MASKED) != 0) {
+    if ((made.kind.record_flags & RECORD_MASKED) != 0 && (index / DRAWS.size()) % 2 == 0) {
       made.uv = uvs;
-      uvs += made.triangles * made.instances * 3;
+      uvs += made.triangles * 3;
     }
     draws.push_back(std::move(made));
   }
@@ -615,7 +620,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
   uint32_t cluster_index = 0;
   for (uint32_t index = 0; index < draws.size(); ++index) {
     const Made& made = draws[index];
-    const bool masked = made.uv != NONE;
+    const bool masked = (made.kind.record_flags & RECORD_MASKED) != 0;
     const uint32_t mask = made.slice | (made.kind.record_flags << 16);
     const uint64_t draw_place = next_place;
     const auto instance_blocks = static_cast<uint32_t>((made.clusters.size() * 9) + 5);
@@ -662,9 +667,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
                                                       static_cast<uint32_t>(vertices_at), static_cast<uint32_t>(vertices_at >> 32), 0, 0, 0, 0, 0, mark};
           std::ranges::copy(arguments, scene.arguments.begin() + (built_arguments / 4) + ((cluster_index - templated) * 16));
         }
-        scene.records[FIRST_RECORD + cluster_index] = {
-            masked ? made.uv + (first_triangle * 3) : NONE, made.slot + first_triangle, mask,
-            masked ? std::bit_cast<uint32_t>(made.cutoff) : 0};
+        scene.records[FIRST_RECORD + cluster_index] = {NONE, made.slot + first_triangle, mask, masked ? std::bit_cast<uint32_t>(made.cutoff) : 0};
         scene.places[FIRST_RECORD + cluster_index] = {first_vertex, static_cast<uint32_t>(corners_at - SETS_ADDRESS)};
         scene.later_clusters += (cluster.desc[2] != 0) ? 1 : 0;
         if (made.left_out[instance] && instance != 0) continue;
@@ -674,7 +677,8 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
         for (uint32_t triangle = 0; triangle < cluster.triangles.size(); ++triangle) {
           std::array<uint32_t, 3> corners = cluster.triangles[triangle];
           if (ModelTriangle(&scene, {first_vertex + corners[0], first_vertex + corners[1], first_vertex + corners[2]}, (made.kind.flags & dlaa_bridge::RT_TERRAIN) == 0,
-                            1000 + index, made.slot + first_triangle + triangle, masked ? made.uv + ((first_triangle + triangle) * 3) : NONE, false)) {
+                            1000 + index, made.slot + first_triangle + triangle,
+                            (instance == 0 && made.uv != NONE) ? made.uv + ((first_triangle + triangle) * 3) : NONE, false)) {
             ++garbage;
             corners.fill(corners[0]);
           } else {
@@ -778,6 +782,7 @@ struct Planted {
   std::wstring_view file;
   std::string_view from;
   std::string_view to;
+  bool uvs = false;  // seen in the UVs, else in the clusters' arguments
 };
 // The bytes alone are judged and nothing is built from them, so faults that would cost the card in a frame are safe here.
 constexpr std::wstring_view COMPACT_FILE = L"rt_compact.cs_6_5.hlsl";
@@ -796,6 +801,10 @@ constexpr std::array PLANTED = {
     Planted{"a cluster without a good triangle repaired", COMPACT_FILE, "if (thread.x == 0u && garbage < desc.w) {",
             "if (thread.x == 0u) {\n    if (garbage == desc.w) corners_used[0] = 1u;"},
     Planted{"a unit's far first corner out of range", COMPACT_FILE, "left_out = !GarbageCorner(asfloat(place))", "left_out = !NotFinite(asfloat(place))"},
+    Planted{"UVs counted on from none, a draw no bake reads", COMPACT_FILE, "(instance == 0u && block.w != NO_UVS)", "(instance == 0u)", true},
+};
+constexpr std::array PLANTED_CAPTURES = {
+    Planted{"UVs counted on from none, a moving leaf's", L"rt_scene_data.cs_6_5.hlsl", "(masked && capture.w != NO_UVS)", "(masked)", true},
 };
 
 // The kernels' files and what they include, `planted` in one of them (null: as they are).
@@ -1268,7 +1277,8 @@ int main(int argc, char** argv) {
       Kernels faulty;
       Output wrong;
       if (!compile(helper, {}, &faulty, &planted) || !run(faulty, scene, &wrong)) return false;
-      expect(!ArgumentsRight(scene, wrong.arguments), std::string("CONTROL ") + planted.name, "the arguments off the model");
+      expect(planted.uvs ? wrong.uvs != scene.uvs : !ArgumentsRight(scene, wrong.arguments), std::string("CONTROL ") + planted.name,
+             planted.uvs ? "the UVs off the model" : "the arguments off the model");
     }
     return true;
   };
@@ -1282,7 +1292,7 @@ int main(int argc, char** argv) {
   CHECK(judge({.name = "compact clusters past a row of groups", .scene = Compact(6, 1, ROW_GROUPS + 2000, 4, false)}));
   CHECK(judge({.name = "left-out triangles on shared vertices", .scene = Compact(7, 160, 0, 3, true), .runs = 16}));
   CHECK(judge({.name = "left-out triangles on units' first vertices", .scene = Compact(8, 160, 0, 3, false, true), .runs = 16, .planted = PLANTED}));
-  CHECK(judge({.name = "captures updated in place", .scene = Captures(8, 20000, false, true)}));
+  CHECK(judge({.name = "captures updated in place", .scene = Captures(8, 20000, false, true), .planted = PLANTED_CAPTURES}));
 
   // Part 6.
   {

@@ -6,7 +6,8 @@
 // The Total War ray tracing's compact draws (bridge v16, dlaa_helper/rt_d3d12.hpp): the addon streamed each draw's
 // vertices once, in its cluster set's order (a block per instance). A group per cluster of a draw's instance: its first
 // thread writes the cluster's arguments (RTX Mega Geometry; geometry index: the cluster's), its record and the place of its
-// corners (rt_corner_places.h), a thread per triangle its normal and a leaf's UVs (rt_scene_data.hlsli). The first
+// corners (rt_corner_places.h), a thread per triangle its normal and, for the set's micromap bake, the first instance's UVs
+// (rt_scene_data.hlsli). The first
 // `templated_clusters` clusters (draws' whose set has templates) are instantiated from their template with their vertices in the vertex buffer (32 bytes of
 // arguments each), at places of their own (8 bytes each, behind all the arguments that run has room for: its draw's address and its
 // set's blocks and offsets, R-2514); the others are built from their triangles' 8-bit indices in the set's pool (64 bytes each, after
@@ -34,7 +35,7 @@
 // triangles (three bytes each: vertices of their cluster).
 ByteAddressBuffer sets : register(t0);
 // RT_DRAW_ROWS per draw: its first cluster (of the request's), first vertex, its set's place in the pool (bytes) and clusters;
-// its block's vertices, its set's triangles, its normals' and UVs' offsets (NO_UVS: not alpha-tested); its record's mask's
+// its block's vertices, its set's triangles, its normals' offset, its first instance's UVs' (NO_UVS: no bake reads them); its record's mask's
 // id | flags << 16, its index for the garbage count, its bridge flags, its set's first template; a swaying placed
 // draw's instances' rows (four texels each; NO_ROWS: none), its alpha cut-off, with BODIES its first instance's record of the
 // add-on's (BODY_NONE: none) and its set's number; RT_DRAW_PLACE; RT_DRAW_MICROMAPS; behind them all RT_DRAW_HEAD.
@@ -178,8 +179,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
       cluster_args.Store4(arguments + 32u, uint4(Address(vertices_address, first_vertex * 16u), 0u, 0u));
       cluster_args.Store4(arguments + 48u, uint4(0u, 0u, 0u, left_out ? 1u : 0u));
     }
-    records_written[first_record + cluster] = uint4(masked ? block.w + first_triangle * 3u : NO_UVS, block.z + first_triangle, kind.x,
-                                                    masked ? rows_cutoff.y : 0u);
+    records_written[first_record + cluster] = uint4(NO_UVS, block.z + first_triangle, kind.x, masked ? rows_cutoff.y : 0u);
 #if defined(MUTANT_PLACE_OF_SET)
     position_pool_written.Store2(CORNER_PLACES_OFFSET + (first_record + cluster) * 8u, uint2(first_vertex, corners - desc.z * 3u));  // tests only
 #else
@@ -219,7 +219,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint triangle_index = first_triangle + thread.x;
     const uint3 own = uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
     if (WriteTriangle(thread.x, first_vertex + own, (kind.z & CAPTURE_TERRAIN) == 0u, kind.y, block.z + triangle_index,
-                      masked ? block.w + triangle_index * 3u : NO_UVS, false)) {
+                      (instance == 0u && block.w != NO_UVS) ? block.w + triangle_index * 3u : NO_UVS, false)) {
       InterlockedAdd(garbage_count, 1u);
       staged_list[thread.x] = own.x * 0x010101u;
     } else {
