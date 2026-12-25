@@ -3,12 +3,12 @@
 # write. The game's bytes stay out of the repo: -Census names the d1_ census's cso folder. amd64 (the game is 64-bit).
 # The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket). -NoLock: the caller already holds the GPU lock
-# (gpu_lock.py has no re-entry: it would wait on itself).
+# (gpu_lock.py has no re-entry: it would wait on itself). -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the run.
 # Then the rays' scene (capture_tests.cpp: ray_tracing.hpp through the real rt_core with the game's own shaders) and the rays' shadows and
 # AO with the in-game ones off (switch_tests.cpp), with the add-on's
 # embedded shaders (build\divinityoriginalsinenhanced.include: build divinityoriginalsinenhanced first).
 param([string]$Census = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
-      [string]$Lock = '', [switch]$NoLock)
+      [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_d1_rays'
@@ -29,23 +29,27 @@ $arguments = @($sunPass)
 foreach ($name in $shaders.Keys) {
   $target = $shaders[$name]
   $output = Join-Path $testBuild "$name.cso"
+  $arguments += $output
+  if ($NoCompile) { continue }
   # fxc's warnings go to stderr: not errors here (the exit code is).
   $ErrorActionPreference = 'Continue'
   & $fxc (Join-Path $source "$name.$target.hlsl") /T $target /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /nologo /O3 /Qstrip_reflect /E main /Fo $output 2>$null | Out-Null
   $ErrorActionPreference = 'Stop'
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: $name" }
-  $arguments += $output
 }
 
-$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot "$testRoot\tests.cpp" /Fe:d1_rays.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
-if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 rays test compile failed' }
-foreach ($name in @('capture', 'switch')) {
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\build\divinityoriginalsinenhanced.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\${name}_tests.cpp" "/Fe:d1_$name.exe" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
-  if ($LASTEXITCODE -ne 0) { throw "Divinity 1 $name test compile failed" }
+if (-not $NoCompile) {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $testBuild
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot "$testRoot\tests.cpp" /Fe:d1_rays.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
+  if ($LASTEXITCODE -ne 0) { throw 'Divinity 1 rays test compile failed' }
+  foreach ($name in @('capture', 'switch')) {
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\build\divinityoriginalsinenhanced.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\${name}_tests.cpp" "/Fe:d1_$name.exe" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
+    if ($LASTEXITCODE -ne 0) { throw "Divinity 1 $name test compile failed" }
+  }
 }
+if ($CompileOnly) { return }
 # The add-on asks whether a helper lies beside it before it captures; the test answers for it, so an empty file will do.
 New-Item -ItemType File -Force -Path (Join-Path $testBuild 'renodx-tw-dlaa64.exe') | Out-Null
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'

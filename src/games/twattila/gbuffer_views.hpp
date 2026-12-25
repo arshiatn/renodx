@@ -53,7 +53,7 @@ inline Targets BoundTargets(ID3D11DeviceContext* context) {
 // Whether every one of `views` reads one of `targets`; false with one missing.
 inline bool DrawnInto(std::span<const View> views, const Targets& targets) {
   return std::ranges::all_of(views, [&targets](const View& view) {
-    return view && std::ranges::contains(targets, internal::TextureOf(view.Get()));
+    return view && std::ranges::find(targets, internal::TextureOf(view.Get())) != targets.end();
   });
 }
 

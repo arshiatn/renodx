@@ -13,6 +13,10 @@
 // 8. Every effect off (Update): the bounce's, the AO's and the sun mask's textures and the G-buffer's views are let go; Sun
 //    Shadows on alone keeps its mask (CONTROL); on again: case 1's light.
 // 9. SSAO's targets at half an odd render size (2351 x 1323), rounded down and up, are found; 1170 x 661 is not.
+// 10. The guides before the trace (R-3049; bars before the first run, 12-25): Trace and OnSunLight over frames of two G-buffers and one of
+//     another size. Drawn into the last frame's textures: whole and this frame's at the trace, not written again at the light. The first
+//     frame, other textures, another size, after a frame without a sun pass: not at the trace, whole at the light. PLANTED FAULT, the
+//     last frame's G-buffer taken for this one's: seen at the trace, put right at the light.
 // d1_switch.exe <the census's cso folder>.
 #include <windows.h>
 #include <d3d11_4.h>
@@ -440,6 +444,131 @@ int main(int argc, char** argv) {
     CHECK(rounded_up);
     CHECK(even);
     CHECK(!other);
+  }
+
+  // 10.
+  {
+    auto& state = rays::internal::state;
+    auto& view = divinity::upscaling::internal::state;
+    constexpr UINT DRAWN_AND_READ = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    struct Set {
+      std::array<UINT, 2> size;
+      std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+      std::array<ComPtr<ID3D11RenderTargetView>, 4> targets;
+      std::vector<Float4> guides;  // what its guides are
+    };
+    const auto make_set = [&](UINT width, UINT height) {
+      Set set = {.size = {width, height}};
+      std::vector<float> depth(size_t{width} * height);
+      for (float& value : depth) value = 0.1f + (0.8f * Random());
+      for (size_t i = 0; i < set.views.size(); ++i) {
+        std::vector<Float4> texels(depth.size());
+        for (auto& texel : texels) texel = {Random(), Random(), Random(), Random()};
+        const auto texture = (i == 0) ? Texture(DXGI_FORMAT_R32_FLOAT, width, height, DRAWN_AND_READ, depth.data(), width * sizeof(float))
+                                      : Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, width, height, DRAWN_AND_READ, texels.data(), width * sizeof(Float4));
+        set.views[i] = View(texture.Get());
+        set.targets[i] = Target(texture.Get());
+      }
+      return set;
+    };
+    const auto shared_texture = [&](DXGI_FORMAT format, UINT width, UINT height, twattila::dlaa_bridge::Texture* made) {
+      made->texture = Texture(format, width, height, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+      made->srv = View(made->texture.Get());
+      REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(made->texture.Get(), nullptr, made->uav.ReleaseAndGetAddressOf())));
+    };
+    shared_texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH, HEIGHT, &bridge.rt_positions);
+    shared_texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, 1, &bridge.rt_sun);
+    shared_texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, &bridge.diffuse_albedo);
+    shared_texture(DXGI_FORMAT_R8G8B8A8_UNORM, WIDTH, HEIGHT, &bridge.specular_albedo);
+    shared_texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH, HEIGHT, &bridge.normals);
+    shared_texture(DXGI_FORMAT_R8_UNORM, WIDTH, HEIGHT, &bridge.roughness);
+    bridge.ray_tracing = true;
+    bridge.guides = true;
+    talesofarise::upscaling::SetUse({.ray_tracing = true, .guides = true});
+    view.display = {WIDTH, HEIGHT};
+    view.camera.view = {0.8f, 0.f, -0.6f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.6f, 0.f, 0.8f, 0.f, 0.f, 0.f, 0.f, 1.f};
+    view.camera.projection = {1.f, 0.f, 0.f, 0.f, 0.f, 1.7777f, 0.f, 0.f, 0.f, 0.f, 1.f, -0.1f, 0.f, 0.f, 1.f, 0.f};
+    view.camera.view_projection = {0.8f, 0.f, -0.6f, 0.f, 0.f, 1.7777f, 0.f, 0.f, 0.6f, 0.f, 0.8f, -0.1f, 0.6f, 0.f, 0.8f, 0.f};
+    view.camera.info = {1000.f, 0.1f, WIDTH, HEIGHT};
+    state.gbuffer = {};
+    state.gbuffer_frame = UINT64_MAX;
+    state.settings = {};
+    ComPtr<ID3D11DeviceContext1> context1;
+    REQUIRE(SUCCEEDED(context.As(&context1)));
+    constexpr Float4 MARKER = {9.f, 9.f, 9.f, 9.f};
+    // The normals in the guides, and whether anything wrote them since the marker.
+    const auto written = [&](std::vector<Float4>* texels) {
+      *texels = Read(bridge.normals.texture.Get());
+      return std::ranges::any_of(*texels, [&](const Float4& texel) { return texel != MARKER; });
+    };
+    std::array<Set, 3> sets = {make_set(WIDTH, HEIGHT), make_set(WIDTH, HEIGHT), make_set(WIDTH / 2, HEIGHT / 2)};
+    for (Set& set : sets) {
+      context->ClearUnorderedAccessViewFloat(bridge.normals.uav.Get(), MARKER.data());
+      rays::internal::WriteGuides(context.Get(), context1.Get(), set.views, view.camera, {}, set.size);
+      REQUIRE(written(&set.guides));
+    }
+    REQUIRE(sets[0].guides != sets[1].guides);
+    struct Result {
+      bool at_trace;
+      bool right_at_trace;
+      bool at_light;
+      bool right_at_end;
+    };
+    // A frame: the game draws into the textures of `noted` (as SceneDraw notes them), then its passes read those of `drawn`.
+    const auto frame = [&](const Set& drawn, const Set& noted, bool lit = true) {
+      ++state.frame;
+      view.camera_frame = ++view.frame;
+      state.render_size = drawn.size;
+      context->ClearState();
+      std::array<ID3D11RenderTargetView*, 4> targets = {noted.targets[0].Get(), noted.targets[1].Get(), noted.targets[2].Get(), noted.targets[3].Get()};
+      context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
+      state.gbuffer_targets = twattila::gbuffer_views::BoundTargets(context.Get());
+      state.gbuffer_targets_frame = state.frame;
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      context->ClearUnorderedAccessViewFloat(bridge.normals.uav.Get(), MARKER.data());
+      context->PSSetConstantBuffers(13, 1, frame_constants.GetAddressOf());
+      context->PSSetShaderResources(0, 1, drawn.views[0].GetAddressOf());
+      rays::internal::Trace(context.Get(), context1.Get(), 0);
+      Result result = {};
+      std::vector<Float4> traced;
+      std::vector<Float4> after;
+      result.at_trace = written(&traced);
+      result.right_at_trace = traced == drawn.guides;
+      if (!lit) return result;
+      context->ClearUnorderedAccessViewFloat(bridge.normals.uav.Get(), MARKER.data());
+      std::array<ID3D11ShaderResourceView*, 5> read = {nullptr, drawn.views[0].Get(), drawn.views[1].Get(), drawn.views[2].Get(), drawn.views[3].Get()};
+      context->PSSetShaderResources(0, static_cast<UINT>(read.size()), read.data());
+      REQUIRE(!rays::internal::OnSunLight(command).bypass);
+      result.at_light = written(&after);
+      result.right_at_end = (result.at_light ? after : traced) == drawn.guides;
+      return result;
+    };
+    const auto say = [](const char* name, const Result& result) {
+      std::printf("10. %-40s at the trace %d (this frame's %d), at the light %d, this frame's at the end %d\n", name, result.at_trace, result.right_at_trace, result.at_light,
+                  result.right_at_end);
+      return result;
+    };
+    const auto early = [&](const char* name, const Result& result) {
+      say(name, result);
+      CHECK(result.at_trace && result.right_at_trace && !result.at_light && result.right_at_end);
+    };
+    const auto late = [&](const char* name, const Result& result) {
+      say(name, result);
+      CHECK(!result.at_trace && result.at_light && result.right_at_end);
+    };
+    const auto& [a, b, quarter] = sets;
+    late("the first frame", frame(a, a));
+    early("the same textures", frame(a, a));
+    late("other textures", frame(b, b));
+    early("those again", frame(b, b));
+    late("another size", frame(quarter, quarter));
+    early("that size again", frame(quarter, quarter));
+    late("the first size again", frame(a, a));
+    const Result unlit = say("no sun pass", frame(a, a, false));
+    CHECK(unlit.at_trace && unlit.right_at_trace);
+    late("after a frame without a sun pass", frame(a, a));
+    const Result fault = say("PLANTED FAULT the last frame's taken", frame(b, a));
+    CHECK(fault.at_trace && !fault.right_at_trace && fault.at_light && fault.right_at_end);
   }
 
   std::printf("%s\n", failures == 0 ? "PASS" : "FAILED");

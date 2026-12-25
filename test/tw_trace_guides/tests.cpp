@@ -37,7 +37,7 @@
 //    channel 3's alpha 0xFF (its mask, the water flag's bit in it): at the trace point, that depth-stencil texture the target
 //    then, every skin pixel's diffuse albedo is channel 2's rgb byte for byte and its roughness not water's; the target and
 //    compute t11 are after it what they were; the stencil read from the game's texture, no copy of it made.
-//    Its normals' fourth channel is GUIDE_SKIN (material_id.hlsli) where the sun of rt_sun lights it, every other pixel's 0 (12-24, bars before
+//    Its normals' fourth channel is GUIDE_LIT_BEHIND (material_id.hlsli) where the sun of rt_sun lights it, every other pixel's 0 (12-24, bars before
 //    their data), by rows: turned 96 degrees from the sun with the whole of the wrap light (channel 3's g): the bit; so turned without wrap
 //    light, seen where its highlight is 0: none; the same skin facing the sun: the bit. Compute t12 is after it what it was.
 // L2 the same at the sun light draw's write; G-1 over the two: PASS.
@@ -45,7 +45,7 @@
 //    reflection pass (RewriteGuides) all of that half is water (no diffuse albedo), the other half's skin as before.
 // S1 the materials NRD reads (12-23, R-2809; bars before their data): real draws through material_id.hpp's own callback, a column
 //    each, over the ground's reference 129: every pixel's id in the guide's fourth channel is its last draw's (a leaf, grass and a
-//    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf; GUIDE_SKIN more on the skin, which the sun lights, 12-24), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
+//    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf; GUIDE_LIT_BEHIND more on the skin, which the sun lights, 12-24), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
 //    draws leave without the marks, and after each draw the game's reference is bound again.
 // S2 never marked: a reference that takes decals (0x80), a stencil test that asks the reference, every draw while NRD is off
 //    (all ids 0 then, as before, skin's bit alone there). Report: what one marked draw costs the processor.
@@ -96,7 +96,7 @@ int failures = 0;
 
 constexpr UINT W = 3840;
 constexpr UINT H = 2160;
-constexpr uint16_t HALF_GUIDE_SKIN = 0x4400;  // material_id.hlsli GUIDE_SKIN, 4, as a half
+constexpr uint16_t HALF_GUIDE_LIT_BEHIND = 0x4400;  // material_id.hlsli GUIDE_LIT_BEHIND, 4, as a half
 // Skin under a sun that stands behind the camera, (0, 0, -1): channel 1's normals across it, a little away (N.L -0.1), and toward it.
 constexpr uint32_t NORMAL_TURNED = 0x80FE808Cu;
 constexpr uint32_t NORMAL_TO_SUN = 0x80808000u;
@@ -637,7 +637,7 @@ int main(int argc, char** argv) {
         const uint8_t* const got = &diffuse[index * 4];
         uint16_t bit = 0;
         std::memcpy(&bit, &normals[(index * 8) + 6], 2);
-        misses[2] += (bit == ((is_skin(index) && row_of(index) != 1 && !(water && is_left(index))) ? HALF_GUIDE_SKIN : 0)) ? 0 : 1;
+        misses[2] += (bit == ((is_skin(index) && row_of(index) != 1 && !(water && is_left(index))) ? HALF_GUIDE_LIT_BEHIND : 0)) ? 0 : 1;
         if (water && is_left(index)) {
           misses[1] += (got[0] == 0 && got[1] == 0 && got[2] == 0 && roughness[index] == 8) ? 0 : 1;
         } else if (is_skin(index)) {
@@ -810,7 +810,7 @@ int main(int argc, char** argv) {
       const std::vector<uint8_t> normals = Texels(bridge.normals.texture.Get(), 8);
       for (size_t index = 0; index < columns.size(); ++index) {
         const float expected = wanted ? columns[index].id : 0.f;
-        const uint16_t expected_half = columns[index].skin ? (wanted ? 0x4700 : HALF_GUIDE_SKIN) : ((expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200));
+        const uint16_t expected_half = columns[index].skin ? (wanted ? 0x4700 : HALF_GUIDE_LIT_BEHIND) : ((expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200));
         size_t misses = 0;
         size_t changed = 0;
         for (size_t y = 0; y < H; ++y) {

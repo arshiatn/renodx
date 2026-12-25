@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <span>
@@ -616,7 +617,7 @@ inline void Trace(reshade::api::command_list* cmd_list) {
       auto& state = internal::state;
       const std::shared_lock lock(state.mutex);
       if (state.guide_inputs_frame + 1 == state.frame && state.gbuffer_targets_frame == state.frame
-          && twattila::gbuffer_views::SameTextures(std::span(state.guide_inputs).first(1), std::span(&depth, 1))
+          && twattila::gbuffer_views::SameTextures(std::span(state.guide_inputs).first(1), std::span(std::addressof(depth), 1))
           && twattila::gbuffer_views::DrawnInto(std::span(state.guide_inputs).subspan(1, 3), state.gbuffer_targets)) {
         inputs = state.guide_inputs;
       }
@@ -693,8 +694,9 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
       if (sun_alone) native->PSSetShaderResources(9, 1, &visibilities[0]);
     }
   }
-  // Once a frame, at its first lighting draw.
-  const bool guides = dlaa::guides && bridge.guides && state.guide_inputs_frame != frame;
+  // Once a frame, at its first lighting draw that writes them or finds them written.
+  const bool guides = dlaa::guides && bridge.guides
+                      && (state.guide_inputs_frame != frame || !internal::guides_written.load(std::memory_order_relaxed));
   const bool reflect = (settings.reflections || settings.specular_occlusion) && !reflected;
   dlaa::internal::Camera camera;
   if ((!guides && !reflect) || !lut || !dlaa::MainCamera(&camera)) return;

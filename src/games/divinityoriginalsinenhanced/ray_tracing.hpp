@@ -859,7 +859,7 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
   twattila::rt_scene::Settings settings;
   uint64_t frame = 0;
   std::array<UINT, 2> render_size;
-  std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
   {
     const std::unique_lock lock(state.mutex);
     settings = state.settings;
