@@ -23,10 +23,10 @@ $mutants = @(
      Edit = '(dlaa_bridge::RT_DI_UNIFIED | (tw_unified_mutant != 1 ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u))' },
   @{ N = 2; Gate = 0; File = 'rt_core.hpp'; What = 'a cut told only with the mode or the torches'; Anchor = '| (camera_cut::untold_cut'
      Edit = '| ((di_ask || unified_ask || tw_unified_mutant != 2) && camera_cut::untold_cut' },
-  @{ N = 3; Gate = 2; File = 'rt_core.hpp'; What = 'the 150 frames left in'; Anchor = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || unified_starts);'
-     Edit = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || (unified_starts && tw_unified_mutant != 3));' },
+  @{ N = 3; Gate = 2; File = 'rt_core.hpp'; What = 'the 150 frames left in'; Anchor = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || sky_starts);'
+     Edit = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || (sky_starts && tw_unified_mutant != 3));' },
   @{ N = 4; Gate = 2; File = 'rt_core.hpp'; What = 'the sky without the game''s cube'; Anchor = '(runtime.settings.path_kept_cube || runtime.settings.unified)'
-     Edit = '(runtime.settings.path_kept_cube || (tw_unified_mutant == 28 ? unified_sky : (runtime.settings.unified && tw_unified_mutant != 4)))' },
+     Edit = '(runtime.settings.path_kept_cube || (tw_unified_mutant == 28 ? sky_given : (runtime.settings.unified && tw_unified_mutant != 4)))' },
   @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the sky in the first frame'; Anchor = '(runtime.sun_frame == runtime.frame && shows_last)'
      Edit = '(runtime.sun_frame == runtime.frame && (shows_last || tw_unified_mutant == 5))' },
   @{ N = 6; Gate = 2; File = 'rt_core.hpp'; What = 'after a gap the sky on top of the game''s'; Anchor = '(runtime.path_ambient_on && runtime.path_frames != 0)'
@@ -85,17 +85,17 @@ $mutants = @(
      Edit = '.path_bounces = (unified && tw_unified_mutant != 65) ? ' },
   @{ N = 66; Gate = 5; File = 'rt_core.hpp'; What = 'SHaRC''s cache filled for nobody'; Anchor = '(runtime.settings.reflections || !runtime.unified_runs)'
      Edit = '(runtime.settings.reflections || !runtime.unified_runs || tw_unified_mutant == 66)' },
-  @{ N = 30; Gate = 7; File = 'graphics_page.hpp'; What = 'Steady Bounce Light without its own greying'; Anchor = 'return feature_settings::Upscaling(*b.aa) && not_unified();'
+  @{ N = 30; Gate = 21; File = 'graphics_page.hpp'; What = 'Steady Bounce Light without its own greying'; Anchor = 'return feature_settings::Upscaling(*b.aa) && not_unified();'
      Edit = 'return (feature_settings::Upscaling(*b.aa) || tw_unified_mutant == 30) && not_unified();' },
   @{ N = 31; Gate = 7; File = 'rt_scene.hpp'; What = 'reordering greyed by a row that does not run'; Anchor = '!SettingsOf(*sliders, *aa, 1.f).path_short_range'
      Edit = '(tw_unified_mutant == 31 ? sliders->path_short_range == 0.f : !SettingsOf(*sliders, *aa, 1.f).path_short_range)' },
   @{ N = 32; Gate = 5; File = 'rt_core.hpp'; What = 'the late line in every frame'; Anchor = 'if (!runtime.unified_late_logged && GetTickCount64()'
      Edit = 'if ((!runtime.unified_late_logged || tw_unified_mutant == 32) && GetTickCount64()' },
   # 28's edit is mutant 4's line.
-  @{ N = 28; Gate = 8; File = 'rt_core.hpp'; What = 'the learned light in a frame without Ray Reconstruction'; Anchor = 'const bool unified_sky = UnifiedAsked();'
-     Edit = 'const bool unified_sky = UnifiedAsked();' },
-  @{ N = 29; Gate = 8; File = 'rt_core.hpp'; What = 'the mode''s frames counted as learned'; Anchor = 'if (unified_sky && runtime.path_frames > 1) {'
-     Edit = 'if (unified_sky && runtime.path_frames > 1 && tw_unified_mutant != 29) {' },
+  @{ N = 28; Gate = 8; File = 'rt_core.hpp'; What = 'the learned light in a frame without Ray Reconstruction'; Anchor = 'const bool sky_given = UnifiedAsked();'
+     Edit = 'const bool sky_given = UnifiedAsked();' },
+  @{ N = 29; Gate = 8; File = 'rt_core.hpp'; What = 'the mode''s frames counted as learned'; Anchor = 'if (sky_given && runtime.path_frames > 1) {'
+     Edit = 'if (sky_given && runtime.path_frames > 1 && tw_unified_mutant != 29) {' },
   @{ N = 33; Gate = 9; File = 'graphics_page.hpp'; What = 'the RT/PT button at Basic'; Anchor = 'renodx::utils::settings::UpdateSettings(changes);'
      Edit = 'auto values = changes; if (tw_unified_mutant == 33) { for (auto& [key, value] : values) { if (key == "RayTracedReuseBalanced") value = 1.f; } } renodx::utils::settings::UpdateSettings(values);' },
   @{ N = 34; Gate = 9; File = 'rt_core.hpp'; What = 'Ray Traced asked as Basic'; Anchor = '((runtime.settings.reuse_balanced == 2) ? dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED'
@@ -170,7 +170,28 @@ $mutants = @(
   @{ N = 71; Gate = 17; File = 'rt_scene.hpp'; What = 'the torches only with Ray-Traced Shadows'; Anchor = '(PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light)'
      Edit = '(tw_unified_mutant != 71 && PATH_TORCHES_ALONE && settings.path_tracing && settings.path_torch_light)' },
   @{ N = 72; Gate = 17; File = 'rt_core.hpp'; What = 'the torches read, their list thrown away'; Anchor = '(settings.local_lights ? settings.all_lights : settings.lights_collected);'
-     Edit = '(settings.local_lights ? settings.all_lights : (settings.lights_collected && tw_unified_mutant != 72));' }
+     Edit = '(settings.local_lights ? settings.all_lights : (settings.lights_collected && tw_unified_mutant != 72));' },
+  # Gates 19 and 20: Attila 64's program alone. 80, 83, 84: the sky's rule; 81, 82, 85 to 87: who reads it (WIRING).
+  @{ N = 80; Gate = 19; File = 'rt_core.hpp'; What = 'the 150 frames left in but for ReSTIR PT'; Anchor = 'const bool sky_given = runtime.settings.path_ambient;'
+     Edit = 'const bool sky_given = (tw_unified_mutant == 80 ? UnifiedAsked() : runtime.settings.path_ambient);' },
+  @{ N = 81; Gate = 19; File = 'rt_scene.hpp'; What = 'Rays keeps the game''s flat ambient'; Anchor = 'return PathsTraced(sliders);'
+     Edit = 'return tw_unified_mutant == 81 ? sliders.light_bounce == 2.f : PathsTraced(sliders);' },
+  @{ N = 82; Gate = 19; File = 'rt_scene.hpp'; What = 'the sky without the game''s cube'; Anchor = '.path_kept_cube = true,'
+     Edit = '.path_kept_cube = (tw_unified_mutant != 82),' },
+  @{ N = 83; Gate = 19; File = 'rt_core.hpp'; What = 'the game''s ambient kept beside the sky'; Anchor = 'runtime.paths_replace = runtime.path_ambient_on && !hold;'
+     Edit = 'runtime.paths_replace = runtime.path_ambient_on && (!hold || tw_unified_mutant == 84) && tw_unified_mutant != 83;' },
+  # 84's edit is mutant 83's line.
+  @{ N = 84; Gate = 19; File = 'rt_core.hpp'; What = 'the game''s ambient out before the sky is on screen'; Anchor = '(!hold || tw_unified_mutant == 84)'
+     Edit = '(!hold || tw_unified_mutant == 84)' },
+  @{ N = 85; Gate = 19; File = 'rt_scene.hpp'; What = 'the player''s ambient occlusion on top of the sky'; Anchor = '.ambient_occlusion = sliders.ambient_occlusion != 0.f && dlaa && !path_ambient,'
+     Edit = '.ambient_occlusion = sliders.ambient_occlusion != 0.f && dlaa && (!path_ambient || tw_unified_mutant == 85),' },
+  @{ N = 86; Gate = 20; File = 'graphics_page.hpp'; What = 'the slider clickable while nothing reads it'; Anchor = 'return AoMethodOf(b) != AO_PATHS; };'
+     Edit = 'return AoMethodOf(b) != AO_PATHS || tw_unified_mutant == 86; };' },
+  @{ N = 87; Gate = 20; File = 'graphics_page.hpp'; What = 'the slider greyed where no ray runs'; Anchor = 'if (brings_sky && feature_settings::Upscaling(*b.aa) && !screen_space_shadows::AmbientNotAsExpected()) return AO_PATHS;'
+     Edit = 'if (brings_sky && (feature_settings::Upscaling(*b.aa) || tw_unified_mutant == 87) && (!screen_space_shadows::AmbientNotAsExpected() || tw_unified_mutant == 88)) return AO_PATHS;' },
+  # 88's edit is mutant 87's line.
+  @{ N = 88; Gate = 20; File = 'graphics_page.hpp'; What = 'the slider greyed where the game''s ambient stays'; Anchor = '(!screen_space_shadows::AmbientNotAsExpected() || tw_unified_mutant == 88)'
+     Edit = '(!screen_space_shadows::AmbientNotAsExpected() || tw_unified_mutant == 88)' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

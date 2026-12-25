@@ -6125,19 +6125,24 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const D3D11_BOX region = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
   native->CopySubresourceRegion(bridge.rt_light.texture.Get(), 0, 0, 0, 0, prepared_light, 0, &region);
   runtime.path_frames = PathFrames(runtime.path_frames, runtime.settings.path_tracing, runtime.bounced_frame, runtime.frame);
-  // The unified mode has no light to learn first: with RT_PATH_KEPT_CUBE its sky is the game's ambient light of this frame's
-  // first sun draw (rt_path.hlsli KeptShade, SkyLight), as NVIDIA's reads its sky map from the first frame on. It starts
-  // where the frame before can be shown once more (`hold` below: the draws before this bounce have the game's ambient in).
+  // The unified mode, and in Attila 64 every traced bounce, has no light to learn first: with RT_PATH_KEPT_CUBE its sky is the
+  // game's ambient light of this frame's first sun draw (rt_path.hlsli KeptShade, SkyLight), as NVIDIA's reads its sky map from the
+  // first frame on. It starts where the frame before can be shown once more (`hold` below: the draws before this bounce have the
+  // game's ambient in).
   const bool shows_last = can_hold && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);
-  const bool unified_sky = UnifiedAsked();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  const bool sky_given = runtime.settings.path_ambient;
+#else
+  const bool sky_given = UnifiedAsked();
+#endif
   // Under its sky the helper learns the screen's mean base colour alone, no light, so its frames are no part of the paths'
   // PATH_AMBIENT_FRAMES; what they learned before it stands.
-  if (unified_sky && runtime.path_frames > 1) {
+  if (sky_given && runtime.path_frames > 1) {
     --runtime.path_frames;
   }
-  const bool unified_starts = unified_sky
-                              && ((runtime.path_ambient_on && runtime.path_frames != 0) || (runtime.sun_frame == runtime.frame && shows_last));
-  runtime.path_ambient_on = runtime.settings.path_ambient && (runtime.path_frames >= PATH_AMBIENT_FRAMES || unified_starts);
+  const bool sky_starts = sky_given
+                          && ((runtime.path_ambient_on && runtime.path_frames != 0) || (runtime.sun_frame == runtime.frame && shows_last));
+  runtime.path_ambient_on = runtime.settings.path_ambient && (runtime.path_frames >= PATH_AMBIENT_FRAMES || sky_starts);
   // The paths' sky starts while this frame's readers kept the game's ambient (the warm-up's last frame, the row turned
   // on, the paths back after misses): a caller whose history was resolved last frame, laid out as now, shows it again,
   // and the sky goes on screen at the next present with the readers. Not while that history still holds the last sky

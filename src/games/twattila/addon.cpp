@@ -1321,14 +1321,20 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
                      "GT-VBAO (Ground Truth AO with a visibility bitmask): objects have a thickness, so light gets behind\n"
                      "thin ones. With in-game MSAA it needs in-game SSAO on.\n"
                      "RTAO: from rays through the scene, in place of both. Needs an upscaler.\n"
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                     "From Global Illumination: its rays bring the sky's light in place of the game's flat ambient light, so\n"
+                     "corners are dark by themselves. Always so while it is ray-traced or path-traced. Needs an upscaler.";
+#else
                      "ReSTIR GI: Global Illumination's paths bring the sky's light in place of the game's ambient;\n"
                      "turns it on below. Needs an upscaler.";
+#endif
 #if defined(RENODX_TW_TRACED_GI_FORM)
   texts.reflections_tooltip =
       "Reflections on water, armour and metal. Need in-game Screen Space Reflections on.\n"
       "Game's SSR: the original. NVIDIA SSR: rough things reflect softly, smooth ones sharply.\n"
       "DXR: from rays, also what is off screen or hidden. Needs an upscaler.";
   texts.reflections_middle_label = "NVIDIA SSR";
+  texts.ao_paths_label = "From Global Illumination";
   texts.no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), NVIDIA SSR, GT-VBAO and GT-VBGI at their Recommended\n"
                           "settings. The rest of this page at its default.";
 #endif
@@ -2461,7 +2467,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // FSR's view-space unit (Shared::metres_per_unit), as Warhammer III's: a campaign unit is 1 / campaign_metre metres.
   twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
-  twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
+  auto bounce_sliders = twattila::lighting_settings::LightBounceSliders(shader_injection);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Traced light has no strength: it is the albedo times what arrives [NV: RTXPT 1.9.0 DeferredLightingCombine.hlsl:44-68]. The
+  // row's value waits for GT-VBGI.
+  if (bounce_sliders.strength > 0.f && twattila::rt_scene::PathsTraced(rt_sliders) && twattila::feature_settings::Upscaling(aa_sliders)) {
+    bounce_sliders.strength = 1.f;
+  }
+#endif
+  twattila::light_bounce::Update(swapchain, bounce_sliders);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // Our AO on the game's ambient in RTXPT's multi-bounce form with no bounce traced (Global Illumination Off alone).
   twattila::rt_scene::multi_bounce_ao = shader_injection.light_bounce_strength == 0.f;
@@ -3300,7 +3314,7 @@ void ConfigureAddon() {
       .max = 1.f,
       .format = "%.2f",
       .is_visible = [] {
-        return twattila::rt_scene::PathsTraced(rt_sliders) && rt_sliders.path_ambient != 0.f && rt_sliders.specular_occlusion == 0.f
+        return twattila::rt_scene::PathsBringSky(rt_sliders) && rt_sliders.specular_occlusion == 0.f
                && twattila::feature_settings::Upscaling(aa_sliders);
       },
   });

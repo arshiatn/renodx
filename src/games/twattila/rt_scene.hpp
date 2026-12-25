@@ -196,9 +196,13 @@ struct Sliders {
   float light_bounce_range = LIGHT_BOUNCE_RANGE_DEFAULT;
   float light_bounce_resolution = LIGHT_BOUNCE_RESOLUTION_DEFAULT;  // 0 full, 1 half, 2 quarter
   float path_bounces = PATH_BOUNCES_DEFAULT;
+#if !defined(RENODX_TW_TRACED_GI_FORM)  // there traced Global Illumination always brings the sky (PathsBringSky)
   float path_ambient = 0.f;  // Path-Traced Ambient (games InstallSunDraws gives the ambient cube's place)
+#endif
   float path_sky_apart = 0.f;  // Own Sky Rays (the helper's own reuse alone): off, the sky's samples go through ReSTIR GI
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   float path_kept_cube = 0.f;  // Path-Traced AO: the bounces' stand-in light from the game's cube
+#endif
   float reflections = 0.f;
   float specular_occlusion = 0.f;
   float water_reflections = 1.f;  // the water's from its own surface (games whose reflection pass OnReflectionDraw hooks)
@@ -242,6 +246,16 @@ inline bool PathsTraced(const Sliders& sliders) {
 #endif
 }
 
+// The helper's paths bring the sky's light in place of the game's ambient. Attila 64: whenever they make the Light Bounce, no
+// row for it [NV: RTXPT 1.9.0 IntroSample.cpp:1151-1153, DeferredLightingCombine.hlsl:48-50]; elsewhere Path-Traced Ambient's row.
+inline bool PathsBringSky(const Sliders& sliders) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  return PathsTraced(sliders);
+#else
+  return PathsTraced(sliders) && sliders.path_ambient != 0.f;
+#endif
+}
+
 // The unified mode (ReSTIR PT) chosen and able to run: it brings the sky's light (`path_ambient`: SettingsOf's), and its
 // noise is Ray Reconstruction's. It takes the torches and some rows over (SettingsOf; greyed or hidden in graphics_page.hpp);
 // what those rows saved stays.
@@ -255,8 +269,7 @@ inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_recons
 inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSliders& aa, float light_bounce_strength, float game_render_scale = 0.f) {
   const bool dlaa = feature_settings::Upscaling(aa);
   const bool bounce = light_bounce_strength > 0.f && dlaa;
-  const bool path_ambient = sliders.path_ambient != 0.f && PathsTraced(sliders) && bounce && internal::ambient_cube != 0
-                            && !screen_space_shadows::AmbientNotAsExpected();
+  const bool path_ambient = PathsBringSky(sliders) && bounce && internal::ambient_cube != 0 && !screen_space_shadows::AmbientNotAsExpected();
   const bool ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction;
   const bool unified = sliders.light_bounce == 2.f && UnifiedOn(sliders, path_ambient, ray_reconstruction);
   // The Rays step as NVIDIA's one ray: no surface past the first, the hit's own light and its one ray to the sky.
@@ -303,7 +316,13 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .path_one_ray = one_ray,
       .path_ambient = path_ambient,
       .path_sky_apart = sliders.path_sky_apart != 0.f,
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      // The sky is the game's own ambient light, known from the first sun draw on: nothing to learn from the view first
+      // (rt_core.hpp TraceLightBounce), as NVIDIA's rays read their sky map from the first frame [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-157].
+      .path_kept_cube = true,
+#else
       .path_kept_cube = sliders.path_kept_cube != 0.f,
+#endif
       .reflections = sliders.reflections != 0.f && dlaa,
       .specular_occlusion = sliders.specular_occlusion != 0.f && dlaa,
       .water_reflections = sliders.water_reflections != 0.f,
@@ -3376,6 +3395,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
           .on_change = light_bounce_on,
       },
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathAmbient",
           .binding = &sliders->path_ambient,
@@ -3389,6 +3409,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && PathsTraced(*sliders); },
           .is_visible = [] { return internal::ambient_cube != 0; },
       },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathSkyApart",
           .binding = &sliders->path_sky_apart,
@@ -3401,13 +3422,14 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "Only while Lean or Near ReSTIR Reuse is off or Bounce History Check is kajiya.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa, own_sky_rays_read] {
-            return feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->path_ambient != 0.f && own_sky_rays_read();
+            return feature_settings::Upscaling(*aa) && PathsBringSky(*sliders) && own_sky_rays_read();
           },
           .is_visible = [sliders] {
             return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f
                    && (sliders->reuse_lean == 0.f || sliders->reuse_near == 0.f || sliders->bounce_history == 2.f);
           },
       },
+#if !defined(RENODX_TW_TRACED_GI_FORM)
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathKeptCube",
           .binding = &sliders->path_kept_cube,
@@ -3421,6 +3443,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->path_ambient != 0.f; },
           .is_visible = [] { return internal::ambient_cube != 0; },
       },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathSer",
           .binding = &sliders->path_ser,

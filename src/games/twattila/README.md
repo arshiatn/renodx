@@ -41,6 +41,9 @@
 - Fixed: with NVIDIA's denoiser (NRD), the colour in Coloured Shadows is smoothed with the shadow. (Not run in game.)
 - New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
   its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
+- Changed (64-bit): with ray-traced or path-traced Global Illumination the sky's light always comes from the rays in place of the
+  game's flat ambient light, right from a battle's start. Corners are darker where you had Path-Traced AO off. The rows
+  Path-Traced Ambient and Steady Bounce Light are gone, and Strength is GT-VBGI's alone. (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Changed: with ray-traced fog shadows, fog the sun does not reach gets darker, as in NVIDIA's forest sample: the sky's light
   in it dims too. **Fog Strength** makes the fog denser or thinner instead of more or less see-through: at 2 thin haze still doubles,

@@ -274,7 +274,14 @@ constexpr int GI_FIRST_PATHS = GI_PATHS;
 enum ReflectionMethod : int { REFLECTION_GAME, REFLECTION_HIERARCHICAL, REFLECTION_RAYS };
 
 inline int AoMethodOf(const Bindings& b) {
-  if (b.has_path_ambient && b.rt->path_ambient != 0.f && rt_scene::PathsTraced(*b.rt) && *b.light_bounce_strength > 0.f) return AO_PATHS;
+  const bool brings_sky = b.has_path_ambient && rt_scene::PathsBringSky(*b.rt) && *b.light_bounce_strength > 0.f;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Without an upscaler no ray runs, and with another mod's sun shader the game's ambient stays (rt_scene.hpp SettingsOf): the
+  // method below draws, and its slider stays the player's.
+  if (brings_sky && feature_settings::Upscaling(*b.aa) && !screen_space_shadows::AmbientNotAsExpected()) return AO_PATHS;
+#else
+  if (brings_sky) return AO_PATHS;
+#endif
   if (b.rt->ambient_occlusion != 0.f) return AO_RAYS;
   return (*b.ssao_mode >= 1.f) ? AO_GTVBAO : AO_GAME;
 }
@@ -298,8 +305,13 @@ inline int ReflectionMethodOf(const Bindings& b) {
 // The choices write what the method needs. Path-traced AO is Global Illumination's paths bringing the sky's light: it
 // turns them on, and leaving them falls back to ray-traced AO (the game's ambient would come back with no AO on it).
 // ReSTIR PT brings the sky's light itself: it sets path-traced AO, and another AO method ends it (ReSTIR GI then).
+// Attila 64 has no row for it: every traced Global Illumination brings the sky, and the AO slider is greyed meanwhile.
 inline void ChooseAo(const Bindings& b, int method) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  Values values;
+#else
   Values values = {{"RayTracedPathAmbient", (method == AO_PATHS) ? 1.f : 0.f}};
+#endif
   // Without the add-on's GT-VBAO gate the rays' methods turn GT-VBAO off.
   if (method == AO_GAME || method == AO_GTVBAO || (method >= AO_RAYS && !b.rays_replace_ao)) values.emplace_back("ssao_mode", (method == AO_GTVBAO) ? 1.f : 0.f);
   values.emplace_back("RayTracedAmbientOcclusion", (method == AO_RAYS) ? 1.f : 0.f);
@@ -319,29 +331,24 @@ inline void ChooseShadows(int method) {
 }
 
 inline void ChooseGi(const Bindings& b, int method) {
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   const bool leaves_paths = AoMethodOf(b) == AO_PATHS && method < GI_FIRST_PATHS;
+#endif
   Values values = {
       {"light_bounce_strength", (method == GI_OFF) ? 0.f : std::max(*b.light_bounce_strength, 1.f)},
       {"RayTracedLightBounce", (method >= GI_RAYS) ? static_cast<float>(std::min<int>(method, GI_PATHS) - GI_GTVBGI) : 0.f},
   };
   if (b.unified) values.emplace_back("PathTracedUnified", (method == GI_UNIFIED) ? 1.f : 0.f);
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   if (method == GI_UNIFIED) {
     values.emplace_back("RayTracedPathAmbient", 1.f);
     values.emplace_back("RayTracedAmbientOcclusion", 0.f);
   }
-#if defined(RENODX_TW_TRACED_GI_FORM)
-  // A ray that meets nothing brings the sky and the game's flat ambient is out [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-157,
-  // DeferredLightingCombine.hlsl:48-50].
-  if (method == GI_RAYS) {
-    values.emplace_back("RayTracedPathAmbient", 1.f);
-    values.emplace_back("RayTracedPathKeptCube", 1.f);
-    values.emplace_back("RayTracedAmbientOcclusion", 0.f);
-  }
-#endif
   if (leaves_paths) {
     values.emplace_back("RayTracedPathAmbient", 0.f);
     values.emplace_back("RayTracedAmbientOcclusion", 1.f);
   }
+#endif
   renodx::utils::settings::UpdateSettings(values);
 }
 
@@ -1403,7 +1410,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "No Black Patches on Trunks (Experimental)",
           .section = section,
-          .tooltip = "Tree trunks and other placed objects with black patches in AO, shadows and Path-Traced AO: rays start clear of them. Costs a little.",
+          .tooltip = "Tree trunks and other placed objects with black patches in AO, shadows and Global Illumination: rays start clear of them. Costs a little.",
           .is_visible = more_rays,
       });
     }
@@ -1511,9 +1518,15 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                                       rays_label(b.texts->ao_paths_label)};
     std::vector<std::string> labels;
     for (const int method : methods) labels.push_back(method_labels[method]);
-    page.Add(MethodSlider(section, b.texts->ao_tooltip, std::move(labels),
-                          [b, methods] { return static_cast<int>(std::ranges::find(methods, AoMethodOf(b)) - methods.begin()) % static_cast<int>(methods.size()); },
-                          [b, methods](int place) { ChooseAo(b, methods[place]); }));
+    Setting* const method_slider = MethodSlider(
+        section, b.texts->ao_tooltip, std::move(labels),
+        [b, methods] { return static_cast<int>(std::ranges::find(methods, AoMethodOf(b)) - methods.begin()) % static_cast<int>(methods.size()); },
+        [b, methods](int place) { ChooseAo(b, methods[place]); });
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // Traced light meets what the AO stands for: nothing reads the AO then, its choice waits [NV: RTXPT 1.9.0 IntroSampleUI.cpp:392-411].
+    method_slider->is_enabled = [b] { return AoMethodOf(b) != AO_PATHS; };
+#endif
+    page.Add(method_slider);
     page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
                   [b] { return AoMethodOf(b) >= AO_RAYS && !feature_settings::Upscaling(*b.aa); }));
     // Right under Path-Traced Ambient (ATN 2026-11-17): its reflections' occlusion (Attila, Thrones: ssr00 / ssr01 by the
@@ -1531,14 +1544,20 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate"});
     page.Take({.match = "RayTracedAOForm", .section = section, .shown = rays, .label = "Darkens", .only_some_games = true});
     page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_unified(ao_is(AO_PATHS)), .label = "Own Sky Rays"});
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",
                      .more_tooltip = part_of_unified};
     if (b.unified) {
       kept_cube.enabled = [b, not_unified] { return feature_settings::Upscaling(*b.aa) && not_unified(); };
     }
     page.Take(kept_cube);
+#endif
     page.Take({.match = "RayTracedPathProbeSky", .section = section, .shown = ao_is(AO_PATHS), .only_some_games = true});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Add(Note("Comes with the ray-traced or path-traced Global Illumination below. Another method: change that first.", section, MORE_TINT, ao_is(AO_PATHS)));
+#else
     page.Add(Note("Follows Global Illumination below (its Path-Traced settings).", section, MORE_TINT, ao_is(AO_PATHS)));
+#endif
     // GT-VBAO's More Options, its Thickness too (GT-VBGI's, which reads it, opens it with GT-VBAO off).
     const auto thickness_read = [b] { return AoMethodOf(b) == AO_GTVBAO || GiMethodOf(b) == GI_GTVBGI; };
     page.Add(MoreOptions(section, &more_ao, thickness_read));
@@ -1675,11 +1694,22 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       });
     }
     page.Take({.match = "gi-presets", .section = section, .shown = gtvbgi});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // GT-VBGI's alone: traced light has none (addon.cpp's present).
+    page.Take({.match = "light_bounce_strength", .section = section,
+               .shown = [b, on] { return on() && !(GiMethodOf(b) >= GI_FIRST_PATHS && feature_settings::Upscaling(*b.aa)); }});
+#else
     page.Take({.match = "light_bounce_strength", .section = section, .shown = on});
+#endif
     page.Take({.match = "light_bounce_radius", .section = section, .shown = gtvbgi});
     page.Take({.match = "light_bounce_resolution", .section = section, .shown = gtvbgi});
     page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = unless_unified(gi_traced), .label = "Rays"});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_unified(gi_traced), .label = "Resolution",
+               .more_tooltip = "\nSmall contact shadows follow it."});
+#else
     page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_unified(gi_traced), .label = "Resolution"});
+#endif
     page.Take({.match = "RayTracedLightBounceRange", .section = section, .shown = unless_unified(gi_traced), .label = "Range"});
     page.Take({.match = "PathTracingBounces", .section = section, .shown = unless_unified(path_gi), .label = "Bounces"});
     page.Add(MoreOptions(section, &more_gi, on));

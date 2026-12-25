@@ -218,6 +218,8 @@ struct Bounced {
   std::optional<Words> trace;
   std::optional<Words> bounce;
   bool held = false;
+  bool ambient_out_before = false;  // the game's ambient left out by this frame's draws before the bounce, and by those after it
+  bool ambient_out_after = false;
 };
 struct FrameIn {
   bool stands = true;
@@ -233,8 +235,9 @@ static Bounced BounceFrame(Scene* scene, const FrameIn& in) {
     const std::unique_lock lock(core::internal::runtime.mutex);
     core::internal::runtime.sun_frame = core::internal::runtime.frame;
   }
-  Bounced out = {.held = in.stands};
+  Bounced out = {.held = in.stands, .ambient_out_before = core::internal::PathsReplaceAmbientNow()};
   core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, 1, scene->traced.Get(), in.stands, &out.held);
+  out.ambient_out_after = core::internal::PathsReplaceAmbientNow();
   refused_kind.store(0);
   bridge_api::bridge.reconstructing = true;
   out.trace = Asked(1);
@@ -313,10 +316,14 @@ static bool Rows(Scene* /*scene*/) {
     sliders.reflection_reuse = static_cast<float>((set >> 5) & 3u);
     if (sliders.reflection_reuse == 3.f) continue;
     sliders.light_bounce_resolution = on(7);
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     sliders.path_kept_cube = on(8);
+#endif
     sliders.path_torch_light = on(9);
     sliders.light_bounce = 2.f;
+#if !defined(RENODX_TW_TRACED_GI_FORM)
     sliders.path_ambient = 1.f;
+#endif
     sliders.path_bounces = 1.f + on(6);
     sliders.unified_bounces = 1.f + static_cast<float>((set >> 2) % 3);
     sliders.unified_quality = static_cast<float>(set % 3);
@@ -336,11 +343,21 @@ static bool Rows(Scene* /*scene*/) {
     sliders.unified = 0.f;
     EXPECT(without == map());
     aa_sliders.ray_reconstruction = 1.f;
+    // The paths without the sky: the row off, in Attila 64 (no row) a game whose ambient light is not known.
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    core::internal::ambient_cube = 0;
+#else
     sliders.path_ambient = 0.f;
+#endif
     plain = map();
     sliders.unified = 1.f;
-    EXPECT(map() == plain);
+    const bool without_sky = (map() == plain && !plain.path_ambient);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    core::internal::ambient_cube = 1;
+#else
     sliders.path_ambient = 1.f;
+#endif
+    EXPECT(without_sky);
     // On: the rows it takes over, every other as set.
     want.unified = true;
     want.unified_quality = std::array{1u, 0u, 2u}[set % 3];
@@ -379,9 +396,9 @@ static bool BattleStart(Scene* scene) {
   BounceFrame(scene, {.refuse = 2});
   const Bounced again = BounceFrame(scene, {});
   EXPECT(mode(again) && sky(again) == SKY);
-  // Ray Reconstruction not running: neither word asks the mode, nor starts its sky.
+  // Ray Reconstruction not running: neither word asks the mode, nor starts its sky (in Attila 64 every traced bounce has it).
   const Bounced without = BounceFrame(scene, {.reconstructing = false});
-  EXPECT(without.trace.has_value() && without.trace->di == 0u && without.bounce.has_value() && without.bounce->restir == 0u && sky(without) == 0u);
+  EXPECT(without.trace.has_value() && without.trace->di == 0u && without.bounce.has_value() && without.bounce->restir == 0u && sky(without) == (ATTILA64 ? SKY : 0u));
   // A trace asked without the mode (Ray Reconstruction back after it): the bounce does not ask it either.
   Present(scene);
   bridge_api::bridge.reconstructing = false;
@@ -403,7 +420,8 @@ static bool BattleStart(Scene* scene) {
     back = BounceFrame(scene, {});
   }
   EXPECT(waits > 0 && waits <= static_cast<int>(core::internal::HELD_AFTER_SKY_FRAMES) + 1 && sky(back) == SKY && back.held);
-  // The mode off: 150 frames as before, no cube.
+  // The mode off: 150 frames as before, no cube. Attila 64's own: SkyAlways.
+  if (ATTILA64) return true;
   Restart(scene);
   scene->settings.unified = false;
   scene->settings.torch_di = false;
@@ -438,6 +456,70 @@ static bool ModeLeft(Scene* scene) {
   EXPECT(sky(BounceFrame(scene, {})) == bridge_api::RT_PATH_AMBIENT);
   return true;
 }
+
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Attila 64: every traced Global Illumination brings the sky from the second frame on and the game's flat ambient is out with it,
+// whatever the rest is set to [NV: RTXPT 1.9.0 IntroSample.cpp:1151-1153, DeferredLightingCombine.hlsl:48-50]. In each frame the
+// draws before the bounce and those after it left the game's ambient out exactly when the bounce on screen holds the sky:
+// never both, never neither.
+static bool SkyAlways(Scene* scene) {
+  constexpr int FRAMES = 40;
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  for (uint32_t set = 0; set < 32; ++set) {
+    const auto on = [set](uint32_t bit) { return ((set >> bit) & 1u) != 0u ? 1.f : 0.f; };
+    core::Sliders sliders;
+    sliders.sun_shadows = 1.f;
+    sliders.light_bounce = 1.f + on(0);
+    aa_sliders.ray_reconstruction = on(1);
+    sliders.unified = on(2);
+    sliders.sharc = on(3);
+    sliders.ambient_occlusion = on(4);  // the player's own method: waits, never on top of the paths' sky
+    Restart(scene);
+    scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    EXPECT(scene->settings.path_ambient && scene->settings.path_kept_cube && !scene->settings.ambient_occlusion);
+    Present(scene);
+    bool sky_shown = false;
+    for (int frame = 0; frame < FRAMES; ++frame) {
+      const Bounced now = BounceFrame(scene, {.stands = frame != 0, .reconstructing = aa_sliders.ray_reconstruction != 0.f});
+      EXPECT(now.bounce.has_value());
+      const uint32_t sky = now.bounce->paths & SKY;
+      EXPECT(sky == (frame == 0 ? 0u : SKY));
+      EXPECT(now.held == (frame == 1));
+      if (!now.held) {
+        sky_shown = (sky == SKY);
+      }
+      EXPECT(now.ambient_out_before == sky_shown && now.ambient_out_after == sky_shown);
+    }
+    // The helper's scene made again: the game's ambient is back at once, the sky within HELD_AFTER_SKY_FRAMES, not 150 frames.
+    ++bridge_api::bridge.shared->rt_device;
+    int waits = 0;
+    Bounced back = BounceFrame(scene, {.reconstructing = aa_sliders.ray_reconstruction != 0.f});
+    EXPECT(!back.ambient_out_before && !back.ambient_out_after && back.bounce.has_value() && (back.bounce->paths & SKY) == 0u);
+    for (; (back.bounce->paths & SKY) == 0u && waits < FRAMES; ++waits) {
+      EXPECT(!back.ambient_out_before && !back.ambient_out_after);
+      back = BounceFrame(scene, {.reconstructing = aa_sliders.ray_reconstruction != 0.f});
+      EXPECT(back.bounce.has_value());
+    }
+    EXPECT(waits <= static_cast<int>(core::internal::HELD_AFTER_SKY_FRAMES) + 1 && (back.bounce->paths & SKY) == SKY && back.held);
+  }
+  // Nothing traced: the game's ambient light and the player's own AO.
+  core::Sliders sliders;
+  sliders.ambient_occlusion = 1.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  for (const auto& [light_bounce, strength] : {std::pair{0.f, 1.f}, std::pair{1.f, 0.f}, std::pair{2.f, 0.f}}) {
+    sliders.light_bounce = light_bounce;
+    const core::Settings none = core::SettingsOf(sliders, aa_sliders, strength);
+    EXPECT(!none.path_ambient && none.ambient_occlusion);
+  }
+  sliders.light_bounce = 2.f;
+  aa_sliders.method = 0.f;
+  EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).path_ambient);
+  return true;
+}
+#else
+static bool SkyAlways(Scene* /*scene*/) { return true; }
+#endif
 
 static bool CameraCuts(Scene* scene, Place place) {
   const auto reset = [&](float metres) {
@@ -595,12 +677,15 @@ static bool Slider(Scene* /*scene*/) {
       for (int to = page::GI_OFF; to <= page::GI_UNIFIED; ++to) {
         page::ChooseAo(b, ao);
         page::ChooseGi(b, from);
+        const float saved_ambient = rows.rays.ambient_occlusion;
         page::ChooseGi(b, to);
         EXPECT(page::GiMethodOf(b) == to);
         EXPECT((rows.rays.unified != 0.f) == (to == page::GI_UNIFIED));
         EXPECT(to >= page::GI_FIRST_PATHS || page::AoMethodOf(b) != page::AO_PATHS);
-        if (ATTILA64 && to == page::GI_RAYS) EXPECT(page::AoMethodOf(b) == page::AO_PATHS && rows.rays.ambient_occlusion == 0.f && rows.rays.path_kept_cube == 1.f && rows.rays.light_bounce == 1.f);
-        if (to == page::GI_UNIFIED) EXPECT(page::AoMethodOf(b) == page::AO_PATHS && rows.rays.ambient_occlusion == 0.f && rows.rays.light_bounce == 2.f);
+        if (ATTILA64 && to == page::GI_RAYS) EXPECT(page::AoMethodOf(b) == page::AO_PATHS && rows.rays.light_bounce == 1.f);
+        if (to == page::GI_UNIFIED) EXPECT(page::AoMethodOf(b) == page::AO_PATHS && (ATTILA64 || rows.rays.ambient_occlusion == 0.f) && rows.rays.light_bounce == 2.f);
+        // Attila 64: the saved AO method waits under traced light [NV: RTXPT 1.9.0 IntroSampleUI.cpp:392-411].
+        if (ATTILA64) EXPECT(rows.rays.ambient_occlusion == saved_ambient);
       }
     }
     page::ChooseGi(b, page::GI_UNIFIED);
@@ -616,6 +701,9 @@ static bool Slider(Scene* /*scene*/) {
   return rows.rays.unified == 1.f;
 }
 
+// Steady Bounce Light's row: none in Attila 64, its neighbour looked at twice there.
+static constexpr const char* KEPT_CUBE_ROW = ATTILA64 ? "RayTracedPathTorchLight" : "RayTracedPathKeptCube";
+
 static bool PageInTheMode(Scene* /*scene*/) {
   PageRows& rows = Page();
   rows.rays.sun_shadows = 1.f;
@@ -623,7 +711,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays.reuse_balanced = 2.f;  // Own Sky Rays' own condition, with the reuse that reads the row (kajiya)
   rows.rays.bounce_history = 2.f;
   constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
-                                 "RayTracedTorchDi", "RayTracedPathKeptCube", "RayTracedLightImportance", "RayTracedLightSteady"};
+                                 "RayTracedTorchDi", KEPT_CUBE_ROW, "RayTracedLightImportance", "RayTracedLightSteady"};
   constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart",
                                  "PathTracingBounces"};
   constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces", "PathTracedUnifiedRange"};
@@ -638,7 +726,7 @@ static bool PageInTheMode(Scene* /*scene*/) {
   const auto shown = [&](const char* key) { return row(key).is_visible == nullptr || row(key).is_visible(); };
   const auto enabled = [&](const char* key) { return row(key).is_enabled == nullptr || row(key).is_enabled(); };
   const auto as_without = [&] {
-    return std::ranges::all_of(HIDDEN, shown) && std::ranges::none_of(OWN, shown) && enabled("RayTracedPathKeptCube") && enabled("RayTracedPathTorchLight");
+    return std::ranges::all_of(HIDDEN, shown) && std::ranges::none_of(OWN, shown) && enabled(KEPT_CUBE_ROW) && enabled("RayTracedPathTorchLight");
   };
   rows.aa.ray_reconstruction = 1.f;
   page::ChooseGi(rows.bindings, page::GI_PATHS);
@@ -664,7 +752,8 @@ static bool PageInTheMode(Scene* /*scene*/) {
   for (const int method : {page::GI_PATHS, page::GI_UNIFIED}) {
     page::ChooseGi(rows.bindings, method);
     page::ChooseAo(rows.bindings, page::AO_PATHS);
-    const bool greyed = !enabled("RayTracedPathKeptCube");
+    // Attila 64: the AO slider is the player's again.
+    const bool greyed = ATTILA64 ? page::AoMethodOf(rows.bindings) != page::AO_PATHS : !enabled(KEPT_CUBE_ROW);
     if (!greyed) rows.aa.method = 5.f;
     EXPECT(greyed);
   }
@@ -676,6 +765,34 @@ static bool PageInTheMode(Scene* /*scene*/) {
   const bool without_helper = as_without();
   core::internal::unified_installed = true;
   return without_reconstruction && without_helper;
+}
+
+// Attila 64: no row for the sky or its cube, and the AO's slider greyed exactly while traced light brings the sky.
+static bool AoSlider(Scene* /*scene*/) {
+  PageRows& rows = Page();
+  const auto has = [&](const char* key) { return std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key) != rows.settings.end(); };
+  EXPECT(!has("RayTracedPathAmbient") && !has("RayTracedPathKeptCube"));
+  const auto slider = std::ranges::find(rows.settings, "Method##" + std::string(page::AO_SECTION), &renodx::utils::settings::Setting::label);
+  EXPECT(slider != rows.settings.end() && (*slider)->is_enabled != nullptr);
+  for (const float method : {5.f, 0.f}) {
+    for (int gi = page::GI_OFF; gi <= page::GI_UNIFIED; ++gi) {
+      rows.aa.method = method;
+      page::ChooseGi(rows.bindings, gi);
+      const bool greyed = !(*slider)->is_enabled();
+      const bool strength = (*std::ranges::find(rows.settings, std::string("light_bounce_strength"), &renodx::utils::settings::Setting::key))->is_visible();
+      rows.aa.method = 5.f;
+      EXPECT(greyed == (method != 0.f && gi >= page::GI_FIRST_PATHS));
+      EXPECT(strength == (gi != page::GI_OFF && !greyed));
+    }
+  }
+  // Another mod's sun shader: the game's ambient and the player's method draw.
+  auto& other_shader = twattila::screen_space_shadows::internal::runtime.ambient_not_as_expected;
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  other_shader = true;
+  const bool clickable = (*slider)->is_enabled();
+  other_shader = false;
+  EXPECT(clickable && !(*slider)->is_enabled());
+  return true;
 }
 
 // The rows of ReSTIR GI's sharing: greyed exactly where the request asks for none.
@@ -697,7 +814,9 @@ static bool SharingRows() {
   const bool own_reflections = all(false);
   rows.rays.reflection_reuse = 0.f;
   // Own Sky Rays: greyed with them in Attila 64, where the request drops them.
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   rows.rays.path_ambient = 1.f;
+#endif
   EXPECT((*std::ranges::find(rows.settings, std::string("RayTracedPathSkyApart"), &renodx::utils::settings::Setting::key))->is_enabled() == !ATTILA64);
   page::ChooseGi(rows.bindings, page::GI_UNIFIED);
   const bool in_the_mode = all(true);
@@ -1091,7 +1210,7 @@ struct Gate {
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 19> GATES = {{
+static constexpr std::array<Gate, 22> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1100,7 +1219,7 @@ static constexpr std::array<Gate, 19> GATES = {{
     {"T5 what the page says", State},
     {"T6 the slider's places", Slider},
     {"T7 the page in the mode", PageInTheMode},
-    {"T3 the mode left after 200 frames", ModeLeft},
+    {"T3 the mode left after 200 frames", ModeLeft, !ATTILA64},
     {"T8 the reuse's check", ReuseCheck},
     {"T9 the river's mirror", RiverMirror},
     {"T10 the ambient occlusion's reach rows", AoRows},
@@ -1111,6 +1230,9 @@ static constexpr std::array<Gate, 19> GATES = {{
     {"T11 again, for the edits of Attila 64's own lines", Sharing, ATTILA64},
     {"T15 the torches for the paths alone", PathTorches, ATTILA64},
     {"T15 the other games' words of them", PathTorches, !ATTILA64},
+    {"T16 traced light always brings the sky", SkyAlways, ATTILA64},
+    {"T17 the ambient occlusion's slider", AoSlider, ATTILA64},
+    {"T7 again, for the edits of the other games' own lines", PageInTheMode, !ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
