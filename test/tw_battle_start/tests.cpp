@@ -515,7 +515,7 @@ int RunCase(std::string_view name) {
     // helper's process the same, NGX never shut down; the game's video memory moves by the textures' calculated bytes +- 16 MiB; from an
     // exchange's first step to its first answer both programs together hold at most the larger one's steady amount + 32 MiB, with the
     // game's card busy with an old texture (some 200 ms since 12-25 10:2x: at 50 ms it was done before the new set was made, so the planted
-    // fault that does not wait for it showed nothing). With frame generation: its window's set opened once, its two frames the same ones,
+    // fault that does not wait for it showed nothing). With frame generation: it goes on in every new set, its two frames the same ones,
     // written every frame as the add-on does (KeepFrame, WriteHudless): left alone, Windows takes them out of the video memory counted here.
     const bool generation = name == "exchange_generation";
     const bool leave_frames = GetEnvironmentVariableW(L"RENODX_TW_TEST_LEAVE_FRAMES", nullptr, 0) != 0;  // a control: nothing writes them
@@ -638,7 +638,8 @@ int RunCase(std::string_view name) {
     Check(bridge.sets == sets_before + 6 && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "one set a change, the same helper");
     Check(Lines("another anti-aliasing") == 0 && Lines("another set follows") == 6, "DLSS stays over an exchange");
     std::printf("  DLSS's feature made again %u times\n", Lines("its feature made again"));
-    Check(!generation || Lines("Frame generation (DLSS) opened in") == 1, "frame generation's own things stay");
+    // The helper says it once a set: the first and the six changes.
+    Check(!generation || Lines("Frame generation (DLSS) opened in") == 7, "frame generation goes on in every new set");
     return end();
   }
   constexpr uint32_t PRESET_K = 11;
