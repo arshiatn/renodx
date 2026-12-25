@@ -8,8 +8,11 @@ Bars, written before the first run:
      listing's texture, sampler and constant slots.
   2  Each such row, two sets of random constants, G-buffers and overlays (with the game's MSAA: each of 4 samples). F(A) - F(B), the
      game's draw with two lights, once with nothing painted and no fog, once with both: our function takes the first to the second. A
-     pixel is right within 1e-4 of the light's size; at least 99.5 % of the finite pixels are (a height just at a gate may round to the
-     other side), at least 90 % are finite, and the end changes at least 5 % of them, else the case proves nothing.
+     pixel is right within 1e-5 of the light's size; at least 99.5 % of the pixels are (a height just at a gate may round to the other
+     side), at least 90 % can be judged, the two lights differ by 1e-2 of their size at half of them, and the end changes that by 1 % at
+     5 % of them, else the case proves nothing. (After the first run: 1e-4 became 1e-5, the change is taken against the lights'
+     difference, not their size, which hid it under Warhammer III's own glow; its inputs mended where the game's draw itself is no
+     longer linear or per sample: see `per_pixel`, `clamped`, `g_campaign_flat_map`.)
   3  The same with the overlay and the depth in textures of twice the view's size, the view's part in their top-left: read mode 2.
   4  faults: each planted fault fails bar 1 or 2 or 3 on its game."""
 import concurrent.futures
@@ -93,8 +96,8 @@ class Listing:
     """A game shader's constants and slots, from its reflection."""
 
     def __init__(self, path):
-        text = run_fxc(['/dumpbin', str(path)])
-        text = text[:text.index('Input signature')]
+        whole = run_fxc(['/dumpbin', str(path)])
+        text = whole[:whole.index('Input signature')]
         self.code, self.constants, self.bound = path.read_bytes(), {}, {'texture': {}, 'sampler': {}, 'sampler_c': {}, 'cbuffer': {}}
         for name, body in re.findall(r'// cbuffer (\w+)\n// \{(.*?)\n// \}', text, re.S):
             self.constants[name] = [(kind, variable, int(count or 1), int(offset), int(size), not unused) for kind, variable, count, offset, size, unused in
@@ -102,6 +105,7 @@ class Listing:
         for name, kind, dimension, slot in re.findall(r'^// (\w+)\s+(texture|sampler|sampler_c|cbuffer)\s+\w+\s+(\S+)\s+(?:cb|t|s)(\d+)\s', text, re.M):
             self.bound[kind][name] = (int(slot), dimension)
         self.samples = 4 if any(dimension.startswith('2dMS') for _, dimension in self.bound['texture'].values()) else 1
+        self.per_pixel = 'ampleIndex' not in whole  # once a pixel, by its sample 0: the game draws it where the samples are alike
 
     def slot(self, kind, *names):
         return next((self.bound[kind][name][0] for name in names if name in self.bound[kind]), None)
@@ -163,6 +167,7 @@ class Scene:
             'view': columns(view), 'inv_view': columns(np.linalg.inv(view)), 'inv_view_projection': columns(unproject),
             'g_overlay_view_projection': columns(overlay), 'g_screen_size': struct.pack('4f', *flat_),
             'g_viewport_dimensions': struct.pack('4f', *flat_), 'g_render_target_dimensions': struct.pack('4f', *flat_),
+            'g_campaign_flat_map': bytes(4),  # Troy's drawn map: no light of the sun or the sky in its picture
             'g_viewport_origin': bytes(8), 'g_vpos_texel_offset': bytes(4), 'g_overlay_view_render_under_0': struct.pack('f', seed % 2),
             'g_num_of_samples': struct.pack('i', listing.samples), 'g_fog_of_war_blend': struct.pack('f', random.uniform(0.5, 1)),
             'sun_direction': struct.pack('3f', 0.36, -0.8, 0.48),
@@ -171,20 +176,26 @@ class Scene:
         }
         self.blank = {'g_fog_of_war_blend': bytes(4), 'g_saturation_matrix': columns(np.eye(4))}
         self.base = {(block, name): self.values(kind, count, size) for block, variables in listing.constants.items() for kind, name, count, _, size, _ in variables}
-        self.lights = [{key: self.values('float', 1, len(value)) for key, value in self.base.items() if LIGHT.search(key[1])} for _ in range(2)]
+        # Below 1 with the paint, where the shaders without HDR cut; far above its glow (255 x the albedo) in Warhammer III.
+        scale = 100 if 'shared_fog_of_war_PS' in listing.constants else 0.2
+        self.lights = [{key: (np.frombuffer(self.values('float', 1, len(value)), np.float32) * np.float32(scale)).tobytes()
+                        for key, value in self.base.items() if LIGHT.search(key[1])} for _ in range(2)]
         self.gbuffers = random.uniform(0.02, 1, (listing.samples, 4, SIZE, SIZE, 4))
         # The same flags over 2 x 2 pixels: in a quad of both kinds the game's own overlay read has no defined level of detail.
         common = random.choice([1, 16, 17, 32, 33, 48], (listing.samples, SIZE // 2, SIZE // 2))
         any_flags = random.integers(0, 256, common.shape)
         flags = np.where(random.random(common.shape) < 0.6, common, any_flags) / 255
         self.gbuffers[:, 2, :, :, 3] = flags.repeat(2, 1).repeat(2, 2)
+        if listing.per_pixel:
+            self.gbuffers[:] = self.gbuffers[:1]
         rough = random.uniform(0, 1, (2, SIZE, SIZE, 4))
+        rough[0, :, :, :3] *= 0.3
         self.overlay = [rough[0], rough[0].reshape(SIZE // 2, 2, SIZE // 2, 2, 4).mean((1, 3))]
         if 'g_aristeia_pos' in {name for _, name in self.base}:
             del self.overlay[1]  # Troy reads it only inside its edge: a quad across that edge has no defined level of detail
         self.mask = rough[1]
         self.others = {name: random.uniform(0.1, 1, (SIZE, SIZE, 4)) for name in listing.bound['texture']}
-        self.harmonics = [random.uniform(0.1, 1, (SIZE, SIZE, 4)) for _ in range(2)]
+        self.harmonics = [random.uniform(0.1, 1, (SIZE, SIZE, 4)) * scale for _ in range(2)]
 
     def values(self, kind, count, size):
         if kind in ('bool', 'int', 'uint'):
@@ -282,29 +293,35 @@ def check(device, programs, game, row, listing, ours, seed, share):
     constants[23] = read  # LightBounceConstants::last_steps
     slots['b'][12] = device.buffer(constants.tobytes())
     ours = device.pixel_shader(ours)
-    wrong = finite_pixels = changed = lit = 0
+    wrong = judged = changed = lit = 0
     worst = 0.0
     for sample in range(listing.samples):
         plain, end = (lights[painted, 0][sample][:, :, :3] - lights[painted, 1][sample][:, :, :3] for painted in (False, True))
         size = sum(np.abs(light[sample][:, :, :3]) for light in lights.values()).max(2) + 1e-3
-        finite = np.isfinite(size) & (size < 1e6)
+        clamped = sum((light[sample][:, :, :3] == 1).any(2) for light in lights.values()) > 0
+        finite = np.isfinite(size) & (size < 1e6) & ~clamped
         slots['t'][60] = device.texture([np.concatenate([np.where(finite[:, :, None], plain, 0), np.zeros((SIZE, SIZE, 1))], 2)])
         slots['b'][13] = device.buffer(struct.pack('I', sample))
         texture, _, target = device.target(SIZE, SIZE)
         device.draw(vertex, ours, target, SIZE, SIZE, slots)
         got = device.read(texture, SIZE, SIZE)[:, :, :3]
-        off = np.where(finite, np.abs(got - np.where(finite[:, :, None], end, 0)).max(2) / np.where(finite, size, 1), 0)
+        size, plain, end = np.where(finite, size, 1), np.where(finite[:, :, None], plain, 0), np.where(finite[:, :, None], end, 0)
+        off = np.where(finite, np.abs(got - end).max(2) / size, 0)
         off = np.where(np.isfinite(off), off, 1e9)
-        wrong += int((off > 1e-4).sum())
+        wrong += int((off > 1e-5).sum())
         worst = max(worst, float(np.quantile(off, 0.995)))
-        finite_pixels += int(finite.sum())
-        changed += int((finite & (np.abs(np.where(finite[:, :, None], end - plain, 0)).max(2) > 1e-2 * np.where(finite, size, 1))).sum())
+        judged += int(finite.sum())
+        own = np.abs(plain).max(2)
+        lit += int((own > 1e-2 * size).sum())
+        changed += int(((own > 1e-2 * size) & (np.abs(end - plain).max(2) > 1e-2 * own)).sum())
     assert not device.removed(), 'the device was removed'
     device.release_from(mark)
     total = SIZE * SIZE * listing.samples
-    figures = f'wrong {100 * wrong / max(finite_pixels, 1):.3f} %, finite {100 * finite_pixels / total:.1f} %, changed {100 * changed / max(finite_pixels, 1):.1f} %, 99.5 % within {worst:.1e}'
-    bad = [text for text, good in (('PIXELS WRONG', wrong <= 0.005 * finite_pixels), ('TOO FEW FINITE', finite_pixels >= 0.9 * total),
-                                   ('PROVES NOTHING', changed >= 0.05 * finite_pixels)) if not good]
+    share_of = [100 * count / max(judged, 1) for count in (wrong, lit, changed)]
+    figures = (f'wrong {share_of[0]:.3f} %, judged {100 * judged / total:.1f} %, lit {share_of[1]:.1f} %, changed {share_of[2]:.1f} %, '
+               f'99.5 % within {worst:.1e}')
+    bad = [text for text, good in (('PIXELS WRONG', share_of[0] <= 0.5), ('TOO FEW JUDGED', judged >= 0.9 * total), ('NO LIGHT', share_of[1] >= 50),
+                                   ('PROVES NOTHING', share_of[2] >= 5)) if not good]
     return ', '.join(bad), figures
 
 

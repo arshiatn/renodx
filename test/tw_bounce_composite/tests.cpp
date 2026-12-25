@@ -2484,7 +2484,8 @@ void PaintedOverlays() {
   const float game_share = share.load();
   const std::array<uint32_t, 2> game_display = {display_width.load(), display_height.load()};
   const D3D11_SAMPLER_DESC nearest = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                      .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> sampler;
   Need(SUCCEEDED(device->CreateSamplerState(&nearest, &sampler)), "the overlay's sampler");
   D3D11_SAMPLER_DESC wrapping = nearest;
