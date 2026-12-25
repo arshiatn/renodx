@@ -1788,8 +1788,6 @@ static Host host;
 // Where the game's lighting buffer holds its sun colour, the paths' sun light with Path-Traced Ambient (rt_scene.hpp
 // InstallSunDraws; 0: none).
 static UINT sun_colour = 0;
-// A WriteSun host gave the sun's light (texel 2) too: the paths' sun light with Path-Traced Ambient, as sun_colour's.
-static std::atomic_bool sun_light_written = false;
 // The code of the scene shaders without a capture version, as the game made them (every vertex shader with
 // host.scene_draw; runtime.mutex), and those with bone inputs (BLENDINDICES: skinned, captured every frame).
 static std::unordered_map<uint32_t, std::vector<uint8_t>> game_code;
@@ -6273,7 +6271,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.
                                                      | ((runtime.path_ambient_on && (runtime.settings.path_kept_cube || runtime.settings.unified)) ? dlaa_bridge::RT_PATH_KEPT_CUBE : 0u)
-                                                     | ((runtime.path_ambient_on && (sun_colour != 0 || sun_light_written.load(std::memory_order_relaxed)))
+                                                     | ((runtime.path_ambient_on && sun_colour != 0)
                                                             ? dlaa_bridge::RT_PATH_SUN_LIGHT : 0u)
                                                      | (runtime.settings.path_ser ? dlaa_bridge::RT_PATH_SER : 0u)
                                                      // ReSTIR PT's paths read no cache: while it runs, only the reflections need it filled.
@@ -7819,8 +7817,10 @@ inline void FlushUnitCaptures() {
 
 // The sun's direction for the next trace (toward the sun, world space, unit length), where the game's lighting buffers
 // do not hold it in the TW games' layout (rt_sun), and its light (`light`, w 1; w 0: not given): texel 2, as rt_sun.cs
-// writes it, the light on a diffuse surface (the guides' albedo x light x N.L x the shadow is the game's lit). Given, the
-// paths take it as the sun's light under Path-Traced Ambient (RT_PATH_SUN_LIGHT).
+// writes it, the light on a diffuse surface (the guides' albedo x light x N.L x the shadow is the game's lit). Given, it is
+// the paths' sun on what the screen does not show (rt_cache_resolve.cs_6_5.hlsl). Not RT_PATH_SUN_LIGHT: with that bit a
+// surface the screen shows sends back the sun, the sky and the listed lamps alone (rt_path.hlsli SeenDiffuseLight), and a
+// host that gives its sun here lists no lamps: their light, glow and baked light would be lost.
 inline void WriteSun(ID3D11DeviceContext* native, const std::array<float, 3>& toward_sun, const std::array<float, 4>& light = {}) {
   auto& bridge = dlaa_bridge::bridge;
   if (!bridge.rt_sun.texture) return;
@@ -7830,7 +7830,6 @@ inline void WriteSun(ID3D11DeviceContext* native, const std::array<float, 3>& to
   if (light[3] == 0.f) return;
   const D3D11_BOX light_texel = {.left = 2, .top = 0, .front = 0, .right = 3, .bottom = 1, .back = 1};
   native->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &light_texel, light.data(), 16, 0);
-  internal::sun_light_written.store(true, std::memory_order_relaxed);
 }
 
 // This frame's traced sun and ambient visibility (R8 at the render size, the bridge's textures' top-left; 1 open); null

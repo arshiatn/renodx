@@ -548,7 +548,7 @@ inline void Trace(ID3D11DeviceContext* context, ID3D11DeviceContext1* context1, 
     context->CSSetConstantBuffers(0, 2, constants);
     context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
   }
-  // The sun's light written here (texel 2) is not told to the paths (rt_core's sun_light_written, RT_PATH_SUN_LIGHT): what they
+  // The sun's light written here (texel 2) is not told to the paths (RT_PATH_SUN_LIGHT, as rt_core's WriteSun): what they
   // meet on screen would be lit by the sun alone, and the scene they read (OnFog) holds the game's local lights, which the
   // helper has no list of.
   twattila::rt_scene::Trace(context, nullptr, {

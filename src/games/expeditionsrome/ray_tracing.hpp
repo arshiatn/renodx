@@ -111,7 +111,8 @@ constexpr uint32_t CAPSULE_TILES_SHADER = 0xFE1C7B9B;
 // render pixels each way).
 constexpr float BOUNCE_FRAMES = 24.f;
 
-// The sun for the helper: toward it (world, unit length) and its light on a diffuse surface (WriteSun's texel 2).
+// The sun for the helper: toward it (world, unit length) and its light on a diffuse surface (WriteSun's texel 2: for what the
+// screen does not show; what it shows sends its own light, with glow, baked light and lamps, which no list of ours holds).
 struct Sun {
   std::array<float, 3> toward = {};
   std::array<float, 4> light = {};
