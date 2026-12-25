@@ -8,6 +8,9 @@
 //    characters' range row is named so, the grass' shadow row (no use in this game) is hidden, the three contrast rows name this
 //    game's fit, Gamma Correction shows on an SDR output too, the credits name Detours. The planted fault: a Peak put to its
 //    default by a button is caught.
+// 3. Divinity 1, started with "player" or "auto": the rows v1.05 saved. Both light rows come over under their new names in every
+//    preset that has them; SDR stays SDR where the player chose it ("player"), not where Output Auto had ("auto"); a row of the new
+//    version stays. run.ps1's planted fault: Output Auto's memory not asked.
 #if DIVINITY == 1
 #include "src/games/divinityoriginalsinenhanced/addon.cpp"
 #else
@@ -56,12 +59,40 @@ __declspec(dllexport) void ReShadeGetBasePath(char*, size_t* size) { *size = 0; 
 
 namespace page = renodx::utils::settings;
 
-int main() {
+int main([[maybe_unused]] int count, [[maybe_unused]] char** arguments) {
   // Every ImGui function does nothing and returns 0.
   static imgui_function_table no_imgui = {};
   auto** entries = reinterpret_cast<void**>(&no_imgui);
   for (size_t index = 0; index < sizeof(no_imgui) / sizeof(void*); ++index) entries[index] = reinterpret_cast<void*>(+[]() -> intptr_t { return 0; });
   imgui_function_table_instance() = &no_imgui;
+#if DIVINITY == 1
+  if (count > 1) {
+    const bool by_auto = std::strcmp(arguments[1], "auto") == 0;
+    const std::string first = page::global_name + "-preset1";
+    const std::string second = page::global_name + "-preset2";
+    const std::string third = page::global_name + "-preset3";
+    ini = {{{first, "tonemap_type"}, "0"},           {{first, "playerLightIntensity"}, "0.5"},  {{first, "playerLightRadius"}, "1.5"},
+           {{second, "tonemap_type"}, "2"},          {{second, "playerLightIntensity"}, "2"},   {{second, "player_light"}, "0.25"},
+           {{second, "playerLightRadius"}, "0.75"}};
+    if (by_auto) ini[{page::global_name, twattila::output_encoding::PRESET_SWITCH_KEY}] = "sdr 123";
+    ConfigureAddon();
+    page::settings = &settings;
+    const auto stands = [](const std::string& preset, float player_light, float local_light, float mode) {
+      page::LoadSettings(preset);
+      return page::FindSetting("player_light")->GetValue() == player_light && page::FindSetting("local_light")->GetValue() == local_light
+             && page::FindSetting("rendering_mode")->GetValue() == mode;
+    };
+    const float new_mode = page::FindSetting("rendering_mode")->default_value;
+    Check(new_mode != RENDERING_MODE_SDR, "the new version starts in HDR");
+    Check(stands(first, 0.5f, 1.5f, (by_auto ? new_mode : RENDERING_MODE_SDR)),
+          (by_auto ? "preset 1: both lights, HDR (SDR was Output Auto's)" : "preset 1: both lights, SDR as the player chose"));
+    Check(stands(second, 0.25f, 0.75f, new_mode), "preset 2: the new version's own light row stays, the other comes over, HDR");
+    Check(stands(third, 1.f, 1.f, new_mode), "preset 3, never saved: the defaults");
+    std::printf("%s Divinity 1, v1.05's rows (%s): %d failure(s)\n", (failures == 0 ? "PASS" : "FAIL"), arguments[1], failures);
+    std::fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), (failures == 0 ? 0 : 1));
+  }
+#endif
   ConfigureAddon();
   page::settings = &settings;
 

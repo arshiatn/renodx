@@ -671,6 +671,26 @@ void ConfigureAddon() {
     // SDR preset from a display without HDR.
     float saved_mode = 0.f;
     if (!reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), "rendering_mode", saved_mode)) {
+      // The rows of an earlier version (up to v1.05) that still mean the same: both lights (0 to 2, 1 = the game's), and SDR
+      // where the player chose it and not Output Auto (its memory says "sdr"). The other look rows have no counterpart here.
+      const bool sdr_by_auto = renodx::utils::settings::ReadGlobalString(twattila::output_encoding::PRESET_SWITCH_KEY).starts_with("sdr");
+      for (const char* suffix : {"-preset1", "-preset2", "-preset3"}) {
+        const std::string preset = renodx::utils::settings::global_name + suffix;
+        for (const auto& [old_key, new_key] : {std::pair{"playerLightIntensity", "player_light"}, std::pair{"playerLightRadius", "local_light"}}) {
+          float old_value = 0.f;
+          float new_value = 0.f;
+          if (reshade::get_config_value(nullptr, preset.c_str(), old_key, old_value)
+              && !reshade::get_config_value(nullptr, preset.c_str(), new_key, new_value)) {
+            reshade::set_config_value(nullptr, preset.c_str(), new_key, old_value);
+          }
+        }
+        float old_mode = 0.f;
+        float new_mode = 0.f;
+        if (!sdr_by_auto && reshade::get_config_value(nullptr, preset.c_str(), "tonemap_type", old_mode) && old_mode == 0.f
+            && !reshade::get_config_value(nullptr, preset.c_str(), "rendering_mode", new_mode)) {
+          reshade::set_config_value(nullptr, preset.c_str(), "rendering_mode", RENDERING_MODE_SDR);
+        }
+      }
       renodx::utils::settings::WriteGlobalString(twattila::output_encoding::PRESET_SWITCH_KEY, "");
     }
     // Decided at each new swap chain (device_loss's create_swapchain, before the swap chain mod's), Auto by Windows HDR
