@@ -316,20 +316,29 @@ class Backend {
       return Fail("GetCapabilityParameters returned null", NVSDK_NGX_Result_FAIL_InvalidParameter,
                   "NGX capabilities unavailable; game TAA");
     }
+    // The driver's age before the capability [NV: DLSS Programming Guide 310.6.0 5.2.6, its sample; RTX Remix rtx_ngx_wrapper.cpp:436-462]:
+    // with a driver too old Super Resolution is not available either, and only this answer says what helps.
+    int needs_driver_update = 0;
+    if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetI(
+            parameters_, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver_update))
+        && needs_driver_update != 0) {
+      unsigned int major = 0;
+      unsigned int minor = 0;
+      if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &major))
+          && NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &minor))) {
+        reshade::log::message(reshade::log::level::warning,
+                              std::format("[Tales DLSS] DLSS needs NVIDIA driver {}.{:02} or newer.", major, minor).c_str());
+      }
+      unavailable_ = true;
+      return Fail("Driver capability", NVSDK_NGX_Result_FAIL_OutOfDate,
+                  "DLAA/DLSS requires newer driver; game TAA");
+    }
     int available = 0;
     result = NVSDK_NGX_Parameter_GetI(parameters_, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
     if (NVSDK_NGX_FAILED(result) || available == 0) {
       unavailable_ = true;
       return Fail("SuperSampling capability", NVSDK_NGX_Result_FAIL_FeatureNotSupported,
                   "DLAA/DLSS not supported; game TAA");
-    }
-    int needs_driver_update = 0;
-    if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetI(
-            parameters_, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver_update))
-        && needs_driver_update != 0) {
-      unavailable_ = true;
-      return Fail("Driver capability", NVSDK_NGX_Result_FAIL_OutOfDate,
-                  "DLAA/DLSS requires newer driver; game TAA");
     }
     unavailable_ = false;
     LogResult("Initialized public D3D11 NGX SDK", NVSDK_NGX_Result_Success);

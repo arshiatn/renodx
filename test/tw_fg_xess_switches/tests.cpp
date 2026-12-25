@@ -3,7 +3,8 @@
 // of its own: no window on the player's screen, no input.
 // Bars (12-23, before any run):
 // A1 each "enable 1" comes before its frame's inputs (Intel: basic_sample.cpp:295, :1283-1329).
-// A2 a cut in the first frame after a pause resets that frame alone.
+// A2 a cut in the first frame after a pause resets that frame alone, and the first frame after a menu, whose frames have no
+//    inputs, resets without one (12-25, before any run). FSR takes the same flag and is not run here.
 // A3 the HUD-less picture is handed over while the HUD's recomposition was never asked for; asked for, it is switched on once.
 // A4 (with block version 65) the view is the scene's: a camera at the origin of its matrices, that origin at (100, 20, -3000) metres in
 //    the world, looking along z: its last row is (-100, -20, 3000).
@@ -143,6 +144,7 @@ int Child(char part) {
     run(3);
     request.inputs = true;
     request.hudless = true;
+    const uint32_t after_menu = request.frame_index + 1;
     run(5);
     check(count("ui", 1, "taken") == 0, "3 the HUD's recomposition stays off");
     request.hud_recomposition = true;
@@ -163,7 +165,8 @@ int Child(char part) {
     }
     check(enabled == 2 && late == 0, "1 switched on " + std::to_string(enabled) + " times (2), " + std::to_string(late) + " after its frame's inputs (0)");
     const auto resets = std::ranges::count_if(all, [](const Call& call) { return call.name == "constants" && call.answer == "1"; });
-    check(resets == 1 && count("constants", cut, "1") == 1, "2 the cut after the pause resets " + std::to_string(resets) + " frames (1)");
+    check(resets == 2 && count("constants", cut, "1") == 1 && count("constants", after_menu, "1") == 1,
+          "2 the cut after the pause and the first frame after the menu reset " + std::to_string(resets) + " frames (2)");
     const auto last = std::ranges::find(all.rbegin(), all.rend(), "constants", &Call::name);
     check(last != all.rend() && last->view_place == "-100.000,-20.000,3000.000", "4 the view's last row is " + (last != all.rend() ? last->view_place : std::string("missing")));
     const auto hudless = std::ranges::count_if(all, [](const Call& call) { return call.name == "tag" && call.answer == "hudless"; });

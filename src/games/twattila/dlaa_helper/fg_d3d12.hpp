@@ -492,7 +492,14 @@ class FrameGeneration12 {
     // simulation start at the last answer; the helper's submission of it starts now. [OFFICIAL: nvapi.h
     // NV_LATENCY_MARKER_TYPE: RENDERSUBMIT_START before the frame's D3D calls; ProgrammingGuideReflex.md: every span non-zero
     // (back to back at the answer they gave simulation 0 ms, osa_ RF7).]
-    Marker(sl::PCLMarker::eSimulationEnd, token);
+    // Only behind its start: the first frame after a pause, or after a wait that ran out, had none.
+    // Tests only (RENODX_TW_CONTROL_DEFINES): CONTROL_FG_END_WITHOUT_START sends it always.
+#if defined(CONTROL_FG_END_WITHOUT_START)
+    simulation_started_ = frame;
+#endif
+    if (std::exchange(simulation_started_, {}) == frame) {
+      Marker(sl::PCLMarker::eSimulationEnd, token);
+    }
     // Reflex's flash indicator [NV: ProgrammingGuideReflex.md :142-147, checklist :248].
     if (version_ >= 36 && shared->fg_left_click != 0) {
       sl::ReflexState reflex = {};
@@ -690,6 +697,7 @@ class FrameGeneration12 {
       // Taken before the simulation starts: a ping landing after it counts for the frame after.
       const bool pinged = window_.pinged.exchange(false);
       Marker(sl::PCLMarker::eSimulationStart, next);
+      simulation_started_ = frame + 1;
       if (pinged) {
         Marker(sl::PCLMarker::ePCLatencyPing, next);
       }
@@ -741,8 +749,8 @@ class FrameGeneration12 {
     CloseChain();
   }
 
-  // The window and swap chain gone, Streamline stopped (the helper quits, or a GPU reset; its resources first: not freed, it
-  // keeps a removed device, and no new one can be made: MakeOwnDevice).
+  // The window and swap chain gone, Streamline stopped after a GPU reset (its resources first: not freed, it keeps a removed
+  // device, and no new one can be made: MakeOwnDevice). Not at the helper's quit (main.cpp, R-864): the process's end frees all.
   void Shutdown() {
     FreeResources();
     streamline_queue_.Reset();
@@ -819,7 +827,14 @@ class FrameGeneration12 {
     return true;
   }
 
+  // Tests only (RENODX_TW_CONTROL_DEFINES): TEST_FG_LOG_SIMULATION writes the simulation's two marks into the log.
   void Marker(sl::PCLMarker marker, sl::FrameToken* token) {
+#if defined(TEST_FG_LOG_SIMULATION)
+    if (token != nullptr && (marker == sl::PCLMarker::eSimulationStart || marker == sl::PCLMarker::eSimulationEnd)) {
+      reshade::log::message(reshade::log::level::info,
+                            std::format("Simulation {} {}", (marker == sl::PCLMarker::eSimulationStart ? "start" : "end"), static_cast<uint32_t>(*token)).c_str());
+    }
+#endif
     if (token != nullptr) set_marker_(marker, *token);
   }
 
@@ -1238,7 +1253,7 @@ class FrameGeneration12 {
     } else if (!error.empty()) {
       status_ = "Frame generation: not generating (" + error + ")";
     } else if (!inputs) {
-      status_ = "Frame generation: paused (DLAA is not running on this frame)";
+      status_ = "Frame generation: paused (no upscaled picture on this frame, or the game's menu is open)";
     } else if (applied_generated_ != 0 && state.numFramesActuallyPresented < 2) {
       status_ = "Frame generation: on, no generated frames presented yet";
     } else {
@@ -1343,6 +1358,7 @@ class FrameGeneration12 {
   uint32_t reflex_boost_ = 0;
   uint32_t frame_limit_ = 0;  // Reflex's frame rate limit as last set (rendered frames per second; 0: none)
   uint32_t last_index_ = 0;   // Streamline's number of the last frame presented
+  std::optional<uint32_t> simulation_started_;  // Streamline's number of the frame whose simulation start was sent
   uint32_t index_shift_ = 0;  // Streamline's frame numbers ahead of the add-on's: CollectPresents' own
   std::optional<std::chrono::steady_clock::time_point> collecting_since_;  // ReleaseIdle's first step done (none: not begun)
   uint32_t presents_after_resize_ = 0;  // frame generation stays off for these presents

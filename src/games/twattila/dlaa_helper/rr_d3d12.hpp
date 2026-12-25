@@ -155,6 +155,18 @@ class RayReconstruction12 {
     if (NVSDK_NGX_SUCCEED(asked) && parameters_ != nullptr) {
       asked = NVSDK_NGX_Parameter_GetI(parameters_, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &available);
     }
+    // A driver too old [NV: DLSS Programming Guide 310.6.0 5.2.6; DLSS-RR Integration Guide, chapter 2: 580.00 or newer].
+    if (int needs_driver = 0; parameters_ != nullptr
+                              && NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetI(parameters_, NVSDK_NGX_Parameter_SuperSamplingDenoising_NeedsUpdatedDriver, &needs_driver))
+                              && needs_driver != 0) {
+      unsigned int major = 0;
+      unsigned int minor = 0;
+      if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMajor, &major))
+          && NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMinor, &minor))) {
+        return Fail(std::format("Ray Reconstruction needs NVIDIA driver {}.{:02} or newer", major, minor));
+      }
+      return Fail("Ray Reconstruction needs a newer NVIDIA driver");
+    }
     if (NVSDK_NGX_FAILED(asked) || parameters_ == nullptr || available == 0) {
       return Fail(std::format("Ray Reconstruction unavailable (0x{:08X}, available {}; nvngx_dlssd.dll next to nvngx_dlss.dll?)",
                               static_cast<uint32_t>(asked), available));

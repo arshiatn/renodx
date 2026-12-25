@@ -165,6 +165,8 @@ struct State {
   bool presenting = false;  // the helper's window shows (an off request hides it)
   bool hidden_for_opening = false;  // the helper's window hidden here while it opens (dlaa_bridge::Opening)
   bool overlay_open = false;  // ReShade's menu: only the frame has it, so no generated frames while it is open
+  bool (*menu_open)() noexcept = nullptr;  // whether the game's pause menu is open (null: not known in this game)
+  bool menu_shown = false;                 // its last answer (the log's)
   bool output_pass = false;   // the HUD-less images come from a later pass of the output (KeepOutput), not the tone mapper
   bool output_drawn = false;  // this frame's did
   Inputs inputs;
@@ -288,6 +290,15 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
 
   dlaa_bridge::FrameRequest request = {.window = static_cast<HWND>(runtime->get_hwnd())};
   bool was_presenting = false;
+  // The game's own answer, before the state's lock: its function may take locks of its own.
+  bool (*ask_menu)() noexcept = nullptr;
+  {
+    const std::shared_lock lock(state.mutex);
+    if (state.kept && state.settings.multiplier != 0) {
+      ask_menu = state.menu_open;
+    }
+  }
+  const bool menu_open = ask_menu != nullptr && ask_menu();
   {
     const std::unique_lock lock(state.mutex);
     was_presenting = state.presenting;
@@ -327,9 +338,10 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       objects = {};
     }
     // ReShade's menu open: the game's frames only (generated ones warped the menu, ATN 2026-10-28). Textures that no longer
-    // fit (the size changed, no DLSS frame yet) too: the window hidden, not frozen on its last frame.
+    // fit (the size changed, no DLSS frame yet) too: the window hidden, not frozen on its last frame. The game minimised: no
+    // present either [NV: Donut DeviceManager.cpp:773-779, DeviceManager_DX12.cpp:583-584].
     const bool fits = bridge.fg_frame && bridge.fg_format == state.format && bridge.width == back_desc.Width && bridge.height == back_desc.Height;
-    uint32_t multiplier = ((state.overlay_open || !fits) ? 0u : settings.multiplier);
+    uint32_t multiplier = ((state.overlay_open || !fits || IsIconic(request.window) != FALSE) ? 0u : settings.multiplier);
     // More than the running backend presents at most (FSR 2, XeSS and DLSS by the GPU: Shared::fg_presented) asks for its most:
     // a switch from DLSS's 6x to FSR keeps a count FSR has.
     if (const uint32_t most = (dlaa_bridge::FrameGenerationPresented() >> 8) & 0xFFu; most >= 2u && multiplier > most) multiplier = most;
@@ -363,7 +375,14 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
         native->CopyResource(bridge.fg_frame.Get(), back_texture.Get());
       }
     }
-    const bool hudless = multiplier != 0 && kept && std::exchange(state.hudless, false);
+    // Under the game's pause menu the frame goes without its inputs, as while loading: each backend stops generating and keeps
+    // its memory [NV: ProgrammingGuideDLSS_G.md 6.4 :582-604, by hand rather than by detection 6.5 :606-615; Intel: XeSS-FG
+    // guide :659].
+    const bool menu = multiplier != 0 && kept && menu_open;
+    if (multiplier != 0 && kept && std::exchange(state.menu_shown, menu) != menu) {
+      renodx::utils::log::i(menu ? "[Total War] Frame generation pauses: menu open." : "[Total War] Frame generation goes on: menu closed.");
+    }
+    const bool hudless = multiplier != 0 && kept && std::exchange(state.hudless, false) && !menu;
     const Inputs& inputs = state.inputs;
     if (multiplier != 0) {
       HookPresent(reinterpret_cast<IDXGISwapChain*>(runtime->get_native()));
@@ -379,7 +398,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
     request.debug_view = settings.debug_view;
     request.sdr_output = settings.sdr_output;
     request.hudless = hudless;
-    request.inputs = kept;
+    request.inputs = kept && !menu;
     request.frame_index = ++state.frame_index;
     if (kept) {
       request.width = inputs.width;
@@ -764,6 +783,13 @@ inline void InstallHaze(const HazePass& pass) {
   internal::state.haze_pass = pass;
 }
 
+// The game's own answer whether its pause menu is open (Attila 64's plug-in gives it; null: none), asked once a present on the
+// thread that presents, without this header's lock: a call may still run when this returns, so its code stays loaded.
+inline void SetMenuOpen(bool (*menu_open)() noexcept) {
+  const std::unique_lock lock(internal::state.mutex);
+  internal::state.menu_open = menu_open;
+}
+
 inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::reshade_present>(internal::OnReshadePresent);
   reshade::unregister_event<reshade::addon_event::reshade_open_overlay>(internal::OnOpenOverlay);
@@ -778,6 +804,7 @@ inline void Uninstall() {
   internal::state.sdr_linear_output = nullptr;
   internal::state.injection = nullptr;
   internal::state.haze_pass = {};
+  internal::state.menu_open = nullptr;
 }
 
 // The game's device is going away: the objects on it with it.
