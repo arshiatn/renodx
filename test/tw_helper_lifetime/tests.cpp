@@ -607,7 +607,7 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
 // this addon's block with the game's environment: the cube's size, count and refusal (Start::cube); then without it:
 // RT_REFLECTION_WHOLE refused on its R8_UNORM specular occlusion, said once (Start::r8_whole, R-2322 Y19).
 // `narrow` (R-2783) instead: one start on D3D12's debug layer with the set's colour, and the picture before what is see-through, in
-// R11G11B10F (Start::narrow): not one message of the layer about what the helper does with them.
+// R11G11B10F (Start::narrow): not one message of the layer about what the helper does with them (layer_lines: its one notice apart).
 int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, bool old_hosts, bool narrow = false) {
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Game game;
@@ -723,6 +723,17 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         CloseHandle(file);
       }
       return log;
+    };
+    // The debug layer's lines in the helper's log, without its notice that a newer CheckFeatureSupport exists (#989): it comes with every
+    // format (test/tw_rt_pt/gpu.hpp leaves it out too).
+    const auto layer_lines = [](const std::string& text) {
+      constexpr const char* MARK = "[TW ray tracing] D3D12: ";
+      constexpr const char* NOTICE = "[TW ray tracing] D3D12: WARNING #989: ";
+      std::vector<std::string> lines;
+      for (size_t found = text.find(MARK); found != std::string::npos; found = text.find(MARK, found + 1)) {
+        if (text.compare(found, std::strlen(NOTICE), NOTICE) != 0) lines.push_back(text.substr(found, text.find('\n', found) - found));
+      }
+      return lines;
     };
     if (start.second_set) {
       Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
@@ -880,7 +891,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       if (start.narrow) {
         // A wrong view (the control's) is told once the set is open, or with the device it took along: no path reads it then, and the
         // count of messages below fails.
-        const auto told = [&] { return read_log().find("[TW ray tracing] D3D12: ") != std::string::npos; };
+        const auto told = [&] { return !layer_lines(read_log()).empty(); };
         const bool opened = Reached([&] {
           bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height});
           get_past();
@@ -936,13 +947,11 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
     // Before the failures below: a refused view can take the device along, and the control must fail here.
     if (start.narrow) {
-      size_t messages = 0;
-      for (size_t found = log.find("[TW ray tracing] D3D12: "); found != std::string::npos; found = log.find("[TW ray tracing] D3D12: ", found + 1)) {
-        if (++messages <= 5) std::printf("  %s: %s\n", start.name, log.substr(found, log.find('\n', found) - found).c_str());
-      }
-      std::printf("  %s: %zu messages of the debug layer\n", start.name, messages);
+      const std::vector<std::string> messages = layer_lines(log);
+      for (size_t index = 0; index < std::min<size_t>(messages.size(), 5); ++index) std::printf("  %s: %s\n", start.name, messages[index].c_str());
+      std::printf("  %s: %zu messages of the debug layer\n", start.name, messages.size());
       Check(!has("no D3D12 debug layer"), "the debug layer there (D3D12\\d3d12SDKLayers.dll beside the helper)");
-      Check(messages == 0, "the debug layer silent on an R11G11B10F colour");
+      Check(messages.empty(), "the debug layer silent on an R11G11B10F colour");
     }
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
                                 "Stopped", "failed"}) {
@@ -1509,8 +1518,8 @@ int main(int argc, char** argv) {
   CheckClosed();
   std::puts("PASS: failed acknowledgement stops Prepare before resource mutation");
 
-  // The guides, ray tracing, reflections and frame generation transfers too: 4 + 4 + 12 + 3 + 2, then the fence.
-  for (unsigned failure : {1u, 2u, 5u, 9u, 20u, 23u, 25u, 26u}) {
+  // The guides, ray tracing, reflections and frame generation transfers too: 4 + 4 + 11 + 3 + 2, then the fence.
+  for (unsigned failure : {1u, 2u, 5u, 9u, 19u, 22u, 24u, 25u}) {
     StartReady(game, "start transfer rollback test");
     bridge.shared->generation = 321;
     bridge.shared->color = 654;
@@ -1528,7 +1537,7 @@ int main(int argc, char** argv) {
     Check(bridge.shared->generation == 322 && bridge.shared->color == 0 && bridge.shared->fence == 0 && bridge.shared->rt_positions == 0
           && bridge.width == 0 && !bridge.color.texture && !bridge.fence && bridge.watchdog.recovery == nullptr,
           "partial resources discarded, the helper's last set replaced by an empty one");
-    Check(bridge.failed == (failure == 26u), "a texture's failure is tried again, the fence's turns the bridge off");
+    Check(bridge.failed == (failure == 25u), "a texture's failure is tried again, the fence's turns the bridge off");
     bridge_api::Shutdown();
     CheckClosed();
   }
@@ -1536,7 +1545,7 @@ int main(int argc, char** argv) {
 
   // The helper ends while Prepare transfers a set (a texture's handle, then the fence's): said as the stopped helper with
   // its own status and its log, once, and nothing is closed in a process that is gone (no rollback warnings).
-  for (unsigned ending : {20u, 26u}) {
+  for (unsigned ending : {19u, 25u}) {
     StartReady(game, "start helper-ends-in-Prepare test");
     const unsigned warnings_before_end = warnings.load();
     const unsigned exits_before_end = exit_lines.load();
