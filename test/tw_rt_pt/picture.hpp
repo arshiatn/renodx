@@ -453,7 +453,7 @@ class Picture {
         {"hit_texture_views", texture(alpha_)},
         {"position_pool", (moving_leaves_ != nullptr) ? Bound{.resource = position_pool_.Get(), .elements = static_cast<UINT>(POSITION_POOL_BYTES / 4)}
                                                       : Bound{.resource = pool_.Get(), .elements = static_cast<UINT>(corners_.size() + cluster_corners_.size())}},
-        {"scene_vertices", {.resource = scene_vertices_.Get(), .elements = static_cast<UINT>(std::max<size_t>(leaf_vertices_.size(), 1) * 4)}},
+        {"scene_pieces[0]", {.resource = scene_vertices_.Get(), .elements = static_cast<UINT>(std::max<size_t>(leaf_vertices_.size(), 1) * 4)}},
         {"cluster_sets", {.resource = cluster_sets_.Get(), .elements = static_cast<UINT>(std::max<size_t>(leaf_bytes_.size() / 4, 1))}},
         {"guide_normals", texture(guide_normals_)},
         {"picture_normals", texture(guide_normals_)},

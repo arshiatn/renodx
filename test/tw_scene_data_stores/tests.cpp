@@ -74,11 +74,15 @@ namespace {
 
 namespace dlaa_bridge = twattila::dlaa_bridge;
 using twattila::dlaa_helper::ArgumentsLayout;
+using twattila::dlaa_helper::CORNER_PIECE_SHIFT;
+using twattila::dlaa_helper::CORNER_PIECES;
 using twattila::dlaa_helper::CORNER_PLACES_OFFSET;
+using twattila::dlaa_helper::CORNER_STREAMED_PIECE;
 using twattila::dlaa_helper::CORNERS_IN_ORDER;
 using twattila::dlaa_helper::RT_DRAW_HEAD;
 using twattila::dlaa_helper::RT_DRAW_HEAD_ROWS;
 using twattila::dlaa_helper::RT_DRAW_ROWS;
+using twattila::dlaa_helper::RT_ROWS_IN_PIECE;
 using twattila::dlaa_helper::RT_REPAIR_ARGS_BYTES;
 using twattila::dlaa_helper::RT_REPAIR_CORNERS_BYTES;
 using twattila::dlaa_helper::RT_REPAIR_LIST_BYTES;
@@ -124,6 +128,7 @@ struct Repair {
 struct Scene {
   bool compact = false;
   std::vector<Uint4> vertices;
+  uint32_t piece = 0;                   // the one the vertices lie in: 0 the helper's own (u6), else one of the game's, with the rows in t7
   std::vector<Uint4> table;             // the captures' (3 a capture) or the compact draws' (rt_compact_draws.h)
   std::vector<uint32_t> template_offsets = {0};  // each template's cluster's first block in an instance
   std::vector<uint32_t> sets;           // the clusters and their triangles' bytes
@@ -503,7 +508,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
     uint32_t template_first = 0;
     std::vector<bool> left_out;  // by instance
   };
-  Scene scene = {.compact = true};
+  Scene scene = {.compact = true, .piece = (seed % 3 == 1) ? 0u : Pick(CORNER_STREAMED_PIECE, CORNER_PIECES - 1)};
   std::vector<uint8_t> sets;
   std::vector<Made> draws;
   uint32_t slots = 3;
@@ -598,8 +603,8 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
   uint64_t next_place = PLACES_ADDRESS;
   Reserve(&scene, slots + 3, uvs, FIRST_RECORD + clusters, static_cast<uint32_t>(scene.layout.Bytes()));
   scene.groups = clusters;
-  scene.dispatch = {draw_count, clusters, FIRST_RECORD, 0u, static_cast<uint32_t>(VERTICES_ADDRESS),
-                    static_cast<uint32_t>(VERTICES_ADDRESS >> 32), static_cast<uint32_t>(SETS_ADDRESS), static_cast<uint32_t>(SETS_ADDRESS >> 32)};
+  scene.dispatch = {draw_count, clusters, FIRST_RECORD, 0u, static_cast<uint32_t>(SETS_ADDRESS), static_cast<uint32_t>(SETS_ADDRESS >> 32)};
+  const uint32_t piece_place = scene.piece << CORNER_PIECE_SHIFT;
   scene.templates = {static_cast<uint32_t>(TEMPLATES_ADDRESS), static_cast<uint32_t>(TEMPLATES_ADDRESS >> 32), TEMPLATE_BYTES, templated, built_arguments,
                      1u | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(RANGE)} << 16), std::bit_cast<uint32_t>(RANGE), std::bit_cast<uint32_t>(RANGE)};
   scene.templates[8 + 8 + 2] = std::bit_cast<uint32_t>(1.f);  // the view's row 3: z
@@ -615,15 +620,18 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
     const bool micromaps = masked && cluster_index < templated && index % 3 != 0;
     const uint64_t micromap_array = MICROMAPS_ADDRESS + (index * 128ull);
     const uint64_t micromap_indices = MICROMAP_INDICES_ADDRESS + (index * 4ull);
+    const uint64_t block_address = VERTICES_ADDRESS + (uint64_t{made.first_vertex} * 16);
+    const uint32_t rows_texel = (made.rows == NONE || scene.piece != 0) ? made.rows : (made.rows | RT_ROWS_IN_PIECE);
     const std::array<Uint4, RT_DRAW_ROWS> rows = {{
-        {cluster_index, made.first_vertex, made.set_bytes, static_cast<uint32_t>(made.clusters.size())},
+        {cluster_index, piece_place + made.first_vertex, made.set_bytes, static_cast<uint32_t>(made.clusters.size())},
         {made.vertices, made.triangles, made.slot, made.uv},
         {mask, 1000 + index, made.kind.flags, made.template_first},
-        {made.rows, (masked ? std::bit_cast<uint32_t>(made.cutoff) : 0u), 0, 0},
+        {rows_texel, (masked ? std::bit_cast<uint32_t>(made.cutoff) : 0u), 0, 0},
         {static_cast<uint32_t>(draw_place), static_cast<uint32_t>(draw_place >> 32), instance_blocks, 0},
         micromaps ? Uint4{static_cast<uint32_t>(micromap_array), static_cast<uint32_t>(micromap_array >> 32), static_cast<uint32_t>(micromap_indices),
                           static_cast<uint32_t>(micromap_indices >> 32)}
                   : Uint4{},
+        {static_cast<uint32_t>(block_address), static_cast<uint32_t>(block_address >> 32), 0, 0},
     }};
     std::ranges::copy(rows, scene.table.begin() + (size_t{index} * RT_DRAW_ROWS));
     if (cluster_index < templated) {
@@ -655,7 +663,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, uint32_t r
           std::ranges::copy(arguments, scene.arguments.begin() + (built_arguments / 4) + ((cluster_index - templated) * 16));
         }
         scene.records[FIRST_RECORD + cluster_index] = {NONE, made.slot + first_triangle, mask, masked ? std::bit_cast<uint32_t>(made.cutoff) : 0};
-        scene.places[FIRST_RECORD + cluster_index] = {first_vertex, static_cast<uint32_t>(corners_at - SETS_ADDRESS)};
+        scene.places[FIRST_RECORD + cluster_index] = {piece_place + first_vertex, static_cast<uint32_t>(corners_at - SETS_ADDRESS)};
         scene.later_clusters += (cluster.desc[2] != 0) ? 1 : 0;
         if (made.left_out[instance] && instance != 0) continue;
         std::vector<uint8_t> list;
@@ -774,6 +782,8 @@ constexpr std::array PLANTED = {
     Planted{"a cluster without a good triangle repaired", COMPACT_FILE, "if (thread.x == 0u && garbage < desc.w) {",
             "if (thread.x == 0u) {\n    if (garbage == desc.w) corners_used[0] = 1u;"},
     Planted{"a unit's far first corner out of range", COMPACT_FILE, "left_out = !GarbageCorner(asfloat(place))", "left_out = !NotFinite(asfloat(place))"},
+    Planted{"a repaired cluster's corners without their piece", COMPACT_FILE, "BuildCorner(first_vertex + from)", "BuildCorner((first_vertex & CORNER_IN_PIECE) + from)"},
+    Planted{"the streamed rows read from the helper's own piece", COMPACT_FILE, "if ((rows & RT_ROWS_IN_PIECE) != 0u) return", "if (true) return"},
     Planted{"UVs counted on from none, a draw no bake reads", COMPACT_FILE, "(instance == 0u && block.w != NO_UVS)", "(instance == 0u)", true},
 };
 constexpr std::array PLANTED_CAPTURES = {
@@ -890,7 +900,8 @@ int main(int argc, char** argv) {
   uint64_t fence_value = 0;
 
   // The kernels' resources: b1, b2, t0 (the sets), t8 (the table), u6..u8 (vertices, left_out, arguments), u0 space1 (the
-  // position pool) and a table of the typed u3 and u4 (records, UVs).
+  // position pool) and a table of the typed u3 and u4 (records, UVs), t7 (the
+  // streamed rows) and t53 on (rt_scene_pieces.hlsli's array).
   ComPtr<ID3D12RootSignature> root_signature;
   {
     std::array<D3D12_ROOT_PARAMETER, 10> parameters = {};
@@ -903,8 +914,12 @@ int main(int argc, char** argv) {
     parameters[5] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 7}};
     parameters[6] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 8}};
     parameters[7] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0, .RegisterSpace = 1}};
-    const D3D12_DESCRIPTOR_RANGE range = {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 2, .BaseShaderRegister = 3};
-    parameters[8] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &range}};
+    const std::array<D3D12_DESCRIPTOR_RANGE, 3> ranges = {{
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 2, .BaseShaderRegister = 3},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 7, .OffsetInDescriptorsFromTableStart = 2},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = CORNER_PIECES, .BaseShaderRegister = 53, .OffsetInDescriptorsFromTableStart = 3},
+    }};
+    parameters[8] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 3, .pDescriptorRanges = ranges.data()}};
     const D3D12_ROOT_SIGNATURE_DESC desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
     ComPtr<ID3DBlob> blob;
     ComPtr<ID3DBlob> error;
@@ -956,7 +971,7 @@ int main(int argc, char** argv) {
     device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
     return resource;
   };
-  const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 2, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+  const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 3 + CORNER_PIECES, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> descriptors;
   CHECK(SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&descriptors))));
 
@@ -978,7 +993,7 @@ int main(int argc, char** argv) {
       readback[index] = buffer(sizes[index], D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
       void* mapped = nullptr;
       if (!written[index] || !staging[index] || !readback[index] || FAILED(staging[index]->Map(0, nullptr, &mapped))) return false;
-      if (index == VERTICES) {
+      if (index == VERTICES && scene.piece == 0) {
         std::memcpy(mapped, scene.vertices.data(), sizes[index]);
       } else if (index == LEFT_OUT) {
         std::memcpy(mapped, left_out_start.data(), sizes[index]);
@@ -1001,7 +1016,8 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> table = read_only(scene.table.data(), scene.table.size() * 16);
     const ComPtr<ID3D12Resource> sets = read_only(scene.sets.data(), scene.sets.size() * 4);
     const ComPtr<ID3D12Resource> template_offsets = read_only(scene.template_offsets.data(), scene.template_offsets.size() * 4);
-    if (!table || !sets || !template_offsets) return false;
+    const ComPtr<ID3D12Resource> streamed = (scene.piece != 0) ? read_only(scene.vertices.data(), scene.vertices.size() * 16) : nullptr;
+    if (!table || !sets || !template_offsets || (scene.piece != 0 && !streamed)) return false;
     const auto barriers = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
       std::array<D3D12_RESOURCE_BARRIER, PLACES> all = {};
       for (size_t index = 0; index < all.size(); ++index) {
@@ -1015,6 +1031,13 @@ int main(int argc, char** argv) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                      .Buffer = {.NumElements = static_cast<UINT>(sizes[index] / bytes)}};
       device->CreateUnorderedAccessView(written[index].Get(), nullptr, &view, {descriptors->GetCPUDescriptorHandleForHeapStart().ptr + (SIZE_T{place} * step)});
+    }
+    const D3D12_SHADER_RESOURCE_VIEW_DESC streamed_view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                           .Buffer = {.NumElements = static_cast<UINT>(scene.vertices.size() * 4), .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+    for (UINT place = 2; place < 3 + CORNER_PIECES; ++place) {
+      device->CreateShaderResourceView((place == 2 || place == 3 + scene.piece) ? streamed.Get() : nullptr, &streamed_view,
+                                       {descriptors->GetCPUDescriptorHandleForHeapStart().ptr + (SIZE_T{place} * step)});
     }
     ID3D12DescriptorHeap* heaps[] = {descriptors.Get()};
     list->SetDescriptorHeaps(1, heaps);
@@ -1147,6 +1170,7 @@ int main(int argc, char** argv) {
            std::to_string(scene.arguments.size()) + " words, " + std::to_string(scene.repairs.size()) + " clusters with a garbage triangle, room for " + std::to_string(scene.layout.repairs));
     // Part 9, its places then as written: the rest byte for byte.
     std::vector<Uint4> vertices_after = scene.vertices_after;
+    if (scene.piece != 0) std::ranges::fill(vertices_after, Uint4{0xCDCDCDCD, 0xCDCDCDCD, 0xCDCDCDCD, 0xCDCDCDCD});  // u6 is not touched
     size_t puffs_off = 0;
     size_t puffs_off_wrong = 0;
     for (size_t index = 0; index < scene.puff_vertices.size(); ++index) {

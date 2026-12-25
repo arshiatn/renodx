@@ -14,6 +14,7 @@
 #include "../torch_falloff.hlsli"
 #include "./rt_corner_places.h"
 #include "./rt_hit_textures.hlsli"
+#include "./rt_scene_pieces.hlsli"
 #include "./rt_surface_normal.hlsli"
 
 RaytracingAccelerationStructure scene : register(t0);
@@ -56,8 +57,6 @@ Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle) of 
 // A still mesh's triangles at 36 x their number: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
 // record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
-// The scene's vertices as its structures were built from them, 16 bytes each: x, y, z, and a leaf's UV as two halves.
-ByteAddressBuffer scene_vertices : register(t7);
 ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
 // The scene a path asks: today's, or last frame's while pt_asks_last. Its record `index` and its rays; its
 // corners behind TriangleCorners. Macros, so that every other build keeps its bytes.
@@ -422,7 +421,7 @@ void SceneRayFlags() {
 #endif
 }
 
-// The three vertices (in scene_vertices) of a moving record's triangle. NVIDIA's lookup for skinned clusters: the instance's vertices by the
+// The three vertices' places (SceneCorner) of a moving record's triangle. NVIDIA's lookup for skinned clusters: the instance's vertices by the
 // cluster's own triangle indices [NV: vk_animated_clusters render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices
 // of their own; without index bytes three vertices a triangle in order, as dxvk-remix surface_interaction.slangh:302-318].
 uint3 MovingVertices(uint record_index, uint primitive) {
@@ -452,7 +451,7 @@ uint3 TriangleUvs(uint record_index, uint primitive) {
 #if defined(MUTANT_UVS_SWAPPED)
   corner = corner.xzy;  // tests only
 #endif
-  return uint3(scene_vertices.Load(corner.x * 16u + 12u), scene_vertices.Load(corner.y * 16u + 12u), scene_vertices.Load(corner.z * 16u + 12u));
+  return uint3(SceneCorner(corner.x).w, SceneCorner(corner.y).w, SceneCorner(corner.z).w);
 }
 
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
@@ -1182,9 +1181,9 @@ void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float
 #if defined(MUTANT_CORNERS_SWAPPED)
     corner = corner.xzy;  // tests only
 #endif
-    v0 = asfloat(scene_vertices.Load3(corner.x * 16u));
-    v1 = asfloat(scene_vertices.Load3(corner.y * 16u));
-    v2 = asfloat(scene_vertices.Load3(corner.z * 16u));
+    v0 = asfloat(SceneCorner(corner.x).xyz);
+    v1 = asfloat(SceneCorner(corner.y).xyz);
+    v2 = asfloat(SceneCorner(corner.z).xyz);
   }
 }
 

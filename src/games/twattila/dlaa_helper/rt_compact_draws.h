@@ -18,13 +18,17 @@ namespace twattila::dlaa_helper {
 #endif
 
 RT_DRAW_NUMBER RT_DRAW_ROOM = 16384u;  // dlaa_bridge.h RT_COMPACT_DRAWS
-RT_DRAW_NUMBER RT_DRAW_ROWS = 6u;
+RT_DRAW_NUMBER RT_DRAW_ROWS = 7u;
 // A draw's row of its clusters' places, one from templates only: the GPU address of its first instance's first cluster (low, high), its
 // set's blocks of 128 bytes an instance.
 RT_DRAW_NUMBER RT_DRAW_PLACE = 4u;
 // Its micromaps, one from templates built with them: the GPU address of their array (low, high; 0: none), of the index (4 bytes) of its
 // first cluster's first triangle.
 RT_DRAW_NUMBER RT_DRAW_MICROMAPS = 5u;
+// The GPU address of its first instance's first vertex (low, high), its first soldier's number, 0.
+RT_DRAW_NUMBER RT_DRAW_BLOCK = 6u;
+// With a draw's rows' texel: they lie in the helper's own piece (an add-on that streams into the shared texture), not in the rows' buffer.
+RT_DRAW_NUMBER RT_ROWS_IN_PIECE = 1u << 31u;
 // The clusters each run has room for (the places stand behind so many arguments of 32 bytes), the clusters with a garbage triangle that
 // can be repaired, a repaired one's bytes; the GPU addresses of the arguments and of clas_; of a block of zeros; then four zeros, the
 // repairs' count at its start.

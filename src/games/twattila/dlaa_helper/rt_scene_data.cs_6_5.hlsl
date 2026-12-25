@@ -24,7 +24,8 @@ static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and 
 static const uint CAPTURE_UPDATED = 0x80000000u;
 
 // Per capture, three each: first vertex, vertex count, its record's first triangle, UV offset (NO_UVS: it moves); record, its mask's id | flags << 16, its first
-// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off.
+// triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off,
+// its rows' first texel (rt_kept_boxes.cs_6_5.hlsl).
 StructuredBuffer<uint4> capture_table : register(t8);
 
 cbuffer Dispatch : register(b1) {
@@ -82,10 +83,10 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       }
       // A static capture stays as captured while the camera moves: only those captured every frame.
       if ((placement.w & (CAPTURE_DYNAMIC | CAPTURE_GRASS | CAPTURE_SUN_ONLY | CAPTURE_INSTANCED)) == (CAPTURE_DYNAMIC | CAPTURE_GRASS)
-          && !InViewRange(asfloat(vertices_written.Load3(vertex.x * 16u)), view_row3, grass_range)) {
+          && !InViewRange(asfloat(BuildCorner(vertex.x).xyz), view_row3, grass_range)) {
         left_out_triangle = true;
         // Past the range: where it stands, unless that is garbage too.
-        const uint3 first = vertices_written.Load3(vertex.x * 16u);
+        const uint3 first = BuildCorner(vertex.x).xyz;
         if (updated && !AnyNaN(first) && !any(abs(asfloat(first)) > MAX_COORDINATE)) {
           left_out_at = first;
         }
@@ -96,12 +97,11 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
         // A puff's square (rt_smoke's CORNERS: its middle halves the side its two triangles share) as large as its disc gives
         // shade (SmokeReach); its corners keep their UVs.
         if (((placement.y >> 16) & RECORD_SMOKE) != 0u && !left_out_triangle) {
-          const float3 middle = 0.5f * (asfloat(vertices_written.Load3(vertex.x * 16u))
-                                        + asfloat(vertices_written.Load3((((local & 1u) == 0u) ? vertex.z : vertex.y) * 16u)));
-          const float reach = SmokeReach(abs(UnpackUv(vertices_written.Load(vertex.x * 16u + 12u))).x - 1.f);
+          const float3 middle = 0.5f * (asfloat(BuildCorner(vertex.x).xyz) + asfloat(BuildCorner(((local & 1u) == 0u) ? vertex.z : vertex.y).xyz));
+          const float reach = SmokeReach(abs(UnpackUv(BuildCorner(vertex.x).w)).x - 1.f);
           [unroll]
           for (uint corner = 0u; corner < 3u; ++corner) {
-            const uint place = vertex[corner] * 16u;
+            const uint place = (vertex[corner] & CORNER_IN_PIECE) * 16u;
             vertices_written.Store3(place, asuint(lerp(middle, asfloat(vertices_written.Load3(place)), reach)));
           }
         }

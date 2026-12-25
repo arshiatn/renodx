@@ -19,7 +19,8 @@
 
 #include "./rt_scene.hlsli"
 
-// The request's vertices, 16 bytes each (w: a leaf vertex's UV as two halves).
+// The helper's own piece, bound to be written in these passes: the scene's vertices that no piece of the game's holds, 16 bytes each (w: a leaf
+// vertex's UV as two halves).
 RWByteAddressBuffer vertices_written : register(u6);
 // Triangles left out: far off, stretched parts, stretched others; an example's source (the first thread to claim it) and
 // its three vertices; those with a corner that is no number, rt_compact's clusters with a garbage triangle, two words unused
@@ -50,6 +51,12 @@ groupshared uint staged_positions[SCENE_GROUP * 9];
 groupshared uint staged_slots[SCENE_GROUP];
 #endif
 
+// SceneCorner for these passes: the helper's own piece is no shader resource while it is written.
+uint4 BuildCorner(uint place) {
+  if ((place >> CORNER_PIECE_SHIFT) >= CORNER_STREAMED_PIECE) return SceneCorner(place);
+  return vertices_written.Load4((place & CORNER_IN_PIECE) * 16u);
+}
+
 static const uint3 INACTIVE = 0x7FC00000u;  // a left-out triangle's vertices: out of the structure (NaN)
 
 // The triangle of `vertex` (a part's: MAX_PART), garbage counted with `source` (true: it is to be left out); a still mesh's three
@@ -57,9 +64,9 @@ static const uint3 INACTIVE = 0x7FC00000u;  // a left-out triangle's vertices: o
 // from here, rt_d3d12.hpp MicromapRead; NO_SLOT: it moves, its corners are read from the vertices), a leaf's UVs from `uv`
 // (NO_UVS: none).
 bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint slot, uint uv) {
-  const float4 a = asfloat(vertices_written.Load4(vertex.x * 16u));
-  const float4 b = asfloat(vertices_written.Load4(vertex.y * 16u));
-  const float4 c = asfloat(vertices_written.Load4(vertex.z * 16u));
+  const float4 a = asfloat(BuildCorner(vertex.x));
+  const float4 b = asfloat(BuildCorner(vertex.y));
+  const float4 c = asfloat(BuildCorner(vertex.z));
   const bool garbage = GarbageTriangle(a.xyz, b.xyz, c.xyz, part ? MAX_PART : MAX_EDGE);
   // One that came empty, every x a NaN (the add-on's, under strips and tessellated terrain), is no garbage to report.
   if (garbage && any((uint3(asuint(a.x), asuint(b.x), asuint(c.x)) & 0x7FFFFFFFu) <= 0x7F800000u)) {
@@ -93,11 +100,11 @@ bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint slot,
 }
 
 // After the group's barrier: a left-out triangle's vertices at `at` (their w kept), once every triangle of the group sharing them
-// has read them.
+// has read them. The helper's own piece alone: no shader writes the game's.
 void StoreEmpty(uint3 vertex, uint3 at) {
   [unroll]
   for (uint corner = 0u; corner < 3u; ++corner) {
-    vertices_written.Store3(vertex[corner] * 16u, at);
+    vertices_written.Store3((vertex[corner] & CORNER_IN_PIECE) * 16u, at);
   }
 }
 

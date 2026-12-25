@@ -214,12 +214,16 @@ class Card {
     captures_ = Upload(uint64_t{CAPTURES} * 48, &capture_data_);
     rows_upload_ = Upload(uint64_t{RECORDS} * 48, &row_data_);
     readback_ = Resource(D3D12_HEAP_TYPE_READBACK, uint64_t{CAPACITY} * 64 + 65536, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
-    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 1, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 1 + PIECES, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     Need(device_->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap_)), "heap");
     const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                   .Buffer = {.NumElements = VERTICES * 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
-    device_->CreateShaderResourceView(vertices_.Get(), &view, heap_->GetCPUDescriptorHandleForHeapStart());
+    // The rows, then rt_scene_pieces.hlsli's array: the corners lie in one piece of the game's, the others are null.
+    D3D12_CPU_DESCRIPTOR_HANDLE place = heap_->GetCPUDescriptorHandleForHeapStart();
+    for (UINT index = 0; index < 1 + PIECES; ++index, place.ptr += device_->GetDescriptorHandleIncrementSize(heap_desc.Type)) {
+      device_->CreateShaderResourceView((index == 0 || index == 1 + PIECE) ? vertices_.Get() : nullptr, &view, place);
+    }
   }
 
   [[nodiscard]] ComPtr<ID3D12PipelineState> Pipeline(std::span<const BYTE> code) const {
@@ -251,7 +255,8 @@ class Card {
       for (size_t index = 0; index < count; ++index) {
         const Mesh& mesh = meshes[first + index];
         const auto& own = corners[first + index];
-        const std::array<uint32_t, 12> capture = {next, static_cast<uint32_t>(own.size()), 0, 0, mesh.record, 0, 0, flags};
+        const auto corner_count = static_cast<uint32_t>(own.size());
+        const std::array<uint32_t, 12> capture = {(PIECE << 26) + next, corner_count, 0, 0, mesh.record, 0, 0, flags, 0, next + corner_count};
         std::memcpy(capture_data_ + (index * 48), capture.data(), 48);
         std::memcpy(vertex_data_ + (size_t{next} * 16), own.data(), own.size() * 16);
         std::memcpy(row_data_ + (index * 48), mesh.build.data(), 48);
@@ -352,14 +357,19 @@ class Card {
     *data = static_cast<uint8_t*>(mapped);
     return buffer;
   }
+  static constexpr UINT PIECES = 33;  // rt_corner_places.h CORNER_PIECES
+  static constexpr UINT PIECE = 5;    // the one that holds the corners
   void MakeRoots() {
-    const D3D12_DESCRIPTOR_RANGE range = {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 7};
+    const std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges = {{
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 7},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = PIECES, .BaseShaderRegister = 53, .OffsetInDescriptorsFromTableStart = 1},
+    }};
     std::array<D3D12_ROOT_PARAMETER, 10> parameters = {};
     const auto view = [&](size_t index, D3D12_ROOT_PARAMETER_TYPE type, UINT shader_register, UINT space = 0) {
       parameters[index] = {.ParameterType = type, .Descriptor = {.ShaderRegister = shader_register, .RegisterSpace = space}};
     };
     view(0, D3D12_ROOT_PARAMETER_TYPE_SRV, 0);
-    parameters[1] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = &range}};
+    parameters[1] = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 2, .pDescriptorRanges = ranges.data()}};
     view(2, D3D12_ROOT_PARAMETER_TYPE_SRV, 8);
     view(3, D3D12_ROOT_PARAMETER_TYPE_UAV, 6);
     view(4, D3D12_ROOT_PARAMETER_TYPE_UAV, 7);

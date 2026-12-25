@@ -9,8 +9,10 @@
 // out (not numbers) do not count. A group a capture.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_kept_boxes.h -Vn RT_KEPT_BOXES.
 
-ByteAddressBuffer vertex_positions : register(t7);  // the request's vertices, 16 bytes each
-// Per capture, three each: first vertex, vertex count, ...; record, ..., its bridge flags (rt_scene_data.cs_6_5.hlsl).
+#include "./rt_scene_pieces.hlsli"
+
+ByteAddressBuffer rows_streamed : register(t7);  // the placed draws' rows, 16 bytes a texel
+// Per capture, three each: first vertex, vertex count, ...; record, ..., its bridge flags; ..., its rows' first texel (rt_scene_data.cs_6_5.hlsl).
 StructuredBuffer<uint4> capture_table : register(t8);
 // Two a record: the smallest corner and 1 (0: no box), the largest.
 RWStructuredBuffer<float4> kept_boxes_written : register(u8);
@@ -36,17 +38,17 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   float3 low = largest;
   float3 high = -largest;
   const uint count = placed ? capture.y : 0u;
-  // Its first instance's rows, after its corners (rt_core.hpp Capture; rt_d3d12.hpp built_placed): the corners back in the mesh's
+  // Its first instance's rows (rt_d3d12.hpp built_placed): the corners back in the mesh's
   // own space, or a turned house's box is up to 1.4 times as wide as the house and reaches into the view after the game's has left.
-  const uint rows = (capture.x + capture.y) * 16u;
-  const float4 row0 = asfloat(vertex_positions.Load4(rows));
-  const float4 row1 = asfloat(vertex_positions.Load4(rows + 16u));
-  const float4 row2 = asfloat(vertex_positions.Load4(rows + 32u));
+  const uint rows = capture_table[group.x * 3u + 2u].y * 16u;
+  const float4 row0 = asfloat(rows_streamed.Load4(rows));
+  const float4 row1 = asfloat(rows_streamed.Load4(rows + 16u));
+  const float4 row2 = asfloat(rows_streamed.Load4(rows + 32u));
   const float3x3 to_own = transpose(float3x3(cross(row1.xyz, row2.xyz), cross(row2.xyz, row0.xyz), cross(row0.xyz, row1.xyz)))
                           / dot(row0.xyz, cross(row1.xyz, row2.xyz));
   [loop]
   for (uint corner = lane; corner < count; corner += GROUP) {
-    const float3 captured = asfloat(vertex_positions.Load3((capture.x + corner) * 16u));
+    const float3 captured = asfloat(SceneCorner(capture.x + corner).xyz);
     if (any((asuint(captured) & EXPONENT) == EXPONENT)) continue;
     const float3 position = mul(to_own, captured - float3(row0.w, row1.w, row2.w));
     low = min(low, position);

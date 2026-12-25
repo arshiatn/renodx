@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "../dlaa_bridge.h"
+#include "./rt_corner_places.h"
 
 // The add-on's buffers of corners, rows and smoke squares (dlaa_bridge.h RtPiece), each opened once by its legacy handle and read where the game
 // streamed it. [NV: KickstartRT interop_d3d11/src/PersistentWorkingSet.cpp:84, :91; vk_animated_clusters
@@ -21,8 +22,10 @@ using Microsoft::WRL::ComPtr;
 
 class ScenePieces {
  public:
-  // The views' array (rt_scene.hlsli scene_pieces): the helper's own piece twice, then the list's.
-  static constexpr uint32_t VIEWS = dlaa_bridge::RT_FIRST_PIECE + dlaa_bridge::RT_PIECES;
+  // The views' array (rt_scene_pieces.hlsli scene_pieces): the helper's own piece twice, then the list's.
+  static constexpr uint32_t VIEWS = CORNER_PIECES;
+  static_assert(VIEWS == dlaa_bridge::RT_FIRST_PIECE + dlaa_bridge::RT_PIECES && CORNER_STREAMED_PIECE == dlaa_bridge::RT_FIRST_PIECE
+                && CORNER_PIECE_SHIFT == dlaa_bridge::RT_PIECE_SHIFT && CORNER_IN_PIECE == dlaa_bridge::RT_PIECE_CORNER);
 
   struct Piece {
     ComPtr<ID3D12Resource> buffer;  // null: it could not be opened
@@ -31,8 +34,8 @@ class ScenePieces {
   };
 
   // The request's list. A buffer whose number is not known yet is opened, one that is no longer named goes to `release`, which keeps it until the
-  // card is past this request. `write_view(view, buffer, corners)` writes a list place's view in every table (null: a null view) and is called
-  // after `wait` alone (false: the wait failed): one table serves every list, and a view may not change under one that runs.
+  // card is past this request. `write_view(view)` writes a list place's view in every table and is called after `wait` alone (false: the wait
+  // failed): one table serves every list, and a view may not change under one that runs.
   template <typename Wait, typename WriteView, typename Release>
   bool Open(ID3D12Device* device, const dlaa_bridge::Shared& shared, const Wait& wait, const WriteView& write_view, const Release& release) {
     const auto open = [&](const dlaa_bridge::RtPiece& told, Piece* piece) {
@@ -54,7 +57,7 @@ class ScenePieces {
       if (!waited && !wait()) return false;
       waited = true;
       open(told, &pieces_[index]);
-      write_view(dlaa_bridge::RT_FIRST_PIECE + index, pieces_[index].buffer.Get(), pieces_[index].corners);
+      write_view(dlaa_bridge::RT_FIRST_PIECE + index);
     }
     if (shared.rt_rows_buffer.number != rows_.number) open(shared.rt_rows_buffer, &rows_);
     if (shared.rt_smoke_buffer.number != smoke_.number) open(shared.rt_smoke_buffer, &smoke_);

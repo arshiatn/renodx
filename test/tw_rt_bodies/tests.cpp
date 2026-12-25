@@ -290,7 +290,7 @@ class Scene {
     const ComPtr<ID3D12Resource> row_data = gpu_->Upload(rows.data(), rows.size() * 16);
     bound = {
         {"instances_before", {.resource = descs_[placed_last_].Get(), .elements = CAPACITY * 16}},
-        {"vertex_positions", {.resource = row_data.Get(), .elements = static_cast<UINT>(rows.size() * 4)}},
+        {"rows_streamed", {.resource = row_data.Get(), .elements = static_cast<UINT>(rows.size() * 4)}},
         {"table", {.resource = table_data.Get(), .elements = static_cast<UINT>(table_and_jobs.size())}},
         {"instances_written", {.resource = descs_[written].Get(), .elements = CAPACITY * 16}},
         {"build_rows", {.resource = build_rows_.Get(), .elements = RECORDS * 3, .stride = 16}},

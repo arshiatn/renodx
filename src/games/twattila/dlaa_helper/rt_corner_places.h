@@ -23,6 +23,12 @@ RT_CORNER_NUMBER CORNER_STATIC_TRIANGLES = 8u << 20;  // a triangle's number und
 // (a byte each, vertices of the cluster).
 RT_CORNER_NUMBER CORNER_PLACES_OFFSET = CORNER_STATIC_TRIANGLES * 36u;
 RT_CORNER_NUMBER CORNERS_IN_ORDER = 0xFFFFFFFFu;  // no such bytes: three vertices a triangle, one after the other
+// A vertex's place: its piece << CORNER_PIECE_SHIFT + its number there. Pieces 0 and 1 are the helper's own, then the game's (dlaa_bridge.h RtPiece).
+// A draw never crosses two pieces, so its first vertex's place plus a number is the place of another of its own.
+RT_CORNER_NUMBER CORNER_PIECES = 33u;
+RT_CORNER_NUMBER CORNER_STREAMED_PIECE = 2u;
+RT_CORNER_NUMBER CORNER_PIECE_SHIFT = 26u;
+RT_CORNER_NUMBER CORNER_IN_PIECE = (1u << 26u) - 1u;
 
 #undef RT_CORNER_NUMBER
 #if defined(__cplusplus)
