@@ -3015,7 +3015,12 @@ int main(int argc, char** argv) {
               squared += read * read;
             }
             albedo_right += right ? 1 : 0;
-            normal_right += (std::acos(std::clamp(along / std::sqrt(squared), -1.0, 1.0)) <= std::asin(std::sqrt(3.0) / 255.0) + 1e-3) ? 1 : 0;  // unit: a half's step is length too, and acos takes it for a turn
+            // Its direction, and its length by itself: three halves' steps below 1 (2^-11 each), which acos would take for a turn.
+            const double length = std::sqrt(squared);
+            normal_right += (std::acos(std::clamp(along / length, -1.0, 1.0)) <= std::asin(std::sqrt(3.0) / 255.0) + 1e-3
+                             && std::abs(length - 1.0) <= std::sqrt(3.0) / 2048.0)
+                                ? 1
+                                : 0;
           }
         }
         std::printf("A sprite under the paths: %zu pixels, the ambient out of %zu, albedo right %zu, normal right %zu\n", pixels, taken_out, albedo_right, normal_right);
