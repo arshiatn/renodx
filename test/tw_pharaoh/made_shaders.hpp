@@ -1,4 +1,4 @@
-// Parts 17 and 18 (tests.cpp, included there): every vertex shader the add-ons run in a game shader's place against that shader.
+// Parts 17 and 19 (tests.cpp, included there): every vertex shader the add-ons run in a game shader's place against that shader.
 
 // A texture of random values from 0 to 1, of a slice or an array (R32G32B32A32), or of random ids up to 1000. 512 texels: a noise, smooth, so
 // that the rounding of a texel's edge gives no other value.
@@ -203,7 +203,7 @@ static void TestEveryMade(const std::string& list) {
   wrap_sampler.Reset();
 }
 
-// Part 18: the cards of the rays' far trees lean and come forward toward the sun as the game's do toward its camera: the game's four card
+// Part 19: the cards of the rays' far trees lean and come forward toward the sun as the game's do toward its camera: the game's four card
 // shaders and the battle cards' shadow pass, seen by a camera so far toward the sun that every tree sees it in the sun's direction, against
 // our captures with that sun. The captures turn a card to the sun alone, so no other camera gives the same card.
 static void TestCardLean(const std::string& game_folder, const std::string& built_folder, const std::string& troy_built_folder) {
