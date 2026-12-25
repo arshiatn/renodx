@@ -49,8 +49,9 @@ using Setting = renodx::utils::settings::Setting;
 static std::map<std::pair<std::string, std::string>, std::string> config;
 static int stop_lines = 0;
 
+extern "C" __declspec(dllexport) const char* const NAME = "Denoiser row test";
+
 extern "C" {
-__declspec(dllexport) const char* const NAME = "Denoiser row test";
 __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* text) {
   stop_lines += (std::strstr(text, "AMD FSR Ray Regeneration stopped") != nullptr ? 1 : 0);
 }
