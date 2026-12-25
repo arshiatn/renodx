@@ -4,7 +4,7 @@ In a copy of the last trace request (the rest are hard links) every third body o
 add-on writes it: the fourth number of a solid part's corner is the game's value (1 to 0 over 6 cm) less its limit of 0.5, an alpha-tested
 part's cut corner has the mark for its UV (dlaa_helper/rt_corner_places.h RT_SEVERED_UV). By turns three quarters of the body go, a
 quarter, all of it. The draws' first body is cut in every third draw: no micromaps may be baked from it.
-The rays (the lab helper's probe, RENODX_TW_PROBE=<prefix>): 200,000 at the triangles of 1,500 bodies, three in five of them cut, each from
+The rays (the lab helper's probe, RENODX_TW_PROBE=<prefix>): 199,500 at the triangles of 1,500 bodies, three in five of them cut, each from
 0.3 m before a random point of the triangle, turned from its normal by up to 60 degrees, 0.9 m long, mask 0xC5 (no grass, no smoke).
 The truth: every triangle of a soldier each ray meets, by distance, with the cut's value where it is met, worked out here."""
 import os, pathlib, shutil, sys
@@ -14,7 +14,8 @@ import scene
 
 MARK = 0x7C017C01
 LIMIT, BAND = 0.5, 0.06
-RAYS, BODIES, REACH, BACK, KEPT = 200000, 1500, 0.9, 0.3, 24
+EACH, BODIES, REACH, BACK, KEPT = 133, 1500, 0.9, 0.3, 24
+RAYS = EACH * BODIES  # 199,500: the truth has a row for each ray that is shot and no more (judge.py compares them one by one)
 NEAR = 1e-4  # barycentrics and values nearer to an edge or to the cut than this are not judged
 
 
@@ -80,9 +81,10 @@ def meet(origins, directions, a, b, c):
     return t, x, y
 
 
-def shoot(world, bodies, rays_file, truth_file, aims=None, stand=None):
+def shoot(world, bodies, rays_file, truth_file, aims=None, stand=None, played=None):
     """`bodies`: draw, number in it, alpha-tested, fourth numbers (None: whole), its triangles' numbers in its capture (None: in their cluster).
-    `aims`: the bodies the rays go to, `stand`: those in the scene (None: all)."""
+    `aims`: the bodies the rays go to, `stand`: those in the scene (None: all). `played`: the scene the helper gets, for its clusters' numbers
+    (None: `world`)."""
     random = numpy.random.default_rng(9392)
     count = len(bodies)
     middle, radius = numpy.empty((count, 3)), numpy.empty(count)
@@ -97,7 +99,7 @@ def shoot(world, bodies, rays_file, truth_file, aims=None, stand=None):
     # A scene with fewer such bodies gets some of them twice, with other rays.
     chosen = numpy.concatenate([random.choice(some, wanted, len(some) < wanted)
                                 for some, wanted in ((numpy.flatnonzero(aimed & is_cut), BODIES * 3 // 5), (numpy.flatnonzero(aimed & ~is_cut), BODIES * 2 // 5))])
-    each = RAYS // BODIES
+    each = EACH
     distance = numpy.full((RAYS, KEPT), numpy.inf, "<f8")
     value = numpy.zeros((RAYS, KEPT), "<f4")
     inside = numpy.zeros((RAYS, KEPT), "<f4")
@@ -149,7 +151,9 @@ def shoot(world, bodies, rays_file, truth_file, aims=None, stand=None):
                 inside[rows, places_] = least[ray, met]
                 kind[rows, places_] = kinds[met]
                 triangle[rows, places_] = locals_[met]
-    numpy.savez(truth_file, distance=distance, value=value, inside=inside, kind=kind, triangle=triangle)
+    played = played or world
+    numpy.savez(truth_file, distance=distance, value=value, inside=inside, kind=kind, triangle=triangle, captured=aims is not None, alone=stand is not None,
+                grass_behind=played.soldier_clusters(scene.RT_GRASS), masked_behind=played.soldier_clusters(scene.RT_FOLIAGE), listed=played.soldier_clusters(0))
     print(f"{RAYS} rays, {int(numpy.isfinite(distance).sum())} triangles met, the most by one ray {int(numpy.isfinite(distance).sum(axis=1).max())} of {KEPT}")
 
 

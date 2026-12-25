@@ -585,6 +585,8 @@ int main(int argc, char** argv) {
     Check(OnePing(markers, reading), "P2 " + kind + "one ping marker, the running frame's, right before its simulation end");
     // The sender: 1.5 s for each case; one gap of a message between 100 and 300 ms can end past either side of it.
     const auto sent_in_a_while = [&] {
+      // A ping whose sender had passed its checks when the case before ended (a full processor can hold it there) is that case's.
+      WaitForThreadpoolTimerCallbacks(reflex::pinger.timer, FALSE);
       Pump();
       game_pings = 0;
       const ULONGLONG start = GetTickCount64();

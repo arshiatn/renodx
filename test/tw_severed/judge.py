@@ -1,6 +1,7 @@
 """The judge of the rays at soldiers who have lost parts (sever.py's scene; R-2939), plays of the helper with its first-hit probe asking
 AlphaPasses.
-  python -I -B judge.py cut <truth> <whole.hits> <cut.hits>     the severed copy against the recording as it was
+  python -I -B judge.py cut <truth> <whole.hits> <cut.hits> [solid]   the severed copy against the recording as it was (solid: a play that shoots
+                                                                alpha-tested parts as solid ones; a ray that meets one is not judged)
   python -I -B judge.py whole <truth> <whole.hits> <hits>       the severed copy, its draws without RT_SEVERED: nobody may be cut
   python -I -B judge.py same <hits> <hits>                      two plays, bit for bit
   python -I -B judge.py bakes <notes> <whole|cut>               the micromaps asked and baked (the lab helper's notes)
@@ -9,13 +10,15 @@ AlphaPasses.
 Fixed before the first run (12-24). A ray is not judged when a triangle it meets on its way lies within 1e-4 (barycentrics, value) of an
 edge or of the cut, nor when something cut and something standing lie within 1e-4 m of each other at the recording's hit. cut: where the recording's hit is no cut place the copy's is the same (distance within 1e-4 m and triangle); where it
 is, the copy's is no cut place, not nearer, and no farther than the nearest standing solid triangle the processor found, which it is unless
-another thing stands before it (an alpha-tested part, a horse, the ground). Must: 0 off, 20,000 rays or more whose first hit is cut away,
+another thing stands before it (an alpha-tested part, a horse, the ground). Whose a hit is says its cluster's number, not its distance: another
+thing may lie within 1e-4 m of a soldier. Two triangles of a soldier in one place (cloth with two sides) are one hit. Must: 0 off, 20,000 rays or more whose first hit is cut away,
 at least half of them on the processor's triangle or, as it says, on nothing.
 Exit code 0: held, 1: not."""
 import pathlib, re, sys
 import numpy
 
 NEAR, FAR, FEWEST_CUT = 1e-4, 1e-4, 20000
+COMPACT, BUILT = 0x80000, 0x80002  # a hit's place: the clusters made from templates, those built from triangles
 CAPTURE_CLUSTER = 85  # dlaa_bridge.h RT_CAPTURE_CLUSTER_TRIANGLES: a capture's triangles by its clusters, or without them as they are
 
 
@@ -24,22 +27,31 @@ def hits(path):
     rows = {}
     for line in open(path, encoding="ascii"):
         word = line.split()
-        rows[int(word[3][2:])] = (word[4] == "hit", int(word[20], 16), int(word[16]), int(word[18]))
+        rows[int(word[3][2:])] = (word[4] == "hit", int(word[20], 16), int(word[16]), int(word[18]), int(word[10]), int(word[14]))
     table = numpy.array([rows[number] for number in range(len(rows))], "<u8")
     bits = table[:, 1].astype("<u4")
-    return table[:, 0] == 1, bits.view("<f4").astype(float), bits, table[:, 2], table[:, 3]
+    return table[:, 0] == 1, bits.view("<f4").astype(float), bits, table[:, 2], table[:, 3], table[:, 4], table[:, 5]
 
 
 class Truth:
-    def __init__(self, path):
+    def __init__(self, path, solid=False):
         data = numpy.load(path)
+        self.captured, self.alone, self.listed = bool(data["captured"]), bool(data["alone"]), data["listed"]
+        self.compact = data["masked_behind" if solid else "grass_behind"]
         self.distance, self.value, self.inside, self.kind, self.triangle = (data[name] for name in ("distance", "value", "inside", "kind", "triangle"))
         self.there = numpy.isfinite(self.distance)
         self.solid = self.there & (self.kind & 1 == 0)
         self.lost = self.there & (((self.kind & 2) != 0) | (self.solid & (self.value < 0)))
         self.stands = self.solid & (self.value >= 0)
         self.whole = self.there & ~self.lost  # those and the alpha-tested ones, solid or not where they are met
-        self.close = self.there & ((self.inside < NEAR) | (self.solid & (abs(self.value) < NEAR)))
+        self.close = self.there & ((self.inside < NEAR) | (self.solid & (abs(self.value) < NEAR)) | (solid & ~self.solid))
+
+    def soldier(self, place, cluster):
+        """Whether a hit is on a soldier. Captured ones are the only ones built from triangles beside templates; alone: a play without clusters."""
+        if self.alone:
+            return (place == COMPACT) | (place == BUILT)
+        built = numpy.ones(len(place), bool) if self.captured else self.listed[numpy.minimum(cluster, len(self.listed) - 1)]
+        return ((place == COMPACT) & self.compact[numpy.minimum(cluster, len(self.compact) - 1)]) | ((place == BUILT) & built)
 
     def at(self, which, distance):
         """Whether a ray's hit lies on one of its triangles of `which`."""
@@ -64,21 +76,23 @@ def report(holds, name, text):
     return holds
 
 
-def cut(truth, whole, severed):
-    truth = Truth(truth)
-    was, was_at, was_bits, was_triangle, _ = hits(whole)
-    now, now_at, now_bits, now_triangle, _ = hits(severed)
+def cut(truth, whole, severed, solid=""):
+    truth = Truth(truth, solid == "solid")
+    was, was_at, was_bits, was_triangle, _, was_place, was_cluster = hits(whole)
+    now, now_at, now_bits, now_triangle, _, now_place, now_cluster = hits(severed)
+    was_man, now_man = was & truth.soldier(was_place, was_cluster), now & truth.soldier(now_place, now_cluster)
     nearest = numpy.where(truth.stands, truth.distance, numpy.inf).min(axis=1)
-    lost = was & truth.at(truth.lost, was_at)
+    lost = was_man & truth.at(truth.lost, was_at)
     # The way that matters: to the first hit where it stands, else to the farther of the two's ends (none: the ray's).
     end = numpy.where(lost, numpy.where(now, numpy.maximum(now_at, numpy.minimum(nearest, 1e9)), 1e9), numpy.where(was, was_at, 1e9))
     judged = ~truth.unclear(end) & ~(lost & truth.at(truth.whole, was_at))
-    same = (was == now) & (~was | ((abs(was_at - now_at) <= FAR) & (was_triangle == now_triangle)))
+    twin = was_man & now_man & truth.on(was_at, was_triangle) & truth.on(now_at, now_triangle)
+    same = (was == now) & (~was | ((abs(was_at - now_at) <= FAR) & ((was_triangle == now_triangle) | twin)))
     kept_off = judged & ~lost & ~same
-    into_the_cut = judged & lost & now & truth.at(truth.lost, now_at) & ~truth.at(truth.whole, now_at)
+    into_the_cut = judged & lost & now_man & truth.at(truth.lost, now_at) & ~truth.at(truth.whole, now_at)
     nearer = judged & lost & now & (now_at < was_at - FAR)
     past = judged & lost & numpy.isfinite(nearest) & (~now | (now_at > nearest + FAR))
-    wrong = judged & now & ~truth.on(now_at, now_triangle)
+    wrong = judged & now_man & ~truth.on(now_at, now_triangle)
     off = kept_off | into_the_cut | nearer | past | wrong
     on_truth = judged & lost & numpy.where(now, abs(now_at - nearest) <= FAR, numpy.isinf(nearest))
     lost_judged = int((judged & lost).sum())
@@ -91,8 +105,8 @@ def cut(truth, whole, severed):
 def whole(truth, before, after):
     """An alpha-tested part whose corners have the mark for a UV reads no true UV: its rays are not judged."""
     truth = Truth(truth)
-    was, was_at, was_bits, was_triangle, _ = hits(before)
-    now, now_at, now_bits, now_triangle, _ = hits(after)
+    was, was_at, was_bits, was_triangle, *_ = hits(before)
+    now, now_at, now_bits, now_triangle, *_ = hits(after)
     judged = ~(truth.there & ((truth.kind & 2) != 0)).any(axis=1)
     off = judged & ((was != now) | (was & ((was_bits != now_bits) | (was_triangle != now_triangle))))
     return report(not off.any() and judged.sum() * 2 >= len(was), "whole", f"{len(was)} rays, {int(judged.sum())} judged, {int(off.sum())} not bit for bit as before (0)")
