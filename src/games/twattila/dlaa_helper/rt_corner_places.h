@@ -5,7 +5,7 @@
 
 // Where a triangle's three corners are read again after the builds (R-1980): the numbers rt_scene.hlsli TriangleCorners reads with and
 // rt_d3d12.hpp, rt_scene_data.hlsli and rt_compact.cs_6_5.hlsl write with. A still mesh's stand in position_pool, 36 bytes a triangle at
-// its slot; anything else's are the scene's own vertices, found through its record's place behind them.
+// its number (its record's first triangle's plus its own); anything else's are the scene's own vertices, found through its record's place behind them.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CORNER_PLACES_H_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CORNER_PLACES_H_
 
@@ -18,7 +18,7 @@ namespace twattila::dlaa_helper {
 #define RT_CORNER_NUMBER static const uint
 #endif
 
-RT_CORNER_NUMBER CORNER_STATIC_TRIANGLES = 8u << 20;  // a triangle's slot under it is a still mesh's
+RT_CORNER_NUMBER CORNER_STATIC_TRIANGLES = 8u << 20;  // a triangle's number under it is a still mesh's
 // In position_pool, 8 bytes a record: its first vertex, and the byte in the cluster sets where its first triangle's three vertices begin
 // (a byte each, vertices of the cluster).
 RT_CORNER_NUMBER CORNER_PLACES_OFFSET = CORNER_STATIC_TRIANGLES * 36u;
