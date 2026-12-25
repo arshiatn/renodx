@@ -38,6 +38,9 @@ Anti-aliasing and sharpening
 Upscaling, frame generation and ray tracing (the full download)
 - NVIDIA DLSS Super Resolution, Ray Reconstruction and Frame Generation, and NVIDIA Reflex: NVIDIA Corporation.
   [NVIDIA_DLSS_LICENSE.txt, NVIDIA_REFLEX_LICENSE.txt, NVIDIA_NOTICE.txt]
+- Inside NVIDIA's DLSS files: CURL (Daniel Stenberg), the 8x13 bitmap font (Silicon Graphics, Inc.), d3dx12.h and
+  DirectX-Graphics-Samples (Microsoft; changed by NVIDIA), pugixml (Arseny Kapoulkine), libnpy (Leon Merten Lohse), stb
+  (Sean Barrett) and Vulkan-Headers (The Khronos Group Inc.). [NVIDIA_DLSS_THIRD_PARTY.txt]
 - NVIDIA Streamline [STREAMLINE_LICENSE.txt, STREAMLINE_3RD_PARTY_LICENSES.md] and NVAPI [NVAPI_LICENSE.txt], MIT License.
 - NVIDIA RTXDI (its library runs the torch light and the light reuse), SHaRC, NRD and the Opacity Micro-Map SDK,
   NVIDIA RTX SDKs License.
@@ -50,8 +53,10 @@ Upscaling, frame generation and ray tracing (the full download)
   shadows and Ray-Traced AO, Copyright (c) 2020
   NVIDIA Corporation, BSD 3-Clause License. [FALCOR_PAIRING_LICENSE.md]
 - NVIDIA Nsight Graphics SDK, Apache License 2.0. [NSIGHT_GRAPHICS_SDK_LICENSE.txt]
+- NVIDIA RTXPT: its light sampling (NEE-AT) runs inside this mod's helper. NVIDIA RTX SDKs License. [RTXPT_LICENSE.txt]
 - NVIDIA's RTXPT, NRD and RTX Remix projects showed how to put many of these parts together.
-- AMD FSR: Advanced Micro Devices, Inc., MIT License. [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]
+- AMD FSR (upscaling, frame generation and Ray Regeneration): Advanced Micro Devices, Inc., MIT License.
+  [FSR_SDK_LICENSE.md, FSR_3RDPARTY_NOTICE.md]
 - Intel XeSS, XeSS Frame Generation and Xe Low Latency: Copyright (C) 2025 Intel Corporation, Intel Simplified Software
   License. [XESS_SDK_LICENSE.txt, XESS_THIRD_PARTY_PROGRAMS.txt]
 - DirectX 12 Agility SDK: Microsoft Corporation. [AGILITY_SDK_LICENSE.txt]

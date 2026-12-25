@@ -1061,6 +1061,11 @@ void ConfigureAddon() {
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
+          .label = twattila::credits::HELPER,
+          .section = "About",
+      },
+      new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = "Build Date: " + build_date + " - " + build_time,
           .section = "About",
           .is_visible = IsAdvancedSettings,
