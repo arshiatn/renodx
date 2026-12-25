@@ -161,9 +161,11 @@ class RayReconstruction12 {
                               && needs_driver != 0) {
       unsigned int major = 0;
       unsigned int minor = 0;
-      NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMajor, &major);
-      NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMinor, &minor);
-      return Fail(std::format("Ray Reconstruction needs NVIDIA driver {}.{:02} or newer", major, minor));
+      if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMajor, &major))
+          && NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSamplingDenoising_MinDriverVersionMinor, &minor))) {
+        return Fail(std::format("Ray Reconstruction needs NVIDIA driver {}.{:02} or newer", major, minor));
+      }
+      return Fail("Ray Reconstruction needs a newer NVIDIA driver");
     }
     if (NVSDK_NGX_FAILED(asked) || parameters_ == nullptr || available == 0) {
       return Fail(std::format("Ray Reconstruction unavailable (0x{:08X}, available {}; nvngx_dlssd.dll next to nvngx_dlss.dll?)",

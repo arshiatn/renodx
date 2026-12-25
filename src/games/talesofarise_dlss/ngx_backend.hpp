@@ -324,10 +324,11 @@ class Backend {
         && needs_driver_update != 0) {
       unsigned int major = 0;
       unsigned int minor = 0;
-      NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &major);
-      NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &minor);
-      reshade::log::message(reshade::log::level::warning,
-                            std::format("[Tales DLSS] DLSS needs NVIDIA driver {}.{:02} or newer.", major, minor).c_str());
+      if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &major))
+          && NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetUI(parameters_, NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &minor))) {
+        reshade::log::message(reshade::log::level::warning,
+                              std::format("[Tales DLSS] DLSS needs NVIDIA driver {}.{:02} or newer.", major, minor).c_str());
+      }
       unavailable_ = true;
       return Fail("Driver capability", NVSDK_NGX_Result_FAIL_OutOfDate,
                   "DLAA/DLSS requires newer driver; game TAA");
