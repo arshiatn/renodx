@@ -252,7 +252,8 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 }
 
 // After every other hook of the point lights' draws (rt_scene's InstallPointLights and InstallPointShadowLights, torch_di_host's
-// Install). `row`: Faster Torch Light, kept while installed.
+// Install); before a hook that draws the light itself with the arguments bound (it ends the row of hooks: ours would never run behind
+// it, and before it its draw takes our body). `row`: Faster Torch Light, kept while installed.
 inline void Install(const float* row) {
   internal::row = row;
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);

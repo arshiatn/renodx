@@ -20,8 +20,9 @@ cbuffer camera_VS_PS : register(b0)
 }
 
 static const float SIDE_ANGLE = 6.28318531f / 8.f;
-// The game's ball has its corners at 1.05 reaches (its flat sides at 1.004 or more): as large as they reach, no lit pixel is lost.
-static const float BALL_REACHES = 1.05f;
+// The light is exactly 0 from one reach on, and the paper's body encloses the ball itself; 1 % more against rounding. (The game's ball has
+// its flat sides at 1.004 reaches or more.)
+static const float BALL_REACHES = 1.01f;
 // The body's depth is this much nearer: four steps of the game's 24-bit depth, for the rounding of the two depths compared.
 static const float DEPTH_ALLOWANCE = 4.f / 16777216.f;
 

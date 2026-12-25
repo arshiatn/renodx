@@ -13,11 +13,14 @@
 //   T1  the light target after our draw is the game's, bit for bit. Where it is not: the game's own draw is made once more with each triangle's
 //       corners begun one further on (the same ball, the card's rounding alone differs), and ours may be no further off than that one:
 //       no more texels, no more steps in any channel. (Small: every bit, no way out.)
-//   T2  our draws shade at most 90 % of the pixels the game's do, over the draws in which the game shades a million or more.
+//   T1c (12-25, after T1 failed in the first two frames, before its own first run) both draws once more, the pixel shader's colour, place and
+//       reach taken without interpolation: bit for bit in every frame, no way out. They are equal at a body's corners, yet the game's shader
+//       takes them from the triangle's plane, and another triangle rounds them otherwise. No light lost or added = nothing else is left apart.
+//   T2  our draws shade at most 80 % (90 before the first night frame) of the pixels the game's do, over the draws in which the game shades a million or more.
 //   T3  everything bound for the draw is the game's again after it, and the draw's own arguments are 18 indices, all instances.
 //   T4  the depth state drawn with: the test on (nearer or equal), no writes, the game's stencil.
 //   T5  a draw that is not the game's light draw as we know it stays as it is, with its reason.
-//   Planted, each must change a hundred texels or more: a body at the centre's depth, a body of nine tenths of the reach, corners the other
+//   Planted, each must change a hundred texels or more (the frames': of T1c's picture, where the right body changes none): a body at the centre's depth, a body of nine tenths of the reach, corners the other
 //   way round, no near plane (small alone: the camera stands in no ball of the frames for sure), the depth test the other way round, the
 //   stencil's reference one further (frames alone), and in the wiring the instance's colour and place exchanged.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header
@@ -90,7 +93,7 @@ static std::vector<Fault> MakeFaults(const std::string& source) {
   };
   return {
       {.name = "a body at the centre's depth", .shader = shader("max(centre.z - radius, near_plane)", "max(centre.z, near_plane)")},
-      {.name = "a body of nine tenths of the reach", .shader = shader("BALL_REACHES = 1.05f", "BALL_REACHES = .9f")},
+      {.name = "a body of nine tenths of the reach", .shader = shader("BALL_REACHES = 1.01f", "BALL_REACHES = .9f")},
       {.name = "corners the other way round", .shader = shader("SIDE_ANGLE = 6.28318531f / 8.f", "SIDE_ANGLE = -6.28318531f / 8.f")},
       {.name = "no near plane", .shader = shader("max(centre.z - radius, near_plane)", "(centre.z - radius)"), .frames = false},
       {.name = "the depth test the other way round", .other_way = true},
@@ -513,6 +516,46 @@ static int SmallScene(const std::string& source) {
 
 // ----------------------------------------------------------------------------------------------------------------- frames
 
+// The pixel shader of a recorded draw with its interpolated inputs declared constant (dcl_input_ps, D3D10_SB_INTERPOLATION_MODE), its position as it is.
+static ComPtr<ID3D11PixelShader> WithoutInterpolation(std::span<const uint8_t> code) {
+  constexpr uint32_t MODE = 0xFu << 11;
+  constexpr uint32_t CONSTANT = 1u << 11;
+  constexpr uint32_t LINEAR = 2u << 11;
+  namespace dxbc = twattila::dxbc;
+  dxbc::Program program = dxbc::Read(code);
+  size_t changed = 0;
+  for (size_t at = 2, length = 0; at < program.tokens.size() && (length = dxbc::Length(program.tokens, at)) != 0; at += length) {
+    uint32_t& token = program.tokens[at];
+    if ((token & 0x7FF) != dxbc::OP_DCL_INPUT_PS || (token & MODE) != LINEAR) continue;
+    token = (token & ~MODE) | CONSTANT;
+    ++changed;
+  }
+  ComPtr<ID3D11PixelShader> made;
+  if (changed == 0) throw std::runtime_error("a light shader without an interpolated input");
+  const auto patched = dxbc::Write(code, program);
+  if (FAILED(device->CreatePixelShader(patched.data(), patched.size(), nullptr, made.GetAddressOf()))) throw std::runtime_error("a light shader without interpolation could not be made");
+  return made;
+}
+
+// How many channels of an R11G11B10 picture are darker and brighter than `theirs`.
+static std::string Direction(const Picture& theirs, const Picture& ours) {
+  if (theirs.format != DXGI_FORMAT_R11G11B10_FLOAT) return "another format";
+  size_t darker = 0;
+  size_t brighter = 0;
+  for (size_t at = 0; at < theirs.bytes.size(); at += 4) {
+    std::array<uint32_t, 2> words = {};
+    std::memcpy(&words[0], &theirs.bytes[at], 4);
+    std::memcpy(&words[1], &ours.bytes[at], 4);
+    for (const auto& [shift, mask] : {std::pair{0u, 0x7FFu}, std::pair{11u, 0x7FFu}, std::pair{22u, 0x3FFu}}) {
+      const uint32_t first = (words[0] >> shift) & mask;
+      const uint32_t second = (words[1] >> shift) & mask;
+      darker += (second < first ? 1 : 0);
+      brighter += (second > first ? 1 : 0);
+    }
+  }
+  return std::format("{} channels darker, {} brighter", darker, brighter);
+}
+
 static int JudgeFrame(const std::string& source, const fs::path& folder) {
   Frame frame;
   const auto torches = [](const json& event) { return draw_arms::EventShader(event, "vs") == body::BALL_VERTEX_SHADER; };
@@ -564,7 +607,8 @@ static int JudgeFrame(const std::string& source, const fs::path& folder) {
              context->CopyResource(target.Get(), before.Get());
              const Picture dark = draw_arms::ReadPicture(target.Get());
              const OursDrawn ours = DrawOurs(&list, pixel_shader, game);
-             const Apart apart = draw_arms::Compare(theirs, draw_arms::ReadPicture(target.Get()));
+             const Picture ours_picture = draw_arms::ReadPicture(target.Get());
+             const Apart apart = draw_arms::Compare(theirs, ours_picture);
              CheckOurs(what, ours, game);
              std::printf("  %s: %zu texels lit; %llu pixels shaded, the game %llu; %llu triangles, the game %llu\n", what.c_str(), draw_arms::Compare(theirs, dark).texels,
                          ours.counts.PSInvocations, shaded, ours.counts.IAPrimitives, uint64_t{game.index_count / 3} * game.instance_count);
@@ -586,8 +630,22 @@ static int JudgeFrame(const std::string& source, const fs::path& folder) {
                context->IASetIndexBuffer(bound.indices.Get(), bound.index_format, bound.index_offset);
                const Apart own = draw_arms::Compare(theirs, draw_arms::ReadPicture(target.Get()));
                Check(apart.texels <= own.texels && apart.steps <= own.steps, "T1 " + what + ": no further off than the game's ball with its triangles begun elsewhere",
-                     std::format("{} texels, {} steps at most; that one {} texels, {} steps", apart.texels, apart.steps, own.texels, own.steps));
+                     std::format("{} texels, {} steps at most, {}; that one {} texels, {} steps", apart.texels, apart.steps, Direction(theirs, ours_picture), own.texels, own.steps));
              }
+             const auto constant = WithoutInterpolation(frame.copies[event["host"]["ps"]["shader"].get<size_t>()].subresources[0].data);
+             context->PSSetShader(constant.Get(), nullptr, 0);
+             context->CopyResource(target.Get(), before.Get());
+             DrawNow(game);
+             const Picture theirs_constant = draw_arms::ReadPicture(target.Get());
+             context->CopyResource(target.Get(), before.Get());
+             DrawOurs(&list, pixel_shader, game);
+             const Picture ours_constant = draw_arms::ReadPicture(target.Get());
+             const Apart constant_apart = draw_arms::Compare(theirs_constant, ours_constant);
+             const Apart rounding = draw_arms::Compare(theirs, theirs_constant);
+             std::printf("  %s: the game's own ball with and without interpolation: %zu texels apart, %u steps at most, %s\n", what.c_str(), rounding.texels, rounding.steps,
+                         Direction(theirs_constant, theirs).c_str());
+             Check(constant_apart.texels == 0 && draw_arms::Compare(theirs_constant, dark).texels != 0, "T1c " + what + ": without interpolation the light is the game's, bit for bit",
+                   std::format("{} texels, {} steps at most, {}", constant_apart.texels, constant_apart.steps, Direction(theirs_constant, ours_constant)));
              if (shaded >= 1'000'000) {
                game_pixels += shaded;
                our_pixels += ours.counts.PSInvocations;
@@ -596,9 +654,10 @@ static int JudgeFrame(const std::string& source, const fs::path& folder) {
                  context->CopyResource(target.Get(), before.Get());
                  const auto layout = scene::internal::BoundLightLayout(context.Get(), scene::POINT_LIGHTS);
                  DrawFault(faults[index], layout.value(), game);
-                 planted[index] += draw_arms::Compare(theirs, draw_arms::ReadPicture(target.Get())).texels;
+                 planted[index] += draw_arms::Compare(theirs_constant, draw_arms::ReadPicture(target.Get())).texels;
                }
              }
+             context->PSSetShader(bound.pixel_shader.Get(), nullptr, 0);
              context->CopyResource(target.Get(), theirs_kept.Get());
            }});
   for (const auto& note : outcome.notes) std::printf("  %s\n", note.c_str());
@@ -608,7 +667,7 @@ static int JudgeFrame(const std::string& source, const fs::path& folder) {
     std::printf("NOT JUDGED T2 and the planted faults: no torch draw here shades a million pixels\n");
     return failures;
   }
-  Check(our_pixels * 10 <= game_pixels * 9, "T2 at most 90 % of the game's pixels shaded", std::format("{:.1f} %", 100.0 * static_cast<double>(our_pixels) / static_cast<double>(game_pixels)));
+  Check(our_pixels * 10 <= game_pixels * 8, "T2 at most 80 % of the game's pixels shaded", std::format("{:.1f} %", 100.0 * static_cast<double>(our_pixels) / static_cast<double>(game_pixels)));
   for (size_t index = 0; index < faults.size(); ++index) {
     if (faults[index].frames) {
       Check(planted[index] >= LEAST_TEXELS, "PLANTED " + faults[index].name + " must be found", std::format("{} texels apart", planted[index]));

@@ -113,6 +113,9 @@
 - New: **Torch Light** (Ray Tracing, More Options): Real or Game's Look (the default). Real: torches, fires and lamps light
   like a real flame, very bright close by and fading naturally, also from outside the picture and in reflections. NVIDIA's
   way (RTX Remix). Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT, and Ray Reconstruction.
+- New (64-bit): **Faster Torch Light (Experimental, off)**, under Graphics (Experimental): torches and fires light only what their
+  light can reach, not also what stands in front of it. Same picture, faster with many torches, also without ray tracing. (Not run
+  in game.)
 - New: **Torch Brightness**, 25 to 400% (100%: NVIDIA's own), shown with Torch Light at Real.
 - Changed: **Torch and Fire Shadow Softness** starts at 0.04 m, a flame's size (was 0.25 m). A saved 0.25 moves to it once.
 - Fixed: a wall right behind a torch no longer loses the torch's light with ray-traced or path-traced torch and fire shadows.

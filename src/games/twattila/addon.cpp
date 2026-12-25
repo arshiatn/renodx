@@ -3937,7 +3937,7 @@ void ConfigureAddon() {
         .label = "Faster Torch Light (Experimental)",
         .section = "Graphics (Experimental)",
         .tooltip = "Torches and fires light only what their light can reach, not also what stands in front of it.\n"
-                   "Same picture, faster with many torches.",
+                   "Same picture, faster with many torches, also without ray tracing.",
         .labels = {"Off", "On"},
     });
   }
@@ -5538,7 +5538,7 @@ bool AttachAddon() {
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
   if constexpr (ATTILA64) {
     twattila::torch_di_host::Install(LIGHT_BOUNCE_DRAWS);
-    // Last of the point lights' hooks: the others read the game's own instances and arguments.
+    // Behind the hooks that read the game's own instances and arguments, before one that draws the light itself (torch_body.hpp).
     twattila::torch_body::Install(&faster_torch_light_row);
   }
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
