@@ -876,7 +876,7 @@ static bool RealTorches(Scene* scene) {
                        .falloff = ((light % 2) != 0) ? bridge_api::RT_LIGHT_LINEAR : bridge_api::RT_LIGHT_SMOOTH});
   }
   uint32_t states = 0;
-  std::array<uint32_t, 7> wrong = {};  // by rule
+  std::array<uint32_t, 8> wrong = {};  // by rule
   for (uint32_t state = 0; state < 192; ++state) {
     auto choice = [rest = state](uint32_t count) mutable { return std::exchange(rest, rest / count) % count; };
     FrameIn in = {.lights = torches, .all = true, .sun_draws = 1};
@@ -1000,9 +1000,12 @@ static bool RealTorches(Scene* scene) {
                && guides_of(0.f, 1.f, true) == std::pair{false, false} && guides_of(0.f, 0.f, false) == std::pair{false, false})
                   ? 0
                   : 1;
+  // Rule 7: Real is what 64-bit Attila starts with, by the row and by the RT/PT button.
+  static_assert(twattila::graphics_page::TORCH_LIGHT_DEFAULT == 0.f);
+  wrong[7] += (std::ranges::count(twattila::graphics_page::RAYS_PRESET, std::pair<std::string, float>{"RayTracedTorchLight", 0.f}) == 1) ? 0 : 1;
   Restart(scene);
   if (tw_host_mutant == 0) {
-    std::printf("  real torches: %u states; wrong by rule 0: %u, 1: %u, 2: %u, 4: %u, 5: %u, 6: %u\n", states, wrong[0], wrong[1], wrong[2], wrong[4], wrong[5], wrong[6]);
+    std::printf("  real torches: %u states; wrong by rule 0: %u, 1: %u, 2: %u, 4: %u, 5: %u, 6: %u, 7: %u\n", states, wrong[0], wrong[1], wrong[2], wrong[4], wrong[5], wrong[6], wrong[7]);
   }
   return states == 192 && std::ranges::all_of(wrong, [](uint32_t count) { return count == 0; });
 }

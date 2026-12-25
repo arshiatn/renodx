@@ -166,6 +166,8 @@ $mutants = @(
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
      Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
+  @{ N = 105; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Game''s Look left'; Anchor = '"RayTracedTorchLight", saved) && saved != 1.f;'
+     Edit = '"RayTracedTorchLight", saved) && (saved != 1.f || tw_unified_mutant == 105);' },
   @{ N = 100; Gate = 17; File = 'rt_core.hpp'; What = 'the ground''s normals kept on water that was not traced'; Anchor = 'bridge.normals_bent && runtime.water_traced;'
      Edit = 'bridge.normals_bent && (runtime.water_traced || tw_unified_mutant == 100);' },
   @{ N = 101; Gate = 17; File = 'rt_core.hpp'; What = 'whole behind guides without their lobe and marks'; Anchor = 'environment_side != 0 && runtime.settings.reflection_squared_lobe && internal::host.guides_written();'

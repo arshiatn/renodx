@@ -113,7 +113,7 @@
 
 ## Dev, torches as real lights (2026-12-23; 64-bit; built only, not installed, not run in game)
 
-- New: **Torch Light** (Ray Tracing, More Options): Real or Game's Look (the default). Real: torches, fires and lamps light
+- New: **Torch Light** (Ray Tracing, More Options): Real (the default) or Game's Look. Real: torches, fires and lamps light
   like a real flame, very bright close by and fading naturally, also from outside the picture and in reflections. NVIDIA's
   way (RTX Remix). Needs Path-Traced Torch Light, or Global Illumination at ReSTIR PT, and Ray Reconstruction.
 - New: with Torch Light at Real, metal, wet stone and skin shine in torch light NVIDIA's way (RTXPT's GGX, with the roughness the
