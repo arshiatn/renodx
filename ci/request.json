@@ -1,13 +1,23 @@
 {
- "commit": "5db46f58559af3327bcb54e2e7636997067013fa",
- "epoch": 1798168772,
- "asked": 1798168832,
+ "commit": "ff162eb1feb81feae50b022bdd1509262af1aae7",
+ "epoch": 1798168788,
+ "asked": 1798168845,
  "jobs": [
   {
-   "target": "twshogun2completeedition",
+   "target": "twattila",
+   "arch": "x86"
+  },
+  {
+   "target": "twattila",
+   "arch": "x64"
+  },
+  {
+   "target": "tests",
    "arch": "x64"
   }
  ],
- "rows": [],
+ "rows": [
+  "mt_defaults"
+ ],
  "plants": []
 }
