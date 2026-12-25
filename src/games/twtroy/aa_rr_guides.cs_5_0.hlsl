@@ -6,7 +6,8 @@
 // Troy's Ray Reconstruction guides (twattila/anti_aliasing.hpp, at the frame's first sun light draw of the main view: its
 // G-buffer channels 1-3, and again from them after the water, at the luma statistics F9B80B32) from the G-buffer it shares
 // with Pharaoh, as its sun light reads it (Pharaoh's light_bounce.hlsli): diffuse albedo the game's ambient (albedo x
-// (1 - specular colour), none where emissive), specular albedo the specular colour as F0 with its Fresnel at this view
+// (1 - specular colour); no flag of its sun, 049C3CFB, makes a pixel unlit, as Pharaoh's 2 + 8 do), specular
+// albedo the specular colour as F0 with its Fresnel at this view
 // (twattila/rr_specular.hlsli, as Attila's and Warhammer III's), world normals from channel 1's xy, roughness 1 - its z
 // (gloss), at the G-buffer's size. Pharaoh's own decode of its sun's reflection weight doesn't hold on
 // Troy's bytes (tools\tw\troy\guides). Water (flags 64 alone: all 68 water pixel shaders write it, with albedo 1 and gloss
@@ -40,7 +41,6 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 constants = gbuffer_constants[id.xy];
   const uint flags = (uint)round(255.f * constants.w);
   const float3 specular = float3(constants.xy, ((flags & 128u) != 0u) ? constants.x : constants.z);
-  const bool emissive = (flags & 10u) == 10u;
   const bool water = flags == 64u;
   const bool sky = all(normal.xy == 0.f);
   const float2 encoded = normal.xy * 2.f - 1.f;
@@ -52,7 +52,7 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
   const float n_dot_v = dot(world_normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
   const float3 reflectance = sky ? (float3)0.f : (water ? (float3)0.02f : RrSpecularAlbedo(saturate(specular), linear_roughness, n_dot_v));
-  const float3 diffuse = (emissive || water) ? (float3)0.f : gbuffer_colour[id.xy].rgb * saturate(1.f - specular);
+  const float3 diffuse = water ? (float3)0.f : gbuffer_colour[id.xy].rgb * saturate(1.f - specular);
   diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : RrDiffuseAlbedo(diffuse, reflectance), 1.f);
   specular_albedo[id.xy] = float4(reflectance, 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
