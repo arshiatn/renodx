@@ -261,6 +261,7 @@
 - New: on AMD's RX 5000 family (22 device numbers, provoking_index.hpp) the soldiers' triangle numbers come from meshoptimizer 1.3's provoking index buffer
   (MIT, Arseny Kapoulkine) once a picture check on the player's card is right; every other AMD or Intel card reads its own (SV_PrimitiveID). 64-bit only.
   For tests: RENODX_TW_FAKE_VENDOR and RENODX_TW_FAKE_DEVICE (hexadecimal).
+- The campaign map's people and animals have had their legs' own movement in 64-bit Attila since the soldiers' motion of 12-22; it has a test now.
 
 ## Dev, buildings and trees out of view (2026-12-22; 64-bit; built only, not installed, not run in game)
 
