@@ -1869,7 +1869,7 @@ static const float PATH_TAIL_SHARE = 0.f;
 bool FirstSkyOpen(float3 origin, float3 direction, float range) {
   const bool open = (path_flags & PATH_AMBIENT) != 0u && !Occluded(origin, direction, min(range, GRASS_AMBIENT_RANGE), GRASS_STILL)
 #if defined(OPACITY_MICROMAPS) && defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
-                    && !Occluded(origin, direction, range, CUT_OUTS)
+                    && !Occluded(origin, direction, range, CUT_OUTS | CARDS)
 #endif
       ;
 #if defined(MUTANT_BRIDGE_PATHRADIANCE_SKY_OPEN) && defined(UNIFIED_PT)

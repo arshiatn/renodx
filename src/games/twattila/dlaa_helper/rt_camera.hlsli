@@ -275,7 +275,7 @@ float3 StartPast(float3 origin, float4 position) {
   ray.TMax = min(START_PAST_REACH, 0.5f * StartDistance(position));
   // Solid shapes alone: no alpha test, and a leaf or blade that swayed before the pixel is nothing to start past.
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
+  query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES & ~CARDS, ray);
   query.Proceed();
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return origin;
   return origin + to_camera * (query.CommittedRayT() + SurfaceOffset(StartDistance(position)));

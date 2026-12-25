@@ -503,7 +503,7 @@ static const float SMOKE_FAINT = 0.05f;
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
-// In the smoke's own TLAS beside it: the sprite soldiers and far trees only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
+// In the smoke's own TLAS beside it: the sprite soldiers and the far trees without baked cards, which only the sun meets (dlaa_bridge.h RT_SUN_ONLY).
 static const uint SUN_CARDS = 0x01u;
 static const uint LEAVES = 0x04u;
 // Grass's instances (0x08 placed and shown, 0x10 the swaying grass's cluster BLAS, 0x20 the still copies of what sways there)
@@ -518,6 +518,9 @@ static const uint GRASS_STILL = 0x28u;
 // A static solid cut-out's instances (rt_d3d12.hpp CUT_OUT_INSTANCE: a rigid mesh the game alpha-tests): every ray that
 // meets the solids meets them, alpha-tested; the rays that cull alpha tests ask them apart (OccludedSolid).
 static const uint CUT_OUTS = 0x40u;
+// A far tree's three still cards (rt_place CARD_INSTANCE): every ray that meets solids meets them, their micromaps decide. Only a ray that looks
+// for the solid shape a pixel shows leaves them out: the game draws one card turned to the camera there, these stand elsewhere.
+static const uint CARDS = 0x80u;
 // Metres: grass's share of the ambient's rays (the AO's and PT AO's). LAB_GRASS_AMBIENT_RANGE=<metres> (tests only, a lab
 // helper's RENODX_TW_CONTROL_DEFINES): NR11's truth for the screen AO, which sees grass at its real size (R-2354).
 #if defined(LAB_GRASS_AMBIENT_RANGE)
@@ -830,7 +833,7 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   query.Proceed();
-  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
+  return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS | CARDS);
 }
 
 // TRACE_SURFACE's alpha-tested query: uncapped by default, NVIDIA's way (P14,
@@ -874,11 +877,14 @@ static const bool SURFACE_CONTINUES = true;
 #elif defined(MUTANT_SURFACE_CAP_32)
 #define TRACE_SURFACE_TESTED(query, ray) TRACE_TESTED(query, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE, 32u)
 #else
-#define TRACE_SURFACE_TESTED(query, ray)                                                                    \
-  const uint query##_cap = SURFACE_FAR_CANDIDATES;                                                          \
-  REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, RAY_FLAG_NONE, NO_GRASS_SMOKE,             \
-                query##_cap, query##_cap, SURFACE_CONTINUES)
+#define TRACE_SURFACE_TESTED(query, ray) TRACE_SURFACE_OF(query, ray, NO_GRASS_SMOKE)
 #endif
+#define TRACE_SURFACE_OF(query, ray, instances)                                                             \
+  const uint query##_cap = SURFACE_FAR_CANDIDATES;                                                          \
+  REACHING_LOOP(query, RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, ray, RAY_FLAG_NONE, instances,                  \
+                query##_cap, query##_cap, SURFACE_CONTINUES)
+// The surface the pixel itself shows, asked by a short ray across it: no far tree's cards.
+#define TRACE_SHOWN_SURFACE(query, ray) TRACE_SURFACE_OF(query, ray, NO_GRASS_SMOKE & ~CARDS)
 
 // Whether kind B's alpha-tested scene blocks a ray: TRACE_SURFACE_TESTED's rule
 // as an accept-first query, so a sample is validated under the rule that made it (X09, Lin et al. 2022). Uncapped, it
@@ -1015,7 +1021,7 @@ SurfaceHit TraceSurface(RayDesc ray) {
     SURFACE_TAKE(hit, solid)
     ray.TMax = hit.ray_t;
   }
-  TRACE_NEAREST(cut_out, ray, CUT_OUTS)
+  TRACE_NEAREST(cut_out, ray, CUT_OUTS | CARDS)
   if (cut_out.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, cut_out)
   }

@@ -105,7 +105,7 @@ uint ShownSheet(float4 position) {
   shown.Direction = -to_camera;
   shown.TMin = 0.f;
   shown.TMax = 4.f * offset;
-  TRACE_SURFACE(query, shown)
+  TRACE_SHOWN_SURFACE(query, shown)
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return NO_SHEET;
   const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
   return (((records[record].z >> 16) & (RECORD_GRASS | RECORD_MASKED | RECORD_THIN)) == RECORD_THIN) ? record : NO_SHEET;
