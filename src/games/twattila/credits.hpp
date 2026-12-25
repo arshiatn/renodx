@@ -65,6 +65,9 @@ inline std::string Methods(const Shipped& shipped) {
 }
 
 constexpr const char* FULL_DOWNLOAD_NOTE = "DLSS, FSR, XeSS, Frame Generation and ray tracing need the full download from GitHub: github.com/arshiatn/renodx/releases";
+// Under the ray-traced rows while dlaa_bridge.hpp RaysRefused().
+constexpr const char* NO_RAYS_NOTE = "This graphics card or its driver can't trace rays: it needs GeForce RTX, Radeon RX 6000, Intel Arc or newer.\n"
+                                     "The game's or the screen-space effects run instead.";
 
 // What ships with the Total War helper (renodx-tw-dlaa64.exe; Shogun 2's, Ryse's and Expeditions: Rome's ray tracing too).
 constexpr const char* HELPER =

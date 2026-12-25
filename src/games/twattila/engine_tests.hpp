@@ -24,6 +24,7 @@
 #include <include/reshade.hpp>
 
 #include "../../utils/log.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/settings.hpp"
 #include "../twrome2/engine_tweaks.hpp"
 
@@ -411,7 +412,7 @@ inline void SyncEarlyLoad(HMODULE module, const std::vector<EngineTest>& tests) 
   });
   std::array<wchar_t, MAX_PATH> path = {};
   GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
-  const std::string file = std::filesystem::path(path.data()).filename().string();
+  const std::string file = renodx::utils::path::ToUtf8(std::filesystem::path(path.data()).filename());
   std::array<char, 4096> listed = {};
   size_t listed_size = listed.size();
   std::vector<std::string> entries;

@@ -12,8 +12,7 @@
 // -Vn RT_GI_TEMPORAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_TEMPORAL_RAYTRACED_OMM.
 #include "./rt_gi_bridge.hlsli"
 #include "Rtxdi/GI/TemporalResampling.hlsli"
-#define RTXDI_ENABLE_BOILING_FILTER
-#define RTXDI_BOILING_FILTER_GROUP_SIZE 8
+#include "./rt_pt_boiling.hlsli"
 #include "Rtxdi/GI/BoilingFilter.hlsli"
 
 static const float GI_BOIL_REFLECTIONS = 0.35f;  // [REF RTXPT Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112]
@@ -47,19 +46,16 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
                                              GiReservoirParameters(), parameters);
     }
   }
-  // Waves under 32 lanes skip it, as rt_path.hlsli BoilTexel [OURS: RTXDI's header has no form there
-  // (Utils\BoilingFilter.hlsli:18-21, :42)].
   RTXDI_GIReservoir filtered = reservoir;
-  if (WaveGetLaneCount() >= RTXDI_BOILING_FILTER_MIN_LANE_COUNT) {
-    RTXDI_GIBoilingFilter(local.xy, (gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS, filtered);
-  }
+  RTXDI_GIBoilingFilter(local.xy, (gi_boil_strength > 0.f) ? gi_boil_strength : GI_BOIL_REFLECTIONS, filtered);
   if (gi_boil_strength > 0.f) reservoir = filtered;
   if (!inside) return;
   StoreGiReservoir(reservoir, id.xy, GI_TEMPORAL_OUTPUT);
   // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) divides ContactShade out of the surfaces' samples, the
   // other builds' paths having it in their light; the sky's are none (their hit's normal 0). Nothing after it holds a bright
   // sample back there [RTX Remix takes those out of its reservoirs too: restir_gi_final_shading.comp.slang:107-111], so its copy is
-  // the filtered one.
+  // the filtered one, as NVIDIA's one reservoir lights the reflections too [NV: RTXDI FullSample GI\TemporalResampling.hlsl:58-65,
+  // GI\FinalShading.hlsl:78, :122; RTXPT GITemporalResampling.hlsl:101-112, GIFinalShading.hlsl:35].
   Reservoir shown = (Reservoir)0;
   const float sample_distance = distance(EyePlace(filtered.position), surface.position);
   if (filtered.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {

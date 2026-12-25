@@ -66,6 +66,7 @@
 #pragma clang diagnostic pop
 
 #include "../../talesofarise_dlss/ngx_backend.hpp"
+#include "../../../utils/path.hpp"
 #include "../dlaa_bridge.h"
 #include "./fg_d3d12.hpp"
 #include "./fg_proxy_d3d12.hpp"
@@ -1216,7 +1217,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       scene->RecordFrames(into, frame, frame + recorder.frames - 1, true, record_number(L"RENODX_TW_RECORD_HISTORIES", 0) != 0);
       recorder = {.frames = recorder.frames, .first = frame, .last = frame + recorder.frames - 1, .scene = scene.get(), .traces = recorder.traces};
-      say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, into.string(), why));
+      say(std::format("[TW recorder] Recording frames {} to {} into {} ({}).", frame, recorder.last, renodx::utils::path::ToUtf8(into), why));
     } catch (const std::exception& error) {
       const bool starting = recorder.at != UINT32_MAX;
       std::array<char, 512> line = {};  // no std::format: its words may find no memory either
@@ -2179,7 +2180,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       std::ofstream file(path, std::ios::binary);
       file.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
       file.close();
-      LogWithTime(std::format("[TW DLAA helper] HDR screenshot {} ({} x {}, {} MB) in {} ms{}.", std::filesystem::path(path).filename().string(), width, height,
+      LogWithTime(std::format("[TW DLAA helper] HDR screenshot {} ({} x {}, {} MB) in {} ms{}.", renodx::utils::path::ToUtf8(std::filesystem::path(path).filename()), width, height,
                               png.size() >> 20, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count(),
                               (file.fail() ? ": not written" : ""))
                       .c_str());

@@ -35,6 +35,7 @@
 #include "../../utils/data.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/state.hpp"
 #include "./context_hooks.hpp"
@@ -2317,9 +2318,9 @@ inline void OnPresent(bool scaled, bool view_3d = false) {
     file << state.text;
     file.close();
     if (file.good()) {
-      renodx::utils::log::i("[Total War] Frame trace: ", state.lines, " lines saved to ", path.string());
+      renodx::utils::log::i("[Total War] Frame trace: ", state.lines, " lines saved to ", renodx::utils::path::ToUtf8(path));
     } else {
-      renodx::utils::log::w("[Total War] Frame trace: ", state.lines, " lines could not be written to ", path.string());
+      renodx::utils::log::w("[Total War] Frame trace: ", state.lines, " lines could not be written to ", renodx::utils::path::ToUtf8(path));
     }
     state.text.clear();
   };

@@ -70,6 +70,43 @@ class Upscaler12 {
       status_ = std::format("Upscaling: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
+    // FSR 4's shaders are cs_6_6 [AMD: FidelityFX SDK 2.4.0 super-resolution-ml.md:45-49], which Windows 10's own D3D12 does not take:
+    // the helper's Agility SDK there, as ray tracing's device. AMD's cards alone run FSR 4. Not to be had: FSR 3.1 on Windows' device.
+    DXGI_ADAPTER_DESC1 card = {};
+    adapter->GetDesc1(&card);
+    D3D12_FEATURE_DATA_SHADER_MODEL shader_model = {.HighestShaderModel = D3D_SHADER_MODEL_6_6};
+    bool too_old = card.VendorId == 0x1002
+                   && (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model)))
+                       || shader_model.HighestShaderModel < D3D_SHADER_MODEL_6_6);
+#if defined(CONTROL_FSR_AGILITY)  // tests only: on every card
+    too_old = true;
+#endif
+    if (backend == dlaa_bridge::UPSCALER_FSR && too_old) {
+      ComPtr<ID3D12SDKConfiguration1> configuration;
+      ComPtr<ID3D12DeviceFactory> factory;
+      ComPtr<ID3D12Device> newer;
+      HRESULT made = D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf()));
+      if (SUCCEEDED(made)) {
+        made = configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AGILITY_SDK_PATH, IID_PPV_ARGS(factory.GetAddressOf()));
+      }
+      if (SUCCEEDED(made)) {
+        made = factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
+      }
+      if (SUCCEEDED(made)) {
+        made = factory->CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(newer.GetAddressOf()));
+      }
+      shader_model.HighestShaderModel = D3D_SHADER_MODEL_6_6;
+      if (SUCCEEDED(made)) {
+        made = newer->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &shader_model, sizeof(shader_model));
+      }
+      if (SUCCEEDED(made) && shader_model.HighestShaderModel >= D3D_SHADER_MODEL_6_6) {
+        device = std::move(newer);
+        runtime_note_ = ", on the Agility SDK's D3D12";
+      } else {
+        // Which step failed: a player's log is the only place that can tell.
+        runtime_note_ = std::format(", no shader model 6.6 (the Agility SDK's D3D12: 0x{:08X})", static_cast<uint32_t>(made));
+      }
+    }
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     if (FAILED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(queue_.GetAddressOf())))
         || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(own_fence_.GetAddressOf())))) {
@@ -184,8 +221,8 @@ class Upscaler12 {
         if (backend_ == dlaa_bridge::UPSCALER_FSR) {
           ffxQueryGetProviderVersion provider = {.header = {.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION}};
           fsr_.Query(&fsr_context_, &provider.header);
-          status_ = std::format("AMD FSR Upscaling {} active{} (started in {:.1f} s)", (provider.versionName != nullptr ? provider.versionName : "?"),
-                                (made_infinite_far_ ? ", infinite depth" : ""), make_seconds_);
+          status_ = std::format("AMD FSR Upscaling {} active{}{} (started in {:.1f} s)", (provider.versionName != nullptr ? provider.versionName : "?"),
+                                (made_infinite_far_ ? ", infinite depth" : ""), runtime_note_, make_seconds_);
           // Which inputs this version takes [AMD's sample: fsrapirendermodule.cpp:436-462]. Only FFX_API_RETURN_OK counts: an old
           // driver's provider answers "no support" with every bit set (ffx_query_fallback.cpp:216-222), as AMD's Unreal plugin asks.
           ffxQueryDescUpscaleGetResourceRequirements requirements = {
@@ -518,6 +555,7 @@ class Upscaler12 {
   bool failed_ = false;
   bool first_frame_ = true;
   std::string status_ = "Upscaling off";
+  std::string runtime_note_;  // FSR 4 on Windows 10: whether `device_` is the Agility SDK's, or why not (the status line)
 };
 
 }  // namespace twattila::dlaa_helper

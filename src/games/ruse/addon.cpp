@@ -1402,6 +1402,13 @@ void ConfigureAddon() {
   settings.insert(settings.end(), {
       full_download_note(RAYS_SECTION),
       new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::TEXT,
+          .label = twattila::credits::NO_RAYS_NOTE,
+          .section = RAYS_SECTION,
+          .tint = 0xFF5050,
+          .is_visible = [] { return ruse::ray_tracing::state.ground && twattila::dlaa_bridge::RaysRefused(); },
+      },
+      new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::BUTTON,
           .label = "RT/PT",
           .section = RAYS_SECTION,

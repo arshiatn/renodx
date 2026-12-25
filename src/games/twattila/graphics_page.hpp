@@ -561,6 +561,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   };
 
   Page page(settings, b.every_row);
+  // Why chosen rays do not run: no upscaler, or a graphics card without them.
+  const auto add_rays_notes = [&page, b](const std::string& section, const std::function<bool()>& chosen) {
+    page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
+                  [b, chosen] { return chosen() && !feature_settings::Upscaling(*b.aa) && !dlaa_bridge::RaysRefused(); }));
+    page.Add(Note(NO_RAYS_NOTE, section, WARNING_TINT, [chosen] { return chosen() && dlaa_bridge::RaysRefused(); }));
+  };
   for (const auto& key : {"ssao_mode", "RayTracedAmbientOcclusion", "RayTracedPathAmbient", "ScreenSpaceShadows", "RayTracedSunShadows",
                           "RayTracedLightBounce", "ssr_hierarchical", "RayTracedReflections"}) {
     page.Keep(key);
@@ -622,6 +628,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                            return false;
                          },
                          .is_visible = [b] { return (b.upscaler_status != nullptr) ? feature_settings::Upscaling(*b.aa) : b.aa->method >= 5.f; }});
+    page.Add(Note("DLSS can't start: it needs GeForce RTX, a current driver and nvngx_dlss.dll. FSR runs instead.", section, WARNING_TINT,
+                  [dlss] { return dlss() && dlaa_bridge::DlssRefused(); }));
     if (b.upscaling_mode != nullptr) {
       const auto mode_shown = [b, upscaling] { return upscaling() && b.upscaling_mode_found(); };
       page.Add(new Setting{
@@ -1005,8 +1013,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                    % static_cast<int>(shadow_methods.size());
                           },
                           [shadow_methods](int place) { ChooseShadows(shadow_methods[place]); }));
-    page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
-                  [b] { return ShadowMethodOf(b) == SHADOW_RAYS && !feature_settings::Upscaling(*b.aa); }));
+    add_rays_notes(section, [b] { return ShadowMethodOf(b) == SHADOW_RAYS; });
     // The game's shadow maps' size and the UI 4K mod's lock on it (Graphics 2 of 2's before v120): Bend's shadows draw over
     // the game's maps too, and so do the rays where they multiply them (always, or with Rays Replace Shadow Maps off). Of
     // Bend's rows only Length on the page, the rest and the smoke's shadows without rays under More Options (ATN).
@@ -1174,7 +1181,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few rays, picked among all of them.\n"
                        "Set Torch and Fire Shadow Lights to 128 or All: at 32 it hardly changes the picture. Torch light then\n"
                        "has no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
-                       "Needs Ray Reconstruction."
+                       "Needs DLSS Ray Reconstruction (NVIDIA RTX cards)."
                        + part_of_unified,
             .labels = {"Off", "On"},
             .is_enabled = [ray_reconstruction, unified_on] { return ray_reconstruction() && !unified_on(); },
@@ -1477,9 +1484,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .only_some_games = true});
     page.Take({.match = "RayTracedSmokeTorchLevel", .section = section, .shown = b.lights_own_row ? std::function<bool()>(more_lights) : std::function<bool()>(more_rays),
                .only_some_games = true});
-    page.Take({.match = "RayTracedGrassSway", .section = section, .shown = more_rays});
-    page.Take({.match = "RayTracedSwayRange", .section = section, .shown = more_rays, .label = "Swaying Shadows Range"});
-    page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = more_rays, .label = "Off-Screen Sway"});
+    // Swaying copies need Mega Geometry's clusters (NVAPI): elsewhere trees and grass stand still in the rays. By the card's
+    // maker alone: an NVIDIA driver without clusters shows the rows too.
+    const auto sway_rows = [more_rays, nvidia] { return more_rays() && nvidia(); };
+    page.Take({.match = "RayTracedGrassSway", .section = section, .shown = sway_rows});
+    page.Take({.match = "RayTracedSwayRange", .section = section, .shown = sway_rows, .label = "Swaying Shadows Range"});
+    page.Take({.match = "RayTracedOffScreenSway", .section = section, .shown = sway_rows, .label = "Off-Screen Sway"});
     page.Take({.match = "RayTracedGrassShadowRange", .section = section, .shown = more_rays, .label = "Grass Shadow Range"});
     // R-876 fix 1b: only NRD's soft sun shadows search the grass for the nearest blade (greyed elsewhere: nothing to fix).
     page.Add(new Setting{
@@ -1492,7 +1502,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .tooltip = "Faster grass shadows with NRD, their soft edges less exact.\n"
                    "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
         .labels = {"Off", "On"},
-        .is_enabled = [b] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
+        .is_enabled = [b, reconstructing] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !reconstructing(); },
         .is_visible = more_rays,
     });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
@@ -1519,8 +1529,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Add(MethodSlider(section, b.texts->ao_tooltip, std::move(labels),
                           [b, methods] { return static_cast<int>(std::ranges::find(methods, AoMethodOf(b)) - methods.begin()) % static_cast<int>(methods.size()); },
                           [b, methods](int place) { ChooseAo(b, methods[place]); }));
-    page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
-                  [b] { return AoMethodOf(b) >= AO_RAYS && !feature_settings::Upscaling(*b.aa); }));
+    add_rays_notes(section, [b] { return AoMethodOf(b) >= AO_RAYS; });
     // Right under Path-Traced Ambient (ATN 2026-11-17): its reflections' occlusion (Attila, Thrones: ssr00 / ssr01 by the
     // rays' specular-occlusion lobe), its own conditions kept.
     page.Take({.match = "PathTracedReflectionOcclusion", .section = section, .shown = ao_is(AO_PATHS), .only_some_games = true});
@@ -1600,11 +1609,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                             return static_cast<int>(std::ranges::find(gi_methods, GiMethodOf(b)) - gi_methods.begin()) % static_cast<int>(gi_methods.size());
                           },
                           [b, gi_methods](int place) { ChooseGi(b, gi_methods[place]); }));
-    page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
-                  [b] { return GiMethodOf(b) >= GI_RAYS && !feature_settings::Upscaling(*b.aa); }));
+    add_rays_notes(section, [b] { return GiMethodOf(b) >= GI_RAYS; });
     if (b.unified) {
       // What ReSTIR PT does now: the first of these lines that holds.
-      const auto chosen = [b] { return GiMethodOf(b) == GI_UNIFIED && feature_settings::Upscaling(*b.aa); };
+      const auto chosen = [b] { return GiMethodOf(b) == GI_UNIFIED && feature_settings::Upscaling(*b.aa) && !dlaa_bridge::RaysRefused(); };
       const auto reconstructs = [ray_reconstruction] { return ray_reconstruction() && !dlaa_bridge::bridge.rr_refused; };
       const auto able = [chosen, reconstructs] { return chosen() && reconstructs(); };
       const auto status = [&](const char* text, rt_scene::UnifiedState state) {
@@ -1612,7 +1620,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           return able() && !screen_space_shadows::AmbientNotAsExpected() && rt_scene::UnifiedStateNow() == state;
         }));
       };
-      page.Add(Note("ReSTIR PT needs Ray Reconstruction (Anti-Aliasing above). ReSTIR GI runs until then.", section, WARNING_TINT,
+      page.Add(Note("ReSTIR PT needs DLSS Ray Reconstruction (NVIDIA RTX cards: Anti-Aliasing above). ReSTIR GI runs instead.", section, WARNING_TINT,
                     [chosen, reconstructs] { return chosen() && !reconstructs(); }));
       page.Add(Note("Waiting: another mod changed the game's ambient light.", section, WARNING_TINT,
                     [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
@@ -1746,8 +1754,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Add(MethodSlider(section, b.texts->reflections_tooltip, {"Game's SSR", "Ray-Traced (DXR, Experimental)"}, [b] { return (ReflectionMethodOf(b) == REFLECTION_RAYS) ? 1 : 0; },
                             [](int place) { ChooseReflections((place == 1) ? REFLECTION_RAYS : REFLECTION_GAME); }));
     }
-    page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
-                  [b] { return ReflectionMethodOf(b) == REFLECTION_RAYS && !feature_settings::Upscaling(*b.aa); }));
+    add_rays_notes(section, [b] { return ReflectionMethodOf(b) == REFLECTION_RAYS; });
     page.Take({.match = "ssr_quality", .section = section, .shown = [b] { return ReflectionMethodOf(b) != REFLECTION_RAYS; }, .label = "Quality", .only_some_games = true});
     // Every Pixel alone under Ray Reconstruction (feature_settings.hpp ReflectionRays): no row.
     page.Take({.match = "ssr_rays", .section = section, .shown = [hierarchical, reconstructing] { return hierarchical() && !reconstructing(); },

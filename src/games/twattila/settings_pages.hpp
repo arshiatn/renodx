@@ -95,6 +95,7 @@ constexpr uint32_t MORE_TINT = 0xFFB86B;
 constexpr uint32_t WARNING_TINT = 0xFF5050;
 constexpr uint32_t NOTICE_TINT = 0xFFE066;
 using credits::FULL_DOWNLOAD_NOTE;
+using credits::NO_RAYS_NOTE;
 
 // Rows saved at an old default (a preset saves every row, hidden ones too), cleared once: `keys` out of the three presets
 // where `revision_key` (the game's SettingsRevision unless named) is below `revision`, which it becomes; a preset for

@@ -73,6 +73,7 @@ BOOL WINAPI TestGetExitCodeProcess(HANDLE process, LPDWORD code);
 #undef CreateProcessW
 #undef GetExitCodeProcess
 #include "src/games/twattila/dlaa_helper/gpu_completion.hpp"
+#include "src/utils/path.hpp"
 
 // The one end limit of a wait for something that must come (R-607's follow-up, 12-22): each wait ends at its own step (an
 // event, a value, a process's end), however long a loaded PC takes, and only a step that never comes runs into this. What a
@@ -504,7 +505,9 @@ int HelperStub(char** argv) {
       continue;
     }
     // An evaluation through the production call (bridge_api::Evaluate clears rt_request): its mode in the preset.
-    const uint32_t mode = (shared->rt_request != 0 ? shared->rt_request : shared->preset);
+    // A trace through the production call (bridge_api::TraceScene writes 1) is a healthy one.
+    const uint32_t asked = (shared->rt_request != 0 ? shared->rt_request : shared->preset);
+    const uint32_t mode = (asked == 1 ? HEALTHY : asked);
     if (mode != HEALTHY && mode != EXITS_AFTER_ANSWER && mode != STUCK_AFTER_ANSWER && mode != SILENT && mode != FENCELESS && mode != LATE
         && mode != NO_RESULT) {
       return 0;
@@ -589,6 +592,26 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
   return evaluated;
 }
 
+// The real helper's log next to this exe, as far as it is written.
+std::string ReadHelperLog() {
+  std::wstring path(MAX_PATH, L'\0');
+  path.resize(GetModuleFileNameW(nullptr, path.data(), MAX_PATH));
+  path = path.substr(0, path.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log";
+  std::string log;
+  if (const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+      file != INVALID_HANDLE_VALUE) {
+    LARGE_INTEGER size = {};
+    DWORD got = 0;
+    GetFileSizeEx(file, &size);
+    log.resize(static_cast<size_t>(size.QuadPart));
+    ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
+    log.resize(got);
+    CloseHandle(file);
+  }
+  return log;
+}
+
 // The real helper (build.ps1's renodx-tw-dlaa64.exe next to this exe, with nvngx_dlss.dll, nvngx_dlssd.dll and
 // D3D12\D3D12Core.dll) started by the production bridge at 4K on the GPU, one helper process a start (PKG-A S4, GA4's
 // harness): `cold` starts whose first request comes at once (it waits for the warm's rest), `warm` starts whose first
@@ -614,9 +637,6 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
             && SUCCEEDED(game.device.As(&game.device5)) && SUCCEEDED(game.context.As(&game.context4))
             && SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&game.tail))),
         "the game's D3D11 device on the GPU");
-  std::wstring log_path(MAX_PATH, L'\0');
-  log_path.resize(GetModuleFileNameW(nullptr, log_path.data(), MAX_PATH));
-  log_path = log_path.substr(0, log_path.find_last_of(L"\\/")) + L"\\renodx-tw-dlaa64.log";
   auto& bridge = bridge_api::bridge;
   using Clock = std::chrono::steady_clock;
   const auto ms_since = [](Clock::time_point start) {
@@ -700,21 +720,6 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     // An add-on older than the cut-outs' own masks (MASKS_VERSION) gets no rays: the helper says so, and answers the rest.
     const bool too_old_for_rays = start.bridge_version != 0 && start.bridge_version < bridge_api::MASKS_VERSION;
     const bool traced = start.ray_tracing && !too_old_for_rays;
-    const auto read_log = [&] {
-      std::string log;
-      if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-          file != INVALID_HANDLE_VALUE) {
-        LARGE_INTEGER size = {};
-        DWORD got = 0;
-        GetFileSizeEx(file, &size);
-        log.resize(static_cast<size_t>(size.QuadPart));
-        ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
-        log.resize(got);
-        CloseHandle(file);
-      }
-      return log;
-    };
     if (start.second_set) {
       Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
             "a second set at once");
@@ -734,7 +739,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       // Ray tracing's release counts its device (rt_device), in the same idle wake as Ray Reconstruction's, after it.
       Reached([&] { return bridge.shared->rt_device != device_before; }, bridge.process);
       released_ms = ms_since(ready);
-      Reached([&] { return read_log().find("Off for 10 s: its memory released") != std::string::npos; }, bridge.process);
+      Reached([&] { return ReadHelperLog().find("Off for 10 s: its memory released") != std::string::npos; }, bridge.process);
       Sleep(500);
     }
     Sleep(start.lead_ms);
@@ -815,7 +820,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         return Reached([&] {
           bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height});
           get_past();
-          const std::string so_far = read_log();
+          const std::string so_far = ReadHelperLog();
           const size_t found = so_far.find(since);
           return found != std::string::npos && so_far.find("Ray tracing opened in", found) != std::string::npos;
         }, bridge.process);
@@ -895,7 +900,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       }
     } else if (!start.idle_release) {
       // The warm done before the unload ends the helper.
-      Reached([&] { return read_log().find("Warmed ahead (the helper's start): ") != std::string::npos; }, bridge.process);
+      Reached([&] { return ReadHelperLog().find("Warmed ahead (the helper's start): ") != std::string::npos; }, bridge.process);
     }
     bridge_api::Shutdown();
     CheckClosed();
@@ -908,7 +913,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                   block_ms);
       return;
     }
-    const std::string log = read_log();
+    const std::string log = ReadHelperLog();
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
@@ -1335,15 +1340,88 @@ int ShotTest() {
   return 0;
 }
 
+// `--real cards`: the real helper where another card's or a GPU reset's answer counts. FSR on AMD's own D3D12 device (a helper built
+// with CONTROL_FSR_AGILITY makes it with the Agility SDK on every card, as an AMD card on Windows 10 gets it). Then ray tracing's
+// first device removed right after it is made (RENODX_TW_TEST_RAYS_DEVICE_REMOVAL, no GPU work on it), inside the request that
+// asks for it: no refusal for good, and the rays open on the next device. CONTROL: a helper built with CONTROL_REMOVED_RAYS takes the
+// removed device's answer for the card's (run.ps1 -ControlCardsHelper: that check must fail).
+int CardsTest() {
+  reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
+  // As in a game, whose working folder the helper inherits: not the helper's own (gpu_completion.hpp AGILITY_SDK_PATH is relative to the exe).
+  std::array<wchar_t, MAX_PATH> windows = {};
+  Check(GetWindowsDirectoryW(windows.data(), MAX_PATH) != 0 && SetCurrentDirectoryW(windows.data()), "a working folder that is not the helper's");
+  Game game;
+  game.device = MakeGameDevice(&game.context);
+  Check(SUCCEEDED(game.device.As(&game.device5)) && SUCCEEDED(game.context.As(&game.context4))
+            && SUCCEEDED(game.device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(&game.tail))),
+        "the game's fences");
+  auto& bridge = bridge_api::bridge;
+  constexpr UINT WIDTH = 1280;
+  constexpr UINT HEIGHT = 720;
+  // Near 1, far 1000, row vectors.
+  constexpr std::array<float, 16> VIEW_TO_CLIP = {1.f, 0.f, 0.f, 0.f, 0.f, 1.78f, 0.f, 0.f, 0.f, 0.f, 1.001001f, 1.f, 0.f, 0.f, -1.001001f, 0.f};
+  const auto get_past = [&] {
+    game.QueueTail();
+    Check(game.TailReached(), "the game's GPU gets past the helper's work");
+  };
+  const auto evaluate = [&] {
+    bridge_api::PollOpening();
+    const bool evaluated = bridge_api::Evaluate(game.context.Get(), WIDTH, HEIGHT, 0.f, 0.f, true, 0, nullptr, &VIEW_TO_CLIP);
+    get_past();
+    return evaluated;
+  };
+  bridge_api::first_answer_ms = END_LIMIT;
+  Check(bridge_api::Prepare(game.device.Get(), WIDTH, HEIGHT, false, false, DXGI_FORMAT_UNKNOWN, false, bridge_api::UPSCALER_FSR), "FSR's set");
+  const bool fsr_ran = Reached(evaluate, bridge.process);
+  const std::string fsr = bridge.shared->status;
+  std::printf("  FSR: %s\n", fsr.c_str());
+  Check(fsr_ran && fsr.starts_with("AMD FSR Upscaling ") && fsr.find(" active") != std::string::npos, "FSR runs");
+  bridge_api::Shutdown();
+  CheckClosed();
+  std::string said;
+  // A making past the request's 3 s is not answered with its end: another start.
+  for (unsigned start = 0; start < 3 && (said.empty() || said.starts_with("Ray tracing starts")); ++start) {
+    if (start != 0) {
+      bridge_api::Shutdown();
+      CheckClosed();
+    }
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_RAYS_DEVICE_REMOVAL", L"1");
+    Check(bridge_api::Prepare(game.device.Get(), WIDTH, HEIGHT), "DLSS's set alone");
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_RAYS_DEVICE_REMOVAL", nullptr);
+    Check(Reached(evaluate, bridge.process), "DLSS runs");
+    Check(bridge_api::Prepare(game.device.Get(), WIDTH, HEIGHT, false, true, DXGI_FORMAT_UNKNOWN, true), "the set with ray tracing");
+    evaluate();
+    said = bridge.shared->rt_status;
+    std::printf("  ray tracing's first device removed: %s\n", said.c_str());
+  }
+  Check(!said.starts_with("Ray tracing starts"), "NOT PROVEN: ray tracing's device not made within the request, three times");
+  Check(!bridge_api::RaysRefused(), "a device a GPU reset took is no refusal of the card's");
+  Check(said == "Ray tracing: a GPU reset took its new device", "the removed device named");
+  Check(Reached([&] {
+          bridge_api::PollOpening();
+          bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = WIDTH, .height = HEIGHT});
+          get_past();
+          return ReadHelperLog().find("Ray tracing opened in") != std::string::npos;
+        }, bridge.process),
+        "the rays opened on the next device");
+  Check(!bridge_api::RaysRefused(), "the rays still asked for");
+  bridge_api::Shutdown();
+  CheckClosed();
+  std::puts("PASS: real helper, other cards: FSR runs; a device a GPU reset took is no refusal, the rays open on the next one");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc > 1 && std::strcmp(argv[1], "--shot") == 0) return ShotTest();
   if (argc > 2 && std::strcmp(argv[2], "rescue") == 0) return RescueStub(argc, argv);
   // --real [<cold starts> <warm starts> [<remakes>] [delayed]] (2 + 2; GA4: 20 + 20; remakes: each of 1534.2's three arms,
   // by default one per 20 cold or warm starts, at least one; delayed: the three late warm-ahead starts alone), or --real
-  // old (the older addons' blocks, then this one's with and without the environment): the real helper next to this exe.
+  // old (the older addons' blocks, then this one's with and without the environment) or cards (CardsTest): the real helper next
+  // to this exe.
   if (argc > 1 && std::strcmp(argv[1], "--real") == 0) {
     if (argc == 3 && std::strcmp(argv[2], "old") == 0) return RealHelper(0, 0, 0, false, true);
+    if (argc == 3 && std::strcmp(argv[2], "cards") == 0) return CardsTest();
     const bool delayed = argc > 4 && std::strcmp(argv[argc - 1], "delayed") == 0;
     const int counts = argc - (delayed ? 3 : 2);
     if (counts == 0) return RealHelper(2, 2, 1, false, false);
@@ -1360,7 +1438,7 @@ int main(int argc, char** argv) {
       const unsigned remakes = (counts == 3) ? numbers[2] : (numbers[0] + numbers[1]) / 20;
       return RealHelper(numbers[0], numbers[1], std::max(1u, remakes), delayed, false);
     }
-    std::fputs("usage: --real [<cold starts> <warm starts> [<remakes>] [delayed]] | --real old\n", stderr);
+    std::fputs("usage: --real [<cold starts> <warm starts> [<remakes>] [delayed]] | --real old | --real cards\n", stderr);
     return 2;
   }
   if (argc > 1 && std::strcmp(argv[1], "--missing") != 0) return HelperStub(argv);
@@ -1402,6 +1480,16 @@ int main(int argc, char** argv) {
           && share_calls == 1, "CreateSharedHandle reaches slot 7 and still shares");
     CloseHandle(probe_handle);
   }
+  // A folder the PC's code page can not spell, as text: UTF-8 on every PC; an unpaired surrogate is no exception either.
+  const auto as_text = [](const wchar_t* folder) -> std::string {
+    try {
+      return renodx::utils::path::ToUtf8(folder);
+    } catch (const std::exception&) {
+      return "threw";
+    }
+  };
+  Check(as_text(L"D:\\\u6E38\\a.txt") == "D:\\\xE6\xB8\xB8\\a.txt" && as_text(L"\xD800") == "\xEF\xBF\xBD" && as_text(L"").empty(),
+        "a folder the code page can not spell: as text");
   std::atomic<bool> stop_held = false;
   std::thread held_thread(RunHeldCalls, &stop_held);
 
@@ -1766,6 +1854,24 @@ int main(int argc, char** argv) {
   block->dlss_refused = 0;
   Check(evaluate() && bridge_api::DlssRefused() && warnings == warned + 1, "and it stays so");
   bridge.dlss_refused = false;
+  // The card can't trace rays: said once, the settings without them for the session; a start on its way is no refusal.
+  strncpy_s(block->rt_status, "Ray tracing starts: its device is being made", _TRUNCATE);
+  Check(evaluate() && !bridge_api::RaysRefused(), "ray tracing's start is no refusal");
+  strncpy_s(block->rt_status, bridge_api::NO_RAY_TRACING, _TRUNCATE);
+  const unsigned rays_warned = warnings.load();
+  Check(evaluate() && bridge_api::RaysRefused() && warnings == rays_warned + 1, "no DXR 1.1: no rays, one line");
+  block->rt_status[0] = '\0';
+  Check(evaluate() && bridge_api::RaysRefused() && warnings == rays_warned + 1, "and it stays so");
+  // A game that traces without an upscaler (Shogun 2): by the trace request alone.
+  bridge.rays_refused = false;
+  bridge.ray_tracing = true;
+  strncpy_s(block->rt_status, bridge_api::NO_RAY_TRACING, _TRUNCATE);
+  HookContext(game.context4.Get());
+  Check(bridge_api::TraceScene(game.context.Get(), {.width = 16, .height = 16}) && bridge_api::RaysRefused() && warnings == rays_warned + 2,
+        "no DXR 1.1 by a trace request: no rays, one line");
+  block->rt_status[0] = '\0';
+  bridge.ray_tracing = false;
+  bridge.rays_refused = false;
   game.QueueTail();
   Check(game.TailReached(), "nothing left waiting");
   block->preset = 0;  // after the last (steady) evaluation's work: the stub reads it there
@@ -1781,6 +1887,14 @@ int main(int argc, char** argv) {
             && block->generation == generation + 2 && !bridge.dlss_exposure_texture.texture && block->dlss_exposure_texture == 0 && bridge.fg_motion.texture
             && block->fg_motion != 0,
         "frame generation's own motion");
+  // A card that can not trace rays: a set asked for with them has none of their textures, and is not made again each frame.
+  bridge.rays_refused = true;
+  const auto prepare_with_rays = [&] { return bridge_api::Prepare(device, 16, 16, false, true, DXGI_FORMAT_UNKNOWN, true); };
+  Check(prepare_with_rays() && block->generation == generation + 3 && !bridge.ray_tracing && !bridge.reflections && !bridge.rt_vertices.texture
+            && block->rt_vertices == 0,
+        "a card without rays: a set without their textures");
+  Check(prepare_with_rays() && block->generation == generation + 3, "and that set is kept");
+  bridge.rays_refused = false;
   bridge_api::Shutdown();
   CheckClosed();
   std::puts("PASS: a failed evaluation resets the next one; NGX's render sizes; the optional textures");

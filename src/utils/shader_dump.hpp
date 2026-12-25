@@ -82,7 +82,7 @@ static void CheckShadersOnDisk(const reshade::api::device_api device_api = resha
     if (!entry.is_regular_file()) continue;
     const auto& entry_path = entry.path();
     if (entry_path.extension() != extension) continue;
-    const auto& basename = entry_path.stem().string();
+    const auto& basename = renodx::utils::path::ToUtf8(entry_path.stem());
     if (basename.length() < 2 + 8) continue;
     if (!basename.starts_with("0x")) continue;
     auto hash_string = basename.substr(2, 8);
@@ -97,7 +97,7 @@ static void CheckShadersOnDisk(const reshade::api::device_api device_api = resha
       s << "utils::shader::dump(Invalid shader string: ";
       s << hash_string;
       s << " at ";
-      s << entry_path;
+      s << renodx::utils::path::ToUtf8(entry_path);
       s << ")";
       reshade::log::message(reshade::log::level::warning, s.str().c_str());
       continue;
@@ -108,7 +108,7 @@ static void CheckShadersOnDisk(const reshade::api::device_api device_api = resha
       s << "utils::shader::dump(Found duplicate shader: ";
       s << PRINT_CRC32(shader_hash);
       s << " at ";
-      s << entry_path;
+      s << renodx::utils::path::ToUtf8(entry_path);
       s << ")";
       reshade::log::message(reshade::log::level::warning, s.str().c_str());
     } else {
@@ -117,7 +117,7 @@ static void CheckShadersOnDisk(const reshade::api::device_api device_api = resha
       s << "utils::shader::dump(Found shader: ";
       s << PRINT_CRC32(shader_hash);
       s << " at ";
-      s << entry_path;
+      s << renodx::utils::path::ToUtf8(entry_path);
       s << ")";
       reshade::log::message(reshade::log::level::debug, s.str().c_str());
 #endif

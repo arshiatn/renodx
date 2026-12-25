@@ -214,6 +214,7 @@ void ApplyRecommendedPreset() {
 
 // This add-on alone (the upstream snapshot): the helper and the NVIDIA, AMD and Intel files come with the full download.
 using twattila::graphics_page::FULL_DOWNLOAD_NOTE;
+using twattila::graphics_page::NO_RAYS_NOTE;
 using twattila::graphics_page::Note;
 using twattila::graphics_page::WARNING_TINT;
 // Settings Mode's pages (twattila/settings_pages.hpp AssignPages): their sections (the Total War add-ons' names; the rest
@@ -283,6 +284,10 @@ struct RtSliders {
   float scene_test = 0.f;
 } rt_sliders;
 bool ray_tracing_installed = false;
+// Not on a card that can not trace them: the game's and the screen-space effects in their place.
+bool RaysRun() {
+  return ray_tracing_installed && !twattila::dlaa_bridge::RaysRefused();
+}
 // The rays' AO went into this frame's lighting (render thread; read at the present).
 std::atomic_bool rays_ambient_applied = false;
 // A replaced SSDO pass drew since the last lighting (render thread): the rays' AO is added only where one left the game's
@@ -452,7 +457,7 @@ void BuildRuntimeData() {
     ID3D11ShaderResourceView* sun_visibility = nullptr;
     ID3D11ShaderResourceView* ambient_visibility = nullptr;
     ID3D11DeviceContext* context = nullptr;
-    if (ray_tracing_installed && cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
+    if (RaysRun() && cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
       context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&context);
       if (rysesonofrome::ray_tracing::Trace(context)) {
@@ -499,7 +504,7 @@ void BuildRuntimeData() {
     renodx::utils::directx::TryNativeFromReShadeProxy(&context);
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
     rysesonofrome::specular_aa::Restore(context);
-    const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
+    const bool traced = RaysRun() && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
     // Traced: per pixel on the request (CurrentUse(): the last UpdateHelper's, the RR row with DLSS chosen).
     const bool per_pixel =
         traced && twattila::rt_scene::RayTracedLightBouncePerPixel(rysesonofrome::upscaling::CurrentUse().ray_reconstruction != 0);
@@ -523,7 +528,7 @@ void BuildRuntimeData() {
                                            .history = (keeps_history ? 0.95f : 0.f),
                                            .frame = (temporal ? shader_injection.ssao_frame : 0.f),
                                            // Not under path tracing: its bounces carry the light (RTXPT has no such feedback).
-                                           .bounces = ((ray_tracing_installed && rt_sliders.path_tracing != 0.f) ? 0.f : shader_injection.light_bounce_multi),
+                                           .bounces = ((RaysRun() && rt_sliders.path_tracing != 0.f) ? 0.f : shader_injection.light_bounce_multi),
                                            .checkerboard = ((keeps_history && !traced && shader_injection.light_bounce_checkerboard != 0.f) ? 1.f : 0.f),
                                            .backface = ((shader_injection.light_bounce_backface != 0.f) ? 1.f : 0.f),
                                            .auto_thickness = ((shader_injection.light_bounce_auto_thickness != 0.f) ? 1.f : 0.f),
@@ -550,7 +555,7 @@ void BuildRuntimeData() {
     if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&context);
-    rysesonofrome::contact_shadows::KeepClouds(context, ray_tracing_installed && rt_sliders.sun_shadows != 0.f && rt_sliders.replace_sun_maps != 0.f);
+    rysesonofrome::contact_shadows::KeepClouds(context, RaysRun() && rt_sliders.sun_shadows != 0.f && rt_sliders.replace_sun_maps != 0.f);
     return true;
   };
   for (const uint32_t cloud_shadow : {0xD4E2987Bu, 0x9B730E59u}) {
@@ -1023,7 +1028,7 @@ void BuildRuntimeData() {
           .tooltip = "GT-VBAO: contact shading that lets light pass behind thin things (railings, spears, grass)\n"
                      "instead of the game's dark halos. Experimental. Ray-traced AO and Path-Traced Ambient replace it.",
           .labels = {"Game's (SSDO)", "GT-VBAO"},
-          .is_enabled = [] { return !(ray_tracing_installed && (rt_sliders.ambient_occlusion != 0.f || PathAmbientWanted())); },
+          .is_enabled = [] { return !(RaysRun() && (rt_sliders.ambient_occlusion != 0.f || PathAmbientWanted())); },
       },
       new renodx::utils::settings::Setting{
           .key = "ssao_radius",
@@ -1227,7 +1232,7 @@ void BuildRuntimeData() {
           .max = 1.f,
           .format = "%.2f",
           .is_enabled = [] { return shader_injection.light_bounce > 0.f; },
-          .is_visible = [] { return !(ray_tracing_installed && rt_sliders.path_tracing != 0.f); },
+          .is_visible = [] { return !(RaysRun() && rt_sliders.path_tracing != 0.f); },
       },
       new renodx::utils::settings::Setting{
           .key = "light_bounce_denoise",
@@ -1289,6 +1294,7 @@ void BuildRuntimeData() {
       },
       // Ray tracing (ray_tracing.hpp): through renodx-tw-dlaa64.exe; on at launch only (restart).
       Note(FULL_DOWNLOAD_NOTE, "Ray Tracing (Experimental)", WARNING_TINT, HelperAbsent),
+      Note(NO_RAYS_NOTE, "Ray Tracing (Experimental)", WARNING_TINT, [] { return AnyRays() && twattila::dlaa_bridge::RaysRefused(); }),
       ray_button("RT/PT",
                  "Every ray-traced effect and path tracing on, the rest of this section at its default (restart the\n"
                  "game). Turns the Light Bounce on, and Ray Reconstruction where DLSS runs without it.",
@@ -1844,9 +1850,9 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
   // The next frame's one AO method (ours replaces the game's; a saved GT-VBAO with a ray-traced one runs the rays alone):
   // Path-Traced Ambient, else the ray-traced AO (the game's SSDO amount left out once the rays' went into a lighting,
   // the game's SSDO back after a frame without them), else the row's.
-  if (ray_tracing_installed && PathAmbientWanted()) {
+  if (RaysRun() && PathAmbientWanted()) {
     shader_injection.ao_method = 3.f;
-  } else if (ray_tracing_installed && rt_sliders.ambient_occlusion != 0.f) {
+  } else if (RaysRun() && rt_sliders.ambient_occlusion != 0.f) {
     shader_injection.ao_method = (rays_ambient_applied.exchange(false, std::memory_order_relaxed) ? 2.f : 0.f);
   } else {
     shader_injection.ao_method = shader_injection.ssao_mode;
@@ -1960,10 +1966,14 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.ambient_rays *= rays_of(rt_sliders.rays_ambient);
     rays.reflection_samples *= rays_of(rt_sliders.rays_reflections);
     rays.light_bounce_rays = std::min(rays.light_bounce_rays * rays_of(rt_sliders.rays_paths), 16u);
+    if (!RaysRun()) {
+      rays = {};
+      use = {};
+    }
     rysesonofrome::ray_tracing::Update(rays);
     rysesonofrome::shadow_skip::OnPresent(
-        (rt_sliders.sun_shadows != 0.f) ? static_cast<rysesonofrome::shadow_skip::Choice>(std::clamp(rt_sliders.skip_sun_maps, 0.f, 2.f))
-                                        : rysesonofrome::shadow_skip::OFF);
+        rays.sun_shadows ? static_cast<rysesonofrome::shadow_skip::Choice>(std::clamp(rt_sliders.skip_sun_maps, 0.f, 2.f))
+                         : rysesonofrome::shadow_skip::OFF);
   }
   rysesonofrome::graphics::UpdateHelper(swapchain, use, !IsHdrOutput());
 #ifdef RYSE_UI_DRAW_LOG

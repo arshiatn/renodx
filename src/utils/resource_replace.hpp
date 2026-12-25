@@ -22,6 +22,7 @@
 #include "./cross_addon.hpp"
 #include "./data.hpp"
 #include "./hash.hpp"
+#include "./path.hpp"
 #include "./png.hpp"
 #include "./resource.hpp"
 
@@ -713,7 +714,7 @@ inline bool DumpObservationToFile(
   if (!parent.empty()) {
     std::filesystem::create_directories(parent, filesystem_error);
     if (filesystem_error) {
-      if (error != nullptr) *error = std::format("Failed to create directory '{}': {}", parent.string(), filesystem_error.message());
+      if (error != nullptr) *error = std::format("Failed to create directory '{}': {}", renodx::utils::path::ToUtf8(parent), filesystem_error.message());
       return false;
     }
   }
@@ -753,7 +754,7 @@ inline bool DumpObservationToFile(
       }
     }
     if (!renodx::utils::png::WriteRgba8(target, observation.width, observation.height, rgba)) {
-      if (error != nullptr) *error = std::format("Failed to write PNG '{}'.", target.string());
+      if (error != nullptr) *error = std::format("Failed to write PNG '{}'.", renodx::utils::path::ToUtf8(target));
       return false;
     }
     return true;
@@ -761,14 +762,14 @@ inline bool DumpObservationToFile(
 
   std::ofstream stream(target, std::ios::binary);
   if (!stream.good()) {
-    if (error != nullptr) *error = std::format("Failed to open '{}' for writing.", target.string());
+    if (error != nullptr) *error = std::format("Failed to open '{}' for writing.", renodx::utils::path::ToUtf8(target));
     return false;
   }
   stream.write(
       reinterpret_cast<const char*>(observation.sample_bytes.data()),
       static_cast<std::streamsize>(observation.sample_bytes.size()));
   if (!stream.good()) {
-    if (error != nullptr) *error = std::format("Failed to write '{}'.", target.string());
+    if (error != nullptr) *error = std::format("Failed to write '{}'.", renodx::utils::path::ToUtf8(target));
     return false;
   }
   return true;

@@ -16,9 +16,19 @@
 
 namespace twattila::dlaa_helper {
 
+// The Agility SDK beside the helper (D3D12\D3D12Core.dll), for a device factory of its own: ray tracing's device, FSR's where Windows'
+// own D3D12 is too old for FSR 4.
+inline constexpr UINT AGILITY_SDK_VERSION = 621;
+inline constexpr GUID SDK_CONFIGURATION = {0x7cda6aca, 0xa03e, 0x49c8, {0x94, 0x58, 0x03, 0x34, 0xd2, 0x0e, 0x07, 0xce}};  // CLSID_D3D12SDKConfiguration
+
+// The Agility SDK's folder for CreateDeviceFactory, from the helper's exe: Microsoft's own value [DirectX-Specs D3D12Redistributable.md,
+// D3D12SDKPath: UTF-8, relative to the exe]. Not the folder's full path in the PC's code page: Windows does not find "D:\M\u00FCller\..." by it.
+inline constexpr const char* AGILITY_SDK_PATH = ".\\D3D12\\";
+
 // The test harnesses' device losses: `variable`=<n> (0: none) removes a device at the n-th call its owner counts, as a
 // GPU hang removes it (main.cpp makes a new one). RENODX_TW_TEST_DEVICE_REMOVAL: Ray Reconstruction's evaluations;
 // RENODX_TW_TEST_FG_DEVICE_REMOVAL: frame generation's presents (Streamline's or FSR's / XeSS's).
+// RENODX_TW_TEST_RAYS_DEVICE_REMOVAL: ray tracing's devices, right after each is made.
 inline long TestRemovalAt(const wchar_t* variable) {
   std::array<wchar_t, 16> value = {};
   if (GetEnvironmentVariableW(variable, value.data(), static_cast<DWORD>(value.size())) == 0) return 0;

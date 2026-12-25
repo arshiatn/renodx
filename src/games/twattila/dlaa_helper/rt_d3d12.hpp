@@ -53,6 +53,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../../utils/path.hpp"
 #include "../dlaa_bridge.h"
 #include "../rt_material_forms.h"
 #include "./camera_rows.hpp"
@@ -806,8 +807,8 @@ class RtScene12 {
 #endif
   // The add-on's process (its hit textures' block; 0: none), before Initialize.
   void SetGameProcess(uint32_t process) { game_process_ = process; }
-  // The device on the game's GPU, with DXR 1.1 (1.2 through the Agility SDK in `folder`\D3D12 when the driver has shader
-  // model 6.9); false: unavailable (the status says why).
+  // The device on the game's GPU, with DXR 1.1 (1.2 through the Agility SDK in `folder`\D3D12, `folder` the exe's, when the
+  // driver has shader model 6.9); false: unavailable (the status says why).
   // `details` (the addon's Log Details at the device's start): DRED, below. `any_gpu`: another vendor's GPU too (FSR or XeSS
   // chosen, which only Attila's list has: its own denoisers then; no other driver has run this yet, so Experimental);
   // not for good: a later set with it starts here. RENODX_TW_FAKE_VENDOR (tests): another vendor's.
@@ -873,7 +874,6 @@ class RtScene12 {
     // The Agility SDK through a device factory of its own (no developer mode; frame generation and Ray Reconstruction
     // keep Windows' runtime).
     std::string sdk = "Windows' D3D12";
-    const std::filesystem::path agility = folder / L"D3D12";
     ComPtr<ID3D12SDKConfiguration1> configuration;
     ComPtr<ID3D12DeviceFactory> factory;
     // DRED (Device Removed Extended Data): after a GPU fault or hang (ATN 2026-10-28: frozen, then no ray tracing until
@@ -885,10 +885,9 @@ class RtScene12 {
       settings->SetPageFaultEnablement(enablement);
       settings->SetBreadcrumbContextEnablement(enablement);
     };
-    if (std::filesystem::exists(agility / L"D3D12Core.dll")
+    if (std::filesystem::exists(folder / L"D3D12" / L"D3D12Core.dll")
         && SUCCEEDED(D3D12GetInterface(SDK_CONFIGURATION, IID_PPV_ARGS(configuration.GetAddressOf())))
-        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, (agility.string() + "\\").c_str(),
-                                                        IID_PPV_ARGS(factory.GetAddressOf())))) {
+        && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, AGILITY_SDK_PATH, IID_PPV_ARGS(factory.GetAddressOf())))) {
       factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
       if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
           SUCCEEDED(factory->GetConfigurationInterface(DRED_CONFIGURATION, IID_PPV_ARGS(settings.GetAddressOf())))) {
@@ -983,6 +982,12 @@ class RtScene12 {
     // Not for good: Windows refuses a process new devices for a while after GPU resets (ATN 2026-10-29: after four, "needs
     // DXR 1.1"); tried again at the next set.
     if (const HRESULT made = device_ ? S_OK : D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())); FAILED(made)) {
+      // A card below feature level 12_0 has no ray tracing either: for good. Asked with no device made (null), and only where a lower
+      // level is granted: Windows' refusals after a GPU reset stay a later set's.
+      if (SUCCEEDED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr))
+          && FAILED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), nullptr))) {
+        return Fail(dlaa_bridge::NO_RAY_TRACING);
+      }
       status_ = std::format("Ray tracing: no D3D12 device on the game's GPU (0x{:08X})", static_cast<uint32_t>(made));
       return false;
     }
@@ -1000,11 +1005,23 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
     PlayStamp("device");
 #endif
-    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
-    if (FAILED(device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5)))
-        || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) {
-      return Fail("Ray tracing needs a GPU and driver with DXR 1.1");
+    static const long test_removal_at = TestRemovalAt(L"RENODX_TW_TEST_RAYS_DEVICE_REMOVAL");
+    static std::atomic<long> test_devices = 0;
+    if (++test_devices == test_removal_at) {
+      TestRemove();
     }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
+    const HRESULT answered = device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5));
+    // The add-on takes NO_RAY_TRACING for good (RaysRefused): a device a GPU reset just took is not that, a new scene follows it
+    // (main.cpp restart_lost_scene).
+    if (FAILED(device_->GetDeviceRemovedReason())) {
+#if defined(CONTROL_REMOVED_RAYS)  // tests only: the removed device taken for a card without ray tracing (an RTX 5090's still names its tier)
+      return Fail(dlaa_bridge::NO_RAY_TRACING);
+#else
+      return Fail("Ray tracing: a GPU reset took its new device");
+#endif
+    }
+    if (FAILED(answered) || options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) return Fail(dlaa_bridge::NO_RAY_TRACING);
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // ReSTIR PT reads its duplication maps as UAVs: optional in D3D12 for their formats.
     pt_formats_ = std::ranges::all_of(std::array{PT_DUP_MAP_FORMAT, PT_SMOOTHED_FORMAT}, [&](DXGI_FORMAT format) {
@@ -4975,7 +4992,7 @@ class RtScene12 {
           done.notes + done.failed + ((done.notes_unsaid || done.failed_unsaid) ? "a failure found no memory for its words; " : "");
       const std::string summary = std::format("{} requests of frames {} to {} {} {}, {} MB{}{}", done.requests, done.first, done.last,
                                               done.outputs.on ? "written to" : "played without their outputs (RENODX_TW_PLAY_OUTPUTS off) into",
-                                              done.folder.string(), done.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
+                                              renodx::utils::path::ToUtf8(done.folder), done.bytes >> 20, failed.empty() ? std::string() : "; INCOMPLETE: " + failed,
                                               KeepFree().second);
       std::string line = summary + RecordingRoom(done);
       if (failed.empty() && done.requests != 0) {
@@ -5009,11 +5026,11 @@ class RtScene12 {
       return read_ahead;
     };
     if (requests.empty()) {
-      *report = std::format("no requests in {}", recording.string());
+      *report = std::format("no requests in {}", renodx::utils::path::ToUtf8(recording));
       return false;
     }
     if (!std::filesystem::exists(recording / L"complete.txt", error)) {
-      *report = std::format("{} has no complete.txt: its recording did not finish (the helper's log says why)", recording.string());
+      *report = std::format("{} has no complete.txt: its recording did not finish (the helper's log says why)", renodx::utils::path::ToUtf8(recording));
       return false;
     }
     // The shared textures: the inputs as the first request has them (every input then), the outputs as the state has them.
@@ -6440,7 +6457,7 @@ class RtScene12 {
   bool StartUses(const std::filesystem::path& folder, std::string* why) {
     use_file_.open(folder / "uses.tsv", std::ios::trunc);
     if (!use_file_) {
-      *why = std::format("{} could not be written", (folder / "uses.tsv").string());
+      *why = std::format("{} could not be written", renodx::utils::path::ToUtf8(folder / "uses.tsv"));
       return false;
     }
     use_file_ << "# renodx resident resource-use log v1 (tools/tw/round_notes/plan_1117/designs/grs_uses_log.md)\n"
@@ -9030,9 +9047,7 @@ class RtScene12 {
         // The hybrid's ReSTIR GI takes RTXDI GI's boiling filter too, at 0.2, Ray Reconstruction on or off [NV: RTXDI-Library
         // Source\ReSTIRGI.cpp:42-48; only ReSTIR PT turns it off under RR, ReSTIRPT.cpp:93-99]: a host bit, the filter's
         // pass before the reuse (below). RENODX_TW_REUSE_BOIL_OFF (tests): today's hybrid, no filter; in reference builds
-        // the unified mode's filter too (RENODX_BOIL_PLANT, below: the plant's P_off / N_off rows). Waves under 32 lanes
-        // skip it (rt_path.hlsli BoilTexel) [OURS: (a) RTXDI's header has no form below 32 lanes (Utils\BoilingFilter.hlsli
-        // :18-21, :42); Intel / WARP keep today's GI until C39b (c39b.patch) runs the twin there; ATN 12-12 Q2].
+        // the unified mode's filter too (RENODX_BOIL_PLANT, below: the plant's P_off / N_off rows).
         static const bool hybrid_boil_off = GetEnvironmentVariableW(L"RENODX_TW_REUSE_BOIL_OFF", nullptr, 0) != 0;
         if (reuse && !unified_gi && reuse_boil_pipeline_ && !hybrid_boil_off) {
           constants.reuse_tests |= REUSE_TEST_BOIL;
@@ -11089,8 +11104,6 @@ class RtScene12 {
   }
 
  private:
-  static constexpr UINT AGILITY_SDK_VERSION = 621;
-  static constexpr GUID SDK_CONFIGURATION = {0x7cda6aca, 0xa03e, 0x49c8, {0x94, 0x58, 0x03, 0x34, 0xd2, 0x0e, 0x07, 0xce}};
   static constexpr GUID DRED_CONFIGURATION = {0x4a75bbc4, 0x9ff4, 0x4ad8, {0x9f, 0x18, 0xab, 0xae, 0x84, 0xdc, 0x5f, 0xf2}};
   static constexpr GUID DEBUG_CONFIGURATION = {0xf2352aeb, 0xdd84, 0x49fe, {0xb9, 0x7b, 0xa9, 0xdc, 0xfd, 0xcc, 0x1b, 0x4f}};  // CLSID_D3D12Debug
   // DRED's operations as LostReport names them (the ones recorded here).
@@ -14890,7 +14903,7 @@ class RtScene12 {
         return true;
       }
       if (!disk_stopped_.exchange(true)) {
-        *stop += std::format("DISK STOP {:.1f} GB < {:g} + {:.3f} GB ({}){}; ", free_gb, keep_free_gb, file_gb, file.string(),
+        *stop += std::format("DISK STOP {:.1f} GB < {:g} + {:.3f} GB ({}){}; ", free_gb, keep_free_gb, file_gb, renodx::utils::path::ToUtf8(file),
                              known ? "" : ": its free space unknown");
         return false;
       }
@@ -15242,7 +15255,7 @@ class RtScene12 {
       // No census.json and no meta.json (the harness's and the jobs' done marker): the replicate stays unjudged.
       if (disk_stopped_) {
         slow_report_ += std::format("\n[TW reference] {}nothing more written into {} (no meta.json){}",
-                                    disk_stop.empty() ? std::string(STOPPED_EARLIER) : disk_stop, run.folder.string(),
+                                    disk_stop.empty() ? std::string(STOPPED_EARLIER) : disk_stop, renodx::utils::path::ToUtf8(run.folder),
                                     KeepFree().second);
         run.reads.clear();
         return;
@@ -15323,7 +15336,7 @@ class RtScene12 {
           unmatched += std::format("{}'{}'", unmatched.empty() ? "" : ", ", name);
         }
       }
-      slow_report_ += std::format("\n[TW reference] done: {}{}{}", run.folder.string(),
+      slow_report_ += std::format("\n[TW reference] done: {}{}{}", renodx::utils::path::ToUtf8(run.folder),
                                   unmatched.empty() ? std::string() : "; RENODX_TW_REF_FILES names that match no read: " + unmatched, KeepFree().second);
       run.reads.clear();
       return;
@@ -24174,7 +24187,7 @@ class RtScene12 {
     try {
       file->data.resize(error ? 0u : size);
     } catch (const std::bad_alloc&) {
-      *report = std::format("{} could not be read: no memory for its {} bytes", path.string(), size);
+      *report = std::format("{} could not be read: no memory for its {} bytes", renodx::utils::path::ToUtf8(path), size);
       return false;
     }
     // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s): the bytes each got, and why it
@@ -24226,14 +24239,14 @@ class RtScene12 {
     };
     const auto [got, failure] = read_parts(&file->data);
     if (error || size < sizeof(file->header) || got != size) {
-      *report = std::format("{} could not be read: {}, {} of {} bytes read, error {}; {}", path.string(),
+      *report = std::format("{} could not be read: {}, {} of {} bytes read, error {}; {}", renodx::utils::path::ToUtf8(path),
                             error ? std::format("its size: error {}", error.value()) : std::string("its size known"), got, file->data.size(), failure, free_commit());
       return false;
     }
     std::memcpy(&file->header, file->data.data(), sizeof(file->header));
     if (file->header.magic != recording::MAGIC || !recording::FormatPlayable(file->header.format) || file->header.bridge_version < dlaa_bridge::OLDEST_VERSION
         || file->header.bridge_version > dlaa_bridge::VERSION) {
-      *report = std::format("{} is another build's (format {}, bridge v{}; this helper: formats {} to {}, v{})", path.string(), file->header.format,
+      *report = std::format("{} is another build's (format {}, bridge v{}; this helper: formats {} to {}, v{})", renodx::utils::path::ToUtf8(path), file->header.format,
                             file->header.bridge_version, recording::OLDEST_FORMAT, recording::FORMAT, dlaa_bridge::VERSION);
       return false;
     }
@@ -24263,7 +24276,7 @@ class RtScene12 {
           std::memcpy(&columns, bytes.data(), sizeof(columns));
         }
         if (columns == 0 || file->header.format < recording::FORMAT) {
-          *report = std::format("{}: its {} is a crop of {} columns in a format-{} file", path.string(), name, columns, file->header.format);
+          *report = std::format("{}: its {} is a crop of {} columns in a format-{} file", renodx::utils::path::ToUtf8(path), name, columns, file->header.format);
           return false;
         }
         file->resources.push_back({.name = std::move(name), .bytes = bytes.subspan(sizeof(columns)), .columns = columns});
@@ -24280,7 +24293,7 @@ class RtScene12 {
     }
     const auto differs = std::ranges::mismatch(file->data, again).in1;
     *report = std::format(
-        "{} is truncated: the chunk at byte {} (kind {}, a name of {} bytes, {} bytes) has no room in the {} bytes read (the file has {} now); {}; {}", path.string(),
+        "{} is truncated: the chunk at byte {} (kind {}, a name of {} bytes, {} bytes) has no room in the {} bytes read (the file has {} now); {}; {}", renodx::utils::path::ToUtf8(path),
         chunk_at, chunk.kind, chunk.name_bytes, chunk.bytes, size, std::filesystem::file_size(path, error),
         !read_again                         ? std::string("it could not be read again")
         : (differs == file->data.end())     ? std::string("a second read gave the same bytes")
@@ -24302,7 +24315,7 @@ class RtScene12 {
     std::error_code error;
     std::vector<std::tuple<uint32_t, uint32_t, std::filesystem::path>> requests;
     for (const auto& entry : std::filesystem::directory_iterator(recording, error)) {
-      const std::string name = entry.path().filename().string();
+      const std::string name = renodx::utils::path::ToUtf8(entry.path().filename());
       uint32_t frame = 0;
       uint32_t index = 0;
       if (name.starts_with("request_") && sscanf_s(name.c_str(), "request_%u_%u_", &frame, &index) == 2) requests.emplace_back(frame, index, entry.path());
@@ -24598,7 +24611,7 @@ class RtScene12 {
     Written(specular_.Get(), DXGI_FORMAT_R16_FLOAT, SPECULAR_OPEN);
     Written(nullptr, DXGI_FORMAT_R8_UNORM, SPECULAR_OCCLUSION);
     planted_environment_ = side;
-    *report += std::format("; the game's environment planted: {} x {} x 6 of {}", side, side, file.string());
+    *report += std::format("; the game's environment planted: {} x {} x 6 of {}", side, side, renodx::utils::path::ToUtf8(file));
     return true;
   }
 

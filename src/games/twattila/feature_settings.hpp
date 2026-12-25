@@ -136,8 +136,10 @@ constexpr int MIN_CUSTOM_SCALE = 1;  // The lowest Custom where the game owns it
 // An upscaler in the helper: DLSS, FSR or XeSS (only Attila's list has more than DLSS).
 inline bool Upscaling(const AaSliders& sliders) { return sliders.method >= 5.f; }
 
-// DLSS with Ray Reconstruction chosen (its rows shown, the steps it does not take hidden).
-inline bool Reconstructing(const AaSliders& sliders) { return sliders.method == 5.f && sliders.ray_reconstruction != 0.f; }
+// DLSS with Ray Reconstruction chosen (its rows shown, the steps it does not take hidden); not where DLSS could not start.
+inline bool Reconstructing(const AaSliders& sliders) {
+  return sliders.method == 5.f && sliders.ray_reconstruction != 0.f && !dlaa_bridge::DlssRefused();
+}
 
 // The mode that runs, a place in DLSS_MODE_SCALES or CUSTOM_MODE: Auto's by the display's size.
 inline size_t DlssMode(const AaSliders& sliders) {

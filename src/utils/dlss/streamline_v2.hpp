@@ -33,6 +33,7 @@
 
 #include "../data.hpp"
 #include "../directx.hpp"
+#include "../path.hpp"
 #include "../platform.hpp"
 #include "../resource.hpp"
 #include "./DXGIFactoryWrapper.hpp"
@@ -69,10 +70,10 @@ SL_API sl::Result Hooked_slInit(const sl::Preferences& pref, uint64_t sdkVersion
         break;
       } else {
         auto path = std::filesystem::path(item);
-        s << path.string();
+        s << renodx::utils::path::ToUtf8(path);
       }
     }
-  s << ", pathToLogsAndData: " << (pref.pathToLogsAndData != nullptr ? std::filesystem::path(pref.pathToLogsAndData).string() : "");
+  s << ", pathToLogsAndData: " << (pref.pathToLogsAndData != nullptr ? renodx::utils::path::ToUtf8(std::filesystem::path(pref.pathToLogsAndData)) : "");
   s << ", flags:";
   bool has_flag = false;
   if (pref.flags & sl::PreferenceFlags::eDisableCLStateTracking) {

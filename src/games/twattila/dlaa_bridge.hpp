@@ -330,6 +330,8 @@ struct Bridge {
   // DLSS could not start on this GPU (the helper's dlss_refused): FSR in its place until the game restarts (DlssRefused;
   // read by the settings' thread too).
   std::atomic<bool> dlss_refused = false;
+  // This graphics card or its driver has no DirectX Raytracing 1.1 (NO_RAY_TRACING): the settings run without rays (RaysRefused).
+  std::atomic<bool> rays_refused = false;
   // The colour last written into `color` is the light's square root (the upscaler's input for L, M, Ray Reconstruction): the
   // helper's paths square it back (RT_PATH_COLOR_SQUARE_ROOT).
   bool color_square_root = false;
@@ -1463,6 +1465,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     Shutdown();
   }
   if (internal::HelperLost()) return false;
+  // No textures for rays on a card that can not trace them: the next set is without them.
+  ray_tracing = ray_tracing && !bridge.rays_refused.load(std::memory_order_relaxed);
   reflections = reflections && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
@@ -2099,6 +2103,13 @@ bool Request(ID3D11DeviceContext* context, RequestKind kind, Fill&& fill) {
   return Queued(context4->Wait(bridge.fence.Get(), bridge.value));
 }
 
+// The helper's NO_RAY_TRACING latched (RaysRefused), said once: the word goes with the rays' requests, which end here.
+inline void LatchRaysRefused() {
+  if (bridge.shared != nullptr && std::string_view(bridge.shared->rt_status).starts_with(NO_RAY_TRACING) && !bridge.rays_refused.exchange(true)) {
+    renodx::utils::log::w("[Total War] ", NO_RAY_TRACING, ": the effects without rays run in their place until the game restarts.");
+  }
+}
+
 }  // namespace internal
 
 // Before the game's GPU writes the shared textures (the DLAA inputs, the frame generation frames) on `context`: the
@@ -2121,7 +2132,7 @@ inline void BeforeSharedWrites(ID3D11DeviceContext* context) {
 // traced this frame.
 inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request) {
   if (!bridge.ray_tracing) return false;
-  return internal::Request(context, TRACE_SCENE, [&](Shared* shared) {
+  const bool traced = internal::Request(context, TRACE_SCENE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 1;
     shared->rt_flags = request.flags;
@@ -2217,6 +2228,9 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       offset += static_cast<uint32_t>((data.size() + 15) / 16 * 16);
     }
   });
+  // Here too: a game that traces without an upscaler (Shogun 2) never asks for an evaluation.
+  internal::LatchRaysRefused();
+  return traced;
 }
 
 // The helper's compact draw state (v16, rt_compact_ok): 0 none taken, else it changes each time its sets were dropped
@@ -2558,6 +2572,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   if (bridge.shared != nullptr && bridge.shared->dlss_refused != 0 && !bridge.dlss_refused.exchange(true)) {
     renodx::utils::log::w("[Total War] DLSS could not start (", bridge.status, "): FSR runs in its place until the game restarts.");
   }
+  internal::LatchRaysRefused();
   if (bridge.shared != nullptr) {
     // Ray tracing's counts change every frame: its line is logged when the part before ": " changes, else with Log Details
     // each minute.
@@ -2606,6 +2621,11 @@ inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes
 // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX or the driver): the settings run FSR in its place.
 inline bool DlssRefused() {
   return bridge.dlss_refused.load(std::memory_order_relaxed);
+}
+
+// This graphics card or its driver can not trace rays: the settings run the effects without them.
+inline bool RaysRefused() {
+  return bridge.rays_refused.load(std::memory_order_relaxed);
 }
 
 // A present through frame generation (the frame and HUD-less frame written on `context` before this): the helper copies

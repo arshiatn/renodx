@@ -48,6 +48,7 @@
 #include "../../utils/command_action_fast.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/hash.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/shader.hpp"
@@ -2064,8 +2065,9 @@ inline float RangeScale() {
   return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
 }
 
+// Nothing is captured or asked for on a card that can not trace rays, whatever a game's own Settings ask (Shogun 2, Ryse, R.U.S.E.).
 inline bool Enabled() {
-  return RaysBesideSpecularOcclusion(runtime.settings) || runtime.settings.specular_occlusion;
+  return !dlaa_bridge::RaysRefused() && (RaysBesideSpecularOcclusion(runtime.settings) || runtime.settings.specular_occlusion);
 }
 
 // The rays' Light Bounce this frame or the last, traced or kept (applied_bounce_frame): Path-Traced Ambient's window
@@ -8130,7 +8132,7 @@ inline void Update(const Settings& settings) {
     if (GetTickCount64() >= profile.end_time) {
       profile.file.close();
       renodx::utils::log::i(std::format("[Total War] Ray tracing profile: {} frames saved to {} (the helper's requests: tw_rt_profile_helper.csv).",
-                                        profile.frames, profile.path.string()));
+                                        profile.frames, renodx::utils::path::ToUtf8(profile.path)));
     }
   }
   if (runtime.status_line_without_helper && runtime.status_log_time == 0 && !dlaa_bridge::TraceStatus().empty()
@@ -8650,10 +8652,10 @@ inline void StartProfile() {
   auto& profile = runtime.profile;
   if (profile.file.is_open()) return;
   profile = {};
-  profile.path = renodx::utils::platform::GetCurrentProcessPath().parent_path() / "tw_rt_profile.csv";
+  profile.path = renodx::utils::path::GetExecutableBasePath() / "tw_rt_profile.csv";
   profile.file.open(profile.path, std::ios::trunc);
   if (!profile.file) {
-    renodx::utils::log::w("[Total War] Ray tracing profile: ", profile.path.string(), " could not be written.");
+    renodx::utils::log::w("[Total War] Ray tracing profile: ", renodx::utils::path::ToUtf8(profile.path), " could not be written.");
     return;
   }
   // left_out_mtexels are texels as they would have been captured, three a triangle for a mesh without its set: not to be compared
@@ -8676,7 +8678,7 @@ inline void StartProfile() {
   profile.set_ticks = runtime.set_ticks.load();
   profile.left_out = runtime.costs.left_out;
   profile.no_room = runtime.costs.no_room;
-  renodx::utils::log::i("[Total War] Ray tracing profile: recording 30 s into ", profile.path.string(), "; the game's memory: ", internal::GameMemory(), ".");
+  renodx::utils::log::i("[Total War] Ray tracing profile: recording 30 s into ", renodx::utils::path::ToUtf8(profile.path), "; the game's memory: ", internal::GameMemory(), ".");
 }
 
 // After a present's Update: how full the soldiers' room in the ray scene was in the frame that ended; none while the rays do

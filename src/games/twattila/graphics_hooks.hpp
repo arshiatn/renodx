@@ -37,6 +37,7 @@
 #include "../../utils/data.hpp"
 #include "../../utils/detour.hpp"
 #include "../../utils/log.hpp"
+#include "../../utils/path.hpp"
 #include "../../utils/settings.hpp"
 #include "../twrome2/engine_tweaks.hpp"
 #include "./device_loss.hpp"
@@ -564,7 +565,7 @@ static void FinishGrassDump(std::string_view reason) {
                         " cells visited, ", dump.draws, " DrawScrub calls, ", dump.row_draws, " grass draws' rows",
                         (dump.truncated ? " (a cap reached)" : ""), ", update ",
                         static_cast<double>(dump.clean_ticks) * 1000.0 / static_cast<double>(frequency.QuadPart),
-                        " ms; ", reason, ": ", dump.path.string());
+                        " ms; ", reason, ": ", renodx::utils::path::ToUtf8(dump.path));
   dump.state = DUMP_IDLE;
 }
 
@@ -577,7 +578,7 @@ static void StartGrassDump(const uint8_t* scrub) {
   dump.path = std::filesystem::path(exe).parent_path() / std::format("tw_grass_dump_{}.bin", ++dump.sequence);
   dump.file.open(dump.path, std::ios::binary | std::ios::trunc);
   if (!dump.file) {
-    renodx::utils::log::e("[Total War] Grass dump: ", dump.path.string(), " could not be written");
+    renodx::utils::log::e("[Total War] Grass dump: ", renodx::utils::path::ToUtf8(dump.path), " could not be written");
     dump.state = DUMP_IDLE;
     return;
   }

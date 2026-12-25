@@ -382,7 +382,8 @@ bool ray_tracing_installed = false;
 // Output follows the render scale).
 twattila::rt_scene::Settings RaySettings() {
   const auto& rows = rt_sliders;
-  const auto on = [](float value) { return value != 0.f; };
+  // None on a card that can not trace them: the game's and the screen-space effects in their place.
+  const auto on = [](float value) { return value != 0.f && !twattila::dlaa_bridge::RaysRefused(); };
   const auto count = [](float value, int min, int max) { return static_cast<uint32_t>(std::clamp(static_cast<int>(value), min, max)); };
   twattila::rt_scene::Settings rays;
   rays.sun_shadows = on(rows.sun_shadows);
@@ -2134,7 +2135,10 @@ void BuildRuntimeData() {
       amount("LightBounceMultiBounce", &shader_injection.light_bounce_multi_bounce, 0.f, "Multi-Bounce", gi_section,
              "Bounced light bounces again: fuller light in deep shadows and narrow streets. Almost free.", 0.f, 1.f, "%.2f", gi_on,
              // Not under path tracing: its bounces and SHaRC carry the light (twattila/light_bounce.hpp SetRayTraced).
-             [] { return !(ray_tracing_installed && rt_sliders.light_bounce != 0.f && rt_sliders.path_tracing != 0.f); }),
+             [] {
+               return !(ray_tracing_installed && !twattila::dlaa_bridge::RaysRefused() && rt_sliders.light_bounce != 0.f
+                        && rt_sliders.path_tracing != 0.f);
+             }),
       choice("LightBounceCheckerboard", &shader_injection.light_bounce_checkerboard, 1.f, "Checkerboard", gi_section,
              "Half the screen traced each frame, the rest kept from the last frames.\n"
              "About 2x faster; can lag a little behind fast motion.\n"
@@ -2225,9 +2229,11 @@ void BuildRuntimeData() {
   settings.insert(settings.end(), {
       twattila::graphics_page::Note(twattila::graphics_page::FULL_DOWNLOAD_NOTE, RAYS_SECTION, twattila::graphics_page::WARNING_TINT,
                                     [] { return !twattila::dlaa_bridge::HelperInstalled(); }),
+      twattila::graphics_page::Note(twattila::graphics_page::NO_RAYS_NOTE, RAYS_SECTION, twattila::graphics_page::WARNING_TINT,
+                                    [any_rays] { return any_rays() && twattila::dlaa_bridge::RaysRefused(); }),
       new Setting{
           .value_type = SettingValueType::TEXT,
-          .label = "Needs an RTX GPU and renodx-tw-dlaa64.exe next to the add-on.",
+          .label = "Needs renodx-tw-dlaa64.exe next to the add-on. On Radeon and Arc the rays run with FSR or XeSS only.",
           .section = RAYS_SECTION,
           .is_visible = helper,
       },
