@@ -139,10 +139,10 @@ $mutants = @(
   @{ N = 54; Gate = 12; File = 'dlaa_bridge.hpp'; What = 'a missed evaluation leaves its answer standing'; Anchor = 'bridge.reconstruction_answered = evaluated;'
      Edit = 'bridge.reconstruction_answered = (tw_unified_mutant == 54 && bridge.reconstruction_answered) || evaluated;' },
   # Gates 13, 14 and 16: Attila 64's program alone; 15: the other games'.
-  @{ N = 55; Gate = 16; File = 'rt_core.hpp'; What = 'the row''s own sky rays with nothing shared'; Anchor = 'own_sky_rays = runtime.settings.path_sky_apart && shares;'
-     Edit = 'own_sky_rays = runtime.settings.path_sky_apart && (shares || tw_unified_mutant == 55);' },
-  @{ N = 56; Gate = 13; File = 'rt_scene.hpp'; What = 'the cache''s row at the other games'' default'; Anchor = '.default_value = SHARC_DEFAULT,'
-     Edit = '.default_value = (tw_unified_mutant == 56 ? 0.f : SHARC_DEFAULT),' },
+  @{ N = 90; Gate = 16; File = 'rt_core.hpp'; What = 'the row''s own sky rays with nothing shared'; Anchor = 'own_sky_rays = runtime.settings.path_sky_apart && shares;'
+     Edit = 'own_sky_rays = runtime.settings.path_sky_apart && (shares || tw_unified_mutant == 90);' },
+  @{ N = 91; Gate = 13; File = 'rt_scene.hpp'; What = 'the cache''s row at the other games'' default'; Anchor = '.default_value = SHARC_DEFAULT,'
+     Edit = '.default_value = (tw_unified_mutant == 91 ? 0.f : SHARC_DEFAULT),' },
   @{ N = 57; Gate = 13; File = 'rt_scene.hpp'; What = 'the ambient rays'' row at the other games'' default'; Anchor = '.default_value = AMBIENT_RAYS_DEFAULT,'
      Edit = '.default_value = (tw_unified_mutant == 57 ? 2.f : AMBIENT_RAYS_DEFAULT),' },
   @{ N = 58; Gate = 13; File = 'rt_scene.hpp'; What = 'the slider starts with the cache off'; Anchor = 'float sharc = SHARC_DEFAULT;'
