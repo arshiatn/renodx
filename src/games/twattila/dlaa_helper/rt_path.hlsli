@@ -461,14 +461,16 @@ static const float CACHE_LIFETIME = CACHE_LIFETIME_FRAMES;
 #else
 static const float CACHE_LIFETIME = 1800.f;
 #endif
-// The cache's room: when it fills, the cells unseen longest go first [NV: Binder, Fricke, Keller, Massively Parallel Path Space
-// Filtering 2019 (arXiv 1902.05942) 3.4.3: evicted by last access time; SHARC docs\Integration.md:196: a shorter life where the
-// table is too full]. Behind cache_owners' words stand the life in use (frames) and the cells by age: rt_cache_resolve counts one
-// entry in 64, the next frame's rt_cache_fill makes the life of it.
+// The cache's room: when it fills, the cells that neither the picture showed nor SHaRC's update paths asked for (rt_sharc_update.hlsli)
+// the longest go first [NV: Binder, Fricke, Keller, Massively Parallel Path Space Filtering 2019 (arXiv 1902.05942) 3.4.3: evicted
+// by last access time; SHARC docs\Integration.md:196: a shorter life where the table is too full]. Behind cache_owners' words
+// stand the life in use (frames) and the cells by age: rt_cache_resolve counts one entry in 64, the next frame's rt_cache_fill
+// makes the life of it. Without SHaRC only the picture (and the light the paths add) renews a cell.
 // [OURS OP-398: the 40 %. At 40 % taken a window of 8 is full for 0.1 to 0.4 % of new cells, at 92 to 99 % for 65 to 94 %.]
 static const uint CACHE_ROOM = CACHE_ENTRIES * 4u;  // bytes
-static const uint CACHE_AGE_STEP = 64u;             // frames, and the shortest life [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:48]
-static const uint CACHE_AGES = 29u;                 // 29 x 64 frames: past CACHE_LIFETIME
+static const uint CACHE_AGE_STEP = 16u;             // frames
+static const uint CACHE_AGES = 113u;                // 113 x 16 frames: past CACHE_LIFETIME
+static const uint CACHE_AGES_LEAST = 4u;            // the shortest life, 64 frames [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:48]
 static const uint CACHE_COUNTED_MOST = CACHE_ENTRIES / 64u * 2u / 5u;
 #if defined(CONTROL_CACHE_NO_RELEARN)
 // R-963's control (lab only): no path leaves the cache out.

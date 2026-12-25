@@ -117,6 +117,13 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     const float3 colour = RoomColour(position);
 #else
     const float3 colour = HitColour(position, normal);
+    // A cell the rays still ask for stays (rt_path.hlsli CACHE_ROOM) [NV: Binder, Fricke, Keller 2019 3.4.3: evicted is what was
+    // not queried for a time; SHaRC renews a voxel in the same place, by an update path's hit, SharcCommon.h SharcUpdateHit].
+    // Every lane writes the same words.
+    uint asked;
+    if (writes && CacheFind(position, normal, asked) && cache_albedo[asked].x != 0u) {
+      cache_albedo[asked] = uint2(cache_albedo[asked].x, frame + 1u);
+    }
 #endif
     float3 own = 0.f;
     if (vertex != 0u || whole) {

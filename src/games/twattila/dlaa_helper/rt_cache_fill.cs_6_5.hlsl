@@ -60,7 +60,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     for (uint age = 0u; age < CACHE_AGES; ++age) {
       kept += cache_owners.Load(CACHE_ROOM + 4u + age * 4u);
       cache_owners.Store(CACHE_ROOM + 4u + age * 4u, 0u);
-      if (kept > CACHE_COUNTED_MOST) life = min(life, max(age, 1u));
+      if (kept > CACHE_COUNTED_MOST) life = min(life, max(age, CACHE_AGES_LEAST));
     }
     cache_owners.Store(CACHE_ROOM, life * CACHE_AGE_STEP);
   }

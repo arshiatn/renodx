@@ -6,8 +6,9 @@
 // The helper's radiance cache, resolved (rt_path.hlsli; after the fill, before the paths): each cell seen this frame
 // moves CACHE_BLEND of the way toward this frame's mean (a new one takes it), its sums cleared, with the guides its
 // owner's base colour written (rt_cache_fill: the lowest texel that added to it); cells whose light and
-// base colour went unseen for CACHE_LIFETIME frames, fewer in a full cache (CACHE_ROOM), are dropped. The first thread solves the learned lighting from this
-// frame's sums (the line through them), blends it into the kept one and clears the sums.
+// base colour went unseen and unasked for CACHE_LIFETIME frames, fewer in a full cache (CACHE_ROOM), are dropped. The first
+// thread solves the learned lighting from this frame's sums (the line through them), blends it into the kept one and clears
+// the sums.
 // [OURS: the cache and the learned lighting; why, and NVIDIA's form, at rt_path.hlsli CACHE_ENTRIES.]
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_cache_resolve.h -Vn RT_CACHE_RESOLVE.
 #include "./rt_path.hlsli"
