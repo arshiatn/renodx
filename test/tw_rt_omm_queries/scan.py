@@ -46,6 +46,8 @@ for name, (plain, with_omm, without_omm) in queries.items():
       failures.append(f'{name}: {own.upper()} is read nowhere in rt_d3d12.hpp')
   elif own + '_omm' + name[len(own):] not in queries:
     failures.append(f'{name}: {plain} DXR 1.1 ray queries and no _omm twin (runs on the micromapped TLAS)')
+if not queries:
+  failures.append(f'no header with a ray query in {folder}')
 print(f'{len(queries)} headers with ray queries in {folder}')
 for line in failures:
   print('FAIL ' + line)
