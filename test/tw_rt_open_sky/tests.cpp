@@ -111,7 +111,9 @@
 //    mirror's 0 (its ray meets the ground).
 //    16 frames with the history and the filter (rt_reflect_filter.cs_6_5.hlsl): each pixel's kept share is the running mean of its
 //    own frames, over 12 at most, and what goes out is the 5 x 5 tent of the kept shares, at every roughness. CONTROL
-//    MUTANT_REFLECT_OCCLUSION_SHORT: the lobe's lengths (a mirror's: none).
+//    MUTANT_REFLECT_OCCLUSION_SHORT: the lobe's lengths (a mirror's: none). What goes out may lie 0.6 of an 8-bit step off: so far
+//    Direct3D lets a float become a UNORM (D3D11.3 functional spec 3.2.3.6). The bar was the half step until 12-25: the RTX 5090
+//    left 1282 of 136800 past it in each of four runs. The log has those and the farthest.
 // 24. Far Water From Waves (R-2824, rt_water_facet.hlsli): a river's rays by the mean and the spread of its waves, six eye heights from 0.3 to
 //    60 degrees, four azimuths, the waves' mean toward and away from the eye, in a white sky, over a bank and with towers behind it: against
 //    the plain sums over every facet, each weighed by the area it shows and none below .001 (NVIDIA WaveWorks' max(.001, V.NN), over Z.NN as
@@ -4123,6 +4125,8 @@ int main(int argc, char** argv) {
     std::array<std::array<size_t, 2>, 2> kept_wrong = {};  // an arm's pixels: the kept share or its frames, the shown share
     std::array<std::array<size_t, 2>, 2> mirror_wrong = {};
     size_t kept_pixels = 0;
+    size_t past_half = 0;       // the player's arm: the shown shares over half an 8-bit step off, and the farthest in steps
+    double farthest_shown = 0.0;
     bool exact_picture_holds = true;
     std::array<size_t, 2> upright_missed = {};  // without the bit, the 10 m reach's
     size_t upright_cells = 0;
@@ -4276,7 +4280,12 @@ int main(int argc, char** argv) {
                 tent += (3 - std::abs(down)) * (3 - std::abs(right)) * half_at(kept, (index + (static_cast<ptrdiff_t>(down) * SPAN) + right) * 2) / 81.0;
               }
             }
-            const bool shown_off = std::abs((shown[index] / 255.0) - tent) > (0.5 / 255.0) + 1e-4;
+            const double shown_steps = std::abs(shown[index] - (tent * 255.0));
+            const bool shown_off = shown_steps > 0.6 + 3e-4;  // 3e-4: the filter's own sum in floats
+            if (arm == 0) {
+              past_half += (shown_steps > 0.5 + (1e-4 * 255.0)) ? 1 : 0;
+              farthest_shown = std::max(farthest_shown, shown_steps);
+            }
             kept_wrong[arm][0] += kept_off ? 1 : 0;
             kept_wrong[arm][1] += shown_off ? 1 : 0;
             if (x < static_cast<int>(CELL)) {
@@ -4340,8 +4349,8 @@ int main(int argc, char** argv) {
     std::printf("%s 19 CONTROL a reach of 10 m: %zu of %zu upright cells off\n", reach_missed ? "PASS" : "FAIL", upright_missed[1], upright_cells);
     failures += (shipped_holds ? 0 : 1) + (lobe_missed ? 0 : 1) + (reach_missed ? 0 : 1);
     const bool kept_holds = kept_pixels != 0 && kept_wrong[0][0] == 0 && kept_wrong[0][1] == 0;
-    std::printf("%s 19 history of 12 frames and one filter at every roughness: %zu kept shares and %zu shown ones off, of %zu\n", kept_holds ? "PASS" : "FAIL", kept_wrong[0][0], kept_wrong[0][1],
-                kept_pixels);
+    std::printf("%s 19 history of 12 frames and one filter at every roughness: %zu kept shares and %zu shown ones off, of %zu; %zu shown ones past the half step, the farthest %.4f steps\n",
+                kept_holds ? "PASS" : "FAIL", kept_wrong[0][0], kept_wrong[0][1], kept_pixels, past_half, farthest_shown);
     // A mirror's column: no history (every pixel's frame count), no filter (most: a pixel whose neighbours are all alike shows the same).
     const size_t mirror_pixels = occluded_places.size() * (CELL - 2) * (CELL - 4);
     const bool short_missed = mirror_wrong[1][0] == mirror_pixels && mirror_wrong[1][1] > mirror_pixels / 2;

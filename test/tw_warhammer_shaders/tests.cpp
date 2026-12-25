@@ -243,9 +243,8 @@
 //    of the values, every variant gap seen 10 times below that floor.
 // 36. Torch and Fire Shadows below 100% (the build's embed: Warhammer's D0C67938 and 5D1695BC, Warhammer II's D96A8DC3, 9DD90B27,
 //    F550D451 and 0764179D, both games' skin builds and Warhammer's spot lights, nothing at t42 / b9), 8 lights each at gamma 1
-//    and 2.2, the spot lights with and without their light shaft: at 100% the game's bytes on a 4 x 4 G-buffer (within 1e-4, or both
-//    black: SameLight); the same view in the corner of 8 x 8 targets with cb12 0.5 our 100% picture bit for bit, and
-//    in 6 x 6 targets with cb12 2 / 3 our 100% picture bit for bit at that uv (the last column's
+//    and 2.2, the spot lights with and without their light shaft: at 100% the game's bytes on a 4 x 4 G-buffer (within 1e-4); the
+//    same view in the corner of 8 x 8 targets with cb12 0.5 our 100% picture bit for bit, and in 6 x 6 targets with cb12 2 / 3 our 100% picture bit for bit at that uv (the last column's
 //    and row's one rounding step of 2^-24 off, named). CONTROL: 8 x 8 with cb12 unbound (as it was) differs.
 // 37. The ground in the rays (the build's embed: Warhammer's 4 rt_capture_terrain_custom*, Warhammer II's 2) from 256 random
 //    vertices: at any camera the lower of the two heights the game's own bytes draw it at, the camera over it (no push) and 1 km
@@ -263,7 +262,7 @@
 //    the clear distance and where the march starts past 400 m; t44's torch light added. CONTROL: the game's bytes take no t43.
 // 41. Torch and Fire Shadows' tables (read from the add-ons' source: Rome II's 42 point light builds, Warhammer's 32 and Warhammer II's
 //    24 point and spot light builds): each build's own bytes, the game's torch shadow map open, against its plain build's (1e-4) and
-//    against the shader of ours that draws it (1e-4, or both black: SameLight; Rome II as tools/tw/rome2/lights_r3: 5e-3 or 1e-6); the map closed darkens the
+//    against the shader of ours that draws it (1e-4; Rome II as tools/tw/rome2/lights_r3: 5e-3 or 1e-6); the map closed darkens the
 //    builds listed with a map and no other; under the rays' mask (t42, b9) ours is black, or its own bits, or its own bits for a light
 //    0.3 m away (a spot light's shaft stays); the falloff the table says, from the light at three reaches; and the instances' semantics
 //    rt_scene reads, against the game's vertex shaders. WARHAMMER_SHADERS_LIGHT_ROOT: another tree for the tables and our light shaders
@@ -5667,6 +5666,7 @@ static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::spa
       {"camera_position", 0, {0.f, 0.f, -3.f}},
       {"inv_view_projection", 0, {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}},
       {"g_screen_size", 0, {pixels, pixels, 1.f / pixels, 1.f / pixels}},
+      {"camera_near_far", 0, {0.5f, 5000.f}},  // the spot lights' shaft ends at the far plane: at 0 it is black everywhere
       {"g_viewport_offset_scale", 0, {nudge[0], nudge[1], 1.f, 1.f}},
       {"g_gamma_output", 0, {gamma}},
       {"g_inv_gamma_output", 0, {1.f / gamma}},
@@ -5792,18 +5792,6 @@ static LightInputs LightRunInputs(uint32_t run, bool spot, float brightness = 1.
           {"TEXCOORD6", {0.5f, 0.5f, static_cast<float>(run % 2), 0.5f}}};
 }
 
-// Under this a light adds nothing to the game's light target: half of a 16-bit float's smallest step (2^-24; an 11-bit
-// float's is 2^-20).
-constexpr float BLACK_LIGHT = 0x1p-25f;
-
-// Parts 36's and 41's bar: a light's value within 1e-4 of the game's, or both black (in a run dimmed by `brightness`: that much less).
-// Outside a spot light's cone the light is 0, and its shaft leaves the rounding of the cone's edge there (about 1e-15 of 15,000): another
-// one in Warhammer's own ps_4_0 builds than in its own ps_4_1 and ps_5_0 ones and in ours, whose refactoringAllowed lets the driver
-// reorder the sums (ours without that flag draws the ps_4_0 builds' bits).
-static bool SameLight(float a, float b, float brightness = 1.f) {
-  return Near(a, b, 1e-4f) || (std::fabs(a) < BLACK_LIGHT * brightness && std::fabs(b) < BLACK_LIGHT * brightness);
-}
-
 // Part 36.
 static void TestLightRenderShare(const std::string& root, const std::string& dump, const std::string& wh2_dump) {
   struct Light {
@@ -5830,8 +5818,6 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
     std::array<int, 9> third_misses = {};
     int control = 0;
     float largest = 0.f;
-    int black = 0;  // off the game's by more than 1e-4, both black
-    float largest_black = 0.f;
     for (uint32_t run = 0; run < 8; ++run) {
       const auto inputs = LightRunInputs(run, light.spot);
       const auto expected = DrawLightView(game, game, inputs, run, 4, 0.f, gamma);
@@ -5859,14 +5845,10 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
         for (size_t channel = 0; channel < 3; ++channel) {
           ++values;
           const float want = expected[pixel][channel];
-          lit += (want >= BLACK_LIGHT) ? 1 : 0;
-          const bool right = std::isfinite(want) && SameLight(full[pixel][channel], want);
+          lit += (want > 0.f) ? 1 : 0;
+          const bool right = std::isfinite(want) && Near(full[pixel][channel], want, 1e-4f);
           game_misses += right ? 0 : 1;
-          if (right && !Near(full[pixel][channel], want, 1e-4f)) {
-            ++black;
-            largest_black = std::max({largest_black, std::fabs(want), std::fabs(full[pixel][channel])});
-          }
-          if (std::fabs(want) >= BLACK_LIGHT) largest = std::max(largest, std::fabs((full[pixel][channel] / want) - 1.f));
+          if (want != 0.f) largest = std::max(largest, std::fabs((full[pixel][channel] / want) - 1.f));
           half_differ += (std::memcmp(&half[pixel][channel], &full[pixel][channel], 4) == 0) ? 0 : 1;
           control += Near(unbound[pixel][channel], full[pixel][channel], 1e-2f) ? 0 : 1;
         }
@@ -5877,9 +5859,9 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
     CHECK(lit > values / 4 && game_misses == 0 && half_differ == 0 && *third_least == 0, "render share %s gamma %.1f: of %d values %d lit, %d off the game's, 50%% %d, 67%% %d",
           name, gamma, values, lit, game_misses, half_differ, *third_least);
     CHECK(control > lit / 2, "render share %s CONTROL: without its share %d of %d lit values differ", name, control, lit);
-    std::printf("render share: %s gamma %.1f, %d values (%d lit): 100%% off the game's %d (largest %.3g; %d more both black, at most %.3g); 50%% not our 100%% to the bit "
-                "%d; 67%% not to the bit with the last column's / row's uv %+d / %+d steps of 2^-24: %d (0 / 0 steps: %d); CONTROL 50%% without its share: %d differ\n",
-                name, gamma, values, lit, game_misses, largest, black, largest_black, half_differ, (step / 3) - 1, (step % 3) - 1, *third_least, third_misses[4], control);
+    std::printf("render share: %s gamma %.1f, %d values (%d lit): 100%% off the game's %d (largest %.3g); 50%% not our 100%% to the bit %d; 67%% not to the bit with the "
+                "last column's / row's uv %+d / %+d steps of 2^-24: %d (0 / 0 steps: %d); CONTROL 50%% without its share: %d differ\n",
+                name, gamma, values, lit, game_misses, largest, half_differ, (step / 3) - 1, (step % 3) - 1, *third_least, third_misses[4], control);
   }
 }
 
@@ -5959,8 +5941,6 @@ static void TestLightBuilds(const std::string& root, const std::string& game_nam
   size_t values_judged = 0;  // of the falloff
   float largest_twin = 0.f;
   float largest_ours = 0.f;
-  size_t values_black = 0;  // off the game's by more than 1e-4, both black
-  float largest_black = 0.f;
   size_t good = 0;
   for (const auto& build : builds) {
     char name[16];
@@ -6015,15 +5995,10 @@ static void TestLightBuilds(const std::string& root, const std::string& game_nam
           const float plain_off = std::fabs(plain[pixel][channel] - want);
           const float our_off = std::fabs(drawn[pixel][channel] - want);
           // Rome II's decompiled copies: tools/tw/rome2/lights_r3's bar (7CB7BB8A's compiler reorders: 0.124 % off its own game bytes).
-          const bool right = rome ? (our_off <= 5e-3f * std::fabs(want) || our_off <= 1e-6f) : SameLight(drawn[pixel][channel], want, brightness);
-          twin_misses += (std::isfinite(want) && SameLight(plain[pixel][channel], want, brightness)) ? 0 : 1;
+          const bool right = rome ? (our_off <= 5e-3f * std::fabs(want) || our_off <= 1e-6f) : Near(drawn[pixel][channel], want, 1e-4f);
+          twin_misses += (std::isfinite(want) && Near(plain[pixel][channel], want, 1e-4f)) ? 0 : 1;
           our_misses += (std::isfinite(want) && right) ? 0 : 1;
-          for (const float value : {plain[pixel][channel], drawn[pixel][channel]}) {
-            if (rome || Near(value, want, 1e-4f) || !SameLight(value, want, brightness)) continue;
-            ++values_black;
-            largest_black = std::max({largest_black, std::fabs(want), std::fabs(value)});
-          }
-          if (want >= BLACK_LIGHT * brightness) {
+          if (want > 0.f) {
             ++lit;
             largest_twin = std::max(largest_twin, plain_off / want);
             largest_ours = std::max(largest_ours, our_off / want);
@@ -6061,9 +6036,8 @@ static void TestLightBuilds(const std::string& root, const std::string& game_nam
     values_lit += static_cast<size_t>(lit);
     values_judged += static_cast<size_t>(votes);
   }
-  std::printf("light builds %s: %zu of %zu right, %zu values (%zu lit): off the plain build by at most %.3g, ours by %.3g; %zu more both black, at most %.3g; "
-              "%zu values judge the falloff\n",
-              game_name.c_str(), good, builds.size(), values, values_lit, largest_twin, largest_ours, values_black, largest_black, values_judged);
+  std::printf("light builds %s: %zu of %zu right, %zu values (%zu lit): off the plain build by at most %.3g, ours by %.3g; %zu values judge the falloff\n", game_name.c_str(),
+              good, builds.size(), values, values_lit, largest_twin, largest_ours, values_judged);
   if (rome) return;  // its light stands in b2 (above: g_light_position, g_light_colour, g_light_radius by name)
 
   // Where rt_scene reads an instance's light, against what the game's vertex shader hands the pixel shader from it.

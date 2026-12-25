@@ -1384,14 +1384,17 @@ int main(int argc, char** argv) {
                        && sky_texels[8][3] == 0.f;
     const bool learning_same = learning_specular == plain_specular && learning_diffuse == plain_diffuse;
 
-    // b. The paths bring the sky: the black cube in the diffuse's place, the game's own back after the draw.
+    // b. The paths bring the sky: the black cube in the diffuse's place, the game's own back after the draw. The passes ask
+    //    paths_replace, which rt_core's Update sets at a present (the row, the paths learned, a bounce of theirs shown lately).
     runtime.path_ambient_on = true;
+    runtime.paths_replace = true;
     const auto [paths_specular, paths_diffuse] = draw_sky(axes, diffuse_cube.Get(), specular_cube.Get(), exposure.Get(), true);
     const bool cube_back = after_cube == diffuse_cube.Get();
     const bool diffuse_black = std::ranges::all_of(paths_diffuse, [](const Texel& texel) { return texel == Texel{}; });
     const bool specular_same = paths_specular == plain_specular;
     // CONTROL: Path-Traced Ambient off: the game's diffuse, the paths' sky zeros.
     ray_state.settings.path_ambient = false;
+    runtime.paths_replace = false;
     const auto [off_specular, off_diffuse] = draw_sky(axes, diffuse_cube.Get(), specular_cube.Get(), exposure.Get(), true);
     const auto off_texels = ReadBack<Texel>(sun.Get(), 16, 1);
     const bool off_game = off_diffuse == plain_diffuse && off_specular == plain_specular

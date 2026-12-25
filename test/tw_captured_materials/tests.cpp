@@ -397,6 +397,12 @@ int main(int argc, char** arguments) {
   present();
   REQUIRE(draw(warm_up, 0, &wrapped) == 1);
   trace();
+  // The stand-in helper never answers the textures' lists: the wait for the cut-outs' masks runs out before the first cell
+  // (hit_texture_pages.hpp MasksOnTheirWay; test/tw_rt_mesh_reuse M1 has its length).
+  for (uint32_t list = 0; list < twattila::hit_textures::PROBE_LISTS; ++list) {
+    present();
+    core::Trace(context.Get(), nullptr, core::Camera{});
+  }
   present();
   REQUIRE(material::surfaces.On());
 
