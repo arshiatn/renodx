@@ -62,7 +62,7 @@ RWTexture2D<float4> ref_candidate_last : register(u66);
 // The reference's: the current group's sum, Welford's mean and M2 over the group means, each group's mean (grids up to
 // 1920 x 1080), the aux counts (x the primary surfaces met, twice those off their pixel (RefPrimary), y the rays past a cap or an
 // overflow, z the paths cut at the
-// vertex cap, w REF_REFLECT's samples above the horizon, REF_PATHS's and REF_REFLECT_LIGHT's inside hits: RefNearest's
+// vertex cap (the variant `sun`, which has no paths: 1/512ths of the sun's visible share), w REF_REFLECT's samples above the horizon, REF_PATHS's and REF_REFLECT_LIGHT's inside hits: RefNearest's
 // `inside`, counted always, each ending its path only with REF_INSIDE_DARK).
 RWTexture2D<float4> ref_group_sum : register(u67);
 RWTexture2D<float4> ref_mean : register(u68);
@@ -712,18 +712,25 @@ float3 RefSunLight() {
   return (given.w != 0.f) ? given.rgb : light_kept[1].rgb;
 }
 
-// The sun's visibility from a surface: one point of its disk (radius sun_cone, by `u`) through RefSunTransmittance. With a mask
-// given by name: from the surface the screen shows each blade once, as the player's sun shadows; from a path's hit (`path_hit`)
-// the path's own rays, a leaf blocks. [NV: RTXPT's shadow ray at a hit, one mask, alpha tests only (PathTracerBridgeDonut.hlsli:119-142);
-// the helper's paths the same, rt_path.hlsli SunReaches.] Without a name: every blade and its still copy too, as before.
-float RefSunVisibility(float3 surface, float3 normal, float2 u, bool path_hit, inout uint overflow) {
+// The direction to one point of the sun's disk (radius sun_cone, by `u`; 0 without a sun): the surface's angle and the ray both take it.
+// [NV: RTXPT IntroHitLighting.hlsli:84-112.] The angle to the disk's middle read up to 13 % too dark inside half shadows at 3 degrees (R-2985).
+float3 RefSunPoint(float2 u) {
   const float4 toward_sun = sun[uint2(0, 0)];
-  if (toward_sun.w == 0.f || dot(normal, toward_sun.xyz) <= 0.f) return 0.f;
+#if MUTANT_REF_SURFACE_LIGHT != 1  // tests only (test/tw_rt_reference): a sky without a sun still aims
+  if (toward_sun.w == 0.f) return 0.f;
+#endif
   float3 tangent;
   float3 bitangent;
   RefBasis(toward_sun.xyz, tangent, bitangent);
   const float2 disk = RefConcentricDisk(u) * (sun_cone * ((RefBreak() == REF_BREAK_CONE2) ? 2.f : 1.f));
-  const float3 direction = normalize(toward_sun.xyz + tangent * disk.x + bitangent * disk.y);
+  return normalize(toward_sun.xyz + tangent * disk.x + bitangent * disk.y);
+}
+
+// The visibility of the sun's point in `direction` (RefSunPoint) from a surface, through RefSunTransmittance. With a mask
+// given by name: from the surface the screen shows each blade once, as the player's sun shadows; from a path's hit (`path_hit`)
+// the path's own rays, a leaf blocks. [NV: RTXPT's shadow ray at a hit, one mask, alpha tests only (PathTracerBridgeDonut.hlsli:119-142);
+// the helper's paths the same, rt_path.hlsli SunReaches.] Without a name: every blade and its still copy too, as before.
+float RefSunVisibility(float3 surface, float3 normal, float3 direction, bool path_hit, inout uint overflow) {
   if (dot(normal, direction) <= 0.f) return 0.f;
   const bool as_path = path_hit && RefMask() != REF_MASK_UNSET;
 #if defined(MUTANT_REF_HIT_SUN)  // tests only (test/tw_rt_reference): the path hit's sun ray meets every blade and its still copy
@@ -809,11 +816,22 @@ float3 RefArriving(bool whole, uint index, float3 surface, float3 normal, out fl
 #define REF_ROUTE_WHOLE false
 #endif
 
+// Whether a light in `direction` stands on the far side of the triangle `face` (its normal on the start's side; 0: one start): its ray then
+// leaves from behind it, as the player's (rt_camera.hlsli PixelSunStart, R-2609). A leaf whose triangle faces away while its drawn normal is
+// lit would block itself from the near side; a solid is blocked by its own far side.
+bool RefFromBehind(float3 face, float3 direction) {
+#if MUTANT_REF_SURFACE_LIGHT == 2  // tests only: every ray from the camera's side
+  return false;
+#else
+  return dot(face, direction) < 0.f;
+#endif
+}
+
 // Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; `whole`: all of them, in
 // `full`; else the paths' first 32 of b4's, `same_route` without the cells): the game's falloff by LightArriving, RefLightReaches' ray
 // (`u` its disk point with `on_disk` and REF_LIGHT_DISK; REF_DIRECT's exact sum passes false: every light's centre). A real torch
-// with `on_disk` is a sphere, REF_LIGHT_DISK set or not: RefRealPoint's point.
-float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
+// with `on_disk` is a sphere, REF_LIGHT_DISK set or not: RefRealPoint's point. A ray starts at `surface`, or `behind` it (RefFromBehind).
+float3 RefLights(float3 surface, float3 behind, float3 face, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
   float3 total = 0.f;
   const uint count = whole ? REF_WHOLE_COUNT : min(light_count, 32u);
   [loop]
@@ -829,9 +847,36 @@ float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2
       arriving = RefArriving(whole, index, surface, normal, direction, light_distance);
     }
     if (all(arriving <= 0.f)) continue;
-    if (RefLightReaches(index, surface, direction, light_distance, on_disk && !real, u, overflow)) total += arriving;
+    const float3 start = RefFromBehind(face, direction) ? behind : surface;
+    if (RefLightReaches(index, start, direction, light_distance, on_disk && !real, u, overflow)) total += arriving;
   }
   return total;
+}
+float3 RefLights(float3 surface, float3 normal, bool whole, bool on_disk, float2 u, inout uint overflow) {
+  return RefLights(surface, surface, 0.f, normal, whole, on_disk, u, overflow);
+}
+
+// The direct light arriving at a texel's own surface (the variants `lout`, `sun`, `torches`): a point of the sun's disk (`with_sun`), every
+// local light (`with_lights`). `front` and `behind`: the starts on the two sides of its triangle, `face` the triangle's normal on
+// `front`'s side. `sun_share`: how much of the sun's disk this draw sees (0 or 1, or what thin cloth lets through).
+float3 RefSurfaceLight(float3 front, float3 behind, float3 face, float3 normal, bool with_sun, bool with_lights, float2 u, out float sun_share,
+                       inout uint overflow) {
+  float3 arriving = 0.f;
+  sun_share = 0.f;
+  if (with_sun) {
+    const float3 toward_sun = RefSunPoint(u);
+    sun_share = RefSunVisibility(RefFromBehind(face, toward_sun) ? behind : front, normal, toward_sun, false, overflow);
+#if MUTANT_REF_SURFACE_LIGHT == 3  // tests only: the angle to the disk's middle
+    arriving = RefSunLight() * max(dot(normal, sun[uint2(0, 0)].xyz), 0.f) * sun_share;
+#else
+    arriving = RefSunLight() * max(dot(normal, toward_sun), 0.f) * sun_share;
+#endif
+#if MUTANT_REF_SURFACE_LIGHT == 4  // tests only: the share with the angle in it
+    sun_share *= max(dot(normal, toward_sun), 0.f);
+#endif
+  }
+  if (with_lights && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefLights(front, behind, face, normal, true, true, u, overflow);
+  return arriving;
 }
 
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
@@ -899,14 +944,18 @@ float RefTransmittance(uint record_index) {
 float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 albedo, bool furnace, float2 u, inout uint overflow) {
   if (furnace) return albedo * ref_parameters[0].y;
   const float transmittance = RefTransmittance(record_index);
-  const float3 toward_sun = sun[uint2(0, 0)].xyz;
+  const float3 toward_sun = RefSunPoint(u);
+#if MUTANT_REF_SURFACE_LIGHT == 5  // tests only: a hit's angle to the disk's middle
+  const float n_dot_l = dot(normal, sun[uint2(0, 0)].xyz);
+#else
   const float n_dot_l = dot(normal, toward_sun);
+#endif
   const float3 front = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
   float3 emitted = 0.f;
   if (n_dot_l > 0.f) {
-    emitted = RefSunLight() * n_dot_l * RefSunVisibility(front, normal, u, true, overflow);
+    emitted = RefSunLight() * n_dot_l * RefSunVisibility(front, normal, toward_sun, true, overflow);
   } else if (transmittance > 0.f) {
-    emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, u, true, overflow);
+    emitted = RefSunLight() * (-n_dot_l * transmittance) * RefSunVisibility(LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale), -normal, toward_sun, true, overflow);
   }
   if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, normal, true, true, u, overflow);
   return albedo * emitted;

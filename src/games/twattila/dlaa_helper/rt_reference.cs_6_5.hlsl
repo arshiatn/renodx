@@ -265,10 +265,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 normal;
     float3 origin;
     float3 surface = position.xyz;
-#if !defined(REF_PATHS)
     float3 face_normal = 0.f;  // with REF_DRAWN_NORMAL: a draw behind the triangle's own plane brings no light
-#endif
 #if defined(REF_PATHS)
+    float3 origin_behind = 0.f;  // the start on the first triangle's far side
     if (variant == REF_PARTICLE || variant == REF_PARTICLE_SHADOWED) {
       // E7-P: the frozen position is the particle's point (RefParticleLight; no surface to re-trace), its plane from the
       // positions where they are planar (RefParticleLight's step clears it), else none.
@@ -284,6 +283,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow);
       surface = primary_point.position;
       origin = LeavingOrigin(surface, primary_point.face_normal, primary_point.error_scale);
+      face_normal = primary_point.face_normal;
+      origin_behind = LeavingOrigin(surface, -face_normal, primary_point.error_scale);
       if ((ref_word & REF_DRAWN_NORMAL) != 0u) {
         normal = PixelNormal(pixel, position);
       }
@@ -375,7 +376,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 screen_albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO;
     // The direct term's rays to every light's centre, also with REF_LIGHT_DISK (ku0a_ MUST 1: u (0.5, 0.5) gave lights >= 1
     // a fixed off-centre point, frac(0.5 + R2 x index)).
-    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, normal, false, false, 0.f, overflow) : 0.f;
+    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, origin_behind, face_normal, normal, false, false, 0.f, overflow) : 0.f;
 #else
     const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
     const float alpha = ReflectAlpha(roughness);
@@ -415,11 +416,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       } else if (variant == REF_LOUT || variant == REF_SUN || variant == REF_TORCHES) {
         // The light the screen's surface sends back under the screen route's cut: its base colour x the sun's (a point of
         // its disk) and every local light's, no bounce; `sun` and `torches` the one half's light arriving.
-        float3 arriving = 0.f;
-        if (variant != REF_TORCHES) {
-          arriving = RefSunLight() * max(dot(normal, sun[uint2(0, 0)].xyz), 0.f) * RefSunVisibility(origin, normal, u, false, overflow);
-        }
-        if (variant != REF_SUN && (path_flags & PATH_LOCAL_LIGHTS) != 0u) arriving += RefLights(origin, normal, true, true, u, overflow);
+        float sun_share;
+        const float3 arriving = RefSurfaceLight(origin, origin_behind, face_normal, normal, variant != REF_TORCHES, variant != REF_SUN, u, sun_share, overflow);
+        // The share alone: what a shadow denoiser hands to a game that takes the angle to the disk's middle itself.
+        if (variant == REF_SUN) cut += (uint)(sun_share * 512.f + 0.5f);
         sum += float4((variant == REF_LOUT) ? screen_albedo * arriving : arriving, 1.f);
       } else if (variant == REF_SAME_ROUTE) {
         // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it).
