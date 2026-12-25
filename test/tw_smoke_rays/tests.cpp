@@ -15,8 +15,11 @@
 // chance: rt_di_shade.hlsl's own TorchSmokeLeft: the mean of 1,024 frames within 0.5 % of the ray without chance; without DI_SMOKE
 //   exactly 1.
 // wires: the host's lines that no ray here runs through.
+// fires: what two of the game's fires leave of their own light by the loop's rule (sizes, numbers and curves of its effect files), said,
+//   not judged.
 // Planted, each caught by the part it is meant for: a mirrored card; the two triangles' places swapped; the squares drawn in as a
-//   disc's; the next picture's id; a particle met twice; boxes of half the size; another record's words; cards that do not turn.
+//   disc's; the next picture's id; a particle met twice; boxes of half the size; a leaning card taken as square; another record's
+//   words; cards that do not turn; no switch.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder>
 #include "../tw_rt_neeat/gpu.hpp"
 
@@ -81,9 +84,10 @@ struct Particle {
   float mix;
   float opacity;
   float stretch;
+  float oval = 0.f;  // not 0: in its picture's place a soft oval, this opaque in the middle (Fires)
   [[nodiscard]] uint32_t Emitter() const { return (((way * PICTURES) + picture) * 3) + pivot; }
 };
-constexpr uint32_t EMITTERS = WAYS * PICTURES * 3;
+constexpr uint32_t EMITTERS = uint32_t{WAYS} * PICTURES * 3;
 constexpr float CELL = 0.25f;
 
 std::vector<Particle> MakeParticles() {
@@ -95,12 +99,12 @@ std::vector<Particle> MakeParticles() {
     Particle& particle = particles[index];
     particle.way = index % WAYS;
     particle.picture = (index / WAYS) % PICTURES;
-    particle.pivot = (index / (WAYS * PICTURES)) % 3;
+    particle.pivot = (index / (uint32_t{WAYS} * PICTURES)) % 3;
     particle.place = {range(-8.f, 8.f), range(2.f, 8.f), range(-8.f, 8.f)};
     particle.velocity = Unit({range(-1.f, 1.f), range(0.2f, 1.f), range(-1.f, 1.f)}) * range(0.5f, 3.f);
     particle.size = {range(1.f, 3.5f), range(1.f, 3.5f)};
-    // An upright card keeps its axis only unturned; one along its velocity is a rectangle only unturned (the game shears it).
-    const float angle = (particle.way == FACING || particle.way == FLAT) ? range(0.f, 6.2831f) : 0.f;
+    // A card with an axis keeps it only unturned; a long one that stands in the world leans when it is turned (the game shears it).
+    const float angle = (particle.way == FACING || particle.way == FLAT || particle.way == STANDING) ? range(0.f, 6.2831f) : 0.f;
     particle.turn = {std::cos(angle), std::sin(angle)};
     particle.cell = {CELL * static_cast<float>(whole(4)), CELL * static_cast<float>(whole(4))};
     particle.next = {CELL * static_cast<float>(whole(4)), CELL * static_cast<float>(whole(4))};
@@ -201,7 +205,9 @@ double Takes(const Particle& particle, const Card& card, const Vector& origin, c
   if (!(std::abs(a) < 1. && std::abs(b) < 1.) || along <= -radius || (end != 0. && along >= end)) return 0.;
   const double far_off = std::hypot(a, b);
   double alpha = 1.;
-  if (particle.picture == FIRST || particle.picture == SECOND) {
+  if (particle.oval != 0.f) {
+    alpha = particle.oval * std::cos(a * 1.5707963) * std::cos(b * 1.5707963);
+  } else if (particle.picture == FIRST || particle.picture == SECOND) {
     const double column = CELL * (a + 1.) * 0.5;
     const double row = CELL * (1. - ((b + 1.) * 0.5));
     alpha = std::lerp(Alpha(particle.picture, particle.cell[0] + column, particle.cell[1] + row), Alpha(particle.picture, particle.next[0] + column, particle.next[1] + row), double{particle.mix});
@@ -599,6 +605,77 @@ Truth Loop(const Bench& bench) {
   return truth;
 }
 
+// A torch and nothing but its own fire's cards, 64 ways to it, up to 45 degrees from below and 20 from above, at 48 moments: the light
+// left 2, 5 and 10 m away. The fires: flames that rise ever faster (a street torch's, 0.15 of the size; a big fire's), and the big
+// one's smoke. An oval's middle: the game's pictures' mean opacity (flame 0.042, smoke 0.103) by the oval's own mean, 4 / pi^2.
+void Fires() {
+  struct Fire {
+    const char* name;
+    float scale;
+    double light;  // metres over the fire's foot
+    uint32_t smoke;
+  };
+  constexpr std::array<Fire, 3> FIRES = {{{"a street torch's flame", 0.15f, 0.78, 0}, {"a big fire's flames", 1.f, 2., 0}, {"a big fire's flames and smoke", 1.f, 2., 95}}};
+  constexpr uint32_t FLAMES = 57;  // 27.5 a second for 2.1 seconds
+  constexpr uint32_t MOMENTS = 48;
+  constexpr uint32_t DIRECTIONS = 64;
+  constexpr float OVAL_MEAN = 0.405285f;
+  std::mt19937 rng(28251);
+  const auto range = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(rng); };
+  for (const Fire& fire : FIRES) {
+    const Vector light = {0., fire.light, 0.};
+    std::string line;
+    for (const double metres : {2., 5., 10.}) {
+      double sum = 0.;
+      double darkest = 0.;
+      for (uint32_t moment = 0; moment < MOMENTS; ++moment) {
+        std::vector<Particle> cards(FLAMES + fire.smoke);
+        for (uint32_t index = 0; index < cards.size(); ++index) {
+          Particle& card = cards[index];
+          const bool flame = index < FLAMES;
+          const float share = range(0.f, 1.f);  // of its life
+          const float age = share * (flame ? range(1.7f, 2.5f) : range(8.f, 11.f));
+          const float faster = flame ? range(1.f, 2.f) : 0.f;
+          const float speed = flame ? 0.1f + (faster * age) : range(3.f, 4.f);
+          const float around = range(0.f, 6.2831f);
+          const float ring = flame ? range(0.2f, 1.2f) : range(0.1f, 0.5f);
+          const float risen = flame ? (0.1f * age) + (faster * age * age * 0.5f) + range(-0.1f, 0.15f) : speed * age;
+          const float size = fire.scale * (flame ? std::lerp(1.3f, 1.8f, share) * range(0.6f, 1.4f) : std::lerp(4.f, 12.f, share) * range(0.8f, 1.2f));
+          const float turned = flame ? 0.f : range(0.f, 6.2831f);
+          card.way = flame ? ALONG : FACING;
+          card.picture = NONE;
+          card.pivot = flame ? 1 : 0;
+          card.place = Vector{ring * std::cos(around), risen, ring * std::sin(around)} * fire.scale;
+          card.velocity = {0., speed * fire.scale, 0.};
+          card.size = {size, size};
+          card.turn = {std::cos(turned), std::sin(turned)};
+          card.stretch = 2.5f * size / fire.scale;  // Build divides by the size, the game by the fire's scale
+          card.oval = (flame ? 0.042f : 0.103f) / OVAL_MEAN;
+          if (flame) {
+            card.opacity = range(0.8f, 1.2f) * std::min(share / 0.3f, (1.f - share) / 0.7f);
+          } else {
+            card.opacity = range(0.63f, 0.77f) * std::min({share / 0.15f, 1.f, (1.f - share) / 0.64f});
+          }
+        }
+        double lowest = 1.;
+        for (uint32_t way = 0; way < DIRECTIONS; ++way) {
+          const double around = range(0.f, 6.2831f);
+          const double up = range(-0.3491f, 0.7854f);
+          const Vector direction = {std::cos(up) * std::cos(around), std::sin(up), std::cos(up) * std::sin(around)};  // toward the light
+          const Vector origin = light - (direction * metres);
+          double left = 1.;
+          for (const Particle& card : cards) left *= 1. - Takes(card, Build(card, Unit(light - card.place), &direction), origin, direction, metres - 0.02);
+          sum += left;
+          lowest = std::min(lowest, left);
+        }
+        darkest += lowest;
+      }
+      line += std::format("  {:.0f} m {:.2f} (its darkest way {:.2f})", metres, sum / (MOMENTS * DIRECTIONS), darkest / MOMENTS);
+    }
+    std::printf("  told: %s leave of their own light at%s\n", fire.name, line.c_str());
+  }
+}
+
 double Mean(const auto& values) {
   double sum = 0.;
   for (const auto value : values) sum += value;
@@ -637,6 +714,7 @@ int main(int argc, char** argv) {
   double turn = 0.;
   for (size_t index = 0; index < truth.torch.size(); ++index) turn += std::abs(truth.torch[index] - truth.game[index]) / static_cast<double>(truth.torch.size());
   std::printf("  told: a card with an axis turned across the ray (RTX Remix), not toward its own place (the game): %.4f of the light on average\n", turn);
+  Fires();
 
   const Verdict shipped = Judge(bench, bench.Trace({}), truth, FIRST_PICTURE);
   Check(shipped.words, "the words: every card's own");
@@ -656,6 +734,8 @@ int main(int argc, char** argv) {
   caught("the next picture's id", {.picture = FIRST_PICTURE + 1}, &Verdict::sun);
   caught("a particle met twice", {.defines = {"CONTROL_SMOKE_TWICE"}}, &Verdict::torch);
   caught("boxes of half the size", {.boxes = {{"rt_smoke_boxes.cs_6_5.hlsl", "const float half_side = sqrt(", "const float half_side = 0.5f * sqrt("}}}, &Verdict::torch);
+  caught("a leaning card taken as square",
+         {.rays = {{"rt_smoke_rays.hlsli", "(shares * squares.yx - shares.yx * leaning) / (squares.x * squares.y - leaning * leaning)", "shares / squares"}}}, &Verdict::torch);
   caught("another record's words", {.record = SMOKE_RECORD - 1}, &Verdict::torch);
   caught("cards that do not turn to the torch", {.rays = {{"rt_smoke_rays.hlsli", "if (smoke.kind == 0u) {", "if (false) {"}}}, &Verdict::torch);
   caught("no switch", {.rays = {{"rt_di_shade.hlsl", "(di_flags & DI_SMOKE) == 0u || !(ray_length", "!(ray_length"}}}, &Verdict::chance);
@@ -663,7 +743,8 @@ int main(int argc, char** argv) {
   // The host's lines.
   const auto once = [&](const std::string& file, const std::string& line) {
     std::ifstream stream(repository + "\\src\\games\\twattila\\" + file, std::ios::binary);
-    const std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    std::erase(text, '\r');
     return !line.empty() && text.contains(line) && text.find(line) == text.rfind(line);
   };
   Check(once("dlaa_helper\\rt_d3d12.hpp", "boxes_dispatch = {smoke_record + sun_cards_count, quads};")
@@ -673,6 +754,12 @@ int main(int argc, char** argv) {
   Check(once("dlaa_helper\\rt_di_shade.hlsl", "weight *= TorchSmokeLeft(surface.origin, light_sample.position, uint4(id.xy, frame, DIM_SMOKE_TORCH));")
             && once("dlaa_helper\\rt_neeat_first.hlsl", "pick.arriving *= TorchSmokeLeft(origin, pick.light_point, uint4(id.xy, frame, DIM_SMOKE_TORCH + ray));"),
         "wires: both of the torches' passes ask it once");
+  Check(once("rt_core.hpp", "      if (runtime.settings.smoke_shadows) {\n        runtime.particles = 0;")
+            && once("dlaa_helper\\rt_d3d12.hpp", "BindTraced(list, slot, decided.scene, decided.smoke, decided.settings,"),
+        "wires: the map keeps its particles; the torches' request has the smoke at its address");
+  Check(once("rt_core.hpp", "const bool cards_for_torches = runtime.settings.smoke_cards && runtime.di_frame + 1 == runtime.frame;")
+            && once("rt_core.hpp", "(runtime.settings.smoke_shadows || (cards_for_torches && cards)) && smoke_quads != 0"),
+        "wires: beside the smoke's map no cards while no torch asks");
   std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;
 }
