@@ -183,8 +183,12 @@ float4 ReadTerrainPaint(TERRAIN_INPUTS inputs, TerrainHit hit, uint layer, float
   float slice = trunc((mapping * 4.f) + step);
   float mip = TerrainMip(inputs, TERRAIN_MAP_DIFFUSE_ARRAY, metres, hit.footprint) + TERRAIN_ARRAY_BIAS;
   float2 place = hit.world.xz / metres;
-  return lerp(inputs.Sample(TERRAIN_MAP_DIFFUSE_ARRAY, float3(place, slice), mip),
-              inputs.Sample(TERRAIN_MAP_DIFFUSE_ARRAY, float3(place, slice + 1.f), mip), frac(step));
+  float share = frac(step);
+  float4 paint = inputs.Sample(TERRAIN_MAP_DIFFUSE_ARRAY, float3(place, slice), mip);
+  [branch] if (share != 0.f) {
+    paint = lerp(paint, inputs.Sample(TERRAIN_MAP_DIFFUSE_ARRAY, float3(place, slice + 1.f), mip), share);
+  }
+  return paint;
 }
 
 // The mask's two painted layers.
@@ -324,18 +328,25 @@ TerrainMaterial JoinTerrain(TERRAIN_INPUTS inputs, uint join, TerrainSums sums, 
     float3 near_colour = inputs.Sample(TERRAIN_MAP_INFIELD_DIFFUSE, place, TerrainMip(inputs, TERRAIN_MAP_INFIELD_DIFFUSE, infield.x, hit.footprint)).rgb;
     float3 near_normal = TerrainFarNormal(
         inputs.Sample(TERRAIN_MAP_INFIELD_NORMAL, place, TerrainMip(inputs, TERRAIN_MAP_INFIELD_NORMAL, infield.x, hit.footprint)));
-    float3 far_colour = ReadTerrainMap(inputs, hit, TERRAIN_MAP_FAR_DIFFUSE).rgb;
     float2 edge = (infield * 0.5f) - offsets.z;
     float2 outside = saturate((abs(hit.world.xz) - edge) / ((infield * 0.5f) - edge));
     float amount = max(TerrainSmooth(outside.x), TerrainSmooth(outside.y));
-    material.colour = lerp(near_colour * near_colour, far_colour * far_colour, amount);
-    material.normal = lerp(near_normal, TerrainFarNormal(ReadTerrainMap(inputs, hit, TERRAIN_MAP_FAR_NORMAL)), amount);
+    material.colour = near_colour * near_colour;
+    material.normal = near_normal;
+    [branch] if (amount != 0.f) {
+      float3 far_colour = ReadTerrainMap(inputs, hit, TERRAIN_MAP_FAR_DIFFUSE).rgb;
+      material.colour = lerp(material.colour, far_colour * far_colour, amount);
+      material.normal = lerp(material.normal, TerrainFarNormal(ReadTerrainMap(inputs, hit, TERRAIN_MAP_FAR_NORMAL)), amount);
+    }
     material.colour = AddTerrainMask(inputs, hit, sums.gloss.z / (sums.colour.w + 0.001f), material.colour);
     AddTerrainMiddle(inputs, hit, distance, 1.f, material.colour, material.normal);
     float4 details = inputs.Constant(TERRAIN_CONSTANTS_SURFACE, 1u);
-    float detail = inputs.Sample(TERRAIN_MAP_NEAR_COLOUR, float3(hit.world.xz / details.y, 0.f),
-                                 TerrainMip(inputs, TERRAIN_MAP_NEAR_COLOUR, details.y, hit.footprint)).x;
-    material.colour = lerp(material.colour, material.colour * detail, (1.f - saturate(distance / details.x)) * details.z);
+    float near_share = (1.f - saturate(distance / details.x)) * details.z;
+    [branch] if (near_share != 0.f) {
+      float detail = inputs.Sample(TERRAIN_MAP_NEAR_COLOUR, float3(hit.world.xz / details.y, 0.f),
+                                   TerrainMip(inputs, TERRAIN_MAP_NEAR_COLOUR, details.y, hit.footprint)).x;
+      material.colour = lerp(material.colour, material.colour * detail, near_share);
+    }
   } else {
     // The pages' form has whole values, not sums.
     float weight = (form == TERRAIN_JOIN_PAGES ? 1.f : sums.colour.w + 0.001f);

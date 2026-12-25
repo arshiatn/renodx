@@ -217,9 +217,10 @@ MaterialPoint MaterialUnpack(uint form, MaterialWords words, float3 weights, flo
 }
 
 // ---- The layers
-// A layer whose factor is 0 is not read: a test of the factor before the reads it multiplies [NV: Stephenson and Rangan, PGZ, CC
-// 2021, sections 3 and 4.3; theirs votes over the wave as its other side is a second copy of the code, here it is empty]. The picture
-// is the same to the bit, but for a snow normal's second normalize.
+// A layer whose factor is known to be 0 before its reads is not read: a test of the factor before the reads it multiplies [NV:
+// Stephenson and Rangan, PGZ, CC 2021, sections 2.1, 3 and 4.2 with its footnote 2; theirs votes over the wave as its other side is a
+// second copy of the code, here it is empty]. Still read: a burning cloth's damage map, a decal's normal. The picture is the same to
+// the bit where the compiler does not rearrange sums, but for a snow normal's second normalize.
 
 float MaterialCutOff(uint form);
 
@@ -240,7 +241,7 @@ float4 MaterialColour(MATERIAL_INPUTS inputs, uint form, uint map, float2 uv, fl
 
 // The game's fire over a colour and its alpha, in FireWeight's words. `fire_form`: which of its UVs.
 float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float2 uv, float level, float burn, float time, inout FireInputs fire) {
-  [branch] if (burn == 0.f) return colour;  // FireWeight reads none of `fire` then
+  [branch] if (burn == 0.f) return colour;  // FireWeight's glow is 0 then
   const float2 fire_uv = FireUv(fire_form, uv);
   const float fire_level = MaterialScaledLevel(level, FireUv(fire_form, 1.f));
   fire.still = inputs.Sample(MATERIAL_MAP_FIRE, float3(fire_uv, 0.f), fire_level).zw;

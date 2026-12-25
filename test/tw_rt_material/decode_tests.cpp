@@ -1449,6 +1449,7 @@ int main(int argc, char** argv) {
         if (run.burn == 0.f && word) {
           Parameters burning = parameters;
           burning.instance[*word] = Bits(0.019);
+          burning.grass_near[0] = 40;  // every point is farther off: grass without its near detail
           const auto old_burning = bench.Decode(burning, pair[0].Get());
           ++pair_decodes;
           other_texels += OtherTexels(old_burning, bench.Decode(burning, pair[1].Get()));
