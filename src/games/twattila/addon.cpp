@@ -4085,6 +4085,9 @@ void ConfigureAddon() {
                                              .rays_hit_materials = &twattila::rt_material::surfaces.row,
 #endif
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
+#if defined(TWATTILA_HIT_MATERIALS) && defined(TWATTILA_SMOOTH_EDGES_ROW)  // tests alone, until its form is chosen
+                                             .rays_smooth_edges = &rt_sliders.smooth_edges,
+#endif
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),
                                              .motion_precision = &motion_precision_row,

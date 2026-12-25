@@ -177,6 +177,7 @@ struct Bindings {
   float* rays_faded_parts = nullptr;  // Instances the game fades out stay out of the rays (rt_core.hpp Host::faded_row); null: no such row
   float* rays_trunks_as_drawn = nullptr;  // Tree trunks captured every frame as drawn (rt_core.hpp SceneShader::dynamic_row); null: no such row
   float* rays_sheets_unselfed = nullptr;  // Cloth and sails don't shade themselves in the sun's rays; null: no such row
+  float* rays_smooth_edges = nullptr;  // The sun's and the torches' rays leave round things from their round shape; null: no such row
   float* engine_code = nullptr;  // Faster Game CPU Code (twattila/engine_code.hpp), any anti-aliasing; null: no such row
   Setting* pixel_trace = nullptr;      // The pixel trace's row, in the rays' extra options; null: elsewhere or none
   // The upscaler's optional inputs, rows under its More Options: Ray Reconstruction's, or a row's own is_visible.
@@ -1344,6 +1345,19 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Smooth Banner Shadows",
           .section = section,
           .tooltip = "Banners and other cloth don't shade themselves: no blocky triangles on them. Shadows of other things stay.",
+          .is_visible = more_rays,
+      });
+    }
+    if (b.rays_smooth_edges != nullptr) {
+      page.Add(new Setting{
+          .key = "RayTracedSmoothEdges",
+          .binding = b.rays_smooth_edges,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Smooth Shadow Edges",
+          .section = section,
+          .tooltip = "Softens the hard edge between light and shade on round towers and columns.",
+          .labels = {"Off", "On", "NVIDIA"},
           .is_visible = more_rays,
       });
     }

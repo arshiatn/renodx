@@ -188,6 +188,7 @@ struct Sliders {
   float faster_ao = 0.f;  // Faster AO (graphics_page's row): NRD's AO from the share of escaping rays
   float start_past = 0.f;  // Rays Start Past Hidden Shapes (Bindings::rays_start_past)
   float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
+  float smooth_edges = 0.f;     // Smooth Shadow Edges (Bindings::rays_smooth_edges): off, on, NVIDIA's lift alone
   float light_bounce = 0.f;  // the Light Bounce's tracer: 0 its own (screen space), 1 rays, 2 paths
   float light_bounce_rays = LIGHT_BOUNCE_RAYS_DEFAULT;
   float light_bounce_range = LIGHT_BOUNCE_RANGE_DEFAULT;
@@ -375,6 +376,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .ray_reconstruction = ray_reconstruction,
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
+      .smooth_edges = static_cast<uint32_t>(sliders.smooth_edges),
       .shadows_only = sliders.sun_shadows != 0.f && dlaa,
       .debug_view = static_cast<uint32_t>(sliders.debug_view),
       .scene_test = ((sliders.debug_view != 0.f) ? static_cast<uint32_t>(sliders.scene_test) : 0u),

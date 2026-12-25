@@ -327,6 +327,7 @@ struct Settings {
   bool ray_reconstruction = false;  // Ray Reconstruction is the chosen upscaler (NrdAsked before a set's first answer)
   bool start_past = false;     // dlaa_bridge.h RT_START_PAST
   bool sheets_unselfed = false;  // dlaa_bridge.h RT_SHEETS_UNSELFED
+  uint32_t smooth_edges = 0;     // Smooth Shadow Edges: dlaa_bridge.h RT_SMOOTH_EDGES_VALUE
   // The lit particles streamed out with no ray tracing (smoke_map.hpp: any GPU, no helper).
   bool stream_particles = false;
   // The game's sun shadow map gets no casters (InstallShadowsOnly; with the ray-traced sun shadows): the rays alone cast.
@@ -6618,6 +6619,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .volume_quality = runtime.settings.smoke_light,
 #ifdef TWATTILA_HIT_MATERIALS
       .materials = rt_material::surfaces.Request(),
+      .smooth_edges = runtime.settings.smooth_edges | (rt_material::surfaces.CornersAlone() ? dlaa_bridge::RT_SMOOTH_EDGES_CORNERS_ALONE : 0u),
 #endif
   };
   part_done(3);
@@ -8450,9 +8452,12 @@ inline void Update(const Settings& settings) {
     runtime.mesh_ranges.clear();
   }
 #ifdef TWATTILA_HIT_MATERIALS
-  // From the first frame that carries materials on (the row, the first path-traced frame, a new helper): what the scene holds has none, so it
+  // From the first frame that carries materials on (the row, Smooth Shadow Edges, the first path-traced frame, a new helper): what the scene holds has none, so it
   // goes once, as at a new battle's start.
-  if (bool fresh = false; runtime.objects.device && rt_material::surfaces.Begin(runtime.objects.device.Get(), runtime.settings.path_tracing || runtime.settings.reflections, &fresh) && fresh) {
+  if (bool fresh = false; runtime.objects.device
+                          && rt_material::surfaces.Begin(runtime.objects.device.Get(), runtime.settings.path_tracing || runtime.settings.reflections,
+                                                         runtime.settings.smooth_edges != 0 && (runtime.settings.sun_shadows || runtime.settings.local_lights), &fresh)
+                          && fresh) {
     runtime.known.clear();
     runtime.short_keys.clear();
     runtime.scene_gone = true;
