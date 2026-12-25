@@ -20,6 +20,8 @@ $testRoot = Join-Path $repairRoot 'test\tw_shadow_reader_gate'
 $external = Join-Path $repairRoot 'external'
 if ($Embed -eq '') { $Embed = Join-Path $repairRoot 'build\twattila.include' }
 if ($Step -ne 'run') {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $repairRoot $Embed
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   New-Item -ItemType Directory -Force -Path $Out | Out-Null

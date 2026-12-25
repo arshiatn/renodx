@@ -22,6 +22,8 @@ New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'embed') | Out-Null
 $programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults') { 'faults' })
 
 if ($Step -ne 'run') {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $repairRoot $Include
   # tests.cpp's two rows of WATER_SHADERS, and no region reads of theirs.
   $addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')) -replace "`r`n", "`n"
   foreach ($row in '{.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',

@@ -7,6 +7,8 @@ param([string]$Built = '', [string]$OutDir = '', [string]$Lock = '', [switch]$No
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twpharaohdynasties.include\embed\0x976C1C74.cso' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Built
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_pharaoh_mask_test_amd64' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 if (-not $RunOnly) {

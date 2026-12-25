@@ -35,6 +35,8 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $build = Join-Path $Out $Architecture
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 $include = Join-Path $repoRoot $(if ($Architecture -eq 'x86') { 'build32\twattila.include' } else { 'build\twattila.include' })
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repoRoot $include
 if (-not (Test-Path -LiteralPath $include)) { throw "No $include (build renodx-twattila for $Architecture first)" }
 $cache = Join-Path $repoRoot $(if ($Architecture -eq 'x86') { 'build32\CMakeCache.txt' } else { 'build\CMakeCache.txt' })
 $fxc = (Select-String -LiteralPath $cache -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value

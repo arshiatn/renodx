@@ -13,6 +13,8 @@ New-Item -ItemType Directory -Force -Path $build | Out-Null
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $shaders = Join-Path $build 'shaders'
 if (-not $NoCompile) {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $root $Include
   $game = 'src\games\rysesonofrome'
   function Build-Pair([string]$Name, [string]$Folder) {
     $out = Join-Path $shaders $Name

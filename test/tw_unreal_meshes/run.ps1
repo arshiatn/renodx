@@ -13,6 +13,8 @@ $bin = if ($Tools) { $Tools } else { Join-Path $repairRoot 'bin' }
 $clang = if ($Tools) { Join-Path $Tools 'clang-cl.exe' } else { 'C:\Program Files\LLVM\bin\clang-cl.exe' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 if ($Step -in 'all', 'build') {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $repairRoot "$repairRoot\build\talesofarise.include"
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   $fxc = if ($Tools) { Join-Path $Tools 'fxc.exe' } else { (Get-Command fxc.exe).Source }

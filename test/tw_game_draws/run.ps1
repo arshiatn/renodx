@@ -31,6 +31,8 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'game_draws.exe'
 if ($Step -ne 'run') {
   if (-not (Test-Path -LiteralPath (Join-Path $Recorder 'test\tw_d3d11_replay\replay_draws.hpp'))) { throw "$Recorder has no recorder of whole frames (test\tw_d3d11_replay\replay_draws.hpp): -Recorder" }
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $(if ($Include -like "$Recorder\*") { $Recorder } else { $repairRoot }) $Include
   if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
   $nvapi = Join-Path $repairRoot 'build\downloads\nvapi\r620_51e5aae4\extracted\nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e'
   $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"

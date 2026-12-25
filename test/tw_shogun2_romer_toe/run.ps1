@@ -9,6 +9,8 @@
 param([string]$OutDir = '', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\twshogun2completeedition.include", "$repairRoot\build\twromeremastered.include"
 $testRoot = Join-Path $repairRoot 'test\tw_shogun2_romer_toe'
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_shogun2_romer_toe_test' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null

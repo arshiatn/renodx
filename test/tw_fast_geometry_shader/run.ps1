@@ -55,6 +55,8 @@ if ($Step -ne 'run') {
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $testBuild
   if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $repairRoot $Include
   if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
   $changed = Join-Path $testBuild 'faults\src\games\twattila'
   New-Item -ItemType Directory -Force -Path $changed | Out-Null

@@ -17,6 +17,8 @@ $mainRoot = Split-Path -Parent (& git -C $repairRoot rev-parse --path-format=abs
 $games = @(@{ Name = 'expeditionsrome'; Define = '/DUE_GAME_ROME'; Arguments = @() },
            @{ Name = 'talesofarise'; Define = '/DUE_GAME_TALES'; Arguments = @((Join-Path $mainRoot 'bin\cmd_Decompiler-1.3.16\dump_shaders_tales_of_arise\0x95802ADA.ps_5_0.cso')) })
 foreach ($game in $games) {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $repairRoot "$repairRoot\build\$($game.Name).include"
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 $game.Define `
     -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\build\$($game.Name).include" /I "$repairRoot\external\reshade" `
     /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" `

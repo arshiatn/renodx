@@ -6,6 +6,8 @@
 param([string[]]$GameShaders = @(), [int]$Width = 3840, [int]$Height = 2160, [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $root "$root\build\rysesonofrome.include"
 if ($GameShaders.Count -eq 0) {
   $GameShaders = @((Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\ryse\rym_shaders\hlsl'),
                    (Join-Path $root 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse'), (Join-Path $root 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse2'))

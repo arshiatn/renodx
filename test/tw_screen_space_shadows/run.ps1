@@ -174,6 +174,8 @@ foreach ($build in $builds) {
     if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($build.Prefix)$name" }
   }
 }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$archBuild\twattila.include"
 # Case 14's smoothed occlusion under Softer Away from the Caster in the PCSS form (an add-on that embeds sss_soft_pcss):
 # its reach is the pass's own taps, from its reach probe (test\tw_sss_pcss\sss_soft_reach.cs_5_0.hlsl, the add-on's flags).
 if (Test-Path -LiteralPath (Join-Path $archBuild 'twattila.include\embed\sss_soft_pcss.h')) {

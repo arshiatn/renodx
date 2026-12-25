@@ -32,6 +32,8 @@ if ($UnitsBase) {
   if ($LASTEXITCODE -ne 0) { throw 'the campaign map''s scale in GT-VBAO failed' }
   return
 }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot @([regex]::Matches([IO.File]::ReadAllText("$testRoot\tests.cpp"), '(?m)^    \{"(\w+)", (true|false)') | ForEach-Object { "$repairRoot\$(if ($_.Groups[2].Value -eq 'true') { 'build32' } else { 'build' })\$($_.Groups[1].Value).include" } | Sort-Object -Unique)
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 if ($NoLock) {

@@ -10,6 +10,8 @@ if (-not $Out) { $Out = Join-Path $root 'build\tw_ryse_before_tm_test' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $program = Join-Path $Out 'ryse_before_tm.exe'
 Set-Location -LiteralPath $Out
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $root "$root\build\rysesonofrome.include"
 if ($env:RENODX_TW_TEST_STEP -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null

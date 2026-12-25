@@ -8,6 +8,8 @@
 param([string]$OutDir = '', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\twtroy.include", "$repairRoot\build\twpharaohdynasties.include"
 $testRoot = Join-Path $repairRoot 'test\tw_troy_pharaoh_v35'
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_troy_pharaoh_v35_test' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null

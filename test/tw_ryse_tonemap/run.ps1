@@ -8,6 +8,8 @@ param([string]$GameShader = '', [ValidateSet('x86', 'amd64')][string]$Architectu
       [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\rysesonofrome.include"
 if ($GameShader -eq '') { $GameShader = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse\0xB9B672AA.ps_5_0.cso' }
 $testRoot = Join-Path $repairRoot 'test\tw_ryse_tonemap'
 $testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $repairRoot "build\tw_ryse_tonemap_test_$Architecture" }

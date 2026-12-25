@@ -110,6 +110,8 @@ $twattila = Join-Path $repairRoot 'src\games\twattila'
 $compiles = @()
 $toCompile = @(@{ Name = '' }) + $Controls
 if ($NoCompile) { $toCompile = @() }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+if (-not $NoCompile) { Assert-BuiltShaders $repairRoot $Include }
 foreach ($control in $toCompile) {
   $includes = @('/I', $repairRoot, '/I', $twattila, '/I', $Include, '/I', "$external\reshade", '/I', "$external\frozen\include", '/I', "$external\Detours\include", '/I', "$external\gtl\include")
   $exe = 'rt_state.exe'

@@ -20,6 +20,8 @@ if ($Shaders.Count -eq 0) {
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'surface_targets.exe'
 if ($Step -ne 'run') {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $repairRoot $Include
   if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h: build the add-on first, or -Include" }
   # The add-on's own table of moving vertex shaders.
   $addon = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\addon.cpp')) -replace "`r`n", "`n"

@@ -9,6 +9,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $name = if ($Game -eq 'troy') { 'twtroy' } else { 'twpharaohdynasties' }
 if ($Include -eq '') { $Include = Join-Path $root "build\$name.include" }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $root $Include
 if ($GameShaders -eq '') { $GameShaders = "D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_${name}_pack\cso" }
 # Test programs only in the maintainer's excluded folder, one a worktree.
 $build = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_cut_outs') (Split-Path -Leaf $root) }

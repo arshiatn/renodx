@@ -16,6 +16,8 @@ if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include'
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_water_guides') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
 $buildLock = Join-Path $tools 'lab\build_lock.py'
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Include
 foreach ($path in @((Join-Path $Base 'src\games\twattila\ssr_hiz.hpp'), (Join-Path $Include 'embed\ssr_rr_hits.h'), $buildLock)) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }

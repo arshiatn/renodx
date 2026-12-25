@@ -58,6 +58,8 @@ inline std::optional<std::array<double, 16>> Float32Cofactors(const std::array<d
 }
 '@
 if (-not $RunOnly) {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $repairRoot $Include
   $copies = Join-Path $testBuild 'copies\src\games\twattila'
   New-Item -ItemType Directory -Force -Path "$copies\dlaa_helper" | Out-Null
   $utf8 = New-Object System.Text.UTF8Encoding $false

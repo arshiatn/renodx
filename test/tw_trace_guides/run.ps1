@@ -22,6 +22,8 @@ if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\r1994_a
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_trace_guides') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Include
 foreach ($path in @((Join-Path $Base 'src\games\twattila\anti_aliasing.hpp'), (Join-Path $Include 'embed\shaders.h'))) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }

@@ -10,6 +10,8 @@ param([string]$GameShader = '', [string]$GameSsdo = '', [string]$GameSsdoT5 = ''
       [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\rysesonofrome.include"
 if ($GameShader -eq '') { $GameShader = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse\0x897232B5.cs_5_0.cso' }
 if ($GameSsdo -eq '') { $GameSsdo = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse2\0xD1106E8B.ps_5_0.cso' }
 if ($GameSsdoT5 -eq '') { $GameSsdoT5 = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse\0xC17645D2.ps_5_0.cso' }

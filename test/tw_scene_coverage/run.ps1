@@ -14,6 +14,8 @@ if ($Include -eq '') { $Include = Join-Path $root 'build\talesofarise.include' }
 $build = if ($OutDir -ne '') { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_scene_coverage') (Split-Path -Leaf $root) }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 if (-not $RunOnly) {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $root $Include
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $build

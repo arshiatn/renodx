@@ -14,6 +14,8 @@ if ($Rtxpt -eq '') { $Rtxpt = Join-Path $tools 'nvsdk\RTXPT\Rtxpt' }
 if ($Donut -eq '') { $Donut = Join-Path $tools 'nvsdk\newest_1221\Donut_rtxpt_pin\include' }
 $external = Join-Path $root 'external'
 $buildLock = Join-Path $tools 'tw\lab\build_lock.py'
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $root $Include
 foreach ($path in @((Join-Path $Include 'embed\ssr_nvidia.h'), (Join-Path $Rtxpt 'Shaders\IntroSample\SSRPasses.hlsl'), $buildLock, $GameShaders)) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }

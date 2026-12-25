@@ -22,6 +22,8 @@ param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shade
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twwarhammer3.include\embed' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Built
 $testRoot = Join-Path $repairRoot 'test\tw_warhammer3_shaders'
 $testBuild = if ($OutDir) { Join-Path $OutDir 'tw_warhammer3_shaders_amd64' } else { Join-Path $repairRoot 'build\tw_warhammer3_shaders_test_amd64' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null

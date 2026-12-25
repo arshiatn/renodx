@@ -99,6 +99,8 @@ if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
 if ($RunOnly) { $tests = @() }
 $renderSize = @()
 if ($RenderWidth -gt 0) { $renderSize = @("/DRUSE_TEST_RENDER_WIDTH=$RenderWidth") }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+if ($tests) { Assert-BuiltShaders $repairRoot "$repairRoot\build\ruse.include" }
 foreach ($test in $tests) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @renderSize -Wno-deprecated-declarations -Wno-unused-command-line-argument /I $repairRoot /I "$repairRoot\build\ruse.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" /I "$repairRoot\external\minhook\include" (Join-Path $testRoot $test[0]) "$repairRoot\external\minhook\src\buffer.c" "$repairRoot\external\minhook\src\hook.c" "$repairRoot\external\minhook\src\trampoline.c" "$repairRoot\external\minhook\src\hde\hde64.c" "/Fe:$($test[1])" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib gdi32.lib d3d9.lib d3d11.lib dxgi.lib d3dcompiler.lib opengl32.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
   if ($LASTEXITCODE -ne 0) { throw "R.U.S.E. $($test[0]) compile failed" }

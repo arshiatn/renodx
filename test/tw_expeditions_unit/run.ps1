@@ -18,6 +18,8 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $external = Join-Path $repairRoot 'external'
 if (-not (Get-ChildItem -LiteralPath (Join-Path $external 'reshade') -Force -ErrorAction SilentlyContinue)) { $external = 'D:\Dev\renodx\external' }
 $generated = Join-Path $repairRoot "build\$Game.include"
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $generated
 if (-not (Test-Path -LiteralPath (Join-Path $generated 'embed\shaders.h'))) { throw "No $generated\embed\shaders.h: build the $Game target first" }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null

@@ -19,6 +19,8 @@ if ($Step -ne 'run') {
   $right = 'static_cast<uint32_t>(slot))'
   if (([regex]::Matches($header, [regex]::Escape($right))).Count -ne 1) { throw "forward_census.hpp has no single '$right'" }
   [IO.File]::WriteAllText((Join-Path $shadow 'forward_census.hpp'), $header.Replace($right, 'static_cast<uint32_t>(slot - dxbc::MOTION_TARGET))'))
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $repairRoot "$repairRoot\build\twattila.include"
   foreach ($program in $programs) {
     $first = $(if ($program -eq $programs[0]) { @() } else { @('/I', (Join-Path $Out 'target_index'), '/I', (Join-Path $repairRoot 'src\games\twattila')) })
     # The compiler's messages into <program>.log (its warnings on stderr are no failure; its exit code is).

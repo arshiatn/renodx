@@ -24,6 +24,8 @@ if ($Logs.Count -eq 0) {
           @(1..3 | ForEach-Object { "$runs\20261218_033553_AB\1_B64P-lb18eidctb\renodx_light_records_$_.bin" })
 }
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Include
 if (-not (Test-Path -LiteralPath "$Include\embed\shaders.h")) { throw "no embed\shaders.h in $Include (build renodx-twattila first, or -Include)" }
 if ($Out -eq '') { $Out = Join-Path (Join-Path $testbin 'tw_light_records') (Split-Path -Leaf $repairRoot) }
 $build = Join-Path $Out "${Limits}_$Architecture"

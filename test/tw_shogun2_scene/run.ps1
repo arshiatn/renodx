@@ -11,6 +11,8 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $testBuild
 $externals = "$repairRoot\external"
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\twshogun2completeedition.include"
 foreach ($test in @('scene', 'fsr')) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O1 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations -Wno-macro-redefined /I $repairRoot /I "$repairRoot\build\twshogun2completeedition.include" /I "$externals\reshade" /I "$externals\frozen\include" /I "$externals\Detours\include" /I "$externals\gtl\include" /I "$externals\DLSS\include" "$repairRoot\test\tw_shogun2_$test\tests.cpp" "/Fe:shogun2_$test.exe" "/Fo:shogun2_$test.obj" /link /OPT:REF /OPT:ICF "$externals\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw "Shogun 2 $test test compile failed" }

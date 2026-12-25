@@ -15,6 +15,8 @@ $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $tools 'testbin\tw_before_tonemap') (Split-Path -Leaf $repairRoot) }
 $external = Join-Path $repairRoot 'external'
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Include
 if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
 
 # B1c: the last of the callbacks on the luma pass, so the particles' layer is in the scene first.

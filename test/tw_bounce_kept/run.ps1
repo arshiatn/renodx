@@ -104,6 +104,8 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Set-Location -LiteralPath $OutDir
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+if (-not $SkipBuild) { Assert-BuiltShaders $repairRoot (@($Include) + @(if ($ryse) { $RyseInclude })) }
 # `$Source`: tests.cpp (twattila's embedded shaders) or tests_ryse.cpp (Ryse's).
 function Build-Test([string]$Root, [string]$Source, [string]$Exe) {
   $embed = if ($Source -eq 'tests_ryse.cpp') { $RyseInclude } else { $Include }

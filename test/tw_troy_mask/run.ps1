@@ -7,6 +7,8 @@ param([string]$Built = '', [string]$OutDir = '', [string]$Lock = '', [switch]$No
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twtroy.include\embed\0x0C12E608.cso' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Built
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_troy_mask_test_amd64' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 if (-not $RunOnly) {

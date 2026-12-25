@@ -22,6 +22,8 @@ $game = if ($Architecture -eq 'x86') {
 } else {
   @('/I', "$repairRoot\build\ruse.include", '/I', "$repairRoot\external\minhook\include", '/DRENODX_TEST_RUSE_REPLAY')
 }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $game[1]
 $libs = if ($Architecture -eq 'x86') { @() } else { @("$repairRoot\build\external\minhook\Release\minhook.x64.lib", 'd3d9.lib') }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot @game /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:cluster_rewrite.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" @libs user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Cluster rewrite test compile failed' }

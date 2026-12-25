@@ -5,6 +5,8 @@
 param([string]$GameShaders = '', [int]$Width = 3840, [int]$Height = 2160, [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $root "$root\build\rysesonofrome.include"
 if ($GameShaders -eq '') { $GameShaders = Join-Path $root 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse' }
 $build = if ($OutDir -ne '') { $OutDir } else { Join-Path $root 'build\tw_ryse_motion_range_test' }
 New-Item -ItemType Directory -Force -Path $build | Out-Null

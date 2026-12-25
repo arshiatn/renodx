@@ -10,6 +10,8 @@ param([string]$GameShaders = '', [ValidateSet('x86', 'amd64')][string]$Architect
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\rysesonofrome.include"
 if ($GameShaders -eq '') { $GameShaders = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse' }
 $testRoot = Join-Path $repairRoot 'test\tw_ryse_shadow_skip'
 $testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $repairRoot "build\tw_ryse_shadow_skip_test_$Architecture" }

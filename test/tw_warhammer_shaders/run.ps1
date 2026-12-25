@@ -17,6 +17,8 @@ if ($TroyDump -eq '') { $TroyDump = $Dump -replace 'twwarhammer_pack', 'twtroy_p
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\twwarhammer.include", "$repairRoot\build\twwarhammer2.include"
 $testRoot = Join-Path $repairRoot 'test\tw_warhammer_shaders'
 $testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) "tw_warhammer_shaders_test_$Architecture"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null

@@ -11,6 +11,8 @@ $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 $testBuild = Join-Path $tools 'testbin\tw_motion_trace'
 $testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Include
 if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "no shaders.h in $Include (build the twattila add-on first)" }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 if ($Step -ne 'run') {

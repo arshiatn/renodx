@@ -18,6 +18,8 @@ foreach ($game in $Games) {
   $program = Join-Path $Out "linear_dlss_$game.exe"
   $programs += $program
   if ($env:RENODX_TW_TEST_STEP -eq 'run') { continue }
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $root "$root\build\$($folders[$game]).include"
   $first = if ($Source) { @('/I', $Source) } else { @() }
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/DGAME_$($game.ToUpper())" -Wno-deprecated-declarations @first /I $root /I "$root\build\$($folders[$game]).include" /I "$root\external\reshade" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" /I "$root\external\DLSS\include" "$PSScriptRoot\tests.cpp" "/Fo$Out\linear_dlss_$game.obj" "/Fe:$program" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib d3d11.lib dxgi.lib d3dcompiler.lib "$root\external\Detours\lib.X64\detours.lib"
   if ($LASTEXITCODE -ne 0) { throw "$game does not compile" }

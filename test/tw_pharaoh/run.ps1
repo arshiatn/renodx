@@ -21,6 +21,8 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twpharaohdynasties.include\embed' }
 if ($TroySources -eq '') { $TroySources = Join-Path $repairRoot 'src\games\twtroy' }
 if ($TroyBuilt -eq '') { $TroyBuilt = Join-Path $repairRoot 'build\twtroy.include\embed' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot (@($Built) + @($TroyBuilt | Where-Object { Test-Path -LiteralPath $_ }))
 $testRoot = Join-Path $repairRoot 'test\tw_pharaoh'
 $testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $repairRoot "build\tw_pharaoh_test_$Architecture" }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null

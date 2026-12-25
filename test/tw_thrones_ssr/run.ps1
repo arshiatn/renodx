@@ -31,6 +31,8 @@ if ($Whole -and $Game -ne 'twattila') { throw '-Whole: only Attila has the whole
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($GameShaders -eq '') { $GameShaders = "D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_${Game}_pack\cso" }
 if ($Built -eq '') { $Built = Join-Path $repairRoot "build32\$Game.include\embed" }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+if (-not $Whole -and -not $CompileOnly) { Assert-BuiltShaders $repairRoot $Built }
 $twTools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Reference -eq '') { $Reference = Join-Path $twTools "testbin\tw1_1116\older_$Game" }
 if ($Today -eq '') { $Today = Join-Path $twTools "testbin\tw1_1116\today_$Game" }

@@ -15,6 +15,8 @@ if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 if ($Step -ne 'run') {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $repairRoot $Include
   $module = Join-Path $twattila 'rt_core.hpp'
   $changed = Join-Path $OutDir 'rt_core_planted.hpp'
   $text = [IO.File]::ReadAllText($module) -replace "`r`n", "`n"

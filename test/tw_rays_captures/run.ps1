@@ -32,6 +32,8 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'Rays captures test compile failed' }
   if ($Step -eq 'build') { exit 0 }
 }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot @($Built, $Built32 | Where-Object { Test-Path -LiteralPath $_ } | Get-ChildItem -Filter 'tw*.include' | Where-Object { $_.Name -match '^tw(warhammer[23]?|troy|pharaohdynasties|thronesofbritannia|rome2|attila)\.' } | ForEach-Object { $_.FullName })
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerParts = $env:RAYS_CAPTURES_PARTS

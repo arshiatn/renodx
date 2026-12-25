@@ -14,6 +14,8 @@ if ($Intersect -eq '') { $Intersect = Join-Path $tools 'refcode\ffx_sssr_1126\sd
 if ($Common -eq '') { $Common = Join-Path $tools 'refcode\ffx_sssr_1126\Common.hlsl' }
 $external = Join-Path $root 'external'
 $buildLock = Join-Path $tools 'tw\lab\build_lock.py'
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $root $Include
 foreach ($path in @((Join-Path $Include 'embed\ssr_amd_intersect.h'), $Intersect, $Common, $buildLock, $GameShaders)) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }

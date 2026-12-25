@@ -9,6 +9,8 @@ param([string]$Revision = '', [ValidateSet('', 'pole', 'flag', 'every_draw', 'la
 $ErrorActionPreference = 'Stop'
 $tree = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $tree 'build\twrome2.include' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $tree $Include
 $external = Join-Path $tree 'external'
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 Set-Location -LiteralPath $BuildDir

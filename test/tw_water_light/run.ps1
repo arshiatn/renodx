@@ -14,6 +14,8 @@ if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $Lab 'runs\out') (Split-Pat
 if ($Waves -eq '') { $Waves = Join-Path $Lab 'tex\river_old.dds' }
 if ($River -eq '') { $River = Join-Path $Lab 'runs\river' }
 $external = Join-Path $repoRoot 'external'
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repoRoot $Include
 foreach ($path in @((Join-Path $Include 'embed\water_light_bend.h'), $Waves, $GameShaders)) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }

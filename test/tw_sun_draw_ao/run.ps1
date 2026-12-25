@@ -8,6 +8,8 @@ param([string]$Revision = '', [ValidateSet('', 'flag', 'slot', 'row', 'install')
 $ErrorActionPreference = 'Stop'
 $tree = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $tree 'build\twthronesofbritannia.include' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $tree $Include
 $external = Join-Path $tree 'external'
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 Set-Location -LiteralPath $BuildDir

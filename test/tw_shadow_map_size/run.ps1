@@ -7,6 +7,8 @@
 param([string]$Lock = '', [switch]$NoLock, [string]$Dumps = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\twwarhammer3.include"
 if ($Dumps -eq '') { $Dumps = Join-Path $repairRoot 'bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso' }
 $testRoot = Join-Path $repairRoot 'test\tw_shadow_map_size'
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

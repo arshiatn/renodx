@@ -44,3 +44,7 @@ package is downloaded and extracted when the test suite is built.
   Direct3D and OpenGL, the safe Vulkan descriptor-set 0 interpretation,
   explicit Vulkan descriptor sets, descriptor mapping, and pipeline-layout
   destruction.
+
+A test on the card that takes a shader from an add-on build (`build\<game>.include`) asks `built_shaders.ps1` first: the folder
+must hold this tree's shaders, all of them, or the run stops and names what to build. `RENODX_TW_OTHER_SHADERS=1`: another
+build's on purpose (the run says `NOT CHECKED`). Its own test: `tw_built_shaders`.

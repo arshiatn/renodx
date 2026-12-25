@@ -23,6 +23,8 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $attila = ($Game -eq 'twattila')
 if ($GameShaders -eq '') { $GameShaders = "D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_${Game}_pack\cso" }
 if ($Built -eq '') { $Built = Join-Path $repairRoot "build32\$Game.include\embed" }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Built
 if ($VfxBrightness -lt 0) { $VfxBrightness = if ($attila) { 14 } else { 89 } }
 if ($FogStrength -eq -2) { $FogStrength = if ($attila) { 88 } else { 71 } }
 if ($SmokeTorch -eq -2) { $SmokeTorch = if ($attila) { 119 } else { -1 } }

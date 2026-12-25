@@ -8,6 +8,8 @@ param([string]$OutDir = '', [string]$Lock = '', [switch]$NoLock,
       [string]$GamePack = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twpharaohdynasties_pack\cso')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\twpharaohdynasties.include"
 $testRoot = Join-Path $repairRoot 'test\tw_pharaoh_fog'
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_pharaoh_fog_test' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null

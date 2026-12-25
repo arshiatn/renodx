@@ -9,6 +9,8 @@ param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shade
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twtroy.include\embed' }
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot $Built
 $testRoot = Join-Path $repairRoot 'test\tw_troy_shaders'
 # -OutDir: where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_troy_shaders_test_amd64' }

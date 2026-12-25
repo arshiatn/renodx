@@ -7,6 +7,8 @@
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+Assert-BuiltShaders $repairRoot "$repairRoot\build\rysesonofrome.include"
 $testRoot = Join-Path $repairRoot 'test\tw_ryse_specular_merge'
 $testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $repairRoot "build\tw_ryse_specular_merge_test_$Architecture" }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null

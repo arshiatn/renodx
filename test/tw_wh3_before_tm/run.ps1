@@ -12,6 +12,8 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $program = Join-Path $Out 'wh3_before_tm.exe'
 Set-Location -LiteralPath $Out
 if ($env:RENODX_TW_TEST_STEP -ne 'run') {
+  . (Join-Path $PSScriptRoot '..\built_shaders.ps1')
+  Assert-BuiltShaders $root "$root\build\twwarhammer3.include"
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   $first = if ($Source) { @('/I', $Source) } else { @() }
