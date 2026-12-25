@@ -12,6 +12,7 @@
 // Approximation", DeepGBufferRadiosity_minify.pix): a mean across an edge gave a wall's light to its neighbour's place,
 // from where it lit the wall itself.
 #include "./light_bounce.h"
+#include "./stored_float.hlsli"
 
 Texture2D<float4> t_light_above : register(t46);
 Texture2D<uint2> t_geometry_above : register(t47);
@@ -31,6 +32,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
                 + t_light_above.Load(int3(min(corner + uint2(1u, 0u), last), 0))
                 + t_light_above.Load(int3(min(corner + uint2(0u, 1u), last), 0))
                 + t_light_above.Load(int3(min(corner + 1u, last), 0)));
+  o0.rgb = NearestR11G11B10(o0.rgb);
 #endif
   o1 = t_geometry_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));
 }

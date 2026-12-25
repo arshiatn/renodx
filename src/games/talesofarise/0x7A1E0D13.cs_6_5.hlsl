@@ -11,6 +11,7 @@
 // Noise moves every frame, which the accumulation, DLSS and Ray Reconstruction settle.
 // [OURS] The bounce light's plain running average. Official: NRD REBLUR / RELAX, or Ray Reconstruction alone when it is on.
 // ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
+#include "../twattila/stored_float.hlsli"
 #include "./rt_cache.hlsli"
 #include "./rt_scene.hlsli"
 
@@ -131,5 +132,5 @@ void main(uint3 id : SV_DispatchThreadID) {
     previous = history[previous_pixel];
   }
   const float frames = min(previous.w + 1.f, MAX_FRAMES);
-  accumulated[id.xy] = float4(lerp(previous.rgb, light, 1.f / frames), frames);
+  accumulated[id.xy] = NearestHalf(float4(lerp(previous.rgb, light, 1.f / frames), frames));
 }

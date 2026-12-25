@@ -12,6 +12,7 @@
 // from the sun draw's G-buffer depth (AO_FILTER_MS: multisampled, sample 0) and camera (in Attila's layout).
 // AO_FILTER_TILE (Shogun 2): NVIDIA's filter and history (ao_denoise.hlsli) on the AO pass's own result, whose noise is their tile
 // (AO_TILE_NOISE); without it the older smoothing on the game's texture, until each game's port.
+#include "./stored_float.hlsli"
 
 cbuffer camera_VS_PS : register(b0)
 {
@@ -152,7 +153,7 @@ void FilterResolve(int2 pixel)
   u_output[pixel] = value;
   u_game_ao[pixel] = value;
   const int2 texel = pixel / int(g_filter_scale);
-  if (all(pixel == AoPixelOf(texel, g_filter_scale, size))) u_history[texel] = float2(value, distance);
+  if (all(pixel == AoPixelOf(texel, g_filter_scale, size))) u_history[texel] = NearestHalf(float4(value, distance, 0.f, 0.f)).xy;
 }
 #else
 // Temporal Smoothing: the game's AO at the pixel (as its sun draws read it) and the last frames' at this point (moved with
@@ -228,7 +229,7 @@ void FilterResolve(int2 pixel)
       value = lerp(current, held, min(frames / (frames + 1.f), 0.95f));
     }
   }
-  u_output[pixel] = float4(value, distance, min(frames + 1.f, 32.f), 0.f);
+  u_output[pixel] = NearestHalf(float4(value, distance, min(frames + 1.f, 32.f), 0.f));
 }
 
 // The Denoiser [OURS: as Attila's BitmaskDenoise, until these games' ports]: this frame's history around the pixel by

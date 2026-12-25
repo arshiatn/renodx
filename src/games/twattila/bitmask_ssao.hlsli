@@ -28,6 +28,7 @@
 #include "./bitmask.hlsli"
 #include "./depth_levels.hlsli"
 #include "./ambient_noise.hlsli"
+#include "./stored_float.hlsli"
 #if defined(AO_SKY)
 #if BITMASK_VARIANT >= 3
 #error "Sky Light Through Openings reads the sectors as equal in cosine-weighted share (V0-V2)."
@@ -459,7 +460,7 @@ float2 AoAccumulateAt(float2 full_point)
 // AOTemporalUpscale.hlsl:174-185, the history at the AO's size].
 float4 BitmaskResolve(float4 v0)
 {
-  return float4(AoAccumulateAt(AoPointOf(uint2(v0.xy))), 0.f, 0.f);
+  return NearestHalf(float4(AoAccumulateAt(AoPointOf(uint2(v0.xy))), 0.f, 0.f));
 }
 #endif
 

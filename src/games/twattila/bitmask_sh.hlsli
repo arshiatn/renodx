@@ -18,6 +18,8 @@
 // n0. Luminance only (the colour stays the bounce's): NRD's YCoCg Y. Units F = E / pi (what the bounce holds). No
 // textures and no constant buffers: FXC SM5 and DXC SM6.5 (the helper) compile it.
 
+#include "./stored_float.hlsli"
+
 static const float3 BITMASK_SH_LUMINANCE = float3(0.25f, 0.5f, 0.25f);
 static const float BITMASK_SH_HALF_PI = 1.57079633f;
 // ZH3's zonal share f02 / f0 = b0 + b1 p + b2 p^2 over p = |f1| / f0, fitted on hemisphere light fields with its zero at
@@ -94,11 +96,12 @@ float3 BitmaskShIntegral(float angle) {
 }
 
 // The stored form pinned at `normal` (w rewritten there: Y(normal) = Y0 whatever was blended in), g and A as fp16 holds
-// them (rvs_ N5).
+// them (rvs_ N5): to the nearest, so a history of them does not sink (stored_float.hlsli).
 BitmaskShLight BitmaskShPinned(float3 g, float zonal, float3 normal) {
   BitmaskShLight light;
-  light.g = f16tof32(f32tof16(g));
-  light.zonal = f16tof32(f32tof16(zonal));
+  const float4 stored = NearestHalf(float4(g, zonal));
+  light.g = stored.xyz;
+  light.zonal = stored.w;
   const float g_squared = dot(light.g, light.g);
   const float axis_cosine = (g_squared > 0.f) ? dot(normal, light.g) * rsqrt(g_squared) : 0.f;
   light.w = dot(light.g, normal) + light.zonal * (3.f * axis_cosine * axis_cosine - 1.f);

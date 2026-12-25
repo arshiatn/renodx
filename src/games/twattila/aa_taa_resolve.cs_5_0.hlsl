@@ -23,6 +23,7 @@
 // centre [UE's TAA]. NVIDIA's Donut and NRD-Sample have resolves of their own.
 #include "./aa.hlsli"
 #include "./motion.hlsli"
+#include "./stored_float.hlsli"
 
 Texture2D<float4> t_current : register(t0);
 Texture2D<float4> t_history : register(t1);
@@ -167,5 +168,5 @@ void main(uint2 pixel : SV_DispatchThreadID)
   const float3 clipped = (largest > 1.f) ? centre + offset / largest : history;
 
   const float3 result = lerp(ToYCoCg(centred / centred_weight), clipped, weight);
-  t_rw_result[pixel] = float4(FromYCoCg(result), current.a);
+  t_rw_result[pixel] = NearestHalf(float4(FromYCoCg(result), current.a));
 }
