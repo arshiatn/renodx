@@ -81,7 +81,9 @@ constexpr uint32_t WIDTH = 3840;
 constexpr uint32_t HEIGHT = 2160;
 constexpr uint32_t BLOCK = WIDTH / 16;  // the 16 x 9 view's texel (240 = HEIGHT / 9)
 constexpr float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl
-constexpr float GUIDE_SKIN = 4.f;     // material_id.hlsli
+constexpr float GUIDE_LIT_BEHIND = 4.f;  // material_id.hlsli
+constexpr float NO_SHINE_MARK = 8.f;     // reflections_round_1225's
+constexpr float GUIDE_GLINT = 16.f;      // material_id.hlsli
 constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance at every texel
 constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
 constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
@@ -542,8 +544,8 @@ int main(int argc, char** argv) {
       // 125 degrees from the plane's and still turned to the camera: never the other side of a triangle the camera sees.
       if (block % 8 == 2) normal = Add(Scale(plane_normal, std::cos(2.1816616f)), Scale(Normalize(Add(Scale(forward, -1.f), Scale(plane_normal, Dot(forward, plane_normal)))), std::sin(2.1816616f)));
       lane_normal[index] = (block % 4 == 3) ? std::array<float, 4>{} : std::array<float, 4>{normal.x, normal.y, normal.z, 0.f};
-      // The material: ground, a plant, a soldier (aa_rr_guides.cs MaterialId); past them the same on skin (material_id.hlsli GUIDE_SKIN).
-      lane_normal[index][3] = std::array{0.f, 2.f, 3.f, GUIDE_SKIN, GUIDE_SKIN + 2.f, GUIDE_SKIN + 3.f}[(index / 5) % 6];
+      // The material: ground, a plant, a soldier (aa_rr_guides.cs MaterialId); past them the same with the light's two marks and what does not shine (material_id.hlsli).
+      lane_normal[index][3] = std::array{0.f, 2.f, 3.f, GUIDE_LIT_BEHIND, GUIDE_LIT_BEHIND + 2.f, GUIDE_LIT_BEHIND + 3.f, GUIDE_GLINT, GUIDE_GLINT + 3.f, GUIDE_GLINT + NO_SHINE_MARK}[(index / 5) % 9];
       lane_rough[index] = ROUGHNESS[(x / 16) % ROUGHNESS.size()];
       lane_rays[index] = SUN_RAYS[(x / 8) % SUN_RAYS.size()];
       lane_hit[index] = static_cast<float>(index % 97u) * 0.25f;
@@ -636,9 +638,9 @@ int main(int argc, char** argv) {
       if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, own) < -0.5f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
       return !(Dot({found[0], found[1], found[2]}, expected) >= 0.9999f);
     });
-    // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3], skin's without its bit; the sky's 0.
+    // Its material as NRD reads it back [NV: NRD.hlsli NRD_FrontEnd_UnpackNormalAndRoughness, the two alpha bits x 3], without the light's bits; the sky's 0.
     expect(row + "_id", [&](size_t index) {
-      return static_cast<float>(packed[index] >> 30) != ((guides && positions[index][3] > 0.f) ? std::fmod(lane_normal[index][3], GUIDE_SKIN) : 0.f);
+      return static_cast<float>(packed[index] >> 30) != ((guides && positions[index][3] > 0.f) ? std::fmod(lane_normal[index][3], GUIDE_LIT_BEHIND) : 0.f);
     });
   };
   // NRD's radiance and hit distance packed; `a`: the hit distance's constant part, below 0: the lane's distance is compressed

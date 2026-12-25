@@ -7,7 +7,10 @@
 // lighting pass; the render size, at the bridge textures' top-left): the
 // diffuse albedo (base colour x (1 - metallic)), the specular albedo (F0 = lerp(0.08 x specular, base colour, metallic)
 // through NVIDIA's EnvBRDFApprox2 at the pixel's N.V), the world normal and the roughness. Sky and unlit pixels (no normal):
-// the guide's sky values (DLSS-RR integration guide 310.9.16, 3.4.1-3.4.4: diffuse 0.5, specular 0, normal 0, roughness 0).
+// the guide's sky values (DLSS-RR integration guide 310.9.16, 3.4.1-3.4.4: diffuse 0.5, specular 0, normal 0, roughness 0). Every
+// surface gets a sun ray, turned from the sun too (material_id.hlsli): lighting00 to 05 choose between the lit colour and the shadow's
+// tint by the mask alone, with no N.L beside it, so nowhere is the light it scales 0 [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:491].
+#include "../twattila/material_id.hlsli"
 #include "../twattila/rr_specular.hlsli"
 
 Texture2D<float4> GBufferA : register(t0);  // world normal x 0.5 + 0.5
@@ -53,6 +56,6 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float n_dot_v = saturate(dot(view_normal, -view_ray));
   DiffuseAlbedo[id.xy] = float4(base_colour * (1.f - metallic), 1.f);
   SpecularAlbedo[id.xy] = float4(RrSpecularAlbedo(f0, roughness, n_dot_v), 1.f);
-  Normals[id.xy] = float4(normal, 0.f);
+  Normals[id.xy] = float4(normal, GUIDE_LIT_BEHIND);
   Roughness[id.xy] = roughness;
 }

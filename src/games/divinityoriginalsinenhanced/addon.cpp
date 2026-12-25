@@ -536,8 +536,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   const auto display = device->get_resource_desc(swapchain->get_current_back_buffer()).texture;
   talesofarise::upscaling::SetUse({
       .ray_tracing = ray_tracing_installed && upscaling,
-      // The G-buffer guides for Ray Reconstruction and the paths (their surfaces' colours).
-      .guides = ray_reconstruction || (traced && rays.path_tracing),
+      // The G-buffer guides for Ray Reconstruction, the paths (their surfaces' colours) and the trace.
+      .guides = ray_reconstruction
+                || (traced && (rays.path_tracing || twattila::rt_scene::internal::TraceTakesGuides(rays, rays.nrd, false))),
       .upscaler = upscaling ? twattila::anti_aliasing::UpscalerOf(aa.method) + 1 : 0u,
       .ray_reconstruction = ray_reconstruction ? aa.ray_reconstruction_preset + 1 : 0u,
       .reflection_distance_hint = aa.reflection_distance_hint,

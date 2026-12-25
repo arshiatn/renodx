@@ -528,7 +528,7 @@ inline void WriteSun(ID3D11DeviceContext* native, const twattila::light_bounce::
   native->Dispatch(1, 1, 1);
 }
 
-// The G-buffer guides for the reflections and paths from a sun draw's G-buffer (its first three slots: normal, colour,
+// The G-buffer guides for the trace, the reflections and the paths from a sun draw's G-buffer (its first three slots: normal, colour,
 // constants), `depth` and `camera` (camera_VS_PS), once a frame, in the addon's own context state.
 inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot, ID3D11ShaderResourceView* depth, ID3D11Buffer* camera) {
   auto& bridge = twattila::dlaa_bridge::bridge;
@@ -735,9 +735,14 @@ constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::uti
     state.depth_size = {depth_desc.Width, depth_desc.Height};
     state.campaign = draw.lighting_slot == CAMPAIGN_LIGHTING_SLOT;
   }
+  // The frame's first write into the shared textures. No ray on: the helper reads none of them, no wait for its copies of the last frame.
+  if (twattila::rt_scene::RaysBesideSpecularOcclusion(settings)) {
+    twattila::dlaa_bridge::BeforeSharedWrites(native);
+  }
   WriteSun(native, draw);
   // Coloured Shadows: the helper colours the sun's filter by the albedo guide where the screen shows the cloth.
-  if (settings.reflections || settings.path_tracing || settings.coloured_shadows || upscaling::Reconstructing()) {
+  if (settings.reflections || settings.path_tracing || settings.coloured_shadows || upscaling::Reconstructing()
+      || twattila::rt_scene::internal::TraceTakesGuides(settings, settings.nrd, false)) {
     WriteGuides(native, draw.gbuffer_slot, depth.Get(), camera_buffer.Get());
   }
   if (twattila::rt_scene::Camera camera; Camera(camera_buffer.Get(), &camera)) twattila::rt_scene::Trace(native, depth.Get(), camera);
@@ -829,6 +834,7 @@ inline const twattila::rt_scene::Host HOST = {
       return internal::state.render_size;
     },
     .guides_written = GuidesWritten,
+    .guides_before_trace = true,
     // The main view's camera for the cascades' main-view test (its draws' b0; none read: the cascades keep every instance).
     .capture_camera =
         [](ID3D11DeviceContext* native, twattila::rt_scene::Camera* camera) {

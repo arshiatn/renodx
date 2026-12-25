@@ -19,14 +19,23 @@ float MaterialId(uint stencil) {
   return ((stencil & 0x20u) != 0u) ? 3.f : 0.f;
 }
 
-// The guides' normals carry this in their fourth channel beside NRD's id (aa_rr_guides.cs): skin the sun lights, turned from it too. Skin:
-// the pixels the game's skin model lights (stencil & 15 = 3) [NV: NRD-Sample Shared.hlsli:150 FLAG_SKIN]; lit: tw_sun_light.hlsli
-// SunLightWeight above 0 [NV: TraceOpaque.cs.hlsl:491].
-static const float GUIDE_SKIN = 4.f;
+// The guides' normals carry one of these in their fourth channel beside NRD's id. A surface turned from the sun gets a sun ray where the
+// game's own formula lights it all the same [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:491 `Luminance( Ldirect ) != 0`].
+// Skin, leaves, hair: light through them or round them. In Attila the pixels its skin model lights (stencil & 15 = 3) [NV: NRD-Sample
+// Shared.hlsli:150 FLAG_SKIN] where tw_sun_light.hlsli's SunLightWeight is above 0 (aa_rr_guides.cs).
+static const float GUIDE_LIT_BEHIND = 4.f;
+// The sun's highlight does not end at N.L = 0 (Warhammer III, Shogun 2): no ray only where the sun's whole disk is under the surface's own triangle too
+// [NV: RTX Remix a437ee8 sphere_light.slangh:41-47]. Never together with GUIDE_LIT_BEHIND. 8 is NO_SHINE_MARK (reflections_round_1225).
+static const float GUIDE_GLINT = 16.f;
+
+// Whether the guides' fourth channel carries `mark` (4, 8 or 16); water's -1: none.
+bool GuideHas(float guide_material, float mark) {
+  return fmod(guide_material, 2.f * mark) >= mark;
+}
 
 // NRD's id out of that channel.
 float NrdMaterialId(float guide_material) {
-  return (guide_material >= GUIDE_SKIN) ? guide_material - GUIDE_SKIN : guide_material;
+  return fmod(guide_material, GUIDE_LIT_BEHIND);
 }
 
 #endif  // SRC_GAMES_TWATTILA_MATERIAL_ID_HLSLI_

@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of
+  the frame they are traced for, as in NVIDIA's own sample. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Screen-Space Shadows, the Light Bounce (GT-VBGI),
   Game's GI Under the Open Sky, Auto Thickness, Texture LOD Bias on All Textures and NVIDIA Reflex on, and Ray-Traced Shadow
   Softness. Set them again if you liked yours better (NVIDIA Reflex On + Boost too).

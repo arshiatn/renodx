@@ -13,7 +13,12 @@
 // 2: F0 0.04; 0: F0 0.04, no metal and no flags in this G-buffer, roughness in the material's z, the normal in the upper 8 of
 // each 10 bits. Nothing drawn (no unit normal to rebuild): the bare F0. The sky (no G-buffer write: channel 1's xy cleared
 // to 0, e = (-1, -1), deep in that set): src: RRG 3.4.2 / 3.4.3 / 3.4.4: specular albedo 0, normal (0, 0, 0), roughness 0
-// (they were the bare F0, inv_view's z axis and the material's roughness before).
+// (they were the bare F0, inv_view's z axis and the material's roughness before). The normals' fourth channel: which surfaces the
+// sun lights though turned from it (material_id.hlsli). Foliage (the flags' 128): 24F97B7B's and 9EAD8951's wrapped light and
+// light through leaves. Every other one: the highlight, scaled by 1 - sin(roughness x pi / 2) there, not ended (24F97B7B, 9EAD8951,
+// CCEF2C1E, F0E2D5EC, 76A707E5). diffuse_rule 0 (18A84893, F9F8CE80): a draw's constant says whether it is skin, the G-buffer does
+// not, so all of it.
+#include "../twattila/material_id.hlsli"
 #include "../twattila/rr_specular.hlsli"
 
 Texture2D<float4> gbuffer_normal : register(t0);    // channel 1
@@ -51,7 +56,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 colour = gbuffer_colour[id.xy];
   const float4 material = gbuffer_material[id.xy];
   const bool has_material = diffuse_rule > 0.f;
-  const bool water = has_material && (uint(round(material.a * 255.f)) & 96u) == 64u;
+  const uint flags = has_material ? uint(round(material.a * 255.f)) : 0u;
+  const bool water = (flags & 96u) == 64u;
   const float metal = has_material ? material.x : 0.f;
   const float dielectric = (diffuse_rule == 1.f) ? colour.a * 0.08f : 0.04f;
   const float3 specular = water ? (float3)0.02f : lerp((float3)dielectric, colour.rgb, metal);
@@ -63,6 +69,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), inv_projection);
   const float n_dot_v = dot(view, normalize(on_ray.xyz / on_ray.w));
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : ((rest < 0.f) ? specular : RrSpecularAlbedo(specular, guide_roughness, n_dot_v)), 1.f);
-  normals[id.xy] = float4(sky ? (float3)0.f : normalize(world), 0.f);
+  const bool lit_behind = !has_material || (flags & 128u) != 0u;
+  normals[id.xy] = sky ? (float4)0.f : float4(normalize(world), lit_behind ? GUIDE_LIT_BEHIND : GUIDE_GLINT);
   roughness[id.xy] = sky ? 0.f : guide_roughness;
 }

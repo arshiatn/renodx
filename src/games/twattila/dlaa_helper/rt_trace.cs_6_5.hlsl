@@ -37,7 +37,7 @@ static const uint PATH_AO_SIGNAL = 256u;          // ambient_signal takes the me
 static const uint PATH_AO_OPEN_SHARE = 512u;      // NRD's AO without its hit distances (Faster AO, older add-ons): rt_trace's own rays
 static const uint PATH_AO_CHECKERBOARD = 1024u;      // AMD's checkerboard: every second pixel traces its ambient, the others the next frame
 static const uint PATH_AO_CHECKERBOARD_ODD = 2048u;  // this frame those with an odd x ^ y
-Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: GUIDE_SKIN and more on skin (material_id.hlsli)
+Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none); a: with GUIDE_LIT_BEHIND or GUIDE_GLINT (material_id.hlsli)
 // REBLUR's input (rt_nrd_front.hlsl's u53): R16_FLOAT, 0 to 2 [NV: NRD 8f54396 NRD.hlsli:800-805], where `ambient` is the
 // add-on's R8.
 RWTexture2D<float> ambient_signal : register(u53);

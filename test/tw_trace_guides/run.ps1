@@ -26,7 +26,7 @@ foreach ($path in @((Join-Path $Base 'src\games\twattila\anti_aliasing.hpp'), (J
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }
 # R1's static bar (R-1994 H1 read MUST-1): rt_core.hpp sets RT_SCENE_AO_GUIDES on one line, with Half, NRD or Built-in's soft sun (a host that
-# writes the guides at the trace) and this frame's guides.
+# writes the guides at the trace or before it) and this frame's guides.
 $core = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\rt_core.hpp'))
 $flagLines = @([regex]::Matches($core, '(?m)^.*RT_SCENE_AO_GUIDES.*$') | ForEach-Object { $_.Value })
 $flagForm = '((runtime.settings.ambient_half || nrd || built_in_soft_sun) && (host.trace_guides != nullptr || host.guides_before_trace) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
@@ -125,7 +125,7 @@ $mutantList = @(
   # A mark in the four bits the game's reflections ask for 1.
   @{ Name = 'M14'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'constexpr UINT MARK_UNIT = 0x20;'; New = 'constexpr UINT MARK_UNIT = 0x28;' },
   # The guides without the skin bit: the sun's rays then skip skin turned away. Shader: the build that is made anew of the changed text.
-  @{ Name = 'M15'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1 S1'; Shader = 'aa_rr_guides_models'; Old = ' + (sun_lit_skin ? GUIDE_SKIN : 0.f)'; New = '' },
+  @{ Name = 'M15'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1 S1'; Shader = 'aa_rr_guides_models'; Old = ' + (sun_lit_skin ? GUIDE_LIT_BEHIND : 0.f)'; New = '' },
   # All skin marked, that without light too; and the guides without the sun.
   @{ Name = 'M16'; File = 'aa_rr_guides.cs_5_0.hlsl'; Kills = 'L1'; Shader = 'aa_rr_guides_models'; Old = 'g_camera_position, 1.f) > 0.f;'; New = 'g_camera_position, 1.f) >= 0.f;' },
   @{ Name = 'M17'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = ', dlaa_bridge::bridge.rt_sun.srv.Get()};'; New = ', nullptr};' },

@@ -16,6 +16,7 @@
 #include <mutex>
 #include <span>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -24,12 +25,14 @@
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/rt_shadows.hpp"
 #include "../talesofarise_dlss/trace_motion.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
+#include "../twattila/gbuffer_views.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../twattila/unreal_meshes.hpp"
@@ -44,9 +47,9 @@
 // t0, ScreenToShadow at b0 c28-c30, the View at b1): the camera (TranslatedWorldToClip c0-c3 and PreViewTranslation c62
 // in metres), the direction toward the sun (0x7A1E0D12's TowardSun, here on the CPU); then the traced sun at t40 for
 // sunshadow00 (its texture's top-left the render pixels it loads) and the traced ambient copied to the scene depth's
-// size for the lighting passes' t41 (rt_ambient.hlsli reads it by UV), in rt_shadows' place. At the frame's first
-// lighting or toon draw (its G-buffer at t1-t3, the View at b1): the G-buffer guides into the bridge (WriteGuides, the
-// anti-aliasing's 0x7A1E0D31), then the reflections and the specular occlusion traced (rt_scene::Reflections; their
+// size for the lighting passes' t41 (rt_ambient.hlsli reads it by UV), in rt_shadows' place. Before that trace the G-buffer
+// guides into the bridge (WriteGuides, the anti-aliasing's 0x7A1E0D31), from the G-buffer the last frame's first lighting or toon draw
+// read (its t1-t3): the mask's pass binds none. At this frame's first such draw the guides, unless they are there; then the reflections and the specular occlusion traced (rt_scene::Reflections; their
 // hits light from last frame's colour, the bridge's), copied for t43 / t44. The light bounce and the paths: GT-VBGI's
 // passes (talesofarise_dlss/ue_light_bounce.hpp: the prepare from the lighting pass's light, the resolve, the light
 // arriving x Strength at t42) with the rays' trace in place of its own (rt_scene's TraceLightBounce through
@@ -122,6 +125,12 @@ struct State {
   Kept ambient;
   Kept reflection;
   Kept specular;
+  // The G-buffer the last frame's first lighting draw read, for this frame's trace (under the lock), its frame, and whether it was the
+  // same as the frame's before: only then is it taken as this frame's.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> kept_gbuffer;
+  uint64_t kept_gbuffer_frame = UINT64_MAX;
+  bool gbuffer_steady = false;
+  bool other_gbuffer_logged = false;
   // The guides' pass on the game's device, in the add-on's own context state.
   ID3D11Device* device = nullptr;
   ComPtr<ID3DDeviceContextState> private_state;
@@ -323,6 +332,7 @@ inline const twattila::rt_scene::Host HOST = {
       const std::unique_lock lock(internal::state.mutex);
       return internal::state.guides_frame == internal::state.frame;
     },
+    .guides_before_trace = true,
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
     // The masked prepass's clip value (0x7A1E0D11's, the in-process rays'), and its 37 masks read at the UV times a
@@ -353,10 +363,12 @@ inline twattila::rt_scene::LocalLight LampForRays(const LampRows& rows) {
 
 // Every present: the settings and a new frame.
 inline void Update(const twattila::rt_scene::Settings& settings) {
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> unused_gbuffer;  // let go after the lock
   {
     const std::unique_lock lock(internal::state.mutex);
     internal::state.settings = settings;
     ++internal::state.frame;
+    if (internal::state.kept_gbuffer_frame + 1 < internal::state.frame) unused_gbuffer.swap(internal::state.kept_gbuffer);
   }
   trace_motion::NextFrame();
   twattila::rt_scene::Update(settings);
@@ -394,7 +406,43 @@ inline void WriteGuides(ID3D11DeviceContext* context, ID3D11ComputeShader* shade
   context->CSSetUnorderedAccessViews(0, 4, NO_OUTPUTS.data(), nullptr);
 }
 
-// At Bandai's sun shadow mask: the camera and the sun to the helper, the trace; the traced sun at t40 (rt_shadows::Unbind
+namespace internal {
+
+// This frame's guides (WriteGuides) for the helper's rays, on the add-on's own objects and context state, made first; false: not written.
+inline bool WriteRayGuides(ID3D11DeviceContext1* context, const std::array<ComPtr<ID3D11ShaderResourceView>, 3>& gbuffer,
+                           std::span<const std::array<float, 4>> view, uint64_t frame) {
+  ComPtr<ID3D11Device> device;
+  context->GetDevice(device.GetAddressOf());
+  if (state.device != device.Get()) {
+    const auto feature_level = device->GetFeatureLevel();
+    ComPtr<ID3D11Device1> device1;
+    const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    state.device = device.Get();
+    if (FAILED(device.As(&device1))
+        || FAILED(device1->CreateDeviceContextState(((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0)
+                                                        ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
+                                                        : 0,
+                                                    &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
+                                                    state.private_state.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateComputeShader(__0x7A1E0D31.data(), __0x7A1E0D31.size(), nullptr, state.guide_shader.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateBuffer(&constants_desc, nullptr, state.guide_constants.ReleaseAndGetAddressOf()))) {
+      state.private_state.Reset();
+    }
+  }
+  if (!state.private_state) return false;
+  {
+    const talesofarise::dlss::ContextStateScope scope(context, state.private_state.Get());
+    WriteGuides(context, state.guide_shader.Get(), state.guide_constants.Get(), {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()}, view,
+                state.render_size);
+  }
+  const std::unique_lock lock(state.mutex);
+  state.guides_frame = frame;
+  return true;
+}
+
+}  // namespace internal
+
+// At Bandai's sun shadow mask: the camera and the sun to the helper, the guides, the trace; the traced sun at t40 (rt_shadows::Unbind
 // after the mask), the traced ambient copied for Ambient. False: not traced (nothing bound).
 inline bool Trace(ID3D11DeviceContext* context) {
   using internal::state;
@@ -440,8 +488,15 @@ inline bool Trace(ID3D11DeviceContext* context) {
   ComPtr<ID3D11Device> device;
   context->GetDevice(device.GetAddressOf());
   if (!talesofarise::upscaling::PrepareBridge(device.Get())) return false;
+  const bool guides = twattila::dlaa_bridge::bridge.guides
+                      && twattila::rt_scene::internal::TraceTakesGuides(settings, twattila::rt_scene::internal::NrdAsked(settings), twattila::rt_scene::internal::ReconstructionExpected(settings));
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
   {
     const std::unique_lock lock(state.mutex);
+    if (guides && state.gbuffer_steady && state.kept_gbuffer_frame + 1 == frame && state.scene_depth == depth_resource.Get()
+        && state.render_size == render_size) {
+      gbuffer = state.kept_gbuffer;
+    }
     state.scene_depth = depth_resource.Get();
     state.render_size = render_size;
     state.depth_size = {depth_desc.Width, depth_desc.Height};
@@ -449,6 +504,9 @@ inline bool Trace(ID3D11DeviceContext* context) {
   // The frame's first write into the shared textures.
   twattila::dlaa_bridge::BeforeSharedWrites(context);
   twattila::rt_scene::WriteSun(context, toward_sun);
+  if (gbuffer[0]) {
+    internal::WriteRayGuides(context1.Get(), gbuffer, view, frame);
+  }
   trace_motion::Note(depth.Get(), view, internal::VIEW_MOTION_ROWS, render_size);
   auto camera = internal::ViewCamera(view);
   camera.relative_inverse = twattila::rt_scene::RelativeInverse(camera);
@@ -463,9 +521,9 @@ inline bool Trace(ID3D11DeviceContext* context) {
   return true;
 }
 
-// At the frame's first lighting or toon draw: the guides from its G-buffer (t1-t3) and View (b1), the reflections and
-// the specular occlusion traced and copied for t43 / t44 (later draws this frame take the same); null where off or not
-// traced.
+// At the frame's first lighting or toon draw: its G-buffer (t1-t3) kept for the next frame's trace; the guides from it and the View
+// (b1), unless the trace wrote them from the same textures; the reflections and the specular occlusion traced and copied for
+// t43 / t44 (later draws this frame take the same); null where off or not traced.
 inline std::array<ComPtr<ID3D11ShaderResourceView>, 2> Reflections(ID3D11DeviceContext* context) {
   using internal::state;
   twattila::rt_scene::Settings settings;
@@ -480,8 +538,11 @@ inline std::array<ComPtr<ID3D11ShaderResourceView>, 2> Reflections(ID3D11DeviceC
     settings = state.settings;
     frame = state.frame;
   }
+  const bool reflecting = settings.reflections || settings.specular_occlusion;
+  const bool trace_takes = twattila::dlaa_bridge::bridge.guides
+                           && twattila::rt_scene::internal::TraceTakesGuides(settings, twattila::rt_scene::internal::NrdAsked(settings), twattila::rt_scene::internal::ReconstructionExpected(settings));
   ComPtr<ID3D11DeviceContext1> context1;
-  if (!(settings.reflections || settings.specular_occlusion) || FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return {};
+  if (!(reflecting || trace_takes) || FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return {};
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
   {
     std::array<ID3D11ShaderResourceView*, 3> pointers = {};
@@ -496,34 +557,23 @@ inline std::array<ComPtr<ID3D11ShaderResourceView>, 2> Reflections(ID3D11DeviceC
   if (!gbuffer[0] || !gbuffer[1] || !gbuffer[2] || !view_buffer || constant_count < view.size()) return {};
   talesofarise::dlss::constants::Watch(view_buffer.Get(), (first_constant + internal::VIEW_GUIDE_ROWS) * 16);
   if (!talesofarise::dlss::constants::Read(view_buffer.Get(), uint64_t{first_constant} * 16, std::as_writable_bytes(std::span(view)))) return {};
-  ComPtr<ID3D11Device> device;
-  context->GetDevice(device.GetAddressOf());
-  if (state.device != device.Get()) {
-    const auto feature_level = device->GetFeatureLevel();
-    ComPtr<ID3D11Device1> device1;
-    const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    state.device = device.Get();
-    if (FAILED(device.As(&device1))
-        || FAILED(device1->CreateDeviceContextState(((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0)
-                                                        ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
-                                                        : 0,
-                                                    &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
-                                                    state.private_state.ReleaseAndGetAddressOf()))
-        || FAILED(device->CreateComputeShader(__0x7A1E0D31.data(), __0x7A1E0D31.size(), nullptr, state.guide_shader.ReleaseAndGetAddressOf()))
-        || FAILED(device->CreateBuffer(&constants_desc, nullptr, state.guide_constants.ReleaseAndGetAddressOf()))) {
-      state.private_state.Reset();
+  bool written = false;
+  if (std::array<ComPtr<ID3D11ShaderResourceView>, 3> kept = gbuffer; trace_takes) {  // the one before goes after the lock
+    const std::unique_lock lock(state.mutex);
+    state.gbuffer_steady = twattila::gbuffer_views::SameTextures(state.kept_gbuffer, gbuffer);
+    kept.swap(state.kept_gbuffer);
+    state.kept_gbuffer_frame = frame;
+    const bool early = state.guides_frame == frame;
+    written = early && state.gbuffer_steady;
+    if (early && !written && !std::exchange(state.other_gbuffer_logged, true)) {
+      renodx::utils::log::i("[Tales rays] The G-buffer's textures changed after the trace: the guides are written again, and the trace goes without them until they stay.");
     }
   }
-  if (!state.private_state) return {};
-  {
-    const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
-    WriteGuides(context, state.guide_shader.Get(), state.guide_constants.Get(), {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()}, view,
-                state.render_size);
+  if (!written) {
+    twattila::dlaa_bridge::BeforeSharedWrites(context);
+    if (!internal::WriteRayGuides(context1.Get(), gbuffer, view, frame)) return {};
   }
-  {
-    const std::unique_lock lock(state.mutex);
-    state.guides_frame = frame;
-  }
+  if (!reflecting) return {};
   const auto traced = twattila::rt_scene::Reflections(context);
   if (settings.reflections) internal::Keep(context, traced[0], frame, &state.reflection);
   if (settings.specular_occlusion) internal::Keep(context, traced[1], frame, &state.specular);
@@ -623,6 +673,7 @@ inline void Release(reshade::api::device* device) {
   {
     const std::unique_lock lock(internal::state.mutex);
     internal::state.scene_depth = nullptr;
+    internal::state.kept_gbuffer = {};
   }
   if (auto& state = internal::state; state.device == reinterpret_cast<ID3D11Device*>(device->get_native())) {
     state.ambient = {};

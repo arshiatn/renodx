@@ -86,6 +86,9 @@
 
 ## Next release: notes draft
 
+- Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of
+  the frame they are traced for, as in NVIDIA's own sample. A surface turned away from the sun gets no sun ray, except where the
+  game still lights it: leaves, and the sun's glint on things that face the sun. (Not run in game.)
 - Fixed: the ray-traced reflections on rough surfaces are no longer darkened by the ambient occlusion as well; the rays see what
   stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,

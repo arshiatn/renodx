@@ -22,7 +22,8 @@
 // Skin is lit past the horizon, so it gets its sun ray [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:458, :491].
 // S1 skin on open ground: the ray's (1, 0) and the finished visibility 1 at every pixel; the guides without the skin bit
 //    (aa_rr_guides.cs before 12-24, a fault in the wiring) must fail it.
-// S2 the armour and the solid: no ray, (0, 0), and the finished visibility 0 at every pixel; the trace with 3 for GUIDE_SKIN must fail it.
+// S2 the armour and the solid: no ray, (0, 0), and the finished visibility 0 at every pixel; the trace with 3 for GUIDE_LIT_BEHIND must fail it. The
+//    armour also has NO_SHINE_MARK: the trace that takes that for GUIDE_GLINT (both were 8 until 12-25) must fail it too.
 // S3 skin at the shadow's edge: the rays to the bit those of ground turned to the sun, blocked ones and free ones among them.
 // S4 SIGMA's normals and materials to the bit those without the skin bit; the front that leaves the bit in must fail it on plain skin.
 // S5 all other pixels: the rays to the bit as without the skin bit.
@@ -35,6 +36,17 @@
 //    That holds right of and below the picture's middle alone, where the fault's value is asked (249 +- 1). Elsewhere MirrorUv's 1 - |1 - ..|
 //    rounds the tap's place, `uv != mirrorUv` is true though nothing was mirrored, and most taps weigh 1 [NV: Common.hlsli:314-320,
 //    SIGMA_Blur.cs.hlsl:269]: 1.6 % lost, one step of the 8 bits less, 251 (printed).
+// S7 a solid and a soldier whose highlight has no end at the horizon (GUIDE_GLINT, R-3049; bars before the first run, 12-25), normals turned from
+//    the sun on ground that faces it: the ray's (1, 0) and the finished visibility 1 at every pixel [NV: RTX Remix a437ee8
+//    sphere_light.slangh:41-47, the light ends by the triangle]; the trace that does not ask for the face must fail it.
+// S8 the same with the sun under the ground's plane: no ray, (0, 0), at every pixel of those two; the soldier's skin and the skin keep theirs; the
+//    trace that takes the glint for GUIDE_LIT_BEHIND must fail it.
+// S9 such a solid whose drawn places lie in steps of 0.37 mm a pixel, 2.0 to 4.6 mm over the ground, with the sun 2.9 degrees over the ground's
+//    plane (so far over it that the ray's start, a quarter pixel along the depth's normal, stays above; bars before the first run, 12-25): the triangle's normal is turned to the sun (N.L +0.05), the one from the depth away from it (-0.05).
+//    The ray's (1, 0) and the finished visibility 1 at every pixel; the trace that asks the depth's normal must send no ray at any.
+// S10 the solid and the soldier of S7 with the sun's middle 0.23 degrees under the ground's plane, its disk half a degree to each side (bars before the
+//    first run, 12-25): part of the disk still lights the triangle, so a ray goes at every pixel [NV: RTX Remix a437ee8 sphere_light.slangh:41-47]; the
+//    trace whose limit is the disk's middle must send none at any. What the ray meets is not asked: the ground here is one open sheet.
 // `built_in`, a part of its own: the sun at Ray Tracing Denoiser's Built-in, SIGMA without history (OP-066), by the edge of the board's shadow
 // in the picture's middle and of a second board's in its corner. The bars are the brief's, from before the first run (12-24).
 // Arms: `history` (as at NRD), `turn` and `still` without one, the blue noise's 4 frames in turn or its first in every frame (SUN_NOISE_STILL).
@@ -85,6 +97,9 @@ constexpr uint32_t JUDGED_FRAMES = 64;
 constexpr float CAMERA_HEIGHT = 12.f;
 constexpr std::array<float, 2> HALF_VIEW = {4.f * WIDTH / HEIGHT, 4.f};  // metres of ground
 constexpr std::array<float, 3> TOWARD_SUN = {0.6f, 0.8f, 0.f};
+constexpr std::array<float, 3> UNDER_GROUND = {0.6f, -0.8f, 0.f};  // the part skin's second sun
+constexpr std::array<float, 3> OVER_GROUND = {0.99874922f, 0.05f, 0.f};  // its third, S9
+constexpr std::array<float, 3> TOUCHING_GROUND = {0.999992f, -0.004f, 0.f};  // its fourth, S10: less than SUN_CONE under the plane
 constexpr float SUN_CONE = 0.0087f;  // half a degree
 constexpr float FLAG_HEIGHT = 3.f;
 constexpr float BOARD_HEIGHT = 9.f;
@@ -97,6 +112,7 @@ constexpr Rect BODY = {-5.425f, -3.425f, -3.2f, -2.4f};  // the part skin's
 constexpr Rect BODY_RIGHT = {0.400926f, 0.934259f, -3.733333f, -3.437037f};  // a second one: in its shadow columns 2008 to 2152, rows 2008 to 2088
 constexpr float BODY_HEIGHT = 0.1f;
 constexpr Rect CORNER_BOARD = {12.15f, 14.1f, 3.2f, 5.5f};  // as high; its shadow lies in the picture's upper right corner
+constexpr Rect STEPPED = {-2.2f, 1.2f, 2.8f, 3.8f};  // its drawn places in steps
 constexpr std::array<uint8_t, 4> FLAG_COLOUR = {204, 51, 26, 255};
 constexpr float THIN_TRANSMITTANCE = 0.35f;  // rt_scene.hlsli's
 constexpr std::array<float, 3> FLAG_LIGHT = {THIN_TRANSMITTANCE, THIN_TRANSMITTANCE * 51.f / 204.f, THIN_TRANSMITTANCE * 26.f / 204.f};
@@ -104,7 +120,9 @@ constexpr std::array<float, 3> FLAG_LIGHT = {THIN_TRANSMITTANCE, THIN_TRANSMITTA
 constexpr uint32_t FLAGS = 1u | 16u | (1u << 25) | (1u << 30) | 2097152u;  // SUN_SHADOWS, CLOTH_LIGHT, SHEETS_MET, PART_SUN, NRD_SUN
 constexpr uint32_t PATH_FLAGS = 1048576u | 2097152u;                       // PATH_TINT, PATH_TINT_GUIDES
 constexpr uint32_t PATH_GUIDES = 64u;
-constexpr float GUIDE_SKIN = 4.f;  // material_id.hlsli
+constexpr float GUIDE_LIT_BEHIND = 4.f;  // material_id.hlsli
+constexpr float NO_SHINE_MARK = 8.f;     // reflections_round_1225's: beside the others here, none of them may be read out of it
+constexpr float GUIDE_GLINT = 16.f;      // material_id.hlsli
 constexpr uint32_t SUN_NOISE_STILL = 2048u;
 constexpr uint32_t RECORD_THIN = 2u;
 constexpr float FP16_MAX = 65504.f;  // NRD_FP16_MAX
@@ -388,10 +406,11 @@ int main(int argc, char** argv) {
             view.Format = DXGI_FORMAT_R32_TYPELESS;
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             view.Buffer = {.NumElements = 1, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
-          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {  // the records, four words each
-            view.Format = (resource != nullptr) ? DXGI_FORMAT_R32G32B32A32_UINT : format;
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {  // the records, four words each, and the triangles' normals, one
+            const bool records_view = resource != nullptr && std::strcmp(bind.Name, "records") == 0;
+            view.Format = records_view ? DXGI_FORMAT_R32G32B32A32_UINT : ((resource != nullptr) ? DXGI_FORMAT_R32_UINT : format);
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 16) : 1u};
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / (records_view ? 16 : 4)) : 1u};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
             view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
             view.Texture2DArray = {.MipLevels = 1, .ArraySize = (resource != nullptr) ? resource->GetDesc().DepthOrArraySize : 1u};
@@ -442,6 +461,19 @@ int main(int argc, char** argv) {
     position_texels[texel] = {across * scale, flag ? FLAG_HEIGHT : 0.f, up * scale, far_away};
     if (flag) albedo_texels[texel] = FLAG_COLOUR;
   }
+  if (skin_part) {
+    // Along each pixel's way to the camera. Eight steps, then down again: NVIDIA's normal from the depth takes the side that runs straight on.
+    constexpr float PIXEL = 2.f * HALF_VIEW[1] / HEIGHT;
+    const Region region = RegionOf("steps", STEPPED, true);
+    for (uint32_t y = region.y; y < region.y + region.height; ++y) {
+      for (uint32_t x = region.x; x < region.x + region.width; ++x) {
+        std::array<float, 4>& place = position_texels[(size_t{y} * WIDTH) + x];
+        const float height = 0.002f + (0.1f * PIXEL * static_cast<float>((x - region.x) % 8));
+        const float scale = (CAMERA_HEIGHT - height) / CAMERA_HEIGHT;
+        place = {place[0] * scale, height, place[2] * scale, place[3] * scale};
+      }
+    }
+  }
   const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
   const ComPtr<ID3D12Resource> albedo = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
   const ComPtr<ID3D12Resource> sun = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -452,8 +484,11 @@ int main(int argc, char** argv) {
   const std::vector<uint8_t> mask_texels = FileOf(folder + "\\mask.bin");
   CHECK(mask_texels.size() == size_t{MASK} * MASK * 4 * 2);
   CHECK(fill(positions.Get(), position_texels.data(), 16) && fill(albedo.Get(), albedo_texels.data(), 4) && fill(sun.Get(), sun_texels.data(), 16) && fill(mask.Get(), mask_texels.data(), 2));
-  constexpr std::array<std::array<uint32_t, 4>, 2> RECORDS = {{{0u, 0u, 0u, 0u}, {0u, 0u, RECORD_THIN << 16, 0u}}};
-  const ComPtr<ID3D12Resource> records = upload(RECORDS.data(), sizeof(RECORDS));
+  const std::array<std::array<uint32_t, 4>, 2> record_words = {{{0u, 0u, 0u, 0u}, {0u, solids / 3u, RECORD_THIN << 16, 0u}}};
+  const ComPtr<ID3D12Resource> records = upload(record_words.data(), sizeof(record_words));
+  // Every triangle lies flat: (0, 1, 0) as rt_scene.hlsli's OctahedralEncode packs it.
+  const std::vector<uint32_t> triangle_normals(vertices.size() / 3, 32767u << 16);
+  const ComPtr<ID3D12Resource> normal_pool = upload(triangle_normals.data(), triangle_normals.size() * 4);
 
   const std::vector<uint8_t> finish = FileOf(folder + "\\finish.cso");
   const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16_FLOAT);
@@ -490,8 +525,13 @@ int main(int argc, char** argv) {
           && chain->sigma.Add(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM) != nullptr
           && chain->sigma.Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) != nullptr);  // no motion, as rt_d3d12.hpp's without the add-on's
     chain->sigma.fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
-    CHECK(bind_pass(&chain->trace, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", records.Get()}, {"guide_albedo", albedo.Get()},
-                                    {"guide_normals", guide_normals}, {"sun_blue_noise", mask.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"visibility", visibility.Get()}}));
+    std::map<std::string, ID3D12Resource*> traced = {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"records", records.Get()}, {"guide_albedo", albedo.Get()},
+                                                     {"guide_normals", guide_normals}, {"sun_blue_noise", mask.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"visibility", visibility.Get()}};
+    // The planted faults that do not ask for the face have no normals to bind.
+    if (D3D12_SHADER_INPUT_BIND_DESC bind = {}; SUCCEEDED(chain->trace.reflection->GetResourceBindingDescByName("normal_pool", &bind))) {
+      traced["normal_pool"] = normal_pool.Get();
+    }
+    CHECK(bind_pass(&chain->trace, traced));
     CHECK(bind_pass(&chain->front, {{"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"tint", tint.Get()}, {"guide_normals", guide_normals},
                                     {"view_z", chain->view_z}, {"normal_roughness", chain->normals}, {"penumbra", chain->penumbra}, {"translucency", chain->translucency}}));
     const uint32_t path_flags = PATH_FLAGS | ((guide_normals != nullptr) ? PATH_GUIDES : 0u);
@@ -524,7 +564,7 @@ int main(int argc, char** argv) {
     struct Place {
       const char* name;
       Rect ground;
-      float guide;  // the guides' fourth channel (aa_rr_guides.cs): NRD's material, GUIDE_SKIN more on skin the sun lights
+      float guide;  // the guides' fourth channel (material_id.hlsli): NRD's material and the light's bit
       bool faces_sun = false;
     };
     // The bodies' shadows on the ground, a pixel wider: their edges are 0.4 pixels soft.
@@ -532,37 +572,43 @@ int main(int argc, char** argv) {
     constexpr float PIXEL = 2.f * HALF_VIEW[1] / HEIGHT;
     constexpr Rect IN_SHADOW = {BODY.left - SHIFT - PIXEL, BODY.right - SHIFT + PIXEL, BODY.low - PIXEL, BODY.high + PIXEL};
     constexpr Rect IN_SHADOW_RIGHT = {BODY_RIGHT.left - SHIFT - PIXEL, BODY_RIGHT.right - SHIFT + PIXEL, BODY_RIGHT.low - PIXEL, BODY_RIGHT.high + PIXEL};
-    constexpr std::array<Place, 9> PLACES = {{{"a soldier's skin", {-6.5f, -2.5f, 2.6f, 3.6f}, GUIDE_SKIN + 3.f},
-                                              {"skin", {-6.5f, -2.5f, 1.2f, 2.2f}, GUIDE_SKIN},
-                                              {"a soldier's armour", {-6.5f, -2.5f, -0.2f, 0.8f}, 3.f},
+    constexpr std::array<Place, 12> PLACES = {{{"a soldier's skin", {-6.5f, -2.5f, 2.6f, 3.6f}, GUIDE_LIT_BEHIND + 3.f},
+                                              {"skin", {-6.5f, -2.5f, 1.2f, 2.2f}, GUIDE_LIT_BEHIND},
+                                              {"a soldier's armour", {-6.5f, -2.5f, -0.2f, 0.8f}, NO_SHINE_MARK + 3.f},
                                               {"a solid", {-6.5f, -2.5f, -1.6f, -0.6f}, 0.f},
-                                              {"a soldier's skin at the shadow's edge", {-2.2f, 1.2f, 1.35f, 2.5f}, GUIDE_SKIN + 3.f},
-                                              {"a soldier's skin that faces the sun", {-6.5f, -2.5f, -3.6f, -2.f}, GUIDE_SKIN + 3.f, true},
+                                              {"a soldier's skin at the shadow's edge", {-2.2f, 1.2f, 1.35f, 2.5f}, GUIDE_LIT_BEHIND + 3.f},
+                                              {"a soldier's skin that faces the sun", {-6.5f, -2.5f, -3.6f, -2.f}, GUIDE_LIT_BEHIND + 3.f, true},
                                               {"a soldier's skin without light in it", IN_SHADOW, 3.f},
-                                              {"facing the sun, right and below", {-1.1f, 1.3f, -3.95f, -3.1f}, GUIDE_SKIN + 3.f, true},
-                                              {"without light in that", IN_SHADOW_RIGHT, 3.f}}};
+                                              {"facing the sun, right and below", {-1.1f, 1.3f, -3.95f, -3.1f}, GUIDE_LIT_BEHIND + 3.f, true},
+                                              {"without light in that", IN_SHADOW_RIGHT, 3.f},
+                                              {"a solid with a highlight", {2.f, 6.f, 1.6f, 2.6f}, GUIDE_GLINT},
+                                              {"a soldier's armour with a highlight", {2.f, 6.f, 2.8f, 3.8f}, GUIDE_GLINT + NO_SHINE_MARK + 3.f},
+                                              {"a solid with a highlight, in steps", STEPPED, GUIDE_GLINT}}};
     constexpr size_t EDGE = 4;
     constexpr size_t AROUND = 5;
     constexpr size_t UNLIT = 6;
     constexpr size_t AROUND_RIGHT = 7;
     constexpr size_t UNLIT_RIGHT = 8;
+    constexpr size_t GLINT = 9;
+    constexpr size_t GLINT_ARMOUR = 10;
+    constexpr size_t GLINT_STEPPED = 11;
     std::vector<uint8_t> place_of(position_texels.size(), static_cast<uint8_t>(PLACES.size()));
     for (size_t index = 0; index < PLACES.size(); ++index) {
       const Region region = RegionOf(PLACES[index].name, PLACES[index].ground, true);
       for (uint32_t y = region.y; y < region.y + region.height; ++y) std::fill_n(place_of.begin() + (size_t{y} * WIDTH) + region.x, region.width, static_cast<uint8_t>(index));
     }
     // The guides: each place's normal at N.L = -0.1 (`turned`), all else to the sun.
-    const auto guides = [&](bool turned, bool skin_bit, bool all_skin) {
+    const auto guides = [&](bool turned, bool skin_bit, bool all_skin, const std::array<float, 3>& toward_sun) {
       constexpr float N_L = -0.1f;
       const float beside = std::sqrt(1.f - (N_L * N_L));
-      const std::array<float, 3> away = {(N_L * TOWARD_SUN[0]) - (beside * TOWARD_SUN[1]), (N_L * TOWARD_SUN[1]) + (beside * TOWARD_SUN[0]), 0.f};
+      const std::array<float, 3> away = {(N_L * toward_sun[0]) - (beside * toward_sun[1]), (N_L * toward_sun[1]) + (beside * toward_sun[0]), 0.f};
       std::vector<std::array<uint16_t, 4>> texels(place_of.size());
       for (size_t texel = 0; texel < texels.size(); ++texel) {
         const bool placed = place_of[texel] < PLACES.size();
-        const std::array<float, 3>& normal = (placed && turned && !PLACES[place_of[texel]].faces_sun) ? away : TOWARD_SUN;
-        const float guide = (placed ? PLACES[place_of[texel]].guide : 0.f) + ((all_skin && (place_of[texel] == UNLIT || place_of[texel] == UNLIT_RIGHT)) ? GUIDE_SKIN : 0.f);
+        const std::array<float, 3>& normal = (placed && turned && !PLACES[place_of[texel]].faces_sun) ? away : toward_sun;
+        const float guide = (placed ? PLACES[place_of[texel]].guide : 0.f) + ((all_skin && (place_of[texel] == UNLIT || place_of[texel] == UNLIT_RIGHT)) ? GUIDE_LIT_BEHIND : 0.f);
         for (size_t channel = 0; channel < 3; ++channel) texels[texel][channel] = DirectX::PackedVector::XMConvertFloatToHalf(normal[channel]);
-        texels[texel][3] = DirectX::PackedVector::XMConvertFloatToHalf(skin_bit ? guide : std::fmod(guide, GUIDE_SKIN));
+        texels[texel][3] = DirectX::PackedVector::XMConvertFloatToHalf(skin_bit ? guide : std::fmod(guide, GUIDE_LIT_BEHIND));
       }
       const ComPtr<ID3D12Resource> made = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
       return std::pair{made, fill(made.Get(), texels.data(), 8)};
@@ -574,19 +620,29 @@ int main(int argc, char** argv) {
       bool turned;
       bool skin_bit;
       bool all_skin = false;
+      std::array<float, 3> toward_sun = TOWARD_SUN;
       std::vector<uint8_t> rays = {};
       std::vector<uint8_t> normals = {};
       std::vector<uint8_t> shown = {};
     };
-    std::array<Arm, 6> arms = {{{"now", "trace", "front", true, true},
-                                {"no_bit", "trace", "front", true, false},
-                                {"to_the_sun", "trace", "front", false, true},
-                                {"trace_fault", "trace_skin_fault", "front", true, true},
-                                {"front_fault", "trace", "front_skin_fault", true, true},
-                                {"all_skin", "trace", "front", true, true, true}}};
+    std::array<Arm, 14> arms = {{{"now", "trace", "front", true, true},
+                                 {"no_bit", "trace", "front", true, false},
+                                 {"to_the_sun", "trace", "front", false, true},
+                                 {"trace_fault", "trace_skin_fault", "front", true, true},
+                                 {"front_fault", "trace", "front_skin_fault", true, true},
+                                 {"all_skin", "trace", "front", true, true, true},
+                                 {"no_face", "trace_no_face", "front", true, true},
+                                 {"under", "trace", "front", true, true, false, UNDER_GROUND},
+                                 {"always_lit", "trace_always_lit", "front", true, true, false, UNDER_GROUND},
+                                 {"low", "trace", "front", true, true, false, OVER_GROUND},
+                                 {"depth_face", "trace_depth_normal", "front", true, true, false, OVER_GROUND},
+                                 {"glint_8", "trace_glint_8", "front", true, true},
+                                 {"touching", "trace", "front", true, true, false, TOUCHING_GROUND},
+                                 {"no_disk", "trace_no_disk", "front", true, true, false, TOUCHING_GROUND}}};
     for (Arm& arm : arms) {
-      const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit, arm.all_skin);
-      CHECK(filled);
+      const auto [guide_normals, filled] = guides(arm.turned, arm.skin_bit, arm.all_skin, arm.toward_sun);
+      sun_texels[0] = {arm.toward_sun[0], arm.toward_sun[1], arm.toward_sun[2], 1.f};
+      CHECK(filled && fill(sun.Get(), sun_texels.data(), 16));
       Chain chain;
       if (make_chain(&chain, arm.trace, arm.front, guide_normals.Get()) != 0) return 2;
       for (uint32_t frame = 0; frame <= WARM_FRAMES; ++frame) CHECK(trace_frame(&chain, frame) && denoise_frame(&chain, frame));
@@ -619,7 +675,7 @@ int main(int argc, char** argv) {
     const auto same = [&](const std::vector<uint8_t>& left, const std::vector<uint8_t>& right) {
       return [&](size_t texel) { return std::memcmp(left.data() + (texel * 4), right.data() + (texel * 4), 4) == 0; };
     };
-    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, _] = arms;
+    const auto& [now, no_bit, to_the_sun, trace_fault, front_fault, every_skin, no_face, under, always_lit, low, depth_face, glint_8, touching, no_disk] = arms;
     for (const Arm& arm : arms) {
       for (size_t place = 0; place < PLACES.size(); ++place) {
         std::printf("%-11s %-38s %zu pixels, lit %zu, without light %zu, SIGMA's normal as without the bit %zu\n", arm.name, PLACES[place].name, count(place, is_lit(arm))[0],
@@ -635,6 +691,7 @@ int main(int argc, char** argv) {
     say(none(0, is_lit(no_bit)) && none(1, is_lit(no_bit)), "S1 PLANTED FAULT the guides without the skin bit: seen");
     say(all(2, is_dark(now)) && all(3, is_dark(now)), "S2 armour and a solid turned from the sun get none");
     say(none(2, is_dark(trace_fault)), "S2 PLANTED FAULT the trace takes a soldier's armour for skin: seen");
+    say(none(2, is_dark(glint_8)), "S2 PLANTED FAULT the trace takes what does not shine for a highlight without an end: seen");
     const std::array<size_t, 2> edge_free = count(EDGE, [&](size_t texel) { return ray_of(arms[0], texel) == FREE; });
     std::printf("at the shadow's edge %zu of %zu rays free\n", edge_free[1], edge_free[0]);
     say(all(EDGE, same(now.rays, to_the_sun.rays)) && edge_free[1] > 10000 && edge_free[0] - edge_free[1] > 10000, "S3 skin at the shadow's edge has the rays of ground that faces the sun");
@@ -643,13 +700,13 @@ int main(int argc, char** argv) {
     say(all(2, same(now.rays, no_bit.rays)) && all(3, same(now.rays, no_bit.rays)) && all(PLACES.size(), same(now.rays, no_bit.rays)), "S5 all other pixels' rays are as before");
     const Region shadow = RegionOf("shadow", IN_SHADOW, true);
     const size_t edge_length = 2 * (size_t{shadow.width} + shadow.height);
-    const std::array<size_t, 2> darker = count(AROUND, [&](size_t texel) { return arms.back().shown[texel] < 252; });  // over 1 % lost
+    const std::array<size_t, 2> darker = count(AROUND, [&](size_t texel) { return every_skin.shown[texel] < 252; });  // over 1 % lost
     std::printf("around %zu pixels of the shadow's edge: with the bit on all skin %zu lit ones lose over 1 %%\n", edge_length, darker[1]);
     // What is left of 255 around a shadow in the fault's picture, printed; the value below 255 that most have.
     const auto most_left = [&](size_t place, const char* name) {
       std::array<size_t, 256> pixels = {};
       for (size_t texel = 0; texel < place_of.size(); ++texel) {
-        if (place_of[texel] == place) ++pixels[arms.back().shown[texel]];
+        if (place_of[texel] == place) ++pixels[every_skin.shown[texel]];
       }
       std::printf("%s, by what is left of 255:", name);
       for (size_t value = 0; value < pixels.size(); ++value) {
@@ -665,6 +722,16 @@ int main(int argc, char** argv) {
         "S6 skin without light gets no ray and takes none from the skin around it");
     say(darker[1] >= edge_length / 2, "S6 PLANTED FAULT the bit on all skin: seen");
     say(std::abs(right - 249) <= 1, "S6 the fault takes what SIGMA's lines say where MirrorUv gives a place back as it was: 249 +- 1 of 255");
+    say(all(GLINT, is_lit(now)) && all(GLINT_ARMOUR, is_lit(now)), "S7 a highlight past the horizon keeps its ray where the face is turned to the sun");
+    say(none(GLINT, is_lit(no_face)) && none(GLINT_ARMOUR, is_lit(no_face)), "S7 PLANTED FAULT the trace that does not ask for the face: seen");
+    const auto no_ray = [&](const Arm& arm) { return [&](size_t texel) { return ray_of(arm, texel) == NO_RAY; }; };
+    say(all(GLINT, no_ray(under)) && all(GLINT_ARMOUR, no_ray(under)) && all(2, no_ray(under)) && all(3, no_ray(under)), "S8 it gets none where the face is turned away too");
+    say(none(0, no_ray(under)) && none(1, no_ray(under)), "S8 skin keeps its ray there");
+    say(none(GLINT, no_ray(always_lit)) && none(GLINT_ARMOUR, no_ray(always_lit)), "S8 PLANTED FAULT the glint taken for GUIDE_LIT_BEHIND: seen");
+    say(all(GLINT_STEPPED, is_lit(low)), "S9 a highlight on a triangle turned to the sun keeps its ray where the depth's normal is turned away");
+    say(all(GLINT_STEPPED, no_ray(depth_face)), "S9 PLANTED FAULT the trace that asks the depth's normal: seen");
+    say(none(GLINT, no_ray(touching)) && none(GLINT_ARMOUR, no_ray(touching)), "S10 it keeps its ray while a part of the sun's disk is over its triangle");
+    say(all(GLINT, no_ray(no_disk)) && all(GLINT_ARMOUR, no_ray(no_disk)), "S10 PLANTED FAULT the limit at the disk's middle: seen");
     std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
     return (failures == 0) ? 0 : 1;
   }

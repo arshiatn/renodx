@@ -32,7 +32,7 @@
 // NRD-Sample's does [NV: TraceOpaque.cs.hlsl:56-59], and one stencil bit written by the vegetation's own draws is how Crysis 3 kept it
 // for later passes (GDC 2013). The guides pass hands it on in the normals' fourth channel
 // (aa_rr_guides.cs MaterialId), where NRD's own guide holds it too [NV: NRD.hlsli NRD_FrontEnd_PackNormalAndRoughness], and beside it
-// the game's own skin bit (material_id.hlsli GUIDE_SKIN).
+// the game's own skin bit (material_id.hlsli GUIDE_LIT_BEHIND).
 namespace twattila::material_id {
 
 struct State {

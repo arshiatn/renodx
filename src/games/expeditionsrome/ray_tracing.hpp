@@ -26,8 +26,10 @@
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../twattila/dxbc.hpp"
+#include "../twattila/gbuffer_views.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
@@ -179,6 +181,10 @@ struct State {
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> kept_inputs;
   Sun kept_sun;
   uint64_t kept_frame = UINT64_MAX;
+  // The last sun draw read the same textures as the one before it. If not, no trace there while it needs the guides: those AO passes
+  // bind only the depth and G-buffer A, so B and C can't be told to be this frame's.
+  bool inputs_steady = false;
+  bool other_inputs_logged = false;
   uint64_t early_tried_frame = UINT64_MAX;
   uint64_t early_frame = UINT64_MAX;
   uint64_t ambient_frame = UINT64_MAX;
@@ -360,6 +366,31 @@ inline UINT ReadView(ID3D11Buffer* buffer, UINT first, UINT count, std::array<st
   return talesofarise::dlss::constants::Read(buffer, uint64_t{first} * 16, std::as_writable_bytes(std::span(*view).first(rows))) ? rows : 0;
 }
 
+// Whether something reads the G-buffer guides and the bridge has them.
+inline bool GuidesWanted() { return talesofarise::upscaling::Guides() && twattila::dlaa_bridge::bridge.guides; }
+
+// The guides for the trace, the reflections, the paths and Ray Reconstruction from G-buffer A - C (`inputs`: the depth, then A - C).
+inline void WriteGuides(ID3D11DeviceContext1* context, std::span<const std::array<float, 4>> view,
+                        const std::array<ID3D11ShaderResourceView*, 4>& inputs, uint64_t frame) {
+  const auto& bridge = twattila::dlaa_bridge::bridge;
+  const talesofarise::dlss::ContextStateScope scope(context, state.private_state.Get());
+  const GuidesConstants constants = {
+      .world_to_view = {view[VIEW_TRANSLATED_WORLD_TO_VIEW], view[VIEW_TRANSLATED_WORLD_TO_VIEW + 1], view[VIEW_TRANSLATED_WORLD_TO_VIEW + 2]},
+      .projection = {view[VIEW_VIEW_TO_CLIP_NO_AA][0], view[VIEW_VIEW_TO_CLIP_NO_AA + 1][1]},
+      .render_size = state.render_size,
+  };
+  context->UpdateSubresource(state.guides_constants.Get(), 0, nullptr, &constants, 0, 0);
+  const std::array<ID3D11UnorderedAccessView*, 4> outputs = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
+                                                             bridge.normals.uav.Get(), bridge.roughness.uav.Get()};
+  context->CSSetShader(state.guides.Get(), nullptr, 0);
+  context->CSSetShaderResources(0, 3, inputs.data() + 1);
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
+  context->CSSetConstantBuffers(0, 1, state.guides_constants.GetAddressOf());
+  context->Dispatch((state.render_size[0] + 7) / 8, (state.render_size[1] + 7) / 8, 1);
+  const std::unique_lock lock(state.mutex);
+  state.guides_frame = frame;
+}
+
 // The trace: the camera (the View's rows `view`), `sun` and Path-Traced Ambient's sky to the helper, the guides from
 // G-buffer A - C, the trace from the scene depth (`inputs`: the depth, then A - C); false: not traced.
 inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array<float, 4>> view, const Sun& sun,
@@ -372,6 +403,10 @@ inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array
       .position = {static_cast<float>(origin[0] / CENTIMETRES), static_cast<float>(origin[1] / CENTIMETRES),
                    static_cast<float>(origin[2] / CENTIMETRES)},
   };
+  // The frame's first write into the shared textures. No ray on: the helper reads none of them, no wait for its copies of the last frame.
+  if (twattila::rt_scene::RaysBesideSpecularOcclusion(settings)) {
+    twattila::dlaa_bridge::BeforeSharedWrites(context);
+  }
   twattila::rt_scene::WriteSun(context, sun.toward, sun.light);
   auto& bridge = twattila::dlaa_bridge::bridge;
   // Path-Traced Ambient's sky (dlaa_helper/rt_path.hlsli SkyLight, OpenSky): Unreal's sky light toward +x, -x, +y, -y,
@@ -408,24 +443,8 @@ inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array
     const D3D11_BOX sky_texels = {.left = 3, .top = 0, .front = 0, .right = 9, .bottom = 1, .back = 1};
     context->UpdateSubresource(bridge.rt_sun.texture.Get(), 0, &sky_texels, sky.data(), static_cast<UINT>(sizeof(sky)), 0);
   }
-  // The guides for the reflections, the paths and Ray Reconstruction.
-  if (talesofarise::upscaling::Guides() && bridge.guides) {
-    const talesofarise::dlss::ContextStateScope scope(context, state.private_state.Get());
-    const GuidesConstants constants = {
-        .world_to_view = {view[VIEW_TRANSLATED_WORLD_TO_VIEW], view[VIEW_TRANSLATED_WORLD_TO_VIEW + 1], view[VIEW_TRANSLATED_WORLD_TO_VIEW + 2]},
-        .projection = {view[VIEW_VIEW_TO_CLIP_NO_AA][0], view[VIEW_VIEW_TO_CLIP_NO_AA + 1][1]},
-        .render_size = state.render_size,
-    };
-    context->UpdateSubresource(state.guides_constants.Get(), 0, nullptr, &constants, 0, 0);
-    const std::array<ID3D11UnorderedAccessView*, 4> outputs = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
-                                                               bridge.normals.uav.Get(), bridge.roughness.uav.Get()};
-    context->CSSetShader(state.guides.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, 3, inputs.data() + 1);
-    context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
-    context->CSSetConstantBuffers(0, 1, state.guides_constants.GetAddressOf());
-    context->Dispatch((state.render_size[0] + 7) / 8, (state.render_size[1] + 7) / 8, 1);
-    const std::unique_lock lock(state.mutex);
-    state.guides_frame = frame;
+  if (GuidesWanted()) {
+    WriteGuides(context, view, inputs, frame);
   }
   talesofarise::dlss::trace_motion::Note(inputs[0], view, VIEW_MOTION_ROWS, state.render_size);
   if (!twattila::rt_scene::Trace(context, inputs[0], camera)) return false;
@@ -627,6 +646,7 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
   uint64_t frame = 0;
   bool traced_early = false;
   bool ambient_written = false;
+  bool steady = false;
   // The scene colour's view of the last render size, the last kept inputs: each holds its texture, which Unreal makes
   // again at a new size (let go after the lock: the game's texture may go with its last view).
   sun_light::KeptView<ID3D11ShaderResourceView> dropped_scene_view;
@@ -641,15 +661,26 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
     }
     frame = state.frame;
     // For the next frame's trace at Unreal's AO passes (OnGameAo); traced there this frame: not again.
+    steady = twattila::gbuffer_views::SameTextures(state.kept_inputs, kept_inputs);
+    state.inputs_steady = steady;
     kept_inputs.swap(state.kept_inputs);
     state.kept_sun = sun_now;
     state.kept_frame = frame;
     traced_early = state.early_frame == frame;
     ambient_written = state.ambient_frame == frame;
   }
-  if (!traced_early
-      && !TraceScene(context1.Get(), std::span(view).first(view_rows), sun_now,
-                     {inputs[sun_light::DEPTH].Get(), inputs[sun_light::GBUFFER_A].Get(), inputs[sun_light::GBUFFER_B].Get(), inputs[sun_light::GBUFFER_C].Get()}, settings, frame)) {
+  const std::array<ID3D11ShaderResourceView*, 4> trace_inputs = {inputs[sun_light::DEPTH].Get(), inputs[sun_light::GBUFFER_A].Get(),
+                                                                 inputs[sun_light::GBUFFER_B].Get(), inputs[sun_light::GBUFFER_C].Get()};
+  if (traced_early) {
+    // The guides came from textures that are not this frame's G-buffer: again, for the frame's later readers.
+    if (!steady && GuidesWanted()) {
+      twattila::dlaa_bridge::BeforeSharedWrites(context1.Get());
+      WriteGuides(context1.Get(), std::span(view).first(view_rows), trace_inputs, frame);
+      if (!std::exchange(state.other_inputs_logged, true)) {
+        renodx::utils::log::i("[Expeditions rays] The G-buffer's textures changed after the trace: the guides are written again, and the trace waits for the sun's light until they stay.");
+      }
+    }
+  } else if (!TraceScene(context1.Get(), std::span(view).first(view_rows), sun_now, trace_inputs, settings, frame)) {
     return {};
   }
 
@@ -691,7 +722,7 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
 
 // Unreal's AO passes (GAME_AO_SHADERS) under the rays' AO: the trace at the first of them this frame, from the last
 // frame's sun draw's scene depth and G-buffer when this pass reads the same depth and G-buffer A (t0, t1; Unreal 4.23
-// draws its decals before its AO: the G-buffer is complete), its sun and this frame's View (ps b1). Traced: these passes
+// draws its decals before its AO: the G-buffer is complete; State::inputs_steady for B and C), its sun and this frame's View (ps b1). Traced: these passes
 // left out, the base pass AO takes ours (OnBasePassAo). Not: the game's AO, the trace at the sun draw as before.
 constexpr auto OnGameAo = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   twattila::rt_scene::Settings settings;
@@ -702,7 +733,10 @@ constexpr auto OnGameAo = []<typename Context>(Context& command) -> renodx::util
     const std::unique_lock lock(state.mutex);
     if (!state.settings.ambient_occlusion) return {};
     if (state.early_frame == state.frame) return {.bypass = true};
-    if (state.early_tried_frame == state.frame || state.kept_frame + 1 != state.frame || !state.kept_inputs[0]) return {};
+    if (state.early_tried_frame == state.frame || state.kept_frame + 1 != state.frame || !state.kept_inputs[0]
+        || (!state.inputs_steady && GuidesWanted())) {
+      return {};
+    }
     state.early_tried_frame = state.frame;
     settings = state.settings;
     frame = state.frame;
@@ -868,6 +902,7 @@ inline const twattila::rt_scene::Host HOST = {
       const std::unique_lock lock(internal::state.mutex);
       return internal::state.guides_frame == internal::state.frame;
     },
+    .guides_before_trace = true,
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
     // The masked prepass shaders that dither (134 of the packs' 290 at a plain UV, 457 of 465 at a tiled one) discard where

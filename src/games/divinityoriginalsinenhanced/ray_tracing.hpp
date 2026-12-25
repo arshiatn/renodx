@@ -29,6 +29,7 @@
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/camera_cut.hpp"
+#include "../twattila/gbuffer_views.hpp"
 #include "../twattila/rt_core.hpp"
 #include "./game_switches.hpp"
 #include "./upscaling.hpp"
@@ -41,8 +42,9 @@
 // every upload). At DownsampleDepth (0xEB741AE5, SSAO's half-size depth from gBuffer1: after the G-buffer, before SSAO and
 // the sun's shadow casters) or, where it isn't drawn, at the sun's shadow filter (CascadedPCSS 0x8F114E47 at ShadowQuality
 // 0, CascadedUnfiltered 0x7697084B, CascadedVSM 0x1C0323E3) or the sun's light pass (0xCCCB7253): the pixels' world
-// positions and the sun (d1_rt_inputs, b13 PerFrame bound there) and the trace; the G-buffer guides when Ray
-// Reconstruction or the paths want them (d1_rt_guides, at the sun pass). Ray-Traced Shadows replace the
+// positions and the sun (d1_rt_inputs, b13 PerFrame bound there), the G-buffer guides when Ray Reconstruction, the paths or
+// the trace want them (d1_rt_guides, from the textures the last frame's sun pass read, when this frame's G-buffer draws went into
+// them; else at the sun pass) and the trace. Ray-Traced Shadows replace the
 // filter's mask (the filter left out; d1_rt_shadow): the sun pass and the forward materials that read it get the rays
 // alone. Ray-Traced AO is drawn over the SSAO chain's half-size result at the sun pass (its Base, t5; d1_rt_ambient) for
 // the forward materials (t3 in R1's trace); the sun pass itself reads the rays' full-size AO in its place. With
@@ -159,9 +161,13 @@ struct State {
   // The SSAO chain's result and its view (Ray-Traced AO draws over it; the game's thread only).
   ComPtr<ID3D11Resource> occlusion;
   ComPtr<ID3D11RenderTargetView> occlusion_target;
-  // The G-buffer the sun pass read (gBuffer1 linear depth, gBuffer2 normals, gBuffer3 diffuse), the bounce's at the fog.
-  std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
+  // The G-buffer the sun pass read (its t1-t4: gBuffer1 linear depth, gBuffer2 normals, gBuffer3 diffuse, gBuffer4): the bounce's at
+  // the fog and the next frame's guides, before its trace.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
   uint64_t gbuffer_frame = UINT64_MAX;
+  // The textures this frame's G-buffer draws go into (its first one's).
+  twattila::gbuffer_views::Targets gbuffer_targets = {};
+  uint64_t gbuffer_targets_frame = UINT64_MAX;
   // The game's own while the sun pass draws with ours: b13 (PerFrame without its ambient: Path-Traced Ambient) and t5
   // (SSAO's result: the rays' full-size AO).
   ComPtr<ID3D11Buffer> kept_frame;
@@ -320,6 +326,10 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   {
     const std::unique_lock lock(state.mutex);
     state.render_size = size;
+    if (state.gbuffer_targets_frame != state.frame) {
+      state.gbuffer_targets_frame = state.frame;
+      state.gbuffer_targets = twattila::gbuffer_views::BoundTargets(native);
+    }
   }
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
@@ -480,8 +490,37 @@ inline bool NativeContext(reshade::api::command_list* cmd_list, ID3D11DeviceCont
   return *context != nullptr && SUCCEEDED((*context)->QueryInterface(IID_PPV_ARGS(context1->ReleaseAndGetAddressOf())));
 }
 
+// The G-buffer guides (d1_rt_guides) from `gbuffer` as the sun pass reads it (its t1-t4), in the add-on's own context state.
+inline void WriteGuides(ID3D11DeviceContext* context, ID3D11DeviceContext1* context1, const std::array<ComPtr<ID3D11ShaderResourceView>, 4>& gbuffer,
+                        const upscaling::Camera& camera, const std::array<float, 2>& jitter_ndc, const std::array<UINT, 2>& size) {
+  const auto& bridge = twattila::dlaa_bridge::bridge;
+  const GuideConstants guide_constants = {
+      .view = {{{camera.view[0], camera.view[1], camera.view[2], 0.f},
+                {camera.view[4], camera.view[5], camera.view[6], 0.f},
+                {camera.view[8], camera.view[9], camera.view[10], 0.f}}},
+      .size = {static_cast<float>(size[0]), static_cast<float>(size[1]), 1.f / static_cast<float>(size[0]), 1.f / static_cast<float>(size[1])},
+      .lens = {camera.projection[0], camera.projection[5], camera.projection[2], camera.projection[6]},
+      .jitter = {jitter_ndc[0], jitter_ndc[1], 0.f, 0.f},
+  };
+  twattila::dlaa_bridge::BeforeSharedWrites(context);
+  {
+    const talesofarise::dlss::ContextStateScope scope(context1, state.private_state.Get());
+    context->UpdateSubresource(state.guide_constants.Get(), 0, nullptr, &guide_constants, 0, 0);
+    ID3D11ShaderResourceView* views[] = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), gbuffer[3].Get()};
+    ID3D11UnorderedAccessView* written[] = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(),
+                                            bridge.roughness.uav.Get()};
+    context->CSSetShader(state.guides.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 4, views);
+    context->CSSetUnorderedAccessViews(0, 4, written, nullptr);
+    context->CSSetConstantBuffers(0, 1, state.guide_constants.GetAddressOf());
+    context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
+  }
+  const std::unique_lock lock(state.mutex);
+  state.guides_frame = state.frame;
+}
+
 // This frame's trace (once a frame), at a pass that binds the game's linear depth (gBuffer1: R32F at the G-buffer's size)
-// at `depth_slot` and PerFrame at b13: the positions and the sun (d1_rt_inputs), then rt_core's Trace.
+// at `depth_slot` and PerFrame at b13: the positions and the sun (d1_rt_inputs), the guides, then rt_core's Trace.
 inline void Trace(ID3D11DeviceContext* context, ID3D11DeviceContext1* context1, UINT depth_slot) {
   if (!twattila::dlaa_bridge::bridge.ray_tracing) return;
   upscaling::Camera camera;
@@ -510,9 +549,14 @@ inline void Trace(ID3D11DeviceContext* context, ID3D11DeviceContext1* context1, 
   ComPtr<ID3D11Device> device;
   context->GetDevice(device.GetAddressOf());
   if (!PrepareDevice(device.Get())) return;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
   {
     const std::unique_lock lock(state.mutex);
     state.traced_frame = state.frame;
+    if (state.gbuffer_frame + 1 == state.frame && state.gbuffer_targets_frame == state.frame
+        && twattila::gbuffer_views::DrawnInto(state.gbuffer, state.gbuffer_targets)) {
+      gbuffer = state.gbuffer;
+    }
   }
   // The jittered view-projection (as the depth and the captures were drawn).
   std::array<float, 16> view_projection = camera.view_projection;
@@ -541,6 +585,9 @@ inline void Trace(ID3D11DeviceContext* context, ID3D11DeviceContext1* context1, 
     context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
     context->CSSetConstantBuffers(0, 2, constants);
     context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
+  }
+  if (gbuffer[0] && talesofarise::upscaling::Guides() && bridge.guides) {
+    WriteGuides(context, context1, gbuffer, camera, jitter_ndc, size);
   }
   twattila::rt_scene::Trace(context, nullptr, {
                                                   .view_projection = view_projection,
@@ -599,8 +646,9 @@ constexpr auto OnShadowFilter = []<typename Context>(Context& command) -> renodx
 };
 
 // The sun's light pass: this frame's trace if not yet (DownsampleDepth and the shadow filter not drawn); the G-buffer
-// guides (its t1-t4) when Ray Reconstruction or the paths want them (read at the tone mapper and the bounce); with Global
-// Illumination its G-buffer kept for the bounce and Path-Traced Ambient's sky (d1_rt_sky), this draw without the game's
+// guides (its t1-t4), unless the trace wrote them from the same textures, when Ray Reconstruction, the paths or the trace want them
+// (read at the tone mapper and the bounce); its G-buffer kept for the next frame's; with Global Illumination that one is the
+// bounce's too, and Path-Traced Ambient's sky (d1_rt_sky), this draw without the game's
 // ambient while the paths bring the sky (PerFrame's copy at b13); the traced ambient over the SSAO chain's result it reads
 // (t5) and itself at t5 for this draw; with in-game Shadows or SSAO off the rays' sun and AO at t6 and t5 with b0's switches
 // on. The game's own are bound again when the draw is over, whether it was drawn or left out.
@@ -652,16 +700,22 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
     state.switched = false;
   };
   auto& bridge = twattila::dlaa_bridge::bridge;
+  const bool guides = talesofarise::upscaling::Guides() && bridge.guides;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
+  bool guides_here = false;  // the trace wrote them from these textures
+  if (std::array<ComPtr<ID3D11ShaderResourceView>, 4> last_gbuffer; light_bounce || guides) {  // the one before goes after the lock
+    for (UINT index = 0; index < gbuffer.size(); ++index) context->PSGetShaderResources(1 + index, 1, gbuffer[index].GetAddressOf());
+    const std::unique_lock lock(state.mutex);
+    last_gbuffer.swap(state.gbuffer);
+    state.gbuffer = gbuffer;
+    state.gbuffer_frame = frame;
+    guides_here = state.guides_frame == frame && twattila::gbuffer_views::SameTextures(last_gbuffer, gbuffer);
+  }
   ComPtr<ID3D11Buffer> per_frame;
   context->PSGetConstantBuffers(13, 1, per_frame.GetAddressOf());
   D3D11_BUFFER_DESC per_frame_desc = {};
   if (per_frame) per_frame->GetDesc(&per_frame_desc);
   if (light_bounce && per_frame_desc.ByteWidth >= PER_FRAME_BYTES && bridge.rt_sun.uav) {
-    {
-      const std::unique_lock lock(state.mutex);
-      for (UINT index = 0; index < state.gbuffer.size(); ++index) context->PSGetShaderResources(1 + index, 1, state.gbuffer[index].ReleaseAndGetAddressOf());
-      state.gbuffer_frame = frame;
-    }
     const bool paths_bring_sky = twattila::rt_scene::PathsReplaceAmbient();
     const std::array<float, 4> sky_settings = {path_ambient ? 1.f : 0.f, 0.f, 0.f, 0.f};
     twattila::dlaa_bridge::BeforeSharedWrites(context);
@@ -684,34 +738,8 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
   }
   upscaling::Camera camera;
   std::array<float, 2> jitter_ndc;
-  if (talesofarise::upscaling::Guides() && bridge.guides && upscaling::MainCamera(&camera, &jitter_ndc)) {
-    std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
-    for (UINT index = 0; index < gbuffer.size(); ++index) context->PSGetShaderResources(1 + index, 1, gbuffer[index].GetAddressOf());
-    if (gbuffer[0] && gbuffer[1] && gbuffer[2] && gbuffer[3]) {
-      const GuideConstants guide_constants = {
-          .view = {{{camera.view[0], camera.view[1], camera.view[2], 0.f},
-                    {camera.view[4], camera.view[5], camera.view[6], 0.f},
-                    {camera.view[8], camera.view[9], camera.view[10], 0.f}}},
-          .size = {static_cast<float>(size[0]), static_cast<float>(size[1]), 1.f / static_cast<float>(size[0]), 1.f / static_cast<float>(size[1])},
-          .lens = {camera.projection[0], camera.projection[5], camera.projection[2], camera.projection[6]},
-          .jitter = {jitter_ndc[0], jitter_ndc[1], 0.f, 0.f},
-      };
-      twattila::dlaa_bridge::BeforeSharedWrites(context);
-      {
-        const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
-        context->UpdateSubresource(state.guide_constants.Get(), 0, nullptr, &guide_constants, 0, 0);
-        ID3D11ShaderResourceView* views[] = {gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get(), gbuffer[3].Get()};
-        ID3D11UnorderedAccessView* written[] = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(),
-                                                bridge.roughness.uav.Get()};
-        context->CSSetShader(state.guides.Get(), nullptr, 0);
-        context->CSSetShaderResources(0, 4, views);
-        context->CSSetUnorderedAccessViews(0, 4, written, nullptr);
-        context->CSSetConstantBuffers(0, 1, state.guide_constants.GetAddressOf());
-        context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
-      }
-      const std::unique_lock lock(state.mutex);
-      state.guides_frame = frame;
-    }
+  if (guides && !guides_here && gbuffer[0] && gbuffer[1] && gbuffer[2] && gbuffer[3] && upscaling::MainCamera(&camera, &jitter_ndc)) {
+    WriteGuides(context, context1.Get(), gbuffer, camera, jitter_ndc, size);
   }
   const auto visibilities = twattila::rt_scene::Visibilities();
   auto* ambient = visibilities[1];
@@ -825,7 +853,7 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
   twattila::rt_scene::Settings settings;
   uint64_t frame = 0;
   std::array<UINT, 2> render_size;
-  std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
   {
     const std::unique_lock lock(state.mutex);
     settings = state.settings;
@@ -968,6 +996,7 @@ inline const twattila::rt_scene::Host HOST = {
       const std::unique_lock lock(internal::state.mutex);
       return internal::state.guides_frame == internal::state.frame;
     },
+    .guides_before_trace = true,
     .capture_camera = internal::CaptureCamera,
     .scene_draw = internal::SceneDraw,
     .mask_uv_scales = true,
@@ -989,12 +1018,12 @@ inline void Update(const twattila::rt_scene::Settings& settings) {
     state.sun_mask_target.Reset();
     state.sun_mask_size = {};
   }
-  std::array<ComPtr<ID3D11ShaderResourceView>, 3> gbuffer;  // let go after the lock
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;  // no sun pass kept it last frame: let go after the lock
   {
     const std::unique_lock lock(state.mutex);
     state.settings = settings;
     ++state.frame;
-    if (!settings.light_bounce) gbuffer = std::exchange(state.gbuffer, {});
+    if (state.gbuffer_frame + 1 < state.frame) gbuffer = std::exchange(state.gbuffer, {});
   }
   twattila::rt_scene::Update(settings);
 }

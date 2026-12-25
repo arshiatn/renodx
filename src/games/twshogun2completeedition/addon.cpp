@@ -2589,7 +2589,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   const bool any_rays = ray_tracing_installed && twattila::rt_scene::RaysBesideSpecularOcclusion(rays);
   twshogun2::upscaling::SetUse({
       .ray_tracing = ray_tracing_installed,
-      .guides = ray_tracing_installed && (rays.reflections || rays.path_tracing),
+      .guides = ray_tracing_installed
+                && (rays.reflections || rays.path_tracing
+                    || twattila::rt_scene::internal::TraceTakesGuides(rays, rays.nrd && upscaler != 0, false)),
       .reflections = ray_tracing_installed && rays.reflections,
       .upscaler = upscaler,
       .ray_reconstruction = (any_rays && DlssRayReconstruction())

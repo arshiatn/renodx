@@ -358,6 +358,7 @@ inline bool PathsReplaceAmbient() {
 inline const twattila::rt_scene::Host HOST = {
     .render_size = [] { return std::array<UINT, 2>{bridge::state.width, bridge::state.height}; },
     .guides_written = [] { return state.gathered_frame == bridge::state.frame; },
+    .guides_before_trace = true,
     // The captures' clip positions go back to the world with the trace's camera: CaptureScene draws them in it.
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     // No ReShade draw event reaches rt_core (CaptureReplayed); set, the replay shaders stream out as the draws' own.

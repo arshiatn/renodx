@@ -112,18 +112,23 @@
   // the shading normal (the guides') faces away on a plain solid; cloth, leaves and near grass the game also lights from
   // behind trace. So does skin: its light reaches past the horizon (tw_sun_light.hlsli: the wrap light, the highlight, the lobe from
   // behind) [NV: NRD-Sample a4f1be9 TraceOpaque.cs.hlsl:458, :491: the light tested is made with LIGHTING | SSS;
-  // RaytracingShared.hlsli:1263-1266: skin is not cut by its facing]; the guides carry a bit for the skin whose light, by the game's own
-  // formula, is not 0. [OURS OP-277:
+  // RaytracingShared.hlsli:1263-1266: skin is not cut by its facing]; the guides carry a bit for the surfaces whose light, by the game's own
+  // formula, is not 0 (GUIDE_LIT_BEHIND). Where a game's highlight has no end at the horizon (GUIDE_GLINT): no ray only where the sun's whole disk is
+  // under the surface's own triangle [NV: RTX Remix a437ee8 sphere_light.slangh:41-47 "completely hidden beneath the surface defined by the triangle
+  // normal", the light's size counted; the triangle's where a mesh has no vertex normals, surface_interaction.slangh:434-437]. Not NRD-Sample's fade
+  // from N.L 0.03 to 0.1 [NV: RaytracingShared.hlsli:1261-1266]: that is her light's own, the game's light has none. [OURS OP-277:
   // what else the pixel shows is asked by one extra ray across its own surface, as `shown` above, its
-  // record's kind and ShowsGrass; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer
-  // here holds none.] R-2609: this ray meets leaves too, so the record tells them apart: what blocks the sun as a solid does
-  // (RECORD_GRASS: soldiers' and buildings' cut-outs too; the blades' own instances are not asked) is lit as one.
+  // record's kind, its triangle's normal and ShowsGrass; NVIDIA tests the unshadowed light's
+  // luminance, made of the material, and the G-buffer here holds none.] R-2609: this ray meets leaves too, so the record tells
+  // them apart: what blocks the sun as a solid does (RECORD_GRASS: soldiers' and buildings' cut-outs too; the blades' own instances
+  // are not asked) is lit as one.
   bool sun_unlit = false;
 #if !defined(LATE_SURFACE)  // the ray would meet the bed under the water, not the water; its shading is the game's own draw
   if (sun_part && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
     const float4 guide = guide_normals[id.xy];
     const float3 shading_normal = guide.xyz;
-    if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f && guide.a < GUIDE_SKIN
+    if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f
+        && !GuideHas(guide.a, GUIDE_LIT_BEHIND)
         && !(near_grass && ShowsGrass(position))) {
       RayDesc own;
       own.Direction = normalize(position.xyz - sun[uint2(1, 0)].xyz);
@@ -132,8 +137,12 @@
       own.TMax = 4.f * offset;
       TRACE_SURFACE(own_query, own)
       if (own_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-        const uint shown_flags = records[own_query.CommittedInstanceID() + own_query.CommittedGeometryIndex()].z >> 16;
-        sun_unlit = (shown_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (shown_flags & RECORD_GRASS) != 0u;
+        const uint own_record = own_query.CommittedInstanceID() + own_query.CommittedGeometryIndex();
+        const uint shown_flags = records[own_record].z >> 16;
+        // The triangle's own normal: the depth's turns to the sun and away by pixel and frame near N.L 0 (ATN's debug33-34).
+        sun_unlit = ((shown_flags & (RECORD_MASKED | RECORD_THIN)) == 0u || (shown_flags & RECORD_GRASS) != 0u)
+                    && (!GuideHas(guide.a, GUIDE_GLINT)
+                        || dot(HitNormal(own_record, own_query.CommittedPrimitiveIndex(), own.Direction, own_query.CommittedObjectToWorld3x4()), toward_sun.xyz) <= -sun_cone);
       }
     }
   }

@@ -750,7 +750,7 @@ inline bool Resolve(ID3D11DeviceContext* native) {
   const bool scene_exposure = !after && ReadsSceneExposure(scaled ? state.learned_share : 1.f);
   if (!Create(device.Get()) || FAILED(native->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))
       || !twattila::dlaa_bridge::Prepare(device.Get(), output_desc.Width, output_desc.Height,
-                                         state.settings.ray_reconstruction || state.settings.ray_traced_guides,
+                                         state.settings.ray_reconstruction || state.settings.ray_traced_guides || state.settings.trace_guides,
                                          state.settings.ray_tracing, twattila::frame_generation::Format(), state.settings.ray_traced_reflections,
                                          twattila::anti_aliasing::UpscalerOf(method),
                                          state.settings.frame_backend, rr_extra,
@@ -970,8 +970,8 @@ inline ComPtr<ID3D11Texture2D> PictureTarget(ID3D11DeviceContext* native) {
 }  // namespace internal
 
 // At the frame's first sun light draw of the main view (its G-buffer bound: channels 1-3 from `gbuffer_slot`, the camera
-// at `camera_slot`, `diffuse_rule` how this sun shader reads it): the guides (Ray Reconstruction's, also ray tracing's paths') into
-// the bridge's textures (rr_guides), once a frame.
+// at `camera_slot`, `diffuse_rule` how this sun shader reads it): the guides (Ray Reconstruction's, also ray tracing's paths' and
+// its trace's, which comes after) into the bridge's textures (rr_guides), once a frame.
 inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot, UINT camera_slot, float diffuse_rule) {
   using internal::state;
   ComPtr<ID3D11DeviceContext1> context1;
@@ -980,7 +980,7 @@ inline void WriteGuides(ID3D11DeviceContext* native, UINT gbuffer_slot, UINT cam
   // The frame's first pass with a history comes after this draw's hooks.
   internal::NoteCamera();
   auto& bridge = twattila::dlaa_bridge::bridge;
-  if (!twattila::anti_aliasing::Upscales(state.settings.method) || !(state.settings.ray_reconstruction || state.settings.ray_traced_guides)
+  if (!twattila::anti_aliasing::Upscales(state.settings.method) || !(state.settings.ray_reconstruction || state.settings.ray_traced_guides || state.settings.trace_guides)
       || state.guides_frame == state.frame || !bridge.guides
       || state.objects.failed || !state.objects.guides) {
     return;

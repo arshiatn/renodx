@@ -46,7 +46,10 @@
 //    everywhere at the game's light gives o0 again, a share a of light 2 gives o0 x (1 + a), share 0 leaves it bit for
 //    bit, Specular Occlusion alone dims it by the open share (CONTROL: the rotation transposed); DeferredSSR not drawn and
 //    DeferredSSRCombine (0x0FA22D5A) replaced by its scene bit for bit under them (CONTROLS: the game's combine changes
-//    the scene; the reflections off: both the game's).
+//    the scene; the reflections off: both the game's). The guides before the trace (R-3049; bars before the first run, 12-25): Trace and
+//    OnLighting over frames of two G-buffers: drawn into the last frame's textures whole and this frame's at the trace, not written again
+//    at the lighting; the first frame, other textures, another table of the sky's and after a frame without a lighting draw: right at
+//    the lighting. PLANTED FAULT, the last frame's G-buffer taken for this one's: seen at the trace, put right at the lighting.
 // 10. GT-VBAO (screen_space.hpp) against the game's PPSAO_Reinterleave (0x2CA00ABD) and PPSAO_Blur (0x6FFB511E), the
 //    census's bytes, on a scene through CITY's camera at 3840 x 2160 (the ground 15 m below the eye, a wall facing it): PPSAO's
 //    four draws skipped, the reinterleave's draw with GT-VBAO's shader writes the game's own depth (green) in every pixel
@@ -1711,6 +1714,128 @@ int main(int argc, char** argv) {
     // The diffuse guide is 8-bit: within 0.6 of a step (the 5090's rounding reaches 0.56).
     CHECK(guide_diffuse_worst <= .6 / 255. + 1e-4 && guide_specular_worst <= 1. / 255. && guide_normal_worst < 2e-3 && guide_roughness_worst <= .5 / 255. + 1e-6);
     CHECK(f0_worst > .05 && turned_nearest > .1);
+
+    // e2. The guides before the trace. PrepareBridge finds the set it asks for: nothing is started or made.
+    {
+      const auto other = make_gbuffer(axis_normals, std::vector<uint32_t>(pixels, 0xFF4080C0u), std::vector<uint32_t>(pixels, 0x00008080u), std::vector<float>(pixels, .5f));
+      const auto other_lut = Srv(MakeTexture(16, 16, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, lut_texels.data(), 16 * 8).Get());
+      const auto aa = twattila::feature_settings::AaSettings(dlaa::sliders);
+      const bool rays_before = std::exchange(dlaa::rays, true);
+      const auto lut_before = ray_state.lut;
+      const std::array<UINT, 2> bridge_size = {bridge.width, bridge.height};
+      REQUIRE(SUCCEEDED(device.As(&bridge.device)));
+      bridge.started = true;
+      bridge.width = WIDTH;
+      bridge.height = HEIGHT;
+      bridge.ray_tracing = true;
+      bridge.reflections = dlaa::reflections;
+      bridge.fg_format = twattila::frame_generation::Format();
+      bridge.fg_backend = aa.frame_backend;
+      bridge.upscaler = twattila::anti_aliasing::UpscalerOf(aa.method);
+      bridge.hit_distance_fill = aa.ray_reconstruction && aa.reflection_distance_hint;
+      const auto settings_before = std::exchange(runtime.settings, {});
+      const auto guides_of = [&] {
+        return std::pair{ReadBack<std::array<uint16_t, 4>>(bridge.normals.texture.Get(), WIDTH, HEIGHT), ReadBack<uint32_t>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT)};
+      };
+      using Guides = decltype(guides_of());
+      constexpr std::array<float, 4> MARKER = {9.f, 9.f, 9.f, 9.f};
+      constexpr std::array<float, 4> NONE = {};
+      const auto clear = [&] {
+        context->ClearUnorderedAccessViewFloat(bridge.normals.uav.Get(), MARKER.data());
+        context->ClearUnorderedAccessViewFloat(bridge.diffuse_albedo.uav.Get(), NONE.data());
+      };
+      clear();
+      const Guides cleared = guides_of();
+      const auto expected_of = [&](const GBuffer& gbuffer) {
+        clear();
+        rays::internal::WriteGuides(context.Get(), {gbuffer.depth, gbuffer.normals, gbuffer.base, gbuffer.surface, lut}, rays::internal::MakeIblView(camera));
+        return guides_of();
+      };
+      const Guides plane_guides = expected_of(plane);
+      const Guides other_guides = expected_of(other);
+      REQUIRE(plane_guides != other_guides && plane_guides != cleared);
+      ray_state.guide_inputs = {};
+      ray_state.guide_inputs_frame = UINT64_MAX;
+      struct Result {
+        bool at_trace;
+        bool right_at_trace;
+        bool at_lighting;
+        bool right_at_end;
+      };
+      // A frame: the game draws into the textures of `noted` (as SceneDraw notes them), then its passes read those of `drawn`.
+      const auto frame = [&](const GBuffer& drawn, const Guides& expected, const GBuffer& noted, const ComPtr<ID3D11ShaderResourceView>& table, bool lit = true) {
+        ++state.frame;
+        ++ray_state.frame;
+        state.camera.frame = state.frame;
+        state.depth = drawn.depth;
+        state.depth_frame = state.frame;
+        rays::internal::guides_written = false;
+        ray_state.gbuffer_targets = {};
+        ray_state.gbuffer_targets[0] = twattila::gbuffer_views::internal::TextureOf(noted.surface.Get());
+        ray_state.gbuffer_targets[1] = twattila::gbuffer_views::internal::TextureOf(noted.normals.Get());
+        ray_state.gbuffer_targets[2] = twattila::gbuffer_views::internal::TextureOf(noted.base.Get());
+        ray_state.gbuffer_targets_frame = ray_state.frame;
+        clear();
+        rays::Trace(&mock_list);
+        const Guides traced = guides_of();
+        Result result = {.at_trace = traced != cleared, .right_at_trace = traced == expected};
+        CHECK(result.at_trace == rays::internal::guides_written.load());
+        if (!lit) return result;
+        ray_state.lut = table;
+        ray_state.lut_frame = ray_state.frame;
+        clear();
+        context->OMSetRenderTargets(1, lighting_rtv.GetAddressOf(), nullptr);
+        const std::array<ID3D11ShaderResourceView*, 7> views = {exposure_one.Get(), nullptr, drawn.normals.Get(), drawn.base.Get(), drawn.surface.Get(), nullptr, drawn.depth.Get()};
+        context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+        context->PSSetConstantBuffers(13, 1, frame_constants.GetAddressOf());
+        rays::OnLighting(&mock_list);
+        const std::array<ID3D11ShaderResourceView*, 7> no_views = {};
+        context->PSSetShaderResources(0, static_cast<UINT>(no_views.size()), no_views.data());
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        const Guides after = guides_of();
+        result.at_lighting = after != cleared;
+        result.right_at_end = (result.at_lighting ? after : traced) == expected;
+        return result;
+      };
+      const auto say_frame = [](const char* name, const Result& result) {
+        std::printf("guides before the trace, %-40s at the trace %d (this frame's %d), at the lighting %d, this frame's at the end %d\n", name, result.at_trace,
+                    result.right_at_trace, result.at_lighting, result.right_at_end);
+        return result;
+      };
+      const auto early = [&](const char* name, const Result& result) {
+        say_frame(name, result);
+        CHECK(result.at_trace && result.right_at_trace && !result.at_lighting && result.right_at_end);
+      };
+      const auto late = [&](const char* name, const Result& result) {
+        say_frame(name, result);
+        CHECK(!result.at_trace && result.at_lighting && result.right_at_end);
+      };
+      late("the first frame", frame(plane, plane_guides, plane, lut));
+      early("the same textures", frame(plane, plane_guides, plane, lut));
+      late("other textures", frame(other, other_guides, other, lut));
+      early("those again", frame(other, other_guides, other, lut));
+      const Result table = say_frame("another table of the sky's", frame(other, other_guides, other, other_lut));
+      CHECK(table.at_trace && table.at_lighting && table.right_at_end);
+      const Result unlit = say_frame("no lighting draw", frame(other, other_guides, other, lut, false));
+      CHECK(unlit.at_trace && unlit.right_at_trace);
+      late("after a frame without a lighting draw", frame(other, other_guides, other, lut));
+      const GBuffer mixed = {plane.normals, plane.base, plane.surface, other.depth};  // with the last frame's depth, else Trace sees another texture
+      const Guides mixed_guides = expected_of(mixed);
+      const Result fault = say_frame("PLANTED FAULT the last frame's taken", frame(mixed, mixed_guides, other, lut));
+      CHECK(fault.at_trace && !fault.right_at_trace && fault.at_lighting && fault.right_at_end);
+      dlaa::rays = rays_before;
+      runtime.settings = settings_before;
+      ray_state.lut = lut_before;
+      ray_state.lut_frame = ray_state.frame;
+      state.depth.Reset();
+      ray_state.guide_inputs = {};
+      ray_state.guide_inputs_frame = UINT64_MAX;
+      bridge.started = false;
+      bridge.device.Reset();
+      bridge.ray_tracing = false;
+      bridge.width = bridge_size[0];
+      bridge.height = bridge_size[1];
+    }
     bridge.guides = false;
     dlaa::guides = false;
 
