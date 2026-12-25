@@ -39,6 +39,7 @@
 #endif
 #define PT_GUIDE_F0(pixel) float3(0.2314f, 0.2314f, 0.2314f)
 #define PT_MIRROR_BOUNCES 1u
+#define PT_TORCH_TRIES 4u
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/HybridShift.hlsli"

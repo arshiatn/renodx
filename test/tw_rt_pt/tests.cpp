@@ -133,6 +133,7 @@ constexpr std::array FIELDS = std::to_array<Field>({
     FIELD(reach),
     FIELD(flags),
     FIELD(extra_mirror_bounces),
+    FIELD(torch_tries),
 });
 #undef FIELD
 
@@ -187,6 +188,7 @@ PtConstants Expected(const PtFrame& frame) {
   expected.reach = 3.402823466e+38f;    // PathTracer\RAB_PathTracer.hlsli:170: no end
   expected.flags = (frame.history ? 1u : 0u) | (frame.smoothed_set != 0 ? 2u : 0u);
   expected.extra_mirror_bounces = 4;  // UI:390
+  expected.torch_tries = 4;           // UI:394
   return expected;
 }
 
@@ -255,11 +257,12 @@ void CheckPresets() {
     float roulette_continue;
     uint32_t depth;
     uint32_t boost;
+    uint32_t tries;              // UI:376, :394, :412
     std::array<bool, 3> passes;  // select, temporal, spatial
   };
-  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.01f, 0.8f, 3, 2, {false, true, false}},
-                                              {PtQuality::MEDIUM, "Medium", 0.01f, 0.8f, 3, 4, {false, true, true}},
-                                              {PtQuality::ULTRA, "Ultra", 0.01f, 1.f, 4, 8, {true, true, true}}}};
+  constexpr std::array<Preset, 3> PRESETS = {{{PtQuality::FAST, "Fast", 0.01f, 0.8f, 3, 2, 2, {false, true, false}},
+                                              {PtQuality::MEDIUM, "Medium", 0.01f, 0.8f, 3, 4, 4, {false, true, true}},
+                                              {PtQuality::ULTRA, "Ultra", 0.01f, 1.f, 4, 8, 6, {true, true, true}}}};
   // Every preset ends paths at RTXDI's own 0.01, with the first ray's sky and without (the second surface's comes with a ray in both).
   // With it (PT_SKY_FIRST) the temporal pass asks the kept sample's shade, but in arm k.
   for (const Preset& preset : PRESETS) {
@@ -293,7 +296,8 @@ void CheckPresets() {
       const auto right = [&](float throughput) {
         return constants.minimum_throughput == throughput && constants.roulette_continue == preset.roulette_continue && constants.restirPT.initialSampling.maxBounceDepth == depth
                && constants.restirPT.hybridShift.maxBounceDepth == depth && frame.bounces + 3 == depth
-               && constants.restirPT.spatialResampling.numDisocclusionBoostSamples == preset.boost && std::array{passes.select, passes.temporal, passes.spatial} == preset.passes;
+               && constants.torch_tries == preset.tries && constants.restirPT.spatialResampling.numDisocclusionBoostSamples == preset.boost
+               && std::array{passes.select, passes.temporal, passes.spatial} == preset.passes;
       };
       Check(right(preset.minimum_throughput) && !right(preset.minimum_throughput * 0.5f),
             std::format("T8 (c): {} at Bounces {}: depth {}, paths end below {}, {} neighbours without history", preset.name, row, constants.restirPT.initialSampling.maxBounceDepth,

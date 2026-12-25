@@ -119,6 +119,7 @@ struct PtFrame {
   float minimum_throughput = 0.05f;
   float roulette_continue = 0.8f;
   uint32_t disocclusion_samples = 4;
+  uint32_t torch_tries = 4;  // PtConstants::torch_tries [NV: the same file, :394]
 #if defined(RENODX_PT_REUSE_TESTS)
   PtReuse reuse = PT_REUSES[0];
 #endif
@@ -137,16 +138,19 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   frame->matched = false;
   frame->roulette_continue = 0.8f;
   frame->disocclusion_samples = 4;
+  frame->torch_tries = 4;
   frame->mirror_bounces = 4;
   if (quality == PtQuality::FAST) {
     frame->lean = true;
     frame->disocclusion_samples = 2;
+    frame->torch_tries = 2;
     frame->mirror_bounces = 1;
   } else if (quality == PtQuality::ULTRA) {
     ++frame->bounces;
     frame->matched = true;
     frame->roulette_continue = 1.f;
     frame->disocclusion_samples = 8;
+    frame->torch_tries = 6;
     frame->mirror_bounces = 16;
   }
   // The presets' numbers are for paths whose surfaces take the sky as a light sample: there the cut only ends what comes after it.
@@ -301,6 +305,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
       .flags = (frame.history ? PT_HISTORY : 0u) | (frame.smoothed_set != 0 ? PT_SMOOTHED_SET : 0u) | (frame.game_motion ? PT_GAME_MOTION : 0u)
                | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u),
       .extra_mirror_bounces = frame.mirror_bounces,
+      .torch_tries = frame.torch_tries,
   };
 }
 

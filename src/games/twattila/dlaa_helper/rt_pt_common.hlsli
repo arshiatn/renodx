@@ -49,7 +49,7 @@ RWByteAddressBuffer pt_selection : register(u112);
 
 #include "Rtxdi/Utils/Math.hlsli"
 
-// The path tracer's five values of the constants, each a macro so that the lab's kernels, which no pass of the module
+// The path tracer's values of the constants, each a macro so that the lab's kernels, which no pass of the module
 // feeds (rt_pt_bridge_lab.hlsl), give theirs.
 #if !defined(PT_REACH)
 #define PT_REACH g_Const.reach
@@ -66,6 +66,7 @@ RWByteAddressBuffer pt_selection : register(u112);
 #endif
 #define PT_GUIDE_F0(pixel) specular_f0[pixel].rgb
 #define PT_MIRROR_BOUNCES g_Const.extra_mirror_bounces
+#define PT_TORCH_TRIES g_Const.torch_tries
 #endif
 // The frame's direct light brings the first surface's sky: not before the light memory holds it (one_memory A4, its bit 2048).
 #define PT_DIRECT_SKY false
