@@ -7300,7 +7300,8 @@ inline std::string GameMemory() {
                              &bridge.rt_smoke_map, &bridge.rt_smoke_views,
                              &bridge.rt_volume_light[0], &bridge.rt_volume_light[1], &bridge.rt_volume_age[0], &bridge.rt_volume_age[1],
                              &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
-                             &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze,
+                             &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.fg_haze, &bridge.rr_extra_textures[0],
+                             &bridge.rr_extra_textures[1], &bridge.rr_extra_textures[2],
                              &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_depth), &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_surface),
                              &bridge.rt_late_visibility, &bridge.rt_late_tint}) {
     if (!shared->texture) continue;

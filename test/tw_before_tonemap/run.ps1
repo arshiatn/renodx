@@ -294,7 +294,12 @@ $mutantList = @(
   @{ Name = 'M82'; Arguments = 'W'; Kills = 'W16 W15'; Old = "`n                              && before.texture == dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].texture;"; New = ';' },
   @{ Name = 'M83'; Arguments = 'W'; Kills = 'W15'; Old = '.color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? '; New = '.color_format = (runtime.narrow_scene_frames != 0 ? ' },
   @{ Name = 'M84'; Arguments = 'W'; Kills = 'W2'; Old = '.color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? '; New = '.color_format = (true ? ' },
-  @{ Name = 'M85'; Arguments = 'W'; Kills = 'W2'; File = 'dlaa_bridge.hpp'; Old = '{DXGI_FORMAT_R16G16B16A16_FLOAT, options.color_format, DXGI_FORMAT_R16_FLOAT}'; New = '{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT}' }
+  @{ Name = 'M85'; Arguments = 'W'; Kills = 'W2'; File = 'dlaa_bridge.hpp'; Old = '{DXGI_FORMAT_R16G16B16A16_FLOAT, options.color_format, DXGI_FORMAT_R16_FLOAT}'; New = '{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT}' },
+  # No wait for Light Bounce's twin; none for the torches'; the wait where no twin comes; an older set's picture kept after the present.
+  @{ Name = 'M86'; Arguments = 'W'; Kills = 'W15'; Old = 'settings.torch_di || light_bounce::internal::twin_coming.load(std::memory_order_relaxed)'; New = 'settings.torch_di' },
+  @{ Name = 'M87'; Arguments = 'W'; Kills = 'W15'; Old = 'settings.torch_di || light_bounce::internal::twin_coming.load(std::memory_order_relaxed)'; New = 'light_bounce::internal::twin_coming.load(std::memory_order_relaxed)' },
+  @{ Name = 'M88'; Arguments = 'W'; Kills = 'W15'; Old = 'settings.torch_di || light_bounce::internal::twin_coming.load(std::memory_order_relaxed)'; New = 'true' },
+  @{ Name = 'M89'; Arguments = 'W'; Kills = 'W16'; Old = '    runtime.objects.color_before = {};  // an older set''s shared picture: not kept until the next fog'; New = '    ;' }
 )
 # The shaders' own faults (tests.cpp FAULTS): FSR's masks, the reactive one at factor 1, the pictures not cut at white; Ray
 # Reconstruction's limit by the luminance, and without the clamp that an infinite channel needs.

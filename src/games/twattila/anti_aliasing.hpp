@@ -558,7 +558,7 @@ struct Runtime {
   // The set has the texture for ColorBefore (Update: the settings and the upscaler's place alone, not what the helper answers,
   // or a refused Ray Reconstruction would make the set again and again).
   bool color_before_asked = false;
-  uint64_t narrow_scene_frames = 0;  // frames in a row whose lit scene was R11G11B10F (PrepareBridge; at most UPLOAD_FRAMES)
+  uint64_t narrow_scene_frames = 0;  // frames in a row whose lit scene was R11G11B10F (PrepareBridge; UPLOAD_FRAMES: it stays it)
   bool logged_color_before = false;  // no copy for an evaluation (until there is one again)
   bool logged_masks = false;         // FSR's masks: made from now on
   // What a particle draw with the cover beside the scene replaced (OnMaskedParticleDraw).
@@ -1953,8 +1953,9 @@ inline MotionFormats MotionFormatsFor(const Settings& settings) {
   return {.drawn = drawn, .upscaler = settings.motion_format};
 }
 
-// How long what the game showed counts: its camera's buffers (Update), and the lit scene's format, which has settled after so many frames
-// (PrepareBridge) [OURS OP-405: NVIDIA's programs know the format from their settings, the game changes it by itself].
+// How long what the game showed counts: its camera's buffers (Update), and an R11G11B10F scene while its RGBA16F twin may still come
+// (PrepareBridge) [OURS OP-405: NVIDIA's programs know the format from their settings; path-traced torches need the set before their
+// light asks for the twin, at a time nobody knows].
 constexpr uint64_t UPLOAD_FRAMES = 120;
 
 // The set shared with the helper for the frame's settings; false: not available (yet).
@@ -1963,14 +1964,20 @@ inline bool PrepareBridge(ID3D11Device* device) {
   const MotionFormats formats = MotionFormatsFor(settings);
   // Ray Reconstruction's colour and its picture before what is see-through in one format, the lit scene's own where three channels
   // hold it [NV: DLSS-RR Integration Guide 310.9.16 3.4.5 "any standard 3-channel format", 3.4.11 "the same image format"]. The narrow
-  // one only once the scene stays it: every new light buffer is R11G11B10F until the next present makes its twin (light_bounce.hpp
-  // SwitchTwin), and another format makes the whole set again (ray tracing and Ray Reconstruction opened again, the game waiting).
+  // one only where the scene stays it: with Light Bounce or path-traced torches every new light buffer is R11G11B10F until a present
+  // makes its twin (light_bounce.hpp SwitchTwin), and another format makes the whole set again (ray tracing and Ray Reconstruction
+  // opened again, the game waiting). Without them it is the game's own for good: no wait.
   D3D11_TEXTURE2D_DESC scene_desc = {};
   if (ComPtr<ID3D11Texture2D> scene; runtime.color_before_asked && runtime.scene && SUCCEEDED(runtime.scene.As(&scene))) {
     scene->GetDesc(&scene_desc);
   }
-  runtime.narrow_scene_frames =
-      (scene_desc.Format == DXGI_FORMAT_R11G11B10_FLOAT ? std::min(runtime.narrow_scene_frames + 1u, UPLOAD_FRAMES) : uint64_t{0});
+  if (scene_desc.Format != DXGI_FORMAT_R11G11B10_FLOAT) {
+    runtime.narrow_scene_frames = 0;
+  } else if (settings.torch_di || light_bounce::internal::twin_coming.load(std::memory_order_relaxed)) {
+    runtime.narrow_scene_frames = std::min(runtime.narrow_scene_frames + 1u, UPLOAD_FRAMES);
+  } else {
+    runtime.narrow_scene_frames = UPLOAD_FRAMES;
+  }
   const bool prepared = dlaa_bridge::Prepare(
       device, runtime.objects.width, runtime.objects.height,
       settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides, settings.ray_tracing,
@@ -2006,6 +2013,9 @@ inline void KeepWarpHistory(ID3D11DeviceContext* native, ID3D11Texture2D* source
   }
   D3D11_TEXTURE2D_DESC source_desc = {};
   source->GetDesc(&source_desc);
+  if (source_desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS) {
+    source_desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;  // a view without a description needs a typed texture
+  }
   D3D11_TEXTURE2D_DESC history_desc = {};
   if (objects.warp_history) {
     objects.warp_history->GetDesc(&history_desc);
@@ -3465,7 +3475,12 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
                             || (masks_wanted && before_tone_map && !runtime.objects.late_scene_draws);
   internal::color_before_wanted.store(color_before, std::memory_order_relaxed);
   runtime.objects.color_before.source.Reset();
-  if (!color_before) runtime.objects.color_before = {};
+  if (!color_before) {
+    runtime.objects.color_before = {};
+  } else if (runtime.color_before_asked
+             && runtime.objects.color_before.texture != dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].texture) {
+    runtime.objects.color_before = {};  // an older set's shared picture: not kept until the next fog
+  }
   // middle_grey.hpp reads the points' xy (Attila's order); Rome II's are y and w: read those before a host like it sets torch_di or runs
   // Ray Reconstruction before its tone mapper.
   const bool wants_grey = before_tone_map && !internal::scene_readers.exposure_shader.empty()

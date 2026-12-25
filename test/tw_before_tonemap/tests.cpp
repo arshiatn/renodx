@@ -1825,8 +1825,6 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     performance.dlss_mode = bridge_ns::RENDER_SIZES_PERFORMANCE;
     const auto settle = [&](const aa::Settings& settings, const Target& lit, const Layers& layers = {}) {
       cold();
-      // An R11G11B10F scene has been one for long: the set takes its format from the first frame on (W15 has the wait itself).
-      runtime.narrow_scene_frames = (format_of(lit.texture.Get()) == DXGI_FORMAT_R11G11B10_FLOAT ? aa::internal::UPLOAD_FRAMES : 0u);
       for (uint32_t index = 0; index < 6; ++index) draw_battle(settings, lit, layers);
     };
     // The particles' camera: one that sees, 1 + 3 x the depth in front of the eye at the drawn size (c17-c20, c29: light_bounce.hlsli's
@@ -2436,7 +2434,8 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         CHECK(bar, !bridge.rr_extra_textures[bridge_ns::RR_EXTRA_COLOR_BEFORE].texture && !runtime.objects.color_before.texture);
         const auto now = inputs();
         CHECK("W8", now[3] == with[3]);  // the game's own picture
-        if (settings.before_tone_map) CHECK(bar, now == with);
+        // The drawn corner bit for bit; right of and below it the RGBA16F colour has never been written, its alpha with it.
+        if (settings.before_tone_map) CHECK(bar, differing(now[0], with[0]) == 0 && std::equal(now.begin() + 1, now.end(), with.begin() + 1));
         if (written()) CHECK("W2", differing(now[0], before_plane(), SEE_THROUGH) == 0);  // sent anyway: a copy of the light is not this input's
         std::printf("  %s %s: asked %d, written %d, no hook %d\n", bar, name, asked(), written(), hooks_quiet);
       }
@@ -2519,9 +2518,13 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
 
     // W15: how long the scene's format is waited for. A new set shows as another texture, held here so that no address comes twice.
     {
+      aa::Settings waits = with_before;  // the path-traced torches' own twin may still come
+      waits.torch_di = true;
+      uint32_t frames = 0;
       std::vector<ComPtr<ID3D11Texture2D>> sets;
       const auto drawn = [&](const Target& lit) {
-        draw_battle(with_before, lit, {});
+        draw_battle(waits, lit, {});
+        ++frames;
         if (bridge.color.texture && (sets.empty() || sets.back() != bridge.color.texture)) sets.push_back(bridge.color.texture);
       };
       const auto narrow = [&](size_t set) { return format_of(sets[set].Get()) == DXGI_FORMAT_R11G11B10_FLOAT; };
@@ -2542,7 +2545,31 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       CHECK("W15", sets.size() == 3 && !narrow(sets.size() - 1) && evaluations.size() == evaluated + 1 && !written());
       drawn(wide_scene);
       CHECK("W15", sets.size() == 3 && written());
-      std::printf("  W15: %zu sets in 223 frames\n", sets.size());
+      std::printf("  W15: %zu sets in %u frames\n", sets.size(), frames);
+      // Light Bounce's twin comes at the next present: waited for. Refused, or none asked for: the scene's own format at once, for good.
+      waits.torch_di = false;
+      auto& twin_coming = twattila::light_bounce::internal::twin_coming;
+      sets.clear();
+      cold();
+      runtime.narrow_scene_frames = 0;
+      twin_coming = true;
+      for (uint32_t index = 0; index < 6; ++index) drawn(scene);
+      CHECK("W15", sets.size() == 1 && !narrow(0) && asked() && !written());
+      twin_coming = false;
+      drawn(scene);
+      CHECK("W15", sets.size() == 2 && narrow(sets.size() - 1));
+      sets.clear();
+      cold();
+      runtime.narrow_scene_frames = 0;
+      frames = 0;
+      while (frames < 200) {
+        const bool had_set = bridge.rr_extra_textures[bridge_ns::RR_EXTRA_COLOR_BEFORE].texture != nullptr;
+        const size_t before = evaluations.size();
+        drawn(scene);
+        if (evaluations.size() != before) CHECK("W15", written() == had_set);
+      }
+      CHECK("W15", sets.size() == 1 && narrow(0) && written());
+      std::printf("  W15: no twin to come: %zu set in %u frames\n", sets.size(), frames);
     }
 
     // W16: a set that the fog did not draw into.
@@ -2563,6 +2590,8 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       const size_t evaluated = evaluations.size();
       draw_battle(with_before, wide_scene, {.switched = &precise, .seed = 1});
       CHECK("W16", bridge.color.texture != set && evaluations.size() == evaluated + 1 && asked() && !written());
+      draw_battle(precise, wide_scene, {.fog = Fog::NONE, .seed = 1});
+      CHECK("W16", asked() && !written() && !runtime.objects.color_before.texture);  // the old set's picture let go at the present
       draw_battle(precise, wide_scene, {.seed = 2});
       CHECK("W16", written() && differing(colour_plane(), before_plane(), SEE_THROUGH) == 0);
     }

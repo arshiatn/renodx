@@ -878,8 +878,19 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the cube's requests");
       }
       if (start.narrow) {
-        Check(traced_until_opened(""), "the rays opened once made");
-        for (uint32_t frame = 1; frame <= 2; ++frame) {
+        // A wrong view (the control's) is told once the set is open, or with the device it took along: no path reads it then, and the
+        // count of messages below fails.
+        const auto told = [&] { return read_log().find("[TW ray tracing] D3D12: ") != std::string::npos; };
+        const bool opened = Reached([&] {
+          bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height});
+          get_past();
+          return told() || read_log().find("Ray tracing opened in") != std::string::npos;
+        }, bridge.process);
+        Check(opened, "the rays opened once made");
+        bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height});
+        get_past();
+        const bool refused = told();
+        for (uint32_t frame = 1; frame <= 2 && !refused; ++frame) {
           bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = frame, .width = width, .height = height});
           get_past();
           bridge_api::TraceBounce(game.context.Get(), {.frame = frame, .width = width, .height = height, .bounce_width = width / 2,
@@ -890,7 +901,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                 "Ray Reconstruction evaluated on the narrow set");
           get_past();
         }
-        Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the narrow set's requests");
+        Check(refused || WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "the helper alive after the narrow set's requests");
       }
       if (start.r8_whole) {
         bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
@@ -923,6 +934,16 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     const std::string log = read_log();
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
+    // Before the failures below: a refused view can take the device along, and the control must fail here.
+    if (start.narrow) {
+      size_t messages = 0;
+      for (size_t found = log.find("[TW ray tracing] D3D12: "); found != std::string::npos; found = log.find("[TW ray tracing] D3D12: ", found + 1)) {
+        if (++messages <= 5) std::printf("  %s: %s\n", start.name, log.substr(found, log.find('\n', found) - found).c_str());
+      }
+      std::printf("  %s: %zu messages of the debug layer\n", start.name, messages);
+      Check(!has("no D3D12 debug layer"), "the debug layer there (D3D12\\d3d12SDKLayers.dll beside the helper)");
+      Check(messages == 0, "the debug layer silent on an R11G11B10F colour");
+    }
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
                                 "Stopped", "failed"}) {
       if (has(failure)) std::fprintf(stderr, "%s: the helper's log has \"%s\":\n%s\n", start.name, failure, log.c_str());
@@ -949,15 +970,6 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       const bool refused = has("[TW ray tracing] Reflections: the game's environment stays out of their rays (");
       std::printf("  %s: %s\n", start.name, refused ? "the cube's fields READ (a refusal line)" : "the cube's fields not read (no refusal line)");
       Check(!refused, "an older addon's block: the cube's v37 fields not read");
-    }
-    if (start.narrow) {
-      size_t messages = 0;
-      for (size_t found = log.find("[TW ray tracing] D3D12: "); found != std::string::npos; found = log.find("[TW ray tracing] D3D12: ", found + 1)) {
-        if (++messages <= 5) std::printf("  %s: %s\n", start.name, log.substr(found, log.find('\n', found) - found).c_str());
-      }
-      std::printf("  %s: %zu messages of the debug layer\n", start.name, messages);
-      Check(!has("no D3D12 debug layer"), "the debug layer there (D3D12\\d3d12SDKLayers.dll beside the helper)");
-      Check(messages == 0, "the debug layer silent on an R11G11B10F colour");
     }
     if (start.cube) {
       // One refusal, of the 1024 cube: the 256 and 128 ones (and the second count) were taken, the last 256 not said again.
@@ -1107,7 +1119,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
   }
   if (narrow) {
     run({.name = "an R11G11B10F colour on the debug layer", .narrow = true});
-    std::puts("PASS: real helper, an R11G11B10F colour and picture before particles: rays, paths and Ray Reconstruction, the debug layer silent");
+    std::puts("PASS: real helper, an R11G11B10F colour and picture before particles: the rays' debug layer silent, Ray Reconstruction answered");
     return 0;
   }
   if (old_hosts) {

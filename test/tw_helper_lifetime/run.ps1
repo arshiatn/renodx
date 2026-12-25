@@ -16,7 +16,8 @@ param(
   # R-2322 Y19: a folder with a helper built with CONTROL_WHOLE_ON_R8: `--real old` there must FAIL (RT_REFLECTION_WHOLE
   # kept on an R8_UNORM specular occlusion, no refusal line), after this one's pass.
   [string]$ControlWholeHelper = '',
-  # R-2783: a folder with a helper whose view of last frame's colour is RGBA16F whatever the texture is: `--real narrow` there must
+  # R-2783: a folder with a helper whose view of last frame's colour is R32_FLOAT whatever the texture is (R11G11B10F's own texel size:
+  # an RGBA16F one could make the card read past the texture; R11G11B10F can not be viewed as either): `--real narrow` there must
   # FAIL (the debug layer's message), after this one's pass. -Narrow: `--real narrow` alone, with its control.
   [string]$ControlViewHelper = '',
   [switch]$Narrow,
@@ -84,7 +85,7 @@ try {
     # earlier on something else proved nothing (NOT PROVEN, thrown).
     $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },
                   @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' },
-                  @{ Folder = $ControlViewHelper; Define = 'RGBA16F view'; Line = 'FAIL: the debug layer silent on an R11G11B10F colour'; Run = 'narrow' })
+                  @{ Folder = $ControlViewHelper; Define = 'wrong view'; Line = 'FAIL: the debug layer silent on an R11G11B10F colour'; Run = 'narrow' })
     foreach ($control in $controls) {
       if ($control.Folder -eq '') { continue }
       $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
