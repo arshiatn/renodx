@@ -35,6 +35,7 @@
 #include "./dlaa_bridge.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
+#include "./object_motion.hpp"
 #include "./output_bindings.hpp"
 #include "./pass_timing.hpp"
 #include "./rt_scene.hpp"
@@ -204,6 +205,8 @@ inline void OnSunEnd(reshade::api::command_list* cmd_list, uint32_t pixel_shader
       (native->*view.set)(view.slot, 1, view.view.GetAddressOf());
     }
   }
+  // The command this stands before may be a draw into the depth, and object_motion.hpp's OnAnyDraw saw it before the request above.
+  object_motion::internal::undrawn_depth.store(nullptr, std::memory_order_relaxed);
 }
 
 // Host::torch_di_ask: the light draws' verdict. A low-detail draw is logged once a session; no light draw last frame is a

@@ -2573,8 +2573,9 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
 // WriteMotion: that pass from `depth` (the scene's: a depth-stencil buffer at the display's size) and this frame's object
 // motion so far into `motion` (the bridge's, or RewriteGuides' water motion); false: not written. With runtime.mutex held.
 // `trace` (WriteTraceMotion's): its last write stands where nothing was drawn into `depth` or the objects' motion since and
-// the cameras, the render size and the objects' views are the same [OURS OP-471: NVIDIA's applications draw all their depth
-// and motion before the first ray and write it once; this game draws water, rivers and props between the requests].
+// the cameras, the render size and the objects' views are the same [NV: dxvk-remix a437ee8 d3d9_device.cpp:1420, 1695, 5870-5882:
+// what is made from a target is out of date once something may have written that target, and its next reader makes it again]
+// [OURS OP-471: each draw's depth state is asked, there the bind counts: this game keeps the depth bound where it only tests it].
 inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3D11UnorderedAccessView* motion,
                         DeviceObjects::TraceMotion* trace = nullptr) {
   auto& objects = runtime.objects;
@@ -2678,7 +2679,7 @@ inline bool WriteMotionOf(ID3D11DeviceContext* native, ID3D11ShaderResourceView*
 // where it could not be written, on a frame without a last one (its motion is 0: the frame after one without DLSS and TAA),
 // on a camera cut or before this frame's camera was seen (a cut not told yet), nor for a host whose objects' motion is not
 // found every frame (object_motion::Shaders::past_compute_shader): the helper's denoisers then keep their own camera's
-// motion. Written at the frame's first request (a trace at the game's AO pass, before the sun light draws), and again at each
+// motion, and nothing is written, for nobody would read it. Written at the frame's first request (a trace at the game's AO pass, before the sun light draws), and again at each
 // later one that something was drawn before (the ocean, rivers, props: WriteMotion's `trace`). The helper is done with the
 // last one by then: it reads the motion in the one command list between its wait for a request's value and its signal of the next (rt_d3d12.hpp Trace, Paths, Di),
 // which the game's GPU was told to wait for right after that request (dlaa_bridge.hpp Request), or is told here
@@ -2688,13 +2689,12 @@ inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
   auto& bridge = dlaa_bridge::bridge;
   auto& objects = runtime.objects;
   const bool late = std::exchange(runtime.late_motion, false);
-  if (!bridge.motion.uav) return false;
+  if (!bridge.motion.uav || !object_motion::KnowsPast()) return false;
   const bool early = !runtime.scene_depth;
   // Before the frame's first sun light draw its depth is the kept channel 4, the same depth-stencil buffer, once the game
   // copied it this frame for its AO pass (TraceGuides' from_copy).
   ComPtr<ID3D11Texture2D> depth = runtime.scene_depth;
-  if (early && object_motion::KnowsPast() && runtime.gbuffer_frame + 1 >= runtime.frame && runtime.guides_gbuffer[3]
-      && depth_copy.load(std::memory_order_relaxed) != 0) {
+  if (early && runtime.gbuffer_frame + 1 >= runtime.frame && runtime.guides_gbuffer[3] && depth_copy.load(std::memory_order_relaxed) != 0) {
     ComPtr<ID3D11Resource> kept;
     runtime.guides_gbuffer[3]->GetResource(kept.GetAddressOf());
     kept.As(&depth);
@@ -2718,8 +2718,7 @@ inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
       frame_trace::Mark(late ? "bridge motion written with the late surfaces" : (early ? "bridge motion written before the sun light draws" : "bridge motion written after the first sun light draw"));
     }
   }
-  return objects.motion_joined && runtime.camera_frame == runtime.frame && !camera_cut::frame_cut.load(std::memory_order_relaxed)
-         && object_motion::KnowsPast();
+  return objects.motion_joined && runtime.camera_frame == runtime.frame && !camera_cut::frame_cut.load(std::memory_order_relaxed);
 }
 
 // Object motion's view of a draw with `camera`: DLAA or TAA ran last frame, `camera` holds the main view's camera uploaded

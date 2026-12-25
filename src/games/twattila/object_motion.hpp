@@ -920,8 +920,9 @@ static std::atomic_bool standing_due = false;
 static std::atomic_bool standing_bound = false;
 
 // The depth texture a trace request's motion was last written from (anti_aliasing.hpp WriteMotion; compared only), until a draw writes it or the
-// objects' motion over it, a copy goes into it or another list runs: that motion still stands. Null: write again. Its clears are not seen (none
-// between a frame's requests in 58 traced frames).
+// objects' motion over it, a copy goes into it or another list runs: that motion still stands. Null: write again. Its clears and copies of a
+// part of it are not seen (none between a frame's requests in 58 traced frames). A request in a draw's callback comes after OnAnyDraw's look at
+// that draw: the ambient occlusion's, the sun's, the torches' and the reflections' draws write neither; torch_di_host.hpp OnSunEnd ends it itself.
 static std::atomic<const ID3D11Resource*> undrawn_depth = nullptr;
 static std::atomic_bool draws_watched = false;  // OnAnyDraw is registered: without it nothing takes undrawn_depth back
 

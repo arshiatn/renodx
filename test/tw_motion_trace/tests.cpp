@@ -20,9 +20,7 @@
 //   T2 wherever the bit is on, the bridge's motion at the request is this frame's: within 0.05 px of the two cameras' at five
 //      pixels.
 //   T3 the request's other scene flags are the last scene request's.
-//   T4 a host without past_compute_shader (object_motion::KnowsPast false): the bit never on, its motion written as before
-//      (the same requests with this frame's motion as in the first run, but for those before the sun light draws: nothing is
-//      written for them).
+//   T4 a host without past_compute_shader (object_motion::KnowsPast false): the bit never on, and nothing written for a request.
 //   T5 what is drawn between the AO pass and the first request after the sun light draws is in that request's motion (a
 //      patch of moving pixels appears in between), and a third request of the frame writes nothing again. Its CONTROL: the
 //      first request's motion does not have the patch, so one write alone would miss it.
@@ -36,6 +34,8 @@
 //      objects' motion since the last write, a copy went into that depth, a deferred context drew or its list ran, or the depth texture or the camera
 //      is another; at every request, not at the second alone. Kept, it is to the bit what the write would have made. Its planted faults (a second
 //      program with changed copies of the two headers, run.ps1) must each change their own rows and no other.
+// T9 under Ray Reconstruction a reflections and a late request write no motion and carry no bit (nobody reads it), a bounce request does both.
+//      Its CONTROL: the same two requests without Ray Reconstruction write it.
 // CONTROLS, other rules on the same requests, each must give the bit to a motion that is not this frame's:
 //   C1 the bit always on: wrong under TAA, without a depth and without a target, each.
 //   C2 "WriteMotion wrote this frame" alone: wrong on the frame after a gap (its motion is 0), and nowhere else.
@@ -678,20 +678,39 @@ int main() {
         CHECK("T8", caught);
       }
 #endif
+      // T9: a draw into the depth before each request, so that one that writes at all writes here.
+      bridge.rt_late_tint.texture = traced;
+      const std::array<float, 2> expected = frame({6, 3});
+      sun_draw();
+      const auto written = [&](bool reconstructing, bool late) {
+        bridge.reconstructing = reconstructing;
+        draw(&commands, clear_dsv.Get(), writes.Get());
+        mark();
+        const bool answered = late ? bridge_ns::TraceLate(context.Get(), {.size = {W, H}}) : bridge_ns::TraceReflections(context.Get(), {.width = W, .height = H});
+        bridge.reconstructing = false;
+        const bool bit = (shared.rt_scene_flags & bridge_ns::RT_SCENE_TRACE_MOTION) != 0;
+        if (answered && bit && MotionIs(motion.Get(), texel.Get(), expected)) return 'w';
+        return (answered && !bit && MotionIs(motion.Get(), texel.Get(), MARK)) ? '-' : '?';
+      };
+      const std::string reconstructed = {written(true, false), written(true, true)};
+      bridge.reconstructing = true;
+      draw(&commands, clear_dsv.Get(), writes.Get());
+      const char bounce = asked(expected);
+      bridge.reconstructing = false;
+      const std::string control = {written(false, false), written(false, true)};
+      std::printf("T9 Ray Reconstruction, reflections and late: %s (must be --), bounce %c (w); CONTROL without it: %s (ww)\n", reconstructed.c_str(), bounce,
+                  control.c_str());
+      CHECK("T9", reconstructed == "--" && bounce == 'w' && control == "ww");
+      applied();
+      bridge.rt_late_tint.texture.Reset();
     }
   }
 
   const std::vector<Asked> old = run(false);
-  size_t old_on = 0;
-  size_t same = 0;
-  for (size_t index = 0; index < std::min(old.size(), known.size()); ++index) {
-    old_on += (old[index].bit ? 1 : 0);
-    same += (old[index].early ? !old[index].written
-                              : (old[index].right == known[index].right && old[index].written == known[index].written));
-  }
-  std::printf("T4 a host without past_compute_shader: the bit on in %zu of %zu, the motion written as it should be in %zu\n", old_on, old.size(), same);
-  // The first frame's target holds the last run's last motion, not nothing: told by its value all the same.
-  CHECK("T4", old_on == 0 && old.size() == known.size() && same == known.size());
+  const auto old_on = std::ranges::count_if(old, &Asked::bit);
+  const auto old_written = std::ranges::count_if(old, &Asked::written);
+  std::printf("T4 a host without past_compute_shader: the bit on in %zd of %zu requests, the motion written for %zd\n", old_on, old.size(), old_written);
+  CHECK("T4", old_on == 0 && old_written == 0 && old.size() == known.size());
 
   stop.store(true);
   helper.join();
