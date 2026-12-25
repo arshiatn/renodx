@@ -29,6 +29,7 @@
 //           The last rows plant a fault each and must miss the bar: the shared textures counted twice, the others left out, the room in
 //           our own chunks left out, Windows' budget left out, the card asked in every list.
 //   other   a block of every older version, of the next one and of another size: not opened, nothing begun for it.
+//   next    pages that are to follow are opened beside those in use, and let go of where they do not come any more or others do.
 //   random  up to 8 events over 45 lists and what a row may have beside them (Arm), all from the seed: the bars of the rows.
 //   found   the random rows that showed a fault once.
 // table.exe [threads] [every so many of the rows] [from this row on; after 0 the rows alone] [only rows with this event]
@@ -950,6 +951,30 @@ std::string Other(uint32_t number, uint32_t process, bool /*trace*/) {
   return world.broken;
 }
 
+// The add-on makes pages that are to follow, and takes them back before it changes over: for others (row 1), or for none (row 0).
+constexpr uint32_t NEXT_ROWS = 2;
+std::string Next(uint32_t number, uint32_t process, bool trace) {
+  World world(process, 8192 * MIB);
+  world.trace = trace;
+  world.Add({.width = 1024, .height = 1024, .mips = 11});
+  for (uint32_t list = 0; list < 20; ++list) world.Step();
+  auto& input = world.block->to_helper;  // Fill leaves these two alone
+  uint32_t serial = 100;
+  for (uint32_t set = 0; set <= number; ++set) {
+    input.next_serial = ++serial;
+    input.next_kinds = 3u << set;
+    for (uint32_t list = 0; list < 4; ++list) world.Step();
+    if (world.block->to_addon.next_open != serial) world.Broke("the pages that are to follow are not open");
+  }
+  input.next_serial = 0;
+  input.next_kinds = 0;
+  for (uint32_t list = 0; list < 4; ++list) world.Step();
+  if (world.block->to_addon.next_open != 0) world.Broke("pages that do not come any more are said to be open");
+  if (world.manager->opened_pages_) world.Broke("pages that do not come any more are kept");
+  world.Close();
+  return world.broken;
+}
+
 // Nothing happens but that the card is so full.
 constexpr uint32_t AHEAD_ROWS = 40 * 4 * 3;
 std::string Ahead(uint32_t number, uint32_t process, bool trace) {
@@ -1225,7 +1250,7 @@ int main(int count, char** arguments) {
     std::function<std::string(uint32_t number, uint32_t process, bool trace)> play;
   };
   const std::array groups = {Group{"probes", PROBE_ROWS, Probes}, Group{"ahead", AHEAD_ROWS, Ahead}, Group{"jitter", AHEAD_ROWS, Jitter}, Group{"refused", REFUSED_ROWS, Refused}, Group{"first", FIRST_ROWS, First},
-                             Group{"other", OTHER_ROWS, Other}, Group{"budget", BUDGET_ROWS + BUDGET_FAULTS.size(), BudgetRow},
+                             Group{"other", OTHER_ROWS, Other}, Group{"next", NEXT_ROWS, Next}, Group{"budget", BUDGET_ROWS + BUDGET_FAULTS.size(), BudgetRow},
                              Group{"random", 6000, [](uint32_t number, uint32_t process, bool trace) { return Random(number, process, std::nullopt, trace); }},
                              Group{"found", FOUND.size(), [](uint32_t number, uint32_t process, bool trace) { return Random(FOUND[number].first, process, FOUND[number].second, trace); }}};
   if (const auto group = std::ranges::find(groups, mode, &Group::name); group != groups.end()) {

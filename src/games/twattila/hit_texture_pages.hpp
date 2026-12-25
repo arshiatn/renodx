@@ -601,7 +601,13 @@ class PageWriter {
       next_pages_.reset();
       return;
     }
-    if (next_asked_ == kinds_wanted_ && ++next_lists_ < PROBE_LISTS) return;  // on its way, or it could not be made a moment ago
+    if (next_asked_ == kinds_wanted_) {
+      if (++next_lists_ < PROBE_LISTS) return;  // on its way, or it could not be made a moment ago
+      if (!std::exchange(next_late_logged_, true)) {
+        renodx::utils::log::w(std::format("[Total War] Hit materials: pages of kinds {:#x} did not come in {} lists, kinds {:#x} are there; asked for again (said once).",
+                                          kinds_wanted_, PROBE_LISTS, pages_.kinds));
+      }
+    }
     next_asked_ = kinds_wanted_;
     next_lists_ = 0;
     next_pages_.reset();
@@ -1348,6 +1354,7 @@ class PageWriter {
   uint32_t kinds_wanted_ = 0;          // bits 1 << PageKind: a texture asked for a place on such a page
   uint32_t next_asked_ = 0;            // the kinds a next set was made for, or could not be
   uint32_t next_lists_ = 0;            // since then
+  bool next_late_logged_ = false;
   uint32_t next_open_ = 0;             // the helper's word
   std::array<Shelf, PAGE_KINDS> shelves_;
   bool waited_ = false;

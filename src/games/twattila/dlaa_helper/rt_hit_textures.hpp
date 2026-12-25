@@ -201,7 +201,9 @@ class HitTextures {
               HANDLE handle = nullptr;
               if (FAILED(device_->OpenSharedHandleByName(hit_textures::PageName(game_process_, set.serial, kind).c_str(), GENERIC_ALL, &handle))) continue;
               // Null where it fails: the probes tell, or the add-on goes on with the pages it has.
-              set.kinds |= (SUCCEEDED(device_->OpenSharedHandle(handle, IID_PPV_ARGS(set.pages[kind].GetAddressOf()))) ? 1u << kind : 0u);
+              if (SUCCEEDED(device_->OpenSharedHandle(handle, IID_PPV_ARGS(set.pages[kind].GetAddressOf())))) {
+                set.kinds |= 1u << kind;
+              }
               CloseHandle(handle);
             }
             lock.lock();
@@ -1063,7 +1065,17 @@ class HitTextures {
     bool ordered = false;
     {
       const std::scoped_lock lock(worker_mutex_);
-      const bool is_open = order.serial != 0 && opened_pages_ && opened_pages_->serial == order.serial;
+      if (opened_pages_ && opened_pages_->serial != order.serial) {
+        // Opened for a change that does not come (the add-on wants other kinds since, or could not make them): no list read them.
+        for (auto& page : opened_pages_->pages) {
+          if (page) {
+            let_go_.push_back(std::move(page));
+          }
+        }
+        opened_pages_.reset();
+        ordered = true;
+      }
+      const bool is_open = opened_pages_.has_value();
       next_open_ = (there && is_open && opened_pages_->kinds == order.kinds) ? order.serial : 0;
       if (!there && is_open) {
         opened = std::exchange(opened_pages_, {});
