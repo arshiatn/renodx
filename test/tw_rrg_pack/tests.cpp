@@ -1221,7 +1221,7 @@ void TestFinish(Suite& suite) {
       denoised[1][index][1] += (place == TORCHES && index % 13 == 0) ? ENDLESS : 0.f;
       if (index % 17 == 0) denoised[0][index] = {-0.5f, 2.f, 1e6f, 0.f};
       const bool sky = !(view.positions[index][3] > 0.f);
-      held[0][index] = {9.f, 9.f, 9.f, (place == REFLECT) ? ((index % 4 == 0) ? 0.f : (0.2f + 0.8f * uniform(random))) : (sky ? 0.f : 7.f)};
+      held[0][index] = {9.f, 9.f, 9.f, (place == REFLECT) ? ((index % 4 == 0) ? ((index % 8 == 0) ? 1.f : 0.f) : (0.2f + 0.8f * uniform(random))) : (sky ? 0.f : 7.f)};
       held[1][index] = {9.f, 9.f, 9.f, 6.f};
     }
     RrgConstants constants = ConstantsOf(view, inputs, place);
@@ -1261,7 +1261,7 @@ void TestFinish(Suite& suite) {
       const bool finite = std::isfinite(first[0]) && std::isfinite(first[1]) && std::isfinite(first[2]);
       for (size_t k = 0; k < 3; ++k) {
         double wanted = finite ? std::clamp(first[k], 0.f, 65504.f) : FromHalf(packed.light[index][k]);
-        if (place == REFLECT) wanted = (held[0][index][3] > 0.f) ? std::min(wanted / held[0][index][3], 65504.0) : 0.0;
+        if (place == REFLECT) wanted = (index % 4 != 0 && held[0][index][3] > 0.f) ? std::min(wanted / held[0][index][3], 65504.0) : 0.0;
         (finite ? wrong : noisy_wrong) += off(shown[0][index][k], wanted) ? 1 : 0;
       }
       if (place == REFLECT) {
@@ -1663,6 +1663,7 @@ const std::vector<Mutant> MUTANTS = {
     {"finish alpha", "finish", "rt_rrg_finish.hlsl", {REFLECT}, ": 0.f, share);", ": 0.f, 1.f);"},
     {"finish", "finish", "rt_rrg_finish.hlsl", {REFLECT}, "min(light / max(share, 1e-3f), RRG_FAR)", "light"},
     {"finish", "finish", "rt_rrg_finish.hlsl", {REFLECT}, "holds_light ? 1.f : ", ""},
+    {"finish", "finish", "rt_rrg_finish.hlsl", {REFLECT}, "holds_light && share > 0.f", "share > 0.f"},  // a pixel left out with share 1 keeps an older frame's light
     {"finish not finite", "finish", "rt_rrg_finish.hlsl", {TRACE, BOUNCE}, "all(isfinite(denoised)) ? HeldLight(denoised) : noisy", "HeldLight(denoised)"},
     {"finish sky", "finish", "rt_rrg_finish.hlsl", {TRACE}, "    visibility[id.xy] = 1.f;\n", ""},
     {"finish sky", "finish", "rt_rrg_finish.hlsl", {BOUNCE}, "if (!(camera_distance > 0.f)) return;", ""},
