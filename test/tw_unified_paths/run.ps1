@@ -234,7 +234,9 @@ $mutants = @(
      Edit = 'return unified_on() || (tw_unified_mutant == 112 ? rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).bounce_pt : (tw_unified_mutant != 111 && rt_scene::SettingsOf(*b.rt, *b.aa, 1.f).bounce_pt_full)); };' },
   # 112's edit is mutant 111's line.
   @{ N = 112; Gate = 7; File = 'graphics_page.hpp'; What = 'its rows kept after a refusal'; Anchor = '(tw_unified_mutant == 112 ? '
-     Edit = '(tw_unified_mutant == 112 ? ' }
+     Edit = '(tw_unified_mutant == 112 ? ' },
+  @{ N = 141; Gate = 7; File = 'graphics_page.hpp'; What = 'Path Tracing Quality gone after a refusal'; Anchor = 'return unified_on() || bounce_asks(); }'
+     Edit = 'return unified_on() || (bounce_asks() && (tw_unified_mutant != 141 || rt_scene::internal::bounce_pt_full.load())); }' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

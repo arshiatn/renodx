@@ -1189,7 +1189,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "Torches and fires also light the walls and ground the path-traced bounce reflects: warmer light\n"
                      "around fires. Costs more with many fires."
-                     + part_of_unified,
+                     + part_of_unified + (b.unified ? "\nWith ReSTIR PT with NRD: for the reflections alone, the bounced light always has them." : ""),
           .labels = {"Off", "On"},
           .is_enabled = not_unified,
           .is_visible = more_path_torches,
@@ -1709,7 +1709,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .tooltip = "NVIDIA's three presets. Medium: NVIDIA's default. Fast: more grain where new things appear.\n"
                      "Ultra: one more bounce and better matched neighbours, heavier.",
           .labels = {"Fast", "Medium", "Ultra"},
-          .is_visible = restir_pt_on,
+          .is_visible = [unified_on, bounce_asks] { return unified_on() || bounce_asks(); },  // refused too: another quality asks again
       });
       // 1: RTXDI's sample (maxBounceDepth 3). 2 and 3: RTXPT's default and its two highest presets.
       // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:395 (Medium); NVIDIA-RTX RTXPT@303b408:Rtxpt/SampleUI.h:226,

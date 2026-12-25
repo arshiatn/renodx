@@ -6637,7 +6637,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   part_done(3);
   // The last Light Bounce request's answer, before this frame's requests: the unified mode's or the Light Bounce's alone.
   const bool pt_ask = unified_ask || runtime.settings.bounce_pt;
-  const char* const pt_name = (runtime.settings.bounce_pt ? "Light Bounce (ReSTIR PT)" : "Unified Path Tracing (ReSTIR PT)");
+  // By the last request too: its answer comes after the row is turned off.
+  const char* const pt_name = ((runtime.settings.bounce_pt || runtime.bounce_pt_ask_frame != UINT64_MAX) ? "Light Bounce (ReSTIR PT)" : "Unified Path Tracing (ReSTIR PT)");
   const uint32_t unified_answer = (pt_ask ? std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire) : 0u);
   const bool unified_runs = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
   runtime.unified_no_room = (unified_answer & dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM) != 0u;

@@ -818,7 +818,9 @@ static bool PageInTheMode(Scene* /*scene*/) {
   };
   const bool with_nrd = shown("RayTracedBouncePt") && as_restir_pt();
   core::internal::bounce_pt_full.store(false);
-  const bool refused = shown("RayTracedBouncePt") && as_without() && enabled("RayTracedLightShadowRatio");
+  // Refused: ReSTIR GI's rows, and the quality, which asks again.
+  const bool refused = shown("RayTracedBouncePt") && std::ranges::all_of(HIDDEN, shown) && shown("PathTracedUnifiedQuality") && !shown("PathTracedUnifiedBounces")
+                       && !shown("PathTracedUnifiedRange") && enabled(KEPT_CUBE_ROW) && enabled("RayTracedPathTorchLight") && enabled("RayTracedLightShadowRatio");
   core::internal::bounce_pt_full.store(true);
   rows.rays.denoiser = 0.f;
   const bool built_in = !shown("RayTracedBouncePt") && as_without();
