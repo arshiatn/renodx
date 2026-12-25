@@ -1348,7 +1348,7 @@ static std::string GraphicsKey(const std::string& look, const std::string& addon
     if (row == std::string::npos) continue;
     const size_t section = addon.find(".section = ", row);
     const std::string name = addon.substr(section, addon.find('\n', section) - section);
-    // "Game's Graphics" (Divinity 1) holds the game's own shadows and reflections: their value in the look is the game's.
+    // "Game's Graphics" (Divinity 1) holds the game's own shadows: their value in the look is the game's (its reflections row: tw_preset_off).
     if (name.find("_SECTION") != std::string::npos
         || (name.find("Graphics") != std::string::npos && name.find("\"Game's Graphics\"") == std::string::npos)) return key;
   }

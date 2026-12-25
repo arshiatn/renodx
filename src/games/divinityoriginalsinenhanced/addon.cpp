@@ -188,7 +188,6 @@ void ApplyLook(float rendering_mode, float bloom = 1.f) {
                               {"vignette", 1.f},
                               {"depth_of_field", 1.f},
                               {"sun_shadow_softness", 1.f},
-                              {"GameScreenSpaceReflections", 0.f},
                               {"ui_off", 0.f},
                           });
   for (const auto& row : VFX_ROWS) rows.emplace_back(row.key, 1.f);
@@ -402,7 +401,10 @@ renodx::utils::settings::Settings settings = {
         .labels = {"Off (Gamma 2.0)", "On (Gamma 2.2)"},
     },
     Button("Reset to default", "preset-line-1", "HDR (Extended), every image setting at its default.\nPeak, Paper White, UI and Output are kept.",
-           &ApplyDefaultPreset),
+           [] {
+             ApplyDefaultPreset();
+             renodx::utils::settings::UpdateSettings({{"GameScreenSpaceReflections", 0.f}});
+           }),
     Button("Recommended", "preset-line-1",
            "HDR (PsychoV35), Bloom at 0.25, every other image setting at its default.\n"
            "Peak, Paper White, UI and Output are kept.",

@@ -25,8 +25,8 @@ HDR_SECTIONS = re.compile(r'"(General|Psycho ?V\d+|User Grading|Extra( \(Experim
 # graphics rows by kind (the size particles are drawn at: tw_saved_rows' addon_rows.py); on a Graphics page although their
 # section is not.
 PARTICLE_SIZE = {"VfxHalfResolution", "VfxFullResolutionEdges", "VfxParticleSmoothing", "VfxParticleSmear"}
-KEPT = PARTICLE_SIZE | {"peak_white_nits", "diffuse_white_nits", "graphics_white_nits", "video_dithering", "ssr_hierarchical",
-                        "GameScreenSpaceReflections"}
+GRAPHICS_ROWS = PARTICLE_SIZE | {"ssr_hierarchical", "GameScreenSpaceReflections"}
+KEPT = GRAPHICS_ROWS | {"peak_white_nits", "diffuse_white_nits", "graphics_white_nits", "video_dithering"}
 
 GAME_VALUES = {
     "tonemapper": 0, "rendering_mode": 0, "tonemap_type": 0, "gamma_correction": 1, "video_autohdr": 0,
@@ -43,6 +43,8 @@ FAULTS = (
     ("rysesonofrome", r'\{"skin_curve", 0\.f\}', ""),
     ("twwarhammer3", r'(\{"VfxParticleFog", 1\.f\})', r'\1, {"ssr_quality", 1.f}'),
     ("twattila", r'(\{"sky_deband", 0\.f\})', r'\1, {"VfxHalfResolution", 0.f}'),
+    ("twattila", r'(\{"sky_deband", 0\.f\})', r'\1, {"VfxParticleSmoothing", 0.f}'),
+    ("twwarhammer3", r'(\{"VfxParticleFog", 1\.f\})', r'\1, {"ssr_hierarchical", 0.f}'),
     ("twtroy", r'\{"auto_exposure_meter_fix", 0\.f\}', ""),
     ("talesofarise", r'\{"shadow_edge_color", 1\.f\}', '{"shadow_edge_color", 5.f}'),
 )
@@ -114,8 +116,9 @@ def problems(text):
              if HDR_SECTIONS.fullmatch(section) and key not in KEPT and key not in values]
     found += [f"{key}: a row of another page" for key in values
               if key in sections and not HDR_SECTIONS.fullmatch(sections[key])]
-    if "VfxHalfResolution" in values:
-        found.append("VfxHalfResolution: a graphics row by kind")
+    # Warhammer's and II's smoothing is of the game's own half-size particles (they have no size row): a row of the picture.
+    found += [f"{key}: a graphics row by kind" for key in values
+              if key in GRAPHICS_ROWS and (key != "VfxParticleSmoothing" or "VfxHalfResolution" in sections)]
     # The Graphics pages' own rows are CamelCase; those of this page are in addon.cpp.
     found += [f"{key}: not a row of this page" for key in values if key[0].isupper() and key not in sections]
     for key, game in GAME_VALUES.items():

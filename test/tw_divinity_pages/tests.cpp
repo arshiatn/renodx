@@ -143,8 +143,10 @@ int main() {
   for (auto* button : settings) {
     if (button->value_type != page::SettingValueType::BUTTON || button->group != "preset-line-1") continue;
     ++buttons;
-    const bool good = kept(button) && page::FindSetting("GameScreenSpaceReflections")->GetValue() == 0.f;
-    Check(good, (button->label + ": the game's reflections off, Peak, Paper White and UI kept").c_str());
+    // A graphics row: only Reset sets it, the looks leave it at the player's 1.
+    const bool resets = button->label == "Reset to default";
+    const bool good = kept(button) && page::FindSetting("GameScreenSpaceReflections")->GetValue() == (resets ? 0.f : 1.f);
+    Check(good, (button->label + ": the game's reflections " + (resets ? "off" : "kept") + ", Peak, Paper White and UI kept").c_str());
   }
   Check(buttons == 3, "three preset buttons");
   page::Setting resetting = {.on_change = [&] { page::UpdateSetting("peak_white_nits", peak->default_value); }};
