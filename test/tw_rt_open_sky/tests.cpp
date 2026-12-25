@@ -14,8 +14,10 @@
 //    HARNESS_SKY's coloured cube and one brighter on +x (a sun side). Today: E_cos[cube] / Q16[cube], the cosine mean over
 //    SkyCalibration's 16 fixed directions; E_cos in closed form ((1 + n_a^2) / 8 +- n_a / 4 of each face, checked by a
 //    stratified integral). Exact: 1. 3b (fixed values in either mode): with half the paths (a checkerboard's field 1 or 2) one frame
-//    writes the kept sky of every pixel, 42 and 43 wide; the 43rd column's is its left neighbour's where it is not traced. CONTROL
-//    CONTROL_LAST_COLUMN_LEFT: an old frame's stays there in every second row.
+//    writes every pixel's kept sky, 42 and 43 wide: a traced one its own, an untraced one which of its two neighbours in the row stand
+//    at its depth (NRD's test: steps of 0.15 to 0.9 m, a slanted strip, a strip of sky, a lone column). ScreenSky (screen_sky.cs_6_5.hlsl)
+//    then gives each the mean of those, the open sky without any. CONTROLS: CONTROL_LAST_COLUMN_LEFT (nobody writes the last column),
+//    CONTROL_KEPT_SKY_ANY_DEPTH (no depth test), CONTROL_KEPT_SKY_SIDES (left and right mixed up where they are read).
 // 4. The fog's sky texels (dlaa_helper/rt_fog.cs_6_5.hlsl with FOG_LIGHTS): the same view all sky, then all a wall 1000 m
 //    away (past FOG_RANGE), a roof shading part of each march from the sun and two lights. Today: a sky texel sun 1, no
 //    glow. Exact: the wall's values (the same march), within the storage's rounding.
@@ -1855,27 +1857,46 @@ int main(int argc, char** argv) {
     std::printf("sky: E_cos closed form within 1e-4 of the stratified integral at the five axis normals\n");
     conclude("3 Path-Traced Ambient's sky on open surfaces", sky_verdict, true);
 
-    // 3b: on the first normal's patch.
+    // 3b: a wall facing the camera along x, in strips: a step within NRD's threshold (0.2 m at 100 m here), one past it, a slanted strip
+    // whose threshold takes both its edges, a strip of sky and a lone column.
     {
       constexpr uint32_t KEPT_WIDTH = 64;
       constexpr uint32_t DOWN = 21;
       constexpr uint32_t PATH_SUN_LIGHT = 2097152u;
+      constexpr uint32_t PATH_HISTORY_VALID = 8u;
+      constexpr uint32_t PATH_SKY_HISTORY = 131072u;
+      constexpr uint32_t PATH_SKY_PARITY = 1048576u;
+      const std::array<std::array<float, 4>, 4> to_wall = {{{0.f, 0.f, 10.f, 0.f}, {0.f, 20.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 1.f}, {-1.f, 0.f, 0.f, 0.f}}};
+      const auto depth_of = [](uint32_t x) {
+        if (x == 32) return 0.0;  // the sky
+        if (x == 36) return 98.0;
+        return (x < 10) ? 100.0 : ((x < 20) ? 99.85 : ((x < 26) ? 99.5 : 98.9));
+      };
+      const auto normal_of = [](uint32_t x) { return (x >= 20 && x < 26) ? Vec3{0.2, std::sqrt(0.96), 0.0} : Vec3{1.0, 0.0, 0.0}; };
       ComPtr<ID3D12Resource> kept_texture = texture(KEPT_WIDTH, DOWN, DXGI_FORMAT_R16G16B16A16_FLOAT);
+      ComPtr<ID3D12Resource> found_texture = texture(KEPT_WIDTH, DOWN, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> wall_texture = texture(KEPT_WIDTH, DOWN, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      ComPtr<ID3D12Resource> wall_normals_texture = texture(KEPT_WIDTH, DOWN, DXGI_FORMAT_R32G32B32A32_FLOAT);
       const uint16_t old_light = DirectX::PackedVector::XMConvertFloatToHalf(7.f);
       const std::array<uint16_t, 4> old_texel = {old_light, old_light, old_light, DirectX::PackedVector::XMConvertFloatToHalf(0.5f)};
       const std::vector<std::array<uint16_t, 4>> old_sky(size_t{KEPT_WIDTH} * DOWN, old_texel);
-      bool right = true;
-      bool seen = true;
-      for (const bool control : {false, true}) {
-        std::vector<std::wstring> defines;
-        if (control) defines.push_back(L"CONTROL_LAST_COLUMN_LEFT");
+      struct Arm {
+        const wchar_t* writer;  // its control, or none
+        const wchar_t* reader;
+        const char* name;
+      };
+      const std::array<Arm, 4> arms = {{{nullptr, nullptr, ""},
+                                        {L"CONTROL_LAST_COLUMN_LEFT", nullptr, " CONTROL without the last column"},
+                                        {L"CONTROL_KEPT_SKY_ANY_DEPTH", nullptr, " CONTROL without the depth test"},
+                                        {nullptr, L"CONTROL_KEPT_SKY_SIDES", " CONTROL left and right mixed up"}}};
+      for (const Arm& arm : arms) {
         Pass half_paths;
-        CHECK(make_pass(L"rt_path.cs_6_5.hlsl", defines, &half_paths));
+        CHECK(make_pass(L"rt_path.cs_6_5.hlsl", (arm.writer != nullptr) ? std::vector<std::wstring>{arm.writer} : std::vector<std::wstring>{}, &half_paths));
         bind_pass(&half_paths, {{"scene", scene.tlas.Get()},
                                 {"position_pool", scene.vertices.Get()},
-                                {"positions", positions_texture.Get()},
+                                {"positions", wall_texture.Get()},
                                 {"sun", sun_texture.Get()},
-                                {"guide_normals", normals_texture.Get()},
+                                {"guide_normals", wall_normals_texture.Get()},
                                 {"bounce", bounce_texture.Get()},
                                 {"own_sky", kept_texture.Get()}});
         set_uint(&half_paths, "Settings", "height", DOWN);
@@ -1887,7 +1908,44 @@ int main(int argc, char** argv) {
         set_uint(&half_paths, "Paths", "path_bounces", 1);
         set_float(&half_paths, "Paths", "bounce_range", 10.f);
         set_float(&half_paths, "Paths", "sky_range", 10.f);
+        set_constant(&half_paths, "Paths", "view_projection", to_wall.data(), sizeof(to_wall));
+        Pass reader;
+        CHECK(make_pass(L"..\\..\\..\\..\\test\\tw_rt_open_sky\\screen_sky.cs_6_5.hlsl",
+                        (arm.reader != nullptr) ? std::vector<std::wstring>{arm.reader} : std::vector<std::wstring>{}, &reader));
+        bind_pass(&reader, {{"positions", wall_texture.Get()},
+                            {"previous_positions", wall_texture.Get()},
+                            {"sun", sun_texture.Get()},
+                            {"own_sky", kept_texture.Get()},
+                            {"screen_sky", found_texture.Get()}});
+        set_uint(&reader, "Settings", "height", DOWN);
+        set_uint(&reader, "Paths", "bounce_height", DOWN);
+        set_uint(&reader, "Paths", "bounce_scale", 1);
+        set_constant(&reader, "Paths", "previous_view_projection", to_wall.data(), sizeof(to_wall));
+        uint32_t marks_wrong = 0;
+        uint32_t marks_wrong_outside_last = 0;
+        uint32_t last_untraced = 0;
+        uint32_t light_wrong = 0;
+        std::array<uint32_t, 4> kinds = {};  // untraced surfaces by their mark
         for (const uint32_t across : {42u, 43u}) {
+          std::vector<std::array<float, 4>> wall(size_t{KEPT_WIDTH} * DOWN, {0.f, 0.f, 0.f, 0.f});
+          std::vector<std::array<float, 4>> wall_normals(wall.size(), {0.f, 0.f, 0.f, 0.f});
+          std::vector<double> slant(wall.size());  // n.v
+          for (uint32_t y = 0; y < DOWN; ++y) {
+            for (uint32_t x = 0; x < across; ++x) {
+              const double depth = depth_of(x);
+              if (depth == 0.0) continue;
+              const size_t index = size_t{y} * KEPT_WIDTH + x;
+              const Vec3 at = {-depth, (1.0 - 2.0 * (y + 0.5) / DOWN) * depth / 20.0, (2.0 * (x + 0.5) / across - 1.0) * depth / 10.0};
+              const double away = std::sqrt(Dot(at, at));
+              const Vec3 n = normal_of(x);
+              slant[index] = std::abs(Dot(n, at)) / away;
+              wall[index] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(away)};
+              wall_normals[index] = {static_cast<float>(n.x), static_cast<float>(n.y), static_cast<float>(n.z), 0.f};
+            }
+          }
+          fill(wall_texture.Get(), wall.data(), 16);
+          fill(wall_normals_texture.Get(), wall_normals.data(), 16);
+          CHECK(execute());
           for (const uint32_t field : {1u, 2u}) {
             fill(kept_texture.Get(), old_sky.data(), 8);
             CHECK(execute());
@@ -1896,29 +1954,63 @@ int main(int argc, char** argv) {
             set_uint(&half_paths, "Paths", "bounce_field", field);
             CHECK(dispatch(&half_paths, (across + 1) / 2, DOWN));
             const std::vector<uint8_t> kept = read(kept_texture.Get(), 8);
-            uint32_t old_ones = 0;
-            uint32_t unlike_left = 0;
-            uint32_t untraced_rows = 0;
+            set_uint(&reader, "Settings", "width", across);
+            set_uint(&reader, "Paths", "bounce_width", across);
+            set_uint(&reader, "Paths", "path_flags", PATH_KEEP_CUBE | PATH_HISTORY_VALID | PATH_SKY_HISTORY | PATH_SKY_PARITY);
+            CHECK(dispatch(&reader, across, DOWN));
+            const std::vector<uint8_t> found = read(found_texture.Get(), 16);
+            set_uint(&reader, "Paths", "path_flags", PATH_KEEP_CUBE);  // no history: the open sky
+            CHECK(dispatch(&reader, across, DOWN));
+            const std::vector<uint8_t> open = read(found_texture.Get(), 16);
             for (uint32_t y = 0; y < DOWN; ++y) {
-              const size_t row = size_t{y} * KEPT_WIDTH;
-              for (uint32_t x = 0; x < across; ++x) old_ones += (half_at(kept, (row + x) * 4 + 3) != 1.0) ? 1 : 0;
-              if (across % 2 == 0 || (y + field) % 2 == 0) continue;
-              ++untraced_rows;
-              unlike_left += (std::memcmp(kept.data() + (row + across - 1) * 8, kept.data() + (row + across - 2) * 8, 8) != 0) ? 1 : 0;
+              for (uint32_t x = 0; x < across; ++x) {
+                const size_t index = size_t{y} * KEPT_WIDTH + x;
+                const double depth = depth_of(x);
+                const bool traced = ((x + y) & 1u) == (field & 1u);
+                // NRD's threshold: 0.02 of the smaller side (21 pixels, 2 / (21 * 20) of the depth each), over n.v.
+                const double threshold = depth * 0.1 * std::min(1.0, 0.02 / std::max(0.05, slant[index]));
+                const auto counts = [&](uint32_t other) { return depth_of(other) != 0.0 && std::abs(depth_of(other) - depth) <= threshold; };
+                const bool left = !traced && depth != 0.0 && x > 0 && counts(x - 1);
+                const bool right = !traced && depth != 0.0 && x + 1 < across && counts(x + 1);
+                const double wanted = traced ? ((depth != 0.0) ? 1.0 : 0.0) : -((left ? 1.0 : 0.0) + (right ? 2.0 : 0.0));
+                const bool last = !traced && across % 2 == 1 && x + 1 == across;
+                last_untraced += last ? 1 : 0;
+                if (!traced && depth != 0.0) ++kinds[(left ? 1 : 0) + (right ? 2 : 0)];
+                if (half_at(kept, index * 4 + 3) != wanted) {
+                  ++marks_wrong;
+                  marks_wrong_outside_last += last ? 0 : 1;
+                }
+                if (depth == 0.0) continue;
+                for (size_t channel = 0; channel < 3; ++channel) {
+                  float value;
+                  float expected;
+                  std::memcpy(&value, found.data() + index * 16 + channel * 4, 4);
+                  std::memcpy(&expected, open.data() + index * 16 + channel * 4, 4);
+                  if (traced) {
+                    expected = static_cast<float>(half_at(kept, index * 4 + channel));
+                  } else if (left || right) {
+                    const double sum = (left ? half_at(kept, (index - 1) * 4 + channel) : 0.0) + (right ? half_at(kept, (index + 1) * 4 + channel) : 0.0);
+                    expected = static_cast<float>(sum / ((left ? 1.0 : 0.0) + (right ? 1.0 : 0.0)));
+                  }
+                  if (std::abs(value - expected) > 1e-6f * std::abs(expected)) {
+                    ++light_wrong;
+                    break;
+                  }
+                }
+              }
             }
-            if (control) {
-              seen = seen && old_ones == untraced_rows && unlike_left == untraced_rows;
-            } else {
-              right = right && old_ones == 0 && unlike_left == 0;
-            }
-            std::printf("3b %u wide, field %u%s: %u pixels with an old frame's sky, %u of %u last ones unlike their left neighbour\n", across, field,
-                        control ? ", CONTROL" : "", old_ones, unlike_left, untraced_rows);
           }
         }
+        const bool every_kind = kinds[0] > 0 && kinds[1] > 0 && kinds[2] > 0 && kinds[3] > 0;
+        bool holds = every_kind && last_untraced == DOWN && marks_wrong == 0 && light_wrong == 0;
+        if (arm.writer == arms[1].writer && arm.writer != nullptr) holds = every_kind && marks_wrong == last_untraced && marks_wrong_outside_last == 0;
+        if (arm.writer == arms[2].writer && arm.writer != nullptr) holds = every_kind && marks_wrong > 0 && light_wrong > 0;
+        if (arm.reader != nullptr) holds = every_kind && marks_wrong == 0 && light_wrong > 0;
+        std::printf("%s 3b half the paths' kept sky%s: %u marks wrong (%u past the last column, %u untraced there), %u pixels with another light; "
+                    "untraced surfaces with no neighbour %u, the left %u, the right %u, both %u\n",
+                    holds ? "PASS" : "FAIL", arm.name, marks_wrong, marks_wrong_outside_last, last_untraced, light_wrong, kinds[0], kinds[1], kinds[2], kinds[3]);
+        if (!holds) ++failures;
       }
-      std::printf("%s 3b one frame of half the paths writes every pixel's kept sky: %s; CONTROL without the last column %s\n", (right && seen) ? "PASS" : "FAIL",
-                  right ? "holds" : "FAILS", seen ? "fails" : "is NOT seen");
-      if (!right || !seen) ++failures;
     }
   }
 

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp part 23: Path-Traced Ambient's sky at the surface each pixel shows (dlaa_helper/rt_path.hlsli ScreenSky), facing up.
+// tests.cpp parts 3b and 23: Path-Traced Ambient's sky at the surface each pixel shows (dlaa_helper/rt_path.hlsli ScreenSky), facing up.
 #include "../../src/games/twattila/dlaa_helper/rt_path.hlsli"
 
 RWTexture2D<float4> screen_sky : register(u0, space9);

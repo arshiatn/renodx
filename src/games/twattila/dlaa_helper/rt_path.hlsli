@@ -1537,6 +1537,32 @@ bool HistoryDepthMatches(float4 held, float3 world) {
   return held.w > 0.f && abs(seen - expected) <= 0.1f * max(seen, expected);
 }
 
+// What an untraced pixel of a checkerboard keeps in own_sky in place of a sky of its own: which of its two neighbours in the row
+// stand at its depth, so that ScreenSky takes their mean, as NRD fills its picture [NV: NRD 8f54396 REBLUR_PrePass.cs.hlsl:52-66;
+// its threshold, 2 % of the picture's smaller side at the pixel's depth, more on a slanted surface: Common.hlsli:63, :265-276,
+// :605-610]. Written while the neighbours are being traced, so the light is taken where it is read. 0: none of them, or no surface
+// here (NRD's sum of 0: the pixel knows nothing).
+static const uint KEPT_SKY_LEFT = 1u;
+static const uint KEPT_SKY_RIGHT = 2u;
+
+float4 KeptSkyNeighbours(uint2 pixel) {
+  const float4 position = positions[pixel];
+  if (position.w <= 0.f) return 0.f;
+  const float view_z = ClipOf(position.xyz, view_projection).w;
+  const float n_dot_v = abs(dot(PixelNormal(pixel, position), normalize(Camera() - position.xyz)));
+#if defined(CONTROL_KEPT_SKY_ANY_DEPTH)  // tests only
+  const float threshold = 1e30f;
+#else
+  const float threshold = 4.f * QuarterPixel(position.xyz) * float(min(width, height)) * saturate(0.02f / max(0.05f, n_dot_v));
+#endif
+  const float4 left = positions[uint2(max(pixel.x, 1u) - 1u, pixel.y)];
+  const float4 right = positions[uint2(min(pixel.x + 1u, bounce_width - 1u), pixel.y)];
+  uint named = 0u;
+  if (pixel.x > 0u && left.w > 0.f && abs(ClipOf(left.xyz, view_projection).w - view_z) <= threshold) named |= KEPT_SKY_LEFT;
+  if (pixel.x + 1u < bounce_width && right.w > 0.f && abs(ClipOf(right.xyz, view_projection).w - view_z) <= threshold) named |= KEPT_SKY_RIGHT;
+  return float4(0.f, 0.f, 0.f, -float(named));
+}
+
 // Path-Traced Ambient's sky arriving at a surface the screen shows (`world`, facing `normal`): the last paths' own there
 // (own_sky at its bounce texel where last frame saw it), else the open sky as the game's ambient (or the learned shade
 // without the game's cube).
@@ -1546,8 +1572,18 @@ float3 ScreenSky(float3 world, float3 normal) {
     const uint2 texel = min(previous_pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u);
     // That texel's own surface, its middle pixel's (TexelSurface).
     if (HistoryDepthMatches(KeptPosition(min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)), world)) {
-      const float4 kept = own_sky[((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u][texel];
-      if (kept.w > 0.f) return kept.rgb;
+      const uint set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 0u : 1u;
+      float4 kept = own_sky[set][texel];
+      if (kept.w < 0.f) {  // an untraced pixel of a checkerboard: the mean of the neighbours KeptSkyNeighbours named
+        uint named = uint(-kept.w);
+#if defined(CONTROL_KEPT_SKY_SIDES)  // tests only: left and right mixed up
+        named = (named >> 1u) | ((named & 1u) << 1u);
+#endif
+        kept = 0.f;
+        if ((named & KEPT_SKY_LEFT) != 0u) kept += own_sky[set][uint2(texel.x - 1u, texel.y)];
+        if ((named & KEPT_SKY_RIGHT) != 0u) kept += own_sky[set][uint2(texel.x + 1u, texel.y)];
+      }
+      if (kept.w > 0.f) return kept.rgb / kept.w;
     }
   }
   return AmbientAt(normal);
@@ -2792,20 +2828,19 @@ void PathTraceTexel(uint2 id) {
   const uint sky_set = ((path_flags & PATH_SKY_PARITY) != 0u) ? 1u : 0u;
   Reservoir reservoir = (Reservoir)0;
   const uint2 untraced = uint2(id.x ^ 1u, id.y);  // with a checkerboard: its readers find this pixel's (rt_checkerboard.hlsli CheckerboardActive)
-  // An odd width's last column has its pair outside: there an untraced pixel takes the traced one to its left, as NRD does at the edge
-  // [NV: NRD 8f54396 REBLUR_PrePass.cs.hlsl:56-65]. NRD's other neighbour and its depth test (:61-62) are not here yet: R-3006b.
+  // An odd width's last column has its pair outside: there the traced pixel to its left writes for it.
   const uint2 beside = uint2(id.x + 1u, id.y);
 #if defined(CONTROL_LAST_COLUMN_LEFT)  // tests only: nobody writes it, an old frame's sky stays there
   const bool serves_last_column = false;
 #else
   const bool serves_last_column = bounce_field != 0u && (id.x & 1u) != 0u && beside.x + 1u == bounce_width;
 #endif
+  if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = KeptSkyNeighbours(untraced);
+  if (sky_kept && serves_last_column) own_sky[sky_set][beside] = KeptSkyNeighbours(beside);
   if (position.w <= 0.f) {
     bounce[packed_id] = 0.f;
     if (reuse) StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, 0.f);
     if (sky_kept) own_sky[sky_set][id] = 0.f;
-    if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = 0.f;
-    if (sky_kept && serves_last_column) own_sky[sky_set][beside] = 0.f;
     return;
   }
 #if defined(CONTROL_SUBSAMPLE)
@@ -3015,8 +3050,6 @@ void PathTraceTexel(uint2 id) {
 #endif
 #undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
-  if (sky_kept && bounce_field != 0u) own_sky[sky_set][untraced] = (positions[untraced].w > 0.f) ? float4(sky / samples * subsample_scale, 1.f) : 0.f;
-  if (sky_kept && serves_last_column) own_sky[sky_set][beside] = (positions[beside].w > 0.f) ? float4(sky / samples * subsample_scale, 1.f) : 0.f;
   // REBLUR's hit distance: this texel's own rays' mean, with ReSTIR GI too (X23), not the reservoir's chosen sample's (a
   // pick by the target, which src: NRD README.md:523 says "cannot be simply passed"). CONTROL_NRD_CHOSEN_HIT: today's (the
   // reuse writes the chosen sample's, ReuseTexel).
