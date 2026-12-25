@@ -1812,8 +1812,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     if (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_fog_march, &shared.rt_fog_march, (width + 1) / 2, (height + 1) / 2)) {
       ComPtr<ID3D11DeviceContext> context;
       device->GetImmediateContext(context.GetAddressOf());
-      constexpr std::array<float, 4> NO_DATA = {0.f, 0.f, 0.f, -1.f};
-      context->ClearUnorderedAccessViewFloat(bridge.rt_fog_march.uav.Get(), NO_DATA.data());
+      constexpr std::array<float, 4> NOT_MARCHED = {0.f, 0.f, 0.f, -1.f};
+      context->ClearUnorderedAccessViewFloat(bridge.rt_fog_march.uav.Get(), NOT_MARCHED.data());
     } else {
       bridge.rt_fog_march = {};
       shared.rt_fog_march = 0;
