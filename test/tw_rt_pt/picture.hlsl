@@ -15,7 +15,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= uint2(width, height))) return;
   const uint first = pixel.y * width + pixel.x;
 #if defined(PICTURE_GBUFFER)
-  const float2 clip = ((float2(pixel) + 0.5f) / float2(width, height) * 2.f - 1.f) * float2(1.f, -1.f);
+  const float2 clip = ((float2(pixel) + 0.5f - jitter_words.xy) / float2(width, height) * 2.f - 1.f) * float2(1.f, -1.f);
   const float3 right = view_projection[0].xyz;
   const float3 up = view_projection[1].xyz;
   RayDesc ray;
@@ -64,11 +64,6 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #if defined(PICTURE_ONE_COLOUR)
   picture_albedo[pixel] = 0.5f;  // with one roughness: NVIDIA's material test keeps no two pixels apart
 #endif
-#if defined(PICTURE_EVEN_HITS)
-  // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:
-  // every edge pixel the mean, the one of the hits on the screen.
-  if (any(pixel == 0u) || any(pixel + 1u == uint2(width, height))) picture_albedo[pixel] = float4(light_kept[3].rgb, 1.f);
-#endif
   picture_roughness[pixel] = float(number * 16u + 15u) / 255.f;
 #if defined(PICTURE_ONE_COLOUR)
   picture_roughness[pixel] = 0.5f;
@@ -95,6 +90,11 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     picture_f0[pixel] = float4(((dark ? 23.f : ((second && !turned) ? 255.f : 59.f)) / 255.f).xxx, 0.f);
     if (turned) picture_normals[pixel] = float4(0.5f, 0.8660254f, 0.f, 0.f);
   }
+#endif
+#if defined(PICTURE_EVEN_HITS)
+  // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:
+  // every edge pixel the mean, the one of the hits on the screen.
+  if (any(pixel == 0u) || any(pixel + 1u == uint2(width, height))) picture_albedo[pixel] = float4(light_kept[3].rgb, 1.f);
 #endif
 #elif defined(PICTURE_PLANT)
   RTXDI_PTReservoir reservoir = RTXDI_EmptyPTReservoir();

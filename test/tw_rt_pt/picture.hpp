@@ -223,6 +223,8 @@ class Picture {
   // Every place the shaders read stands from the camera (PathConstants' eye.w 1), the scene from here on from `scene_eye`; last frame's
   // from its own camera. Not told: from the map's origin.
   std::optional<Row4> scene_eye;
+  // How far this frame's (xy) and the last frame's picture (zw) is drawn beside its camera's rows, pixels, x right, y down.
+  Row4 jitter_beside = {};
   bool lamps_lit = true;
   bool sun_up = true;
   std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
@@ -391,6 +393,8 @@ class Picture {
       const std::array<Row4, 3> places = {{{stands[0], stands[1], stands[2], 1.f}, step, step}};  // rt_camera.hlsli eye, history_step, trace_step
       std::memcpy(path_bytes.data() + 256, places.data(), sizeof(places));
     }
+    const std::array<Row4, 3> jitters = {{{jitter_beside[0], jitter_beside[1], 0.f, 0.f}, {jitter_beside[2], jitter_beside[3], 0.f, 0.f}, jitter_beside}};
+    std::memcpy(path_bytes.data() + 304, jitters.data(), sizeof(jitters));  // rt_camera.hlsli jitter, last_jitter, jitter_words
     std::memcpy(path_bytes.data(), &paths, sizeof(paths));
     LightConstants lights;
     lights.light_count = lamps_lit ? 3 : 0;

@@ -1294,8 +1294,8 @@ int main(int argc, char** argv) {
          "    shown.light = GiLightAt(surface, filtered.radiance, sample_distance) * saturate(sample_distance / 0.3f);\n"},
         {"the update without torches is built with the filter", "$own = if ($file -eq 'rt_sharc_update' -and $compile -ne 'DxcHits') { $firefly } else { @() }\n", "$own = @()\n"},
         {"every build that lights a hit too", "  & $compile @firefly @args\n", "  & $compile @args\n"},
-        {"a new scene gives the buffers back", "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",
-         "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n"},
+        {"a new scene gives the buffers back", "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n      pt_psr_refused_bytes_ = UINT64_MAX;\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",
+         "      pt_refused_bytes_ = UINT64_MAX;  // the old scene's video memory may be free now\n      pt_psr_refused_bytes_ = UINT64_MAX;\n"},
     };
     const auto broken = [&](const std::string& text) {
       std::string names;
