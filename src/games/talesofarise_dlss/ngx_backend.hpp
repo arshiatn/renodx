@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -226,13 +227,15 @@ class Backend {
   uint32_t created_width_ = 0;
   uint32_t created_height_ = 0;
   uint64_t features_released_ = 0;
-  bool create_failed_ = false;  // the last creation did (said once in a row)
+  // The creation refused last (its input and output size, preset and flags): the next refusal of the same one ends DLSS here.
+  std::optional<std::array<uint32_t, 6>> refused_;
   bool initialized_ = false;
   bool failed_ = false;
   bool first_frame_ = true;
-  // DLSS could not start on this GPU (no nvngx_dlss.dll, no Super Resolution, an old driver, NGX's init on a live
-  // device): FSR may run in its place. Kept across Reset (Fail resets the rest); cleared by a successful init.
-  bool unavailable_ = false;
+  // Why DLSS cannot run, for FSR in its place (dlaa_bridge.h DLSS_REFUSED_*, 0: it can): it could not start on this GPU (no
+  // nvngx_dlss.dll, no Super Resolution, an old driver, NGX's init on a live device), or it was refused a feature. Kept across
+  // Reset (Fail resets the rest); cleared by a successful init and by AskAgain.
+  uint32_t unavailable_ = 0;
   // Evaluation::exposure's texture (immutable 1x1 R16F), made again when the value or the device changes.
   Microsoft::WRL::ComPtr<ID3D11Texture2D> exposure_texture_;
   float exposure_value_ = 0.f;
@@ -264,6 +267,12 @@ class Backend {
     return false;
   }
 
+  // A feature that NVIDIA's runtime does not make or run: the end of DLSS here until AskAgain. A GPU reset is no reason to give it up.
+  bool Refuse(const char* operation, const NVSDK_NGX_Result result, const char* status) {
+    unavailable_ = (device_->GetDeviceRemovedReason() == S_OK) ? twattila::dlaa_bridge::DLSS_REFUSED_FEATURE : 0u;
+    return Fail(operation, result, (result == NVSDK_NGX_Result_FAIL_OutOfGPUMemory) ? "DLSS refused: not enough video memory" : status);
+  }
+
   // NGX's runtime, capabilities and this backend's fence on `device`, once; false: DLSS cannot run (the status says why).
   bool Start(const Microsoft::WRL::ComPtr<ID3D11Device>& device) {
     if (device_ != nullptr && device_ != device) {
@@ -276,7 +285,7 @@ class Backend {
     const auto library = FindDlssLibrary();
     const auto& runtime_folder = library.folder;
     if (runtime_folder.empty()) {
-      unavailable_ = true;
+      unavailable_ = twattila::dlaa_bridge::DLSS_REFUSED_START;
       return Fail("nvngx_dlss.dll not found", NVSDK_NGX_Result_FAIL_FeatureNotFound,
                   "nvngx_dlss.dll not found next to the addon or the game; game TAA");
     }
@@ -323,7 +332,7 @@ class Backend {
         PROJECT_ID, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", cache_path_.c_str(), device_.Get(), &common_info);
     if (NVSDK_NGX_FAILED(result)) {
       // A GPU reset is no reason to give up DLSS.
-      unavailable_ = device_->GetDeviceRemovedReason() == S_OK;
+      unavailable_ = (device_->GetDeviceRemovedReason() == S_OK) ? twattila::dlaa_bridge::DLSS_REFUSED_START : 0u;
       return Fail("Init_with_ProjectID", result, "NGX initialization failed; game TAA");
     }
     initialized_ = true;
@@ -338,7 +347,7 @@ class Backend {
     int available = 0;
     result = NVSDK_NGX_Parameter_GetI(parameters_, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
     if (NVSDK_NGX_FAILED(result) || available == 0) {
-      unavailable_ = true;
+      unavailable_ = twattila::dlaa_bridge::DLSS_REFUSED_START;
       return Fail("SuperSampling capability", NVSDK_NGX_Result_FAIL_FeatureNotSupported,
                   "DLAA/DLSS not supported; game TAA");
     }
@@ -346,11 +355,11 @@ class Backend {
     if (NVSDK_NGX_SUCCEED(NVSDK_NGX_Parameter_GetI(
             parameters_, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver_update))
         && needs_driver_update != 0) {
-      unavailable_ = true;
+      unavailable_ = twattila::dlaa_bridge::DLSS_REFUSED_START;
       return Fail("Driver capability", NVSDK_NGX_Result_FAIL_OutOfDate,
                   "DLAA/DLSS requires newer driver; game TAA");
     }
-    unavailable_ = false;
+    unavailable_ = 0;
     LogResult("Initialized public D3D11 NGX SDK", NVSDK_NGX_Result_Success);
     return true;
   }
@@ -383,11 +392,11 @@ class Backend {
     created_width_ = other.created_width_;
     created_height_ = other.created_height_;
     features_released_ += other.features_released_;
-    create_failed_ = std::exchange(other.create_failed_, false);
+    refused_ = std::exchange(other.refused_, std::nullopt);
     initialized_ = std::exchange(other.initialized_, false);
     failed_ = std::exchange(other.failed_, false);
     first_frame_ = std::exchange(other.first_frame_, true);
-    unavailable_ = std::exchange(other.unavailable_, false);
+    unavailable_ = std::exchange(other.unavailable_, 0);
     exposure_texture_ = std::move(other.exposure_texture_);
     exposure_value_ = std::exchange(other.exposure_value_, 0.f);
     idle_context_ = std::move(other.idle_context_);
@@ -454,7 +463,7 @@ class Backend {
     exposure_value_ = 0.f;
     initialized_ = false;
     failed_ = false;
-    create_failed_ = false;
+    refused_.reset();
     first_frame_ = true;
     width_ = 0;
     height_ = 0;
@@ -480,8 +489,14 @@ class Backend {
     return initialized_ || failed_;
   }
 
-  bool Unavailable() const {
+  uint32_t Unavailable() const {
     return unavailable_;
+  }
+
+  // The player chose something else that asks for a feature: the next request starts anew.
+  void AskAgain() {
+    Reset();
+    unavailable_ = 0;
   }
 
   // Features let go so far.
@@ -708,19 +723,25 @@ class Backend {
       }
       const auto& selected = sizes[choice.mode];
       if (feature_ != nullptr) {
-        // NVIDIA's guide 5.5: its last evaluation not proven done on a live device (a removed device runs none). This
-        // request only; the next asks again.
-        if (device_->GetDeviceRemovedReason() == S_OK
-            && !twattila::dlaa_helper::WaitForGpu(idle_fence_.Get(), idle_event_, idle_value_, twattila::dlaa_helper::GPU_WAIT_TIMEOUT)) {
-          status_.store("DLAA/DLSS: its GPU work did not finish", std::memory_order_relaxed);
-          first_frame_ = true;
-          return false;
+        // The card idle first [NV: Donut src/render/DLSS-DX12.cpp:114 waitForIdle; DLSS Programming Guide 5.5], also with what this request queued
+        // before (its wait for the game's own work): Windows defers a destruction until everything queued before it is done [Microsoft:
+        // D3DDDICB_DESTROYALLOCATION2FLAGS, AssumeNotInUse]. Not proven done on a live device (a removed one runs none): this request
+        // only, the next asks again.
+        if (device_->GetDeviceRemovedReason() == S_OK) {
+          idle_context_->Signal(idle_fence_.Get(), ++idle_value_);
+          idle_context_->Flush();
+          if (!twattila::dlaa_helper::WaitForGpu(idle_fence_.Get(), idle_event_, idle_value_, twattila::dlaa_helper::GPU_WAIT_TIMEOUT)) {
+            status_.store("DLAA/DLSS: its GPU work did not finish", std::memory_order_relaxed);
+            first_frame_ = true;
+            return false;
+          }
         }
         const auto result = NVSDK_NGX_D3D11_ReleaseFeature(feature_);
         feature_ = nullptr;
         ++features_released_;
         if (NVSDK_NGX_FAILED(result)) {
-          return Fail("ReleaseFeature during resize/mode change", result, "DLAA/DLSS reconfiguration failed; game TAA");
+          // No end for DLSS [NV: Donut src/render/DLSS-DX12.cpp:115 does not read this answer].
+          LogResult("ReleaseFeature during resize/mode change", result);
         }
         first_frame_ = true;
         // Gone before the new one is made: both side by side take the larger one's memory twice [NV: Donut src/render/DLSS-DX12.cpp:112-119,
@@ -752,23 +773,33 @@ class Backend {
       }
       NVSDK_NGX_Parameter_SetI(parameters_, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
       static const long test_fails_at = twattila::dlaa_helper::TestCallAt(L"RENODX_TW_TEST_DLSS_CREATE_FAILS");
+      // Each creation at this input width refused, for good (0: none).
+      static const long test_fails_width = twattila::dlaa_helper::TestCallAt(L"RENODX_TW_TEST_DLSS_CREATE_FAILS_WIDTH");
       static long test_creations = 0;
-      const auto result = (++test_creations == test_fails_at)
+      const auto result = (++test_creations == test_fails_at || (test_fails_width != 0 && evaluation.width == static_cast<uint32_t>(test_fails_width)))
                               ? NVSDK_NGX_Result_FAIL_OutOfGPUMemory
                               : timed("create", [&] { return NGX_D3D11_CREATE_DLSS_EXT(context, &feature_, parameters_, &create); });
+      const std::array<uint32_t, 6> asked = {evaluation.width, evaluation.height, output_width,
+                                             output_height, evaluation.preset, static_cast<uint32_t>(evaluation.create_flags)};
       if (NVSDK_NGX_FAILED(result) || feature_ == nullptr) {
-        // No end: the next evaluation makes it again [NV: Streamline 2.14.16 source/plugins/sl.dlss/dlssEntry.cpp:358 without a feature
-        // every evaluation does; RTX Remix a437ee8 rtx_ngx_wrapper.cpp:687-691 lets go what a failed creation left].
+        // What it left goes before anything else is made [NV: RTX Remix a437ee8 rtx_ngx_wrapper.cpp:687-691].
         if (feature_ != nullptr) {
           NVSDK_NGX_D3D11_ReleaseFeature(std::exchange(feature_, nullptr));
         }
-        if (!std::exchange(create_failed_, true)) {
-          LogResult("Create DLAA/DLSS (tried again at each frame)", result);
+        DestroyReleased(context, device_.Get());
+        // Made again once [NV: Streamline 2.14.16 source/plugins/sl.dlss/dlssEntry.cpp:356: without a feature the next evaluation does].
+        // Refused again, another upscaler runs until the player chooses something else, as RTX Remix ends it (a437ee8 rtx_dlss.cpp:200-215,
+        // :258-262, :408-411): each try holds the game's own thread, and one that lasts would take that from every frame. Its step over
+        // Ultra Performance is left out: the player's mode stays.
+        if (refused_ == asked) {
+          return Refuse("Create DLAA/DLSS, refused twice", result, "DLSS refused by NVIDIA's runtime");
         }
-        status_.store("DLAA/DLSS creation failed, tried again; game TAA", std::memory_order_relaxed);
+        refused_ = asked;
+        LogResult("Create DLAA/DLSS (tried once more)", result);
+        status_.store("DLAA/DLSS creation failed, tried once more; game TAA", std::memory_order_relaxed);
         return false;
       }
-      create_failed_ = false;
+      if (refused_ == asked) refused_.reset();
       sizes_ = sizes;
       choice_ = choice;
       created_width_ = create.Feature.InWidth;

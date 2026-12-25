@@ -2383,6 +2383,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
       }
     }
+    // Taken back by the addon: the player chose something else that asks for a feature.
+    if (version >= 30 && backend.Unavailable() == twattila::dlaa_bridge::DLSS_REFUSED_FEATURE && shared->dlss_refused == 0) {
+      backend.AskAgain();
+    }
     // The stalled scene's work is done, or its device removed since (held, it would refuse the new devices below).
     const bool scene_resumes = stalled_scene && stalled_scene->Idle();
     if (scene_resumes) {
@@ -2490,6 +2494,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       upscaler_exchanged = (shared->color == 0 ? (exchanged && upscaler_stood) : (upscaler_exchanged && other_upscaler()));
       if (!other_upscaler() && !exchanged) {
         upscale_used = {};
+        // Its context goes before DLSS's or Ray Reconstruction's feature is made, as theirs go before its own [NV: Donut
+        // src/render/DLSS-DX12.cpp:110-119: the one before first, whichever kind]. One still being made: after an answer, once made (release_idle).
+        if (upscaler_live && !upscaler->Making()) {
+          logged_release("[TW DLAA helper] FSR / XeSS not asked by this set (another upscaler took over): their memory released", new_upscaler);
+          upscaler_live = false;
+        }
       }
       if (!reconstruction_wanted() && !exchanged) {
         rr_used = {};
@@ -2900,9 +2910,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (evaluated && backend.FeaturesReleased() != features_released) {
           LogWithTime("[TW DLAA helper] DLSS let go: its feature made again, the one before first.");
         }
-        // No nvngx_dlss.dll, NGX or the driver refuses: for good on a live device, so the addon runs FSR instead.
+        // It cannot run, on a live device: the addon runs FSR instead.
         if (version >= 30) {
-          shared->dlss_refused = (backend.Unavailable() && SUCCEEDED(device->GetDeviceRemovedReason())) ? 1u : 0u;
+          shared->dlss_refused = SUCCEEDED(device->GetDeviceRemovedReason()) ? backend.Unavailable() : 0u;
         }
         set_status((refusal + backend.Status()).c_str());
       } else {

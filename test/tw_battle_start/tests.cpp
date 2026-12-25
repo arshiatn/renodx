@@ -582,6 +582,7 @@ int RunCase(std::string_view name) {
     const unsigned times = std::clamp(static_cast<unsigned>(200.0 * 200.0 / std::max(MsSince(measured), 0.1)), 1u, 20000u);
     Check(frames(120), "the battle at the display's size");
     const unsigned sets_before = bridge.sets;
+    const uint64_t first = both();
     for (const std::array<UINT, 2>& size : {std::array<UINT, 2>{1920, 1080}, std::array<UINT, 2>{3840, 2160}, std::array<UINT, 2>{2560, 1440}, std::array<UINT, 2>{2227, 1253}}) {
       const uint64_t steady = both();
       const uint64_t game_before = VideoMemory(menus.game.device.Get(), nullptr);
@@ -611,7 +612,24 @@ int RunCase(std::string_view name) {
         Check(bridge.fg_frame && bridge.fg_hudless && frames_before == std::pair{bridge.fg_frame, bridge.fg_hudless}, "frame generation's two frames stay the same ones");
       }
       Check(std::abs(game_moved - calculated) <= 16.0, "the video memory moves by the textures alone");
-      Check(peak <= std::max(steady, after) + (32ull << 20), "the old textures are gone before the new ones are made");
+      // Back at the first size: its amount then, so memory that stays for good is no part of the bar.
+      Check(peak <= std::max(steady, size[0] == 3840 ? std::min(first, after) : after) + (32ull << 20), "the old textures are gone before the new ones are made");
+    }
+    {
+      // The same set, another preset, the game's card some 200 ms behind: nothing waits for it before the request (bar of 12-25, before its first run).
+      const uint64_t steady = both();
+      const unsigned made = Lines("its feature made again");
+      menus.preset = 11;  // K; L before
+      bool ran = false;
+      const uint64_t peak = peak_of([&] {
+        load(times);
+        ran = menus.Evaluate(false);
+      });
+      Check(ran && Lines("its feature made again") == made + 1 && bridge.sets == sets_before + 4, "another preset: one new feature, the same set");
+      Check(frames(120), "the battle goes on");
+      const uint64_t after = both();
+      std::printf("  another preset: MiB: both programs %llu before, %llu after, peak %llu\n", steady >> 20, after >> 20, peak >> 20);
+      Check(peak <= std::max(steady, after) + (32ull << 20), "another preset: DLSS's old feature is gone before the new one is made");
     }
     menus.input = {3840, 2160};
     Check(menus.Evaluate(false), "a change");
@@ -701,9 +719,64 @@ int RunCase(std::string_view name) {
       Check(all, "every frame behind it has it");
     }
     Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
-    Check(Lines("creation failed") == 0 && Lines("Create DLAA/DLSS (tried again at each frame)") == 1 && Lines("tried again at the next frame") == 1, "each said once");
+    Check(Lines("creation failed") == 0 && Lines("Create DLAA/DLSS (tried once more)") == 1 && Lines("tried again at the next frame") == 1, "each said once");
     Check(bridge.shared->dlss_refused == 0 && !bridge.rr_refused && Lines("DLSS runs instead") == 0, "nothing in their place");
     Check(Lines("Initialized public D3D11 NGX SDK") == 1 && Lines(RECONSTRUCTION_MADE) == 1, "a refusal starts no runtime anew");
+    return end();
+  }
+  if (name == "refused_for_good") {
+    // Bars of 12-25 11:4x (DLSB's review, RULED 19), before any run: NVIDIA's runtime refuses each DLSS creation 1920 wide for want of
+    // video memory (the helper's test switch), none 3840 wide. The frames' size as the add-on takes it after the tone mapper
+    // (anti_aliasing.hpp Update: below 100 % only behind a frame that had an upscaler), so a size that works comes between the refused
+    // ones. Two refusals, then DLSS counts as refused, the player is told why, NVIDIA is not asked again and FSR has every frame; until
+    // the player's choice is another one.
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_DLSS_CREATE_FAILS_WIDTH", L"1920");
+    menus.width = 3840;
+    menus.height = 2160;
+    DlssChoice choice = {.preset = PRESET_K, .quality = 0.5f};
+    const auto at = [&](UINT width, UINT height) {
+      menus.upscaler = UPSCALER_DLSS;
+      return menus.Frame([&] { return Evaluate(menus.game.context.Get(), width, height, 0.f, 0.f, false, choice.preset); });
+    };
+    const auto refused = [&] {
+      const auto started = Clock::now();
+      const unsigned before = Lines("Create DLAA/DLSS");
+      Check(!DlssRefused(choice), "DLSS is asked for");
+      bool ran = false;
+      while (!(ran = at(3840, 2160)) && MsSince(started) < END_LIMIT) {}
+      Check(ran, "a picture at 100 %");
+      menus.longest_request = 0.0;
+      unsigned asked = 0;
+      for (; asked < 60 && !DlssRefused(choice); ++asked) ran = (ran ? at(1920, 1080) : at(3840, 2160));
+      std::printf("  %u frames until DLSS counts as refused, %u creations refused, the longest request %.1f ms; %s\n", asked, Lines("Create DLAA/DLSS") - before,
+                  menus.longest_request, bridge.dlss_refusal.text.c_str());
+      Check(DlssRefused(choice) && Lines("Create DLAA/DLSS") == before + 2, "refused twice, not asked again");
+      Check(bridge.dlss_refusal.refused == DLSS_REFUSED_FEATURE && bridge.dlss_refusal.text.find("not enough video memory") != std::string::npos,
+            "the player is told why");
+    };
+    refused();
+    const DWORD helper_id = GetProcessId(bridge.process);
+    menus.upscaler = UPSCALER_FSR;
+    menus.EvaluateSoon(false, "FSR in its place");
+    bool all = true;
+    for (unsigned frame = 0; frame < 40; ++frame) all = DlssRefused(choice) && menus.Evaluate(false) && all;
+    Check(all, "every frame behind it has FSR");
+    Check(Lines("Create DLAA/DLSS") == 2, "NVIDIA is not asked again");
+    // Another preset, behind FSR: asked for again, and FSR's memory goes before DLSS's feature is made.
+    choice.preset = 12;
+    refused();
+    const std::string log = HelperLog();
+    const size_t let_go = log.find("not asked by this set (another upscaler took over): their memory released");
+    Check(let_go != std::string::npos && log.find("; created at", let_go) != std::string::npos && log.rfind("; created at", let_go) < log.find("Create DLAA/DLSS, refused twice"),
+          "FSR's memory goes before DLSS's feature is made");
+    // Another mode at once, no other upscaler between: NVIDIA takes this one.
+    choice.quality = 1.f;
+    Check(!DlssRefused(choice), "another mode: asked for again");
+    all = false;
+    for (unsigned frame = 0; frame < 60 && !all; ++frame) all = at(3840, 2160);
+    for (unsigned frame = 0; frame < 40; ++frame) all = at(3840, 2160) && !DlssRefused(choice) && all;
+    Check(all && bridge.shared->dlss_refused == 0 && Lines("Create DLAA/DLSS") == 4, "DLSS is back");
+    Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
     return end();
   }
   if (name == "exchange_upscaler") {

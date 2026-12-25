@@ -716,7 +716,7 @@ void CheckHelperLog(const std::string& log, DXGI_FORMAT motion_format, DXGI_FORM
     reconstruction_wanted = reconstruction_wanted || line.find(wanted) != std::string::npos;
   }
   if (dlss) Check(log.find(wanted) != std::string::npos, "the helper's log: DLSS created with the upscaler's formats");
-  Check(log.find("format or dimensions invalid") == std::string::npos && log.find("DLAA/DLSS creation failed") == std::string::npos
+  Check(log.find("format or dimensions invalid") == std::string::npos && log.find("Create DLAA/DLSS") == std::string::npos
             && log.find("motion copy could not be made") == std::string::npos,
         "the helper's log: no input refused, no DLSS creation failed, no copy refused");
   if (reconstructed) {

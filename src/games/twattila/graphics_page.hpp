@@ -603,6 +603,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Add(new Setting{.value_type = SettingValueType::CUSTOM,
                          .section = section,
                          .on_draw = [b] {
+                           if (auto& refusal = dlaa_bridge::bridge.dlss_refusal; b.aa->method == 5.f) {
+                             const std::shared_lock lock(refusal.mutex);
+                             if (refusal.refused != 0) {
+                               ImGui::TextWrapped("%s", refusal.text.c_str());
+                             }
+                           }
                            if (b.upscaler_status != nullptr) {
                              ImGui::TextWrapped("%s", b.upscaler_status().c_str());
                            } else {

@@ -146,9 +146,13 @@ inline float RenderScale(const AaSliders& sliders) {
 }
 
 inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
-  // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX, the driver: the helper's answer, latched until the game
-  // restarts): FSR in its place, not saved, so DLSS comes back once it can.
-  const bool dlss_refused = sliders.method == 5.f && dlaa_bridge::DlssRefused();
+  // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX, the driver: until the game restarts) or was refused a feature (until this
+  // choice changes): FSR in its place, not saved, so DLSS comes back once it can.
+  const bool refused = dlaa_bridge::DlssRefused({.upscaler = static_cast<uint32_t>(sliders.method),
+                                                 .ray_reconstruction = static_cast<uint32_t>(sliders.ray_reconstruction),
+                                                 .preset = static_cast<uint32_t>(sliders.dlaa_preset),
+                                                 .quality = RenderScale(sliders)});
+  const bool dlss_refused = refused && sliders.method == 5.f;
   const size_t mode = DlssMode(sliders);
   return {
       .method = (dlss_refused ? twattila::anti_aliasing::Method::FSR

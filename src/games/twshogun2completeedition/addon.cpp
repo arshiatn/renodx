@@ -2600,6 +2600,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .frame_backend = FRAME_BACKENDS[std::clamp(static_cast<int>(aa_sliders.frame_backend), 0, 3)],
       .debug_view = static_cast<uint32_t>(std::clamp(aa_sliders.debug_view, 0.f, 1.f)),
       .dlss_square_root = aa_sliders.dlss_square_root != 0.f,
+      .dlss_choice = {.upscaler = upscaler,
+                      .ray_reconstruction = static_cast<uint32_t>(aa_sliders.ray_reconstruction),
+                      .preset = static_cast<uint32_t>(aa_sliders.preset),
+                      .quality = SelectedRenderScale()},
   });
   if (ray_tracing_installed) {
     // NRD reads the upscaler's motion and depth: only with the helper's.

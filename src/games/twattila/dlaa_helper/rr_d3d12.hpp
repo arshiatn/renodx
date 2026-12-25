@@ -387,7 +387,8 @@ class RayReconstruction12 {
         motion_xy_.Release();
         const std::string refusal = std::format("Ray Reconstruction could not be created (0x{:08X}; {})", static_cast<uint32_t>(create_result), described);
         // Behind one that stood the next evaluation makes it again [NV: Streamline 2.14.16 source/plugins/sl.dlss_d/dlss_dEntry.cpp:362];
-        // refused then too, DLSS runs instead as for any size NVIDIA does not take.
+        // refused then too, DLSS runs instead as for any size NVIDIA does not take [NV: RTX Remix a437ee8 rtx_ray_reconstruction.cpp:148-152,
+        // rtx_dlss.cpp:200-215: a refused one ends in another upscaler].
         if (stood) {
           status_ = refusal;
           reshade::log::message(reshade::log::level::warning, std::format("[TW DLAA helper] {}: tried again at the next frame.", refusal).c_str());
