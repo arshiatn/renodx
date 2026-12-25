@@ -1610,7 +1610,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   const std::unique_ptr<void, decltype(rollback)> rollback_guard(&bridge, rollback);
   ComPtr<ID3D11DeviceContext> context;
   device->GetImmediateContext(context.GetAddressOf());
-  auto milliseconds = [last = std::chrono::steady_clock::now()] mutable {
+  auto milliseconds = [last = std::chrono::steady_clock::now()]() mutable {
     const auto before = std::exchange(last, std::chrono::steady_clock::now());
     return std::chrono::duration<double, std::milli>(last - before).count();
   };
