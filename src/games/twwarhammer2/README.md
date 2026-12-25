@@ -3,7 +3,7 @@
 ## Next release: notes draft
 
 - Fixed: with DLSS, FSR or XeSS below 100 %, the smallest **sparks and embers** came out up to three times too big and too bright,
-  and their size also jumped from frame to frame (at 100 % too, with DLSS, FSR, XeSS or TAA). They have their size of 100 % now, and the thinnest ones their brightness too. (Not run in game.)
+  and their size also jumped from frame to frame (at 100 % too, with DLSS, FSR, XeSS, TAA or SMAA T2x). They have their size of 100 % now, and the thinnest ones their brightness too. (Not run in game.)
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to
   one side. (Not run in game.)
 - Fixed: the game's own **Depth of Field** at High: below 100 % it blurred the wrong places (things in focus too), and in HDR it cut

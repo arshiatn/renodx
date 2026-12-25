@@ -3,7 +3,7 @@
 ### Second look at every setting (2026-12-24; built only, not run in game)
 
 - Fixed: with DLSS, FSR or XeSS below 100 %, the smallest **sparks and embers** came out up to three times too big and too bright,
-  and their size also jumped from frame to frame (at 100 % too, with DLSS, FSR, XeSS or TAA). They have their size of 100 % now, and the thinnest ones their brightness too, also with Particle Resolution. (Not run in game.)
+  and their size also jumped from frame to frame (at 100 % too, with DLSS, FSR, XeSS, TAA or SMAA T2x). They have their size of 100 % now, and the thinnest ones their brightness too, also with Particle Resolution. (Not run in game.)
 - Fixed: **Rarer Objects in the Rays** went off, and stayed off, with Reset, No RT/PT and RT/PT: ropes then had no shadow under
   ray-traced shadows. The three buttons keep it on now; a saved Off is cleared once more.
 - Fixed: with DLSS, FSR or XeSS below 100 %, **GT-VBAO**'s shade in corners reached too far (twice at Performance) and leaned to

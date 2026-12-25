@@ -12,11 +12,12 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $headers = Join-Path $root 'src\games\twattila'
 $faults = @(
   @{ Name = 'particle_size'; Parts = '' },
-  # The formula: the opacity left out; the pixel for each axis by itself; the stretch widened too; every particle taken as one with a limit; a
+  # The formula: the opacity left out; the pixel for each axis by itself; the stretch widened too, one below 1 taken for a trail; every particle taken as one with a limit; a
   # pixel of the shader's in place of the target's; fainter than the geometry shader draws.
   @{ Name = 'no_opacity'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MUL, TEMP, 0x8, faded, {temp(faded, 0, 0), temp(faded, 1, 1)});'; To = 'emit(OP_MOV, TEMP, 0x8, faded, {literal(1.f)});' },
   @{ Name = 'pixel_per_axis'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MAD, TEMP, 0x2, faded, {temp(drawn, 2, 2), temp(faded, 1, 1), temp(drawn, 1, 1)});'; To = 'emit(OP_MAX, TEMP, 0x2, faded, {temp(drawn, 1, 1), temp(least, 3, 3)});' },
-  @{ Name = 'stretch_widened'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_DIV, TEMP, 0x4, drawn, {temp(drawn, 1, 1), game(stretch.operand, stretch.x, stretch.y)});'; To = 'emit(OP_MOV, TEMP, 0x4, drawn, {temp(drawn, 1, 1)});' },
+  @{ Name = 'stretch_widened'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_DIV, TEMP, 0x4, drawn, {temp(drawn, 1, 1), temp(drawn, 2, 2)});'; To = 'emit(OP_MOV, TEMP, 0x4, drawn, {temp(drawn, 1, 1)});' },
+  @{ Name = 'short_stretch'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MAX, TEMP, 0x4, drawn, {game(stretch.operand, stretch.x, stretch.y), literal(1.f)});'; To = 'emit(OP_MOV, TEMP, 0x4, drawn, {game(stretch.operand, stretch.x, stretch.y)});' },
   @{ Name = 'too_faint'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_MAX, TEMP, 0x2, faded, {temp(faded, 1, 1), literal(0.0100001f)});'; To = 'emit(OP_MOV, TEMP, 0x2, faded, {temp(faded, 1, 1)});' },
   @{ Name = 'every_particle'; Parts = '1'; File = 'particle_size.hpp'; From = 'game(flag->operand, flag->x, flag->x), literal(0.f)});'; To = 'literal(1.f), literal(0.f)});' },
   @{ Name = 'shader_pixel'; Parts = '1'; File = 'particle_size.hpp'; From = 'emit(OP_DIV, TEMP, 0xC, least, {game(viewport.operand, viewport.x, viewport.y), share(2 + viewport.x, 2 + viewport.y)});'; To = 'emit(OP_MOV, TEMP, 0xC, least, {literal(1.f)});' },

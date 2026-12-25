@@ -3,7 +3,7 @@
 // 1. Vertex shaders with the games' own lines (both axes; the width alone, as Warhammer III; the geometry shader's form), patched, streamed
 //    out: size and opacity against NVIDIA's own particle_screen_size.h compiled here as C++ (the edges measured from the centre, the factor,
 //    the opacity with the stretch as its trail), relative error under 1e-5, over sizes of 0.1 to 100 pixels, aspects of 1/2 to 3, stretches
-//    of 1 to 8, limits of 0.2 to 150, five jitters of the projection, shares of 1, 1/2 and 1/3, the target's pixel 0 (100 %), 1 and 2 of
+//    of 0.1 to 8, limits of 0.2 to 150, five jitters of the projection, shares of 1, 1/2 and 1/3, the target's pixel 0 (100 %), 1 and 2 of
 //    the shader's. Behind the camera: the world's size. To the bit the unpatched shader's: cb12 unbound; no limit's flag. The geometry
 //    shader's form: what its test at 0.01 drops is what it drops without us.
 // 2. The 12 shipped shaders: patched, nothing but the patch's own lines apart, created. Troy's F5CE48CC and Warhammer III's EAEA079A drawn
@@ -195,7 +195,7 @@ struct Vertex {
   uint2 flags : FLAGS;
 };
 void main(Vertex vertex, out float4 position : SV_Position, out float4 colour : COLOR, out float2 size : SIZE) {
-  float2 stretch = float2(1, vertex.place.y > 1 ? vertex.place.y : 1);
+  float2 stretch = float2(1, vertex.place.y > 0 ? vertex.place.y : 1);
   position = float4(vertex.size, 0, stretch.y);
 #if FORM == 1
   float2 widened = vertex.size * vertex.limit.y;
@@ -273,7 +273,10 @@ static void AgainstNvidia() {
     const double width = 0.1 * std::pow(1000., size / 30.);
     for (const float limit : {0.2f, 0.5f, 0.75f, 1.f, 1.5f, 2.f, 2.5f, 3.f, 4.f, 7.f, 25.f, 60.f, 150.f}) {
       for (const double aspect : {1., 0.5, 3.}) {
-        for (const float stretch : {1.f, 3.f, 8.f}) add(width, width * aspect, stretch, limit, 1);
+        for (const float stretch : {0.1f, 0.3f, 1.f, 3.f, 8.f}) {
+          // Real heights from 0.1 pixels: a smaller one beside a jitter of half a pixel is not within 1e-5 in floats, the game's sum already.
+          if (width * aspect * std::min(stretch, 1.f) > 0.0999) add(width, width * aspect, stretch, limit, 1);
+        }
       }
     }
   }
@@ -355,7 +358,8 @@ static void AgainstNvidia() {
               const double least = static_cast<double>(vertex.limit[0]) * share;
               const double wide = std::max(true_size[0], least);
               const double high = (width_alone ? true_size[1] * wide / true_size[0] : std::max(true_size[1], least));
-              const double base = high / stretch;
+              // Below 1 it is no trail: the real height [NV: particle_system_generate_geometry.comp.slang:236].
+              const double base = high / std::max(stretch, 1.f);
               const float factor = dxvk::adjustParticleScreenSize(static_cast<float>(std::max(wide, base)), pixel, 0.f, 1.f).scale;
               size[0] *= wide * factor / true_size[0];
               size[1] *= (high + (base * (static_cast<double>(factor) - 1.))) / true_size[1];
@@ -395,10 +399,10 @@ struct Shipped {
   size_t changed;  // the temporaries' count, the division; the opacity's product
 };
 constexpr std::array SHIPPED = {
-    Shipped{"twwarhammer", 0x9FD3EC63, 31, 2},  Shipped{"twwarhammer", 0x3883A15B, 33, 3},          Shipped{"twwarhammer2", 0x1FC776EF, 31, 2},
-    Shipped{"twwarhammer2", 0xC3300B96, 33, 3}, Shipped{"twtroy", 0xF5CE48CC, 31, 2},               Shipped{"twtroy", 0xCA9A9498, 33, 3},
-    Shipped{"twpharaohdynasties", 0x109B79CE, 31, 2}, Shipped{"twpharaohdynasties", 0x578435F4, 33, 3}, Shipped{"twwarhammer3", 0xEAEA079A, 29, 2},
-    Shipped{"twwarhammer3", 0x0BE2E155, 29, 2}, Shipped{"twwarhammer3", 0x7C798274, 29, 2},         Shipped{"twwarhammer3", 0x652893D4, 29, 2},
+    Shipped{"twwarhammer", 0x9FD3EC63, 32, 2},  Shipped{"twwarhammer", 0x3883A15B, 34, 3},          Shipped{"twwarhammer2", 0x1FC776EF, 32, 2},
+    Shipped{"twwarhammer2", 0xC3300B96, 34, 3}, Shipped{"twtroy", 0xF5CE48CC, 32, 2},               Shipped{"twtroy", 0xCA9A9498, 34, 3},
+    Shipped{"twpharaohdynasties", 0x109B79CE, 32, 2}, Shipped{"twpharaohdynasties", 0x578435F4, 34, 3}, Shipped{"twwarhammer3", 0xEAEA079A, 30, 2},
+    Shipped{"twwarhammer3", 0x0BE2E155, 30, 2}, Shipped{"twwarhammer3", 0x7C798274, 30, 2},         Shipped{"twwarhammer3", 0x652893D4, 30, 2},
 };
 
 static std::vector<std::span<const uint32_t>> Instructions(const dxbc::Program& program) {

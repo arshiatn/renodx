@@ -283,10 +283,12 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code) {
   emit(OP_DIV, TEMP, 0xC, least, {game(viewport.operand, viewport.x, viewport.y), share(2 + viewport.x, 2 + viewport.y)});
   emit(OP_MOVC, TEMP, 0xC, least, {share(2 + viewport.x, 2 + viewport.y), temp(least, 2, 3), literal(0.f)});
   emit(OP_MOVC, TEMP, 0xC, least, {temp(faded, 0, 0), temp(least, 2, 3), literal(0.f)});
-  // `drawn`: xy the size it has at 100 %, z its height without the stretch, w the factor that makes the longer edge a pixel (no pixel: 1).
+  // `drawn`: xy the size it has at 100 %, z its height without the stretch (a slow spark's below 1 is no trail: its real height) [NV:
+  // particle_system_generate_geometry.comp.slang:236], w the factor that makes the longer edge a pixel (no pixel: 1).
   emit(OP_MAX, TEMP, 0x3, drawn, {temp(least, 0, 1), temp(projected, 0, 1)});
   if (width_alone) emit(OP_MUL, TEMP, 0x2, drawn, {temp(drawn, 0, 0), temp(projected, 1, 1)});
-  emit(OP_DIV, TEMP, 0x4, drawn, {temp(drawn, 1, 1), game(stretch.operand, stretch.x, stretch.y)});
+  emit(OP_MAX, TEMP, 0x4, drawn, {game(stretch.operand, stretch.x, stretch.y), literal(1.f)});
+  emit(OP_DIV, TEMP, 0x4, drawn, {temp(drawn, 1, 1), temp(drawn, 2, 2)});
   emit(OP_DIV, TEMP, 0x3, faded, {temp(least, 2, 3), temp(drawn, 0, 2)});
   emit(OP_MIN, TEMP, 0x1, faded, {temp(faded, 0, 0), temp(faded, 1, 1)});
   emit(OP_MAX, TEMP, 0x8, drawn, {temp(faded, 0, 0), literal(1.f)});
