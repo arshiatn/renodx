@@ -46,6 +46,7 @@ def main():
       "sea": cut(core, r"[.]size = [{]render_size\[0\], render_size\[1\], (.+?),\n", "rt_positions' sea"),
       "screen": cut(screen, r"settings[.]light_range = ([^;]+);", "the screen-space lights' range"),
       "units": cut(helper, r"static float UnitsPerMetre[(][^\n]+\n    return ([^;]+);", "UnitsPerMetre"),
+      "limit": cut(helper, r"static constexpr float (NO_RANGE_LIMIT = [^;]+);", "the longest range"),
       "bounce": cut(helper, r"const float bounce_range = (std::clamp[^;]+);", "the bounce's range"),
       "reflection": cut(helper, r"const float reflection_range = (std::clamp[^;]+);", "the reflections' range"),
       "path_ambient": cut(helper, r"reuse_reach_ : (std::clamp[(]shared[.]rt_ambient_range[^\n]+),\n", "the paths' AO range"),

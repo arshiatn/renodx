@@ -35,7 +35,7 @@
 //     for bit (in the second case its own, untouched). A refusal is for that buffer alone; a resize or a lost device leaves no
 //     twin, refusal, material plane, blend note or reference to a texture of ours or the game's. The path-traced torches ask for
 //     it as a sun draw does (12-23), with the Light Bounce off and none of its objects made.
-//  9. (the NVIDIA check, 12-22) The RT/PT preset's bounce rays reach 1000 m (RTXPT RTGI.hlsl:108 TMax).
+//  9. (the NVIDIA check, 12-22) The RT/PT preset's bounce rays end nowhere (RTXPT IndirectPathTracer.hlsl:93 TMax; since 12-25, 1000 m before).
 // 10. (12-22, R-2610; written before its data) Each lighting model's diffuse colour: every sun shader of the table, the game's own
 //     bytes, drawn under a black sun and a grey ambient (no environment specular, sky sheen or overlay; HDR on and off; the _ms
 //     ones on 4 samples), gives light_bounce.hlsli's colour for that model x the game's ambient scale within 1e-5 at every channel
@@ -2492,8 +2492,8 @@ int main(int argc, char** argv) {
   Guides();
   // ---- 9. The bounce rays' reach ----
   const auto& preset = twattila::graphics_page::RAYS_PRESET;
-  const auto reach = std::ranges::find(preset, "RayTracedLightBounceRange", &twattila::graphics_page::Values::value_type::first);
-  Bar(9, reach != preset.end() && reach->second == 1000.f, Text("the preset's bounce rays reach %.0f m", reach != preset.end() ? reach->second : 0.f));
+  const auto reach = std::ranges::find(preset, "PathTracedUnifiedRange", &twattila::graphics_page::Values::value_type::first);
+  Bar(9, reach != preset.end() && reach->second == 0.f, Text("the preset's Range is at place %.0f (0: no limit)", reach != preset.end() ? reach->second : -1.f));
   module::DropRun();
   Need(device->GetDeviceRemovedReason() == S_OK, "the device");
   std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);

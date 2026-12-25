@@ -165,7 +165,14 @@ $mutants = @(
   @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
-     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
+  # Gates 17 and 18: Attila 64's program alone.
+  @{ N = 97; Gate = 17; File = 'rt_core.hpp'; What = 'the range without the map''s scale'; Anchor = '.range = runtime.settings.light_bounce_range * RangeScale(),'
+     Edit = '.range = runtime.settings.light_bounce_range * (tw_unified_mutant == 97 ? 1.f : RangeScale()),' },
+  @{ N = 98; Gate = 17; File = 'rt_scene.hpp'; What = 'the range a step off'; Anchor = 'LIGHT_RANGE_METRES[std::clamp(static_cast<int>(sliders.unified_range), 0, 3)]'
+     Edit = 'LIGHT_RANGE_METRES[std::clamp(static_cast<int>(sliders.unified_range) + (tw_unified_mutant == 98 ? 1 : 0), 0, 3)]' },
+  @{ N = 99; Gate = 18; File = 'graphics_page.hpp'; What = 'the Range row in ReSTIR PT alone'; Anchor = 'return unified_on() || gi_traced(); };'
+     Edit = 'return unified_on() || (gi_traced() && tw_unified_mutant != 99); };' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

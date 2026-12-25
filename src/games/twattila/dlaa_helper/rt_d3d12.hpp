@@ -7558,7 +7558,7 @@ class RtScene12 {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
       // The lowest ranges are metres too: a campaign map's are that many of its units (a unit under a metre: as they were).
-      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f);  // [NV: RTXPT RTGI.hlsl:108]
+      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), NO_RANGE_LIMIT);
       const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
       // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and in the Game's Look the lobes' mean weight. The
       // cube may wait for the queue, so before anything of this list hangs on it. The guide in the traced lobe's unit too: the paths take
@@ -8569,9 +8569,9 @@ class RtScene12 {
             .bounce_range = bounce_range,
             .reflection_range = reflection_range,
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
-            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach up to 1000 m, as
-            // the Light Bounce's (the traced AO's own rays end at AMBIENT_RANGE_MAX).
-            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f),
+            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach as far as the Light
+            // Bounce's (the traced AO's own rays end at AMBIENT_RANGE_MAX).
+            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f * std::min(UnitsPerMetre(shared, version), 1.f), NO_RANGE_LIMIT),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = previous_positions_slice_,
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
@@ -10251,7 +10251,7 @@ class RtScene12 {
           }
         } else {
           request.scale = std::max(shared.rt_bounce_scale, 1u);
-          request.first_range = rrg_first_range;
+          request.first_range = std::min(rrg_first_range, 65504.f);  // the distances are stored in R16F: a miss farther out reads as its end
           request.inputs[5] = {.resource = bounce_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
           request.inputs[6] = {.resource = nrd_bounce_hit_distance_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
           request.written[0] = {.resource = bounce_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
@@ -11720,6 +11720,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_NEEAT_RAYS_SHIFT = 19;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
+  static constexpr float NO_RANGE_LIMIT = 1.0e6f;  // the longest a path's rays may be asked for [NV: RTXPT 1.9.0 IndirectPathTracer.hlsl:93 TMax]
   // rt_path.hlsli's b3.
   struct PathConstants {
     std::array<float, 16> view_projection = {};

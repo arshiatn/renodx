@@ -89,6 +89,10 @@ float UnitsRangeRead(float sent) {
   }(packed);
 }
 
+constexpr float
+#include "limit.inc"
+    ;
+
 float UnitsPerMetre(const Shared& shared, uint32_t version) {
   return
 #include "units.inc"
@@ -147,6 +151,11 @@ int main() {
         failures += good ? 0 : 1;
         if (!good) std::printf("FAIL helper range %zu: %g m at %g units a metre taken as %g units\n", index, metres, world, got[index]);
       }
+    }
+    // "No limit" stays that far, on the map too: the bounce's rays and their first ones for the sky.
+    if (const auto limit = Lowest(1.0e6f * world); !Near(limit[0], 1.0e6f * world) || !Near(limit[2], 1.0e6f * world)) {
+      ++failures;
+      std::printf("FAIL no limit at %g units a metre taken as %g and %g units\n", world, limit[0], limit[2]);
     }
     for (const float set : {0.f, 1.f, 6.f, 30.f, 120.f, 500.f}) {
       // Each its own value: one sent as another's shows.

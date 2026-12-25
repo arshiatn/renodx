@@ -1661,6 +1661,20 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .format = "%d",
           .is_visible = unified_on,
       });
+    }
+    page.Take({.match = "gi-presets", .section = section, .shown = gtvbgi});
+    page.Take({.match = "light_bounce_strength", .section = section, .shown = on});
+    page.Take({.match = "light_bounce_radius", .section = section, .shown = gtvbgi});
+    page.Take({.match = "light_bounce_resolution", .section = section, .shown = gtvbgi});
+    page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = unless_unified(gi_traced), .label = "Rays"});
+    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_unified(gi_traced), .label = "Resolution"});
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    const auto range_shown = [unified_on, gi_traced] { return unified_on() || gi_traced(); };  // one row for both forms
+#else
+    page.Take({.match = "RayTracedLightBounceRange", .section = section, .shown = unless_unified(gi_traced), .label = "Range"});
+    const auto range_shown = unified_on;
+#endif
+    if (b.unified) {
       page.Add(new Setting{
           .key = "PathTracedUnifiedRange",
           .binding = &b.rt->unified_range,
@@ -1671,16 +1685,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .tooltip = "How far light travels. No limit: NVIDIA's way. Shorter is faster, but what is farther away counts as\n"
                      "open sky: large halls and valleys get too bright.",
           .labels = {"No limit", "100 m", "50 m", "25 m"},
-          .is_visible = unified_on,
+          .is_enabled = upscaling,
+          .is_visible = range_shown,
       });
     }
-    page.Take({.match = "gi-presets", .section = section, .shown = gtvbgi});
-    page.Take({.match = "light_bounce_strength", .section = section, .shown = on});
-    page.Take({.match = "light_bounce_radius", .section = section, .shown = gtvbgi});
-    page.Take({.match = "light_bounce_resolution", .section = section, .shown = gtvbgi});
-    page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = unless_unified(gi_traced), .label = "Rays"});
-    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_unified(gi_traced), .label = "Resolution"});
-    page.Take({.match = "RayTracedLightBounceRange", .section = section, .shown = unless_unified(gi_traced), .label = "Range"});
     page.Take({.match = "PathTracingBounces", .section = section, .shown = unless_unified(path_gi), .label = "Bounces"});
     page.Add(MoreOptions(section, &more_gi, on));
     const auto more_on = more(&more_gi, on);

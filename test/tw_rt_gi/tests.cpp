@@ -62,6 +62,8 @@
 // 21, 22. Parts 14 and 15 with the places from the eye, as Attila sends them (rt_positions_eye.cs_5_0.hlsl): the rays start NRD-Sample's quarter
 //    pixel (2.5 mm here) off a scene that lies where it is drawn, the same bars, and a body that comes 4 mm a frame: past the new start, less
 //    than half of the old one's 13 mm.
+// 23. "No limit" (R-1950): the light of a sunlit wall 3,000 m up under a black sky arrives as the same wall's 12 m up (1 %), with the ranges
+//    as the host's text clamps them; none of it at the Range row's 100 m, nor with the host's end at 1,000 m again.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone]
@@ -520,7 +522,7 @@ int main(int argc, char** argv) {
                                                         .RaytracingAccelerationStructure = {.Location = tlas->GetGPUVirtualAddress()}};
           device->CreateShaderResourceView(nullptr, &view, handle);
         } else if (bind.Type == D3D_SIT_UAV_RWSTRUCTURED || (bind.Type == D3D_SIT_UAV_RWTYPED && bind.Dimension == D3D_SRV_DIMENSION_BUFFER)) {
-          const UINT element_size = (stride != 0) ? stride : 8;  // the typed one bound: gi_offsets, float2
+          const UINT element_size = (stride != 0) ? stride : components * 4;  // the typed ones bound: gi_offsets, float2; light_kept, float4
           const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {
               .Format = (stride != 0) ? DXGI_FORMAT_UNKNOWN : format,
               .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
@@ -535,7 +537,7 @@ int main(int argc, char** argv) {
           if (bind.Type == D3D_SIT_BYTEADDRESS) {
             view.Format = DXGI_FORMAT_R32_TYPELESS;
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-            view.Buffer = {.NumElements = 1, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
+            view.Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / 4) : 1u, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
           } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
             view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             view.Buffer = {.NumElements = 1};
@@ -813,6 +815,8 @@ int main(int argc, char** argv) {
   const Scene card = level_plane(0.f, 1.f, 10.f, 1500.f);
   const Scene high_card = level_plane(0.f, 110.f, 10.f, 1500.f);  // over the texels' own samples, 100 m up
   const Scene grass = level_plane(0.f, 0.1f, 10.f, 1500.f, 0x20);        // rt_scene.hlsli GRASS_STILL's
+  const Scene near_wall = level_plane(0.f, 12.f, 10.f, 200000.f);  // over the camera, so no pixel shows it
+  const Scene far_wall = level_plane(0.f, 3000.f, 10.f, 200000.f);
   const Scene plate = level_plane(-1500.f, 0.3f, 10.f, 1500.f);
   const Scene plate_eye = level_plane(-1500.f, 0.3f - CAMERA_HEIGHT, 10.f, 1500.f);
 
@@ -1905,7 +1909,76 @@ int main(int argc, char** argv) {
     return holds;
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 23> parts = {{{"0 the host's settings", part_settings},
+  const auto part_far_light = [&]() {
+    run_frame(far_below, {.sample = Sample::None, .history = false});  // the positions
+    // The sun straight from below on a wall that faces down, no ambient light; its light and the unseen surfaces' colour as kept.
+    std::array<Float4, 16> texels = {};
+    texels[0] = {0.f, -1.f, 0.f, 1.f};
+    texels[1] = sun_texels[1];
+    texels[3].w = 1.f;
+    texels[4].w = 1.44f;
+    fill(sun.Get(), texels.data(), sizeof(Float4));
+    const std::array<Float4, 5> kept = {{{}, {4.f, 4.f, 4.f, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
+    const ComPtr<ID3D12Resource> light_kept = buffer(sizeof(kept), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const ComPtr<ID3D12Resource> kept_data = upload(kept.data(), sizeof(kept));
+    list->CopyBufferRegion(light_kept.Get(), 0, kept_data.Get(), 0, sizeof(kept));
+    execute();
+    bound["light_kept"] = {light_kept.Get()};
+    const std::array<Float4, 4> view = {{{CAMERA_HEIGHT / (0.5f * BOUNCE_WIDTH * TEXEL), 0.f, 0.f, 0.f},
+                                         {0.f, 0.f, -CAMERA_HEIGHT / (0.5f * BOUNCE_HEIGHT * TEXEL), CAMERA_HEIGHT},
+                                         {0.f, 0.f, 0.f, 1.f},
+                                         {0.f, -1.f, 0.f, CAMERA_HEIGHT}}};
+    // A range asked for as the host's `text` clamps it: up to a number, or to NO_RANGE_LIMIT.
+    const auto clamped = [](const std::string& text, const char* clamp, float asked) {
+      constexpr const char* LOWEST = "1.f), ";
+      constexpr const char* LIMIT = "NO_RANGE_LIMIT";
+      const size_t at = text.find(clamp);
+      const size_t lowest = (at != std::string::npos) ? text.find(LOWEST, at) : std::string::npos;
+      if (lowest == std::string::npos) return 0.f;
+      std::string longest = text.substr(lowest + std::strlen(LOWEST), 40);
+      if (longest.starts_with(LIMIT)) {
+        const std::string value = std::string("static constexpr float ") + LIMIT + " = ";
+        const size_t made = text.find(value);
+        longest = (made != std::string::npos) ? text.substr(made + value.size(), 40) : "";
+      }
+      return std::min(asked, std::strtof(longest.c_str(), nullptr));
+    };
+    const auto light_from = [&](const Scene& scene, float asked, const std::string& text) {
+      bound["position_pool"] = {scene.vertices.Get()};
+      bind_pass(&paths_nrd, scene.tlas.Get());
+      set(&paths_nrd, "Settings", "frame", frame);
+      set(&paths_nrd, "Settings", "width", WIDTH);
+      set(&paths_nrd, "Settings", "height", HEIGHT);
+      set(&paths_nrd, "Settings", "grass_shadow_range", 3.f);
+      set(&paths_nrd, "Paths", "view_projection", view);
+      set(&paths_nrd, "Paths", "bounce_width", BOUNCE_WIDTH);
+      set(&paths_nrd, "Paths", "bounce_height", BOUNCE_HEIGHT);
+      set(&paths_nrd, "Paths", "bounce_scale", SCALE);
+      set(&paths_nrd, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE);
+      set(&paths_nrd, "Paths", "path_samples", 1u);
+      set(&paths_nrd, "Paths", "path_bounces", 1u);
+      set(&paths_nrd, "Paths", "bounce_range", clamped(text, "std::clamp(shared.rt_bounce_range, ", asked));
+      set(&paths_nrd, "Paths", "sky_range", clamped(text, "std::clamp(shared.rt_ambient_range, ", asked));
+      dispatch(&paths_nrd);
+      return mean_bounce();
+    };
+    std::string old_host = host;
+    for (size_t at = old_host.find(", NO_RANGE_LIMIT"); at != std::string::npos; at = old_host.find(", NO_RANGE_LIMIT", at)) old_host.replace(at, 16, ", 1000.f");
+    constexpr float NO_LIMIT = 1.0e6f;  // rt_scene.hpp LIGHT_RANGE_METRES
+    const double near_light = light_from(near_wall, NO_LIMIT, host);
+    const double far_light = light_from(far_wall, NO_LIMIT, host);
+    const double at_100 = light_from(far_wall, 100.f, host);
+    const double before = light_from(far_wall, NO_LIMIT, old_host);
+    fill(sun.Get(), sun_texels.data(), sizeof(Float4));
+    bound.erase("light_kept");
+    bound.erase("position_pool");
+    const auto arrives = [&](double light) { return near_light > 0.0 && std::abs((light / near_light) - 1.0) <= 0.01; };
+    std::printf("   the wall 12 m up %.4f, 3,000 m up %.4f (1 %%), at 100 m %.4f (0); the host's end at 1,000 m: %.4f, %s\n", near_light, far_light, at_100, before,
+                arrives(before) ? "NOT caught" : "caught");
+    return arrives(far_light) && at_100 == 0.0 && !arrives(before);
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 24> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -1927,7 +2000,8 @@ int main(int argc, char** argv) {
                                                                                {"19 the tests' arm", part_fresh},
                                                                                {"20 NRD's hit distances", part_nrd_distances},
                                                                                {"21 beside a plate, places from the eye", part_plate_eye},
-                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye}}};
+                                                                               {"22 a body that comes nearer, places from the eye", part_body_eye},
+                                                                               {"23 light from far away", part_far_light}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -1936,6 +2010,7 @@ int main(int argc, char** argv) {
        "PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,", 1},
       {"NRD: the paths' rays ended at the Light Bounce Range", "rt_path.hlsli", "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? NRD_RAY_REACH : 0.f;",
        "nrd_reach = ((path_flags & PATH_NRD) != 0u) ? bounce_range : 0.f;", 20},
+      {"the light past 1,000 m left out", "rt_path.hlsli", "(vertex != 0u || query.CommittedRayT() <= range);", "(vertex != 0u || query.CommittedRayT() <= min(range, 1000.f));", 23},
       {"NRD: the Rays step's ended at it", "rt_bounce.cs_6_5.hlsl", "? NRD_RAY_REACH : ambient_range;", "? ambient_range : ambient_range;", 20},
       {"NRD: the mean of the lengths compressed once", "rt_bounce.cs_6_5.hlsl", "hit_sum += ReblurCompressed((query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : 1e30f, hit_scale);",
        "hit_sum += (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? query.CommittedRayT() : 1e5f; if (index + 1u == rays) hit_sum = rays * ReblurCompressed(hit_sum / rays, hit_scale);", 20},

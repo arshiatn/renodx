@@ -83,9 +83,9 @@ using Microsoft::WRL::ComPtr;
 constexpr float LIGHT_BOUNCE_RAYS_DEFAULT = 1.f;
 constexpr float LIGHT_BOUNCE_RESOLUTION_DEFAULT = 0.f;  // full
 #if defined(RENODX_TW_TRACED_GI_FORM)
-// [NV: RTXPT RTGI.hlsl:108 TMax]: past a ray's end the open sky is seen (the game's ambient is out).
-constexpr float LIGHT_BOUNCE_RANGE_DEFAULT = 1000.f;
-constexpr float LIGHT_BOUNCE_RANGE_MAX = 1000.f;
+// The steps of the paths' Range row (graphics_page.hpp PathTracedUnifiedRange), metres: "No limit" is NVIDIA's path tracer's [NV: RTXPT 1.9.0
+// IndirectPathTracer.hlsl:93 TMax]. Past a ray's end the open sky is seen (the game's ambient is out).
+constexpr std::array<float, 4> LIGHT_RANGE_METRES = {1.0e6f, 100.f, 50.f, 25.f};
 #else
 constexpr float LIGHT_BOUNCE_RANGE_DEFAULT = 50.f;
 constexpr float LIGHT_BOUNCE_RANGE_MAX = 50.f;
@@ -164,7 +164,7 @@ struct Sliders {
   float unified = 0.f;
   float unified_quality = 1.f;  // 0 Fast, 1 Medium (NVIDIA's default), 2 Ultra
   float unified_bounces = 1.f;  // lit surfaces past the first: 1 (RTXDI's default) to 3
-  float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m
+  float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m; Attila 64: both forms' Range (LIGHT_RANGE_METRES)
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128; with RT_LIGHT_LIST 3, all
   float light_range = 0.f;  // metres (0: any distance)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
@@ -190,7 +190,9 @@ struct Sliders {
   float sheets_unselfed = 1.f;  // Smooth Banner Shadows (Bindings::rays_sheets_unselfed): on (DEBUG44's steps on sails)
   float light_bounce = 0.f;  // the Light Bounce's tracer: 0 its own (screen space), 1 rays, 2 paths
   float light_bounce_rays = LIGHT_BOUNCE_RAYS_DEFAULT;
+#if !defined(RENODX_TW_TRACED_GI_FORM)
   float light_bounce_range = LIGHT_BOUNCE_RANGE_DEFAULT;
+#endif
   float light_bounce_resolution = LIGHT_BOUNCE_RESOLUTION_DEFAULT;  // 0 full, 1 half, 2 quarter
   float path_bounces = PATH_BOUNCES_DEFAULT;
   float path_ambient = 0.f;  // Path-Traced Ambient (games InstallSunDraws gives the ambient cube's place)
@@ -290,7 +292,11 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .smoke_light = smoke_light,
       .light_bounce = sliders.light_bounce != 0.f && bounce,
       .light_bounce_rays = std::min(static_cast<uint32_t>(sliders.light_bounce_rays) * rays_of(sliders.rays_paths), 16u),
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      .light_bounce_range = LIGHT_RANGE_METRES[std::clamp(static_cast<int>(sliders.unified_range), 0, 3)],
+#else
       .light_bounce_range = sliders.light_bounce_range,
+#endif
       .light_bounce_resolution = sliders.light_bounce_resolution,
       .path_tracing = sliders.light_bounce == 2.f && bounce,
       // ReSTIR PT's own row: its paths take no light off the screen, so each surface more adds light everywhere. The other paths':
@@ -2940,20 +2946,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     float value = 0.f;
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 1.f;
   });
-#if defined(RENODX_TW_TRACED_GI_FORM)
-  // Ray-Traced Light Bounce Range at NVIDIA's 1000 m: a preset saved at exactly the old default (and top) 50 m is cleared once,
-  // another value kept. At 50 m the open sky would come in behind every ray's end, the game's ambient being out.
-  graphics_page::ClearSavedRows(1, {"RayTracedLightBounceRange"}, "LightBounceRangeRevision", [](const std::string& preset) {
-    float value = 0.f;
-    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightBounceRange", value) && value != 50.f;
-  });
-  // 2: every value an older version could save (its slider ended at 50 m, its default was 10 m): the open sky comes in behind
-  // any of them, not only behind 50 m.
-  graphics_page::ClearSavedRows(2, {"RayTracedLightBounceRange"}, "LightBounceRangeRevision", [](const std::string& preset) {
-    float value = 0.f;
-    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightBounceRange", value) && value > 50.f;
-  });
-#endif
   // Ray-Traced Smoke Shadow Quality at the smoke's shadow map: a preset saved at an old default (the rows' Medium, the RT/PT
   // preset's Ultra) is cleared once, another value kept.
   if constexpr (graphics_page::SMOKE_MAP_BY_DEFAULT) {
@@ -2975,7 +2967,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   constexpr std::array OLD_DEFAULTS = {
       OldDefault{.key = "RayTracedLightBounceRays", .value = 4.f},
       OldDefault{.key = "RayTracedLightBounceResolution", .value = 1.f},
-      OldDefault{.key = "RayTracedLightBounceRange", .value = 10.f},
+      OldDefault{.key = "RayTracedLightBounceRange", .value = 10.f},  // Attila 64 has no such row any more: its place counts the revisions
       OldDefault{.key = "PathTracingBounces", .value = 2.f},
       OldDefault{.key = "RayTracedSheetsUnselfed", .value = 0.f},
   };
@@ -3749,6 +3741,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .labels = {"Full", "Half", "Quarter"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce != 0.f; },
       },
+#if !defined(RENODX_TW_TRACED_GI_FORM)  // Attila 64's: graphics_page.hpp PathTracedUnifiedRange, one row for both forms
       new renodx::utils::settings::Setting{
           .key = "RayTracedLightBounceRange",
           .binding = &sliders->light_bounce_range,
@@ -3761,6 +3754,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .format = "%.0f m",
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce != 0.f; },
       },
+#endif
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = "Light Bounce (Lighting) is off: the Ray-Traced Light Bounce does nothing without it.",
