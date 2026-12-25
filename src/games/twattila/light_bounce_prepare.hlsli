@@ -33,14 +33,31 @@
 #include "./light_bounce.h"
 #include "./light_bounce_history.hlsli"
 
+// LIGHT_BOUNCE_LIGHT_KEPT (light_bounce_keep): the light alone, after the frame's first standard sun draw, for the next frame's trace.
+// LIGHT_BOUNCE_LIGHT_MOVED (light_bounce_prepare_moved, before the first sun draw): t40 is that kept light of the last frame, at the
+// place each texel had then: the four texels and weights of its history (light_bounce_history.hlsli), as three.js r188 (MIT) moves last
+// frame's picture once before its march, each texel tested by its depth. Where none of the four is the history's own surface, those of its
+// distance alone, three.js's one question (ReprojectedBeautyNode.js _reproject): between blades of grass the jitter of a still camera left
+// 3 to 19 % of the blades without light, others in each frame; and this light is used once and kept nowhere. No texel of that depth: no
+// light, its sectors stay covered (as SSRT3 reads them).
 Texture2D<float4> t_light : register(t40);  // a copy of the light buffer as the game's sun light left it
 #if defined(BOUNCE_OWN_MOTION)
 #define PREPARED_NORMAL(texel) BounceViewNormal((texel) * scale)
 #endif
 
+#if defined(LIGHT_BOUNCE_LIGHT_KEPT)
+void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0) {
+#else
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : SV_Target1) {
+#endif
   const int scale = (int)LB.scale;
   const int2 texel = int2(v0.xy) * scale;
+#if defined(LIGHT_BOUNCE_LIGHT_MOVED)
+  float3 light = 0.f;
+  uint light_width, light_height;
+  gbuffer_depth.GetDimensions(light_width, light_height);
+  const int2 light_last = int2(light_width, light_height) - 1;
+#else
   // A size no multiple of the scale: the last texels' pixels past the buffer read black (a darker last row or column).
   uint light_width, light_height;
   t_light.GetDimensions(light_width, light_height);
@@ -77,8 +94,26 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
 #else
   light /= scale * scale;
 #endif
+#endif
+#if defined(LIGHT_BOUNCE_LIGHT_KEPT)
+  o0 = float4(light, 0.f);
+#else
   const float depth = BounceDepth(texel);
   const float3 position = BounceViewPositionAt(texel, depth);
+#if defined(LIGHT_BOUNCE_LIGHT_MOVED)
+  [branch]
+  if (LB.light_known > 0.f) {
+    const int2 moved_texel = int2(v0.xy);
+    const BounceTaps moved = BounceTapsAt(texel, depth, position, BounceViewNormal(texel), BOUNCE_MEAN_NORMAL(PREPARED_NORMAL, moved_texel));
+    const float4 weights = (moved.sum > 0.010001455f) ? moved.weights : moved.placed;
+    const float weight = dot(weights, 1.f);
+    [unroll]
+    for (uint tap = 0u; tap < 4u; ++tap) {
+      light += t_light.Load(int3(moved.base + int2(tap & 1u, tap >> 1), 0)).rgb * weights[tap];
+    }
+    light = (weight > 0.010001455f) ? light / weight : 0.f;
+  }
+#endif
   [branch]
   if (LB.bounces > 0.f) {
 #if defined(BOUNCE_OWN_MOTION)
@@ -117,4 +152,5 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
   if (normal.z < 0.f) octahedron = (1.f - abs(octahedron.yx)) * ((octahedron >= 0.f) ? 1.f : -1.f);
   const uint2 encoded = uint2(round(saturate(octahedron * 0.5f + 0.5f) * 65535.f));
   o1 = uint2(asuint(depth), encoded.x | (encoded.y << 16));
+#endif
 }

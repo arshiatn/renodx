@@ -32,7 +32,17 @@ Texture2D<float> t_traced_zonal : register(t57);    // the trace's zonal amplitu
 #define RESOLVE_NORMAL(texel) LoadGeometry(texel, 0u, 0u).normal
 #endif
 
+#if defined(LIGHT_BOUNCE_OPEN)
+// The open share (light_bounce_trace.hlsli) beside the bounce, with its history, its weights and its count: one filter for all four
+// channels, as SSRT3's (SSRT_HDRP.cs:218-255), so open + covered stays 1.
+Texture2D<float> t_history_open : register(t65);
+Texture2D<float> t_traced_open : register(t66);
+#endif
+
 void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : SV_Target1
+#if defined(LIGHT_BOUNCE_OPEN)
+          , out float o5 : SV_Target5
+#endif
 #if defined(BOUNCE_OWN_MOTION)
           , out float4 o4 : SV_Target4  // the next frame's t_history_surface
 #endif
@@ -46,7 +56,12 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
   const int2 texel = int2(v0.xy);
   const float4 traced = t_traced.Load(int3(texel, 0));
   o0 = traced;
+#if defined(LIGHT_BOUNCE_OPEN)
+  o1 = LB.light_known;  // 0, no light came: the frame's second march behind the sun draw writes over it (light_bounce.hpp)
+  o5 = t_traced_open.Load(int3(texel, 0));
+#else
   o1 = 1.f;
+#endif
 #if defined(BOUNCE_OWN_MOTION)
   o4 = 0.f;
 #endif
@@ -136,6 +151,23 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     const float kept = min(trusted / (trusted + 1.f), LB.history);
     o0.rgb = lerp(traced.rgb, held, kept);
     o1 = min(trusted + 1.f, 32.f);
+#if defined(LIGHT_BOUNCE_OPEN)
+    float2 open_sums = 0.f;
+    float history_open = 0.f;
+    [unroll]
+    for (int tap = 0; tap < 9; ++tap) {
+      const int3 near = int3(texel + int2(tap % 3, tap / 3) - 1, 0);
+      const float open = t_traced_open.Load(near);
+      if (abs(abs(t_traced.Load(near).a) - traced.a) < 0.049988326f * traced.a) open_sums += float2(open, open * open);
+    }
+    [unroll]
+    for (uint last = 0u; last < 4u; ++last) {
+      history_open += t_history_open.Load(int3(taps.base + int2(last & 1u, last >> 1), 0)) * taps.weights[last] / taps.sum;
+    }
+    const float open_mean = open_sums.x / count;
+    const float open_width = (count >= 5.f) ? max(1.5f * sqrt(max(open_sums.y / count - open_mean * open_mean, 0.f)), 0.1f * open_mean) : 1.f;
+    o5 = lerp(o5, clamp(history_open, open_mean - open_width, open_mean + open_width), kept);
+#endif
     // Directional: the history's direction and zonal amplitude as its light was clipped (at most 4 x), its g then held
     // within the 3 x 3's: per component mean +- 1.5 x spread, at least 10% of the mean light's luminance. [OURS: no paper
     // clips a spherical harmonic's amplitude; scaled and held alike, the direction stays in step with the light.]

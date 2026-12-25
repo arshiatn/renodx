@@ -56,6 +56,7 @@ struct BounceTaps {
   int2 base;
   float4 weights;  // of base + (0, 0), (1, 0), (0, 1), (1, 1)
   float sum;       // 0: none
+  float4 placed;   // the same, asked of the distance alone (light_bounce_prepare_moved)
 };
 
 // `pixel`, `depth`: the full-size pixel the texel's geometry is of and its depth buffer value; `position`, `normal`, `mean_normal`: in
@@ -102,6 +103,7 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
   BounceTaps taps;
   taps.base = base;
   taps.weights = 0.f;
+  taps.placed = 0.f;
   [unroll]
   for (uint index = 0u; index < 4u; ++index) {
     const int2 tap = int2(index & 1u, index >> 1);
@@ -109,10 +111,11 @@ BounceTaps BounceTapsAt(int2 pixel, float depth, float3 position, float3 normal,
     const float last_distance = t_history.Load(texel).a;
     const float4 last_surface = t_history_surface.Load(texel);
     const float2 weights = (tap == 1) ? blend : (1.f - blend);
-    const bool same = last_distance > 0.f && all(float2(texel.xy) < last_texels) && abs(last_distance - previous.z) <= tolerance
-                      && dot(BounceUnpackedNormal(last_surface.xy), world_normal) > least_cosine
+    const bool there = last_distance > 0.f && all(float2(texel.xy) < last_texels) && abs(last_distance - previous.z) <= tolerance;
+    const bool same = there && dot(BounceUnpackedNormal(last_surface.xy), world_normal) > least_cosine
                       && uint(last_surface.w * 3.f + 0.5f) == material;
     taps.weights[index] = same ? (weights.x * weights.y) : 0.f;
+    taps.placed[index] = there ? (weights.x * weights.y) : 0.f;
   }
   taps.sum = dot(taps.weights, 1.f);
   return taps;
