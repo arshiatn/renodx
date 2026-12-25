@@ -2367,7 +2367,7 @@ void DetachAddon() {
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   addon_module_handle = addon_module;
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-twtroy")) return false;
     addon_registered = true;
   }
 

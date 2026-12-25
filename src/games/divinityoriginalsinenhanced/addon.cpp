@@ -1173,7 +1173,7 @@ extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - D
 // ReShade's AddonInit / AddonUninit, outside the loader lock: the helper's bridge waits on its threads when it ends.
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-divinityoriginalsinenhanced")) return false;
     addon_registered = true;
   }
   if (twattila::old_addon_files::StandAside(addon_module, L"renodx-divinityoriginalsinenhanced", &settings)) return true;
@@ -1194,8 +1194,9 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon_module, HMODULE)
 BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
-      if (!reshade::register_addon(h_module)) return FALSE;
-      addon_registered = true;
+      // Not FALSE when ReShade refuses it (an older file of this add-on runs): after a FALSE the CRT's thread_local cleanup faults
+      // in the loader (ntdll c0000005). AddonInit fails instead, and its line in the log names the older file.
+      addon_registered = reshade::register_addon(h_module);
       break;
     case DLL_PROCESS_DETACH:
       // ReShade calls AddonUninit before an explicit unload. During process termination, avoid calling into ReShade or

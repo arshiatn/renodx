@@ -5766,7 +5766,7 @@ void WINAPI OnExitProcess(UINT exit_code) {
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon_module, HMODULE) {
   addon_module_handle = addon_module;
   if (!addon_registered) {
-    if (!reshade::register_addon(addon_module)) return false;
+    if (!twattila::old_addon_files::Register(addon_module, L"renodx-twattila")) return false;
     addon_registered = true;
   }
 
@@ -5791,8 +5791,9 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
       addon_module_handle = h_module;
-      if (!reshade::register_addon(h_module)) return FALSE;
-      addon_registered = true;
+      // Not FALSE when ReShade refuses it (an older file of this add-on runs): after a FALSE the CRT's thread_local cleanup faults
+      // in the loader (ntdll c0000005). AddonInit fails instead, and its line in the log names the older file.
+      addon_registered = reshade::register_addon(h_module);
       break;
 
     case DLL_PROCESS_DETACH:

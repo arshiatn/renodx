@@ -202,8 +202,7 @@ Not to be fixed here: the campaign's crash on quitting (2026-11-14) is the game'
 add-on now. Its options are on Settings Mode's Graphics 1 of 2 (Anti-Aliasing and Upscaling: the game's DLSS, its render
 scale and preset, the helper's upscalers and frame generation, Reflex; Ambient Occlusion; Global Illumination; Ray
 Tracing) and Graphics 2 of 2 (Graphics (Experimental): the game's options above its highest settings). With the old file
-(or any older file of this add-on) still there this add-on stays off, and its page and the log name the file to delete
-(twattila/old_addon_files.hpp). The Total War
+still there this add-on stays off, and its page and the log name the file to delete (twattila/old_addon_files.hpp). The Total War
 installer (tools\tw\install\tw_install.py) renames it aside.
 
 Saved settings carry over: at this build's first start, each key of ReShade.ini's `[Shogun 2 DLSS]` that the page has is

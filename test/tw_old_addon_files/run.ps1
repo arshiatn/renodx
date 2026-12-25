@@ -1,7 +1,9 @@
-# An older file of an add-on next to the new one (tests.cpp: twattila/old_addon_files.hpp StandAside): the new one stays off and names
-# it. Then two planted faults, which must fail: the versions not compared (two new files shut each other off), and the stem alone
-# (Warhammer II's file shuts Warhammer I's off). Last, every add-on that shares twattila's headers asks with its own name before it
-# attaches. CPU only: no game, no graphics card, no shaders. -OutDir: the build folder.
+# Older files of an add-on next to the new one (tests.cpp: twattila/old_addon_files.hpp Register and StandAside), in a folder that is
+# gone through as ReShade does. Then three planted faults, which must fail in the cases named: StandAside for every older file (a new
+# file beside an old plain one switches off, and ReShade refuses the old one: nothing runs), files ReShade does not load counted
+# too, and another game's file named (Warhammer II's beside Warhammer I's). Last, every add-on that shares twattila's headers
+# registers and asks with its own name before it attaches, exports the one NAME, and never answers FALSE in DllMain when it is
+# refused. CPU only: no game, no graphics card, no shaders. -OutDir: the build folder.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -11,8 +13,9 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 $header = Get-Content -Raw -LiteralPath (Join-Path $repairRoot 'src\games\twattila\old_addon_files.hpp')
 $builds = @(
   @{ Name = 'product'; Cut = '' },
-  @{ Name = 'fault_versions'; Cut = '    if (version > own_version || (version == own_version && name_order > 0)) continue;' },
-  @{ Name = 'fault_stem'; Cut = ' || std::iswalnum(name[stem.size()]) != 0' })
+  @{ Name = 'fault_every_old_file'; Cut = ' + L"_dlss"'; Fails = @('a new file with its version in the name, an old plain one', 'a second download, an old plain one', 'two new files, the newer first by name') },
+  @{ Name = 'fault_not_loaded'; Cut = '    if (_wcsicmp(extension.c_str(), L".addon") != 0 && _wcsicmp(extension.c_str(), OWN_EXTENSION) != 0) continue;'; Fails = @("files that are not this add-on's") },
+  @{ Name = 'fault_other_game'; Cut = ' || std::iswalnum(name[start.size()]) != 0'; Fails = @("refused, with files that are not this add-on's") })
 $triple = $(if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' })
 foreach ($build in $builds) {
   $folder = Join-Path $OutDir $build.Name
@@ -30,7 +33,9 @@ foreach ($build in $builds) {
     $said
     if ($failures -ne 0) { throw 'the old add-on files test failed' }
   } else {
-    if ($failures -eq 0) { throw "$($build.Name) was not caught" }
+    foreach ($case in $build.Fails) {
+      if (-not @($said | Where-Object { $_.StartsWith("FAIL: ${case}:") }).Count) { throw "$($build.Name) was not caught: $case" }
+    }
     "PASS: $($build.Name) is caught ($(@($said)[-1]))"
   }
 }
@@ -40,10 +45,14 @@ foreach ($addon in Get-ChildItem -Path (Join-Path $repairRoot 'src\games\*\addon
   $game = $addon.Directory.Name
   if ($game -ne 'twattila' -and $text -notmatch '#include "\.\./twattila/') { continue }
   $init = [regex]::Match($text, '(?s)bool AddonInit\(.*?\n\}').Value
+  $register = $init.IndexOf("if (!twattila::old_addon_files::Register(addon_module, L`"renodx-$game`")) return false;")
   $ask = $init.IndexOf("StandAside(addon_module, L`"renodx-$game`", &settings)) return true;")
-  if ($ask -lt 0 -or $ask -gt $init.IndexOf('AttachAddon(')) { throw "$game does not look for its older files before it attaches" }
+  if ($register -lt 0 -or $ask -lt $register -or $ask -gt $init.IndexOf('AttachAddon(')) { throw "$game does not look for its older files before it attaches" }
+  if ($text -notmatch 'const char\* NAME = "RenoDX";') { throw "$game exports another NAME: ReShade starts it beside its older files" }
+  if (-not $text.Contains('addon_registered = reshade::register_addon(h_module);')) { throw "$game answers FALSE in DllMain when ReShade refuses it" }
   if ($text -notmatch '(?s)void AddonUninit\([^\n]*\n(?:(?!\n\}).)*settings::Use\(DLL_PROCESS_DETACH, &settings\);') { throw "$game keeps StandAside's page after the unload" }
   ++$asked
 }
 if ($asked -lt 16) { throw "only $asked add-ons looked at" }
-"OLD ADD-ON FILES: PASS, both faults caught, $asked add-ons ask"
+"OLD ADD-ON FILES: PASS, all three faults caught, $asked add-ons ask"
+exit 0  # not the last planted fault's code
