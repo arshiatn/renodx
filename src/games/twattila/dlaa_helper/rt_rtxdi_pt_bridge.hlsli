@@ -200,7 +200,7 @@ struct RAB_PathTracerUserData {
 #if defined(PT_NRD)
   float nrd_distance;  // what NRD is told of the pixel's light (rt_pt_initial.hlsl), world units
 #endif
-  float first_distance;  // the last path's first segment, metres (SKY_HIT_DISTANCE: it met nothing; 0: no ray left); not the ways back
+  float first_distance;  // the last path's first segment, metres (SKY_HIT_DISTANCE: it met nothing, grass either; 0: no ray left); not the ways back
   bool first_matte;      // and the matte lobe drew it
 };
 #if defined(PT_NRD)
@@ -1018,14 +1018,27 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       } else {
         open = EscapedSky(1.f, ctx.GetBounceDepth() - 2u, ray.Origin, PT_SKY_DIRECTION(ray.Direction), ray.TMax, SkyCalibration(from.normal), leaving_normal, KeptShade(), sky);
       }
-#if defined(PT_NRD) && !defined(MUTANT_GRASS_FAR)
-      // Grass stopped the first ray (FirstSkyOpen), so NRD hears how far that grass is, as of the ambient light's rays (rt_trace.cs_6_5.hlsl);
-      // until every ray meets grass (OP-267) [NV: NRD 8f54396 README.md:513 "`hitT` must approach `0` at contact points", :516].
-      if (primary && initial && !mirrored && !open && user_data.nrd_distance == PT_NRD_FAR) {
+#if (defined(PT_NRD) || (defined(PT_INITIAL_PASS) && !defined(PT_MATTE))) && !defined(MUTANT_GRASS_FAR)
+      // Grass stopped the first ray (FirstSkyOpen), so the denoiser hears how far that grass is, as of the ambient light's rays
+      // (rt_trace.cs_6_5.hlsl); until every ray meets grass (OP-267) [NV: NRD 8f54396 README.md:513 "`hitT` must approach `0` at contact
+      // points", :516; DLSS-RR Integration Guide 310.9.16 3.4.9: "distance between the Specular Ray Origin and Hit Point", 65504 is the sky's].
+#if defined(PT_NRD)
+      const bool nrd_asks = !mirrored && user_data.nrd_distance == PT_NRD_FAR;
+#else
+      const bool nrd_asks = false;
+#endif
+      if (primary && initial && !open && (nrd_asks || PT_SHINE_ON)) {
         RayDesc grass_ray = ray;
         grass_ray.TMax = min(ray.TMax, GRASS_AMBIENT_RANGE);
         TRACE_NEAREST(grass_query, grass_ray, GRASS_STILL)
-        if (grass_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) user_data.nrd_distance = grass_query.CommittedRayT();
+        if (grass_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+#if !defined(MUTANT_GRASS_FAR_SHINE)  // tests only: Ray Reconstruction hears the sky's
+          user_data.first_distance = grass_query.CommittedRayT();
+#endif
+#if defined(PT_NRD)
+          if (nrd_asks) user_data.nrd_distance = grass_query.CommittedRayT();
+#endif
+        }
       }
 #endif
       if (open && any(sky > 0.f)) {

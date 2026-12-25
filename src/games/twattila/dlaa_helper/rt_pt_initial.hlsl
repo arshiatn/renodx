@@ -16,6 +16,7 @@
 // first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses. There a first ray that grass stopped tells that grass's distance.
 // With PT_LOBES the reflections' texture starts here at no light, its share 1, or 2 with the Fresnel in it (the composite's marks), and
 // the hit distance at the path's own first segment: the reflections' pass leaves these pixels alone then.
+#define PT_INITIAL_PASS  // the bridge's code for the new paths alone
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"

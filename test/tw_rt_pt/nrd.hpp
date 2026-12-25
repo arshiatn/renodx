@@ -9,6 +9,7 @@
 // here with the three planes in doubles. The reservoirs and the kept sky must be the plain kernel's, byte for byte. Both again for the pass without the shine's code (PT_MATTE).
 // N-3, `grass`: with a level plate of grass 20 cm over the ground, which a path's own rays pass. A first ray that meets nothing else but the
 // plate within half a metre brings no sky and tells the plate's distance; one that meets the plate and then a wall tells the wall's.
+// N-4: the same lengths for Ray Reconstruction (specular_hit_distance) in a frame with the shine.
 
 #pragma once
 
@@ -172,6 +173,35 @@ inline void CheckNrdDistance(Gpu* gpu, const std::string& repository, const std:
         Check(off >= 500, "N-3 control, a miss told where grass stopped the ray: " + text);
       } else if (paths != 1 || !sky_first) {
         Check(off * 10 >= judged, std::format("N-1 control, {}: ", sky_first ? "the last path's distance" : "the farthest where nothing was met") + text);
+      }
+    }
+    if (!grass || paths != 1) continue;
+    // N-4: a frame with the shine tells Ray Reconstruction how long the same first ray was, up to the grass too. Bars before any data: none more
+    // than 1 cm from what NRD is told (its way starts at the surface's own point); the fault wrong at 300 pixels and more, all of them in grass.
+    frame.lobes = true;
+    const PtConstants shines = MakePtConstants(frame);
+    for (const std::string mutant : {"", "MUTANT_GRASS_FAR_SHINE"}) {
+      const std::vector<std::string> defines = mutant.empty() ? std::vector<std::string>{"PT_NRD", count} : std::vector<std::string>{"PT_NRD", count, mutant};
+      if (!picture.Run("rt_pt_initial.hlsl", defines, shines, camera, camera)) return Check(false, "N-4: the pass");
+      const std::vector<uint8_t> bytes = gpu->ReadTexture(told.Get(), 4);
+      const std::vector<float> reconstruction = picture.HitDistance();
+      size_t met = 0;
+      size_t wrong = 0;
+      size_t wrong_far = 0;  // past the grass's reach: no grass can be the reason
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        float denoiser = 0.f;
+        std::memcpy(&denoiser, &bytes[pixel * 4], sizeof(denoiser));
+        if (rays[pixel * 6][3] <= 0.f || denoiser == MET_NOTHING) continue;
+        ++met;
+        if (std::abs(double{reconstruction[pixel]} - denoiser) <= 0.01) continue;
+        ++wrong;
+        wrong_far += (denoiser > 0.51f) ? 1 : 0;
+      }
+      const std::string text = std::format("{} of {} pixels tell Ray Reconstruction another distance than NRD, {} of them past the grass's reach", wrong, met, wrong_far);
+      if (mutant.empty()) {
+        Check(wrong == 0 && met >= 5000, "N-4: " + text);
+      } else {
+        Check(wrong >= 300 && wrong_far == 0, "N-4 control, the sky's distance where grass stopped the ray: " + text);
       }
     }
   }
