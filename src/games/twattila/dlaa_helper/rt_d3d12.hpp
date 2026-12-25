@@ -5418,13 +5418,13 @@ class RtScene12 {
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
     if (!ReadWholeNumber("RENODX_TW_PLAY_PATH_BOUNCES", &path_bounces, report)) return false;
-    // RENODX_TW_PLAY_BOUNCE_RANGE=<1 to 1000 metres> (tests, R-2801): every Light Bounce request's reach and its first rays' for the
+    // RENODX_TW_PLAY_BOUNCE_RANGE=<1 to 1000000 metres> (tests, R-2801): every Light Bounce request's reach and its first rays' for the
     // sky (rt_path.hlsli FirstRange), one number, as the add-on sends them with Path-Traced Ambient and no RT AO of its own (its
     // rt_core.hpp .ambient_range). The exact picture's first ray ends there too. Unset: as recorded.
     std::optional<uint32_t> bounce_range;
     if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_RANGE", &bounce_range, report)) return false;
-    if (bounce_range.has_value() && (*bounce_range < 1 || *bounce_range > 1000)) {
-      *report = std::format("RENODX_TW_PLAY_BOUNCE_RANGE is not 1 to 1000 metres: {}", *bounce_range);
+    if (bounce_range.has_value() && (*bounce_range < 1 || static_cast<float>(*bounce_range) > NO_RANGE_LIMIT)) {
+      *report = std::format("RENODX_TW_PLAY_BOUNCE_RANGE is not 1 to {:.0f} metres: {}", NO_RANGE_LIMIT, *bounce_range);
       return false;
     }
     // RENODX_TW_PLAY_LIFT=<version> (tests: the unified mode's words on older recordings): every request read as that bridge
@@ -11720,7 +11720,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_NEEAT_RAYS_SHIFT = 19;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
-  static constexpr float NO_RANGE_LIMIT = 1.0e6f;  // the longest a path's rays may be asked for [NV: RTXPT 1.9.0 IndirectPathTracer.hlsl:93 TMax]
+  static constexpr float NO_RANGE_LIMIT = 1.0e6f;  // the longest a path's rays may be asked for [NV: RTXPT 1.9.0 IndirectPathTracer.hlsl:93 TMax; Config.h:93 1e15]
   // rt_path.hlsli's b3.
   struct PathConstants {
     std::array<float, 16> view_projection = {};

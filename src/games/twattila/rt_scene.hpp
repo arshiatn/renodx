@@ -83,8 +83,8 @@ using Microsoft::WRL::ComPtr;
 constexpr float LIGHT_BOUNCE_RAYS_DEFAULT = 1.f;
 constexpr float LIGHT_BOUNCE_RESOLUTION_DEFAULT = 0.f;  // full
 #if defined(RENODX_TW_TRACED_GI_FORM)
-// The steps of the paths' Range row (graphics_page.hpp PathTracedUnifiedRange), metres: "No limit" is NVIDIA's path tracer's [NV: RTXPT 1.9.0
-// IndirectPathTracer.hlsl:93 TMax]. Past a ray's end the open sky is seen (the game's ambient is out).
+// The steps of the paths' Range row (graphics_page.hpp PathTracedUnifiedRange), metres: "No limit" is NVIDIA's path tracing sample's [NV: RTXPT 1.9.0
+// IndirectPathTracer.hlsl:93 TMax; its full path tracer 1e15, Config.h:93]. Past a ray's end the open sky is seen (the game's ambient is out).
 constexpr std::array<float, 4> LIGHT_RANGE_METRES = {1.0e6f, 100.f, 50.f, 25.f};
 #else
 constexpr float LIGHT_BOUNCE_RANGE_DEFAULT = 50.f;
