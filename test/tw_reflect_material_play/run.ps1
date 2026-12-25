@@ -1,6 +1,6 @@
 # NVIDIA's material on the reflections' light through the helper's own host code (R-2757, R-2815; read.py: the bars). The other
 # tests bind each shader's inputs themselves; here the helper plays a recording with the switches of an add-on that sends the cube, the
-# F0 and RT_REFLECTION_MATERIAL: a sky of 1 and one F0 everywhere (the light in the recording's own scene), by each route: Ray Reconstruction's
+# F0 and RT_REFLECTION_MATERIAL: a sky of 21 / 16 and one F0 everywhere (the light in the recording's own scene), by each route: Ray Reconstruction's
 # raw samples, NRD, NRD as a passthrough (its own switch, RENODX_TW_PLAY_NRD_PASSTHROUGH), the helper's own filter, and AMD's pack and
 # finish round test\tw_ray_regeneration's stand-in (no AMD card here).
 # Each at F0 0.04 (its byte 59, with D3D12's debug layer), 0.5 (186) and without the material; then the row moved while playing under NRD
