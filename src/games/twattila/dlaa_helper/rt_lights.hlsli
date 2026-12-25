@@ -36,8 +36,9 @@ float3 ShadowOnlyArriving(uint light, float3 surface, float3 normal, out float3 
 // any side, so its light without an angle, as RTXDI weighs a light for a place without a normal: with the angle its weight was
 // 0, it was never picked and its kept bit never changed.
 // [NV: RTXDI Doc\RtxdiApplicationBridge.md:154 RAB_GetLightTargetPdfForVolume; FullSample PolymorphicLight.hlsli:266-275.]
-// A light for its shadow alone by its brightness: RTXDI weighs a spot light by its power, 0 only where its cone surely misses
-// (the same lines); the cone is not known here, so nowhere, and any weight above 0 is right in the mean [NV: the same document :152].
+// A light for its shadow alone by its brightness, all around it. [OURS OP-428: RTXDI weighs a spot light 0 where its cone surely
+// misses (FullSample PolymorphicLight.hlsli:268, LightShaping.hlsli:133); the cone is in the game's instance but not in the bridge
+// yet. Until then any weight above 0 is right in the mean: NV: Doc\RtxdiApplicationBridge.md:152.]
 float PickWeight(uint light, float3 origin, float3 normal, bool planar) {
   const float3 to_light = lights[light].xyz - origin;
   const float3 facing = (planar && dot(to_light, normal) > 0.f) ? normal : normalize(to_light);

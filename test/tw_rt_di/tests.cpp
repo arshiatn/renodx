@@ -3586,7 +3586,7 @@ int main(int argc, char** argv) {
       const auto kept_kinds = kinds;
       lights[0] = {14.f, 1.2f, -3.f, 60.f};
       lights[1] = {17.f, 1.5f, 2.f, 60.f};
-      lights[2] = {-13.f, 1.4f, 1.f, 60.f};
+      lights[2] = {12.f, 1.f, 5.f, 60.f};  // as the other two beyond the wall: each judged pixel gives the spot light a ray in a fifth of the frames
       lights[SPOT] = {16.f, 1.1f, -1.f, 60.f};
       struct Followed {
         size_t first_wrong = 0;             // after the first trace, which asks for every light
