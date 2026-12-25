@@ -1714,9 +1714,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           ID3D11ShaderResourceView* above[] = {objects.prepared_light.level_srvs[level - 1].Get(),
                                                sampled_geometry.level_srvs[level - 1].Get()};
           native->PSSetShaderResources(internal::VIEWS_SLOT + internal::PREPARED_VIEW, 2, above);
+          // The view's part alone, what the trace reads of the level (light_bounce.h BounceRegionLast): all of it at 100%.
+          const auto part = [level](FLOAT view, UINT size) {
+            return static_cast<FLOAT>(std::min(std::max(1u, size >> level), (static_cast<UINT>(view) + (1u << level) - 1u) >> level));
+          };
           const D3D11_VIEWPORT level_viewport = {
-              .Width = static_cast<FLOAT>(std::max(1u, prepared_desc.Width >> level)),
-              .Height = static_cast<FLOAT>(std::max(1u, prepared_desc.Height >> level)),
+              .Width = part(trace_viewport.Width, prepared_desc.Width),
+              .Height = part(trace_viewport.Height, prepared_desc.Height),
               .MaxDepth = 1.f,
           };
           native->RSSetViewports(1, &level_viewport);
