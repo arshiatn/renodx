@@ -34,7 +34,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   filled_normals[id.xy] = 0u;
   const float4 position = positions[id.xy];
   if (!(position.w > 0.f)) return;
-  const float3 camera = Camera();
+  const float3 camera = sun[uint2(1, 0)].xyz;  // rt_path.hlsli Camera
   const float3 to_surface = position.xyz - camera;
   const float4 start_place = TracedGroundPlace(position, camera);
   const float distance_to = (start_place.w < 0.f) ? distance(start_place.xyz, camera) : length(to_surface);
