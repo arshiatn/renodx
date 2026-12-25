@@ -206,10 +206,11 @@ constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_sh;
 constexpr Passes PASSES = {
 #if defined(RENODX_TW_TRACED_GI_FORM)
     .prepare = __light_bounce_prepare_models,
+    .prepare_msaa = __light_bounce_prepare_ms_sky,
 #else
     .prepare = __light_bounce_prepare,
-#endif
     .prepare_msaa = __light_bounce_prepare_ms,
+#endif
     .trace = TRACE,
     .resolve = __light_bounce_resolve,
     .denoise = __light_bounce_denoise,
