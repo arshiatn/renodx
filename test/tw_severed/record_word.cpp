@@ -22,7 +22,15 @@ struct Record {
   uint w = 0;
 };
 
-bool Hit(const Record& record, uint record_flags, float value) {
+struct Mask {
+  uint mips = 0;  // 0: not on the card yet
+};
+
+// HLSL's own two (`or` is a word of C++: record_word.py writes hlsl_or).
+bool hlsl_or(bool one, bool other) { return one || other; }
+bool select(bool first, bool one, bool other) { return first ? one : other; }
+
+bool Hit(const Record& record, const Mask& mask, uint record_flags, float value) {
 #include "hit.inc"
 }
 
@@ -50,6 +58,7 @@ int main() {
   for (uint32_t half = 0; half <= 510; ++half) values.push_back(static_cast<float>(half) / 510.f);
   uint32_t marked = 0;
   uint32_t hits = 0;
+  uint32_t holes = 0;
   uint32_t bakes = 0;
   uint32_t asked = 0;
   for (const float harness : {0.f, 0.4f}) {
@@ -67,7 +76,9 @@ int main() {
         for (const float value : values) {
           const bool kept = kept_below ? (value <= rule) : (value >= rule);
           for (const uint cut : {0u, RECORD_SEVERED}) {
-            hits += (Hit({.w = word | cut}, kept_below ? RECORD_KEPT_BELOW : 0u, value) != kept) ? 1u : 0u;
+            const uint flags = kept_below ? RECORD_KEPT_BELOW : 0u;
+            hits += (Hit({.w = word | cut}, {.mips = 1u}, flags, value) != kept) ? 1u : 0u;
+            holes += Hit({.w = word | cut}, {.mips = 0u}, flags, value) ? 0u : 1u;  // without its texture: solid
           }
           bakes += (Baked(cutoff, kept_below, value) != kept) ? 1u : 0u;
           ++asked;
@@ -75,6 +86,6 @@ int main() {
       }
     }
   }
-  std::printf("  %u cut-offs with the cut's mark, %u hits and %u bakes of %u values not as the game keeps them\n", marked, hits, bakes, asked);
-  return (marked == 0 && hits == 0 && bakes == 0) ? 0 : 1;
+  std::printf("  %u cut-offs with the cut's mark, %u hits and %u bakes of %u values not as the game keeps them, %u holes without a texture\n", marked, hits, bakes, asked, holes);
+  return (marked == 0 && hits == 0 && bakes == 0 && holes == 0) ? 0 : 1;
 }

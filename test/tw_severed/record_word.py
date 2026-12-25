@@ -1,6 +1,7 @@
 # A record's last word: the mask's cut-off with RECORD_SEVERED as its top bit (rt_d3d12.hpp cutoff_of, rt_scene.hlsli StandsAt and AlphaPasses). The helper's
 # own lines, cut out and compiled over record_word.cpp's cut-offs; and by the text: who writes and who reads that word. No graphics card.
-# PLANTED, both must fail: the game's cut-off as it is, below 0 too; the hit's cut-off with the mark still in it.
+# PLANTED, all must fail: the game's cut-off as it is, below 0 too; the hit's cut-off with the mark still in it; a mask that is not on the card yet tested all
+# the same.
 # Usage: python -I record_word.py <build folder> [--clang <clang-cl.exe>] [--root <repo root whose src is read, default this one>]
 # Compiles: run it inside tools/tw's build lock. Exit 0 PASS.
 import argparse
@@ -22,6 +23,7 @@ PARTS = {
 FAULTS = {
     "as the game has it": ("own", "((own > 0.f) ? own : 0.f)", "own"),
     "the mark in the cut-off": ("hit", "record.w & ~RECORD_SEVERED", "record.w"),
+    "a missing mask is a hole": ("hit", "mask.mips == 0u", "false"),
 }
 
 
@@ -73,14 +75,15 @@ def main():
     for name, text in parts.items():
       if form != "right" and FAULTS[form][0] == name:
         text = text.replace(FAULTS[form][1], FAULTS[form][2])
+      text = text.replace("return or(", "return hlsl_or(")  # a word of C++
       (folder / f"{name}.inc").write_text(text, encoding="utf-8", newline="\n")
     program = folder / "record_word.exe"
     subprocess.run([options.clang, "--target=x86_64-pc-windows-msvc", "/nologo", "/std:c++20", "/EHsc", "/Od", "/MT", "/W3", f"/I{folder}",
                     str(HERE / "record_word.cpp"), f"/Fo{folder}\\", f"/Fe{program}"], check=True)
     print(form, flush=True)
     codes.append(subprocess.run([str(program)], timeout=60).returncode)
-  passed = codes == [0, 1, 1] and not faults
-  print("PASS" if passed else "FAIL", "record word: right", codes[0], "(0), planted", codes[1:], "([1, 1])")
+  passed = codes == [0] + [1] * len(FAULTS) and not faults
+  print("PASS" if passed else "FAIL", "record word: right", codes[0], "(0), planted", codes[1:], "(all 1)")
   sys.exit(0 if passed else 1)
 
 
