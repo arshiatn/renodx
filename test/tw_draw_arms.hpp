@@ -211,7 +211,8 @@ static ComPtr<ID3D11Buffer> MakeBuffer(const void* data, size_t bytes, UINT bind
   return buffer;
 }
 
-// Texels apart, and the most one channel is apart in steps of its format (the formats of the scene's light, the G-buffer and the depth; others: 0).
+// Texels apart, and the most one channel is apart in steps of its format (the formats of the scene's light, the G-buffer, the depth and our drawn
+// motion, depth and normal; others: 0).
 struct Apart {
   size_t texels = 0;
   uint32_t steps = 0;
@@ -243,6 +244,16 @@ static Apart Compare(const Picture& one, const Picture& other) {
       std::memcpy(&words[0], &one.bytes[at], texel);
       std::memcpy(&words[1], &other.bytes[at], texel);
       steps(words[0] & 0xFFFFFFu, words[1] & 0xFFFFFFu);
+    } else if (one.format == DXGI_FORMAT_R32G32_FLOAT) {
+      std::array<std::array<uint32_t, 2>, 2> words = {};
+      std::memcpy(words[0].data(), &one.bytes[at], texel);
+      std::memcpy(words[1].data(), &other.bytes[at], texel);
+      for (size_t channel = 0; channel < 2; ++channel) steps(words[0][channel], words[1][channel]);
+    } else if (one.format == DXGI_FORMAT_R32_UINT) {  // the drawn normal, 16 bits a part
+      std::array<std::array<uint16_t, 2>, 2> parts = {};
+      std::memcpy(parts[0].data(), &one.bytes[at], texel);
+      std::memcpy(parts[1].data(), &other.bytes[at], texel);
+      for (size_t part = 0; part < 2; ++part) steps(parts[0][part], parts[1][part]);
     } else if (one.format == DXGI_FORMAT_R8G8B8A8_TYPELESS || one.format == DXGI_FORMAT_R8G8B8A8_UNORM || one.format == DXGI_FORMAT_B8G8R8A8_UNORM
                || one.format == DXGI_FORMAT_B8G8R8A8_TYPELESS) {
       for (size_t channel = 0; channel < texel; ++channel) steps(one.bytes[at + channel], other.bytes[at + channel]);

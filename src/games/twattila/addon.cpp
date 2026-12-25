@@ -5426,7 +5426,7 @@ bool AttachAddon() {
   }
   if constexpr (ATTILA64) {
     // Before every hook that reads a grass draw after it (the rays' capture, the motion's redraw): they find the game's own draw again.
-    twattila::grass_once::Install(GRASS_VERTEX_SHADERS, &faster_grass_row);
+    twattila::grass_once::Install(GRASS_VERTEX_SHADERS, GRASS_FADE_SHADERS, &faster_grass_row);
   }
   twattila::material_id::InstallMarks(MARKED_SHADERS);  // before the object motion's: it draws the moving draws itself
   // Before the Light Bounce's (its callback draws the sun draw again).

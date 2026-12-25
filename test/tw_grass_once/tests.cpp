@@ -11,12 +11,13 @@
 // Exit 0: every bar holds; 1: one fails; 2: arguments, files, the device.
 // The bars, written before the first run:
 //   G1  after the depth pass and the colour pass of all the frame's grass the depth and the three targets are the game's, bit for bit; so are the
-//       targets of our motion, depth and drawn normal where the frame has them (5 to 7, in both passes: the recording's shaders write them).
+//       targets of our motion, depth and drawn normal where the frame has them (5 to 7, in both passes: the recording's shaders write them; the
+//       first grass draw of each pass was recorded before they were bound).
 //       Where they are not (a blade's other side has its corners the other way round: the card's rounding): the game's own draws are made with each
 //       triangle's corners the other way round, its other faces culled and one stencil rule for both, and ours may be no further off than that: at
 //       most 1.25 times its texels, no more steps in any channel. (12-25, before the first run of both faces' one stencil: the triangles begun one
 //       corner further on changed no texel in three frames, they are the same way round.)
-//   G2  the game's colour draws over our depth, as Object Motion's second draw of a grass draw has it, give our colour, bit for bit, or as G1.
+//   G2  the game's colour draws over our depth, as a colour pass has it that stays the game's, give our colour, bit for bit, or as G1.
 //   G3  every mesh has a list, of exactly half its indices.
 //   G4  everything bound for the draw and its arguments are the game's again after it; nothing changes where a mesh has no list or was written into, in another
 //       pixel shader's draw, or with the row off; and a mesh first drawn without its list stays so until the present.
@@ -466,6 +467,7 @@ int main(int argc, char** argv) try {
       return 2;
     }
     twattila::grass_once::internal::row = &grass_test::row_on;
+    twattila::grass_once::internal::pixel_shaders = twattila::grass_fade::HASHES;
     code = grass_test::JudgeFrame(arguments[1]);
     if (code == 2 && failures == 0) return 2;
   } else {

@@ -84,6 +84,7 @@ struct State {
 };
 static State state;
 static const float* row = nullptr;  // Install's
+static std::span<const uint32_t> pixel_shaders;  // Install's
 
 // The mesh's own list bound with no face culled, `arguments` made its. Anything but NONE: nothing changed. state.mutex held.
 [[nodiscard]] inline Refusal Bind(ID3D11DeviceContext* native, renodx::utils::command_action::DrawIndexedArguments* arguments) {
@@ -176,7 +177,7 @@ constexpr auto OnGrassDraw = []<typename Context>(Context& command) -> renodx::u
     if (*internal::row == 0.f) return {};
     // The shaders known to read neither the second normal nor the drawn face.
     if (const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache);
-        pixel_shader != grass_fade::PREFILL_HASH && std::ranges::find(grass_fade::HASHES, pixel_shader) == grass_fade::HASHES.end()) {
+        pixel_shader != grass_fade::PREFILL_HASH && std::ranges::find(internal::pixel_shaders, pixel_shader) == internal::pixel_shaders.end()) {
       return {};
     }
     auto* native = rt_scene::internal::NativeContext(command.cmd_list);
@@ -234,9 +235,11 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   }
 }
 
-// `shaders`: the grass's vertex shaders; before every other hook of theirs. `row`: Faster Grass, kept while installed.
-inline void Install(std::span<const uint32_t> shaders, const float* row) {
+// `shaders`: the grass's vertex shaders; before every other hook of theirs. `pixel_shaders`: its colour passes' (static), none of which reads the
+// second normal or the drawn face. `row`: Faster Grass, kept while installed.
+inline void Install(std::span<const uint32_t> shaders, std::span<const uint32_t> pixel_shaders, const float* row) {
   internal::row = row;
+  internal::pixel_shaders = pixel_shaders;
   rt_scene::KeepGrassPictures();
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
   for (const uint32_t shader_hash : shaders) {
