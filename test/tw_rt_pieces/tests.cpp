@@ -2,15 +2,21 @@
 // down what they do, and the two rules read from that log alone:
 //   A. nothing is written into a buffer before the game's queue has waited for the end of every request that reads it;
 //   I. nothing is released before the helper has worked through every request that names it (or has ended).
+// And the helper's side of a request, on numbers: which draws it lets in (rt_request_corners.hpp), and whether last frame's corners still stand
+// (rt_scene_pieces.hpp LastCorners).
 // Every planted fault must break its rule.
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
 
+#include "src/games/twattila/dlaa_helper/rt_request_corners.hpp"
+#include "src/games/twattila/dlaa_helper/rt_scene_pieces.hpp"
 #include "src/games/twattila/rt_pieces.hpp"
 
 namespace {
@@ -325,10 +331,135 @@ void TestPlaces() {
   Check(inside && left_out == 50 && table.WantsRows(), "full rows: 50 of 150 left out, nothing past the end, a larger buffer is wanted");
 }
 
+// The helper's opened list, in numbers (RequestCorners' Pieces).
+struct Opened {
+  struct Piece {
+    bool buffer = false;
+    uint32_t corners = 0;
+  };
+  std::array<Piece, dlaa_bridge::RT_PIECES> pieces;
+  Piece rows;
+  Piece smoke;
+  [[nodiscard]] bool Holds(uint32_t place, uint64_t count) const {
+    const uint32_t piece = place >> dlaa_bridge::RT_PIECE_SHIFT;
+    if (piece < dlaa_bridge::RT_FIRST_PIECE || piece >= dlaa_bridge::RT_FIRST_PIECE + dlaa_bridge::RT_PIECES) return false;
+    const Piece& held = pieces[piece - dlaa_bridge::RT_FIRST_PIECE];
+    return held.buffer && (place & dlaa_bridge::RT_PIECE_CORNER) + count <= held.corners;
+  }
+  [[nodiscard]] const Piece& Rows() const { return rows; }
+  [[nodiscard]] const Piece& Smoke() const { return smoke; }
+};
+using Corners = twattila::dlaa_helper::RequestCorners<Opened>;
+
+constexpr uint32_t Place(uint32_t piece, uint32_t corner) { return ((piece + dlaa_bridge::RT_FIRST_PIECE) << dlaa_bridge::RT_PIECE_SHIFT) + corner; }
+
+// What the request asks of the helper's gates; each planted fault is the gate as it stood before the pieces, on the same request.
+void TestGates() {
+  constexpr uint32_t VERSION = dlaa_bridge::RT_PIECES_VERSION;
+  auto shared = std::make_unique<dlaa_bridge::Shared>();
+  Opened opened;
+  opened.pieces[0] = {.buffer = true, .corners = PIECE};
+  opened.pieces[1] = {.buffer = true, .corners = PIECE};
+  opened.pieces[2] = {.buffer = false, .corners = PIECE};  // refused
+  opened.rows = {.buffer = true, .corners = 400};
+  {
+    // A battle of soldiers alone: no grass, no smoke, nothing placed.
+    const Corners soldiers(*shared, VERSION, 0, true, opened, 0);
+    Check(soldiers.PassesRun(40) && !soldiers.PassesRun(0), "soldiers alone: the scene data and the compact pass run");
+    Check(!(soldiers.PassesRun(40) && soldiers.end != 0), "planted, only with something in the own piece: they would not");
+    Check(soldiers.BlockThere(Place(1, 0), PIECE) && soldiers.BlockThere(Place(1, 400), 600), "a block up to its piece's last corner is in");
+    Check(!soldiers.BlockThere(Place(1, 400), 601), "one corner past the end is out");
+    Check(soldiers.BlockThere(Place(1, 400), 1), "planted, tested by its first corner alone: that one would be in");
+    Check(!soldiers.BlockThere(Place(2, 0), 1) && !soldiers.BlockThere(Place(5, 0), 1) && !soldiers.BlockThere(12, 1), "out: a piece that could not be opened, one that is not in the list, the own one");
+    // A tree's rows, though the own piece is empty.
+    Check(soldiers.RowsThere(396, 4) && !soldiers.RowsThere(397, 4), "a placement's rows up to the rows' buffer's end are in");
+    Check(uint64_t{396} + 4 > soldiers.end, "planted, tested against the own piece's end: every tree would be out");
+  }
+  {
+    shared->rt_capture_count = 6;
+    shared->rt_captures[0] = {.key = 1, .first_vertex = Place(0, 10), .vertex_count = 300, .flags = dlaa_bridge::RT_DYNAMIC};
+    shared->rt_captures[1] = {.key = 2, .first_vertex = Place(1, 100), .vertex_count = 90, .flags = dlaa_bridge::RT_INSTANCED, .instances = 2};
+    shared->rt_captures[2] = {.key = 3, .first_vertex = Place(1, 950), .vertex_count = 51, .flags = dlaa_bridge::RT_DYNAMIC};  // past its piece
+    shared->rt_captures[3] = {.key = 4, .first_vertex = Place(2, 0), .vertex_count = 3, .flags = dlaa_bridge::RT_DYNAMIC};     // a refused one
+    shared->rt_captures[4] = {.key = 5, .first_vertex = Place(1, 200), .vertex_count = 90, .flags = dlaa_bridge::RT_INSTANCED, .instances = 2};
+    shared->rt_captures[5] = {.key = 6, .vertex_count = 600, .flags = dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_SMOKE};
+    std::ranges::fill(shared->rt_capture_rows, dlaa_bridge::RT_NO_ROWS);
+    shared->rt_capture_rows[1] = 8;
+    shared->rt_capture_rows[4] = 396;  // eight texels: past the rows' end
+    opened.smoke = {.buffer = true, .corners = 600};
+    const Corners captured(*shared, VERSION, 6, true, opened, 0);
+    Check(captured.captures[0].first_vertex == 0 && captured.captures[1].first_vertex == 300 && captured.captures[5].first_vertex == dlaa_bridge::RT_TRANSFER_WIDTH
+              && captured.end == dlaa_bridge::RT_TRANSFER_WIDTH + 600 && captured.copies.size() == 3,
+          "captures lie one behind the other in the own piece, the smoke at a row's start");
+    Check(captured.copies[0].place == Place(0, 10) && captured.copies[1].place == Place(1, 100) && captured.copies[2].smoke, "each copied from its own place");
+    Check(captured.captures[2].first_vertex == Corners::NOT_THERE && captured.captures[3].first_vertex == Corners::NOT_THERE && captured.captures[4].first_vertex == Corners::NOT_THERE,
+          "out by name: past its piece, a refused piece, rows past their end");
+    Check(captured.capture_rows[0] == dlaa_bridge::RT_NO_ROWS && captured.capture_rows[1] == 8, "rows by the request's own list");
+    opened.smoke = {};
+    const Corners texture_smoke(*shared, VERSION, 6, true, opened, 599);
+    Check(texture_smoke.captures[5].first_vertex == Corners::NOT_THERE, "smoke that the small texture can not hold is out");
+    shared->rt_captures[0].vertex_count = 0;
+    Check(Corners(*shared, VERSION, 1, true, opened, 0).copies.empty(), "nothing is copied for a capture without corners");
+  }
+  {
+    // The shared texture's way: an older add-on's rule, rows right behind the corners.
+    shared->rt_captures[0] = {.key = 1, .first_vertex = 500, .vertex_count = 90, .flags = dlaa_bridge::RT_INSTANCED, .instances = 2};
+    shared->rt_capture_rows[0] = 0;  // an older block's zeros
+    shared->rt_compact[0] = {.set = 1, .first_vertex = 1000, .instances = 5, .flags = dlaa_bridge::RT_INSTANCED};
+    shared->rt_compact[1] = {.set = 1, .first_vertex = 3000, .instances = 5};
+    shared->rt_compact_rows[0] = 77;
+    const Corners texture(*shared, 79, 1, false, opened, 0);
+    Check(texture.capture_rows[0] == 590 && texture.end == 598 && texture.copies.empty() && texture.captures[0].first_vertex == 500, "the texture: rows behind the corners, nothing copied apart");
+    Check(texture.CompactRows(*shared, 0, 100) == 1500 && texture.CompactRows(*shared, 1, 100) == dlaa_bridge::RT_NO_ROWS, "a swaying copy's rows behind its blocks, a soldier has none");
+    Check(texture.BlockThere(Corners::OWN_CORNERS - 10, 10) && !texture.BlockThere(Corners::OWN_CORNERS - 10, 11), "a block up to the texture's end");
+    const Corners pieces(*shared, VERSION, 0, true, opened, 0);
+    // [the address rule on a request of pieces: its plants find no still copy, both stand in the rays]
+    Check(pieces.CompactRows(*shared, 0, 100) == 77 && pieces.CompactRows(*shared, 0, 100) != shared->rt_compact[0].first_vertex + 500, "the pieces: a plant's rows by the list, not behind its blocks");
+  }
+}
+
+// Last frame's corners for rays that read them: which requests may (LastCorners), against a list of what really was written over.
+void TestLastCorners() {
+  using twattila::dlaa_helper::LastCorners;
+  auto request = std::make_unique<dlaa_bridge::Shared>();
+  const auto list = [&](uint32_t set, uint32_t first, uint32_t second) {
+    request->rt_piece_set = set;
+    request->rt_pieces[0].number = first;
+    request->rt_pieces[1].number = second;
+  };
+  LastCorners last;
+  list(0, 1, 2);
+  Check(!last.Hold(*request), "the first scene: none before it");
+  const auto build = [&](uint32_t index, bool built) {
+    last.Begin(request->rt_piece_set);
+    last.Use(index, request->rt_pieces[index].number);
+    if (built) last.Built();
+  };
+  build(0, true);
+  list(1, 1, 2);
+  Check(last.Hold(*request), "the other set now: they stand");
+  // A steady request that the add-on took for accepted fails here: the set turned all the same.
+  build(1, false);
+  const uint32_t last_asked = request->rt_piece_set;
+  list(0, 1, 2);
+  Check(!last.Hold(*request), "behind a request that failed here the kept scene's own set is named: gone");
+  Check(request->rt_piece_set != last_asked, "planted, told by the set asked for last: they would stand");
+  build(0, true);
+  list(1, 3, 2);
+  Check(!last.Hold(*request), "its piece left the list: gone");
+  list(1, 1, 9);
+  Check(last.Hold(*request), "another one changed: they stand");
+  last.Begin(std::nullopt);
+  last.Built();
+  Check(!last.Hold(*request), "a scene out of the shared texture leaves none");
+}
+
 }  // namespace
 
 int main() {
   TestPlaces();
+  TestGates();
+  TestLastCorners();
   TestRules();
   const std::string kept = KeptScene(false);
   Check(kept.empty(), "two sets: the kept scene's is never written" + (kept.empty() ? std::string() : " (" + kept + ")"));

@@ -1,0 +1,128 @@
+// The add-on's shared pieces on a real Direct3D 11 device (src/games/twattila/rt_pieces.hpp Pieces): when the helper's word on a new device's test
+// counts. The helper is played by this program: it writes Shared::rt_piece_answer. Under a second of the card, some 60 MB of it.
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <string>
+
+#include "src/games/twattila/rt_pieces.hpp"
+
+#pragma comment(lib, "d3d11.lib")
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+using twattila::rt_pieces::Pieces;
+namespace dlaa_bridge = twattila::dlaa_bridge;
+
+int failures = 0;
+void Check(bool good, const std::string& name) {
+  std::printf("%s %s\n", good ? "ok  " : "FAIL", name.c_str());
+  failures += good ? 0 : 1;
+}
+
+ComPtr<ID3D11Device> NewDevice() {
+  ComPtr<ID3D11Device> device;
+  D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, nullptr);
+  return device;
+}
+
+// The word a helper gives on the test that `shared` names.
+uint32_t WordOn(const dlaa_bridge::Shared& shared, uint32_t reads) { return (shared.rt_piece_test[0].number << dlaa_bridge::RT_PIECE_ANSWER_SHIFT) | reads; }
+
+constexpr uint32_t BOTH = dlaa_bridge::RT_PIECE_READS | dlaa_bridge::RT_PIECE_READS_SMOKE;
+
+void TestWord() {
+  const ComPtr<ID3D11Device> first = NewDevice();
+  const ComPtr<ID3D11Device> second = NewDevice();
+  if (!first || !second) {
+    Check(false, "no Direct3D 11 device");
+    return;
+  }
+  auto shared = std::make_unique<dlaa_bridge::Shared>();
+  Pieces pieces;
+  // A request that went out and what its caller reads behind it.
+  const auto request = [&] {
+    pieces.Tell(shared.get());
+    pieces.Read(shared.get());
+  };
+  pieces.Begin(first.Get());
+  Check(pieces.Asked() == Pieces::Word::ASKED, "a new device: the test is asked");
+  request();
+  Check(shared->rt_piece_test[0].number != 0 && shared->rt_piece_test[1].number != 0 && shared->rt_piece_test[0].handle != 0, "its two buffers are told");
+  Check(pieces.Asked() == Pieces::Word::ASKED, "a request answered at once, read by the helper's worker later: no word yet");
+  for (uint32_t late = 0; late < 5; ++late) {
+    pieces.Begin(first.Get());
+    request();
+  }
+  Check(pieces.Asked() == Pieces::Word::ASKED, "five frames later still none: asked, never refused by waiting");
+  const uint32_t old_word = WordOn(*shared, BOTH);
+  shared->rt_piece_answer = old_word;
+  request();
+  Check(pieces.Asked() == Pieces::Word::GOOD && pieces.SmokeGood(), "the late word: good, the smoke's kind too");
+
+  // The game makes its device anew while the last word still stands in the block (within the 10 s that the helper keeps its scene).
+  pieces.Begin(second.Get());
+  request();
+  Check(pieces.Asked() == Pieces::Word::ASKED && WordOn(*shared, BOTH) != old_word, "a second device: asked again, the first one's word says nothing");
+  shared->rt_piece_answer = WordOn(*shared, dlaa_bridge::RT_PIECE_READS);
+  request();
+  Check(pieces.Asked() == Pieces::Word::GOOD && !pieces.SmokeGood(), "its own word: good, the smoke stays in the texture");
+
+  pieces.Begin(first.Get());
+  request();
+  shared->rt_piece_answer = WordOn(*shared, 0);
+  request();
+  Check(pieces.Asked() == Pieces::Word::REFUSED && !pieces.TakeSaid().empty(), "read wrong: refused for this device, one line");
+  pieces.Begin(second.Get());
+  Check(pieces.Asked() == Pieces::Word::ASKED, "and asked again with the next device");
+}
+
+// Real buffers behind the places: made where none was ready, a draw larger than a piece in one of its size, everything given back.
+void TestBuffers() {
+  const ComPtr<ID3D11Device> device = NewDevice();
+  if (!device) return;
+  auto shared = std::make_unique<dlaa_bridge::Shared>();
+  Pieces pieces;
+  pieces.Begin(device.Get());
+  pieces.Tell(shared.get());
+  shared->rt_piece_answer = WordOn(*shared, BOTH);
+  pieces.Read(shared.get());
+  pieces.Begin(device.Get());
+  const uint32_t room = Pieces::PieceCorners();
+  const uint32_t usual = pieces.TakeCorners(room / 2);
+  const uint32_t large = pieces.TakeCorners(room + 1000);
+  Check(usual != twattila::rt_pieces::NO_PLACE && large != twattila::rt_pieces::NO_PLACE
+            && (usual >> dlaa_bridge::RT_PIECE_SHIFT) != (large >> dlaa_bridge::RT_PIECE_SHIFT) && pieces.At(large).corners >= room + 1000,
+        "a draw larger than a piece lies in one of its own");
+  D3D11_BUFFER_DESC desc = {};
+  pieces.At(large).buffer->GetDesc(&desc);
+  Check(desc.ByteWidth >= (room + 1000) * 16 && (desc.MiscFlags & D3D11_RESOURCE_MISC_SHARED) != 0 && (desc.BindFlags & D3D11_BIND_STREAM_OUTPUT) != 0,
+        "it is shared and the game can stream into it");
+  ID3D11UnorderedAccessView* const smoke = pieces.SmokeView(600);
+  const uint32_t number = pieces.Smoke().number;
+  Check(smoke != nullptr && pieces.SmokeView(300) == smoke && pieces.Smoke().number == number, "the smoke's own buffer, made at its first use, kept for less");
+  D3D11_UNORDERED_ACCESS_VIEW_DESC view = {};
+  if (ID3D11UnorderedAccessView* const larger = pieces.SmokeView(twattila::rt_pieces::SMOKE_CORNERS)) larger->GetDesc(&view);
+  Check(view.Buffer.NumElements == twattila::rt_pieces::SMOKE_CORNERS * 4 && pieces.Smoke().corners == twattila::rt_pieces::SMOKE_CORNERS && pieces.Smoke().number != number,
+        "a higher setting: a larger one with a number of its own");
+  pieces.LetGoAll();
+  pieces.Tell(shared.get());
+  bool empty = shared->rt_rows_buffer.number == 0 && shared->rt_smoke_buffer.number == 0;
+  for (const auto& piece : shared->rt_pieces) empty = empty && piece.number == 0;
+  Check(empty && pieces.Waiting() != 0, "let go: out of the list, kept until the last request");
+  pieces.Sweep(false, false);
+  Check(pieces.Waiting() == 0, "no request ever read them: released");
+}
+
+}  // namespace
+
+int main() {
+  SetEnvironmentVariableA("RENODX_TW_TEST_PIECE_CORNERS", "65536");
+  SetEnvironmentVariableA("RENODX_TW_TEST_PIECE_ROWS", "65536");
+  TestWord();
+  TestBuffers();
+  std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
+  return failures == 0 ? 0 : 1;
+}
