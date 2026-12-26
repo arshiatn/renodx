@@ -1222,7 +1222,8 @@ static bool Exact(const Difference& difference) {
 // A texel is an outlier where a value is past TOLERANCE and no earlier value of it is past TOLERANCE by its relative
 // difference alone. Each group of 16 x 16 texels writes its worst and clamped (their doubles' bits), the largest of
 // them read here. main checks these rules on crafted texels first.
-static Difference Compare(const Output& reference, const Output& test, bool eight_bit) {
+// `own_alpha`: the add-on's alpha is not the game's (Case::own_alpha): red, green and blue alone.
+static Difference Compare(const Output& reference, const Output& test, bool eight_bit, bool own_alpha = false) {
   Difference difference;
   if (reference.targets.empty() || reference.targets.size() != test.targets.size()) return difference;
   static ComPtr<ID3D11ComputeShader> shader;
@@ -1240,7 +1241,7 @@ Texture2DArray<uint4> test : register(t1);
 RWByteAddressBuffer outliers : register(u0);
 RWStructuredBuffer<uint4> worst_of_group : register(u1);
 cbuffer Target : register(b0) {
-  uint2 size; uint2 groups; uint first_group; uint integer; uint2 tolerance_bits; uint eight_bit;
+  uint2 size; uint2 groups; uint first_group; uint integer; uint2 tolerance_bits; uint eight_bit; uint own_alpha;
 };
 static const uint SENTINEL = 0xC0DEDBADu;
 groupshared uint4 group_worst[256];
@@ -1269,7 +1270,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     bool earlier_past = false;
     uint texel_outliers = 0;
     [unroll] for (uint c = 0; c < 4; ++c) {
-      if (a[c] == b[c]) continue;
+      if (a[c] == b[c] || (own_alpha != 0 && c == 3)) continue;
       const double game = asfloat(a[c]);
       const double ours = asfloat(b[c]);
       const double relative = Abs(ours - game) / Max(1.0L, Abs(game));
@@ -1329,7 +1330,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     UINT first_group = 0, integer = 0;
     std::array<uint32_t, 2> tolerance_bits = std::bit_cast<std::array<uint32_t, 2>>(TOLERANCE);
     UINT eight_bit = 0;
-    std::array<UINT, 3> padding = {};  // a constant buffer: whole 16 bytes
+    UINT own_alpha = 0;
+    std::array<UINT, 2> padding = {};  // a constant buffer: whole 16 bytes
   };
   std::vector<TargetConstants> targets;
   UINT groups = 0;
@@ -1341,7 +1343,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint index :
     if (desc.Width != test_desc.Width || desc.Height != test_desc.Height || desc.ArraySize != test_desc.ArraySize) return {.valid = false};
     const std::array<UINT, 2> target_groups = {(desc.Width + 15) / 16, (desc.Height + 15) / 16};
     targets.push_back({.size = {desc.Width, desc.Height}, .groups = target_groups, .first_group = groups,
-                       .integer = reference.integer[t] ? 1u : 0u, .eight_bit = eight_bit ? 1u : 0u});
+                       .integer = reference.integer[t] ? 1u : 0u, .eight_bit = eight_bit ? 1u : 0u, .own_alpha = own_alpha ? 1u : 0u});
     groups += target_groups[0] * target_groups[1] * desc.ArraySize;
     difference.texels += size_t{desc.Width} * desc.Height * desc.ArraySize;
   }
@@ -1406,6 +1408,7 @@ struct Case {
   bool float_target = false;  // the manifest's Target "float": the game's target holds values past 0 - 1 (Compare)
   bool warp_gate = false;     // the manifest's WarpGate "warp" (the header): WARP its gate, a GPU's FAIL INFO
   bool stock_bloom = false;   // the manifest's StockBloom "stock" (the header): the bloom smoothing is no excuse
+  bool own_alpha = false;     // the manifest's OwnAlpha "alpha" (run.ps1): the colours alone are the game's
 };
 
 static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
@@ -1443,6 +1446,7 @@ static std::vector<Case> ReadManifest(const std::filesystem::path& path) {
     if (fields.size() >= 12) entry.float_target = fields[11] == "float";
     if (fields.size() >= 13) entry.warp_gate = fields[12] == "warp";
     if (fields.size() >= 14) entry.stock_bloom = fields[13] == "stock";
+    if (fields.size() >= 15) entry.own_alpha = fields[14] == "alpha";
     cases.push_back(entry);
   }
   return cases;
@@ -1656,7 +1660,7 @@ int main(int argc, char** argv) {
     const Setup exact_setup = WithBinds(MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, false, bright_pass), binds, true);
     const Output reference = run(game.code, exact_setup);
     const Output exact_output = run(addon.code, WithBinds(MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, false, bright_pass), binds, false));
-    const Difference exact_difference = Compare(reference, exact_output, eight_bit);
+    const Difference exact_difference = Compare(reference, exact_output, eight_bit, entry.own_alpha);
     // A / A: the game's bytes drawn again (R-641: a driver may compile a draw's shader in variants). Not 0: noted; not
     // exact: the control's catch may be that, so the control counts as missed.
     const Difference again = Compare(reference, run(game.code, exact_setup), eight_bit);
@@ -1675,13 +1679,13 @@ int main(int argc, char** argv) {
       const Setup full_setup = MakeSetup(game, addon, entry.settings, entry.registers, entry.textures, true, bright_pass);
       const Output full_reference = run(game.code, full_setup);
       const Output full_output = run(addon.code, full_setup);
-      full_difference = Compare(full_reference, full_output, eight_bit);
+      full_difference = Compare(full_reference, full_output, eight_bit, entry.own_alpha);
       if (dumping) DumpWorst("full set", full_reference, full_output, eight_bit);
     }
     // The control and the mutants: the game's bytes changed, against the game's own (the exact set).
     const auto swapped = mutants::SwapOutputSwizzle(game.code);
     const Output control_output = swapped.empty() ? Output{} : run(swapped, exact_setup);
-    const Difference control = Compare(reference, control_output, eight_bit);
+    const Difference control = Compare(reference, control_output, eight_bit, entry.own_alpha);
     if (dumping) DumpWorst("control", reference, control_output, eight_bit);
     const bool caught = control.valid && !Exact(control) && Exact(again);
     std::string mutant_text = "-";
@@ -1715,7 +1719,7 @@ int main(int argc, char** argv) {
         } else if (pixels[m]) {
           output = DrawPixel(pixels[m].Get(), game.reflection.Get(), vertex.Get(), exact_setup);
         }
-        if (!Exact(Compare(reference, output, eight_bit))) ++seen;
+        if (!Exact(Compare(reference, output, eight_bit, entry.own_alpha))) ++seen;
         memory_gb(entry.game + " " + entry.shader + " mutant " + std::to_string(m));
       }
       mutant_text = std::to_string(seen) + "/" + std::to_string(constants.size());

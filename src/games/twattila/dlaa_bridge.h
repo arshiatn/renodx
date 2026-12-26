@@ -70,7 +70,8 @@ namespace twattila::dlaa_bridge {
 // v91 (R-2412): the Light Bounce's Strength for the helper, at the block's end (rt_bounce_strength).
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
-constexpr uint32_t VERSION = 94;
+// v100 (R-2402): the HUD's own opacity for frame generation, at the block's end (fg_hud_alpha).
+constexpr uint32_t VERSION = 100;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -80,6 +81,7 @@ constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later
 constexpr uint32_t ROOM_VERSION = 84;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t GROUND_VERSION = 86;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MOVING_VERSION = 94;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t FG_HUD_ALPHA_VERSION = 100;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_FOG_MARCH_VERSION = 90;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -1502,6 +1504,12 @@ struct Shared {
   uint32_t rt_moving_surface_count = 0;
   uint32_t rt_moving_padding = 0;
   uint64_t rt_moving_values = 0;
+  // FG_HUD_ALPHA_VERSION, frame generation. The addon's: how much of the finished picture's light is the HUD's own (R8_UNORM of the
+  // display's size, 0: no HUD, 1: nothing of the scene shows; made and opened with the others, 0: none), and whether it is this
+  // frame's [NV: ProgrammingGuideDLSS_G.md 5.1 "UI Alpha"].
+  uint64_t fg_hud_alpha = 0;
+  uint32_t fg_hud_alpha_written = 0;
+  uint32_t fg_hud_alpha_end = 0;  // 0 (the block ends on 8 bytes)
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1584,7 +1592,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 94) return sizeof(Shared);
+  if (version >= 100) return sizeof(Shared);
+  if (version >= 94) return offsetof(Shared, fg_hud_alpha);
   if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);
   if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_bounce_strength);
   if (version >= 89) return offsetof(Shared, rt_fog_march);
@@ -1705,7 +1714,9 @@ static_assert(SharedBytes(RT_FOG_MARCH_VERSION) == offsetof(Shared, rt_air_fill)
               "v91 starts right after v90's block in both builds");
 static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == offsetof(Shared, rt_bounce_strength_fill) + sizeof(uint32_t),
               "v94 starts right after v91's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+static_assert(SharedBytes(MOVING_VERSION) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+              "v100 starts right after v94's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, fg_hud_alpha_end) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

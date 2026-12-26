@@ -388,6 +388,11 @@ int wmain(int argc, wchar_t** argv) {
     const std::vector<float> reference = Nvidia(before, SHARPNESS, chain.sdr);
     ran = nis::Sharpen(context.Get(), frame.Get(), SHARPNESS, chain.look, shaders);
     const std::vector<float> ours = shown(frame.Get());
+    // N10: alpha 0 behind the output pass and the sharpening: the game's HUD draws add their opacity to it (frame_generation.hpp HudLayer).
+    const Picture sharpened_frame = Read<uint16_t>(frame.Get());
+    bool no_alpha = true;
+    for (size_t index = 3; index < sharpened_frame.size(); index += 4) no_alpha = no_alpha && sharpened_frame[index] == 0;
+    Check(ran && no_alpha, "N10 the frame's alpha stays 0 behind the sharpening");
     nis::Sharpen(context.Get(), tone_mapped.Get(), SHARPNESS, chain.look, shaders);
     const std::vector<float> old_place = shown(on_screen(tone_mapped.Get()).Get());
     // The display's own limits (the swap chain shader's clamps) are not the sharpening's.

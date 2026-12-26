@@ -192,6 +192,7 @@ struct Bindings {
   // Object motion written by the game's own draws and the units' records (object_motion.hpp: the addon reads it at start);
   // null: no such row (Attila: always).
   float* motion_in_draw = nullptr;
+  float* hud_layer = nullptr;  // Frame generation gets the HUD's own opacity (frame_generation.hpp InstallHudLayer); null: no such row
   float* fetch_soldier_vertices = nullptr;  // object_motion.hpp SetFetchVertices (64-bit Attila); null: no such row
   float* motion_precision = nullptr;  // The motion textures' format (anti_aliasing.hpp Settings::motion_format); null: no such row
   // With path-traced Light Bounce (rt_scene::Sliders::lights_in_bounce, light_ratio: rt_core.hpp Settings'): torch and fire
@@ -1169,6 +1170,21 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     page.Take({.match = "FrameGenerationHudRecomposition", .section = section, .shown = more(&more_aa, composing_generation)});
     page.Take({.match = "FrameGenerationHudRecompositionXess", .section = section, .shown = more(&more_aa, composing_generation)});
+    if (b.hud_layer != nullptr) {
+      page.Add(new Setting{
+          .key = "FrameGenerationHudLayer",
+          .binding = b.hud_layer,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Smooth Battle Behind HUD (Experimental)",
+          .section = section,
+          .tooltip = "Behind see-through panels the battle moves in the generated frames too, not only in the rendered ones.\n"
+                     "DLSS Frame Generation with HUD Recomposition on; NVIDIA's presets A and C have none.",
+          .labels = {"Off", "On"},
+          .is_enabled = [b] { return b.aa->hud_recomposition != 0.f; },
+          .is_visible = more(&more_aa, dlss_generation),
+      });
+    }
     page.Take({.match = "FrameGenerationPreset", .section = section, .shown = more(&more_aa, dlss_generation)});
     page.Keep("RayReconstructionBeforeToneMap");
     page.Take({.match = "AntiAliasingReflectionDistanceHint", .section = section, .shown = more(&more_aa, reconstructing), .only_some_games = true});

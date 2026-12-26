@@ -855,7 +855,8 @@ struct Pair {
   Shader after;
 };
 
-static int CompareBits(const char* name, const Pair& pair, const Bindings& bindings) {
+// `compared`: a texel's first bytes that count (Attila's hdr_to_screen writes alpha 0 for frame generation's HUD layer: its colours).
+static int CompareBits(const char* name, const Pair& pair, const Bindings& bindings, size_t compared) {
   const auto a = Draw(pair.before, bindings);
   const auto b = Draw(pair.after, bindings);
   // Part 1's chart varies along every row: one value everywhere compares nothing (Draw's control accepts it).
@@ -867,7 +868,7 @@ static int CompareBits(const char* name, const Pair& pair, const Bindings& bindi
   CHECK(varies);
   int different = 0;
   for (size_t i = 0; i < a.size(); ++i) {
-    if (std::memcmp(&a[i], &b[i], sizeof(Float4)) != 0) {
+    if (std::memcmp(&a[i], &b[i], compared) != 0) {
       if (different == 0) {
         std::printf("  %s pixel %zu: %.9g %.9g %.9g vs %.9g %.9g %.9g\n", name, i, a[i][0], a[i][1], a[i][2], b[i][0], b[i][1], b[i][2]);
       }
@@ -1019,7 +1020,7 @@ static void TestBits(const std::map<std::string, Pair>& shaders) {
           }
           const std::string label = name + " mode " + std::to_string(static_cast<int>(mode)) + " output " +
                                     std::to_string(static_cast<int>(encoding)) + " sliders " + std::to_string(set);
-          different += wh3_shader ? different_pictures(label.c_str(), pair, bindings, 2.2f, 2.f) : CompareBits(label.c_str(), pair, bindings);
+          different += wh3_shader ? different_pictures(label.c_str(), pair, bindings, 2.2f, 2.f) : CompareBits(label.c_str(), pair, bindings, (attila_output ? sizeof(Float3) : sizeof(Float4)));
           ++draws;
         }
       }
@@ -1033,6 +1034,33 @@ static void TestBits(const std::map<std::string, Pair>& shaders) {
   std::printf("1. %d draws of %u x %u pixels (%u x %u tiles) on each side, %d chart pixels different\n", draws, tw_test::SCREEN_WIDTH,
               tw_test::SCREEN_HEIGHT, WIDTH, HEIGHT, total_different);
   CHECK(total_different == 0);
+}
+
+// 1d. T1i: Attila's hdr_to_screen (t01 - t08) writes alpha 0 on every pixel, in every Rendering Mode and output: its HUD's draws then add
+// their own opacity (frame_generation.hpp HudLayer). Control: -Before's writes the scene's.
+static void TestAlpha(const std::map<std::string, Pair>& shaders) {
+  const auto scene = Scene(Columns(), -8.f, 20.f / 47.f, 1.f);
+  int draws = 0;
+  size_t covered = 0;
+  size_t covered_before = 0;
+  for (const auto& [name, pair] : shaders) {
+    if (!name.starts_with("a_t0") || name == "a_t00" || name == "a_t09") continue;
+    for (const float mode : {0.f, 1.f, 2.f, 3.f}) {
+      for (const float encoding : {0.f, 1.f, 2.f}) {
+        for (const bool first : {false, true}) {
+          Bindings bindings = AttilaHdrToScreen(scene, first);
+          bindings.injection = Bytes(AttilaInjection(mode, encoding));
+          const auto not_zero = [](const Float4& texel) { return texel[3] != 0.f; };
+          covered += std::ranges::count_if(Draw(pair.after, bindings), not_zero);
+          covered_before += std::ranges::count_if(Draw(pair.before, bindings), not_zero);
+          ++draws;
+        }
+      }
+    }
+  }
+  std::printf("1d. Attila's hdr_to_screen: %d draws, %zu texels with an alpha other than 0; CONTROL before: %zu\n", draws, covered, covered_before);
+  CHECK(draws == 8 * 4 * 3 * 2 && covered == 0);
+  CHECK(covered_before != 0);
 }
 
 // 1b. X43: a pixel with BT.709 Y <= 0 ((-0.3, 0, 0.6): Y = -0.020, positive cone mean) through Attila's t00 / t09 / t10 ->
@@ -2780,6 +2808,7 @@ int main(int argc, char** argv) {
   const bool report_only = (argc >= 4 && std::string(argv[3]) == "--report");
   if (!report_only) {
     TestBits(shaders);
+    TestAlpha(shaders);
     TestNegativeLuminance(shaders);
     TestHueClip(after);
   }

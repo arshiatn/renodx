@@ -2,12 +2,20 @@
 #include <d3dcompiler.h>
 #include <windows.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <span>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "../tw_device.hpp"
 #include "./mock_runtime.hpp"
@@ -16,9 +24,19 @@
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX FG Initialization Test";
 static int log_lines = 0;
 static std::string last_line;
+static std::vector<std::string> all_lines;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
   ++log_lines;
   last_line = message;
+  all_lines.emplace_back(message);
+}
+// Which callbacks stand registered.
+static std::map<reshade::addon_event, std::vector<void*>> event_lists;
+extern "C" {
+__declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+__declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+__declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* callback) { event_lists[event].push_back(callback); }
+__declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* callback) { std::erase(event_lists[event], callback); }
 }
 using Microsoft::WRL::ComPtr;
 namespace fg = twattila::frame_generation::internal;
@@ -32,6 +50,7 @@ static HRESULT STDMETHODCALLTYPE BelowPresent(IDXGISwapChain* chain, UINT interv
       std::abort();                               \
     }                                             \
   } while (false)
+#include "./hud_layer.hpp"
 // An scRGB chain that shows SDR for a while (output_encoding.hpp's Follow, R-475), through OnReshadePresent and a helper that
 // only answers: both passes' shader by the add-on's flag, one reset a change of sdr_output, the screenshot key's rule.
 static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapChain* chain, UINT width, UINT height) {
@@ -270,7 +289,9 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
             "no request while minimised, no inputs under the game's menu, asked without the lock");
 }
 
-int main() {
+// fg_recovery.exe <the tree with src>
+int main(int argc, char** argv) {
+  CHECK(argc == 2);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
@@ -413,6 +434,7 @@ int main() {
     CHECK(*present_address == dxgi_present && below.installed_address == nullptr && below_original == nullptr);
   }
   ScrgbChainInSdr(device.Get(), context.Get(), chain.Get(), WIDTH, HEIGHT);
+  const int hud_failures = hud_layer::Test(device.Get(), context.Get(), chain.Get(), argv[1], valid_vertex, valid_pixel, constants);
   chain.Reset();
   DestroyWindow(window);
   fg::state.objects = {};
@@ -420,4 +442,5 @@ int main() {
   std::puts("PASS: four real setup failures logged once a streak, backoff, same-device retry, successful HUD-less draw and scRGB intermediate, "
             "a kept back buffer dropped before ResizeBuffers, the game's sync interval noted at its own presents, and a hook below "
             "ours (R.U.S.E.'s) that leaves after UnhookPresent alone");
+  return hud_failures == 0 ? 0 : 1;
 }

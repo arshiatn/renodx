@@ -3,6 +3,7 @@
 // (or of none) is cleared once from all three presets, so it is on; an Off chosen after that stays; Reset and both preset buttons turn it on. 32-bit: off,
 // a saved value stays, no revision is written, the buttons turn it off as before. run.ps1's controls, must fail: FAULT_NO_CLEAR (the clear left out),
 // FAULT_LATE_DEFAULT (the row's default raised after the page took its defaults, as Troy, Pharaoh and Warhammer did: the buttons write 0).
+// Smooth Battle Behind HUD (64-bit, R-2402): off for a new player, a saved On is kept, Reset turns it off, HUD Recomposition off takes it along.
 // The exit code is the failures' count.
 #define ImTextureID ImU64
 
@@ -58,12 +59,14 @@ static constexpr std::array<const char*, 3> BUTTONS = {"Reset", "No RT/PT (Recom
 
 static float row = -1.f;
 static std::vector<settings::Setting*>* rows = nullptr;
+static feature::AaSliders* anti_aliasing = nullptr;
 
 // One start of the add-on: the page made, the saved rows cleared as addon.cpp does, the first preset loaded. The rows keep pointers into what is made
 // here: it stays until the process ends.
 static void Start(bool attila64) {
   row = (attila64 ? 1.f : 0.f);
   auto& sliders = *new feature::AaSliders{};
+  anti_aliasing = &sliders;
   auto& shadows = *new feature::SssSliders{};
   auto& rays = *new twattila::rt_scene::Sliders{};
   auto* const others = new float[3]{1.f, 1.f, 0.f};
@@ -80,6 +83,7 @@ static void Start(bool attila64) {
   bindings.ssr_hierarchical = &others[2];
   bindings.every_row = false;
   bindings.rays_untraced_casters = &row;
+  bindings.hud_layer = (attila64 ? &sliders.hud_layer : nullptr);
 #ifdef FAULT_LATE_DEFAULT
   row = 0.f;
 #endif
@@ -166,6 +170,19 @@ int main() {
   settings::SaveSettings(presets[0]);
   Start(true);
   check(row == 1.f && saved(presets[0]) == "1", "64-bit, saved after the button: on at the next start");
+
+  constexpr const char* HUD_LAYER = "FrameGenerationHudLayer";
+  write_ini(nullptr, nullptr);
+  Start(true);
+  check(anti_aliasing->hud_layer == 0.f && !feature::AaSettings(*anti_aliasing).hud_layer, "64-bit, Smooth Battle Behind HUD: off for a new player");
+  settings::UpdateSetting(HUD_LAYER, 1.f);
+  settings::SaveSettings(presets[0]);
+  Start(true);
+  check(anti_aliasing->hud_layer == 1.f && feature::AaSettings(*anti_aliasing).hud_layer, "64-bit, Smooth Battle Behind HUD: a saved On stays");
+  settings::UpdateSetting("FrameGenerationHudRecomposition", 0.f);
+  check(!feature::AaSettings(*anti_aliasing).hud_layer, "64-bit, Smooth Battle Behind HUD: not without HUD Recomposition");
+  press("Reset");
+  check(anti_aliasing->hud_layer == 0.f, "64-bit, Smooth Battle Behind HUD: Reset turns it off");
 
   write_ini(nullptr, nullptr);
   Start(false);

@@ -275,6 +275,7 @@ struct Settings {
   uint32_t frame_limit = 0;   // Reflex's limit, frames per second (0: none)
   uint32_t frame_preset = 0;  // frame generation's NVIDIA preset A-C as 1-3 (0: the driver's)
   bool hud_recomposition = true;
+  bool hud_layer = false;         // frame generation gets the HUD's own opacity (frame_generation.hpp HudLayer)
   uint32_t frame_debug_view = 0;  // frame generation's: 1 the HUD-less image, 2 the UI layer tinted (0: off)
   bool sdr_output = false;        // the swap chain shows SDR: frame generation's window too
   // DLSS: the textures' levels below 100% (texture_lod_bias.hpp): 0 the game's, 1 as sharp as at the display size, 2
@@ -2146,6 +2147,7 @@ inline bool PrepareBridge(ID3D11Device* device, bool ask_only = false) {
        .color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? DXGI_FORMAT_R11G11B10_FLOAT : DXGI_FORMAT_R16G16B16A16_FLOAT),
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
        .fg_haze = frame_generation::HazeInstalled(),
+       .fg_hud_alpha = frame_generation::HudLayerWanted(),
        .glow_guide = settings.glow_guide && settings.ray_reconstruction,
        .environment = settings.whole_reflections,
        .fog_sky = settings.fog_sky,
@@ -3464,6 +3466,14 @@ constexpr auto OnSceneRead = []<typename T, typename Context>(
 
 }  // namespace internal
 
+// The same draws' on_draw: what they cover is not the HUD's opacity.
+inline bool OnOutputEffectDraw(reshade::api::command_list* cmd_list) {
+  if (auto* native = internal::ImmediateContext(cmd_list); native != nullptr) {
+    frame_generation::KeepAlpha(native);
+  }
+  return true;
+}
+
 // A post-processing draw after the output pass (lens flares, their vignette; their on_drawn): part of frame generation's
 // HUD-less image (else they count as UI and their pixels are not generated). Not OnTonemapDrawn: Apply would run again.
 inline void OnOutputEffectDrawn(reshade::api::command_list* cmd_list) {
@@ -3712,6 +3722,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
       .frame_limit = settings.frame_limit,
       .preset = settings.frame_preset,
       .hud_recomposition = settings.hud_recomposition,
+      .hud_layer = settings.hud_layer,
       .debug_view = settings.frame_debug_view,
       .sdr_output = settings.sdr_output,
   });

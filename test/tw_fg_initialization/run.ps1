@@ -31,7 +31,7 @@ if ($NoLock) {
   "No $lockModule`: the GPU run without the lock."
 }
 try {
-  & (Join-Path $testBuild "fg_recovery.exe")
+  & (Join-Path $testBuild "fg_recovery.exe") $Root
   if ($LASTEXITCODE -ne 0) { throw "FG initialization regression failed" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

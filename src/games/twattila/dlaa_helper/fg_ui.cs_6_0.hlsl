@@ -1,13 +1,15 @@
 // Frame generation's UI layer (fg_d3d12.hpp, user interface recomposition): how far the presented frame's light is from its
 // HUD-less image's, 1 from a tenth on [AMD: FidelityFX SDK 2.4.0 ffx_frameinterpolation_common.h:199-208
 // CalculateStaticContentFactor on linear colours, ffx_frameinterpolation_inpainting.h:121-124; MIT]. DLSS-G takes it as its
-// UI alpha and lays that UI over the frames it generates instead of warping it with the scene (NV:
-// ProgrammingGuideDLSS_G.md 5.1 :269 asks for the alpha of the UI's own draws, 0.0 to 1.0, which the helper never sees:
-// only the final frame and the HUD-less copy). The alpha is never under 1 - frame / HUD-less, so the UI's colour in
-// Streamline's blend formula (Final = UI + (1 - alpha) x HUD-less) is never negative. With `debug`, the frame with that
-// layer tinted magenta too (the debug view the helper presents).
+// UI alpha and lays that UI over the frames it generates instead of warping it with the scene. With `layer` the opacity of the
+// UI's own draws goes first [NV: ProgrammingGuideDLSS_G.md 5.1 :268, the alpha of the UI, 0.0 to 1.0], and the difference stands
+// where they had none: light that is added, ReShade's text. The difference's alpha is never under 1 - frame / HUD-less, so the
+// UI's colour in Streamline's blend formula (Final = UI + (1 - alpha) x HUD-less) is never negative; the draws' own goes under it
+// by 1.5 ten-bit steps at most (calculated). With `debug`, the frame with that layer tinted magenta too (the debug view the helper
+// presents).
 Texture2D<float4> frame : register(t0);
 Texture2D<float4> hudless : register(t1);
+Texture2D<float> hud_alpha : register(t2);  // dlaa_bridge.h fg_hud_alpha
 RWTexture2D<unorm float> ui : register(u0);
 RWTexture2D<unorm float4> debug_view : register(u1);
 
@@ -16,6 +18,7 @@ cbuffer Constants : register(b0) {
   float threshold;  // in the swap chain format's steps: differences below it (rounding) are the scene's
   uint debug;
   uint pq;  // the swap chain holds PQ (HDR10), else sRGB
+  uint layer;  // hud_alpha is this frame's
 };
 
 // A swap chain colour's light, up to a factor (AMD: ffx_frameinterpolation_common.h:53-71 RawRGBToLinear).
@@ -30,8 +33,8 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= size)) return;
   const float3 presented = frame[pixel].rgb;
   const float3 scene = hudless[pixel].rgb;
-  float alpha = 0.f;
-  if (any(abs(presented - scene) > threshold)) {
+  float alpha = (layer != 0u ? hud_alpha[pixel] : 0.f);
+  if (alpha == 0.f && any(abs(presented - scene) > threshold)) {
     const float3 light = LightOf(presented);
     const float3 scene_light = LightOf(scene);
     const float3 most = max(light, scene_light);

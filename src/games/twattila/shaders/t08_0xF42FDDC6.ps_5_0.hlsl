@@ -248,11 +248,9 @@ void main(
     return;
   }
 
-  float output_alpha = r0.w;
-
   // fixed_exposure is basically in-game Brightness but I have it fixed at 1 which is the same as 10 in-game brightness
   const float fixed_exposure = 1.f;
   float3 hdr_color = r0.xyz * fixed_exposure;
-  o0 = HdrToScreenOutput(hdr_color, output_alpha);
+  o0 = HdrToScreenOutput(hdr_color);
   return;
 }

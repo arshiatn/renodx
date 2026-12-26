@@ -7,20 +7,22 @@
 # -NoMutants: skip the constant mutants' report. -Dump <part of a name>: that shader's worst texels. -Architecture: the
 # test exe's (x86: the 32-bit games' add-ons' architecture).
 # -Lock: a shared ticket of tools/tw's GPU lock while the exe runs (another lock file; '' = the default gpu_job.lock ticket).
-# -NoLock: the caller holds the GPU lock.
+# -NoLock: the caller holds the GPU lock. -BuildOnly / -RunOnly: one half (a build slot is not held while the run waits for its ticket).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64',
       [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
       [string]$Divinity1 = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity1\census\cso'),
       [string]$Divinity2 = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nontw\divinity2\shader_dump\dxbc'),
       [string]$Games = '', [string]$Fxc = '', [string]$OutDir = '', [switch]$NoMutants, [string]$Dump = '',
-      [string]$Lock = '', [switch]$NoLock)
+      [string]$Lock = '', [switch]$NoLock, [switch]$BuildOnly, [switch]$RunOnly)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_vanilla_exact'
 $testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) "tw_vanilla_exact_$Architecture"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+$manifestPath = Join-Path $testBuild 'manifest.tsv'
 
+if (-not $RunOnly) {
 if (-not $Fxc) {
   $cache = @('build\CMakeCache.txt', 'build32\CMakeCache.txt') | ForEach-Object { Join-Path $repairRoot $_ } |
            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
@@ -42,7 +44,9 @@ if (-not $Fxc) {
 # past 0 - 1 no 8-bit clamp (default: an 8-bit target, which holds them clamped); WarpGate (by shader name):
 # driver-class shaders, exact on WARP at 4K only (ATN's one rule, 12-04: WARP their gate, a GPU's FAIL INFO with its
 # smoke bars, tests.cpp); StockBloom (by shader name): tone mappers that read the bloom with the game's own tap in
-# Rendering Mode SDR, and the high passes that make it with the game's own tap there: EXACT or FAIL, never "accepted".
+# Rendering Mode SDR, and the high passes that make it with the game's own tap there: EXACT or FAIL, never "accepted"; OwnAlpha (by
+# shader name): outputs whose alpha the add-on uses for itself and nothing shows (Attila's hdr_to_screen: frame generation's HUD
+# layer): the colours alone are compared.
 # $screen: tests.cpp's WIDTH x HEIGHT (tw_tiles.hpp's 3840 x 2160) as a constant (size, 1 / size) for the registers (Ryse's
 # post: 0.5 / size, its PS_ScreenSize.zw).
 $screen = '3840,2160,0.00026041668,0.00046296296'
@@ -98,7 +102,7 @@ $table = [ordered]@{
   'Shogun2CS'   = @{ Folder = 'twshogun2completeedition'; Dump = 'dump_shader_shogun2_pack\cso'; Shaders = '^dofcoc0[01]_'; Target = 'float'
                      Registers = @{ '^dofcoc' = 'camera_VS_PS[26]=1,0,0,0;camera_VS_PS[27]=0,1,0,0;camera_VS_PS[28]=0,0,1,0;camera_VS_PS[29]=0,0,0,1;Depth_of_field_cb[1]=4,1.4,0,0;Depth_of_field_cb[3]=0,0,0,0' }
                      Textures = @{ '^dofcoc' = 't_image_lowres=0.5;t_focal_depth=0.5,0.25,0.35,0.15,0.6,0.85' } }
-  'Attila'      = $attilaShaders + @{ Folder = 'twattila'; Dump = 'dump_shader_twattila_pack\cso'; StockBloom = '^(t0[09]|bloom0[01])_'
+  'Attila'      = $attilaShaders + @{ Folder = 'twattila'; Dump = 'dump_shader_twattila_pack\cso'; StockBloom = '^(t0[09]|bloom0[01])_'; OwnAlpha = '^t0[1-8]_'
                                       Shaders = '^((t|bloom|lensflare|sky|markersbattle|cutscene|vignette|autoexposure|ssao)\d+|ssr0[01]|grass02)_' }
   # Attila's per-input cases (g10_ 11-22), none in the tone mapper's place (no Gamma Correction check), all EXACT: the
   # point lights with their light's colour (POSITION1) and a reach past every texel (POSITION2.w: the generated inputs lit
@@ -348,10 +352,10 @@ foreach ($game in $table.Keys) {
     $textures = if ($entry.Textures) { ($entry.Textures.Keys | Where-Object { $file.Name -match $_ } | ForEach-Object { $entry.Textures[$_] }) -join ';' } else { '' }
     $warpGate = if ($entry.WarpGate -and $file.Name -match $entry.WarpGate) { 'warp' } else { '' }
     $stockBloom = if ($entry.StockBloom -and $file.Name -match $entry.StockBloom) { 'stock' } else { '' }
-    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs`t$textures`t$($entry.Target)`t$warpGate`t$stockBloom"
+    $ownAlpha = if ($entry.OwnAlpha -and $file.Name -match $entry.OwnAlpha) { 'alpha' } else { '' }
+    $manifest += "$game`t$($file.BaseName -replace '\.\w+_\d_\d$', '')`t$gameCso`t$addonCso`t$(($settings | Where-Object { $_ }) -join ',')`t$registers`t$frameGamma`t$($entry.Modes)`t$($entry.Binds)`t$inputs`t$textures`t$($entry.Target)`t$warpGate`t$stockBloom`t$ownAlpha"
   }
 }
-$manifestPath = Join-Path $testBuild 'manifest.tsv'
 [IO.File]::WriteAllLines($manifestPath, [string[]]$manifest)
 
 $ErrorActionPreference = 'Continue'
@@ -362,6 +366,9 @@ $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=$triple /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 `
     /I $repairRoot "$testRoot\tests.cpp" /Fe:vanilla_exact.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib dxguid.lib dxgi.lib
 if ($LASTEXITCODE -ne 0) { throw 'Vanilla-exact test compile failed' }
+}
+if ($BuildOnly) { return }
+$ErrorActionPreference = 'Continue'
 $arguments = @($manifestPath)
 if ($NoMutants) { $arguments += '--no-mutants' }
 if ($Dump) { $arguments += @('--dump', $Dump) }

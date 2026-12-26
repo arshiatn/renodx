@@ -2699,6 +2699,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         shared->fsr_inputs = 0;  // FSR's own answer with its next request, if it is this set's upscaler
       }
       if (version >= 71) keep({shared->fg_haze});
+      if (version >= twattila::dlaa_bridge::FG_HUD_ALPHA_VERSION) keep({shared->fg_hud_alpha});
       if (version >= 81) keep({shared->rr_diffuse_albedo});
       if (version >= 72) keep({shared->rt_late_depth, shared->rt_late_surface, shared->rt_late_visibility, shared->rt_late_tint});
       if (version >= twattila::dlaa_bridge::RT_BODIES_VERSION) keep({shared->rt_bodies_texture});
