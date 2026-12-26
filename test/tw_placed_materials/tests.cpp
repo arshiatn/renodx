@@ -1067,6 +1067,7 @@ struct WriterCase {
   ID3D11SamplerState* shroud_sampler = nullptr;
   ID3D11ShaderResourceView* colour = nullptr;
 
+  bool all_packs = false;  // before Make: a writer that `shaders` lacks from the shader census: blood.pack's, and the TDD mod's
   bool no_alpha = false;  // before Make: the corners' colour (rt_material_inputs.hpp's layout RIGID, word 4) has alpha 0
   std::vector<std::pair<size_t, float>> own_words;  // before Make: words of its instance in place of the case's
   // False: a writer that this cell leaves out (`error`: why, where it should not be).
@@ -1074,9 +1075,17 @@ struct WriterCase {
     const auto family = material::FamilyOf(writer.hash);
     if (!family || (writer.form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR || material::LayoutOf(*family) == material::Layout::NONE
         || std::ranges::find(decode_bench::NO_MATERIAL, writer.hash) != decode_bench::NO_MATERIAL.end()) return false;
-    for (const char* model : {"4_0", "4_1", "5_0"}) {
-      std::ifstream file(shaders / std::format("0x{:08X}.ps_{}.cso", writer.hash, model), std::ios::binary);
-      if (code.empty() && file) code.assign(std::istreambuf_iterator<char>(file), {});
+    std::vector<std::filesystem::path> folders = {shaders};
+    if (std::array<wchar_t, MAX_PATH> home = {}; all_packs && GetEnvironmentVariableW(L"USERPROFILE", home.data(), static_cast<DWORD>(home.size())) != 0) {
+      const auto census = std::filesystem::path(home.data()) / ".claude/projects/D--Dev-renodx/tools/tw/testbin/scratch/coord_1218/shader_census/packs";  // tw_rt_material's run.ps1
+      for (const char* pack : {"twattila", "twattila_tdd"}) folders.push_back(census / pack / "cso");
+    }
+    for (const auto& folder : folders) {
+      for (const char* model : {"4_0", "4_1", "5_0"}) {
+        if (!code.empty()) break;
+        std::ifstream file(folder / std::format("0x{:08X}.ps_{}.cso", writer.hash, model), std::ios::binary);
+        if (file) code.assign(std::istreambuf_iterator<char>(file), {});
+      }
     }
     if (code.empty()) return false;  // one that the dump of the game's shaders lacks
     if (!bench->Bind(writer.hash, writer.form, code, &shader, error)) return false;
@@ -1249,6 +1258,7 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
     // Dry; rain and half faded, snow, or snow with rain where the instance takes none.
     for (const size_t run : {size_t{0}, std::array<size_t, 3>{1, 2, 9}[asked % 3]}) {
       WriterCase one;
+      one.all_packs = true;
       std::string error;
       made = one.Make(&bench, shaders, writer, decode_bench::RUNS[run], {}, &error);
       if (!made) {
@@ -2382,6 +2392,15 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     say(is_right(share.first, want) && is_right(share.second, want), std::format("{}: {:.4f} to {:.4f} of the pixels meet it, the game keeps {:.4f}", what, share.first, share.second, want));
   };
 
+  // The share by the pattern's own texels.
+  const auto pattern_keeps = [](const auto& keeps) {
+    uint32_t kept = 0;
+    for (uint32_t at = 0; at < 64 * 64; ++at) {
+      kept += keeps(static_cast<float>(SmoothMaps::Texel(MATERIAL_MAP_DISSOLVE, 0, 0, (static_cast<float>(at % 64) + 0.5f) / 64.f, (static_cast<float>(at / 64) + 0.5f) / 64.f)) / 255.f) ? 1 : 0;
+    }
+    return kept / 4096.0;
+  };
+
   uint32_t cases = 0;
   std::unique_ptr<WriterCase> half;  // the first one's at HALF_GONE
   const material::WriterForm* half_writer = nullptr;
@@ -2394,7 +2413,9 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     uint32_t other = 0;
     for (const float fade : FADES) {
       const auto one = rigid(writer, dissolving, fade);
-      const double want = kept_by_game(one.get());
+      // A writer of the game's MSAA covers samples by its alpha, the first of four from .15 on: a hit takes it as the same material without MSAA
+      // (rt_material.hlsli), which keeps a pixel from a half on.
+      const double want = one->shader.covers > 0 ? pattern_keeps([fade](float texel) { return fade - (texel * (1.f - fade)) >= 0.5f; }) : kept_by_game(one.get());
       other += std::abs(want - fade) > 2 * BAR ? 1 : 0;
       Mesh mesh = {.key = ++key, .given = &one->given};
       compare(met(one.get(), rays_of(*one, {}), {{.mesh = &mesh, .copies = {one->copy}}}), want, std::format("0x{:08X} dissolves at {:.2f}", writer.hash, fade));
@@ -2415,13 +2436,6 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
   if (!half) return 1;
 
   // By the pattern's own texels: these two are cut by their textures' alpha beside it, which no mesh here has.
-  const auto pattern_keeps = [](const auto& keeps) {
-    uint32_t kept = 0;
-    for (uint32_t at = 0; at < 64 * 64; ++at) {
-      kept += keeps(static_cast<float>(SmoothMaps::Texel(MATERIAL_MAP_DISSOLVE, 0, 0, (static_cast<float>(at % 64) + 0.5f) / 64.f, (static_cast<float>(at / 64) + 0.5f) / 64.f)) / 255.f) ? 1 : 0;
-    }
-    return kept / 4096.0;
-  };
   for (const auto& [kind, words, want, name] : {std::tuple{MATERIAL_KIND_LEAF, std::vector<std::pair<size_t, float>>{{LEAF_FADE, 0.6f}, {LEAF_BURN, 0.f}},
                                                            pattern_keeps([](float pattern) { return pattern >= 0.05f && 0.6f * std::min(pattern + 0.6f, 1.f) <= 0.5f; }), "a leaf card at .6"},
                                                 std::tuple{MATERIAL_KIND_LEAF, std::vector<std::pair<size_t, float>>{{LEAF_FADE, 0.f}, {LEAF_BURN, 0.6f}},
