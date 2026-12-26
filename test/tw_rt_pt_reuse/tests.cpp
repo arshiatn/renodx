@@ -9,7 +9,7 @@
 // walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form);
 // pairs (P-1 to P-3, C-1, C-3), pair_even, pair_above (P-4 where a partner counts more often), pair_still, pair_alone, pair_edge, pair_fresh, pair_walk, pair_horse (the arms with neighbours in
 // pairs on the same views: their lists are read behind still, edge, walk and horse); body_* (light that bounces off moving bodies:
-// body_views.hpp).
+// body_views.hpp); fade* (paths past a thing that the game fades out: fade.hpp).
 
 #include <atomic>
 #include <chrono>
@@ -24,6 +24,7 @@
 #include "../tw_rt_pt/check.hpp"
 #include "./bodies.hpp"
 #include "./body_views.hpp"
+#include "./fade.hpp"
 #include "./pairs.hpp"
 #include "./views.hpp"
 
@@ -121,7 +122,7 @@ struct Worker {
     }
     stage = std::make_unique<Stage>(gpu.get(), picture.get());
     pairs = std::make_unique<PairTest>(gpu.get(), picture.get(), stage.get(), repository, include, "patterns");
-    if (part == "sky_walk") {
+    if (part == "sky_walk" || FadePlays::Has(part)) {
       picture->sky_cube = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
     }
     const bool edge = part == "edge" || part == "board" || part == "pair_edge";
@@ -134,12 +135,15 @@ class ReuseTest {
   ReuseTest(const std::vector<Worker>& workers, std::string part) : picture_(workers[0].picture.get()), part_(std::move(part)), stage_(*workers[0].stage), pairs_(*workers[0].pairs), crew_(StagesOf(workers)) {}
 
   void Run() {
-    if (part_.starts_with("pair") && !pairs_.Ready()) return Check(false, "patterns\\ (make_patterns.py)");
+    if ((part_.starts_with("pair") || FadePlays::Has(part_)) && !pairs_.Ready()) return Check(false, "patterns\\ (make_patterns.py)");
     if (part_ == "truth") {
       SumsAlike();
     }
     if (BodyPlays::Has(part_)) {
       Ended(BodyPlays(&crew_, &stage_, part_).Run(), part_ + ": the plays");
+    }
+    if (FadePlays::Has(part_)) {
+      Ended(FadePlays(&crew_, &stage_, part_).Run({Still(), Walk("walk", 0.023)}), part_ + ": the plays");
     }
     if (part_ == "price") {
       Price();
@@ -779,7 +783,7 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | sky_walk | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | sky_walk | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady | fade | fade_moves | fade_pixel | fade_place | fade_wrapper | fade_new | fade_ask | fade_bits\n");
     return 2;
   }
   CreateDirectoryA("planes", nullptr);

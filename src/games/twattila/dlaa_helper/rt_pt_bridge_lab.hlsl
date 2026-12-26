@@ -42,6 +42,7 @@
 #define PT_MIRROR_BOUNCES 1u
 #define PT_TORCH_TRIES 4u
 #include "./rt_rtxdi_pt_bridge.hlsli"
+#include "./rt_pt_fade_number.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/HybridShift.hlsli"
 #include "./rt_pt_identity.hlsli"

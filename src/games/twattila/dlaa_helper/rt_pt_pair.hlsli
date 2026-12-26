@@ -41,6 +41,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_PAIR_HLSLI_
 
 #include "./rt_rtxdi_pt_bridge.hlsli"
+#include "./rt_pt_fade_number.hlsli"
 #include "Rtxdi/Utils/Checkerboard.hlsli"  // before the resampling, which calls it without an include of its own
 #include "Rtxdi/PT/SpatialResampling.hlsli"
 #include "Rtxdi/Utils/RandomSamplerPerPassSeeds.hlsli"

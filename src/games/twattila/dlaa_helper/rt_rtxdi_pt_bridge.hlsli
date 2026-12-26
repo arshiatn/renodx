@@ -71,6 +71,7 @@
 #if !defined(MUTANT_SKY_MIPS)
 #define SKY_MIP_0
 #endif
+#define FADE_NUMBER_KEPT  // rt_scene.hlsli
 #include "./rt_path.hlsli"
 #undef RAB_Surface
 #undef RAB_LightSample
@@ -82,6 +83,12 @@
 #include "../material_shine.hlsli"
 #include "Rtxdi/Utils/BrdfRaySample.hlsli"
 #include "Rtxdi/Utils/Color.hlsli"
+// A path's one number for the things that fade (rt_scene.hlsli FadeNumber), out of the path's own seed: every move of the path finds it again, a
+// replayed one [NV: RTXDI Doc/RestirPT.md:40-52] and one that is joined at its first hit [NV: Lin et al. 2022, "Generalized Resampled Importance
+// Sampling", 7.6: a reconnection takes the path's random picks over; 8.1: a number taken over changes no density]. [OURS OP-543: the paper's
+// picks are lobes, not things that fade.] Of a stream of its own, so the path's directions stay as they are.
+// `path_numbers`: RTXDI_GetRngForShading's place.
+float PtFadeNumber(RTXDI_RandomSamplerState path_numbers) { return Random(uint4(path_numbers.seed, path_numbers.index, 0u, DIM_FADE)); }
 // -D PT_BODY_POINTS=1 (R-2735): a hit on a thing that can move is kept as a triangle of its body and moves with it, as Falcor's
 // ReSTIR PT, the paper's code, keeps every hit (rt_pt_reservoir.hlsli). [OURS] a, storage only: the ground and the meshes the
 // processor places, which can not move, and clusters without a number keep their place in the world: the same point. =2: every
@@ -1075,6 +1082,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #if PT_BODY_POINTS == 3
   const RTXDI_RandomSamplerState path_numbers = random.replayRandomSamplerState;  // behind the library's four: RTXDI_GetRngForShading's place
 #endif
+  fade_number = PtFadeNumber(random.replayRandomSamplerState);  // behind the library's four: RTXDI_GetRngForShading's place
 #if defined(MUTANT_REPLAY_SEED)
   // K-U9-0's control (b_u3d_1215 5.4): a replay one draw off its seed walks another path (must break the "> 2" class).
   if (!initial) RTXDI_GetNextRandom(random.replayRandomSamplerState);
