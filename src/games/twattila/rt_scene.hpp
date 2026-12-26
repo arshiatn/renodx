@@ -14,6 +14,7 @@
 #include <bit>
 #include <cfloat>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -21,6 +22,7 @@
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <numeric>
 #include <ranges>
 #include <shared_mutex>
 #include <span>
@@ -734,6 +736,7 @@ constexpr uint32_t TWIN_RETRY_FRAMES = 64;
 struct LightKey {
   std::array<uint32_t, 4> key;
   uint32_t index;
+  auto operator<=>(const LightKey&) const = default;  // the key, then the read place
 };
 struct PointLightReadback {
   ComPtr<ID3D11Device> device;
@@ -756,6 +759,7 @@ struct PointLightReadback {
   std::vector<LocalLight> lights;
   std::vector<LightKey> read_keys;
   std::vector<LightKey> sorted_keys;
+  std::vector<LightKey> turned_keys;  // the counting sort's other half
   std::vector<LocalLight> sorted;
   std::vector<LocalLight> main_lights;  // of the lights read, the main view's torches (Runtime::light_history)
   // Frames left that read every record (a twin draw's left out changed the lights: equal keys, other bytes).
@@ -970,9 +974,10 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
       }
       size_t left_out = read(twins_tried);
       // Each position once, in the order std::ranges::sort(lights, {}, &LocalLight::light) and std::ranges::unique leave
-      // them (AddLocalLights keeps that order up to its cap; the trace's partial sort follows it in ties). The same sort and
-      // unique run on LightKey: the same comparisons' outcomes, so the same order, without moving the lights or comparing
-      // four floats each time. That outcome is the keys' alone: a frame whose keys are the last sorted frame's (lights in
+      // them (AddLocalLights keeps that order up to its cap; the trace's partial sort follows it in ties). LightKey's order is
+      // the same, without moving the lights or comparing four floats each time; of records in one place the first read stays [NV:
+      // RTX Remix a437ee8 rtx_light_manager.cpp:674-677: a light's later changes in the same frame are ignored]. That
+      // outcome is the keys' alone: a frame whose keys are the last sorted frame's (lights in
       // the same places, a still camera) takes its order, whatever the colours (the float sort took 0.8 ms a frame of
       // Attila's render thread at Constantinople). A NaN coordinate has no order: the float sort then, of every record.
       uint32_t light_order = 2u;
@@ -1014,12 +1019,30 @@ inline void TurnLightRing(ID3D11DeviceContext* native, uint64_t frame) {
           }
           auto& sorted_keys = readback.sorted_keys;
           sorted_keys = keys;
-          std::ranges::sort(sorted_keys, [](const internal::LightKey& a, const internal::LightKey& b) {
-            for (size_t coordinate = 0; coordinate < a.key.size(); ++coordinate) {
-              if (a.key[coordinate] != b.key[coordinate]) return a.key[coordinate] < b.key[coordinate];
+          // The order of the four numbers, then the read place: a counting sort over the first one's 11, 11 and 10 bits from the
+          // lowest up, each pass keeping the order of the one before [Knuth, The Art of Computer Programming 3, 5.2.5, algorithm R];
+          // then every run of one first number by the rest (short ones: most of Attila's torches are two records of one place, each
+          // with a reach of its own).
+          constexpr uint32_t DIGIT_BITS = 11u;
+          constexpr uint32_t DIGITS = 1u << DIGIT_BITS;
+          std::array<std::array<uint32_t, DIGITS>, 3> places = {};
+          for (const internal::LightKey& key : sorted_keys) {
+            for (uint32_t pass = 0; pass < places.size(); ++pass) ++places[pass][(key.key[0] >> (pass * DIGIT_BITS)) % DIGITS];
+          }
+          auto& turned_keys = readback.turned_keys;
+          turned_keys.resize(sorted_keys.size());
+          for (uint32_t pass = 0; pass < places.size(); ++pass) {
+            std::exclusive_scan(places[pass].begin(), places[pass].end(), places[pass].begin(), 0u);
+            for (const internal::LightKey& key : sorted_keys) turned_keys[places[pass][(key.key[0] >> (pass * DIGIT_BITS)) % DIGITS]++] = key;
+            std::swap(sorted_keys, turned_keys);
+          }
+          for (auto first = sorted_keys.begin(); first != sorted_keys.end();) {
+            const auto last = std::find_if(first + 1, sorted_keys.end(), [&](const internal::LightKey& key) { return key.key[0] != first->key[0]; });
+            if (last - first > 1) {
+              std::ranges::sort(first, last);
             }
-            return false;
-          });
+            first = last;
+          }
           const auto tie_at = [&](size_t at) { return std::array<uint32_t, 2>{sorted_keys[at].index, sorted_keys[at + 1].index}; };
           for (size_t at = 0; left_out != 0 && at + 1 < sorted_keys.size(); ++at) {
             if (same_place(sorted_keys[at], sorted_keys[at + 1]) && !same_light(tie_at(at))) return false;

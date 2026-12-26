@@ -452,9 +452,16 @@ int main() {
     }
     return lights;
   };
+  // Of the records in one place the first read stays; a NaN has no order: v160's own sort then.
   const auto expected_drawn = [&](const Draws& draws) {
     auto lights = read_lights(draws);
-    old_order(&lights);
+    if (std::ranges::any_of(lights, [](const core::LocalLight& light) { return std::ranges::any_of(light.light, [](float value) { return std::isnan(value); }); })) {
+      old_order(&lights);
+    } else {
+      std::ranges::stable_sort(lights, {}, &core::LocalLight::light);
+      const auto repeated = std::ranges::unique(lights, {}, &core::LocalLight::light);
+      lights.erase(repeated.begin(), repeated.end());
+    }
     std::vector<core::LocalLight> drawn;
     for (const core::LocalLight& light : lights) {
       if (drawn.size() >= core::internal::MAX_LOCAL_LIGHTS) break;

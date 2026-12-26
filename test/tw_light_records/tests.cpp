@@ -7,9 +7,10 @@
 // position and reach of every record the light draws held) drawn again as instances through the add-on's own
 // OnPointLightDraw (ring, twin draws, sort, AddLocalLights) and Trace (the pick), on the graphics card.
 //   limits   the frame's list holds what a full ring holds.
-//   logs     every logged frame: the list = the frame's different lights (reach > 0), each once with its colour; 0 missing.
+//   logs     every logged frame: the list = the frame's different lights (reach > 0), each once with its colour, in the order of
+//            their four numbers; 0 missing.
 //   twice    the largest frame drawn twice, as the game does with its two stencil variants: the twin left out, then one bit
-//            apart (every record of both read): 0 missing.
+//            apart (every record of both read): 0 missing, of each pair the first draw's kept.
 //   two      the largest frames of two battles in one frame (more different lights than 16,384): 0 missing.
 //   log      the light log's own file (version 3, RENODX_TW_LIGHT_ID_LOG and its marker): each record's place, reach and colour as
 //            the game's instance holds them, both draws of the frame.
@@ -35,6 +36,7 @@
 //            behind the camera stays, till a cut; other views' torches stay out; the range row leaves it alone; the row off: empty.
 // `time` prints instead what a frame costs on the largest logged frame: the reading draw (new places, a still camera) and
 // Trace's pick (Trace with the lights less Trace with one).
+// MUST FAIL (run.ps1 -Limits middle, runs): the light sort's middle counting pass left out, or its last loop (every run of one first number): `logs`.
 // MUST FAIL (run.ps1 -Limits): MAX_LOCAL_LIGHTS 8,192: `logs`, 1,384 missing in the largest frame of night1's window 1;
 // POINT_LIGHT_BYTES 512 KB: `two`; 512 KB for the screen-space copy alone: `screen`; a draw's
 // count not limited by the room left in the ring: `full`, or `device` when the copy past the end loses the device. Of `all`: no turn
@@ -311,7 +313,7 @@ int main(int argc, char** argv) {
   };
   struct Difference {
     size_t missing = 0;
-    size_t wrong = 0;  // not of the frame, twice, or with another colour
+    size_t wrong = 0;  // not of the frame, twice, or with another colour; one more: the list out of order
   };
   const auto difference = [](const std::vector<core::LocalLight>& read, std::set<Light> lights) {
     Difference result;
@@ -320,6 +322,7 @@ int main(int argc, char** argv) {
       if (lights.erase(light.light) == 0 || expected.colour != light.colour) ++result.wrong;
     }
     result.missing = lights.size();
+    result.wrong += (std::ranges::is_sorted(read, {}, &core::LocalLight::light) ? 0 : 1);
     return result;
   };
   const Log* night = &logs[0];
@@ -406,16 +409,15 @@ int main(int argc, char** argv) {
   };
   drawn_as("twice, the same bytes", {largest[0], largest[0]}, largest[0].size());
   {
-    // One bit apart in the colour's fourth channel, which no light uses.
+    // One bit apart in the colour's fourth channel, which no light uses: in the second draw, so in no light kept.
     std::vector<Instance> apart = largest[0];
-    apart[0].colour[3] = std::bit_cast<float>(1u);
+    for (Instance& instance : apart) instance.colour[3] = std::bit_cast<float>(1u);
     Draws draws = {largest[0], apart};
     const Difference found = difference(alone(draws), DifferentLights(draws));
     const size_t read = core::internal::point_light_readback.keys.size();
-    // The light with the odd bit may be the one kept: its colour then differs by that denormal alone.
-    row(found.missing == 0 && found.wrong <= 1 && read == largest[0].size() * 2,
+    row(found.missing == 0 && found.wrong == 0 && read == largest[0].size() * 2,
         "twice, a bit apart: " + std::to_string(read) + " of " + std::to_string(largest[0].size() * 2) + " records sorted: "
-            + std::to_string(found.missing) + " missing");
+            + std::to_string(found.missing) + " missing, " + std::to_string(found.wrong) + " wrong");
   }
   if (const Draws& second = other->frames[other->largest]; other != &logs[0]) {
     drawn_as("two battles in one frame", {largest[0], second[0]}, largest[0].size() + second[0].size());
