@@ -266,7 +266,7 @@ static bool WhatIsWritten() {
 
 // ---------------------------------------------------------------------------------------------------------------- G2
 static bool WhatIsOffered() {
-  enum class Traced : uint8_t { BUTTON, NO_CACHE, RESTIR_PT, SUN_ALONE };
+  enum class Traced : uint8_t { BUTTON, NO_CACHE, RAYS, RESTIR_PT, SUN_ALONE };
   struct State {
     uint32_t vendor;
     float method;
@@ -279,6 +279,8 @@ static bool WhatIsOffered() {
       {NVIDIA, DLSS, PERFORMANCE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {NVIDIA, DLSS, NATIVE, Traced::NO_CACHE, {LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}},
       {AMD, FSR, NATIVE, Traced::NO_CACHE, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
+      // The Rays step's one ray fills and reads the light cache too: Radiance Cache Updates alone parts Medium from High.
+      {NVIDIA, DLSS, NATIVE, Traced::RAYS, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {NVIDIA, DLSS, NATIVE, Traced::RESTIR_PT, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {AMD, FSR, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {INTEL, XESS, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
@@ -299,6 +301,7 @@ static bool WhatIsOffered() {
     }
     const page::Bindings& b = *page::level_state.page;
     if (state.traced == Traced::RESTIR_PT) page::ChooseGi(b, page::GI_UNIFIED);
+    if (state.traced == Traced::RAYS) page::ChooseGi(b, page::GI_RAYS);
     if (state.traced == Traced::NO_CACHE) game.Set("RayTracedSharc", 0.f);
     EXPECT(page::OfferedLevels(b) == state.offered);
     // The answer is about the levels, not about today's rows: the same from Low.

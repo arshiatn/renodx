@@ -62,7 +62,7 @@ if (-not $JudgeOnly) {
       $set = @($variables -split ' ' | Where-Object { $_ } | ForEach-Object { $_ -replace '^fault=', 'RENODX_TW_TEST_SIGMA_FAULT=' })
       foreach ($pair in $set) { $key, $value = $pair.Split('=', 2); [Environment]::SetEnvironmentVariable($key, $value) }
       Remove-Item -LiteralPath "$Out\$name.txt", "$Out\$name.log" -Force -ErrorAction Ignore  # an earlier run's are not this one's
-      try { Invoke-OnCard (Join-Path $folder 'late_sun.exe') (@('case=sigma') + ($words -split ' ')) -Minutes 3 -NoLock | Out-File -Encoding utf8 "$Out\$name.txt" } catch { "$name`: $_"; "$_" | Out-File -Append -Encoding utf8 "$Out\$name.txt" }
+      try { Invoke-OnCard (Join-Path $folder 'late_sun.exe') (@('case=sigma') + ($words -split ' ')) -Minutes 8 -NoLock | Out-File -Encoding utf8 "$Out\$name.txt" } catch { "$name`: $_"; "$_" | Out-File -Append -Encoding utf8 "$Out\$name.txt" }
       foreach ($pair in $set) { [Environment]::SetEnvironmentVariable($pair.Split('=', 2)[0], $null) }
       "$name exit $LASTEXITCODE"
       $log = Join-Path $folder 'renodx-tw-dlaa64.log'

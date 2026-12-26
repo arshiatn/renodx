@@ -1852,6 +1852,11 @@ static void PrintWords(const char* what, const std::optional<Words>& words, cons
 
 static bool BouncePtWords(Scene* scene) {
   enum Denoiser : uint32_t { RECONSTRUCTION, NRD, BUILT_IN, DENOISERS };
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  constexpr float RANGE = core::LIGHT_RANGE_METRES[1];  // BouncePlayer's Range row
+#else
+  constexpr float RANGE = core::LIGHT_BOUNCE_RANGE_DEFAULT;
+#endif
   bool right = true;
   for (uint32_t set = 0; set < DENOISERS * 4u; ++set) {
     const uint32_t denoiser = set / 4u;
@@ -1864,7 +1869,7 @@ static bool BouncePtWords(Scene* scene) {
     const Bounced rows = player.Steady(scene, 0.f);
     const core::Settings row_settings = scene->settings;
     EXPECT(rows.trace.has_value() && rows.bounce.has_value() && rows.bounce->scale == ((denoiser == RECONSTRUCTION || row_settings.unified) ? 1u : 2u)
-           && rows.bounce->range == core::LIGHT_RANGE_METRES[1]);
+           && rows.bounce->range == RANGE);
     for (const uint32_t key : {1u, 2u}) {
       const Bounced shown = player.Steady(scene, static_cast<float>(key));
       core::Settings settings = row_settings;

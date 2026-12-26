@@ -109,7 +109,7 @@ struct Menus {
   DXGI_FORMAT generated = DXGI_FORMAT_UNKNOWN;
   std::array<UINT, 2> input = {};  // the shared inputs' size and the frame's; {0, 0}: the display's, input_percent of it drawn
   UINT input_percent = 50;
-  std::array<uint32_t, 2> volume_cells = {};  // Smoke Light's; {0, 0}: off
+  std::array<uint32_t, 3> volume_cells = {};  // Smoke Light's; {}: off
   uint32_t preset = 12;  // DLSS's
   float exposure = 0.f;
   bridge_api::RayReconstruction reconstruction = RECONSTRUCTION;
@@ -736,8 +736,8 @@ int RunCase(std::string_view name) {
     Check(Lines(RAYS_OPENED) == 1, "the rays are there before the first change");
     const DWORD helper_id = GetProcessId(bridge.process);
     unsigned sets = bridge.sets;
-    for (const std::array<uint32_t, 2>& cells : {bridge_api::VolumeCells(bridge_api::RT_VOLUME_MEDIUM, 1920, 1080), bridge_api::VolumeCells(bridge_api::RT_VOLUME_HIGH, 1920, 1080),
-                                                 std::array<uint32_t, 2>{}}) {
+    for (const std::array<uint32_t, 3>& cells : {bridge_api::VolumeCells(bridge_api::RT_VOLUME_MEDIUM, 1920, 1080), bridge_api::VolumeCells(bridge_api::RT_VOLUME_HIGH, 1920, 1080),
+                                                 std::array<uint32_t, 3>{}}) {
       const auto frames_before = std::pair{bridge.fg_frame, bridge.fg_hudless};
       menus.volume_cells = cells;
       Check(menus.Evaluate(false) && bridge.sets == ++sets, "one new set for Smoke Light's cells, its first frame evaluated");
@@ -815,7 +815,7 @@ int RunCase(std::string_view name) {
     menus.height = 2160;
     menus.guides = true;
     menus.preset = PRESET_K;
-    menus.reconstruction = &reconstruction_f;
+    menus.reconstruction = reconstruction_f;
     menus.input = {3840, 2160};
     SetEnvironmentVariableW(L"RENODX_TW_TEST_DLSS_CREATE_FAILS", L"2");
     SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS", L"2");

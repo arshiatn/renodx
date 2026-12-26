@@ -34,7 +34,7 @@ RWBuffer<uint4> fog_picks[2] : register(u7, space4);
 RWBuffer<uint> fog_keys[2] : register(u9, space4);
 
 static const uint FOG_CELL_SLICES = 128u;     // [NV: rtx_global_volumetrics.h restirFroxelDepthSlices]
-static const float FOG_CELL_RANGE = 2000.f;   // units behind the near plane [OURS: a town and its fog; hers is a game's setting, 20 m as it ships]
+static const float FOG_CELL_RANGE = 2000.f;   // units behind the near plane [OURS OP-169: a town and its fog; hers is a game's setting, 20 m as it ships]
 static const float FOG_CELL_GUARD = 1.1f;     // the cells' camera is so much wider than the picture's [NV: rtx_global_volumetrics.cpp:847-849]
 static const uint FOG_NO_TORCH = 0xFFFFu;
 static const uint FOG_NO_KEY = 0xFFFFFFFFu;

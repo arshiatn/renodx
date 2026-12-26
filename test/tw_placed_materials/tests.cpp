@@ -318,12 +318,12 @@ class Scene {
     }
 
     bridge_api::fill_trace.store([] { hit::pages.Fill(); });
-    constexpr DWORD READY_MS = 180000;  // as tw_mask_rays: its pipelines take over a minute on a busy PC
+    constexpr DWORD READY_MS = 300000;  // as tw_mask_rays: against a hang only, its pipelines take minutes on a full PC
     bridge_api::first_answer_ms = READY_MS;
     if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) End("the bridge");
     auto& bridge = bridge_api::bridge;
     for (const ULONGLONG until = GetTickCount64() + READY_MS; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
-      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 180 s");
+      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 300 s");
     }
     if (!UseSet()) End("the bridge's set");
   }

@@ -1728,7 +1728,7 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
 
 // A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update, its readers and the
 // reference take the same one.
-// [OURS until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture. With
+// [OURS OP-003, until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture. With
 // RT_HIT_MATERIALS a surface that has a material takes it (ReadHitMaterial), this is the others'.]
 float3 HitColour(float3 hit, float3 hit_normal) {
   uint2 pixel;

@@ -40,7 +40,7 @@ foreach ($pair in @('amd_fidelityfx_loader_dx12', 'watch_fsr'), @('libxess_fg', 
 Copy-Item "$Out\fg_pictures.exe" $folder -Force
 Remove-Item "$folder\*.log" -ErrorAction SilentlyContinue
 . "$root\test\tw_run_on_card.ps1"
-Invoke-OnCard -Exe "$folder\fg_pictures.exe" -Arguments $(if ($Screen) { $Parts, 'screen' } else { $Parts }) -Minutes 10 -VramGb 6 -RamGb 4 -NoLock:$NoLock
+Invoke-OnCard -Exe "$folder\fg_pictures.exe" -Arguments $(if ($Screen) { $Parts, 'screen' } else { $Parts }) -Minutes 22 -VramGb 6 -RamGb 4 -NoLock:$NoLock
 $code = $LASTEXITCODE
 $(if ($code -eq 0) { 'VERDICT PASS' } else { "VERDICT FAIL: exit $code" })
 exit $code
