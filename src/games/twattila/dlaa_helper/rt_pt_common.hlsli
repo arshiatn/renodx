@@ -177,6 +177,8 @@ RAB_Material PtUnpackMaterial(uint2 packed) {
 
 // PtPackMaterial.x's spare bits: the pixel lay on a plane (rt_scene.hlsli PlanarOf), so its rays left along the normal.
 static const uint PT_PLANAR = 1u << 24;
+// And that it shone on a plant or cloth (PtStrand).
+static const uint PT_STRAND = 1u << 25;
 
 // The primary surface's base colour in the path's throughput, the target and the final demodulation. NVIDIA's sample takes
 // the G-buffer's unchanged (RtxdiApplicationBridge\RAB_Material.hlsli:79).

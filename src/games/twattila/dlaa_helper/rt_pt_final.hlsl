@@ -101,7 +101,11 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // By the normal as it was drawn, as RAB_GetGBufferSurface asks it, not the bent one of a surface that shines.
   const Neighbours neighbours = LoadNeighbours(int2(pixel));
   float3 drawn_normal = surface.normal;
-  if (PtShines(surface)) drawn_normal = PT_KEPT_NORMAL(PixelNormalOf(pixel, positions[pixel], GuideNormal(pixel), neighbours));
-  pt_previous_base_colour[pixel] = material.x | (PlanarOf(positions[pixel], drawn_normal, neighbours) ? PT_PLANAR : 0u);
+  uint strand = 0u;
+  if (PtShines(surface)) {
+    drawn_normal = PT_KEPT_NORMAL(PixelNormalOf(pixel, positions[pixel], GuideNormal(pixel), neighbours));
+    strand = PtStrand(pixel) ? PT_STRAND : 0u;
+  }
+  pt_previous_base_colour[pixel] = material.x | (PlanarOf(positions[pixel], drawn_normal, neighbours) ? PT_PLANAR : 0u) | strand;
   pt_previous_specular_rough[pixel] = material.y;
 }

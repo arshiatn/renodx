@@ -315,6 +315,9 @@ bool PtShines(RAB_Surface surface) {
 #endif
 }
 
+// Whether grass, leaves or cloth is on the pixel, by the add-on's mark (material_id.hlsli: NRD's id 2).
+bool PtStrand(uint2 pixel) { return NrdMaterialId(guide_normals[pixel].a) == 2.f; }
+
 // The base colour of the surface's matte lobe: a primary's PtBaseColour, which the final pass divides out again; a shiny one's as it
 // is, for the shine is light of its own and needs no floor.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Material.hlsli:79 and
@@ -738,6 +741,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   float4 position;
   float3 eye;
   bool planar;
+  bool strand;
   Neighbours neighbours;
   surface.specular_f0 = 0.f;
   if (previous) {
@@ -747,6 +751,11 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     surface.normal = OctahedralDecode(pt_previous_normals[at]);
     const uint2 words = uint2(pt_previous_base_colour[at], pt_previous_specular_rough[at]);
     planar = (words.x & PT_PLANAR) != 0u;
+#if defined(MUTANT_LAST_STRAND_LOST)
+    strand = false;  // tests only
+#else
+    strand = (words.x & PT_STRAND) != 0u;
+#endif
 #if defined(MUTANT_PREV_MATERIAL_NOW)
     surface.albedo = guide_albedo[at].rgb;
     surface.roughness = guide_roughness[at];
@@ -765,6 +774,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
     neighbours = LoadNeighbours(pixel);
     surface.normal = PT_KEPT_NORMAL(PixelNormalOf(at, position, GuideNormal(at), neighbours));
     planar = PlanarOf(position, surface.normal, neighbours);
+    strand = PtStrand(at);
 #if defined(MUTANT_GUIDE_COLOUR)
     surface.albedo = guide_albedo[at].rgb;
 #else
@@ -781,14 +791,18 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   surface.view_direction = normalize(eye - position.xyz);
   // [OURS OP-256]: a primary has the face rule only where it shines. NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the
   // triangle's normal in its G-buffer. The game gives grass an upright normal on standing cards: that light is meant for the normal,
-  // not for the card, and the rule took 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule.
+  // not for the card, and the rule took 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule. Grass that
+  // shines (the ground's F0 under its blades), leaves and cloth stay without it too.
+#if defined(MUTANT_STRAND_FACE)
+  strand = false;  // tests only
+#endif
   // Where it shines its lobes stand about the reflections' own normal (LobeNormal, rt_path.hlsli ReflectPixel), but its rays start
   // along the plane, or along the normal as it was drawn, never along the bent one. Last frame's normal was kept bent: not again.
   float3 leaving = surface.normal;
   if (PtShines(surface)) {
     const float3 plane = previous ? SurfaceNormalBy(pixel, int2(width, height), position, neighbours, previous_view_projection, eye)
                                   : SurfaceNormalOf(pixel, position, neighbours);
-    if (PlaneTrusted(position, plane, neighbours, true)) {
+    if (!strand && PlaneTrusted(position, plane, neighbours, true)) {
       surface.face_normal = plane;
       leaving = plane;
       planar = PlanarOf(position, plane, neighbours);

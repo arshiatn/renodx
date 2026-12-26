@@ -127,11 +127,13 @@ struct Seen {
   const Row4& Start(size_t pixel) const { return rows[(pixel * 6) + 1]; }  // where its rays leave
   float Roughness(size_t pixel) const { return rows[(pixel * 6) + 1][3]; }
   const Row4& Normal(size_t pixel) const { return rows[(pixel * 6) + 3]; }
+  bool HasFaceRule(size_t pixel) const { return rows[(pixel * 6) + 3][3] != 0.f; }
+  bool Strand(size_t pixel) const { return rows[(pixel * 6) + 4][3] != 0.f; }
   const Row4& Albedo(size_t pixel) const { return rows[(pixel * 6) + 5]; }
 };
-inline Seen Surfaces(Picture* picture, const Chain& chain, bool previous) {
+inline Seen Surfaces(Picture* picture, const Chain& chain, bool previous, bool shines = false) {
   PtConstants constants = chain.Constants();
-  constants.flags = (previous ? twattila::dlaa_helper::PT_HISTORY : 0u);
+  constants.flags = (previous ? twattila::dlaa_helper::PT_HISTORY : 0u) | (shines ? twattila::dlaa_helper::PT_LOBES : 0u);
   if (!picture->Run("", {"PICTURE_SURFACE"}, constants, chain.Now(), chain.Before())) return {.rows = std::vector<Row4>(size_t{PICTURE_PIXELS} * 6)};
   return {.rows = picture->Rows(size_t{PICTURE_PIXELS} * 6)};
 }
@@ -397,6 +399,7 @@ class TemporalTest {
   void Run() {
     if (!picture_->Create()) return Check(false, "T: the picture's scene");
     LeavesItsFace();
+    PlantsHaveNoFaceRule();
     AddsUp();
     for (const uint32_t sheet : {0u, CLOTH, LEAVES}) IsCarried(sheet);
     IsCarried(0, Lights::REAL_TORCHES);
@@ -584,10 +587,17 @@ class TemporalTest {
 
   // A matte primary surface has no face rule (rt_rtxdi_pt_bridge.hlsli [OURS OP-256]), so some of its paths end on it: their share, none
   // where it shines, which brings NVIDIA's rule there too (a roughness of 0.5 and F0 0.04), and none without the rule where the normal
-  // map leaves the face's normal alone (PICTURE_FLAT): the tilt is the whole cause.
+  // map leaves the face's normal alone (PICTURE_FLAT): the tilt is the whole cause. Plants and cloth that shine have no face rule either.
   void LeavesItsFace() {
-    for (const auto& [shines, flat] : std::vector<std::pair<bool, bool>>{{true, false}, {false, true}, {false, false}}) {
-      picture_->more_defines = flat ? std::vector<std::string>{"PICTURE_FLAT"} : (shines ? std::vector<std::string>{"PICTURE_F0=0.2314f"} : std::vector<std::string>{});
+    struct Surface {
+      bool shines = false;
+      bool strand = false;
+      std::vector<std::string> defines;
+    };
+    for (const auto& [shines, strand, defines] : {Surface{.shines = true, .defines = {"PICTURE_F0=0.2314f"}}, Surface{.shines = true, .strand = true, .defines = {"PICTURE_F0=0.2314f", "PICTURE_STRAND=1"}},
+                                                  Surface{.defines = {"PICTURE_FLAT"}}, Surface{}}) {
+      const bool flat = !shines && !defines.empty();
+      picture_->more_defines = defines;
       Chain chain(picture_);
       chain.frame.lobes = shines;
       if (!chain.Paths(first_)) return Check(false, "T-0: the new paths");
@@ -613,12 +623,45 @@ class TemporalTest {
         own_inside += inside ? 1 : 0;
       }
       const std::string text = std::format("{} of {} paths joined at their first hit end on their own pixel's face ({:.3f} %, {:.3f} % of the light), {} of them inside it", own, lit, Share(own, lit), 100. * own_light / light, own_inside);
-      if (shines) {
+      if (strand) {
+        Check(own * 100 >= lit && lit >= 1000, "T-0 a shiny plant's or cloth's, without the face rule: " + text);
+      } else if (shines) {
         Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 a shiny surface, which has the face rule: " + text);
       } else if (flat) {
         Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0 no face rule, the face's own normal: " + text);
       } else {
         Check(own * 100 >= lit, "T-0 as it is, no face rule there: " + text);
+      }
+    }
+  }
+
+  // Every other tile a plant's or cloth's, all of them shiny: those have no face rule, the others have it, in this frame and read back as the
+  // last one's. The controls: the exception left out; the mark not read back.
+  void PlantsHaveNoFaceRule() {
+    for (const std::string mutant : {"", "MUTANT_STRAND_FACE", "MUTANT_LAST_STRAND_LOST"}) {
+      picture_->more_defines = {"PICTURE_F0=0.2314f", "PICTURE_STRAND=0"};
+      if (!mutant.empty()) picture_->more_defines.push_back(mutant);
+      Chain chain(picture_);
+      chain.frame.lobes = true;
+      const bool ran = chain.Frame(first_) && chain.Paths(first_);
+      const std::array<Seen, 2> frames = {Surfaces(picture_, chain, false, true), Surfaces(picture_, chain, true, true)};
+      picture_->more_defines.clear();
+      if (!ran) return Check(false, "T-0b: the passes");
+      std::array<size_t, 2> pixels = {};                // the others', the plants'
+      std::array<std::array<size_t, 2>, 2> ruled = {};  // this frame's and the last one's, each with those two
+      for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+        if (!frames[0].Valid(pixel) || !frames[1].Valid(pixel)) continue;
+        const size_t plant = frames[0].Strand(pixel) ? 1 : 0;
+        ++pixels[plant];
+        for (size_t frame = 0; frame < 2; ++frame) ruled[frame][plant] += frames[frame].HasFaceRule(pixel) ? 1 : 0;
+      }
+      const std::string text = std::format("the face rule on {} (last frame's {}) of {} pixels of plants and cloth, on {} ({}) of {} others", ruled[0][1], ruled[1][1], pixels[1],
+                                           ruled[0][0], ruled[1][0], pixels[0]);
+      const bool others = pixels[0] >= 1000 && pixels[1] >= 1000 && ruled[0][0] * 10 >= pixels[0] * 9 && ruled[1][0] * 10 >= pixels[0] * 9;
+      if (mutant.empty()) {
+        Check(others && ruled[0][1] == 0 && ruled[1][1] == 0, "T-0b: " + text);
+      } else {
+        Check(others && ruled[1][1] * 10 >= pixels[1] * 9 && (ruled[0][1] == 0) == (mutant == "MUTANT_LAST_STRAND_LOST"), "T-0b control: " + mutant + ": " + text);
       }
     }
   }
