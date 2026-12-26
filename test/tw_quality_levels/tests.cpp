@@ -847,7 +847,7 @@ static bool TorchSteps() {
       game.Set(TORCHES, static_cast<float>(step));
       Save();
     }
-    if (tw_level_mutant == 43) Forget(TORCHES);
+    if (tw_level_mutant == 65) Forget(TORCHES);
     const Game game(NVIDIA);
     const Setting* row = game.Row(TORCHES);
     EXPECT(row->GetValue() == static_cast<float>(step) && row->labels.size() == STEPS.size() && row->labels[step] == STEPS[step].label);
@@ -875,6 +875,8 @@ static constexpr std::array GATES = std::to_array<Gate>({
     {"G7 a script's word", ScriptsWord},
     {"G8 the torches' steps", TorchSteps},
 });
+// The torches' planted faults find their gate by its function: gates of other branches may stand before it.
+static constexpr size_t TORCH_GATE = std::ranges::find(GATES, &TorchSteps, &Gate::passes) - GATES.begin();
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -920,8 +922,8 @@ int main() {
       std::ranges::find(rows, std::string_view(BALANCED), &page::LevelRow::key)->key = "RayTracedReuseBalance";
       page::LEVEL_TABLES.front().rows = rows;
     }
-    // 42: Ultra's step from the time the row had three.
-    if (mutant.number == 42) {
+    // 64: Ultra's step from the time the row had three.
+    if (mutant.number == 64) {
       std::ranges::find(rows, std::string_view(TORCHES), &page::LevelRow::key)->values[LEVEL_ULTRA - 1] = 2.f;
       page::LEVEL_TABLES.front().rows = rows;
     }
