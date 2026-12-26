@@ -21890,7 +21890,11 @@ class RtScene12 {
     ao_denoising_ = ao_denoising;
     // At a cut (RT_DI_RESET: also the frames whose picture was not used, and the first one after them) the same histories, and the
     // lights' kept bits too [NV: dxvk-remix rtx_context.cpp:423, :1965 -> rtx_nrd_context.cpp:652, :936; NRDSample.cpp:3481].
+#if defined(CONTROL_CUT_KEEPS_HISTORY)  // tests only (test/tw_nrd_camera_cut): a cut the histories are not told of
+    const bool cut = false;
+#else
     const bool cut = version >= 32 && (shared.rt_di_flags & dlaa_bridge::RT_DI_RESET) != 0;
+#endif
     const bool denoisers_restart = ao_denoiser_changed || cut;
     if (denoisers_restart) {
       denoisers_reset_frame_ = frame;
