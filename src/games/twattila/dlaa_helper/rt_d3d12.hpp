@@ -381,6 +381,13 @@
 #include "rt_di_shade_pair_omm.h"
 #include "rt_nrd_finish_PAIR.h"
 #include "rt_nrd_front_PAIR.h"
+// Its history confidence (R-2760, Di).
+#include "rt_di_confidence_BLUR.h"
+#include "rt_di_confidence_CONVERT.h"
+#include "rt_di_confidence_HOLD.h"
+#include "rt_di_confidence_LIGHT.h"
+#include "rt_di_gradient.h"
+#include "rt_di_gradient_omm.h"
 #define RENODX_NRD_PAIR 1
 #endif
 // NVIDIA's adaptive light sampling (NEE-AT, RTXPT 303b408) in place of its DI passes: NVIDIA's own passes, the inputs of the late
@@ -983,11 +990,7 @@ class RtScene12 {
     }
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // ReSTIR PT reads its duplication maps as UAVs: optional in D3D12 for their formats.
-    pt_formats_ = std::ranges::all_of(std::array{PT_DUP_MAP_FORMAT, PT_SMOOTHED_FORMAT}, [&](DXGI_FORMAT format) {
-      D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {.Format = format};
-      return SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)))
-             && (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
-    });
+    pt_formats_ = TypedLoads(PT_DUP_MAP_FORMAT) && TypedLoads(PT_SMOOTHED_FORMAT);
 #endif
 #if defined(NRD_SAMPLER_ARMS)
     // R-1931's lab sampler arms (design d_r1931_1217.md rev 3.1 section 6). First (rev 3 Opus S9) the 64-bit shader
@@ -1719,6 +1722,13 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = LATE_VISIBILITY},
         // The guides' normals as written (u174).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 174, .OffsetInDescriptorsFromTableStart = GUIDE_NORMALS_WRITTEN},
+        // The pair's history confidence (R-2760): u144-u147, u170-u173, u176-u178.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = TORCH_LUMINANCE - TORCH_CONFIDENCE, .BaseShaderRegister = 144,
+         .OffsetInDescriptorsFromTableStart = TORCH_CONFIDENCE},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = BLOCK_SURFACE - TORCH_LUMINANCE, .BaseShaderRegister = 170,
+         .OffsetInDescriptorsFromTableStart = TORCH_LUMINANCE},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = HIT_MATERIALS - BLOCK_SURFACE, .BaseShaderRegister = 176,
+         .OffsetInDescriptorsFromTableStart = BLOCK_SURFACE},
         // The placed draws' materials (rt_hit_materials.hlsli): space 5's t0 to t23 and u0 to u5.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = HitMaterialData::VIEWS_READ, .BaseShaderRegister = 0, .RegisterSpace = 5,
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS},
@@ -1905,6 +1915,11 @@ class RtScene12 {
 #endif
 #if defined(RENODX_NRD_PAIR)
       add_query_ahead(RT_DI_SHADE_PAIR, RT_DI_SHADE_PAIR_OMM);
+      add_query_ahead(RT_DI_GRADIENT, RT_DI_GRADIENT_OMM);
+      add_ahead(RT_DI_CONFIDENCE_LIGHT);
+      add_ahead(RT_DI_CONFIDENCE_BLUR);
+      add_ahead(RT_DI_CONFIDENCE_CONVERT);
+      add_ahead(RT_DI_CONFIDENCE_HOLD);
 #endif
 #if defined(RENODX_NEEAT)
       add_ahead(RT_NEEAT_INPUTS);
@@ -2255,6 +2270,16 @@ class RtScene12 {
           && (dxr12_ ? MakePso(std::data(RT_DI_SHADE_PAIR_OMM), std::size(RT_DI_SHADE_PAIR_OMM), &di_shade_pair_pipeline_)
                      : MakePso(std::data(RT_DI_SHADE_PAIR), std::size(RT_DI_SHADE_PAIR), &di_shade_pair_pipeline_)))) {
       di_shade_pair_pipeline_.Reset();
+    }
+    // The pair's history confidence, all or none (none: NRD takes the light without it): it reads two formats back that D3D12 leaves to the card.
+    if (!(di_shade_pair_pipeline_ && TypedLoads(DXGI_FORMAT_R16G16_FLOAT) && TypedLoads(DXGI_FORMAT_R8_UNORM)
+          && (dxr12_ ? MakePso(std::data(RT_DI_GRADIENT_OMM), std::size(RT_DI_GRADIENT_OMM), &di_gradient_pipeline_)
+                     : MakePso(std::data(RT_DI_GRADIENT), std::size(RT_DI_GRADIENT), &di_gradient_pipeline_))
+          && MakePso(std::data(RT_DI_CONFIDENCE_LIGHT), std::size(RT_DI_CONFIDENCE_LIGHT), &confidence_light_pipeline_)
+          && MakePso(std::data(RT_DI_CONFIDENCE_BLUR), std::size(RT_DI_CONFIDENCE_BLUR), &confidence_blur_pipeline_)
+          && MakePso(std::data(RT_DI_CONFIDENCE_CONVERT), std::size(RT_DI_CONFIDENCE_CONVERT), &confidence_convert_pipeline_)
+          && MakePso(std::data(RT_DI_CONFIDENCE_HOLD), std::size(RT_DI_CONFIDENCE_HOLD), &confidence_hold_pipeline_))) {
+      di_gradient_pipeline_.Reset();
     }
 #endif
 #if defined(RENODX_NEEAT)
@@ -2981,6 +3006,9 @@ class RtScene12 {
       signal->denoiser.reset();
       signal->failed = false;
     }
+#if defined(RENODX_NRD_PAIR)
+    pair_confidence_ = {};
+#endif
     nrd_bounce_hit_distance_.Reset();
     nrd_bounce_motion_.Reset();
     nrd_bounce_motion_failed_ = false;
@@ -3645,6 +3673,17 @@ class RtScene12 {
         nrd("nrd_pair_specular", NRD_PAIR_SPECULAR),
         nrd("nrd_pair_view_z", NRD_PAIR_VIEW_Z),
         nrd("nrd_pair_normal_roughness", NRD_PAIR_NORMAL_ROUGHNESS),
+        nrd("torch_confidence_matte", TORCH_CONFIDENCE),
+        nrd("torch_confidence_shine", TORCH_CONFIDENCE + 1),
+        nrd("nrd_pair_last_matte", PAIR_LAST_CLEAN),
+        nrd("nrd_pair_last_shine", PAIR_LAST_CLEAN + 1),
+        nrd("torch_luminance_0", TORCH_LUMINANCE),
+        nrd("torch_luminance_1", TORCH_LUMINANCE + 1),
+        nrd("torch_gradient_0", TORCH_GRADIENT),
+        nrd("torch_gradient_1", TORCH_GRADIENT + 1),
+        nrd("torch_block_surface", BLOCK_SURFACE),
+        nrd("torch_confidence_held_matte", HELD_CONFIDENCE),
+        nrd("torch_confidence_held_shine", HELD_CONFIDENCE + 1),
         nrd("nrd_reflect_view_z", NRD_REFLECT_VIEW_Z),
         nrd("nrd_reflect_normal_roughness", NRD_REFLECT_NORMAL_ROUGHNESS),
         nrd("nrd_reflect_signal", NRD_REFLECT_SIGNAL),
@@ -5248,9 +5287,71 @@ class RtScene12 {
       return false;
     }
     const uint32_t version = std::max(playback_.version, block->version);
+    // RENODX_TW_PLAY_TORCHES=<first held frame>,<last>,<n>,<factor>,<0 | 1> (tests: torches that change under a held frame): in those held
+    // frames every n-th torch of the frame's whole list (of its 128 without one) has its colour times the factor; 0: it leaves both lists. 1:
+    // in the odd held frames alone.
+    struct ToldTorches {
+      uint32_t first = 0;
+      uint32_t last = 0;
+      uint32_t every = 0;  // 0: not told
+      float factor = 1.f;
+      uint32_t odd = 0;
+    };
+    static const ToldTorches told_torches = [] {
+      std::array<char, 64> value = {};
+      ToldTorches told;
+      if (GetEnvironmentVariableA("RENODX_TW_PLAY_TORCHES", value.data(), static_cast<DWORD>(value.size())) != 0
+          && sscanf_s(value.data(), "%u,%u,%u,%f,%u", &told.first, &told.last, &told.every, &told.factor, &told.odd) != 5) {
+        told.every = 0;
+      }
+      return told;
+    }();
+    static std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> recorded_torches;  // the playing frame's
+    std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> torches = request.lights;
+    if (request.header.request == 1 || request.lights != nullptr) {
+      recorded_torches = request.lights;
+    }
+    if (told_torches.every != 0 && playback_.held_frames >= std::max(told_torches.first, 1u) && playback_.held_frames <= told_torches.last
+        && (told_torches.odd == 0 || (playback_.held_frames & 1u) != 0)) {
+      std::set<std::array<float, 3>> told_places;
+      if (recorded_torches != nullptr) {
+        for (size_t light = 0; light < recorded_torches->size(); light += told_torches.every) {
+          const float (&place)[3] = (*recorded_torches)[light].place;
+          told_places.insert({place[0], place[1], place[2]});
+        }
+      }
+      if (torches != nullptr) {
+        auto changed = std::make_shared<std::vector<dlaa_bridge::RtLight>>();
+        for (dlaa_bridge::RtLight light : *torches) {
+          if (told_places.contains({light.place[0], light.place[1], light.place[2]})) {
+            if (told_torches.factor == 0.f) continue;
+            for (float& channel : light.colour) channel *= told_torches.factor;
+          }
+          changed->push_back(light);
+        }
+        torches = std::move(changed);
+      }
+      uint32_t kept = 0;
+      const uint32_t drawn = std::min(block->rt_light_count, dlaa_bridge::RT_ALL_LIGHTS);
+      for (uint32_t light = 0; light < drawn; ++light) {
+        std::array<float, 4> place;
+        std::array<float, 4> colour;
+        std::copy_n(SharedLight(*block, light, false), 4, place.begin());
+        std::copy_n(SharedLight(*block, light, true), 4, colour.begin());
+        if (recorded_torches != nullptr ? told_places.contains({place[0], place[1], place[2]}) : light % told_torches.every == 0) {
+          if (told_torches.factor == 0.f) continue;
+          for (size_t channel = 0; channel < 3; ++channel) colour[channel] *= told_torches.factor;
+        }
+        std::ranges::copy(place, const_cast<float*>(SharedLight(*block, kept, false)));  // the block is this play's own
+        std::ranges::copy(colour, const_cast<float*>(SharedLight(*block, kept, true)));
+        block->rt_light_kinds[kept] = block->rt_light_kinds[light];
+        ++kept;
+      }
+      block->rt_light_count = kept;
+    }
     // The frame's whole list of torches (main.cpp lights_of): its first request's file has it, a trace without one plays the 128.
     if (request.header.request == 1 || request.lights != nullptr) {
-      UseLightList(request.lights);
+      UseLightList(torches);
       if (static bool said = false; version >= 46 && request.lights == nullptr
                                     && (block->rt_light_flags & (dlaa_bridge::RT_LIST_WHOLE | dlaa_bridge::RT_LIST_SMOKE)) != 0
                                     && block->rt_light_total != 0 && !std::exchange(said, true)) {
@@ -10764,6 +10865,78 @@ class RtScene12 {
         }
 #if defined(RENODX_NRD_PAIR)
         if (by_nrd) {
+          // How much of NRD's history of the torches and the paths still holds where a torch changed (IN_DIFF_CONFIDENCE, IN_SPEC_CONFIDENCE):
+          // rt_di_gradient.hlsl, then rt_di_confidence.hlsl [NV: RTXDI FullSample SceneRenderer.cpp:1530-1561, behind the shading]. Before
+          // RunPair, which leaves NRD's own bindings, and before the light surface's copy.
+#if defined(RENODX_RECORDER)
+          // RENODX_TW_TEST_TORCH_CONFIDENCE (tests only): 0 none, 1 a change held against the torches alone (RTXDI's), 2 held frames too.
+          static const wchar_t arm = [] {
+            std::array<wchar_t, 4> value = {};
+            GetEnvironmentVariableW(L"RENODX_TW_TEST_TORCH_CONFIDENCE", value.data(), static_cast<DWORD>(value.size()));
+            return value[0];
+          }();
+#else
+          constexpr wchar_t arm = L'\0';
+#endif
+          const std::array<uint32_t, 2> grid = {(decided.size[0] + 2) / 3, (decided.size[1] + 2) / 3};  // rt_di_confidence.hlsli GRADIENT_BLOCK
+          const bool last_known = pair_confidence_.luminance[0] && (decided.di_pass[2] & 1u) != 0 && pair_.luminance_frame + 1 == decided.frame
+                                  && pair_.cleaned_frame + 1 == decided.frame && arm != L'0';
+          if (last_known && pair_confidence_.grid != grid && WaitFor(own_value_)) {
+            // Exactly the blocks' size, for NRD reads them over their whole width. Their views change once the GPU is past the lists that
+            // read the old ones'.
+            pair_confidence_.grid = grid;
+            pair_confidence_.whole = true;
+            pair_.held_frame = UINT32_MAX;
+            const auto make = [&](DXGI_FORMAT format, UINT descriptor, ComPtr<ID3D12Resource>* texture) {
+              const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+              const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = grid[0], .Height = grid[1], .DepthOrArraySize = 1,
+                                                .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+              if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
+                                                          IID_PPV_ARGS(texture->ReleaseAndGetAddressOf())))) {
+                pair_confidence_.whole = false;
+              }
+              Written(texture->Get(), format, descriptor);
+            };
+            for (UINT lobe = 0; lobe < 2; ++lobe) {
+              make(DXGI_FORMAT_R8_UNORM, TORCH_CONFIDENCE + lobe, &pair_confidence_.confidence[lobe]);
+              make(DXGI_FORMAT_R8_UNORM, HELD_CONFIDENCE + lobe, &pair_confidence_.held[lobe]);
+              make(DXGI_FORMAT_R16G16B16A16_FLOAT, TORCH_GRADIENT + lobe, &pair_confidence_.gradient[lobe]);
+            }
+            make(DXGI_FORMAT_R32G32B32A32_UINT, BLOCK_SURFACE, &pair_confidence_.blocks);
+            if (!pair_confidence_.whole) {
+              SayNoConfidence();
+            }
+          }
+          if (last_known && pair_confidence_.grid == grid && pair_confidence_.whole) {
+            Mark(list, L"torch light confidence");
+            const bool holds = arm == L'2';
+            const bool held_last = holds && pair_.held_frame + 1 == decided.frame;
+            std::array<uint32_t, 4> words = {grid[0], grid[1], 0u, (holds ? 2u : 0u) | (held_last ? 4u : 0u)};
+            const auto pass_blocks = [&](ID3D12PipelineState* pipeline, uint32_t step) {
+              words[2] = step;
+              list->SetPipelineState(pipeline);
+              list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(words.size()), words.data(), static_cast<UINT>(decided.di_pass.size()));
+              list->Dispatch((grid[0] + 7) / 8, (grid[1] + 7) / 8, 1);
+              list->ResourceBarrier(1, &uav_barrier);
+            };
+            pass_blocks(di_gradient_pipeline_.Get(), 0);
+            if (arm != L'1') {
+              pass_blocks(confidence_light_pipeline_.Get(), 0);
+            }
+            for (uint32_t step = 1; step <= 5; ++step) {
+              pass_blocks(confidence_blur_pipeline_.Get(), step);
+            }
+            pass_blocks(confidence_convert_pipeline_.Get(), 0);
+            if (holds) {
+              pass_blocks(confidence_hold_pipeline_.Get(), 0);
+              pair_.held_frame = decided.frame;
+            }
+            pair_.confidence_frame = decided.frame;
+            if (static bool said = false; details_ && !std::exchange(said, true)) {
+              slow_report_ += std::format("{}[TW ray tracing] NRD pair: history confidence on, {} x {}.", slow_report_.empty() ? "" : "\n", grid[0], grid[1]);
+            }
+          }
+          pair_.luminance_frame = decided.frame;
           pair_.waiting_frame = decided.frame;
         }
         if (by_nrd && (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) == 0) {
@@ -11731,8 +11904,18 @@ class RtScene12 {
     BODY_TABLE_WRITTEN = LATE_END,
     // u174: the guides' normals as rt_reflect_normal.cs_6_5.hlsl writes them (null without them).
     GUIDE_NORMALS_WRITTEN,
+    // The pair's history confidence (R-2760; null without the pair). u144, u145: NRD's two inputs; u146, u147: the pair's two outputs, the
+    // last frame's until its next run (rt_di_confidence.hlsl).
+    TORCH_CONFIDENCE,
+    PAIR_LAST_CLEAN = TORCH_CONFIDENCE + 2,
+    // u170, u171: the torch picks' brightness, two traces in turns (rt_di_shade.hlsl); u172, u173: its change (rt_di_gradient.hlsl).
+    TORCH_LUMINANCE = PAIR_LAST_CLEAN + 2,
+    TORCH_GRADIENT = TORCH_LUMINANCE + 2,
+    // u176: the blocks' surfaces; u177, u178: the confidence held for the next trace (tests).
+    BLOCK_SURFACE = TORCH_GRADIENT + 2,
+    HELD_CONFIDENCE,
     // Space 5 (HitMaterialData::MakeViews; empty until a request with materials).
-    HIT_MATERIALS,
+    HIT_MATERIALS = HELD_CONFIDENCE + 2,
 #if defined(RENODX_PT_REUSE_TESTS)
     // u152-u154 (rt_pt_pair.hlsli), u161 (rt_pt_truth.hlsl), u162 and u163, null.
     PT_PAIR_SLOTS = HIT_MATERIALS + HitMaterialData::DESCRIPTORS,
@@ -11767,6 +11950,7 @@ class RtScene12 {
                 && UNUSED_U113 == BODY_ANSWERS + 1 && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
   static_assert(NRD_PAIR_DIFFUSE - UNUSED_U113 + 113 == 120 && LIGHT_PDF_WRITTEN_SMALL == NRD_PAIR_NORMAL_ROUGHNESS + 1);
   static_assert(LATE_VIEW_Z - LATE_VISIBILITY + 133 == 136 && LATE_END - LATE_VISIBILITY + 133 == 144);
+  static_assert(PAIR_LAST_CLEAN - TORCH_CONFIDENCE + 144 == 146 && TORCH_GRADIENT - TORCH_LUMINANCE + 170 == 172 && HELD_CONFIDENCE - BLOCK_SURFACE + 176 == 177);
   static constexpr UINT LightPdfWritten(UINT mip) {
     return (mip < LIGHT_PDF_LARGE_MIPS) ? (LIGHT_PDF_WRITTEN + mip) : (LIGHT_PDF_WRITTEN_SMALL + mip - LIGHT_PDF_LARGE_MIPS);
   }
@@ -11782,9 +11966,9 @@ class RtScene12 {
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 35;
+  static constexpr size_t TABLE_RANGES = 38;
 #else
-  static constexpr size_t TABLE_RANGES = 33;
+  static constexpr size_t TABLE_RANGES = 36;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -14587,6 +14771,10 @@ class RtScene12 {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     for (const UINT descriptor : {LATE_DEPTH, LATE_SURFACE}) device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
+    WriteNullConfidence();
+    for (UINT descriptor = PAIR_LAST_CLEAN; descriptor < TORCH_LUMINANCE; ++descriptor) {
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
+    }
     device_->CreateShaderResourceView(nullptr, &NO_LISTED_LIGHTS, Descriptor(TORCH_LIST));
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_MAPS));
     device_->CreateShaderResourceView(nullptr, &GEO_NORMALS_VIEW, Descriptor(GEO_NORMALS));
@@ -14615,6 +14803,17 @@ class RtScene12 {
     if (!cache_keys_) {
       WriteNullCacheDescriptors();
     }
+  }
+  // The pair's history confidence's places but NRD's own two (PAIR_LAST_CLEAN).
+  void WriteNullConfidence() const {
+    for (const UINT descriptor : {UINT{TORCH_CONFIDENCE}, TORCH_CONFIDENCE + 1u, UINT{HELD_CONFIDENCE}, HELD_CONFIDENCE + 1u}) {
+      Written(nullptr, DXGI_FORMAT_R8_UNORM, descriptor);
+    }
+    for (UINT turn = 0; turn < 2; ++turn) {
+      Written(nullptr, DXGI_FORMAT_R16G16_FLOAT, TORCH_LUMINANCE + turn);
+      Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, TORCH_GRADIENT + turn);
+    }
+    Written(nullptr, DXGI_FORMAT_R32G32B32A32_UINT, BLOCK_SURFACE);
   }
   // The cache's six places alone: after a failed EnsureCache every other view of the heap holds its resource, and lists on
   // the GPU read them.
@@ -15591,6 +15790,12 @@ class RtScene12 {
                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
     return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource->GetAddressOf())));
   }
+  // Whether a shader reads a UAV of `format` back.
+  bool TypedLoads(DXGI_FORMAT format) const {
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {.Format = format};
+    return SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)))
+           && (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
+  }
   void Written(ID3D12Resource* resource, DXGI_FORMAT format, UINT descriptor) const {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor(descriptor));
@@ -15834,15 +16039,16 @@ class RtScene12 {
   // The torches' light and the paths' in one REBLUR_DIFFUSE_SPECULAR [NV: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:1131-1135,
   // ShadingHelpers.hlsli:125-205], over the render pixels at the shared textures' size. False: RT_NRD_OFF_PAIR.
   bool EnsurePair(uint32_t frame) {
-    // Its bytes a render pixel: REBLUR_DIFFUSE_SPECULAR's 75 (148 MB at 1920 x 1080 [NV: NRD README.md:1022]) and 40 of TEXTURES.
-    constexpr uint64_t PIXEL_BYTES = 115;
+    // Its bytes a render pixel: REBLUR_DIFFUSE_SPECULAR's 75 (148 MB at 1920 x 1080 [NV: NRD README.md:1022]), 40 of TEXTURES and 12 of its
+    // history confidence (8 of the picks' brightness, 36 a block of 3 x 3).
+    constexpr uint64_t PIXEL_BYTES = 127;
     static constexpr std::array<NrdTexture, 6> TEXTURES = {{
         {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_PAIR_VIEW_Z},
         {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_PAIR_NORMAL_ROUGHNESS},
         {nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_PAIR_DIFFUSE},
         {nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_PAIR_SPECULAR},
-        {nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
-        {nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, 0},
+        {nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, PAIR_LAST_CLEAN},
+        {nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, PAIR_LAST_CLEAN + 1},
     }};
     const D3D12_RESOURCE_DESC shown = visibility_->GetDesc();
     // Only where the card holds it, as ReSTIR PT's own memory (EnsurePt).
@@ -15855,7 +16061,29 @@ class RtScene12 {
                                    {std::data(RT_NRD_FRONT_PAIR), std::size(RT_NRD_FRONT_PAIR)}, {std::data(RT_NRD_FINISH_PAIR), std::size(RT_NRD_FINISH_PAIR)},
                                    static_cast<uint32_t>(shown.Width), shown.Height, TEXTURES, frame);
     NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR, made);
+    // The picks' brightness for its history confidence, at the shared textures' size: with a denoiser made anew (EnsureNrd has waited for the
+    // lists that read the old one's).
+    if (const std::array<uint32_t, 2> size = {static_cast<uint32_t>(shown.Width), shown.Height}; made && di_gradient_pipeline_ && pair_confidence_.size != size) {
+      pair_confidence_ = {.size = size};
+      pair_.luminance_frame = UINT32_MAX;
+      pair_.cleaned_frame = UINT32_MAX;
+      if (!Texture(DXGI_FORMAT_R16G16_FLOAT, &pair_confidence_.luminance[0], D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+          || !Texture(DXGI_FORMAT_R16G16_FLOAT, &pair_confidence_.luminance[1], D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) {
+        pair_confidence_.luminance = {};
+        SayNoConfidence();
+      }
+      WriteNullConfidence();
+      for (UINT turn = 0; turn < 2; ++turn) {
+        Written(pair_confidence_.luminance[turn].Get(), DXGI_FORMAT_R16G16_FLOAT, TORCH_LUMINANCE + turn);
+      }
+    }
     return made;
+  }
+  void SayNoConfidence() {
+    if (static bool said = false; !std::exchange(said, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] NRD pair: no memory for its history confidence: old torch light fades as without it.",
+                                  slow_report_.empty() ? "" : "\n");
+    }
   }
 
   // One run of the pair, once a frame: its front (what `flags` name, packed in place), NRD, its finish into the bounce and the addon's
@@ -15945,8 +16173,22 @@ class RtScene12 {
     }
     Mark(list, L"NRD pair REBLUR");
     const nrd::ReblurSettings reblur = NrdResampledSettings(nrd_pair_.denoiser->Fps(nrd_clock_), call.view.units_per_metre);
+    // How much of the history holds in each block (Di), where that was asked.
+    std::array<ID3D12Resource*, 2> confidence = {};
+    std::array<D3D12_RESOURCE_BARRIER, 2> confidence_turns = {};
+    if (!restart && pair_.confidence_frame == call.frame) {
+      for (size_t lobe = 0; lobe < confidence.size(); ++lobe) {
+        confidence[lobe] = pair_confidence_.confidence[lobe].Get();
+        confidence_turns[lobe] = Transition(confidence[lobe], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      }
+      list->ResourceBarrier(static_cast<UINT>(confidence_turns.size()), confidence_turns.data());
+    }
     const bool ran = nrd_pair_.denoiser->Run(list, static_cast<UINT>(call.slot), call.view.view_projection, eye_, call.view.drawn_jitter, call.frame, restart,
-                                             call.size[0], call.size[1], call.view.units_per_metre, &reblur, call.view.motion);
+                                             call.size[0], call.size[1], call.view.units_per_metre, &reblur, call.view.motion, confidence);
+    if (confidence[0] != nullptr) {
+      for (D3D12_RESOURCE_BARRIER& turn : confidence_turns) std::swap(turn.Transition.StateBefore, turn.Transition.StateAfter);
+      list->ResourceBarrier(static_cast<UINT>(confidence_turns.size()), confidence_turns.data());
+    }
 #if defined(RENODX_RECORDER)
     // RENODX_TW_TEST_NRD_PAIR_ARM=7 (tests only): the light around the denoiser, what its energy is held against.
     static const bool denoised = [] {
@@ -15969,6 +16211,9 @@ class RtScene12 {
     if (words != pair_said_) {
       slow_report_ += std::format("{}[TW ray tracing] NRD pair at frame {}: {}.", slow_report_.empty() ? "" : "\n", call.frame, words);
       pair_said_ = std::move(words);
+    }
+    if (ran && denoised) {
+      pair_.cleaned_frame = call.frame;
     }
     return ran;
   }
@@ -16413,6 +16658,8 @@ class RtScene12 {
       // Ray Reconstruction is back (it alone asks the maps): NRD's memory goes now, not NRD_RELEASE_FRAMES later, or the maps could
       // be refused for it [NV: RTXPT Sample.cpp:2797-2801].
       nrd_pair_.denoiser.reset();
+      pair_confidence_ = {};
+      WriteNullConfidence();
       if (!nrd_bounce_.denoiser && !nrd_bounce_sh_.denoiser) {
         nrd_bounce_hit_distance_.Reset();
         Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
@@ -20255,6 +20502,12 @@ class RtScene12 {
         if (!WaitFor(own_value_)) break;
         signal->denoiser.reset();
         if (signal == &nrd_bounce_sh_) Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
+#if defined(RENODX_NRD_PAIR)
+        if (signal == &nrd_pair_) {
+          pair_confidence_ = {};
+          WriteNullConfidence();
+        }
+#endif
         if (signal == &nrd_bounce_ || signal == &nrd_bounce_sh_ || signal == &nrd_pair_) {
           // The hit distance goes with the last REBLUR that takes the Light Bounce.
 #if defined(RENODX_RRG)
@@ -25089,6 +25342,12 @@ class RtScene12 {
       }
     }
 #endif
+#if defined(RENODX_NRD_PAIR)
+    if (outputs_kept && request == 4 && pair_.confidence_frame == frame) {
+      CopyToReadback(list, "confidence_matte", pair_confidence_.confidence[0].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
+      CopyToReadback(list, "confidence_shine", pair_confidence_.confidence[1].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, outputs.get());
+    }
+#endif
     if (outputs_kept && late_tint_ && request == 5) {
       for (const auto& [name, late] : LateTextures()) {
         const auto [rows, columns] = crop(late);
@@ -25703,8 +25962,28 @@ class RtScene12 {
     bool paths = false;
     bool resampled = false;  // the paths were ReSTIR PT's
     bool no_room = false;    // refused for the card's free memory (EnsurePair): tried again in a new scene
+    // Its history confidence's: the last frame whose shading wrote the picks' brightness, whose light NRD cleaned, that has a confidence, and
+    // whose confidence is held for the next (tests).
+    uint32_t luminance_frame = UINT32_MAX;
+    uint32_t cleaned_frame = UINT32_MAX;
+    uint32_t confidence_frame = UINT32_MAX;
+    uint32_t held_frame = UINT32_MAX;
   };
   PairState pair_;
+#if defined(RENODX_NRD_PAIR)
+  // The textures of the pair's history confidence (Di), gone with its denoiser; UNORDERED_ACCESS between requests.
+  struct PairConfidence {
+    std::array<uint32_t, 2> size = {};  // `luminance` was asked at; 0: not yet
+    std::array<ComPtr<ID3D12Resource>, 2> luminance;
+    std::array<uint32_t, 2> grid = {};  // the others' size, the blocks
+    std::array<ComPtr<ID3D12Resource>, 2> confidence;
+    std::array<ComPtr<ID3D12Resource>, 2> held;
+    std::array<ComPtr<ID3D12Resource>, 2> gradient;
+    ComPtr<ID3D12Resource> blocks;
+    bool whole = false;  // each of the blocks' textures was made
+  };
+  PairConfidence pair_confidence_;
+#endif
   std::string pair_said_;  // the log's last word on it
   bool pair_twice_said_ = false;
   bool nrd_camera_said_ = false;  // Trace's line: a camera NRD refuses (once a helper)
@@ -26139,6 +26418,12 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> di_shade_pipeline_;
 #if defined(RENODX_NRD_PAIR)
   ComPtr<ID3D12PipelineState> di_shade_pair_pipeline_;
+  // The pair's history confidence (rt_di_gradient, rt_di_confidence's four; without the first: none).
+  ComPtr<ID3D12PipelineState> di_gradient_pipeline_;
+  ComPtr<ID3D12PipelineState> confidence_light_pipeline_;
+  ComPtr<ID3D12PipelineState> confidence_blur_pipeline_;
+  ComPtr<ID3D12PipelineState> confidence_convert_pipeline_;
+  ComPtr<ID3D12PipelineState> confidence_hold_pipeline_;
 #endif
 #if defined(RENODX_NEEAT)
   // NEE-AT in their place (rt_neeat_first; RecordNeeat): its builds (3 torches looked at and 2 rays, 5 and 1, 3 and 1), its inputs'
@@ -26717,6 +27002,8 @@ class RtScene12 {
     nrd_lights_frame_ = shifted(objects.nrd_lights_frame);
     pair_ = objects.pair;
     for (uint32_t* const frame : {&pair_.waiting_frame, &pair_.run_frame, &pair_.asked_frame, &pair_.listed_frame}) *frame = shifted(*frame);
+    // Its confidence's textures are not given back: the next frame has none.
+    for (uint32_t* const frame : {&pair_.luminance_frame, &pair_.cleaned_frame, &pair_.confidence_frame, &pair_.held_frame}) *frame = UINT32_MAX;
 #endif
   }
 
