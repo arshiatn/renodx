@@ -867,7 +867,7 @@ struct Runtime {
   // pipelines get (patched or the addon's render_scale shaders) and their pipelines, each with its reads.
   std::unordered_map<uint32_t, std::vector<uint8_t>> patched;
   std::unordered_map<const void*, Reads> wanted_code;
-  // Another patch's code on top of this module's (Repatched), by the game's hash it stands for (OriginalHash).
+  // Another patch's code, on top of this module's or before it (Repatched), by the game's hash it stands for (OriginalHash).
   std::unordered_map<const void*, uint32_t> repatched;
   std::unordered_map<uint64_t, Reads> pipelines;
   // The addon's region reads by the game's shader hash, and the whole textures' names (Install).
@@ -899,8 +899,11 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
     auto* desc = static_cast<reshade::api::shader_desc*>(subobjects[index].data);
     if (desc == nullptr || desc->code == nullptr || desc->code_size == 0) continue;
     const std::span<const uint8_t> code(static_cast<const uint8_t*>(desc->code), desc->code_size);
-    const uint32_t hash = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
     const std::unique_lock lock(runtime.mutex);
+    // Another patch may have come first (the shadows' in every game but Attila, Thrones' water): the game's hash, not the
+    // patched bytes'.
+    const auto known = runtime.repatched.find(desc->code);
+    const uint32_t hash = (known != runtime.repatched.end() ? known->second : renodx::utils::hash::ComputeCRC32(code.data(), code.size()));
     auto found = runtime.patched.find(hash);
     if (found == runtime.patched.end()) {
       const dxbc::Program program = dxbc::Read(code);
@@ -1161,7 +1164,8 @@ inline std::optional<uint32_t> OriginalHash(const void* code) {
 
 // Another patch's `code` (of the game's shader `hash`) in place of `patched` (this module's or another's): its pipelines
 // get cb12 as `patched`'s did, and a patch after it still finds the game's hash (ATN's debug29: Water Caustics never
-// found the water shaders, screen_space_shadows' code on top of this module's).
+// found the water shaders, screen_space_shadows' code on top of this module's). Where the other patch comes first, this
+// module's still finds the game's hash, its region reads and its own result by it (OnCreatePipeline).
 inline void Repatched(const void* patched, const void* code, uint32_t hash) {
   const std::unique_lock lock(internal::runtime.mutex);
   if (const auto wanted = internal::runtime.wanted_code.find(patched); wanted != internal::runtime.wanted_code.end()) {

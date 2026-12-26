@@ -26,6 +26,10 @@
   100 %. (Not run in game.)
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
   land's own light showed in them. (Not run in game.)
+- Fixed: in sea battles below 100 % render scale (every DLSS mode but DLAA) the marks of selected ships could show as long stripes on
+  the water. (Not run in game.)
+- Fixed: **Water Caustics (Experimental)** did nothing on the battle's water at Water Quality Ultra and on rivers. It stays off by
+  default. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Fixed: **Torch and Fire Shadows** also takes the torches that throw the game's own shadows, the ones near units in night

@@ -4,6 +4,8 @@
 
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
   land's own light showed in them. (Not run in game.)
+- Fixed: in sea battles below 100 % render scale (every DLSS mode but DLAA) the marks of selected ships could show as long stripes on
+  the water. (Not run in game.)
 - Changed: **DLSS**, **Ray Reconstruction**, **FSR** and **XeSS** work on the picture before the game's bloom, automatic exposure
   and tone mapping, where NVIDIA wants them. **DLSS Input** (new, Graphics) gives DLSS its old place back: After, Square Root.
   (Not run in game.)
