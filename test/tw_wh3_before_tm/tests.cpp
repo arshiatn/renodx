@@ -53,8 +53,8 @@
 #include <tuple>
 #include <vector>
 
-// The add-on's code past the optimiser: more than half of this program's compile time was spent there. The loops over the pictures below
-// stay optimised, or the test would hold the graphics card longer.
+// The add-on's code past the optimiser, for a faster compile (all of this program: 78 s with /O2, 33 s with /Od). The loops over the
+// pictures below stay optimised, or the test would hold the graphics card longer.
 #pragma clang optimize off
 #include "src/games/twwarhammer3/addon.cpp"
 #pragma clang optimize on
