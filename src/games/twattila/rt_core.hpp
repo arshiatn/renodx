@@ -1785,6 +1785,7 @@ struct Runtime : FrameCounts {
     uint64_t traced_frame = 0;
     uint32_t traced_instances = 0;
     bool drawn_before_trace = false;
+    bool may_blend = false;  // of SceneShader::blended_pixel_shaders, in a scene that has shown such draws
     uint32_t triangles = 0;
     bool placed_mesh = false;
     // A buffer of its draw destroyed since (ForgetGoneBuffers: a later mesh's at the same address has this key too), or its mask written or
@@ -4574,11 +4575,11 @@ void Capture(Context& command, const SceneShader& shader) {
         seen.set_key = set_key;
       }
       if (seen.counted_frame != trace_frame) {
-        const bool may_blend = runtime.blended_scene && !shader.blended_pixel_shaders.empty();
-        if (may_blend) {
+        seen.may_blend = runtime.blended_scene && !shader.blended_pixel_shaders.empty();
+        if (seen.may_blend) {
           runtime.blended_meshes.push_back(key);
         }
-        seen.drawn_before_trace = !may_blend && seen.traced_frame == seen.counted_frame && seen.traced_instances == seen.instances;
+        seen.drawn_before_trace = seen.traced_frame == seen.counted_frame && seen.traced_instances == seen.instances;
         seen.all_draws = seen.instances != seen.last_instances;
         seen.last_instances = seen.instances;
         seen.instances = 0;
@@ -7232,11 +7233,18 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // fewer of a mesh the last frame drew wholly before its trace. Fewer never counted: while the camera zoomed, a level of
   // detail losing its places to the next kept its copies there beside the new ones, twice the grass in the sun's rays
   // until the count stood still (ATN's debug41: blades' shadows dark for half a second after a zoom).
+  // Leaves and grass that the game may blend: by the camera instead, however many they are. One that comes nearer than the game's distance for
+  // it stands in no list of this frame (last frame it was drawn before the trace, now it is behind this one), and no count tells: others of its
+  // mesh come into view in the same frame. The game measures from the camera's place alone, so none crosses while that stands, whatever the zoom,
+  // and last frame's draws behind the trace with this frame's before it are all of them, if last frame had a trace. [OURS: a scene with the frame's
+  // own blended draws in it, as NVIDIA's Godot path tracing has, knows no such frame; ours come one late (Capture).]
+  const bool none_crossed = (runtime.traced_frame + 1 == runtime.frame || runtime.uncounted_frame + 1 == runtime.frame) && camera.position == runtime.traced_position;
   for (dlaa_bridge::RtPlacement& placement : runtime.placements) {
     const auto known = runtime.known.find(placement.key);
     if (known == runtime.known.end() || known->second.counted_frame != runtime.frame) continue;
     Runtime::Known& seen = known->second;
-    if (seen.placed >= seen.instances && (seen.instances >= seen.last_instances || seen.drawn_before_trace)) {
+    const bool all_drawn = (seen.may_blend ? none_crossed : (seen.instances >= seen.last_instances || seen.drawn_before_trace));
+    if (seen.placed >= seen.instances && all_drawn) {
       placement.flags |= dlaa_bridge::RT_PLACE_WHOLE;
     }
     seen.traced_frame = runtime.frame;

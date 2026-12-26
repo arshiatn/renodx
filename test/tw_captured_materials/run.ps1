@@ -61,7 +61,10 @@ $Faults = @(
   @{ Name = 'two_meshes'; Cell = 'crosses'; From = 'mix(shader.key_family != 0u ? shader.key_family : shader.hash);'; To = 'mix(shader.hash);' },
   @{ Name = 'two_materials'; Cell = 'crosses'; File = 'blended_foliage.hpp'; From = '(blended != SHADERS.end() && blended->hash == pixel_shader) ? blended->solid : pixel_shader'; To = 'pixel_shader' },
   @{ Name = 'gone_once'; Cell = 'crosses'; From = 'known->second.frame + 1 == runtime.frame) {'; To = 'known->second.frame == UINT64_MAX) {' },
-  @{ Name = 'whole'; Cell = 'crosses'; From = 'seen.drawn_before_trace = !may_blend && '; To = 'seen.drawn_before_trace = ' },
+  @{ Name = 'whole'; Cell = 'crosses'; From = 'seen.may_blend ? none_crossed : '; To = '' },
+  # The count alone says that none crossed; a frame without a trace is taken for one that brought its near ones.
+  @{ Name = 'whole_by_count'; Cell = 'crosses'; From = 'seen.may_blend ? none_crossed : '; To = 'seen.may_blend ? seen.instances >= seen.last_instances : ' },
+  @{ Name = 'whole_after_pause'; Cell = 'crosses'; From = '(runtime.traced_frame + 1 == runtime.frame || runtime.uncounted_frame + 1 == runtime.frame) && camera.position == '; To = 'camera.position == ' },
   # Wiring: a draw behind the trace carries its own frame's stamp.
   @{ Name = 'stamps'; Cell = 'rests'; Edits = @(@('const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);', 'const uint64_t trace_frame = runtime.frame;'),
       @('known->second.frame + 1 == runtime.frame) {', 'known->second.frame == UINT64_MAX) {')) },

@@ -39,8 +39,9 @@
 //        the G-buffer behind the trace: nothing. A frame without a trace takes them along to its end. Faults: early_return, target_rule, emptied,
 //        any_blended, old_frame_values.
 // crosses  a tree that goes from the G-buffer's draws to the blended ones and back stays one mesh with one material, and each frame's request places
-//        it or tells it as drawn; of two trees of a mesh one crosses: the other's placement does not say that it is all of them. CONTROL: a
-//        house's does. Faults: two_meshes, two_materials, gone_once, whole.
+//        it or tells it as drawn; of two trees of a mesh one crosses as the camera moves: the other's placement does not say that it is all of
+//        them, also where a third one comes into view and the count stays, nor after a frame without a trace. CONTROLS: a house's does; two trees'
+//        does where the camera stands, and one's alone too. Faults: two_meshes, two_materials, gone_once, whole, whole_by_count, whole_after_pause.
 // rests  two trees of one mesh, a far and a near one, in every phase of the mesh's turns: the far one goes, the near one stays told in each frame. CONTROL:
 //        both gone, it is not told. A leaf captured behind the trace waits for the answer to the next request. Fault: stamps.
 // room   a swaying leaf drawn behind the trace takes its room of the next frame's, not of this one's, and its cluster set is the far leaf's: not sent
@@ -431,9 +432,10 @@ int main(int argc, char** arguments) {
     context->ClearState();
     return captures() - before;
   };
+  core::Camera camera;  // it stands, but where a cell moves it
   const auto trace = [&] {
     runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
-    core::Trace(context.Get(), nullptr, core::Camera{});
+    core::Trace(context.Get(), nullptr, camera);
     const std::unique_lock lock(runtime.mutex);
     REQUIRE(runtime.traced_frame == runtime.frame);
   };
@@ -906,6 +908,7 @@ int main(int argc, char** arguments) {
   const uint64_t house_key = shared.rt_placements[0].key;
   for (uint32_t frame = 0; frame < 3; ++frame) leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 2}, {warm_up, 0, 1, 2}}, {});
   Bar("CONTROL: two trees where they were are all of their mesh", whole(pair_key) && whole(house_key));
+  camera.position[0] += 0.1f;
   leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 1}, {warm_up, 0, 1, 1}}, {{pair, NEAR_LEAF, BLENDED_LEAF, 1}});
   Bar("one of them crosses: the other alone is not all of them", placement_of(pair_key) != nullptr && !whole(pair_key));
   Bar("CONTROL: a house whose second one went is", whole(house_key));
@@ -915,6 +918,16 @@ int main(int argc, char** arguments) {
     pair_instances += (shared.rt_placements[placement].key == pair_key ? shared.rt_placements[placement].instances : 0u);
   }
   Bar("in the next frame both are placed, all of their mesh", pair_instances == 2 && whole(pair_key));
+  camera.position[0] += 0.1f;
+  leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 1}}, {{pair, NEAR_LEAF, BLENDED_LEAF, 2}});
+  Bar("one crosses as another comes into view: as many as before are not all of them", placement_of(pair_key) != nullptr && !whole(pair_key));
+  leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 1}});
+  leaf_frame({}, {{pair, NEAR_LEAF, BLENDED_LEAF, 1}});
+  Bar("CONTROL: where the camera stands, one fewer (another level of detail by the zoom) is all of them", whole(pair_key));
+  // The frame without a trace takes the near one of the frame before along to its end.
+  present();
+  leaf_frame({{pair, FAR_LEAF, SOLID_LEAF, 1}}, {});
+  Bar("nor is the far one after a frame without a trace, which lost the near one", placement_of(pair_key) != nullptr && !whole(pair_key));
   all_placed = false;
 
   cell = "rests";
