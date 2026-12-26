@@ -12283,10 +12283,11 @@ class RtScene12 {
 
   // The late request (bridge v72, request 5; R-2409): the sun on what the game draws over its finished sun light, from that surface's
   // own place in the same frame [NV: RTXDI FullSample SceneRenderer.cpp:1133-1145, the see-through surfaces after the opaque
-  // picture]; asked, the bounced light on the solid ones too, by the frame's own Light Bounce (late_paths_). By the frame's own trace (late_trace_: its scene, its settings), in a list of its own for each trace slot and layer, so
-  // nothing waits on the CPU for the trace. The queue waits for the addon's fence value and signals the next, also when nothing ran:
-  // another frame or size than the trace's, none traced, its slot in use again, no late textures (the tint's alpha stays the
-  // addon's 0). False only when its list could not be recorded or the device is lost.
+  // picture]; asked, the bounced light on the solid ones too, by the frame's own Light Bounce (late_paths_). By the frame's own trace
+  // (late_trace_: its scene, its settings), in a list of its own for each trace slot and layer, so nothing waits on the CPU for the
+  // trace. The queue waits for the addon's fence value and signals the next, also when nothing ran: another frame or size than the
+  // trace's, none traced, its slot in use again, no late textures (the tint's alpha stays the addon's 0). False only when its list
+  // could not be recorded or the device is lost.
   bool Late(const dlaa_bridge::Shared& shared) {
 #if defined(RENODX_RRG)
     SeeFence();
