@@ -11970,7 +11970,7 @@ class RtScene12 {
     const bool passes = asked && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
     const bool sun_asked = (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0;
     const bool with_sun = passes && decided.sun && sun_asked;
-    if (passes && decided.sun != sun_asked) {
+    if (passes && decided.sun != sun_asked && !decided.sun_left_out) {
       SaySunMissing(decided.sun ? "RT_DI_SUN in its DI request" : "a trace that decided it");
     }
     if (!with_sun) {
@@ -23915,8 +23915,12 @@ class RtScene12 {
     constexpr bool di_nrd_asked = false;
     constexpr bool last_torch = false;
 #endif
+    // RTXDI's reservoir layout at the shared textures' size (one set's: the history keeps it at any render size).
+    const D3D12_RESOURCE_DESC di_size = positions_->GetDesc();
+    const RTXDI_ReservoirBufferParameters di_layout =
+        rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(di_size.Width), di_size.Height, rtxdi::CheckerboardMode::Off);
     // The sun in the torches' memory (dlaa_bridge.h RT_DI_SUN): what it stands on without a torch too, else none, said once.
-    const bool sun_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && !di_nrd_asked
+    bool sun_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_SUN) != 0 && !di_nrd_asked
                            && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && (shared.rt_flags & dlaa_bridge::RT_LOCAL_LIGHTS) != 0
                            && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0  // its shadow stands where no memory has the sun (V)
                            && light_mask_ && light_surface_ && di_light_[1] && sun_share_ && lights_di_pipelines_[0];
@@ -23930,6 +23934,33 @@ class RtScene12 {
                     : !di_light_[1]                                           ? "the DI textures"
                     : !sun_share_                                             ? "the texture for its share"
                                                                               : "the DI pipelines");
+    }
+    // All the room its memory still needs, asked before anything is made or kept for it: RTXDI's part, which torches alone take without
+    // asking, and its rays' starts. Without it the exact ray draws the sun, the paths bring the sky, and it is asked again later
+    // [NV: dxvk-remix rtx_opacity_micromap_manager.cpp:157-209].
+    bool sun_left_out = false;
+    if (const uint64_t sun_bytes = (sun_asked ? DiMissingBytes(true, true, di_layout) : 0u); sun_bytes != 0) {
+      if (di_sun_refusal_.Waits(sun_bytes, frame)) {
+        sun_left_out = true;
+      } else {
+        uint64_t free_bytes = FreeVideoRoom().bytes;
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        // RENODX_TW_TEST_SUN_ROOM_MB=<MB> (tests only): no more than that free, for this question alone.
+        if (std::array<wchar_t, 16> value = {}; GetEnvironmentVariableW(L"RENODX_TW_TEST_SUN_ROOM_MB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+          free_bytes = std::min(free_bytes, uint64_t{std::wcstoul(value.data(), nullptr, 10)} << 20);
+        }
+#endif
+        if (free_bytes < sun_bytes + VIDEO_ROOM_KEPT) {
+          if (di_sun_refusal_.failures == 0) {
+            slow_report_ += std::format("{}[TW ray tracing] The sun in the torches' memory has no room ({} MB with {} MB more left free, {} MB free): the exact ray "
+                                        "draws it, tried again later.",
+                                        slow_report_.empty() ? "" : "\n", sun_bytes >> 20, VIDEO_ROOM_KEPT >> 20, free_bytes >> 20);
+          }
+          di_sun_refusal_.Refused(sun_bytes, frame);
+          sun_left_out = true;
+        }
+      }
+      sun_asked = !sun_left_out;
     }
 #else
     constexpr bool sun_asked = false;
@@ -24729,10 +24760,6 @@ class RtScene12 {
     }
     const bool di_asked = version >= 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0 && lights_kept
                           && lights_di_pipelines_[0] && light_surface_ && di_light_[1];
-    // RTXDI's reservoir layout at the shared textures' size (one set's: the history keeps it at any render size).
-    const D3D12_RESOURCE_DESC di_size = positions_->GetDesc();
-    const RTXDI_ReservoirBufferParameters di_layout =
-        rtxdi::CalculateReservoirBufferParameters(static_cast<uint32_t>(di_size.Width), di_size.Height, rtxdi::CheckerboardMode::Off);
 #else
     [[maybe_unused]] constexpr bool di_asked = false;
 #endif
@@ -25098,6 +25125,7 @@ class RtScene12 {
                    .last_places = last_places_,
                    .copy_positions = positions_to_di,
                    .sun = di_sun,
+                   .sun_left_out = sun_left_out,
                    .sky_by_map = sky_by_map,
                    .last_scene = last_scene,
                    .nrd = di_nrd_asked,
@@ -30990,6 +31018,7 @@ class RtScene12 {
     ComPtr<ID3D12Resource> last_places;
     bool copy_positions = false;  // H2: its positions' copy over the last ones, and ambient_frame_, are Di's
     bool sun = false;             // every surface pixel has a memory for the sun (RT_DI_SUN)
+    bool sun_left_out = false;    // no room for it: nothing is missing
     bool sky_by_map = false;      // its settings have a try of the sky's map: Di makes the sky's tiles
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes

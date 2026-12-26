@@ -842,15 +842,16 @@ namespace internal {
 
 // The sun as one more light of the torches' memory in frames of unified path tracing (dlaa_bridge.h RT_DI_SUN; R-2545) [NV: RTXDI
 // FullSample SceneRenderer.cpp:1120-1140, LightingPasses.cpp:680-690]. False until ALL of these are in:
-// 1. last frame's scene for the temporal ray (R-2520): its steps K1, K2, K3 (no last scene, no sun in the memory) and K5 (the
-//    add-on's RT_SCENE_KEEP_LAST);
-// 2. the question for room before the sun's memory is made;
-// 3. the first surface's sky in the same memory: the sun alone costs the memory and four passes by day for one light and gives no
-//    better picture than the exact ray;
-// 4. the shared textures and the torches' memory at the render size;
-// 5. the proof through the real helper (brief A3, C4), with the RT / PT preset's own rows too (the smoke's shadow map, Coloured Shadows):
+// 1. last frame's scene for the temporal ray (R-2520): its steps K2, K3 (no last scene, no sun in the memory) and K5 (the add-on's
+//    RT_SCENE_KEEP_LAST: nobody sends it yet, so the helper never keeps that scene); K1 is in;
+// 2. with Sky Light at NVIDIA's, the game's sky cube in the light request too: else the first surface and the paths have two skies in
+//    the frame the game draws its own anew;
+// 3. the proof through the real helper (brief A3, C4), with the RT / PT preset's own rows too (the smoke's shadow map, Coloured Shadows):
 //    the sun draws' mean light within 0.5 % of the exact rays', the memory given back within 16 MB, the card's idle time from the trace's
 //    end to the light request's start read; and where the helper refuses the sun, today's sun whole, its colour too (Occlusion).
+// In already: the first surface's sky in the same memory, by the surface's ray and by its map (without it the sun alone costs the memory
+// and four passes by day for one light and gives no better picture than the exact ray); the question for all the sun's room before
+// anything is made (the helper's trace); the shared textures at the render size (R-2535).
 // RENODX_TW_TEST_SUN_IN_MEMORY=1 (a test switch): on without them.
 constexpr bool SUN_IN_MEMORY = false;
 inline bool SunInMemory() {
