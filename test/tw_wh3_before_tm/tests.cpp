@@ -1482,6 +1482,8 @@ int main(int argc, char** argv) {
       }
       std::ranges::copy(std::array{static_cast<float>(size.width), static_cast<float>(size.height), 1.f / static_cast<float>(size.width), 1.f / static_cast<float>(size.height)}, other_view.begin() + (39 * 4));
       const ComPtr<ID3D11Buffer> sun_camera = Constants(other_view);
+      // The TAA's own: below 100 % the add-on writes the screen's viewport into the game's buffer behind the upscaler (NameWholeViewport).
+      const ComPtr<ID3D11Buffer> taa_camera = Constants(other_view);
 
       struct Mode {
         const char* name;
@@ -1501,6 +1503,7 @@ int main(int argc, char** argv) {
         const Frame frame = {.camera_again = false, .before_taa = [&] {
                                clear();
                                draw(false);
+                               context->CopyResource(taa_camera.Get(), chain.camera.Get());
                                context->CopyResource(sun_camera.Get(), chain.camera.Get());
                                context->PSSetShaderResources(7, static_cast<UINT>(views.size()), views.data());
                                context->PSSetConstantBuffers(1, 1, sun_camera.GetAddressOf());
@@ -1536,9 +1539,9 @@ int main(int argc, char** argv) {
         const DirectX::XMFLOAT3 rune = texel(4, 30, 100);
         const DirectX::XMFLOAT3 rune_rays = texel(0, 30, 100);
         const DirectX::XMFLOAT3 water = texel(0, (size.width / 2) + 100, 100);
-        // The same shader over the G-buffer with the water in it, the main view's camera.
+        // The same shader over the G-buffer with the water in it, the TAA's camera.
         clear();
-        place::DispatchGuides(context.Get(), context.Get(), views, chain.camera.Get());
+        place::DispatchGuides(context.Get(), context.Get(), views, taa_camera.Get());
         const auto want = hashes();
         Present();
         std::printf("H9 %ux%u, %s: the TAA's guides are %s; rune %.4f (rays' %.4f), water's diffuse %.4f\n", size.width, size.height, mode.name,
