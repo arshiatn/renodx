@@ -23,7 +23,9 @@
 //   solid   the cards as solid cut-outs (RT_SOLID_CUT_OUT), every second one placed, SOLID's masks: seven keep every place, one has a hole of
 //           one texel at mip 0 that mip 1 has not, one has none but a border, one many. The helper's log names the seven as opaque and only the
 //           other three are baked [NV: Falcor BasicMaterial.cpp:712]; the picture stays as it was before they were judged; the third one, then
-//           written with holes, is tested again and has them, its twin stays opaque. Fault: a helper whose rt_mask_range reads mip 1.
+//           written with holes, is tested again and has them, its twin stays opaque. So has the seventh, written too, whose mesh never comes
+//           again: its id stays, its bytes are others [NV: Falcor BasicMaterial.cpp:344-347]. Faults: a helper whose rt_mask_range reads mip 1;
+//           one that asks a mask's range by its id alone (rt_d3d12.hpp RangeOf without `content`).
 //           `solid unjudged` (a recorder's helper): RENODX_TW_TEST_MASK_RANGES=0, none opaque; its last picture's sum is the same one.
 //   CONTROLS  the clamped mask read as wrapped, the kept-below one as kept-above, each red mask by its next channel: each wrong
 //           on more than 2 % of its rays.
@@ -93,6 +95,7 @@ constexpr uint32_t CAPTURED_AGAIN_AT = 135;
 constexpr uint32_t REWRITE_FRAMES = 420;
 constexpr uint32_t REWRITTEN = 2;
 constexpr uint32_t TWIN = 9;
+constexpr uint32_t WRITTEN_ALONE = 6;  // cell solid: written with it, no twin, not captured again
 constexpr uint32_t WAITING_FROM = 4000;  // cell waiting: micromaps from then on; the placed cards undrawn from UNDRAWN_AT to 50 frames before it
 constexpr uint32_t WAITING_FRAMES = WAITING_FROM + 180;
 constexpr uint32_t UNDRAWN_AT = 100;
@@ -154,7 +157,7 @@ constexpr std::array<Mask, CARDS> SOLID = {{
     {.name = "R8, a hole of one texel", .width = 128, .height = 128, .low = 0.8f, .one_hole = true},
     {.name = "RGBA8, blue, no hole, border", .format = DXGI_FORMAT_R8G8B8A8_UNORM, .width = 512, .height = 512, .channel = 2, .cutoff = 0.4f, .address_u = BORDER, .address_v = BORDER, .uv = {-0.25f, -0.25f, 1.25f, 1.25f}, .low = 0.5f},
     {.name = "R8, mirrored, no hole", .width = 512, .height = 256, .cutoff = 0.2f, .address_u = MIRROR, .address_v = MIRROR, .uv = {-1.f, 0.f, 2.f, 2.f}, .low = 0.3f},
-    {.name = "R8, clamped and wrapped, no hole", .width = 256, .height = 512, .address_u = CLAMP, .address_v = WRAP, .uv = {-0.5f, 0.f, 1.5f, 3.f}, .low = 0.6f},
+    {.name = "R8, clamped and wrapped, no hole, then written", .width = 256, .height = 512, .address_u = CLAMP, .address_v = WRAP, .uv = {-0.5f, 0.f, 1.5f, 3.f}, .low = 0.6f},
     {.name = "R8 at 0.5, holes", .width = 512, .height = 512, .pattern = 1.f},
     {.name = "BC1 sRGB, its one bit, no hole", .format = DXGI_FORMAT_BC1_UNORM_SRGB, .width = 1024, .height = 1024, .channel = 3, .low = 0.6f},
     {.name = "R8, no hole, the third's bytes", .width = 512, .height = 512, .low = 0.6f},
@@ -625,13 +628,16 @@ int main(int argc, char** arguments) {
     }
     if (rewrite && frame == WRITTEN_AT) {
       one_id = writer.Use(views[REWRITTEN].Get()) == writer.Use(views[TWIN].Get());
-      cards[REWRITTEN].pattern = 2.f;
-      cards[REWRITTEN].low = 0.f;
-      made[REWRITTEN] = Make(cards[REWRITTEN]);
-      const auto texture = resource_of(REWRITTEN);
-      context->UpdateSubresource(texture.Get(), 0, nullptr, made[REWRITTEN].bytes.data(), made[REWRITTEN].pitch, 0);
-      writer.Written(texture.Get());
-      versions = writer.Version(texture.Get()) == 1 && writer.Version(resource_of(TWIN).Get()) == 0;
+      for (const uint32_t card : {REWRITTEN, WRITTEN_ALONE}) {
+        if (card == WRITTEN_ALONE && !solid) continue;
+        cards[card].pattern = 2.f;
+        cards[card].low = 0.f;
+        made[card] = Make(cards[card]);
+        const auto texture = resource_of(card);
+        context->UpdateSubresource(texture.Get(), 0, nullptr, made[card].bytes.data(), made[card].pitch, 0);
+        writer.Written(texture.Get());
+      }
+      versions = writer.Version(resource_of(REWRITTEN).Get()) == 1 && writer.Version(resource_of(TWIN).Get()) == 0;
     }
     if (cell == "hundred" && frame == BAKES_FROM) {
       uint32_t noise = 1;
@@ -865,7 +871,7 @@ int main(int argc, char** arguments) {
       bar("none opaque", std::ranges::all_of(opaque, [](const auto& counts) { return counts[0] == 0; }));
     } else {
       const auto counts = [](uint32_t meshes) { return std::array<uint32_t, 4>{meshes, CARDS, meshes * TRIANGLES, CARDS * TRIANGLES}; };
-      bar("those without a hole opaque, the written one no longer", !opaque.empty() && std::ranges::find(opaque, counts(NEVER_CUT)) != opaque.end() && opaque.back() == counts(NEVER_CUT - 1));
+      bar("those without a hole opaque, the written ones no longer", !opaque.empty() && std::ranges::find(opaque, counts(NEVER_CUT)) != opaque.end() && opaque.back() == counts(NEVER_CUT - 2));
     }
     uint64_t sum = 14695981039346656037u;  // FNV-1a
     for (const uint8_t value : pictures.back()) sum = (sum ^ value) * 1099511628211u;
@@ -939,6 +945,9 @@ int main(int argc, char** arguments) {
     bar("every ray as the CPU reads the mask", judged.wrong == 0);
     if (mask.one_hole) {
       bar("the hole of one texel is there", judged.lit != 0);
+    }
+    if (solid && card == WRITTEN_ALONE) {
+      bar("the mask written under its own id has its holes", judged.lit != 0);
     }
   }
   if (ramp) {
