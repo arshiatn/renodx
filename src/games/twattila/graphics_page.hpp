@@ -1545,7 +1545,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                    "Needs Softness above 0 and Ray Reconstruction off.",
         .labels = {"Off", "On"},
         .is_enabled = [b, denoised] { return b.rt->sun_softness > 0.f && !denoised(); },
-        .is_visible = more_rays,
+        .is_visible = [more_rays] { return more_rays() && rt_scene::internal::GrassInScene(); },
     });
     page.Take({.match = "RayTracedGrassRange", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedUnitsRange", .section = section, .shown = more_rays, .label = b.texts->units_range_label,

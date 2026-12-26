@@ -29,6 +29,7 @@
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../talesofarise_dlss/pixel_trace.hpp"
+#include "../twattila/d3d11_alone.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/device_loss.hpp"
@@ -256,6 +257,7 @@ template <uint32_t HASH, UINT SLOT>
 struct RaysShader {
   static constexpr uint32_t SHADER = HASH;
   static inline std::span<const uint8_t> code;
+  static inline Microsoft::WRL::ComPtr<ID3D11Device> made_on;  // ours' device
   static inline Microsoft::WRL::ComPtr<ID3D11PixelShader> ours;
   static inline Microsoft::WRL::ComPtr<ID3D11PixelShader> game_shader;
 
@@ -266,15 +268,20 @@ struct RaysShader {
   }
 
   static constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+    if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
     auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&native);
     if (native == nullptr) return {};
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> rays;
     native->PSGetShaderResources(SLOT, 1, rays.GetAddressOf());
     if (!rays) return {};
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    native->GetDevice(device.GetAddressOf());
+    if (made_on != device) {
+      made_on = device;
+      ours.Reset();
+    }
     if (!ours) {
-      Microsoft::WRL::ComPtr<ID3D11Device> device;
-      native->GetDevice(device.GetAddressOf());
       if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, ours.GetAddressOf()))) return {};
       renodx::utils::log::i(std::format("[Total War] First run: {:08X} drawn with the rays (t{}).", HASH, SLOT));
     }
@@ -296,6 +303,7 @@ struct RaysShader {
   };
 
   static void OnDestroyDevice(reshade::api::device*) {
+    made_on.Reset();
     ours.Reset();
     game_shader.Reset();
   }
@@ -756,7 +764,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
         // .is_enabled = IsHDRMode,
         // .format = "%.2f",
@@ -1679,6 +1687,10 @@ tw::engine_tweaks::Option unit_shadows;
 tw::engine_tweaks::Option shadow_map = {.scale = 0.f};
 // Two Shadow Cascades Under Rays (Experimental): the highest Shadows setting's cascades as the lowest's (shadow_cascades.hpp).
 float shadow_cascades_row = 0.f;
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), these cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 twwarhammer2::shadow_cascades::Options shadow_cascades;
 // Every engine option above, then the tests' (Graphics 2 of 2: more_tests.h, twattila/engine_tests.hpp).
 std::vector<tw::engine_tweaks::Option*> graphics_options;
@@ -1733,11 +1745,13 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
   // settings[3]->default_value = renodx::utils::swapchain::ComputeReferenceWhite(peak.value());
 }
 
-// The shadow map size and cascades, before the game builds its shadows; Ray-Traced Shadows Only as OnPresent's.
-void OnInitDevice(reshade::api::device*) {
-  const bool sun_shadows = twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
+// The shadow map size and cascades, before the game builds its shadows; Ray-Traced Shadows Only as OnPresent's. No rays in
+// the game's DirectX 12 mode: its own cascades.
+void OnInitDevice(reshade::api::device* device) {
+  const bool sun_shadows = device->get_api() == reshade::api::device_api::d3d11
+                           && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows;
   twwarhammer2::shadow_cascades::Set(&shadow_cascades,
-                                     shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f,
+                                     shadow_cascades_row != 0.f && rays_shadow_the_sun && sun_shadows && rays_skip_cascades_row != 0.f,
                                      1.f);
   // The at-start tests are their thread's until it is done (one writer at a time): the others alone, found again by OnPresent.
   auto options = graphics_options;
@@ -1887,7 +1901,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
     // The sprite soldiers (imposter vs40_main_gs: points its gs_main turns into cards; in no trace, level B): streamed out through
     // twattila/rt_capture_imposter_gs in place of gs_main (SceneShader::capture_geometry_shader), the card turned to the sun; only
     // the G-buffer draw (ps40_main_gbuffer 6D01619A: its t0's alpha the cut-out, from 0.376), as Sprite Soldier Shadows
-    // (Experimental, off). WARP against the game's bytes: test/tw_rays_captures (381E079E + 12D3A4BC, 883D12E7 + D6954DFC).
+    // (on by default). WARP against the game's bytes: test/tw_rays_captures (381E079E + 12D3A4BC, 883D12E7 + D6954DFC).
     {.hash = 0x381E079E, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, .pixel_masks = IMPOSTER_MASKS},
     {.hash = 0x883D12E7, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .mask_limit = &twattila::rt_scene::SPRITE_SOLDIER_LIMIT, .pixel_masks = IMPOSTER_MASKS},
 }};
@@ -2033,7 +2047,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::texture_lod_bias::SetWrappingTrilinear(lod_bias_trilinear_row != 0.f);
   // Ray-traced shadows replace the screen-space ones too (Graphics 1 of 2's DXR: in place of Bend's).
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
-  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
+  // Theirs once they shadow the sun: where the rays can not run, these stay.
+  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
   // Smoke Shadows without rays: off under the rays' sun shadows (their own Smoke Shadows, the map's too at Low).
   auto smoke_map_settings = smoke_map_sliders;
@@ -2046,6 +2061,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_game_ao = reflections_occluded ? (1.f - path_reflection_occlusion) : 0.f;
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = !IsHdrOutput();
   // DLAA's and CMAA2's passes in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
@@ -2058,7 +2077,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
-  twwarhammer2::shadow_cascades::Set(&shadow_cascades, shadow_cascades_row != 0.f && rt_settings.shadows_only, 1.f);
+  const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
+  twwarhammer2::shadow_cascades::Set(&shadow_cascades, shadow_cascades_row != 0.f && rays_shadow_the_sun && rays_can_run && rt_settings.shadows_only, 1.f);
   tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
   twwarhammer2::dead_units::Update(twwarhammer2::dead_units::WARHAMMER, dead_units.scale, graphics_status);
 }
@@ -2080,8 +2100,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                      "shadows and reflections. The rest at its default.",
     .no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), GT-VBAO and GT-VBGI at their Recommended settings.\n"
                        "The rest of this page at its default.",
-    .rays_tooltip = "Ray-traced shadows, reflections and ambient occlusion, path-traced Global Illumination at my settings.\n"
-                    "The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
+    .rays_tooltip = "Ray-traced shadows and reflections, path-traced ambient occlusion and Global Illumination at my\n"
+                    "settings. The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
                       "what is on screen (Bend Studio's; soldiers, weapons, grass).\n"
@@ -2091,7 +2111,9 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                   "Game's SSAO: everything counts as solid, so soldiers and trees get dark halos.\n"
                   "GT-VBAO (Ground Truth AO with a visibility bitmask): objects have a thickness, so light gets behind\n"
                   "thin ones.\n"
-                  "RTAO: from rays through the scene, in place of the game's. Needs an upscaler.",
+                  "RTAO: from rays through the scene, in place of the game's. Needs an upscaler.\n"
+                  "ReSTIR GI: Global Illumination's paths bring the sky's light in place of the game's ambient;\n"
+                  "turns it on below. Needs an upscaler.",
     .ao_paths_label = "Path-Traced (ReSTIR GI, Experimental)",
     .specular_occlusion_label = "Ray-Traced Specular Occlusion (Experimental)",
     .water_caustics_label = "Water Caustics (Experimental)",
@@ -2123,6 +2145,7 @@ void ConfigureAddon() {
   renodx::mods::swapchain::use_resource_cloning = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  twattila::d3d11_alone::Configure(&custom_shaders);
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {
@@ -2579,6 +2602,7 @@ void ConfigureAddon() {
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyRecommendedPreset,
+        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}},
     });
     settings.push_back(setting);
   }
@@ -2738,6 +2762,7 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(5, {"auto_exposure_meter_fix"});
   // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
   twattila::graphics_page::ClearSavedRows(6, {"RayTracedUntracedCasters"});
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).

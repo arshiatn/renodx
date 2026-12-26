@@ -10,8 +10,8 @@
 // pixel; its quality from the settings (anti_aliasing.hpp's presets). Its edge detection's discard returns no edge.
 #include "./aa.hlsli"
 
-// 0: SMAA's luma edges read the tone mapper's output as it is (Attila / Thrones SDR: linear, t00 per rrbi_ G0; WH3...:
-// not measured), 1: its square root (Pharaoh, Troy: linear frames, their wrappers define it; Attila / Thrones HDR at run
+// 0: SMAA's luma edges read the tone mapper's output as it is (an encoded picture: Rome II; SMAA T2x in
+// Attila / Thrones SDR), 1: its square root (Pharaoh, Troy: linear frames, their wrappers define it; Attila / Thrones HDR at run
 // time: aa.hlsli AaFrameLinear), 2.0 encoded as SMAA.hlsl's luma edge detection needs gamma-corrected colours. The
 // blending reads it as it is (Attila, Pharaoh, Troy: linear).
 #ifndef TW_AA_FRAME_LINEAR

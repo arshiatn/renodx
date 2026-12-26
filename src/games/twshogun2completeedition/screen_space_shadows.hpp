@@ -370,6 +370,19 @@ inline void OnShadowPass(reshade::api::command_list* cmd_list, UINT depth_slot, 
     const std::unique_lock lock(state.mutex);
     state.banner_light = banner_light;
     state.coloured = coloured;
+    if (!split) {
+      state.split.Reset();
+      state.split_target.Reset();
+      state.split_view.Reset();
+      state.bend.Reset();
+      state.bend_view.Reset();
+      state.mask_desc = {};
+      state.written = false;
+      if (banner_light <= 0.f) {
+        state.mask.Reset();
+        state.depth.Reset();
+      }
+    }
     if (banner_light <= 0.f) {
       state.thin.Reset();
       state.thin_target.Reset();

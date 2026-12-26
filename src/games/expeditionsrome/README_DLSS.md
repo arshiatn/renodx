@@ -111,7 +111,7 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
   AO and the trace at the sun draw as before. tests/base_pass_ao (WARP): the game's 192686A0 after 0x7A1E0D46 gives the
   scene colour x lerp(1, ours, 0.8) exactly; the control (192686A0 on the game's AO) is caught.
 
-## Install (release)
+## Install of the former separate add-on (history; today `README.md`: one add-on, no `nvngx_dlss.dll` beside it)
 
 1. Put `renodx-expeditionsrome_dlss.addon64` and NVIDIA's latest
    `nvngx_dlss.dll` (310.5 or newer; TechPowerUp or `lib/Windows_x86_64/rel` of
@@ -128,8 +128,7 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
 5. Windows display scaling above 100%: "ExpeditionsRome-Win64-Shipping.exe" (`ExpeditionsRome\Binaries\Win64`) ->
    Properties -> Compatibility -> Change high DPI settings -> Override high DPI scaling behavior, scaled by Application.
    Without it the game renders at the scaled size (4K at 175%: 2194x1234), Unreal's buffers are rounded up to 4 pixels
-   (2196x1236), and neither HDR (the tonemap output's aspect no longer matches the swap chain: it stays 8/10-bit and
-   clips) nor DLSS ("Stock TAA: unsupported source/output texture layout") applies.
+   (2196x1236). HDR works there since 2026-12-22, the upscalers since 2026-12-24 (built only, not run in game).
 
 The overlay warns when `nvngx_dlss.dll` is missing or older than 310.5 (its file
 version; an NVIDIA app or Profile Inspector override may load another one). The
@@ -158,6 +157,11 @@ stays at least 1.
   UE's buffer multiples (16:9 at 4K: 64x36, 60 steps; 8-pixel multiples once the game pads to 8), nearest to the
   mode's scale; r.ScreenPercentage is written a quarter pixel below the exact size (UE renders ceil(size x %)). Before,
   58% gave 2228x1253 (x and y scaled differently: the custom-scale shimmer of Shogun 2); now 2240x1260.
+  Since 2026-12-24 (built only, not run in game): NVIDIA's own size for the mode and the screen instead, from NGX's
+  optimal-settings query (Programming Guide 3.2.1; Balanced at 4K: 2227x1253), asked before the first evaluation (the
+  frames until the answer keep the game's TAA; the log names the size). FSR, XeSS, Ultra Quality, Custom and the first
+  frames before NGX has answered: the mode's share of each side, rounded up. The game's temporal pass writes the whole output itself, so the view need not
+  fill its buffer; a still camera's motion comes from the camera matrices alone, so Shogun 2's shimmer has no way in here.
 - **NVIDIA's Halton (2, 3) jitter for DLAA and every DLSS scale**, 8 x (output / input)^2 positions, any length: UE's
   own is Halton only while it upscales and stops at 255 positions (below 18% it repeated early), and at 100% (DLAA) a
   Gaussian of r.TemporalAASamples positions. Every path of UE's jitter setup ends at the TemporalJitterPixels store

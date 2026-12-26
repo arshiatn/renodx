@@ -52,12 +52,26 @@ struct Settings {
   bool denoise = false;
 };
 
+// Each pixel's own motion this frame, for the resolve's AO_FILTER_GAME_MOTION build (null: not there).
+struct GameMotion {
+  ComPtr<ID3D11ShaderResourceView> velocity;  // the game's (rendered pixels, this frame minus last, y up)
+  ComPtr<ID3D11ShaderResourceView> redrawn;   // object_motion.hpp's redraws (Targets::redrawn)
+};
+
+// The resolve's t4-t6: the game's velocity, its flags, the redraws. Without the velocity no flags either: they would say "own
+// motion" where 0 is read.
+inline std::array<ID3D11ShaderResourceView*, 3> MotionInputs(const GameMotion& motion, ID3D11ShaderResourceView* flags) {
+  return {motion.velocity.Get(), (motion.velocity ? flags : nullptr), motion.redrawn.Get()};
+}
+
 // The AO pass's own result, drawn with GTAO's noise tile (twwarhammer2/bitmask_ao.hlsli AO_TILE_NOISE).
 struct TileAo {
   // This frame's result and its distance from the camera, whose first texels are the view's; null: not drawn, or at another scale
   // (the Resolution row changed since the last Update).
   ComPtr<ID3D11ShaderResourceView> (*take)(float scale) = nullptr;
   float scale = 1.f;  // the 3D image's size over the AO's (1 or 2)
+  // Null: only the camera's motion is known. Asked under this file's lock, at the frame's first sun draw: never back into it.
+  GameMotion (*motion)() = nullptr;
 };
 
 namespace internal {
@@ -205,9 +219,10 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
 // This frame's filtered AO from the game's (`game_ao`), the G-buffer depth (`depth`; `msaa`: multisampled) and the
 // camera in Attila's layout, `sun_mapping` (null: none) the sun draw's cb_ssao at b3; the compute stage's bindings put
 // back after. Under the lock.
-// `tile_ao`: the TileAo's (null: without).
+// `tile_ao`: the TileAo's (null: without). `motion`: MotionInputs' (nulls: none).
 inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_ao, ID3D11ShaderResourceView* depth,
-                   bool msaa, ID3D11Buffer* camera, ID3D11Buffer* sun_mapping, ID3D11ShaderResourceView* tile_ao = nullptr) {
+                   bool msaa, ID3D11Buffer* camera, ID3D11Buffer* sun_mapping, ID3D11ShaderResourceView* tile_ao = nullptr,
+                   const std::array<ID3D11ShaderResourceView*, 3>& motion = {}) {
   auto& objects = runtime.objects;
   // Pass dump (test only): the inputs, the outputs before (and after) and the CPU state the replay sets.
   const pass_dump::Pass dump(native, "ao_filter.filter");
@@ -231,6 +246,9 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
     pass_dump::Resource(native, "ao_filter.history_1", objects.history[1].texture.Get());
     pass_dump::Resource(native, "ao_filter.output", objects.output.texture.Get());
     pass_dump::Resource(native, "ao_filter.tile_ao", tile_ao);
+    pass_dump::Resource(native, "ao_filter.game_velocity", motion[0]);
+    pass_dump::Resource(native, "ao_filter.game_flags", motion[1]);
+    pass_dump::Resource(native, "ao_filter.redrawn_motion", motion[2]);
   }
   // Last frame's history only if it was made last frame at this 3D size (DLSS: the textures' top-left corner) and the
   // camera did not cut (camera_cut::frame_cut, told by anti_aliasing.hpp alone: Shogun 2 has none, there the distance test decides, as
@@ -274,7 +292,7 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
     }
   }
 
-  const ComputeBindings<4, 4, 3> game_bindings(native);
+  const ComputeBindings<7, 4, 3> game_bindings(native);
   if (sun_mapping != nullptr) {
     native->CSSetConstantBuffers(3, 1, &sun_mapping);
   }
@@ -286,12 +304,12 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
   native->CSSetSamplers(0, 1, objects.sampler.GetAddressOf());
   // Each pass a Time Each Pass line (`name`: its shader's), over `texels`.
   const auto pass = [&](const char* name, ID3D11ComputeShader* shader, const std::array<UINT, 2>& texels,
-                        const std::array<ID3D11ShaderResourceView*, 4>& views, const std::array<ID3D11UnorderedAccessView*, 3>& outputs) {
+                        const std::array<ID3D11ShaderResourceView*, 7>& views, const std::array<ID3D11UnorderedAccessView*, 3>& outputs) {
     const pass_timing::OwnPass mark(native, name, pass_timing::Stage::COMPUTE);
     constexpr std::array<UINT, 3> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX};
     constexpr std::array<ID3D11UnorderedAccessView*, 3> NO_UAVS = {};
     native->CSSetUnorderedAccessViews(0, 3, NO_UAVS.data(), KEEP_COUNTS.data());
-    native->CSSetShaderResources(0, 4, views.data());
+    native->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
     native->CSSetUnorderedAccessViews(0, 3, outputs.data(), KEEP_COUNTS.data());
     native->CSSetShader(shader, nullptr, 0);
     native->Dispatch((texels[0] + 7) / 8, (texels[1] + 7) / 8, 1);
@@ -307,7 +325,7 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
       pass("ao_filter_denoise", objects.denoise.Get(), ao_size, {nullptr, nullptr, nullptr, tile_ao}, {objects.filtered.uav.Get(), nullptr});
     }
     pass(resolve_name, resolve, size,
-         {nullptr, depth, previous_history, (runtime.settings.denoise ? objects.filtered.srv.Get() : tile_ao)},
+         {nullptr, depth, previous_history, (runtime.settings.denoise ? objects.filtered.srv.Get() : tile_ao), motion[0], motion[1], motion[2]},
          {objects.output.uav.Get(), history_target.uav.Get(), objects.game_target_uav.Get()});
   } else {
     pass(resolve_name, resolve, size, {game_ao, depth, previous_history, nullptr}, {history_target.uav.Get(), nullptr});
@@ -361,12 +379,19 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         tile_ao = runtime.tile.take(runtime.tile.scale);
         if (!tile_ao) return {};
       }
+      GameMotion motion;
+      ComPtr<ID3D11ShaderResourceView> flags;  // the G-buffer's third
+      if (runtime.tile.motion != nullptr) {
+        motion = runtime.tile.motion();
+        native->PSGetShaderResources(sun_draw.gbuffer_slot + 2, 1, flags.GetAddressOf());
+      }
       if (!internal::Prepare(device.Get(), depth_desc.Width, depth_desc.Height)) return {};
       auto* camera = frame_history::AttilaCamera(device.Get(), native, game_camera.Get(), sun_draw.camera_layout,
                                                  std::addressof(runtime.objects.camera));
       ComPtr<ID3D11Buffer> sun_mapping;
       if (sun_draw.ssao_constants_slot != UINT_MAX) native->PSGetConstantBuffers(sun_draw.ssao_constants_slot, 1, sun_mapping.GetAddressOf());
-      internal::Filter(native, game_ao.Get(), depth.Get(), depth_desc.SampleDesc.Count > 1, camera, sun_mapping.Get(), tile_ao.Get());
+      internal::Filter(native, game_ao.Get(), depth.Get(), depth_desc.SampleDesc.Count > 1, camera, sun_mapping.Get(), tile_ao.Get(),
+                       MotionInputs(motion, flags.Get()));
       runtime.filtered_frame = runtime.frame;
       runtime.game_ao = game_ao;
     }

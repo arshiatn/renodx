@@ -7,7 +7,7 @@
 // outside-view geometry shader: its world position and the UV of its pixel shader's mask test (5F7C4EB5's t0).
 #include "./rt_cascade_leaf.hlsli"
 
-RtCascadeLeaf main(float4 v0 : POSITION0, float4 v2 : TEXCOORD1) {
+RtCascadeLeaf main(float4 v0 : POSITION0, float3 v1 : TEXCOORD0, float2 v2 : TEXCOORD1) {
   RtCascadeLeaf leaf;
   leaf.position = 0.f;
   leaf.uv = v2.xy;

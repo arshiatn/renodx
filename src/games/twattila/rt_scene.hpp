@@ -237,6 +237,11 @@ static bool unified_installed = false;  // the host has ReSTIR PT's place and it
 inline bool ThinInScene() {
   return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.thin || shader.thin_row != nullptr || shader.thin_sheets_row != nullptr; });
 }
+
+// Grass among the captures. Without it the grass rows have nothing to do.
+inline bool GrassInScene() {
+  return std::ranges::any_of(scene_shaders, [](const SceneShader& shader) { return shader.grass; });
+}
 }  // namespace internal
 
 // Path-Traced Torch Light on with Ray Reconstruction (its gate): it lights the torches then, so Torch and Fire Light from
@@ -255,7 +260,12 @@ inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_recons
 // `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
 // trace for them, so they keep ray tracing off).
 // `game_render_scale` above 0: the render's scale where the game owns it (else the rows').
-inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSliders& aa, float light_bounce_strength, float game_render_scale = 0.f) {
+// Under the game's MSAA the upscalers can't run, so neither can the rays: all off, and Screen-Space Shadows (they read its depth) stay.
+inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSliders& aa_rows, float light_bounce_strength, float game_render_scale = 0.f) {
+  feature_settings::AaSliders aa = aa_rows;
+  if (anti_aliasing::GameMsaa()) {
+    aa.method = 0.f;
+  }
   const bool dlaa = feature_settings::Upscaling(aa) && !dlaa_bridge::RaysRefused();
   const bool bounce = light_bounce_strength > 0.f && dlaa;
   const bool path_ambient = sliders.path_ambient != 0.f && sliders.light_bounce == 2.f && bounce && internal::ambient_cube != 0
@@ -1346,6 +1356,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   internal::TurnLightRingBeforeTrace(native, draw.camera_slot);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  runtime.sun_drawn_frame = runtime.frame;
   if (runtime.settings.shadows_only && runtime.sun_frame != runtime.frame) {
     BoundSlots<ID3D11ShaderResourceView, 16> views;
     native->PSGetShaderResources(0, static_cast<UINT>(views.size()), views.data());
@@ -2667,19 +2678,25 @@ inline bool CastersSkipped() {
 }
 
 // Whether the rays shadow this game's sun, for what the game prepares ahead (Attila's Two Shadow Cascades Under Rays): yes
-// after a frame whose sun draws took their shadows; no once SUN_FRAMES_WITHOUT_RAYS frames had sun draws without them, none
-// with them in between (no helper, a GPU without ray tracing); else unknown (the menus, a battle's first frames). Every
+// after a frame whose sun draws took their shadows, whether its map's casters are skipped then, still drawn (Pharaoh's
+// Skip the Shadow Maps off), or there is no map (the in-game shadows off: SunDraw::shadowless); no at once under the
+// game's MSAA (no upscaler, so no rays), and once SUN_FRAMES_WITHOUT_RAYS frames had sun draws without them, none with
+// them in between (no helper, a GPU without ray tracing); else unknown (the menus, a battle's first frames). Every
 // present after Update.
 inline std::optional<bool> RaysShadowTheSun() {
   constexpr uint32_t SUN_FRAMES_WITHOUT_RAYS = 600;  // [OURS: ten seconds at 60 fps, longer than the helper takes to start]
   static uint32_t without = 0;
-  if (CastersSkipped()) {
+  const bool game_msaa = anti_aliasing::GameMsaa();
+  const auto& runtime = internal::runtime;
+  const std::shared_lock lock(internal::runtime.mutex);
+  if (runtime.settings.sun_shadows && !runtime.masks_wait && runtime.occlusion_frame + 1 >= runtime.frame) {
     without = 0;
     return true;
   }
-  const std::shared_lock lock(internal::runtime.mutex);
-  const uint64_t sun_frame = internal::runtime.sun_frame;
-  if (!internal::runtime.settings.shadows_only || sun_frame == UINT64_MAX || sun_frame + 1 != internal::runtime.frame) return std::nullopt;
+  if (game_msaa) return false;
+  // Not sun_frame: without the helper no sun is ever written, and the last session's yes would stay for good.
+  const uint64_t sun_frame = runtime.sun_drawn_frame;
+  if (!runtime.settings.sun_shadows || sun_frame == UINT64_MAX || sun_frame + 1 != runtime.frame) return std::nullopt;
   if (++without < SUN_FRAMES_WITHOUT_RAYS) return std::nullopt;
   without = SUN_FRAMES_WITHOUT_RAYS;
   return false;
@@ -3036,9 +3053,6 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   const auto grass_placed = [] {
     return std::ranges::any_of(internal::scene_shaders, [](const SceneShader& shader) { return shader.grass && !shader.rows_shader.empty(); });
   };
-  const auto grass_in_scene = [] {
-    return std::ranges::any_of(internal::scene_shaders, [](const SceneShader& shader) { return shader.grass; });
-  };
   settings->insert(settings->end(), {
       new renodx::utils::settings::Setting{
           .key = "RayTracedSunShadows",
@@ -3351,7 +3365,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .max = 200.f,
           .format = "%.0f m",
           .is_enabled = dlaa_on,
-          .is_visible = grass_in_scene,
+          .is_visible = internal::GrassInScene,
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedGrassRange",
@@ -3367,7 +3381,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
           // The helper leaves out grass past the range: placed grass's instances, compact grass's clusters (WH3), grass
           // captured as drawn its triangles (Rome II, WH1, WH2).
-          .is_visible = grass_in_scene,
+          .is_visible = internal::GrassInScene,
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedUnitsRange",

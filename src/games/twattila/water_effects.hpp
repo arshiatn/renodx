@@ -998,6 +998,7 @@ inline bool OnCreateWater(reshade::api::device* device, reshade::api::pipeline_l
 static std::atomic_bool water_drawn = false;  // logged once: which water shader the game draws
 
 constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   if (!water_drawn.exchange(true)) {
     renodx::utils::log::i(std::format("[Total War] Water: first draw of shader {:08X} (Clarity {}, Caustics {}).",
                                       command.matched_shader_hash, water_clarity, water_caustics));

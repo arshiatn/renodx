@@ -34,6 +34,7 @@
 #include "../../utils/settings.hpp"
 #include "../twattila/ao_pass.hpp"
 #include "../twattila/contact_shadows_off.hpp"
+#include "../twattila/d3d11_alone.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/light_count.hpp"
@@ -196,9 +197,6 @@ void ApplyResetPreset() {
       {"vfx_fire_brightness", 1.f},
       {"vfx_base_brightness", 1.f},
       {"sky_deband", 0.f},
-      {"VfxHalfResolution", 0.f},
-      {"VfxFullResolutionEdges", 1.f},
-      {"VfxParticleSmoothing", 0.f},
       {"filmgrain", 1.f},
   });
   renodx::utils::settings::UpdateSettings(twattila::psycho35::Defaults(HUE_CLIP_DEFAULT));
@@ -730,6 +728,8 @@ void BuildRuntimeData() {
                    "Peak, Paper White, UI brightness, Settings Mode, and output settings are preserved.",
         .on_change = []() {
           ApplyResetPreset();
+          // The size particles are drawn at is a graphics choice: SDR and preset Off, which run ApplyResetPreset, leave it.
+          renodx::utils::settings::UpdateSettings({{"VfxHalfResolution", 0.f}, {"VfxFullResolutionEdges", 1.f}, {"VfxParticleSmoothing", 0.f}});
         },
     },
     new renodx::utils::settings::Setting{
@@ -1667,6 +1667,10 @@ tw::engine_tweaks::Option contact_shadow_quality;
 float shadow_map_size = 0.f;
 constexpr std::array<uint32_t, 4> SHADOW_MAP_SIZES = {0, 8192, 12288, 16384};  // 0: the game's (6144)
 float shadow_cascades_row = 0.f;  // Three Shadow Cascades Under Rays (shadow_map.hpp), with the rays' sun shadows
+// Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
+// session's. Where they can't run (no helper, no ray tracing, the game's MSAA), these cascades would be all the sun
+// shadows there are.
+bool rays_shadow_the_sun = false;
 // Every engine option above, then the tests' (Graphics 2 of 2: more_tests.h, twattila/engine_tests.hpp).
 std::vector<tw::engine_tweaks::Option*> graphics_options;
 std::vector<twattila::engine_tests::EngineTest> engine_tests;
@@ -2202,7 +2206,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 1> CAMPAIGN_TREE_MASKS = {{{
 // of its diffuse map's alpha (t2.w at (TEXCOORD0.w, TEXCOORD1.w)), Troy's 74B2E609's test; its MSAA G-buffer 191C5CCD stays
 // out (no rays under the game's MSAA), and so does its z-prefill B39D02A5 (the same draw again).
 constexpr std::array<twattila::rt_scene::PixelMask, 1> VEGETATION_MASKS = {{{.pixel_shader = 0xEB0089B4, .slot = 2}}};
-constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SceneShader, 60> SCENE_SHADERS = {{
     {.hash = 0x377DE0D5, .capture_shader = __rt_capture_terrain_geom_new, .terrain = true},
     {.hash = 0xDCC840AF, .capture_shader = __rt_capture_terrain_custom_material, .terrain = true},
     {.hash = 0xFAB7BA95, .capture_shader = __rt_capture_terrain_custom, .terrain = true},
@@ -2326,6 +2330,10 @@ constexpr std::array<twattila::rt_scene::SceneShader, 59> SCENE_SHADERS = {{
     // C7350ED5 = its 5906CF6E): TEXCOORD0 the world, TEXCOORD1 the UV of the t0 test (alpha below 0.5). WARP on its own bytes:
     // tools\tw\warp_tests\outside_view_pharaoh_veg.
     {.hash = 0x3368E9E7, .dynamic = true, .foliage = true, .cascade_keep = __rt_outside_view_world_uv},
+    // The campaign's palms and trees again (1C4B8681, its main pass's row above): the shadow pass draws them with the same vertex and pixel
+    // shader, so this second row is for its draws alone (the first asks for a colour target, this one for the shadow atlas). TEXCOORD0 the
+    // world with the sway, TEXCOORD1 the UV of B97AD7BC's t0. In 4 of 14 campaign traces, up to 90 trees a cascade. WARP: test\tw_pharaoh.
+    {.hash = 0x1C4B8681, .dynamic = true, .foliage = true, .cascade_keep = __rt_outside_view_world_uv},
     // The campaign's trees in the shadow pass (rigidcampaigntrees vs40_shadow 81696642; in no trace, level B): Troy's 5192C0BA
     // line for line, COLOR0 first, then TEXCOORD0 the world, TEXCOORD1 the UV of E924C902's t0 test: Troy's RT_WORLD_UV + RT_COLOUR.
     {.hash = 0x81696642, .dynamic = true, .foliage = true, .cascade_keep = __rt_outside_view_colour_world_uv},
@@ -2549,14 +2557,16 @@ constexpr std::array<twattila::ao_readers::AoReader, 4> AO_READERS = {{
 }};
 
 // The shadow map size and cascades, before the game builds its shadows.
-void OnInitDevice(reshade::api::device*) {
+void OnInitDevice(reshade::api::device* device) {
   // After the at-start tests' thread (one writer at a time), as at present.
   if (at_start_done.load()) {
     tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
   }
+  // No rays in the game's DirectX 12 mode: its own cascades.
   twpharaohdynasties::shadow_map::Install(
       SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-      shadow_cascades_row != 0.f && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
+      shadow_cascades_row != 0.f && rays_shadow_the_sun && device->get_api() == reshade::api::device_api::d3d11
+          && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
 }
 
 // What only the campaign map draws: its ground (rigidterrain's; both in all 14 of ATN's campaign traces, in no battle's)
@@ -2611,7 +2621,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   twattila::water_reflections::GateSettings(&rt_settings);
   // Ray-traced shadows replace the screen-space ones (the Shadows method, as Attila's).
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
-  sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
+  // Theirs once they shadow the sun: where the rays can not run, these stay.
+  sss_settings.enabled = sss_settings.enabled && !(rt_settings.sun_shadows && rays_shadow_the_sun);
   twattila::screen_space_shadows::Update(swapchain, sss_settings);
   // GT-VBAO's Temporal Smoothing (its noise moving each frame) and Denoiser (twattila/ao_filter.hpp).
   static uint32_t ao_frame = 0;
@@ -2621,14 +2632,19 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
                                           .edge_fix = shader_injection.ssao_edge_fix != 0.f,
                                           .denoise = bitmask_ao && shader_injection.ssao_denoise != 0.f});
   twattila::rt_scene::Update(rt_settings);
+  if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
+    rays_shadow_the_sun = *answer;
+    reshade::set_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
+  }
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
   aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   aa_settings.glow_guide = true;  // the unit banners (flags 2 + 8, aa_rr_guides.cs)
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
+  const bool rays_can_run = swapchain->get_device()->get_api() == reshade::api::device_api::d3d11;
   twpharaohdynasties::shadow_map::Set(SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
-                                      shadow_cascades_row != 0.f && rt_settings.sun_shadows);
+                                      shadow_cascades_row != 0.f && rays_shadow_the_sun && rays_can_run && rt_settings.sun_shadows);
   twattila::light_count::OnPresent(rt_sliders.debug_log != 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
@@ -2703,6 +2719,7 @@ void ConfigureAddon() {
   renodx::mods::swapchain::use_resource_cloning = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  twattila::d3d11_alone::Configure(&custom_shaders);
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {
@@ -3151,7 +3168,8 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = [] { ApplyRecommended(1.f, 1.f); },
+        .recommended_preset = &ApplyResetPreset,
+        .preset_off_rows = {{"auto_exposure_meter_fix", 0.f}},
     });
     settings.push_back(setting);
   }
@@ -3369,6 +3387,7 @@ bool AttachAddon() {
   // Rarer Objects in the Rays again: the page's three presets still wrote 0 (its default came after the page took them).
   twattila::graphics_page::ClearSavedRows(7, {"RayTracedUntracedCasters"});
 
+  reshade::get_config_value(nullptr, "renodx", "RaysShadowTheSun", rays_shadow_the_sun);
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).

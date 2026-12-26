@@ -8,6 +8,14 @@
 - Fixed: in Rendering Mode **SDR**, **FSR**, **XeSS** and **DLSS** at preset K turned the very darkest tones black and fine dark
   detail too bright; **SMAA T2x** missed edges in the dark. (Not run in game.)
 - Fixed: below 100 % render scale the game's Sun Rays were cut out at the wrong places. (Not run in game.)
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: **Reset** sets Video Dithering too. The tooltips of MAX and Water Clarity say what they do.
+- Fixed: when the camera jumps, Ambient Occlusion and Global Illumination, reflections and smoke no longer show
+  a trace of the old view for a moment, also with Anti-Aliasing off, SMAA or CMAA2. (Not run in game.)
+- Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
+  (the helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
+- Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
+  come. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,

@@ -5,6 +5,8 @@
 //    (o3.xy) as halves; CONTROL an instance row a metre off. Their shadow pass 81696642 through Troy's outside-view geometry
 //    shader (RT_WORLD_UV + RT_COLOUR) with every triangle outside the main view: each corner its TEXCOORD0 world and the UV;
 //    CONTROL Warhammer II's RT_WORLD_UV (no COLOR0 member) on the same vertex shader differs.
+//    The palms (1C4B8681, one vertex shader for both passes) through Warhammer II's: outside the view each corner its TEXCOORD0 world and its
+//    UV, in the view every triangle on its first corner; the scene's table has that row. CONTROL Troy's (with a COLOR0) differs.
 // 2. Three Shadow Cascades Under Rays (shadow_map.hpp) over the shadow setup's table as Pharaoh.exe ships it (read from disk,
 //    its sections mapped by hand; no relocation in these bytes), in a page of ours as the found rows: the patterns once; the
 //    setup stores a row's first field at +0x168 and the cascade getter reads the same table's first field (the count); off,
@@ -638,6 +640,89 @@ static void TestCampaignTrees(const std::string& game_folder, const std::string&
   std::printf("1 16D14106: the capture's world within %.2g of the game's, its UV within %.2g; CONTROL a row a metre off %.2g. "
               "81696642 kept outside the view: its world within %.2g, the UV within %.2g; CONTROL without COLOR0 %.2g\n",
               capture_errors[0], capture_errors[1], moved_errors[0], kept_errors[0], kept_errors[1], control_errors[0]);
+}
+
+// The campaign's palms out of view: the game's 1C4B8681 as the shadow pass draws it, through the geometry shader their second row in
+// addon.cpp's SCENE_SHADERS names.
+static void TestPalmsOutOfView(const std::string& game_folder) {
+  const auto game = ReadFile(game_folder + "\\0x1C4B8681.vs_5_0.cso");
+  const auto addon = ReadFile(std::string(__FILE__) + "\\..\\..\\..\\src\\games\\twpharaohdynasties\\addon.cpp");
+  CHECK(!game.empty() && !addon.empty(), "palms out of view: the cso or addon.cpp");
+  if (game.empty() || addon.empty()) return;
+  CHECK(std::string_view(addon.data(), addon.size()).find("{.hash = 0x1C4B8681, .dynamic = true, .foliage = true, .cascade_keep = __rt_outside_view_world_uv}")
+            != std::string_view::npos,
+        "palms out of view: their row in SCENE_SHADERS");
+  uint32_t seed = 3036;
+  const auto random = [&seed](float low, float high) {
+    seed = seed * 1664525u + 1013904223u;
+    return low + (high - low) * static_cast<float>(seed >> 8) / 16777216.f;
+  };
+  // 13 inputs x 4 floats: POSITION0 the model's point, TEXCOORD0 its UV, NORMAL0-2, COLOR0 (w: how far it sways), the instance's rows in
+  // POSITION1-3 (a turn and scale, the place near the camera in w), POSITION4-7. 85 triangles.
+  constexpr int VERTICES = 255;
+  constexpr int INPUTS = 13;
+  std::vector<float> vertices;
+  for (int vertex = 0; vertex < VERTICES; ++vertex) {
+    const float turn = random(0.f, 6.28f);
+    const float scale = random(0.6f, 1.4f);
+    for (int input = 0; input < INPUTS; ++input) {
+      std::array<float, 4> value = {random(-1.f, 1.f), random(-1.f, 1.f), random(-1.f, 1.f), random(0.f, 1.f)};
+      if (input == 0) value = {random(-4.f, 4.f), random(0.f, 12.f), random(-4.f, 4.f), 1.f};
+      if (input == 1) value = {random(0.f, 1.f), random(0.f, 1.f), 0.f, 0.f};
+      if (input == 6) value = {scale * std::cos(turn), 0.f, scale * std::sin(turn), CAMERA[0] + random(-300.f, 300.f)};
+      if (input == 7) value = {0.f, scale, 0.f, CAMERA[1] - random(20.f, 200.f)};
+      if (input == 8) value = {-scale * std::sin(turn), 0.f, scale * std::cos(turn), CAMERA[2] + random(-300.f, 300.f)};
+      vertices.insert(vertices.end(), value.begin(), value.end());
+    }
+  }
+  std::array<float, 80> wind = {};
+  wind[0] = 0.7f;  // g_wind_direction
+  wind[1] = 0.7f;
+  wind[7] = 1.f;  // g_wind_vegetation_multiplier
+  const std::array<float, 80> still = {};
+  const std::array<ComPtr<ID3D11Buffer>, 3> constants = {ConstantBuffer(CAMERA.data(), sizeof(CAMERA)), ConstantBuffer(wind.data(), sizeof(wind)),
+                                                         ConstantBuffer(still.data(), sizeof(still))};
+  const auto worlds = StreamOut(game, "TEXCOORD", vertices, constants);
+  // Every triangle outside the main view (w -1 everywhere), then every one in it (the view's middle, w 1).
+  std::array<float, 56> main_view = {};
+  main_view[13 * 4 + 3] = -1.f;
+  const auto outside = ConstantBuffer(main_view.data(), sizeof(main_view));
+  main_view[13 * 4 + 3] = 1.f;
+  const auto inside = ConstantBuffer(main_view.data(), sizeof(main_view));
+  const std::span<const uint8_t> world_uv(__rt_outside_view_world_uv, sizeof(__rt_outside_view_world_uv));
+  const auto kept = StreamOutThrough(game, world_uv, vertices, constants, outside.Get());
+  const auto collapsed = StreamOutThrough(game, world_uv, vertices, constants, inside.Get());
+  const auto control = StreamOutThrough(game, std::span<const uint8_t>(__rt_outside_view_colour_world_uv, sizeof(__rt_outside_view_colour_world_uv)),
+                                        vertices, constants, outside.Get());
+  for (const std::vector<float>* const corners : {&worlds, &kept, &collapsed, &control}) {
+    CHECK(corners->size() == VERTICES * 4, "palms out of view: stream output sizes");
+    if (corners->size() != VERTICES * 4) return;
+  }
+  // Each corner against the game's world and its own UV; `first`: against its triangle's first corner.
+  const auto errors = [&](const std::vector<float>& corners, bool first) {
+    std::array<double, 2> worst = {};
+    for (int vertex = 0; vertex < VERTICES; ++vertex) {
+      const int from = first ? vertex - (vertex % 3) : vertex;
+      for (int axis = 0; axis < 3; ++axis) {
+        const double want = worlds[(from * 4) + axis];
+        worst[0] = std::max(worst[0], std::abs(corners[(vertex * 4) + axis] - want) / std::max(1.0, std::abs(want)));
+      }
+      uint32_t bits;
+      std::memcpy(&bits, &corners[(vertex * 4) + 3], 4);
+      worst[1] = std::max(worst[1], static_cast<double>(std::abs(HalfToFloat(bits & 0xFFFFu) - vertices[(from * INPUTS * 4) + 4])));
+      worst[1] = std::max(worst[1], static_cast<double>(std::abs(HalfToFloat(bits >> 16) - vertices[(from * INPUTS * 4) + 5])));
+    }
+    return worst;
+  };
+  const auto kept_errors = errors(kept, false);
+  const auto collapsed_errors = errors(collapsed, true);
+  const auto control_errors = errors(control, false);
+  CHECK(kept_errors[0] < 1e-6 && kept_errors[1] < 1e-3, "palms out of view: kept corners %g off the game's world, the UV %g", kept_errors[0], kept_errors[1]);
+  CHECK(collapsed_errors[0] < 1e-6 && errors(collapsed, false)[0] > 1e-6, "palms in view: %g off their first corners", collapsed_errors[0]);
+  CHECK(!(control_errors[0] < 1e-3), "palms out of view: CONTROL Troy's geometry shader = the game's world (%g)", control_errors[0]);
+  std::printf("1 1C4B8681 kept outside the view: its world within %.2g of the game's, the UV within %.2g; in it on the first corner within %.2g; "
+              "CONTROL Troy's geometry shader %.2g\n",
+              kept_errors[0], kept_errors[1], collapsed_errors[0], control_errors[0]);
 }
 
 // The placed ropes: the capture against the game's 655AB38D from random ropes 10-60 m from the camera.
@@ -1294,6 +1379,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   TestCampaignTrees(argv[1], argv[2]);
+  TestPalmsOutOfView(argv[1]);
   TestPlacedRopes(argv[1], argv[2]);
   TestCampaignVegetation(argv[1], argv[2]);
   TestFur(argv[1], argv[2]);

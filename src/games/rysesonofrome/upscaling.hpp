@@ -55,7 +55,7 @@ static State state;
 }  // namespace internal
 
 // A use without Ray Reconstruction takes the bridge's flag down here: Off (the game's TAA) reaches no evaluation to do it,
-// and the set stays there (no dlaa_bridge Release), so the Light Bounce (addon.cpp) would keep it until a restart.
+// and the set stays while a ray-traced effect is on (graphics.hpp UpdateHelper), so the Light Bounce (addon.cpp) would keep it.
 inline void SetUse(const BridgeUse& use) {
   if (use.ray_reconstruction == 0) {
     twattila::dlaa_bridge::DropReconstruction();

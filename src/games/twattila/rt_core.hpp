@@ -1824,6 +1824,7 @@ struct Runtime {
   uint64_t uncounted_frame = UINT64_MAX;  // the frame the helper traced without the cut-outs' masks: it knows its scene, its picture is not used
   uint64_t occlusion_frame = UINT64_MAX;  // the frame `occlusion` was made in
   uint64_t sun_frame = UINT64_MAX;        // the frame the sun was written in
+  uint64_t sun_drawn_frame = UINT64_MAX;  // the last frame the game drew its sun, also without the bridge (RaysShadowTheSun)
   uint64_t combined_frame = UINT64_MAX;   // the frame `combined` was made in
   uint64_t ambient_frame = UINT64_MAX;    // the frame an ambient occlusion pass took the traced ambient visibility
   uint64_t debug_ambient_frame = UINT64_MAX;  // the frame the game's AO pass drew into objects.debug_ambient
@@ -1921,6 +1922,10 @@ static std::atomic_bool sun_light_written = false;
 // The code of the scene shaders without a capture version, as the game made them (every vertex shader with
 // host.scene_draw; runtime.mutex), and those with bone inputs (BLENDINDICES: skinned, captured every frame).
 static std::unordered_map<uint32_t, std::vector<uint8_t>> game_code;
+// game_code's key of each vertex shader object (runtime.mutex). A shader the add-on replaced as the game made it comes to init_pipeline
+// with the replacement's bytes, its draws with the game's hash (utils/pipeline.hpp): found by the bound object. Read with host.scene_draw
+// alone: only there every new vertex shader is noted, so an address that comes back never names the one before.
+static std::unordered_map<uint64_t, uint32_t> vertex_shader_code;
 // Smoke Shadows' particle shaders (InstallSmokeShadows; empty: none): the vertex shaders (their code kept) and the lit
 // pixel shaders their smoke is drawn with.
 static std::span<const SmokeVertexShader> smoke_vertex_shaders;
@@ -2496,7 +2501,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE};
   const D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthEnable = FALSE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO,
                                                .DepthFunc = D3D11_COMPARISON_ALWAYS};
-  // The game's own shaders get their stream output at their first capture (game_outputs).
+  // The game's own shaders get their stream output at their first capture (game_outputs); so does, in a clip-space game, a
+  // SceneShader::cascade_world cascade's capture version: it streams out through its cascade_keep, never by itself, and need not
+  // write the TEXCOORD0 asked for here (Shogun 2's RtCascadeLeaf: this failed, and all ray tracing with it).
   bool made = std::ranges::all_of(scene_shaders, [&](const SceneShader& shader) {
     auto& vertex_shader = objects.capture_shaders.emplace_back();
     auto& stream_output = objects.capture_outputs.emplace_back();
@@ -2537,7 +2544,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
         && (shader.cut_out_shader.empty()
             || (vertex(shader.cut_out_shader, &cut_out_shader, "the cut-out vertex shader")
                 && streamed(shader.cut_out_shader, corner, STRIDE, &cut_out_output, "the cut-out stream output")))
-        && (shader.capture_shader.empty()
+        && (shader.capture_shader.empty() || (clip_captures && shader.cascade_world)
             || (vertex(shader.capture_shader, &vertex_shader, "the capturing vertex shader")
                 && streamed(shader.capture_shader, corner, STRIDE, &stream_output, "the capture's stream output")))
         && (shader.rows_shader.empty()
@@ -4689,7 +4696,14 @@ void Capture(Context& command, const SceneShader& shader) {
     const uint32_t streamed = (whole_caster ? ~streamed_shader : streamed_shader) ^ uv_output;
     const auto [made, first] = (clip_uv ? objects.game_uv_outputs : objects.game_outputs).try_emplace(streamed);
     if (first) {
-      const auto code = game_code.find(streamed_shader);
+      auto code = game_code.find(streamed_shader);
+      if (code == game_code.end() && !shader.tessellated && host.scene_draw != nullptr) {
+        ComPtr<ID3D11VertexShader> bound_shader;
+        native->VSGetShader(bound_shader.GetAddressOf(), nullptr, nullptr);
+        if (const auto bound = vertex_shader_code.find(reinterpret_cast<uint64_t>(bound_shader.Get())); bound != vertex_shader_code.end()) {
+          code = game_code.find(bound->second);
+        }
+      }
       const std::array<D3D11_SO_DECLARATION_ENTRY, 2> entries = {{
           {.SemanticName = "SV_POSITION", .SemanticIndex = 0, .ComponentCount = 4},
           {.SemanticName = shader.uv_semantic, .SemanticIndex = shader.uv_semantic_index, .StartComponent = static_cast<BYTE>(shader.uv_component),
@@ -7183,6 +7197,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     }
     const std::unique_lock lock(runtime.mutex);
     game_code[hash].assign(code, code + desc->code_size);
+    vertex_shader_code[pipeline.handle] = hash;
     skinned_code[hash] = skinned;
   }
 }

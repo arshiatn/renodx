@@ -93,15 +93,20 @@ constexpr uint32_t IMPOSTER_VERTEX_SHADER = 0x03FB2979;
 constexpr uint32_t TREE_BILLBOARD_VERTEX_SHADER = 0xFAAE535B;
 constexpr uint32_t TREE_BILLBOARD_3K_VERTEX_SHADER = 0x4B0E8CE6;
 constexpr uint32_t ROPE_VERTEX_SHADER = 0xAAEF741B;
+// Ships' sails and the symbols on them (sail, its mesh by the draw's world_matrix at b1), models the wind bends (rigidvertexwind).
+constexpr uint32_t SAIL_VERTEX_SHADER = 0xD5EA871E;
+constexpr uint32_t SAIL_SYMBOL_VERTEX_SHADER = 0xB6498207;
+constexpr uint32_t WIND_MODEL_VERTEX_SHADER = 0x0798A33F;
 constexpr uint32_t LEAF_VERTEX_SHADER = 0xF04F45BE;
 constexpr uint32_t CAMPAIGN_TREE_VERTEX_SHADER = 0xBBB96766;
 // The campaign map's waving flags (rigidtextureblendwind): one vertex shader for the G-buffer and the shadow maps (SceneDraw tells the
 // two apart), 36 shadow draws and 52K corners in the campaign trace.
 constexpr uint32_t BANNER_VERTEX_SHADER = 0x40E181C2;
-// The leaves' own alpha cut-off (rigidleaf_v3 ps30_gbuffer / ps30_shadow 09117812, A97EF2E0: 50 / 255), the scene's for leaves and
-// the campaign's trees (7E28C38F: 64 / 255) [NV: RTXPT's material alphaCutoff; OURS: one value for the two, the bridge carries one a
-// game]. The others (cloth, soldiers, sprites, cards: 96 to 128 / 255) keep the helper's 0.5, and so does grass: it is dithered
-// (8A716BD4, 4DAAA691: alpha x dither >= 0.25), half of it shown at alpha 0.5.
+// The leaves' own alpha cut-off (rigidleaf_v3 ps30_gbuffer / ps30_shadow 09117812, A97EF2E0: 50 / 255). In view each material has its
+// own (SceneShader::mask_limit, read from its pixel shader); this one is for the leaves and the campaign's trees (C50046F7: 64 / 255) in
+// the shadow passes [NV: RTXPT's material alphaCutoff; OURS: one value for the two, the bridge carries one a game]. The others
+// (cloth, soldiers, sprites, cards: 96 to 128 / 255) keep the helper's 0.5, and so does grass: it is dithered (8A716BD4, 4DAAA691:
+// alpha x dither >= 0.25), half of it shown at alpha 0.5.
 constexpr float LEAF_CUTOFF = 50.f / 255.f;
 // G-buffer pixel shaders whose own discard is no opacity mask: ropes (rope B1EA6CC7: worked-out coordinates; the game's own shadow
 // pass draws them whole, 02314798), models in the campaign's shroud (rigidstandard DA00B8BA: discarded where the shroud covers them)
@@ -135,7 +140,8 @@ inline std::atomic_bool sun_replaces_maps = true;
 // capture version writing their world alone and Pharaoh's world-only geometry shader. The whole-dump caster census (2026-11-14)
 // had these two families in view only, and rigidambientmapmesh_mtb's (7B067623: 4 of the naval traces; AC25DAB8 with a TEXCOORD1
 // it never reads) placed as AC25DAB8's. Ships' sails and sail symbols (A42F9EDE / F7EDF855: their mesh by the draw's world_matrix
-// at b1; F7EDF855 20 draws, 34K corners in the naval trace) masked as their pixel shader's first test, ropes (4E3EE717: ribbons
+// at b1, not in the capture's key: each draw is taken, one in four cascades four times, which blocks as one; F7EDF855 20 draws, 34K
+// corners in the naval trace) masked as their pixel shader's first test, ropes (4E3EE717: ribbons
 // turned to the shadow camera, solid) world alone. Drawn in none of the data run's traces (other settings and scenes; their
 // capture versions tested against the game's csos): burning buildings (rigidburning / rigidburningpanel 124C85A5: AC25DAB8's
 // inputs and rows, placed as it), wind-swayed rigid meshes (rigidvertexwind EDCD8445) and soldiers drawn without the animation
@@ -156,22 +162,22 @@ inline const std::array<twattila::rt_scene::SceneShader, 18> SCENE_SHADERS = {{
     {.hash = 0xE3DA20D4, .capture_shader = __rt_capture_cascade_imposter, .dynamic = true, .foliage = true, .sun_facing = true,
      .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
     {.hash = 0x5851CA62, .capture_shader = __rt_capture_cascade_tree_leaves, .dynamic = true, .foliage = true, .alpha_cutoff = LEAF_CUTOFF, .mask_slot = 1,
-     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
+     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true, .rigid = true},
     {.hash = 0x6F20485E, .capture_shader = __rt_capture_cascade_tree, .dynamic = true, .cascade_keep = __rt_outside_view_leaf,
-     .cascade_world = true},
+     .cascade_world = true, .rigid = true},
     {.hash = 0x30C453EE, .capture_shader = __rt_capture_cascade_far_tree, .dynamic = true, .foliage = true, .sun_facing = true,
      .far_tree = true, .mask_slot = 1, .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
     {.hash = 0xA22FA941, .capture_shader = __rt_capture_cascade_unit, .dynamic = true, .cascade_keep = __rt_outside_view_world,
      .cascade_world = true},
     {.hash = 0xA42F9EDE, .capture_shader = __rt_capture_cascade_sail, .dynamic = true, .foliage = true,
-     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
+     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true, .rigid = true, .every_draw = true},
     {.hash = 0xF7EDF855, .capture_shader = __rt_capture_cascade_sail, .dynamic = true, .foliage = true,
-     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
+     .cascade_keep = __rt_outside_view_leaf, .cascade_world = true, .rigid = true, .every_draw = true},
     {.hash = 0x4E3EE717, .capture_shader = __rt_capture_cascade_rope, .dynamic = true, .cascade_keep = __rt_outside_view_world,
-     .cascade_world = true},
+     .cascade_world = true, .rigid = true},
     {.hash = 0x124C85A5, .capture_shader = __rt_capture_cascade_rigid, .rows_shader = __rt_rows_cascade_rigid, .cascade_keep = __rt_outside_view},
     {.hash = 0xEDCD8445, .capture_shader = __rt_capture_cascade_wind, .dynamic = true, .cascade_keep = __rt_outside_view_world,
-     .cascade_world = true},
+     .cascade_world = true, .rigid = true},
     {.hash = 0x1E0425DE, .capture_shader = __rt_capture_cascade_weighted, .dynamic = true, .cascade_keep = __rt_outside_view_world,
      .cascade_world = true},
     {.hash = 0xF6CBD06E, .capture_shader = __rt_capture_cascade_grass, .dynamic = true, .foliage = true, .grass = true,
@@ -379,6 +385,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->foliage = true;
     shader->cascade_keep = __rt_outside_view_leaf;
     shader->cascade_world = true;
+    shader->rigid = true;
     return true;
   }
   ComPtr<ID3D11DepthStencilState> depth_state;
@@ -433,9 +440,17 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->capture_shader = __rt_capture_imposter;
   }
   shader->sun_facing = !shader->capture_shader.empty();
-  // The campaign's flags wave (their time and wind are the vertex shader's), out of view too: at most 0.2 M corners a frame in the traces.
-  shader->dynamic = shader->sun_facing || shader->hash == ROPE_VERTEX_SHADER || shader->hash == BANNER_VERTEX_SHADER
-                    || twattila::rt_scene::SkinnedVertexShader(shader->hash);
+  // What waves is captured every frame [NV: RTX Remix useVertexCapture, d3d9_rtx.h:43; dx12_forest_ray_tracing
+  // terrain_tessellation_table_dx12.cpp:526-549]: cloth, sails and ropes (the processor writes their vertices), models the wind bends
+  // and the campaign's flags (time and wind in the vertex shader); at most 0.2 M corners a frame in the traces. Not leaves and branches
+  // (7 M corners). None is a soldier
+  // (`rigid`): neither left out past Units Ray Tracing Range nor within the soldiers' share.
+  const bool sail = shader->hash == SAIL_VERTEX_SHADER || shader->hash == SAIL_SYMBOL_VERTEX_SHADER;
+  shader->rigid = sail || shader->hash == ROPE_VERTEX_SHADER || shader->hash == BANNER_VERTEX_SHADER || shader->hash == WIND_MODEL_VERTEX_SHADER;
+  shader->dynamic = shader->sun_facing || shader->rigid || shader->thin || twattila::rt_scene::SkinnedVertexShader(shader->hash);
+  // Two sails of one mesh: their world matrix is not in the key; two cloths: nor is what the processor wrote into one vertex buffer
+  // between them. Each is drawn once a frame in the G-buffer.
+  shader->every_draw = sail || shader->thin;
   if (untraced_casters.load(std::memory_order_relaxed)) {
     if (shader->hash == DISPLACEMENT_VERTEX_SHADER) {
       shader->capture_shader = __rt_capture_displacement;
@@ -868,6 +883,12 @@ inline void Update(twattila::rt_scene::Settings settings) {
     }
     internal::state.settings = settings;
     ++internal::state.frame;
+    if (!(settings.reflections && settings.water_reflections)) {
+      // The rows turned off: the water's textures and the game's buffers its draws hold let go (made again when they are on).
+      internal::state.water = {};
+      internal::state.water_draws.clear();
+      internal::state.water_draw_count = 0;
+    }
   }
   twattila::rt_scene::Update(settings);
 }

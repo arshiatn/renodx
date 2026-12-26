@@ -38,7 +38,7 @@
 - Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
   their ray-traced shadow moves with them.
 - Fixed: **campaign rivers and sea under Ray Reconstruction** are cleaned with the water's own surface, not the ground's under it.
-- Fixed: **campaign characters just outside the view** keep their shadow (Shadow Casters Out of View).
+- Fixed: **campaign characters, palms and trees just outside the view** keep their shadow (Shadow Casters Out of View).
 - Fixed: **shadows of far trees (the flat cards) under a high sun**: in battle they were too short in the rays and
   changed clearly as a tree left the view; the cards lean toward the sun now as the game's own do. On the campaign map they lean
   too (test\tw_pharaoh, part 19).
@@ -85,6 +85,11 @@ ground past the middle distance is no darker than near the camera.
 
 ## Next release: notes draft
 
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
+  come. (Not run in game.)
+- Fixed: **Three Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more
+  (the helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,

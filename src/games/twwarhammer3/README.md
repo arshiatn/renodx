@@ -6,6 +6,19 @@
   names a target box for every copy with a source box, and the add-on took each of those for a copy to another place and left it to
   the game's 8-bit picture. `test/tw_warhammer3_copy_box`.
 
+### Fix round (2026-12-24; built only, not run in game)
+
+- Fixed: **Shadow Maps Under Rays and Shadow Map Size** count only at a start where their own kind of shadow runs. A small size saved
+  for the rays no longer coarsens the game's own sun shadows (also with the game's anti-aliasing not on TAA, where no ray runs), and
+  8192 no longer takes 1.5 GB under the rays.
+- Fixed: **Reset, Recommended and SDR** on HDR & Effects also put Video Dithering back, and leave Reflection Quality, a row of the
+  Graphics page, alone. Reset puts the four particle rows back too.
+- Fixed: **below 100 % with DLSS Input after the tone mapper** the picture is no longer stretched while the helper warms up or opens:
+  the game's own upscale stays until it answers.
+- Fixed: **Particles at Half Resolution** no longer loses smoke where the game draws no half-size layer.
+- Fixed: another display size with the same render size takes the right texture sharpness; Ray Reconstruction's colour copies (66 MB
+  at 4K) go when the upscaler is turned off.
+
 ### Motion of unit banners and three monsters (2026-12-24; built only, not run in game)
 
 - Fixed: **unit banners no longer smear with DLSS, FSR and XeSS.** The game gives a marching unit's banner the camera's motion only;
@@ -95,6 +108,12 @@
 - Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of
   the frame they are traced for, as in NVIDIA's own sample. A surface turned away from the sun gets no sun ray, except where the
   game still lights it: leaves, and the sun's glint on things that face the sun. (Not run in game.)
+- Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
+- Changed: the mod needs the game's DirectX 11 mode. In its DirectX 12 mode the picture now stays the game's own; before, the
+  game could freeze there. (Not run in game.)
+- Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
+- Changed: **Reset** also resets the four rows for half-size particles and particle trails. SDR, Recommended and preset Off leave
+  them as you set them.
 - Fixed: the ray-traced reflections on rough surfaces are no longer darkened by the ambient occlusion as well; the rays see what
   stands close themselves (NVIDIA's way). The game's own reflections keep it. (Not run in game.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
@@ -155,7 +174,7 @@
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
   white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
   without Ray Reconstruction nothing changes.
-- New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
+- New: Torch Shadow Sampling: NVIDIA (default) or Gradient (the older pattern). The row is gone since 2026-12-18: NVIDIA's alone.
 
 ### Specular Occlusion with other rays (2026-11-18; built only, not run in game)
 
@@ -931,7 +950,7 @@ v29 is used twice: the zip twwarhammer3_v29.zip (2026-10-28, its README ends at 
   the game. Checked in game: generating 2x with the HUD-less frame.
 - Not yet: DLSS below 100% (the post chain after the TAA would have to run at the display's size), Ray Reconstruction
   (its guides from WH3's G-buffer) and ray tracing (Attila's rt_scene needs WH3's scene shaders and camera layout).
-- Debug: renodx_trace_now next to Warhammer3.exe traces the next frame into tw_frame_trace.txt (checked each second, the
+- Debug (DirectX 11 only): renodx_trace_now next to Warhammer3.exe traces the next frame into tw_frame_trace.txt (checked each second, the
   file removed), direct and indirect draws, with the tone mapper's overscan and the camera's near, far and depth direction;
   [renodx] FrameTrace=1 traces after 600 presents with the 3D view's camera or TAA. The log says when each hook first ran.
 

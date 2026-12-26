@@ -10,6 +10,9 @@
  *  motion  DLSS's input preparation (0x7A1E0D01): a square moving over a still background. Motion and depth are the pixel's
  *          own: the square's inside it, none outside. CONTROL: the square's silhouette widened by the former two texels
  *          is a different picture.
+ *  sparks  The same preparation at Tales' 1080p Balanced: a view of 1114 x 627 in buffers of 1116 x 628, one bright particle
+ *          texel, the particle textures at the buffer's size and at half of it: its mask and its own motion at its own pixels,
+ *          nowhere else. CONTROL (N, not here): their share taken of the view puts them two columns to the left.
  * With a second argument (a folder with the former sunshadow00.hlsl and prepare.hlsl): the mask without the switch is byte for
  * byte the former one's, and the former preparation fails the motion check.
  * Run by test/tw_tales_unit (after the talesofarise target); its argument is the add-on's source folder.
@@ -59,10 +62,10 @@ int main(int argc, char** argv) {
       Check(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, created.GetAddressOf()));
       return created;
     };
-    const auto texture = [&](DXGI_FORMAT format, UINT texel_bytes, const void* texels) {
-      const D3D11_TEXTURE2D_DESC desc = {.Width = EDGE, .Height = EDGE, .MipLevels = 1, .ArraySize = 1, .Format = format,
+    const auto texture = [&](DXGI_FORMAT format, UINT texel_bytes, const void* texels, UINT width = EDGE, UINT height = EDGE) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format,
                                          .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels, .SysMemPitch = EDGE * texel_bytes};
+      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels, .SysMemPitch = width * texel_bytes};
       ComPtr<ID3D11Texture2D> created;
       ComPtr<ID3D11ShaderResourceView> view;
       Check(device->CreateTexture2D(&desc, &data, created.GetAddressOf()));
@@ -84,13 +87,13 @@ int main(int argc, char** argv) {
     Check(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf()));
     for (UINT slot = 0; slot < 5; ++slot) context->CSSetSamplers(slot, 1, sampler.GetAddressOf());
 
-    // Two outputs as float4 pictures (u0, u1), whatever their channels.
-    std::array<ComPtr<ID3D11Texture2D>, 2> outputs;
-    std::array<ComPtr<ID3D11UnorderedAccessView>, 2> output_views;
-    const auto run = [&](ID3D11ComputeShader* pass, std::array<DXGI_FORMAT, 2> formats) {
-      std::array<Picture, 2> pictures;
-      for (size_t index = 0; index < 2; ++index) {
-        D3D11_TEXTURE2D_DESC desc = {.Width = EDGE, .Height = EDGE, .MipLevels = 1, .ArraySize = 1, .Format = formats[index],
+    // The outputs (from u0) as float4 pictures, whatever their channels.
+    std::array<ComPtr<ID3D11Texture2D>, 4> outputs;
+    std::array<ComPtr<ID3D11UnorderedAccessView>, 4> output_views;
+    const auto run = [&](ID3D11ComputeShader* pass, const std::vector<DXGI_FORMAT>& formats, UINT width = EDGE, UINT height = EDGE) {
+      std::vector<Picture> pictures(formats.size());
+      for (size_t index = 0; index < formats.size(); ++index) {
+        D3D11_TEXTURE2D_DESC desc = {.Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = formats[index],
                                      .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
         outputs[index].Reset();
         output_views[index].Reset();
@@ -99,8 +102,8 @@ int main(int argc, char** argv) {
         context->CSSetUnorderedAccessViews(static_cast<UINT>(index), 1, output_views[index].GetAddressOf(), nullptr);
       }
       context->CSSetShader(pass, nullptr, 0);
-      context->Dispatch(EDGE / 8, EDGE / 8, 1);
-      for (size_t index = 0; index < 2; ++index) {
+      context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+      for (size_t index = 0; index < formats.size(); ++index) {
         D3D11_TEXTURE2D_DESC desc = {};
         outputs[index]->GetDesc(&desc);
         desc.Usage = D3D11_USAGE_STAGING;
@@ -112,10 +115,10 @@ int main(int argc, char** argv) {
         D3D11_MAPPED_SUBRESOURCE mapped = {};
         Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
         const UINT channels = (formats[index] == DXGI_FORMAT_R32G32B32A32_FLOAT ? 4 : (formats[index] == DXGI_FORMAT_R32G32_FLOAT ? 2 : 1));
-        pictures[index].resize(EDGE * EDGE);
-        for (UINT y = 0; y < EDGE; ++y) {
-          for (UINT x = 0; x < EDGE; ++x) {
-            std::memcpy(pictures[index][(y * EDGE) + x].data(), static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch) + (x * channels * 4), channels * 4);
+        pictures[index].resize(static_cast<size_t>(width) * height);
+        for (UINT y = 0; y < height; ++y) {
+          for (UINT x = 0; x < width; ++x) {
+            std::memcpy(pictures[index][(static_cast<size_t>(y) * width) + x].data(), static_cast<const uint8_t*>(mapped.pData) + (y * mapped.RowPitch) + (x * channels * 4), channels * 4);
           }
         }
         context->Unmap(staging.Get(), 0);
@@ -264,6 +267,65 @@ int main(int argc, char** argv) {
       if (former) {
         const auto before = run(shader(warp::Read(*former / "prepare.hlsl"), file).Get(), {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT});
         expect(wrong(before[1], 0) > 0, "control, motion: the former preparation gives " + std::to_string(wrong(before[1], 0)) + " pixels another's motion");
+      }
+    }
+    // The sparks: a still picture but for one bright particle, a view that does not fill its buffers.
+    {
+      constexpr std::array<UINT, 2> BUFFER = {1116, 628};
+      static constexpr std::array<UINT, 2> VIEW = {1114, 627};
+      constexpr std::array<UINT, 2> SPARK = {1100, 600};
+      constexpr float ADDED = 10.f;
+      constexpr float SCENE = 0.1f;
+      constexpr std::array<float, 4> MOTION = {5.f, 0.f, 0.f, 1.f};
+      const auto file = source / "0x7A1E0D01.cs_5_0.hlsl";
+      const auto prepare = shader(warp::Read(file), file);
+      struct {
+        std::array<std::array<float, 4>, 4> clip_to_previous = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 0.f, 1.f}}};
+        std::array<uint32_t, 2> extent = VIEW;
+        std::array<float, 2> jitter = {0.f, 0.f};
+        std::array<uint32_t, 4> switches = {0u, 1u, 0u, 1u};  // the particles' mask and motion, no last mask
+      } constants;
+      const auto constants_buffer = buffer(&constants, sizeof(constants));
+      context->CSSetConstantBuffers(0, 1, constants_buffer.GetAddressOf());
+      constexpr size_t PIXELS = static_cast<size_t>(BUFFER[0]) * BUFFER[1];
+      const std::vector<float> depth(PIXELS, 0.5f);
+      const std::vector<std::array<float, 2>> velocity(PIXELS, {0.f, 0.f});  // none written: the camera's, which stands
+      const auto depth_view = texture(DXGI_FORMAT_R32_FLOAT, 4, depth.data(), BUFFER[0], BUFFER[1]);
+      const auto velocity_view = texture(DXGI_FORMAT_R32G32_FLOAT, 8, velocity.data(), BUFFER[0], BUFFER[1]);
+      for (const UINT divisor : {1u, 2u}) {
+        const std::array<UINT, 2> size = {BUFFER[0] / divisor, BUFFER[1] / divisor};
+        const auto lit = [&](UINT x, UINT y) { return x / divisor == SPARK[0] / divisor && y / divisor == SPARK[1] / divisor; };
+        Picture scene(PIXELS, {SCENE, SCENE, SCENE, 1.f});
+        for (UINT y = 0; y < BUFFER[1]; ++y) {
+          for (UINT x = 0; x < BUFFER[0]; ++x) {
+            if (!lit(x, y)) continue;
+            scene[(static_cast<size_t>(y) * BUFFER[0]) + x] = {SCENE + ADDED, SCENE + ADDED, SCENE + ADDED, 1.f};
+          }
+        }
+        Picture particles(static_cast<size_t>(size[0]) * size[1], {0.f, 0.f, 0.f, 1.f});
+        Picture particle_motion(particles.size(), {0.f, 0.f, 0.f, 0.f});
+        const size_t texel = (static_cast<size_t>(SPARK[1] / divisor) * size[0]) + (SPARK[0] / divisor);
+        particles[texel] = {ADDED, ADDED, ADDED, 0.f};
+        particle_motion[texel] = MOTION;
+        const auto scene_view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, scene.data(), BUFFER[0], BUFFER[1]);
+        const auto particles_view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, particles.data(), size[0], size[1]);
+        const auto motion_view = texture(DXGI_FORMAT_R32G32B32A32_FLOAT, 16, particle_motion.data(), size[0], size[1]);
+        ID3D11ShaderResourceView* const inputs[] = {depth_view.Get(), velocity_view.Get(), scene_view.Get(), particles_view.Get(), nullptr, motion_view.Get()};
+        context->CSSetShaderResources(0, 6, inputs);
+        const auto prepared = run(prepare.Get(), {DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32_FLOAT}, VIEW[0], VIEW[1]);
+        UINT marked = 0;
+        UINT wrong = 0;
+        for (UINT y = 0; y < VIEW[1]; ++y) {
+          for (UINT x = 0; x < VIEW[0]; ++x) {
+            const size_t index = (static_cast<size_t>(y) * VIEW[0]) + x;
+            const bool spark = lit(x, y);
+            const auto& moved = prepared[1][index];
+            marked += (prepared[3][index][0] > 0.25f) ? 1 : 0;
+            wrong += ((prepared[3][index][0] > 0.25f) != spark || std::abs(moved[0] - (spark ? MOTION[0] : 0.f)) > 1e-3f || std::abs(moved[1]) > 1e-3f) ? 1 : 0;
+          }
+        }
+        expect(marked == divisor * divisor && wrong == 0, "sparks, particle textures at 1/" + std::to_string(divisor) + ": " + std::to_string(marked)
+                                                              + " pixels marked, " + std::to_string(wrong) + " with a wrong mask or motion");
       }
     }
     std::cout << (failures == 0 ? "sun_and_motion: all passed\n" : "sun_and_motion: FAILED\n");

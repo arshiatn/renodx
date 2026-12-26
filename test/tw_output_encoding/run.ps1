@@ -16,7 +16,7 @@ Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $Root /I $testRoot /I "$external\reshade" /I "$external\reshade\include" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$testRoot\tests.cpp" /Fe:output_encoding.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib
 if ($LASTEXITCODE -ne 0) { throw 'Output encoding test compile failed' }
-& (Join-Path $testBuild 'output_encoding.exe')
+& (Join-Path $testBuild 'output_encoding.exe') (Resolve-Path -LiteralPath $Root).Path
 if ($LASTEXITCODE -ne 0) { throw 'Output encoding test failed' }
 & (Join-Path $testBuild 'output_encoding.exe') control
 if ($LASTEXITCODE -eq 0) { throw 'Control passed: the test does not see a missing "off" mark' }

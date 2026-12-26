@@ -271,6 +271,9 @@ struct Settings {
   // DLSS take it as it is (Apply; aaf_ 11-26), FSR and XeSS too (aaf3_ 11-27); Ray Reconstruction stays at `frame_gamma`
   // with `tone_mapped_root`.
   bool linear_frame = false;
+  // The After place is the display's encoding, not the tone mapper's light (Rome II: hdr_to_screen, behind its R11G11B10 tone
+  // mapper): DLSS Input "After, Linear" decodes it at `frame_gamma` too.
+  bool encoded_frame = false;
   // A host wants MainFocalPixels under every method (Small Soldiers as Sprites): the camera uploads are watched and the
   // display's size read under Off, SMAA and CMAA2 too. ours: TAA's camera path (JitterCamera, OnSunDraw's main-view
   // test) kept for one more caller; nothing jittered or written back outside a temporal method (spr_ 3.2).
@@ -2233,7 +2236,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       // darkest tenth PQ 12.5 -> 9.5, 15-20 % too bright -> within 3 %; t00^2.2 in RGBA16F loses t00 below ~4.5e-4).
       // XeSS too (xess_sr_developer_guide_english.md:299-300: "any linear color format"; ATN 11-27: darkest tenth PQ
       // 9.4 -> 6.3, the darkest band kept; its cost, fine contrast darker: u1 1.04 -> 0.78).
-      .frame_gamma = ((method == Method::DLAA && !runtime.settings.tone_mapped_root)
+      .frame_gamma = ((method == Method::DLAA && !runtime.settings.tone_mapped_root && !runtime.settings.encoded_frame)
                               || (runtime.settings.linear_frame && (method != Method::DLAA || !reconstruct))
                           ? 1.f
                           : runtime.settings.frame_gamma),
@@ -2781,13 +2784,7 @@ inline dlaa_bridge::RenderSizesFeature NgxSizesFeature(const Settings& settings)
 }
 constexpr uint32_t NGX_SIZE_ASKS = 120;
 
-// The helper is up and answers requests (dlaa_bridge Request's test; its first minute on a cold driver it does not).
-inline bool HelperAnswers() {
-  const auto& bridge = dlaa_bridge::bridge;
-  if (bridge.failed || bridge.watchdog.failed.load() || bridge.shared == nullptr) return false;
-  const uint32_t ready = std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire);
-  return ready != 0 && ready != dlaa_bridge::READY_WARMING;
-}
+using dlaa_bridge::HelperAnswers;
 
 // A frame drawn below 100% without an upscaler's result: `view`'s corner of the render size stretched over the display into
 // `result`, read where the jitter moved it (aa_dlaa_finish's DLAA_DEBUG_STRETCH). After PrepareDevice and PrepareSize.
@@ -3396,10 +3393,10 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
       if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());
       internal::KeepWarpHistory(native, dlaa_bridge::bridge.color.texture.Get());
     }
-  } else if (first_draw || Temporal(runtime.settings.method)) {
-    // SMAA and CMAA2 at the frame's first draw alone, the tone mapper's own output that Settings::linear_frame speaks of: the
-    // next hooked pass (hdr_to_screen) writes the display's encoding and would be smoothed a second time, taken for light. A
-    // temporal method keeps itself to one run a frame (Apply).
+  } else if (first_draw) {
+    // Once a frame, at its first draw: the tone mapper's own output, the one Settings::linear_frame speaks of. The next hooked pass
+    // (hdr_to_screen) writes the display's encoding: SMAA and CMAA2 would smooth it a second time, taken for light, and so would
+    // an upscaler whose helper answers only since the first draw.
     frame_trace::Mark(scaled ? "tone mapper drawn: DLSS (render scale) after it" : "tone mapper drawn: DLAA after it");
     internal::Apply(native, target.Get(), scaled, upscaler_feed::ColorStage::TONE_MAPPED);
     if (scaled && runtime.upscaled_frame != runtime.frame && (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
@@ -3548,8 +3545,11 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   }
   runtime.display_width = display.texture.width;
   runtime.display_height = display.texture.height;
-  frame_trace::OnPresent(runtime.render_width != 0 && runtime.render_width < runtime.display_width,
-                         runtime.view_3d_frame == runtime.frame);
+  // It reads Direct3D 11 objects: nothing in Warhammer's and Warhammer II's DirectX 12 mode.
+  if (swapchain->get_device()->get_api() == reshade::api::device_api::d3d11) {
+    frame_trace::OnPresent(runtime.render_width != 0 && runtime.render_width < runtime.display_width,
+                           runtime.view_3d_frame == runtime.frame);
+  }
   ++runtime.frame;
   camera_cut::frame_number.store(static_cast<uint32_t>(runtime.frame), std::memory_order_relaxed);
 #if defined(RENODX_TW_TRACED_GI_FORM)

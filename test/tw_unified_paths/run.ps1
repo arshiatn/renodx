@@ -256,7 +256,7 @@ foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_
 # The 64-bit add-on's revisions, from its first one to the settings' load, and their numbers in the chain's order.
 $addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')).Replace("`r`n", "`n")
 $first = $addon.IndexOf('    twattila::graphics_page::ClearSavedRows(1, {"FewerConstantUploads"}, "Attila64SettingsRevision");', [StringComparison]::Ordinal)
-$last = $addon.IndexOf("  }`n`n  renodx::utils::settings::Use(DLL_PROCESS_ATTACH", [StringComparison]::Ordinal)
+$last = $addon.IndexOf("  }`n`n  twattila::display_peak::LoadOwner();`n  renodx::utils::settings::Use(DLL_PROCESS_ATTACH", [StringComparison]::Ordinal)
 if ($first -lt 0 -or $last -le $first) { throw 'addon.cpp: the chain of Attila64SettingsRevision not found' }
 $chain = $addon.Substring($first, $last - $first)
 $numbers = [regex]::Matches($chain, 'ClearSavedRows\((\d+), \{[^}]*\}, "Attila64SettingsRevision"|"Attila64SettingsRevision", (\d+)\);') | ForEach-Object { $_.Groups[1].Value + $_.Groups[2].Value }

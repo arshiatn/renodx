@@ -9,7 +9,7 @@
 #include "./aa.hlsli"
 #include "./shared.h"
 
-// 0: read as 2.0 encoded (WH3...; Attila / Thrones in SDR, though their t00 is linear; in HDR aa.hlsli AaFrameLinear),
+// 0: read at the settings' gamma (aa.hlsli: 1 the light as it is, Attila / Thrones / Warhammer I and II),
 // 1 linear (Pharaoh, Troy define it).
 #ifndef TW_AA_FRAME_LINEAR
 #define TW_AA_FRAME_LINEAR 0

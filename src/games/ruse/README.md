@@ -18,7 +18,7 @@ tone maps. The game has no tone mapper of its own; its 8-bit back buffer clips a
 The `rendering_mode` key: 0 SDR, 1 Native Tone, 2 Full Replacement, 3 PsychoV35, 4 Extended. Output: HDR10, scRGB, SDR or
 Auto (default: HDR10 with Windows HDR on, else SDR; `twattila/output_encoding.hpp`). SDR output keeps the game's picture
 (Peak, Paper White and UI at the back buffer's 203-nit white). A first start without Windows HDR takes the SDR preset;
-Output Auto switches to Recommended and back as Windows HDR changes.
+Output Auto switches to Reset's look (Extended) and back as Windows HDR changes.
 
 Presets: Reset (Extended), SDR (Rendering Mode SDR and Output SDR), Recommended (PsychoV35, Motion Blur off, Video
 AutoHDR 0.2). They write the look rows only, never Peak, Paper White or UI.

@@ -543,6 +543,10 @@ int main(int argc, char** argv) {
     Judge(no_step > 3.0, std::format("fault, the 5 % rule off: {:.0f} / 65535", no_step));
     const double swapped = SpecularError(surfaces, Planted("specular_aa.cs_5_0.hlsl", "depth_texture[partner] - depth", "normal_texture[partner].x - depth"));
     Judge(swapped > 3.0, std::format("fault, the normals for the partner's depth: {:.0f} / 65535", swapped));
+    specular_aa::Release();
+    const bool released = specular_aa::internal::objects.filtered == nullptr;
+    const double again = SpecularError(surfaces, nullptr);
+    Judge(released && again == error, std::format("specular: off its texture {}, on again {:.2f} / 65535", released ? "goes" : "STAYS", again));
     const auto normals = Input(Surfaces::WIDTH, Surfaces::HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, surfaces.normals);
     context->ClearState();
     context->CSSetShaderResources(1, 1, normals.GetAddressOf());
@@ -576,6 +580,12 @@ int main(int argc, char** argv) {
   const float mirrored = ShadowError(1.f, 0.01f, &line);
   Judge(mirrored > 1.f, "fault, the sun's place mirrored: " + line);
   objects.bend_setup = setup;
+  const bool marched = objects.bend_depth_uav != nullptr && objects.contact_uav != nullptr;
+  contact_shadows::Apply(context.Get(), {.strength = 0.f}, nullptr, nullptr, false, false);
+  const bool gone = objects.bend_depth_uav == nullptr && objects.bend_depth_srv == nullptr && objects.contact_uav == nullptr
+                    && objects.contact_srv == nullptr;
+  const float on_again = ShadowError(1.f, 0.01f, &line);
+  Judge(marched && gone && on_again <= 1.f, std::format("contact: off its textures {}, on again {}", gone ? "go" : "STAY", line));
 
   {
     const SoftEdge edge;

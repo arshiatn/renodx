@@ -182,8 +182,9 @@ inline anti_aliasing::Settings AaSettings(const AaSliders& sliders) {
       .before_tone_map = (sliders.before_tone_map != 0.f && (sliders.method != 5.f || dlss_refused || sliders.dlss_input == 0.f)),
       .tone_mapped_root = (sliders.dlss_input == 2.f),
       .dlss_mode = (sliders.method == 5.f && !dlss_refused && mode < DLSS_MODE_SIZES.size()) ? std::optional(DLSS_MODE_SIZES[mode]) : std::nullopt,
-      // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off.
-      .frame_generation = (sliders.frame_generation >= 6.f   ? 1u
+      // 2-6 frames shown per rendered frame, 1 Dynamic (frame_generation.hpp), 0 off (also under the game's MSAA: no upscaler).
+      .frame_generation = (anti_aliasing::GameMsaa()        ? 0u
+                           : sliders.frame_generation >= 6.f ? 1u
                            : sliders.frame_generation >= 1.f ? static_cast<uint32_t>(sliders.frame_generation) + 1u
                                                              : 0u),
       .frame_backend = std::array<uint32_t, 4>{dlaa_bridge::FG_BACKEND_AUTO, dlaa_bridge::FG_BACKEND_DLSS, dlaa_bridge::FG_BACKEND_FSR,
@@ -572,6 +573,9 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .is_enabled = [sliders] { return Upscaling(*sliders); },
         .is_visible = [sliders] { return DlssMode(*sliders) == CUSTOM_MODE; },
     });
+  }
+  // `motion_view`: the games whose own Resolution Scale the bias follows (graphics_page.hpp lod_bias_at_game_scale).
+  if (render_scale || motion_view) {
     // Sharper is NVIDIA's bias, -1 at 100% too (DLSS Programming Guide 310.9.16 3.5). [OURS: the other steps, player choices.]
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingTextureLodBias",
@@ -585,6 +589,8 @@ inline void AppendAa(std::vector<renodx::utils::settings::Setting*>* settings, A
         .labels = {"Off (the game's own)", "Matched", "Sharper", "Sharpest"},
         .is_enabled = [sliders] { return Upscaling(*sliders); },
     });
+  }
+  if (render_scale) {
     settings->push_back(new renodx::utils::settings::Setting{
         .key = "AntiAliasingEffectsAtOutput",
         .binding = &sliders->effects_at_output,

@@ -20,6 +20,7 @@ cbuffer imposter_VS : register(b1)
 
 RtCascadeLeaf main(
   float4 v0 : POSITION0,
+  float3 v1 : POSITION1,
   float4 v2 : POSITION2,
   float4 v3 : POSITION3,
   float4 v4 : TEXCOORD0)

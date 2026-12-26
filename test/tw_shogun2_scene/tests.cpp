@@ -8,7 +8,17 @@
 // 2. The rays' scene (TestScene): Install's own init_pipeline handlers classify the shaders, then SceneDraw takes each draw as listed:
 //    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, each mask with its pixel shader's
 //    cut-off (the leaves' and the campaign trees' against the numbers in their code); both far tree card sets facing the sun; the campaign's flags in a shadow map
-//    through their out-of-view capture, in the main view's own depth-only draws not at all.
+//    through their out-of-view capture, in the main view's own depth-only draws not at all. What waves (cloth, sails, their symbols, models
+//    the wind bends, ropes, flags) every frame and never as a soldier, in the shadow passes' list too (TestSoldiers). Captured in two
+//    frames whose time, matrix or vertices alone changed, in the same buffers, each of its corners is where the game's vertex shader puts
+//    it in that frame, bit for bit (TestWaving), a shader the add-on replaces too; two ships' sails of one mesh both, two cloths of one buffer too. CONTROL: the two
+//    frames are apart.
+//    Every caster out of view that moves (TestOutOfView: SCENE_SHADERS' and the campaign's flags in a shadow map), through Capture: with
+//    a main view that sees nothing each corner, under the game's own input layout, is where its capture version puts it with every input by its
+//    name (tw_shogun2_shaders part 11: where the game's does),
+//    bit for bit; with one that sees everything each triangle is a point. A triangle with a faded card's corner (no number) is not judged.
+//    Every version of ours that stands in for a vertex shader of the game's (TestInputRegisters: captures, rows, motion, records) has each
+//    input in the register the game's shader has it in: the game's input layout stays bound and feeds registers.
 //    The campaign's trees out of view (TestCampaignTree): SCENE_SHADERS has their shadow pass's draws (0xBBB96766 with 0xC50046F7, its t0)
 //    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
 //    instance's rows put its corner there too (1e-5), and the rows left out are those whose origin is in the view by the CPU, some and not
@@ -19,8 +29,12 @@
 //    values, 3840 x 2160 with 2560 x 1440 rendered: the mask then holds what the sun light draw itself takes (shaders/rt_sun.hlsli
 //    RtSunVisibility: the traced sun, or with Rays Replace Shadow Maps off or on the campaign map, 0xC3E0E939, the darker of the two) at every render pixel, nothing
 //    outside; once a frame; untouched without a trace this frame, with Sun Shadows off and for a mask the game can't write either.
+// 4. The menu figures' clamp (TestMenuFigures, menu_figures.hpp): on a target the game made with 8 bits (in the menus, and the
+//    interface's in a battle, where a naval battle draws 0xA406D4BE see-through), upgraded by a clone, drawn to by either's handle,
+//    on the back buffer, on a target nobody saw being made and without a target; not on the scene's own 16-bit target. The callback
+//    itself, from the draw's first bound view, for both of their shaders.
 // The D3D11 debug layer (where installed) stays silent.
-// tests.exe <the game's csos>
+// tests.exe <the game's csos> [plain: no debug layer, as players run it]
 #include <windows.h>
 
 #include <d3d11_1.h>
@@ -31,6 +45,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -49,6 +64,7 @@
 #include "test/tw_device.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
+#include "src/games/twshogun2completeedition/menu_figures.hpp"
 #include "src/games/twshogun2completeedition/object_velocity.hpp"
 #include "src/games/twshogun2completeedition/ray_tracing.hpp"
 
@@ -136,34 +152,59 @@ ComPtr<ID3D11ShaderResourceView> View(ID3D11Resource* resource) {
 using Corner = std::array<std::array<float, 4>, 16>;  // an input register each
 using Values = std::vector<std::array<float, 4>>;
 
-// `count` outputs of `semantic` of the vertex shader `code` for each of `corners` (one behind the other), streamed out; the input
-// layout made from the game's vertex shader `layout_code`.
-Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_code, const char* semantic, UINT count, const std::vector<Corner>& corners,
-                 ID3D11Buffer* camera, ID3D11Buffer* motion) {
+// A Corner's input layout for the game's vertex shader `code` (null: it could not be made); with `bound`: its elements by their names for that
+// shader, whatever registers it reads them from.
+ComPtr<ID3D11InputLayout> CornerLayout(std::span<const uint8_t> code, std::span<const uint8_t> bound = {}) {
+  if (bound.empty()) bound = code;
   ComPtr<ID3D11ShaderReflection> reflection;
-  D3DReflect(layout_code.data(), layout_code.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
+  D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
   D3D11_SHADER_DESC shader_desc = {};
   reflection->GetDesc(&shader_desc);
   std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
   for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC input = {};
     reflection->GetInputParameterDesc(index, &input);
-    elements.push_back({input.SemanticName, input.SemanticIndex, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, input.Register * 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
+    const DXGI_FORMAT format = (input.ComponentType == D3D_REGISTER_COMPONENT_UINT32) ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_FLOAT;
+    // The soldiers' v16 (0xA22FA941's TEXCOORD7, which nothing here reads) lies past a Corner: the last input's bytes.
+    elements.push_back({input.SemanticName, input.SemanticIndex, format, 0, std::min(input.Register, 15u) * 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
   }
+  ComPtr<ID3D11InputLayout> layout;
+  device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), bound.data(), bound.size(), layout.GetAddressOf());
+  return layout;
+}
+
+// `count` of `buffer`'s float4s from `first`.
+Values ReadBuffer(ID3D11Buffer* buffer, UINT first, UINT count) {
+  const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> staging;
+  device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
+  const D3D11_BOX range = {.left = first * 16, .top = 0, .front = 0, .right = (first + count) * 16, .bottom = 1, .back = 1};
+  context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, buffer, 0, &range);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  Values result(count);
+  std::memcpy(result.data(), mapped.pData, staging_desc.ByteWidth);
+  context->Unmap(staging.Get(), 0);
+  return result;
+}
+
+// `count` outputs of `semantic`, from its index `first` on, of the vertex shader `code` for each of `corners` (one behind the other), streamed out; the input
+// layout made from the game's vertex shader `layout_code` (`by_name`: its elements by their names for `code`).
+Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_code, const char* semantic, UINT count, const std::vector<Corner>& corners,
+                 ID3D11Buffer* camera, ID3D11Buffer* motion, UINT first = 0, bool by_name = false) {
   std::vector<D3D11_SO_DECLARATION_ENTRY> entries;
-  for (UINT index = 0; index < count; ++index) entries.push_back({.SemanticName = semantic, .SemanticIndex = index, .ComponentCount = 4});
+  for (UINT index = 0; index < count; ++index) entries.push_back({.SemanticName = semantic, .SemanticIndex = first + index, .ComponentCount = 4});
   const UINT stride = count * 16;
   const auto corner_count = static_cast<UINT>(corners.size());
-  ComPtr<ID3D11InputLayout> layout;
+  const auto layout = CornerLayout(layout_code, by_name ? code : layout_code);
   ComPtr<ID3D11VertexShader> vertex_shader;
   ComPtr<ID3D11GeometryShader> stream;
-  Values result(corners.size() * count);
-  if (FAILED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), layout_code.data(), layout_code.size(), layout.GetAddressOf()))
+  if (!layout
       || FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, vertex_shader.GetAddressOf()))
       || FAILED(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), count, &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM,
                                                              nullptr, stream.GetAddressOf()))) {
     Check(false, "motion: a shader's stream output (%s)", semantic);
-    return result;
+    return Values(corners.size() * count);
   }
   const auto vertices = Buffer(corners.data(), corner_count * static_cast<UINT>(sizeof(Corner)), D3D11_BIND_VERTEX_BUFFER);
   const auto out = Buffer(nullptr, corner_count * stride, D3D11_BIND_STREAM_OUTPUT);
@@ -180,15 +221,7 @@ Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_
   context->SOSetTargets(1, out.GetAddressOf(), &offset);
   context->Draw(corner_count, 0);
   context->ClearState();
-  const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = corner_count * stride, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-  ComPtr<ID3D11Buffer> staging;
-  device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
-  context->CopyResource(staging.Get(), out.Get());
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
-  std::memcpy(result.data(), mapped.pData, staging_desc.ByteWidth);
-  context->Unmap(staging.Get(), 0);
-  return result;
+  return ReadBuffer(out.Get(), 0, corner_count * count);
 }
 
 size_t Apart(const Values& values, const Values& others) {
@@ -289,6 +322,8 @@ struct SceneCase {
   int targets = 3;          // G-buffer targets bound (0: a depth alone)
   UINT depth_size = WIDTH;  // its depth's width
   bool out_of_view = false;
+  bool rigid = false;       // moves, but is no soldier
+  bool every_draw = false;  // each of its draws, though one with its key was captured this frame
 };
 
 constexpr float LEAVES_CUTOFF = 50.f / 255.f;         // the leaves' pixel shader's: its `add l(-0.196078)`
@@ -299,21 +334,24 @@ constexpr auto SCENE_CASES = std::to_array<SceneCase>({
     {.name = "soldiers with blood", .vertex_shader = "50B8726E", .pixel_shader = "2DC21B04", .foliage = true, .dynamic = true},
     {.name = "soldiers without the animation map", .vertex_shader = "EBF55FDB", .pixel_shader = "E4F92A92", .foliage = true, .dynamic = true},
     {.name = "the same with blood", .vertex_shader = "AD51E3F1", .pixel_shader = "740DD2DF", .foliage = true, .dynamic = true},
-    {.name = "ropes", .vertex_shader = "AAEF741B", .pixel_shader = "B1EA6CC7", .dynamic = true},
+    {.name = "ropes", .vertex_shader = "AAEF741B", .pixel_shader = "B1EA6CC7", .dynamic = true, .rigid = true},
     {.name = "models in the shroud", .vertex_shader = "41913E64", .pixel_shader = "DA00B8BA"},
     {.name = "models with symbols", .vertex_shader = "FDDE447A", .pixel_shader = "71813898"},
     {.name = "ships", .vertex_shader = "3E7B4490", .pixel_shader = "6312754C"},
     {.name = "leaves", .vertex_shader = "F04F45BE", .pixel_shader = "09117812", .foliage = true, .own_cutoff = LEAVES_CUTOFF},
     {.name = "grass", .vertex_shader = "B7A0270E", .pixel_shader = "8A716BD4", .foliage = true},
     {.name = "campaign trees", .vertex_shader = "BBB96766", .pixel_shader = "7E28C38F", .foliage = true, .own_cutoff = CAMPAIGN_TREE_CUTOFF},
-    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true},
+    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true, .dynamic = true, .every_draw = true},
+    {.name = "sails", .vertex_shader = "D5EA871E", .pixel_shader = "BD5BC56A", .foliage = true, .dynamic = true, .rigid = true, .every_draw = true},
+    {.name = "sail symbols", .vertex_shader = "B6498207", .pixel_shader = "23FE98A1", .foliage = true, .dynamic = true, .rigid = true, .every_draw = true},
+    {.name = "models the wind bends", .vertex_shader = "0798A33F", .pixel_shader = "557A56D5", .foliage = true, .dynamic = true, .rigid = true},
     {.name = "sprite soldiers", .vertex_shader = "03FB2979", .pixel_shader = "F2EA92DF", .foliage = true, .dynamic = true, .card = true},
     {.name = "models with a cut-out", .vertex_shader = "41913E64", .pixel_shader = "AECABA3F", .foliage = true},
     {.name = "far trees", .vertex_shader = "FAAE535B", .pixel_shader = "7D0C2424", .foliage = true, .dynamic = true, .card = true},
     {.name = "far trees, the other cards", .vertex_shader = "4B0E8CE6", .pixel_shader = "7D0C2424", .foliage = true, .dynamic = true, .card = true},
-    {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true, .dynamic = true},
+    {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true, .dynamic = true, .rigid = true},
     {.name = "campaign flags in a shadow map", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true, .dynamic = true, .targets = 0,
-     .depth_size = 4096, .out_of_view = true},
+     .depth_size = 4096, .out_of_view = true, .rigid = true},
     {.name = "campaign flags in the view's depth alone", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .taken = false, .targets = 0},
     {.name = "ropes in a shadow map", .vertex_shader = "AAEF741B", .pixel_shader = "B1EA6CC7", .taken = false, .targets = 0, .depth_size = 4096},
     {.name = "a G-buffer of another size", .vertex_shader = "41913E64", .pixel_shader = "DA00B8BA", .taken = false, .depth_size = 4096},
@@ -371,13 +409,312 @@ void TestScene() {
     // A masked draw's cut-off is its pixel shader's own (SceneShader::mask_limit); -1: none known, or a constant's.
     const auto cut = (shader.mask_limit != nullptr && shader.mask_limit->registers.empty()) ? twattila::rt_scene::CutOffOf(*shader.mask_limit, {}) : std::nullopt;
     const float cutoff = (cut ? cut->cutoff : -1.f);
-    Check(taken && shader.foliage == scene_case.foliage && shader.dynamic == scene_case.dynamic && shader.alpha_cutoff == 0.f
+    Check(taken && shader.foliage == scene_case.foliage && shader.dynamic == scene_case.dynamic
+              && shader.rigid == scene_case.rigid && shader.every_draw == scene_case.every_draw && shader.alpha_cutoff == 0.f
               && (scene_case.own_cutoff == 0.f || std::fabs(cutoff - scene_case.own_cutoff) < 1e-5f) && shader.sun_facing == scene_case.card
               && shader.capture_shader.empty() == !(scene_case.card || scene_case.out_of_view)
               && shader.cascade_keep.empty() == !scene_case.out_of_view && shader.cascade_world == scene_case.out_of_view,
-          "scene: %s: %s, %s, %s, cut-off %.4f, %s, %s", scene_case.name, taken ? "in" : "LEFT OUT", shader.foliage ? "masked" : "whole",
-          shader.dynamic ? "every frame" : "once", cutoff, shader.sun_facing ? "facing the sun" : "as drawn",
+          "scene: %s: %s, %s, %s%s%s, cut-off %.4f, %s, %s", scene_case.name, taken ? "in" : "LEFT OUT", shader.foliage ? "masked" : "whole",
+          shader.dynamic ? "every frame" : "once", shader.every_draw ? " each draw" : "", shader.rigid ? " no soldier" : "", cutoff, shader.sun_facing ? "facing the sun" : "as drawn",
           shader.cascade_keep.empty() ? "in view" : "out of view");
+  }
+}
+
+// The shadow passes' moving draws: only the two soldiers' count as soldiers (rt_core's `unit`); each draw of the sails is taken, as in
+// view (their matrix is not in the key), of no other (a thin cloth's four cascades would shade four times).
+void TestSoldiers() {
+  for (const auto& shader : rays::SCENE_SHADERS) {
+    if (!shader.dynamic) continue;
+    const bool soldier = !shader.rigid && !shader.thin && !shader.grass && !shader.sun_facing;
+    Check(soldier == (shader.hash == 0xA22FA941u || shader.hash == 0x1E0425DEu), "scene: shadow draws of 0x%08X: %s", shader.hash,
+          soldier ? "soldiers" : "no soldiers");
+    Check(shader.every_draw == (shader.hash == 0xA42F9EDEu || shader.hash == 0xF7EDF855u), "scene: shadow draws of 0x%08X: %s", shader.hash,
+          shader.every_draw ? "each draw" : "one a key");
+  }
+}
+
+struct WavingCase {
+  const char* name;
+  const char* vertex_shader;
+  const char* pixel_shader;
+  size_t first_row = 0;   // the constants that move it (one buffer for b0-b4), changed between the frames
+  size_t rows = 0;        // none: the processor moves it, its vertices change
+  bool twice = false;     // drawn twice a frame too, its matrix (two ships) or its vertices written anew between the draws
+  bool replaced = false;  // the add-on's own version is drawn (shaders/clothvelocity00, flagvelocity00): other bytes, the game's hash
+};
+
+constexpr auto WAVING_CASES = std::to_array<WavingCase>({
+    {.name = "models the wind bends", .vertex_shader = "0798A33F", .pixel_shader = "557A56D5", .first_row = 35, .rows = 1},  // time_in_sec
+    {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .first_row = 35, .rows = 1, .replaced = true},
+    {.name = "sails", .vertex_shader = "D5EA871E", .pixel_shader = "BD5BC56A", .rows = 3, .twice = true},  // world_matrix
+    {.name = "sail symbols", .vertex_shader = "B6498207", .pixel_shader = "23FE98A1", .rows = 3, .twice = true},
+    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .twice = true, .replaced = true},
+});
+
+// SceneDraw, then rt_core's Capture, frame after frame in the same buffers (their key stays), against the game's vertex shader streamed out
+// with each frame's constants and vertices. After TestScene (its bridge). Without the masks: their atlas is not this test's.
+void TestWaving() {
+  constexpr UINT CORNERS = 3000;
+  std::mt19937 random(17);
+  std::uniform_real_distribution<float> spread(-1.f, 1.f);
+  auto& runtime = core::runtime;
+  runtime.settings = {.sun_shadows = true};
+  runtime.frame = 1000;
+  for (const auto& waving : WAVING_CASES) {
+    std::array<std::array<float, 256 * 4>, 2> constants = {};
+    std::array<std::vector<Corner>, 2> corners = {std::vector<Corner>(CORNERS)};
+    for (auto& value : constants[0]) value = spread(random);
+    for (auto& corner : corners[0]) {
+      for (auto& input : corner) input = {spread(random), spread(random), spread(random), spread(random)};
+    }
+    constants[1] = constants[0];
+    corners[1] = corners[0];
+    for (size_t value = waving.first_row * 4; value < (waving.first_row + waving.rows) * 4; ++value) constants[1][value] = spread(random);
+    if (waving.rows == 0) {
+      for (auto& corner : corners[1]) corner[0] = {spread(random), spread(random), spread(random), spread(random)};
+    }
+    const auto game = GameCode(waving.vertex_shader, "vs");
+    std::array<Values, 2> game_places;
+    for (size_t frame = 0; frame < 2; ++frame) {
+      const auto frame_constants = Buffer(constants[frame].data(), sizeof(constants[frame]), D3D11_BIND_CONSTANT_BUFFER);
+      game_places[frame] = StreamOut(game, game, "SV_Position", 1, corners[frame], frame_constants.Get(), nullptr);
+    }
+    const size_t moved = Apart(game_places[0], game_places[1]);
+    Check(moved > CORNERS / 2, "CONTROL waving: %s: %zu of %u corners moved between the two frames", waving.name, moved, CORNERS);
+
+    SceneShader shader = {.hash = static_cast<uint32_t>(std::stoul(waving.vertex_shader, nullptr, 16))};
+    std::vector<uint8_t> drawn = game;
+    if (waving.replaced) {
+      ComPtr<ID3DBlob> replacement;
+      D3DSetBlobPart(game.data(), game.size(), D3D_BLOB_PRIVATE_DATA, 0, "RenoDX", 6, replacement.GetAddressOf());
+      const auto* bytes = static_cast<const uint8_t*>(replacement->GetBufferPointer());
+      drawn.assign(bytes, bytes + replacement->GetBufferSize());
+      core::game_code.erase(shader.hash);  // TestScene's
+    }
+    const auto pixel_code = GameCode(waving.pixel_shader, "ps");
+    ComPtr<ID3D11VertexShader> vertex_shader;
+    ComPtr<ID3D11PixelShader> pixel_shader;
+    device->CreateVertexShader(drawn.data(), drawn.size(), nullptr, vertex_shader.GetAddressOf());
+    device->CreatePixelShader(pixel_code.data(), pixel_code.size(), nullptr, pixel_shader.GetAddressOf());
+    InitPipeline(drawn, reshade::api::pipeline_subobject_type::vertex_shader, vertex_shader.Get());
+    InitPipeline(pixel_code, reshade::api::pipeline_subobject_type::pixel_shader, pixel_shader.Get());
+    const auto layout = CornerLayout(game);
+    const auto vertex_buffer = Buffer(corners[0].data(), CORNERS * static_cast<UINT>(sizeof(Corner)), D3D11_BIND_VERTEX_BUFFER);
+    const auto constant_buffer = Buffer(constants[0].data(), sizeof(constants[0]), D3D11_BIND_CONSTANT_BUFFER);
+    ComPtr<ID3D11DepthStencilView> depth_view;
+    device->CreateDepthStencilView(Texture(WIDTH, HEIGHT, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr, depth_view.GetAddressOf());
+    std::array<ComPtr<ID3D11RenderTargetView>, 3> targets;
+    for (auto& target : targets) {
+      device->CreateRenderTargetView(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET).Get(), nullptr, target.GetAddressOf());
+    }
+    const std::array<ID3D11RenderTargetView*, 3> bound = {targets[0].Get(), targets[1].Get(), targets[2].Get()};
+    const std::array<ID3D11Buffer*, 5> slots = {constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get()};
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+    const UINT stride = sizeof(Corner);
+    const UINT offset = 0;
+    context->IASetInputLayout(layout.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &stride, &offset);
+    context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+    context->VSSetConstantBuffers(0, static_cast<UINT>(slots.size()), slots.data());
+    context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+    context->RSSetViewports(1, &viewport);
+    context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), depth_view.Get());
+    if (!rays::HOST.scene_draw(context.Get(), &shader)) {
+      Check(false, "waving: %s: left out", waving.name);
+      context->ClearState();
+      continue;
+    }
+    shader.foliage = false;
+    // A new frame of these draws: every mesh captured so far is known, as after a trace (only what is captured every frame comes again).
+    const auto capture = [&](std::span<const size_t> draws) {
+      for (const uint64_t key : runtime.captured_keys) runtime.known[key].Drawn(runtime.frame);
+      ++runtime.frame;
+      runtime.captures.clear();
+      runtime.masks.clear();
+      runtime.captured_keys.clear();
+      runtime.captured_vertices = 0;
+      for (const size_t draw : draws) {
+        context->UpdateSubresource(vertex_buffer.Get(), 0, nullptr, corners[draw].data(), 0, 0);
+        context->UpdateSubresource(constant_buffer.Get(), 0, nullptr, constants[draw].data(), 0, 0);
+        action::CommandContext<action::DrawArguments> command = {.cmd_list = &mock_list, .arguments = {.vertex_count = CORNERS, .instance_count = 1}};
+        core::Capture(command, shader);
+      }
+      const bool all = runtime.captured_vertices == CORNERS * draws.size();
+      size_t apart = all ? 0 : CORNERS * draws.size();
+      for (size_t index = 0; all && index < draws.size(); ++index) {
+        apart += Apart(ReadBuffer(runtime.objects.captured.Get(), static_cast<UINT>(index) * CORNERS, CORNERS), game_places[draws[index]]);
+      }
+      Check(apart == 0, "waving: %s, frame %llu, %zu draws: %u corners captured, %zu not where the game draws them", waving.name, runtime.frame, draws.size(),
+            runtime.captured_vertices, apart);
+    };
+    capture(std::array<size_t, 1>{0});
+    capture(std::array<size_t, 1>{1});
+    if (waving.twice) capture(std::array<size_t, 2>{0, 1});
+    context->ClearState();
+  }
+  runtime.objects = {};  // the captured vertices' 0.8 GB
+  runtime.settings = {};
+}
+
+void TestOutOfView() {
+  constexpr UINT CORNERS = 3000;
+  std::mt19937 random(19);
+  std::uniform_real_distribution<float> spread(-1.f, 1.f);
+  auto& runtime = core::runtime;
+  runtime.settings = {.sun_shadows = true, .sprite_shadows = true, .far_tree_shadows = true, .casters_out_of_view = true};
+  runtime.frame = 2000;
+  std::array<float, 256 * 4> constants = {};
+  for (auto& value : constants) value = spread(random);
+  const auto constant_buffer = Buffer(constants.data(), sizeof(constants), D3D11_BIND_CONSTANT_BUFFER);
+  // The soldiers' animation map: 256 bones, four instances.
+  constexpr UINT BONE_TEXELS = 256 * 3;
+  std::vector<std::array<float, 4>> bones(size_t{BONE_TEXELS} * 4);
+  for (auto& texel : bones) texel = {spread(random), spread(random), spread(random), spread(random)};
+  const auto animation_map = View(Texture(BONE_TEXELS, 4, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, bones.data(), BONE_TEXELS * 16).Get());
+  // The sun's shadow map: four cascades.
+  const D3D11_TEXTURE2D_DESC map_desc = {
+      .Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 4, .Format = DXGI_FORMAT_D32_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
+  ComPtr<ID3D11Texture2D> map;
+  device->CreateTexture2D(&map_desc, nullptr, map.GetAddressOf());
+  ComPtr<ID3D11DepthStencilView> map_view;
+  device->CreateDepthStencilView(map.Get(), nullptr, map_view.GetAddressOf());
+
+  std::vector<SceneShader> casters;
+  std::ranges::copy_if(rays::SCENE_SHADERS, std::back_inserter(casters), &SceneShader::cascade_world);
+  context->OMSetRenderTargets(0, nullptr, map_view.Get());
+  SceneShader flags = {.hash = 0x40E181C2u};
+  Check(rays::HOST.scene_draw(context.Get(), &flags), "out of view: the campaign's flags taken from the shadow map");
+  casters.push_back(flags);
+  Check(casters.size() == 14, "out of view: %zu moving casters", casters.size());
+  for (auto& shader : casters) {
+    shader.foliage = false;  // no mask here
+    std::array<char, 9> name = {};
+    std::snprintf(name.data(), name.size(), "%08X", shader.hash);
+    const auto game = GameCode(name.data(), "vs");
+    std::vector<Corner> corners(CORNERS);
+    for (auto& corner : corners) {
+      for (auto& input : corner) input = {spread(random), spread(random), spread(random), spread(random)};
+    }
+    ComPtr<ID3D11ShaderReflection> reflection;
+    D3DReflect(game.data(), game.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
+    D3D11_SHADER_DESC reflected = {};
+    reflection->GetDesc(&reflected);
+    for (UINT index = 0; index < reflected.InputParameters; ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC input = {};
+      reflection->GetInputParameterDesc(index, &input);
+      if (input.ComponentType != D3D_REGISTER_COMPONENT_UINT32) continue;
+      for (auto& corner : corners) corner[input.Register].fill(std::bit_cast<float>(static_cast<uint32_t>(random() % 4)));  // the animation map's row
+    }
+    // A triangle is one thing's, as in the game's draws: its corners differ by their position alone (one fade: all of a leaf or card, or none).
+    for (size_t index = 0; index < corners.size(); ++index) {
+      const auto place = corners[index][0];
+      corners[index] = corners[index - (index % 3)];
+      corners[index][0] = place;
+    }
+    // RtCascadeLeaf's world, or the world alone (rt_outside_view's RT_LEAF, RT_WORLD).
+    const UINT world_index = (shader.cascade_keep.data() == std::span<const uint8_t>(__rt_outside_view_leaf).data()) ? 2 : 0;
+    context->VSSetShaderResources(0, 1, animation_map.GetAddressOf());
+    // The capture version alone, each input by its name; Capture below runs under the game's own layout, as in the game, and once more with each
+    // input by its name for the mask's UV (two halves in w; cloth and sails read nothing else past their first input).
+    const auto places = StreamOut(shader.capture_shader, game, "TEXCOORD", 1, corners, constant_buffer.Get(), nullptr, world_index, true);
+
+    const auto layout = CornerLayout(game);
+    const auto by_name = CornerLayout(game, shader.capture_shader);
+    const auto vertex_buffer = Buffer(corners.data(), CORNERS * static_cast<UINT>(sizeof(Corner)), D3D11_BIND_VERTEX_BUFFER);
+    const std::array<ID3D11Buffer*, 5> slots = {constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get(), constant_buffer.Get()};
+    const UINT stride = sizeof(Corner);
+    const UINT offset = 0;
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->IASetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &stride, &offset);
+    context->VSSetConstantBuffers(0, static_cast<UINT>(slots.size()), slots.data());
+    context->VSSetShaderResources(0, 1, animation_map.GetAddressOf());
+    context->OMSetRenderTargets(0, nullptr, map_view.Get());
+    const auto capture = [&](ID3D11InputLayout* bound, bool seen) {
+      context->IASetInputLayout(bound);
+      ++runtime.frame;
+      runtime.captures.clear();
+      runtime.masks.clear();
+      runtime.captured_keys.clear();
+      runtime.world_vertices = core::WORLD_BASE;
+      // Clip (0, 0, 0.5, 1) for every place, or (3, 0, 0.5, 1).
+      runtime.main_view_projection = {0.f, 0.f, 0.f, seen ? 0.f : 3.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.5f, 0.f, 0.f, 0.f, 1.f};
+      runtime.main_view_frame = runtime.frame - 1;  // the shadow maps come before the main view: the last frame's
+      action::CommandContext<action::DrawArguments> command = {.cmd_list = &mock_list, .arguments = {.vertex_count = CORNERS, .instance_count = 1}};
+      core::Capture(command, shader);
+      return (runtime.world_vertices - core::WORLD_BASE == CORNERS) ? ReadBuffer(runtime.objects.captured.Get(), core::WORLD_BASE, CORNERS) : Values();
+    };
+    for (const bool seen : {false, true}) {
+      const auto named = capture(by_name.Get(), seen);
+      const auto captured = capture(layout.Get(), seen);
+      size_t judged = 0;
+      size_t apart = 0;
+      size_t uv_apart = 0;
+      for (size_t first = 0; !captured.empty() && !named.empty() && first < CORNERS; first += 3) {
+        const auto triangle = std::span(places).subspan(first, 3);
+        if (std::ranges::any_of(triangle, [](const auto& place) { return !std::isfinite(place[0]) || !std::isfinite(place[1]) || !std::isfinite(place[2]); })) continue;
+        for (size_t corner = 0; corner < 3; ++corner) {
+          ++judged;
+          apart += (std::memcmp(&captured[first + corner], &triangle[seen ? 0 : corner], 3 * sizeof(float)) != 0) ? 1 : 0;
+          uv_apart += (std::memcmp(&captured[first + corner][3], &named[first + corner][3], sizeof(float)) != 0) ? 1 : 0;
+        }
+      }
+      Check(judged >= CORNERS / 10 && apart == 0 && uv_apart == 0,
+            "out of view: 0x%08X, %s: %zu corners captured, %zu judged, %zu not where they belong, %zu with another UV", shader.hash,
+            seen ? "all in the view" : "none in the view", captured.size(), judged, apart, uv_apart);
+    }
+    context->ClearState();
+  }
+  runtime.objects = {};
+  runtime.settings = {};
+}
+
+// D3D11 functional specification 8.1.3: an input layout is made against a shader's signature, and another shader drawn under it must have
+// each input in the same register.
+void TestInputRegisters() {
+  struct Version {
+    uint32_t hash;
+    const char* name;
+    std::span<const uint8_t> code;
+  };
+  // What SceneDraw picks by itself; the scene's list and the motion's follow.
+  std::vector<Version> versions = {
+      {.hash = rays::BANNER_VERTEX_SHADER, .name = "capture out of view", .code = __rt_capture_cascade_banner},
+      {.hash = rays::IMPOSTER_VERTEX_SHADER, .name = "capture", .code = __rt_capture_imposter},
+      {.hash = rays::TREE_BILLBOARD_VERTEX_SHADER, .name = "capture", .code = __rt_capture_tree_billboard},
+      {.hash = rays::TREE_BILLBOARD_3K_VERTEX_SHADER, .name = "capture", .code = __rt_capture_tree_billboard_3k},
+      {.hash = rays::DISPLACEMENT_VERTEX_SHADER, .name = "capture", .code = __rt_capture_displacement},
+      {.hash = rays::TERRAIN_PATCHES_VERTEX_SHADER, .name = "capture", .code = __rt_capture_terrain_patches},
+  };
+  for (const auto& shader : rays::SCENE_SHADERS) {
+    versions.push_back({.hash = shader.hash, .name = "capture out of view", .code = shader.capture_shader});
+    if (!shader.rows_shader.empty()) versions.push_back({.hash = shader.hash, .name = "rows", .code = shader.rows_shader});
+  }
+  for (const auto& shader : twshogun2::object_velocity::internal::MOTION_SHADERS) {
+    versions.push_back({.hash = shader.hash, .name = "motion", .code = shader.motion_shader});
+    if (!shader.record_shader.empty()) versions.push_back({.hash = shader.hash, .name = "record", .code = shader.record_shader});
+  }
+  const auto inputs = [](std::span<const uint8_t> code) {
+    ComPtr<ID3D11ShaderReflection> reflection;
+    D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
+    D3D11_SHADER_DESC desc = {};
+    if (reflection) reflection->GetDesc(&desc);
+    std::vector<std::tuple<std::string, UINT, UINT>> found;  // the semantic, its index, its register
+    for (UINT index = 0; index < desc.InputParameters; ++index) {
+      D3D11_SIGNATURE_PARAMETER_DESC input = {};
+      reflection->GetInputParameterDesc(index, &input);
+      if (input.SystemValueType == D3D_NAME_UNDEFINED) found.emplace_back(input.SemanticName, input.SemanticIndex, input.Register);
+    }
+    return found;
+  };
+  for (const auto& version : versions) {
+    std::array<char, 9> name = {};
+    std::snprintf(name.data(), name.size(), "%08X", version.hash);
+    const auto game = inputs(GameCode(name.data(), "vs"));
+    const auto ours = inputs(version.code);
+    const auto elsewhere = std::ranges::count_if(ours, [&game](const auto& input) { return std::ranges::find(game, input) == game.end(); });
+    Check(!ours.empty() && elsewhere == 0, "input registers: 0x%08X, %s: %zu inputs of the game's %zu, %zu in another register", version.hash, version.name,
+          ours.size(), game.size(), static_cast<size_t>(elsewhere));
   }
 }
 
@@ -573,6 +910,59 @@ void TestMaskSamplers() {
   context->ClearState();
 }
 
+// ---- 4. The menu figures.
+
+// A target's view: its handle one past the target's own.
+struct FigureDevice : mock::Device {
+  reshade::api::resource get_resource_from_view(reshade::api::resource_view view) const override { return {view.handle - 1}; }
+};
+
+struct FigureList : mock::CommandList {
+  uint64_t swapchain_data = 0;
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = swapchain_data; }
+};
+
+void TestMenuFigures() {
+  namespace resource = renodx::utils::resource;
+  resource::shared.RegisterModule();
+  Check(std::ranges::is_permutation(twshogun2::menu_figures::PIXEL_SHADERS, std::array<uint32_t, 2>{0xF45347E8, 0xA406D4BE}),
+        "menu figures: both of their shaders ask the callback");
+  FigureDevice figure_device;
+  FigureList figure_list;
+  figure_list.owner = &figure_device;
+  renodx::utils::swapchain::CommandListData bound;
+  figure_list.swapchain_data = reinterpret_cast<uint64_t>(&bound);
+  Check(twshogun2::menu_figures::OnReplace(&figure_list), "menu figures: no target bound: clamped");
+  resource::ResourceUpgradeInfo upgrade = {
+      .old_format = reshade::api::format::r8g8b8a8_unorm, .new_format = reshade::api::format::r16g16b16a16_float, .use_resource_view_cloning = true};
+  struct TargetCase {
+    const char* name;
+    resource::ResourceInfo info;
+    bool clamped;
+    bool known = true;
+  };
+  const std::array<TargetCase, 5> cases = {{
+      {.name = "the game's 8-bit target with a clone (the menus', the interface's in a battle)", .info = {.clone_target = &upgrade}, .clamped = true},
+      {.name = "that clone", .info = {.is_clone = true}, .clamped = true},
+      {.name = "the back buffer", .info = {.is_swap_chain = true}, .clamped = true},
+      {.name = "a target nobody saw being made", .clamped = true, .known = false},
+      {.name = "the scene's own 16-bit target", .clamped = false},
+  }};
+  uint64_t handle = 0x1000;
+  for (const auto& target : cases) {
+    handle += 0x100;
+    if (target.known) {
+      resource::UpsertResourceInfo({handle}, [&](resource::ResourceInfo* info, bool) {
+        *info = target.info;
+        info->resource = {handle};
+      });
+    }
+    bound.current_render_targets.assign({reshade::api::resource_view{handle + 1}, reshade::api::resource_view{0x9001}});
+    const bool clamped = twshogun2::menu_figures::OnReplace(&figure_list);
+    Check(clamped == target.clamped, "menu figures: %s: %s", target.name, clamped ? "clamped" : "the game's shader");
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -581,7 +971,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   folder = argv[1];
-  HRESULT made = D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION,
+  HRESULT made = D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (argc > 2) ? 0 : D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION,
                                    device.GetAddressOf(), nullptr, context.GetAddressOf());
   if (FAILED(made)) {
     std::printf("no debug layer (0x%08lX)\n", made);
@@ -595,9 +985,14 @@ int main(int argc, char** argv) {
   rays::Install(true, false);
   TestMotion();
   TestScene();
+  TestWaving();
+  TestOutOfView();
+  TestInputRegisters();
+  TestSoldiers();
   TestCampaignTree();
   TestMaskSamplers();
   TestSunMask();
+  TestMenuFigures();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
     size_t bad = 0;
     for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {

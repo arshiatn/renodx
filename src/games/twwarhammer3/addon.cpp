@@ -39,6 +39,7 @@
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
 #include "../talesofarise_dlss/matrix.hpp"
+#include "../twattila/d3d11_alone.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/light_bounce.hpp"
@@ -126,6 +127,7 @@ void ApplyResetPreset() {
       {"tonemapper", 1.f},
       {"gamma_correction", 1.f},
       {"video_autohdr", 0.f},
+      {"video_dithering", 1.f},
 
       // PsychoV31
       {"v31_exposure", 1.f},
@@ -174,7 +176,6 @@ void ApplyResetPreset() {
       {"sky_deband", 0.f},
       {"fog_strength", 1.f},
       {"some_indicators", 1.f},
-      {"ssr_quality", 1.f},
       {"auto_exposure_highlight_protection", 0.f},
       {"auto_exposure_highlight_headroom_stops", 2.f},
       {"VfxFireAndGlow", 1.f},
@@ -896,7 +897,8 @@ bool OnCopyTextureRegion(
   return TryCopy(cmd_list, source, dest, source_box);
 }
 
-bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::resource_view rtv, const float[4], uint32_t, const reshade::api::rect*) {
+bool OnClearRenderTargetView(reshade::api::command_list* cmd_list, reshade::api::resource_view rtv, const float[4], uint32_t, const reshade::api::rect*) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return false;
   const auto resource = ResourceOf(reinterpret_cast<ID3D11View*>(rtv.handle));
   const std::scoped_lock lock(mutex);
   if (valid && resource != 0u && resource == game_target) valid = false;  // reused
@@ -1459,6 +1461,7 @@ void OnDestroyDevice(reshade::api::device*) {
 
 // Registered after rt_scene's hooks, so run after them: their texture is bound by now, or isn't this frame.
 constexpr auto OnDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   const auto& hash = command.template GetCallbackData<uint32_t>();
   const size_t index = &hash - SHADERS.data();
   const bool first_run = !logged[index].exchange(true, std::memory_order_relaxed);
@@ -2004,7 +2007,7 @@ void BuildRuntimeData() {
         .label = "Peak",
         .section = "General",
         .tooltip = "Maximum brightness output in nits.",
-        .min = 400.f,
+        .min = 100.f,
         .max = 10000.f,
     },
     // Paper White //////////////////////////////////////////////////////////////////////////////////////
@@ -2062,6 +2065,8 @@ void BuildRuntimeData() {
                    "Peak, Paper White, UI brightness, Settings Mode, and output settings are preserved.",
         .on_change = []() {
           ApplyResetPreset();
+          // The size particles are drawn at is a graphics choice: SDR and preset Off, which run ApplyResetPreset, leave it.
+          renodx::utils::settings::UpdateSettings({{"VfxHalfResolution", 0.f}, {"VfxFullResolutionEdges", 0.f}, {"VfxParticleSmoothing", 0.f}, {"VfxParticleSmear", 0.f}});
         },
     },
     new renodx::utils::settings::Setting{
@@ -2592,6 +2597,7 @@ constexpr auto OnCascadeCaster = []<typename Context>(Context& command) -> renod
   if (!kept_copy && ((rays_skip_cascades_row == 0.f && (rays_skip_cascade_trees_row == 0.f || !tree)) || !twattila::rt_scene::SunShadowsTraced())) {
     return {};
   }
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   if (native == nullptr) return {};
@@ -2627,6 +2633,7 @@ constexpr std::array<uint32_t, 3> SHADOW_SIZE_SHADERS = {0xC883E3FA, 0x800F7F7F,
 std::array<std::atomic_bool, SHADOW_SIZE_SHADERS.size()> shadow_size_logged = {};
 std::atomic_bool half_copy_skip_logged = false;
 constexpr auto OnShadowSizeDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   const auto& hash = command.template GetCallbackData<uint32_t>();
   // The half copy (800F7F7F, 4 draws a frame in the particle shadow pass): its t1 the kept maps (OnCascadeCaster), from the
   // first frame on. Its own target, the 2048 x 2048 [4] R32_TYPELESS array at the game's highest Shadows (HALF), has no
@@ -2991,6 +2998,7 @@ void OnDestroyDevice(reshade::api::device*) {
 
 // After ray tracing's and the AO filter's callbacks, before the Light Bounce's (which draws the sun draw itself: finalize).
 constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   const auto& draw = command.template GetCallbackData<twattila::light_bounce::SunDraw>();
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
@@ -3035,6 +3043,7 @@ constexpr auto OnSunDraw = []<typename Context>(Context& command) -> renodx::uti
 
 // The G-buffer guides (taa_dlss.hpp) at the sun light draws: the frame's first writes them.
 constexpr auto OnSunDrawGuides = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
   const auto& draw = command.template GetCallbackData<twattila::light_bounce::SunDraw>();
   if (!sun_draw_logged[&draw - LIGHT_BOUNCE_DRAWS.data()].exchange(true, std::memory_order_relaxed)) {
     renodx::utils::log::i(std::format("[Warhammer III] First run: sun light draw, ps {:08X}.", draw.shader_hash));
@@ -3087,6 +3096,13 @@ constexpr auto OnSunDrawGuides = []<typename Context>(Context& command) -> renod
 
 void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+  if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) {
+    // The game's DirectX 12 mode: no ray, no upscaler and no pass of ours runs. The game's render scale, its shadow maps' reach and
+    // its constants stay its own; the rows for the engine's own values act there too.
+    tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+    twwarhammer3::dead_units::Update(dead_units.scale, &dead_units_installed, graphics_status);
+    return;
+  }
   if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
     campaign_frames.fetch_sub(1, std::memory_order_relaxed);
   }
@@ -3233,6 +3249,7 @@ void ConfigureAddon() {
   renodx::mods::swapchain::use_resource_cloning = true;
   renodx::mods::swapchain::force_borderless = false;
   renodx::mods::swapchain::prevent_full_screen = true;
+  twattila::d3d11_alone::Configure(&custom_shaders);
 
   // Proxy Shaders
   renodx::mods::swapchain::swap_chain_proxy_shaders = {
@@ -3730,7 +3747,7 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyPsychoRecommended2500,
+        .recommended_preset = &ApplyResetPreset,
     });
     settings.push_back(setting);
   }
@@ -4068,7 +4085,8 @@ bool AttachAddon() {
 #endif
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   twwarhammer3::game_gi::Install();
-  twwarhammer3::shadow_map_size::Install();
+  twwarhammer3::shadow_map_size::Install(rt_sliders.sun_shadows != 0.f && twattila::feature_settings::Upscaling(aa_sliders)
+                                         && twattila::dlaa_bridge::HelperInstalled() && !twwarhammer3::taa_dlss::InGameNoTaa());
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::depth_levels::OnDestroyDevice);

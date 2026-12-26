@@ -25,8 +25,9 @@ cbuffer texture_scale_VS : register(b2)
   float wind_offset : packoffset(c8);
 }
 
-RtCascadeLeaf main(float4 v0 : POSITION0, float2 v1 : TEXCOORD0, float4 v5 : COLOR0, float4 v6 : POSITION1, float4 v7 : POSITION2,
-                   float4 v8 : POSITION3, float v13 : TEXCOORD2)
+RtCascadeLeaf main(float4 v0 : POSITION0, float2 v1 : TEXCOORD0, float4 v2 : NORMAL0, float4 v3 : NORMAL1, float4 v4 : NORMAL2,
+                   float4 v5 : COLOR0, float4 v6 : POSITION1, float4 v7 : POSITION2, float4 v8 : POSITION3, float4 v9 : POSITION4,
+                   float4 v10 : POSITION5, float4 v11 : POSITION6, float4 v12 : TEXCOORD1, float v13 : TEXCOORD2)
 {
   const float4 local = float4(v0.xyz, 1.f);
   const float3 placed = float3(dot(local, v6), dot(local, v7), dot(local, v8));
