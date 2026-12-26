@@ -2182,8 +2182,7 @@ inline bool TorchShines() {
   return !game;
 }
 
-// Whether the rays of the Light Bounce or of the reflections meet the smoke (dlaa_helper/rt_smoke_rays.hlsli SmokeAlong). The unified path
-// tracer's own paths do not: with it alone the cards are made for nothing.
+// Whether the rays of the Light Bounce (ReSTIR PT's too) or of the reflections meet the smoke (dlaa_helper/rt_smoke_rays.hlsli SmokeAlong).
 inline bool SmokeInPaths(const Settings& settings) { return (settings.light_bounce && settings.path_tracing) || settings.reflections; }
 
 // Whether the sun's share is stored for the smoke: with the rays' sun, and without it for the smoke that such a ray meets, or it would

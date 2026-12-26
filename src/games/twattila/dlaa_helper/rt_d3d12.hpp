@@ -487,6 +487,7 @@
 #include "rt_compact_bodies.h"
 #include "rt_place_bodies.h"
 #include "rt_pt_final_bodies.h"
+#include "rt_pt_final_bodies_omm.h"
 #include "rt_pt_final_colour.h"
 #include "rt_pt_initial_bodies.h"
 #include "rt_pt_initial_bodies_omm.h"
@@ -508,6 +509,8 @@
 #include "rt_pt_dupmap_smooth.h"
 #include "rt_pt_final.h"
 #include "rt_pt_final_matte.h"
+#include "rt_pt_final_matte_omm.h"
+#include "rt_pt_final_omm.h"
 #include "rt_pt_initial.h"
 #include "rt_pt_initial_matte.h"
 #include "rt_pt_initial_matte_omm.h"
@@ -7513,13 +7516,13 @@ class RtScene12 {
       {.stem = "rt_pt_select", .code = RT_PT_SELECT},
       {.stem = "rt_pt_dupmap", .code = RT_PT_DUPMAP},
       {.stem = "rt_pt_dupmap_smooth", .code = RT_PT_DUPMAP_SMOOTH},
-      {.stem = "rt_pt_final", .code = RT_PT_FINAL},
+      {.stem = "rt_pt_final", .code = RT_PT_FINAL, .code_omm = RT_PT_FINAL_OMM},
       {.stem = "rt_pt_initial_nrd", .code = RT_PT_INITIAL_NRD, .code_omm = RT_PT_INITIAL_NRD_OMM},
       {.stem = "rt_pt_initial_matte", .code = RT_PT_INITIAL_MATTE, .code_omm = RT_PT_INITIAL_MATTE_OMM},
       {.stem = "rt_pt_temporal_matte", .code = RT_PT_TEMPORAL_MATTE, .code_omm = RT_PT_TEMPORAL_MATTE_OMM},
       {.stem = "rt_pt_spatial_matte", .code = RT_PT_SPATIAL_MATTE, .code_omm = RT_PT_SPATIAL_MATTE_OMM},
       {.stem = "rt_pt_spatial_matched_matte", .code = RT_PT_SPATIAL_MATCHED_MATTE, .code_omm = RT_PT_SPATIAL_MATCHED_MATTE_OMM},
-      {.stem = "rt_pt_final_matte", .code = RT_PT_FINAL_MATTE},
+      {.stem = "rt_pt_final_matte", .code = RT_PT_FINAL_MATTE, .code_omm = RT_PT_FINAL_MATTE_OMM},
       {.stem = "rt_pt_select_matte", .code = RT_PT_SELECT_MATTE},
       {.stem = "rt_pt_initial_nrd_matte", .code = RT_PT_INITIAL_NRD_MATTE, .code_omm = RT_PT_INITIAL_NRD_MATTE_OMM},
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -7532,7 +7535,7 @@ class RtScene12 {
       {.stem = "rt_pt_temporal_bodies", .code = RT_PT_TEMPORAL_BODIES, .code_omm = RT_PT_TEMPORAL_BODIES_OMM},
       {.stem = "rt_pt_spatial_bodies", .code = RT_PT_SPATIAL_BODIES, .code_omm = RT_PT_SPATIAL_BODIES_OMM},
       {.stem = "rt_pt_spatial_matched_bodies", .code = RT_PT_SPATIAL_MATCHED_BODIES, .code_omm = RT_PT_SPATIAL_MATCHED_BODIES_OMM},
-      {.stem = "rt_pt_final_bodies", .code = RT_PT_FINAL_BODIES},
+      {.stem = "rt_pt_final_bodies", .code = RT_PT_FINAL_BODIES, .code_omm = RT_PT_FINAL_BODIES_OMM},
 #endif
   }};
   // What the water mirrors, in the reflections' request: apart, so ReSTIR PT runs without it (water_set_).
@@ -8565,10 +8568,9 @@ class RtScene12 {
       list->SetComputeRootShaderResourceView(ROOT_SCENE, SceneTop()->GetGPUVirtualAddress());
       // The path hits' vertices (R-1974: PathRadiance, the SHaRC update, the reference's paths).
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
-      // Who meets the smoke on its first way: the paths of the Light Bounce but ReSTIR PT's own (whether the hybrid's run is known further on:
-      // the last frame's word), and the reflections' rays. The next trace builds its boxes for them, so the first request after a switch has none.
-      const bool pt_ran = pt_asked && (!pt_hybrid || (pt_frame_ != UINT32_MAX && pt_frame_ + 1 >= frame));
-      const bool smoke_rays = (path_traced && !pt_ran) || (reflections && (requested & dlaa_bridge::RT_REFLECTIONS) != 0);
+      // Who meets the smoke on its first way: the Light Bounce's paths, ReSTIR PT's too, and the reflections' rays. The next trace builds its
+      // boxes for them, so the first request after a switch has none.
+      const bool smoke_rays = path_traced || (reflections && (requested & dlaa_bridge::RT_REFLECTIONS) != 0);
       if (smoke_rays) {
         smoke_rays_frame_ = frame;
       }
@@ -11507,7 +11509,7 @@ class RtScene12 {
             water_words.previous_positions_slice = constants.previous_positions_slice;
             water_words.history_step = constants.history_step;
             water_words.flags |= constants.flags & PATH_REFLECT_FOG;
-            water_words.smoke_store = constants.smoke_store;  // this request's: the paths' own holds none
+            water_words.smoke_store = constants.smoke_store;  // this request's, as the structure bound with it
             water_words.flags &= ~(torches ? 0u : PATH_LOCAL_LIGHTS);
             water_words.lights_in_bounce &= ~((torch_light ? 0u : LIGHTS_IN_PATHS) | (regir ? 0u : LIGHTS_REGIR));
 #if defined(CONTROL_WATER_OWN_WORDS)
@@ -13686,7 +13688,7 @@ class RtScene12 {
     ROOT_BOUNCE,  // b2: the ray-traced Light Bounce's constants
     ROOT_PATHS,   // b3: the paths' constants (rt_path.hlsli)
     ROOT_LIGHTS,  // b4: the trace's local lights
-    ROOT_SMOKE,   // t15: the smoke's TLAS (rt_scene.hlsli smoke_scene)
+    ROOT_SMOKE,   // t15: the smoke's TLAS (rt_scene.hlsli smoke_scene); ReSTIR PT's last pass asks it, so a pass that borrows it before puts it back
     ROOT_SCRATCH,  // u0 space1: a pass's own scratch (rt_place's dedupe: PlacedRoom::scratch; the cache fill's owners;
                    // the scene data's and the compact draws' position pool, rt_scene_data.hlsli position_pool_written)
     ROOT_POSITIONS,  // t18: the position pool (rt_scene.hlsli position_pool); rt_compact's: template_offsets_

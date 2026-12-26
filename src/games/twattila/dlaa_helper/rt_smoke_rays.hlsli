@@ -110,7 +110,11 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, in
   float left = 1.f;
 #else
 // `faint`, `chance`: SmokeTransmittance's roulette.
+#if defined(SMOKE_FLAMES)  // ReSTIR PT's last pass: the shine of a path it shows meets flames too, `flames` as above
+float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, float faint = 0.f, float chance = 0.f, float flames = 0.f) {
+#else
 float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, float faint = 0.f, float chance = 0.f) {
+#endif
   const float dark = max(SMOKE_OPAQUE, faint * chance);
 #endif
   RayDesc ray;
@@ -130,7 +134,7 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
     // The quads' corners are the world's, the ray may start from the eye (rt_d3d12.hpp eye_): the instance's rows say.
     const float3 start = query.CandidateObjectRayOrigin();
     const SmokeWords smoke = SmokeWordsOf(record_index, quad);
-#if defined(SMOKE_LIT)
+#if defined(SMOKE_LIT) || defined(SMOKE_FLAMES)
     // Its torch lights the scene already: neither light nor shade of it in the Light Bounce and in rough reflections [NV: RTX Remix's
     // default, enableUnorderedEmissiveParticlesInIndirectRays false: rtx_options.h:862-866, integrator_indirect.slangh:263-264; Quake II RTX
     // f2526e9 indirect_lighting.rgen:237-244].
@@ -174,7 +178,7 @@ float SmokeAlong(float3 origin, float3 direction, float range, float3 viewer, fl
     // rtx_options.h:946 particleSoftnessFactor 0.05].
     const float4 texel = SmokeTexel(smoke, at * 0.5f + 0.5f);
     float shown = SmokeAhead(along, smoke.radius, length(at)) * saturate((range - along) / (range * 0.05f));
-#if defined(SMOKE_LIT)
+#if defined(SMOKE_LIT) || defined(SMOKE_FLAMES)
     if (flame) {
       shown *= flames;
     }

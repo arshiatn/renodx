@@ -78,7 +78,8 @@ RWByteAddressBuffer pt_selection : register(u112);
 #if !defined(PT_PSR_ON)
 #define PT_PSR_ON false
 #endif
-// The frame's direct light brings the first surface's sky: not before the light memory holds it (one_memory A4, its bit 2048).
+// The frame's direct light brings the first surface's sky: not before the light memory holds it (one_memory A4, its bit 2048). While it does
+// not, all light that waits in `reflection` for the last pass came down the path's own first way, and the smoke there dims it (rt_pt_initial.hlsl).
 #define PT_DIRECT_SKY false
 // F0 is linear in the maths, gamma 2.2 in the guide and in last frame's copy of it.
 #if defined(MUTANT_F0_NO_GAMMA)

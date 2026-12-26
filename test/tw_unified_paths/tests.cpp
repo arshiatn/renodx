@@ -68,6 +68,9 @@
 //    their haze only with that frame's fog and a cube of the same side, copied again; Ray Reconstruction starts again once at the row's change;
 //    the water's rows, the samples and its guide are the paths' then, the saved ones stay.
 // T29 (Attila 64) That row and the ones it takes over on the page.
+// T31 Every form of the Light Bounce's paths and the reflections' rays ask for the smoke, ReSTIR PT running or not, from their first frame on:
+//    over the helper's own lines (run.ps1 cuts them out of rt_d3d12.hpp). The light without rays asks for none.
+// T32 Each of ReSTIR PT's kernels that build.ps1 says traces has its build for a scene with micromaps in the helper's list, the others none.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -88,7 +91,9 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -2595,7 +2600,97 @@ static bool NrdTorches(Scene* scene) {
   return true;
 }
 
-static constexpr std::array<Gate, 35> GATES = {{
+namespace dlaa_bridge = bridge_api;  // as the helper's own lines name it
+
+// The helper's state by the names its lines have (rt_d3d12.hpp), smoke in view.
+struct SmokeAsk {
+  bool path_traced = true;
+  bool reflections = false;
+  uint32_t requested = 0;
+  bool pt_asked = false;
+  bool pt_hybrid = false;  // for the Light Bounce alone
+  bool pt_runs = false;
+  uint32_t frame = 0;
+  uint32_t pt_frame_ = UINT32_MAX;
+  uint32_t smoke_rays_frame_ = UINT32_MAX;
+
+#include "helper_smoke.hpp"
+
+  // The next frame's trace, then its request: whether the trace made the smoke's boxes, and the request meets the smoke in them.
+  std::array<bool, 2> Frame() {
+    ++frame;
+    const bool boxes = SmokeRaysAsked(frame);
+    const bool asks = Asks();
+    if (pt_runs) {
+      pt_frame_ = frame;
+    }
+    return {boxes, asks && boxes};
+  }
+};
+
+static bool SmokeMet(Scene* /*scene*/) {
+  struct Form {
+    const char* name;
+    SmokeAsk state;
+    bool met = true;
+  };
+  const std::array<Form, 7> forms = {{
+      {.name = "the hybrid's paths", .state = {}},
+      {.name = "ReSTIR PT", .state = {.pt_asked = true, .pt_runs = true}},
+      {.name = "ReSTIR PT for the Light Bounce alone", .state = {.pt_asked = true, .pt_hybrid = true, .pt_runs = true}},
+      {.name = "ReSTIR PT asked, not running yet", .state = {.pt_asked = true}},
+      {.name = "the reflections' rays", .state = {.path_traced = false, .reflections = true, .requested = bridge_api::RT_REFLECTIONS}},
+      {.name = "a reflections request without rays", .state = {.path_traced = false, .reflections = true}, .met = false},
+      {.name = "a Light Bounce without paths", .state = {.path_traced = false}, .met = false},
+  }};
+  for (const Form& form : forms) {
+    SmokeAsk state = form.state;
+    for (int frame = 0; frame < 4; ++frame) {
+      const auto [boxes, met] = state.Frame();
+      const bool want = form.met && frame != 0;  // the trace that makes the boxes runs in front of the first request
+      if (boxes == want && met == want) continue;
+      if (tw_unified_mutant == 0) {
+        std::printf("  %s, frame %d: boxes %s, smoke %s\n", form.name, frame, boxes ? "made" : "not made", met ? "met" : "not met");
+      }
+      return false;
+    }
+  }
+  // ReSTIR PT stops and starts in a running battle: not one frame loses the smoke.
+  SmokeAsk state = {.pt_asked = true};
+  state.Frame();
+  for (int frame = 0; frame < 12; ++frame) {
+    state.pt_runs = (frame / 4) % 2 != 0;
+    EXPECT(state.Frame()[1]);
+  }
+  return true;
+}
+
+// rt_d3d12.hpp's
+struct UnifiedKernel {
+  std::string_view stem;
+  std::span<const uint8_t> code;
+  std::span<const uint8_t> code_omm;
+};
+#include "helper_kernels.hpp"
+
+static bool MicromapBuilds(Scene* /*scene*/) {
+  size_t traced = 0;
+  for (const UnifiedKernel& kernel : PT_KERNELS) {
+    const auto row = TRACED.find(kernel.stem);
+    if (row != TRACED.end() && !kernel.code.empty() && kernel.code_omm.empty() != row->second) {
+      traced += row->second ? 1 : 0;
+      continue;
+    }
+    if (tw_unified_mutant == 0) {
+      std::printf("  %.*s: %s\n", static_cast<int>(kernel.stem.size()), kernel.stem.data(), (row == TRACED.end()) ? "not in build.ps1" : "its build for micromaps");
+    }
+    return false;
+  }
+  EXPECT(traced >= 16 && TRACED.at("rt_pt_final") && TRACED.at("rt_pt_final_matte") && TRACED.at("rt_pt_final_bodies") && !TRACED.at("rt_pt_final_colour"));
+  return true;
+}
+
+static constexpr std::array<Gate, 37> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -2631,6 +2726,8 @@ static constexpr std::array<Gate, 35> GATES = {{
     {"T27 the denoiser changed in a running battle", WithTorches<BouncePtSwitched>, ATTILA64},
     {"T28 shine, mirrors and water in the paths", ShineInPaths, ATTILA64},
     {"T29 their row", ShineRows, ATTILA64},
+    {"T31 who meets the smoke", SmokeMet},
+    {"T32 ReSTIR PT's builds for micromaps", MicromapBuilds},
 }};
 
 int main(int count, char** /*arguments*/) {

@@ -5,6 +5,7 @@
 # Two programs: unified_paths.exe as the other games share the headers, unified_paths_attila64.exe with RENODX_TW_TRACED_GI_FORM and RT_LIGHT_LIST; in
 # the second addon.cpp's own chain of 64-bit settings revisions runs, cut out of the file (attila64_revisions.hpp),
 # and its lines of the traced light's strength (attila64_strength.hpp) and of the water's guide (attila64_water_guide.hpp).
+# Both hold the helper's lines that say who meets the smoke (helper_smoke.hpp) and its list of ReSTIR PT's kernels (helper_kernels.hpp).
 # The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
 # software device. -BuildOnly: compile, do not run. -OutDir: the program's folder (two runs beside each other).
 param([string]$Include = '', [switch]$NoLock, [switch]$BuildOnly, [string]$OutDir = '')
@@ -425,7 +426,14 @@ $mutants = @(
      Edit = 'return unified_on() && (ray_reconstruction() || tw_unified_mutant == 195) && (ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196) && rt_scene::internal::WholeReflections();' },
   # 196's edit is mutant 195's line.
   @{ N = 196; Gate = 34; File = 'graphics_page.hpp'; What = 'the row with the reflections off'; Anchor = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)'
-     Edit = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' }
+     Edit = '(ReflectionMethodOf(b) == REFLECTION_RAYS || tw_unified_mutant == 196)' },
+  # Gates 35 and 36: the helper's own lines, both kinds of the WIRING.
+  @{ N = 211; Gate = 35; File = 'rt_d3d12.hpp smoke'; What = 'ReSTIR PT''s own paths left out of those that meet the smoke'; Anchor = 'smoke_rays = path_traced || '
+     Edit = 'smoke_rays = (path_traced && !(tw_unified_mutant == 211 && pt_asked && (!pt_hybrid || (pt_frame_ != UINT32_MAX && pt_frame_ + 1 >= frame)))) || ' },
+  @{ N = 212; Gate = 35; File = 'rt_d3d12.hpp smoke'; What = 'nobody asks the next trace for the smoke'; Anchor = 'smoke_rays_frame_ = frame;'
+     Edit = 'smoke_rays_frame_ = (tw_unified_mutant == 212 ? UINT32_MAX : frame);' },
+  @{ N = 213; Gate = 36; File = 'rt_d3d12.hpp kernels'; What = 'the last pass without its build for micromaps'; Anchor = '.code_omm = RT_PT_FINAL_OMM}'
+     Edit = '.code_omm = (tw_unified_mutant == 213 ? std::span<const uint8_t>() : std::span<const uint8_t>(RT_PT_FINAL_OMM))}' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'
@@ -471,6 +479,24 @@ if ($last -lt 0 -or -not $addon.Substring($last).StartsWith("`n  }`n#endif`n  tw
 $first = $addon.IndexOf('    aa_settings.water_guide = ', [StringComparison]::Ordinal)
 if ($first -lt 0) { throw 'addon.cpp: the water''s guide not found' }
 [IO.File]::WriteAllText((Join-Path $testBuild 'attila64_water_guide.hpp'), (Edit-Lines $addon.Substring($first, $addon.IndexOf(';', $first) - $first + 1) 'addon.cpp water'), $utf8)
+# The helper's lines that say who meets the smoke and which trace makes its boxes, and ReSTIR PT's kernels as the recorder build lists them, with the
+# list of build.ps1: those that trace have a build for micromaps too.
+$helper = [IO.File]::ReadAllText((Join-Path $twattila 'dlaa_helper\rt_d3d12.hpp')).Replace("`r`n", "`n")
+function Cut-Once([string]$from, [string]$to) {
+  if (([regex]::Matches($helper, [regex]::Escape($from))).Count -ne 1) { throw "rt_d3d12.hpp: not found once: $from" }
+  $first = $helper.IndexOf($from, [StringComparison]::Ordinal)
+  return $helper.Substring($first, $helper.IndexOf($to, $first, [StringComparison]::Ordinal) - $first) + $to
+}
+$smoke = (Cut-Once 'bool SmokeRaysAsked(uint32_t frame) const {' '}') + "`nbool Asks() {`n  " + (Cut-Once 'const bool smoke_rays = ' ';') + "`n  " + (Cut-Once 'if (smoke_rays) {' "`n      }") + "`n  return smoke_rays;`n}`n"
+[IO.File]::WriteAllText((Join-Path $testBuild 'helper_smoke.hpp'), (Edit-Lines $smoke 'rt_d3d12.hpp smoke'), $utf8)
+$kernels = Cut-Once 'PT_KERNELS = {{' '}};'
+$codes = [regex]::Matches($kernels, '\bRT_PT_\w+') | ForEach-Object { $_.Value } | Sort-Object -Unique | ForEach-Object { "constexpr uint8_t $_[1] = {};" }
+$build = [IO.File]::ReadAllText((Join-Path $twattila 'dlaa_helper\build.ps1'))
+$traced = @([regex]::Matches($build, "@\('rt_pt_\w+', '[^']*', '(rt_pt_\w+)', \`$(true|false)\)") | ForEach-Object { "{`"$($_.Groups[1].Value)`", $($_.Groups[2].Value)}" })
+$bodies = [regex]::Match($build, 'foreach \(\$pass in @\((@\(.*\))\)\) \{').Groups[1].Value
+$traced += @([regex]::Matches($bodies, "@\('(rt_pt_\w+)', '(\w*)', \`$(true|false)\)") | ForEach-Object { "{`"$($_.Groups[1].Value)$(if ($_.Groups[2].Value) { '_matched' })_bodies`", $($_.Groups[3].Value)}" })
+$rows = ([regex]::Matches($kernels, '\{\.stem = ')).Count
+[IO.File]::WriteAllText((Join-Path $testBuild 'helper_kernels.hpp'), "#define RENODX_PT_REUSE_TESTS 1`n$($codes -join "`n")`ninline const std::array<UnifiedKernel, $rows> $(Edit-Lines $kernels 'rt_d3d12.hpp kernels')`ninline const std::map<std::string_view, bool> TRACED = {$($traced -join ', ')};`n", $utf8)
 $list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`", $(([bool]$_.AttilaOnly).ToString().ToLower()))" }) -join ' '
 [IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_unified_mutant = 0;`ninline bool tw_more_options_open = false;`n#define UNIFIED_MUTANTS(X) $list`ninline constexpr int ATTILA64_REVISIONS[] = {$($numbers -join ', ')};`n", $utf8)
 

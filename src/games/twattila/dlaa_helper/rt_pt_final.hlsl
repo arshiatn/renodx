@@ -10,23 +10,65 @@
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:82-160.
 // The bounce holds the light without the primary's base colour, w the surface's distance (what the Light Bounce's readers
 // take: rt_path.hlsli's reuse). A shiny pixel's light is split: its matte part there, its shine into the reflections' texture. Then this frame's G-buffer becomes the last frame's (rt_pt_common.hlsli pt_previous_*).
+// The smoke on the first way of the path a pixel shows dims its light here, as RTXDI's ReSTIR GI does: the reservoirs hold none of it.
+#define PT_FINAL_PASS
+#if !defined(PT_COLOUR)  // tests only: its pixel shows the light of many paths at once, so there is no one way to ask
+#define SMOKE_READ
+#define SMOKE_FLAMES
+#endif
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
 
-// The light a shiny pixel shows as its two parts: `matte` still with the base colour in it, `shine` with its Fresnel. The split goes by
-// what each lobe makes of that light (a sky's vertex: of its own sky); a mirror's own draw is all shine.
-// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:49-74, :56-61 (the direction of a path that
-// joins later is drawn again from its own numbers).
-void PtSplit(RAB_Surface surface, PtLobes lobes, RTXDI_PTReservoir reservoir, out float3 matte, out float3 shine, out float3 direction, out bool mirrored) {
-  const float3 light = reservoir.weightSum * reservoir.targetFunction;
-  direction = normalize(EyePlace(reservoir.translatedWorldPosition) - PT_LEAVING_PLACE(surface));
+// The first way of the path a pixel shows. One that joins later is drawn again from its own numbers.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:54-61.
+float3 PtShownWay(RAB_Surface surface, RTXDI_PTReservoir reservoir, out bool mirrored) {
   mirrored = false;
-  if (reservoir.rcVertexLength > 2u) {
-    RTXDI_RandomSamplerState numbers = RTXDI_GetRngForShading(reservoir);
-    RTXDI_BrdfRaySampleProperties drawn;
-    PtDraw(surface, numbers, direction, drawn);
-    mirrored = drawn.IsDelta();
+  if (reservoir.rcVertexLength <= 2u) return normalize(EyePlace(reservoir.translatedWorldPosition) - PT_LEAVING_PLACE(surface));
+  RTXDI_RandomSamplerState numbers = RTXDI_GetRngForShading(reservoir);
+  float3 direction;
+  RTXDI_BrdfRaySampleProperties drawn;
+  PtDraw(surface, numbers, direction, drawn);
+  mirrored = drawn.IsDelta();
+  return direction;
+}
+
+#if defined(SMOKE_READ)
+// What the smoke on that way leaves of the path's light, this pixel's own: x for the matte part, which meets no flame, y for the shine.
+// [REF: RTXDI's ReSTIR GI, carried over to PT: her PT's final pass asks no such ray.] Its length where the path joins later: the first ray
+// walked again from the path's own numbers, as NVIDIA's ReSTIR PT gets it for the denoiser.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/GI/FinalShading.hlsl:84-93;
+// Falcor@759aad0:Source/Modules/ReSTIRPathTracing/FetchDenoiserData.cs.slang:144-163, HybridShiftTraceRays.slang:131-168.
+float2 SmokeOnShownWay(RAB_Surface surface, RTXDI_PTReservoir reservoir, float3 direction, bool mirrored) {
+  const float3 start = PT_LEAVING_PLACE(surface);
+  const float flames = PtFlames(surface);
+  const bool into_sky = PtEndsInSky(reservoir);
+  const bool joined = reservoir.rcVertexLength <= 2u;  // the kept point is the first hit
+  float range = SMOKE_SKY_WAY;
+  if (joined && !into_sky) range = min(distance(EyePlace(reservoir.translatedWorldPosition), start), SMOKE_SKY_WAY);
+  float2 left = 1.f;
+  // The walk for the length only where the endless way meets smoke: a shorter one never meets more, so the picture is the same.
+  [loop] for (uint walk = 0u; walk < 2u; ++walk) {
+    left.x = mirrored ? 1.f : SmokeLeft(start, direction, range);
+    left.y = (flames > 0.f) ? SmokeLeft(start, direction, range, flames) : left.x;
+    if (joined || into_sky || walk != 0u || all(left == 1.f)) break;
+    RayDesc ray;
+    ray.Origin = start;
+    ray.Direction = direction;
+    ray.TMin = 0.f;
+    ray.TMax = max(PT_REACH, SMOKE_SKY_WAY);  // rt_rtxdi_pt_bridge.hlsli RAB_PathTrace: a mirror's end; the hit is the nearest one either way
+    TRACE_SURFACE(query, ray)
+    if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
+    range = min(query.CommittedRayT(), SMOKE_SKY_WAY);
   }
+  return left;
+}
+#endif
+
+// The light a shiny pixel shows as its two parts: `matte` still with the base colour in it, `shine` with its Fresnel. The split goes by
+// what each lobe makes of that light (a sky's vertex: of its own sky); a mirror's own draw is all shine. `direction`, `mirrored`: PtShownWay's.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/FinalShading.hlsl:49-74.
+void PtSplit(RAB_Surface surface, PtLobes lobes, RTXDI_PTReservoir reservoir, float3 direction, bool mirrored, out float3 matte, out float3 shine) {
+  const float3 light = reservoir.weightSum * reservoir.targetFunction;
   if (mirrored) {
     matte = 0.f;
     shine = light;
@@ -69,12 +111,25 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // which would spread its 0 over its neighbours (the add-on's light_bounce_apply.hlsli), and out of NRD (rt_nrd_front.hlsl).
   const float3 colour = PtLobeColour(surface);
   float3 matte = reservoir.weightSum * reservoir.targetFunction;
-  if (PtShines(surface)) {
+  const bool shiny = PtShines(surface);
+#if defined(SMOKE_READ)
+  const bool smoky = (smoke_store & SMOKE_STORE_BOXES) != 0u && any(matte > 0.f);
+#else
+  const bool smoky = false;
+#endif
+  float3 direction = 0.f;
+  bool mirrored = false;
+  if (shiny || smoky) direction = PtShownWay(surface, reservoir, mirrored);
+  float2 smoke = 1.f;
+#if defined(SMOKE_READ)
+  // Behind the decorrelation, which may have put the pixel's own new path in.
+  [branch] if (smoky) smoke = SmokeOnShownWay(surface, reservoir, direction, mirrored);
+#endif
+  if (shiny) {
     const PtLobes lobes = PtLobesOf(surface);
     float3 shine;
-    float3 direction;
-    bool mirrored;
-    PtSplit(surface, lobes, reservoir, matte, shine, direction, mirrored);
+    PtSplit(surface, lobes, reservoir, direction, mirrored, matte, shine);
+    shine *= smoke.y;
 #if !defined(PT_MATTE)
     if ((g_Const.flags & PT_SHINE_WHOLE) == 0u) {
       const float3 strength = PtShineStrength(surface, lobes, direction, mirrored);
@@ -83,13 +138,16 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
     reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb + shine, reflection[pixel].a));
   }
-  // The haze's own light on this frame's new paths (rt_pt_initial.hlsl). Without the test last frame's bounce would come on top.
-  if ((path_flags & PATH_REFLECT_FOG) != 0u) matte += bounce[pixel].rgb;
+  matte *= smoke.x;
 #if defined(PT_COLOUR)
   // The pick left the light of all the paths it weighed here (R-2562). Only where NVIDIA's decorrelation took the pixel's own new
   // path is that one shown instead: its dice, thrown again (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Decorrelation.hlsli:116-120).
   RTXDI_RandomSamplerState dice = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_FINAL_SHADING_RANDOM_SEED);
   if (RTXDI_GetNextRandom(dice) < swap_odds)
+#else
+  // The haze's and the smoke's own light on this frame's new paths (rt_pt_initial.hlsl), dimmed there by their own way's smoke. Without the
+  // test last frame's bounce would come on top.
+  if (PtWayLight()) matte += bounce[pixel].rgb;
 #endif
   bounce[pixel] = any(colour > 0.f) ? float4(PtDemodulate(matte, colour), positions[pixel].w) : 0.f;
 #if defined(MUTANT_SKY_TWICE)

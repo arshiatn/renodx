@@ -26,6 +26,17 @@
 // own sums, which know what the game's fog draw takes from the eye to the ground; the matte sky, the game's ambient, stays 1. Planted
 // faults: the bare cube, the haze's own light left out, the way's start not seen by the camera, that light brought a second time.
 //
+// The part `smoke`: cards of smoke and a flame on the first way of the paths, every reuse on, by the same judge: light X comes as
+// X x (1 - the card's opacity) + its own light. A card close over the whole floor (in the room with HALF, whose own light it dims too, and
+// under the open sky); a closed box of cards 1.2 m inside the walls and one at 500 m under the sky: a way asked too short misses them;
+// half a card where the light changes with the direction (MISTY, and a sky that is bright on one side); a card that turns to its viewer; a
+// flame, which only smooth surfaces mirror; smoke that is gone in the last frame, or that comes in it. Byte by byte: a shell of cards
+// 10 cm behind the walls changes nothing (a way asked too long, or another way than the path's, meets it), the reservoirs, the kept sky,
+// the hit distances and the mirrors' planes know no smoke, NRD's kernels show what the plain ones do, the kernels without the shine's code
+// too, and where every pixel shows its own new path (PtArm::INITIAL_ONLY) the picture hangs on that frame alone. What it can not say: the
+// card of light 1 in a light of 1 would change nothing, so the cards here are grey; on the tiles of F0 0.04 at roughness 0 and 0.05 it is
+// as blind as the parts above (Faint); half a card and the one that turns are judged on no mirror (Case::Directed). Planted faults: RunSmoke.
+//
 // Two programs. At 256 x 144 all of the above; two pixels side by side see their tile from ways far enough apart to show a fault of the
 // reuse between them (an unjoined draw: 1.05 there, 1.00 at 1280 x 720). At 1280 x 720 (PICTURE_LARGE) every tile's light, with 25 times
 // the paths a frame: the faint tiles' shine is 4 % of the light in a few of the draws, too noisy for LIMIT in 640 times at 256 x 144.
@@ -50,6 +61,7 @@
 #include "../../src/games/twattila/dlaa_helper/rt_lobe_weight.h"
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
 #include "../tw_haze_curve.hpp"
+#include "../tw_smoke_scene.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
@@ -149,14 +161,117 @@ class ShineTest {
     MatteKernels(tw_haze::MISTY);
   }
 
+  // The part `smoke`.
+  void RunSmoke() {
+    if (!Tables()) return Check(false, "Smoke: the cube");
+    const std::string first_pass = "rt_pt_initial.hlsl";
+    const std::string last_pass = "rt_pt_final.hlsl";
+    const std::string own_light = "smoke_light = select(isfinite(smoke_light), smoke_light, 0.f);";
+    const std::string matte_sum = "bounce[pixel] = StoredHalf(float4(bounce[pixel].rgb * smoke + smoke_light * matte_weight, 0.f));";
+    const std::string shown_way = "left.x = mirrored ? 1.f : SmokeLeft(start, direction, range);";
+    // The new path's light takes its smoke with it into the reservoir.
+    const std::vector<TextChange> kept = {{first_pass, "const RTXDI_PTReservoir reservoir =", "RTXDI_PTReservoir reservoir ="},
+                                          {first_pass, "  RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerOutputBufferIndex);",
+                                           R"(  float3 unused = 0.f;
+  reservoir.targetFunction *= SmokeOnWay(surface.origin, normalize(EyePlace(reservoir.translatedWorldPosition) - surface.origin), SMOKE_SKY_WAY, unused);
+  RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerOutputBufferIndex);)"}};
+    const auto faulty = [this](Case at, const std::string& name, const std::vector<TextChange>& changes, const std::vector<Part>& shown_in) {
+      at.mutant = name;
+      at.changes = changes;
+      at.shown_in = shown_in;
+      Judge(at);
+    };
+    const Part ground = {.region = GROUND};
+    const Part smooth = {.region = MIRROR + 1, .shine = true};
+    const Part half_rough = {.region = MIRROR + 2, .shine = true};
+    const Part rough = {.region = MIRROR + 3, .shine = true};
+
+    const Case three = {.name = "a room through haze and smoke, three surfaces", .room = true, .haze = tw_haze::HALF, .surfaces = 3, .cards = {OVER_THE_FLOOR}, .everywhere = true};
+    Judge(three);
+    Case look = three;
+    look.name += ", Game's Look";
+    look.whole = false;
+    Judge(look);
+    faulty(three, "FAULT_SMOKE_NOT_ITS_LIGHT", {{first_pass, own_light, "smoke_light = 0.f;"}}, {ground, half_rough});
+    faulty(three, "FAULT_SMOKE_UNDER_THE_HAZE", {{first_pass, matte_sum, "bounce[pixel] = StoredHalf(float4(bounce[pixel].rgb + smoke_light * matte_weight, 0.f));"}}, {ground});
+    faulty(three, "CONTROL_SMOKE_TWICE", {}, {ground, half_rough});
+    Case gone = three;
+    gone.name += ", the smoke gone in the last frame";
+    gone.smoke_frames = 0b0111;
+    Judge(gone);
+    faulty(gone, "FAULT_SMOKE_IN_THE_RESERVOIR", kept, {ground});
+
+    const Case open = {.name = "open ground through smoke", .cards = {OVER_THE_FLOOR}, .everywhere = true};
+    Judge(open);
+    Case comes = open;
+    comes.name += ", which comes in the last frame";
+    comes.smoke_frames = 0b1000;
+    Judge(comes);
+
+    // The boxes whose sides no way from the tiles can miss: 1.2 m inside the room (the last twentieth of a way fades: at most 1.1 m there), and
+    // at 500 m.
+    const Case inside = {.name = "a box of smoke inside the room", .room = true, .surfaces = 3, .cards = BoxOf({-6.8f, 0.f, -2.8f}, {6.8f, 4.8f, 8.8f}), .everywhere = true};
+    Judge(inside);
+    faulty(inside, "FAULT_SMOKE_TO_THE_LATER_POINT", {{last_pass, "const bool joined = reservoir.rcVertexLength <= 2u;", "const bool joined = true;"}}, {{.region = MIRROR, .shine = true}});
+    const Case distant = {.name = "open ground, smoke at 500 m", .cards = BoxOf({-500.f, 0.f, -500.f}, {500.f, 500.f, 500.f}), .everywhere = true};
+    Judge(distant);
+    faulty(distant, "FAULT_SMOKE_SHORT_SKY", {{"rt_path.hlsli", "static const float SMOKE_SKY_WAY = 1.0e4f;", "static const float SMOKE_SKY_WAY = 100.f;"}}, {ground, half_rough});
+
+    const Case half = {.name = "a room through haze and half a card", .room = true, .haze = tw_haze::MISTY, .cards = {HALF_THE_WAYS}};
+    Judge(half);
+    const Case uneven = {.name = "half a card under a sky that is bright behind it", .cards = {HALF_THE_WAYS}, .uneven = true};
+    Judge(uneven);
+    faulty(uneven, "FAULT_SMOKE_OF_THE_OWN_NEW_WAY",
+           {{first_pass, matte_sum, "bounce[pixel] = StoredHalf(float4(bounce[pixel].rgb * smoke + smoke_light * matte_weight, smoke));"},
+            {last_pass, "smoke = SmokeOnShownWay(surface, reservoir, direction, mirrored);", "smoke = bounce[pixel].a;"}},
+           {rough});  // a narrower lobe's ways lie on one side of the card's edge alone: whose smoke it is does not show
+
+    const Case turning = {.name = "a card that turns to its viewer", .room = true, .cards = {TurningCard()}};
+    Judge(turning);
+    faulty(turning, "FAULT_SMOKE_SEEN_FROM_THE_CAMERA",
+           {{"rt_path.hlsli", "return SmokeAlong(origin, direction, range * 1.001f, origin - direction * distance(origin, Camera()), 0.f, 0.f, flames);", "return SmokeAlong(origin, direction, range * 1.001f, Camera(), 0.f, 0.f, flames);"}},
+           {half_rough, rough});
+
+    tw_test::SmokeCard burning = OVER_THE_FLOOR;
+    burning.opacity = 0.125f;
+    burning.own_light = 16.f;
+    burning.colour = {1.f, 1.f, 1.f};
+    const Case flame = {.name = "a flame in the room", .room = true, .cards = {burning}, .everywhere = true};
+    Judge(flame);
+    faulty(flame, "FAULT_NO_FLAMES", {{"rt_rtxdi_pt_bridge.hlsli", "return PtShines(surface) ? 1.f - smoothstep(0.16f, 0.2f, surface.roughness) : 0.f;", "return 0.f;"}}, {smooth});
+    faulty(flame, "FAULT_FLAMES_ON_THE_MATTE_LIGHT", {{last_pass, shown_way, "left.x = mirrored ? 1.f : SmokeLeft(start, direction, range, flames);"}}, {{.region = 1}});
+
+    // Byte by byte.
+    const Case shell = {.name = "a shell of smoke behind the walls", .room = true, .surfaces = 3, .cards = BoxOf({-8.1f, -0.1f, -4.1f}, {8.1f, 6.1f, 10.1f})};
+    SmokeLeavesAlone(shell, true, {}, true);
+    SmokeLeavesAlone(shell, true, {{first_pass, "random.replayRandomSamplerState.index + 4u", "random.replayRandomSamplerState.index"}}, false);
+    SmokeLeavesAlone(shell, true, {{last_pass, "if (joined || into_sky || walk != 0u || all(left == 1.f)) break;", "break;"}}, false);
+    SmokeLeavesAlone(shell, true, {{last_pass, "const bool joined = reservoir.rcVertexLength <= 2u;", "const bool joined = true;"}}, false);
+    for (const Case& at : {three, open}) SmokeLeavesAlone(at, false, {}, true);
+    SmokeLeavesAlone(open, false, kept, false);
+    ShowsItsOwnFrame({});
+    ShowsItsOwnFrame({{last_pass, "RTXDI_PTApplyDecorrelation(pixel, pixel, reservoir,", "const RTXDI_PTReservoir drawn_before = reservoir; RTXDI_PTApplyDecorrelation(pixel, pixel, reservoir,"},
+                      {last_pass, "smoke = SmokeOnShownWay(surface, reservoir, direction, mirrored);",
+                       "{ bool mirror_before; const float3 way_before = PtShownWay(surface, drawn_before, mirror_before); smoke = SmokeOnShownWay(surface, drawn_before, way_before, mirror_before); }"}});
+    MatteKernels(std::nullopt, {HALF_THE_WAYS});
+  }
+
  private:
   using Vector = std::array<double, 3>;
   static constexpr double SKY = 2.;
-  // The game's reflection cube, SKY from everywhere and no cloud before it (a 1), and the lobes' mean weight.
+  // The game's reflection cube, SKY from everywhere and no cloud before it (a 1), the one of Case::uneven, and the lobes' mean weight.
   bool Tables() {
     environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
     const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
     for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(environment_.Get(), side, twos.data(), 8);
+    // So many texels that their blending over the sides' edges is no part of a sum over directions.
+    constexpr uint32_t WIDE = 64;
+    uneven_environment_ = gpu_->Texture(WIDE, WIDE, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
+    for (uint32_t side = 0; side < 6; ++side) {
+      const auto strength = static_cast<uint16_t>((side == 0) ? 0x4400 : (side == 1) ? 0 : 0x4000);  // SkyAlong's 4, 0 and 2
+      const std::vector<std::array<uint16_t, 4>> texels(size_t{WIDE} * WIDE, {strength, strength, strength, 0x3C00});
+      gpu_->Fill(uneven_environment_.Get(), side, texels.data(), 8);
+    }
     namespace table = twattila::dlaa_helper::lobe_weight;
     lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
     gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
@@ -179,6 +294,78 @@ class ShineTest {
   // The shine that LIMIT is asked of at 1280 x 720 alone: F0 0.04 at roughness 0 and 0.05, and the turned tile.
   static constexpr bool Faint(size_t region) { return !LARGE_PICTURE && (region <= 1 || region == TILES - 1 || region == STEEP || region == STEEP + 1); }
 
+  // The smoke's cards. White is 1 to the last bit in a card's words, this grey's green 15 / 31, 0.625 a half's own number.
+  static constexpr uint32_t SMOKE_STORE_BOXES = 32;  // rt_camera.hlsli
+  static constexpr double SMOKE_FLAME = 4.;          // smoke_words.hlsli
+  static constexpr tw_test::SmokeCard OVER_THE_FLOOR = {.middle = {0.f, 0.02f, 3.f}, .side = {60.f, 0.f, 0.f}, .up = {0.f, 0.f, 60.f}, .opacity = 0.625f, .radius = 0.005f, .own_light = 1.f, .colour = {7.f / 15.f, 15.f / 31.f, 15.f / 31.f}};
+  static constexpr tw_test::SmokeCard HALF_THE_WAYS = {.middle = {60.f, 0.5f, 3.f}, .side = {60.f, 0.f, 0.f}, .up = {0.f, 0.f, 60.f}, .opacity = 0.625f, .radius = 0.005f, .own_light = 1.f, .colour = {7.f / 15.f, 15.f / 31.f, 15.f / 31.f}};
+  // Four walls and a lid from corner to corner, no way out of it through two of them.
+  static std::vector<tw_test::SmokeCard> BoxOf(const tw_test::Place& low, const tw_test::Place& high) {
+    tw_test::Place middle;
+    tw_test::Place half;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      middle[axis] = (low[axis] + high[axis]) / 2.f;
+      half[axis] = (high[axis] - low[axis]) / 2.f;
+    }
+    std::vector<tw_test::SmokeCard> cards(5, OVER_THE_FLOOR);
+    cards[0].middle = {middle[0], high[1], middle[2]};
+    cards[0].side = {half[0], 0.f, 0.f};
+    cards[0].up = {0.f, 0.f, half[2]};
+    for (size_t wall = 0; wall < 4; ++wall) {
+      const size_t axis = (wall < 2) ? 0 : 2;
+      tw_test::SmokeCard& card = cards[wall + 1];
+      card.middle = middle;
+      card.middle[axis] = (wall % 2 == 0) ? low[axis] : high[axis];
+      card.side = {};
+      card.side[2 - axis] = half[2 - axis];
+      card.up = {0.f, half[1], 0.f};
+    }
+    return cards;
+  }
+  // smoke_words.hlsli SmokeRight, for what is not straight above or below.
+  static Vector RightOf(const Vector& toward) { return Normalized(Cross(toward, {0., 1., 0.})); }
+  // A black square behind the far row of tiles, given as it faces the sun (Picture::sun_direction).
+  static tw_test::SmokeCard TurningCard() {
+    constexpr double HALF = 1.8;
+    const Vector toward_sun = {0.36, 0.8, 0.48};
+    const Vector right = RightOf(toward_sun);
+    const Vector top = Cross(right, toward_sun);
+    const auto scaled = [](const Vector& a) { return tw_test::Place{static_cast<float>(a[0] * HALF), static_cast<float>(a[1] * HALF), static_cast<float>(a[2] * HALF)}; };
+    return {.middle = {0.f, 2.2f, 7.5f}, .side = scaled(right), .up = scaled(top), .kind = 0, .opacity = 0.9375f, .radius = 0.005f, .own_light = 1.f, .colour = {0.f, 0.f, 0.f}};
+  }
+  // A card on the way from `start` along `way` as far as `range`, `from_eye` metres of the path behind it: where, metres, and how much of
+  // its opacity the way meets (rt_smoke_rays.hlsli SmokeAlong, written again).
+  struct Met {
+    double along = 0.;
+    double shown = 0.;
+  };
+  static Met MeetsCard(const tw_test::SmokeCard& card, const Vector& start, const Vector& way, double range, double from_eye) {
+    const auto wide = [](const tw_test::Place& place) { return Vector{place[0], place[1], place[2]}; };
+    const auto stepped = [](const Vector& from, const Vector& along, double steps) { return Vector{from[0] + (along[0] * steps), from[1] + (along[1] * steps), from[2] + (along[2] * steps)}; };
+    Vector side = wide(card.side);
+    Vector up = wide(card.up);
+    if (card.kind == 0) {
+      const Vector toward = Normalized(stepped(stepped(start, way, -from_eye), wide(card.middle), -1.));  // the viewer from the card
+      const double half = std::sqrt(Dot(side, side));
+      side = stepped({}, RightOf(toward), half);
+      up = stepped({}, Cross(RightOf(toward), toward), half);
+    }
+    const Vector face = Cross(side, up);
+    const Vector to_card = stepped(wide(card.middle), start, -1.);
+    const double slope = Dot(way, face);
+    if (slope == 0.) return {};
+    const double along = Dot(to_card, face) / slope;
+    const Vector offset = stepped({-to_card[0], -to_card[1], -to_card[2]}, way, along);
+    if (along <= card.radius || along >= range || std::abs(Dot(offset, side)) >= Dot(side, side) || std::abs(Dot(offset, up)) >= Dot(up, up)) return {};
+    return {.along = along, .shown = std::min((range - along) / (0.05 * range), 1.)};
+  }
+
+  // One tile's matte light or its shine.
+  struct Part {
+    size_t region = 0;
+    bool shine = false;
+    bool operator==(const Part&) const = default;
+  };
   struct Case {
     std::string name;
     bool room = false;
@@ -191,9 +378,26 @@ class ShineTest {
     uint32_t surfaces = 1;                            // of a path in the room: of 0.5 with a light of 0.5 where there are more
     bool from_eye = false;                            // the shaders' places from the camera
     std::vector<TextChange> changes = {};             // `mutant`'s
+    std::vector<Part> shown_in = {};                  // where `mutant` has to be seen
+    std::vector<tw_test::SmokeCard> cards = {};       // smoke, no way through two of them
+    bool everywhere = false;                          // each way meets one of them, whole
+    uint32_t smoke_frames = 0b1111;                   // the frames, from bit 0, that have it
+    bool uneven = false;                              // the sky that a shine mirrors: SkyAlong
 
+    bool Smoky() const { return !cards.empty() && (smoke_frames >> (FRAMES - 1)) != 0; }
     // The haze's light changes with the direction: summed, but for a mirror, whose path goes on.
     bool Bent() const { return haze && *haze != tw_haze::HALF && *haze != tw_haze::FAR_SKY; }
+    // So does the light through a card that not every way meets.
+    bool Directed() const { return Bent() || uneven || (Smoky() && !everywhere); }
+    double SkyAlong(const Vector& way) const { return (!uneven || std::abs(way[0]) < std::max(std::abs(way[1]), std::abs(way[2]))) ? SKY : (way[0] > 0.) ? 4. : 0.; }
+    // `light` through a card that the way meets as far as `shown`; `flames`: how much a surface shows of a fire. `own`: the card's light on its
+    // way, of what a white one of light 1 would send.
+    static double Behind(const tw_test::SmokeCard& card, double light, double flames, double shown, double own) {
+      const double density = card.opacity * shown * ((card.own_light > SMOKE_FLAME) ? flames : 1.);
+      return (light * (1. - density)) + (density * own);
+    }
+    // The same for `everywhere`: whole, and close enough that no haze is before it.
+    double Smoked(double light, double flames) const { return (Smoky() && everywhere) ? Behind(cards[0], light, flames, 1., double{cards[0].own_light} * cards[0].colour[1]) : light; }
     // What a ray that meets nothing brings, the same from every direction.
     double Sky() const { return haze ? tw_haze::Arriving(*haze, {}, {}, {tw_haze::SKY_WAY, 0., 0.}, SKY) : SKY; }
     double Colour() const { return (surfaces > 1) ? 0.5 : 1.; }
@@ -212,6 +416,11 @@ class ShineTest {
   };
 
   static double Dot(const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
+  static Vector Cross(const Vector& a, const Vector& b) { return {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])}; }
+  static Vector Normalized(const Vector& a) {
+    const double length = std::sqrt(Dot(a, a));
+    return {a[0] / length, a[1] / length, a[2] / length};
+  }
 
   // The normal the lobes stand about: the drawn one, or where the eye's mirror about it would go under the ground, the one between it and
   // the ground's own whose mirror just clears the ground (by 0.01, at most 0.98 of the eye's height), found by halving.
@@ -326,14 +535,20 @@ class ShineTest {
     picture->haze = at.haze;
     picture->bare_sky = static_cast<float>(SKY);
     picture->changes = at.changes;
+    picture->smoke_store = at.cards.empty() ? 0u : SMOKE_STORE_BOXES;
     if (at.from_eye) {
       picture->scene_eye = CameraAt(FRAMES - 1).eye;
     }
     if (!at.mutant.empty()) {
       picture->module_defines.push_back(at.mutant);
     }
-    picture->added = {{"environment", {.resource = environment_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}}, {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
-    return at.room ? picture->CreateRoom() : picture->CreateUnderSky(SkyScene::OPEN);
+    picture->added = {{"environment", {.resource = (at.uneven ? uneven_environment_ : environment_).Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT}},
+                      {"reflect_lobe_weight", {.resource = lobe_weight_.Get(), .format = DXGI_FORMAT_R16_UNORM}}};
+    if (!(at.room ? picture->CreateRoom() : picture->CreateUnderSky(SkyScene::OPEN))) return false;
+    if (!at.cards.empty()) {
+      picture->PutSmoke(at.cards);
+    }
+    return true;
   }
   // The planes of what the mirrors show (rt_pt_psr.hlsli), new and bound: `picture` keeps no hold of them.
   std::map<std::string, ComPtr<ID3D12Resource>> BindMirrorPlanes(Picture* picture) const {
@@ -401,6 +616,9 @@ class ShineTest {
       Set(at, &chain);
       chain.Restart(first_index_ + (seeds * 8));
       for (uint32_t number = 0; number < FRAMES; ++number) {
+        if (!at.cards.empty()) {
+          picture.smoke_store = (((at.smoke_frames >> number) & 1u) != 0u) ? SMOKE_STORE_BOXES : 0u;
+        }
         if (!chain.WholeFrame(CameraAt(number, at.moves))) return Check(false, "Shine, " + at.name + ": the passes");
       }
       const std::vector<Row4> bounce = picture.Bounce();
@@ -423,28 +641,40 @@ class ShineTest {
           for (double& part : view) part /= length;
           return view;
         };
-        // Of the light of 1 a wall of the room sends to a pixel's surface, or of the open sky's, what arrives through haze.
-        const auto through_haze = [&](size_t pixel) {
+        // Of the light of 1 a wall of the room sends to a pixel's surface, or of the open sky's, what arrives through haze and smoke. `ambient`:
+        // the game's ambient in the sky's place, which no haze touches; `flames`: Case::Behind's.
+        const auto arriving = [&](size_t pixel, bool ambient, double flames) {
           const Vector from = {positions[pixel][0], positions[pixel][1], positions[pixel][2]};
-          return [&at, &last, from](const Vector& way) {
+          return [&at, &last, from, ambient, flames](const Vector& way) {
             double leg = at.room ? 1e9 : tw_haze::SKY_WAY;
             for (size_t axis = 0; axis < 3; ++axis) {
               if (at.room && std::abs(way[axis]) > 1e-9) leg = std::min(leg, ((way[axis] > 0. ? ROOM_HIGH : ROOM_LOW)[axis] - from[axis]) / way[axis]);
             }
-            return tw_haze::Arriving(*at.haze, {last.eye[0], last.eye[1], last.eye[2]}, from, {from[0] + (leg * way[0]), from[1] + (leg * way[1]), from[2] + (leg * way[2])}, at.room ? 1. : SKY);
+            const Vector eye = {last.eye[0], last.eye[1], last.eye[2]};
+            const auto hazed = [&](double metres, double light) {
+              return at.haze ? tw_haze::Arriving(*at.haze, eye, from, {from[0] + (metres * way[0]), from[1] + (metres * way[1]), from[2] + (metres * way[2])}, light) : light;
+            };
+            double light = (at.room || !ambient) ? hazed(leg, at.room ? 1. : at.SkyAlong(way)) : 1.;
+            if (!at.Smoky()) return light;
+            const double before = std::hypot(from[0] - eye[0], from[1] - eye[1], from[2] - eye[2]);
+            for (const tw_test::SmokeCard& card : at.cards) {
+              const Met met = MeetsCard(card, from, way, (at.room ? leg : 1e4) * 1.001, before);  // rt_path.hlsli SMOKE_SKY_WAY
+              if (met.shown > 0.) light = Case::Behind(card, light, flames, met.shown, hazed(met.along, double{card.own_light} * card.colour[1]));
+            }
+            return light;
           };
         };
-        constexpr uint32_t HAZE_STEPS = 50;  // the curve is smooth: as good as 200 (SumsAgree's room)
+        constexpr uint32_t HAZE_STEPS = 50;  // the curve is smooth: as good as 200 (SumsAgree's room); a card's edge lies elsewhere in each pixel's steps
         for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
           const size_t region = RegionOf(positions[pixel]);
           if (region == REGIONS) continue;
           const Vector view = view_from(pixel);
           Sent sent = {.matte = 1.};
-          if (region == GROUND && at.room && at.Bent()) {
-            sent = SentBy({0., 1., 0.}, view, 1., 0., HAZE_STEPS, through_haze(pixel));
+          if (region == GROUND && at.Directed()) {
+            sent = SentBy({0., 1., 0.}, view, 1., 0., HAZE_STEPS, arriving(pixel, true, 0.));
             sent.shine = 0.;
           } else if (region == GROUND) {
-            sent.matte = at.room ? at.Light(at.surfaces) : 1.;
+            sent.matte = at.Smoked(at.room ? at.Light(at.surfaces) : 1., 0.);
           }
           if (region != GROUND) {
             // At 1280 x 720 a block of 5 x 5 pixels of one tile takes its middle one's sums: over it they are as good as straight.
@@ -456,10 +686,12 @@ class ShineTest {
             const auto sum = [&](uint32_t steps, const auto& light) {
               return SentBy({normals[summed][0], normals[summed][1], normals[summed][2]}, view_from(summed), roughness[summed] / 255., std::pow(strength[summed][0] / 255., 2.2), steps, light);
             };
-            if (at.Bent()) {
-              sent = sum(HAZE_STEPS, through_haze(summed));
+            const double smooth = std::clamp((0.2 - (roughness[pixel] / 255.)) / 0.04, 0., 1.);
+            const double flames = smooth * smooth * (3. - (2. * smooth));  // rt_rtxdi_pt_bridge.hlsli PtFlames
+            if (at.Directed()) {
+              sent = sum(HAZE_STEPS, arriving(summed, false, flames));
               if (!at.room) {
-                sent.matte = sum(HAZE_STEPS, [](const Vector&) { return 1.; }).matte;  // the game's ambient, which no haze touches
+                sent.matte = sum(HAZE_STEPS, arriving(summed, true, 0.)).matte;
               }
             } else {
               const auto [known, fresh] = sums_.try_emplace({summed, region});
@@ -467,10 +699,10 @@ class ShineTest {
                 known->second = sum(100, [](const Vector&) { return 1.; });
               }
               sent = known->second;
-              sent.matte *= at.room ? at.Light(at.surfaces) : 1.;
+              sent.matte *= at.Smoked(at.room ? at.Light(at.surfaces) : 1., 0.);
             }
             // A mirror's path goes on for one bounce more: the wall's light, and what the wall sends of the next one's.
-            const double light = at.Bent() ? 1. : !at.room ? at.Sky() : at.Light(at.surfaces + (roughness[pixel] == 0 ? 1 : 0));
+            const double light = at.Directed() ? 1. : at.Smoked(!at.room ? at.Sky() : at.Light(at.surfaces + (roughness[pixel] == 0 ? 1 : 0)), flames);
             sent.shine = light * (at.whole ? sent.shine : sent.look);
           }
           of[pixel].push_back(region);
@@ -536,7 +768,7 @@ class ShineTest {
       const bool alone = region >= MIRROR && region < TILES - 1;  // no base colour, no matte light
       for (const bool shine : {false, true}) {
         if (shine ? region == GROUND : alone) continue;
-        if (shine && at.Bent() && (region == 0 || region == MIRROR || region == STEEP)) continue;  // no sum for a mirror's second way
+        if (shine && at.Directed() && (region == 0 || region == MIRROR || region == STEEP)) continue;  // no sum for a mirror's second way
         const double expected = shine ? seen.expected.shine : seen.expected.matte;
         const Mean mean = MeanOf(shine ? seen.shine : seen.matte);
         const double share = mean.value / expected;
@@ -567,6 +799,10 @@ class ShineTest {
         } else if (at.mutant == "MUTANT_PSR_CHOICE_BY_DRAW" && shine && (region == 0 || region == STEEP)) {  // 0.903 and 0.908 before the cure
           ++looked_at;
           caught += (share + (3. * error) < 1. - LIMIT) ? 1 : 0;
+        } else if (!at.shown_in.empty()) {
+          if (std::ranges::find(at.shown_in, Part{.region = region, .shine = shine}) == at.shown_in.end()) continue;
+          ++looked_at;
+          caught += (std::abs(share - 1.) > LIMIT + (3. * error)) ? 1 : 0;
         } else if (!at.changes.empty() && (at.room ? (region == GROUND) : (shine && region == MIRROR + 1))) {
           ++looked_at;
           caught += (std::abs(share - 1.) > LIMIT + (3. * error)) ? 1 : 0;
@@ -996,9 +1232,9 @@ class ShineTest {
   // the sky are lit, all presets, the shipped decorrelation: all that a frame leaves must be the whole kernels', bit for bit.
   // With `haze`, in the room and with three surfaces: its sums stand in another order there, so the lights may part by the last bits, and a
   // reuse's choice by them: no pixel in a thousand by more than 0.1 %.
-  void MatteKernels(const std::optional<tw_haze::Fog>& haze) const {
+  void MatteKernels(const std::optional<tw_haze::Fog>& haze, const std::vector<tw_test::SmokeCard>& cards = {}) const {
     using twattila::dlaa_helper::PtQuality;
-    const Case at = {.name = "the kernels without its code", .room = haze.has_value(), .haze = haze, .surfaces = haze ? 3u : 1u};
+    const Case at = {.name = "the kernels without its code", .room = haze.has_value(), .haze = haze, .surfaces = haze ? 3u : 1u, .cards = cards};
     for (const bool shines : {false, true}) {  // true: the planted fault, a frame with the shine runs them too
       for (const auto& [quality, preset] : {std::pair{PtQuality::MEDIUM, "Medium"}, std::pair{PtQuality::FAST, "Fast"}, std::pair{PtQuality::ULTRA, "Ultra"}}) {
         struct Left {
@@ -1060,12 +1296,92 @@ class ShineTest {
     }
   }
 
+  // What a frame leaves: the picture; what the reuse keeps and the denoisers read, which no smoke may touch.
+  struct Bytes {
+    std::vector<Row4> bounce, reflection, own_sky;
+    std::vector<float> distances;
+    std::vector<Stored> stored;
+    std::map<std::string, std::vector<uint8_t>> planes;  // the mirrors', and NRD's hit distance
+  };
+  template <typename Value>
+  static size_t Differ(const std::vector<Value>& one, const std::vector<Value>& other) {
+    if (one.size() != other.size()) return std::max(one.size(), other.size());
+    size_t count = 0;
+    for (size_t index = 0; index < one.size(); ++index) count += (std::memcmp(&one[index], &other[index], sizeof(Value)) != 0) ? 1 : 0;
+    return count;
+  }
+
+  // The same frames with and without the case's cards: the paths and their planes the same to the byte, and with `unseen` the picture too.
+  // `changes`: a planted fault, `right` false: seen in at least 100 pixels.
+  void SmokeLeavesAlone(const Case& at, bool unseen, const std::vector<TextChange>& changes, bool right) const {
+    std::array<Bytes, 2> left;
+    size_t denoised = 0;  // pixels in which NRD's kernel shows another light than the plain one
+    for (const bool smoke : {false, true}) {
+      Picture picture(gpu_, repository_, include_);
+      Case with = at;
+      with.psr = true;
+      with.changes = changes;
+      if (!Fill(&picture, with)) return Check(false, "Smoke, " + at.name + ": the scene");
+      std::map<std::string, ComPtr<ID3D12Resource>> planes = BindMirrorPlanes(&picture);
+      planes["nrd_hit_distance"] = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32_FLOAT);
+      picture.added["nrd_hit_distance"] = {.resource = planes["nrd_hit_distance"].Get(), .format = DXGI_FORMAT_R32_FLOAT};
+      picture.smoke_store = smoke ? SMOKE_STORE_BOXES : 0u;
+      Chain chain(&picture);
+      Set(with, &chain);
+      chain.Restart(first_index_);
+      for (uint32_t number = 0; number < FRAMES; ++number) {
+        if (!chain.WholeFrame(CameraAt(number))) return Check(false, "Smoke, " + at.name + ": the passes");
+      }
+      Bytes& bytes = left[smoke ? 1 : 0];
+      bytes = {.bounce = picture.Bounce(), .reflection = picture.Reflection(), .own_sky = picture.OwnSky(), .distances = picture.HitDistance(),
+               .stored = picture.Reservoirs(chain.Constants().restirPT.bufferIndices.finalShadingInputBufferIndex)};
+      // The last frame's new paths once more, by the plain kernel and by NRD's: the light that waits for the last pass is the same.
+      std::array<std::vector<Row4>, 2> waiting;
+      for (const bool nrd : {false, true}) {
+        if (!chain.Pass("rt_pt_initial.hlsl", nrd ? std::vector<std::string>{"PT_NRD"} : std::vector<std::string>{})) return Check(false, "Smoke, " + at.name + ": NRD's pass");
+        waiting[nrd ? 1 : 0] = picture.Bounce();
+      }
+      denoised += Differ(waiting[0], waiting[1]);
+      for (const auto& [name, plane] : planes) bytes.planes[name] = gpu_->ReadTexture(plane.Get(), plane->GetDesc().Format == DXGI_FORMAT_R32G32B32A32_FLOAT ? 16 : 4);
+    }
+    const auto& [without, with] = left;
+    const size_t shown = Differ(without.bounce, with.bounce) + Differ(without.reflection, with.reflection);
+    size_t kept = Differ(without.own_sky, with.own_sky) + Differ(without.distances, with.distances) + Differ(without.stored, with.stored);
+    for (const auto& [name, plane] : without.planes) kept += Differ(plane, with.planes.at(name));
+    const std::string text = std::format("Smoke, {}: {} pixels of the light and the shine changed, {} values of what the paths keep and of the planes, {} of the light that NRD's kernel leaves", at.name, shown, kept, denoised);
+    if (right) return Check((unseen ? shown == 0 : shown >= 10000) && kept == 0 && denoised == 0, text);
+    Check((unseen ? shown : kept) >= 100, std::format("planted fault, {}: {}", changes.back().to.substr(0, 60), text));
+  }
+
+  // PtArm::INITIAL_ONLY: every pixel shows its own new path of the frame, whatever frames came before it, and that path's smoke.
+  void ShowsItsOwnFrame(const std::vector<TextChange>& changes) const {
+    std::array<Bytes, 2> left;
+    for (const uint32_t before : {0u, FRAMES - 1}) {
+      Picture picture(gpu_, repository_, include_);
+      const Case at = {.name = "every pixel its own new path", .room = true, .changes = changes, .cards = {HALF_THE_WAYS}};
+      if (!Fill(&picture, at)) return Check(false, "Smoke, " + at.name + ": the scene");
+      Chain chain(&picture);
+      Set(at, &chain);
+      chain.frame.arm = PtArm::INITIAL_ONLY;
+      chain.Restart(first_index_ + FRAMES - before);
+      for (uint32_t number = 0; number <= before; ++number) {
+        if (!chain.WholeFrame(CameraAt(FRAMES - 1))) return Check(false, "Smoke, " + at.name + ": the passes");
+      }
+      left[(before == 0) ? 0 : 1] = {.bounce = picture.Bounce(), .reflection = picture.Reflection()};
+    }
+    const size_t light = Differ(left[0].bounce, left[1].bounce);
+    const size_t shine = Differ(left[0].reflection, left[1].reflection);
+    const std::string text = std::format("Smoke, every pixel its own new path: after {} frames more {} pixels have another light, {} another shine", FRAMES - 1, light, shine);
+    if (changes.empty()) return Check(light == 0 && shine == 0, text);
+    Check(light >= 1000 && shine >= 100, "planted fault, the smoke of the path before the decorrelation: " + text);
+  }
+
   Gpu* gpu_;
   std::string repository_;
   std::string include_;
   uint32_t first_index_;
   mutable std::map<std::pair<size_t, size_t>, Sent> sums_;  // SentBy's by pixel and region, the same in every case
-  ComPtr<ID3D12Resource> environment_, lobe_weight_;
+  ComPtr<ID3D12Resource> environment_, uneven_environment_, lobe_weight_;
 };
 
 }  // namespace tw_rt_pt

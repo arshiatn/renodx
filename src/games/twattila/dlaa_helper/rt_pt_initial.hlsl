@@ -16,7 +16,13 @@
 // first ray brings it (PT_SKY_FIRST), as NRD-Sample's misses. There a first ray that grass stopped tells that grass's distance.
 // With PT_LOBES the reflections' texture starts here at no light, its share 1, or 2 with the Fresnel in it (the composite's marks), and
 // the hit distance at the path's own first segment: the reflections' pass leaves these pixels alone then.
+// The smoke on the new path's first way adds its own light beside the reservoir, as the haze does; what it takes from the light the pixel
+// shows, rt_pt_final.hlsl asks on that light's own way.
 #define PT_INITIAL_PASS  // the bridge's code for the new paths alone
+// The smoke with its own light (rt_smoke_rays.hlsli SmokeAlong). Never SMOKE_LIT_BOUNCE: this light is not kept, so each card gets its own fog.
+#define SMOKE_READ
+#define SMOKE_LIT
+#define SMOKE_FLAMES
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/InitialSampling.hlsli"
 #include "Rtxdi/PT/Decorrelation.hlsli"
@@ -30,7 +36,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
   if (!RAB_IsSurfaceValid(surface)) {
     if (sky_kept) own_sky[sky_set][pixel] = 0.f;
-    if ((path_flags & PATH_REFLECT_FOG) != 0u) bounce[pixel] = 0.f;
+    if (PtWayLight()) bounce[pixel] = 0.f;
     if (PT_SHINE_ON) {
       if (!PT_DIRECT_SKY) reflection[pixel] = 0.f;
       specular_hit_distance[pixel] = SKY_HIT_DISTANCE;
@@ -53,12 +59,12 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if (RTXDI_PTNeedsPreservedInitialSample(g_Const.restirPT.decorrelation)) {
     RTXDI_StorePTReservoir(reservoir, g_Const.restirPT.reservoirBuffer, pixel, g_Const.restirPT.bufferIndices.initialPathTracerPreservedBufferIndex);
   }
-  // The haze's own light waits in the two outputs for the last pass (rt_pt_final.hlsl), the matte one still with the base colour in it.
-  if ((path_flags & PATH_REFLECT_FOG) != 0u) bounce[pixel] = StoredHalf(float4(user_data.haze_matte / PT_INITIAL_SAMPLES, 0.f));
+  // The haze's own light, 0 without haze, waits in the two outputs for the last pass (rt_pt_final.hlsl), the matte one still with the base colour in it.
+  if (PtWayLight()) bounce[pixel] = StoredHalf(float4(user_data.haze_matte / PT_INITIAL_SAMPLES, 0.f));
   if (PT_SHINE_ON) {
     if (!PT_DIRECT_SKY) reflection[pixel] = float4(0.f, 0.f, 0.f, ((g_Const.flags & PT_SHINE_WHOLE) != 0u) ? 2.f : 1.f);
 #if !defined(PT_MATTE)
-    if ((path_flags & PATH_REFLECT_FOG) != 0u) reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb + user_data.haze_shine / PT_INITIAL_SAMPLES, reflection[pixel].a));
+    if (PtWayLight()) reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb + user_data.haze_shine / PT_INITIAL_SAMPLES, reflection[pixel].a));
 #endif
     // A frame without reuse shows this very path: a matte lobe's draw has no reflection to tell of, 0.
     // src: dxvk-remix composite.comp.slang:1003-1009.
@@ -83,4 +89,46 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   nrd_hit_distance[pixel] = (PT_FIRST_SKY || user_data.nrd_distance != PT_NRD_FAR) ? user_data.nrd_distance : 0.f;
 #endif
 #endif
+  // The smoke on this pixel's own new way, over the haze: it dims the haze's light and adds its own, shown with the pixel, never kept. Last
+  // of all, so that nothing waits over the cards. With more than one new path a pixel (tests) the length is the last one's, the draw the first's.
+  if ((smoke_store & SMOKE_STORE_BOXES) != 0u && user_data.first_distance > 0.f) {
+    // The way's draw again, behind the library's four numbers: the place RTXDI_GetRngForShading names, but an empty reservoir holds no seed.
+    RTXDI_RandomSamplerState numbers = RTXDI_CreateRandomSamplerFromDirectSeed(random.replayRandomSamplerState.seed, random.replayRandomSamplerState.index + 4u);
+    RTXDI_BrdfRaySample drawn = RTXDI_EmptyBrdfRaySample();
+    PtDraw(surface, numbers, drawn.outDirection, drawn.properties);
+    const float range = min(user_data.first_distance, SMOKE_SKY_WAY);
+    const float flames = PtFlames(surface);
+    float3 matte_weight = PtLobeColour(surface);
+#if !defined(PT_MATTE)
+    float3 shine_weight = 0.f;
+    if (PtShines(surface)) {
+      PtWeigh(surface, drawn);
+      const float3 weight = (drawn.outPdf > 0.f) ? drawn.brdfTimesNoL / drawn.outPdf : 0.f;
+      PtHazeShares(surface, drawn.outDirection, drawn.properties.IsDelta(), matte_weight, shine_weight);
+      matte_weight *= weight;
+      shine_weight *= weight;
+    }
+    [branch] if (flames > 0.f && any(shine_weight > 0.f)) {
+      float3 smoke_light = 0.f;
+      const float smoke = SmokeAlong(surface.origin, drawn.outDirection, range * 1.001f, surface.origin - drawn.outDirection * distance(surface.origin, Camera()), smoke_light, flames);
+      // All that lies here came down this way while PT_DIRECT_SKY is false. On the day the direct light's sky lies here too, the haze's part alone takes `smoke`.
+      reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb * smoke + select(isfinite(smoke_light), smoke_light, 0.f) * shine_weight, reflection[pixel].a));
+      shine_weight = 0.f;
+    }
+    [branch] if (any(matte_weight > 0.f) || any(shine_weight > 0.f)) {
+#else
+    [branch] if (any(matte_weight > 0.f)) {
+#endif
+      // No flames: the matte light's, and a rough surface's shine shows none either.
+      float3 smoke_light = 0.f;
+      const float smoke = SmokeOnWay(surface.origin, drawn.outDirection, range, smoke_light);
+      smoke_light = select(isfinite(smoke_light), smoke_light, 0.f);
+#if !defined(PT_MATTE)
+      if (any(shine_weight > 0.f)) reflection[pixel] = StoredHalf(float4(reflection[pixel].rgb * smoke + smoke_light * shine_weight, reflection[pixel].a));
+#endif
+      // None on a way that met nothing where the paths bring no sky: the game's own ambient stands undimmed there (rt_path.hlsli PathTraceTexel).
+      if (user_data.first_distance >= SKY_HIT_DISTANCE && !PT_FIRST_SKY) smoke_light = 0.f;
+      bounce[pixel] = StoredHalf(float4(bounce[pixel].rgb * smoke + smoke_light * matte_weight, 0.f));
+    }
+  }
 }

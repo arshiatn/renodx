@@ -574,8 +574,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   smoke of some fires took that of the wall or ground behind them, all other smoke and dust none: smoke in a wall's shadow is darker
   now. Very thin smoke keeps the game's even light.
 - New (64-bit): with **Smoke Shadows** on, smoke and fire show in ray-traced reflections (fire in smooth surfaces alone), and smoke dims
-  path-traced bounced light behind it (with ReSTIR PT, water alone shows them so far). It is lit as in view, but smoke beside or
-  behind the picture gets
+  path-traced bounced light behind it, with ReSTIR PT too. It is lit as in view, but smoke beside or behind the picture gets
   no sun (with Smoke Light on, no torches either), as in NVIDIA's RTX Remix.
 - New (64-bit, off by default): **Fog Light**, under Ray-Traced Fog Shadows: at Fog the light shafts come from NVIDIA's fog march (its
   RTX Forest sample): half the picture's size a side instead of a quarter, all the way to the horizon, steadier.

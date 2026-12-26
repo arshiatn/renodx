@@ -2128,7 +2128,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Reflections in Path Tracing",
           .section = section,
           .tooltip = "Shared Paths: shine, mirrors and water use the same light paths as everything else, NVIDIA's way.\n"
-                     "Smoke and fire do not show in them yet.\n"
                      "Own Pass: the separate reflection rays.",
           .labels = {"Shared Paths", "Own Pass"},
           // Not with NRD, which cleans the paths' matte light alone (rt_scene::SettingsOf `reflections_unified`).

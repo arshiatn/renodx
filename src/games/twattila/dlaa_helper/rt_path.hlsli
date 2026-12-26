@@ -2888,6 +2888,17 @@ float3 ThroughSmoke(float3 light_there, float3 origin, float3 direction, float r
   return light_there * smoke + smoke_light;
 }
 #endif
+#if defined(SMOKE_FLAMES)
+static const float SMOKE_SKY_WAY = 1.0e4f;  // the smoke before the open sky: past the paths' reach too
+#if !defined(SMOKE_LIT)
+// What the smoke on a sample's way lets through, for the surface that shows it: the reservoirs hold no smoke [NV: RTXDI FullSample
+// GI/FinalShading.hlsl:84-93, RAB_VisibilityTest.hlsli:79-142]. `range`: to the sample, the sky's SMOKE_SKY_WAY.
+float SmokeLeft(float3 origin, float3 direction, float range, float flames = 0.f) {
+  if ((smoke_store & SMOKE_STORE_BOXES) == 0u) return 1.f;
+  return SmokeAlong(origin, direction, range * 1.001f, origin - direction * distance(origin, Camera()), 0.f, 0.f, flames);
+}
+#endif
+#endif
 float Validate(inout Reservoir previous, float3 origin, bool bounce) {
   const float3 hit = EyePlace(previous.hit);
   const float3 to_hit = hit - origin;

@@ -411,6 +411,12 @@ void PtHazeShares(RAB_Surface surface, float3 direction, bool mirrored, out floa
   shine = select(strength > 0.f, shine / strength, 0.f);
 }
 #endif
+#if defined(PT_INITIAL_PASS) || defined(PT_FINAL_PASS)
+// Whether rt_pt_initial.hlsl leaves the first way's own light (the haze's, the smoke's) in the two outputs for rt_pt_final.hlsl.
+bool PtWayLight() { return (path_flags & PATH_REFLECT_FOG) != 0u || (smoke_store & SMOKE_STORE_BOXES) != 0u; }
+// How much of the fires a primary's shine shows: whole in a smooth surface, none in a rough one, as the reflections' own rays (rt_path.hlsli ReflectPixel).
+float PtFlames(RAB_Surface surface) { return PtShines(surface) ? 1.f - smoothstep(0.16f, 0.2f, surface.roughness) : 0.f; }
+#endif
 
 // The surface's lobe: cosine-weighted around its normal, or (a leaf's, cloth's or sail's transmittance share) around
 // the back of it (PathRadiance's pass-through), its base colour / pi in each. A shiny primary's: the chance of both its lobes, the
