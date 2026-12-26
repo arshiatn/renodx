@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
     return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || bounces,
-                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .late_light = true, .late_bounce = bounces, .places = places});
+                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .late_light = true, .late_bounce = bounces, .water_lobe = bounces, .places = places});
   };
   Check(Reached([&] {
           return prepare() && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) != 0
@@ -570,6 +570,7 @@ int main(int argc, char** argv) {
     const bool reused = HasWord(argc, argv, "reuse=1");
     const bool mirrored = HasWord(argc, argv, "reflect=1");
     const uint32_t cached = (HasWord(argc, argv, "sharc=1") ? RT_PATH_SHARC : 0u);
+    Check(bridge.rt_water_lobe.texture != nullptr, "the rivers' waves, shared by D3D11");
     Check(bridge.rt_late_bounce.texture != nullptr, "the late bounce's textures, shared by D3D11");
     // The game's sun light, its sky's six colours (+x, -x, +y, -y, +z, -z), their scales (rt_sun.cs_5_0.hlsl).
     sun_texels[2] = {3.f, 2.7f, 2.1f, 1.f};
