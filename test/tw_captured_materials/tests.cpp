@@ -32,14 +32,15 @@
 //        A rope, five instances of a strip: a list's corners, instance after instance.
 //        Ropes alike behind each other share a surface and a capture: the 4,032 of a battle at sea (tw_rope_fleet.hpp) have 136, and each keeps its
 //        own corners, place and words. Behind two alike one has a surface of its own that differs in anything a surface or a capture says: its
-//        length, texture, sampler, whether its shader has instances' words, its mask's cut-off; so it has behind a placed draw or behind values that
+//        length, texture, sampler, layout, whether its shader has instances' words, its mask's cut-off; so it has behind a placed draw or behind values that
 //        are not the run's, and each whose shader has constants, and each cart (its rows stand behind its corners).
 //        780 flags alike have one. Of 780 whose looks take turns 768 have a surface, the others and what comes behind them join as without the row,
 //        things of one size alone; a run that began before the list was full still grows, and what can not go on with it has none.
+//        A flag out of the main view takes no material. CONTROL: in it it does.
 //        With a helper that takes compact draws a flag stays a capture; where the frame's vertices have no room for a
 //        whole one it is a compact draw without a surface. CONTROL: a unit is a compact draw by then. Faults: joins, joins_surface, flag_compact,
-//        flag_corners, cart_corners, cart_rows, flag_limit, flag_share, corners_unasked, material_unasked, constants_unasked, words_unasked, cut_unasked,
-//        rope_rows, list_asked, run_first, cart_alone, full_goes_on, things_limit.
+//        flag_corners, cart_corners, cart_rows, flag_limit, flag_share, corners_unasked, material_unasked, layout_unasked, constants_unasked,
+//        words_unasked, cut_unasked, rope_rows, list_asked, run_first, cart_alone, full_goes_on, things_limit, look_early, sizes_as_others.
 // full   more materials than the table has room for: the draws after them have record 0, whose colour map's word is 0xFFFF. Fault: black_record.
 // tests.exe [cell]: that cell's bars alone. Exit 1: a bar failed. 3: the test's own setup.
 
@@ -833,6 +834,32 @@ int main(int argc, char** arguments) {
   three_captures += strip(three[2], WIDE_NETS_AT, wrapped);
   trace();
   Bar("a net with another cut-off has a surface of its own", three_captures == 2 && run_own(0, std::span(three).first(2), wrapped, false) && run_own(1, std::span(three).last(1), wrapped, false));
+
+  present();
+  three_captures = strip(three[0], BARE_ROPES_AT, wrapped);
+  three_captures += strip(three[1], BARE_ROPES_AT, wrapped);
+  three_captures += strip(three[2], FLAGS_AT, wrapped);
+  trace();
+  Bar("a flag as large as the ropes before it, of another layout alone, has a surface of its own",
+      three_captures == 2 && material_data.surfaces[bridge_api::RT_SURFACES].material == material_data.surfaces[bridge_api::RT_SURFACES + 1].material
+          && run_own(0, std::span(three).first(2), wrapped, false) && run_own(1, std::span(three).last(1), wrapped, false));
+
+  // As one of the interface's small 3D views draws it.
+  const Look unseen = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFF90A0B0u);
+  const auto materials = [&] {
+    const std::unique_lock lock(runtime.mutex);
+    return material::surfaces.Request().materials.size();
+  };
+  present();
+  REQUIRE(draw(flag, FLAGS_AT, &wrapped) == 1);
+  const size_t materials_before = materials();
+  core::internal::host.main_view = [](ID3D11DeviceContext*) { return false; };
+  const size_t captures_outside = draw(flag, FLAGS_AT, &unseen);
+  const size_t materials_outside = materials();
+  core::internal::host.main_view = nullptr;
+  Bar("a flag out of the main view is left out and takes no material", captures_outside == 0 && materials_outside == materials_before);
+  Bar("CONTROL: in it it does", draw(flag, FLAGS_AT, &unseen) == 1 && materials() == materials_before + 1);
+  trace();
 
   constexpr uint32_t FLAGS = 780;
   constexpr uint32_t FLAGS_FIT = bridge_api::RT_CAPTURES / 4 * 3;

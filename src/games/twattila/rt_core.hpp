@@ -4218,11 +4218,19 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   rt_material::Surfaces::Look moving_look;
   bool moving_goes_on = false;
-  if (moving_values != nullptr) {
-    moving_look = rt_material::surfaces.LookOf(
-        native, renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache), moving_values->layout);
+  const uint32_t moving_writer =
+      (moving_values != nullptr) ? renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader, &command.bound_state_cache) : 0u;
+  const auto ask_moving_look = [&] {
+    moving_look = rt_material::surfaces.LookOf(native, moving_writer, moving_values->layout);
     moving_goes_on = rt_material::surfaces.MovingGoesOn(moving_look, *moving_values, vertex_count / draw_instances, runtime.captures);
-    if (!rt_material::surfaces.MovingFits(moving_look, *moving_values, vertex_count, draw_instances, runtime.captures.size(), moving_goes_on)) {
+  };
+  if (moving_values != nullptr) {
+    // A look takes places among the textures and materials, which are a captured draw's (hit_texture_pages.hpp Use): asked behind the tests that leave
+    // a draw out, but where the lists are full, as only a draw that goes on with the last surface has room then.
+    if (rt_material::surfaces.MovingListsFull(runtime.captures.size())) {
+      ask_moving_look();
+    }
+    if (!rt_material::surfaces.MovingFits(moving_writer, *moving_values, vertex_count, draw_instances, runtime.captures.size(), moving_goes_on)) {
       moving_values = nullptr;
     }
   }
@@ -4911,6 +4919,9 @@ void Capture(Context& command, const SceneShader& shader) {
   if (moving_values != nullptr && !(cut_out ? moving_values->cut_out : moving_values->capture).output) {
     moving_values = nullptr;
   }
+  if (moving_values != nullptr && moving_look.writer == nullptr) {
+    ask_moving_look();
+  }
   // A rigid object's rows behind its corners, as a placed capture's: no other's hits read them, and the next draw's corners follow.
   if (moving_values != nullptr && moving_values->layout == rt_material::Layout::RIGID && moving_values->instances.output) {
     row_texels = draw_instances * 4;
@@ -4938,7 +4949,7 @@ void Capture(Context& command, const SceneShader& shader) {
     joined = nullptr;
   }
   if (moving_values != nullptr && joined == nullptr
-      && !rt_material::surfaces.MovingFits(moving_look, *moving_values, vertex_count, draw_instances, runtime.captures.size(), false)) {
+      && !rt_material::surfaces.MovingFits(moving_writer, *moving_values, vertex_count, draw_instances, runtime.captures.size(), false)) {
     moving_values = nullptr;
   }
 #endif

@@ -521,7 +521,7 @@ class Scene {
       const auto& shaders = *surfaces.ShadersOf(VALUES_SHADER);
       const auto look = surfaces.LookOf(context.Get(), writer, layout);
       const bool goes_on = surfaces.MovingGoesOn(look, shaders, thing.instance_corners, captures);
-      if (!surfaces.MovingFits(look, shaders, corners, instances, captures.size(), goes_on)) End("a moving draw does not fit");
+      if (!surfaces.MovingFits(writer, shaders, corners, instances, captures.size(), goes_on)) End("a moving draw does not fit");
       auto taken = surfaces.TakeMoving(look, corners, thing.instance_corners, goes_on);
       if (goes_on) {
         captures.back().vertex_count += corners;

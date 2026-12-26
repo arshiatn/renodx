@@ -345,13 +345,18 @@ class Surfaces {
                                         : first_instance == dlaa_bridge::RT_NO_CORNERS);
   }
 
-  // Whether a moving draw whose vertex shader has `shaders` can have a surface: `corners` corners in all, `captures` in the frame's list so far;
-  // `goes_on`: it needs no row in the lists, only room for its values. A quarter of the captures' list stays free: a piece of ground or grass that
-  // finds no place there has no shadow. Without a surface it is captured as with the row off.
-  [[nodiscard]] bool MovingFits(const Look& look, const Shaders& shaders, uint32_t corners, uint32_t instances, size_t captures, bool goes_on) {
+  // Whether the lists have no row for one more surface of what moves, with `captures` in the frame's so far. A quarter of the captures' list stays
+  // free: a piece of ground or grass that finds no place there has no shadow.
+  [[nodiscard]] bool MovingListsFull(size_t captures) const {
+    return captures >= dlaa_bridge::RT_CAPTURES / 4 * 3 || moving_surfaces_.size() >= dlaa_bridge::RT_MOVING_SURFACES;
+  }
+
+  // Whether a moving draw with that pixel shader, whose vertex shader has `shaders`, can have a surface: `corners` corners in all; `goes_on`: it needs
+  // no row in the lists, only room for its values. Without a surface it is captured as with the row off.
+  [[nodiscard]] bool MovingFits(uint32_t pixel_shader, const Shaders& shaders, uint32_t corners, uint32_t instances, size_t captures, bool goes_on) {
     // A rock's material comes with a later draw, which looks for a mesh that stays.
-    if (look.writer == nullptr || shaders.is_depth_draw || corners % instances != 0 || (corners / instances) % 3 != 0) return false;
-    if ((goes_on || (captures < dlaa_bridge::RT_CAPTURES / 4 * 3 && moving_surfaces_.size() < dlaa_bridge::RT_MOVING_SURFACES))
+    if (shaders.is_depth_draw || corners % instances != 0 || (corners / instances) % 3 != 0 || WriterOf(pixel_shader) == nullptr) return false;
+    if ((goes_on || !MovingListsFull(captures))
         && corners <= dlaa_bridge::RT_MOVING_VALUES - moving_corners_ && (!shaders.instances.output || InstancesFit(instances))) {
       return true;
     }
