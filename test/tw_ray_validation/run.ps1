@@ -3,7 +3,8 @@
 # message means something only beside its planted faults, so the first recording is also played with those.
 # -Helper: the folder of a recorder build (RENODX_TW_RECORDER_BUILD=1, build.ps1) with D3D12\ beside it. -Recordings: recording folders, a ;
 # between two. -Base: the folder of such a build of the code before a change: the play without the switch must give its bytes.
-# -Out: the plays' folder. -Hard: the most seconds a play. A finished play is not repeated; -JudgeOnly plays none.
+# -Out: the plays' folder. -Hard: the most seconds a play. A play that ended well with the same helper and recording is not repeated (its
+# played.txt); -JudgeOnly plays none.
 # Never beside a timing, a GPU Trace, Aftermath or D3D12's GPU-based validation.
 param([string]$Helper, [string]$Recordings, [string]$Base = '', [string]$Out = '', [int]$Hard = 300, [double]$NeedVramGb = 17, [double]$NeedRamGb = 14,
       [switch]$JudgeOnly)
@@ -34,10 +35,11 @@ $locked = Test-Path -LiteralPath $lockModule
 if ($locked) { Import-Module $lockModule -Force }
 foreach ($row in $(if ($JudgeOnly) { @() } else { $rows })) {
   $dump = Join-Path $Out $row.Name
-  if (Test-Path -LiteralPath "$dump\complete.txt") { "$($row.Name): there already"; continue }
+  $folder = $(if ($row.Helper) { $row.Helper } else { $Helper })
+  $played = "$((Get-FileHash -LiteralPath "$folder\renodx-tw-dlaa64.exe" -Algorithm SHA256).Hash) $($row.Recording)"
+  if ((Test-Path -LiteralPath "$dump\played.txt") -and (Get-Content -LiteralPath "$dump\played.txt" -TotalCount 1) -eq $played) { "$($row.Name): there already"; continue }
   if (Test-Path -LiteralPath $dump) { Remove-Item -LiteralPath $dump -Recurse -Force }
   New-Item -ItemType Directory -Force -Path $dump | Out-Null
-  $folder = $(if ($row.Helper) { $row.Helper } else { $Helper })
   $words = $row.Words + @{ RENODX_TW_PLAY_OUTPUTS = 'hash'; RENODX_TW_PLAY_FRAME_OFFSET = '0' }
   $record = $null
   if ($locked) {
@@ -55,8 +57,10 @@ foreach ($row in $(if ($JudgeOnly) { @() } else { $rows })) {
       throw "$($row.Name): over $Hard s, stopped"
     }
     "$($row.Name): exit $($process.ExitCode)"
-    # A lost card stops the whole test: nothing after it would mean anything.
-    if (Select-String -LiteralPath "$dump\renodx-tw-play.log" -SimpleMatch 'removed the device' -Quiet) { throw "$($row.Name): the graphics card was reset" }
+    # A lost card (the player: exit 1, or no complete.txt) or a crash at the scene's end stops the whole test: the next play could reset the
+    # card under other jobs again.
+    if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath "$dump\complete.txt")) { throw "$($row.Name): exit $($process.ExitCode), not played to its end: its log says why" }
+    Set-Content -LiteralPath "$dump\played.txt" -Value $played -Encoding utf8
   } finally {
     foreach ($word in $words.Keys) { [Environment]::SetEnvironmentVariable($word, $null) }
     if ($record) { Exit-GpuLock -Record $record | Out-Null }

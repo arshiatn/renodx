@@ -1,7 +1,7 @@
 """judge.py <plays' folder> <recordings> [base]: run.ps1's bars.
 
 Red: a play that did not finish; a play with the validation whose log does not say that it is on; a planted fault without an error of its own;
-an error about our own builds that KNOWN does not explain; a play without the switch that says anything, or gives other bytes than the code
+an error about our own builds, in any play, that KNOWN does not explain; a play without the switch that says anything, or gives other bytes than the code
 before it. A warning is a find to read, not red.
 """
 import collections
@@ -10,8 +10,9 @@ import pathlib
 import re
 import sys
 
-# Errors of our own builds that are read and understood: the message's code -> the reason.
-KNOWN = {}
+# Errors of our own builds that are read and understood: (code, words its text or details must hold, the most times a play, the reason).
+# Never a code alone: the next real fault with that code would be hidden.
+KNOWN = []
 
 MESSAGE = re.compile(r"\[TW ray tracing\] Ray validation: (ERROR|WARNING) \[(.*?)\] (.*) \((\d+) times\) (.*)")
 STATE_ON = "Ray tracing validation on."
@@ -34,7 +35,8 @@ class Play:
         self.name = name
         log = folder / name / "renodx-tw-play.log"
         self.log = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-        self.finished = (folder / name / "complete.txt").is_file() and "[TW player] Played:" in self.log
+        self.finished = (folder / name / "played.txt").is_file() and "[TW player] Played:" in self.log
+        self.unread = len(re.findall(r"Ray validation: (?:ERROR|WARNING)", self.log)) - len(MESSAGE.findall(self.log))
         self.counts = collections.Counter()
         self.details = {}
         for severity, code, text, count, details in MESSAGE.findall(self.log):
@@ -44,13 +46,19 @@ class Play:
     def is_on(self):
         return STATE_ON in self.log and STATE_REFUSED not in self.log
 
+    def unexplained(self):
+        return [key for key, count in self.counts.items() if key[0] == "ERROR" and not any(
+            code == key[1] and count <= most and re.search(words, f"{key[2]} {self.details[key]}") for code, words, most, _ in KNOWN)]
+
 
 def planted(play, clean, fault, words):
     say(f"Planted ray tracing fault {fault} built." in play.log, f"{play.name}: the fault was planted")
     more = [key for key, count in play.counts.items() if key[0] == "ERROR" and count > clean.counts[key]]
     named = [key for key in more if re.search(words, " ".join((*key[1:], play.details[key])), re.IGNORECASE)]
     say(bool(named), f"{play.name}: the planted fault is reported ({len(more)} more errors than without it, {len(named)} name it)")
-    for key in more:
+    others = [key for key in play.unexplained() if key not in named]
+    say(not others, f"{play.name}: {len(others)} errors beside the planted one that nobody has explained")
+    for key in dict.fromkeys(more + others):
         print(f"     [{key[1]}] {key[2]} | {play.details[key]}")
 
 
@@ -68,17 +76,18 @@ validated = ["layer_blas", "layer_clas", "blas", "clas", *on_rows]
 plays = {name: Play(name) for name in [*validated, "blas_off", "late", "off", *(["base", "base2"] if has_base else [])]}
 for play in plays.values():
     say(play.finished, f"{play.name}: played to its end")
+    say(play.unread == 0, f"{play.name}: {play.unread} messages in a form this judge does not read")
 for name in validated:
     say(plays[name].is_on(), f"{name}: the validation is on")
 for name in ("layer_blas", "blas"):
-    planted(plays[name], plays["on"], "blas", r"\b(index|indices)\b")
+    planted(plays[name], plays["on"], "blas", r"(?<![a-z])(index|indices)(?![a-z])")
 for name in ("layer_clas", "clas"):
-    planted(plays[name], plays["on"], "clas", r"\b(index|indices|arg\w*|cluster\w*|clas)\b")
+    planted(plays[name], plays["on"], "clas", r"(?<![a-z])(index|indices|arg|args|argument|arguments|cluster|clusters|clas)(?![a-z])")
 for name in ("layer_blas", "layer_clas"):
     errors = re.findall(r"D3D12: (?:ERROR|CORRUPTION).*", plays[name].log)
     say(not errors, f"{name}: D3D12's debug layer has {len(errors)} errors" + "".join("\n     " + error[:300] for error in errors[:5]))
 for name in on_rows:
-    unexplained = [key for key in plays[name].counts if key[0] == "ERROR" and key[1] not in KNOWN]
+    unexplained = plays[name].unexplained()
     say(not unexplained, f"{name}: {len(unexplained)} errors of our own builds that nobody has explained")
     for key, count in plays[name].counts.items():
         print(f"     {key[0]} [{key[1]}] {key[2]} ({count} times) | {plays[name].details[key]}")
