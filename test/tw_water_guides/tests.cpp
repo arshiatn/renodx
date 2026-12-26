@@ -1234,6 +1234,9 @@ constexpr uint32_t PLANE = 0xC9FBACCB;
 constexpr uint32_t SEA = 0x2BD86A89;
 constexpr uint32_t CAMPAIGN_SEA = 0x05A111E1;
 constexpr double WATER_ROUGHNESS = 0.0300061;
+// K2's ropes, packed as surface_export.hpp says: the normal (1, 0, 0), albedo (128, 64, 64) / 255, white specular colour, roughness 0.5
+// (186 / 255 to the 2.2), reflectance 0.2.
+constexpr std::array<uint32_t, 4> ROPE_MATERIAL = {65534u | (32767u << 16), 0u, 1028u | (514u << 11) | (257u << 22), 0xFFFFFFu | (186u << 24)};
 
 // NVIDIA's EnvBRDFApprox2 (DLSS-RR Integration Guide 310.9.16, Appendix) in double.
 double SpecularAlbedo(double f0, double f0_green, double linear_roughness, double n_dot_v) {
@@ -2188,7 +2191,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       Scene scene;
       FrameScene drawn;
       std::vector<uint32_t> depth;  // the final one, the ropes in it
-      std::array<ComPtr<ID3D11ShaderResourceView>, 4> rope;
+      std::array<ComPtr<ID3D11ShaderResourceView>, twattila::surface_export::TARGETS> rope;
     };
     const auto make_place = [&](Place* place, UINT share, bool stripes) {
       place->scene = make_scene(W / share, H / share, stripes);
@@ -2198,21 +2201,18 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       place->drawn.pass.views[8] = ViewOf(gbuffer[3].Get(), DXGI_FORMAT_X24_TYPELESS_G8_UINT);
       place->depth = place->scene.depth_stencil;
       if (!stripes) return;
-      std::vector<float> rope_depth(size_t{W} * H, twattila::surface_export::NOT_DRAWN);
+      std::vector<std::array<uint32_t, 2>> rope_drawn(size_t{W} * H);  // K2's ropes, packed as there
       for (UINT y = 0; y < H / share; ++y) {
         for (UINT x = 0; x < W / share; ++x) {
           if (stripe_at(x, W / share) != OVER_ROPE) continue;
-          rope_depth[size_t{y} * W + x] = static_cast<float>(ROPE_DEPTH);
+          rope_drawn[size_t{y} * W + x] = {std::bit_cast<uint32_t>(static_cast<float>(ROPE_DEPTH)), 0xFFFFu | (51u << 16) | (255u << 24)};
           place->depth[size_t{y} * W + x] = static_cast<uint32_t>(ROPE_DEPTH * 16777215. + 0.5);
         }
       }
-      const std::vector<std::array<uint16_t, 4>> normal(size_t{W} * H, {0x3C00, 0, 0, 0x3800});  // K2's ropes
-      const std::vector<uint32_t> albedo(size_t{W} * H, 0x33404080u);
-      const std::vector<uint32_t> specular(size_t{W} * H, 0xFFFFFFFFu);
-      place->rope = {ViewOf(Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, normal.data(), 8).Get()),
-                     ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, albedo.data()).Get()),
-                     ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, specular.data()).Get()),
-                     ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, rope_depth.data()).Get())};
+      namespace se = twattila::surface_export;
+      const std::vector<std::array<uint32_t, 4>> rope_material(size_t{W} * H, ROPE_MATERIAL);
+      place->rope = {ViewOf(Texture(W, H, se::FORMATS[se::MATERIAL], D3D11_BIND_SHADER_RESOURCE, rope_material.data(), 16).Get()),
+                     ViewOf(Texture(W, H, se::FORMATS[se::DRAWN], D3D11_BIND_SHADER_RESOURCE, rope_drawn.data(), 8).Get())};
     };
     static std::array<Place, 2> ways;     // at 100 %, at DLSS 50 %
     static std::array<Place, 2> stripes;
@@ -3189,9 +3189,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
 
     constexpr std::array<UINT, 4> ROPE = {1300, 500, 2900, 1700};
     namespace se = twattila::surface_export;
-    // Packed as surface_export.hpp says: the normal (1, 0, 0), albedo (128, 64, 64) / 255, white specular colour, roughness 0.5, reflectance 0.2.
-    const auto coded_roughness = static_cast<uint32_t>((255. * std::pow(0.5, 1. / 2.2)) + 0.5);
-    const std::vector<std::array<uint32_t, 4>> rope_material(size_t{W} * H, {65534u | (32767u << 16), 0u, 1028u | (514u << 11) | (257u << 22), 0xFFFFFFu | (coded_roughness << 24)});
+    const std::vector<std::array<uint32_t, 4>> rope_material(size_t{W} * H, ROPE_MATERIAL);
     const auto made = [&](size_t at) {  // half of what is drawn since has no surface of its own
       const auto x = static_cast<UINT>(at % W);
       const auto y = static_cast<UINT>(at / W);
