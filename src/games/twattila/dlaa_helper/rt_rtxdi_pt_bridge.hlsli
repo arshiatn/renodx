@@ -165,8 +165,6 @@ static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 #else
 #define PT_SKY_DIRECTION(direction) (direction)
 #endif
-// The sky that the shine sends on, a first surface's and a hit's alike: the one line a row for NVIDIA's one sky changes (R-2383).
-#define PT_SHINE_SKY(direction) EnvironmentLight(direction)
 // No NvReorderThread in the shift: compute kernels (PT\HybridShift.hlsli:357-360).
 #define RTXDI_PATHTRACER_USE_REORDERING 0
 
@@ -357,15 +355,8 @@ MaterialSlot PtSlotOf(RAB_Surface surface) {
 // until R-2383's environment map, or a mirror seen in a mirror would show another sky than the mirror. FullSample has one for both
 // (RAB_PathTracer.hlsli:542-547): with that row on, hits have it too, by the same lines.
 float3 PtSlotSky(MaterialSlot slot, float3 view, float3 direction) {
-  float3 matte;
-  float3 shine;
-  SlotParts(slot, view, direction, matte, shine);
-  const float3 dome = SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration((dot(direction, slot.normal) < 0.f) ? -slot.normal : slot.normal);
-#if defined(MUTANT_SLOT_SKY_DOME)
-  return (matte + shine) * dome;  // tests only
-#else
-  return (slot.matte < 1.f) ? ((matte * dome) + (shine * PT_SHINE_SKY(direction))) : (matte * dome);
-#endif
+  return SlotSky(slot, view, direction,
+                 SkyLight(PT_SKY_DIRECTION(direction), KeptShade()) * SkyCalibration((dot(direction, slot.normal) < 0.f) ? -slot.normal : slot.normal));
 }
 #else
 #define PT_SIDE_NORMAL(surface) (surface).normal

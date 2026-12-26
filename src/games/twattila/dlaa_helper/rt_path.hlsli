@@ -4516,6 +4516,22 @@ float3 EnvironmentLight(float3 direction) {
   return environment.SampleLevel(alpha_sampler, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f);
 }
 
+// The sky that the shine sends on in ReSTIR PT, a first surface's and a hit's alike: the one line a row for NVIDIA's one sky changes (R-2383).
+#define PT_SHINE_SKY(direction) EnvironmentLight(direction)
+#if defined(RT_HIT_MATERIALS)
+// The sky along `direction` as a hit's material sends it on (SlotValue's units): `dome` by its matte lobe, the shine's sky by its shine.
+float3 SlotSky(MaterialSlot slot, float3 view, float3 direction, float3 dome) {
+  float3 matte;
+  float3 shine;
+  SlotParts(slot, view, direction, matte, shine);
+#if defined(MUTANT_SLOT_SKY_DOME)
+  return (matte + shine) * dome;  // tests only
+#else
+  return (slot.matte < 1.f) ? ((matte * dome) + (shine * PT_SHINE_SKY(direction))) : (matte * dome);
+#endif
+}
+#endif
+
 // The specular occlusion into the output of the texture's own format: R8_UNORM at u21, and in the whole form's builds
 // R16_FLOAT at u96 (only a host with the environment makes it so: rt_d3d12.hpp runs rt_reflect_filter_whole there). The
 // other is a null view: a store to it goes nowhere.

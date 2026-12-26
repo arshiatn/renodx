@@ -66,6 +66,9 @@ RWTexture2D<unorm float> ref_fog_output : register(u27);  // rt_fog.cs_6_5.hlsl'
 #endif
 void main(uint3 id : SV_DispatchThreadID) {
   fade_pixel = id.xy;
+#if defined(RT_HIT_MATERIALS)
+  slot_unified = (ref_word & REF_UNIFIED_HITS) != 0u;
+#endif
 #if defined(REF_ACCUMULATE)
   if (id.x >= ref_f || id.y >= ref_g) return;
   float4 value;
