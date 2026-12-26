@@ -165,7 +165,7 @@ struct World {
     block->bytes = sizeof(hit::Block);
     manager = std::make_unique<Manager>();
     manager->test_large_chunk_ = 320 * MIB;  // the rows' textures are laid out for its eighths on a small card
-    while (!manager->Open(device.Get(), adapter.Get(), process, heap.Get(), 0)) manager->TestWorkerIdle();
+    while (!manager->Open(device.Get(), adapter.Get(), process, heap.Get(), 0, [] { return true; })) manager->TestWorkerIdle();
     manager->test_targets_ = true;
     session = block->to_addon.session;
   }
@@ -947,7 +947,7 @@ std::string Other(uint32_t number, uint32_t process, bool /*trace*/) {
     world.block->bytes = sizeof(hit::Block) - 8;
   }
   Manager manager;
-  if (manager.Open(world.device.Get(), world.adapter.Get(), process, world.heap.Get(), 0) || manager.worker_.joinable()) world.Broke("another build's block is taken");
+  if (manager.Open(world.device.Get(), world.adapter.Get(), process, world.heap.Get(), 0, [] { return true; }) || manager.worker_.joinable()) world.Broke("another build's block is taken");
   return world.broken;
 }
 

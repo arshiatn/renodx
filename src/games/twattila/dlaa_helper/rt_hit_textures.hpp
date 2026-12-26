@@ -126,8 +126,11 @@ class HitTextures {
 
   // `heap`: the shader-visible heap the traces bind; this takes DESCRIPTORS places from `first_descriptor` on (RANGES). False:
   // no block (an add-on without it), or its buffers and first heaps not made yet; asked again with a later request. The add-on
-  // sends nothing before it is true.
-  bool Open(ID3D12Device* device, IDXGIAdapter3* adapter, uint32_t game_process, ID3D12DescriptorHeap* heap, uint32_t first_descriptor) {
+  // sends nothing before it is true. `wait`: for the caller's queue, once, before the views are written: the lists before this one read the
+  // empty ones, and a descriptor may not change under a list that may read it [MS: ResourceBinding.md "Restrictions on Changing State Pointed
+  // to by Descriptor Tables"; NV: Donut ApplicationBase.cpp:135 waits for the device before another scene's textures come]. False: the wait failed.
+  template <typename Wait>
+  bool Open(ID3D12Device* device, IDXGIAdapter3* adapter, uint32_t game_process, ID3D12DescriptorHeap* heap, uint32_t first_descriptor, const Wait& wait) {
     if (block_ != nullptr) return true;
     HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, hit_textures::BlockName(game_process).c_str());
     if (mapping == nullptr) return false;
@@ -258,6 +261,7 @@ class HitTextures {
       }
     }
     if (!heaps_there) return not_yet();
+    if (!wait()) return not_yet();
     MakeViews(device, heap, first_descriptor);
     D3D12_FEATURE_DATA_D3D12_OPTIONS8 options = {};
     unaligned_blocks_ = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, &options, sizeof(options))) && options.UnalignedBlockTexturesSupported;

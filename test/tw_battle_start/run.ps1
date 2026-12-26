@@ -37,7 +37,7 @@ if ($Rows.Count -eq 0) {
     'case=unload', 'case=low_memory|RENODX_TW_TEST_FREE_COMMIT_GB=3', 'case=low_memory_ends|RENODX_TW_TEST_FREE_COMMIT_GB=3 15', 'case=untold',
     'case=changed_while_warming|RENODX_TW_TEST_WARM_DELAY_MS=3000', 'case=making_taken|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000',
     'case=rays_late|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000', 'case=generation_beside_rays|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=8000',
-    'case=cold_battle', 'case=all_in_battle', 'case=refused_battle|RENODX_TW_TEST_SCENE_REFUSED=3;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=300', 'case=refused_battle|RENODX_TW_TEST_SCENE_REFUSED=1',
+    'case=hit_textures_open', 'case=cold_battle', 'case=all_in_battle', 'case=refused_battle|RENODX_TW_TEST_SCENE_REFUSED=3;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=300', 'case=refused_battle|RENODX_TW_TEST_SCENE_REFUSED=1',
     'case=refused_upscaler|RENODX_TW_TEST_UPSCALER_REFUSED=1;RENODX_TW_TEST_SCENE_REFUSED=1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=other_card|RENODX_TW_FAKE_VENDOR=1002;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',
     'case=other_card|RENODX_TW_TEST_SCENE_REFUSED=-1;RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=1',

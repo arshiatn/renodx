@@ -13729,7 +13729,8 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
     if (player_) return;  // a recording's are its own (PlayMasks)
 #endif
-    if (hit_textures_.Open(device_.Get(), memory_adapter_.Get(), game_process_, descriptors_.Get(), HIT_TEXTURES_FIRST)) {
+    if (hit_textures_.Open(device_.Get(), memory_adapter_.Get(), game_process_, descriptors_.Get(), HIT_TEXTURES_FIRST,
+                           [this] { return WaitFor(own_value_); })) {
       hit_textures_.Record(list, own_value_ + 1, own_fence_->GetCompletedValue(), request);
       // Not while masks load (they wait for each other's room then): only what stays short is told, once until all have room again.
       const uint32_t short_masks = hit_textures_.ShortOpacitySources();

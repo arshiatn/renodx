@@ -58,6 +58,8 @@
 //   restart  recorded lists only, none runs, the fence's progress given by hand: three lists a request read the textures, the
 //            add-on's writer starts anew: nothing is freed that one of them may still read, and all of it afterwards. NotRun with an
 //            older list's value changes nothing, with the newest one's it starts anew.
+//   opened   a list that reads the textures' table is held on the card while the manager opens: one wait for it before the views are written,
+//            and nothing of it in the manager's feedback. Fault in the header's text (run.ps1): views_at_once.
 //   life     three lists a request; the same bytes made again take the same id and copy, one of two alike written gets its own
 //            again, what the game lets go of goes, a fresh texture manager gets everything again, a new map: 0 wrong bytes
 //            after each; the ids there are those drawn and at most the merged ones beside them. Alone on the card.
@@ -96,7 +98,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -268,6 +272,24 @@ T* MapBlock(const std::wstring& name, bool make) {
 }
 std::wstring TestName(uint32_t process) { return L"Local\\RenoDX_TW_hit_textures_test_" + std::to_wstring(process); }
 
+// trace.hlsl's pipeline: five constants, the UAV of what it saw, HitTextures' table.
+void MakeTrace(ID3D12Device* device, ComPtr<ID3D12RootSignature>* root, ComPtr<ID3D12PipelineState>* pipeline) {
+  const auto& ranges = twattila::dlaa_helper::HitTextures::RANGES;
+  const std::array<D3D12_ROOT_PARAMETER, 3> parameters = {{
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 5}},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {}},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {static_cast<UINT>(ranges.size()), ranges.data()}},
+  }};
+  const D3D12_STATIC_SAMPLER_DESC sampler = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                             .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER, .MaxLOD = D3D12_FLOAT32_MAX};
+  const D3D12_ROOT_SIGNATURE_DESC desc = {static_cast<UINT>(parameters.size()), parameters.data(), 1, &sampler};
+  ComPtr<ID3DBlob> blob;
+  Check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr), "root signature");
+  Check(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(root->ReleaseAndGetAddressOf())), "root signature");
+  const D3D12_COMPUTE_PIPELINE_STATE_DESC state = {.pRootSignature = root->Get(), .CS = {TRACE_SHADER, sizeof(TRACE_SHADER)}};
+  Check(device->CreateComputePipelineState(&state, IID_PPV_ARGS(pipeline->ReleaseAndGetAddressOf())), "trace pipeline");
+}
+
 // ---------------------------------------------------------------- the helper
 
 struct Seen {
@@ -311,20 +333,7 @@ class Helper {
     const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 8 + twattila::dlaa_helper::HitTextures::DESCRIPTORS,
                                              .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     Check(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&heap_)), "helper heap");
-    const auto& ranges = twattila::dlaa_helper::HitTextures::RANGES;
-    const std::array<D3D12_ROOT_PARAMETER, 3> parameters = {{
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 5}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {static_cast<UINT>(ranges.size()), ranges.data()}},
-    }};
-    const D3D12_STATIC_SAMPLER_DESC sampler = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-                                               .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER, .MaxLOD = D3D12_FLOAT32_MAX};
-    const D3D12_ROOT_SIGNATURE_DESC desc = {static_cast<UINT>(parameters.size()), parameters.data(), 1, &sampler};
-    ComPtr<ID3DBlob> blob;
-    Check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr), "root signature");
-    Check(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)), "root signature");
-    const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.pRootSignature = root_.Get(), .CS = {TRACE_SHADER, sizeof(TRACE_SHADER)}};
-    Check(device_->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pipeline_)), "trace pipeline");
+    MakeTrace(device_.Get(), &root_, &pipeline_);
     MakeBuffer(MAX_TEXTURES * sizeof(Seen), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, &seen_);
     start_usage_ = Usage();
     Fresh();
@@ -592,7 +601,8 @@ class Helper {
     {
       const twattila::dlaa_helper::HitTextureTimer timer([this](float ms) { test_->open_ms_most = std::max(test_->open_ms_most, ms); });
       manager_->test_large_chunk_ = test_->large_chunk;
-      test_->open = (manager_->Open(device_.Get(), adapter_.Get(), game_, heap_.Get(), 8) ? 1u : 0u);
+      // No wait: the lists before a manager is open read no views here (Live), and one of them may wait for this one.
+      test_->open = (manager_->Open(device_.Get(), adapter_.Get(), game_, heap_.Get(), 8, [] { return true; }) ? 1u : 0u);
     }
     manager_->test_budget_ = test_->budget;
     manager_->test_card_ = test_->card;
@@ -1702,33 +1712,41 @@ void Many(Game* game) {
   game->Bar("all there in time", test->resident == COUNT && lists <= hit::Units(COUNT, hit::MAX_FIRST_TEXTURES) + 6);
 }
 
-// What Record frees, by the order of the lists alone: all of them go into one that is never run, so this one process plays the
-// add-on's part too and no fault here can reach the card's work.
-void Restarts(Game* game) {
-  constexpr uint32_t LISTS = 3;  // a request's: the path, the bounce, the direct light
-  constexpr uint32_t COUNT = 8;
-  ComPtr<IDXGIDevice> dxgi_device;
-  ComPtr<IDXGIAdapter> dxgi_adapter;
+// A cell that plays the helper in this process: a device on the game's card, the manager's heap, a list and the block.
+struct OwnHelper {
+  uint32_t process = GetCurrentProcessId();
   ComPtr<IDXGIAdapter3> adapter;
   ComPtr<ID3D12Device> device;
+  ComPtr<ID3D12DescriptorHeap> heap;
+  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12GraphicsCommandList2> list;
+  hit::Block* block = MapBlock<hit::Block>(hit::BlockName(process), true);
+
+  explicit OwnHelper(Game* game) {
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> dxgi_adapter;
   Check(game->device.As(&dxgi_device), "DXGI device");
   Check(dxgi_device->GetAdapter(&dxgi_adapter), "DXGI adapter");
   Check(dxgi_adapter.As(&adapter), "DXGI adapter");
   Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "device");
   const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = twattila::dlaa_helper::HitTextures::DESCRIPTORS,
                                                 .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-  ComPtr<ID3D12DescriptorHeap> heap;
   Check(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "heap");
-  ComPtr<ID3D12CommandAllocator> allocator;
-  ComPtr<ID3D12GraphicsCommandList2> list;
   Check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)), "allocator");
   Check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)), "list");
-
-  const uint32_t process = GetCurrentProcessId();
-  auto* block = MapBlock<hit::Block>(hit::BlockName(process), true);
   if (block == nullptr) End("the block");
   block->version = hit::BLOCK_VERSION;
   block->bytes = sizeof(hit::Block);
+  }
+};
+
+// What Record frees, by the order of the lists alone: all of them go into one that is never run, so this one process plays the
+// add-on's part too and no fault here can reach the card's work.
+void Restarts(Game* game) {
+  constexpr uint32_t LISTS = 3;  // a request's: the path, the bounce, the direct light
+  constexpr uint32_t COUNT = 8;
+  const OwnHelper own(game);
+  const auto& [process, adapter, device, heap, allocator, list, block] = own;
   ComPtr<ID3D12Resource> page;
   HANDLE page_handle = nullptr;
   const D3D12_HEAP_PROPERTIES page_heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
@@ -1741,7 +1759,7 @@ void Restarts(Game* game) {
   twattila::dlaa_helper::HitTextures manager;
   manager.fault_ = static_cast<Fault>(game->test->fault);
   manager.test_budget_ = 1ull << 30;
-  for (const ULONGLONG until = GetTickCount64() + 5000; !manager.Open(device.Get(), adapter.Get(), process, heap.Get(), 0); Sleep(1)) {
+  for (const ULONGLONG until = GetTickCount64() + 5000; !manager.Open(device.Get(), adapter.Get(), process, heap.Get(), 0, [] { return true; }); Sleep(1)) {
     if (GetTickCount64() > until) End("the manager");
   }
   uint64_t value = 0;
@@ -1802,6 +1820,104 @@ void Restarts(Game* game) {
   game->Bar("NotRun of the newest one starts anew", block->to_addon.session == session + 1 && manager.TestCount() == 0);
   Check(list->Close(), "list close");
   CloseHandle(page_handle);
+}
+
+// A list of before the manager is open, still on its way as Open writes the views: it must count into the empty feedback view it was
+// recorded with, never into the manager's.
+void Opened(Game* game) {
+  const OwnHelper own(game);
+  const auto& [process, adapter, device, heap, allocator, list, block] = own;
+  ComPtr<ID3D12RootSignature> root;
+  ComPtr<ID3D12PipelineState> pipeline;
+  MakeTrace(device.Get(), &root, &pipeline);
+  const auto buffer = [&](uint64_t bytes, D3D12_HEAP_TYPE type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state) {
+    const D3D12_HEAP_PROPERTIES properties = {.Type = type};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = bytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1,
+                                      .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = flags};
+    ComPtr<ID3D12Resource> made;
+    Check(device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&made)), "buffer");
+    return made;
+  };
+  using twattila::dlaa_helper::HitTextures;
+  const auto seen = buffer(64 * sizeof(Seen), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+  const auto readback = buffer(HitTextures::FEEDBACK_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+  const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+  ComPtr<ID3D12CommandQueue> queue;
+  ComPtr<ID3D12Fence> hold;
+  ComPtr<ID3D12Fence> done;
+  Check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "queue");
+  Check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&hold)), "fence");
+  Check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&done)), "fence");
+
+  HitTextures manager;
+  manager.MakeViews(device.Get(), heap.Get(), 0);  // the empty ones, as the helper's start does
+  uint64_t value = 0;
+  const auto send = [&] {
+    Check(list->Close(), "list close");
+    queue->Wait(hold.Get(), ++value);
+    ID3D12CommandList* lists[] = {list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(done.Get(), value);
+  };
+  const auto trace = [&] {
+    ID3D12DescriptorHeap* heaps[] = {heap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(root.Get());
+    list->SetPipelineState(pipeline.Get());
+    constexpr std::array<uint32_t, 5> CONSTANTS = {hit::FIRST_ID, 64, 0, 0, 0};
+    list->SetComputeRoot32BitConstants(0, static_cast<UINT>(CONSTANTS.size()), CONSTANTS.data(), 0);
+    list->SetComputeRootUnorderedAccessView(1, seen->GetGPUVirtualAddress());
+    list->SetComputeRootDescriptorTable(2, heap->GetGPUDescriptorHandleForHeapStart());
+    list->Dispatch(1, 1, 1);
+    send();
+  };
+  // The lists sent so far run and end.
+  const auto finish = [&] {
+    hold->Signal(value);
+    for (const ULONGLONG until = GetTickCount64() + 5000; done->GetCompletedValue() < value; Sleep(0)) {
+      if (GetTickCount64() > until) End("the card's work did not end in 5 s");
+    }
+  };
+  const auto again = [&] {
+    finish();
+    Check(allocator->Reset(), "allocator");
+    Check(list->Reset(allocator.Get(), nullptr), "list");
+  };
+  const auto counted = [&] {
+    again();
+    list->CopyResource(readback.Get(), manager.feedback_.Get());
+    send();
+    finish();
+    void* mapped = nullptr;
+    Check(readback->Map(0, nullptr, &mapped), "map");
+    const std::span counts(static_cast<const uint32_t*>(mapped), HitTextures::FEEDBACK_BYTES / sizeof(uint32_t));
+    const uint64_t sum = std::accumulate(counts.begin(), counts.end(), uint64_t{0});
+    readback->Unmap(0, nullptr);
+    return sum;
+  };
+  trace();
+  uint32_t waits = 0;
+  bool on_its_way = false;
+  const auto open = [&] {
+    return manager.Open(device.Get(), adapter.Get(), process, heap.Get(), 0, [&] {
+      ++waits;
+      on_its_way = done->GetCompletedValue() < value;
+      finish();
+      return true;
+    });
+  };
+  for (const ULONGLONG until = GetTickCount64() + 5000; !open(); Sleep(1)) {
+    if (GetTickCount64() > until) End("the manager");
+  }
+  const bool stays_open = open();
+  const uint64_t before = counted();
+  again();
+  trace();
+  const uint64_t after = counted();
+  std::printf("  the list of before counted %llu into the manager's feedback, one of after it %llu; %u waits\n", before, after, waits);
+  game->Bar("one wait, with the list still on its way", waits == 1 && on_its_way && stays_open);
+  game->Bar("the list of before reads the empty views", before == 0);
+  game->Bar("CONTROL: a list of after reads the manager's", after != 0);
 }
 
 void Life(Game* game) {
@@ -2383,7 +2499,7 @@ void Random(Game* game, uint32_t seed, bool full) {
         continue;
       }
       manager->test_card_ = card;
-      while (!manager->Open(device.Get(), adapter.Get(), GetCurrentProcessId(), heap.Get(), 0) && writer.block_ != nullptr) manager->TestWorkerIdle();
+      while (!manager->Open(device.Get(), adapter.Get(), GetCurrentProcessId(), heap.Get(), 0, [] { return true; }) && writer.block_ != nullptr) manager->TestWorkerIdle();
       manager->test_card_ = 0;
       auto* block = manager->block_;
       if (block == nullptr) continue;
@@ -2611,7 +2727,7 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "alpha", "alpha_b", "keep", "route_off", "masks", "masks_memory", "masks_short", "masks_beside", "kinds", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+    for (const char* cell : {"restart", "present", "opened", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "bytes_worker", "bytes_new_set", "parts_lost", "policy", "relate_lost", "related", "channels", "channels_a", "alpha", "alpha_b", "keep", "route_off", "masks", "masks_memory", "masks_short", "masks_beside", "kinds", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
                              "memory", "random_1", "random_2", "random_100", "random_101", "full_2", "full_12", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias", "bytes_worker:order", "bytes_new_set:set"}) {
       std::puts(cell);
     }
@@ -2643,13 +2759,15 @@ int main(int count, char** arguments) {
   if (cell.starts_with("random_") || cell.starts_with("full_")) {
     Random(game.get(), static_cast<uint32_t>(std::strtoul(std::string(cell.substr(cell.find('_') + 1)).c_str(), nullptr, 10)), cell.starts_with("full_"));
   }
-  if (cell != "restart" && cell != "present") {
+  if (cell != "restart" && cell != "present" && cell != "opened") {
     game->Start();
   }
   if (cell == "restart") {
     Restarts(game.get());
   } else if (cell == "present") {
     Present(game.get());
+  } else if (cell == "opened") {
+    Opened(game.get());
   } else if (cell == "relate_lost") {
     RelateLost(game.get());
   } else if (cell == "related") {
