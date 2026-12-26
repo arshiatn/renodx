@@ -22410,8 +22410,10 @@ class RtScene12 {
 #if defined(RENODX_REGIR)
       const DiPreset di_preset = di_sun ? WithoutSky((lights_all || listed_lights_ == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED)
                                         : TorchPreset(torch_quality, lights_all);
+      const char* const torch_list = (lights_all ? "the whole list" : "the tiles' lists");
 #else
       const DiPreset di_preset = di_sun ? WithoutSky(FULLSAMPLE_UNBIASED) : TorchPreset(torch_quality, false);
+      constexpr const char* torch_list = "the tiles' lists";
 #endif
       D3D12_GPU_VIRTUAL_ADDRESS last_scene = (last_scene_valid_ ? scene_sets_[1 - scene_turn_].tlas->GetGPUVirtualAddress() : 0);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -22470,7 +22472,7 @@ class RtScene12 {
         if (!di_sun && std::exchange(torch_quality_said_, torch_quality) != torch_quality) {
           slow_report_ += std::format("{}[TW ray tracing] Torch Light Quality {}: {} tries a pixel from {}, {} neighbours, flicker filter {}.",
                                       slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(torch_quality), di_preset.torch_tries,
-                                      (di_preset.torch_pick == TorchPick::CELLS) ? "the cells" : "the tiles' lists", di_preset.neighbours, di_preset.flicker_filter);
+                                      (di_preset.torch_pick == TorchPick::CELLS) ? "the cells" : torch_list, di_preset.neighbours, di_preset.flicker_filter);
         }
       }
       di_decided_frame_ = frame;
@@ -27629,7 +27631,6 @@ class RtScene12 {
   uint32_t* sharc_records_data_ = nullptr;
   std::array<std::optional<uint32_t>, SLOTS + 1> sharc_records_frames_;
   std::array<uint32_t, 2> sharc_updates_said_ = {};  // the target and the block the log named last
-  TorchQuality torch_quality_said_ = TorchQuality::OWN;  // the log's last
   // The camera of the last update [NV: SHARC AGENTS.md:297-303: it must not move while no update runs]. After a clear the
   // old one stays until the next update: an empty table has no light of another level to blend.
   std::optional<std::array<float, 3>> sharc_camera_;
@@ -27889,6 +27890,7 @@ class RtScene12 {
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
   };
   DiTrace di_trace_;
+  TorchQuality torch_quality_said_ = TorchQuality::OWN;  // the log's last
 #endif
   // What a trace leaves its frame's late requests (Late), as DiTrace: the slot's and the scene's own members hold what it names until
   // the next trace or Close, which clear it. Not cleared by a request: a frame may have one for each layer.

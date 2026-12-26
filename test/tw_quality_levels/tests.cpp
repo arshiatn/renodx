@@ -118,8 +118,8 @@ struct Game {
     }
     page::Apply(&settings, {.aa = &aa, .sss = &shadows, .rt = &rays, .ssao_mode = &ssao_mode, .light_bounce_strength = &strength,
                             .ssr_hierarchical = &hierarchical, .has_amd_reflections = true,
-                            .light_ratio = &rays.light_ratio, .torch_di = true, .unified = true, .quality_levels = true,
-                            .every_row = false});
+                            .lights_in_bounce = &rays.lights_in_bounce, .light_ratio = &rays.light_ratio, .torch_di = true,
+                            .unified = true, .quality_levels = true, .every_row = false});
     renodx::utils::settings::settings = &settings;
     renodx::utils::settings::LoadSettings(renodx::utils::settings::GetCurrentPresetName());
     Set("AntiAliasing", method);

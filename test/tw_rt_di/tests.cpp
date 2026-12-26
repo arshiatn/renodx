@@ -99,7 +99,8 @@
 //    sample keeps every candidate's, as a dxc fault once left it); shuffled with only the map back; shuffled with neither
 //    (each torch another, one to one: the mean holds then, the noise does not: over 10 % more). The sun beside 3, 29 and 9,576 of
 //    them, NVIDIA's set with the cells (Ultra): the same bar. Torch Light Quality's Unbiased and Ultra (rt_di_presets.hpp TorchPreset) with 29 from
-//    the tiles' lists and 9,576 from the cells: the same bar. Mutant: the weight divided by the tries twice.
+//    the tiles' lists and 9,576 from the whole list, Unbiased's evenly (over 4,096 frames: 8 even tries are noisier) and Ultra's from the cells: the
+//    same bar. Mutant: the weight divided by the tries twice.
 // 27. The sun in the memory (R-2545, DI_SUN): the shipped passes with NVIDIA's set for it over the floor beside 0, 3 and 29
 //    torches, under a solid plate's soft shadow and cut-out cards (rays that pass them: the solid ones); every 16th pixel's
 //    light over 512 frames against 1,024 points of the disk and a ray to every torch: within 0.5 % in the open sun, 1 % in the
@@ -865,6 +866,7 @@ int main(int argc, char** argv) {
   float light_size = 0.1f;
   // The torches' list of this trace: `whole` (written by write_whole), or empty: b4's lights with light_previous' places in the last.
   std::vector<ListedTorch> whole;
+  bool lights_all = true;  // with `whole`: LIGHTS_ALL, else the tiles' lists bound the torches
   uint32_t listed_first = 0;
   uint32_t listed_last = 0;
   const auto list_of_b4 = [&] {
@@ -924,7 +926,7 @@ int main(int argc, char** argv) {
     if (has(*pass, "DiPass", "di_uniform_random")) set_uint(pass, "DiPass", "di_uniform_random", frame * 2654435761u);
     if (has(*pass, "Lights", "di_settings")) {
       using namespace twattila::dlaa_helper;
-      const RTXDI_Parameters settings = MakeDiParameters(TorchPreset(torch_quality, !whole.empty()), HISTORY_R, di_flags,
+      const RTXDI_Parameters settings = MakeDiParameters(TorchPreset(torch_quality, lights_all && !whole.empty()), HISTORY_R, di_flags,
                                                          {.reservoirs = layout, .arrays = {}, .permutation_random = frame * 2654435761u});
       set_bytes(pass, "Lights", "di_settings", &settings, sizeof(settings));
     }
@@ -2429,6 +2431,7 @@ int main(int argc, char** argv) {
         List order = List::HELD;
         uint32_t first_half = 0;
         twattila::dlaa_helper::TorchQuality quality = twattila::dlaa_helper::TorchQuality::OWN;
+        uint32_t block_frames = CHAIN_FRAMES;
       };
       struct Chain {
         double mean = 0.0;   // the frames' light over the exact sum
@@ -2442,7 +2445,7 @@ int main(int argc, char** argv) {
       const auto chain = [&](const Shader& powers_build, const Arm& arm, Chain* found, const Shader& first_build) {
         const Shader cells_build = {.file = L"rt_regir_presample.hlsl", .defines = {}};
         Shader measure_build = {.file = L"..\\..\\..\\..\\test\\tw_rt_di\\di_probe.hlsl",
-                                      .defines = {L"PATH_DI", L"PROBE_FIRST_SURFACES", L"BLOCK_FRAMES=" + std::to_wstring(CHAIN_FRAMES),
+                                      .defines = {L"PATH_DI", L"PROBE_FIRST_SURFACES", L"BLOCK_FRAMES=" + std::to_wstring(arm.block_frames),
                                                   L"FIRST_FRAME=" + std::to_wstring(SETTLE + 1), L"STEP=" + std::to_wstring(STEP)}};
         if (arm.sun) measure_build.defines.emplace_back(L"PROBE_WITH_SUN");
         const std::array<const Shader*, 9> builds = {&powers_build, &large_mips_shader, &small_mips_shader, &tiles_shader, &cells_build,
@@ -2474,6 +2477,7 @@ int main(int argc, char** argv) {
         torches.resize(arm.cells.lights);
         light_total = std::min(arm.cells.lights, 128u);
         torch_quality = arm.quality;
+        lights_all = arm.whole_list;
         // Every torch its own number in the last list, or (shuffled) a new order each frame with its map.
         std::vector<uint32_t> last_place(torches.size());
         std::iota(last_place.begin(), last_place.end(), 0u);
@@ -2488,7 +2492,7 @@ int main(int argc, char** argv) {
                                                             {WIDTH / 8, HEIGHT / 8}, {WIDTH / 8, HEIGHT / 8}, {WIDTH / 8, HEIGHT / 8},
                                                             {((WIDTH / STEP) + 7) / 8, ((HEIGHT / STEP) + 7) / 8}}};
         bool ran = true;
-        for (uint32_t frame = 1; ran && frame <= SETTLE + (BLOCKS * CHAIN_FRAMES); ++frame) {
+        for (uint32_t frame = 1; ran && frame <= SETTLE + (BLOCKS * arm.block_frames); ++frame) {
           if (arm.order != List::HELD) {
             std::vector<uint32_t> order(whole.size());
             std::iota(order.begin(), order.end(), 0u);
@@ -2536,6 +2540,7 @@ int main(int argc, char** argv) {
         light_total = LIGHTS;
         whole.clear();
         torch_quality = twattila::dlaa_helper::TorchQuality::OWN;
+        lights_all = true;
         staging.clear();
         if (!ran) return false;
         const std::vector<uint8_t> bytes = read_buffer(output.Get(), 0, zeros.size() * sizeof(Float4));
@@ -2549,15 +2554,15 @@ int main(int argc, char** argv) {
           double squares = 0.0;
           for (uint32_t block = 0; block < BLOCKS; ++block) {
             const Float4& part = found->sums[(size_t{block} * MEASURED) + pixel];
-            light_blocks[block] += part[0] / double{CHAIN_FRAMES};
-            history_blocks[block] += part[3] / double{CHAIN_FRAMES} / MEASURED;
+            light_blocks[block] += part[0] / double{arm.block_frames};
+            history_blocks[block] += part[3] / double{arm.block_frames} / MEASURED;
             sum += part[0];
             squares += part[1];
           }
           const double light = found->sums[pixel][2];
           found->exact += light;
-          constexpr double RUN = double{BLOCKS} * CHAIN_FRAMES;
-          if (light > 0.0) noise.push_back(std::sqrt(std::max((squares / RUN) - ((sum / RUN) * (sum / RUN)), 0.0)) / light);
+          const double run = double{BLOCKS} * arm.block_frames;
+          if (light > 0.0) noise.push_back(std::sqrt(std::max((squares / run) - ((sum / run) * (sum / run)), 0.0)) / light);
         }
         const auto mean_of = [&](const std::array<double, BLOCKS>& blocks, double over, double* mean, double* error) {
           double deviation = 0.0;
@@ -2624,14 +2629,15 @@ int main(int argc, char** argv) {
                   "without a power %.5f (%.5f) (each off 1 by over 3 standard errors), without maps %.5f, noise %+.3f (over 0.1)\n",
                   rest ? "PASS" : "FAIL", dark ? 1 : 0, same_bits ? 1 : 0, shuffled.mean, shuffled.error, shuffled.history, shuffled.history_error, alike(shuffled) ? 1 : 0,
                   noisier, one_map.mean, one_map.error, out_sample.mean, out_sample.error, short_reach.mean, short_reach.error, no_maps.mean, noisier_no_maps);
-      // Torch Light Quality's two sets from the tiles' lists and from the cells: the same bar as the torches' own, the noise told beside theirs.
+      // Torch Light Quality's two sets from the tiles' lists and from the whole one: the same bar as the torches' own, the noise told beside theirs.
       // Mutant: the weight divided by the tries once more.
       for (const Cells& cells : {Cells{0.5f, 1.7f, 29}, most}) {
         const bool whole_list = cells.lights > 128;
         Chain own;
         CHECK(chain(powers_shader, {.cells = cells, .whole_list = whole_list}, &own, shipped[0]));
-        for (const auto& [quality, name] : {std::pair{twattila::dlaa_helper::TorchQuality::UNBIASED, "Unbiased"}, std::pair{twattila::dlaa_helper::TorchQuality::ULTRA, "Ultra"}}) {
-          const Arm arm = {.cells = cells, .whole_list = whole_list, .quality = quality};
+        for (const auto& [quality, name, from, frames] : {std::tuple{twattila::dlaa_helper::TorchQuality::UNBIASED, "Unbiased", "the whole list", CHAIN_FRAMES * 8},
+                                                          std::tuple{twattila::dlaa_helper::TorchQuality::ULTRA, "Ultra", "the cells", CHAIN_FRAMES}}) {
+          const Arm arm = {.cells = cells, .whole_list = whole_list, .quality = quality, .block_frames = (whole_list ? frames : CHAIN_FRAMES)};
           Chain now;
           CHECK(chain(powers_shader, arm, &now, shipped[0]));
           bool passed = std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005;
@@ -2645,7 +2651,7 @@ int main(int argc, char** argv) {
           }
           part26 = part26 && passed;
           std::printf("%s 26 Torch Light Quality %s, %u torches from %s: %.5f of the exact sum (standard error %.5f, %.1f of them off), a frame's noise %.3f (the torches' own %.3f)%s\n",
-                      passed ? "PASS" : "FAIL", name, cells.lights, whole_list ? "the cells" : "the tiles' lists", now.mean, now.error, std::abs(now.mean - 1.0) / now.error, now.noise,
+                      passed ? "PASS" : "FAIL", name, cells.lights, whole_list ? from : "the tiles' lists", now.mean, now.error, std::abs(now.mean - 1.0) / now.error, now.noise,
                       own.noise, planted.c_str());
         }
       }

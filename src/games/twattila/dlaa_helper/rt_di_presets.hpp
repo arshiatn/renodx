@@ -264,18 +264,17 @@ enum class TorchQuality : uint32_t {
   ULTRA = 4,
 };
 
-// The set of a request without the sun and the sky in its list; any other number is OWN. The torches come from the cells where no
-// tile's list bounds them, else evenly from the tile's.
+// The set of a request without the sun and the sky in its list; any other number is OWN. `from_cells`: no tile's list bounds the
+// torches, and the cells hold them all. Unbiased still tries 8 evenly from the whole list, as FullSample does (UI:246-247).
 constexpr DiPreset TorchPreset(TorchQuality quality, bool from_cells) {
   DiPreset preset = TORCHES_ONLY;
   if (quality == TorchQuality::UNBIASED) {
     preset = WithoutSky(FULLSAMPLE_UNBIASED);
-    if (from_cells) preset.torch_tries = 16;  // UI:249, its own number for the cells
   } else if (quality == TorchQuality::ULTRA) {
     preset = WithoutSky(FULLSAMPLE_ULTRA);  // 16 tries either way (UI:274-275)
   }
   preset.sun_tries = 0;
-  preset.torch_pick = (from_cells ? TorchPick::CELLS : TorchPick::EVEN);
+  preset.torch_pick = ((from_cells && quality != TorchQuality::UNBIASED) ? TorchPick::CELLS : TorchPick::EVEN);
   return preset;
 }
 
