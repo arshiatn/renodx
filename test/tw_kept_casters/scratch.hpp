@@ -4,8 +4,9 @@
  */
 
 // The placing and the top level's build in one scratch buffer (rt_place_scratch.hpp), on the card: frames of random draws, each list a
-// placing, the barrier of rt_d3d12.hpp and the build of the instances it placed. The barrier's own proof is the helper's step log
-// (tw_cluster_places <log> --spoil): a list without it is not for the card.
+// placing, the barrier of rt_d3d12.hpp and the build of the instances it placed. No bar proves that barrier: a list without it
+// is not for the card, and here as in the helper one on everything stands behind each of the placing's dispatches already. The helper's step log
+// (tw_cluster_places <log> --spoil) shows only that the wait is told between the two users.
 #pragma once
 
 #include <format>

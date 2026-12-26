@@ -70,6 +70,7 @@
 #include "./rt_light_list.hpp"
 #include "./rt_micromap_texels.hpp"
 #include "./rt_lobe_weight.h"  // reflect_lobe_weight (t20)
+#include "./rt_place_scratch.hpp"
 #include "./rt_reuse_bits.h"  // PathConstants::reuse_tests' bits (tests; rt_path.hlsli)
 #include "./rt_sharc_bits.h"
 #include "./rt_sharc_host.hpp"
@@ -503,7 +504,6 @@
 #include "rt_pt_truth.h"
 #define RENODX_PT_REUSE_TESTS 1
 #endif
-#include "./rt_place_scratch.hpp"
 #include "./rt_pt_host.hpp"
 #include "rt_pt_dupmap.h"
 #include "rt_pt_dupmap_smooth.h"

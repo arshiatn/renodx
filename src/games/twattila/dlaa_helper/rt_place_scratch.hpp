@@ -17,9 +17,11 @@ namespace twattila::dlaa_helper {
 inline constexpr uint64_t PlaceScratchBytes(uint32_t capacity) { return 32 + (uint64_t{capacity} * 2 * 13); }
 
 // Both from the buffer's start, one behind the other with a UAV barrier between them: rt_place writes all it reads anew each request, and a
-// build expects nothing in its scratch [NV: "Best Practices for Using NVIDIA RTX Ray Tracing": scratch memory of its own only for what runs
-// without a barrier; RTX Remix a437ee8 rtx_accel_manager.cpp:445-487, :2351-2360, one scratch buffer for the frame's builds behind a
-// barrier]. `top_level`: the driver's answer for the top level's build; a driver may answer less than the placing takes.
+// build expects nothing in its scratch (DirectX-Specs Raytracing.md:4110; a UAV barrier holds shaders and builds alike:
+// D3D12EnhancedBarriers.md:651-674). One scratch as large as its largest user is NVIDIA's form [NV: vk_lod_clusters 5da505b
+// renderer_raytrace_clusters_lod.cpp:348-378, :2197, :2228-2229; RTX Remix a437ee8 rtx_accel_manager.cpp:445-487, :2351-2360]; that a
+// shader's own scratch is one of the users is [OURS]: theirs are builds. `top_level`: the driver's answer for the top level's build; a
+// driver may answer less than the placing takes.
 inline constexpr uint64_t TopScratchBytes(uint64_t top_level, uint32_t capacity) { return std::max(top_level, PlaceScratchBytes(capacity)); }
 
 }  // namespace twattila::dlaa_helper
