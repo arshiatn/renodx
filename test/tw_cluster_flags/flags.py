@@ -24,11 +24,20 @@ PARTS = {
     "built": r"\n(    auto built_inputs = .+?\n    [}]\n)    if [(]clusters_[)]",
     "batch": r"\n(      const auto built_batch = .+?\n      [}];\n)",
 }
-TAKEN = [  # what the lists run with them: no part of the lines above
-    r"_DESC clas_desc = [{]\n +[.]inputs = built_inputs,\n",
-    r"_DESC blas_desc = [{]\n +[.]inputs = cluster_blas_inputs_,\n",
-    r"\n        auto instantiate_inputs = instantiate_inputs_;\n",
-]
+TAKEN = {  # what the lists run with them, no part of the lines above, and how often it stands there
+    r"_DESC clas_desc = [{]\n +[.]inputs = built_inputs,\n": 1,
+    r"_DESC blas_desc = [{]\n +[.]inputs = cluster_blas_inputs_,\n": 1,
+    r"\n        auto instantiate_inputs = instantiate_inputs_;\n": 1,
+    r"_DESC templates_desc = [{]\n +[.]inputs = template_inputs_,\n": 2,  # a recording's load, a request
+    r"[.]inputs = SizeQuestionInputs[(][)],\n": 1,
+    r"\bbuilt_inputs = ": 1,  # nothing puts the flag back behind the room's question
+    r"\bbuilt_inputs[.]flags\b": 0,
+    r"[.]opacityMicromapArray = ": 1,  # TemplateArguments: the captures' clusters name no micromap
+    # Every cluster operation is one of those above. A new one: its flag, and its room asked with the same inputs, belong into this test.
+    r"NvAPI_D3D12_RaytracingExecuteMultiIndirectClusterOperation[(]": 6,
+}
+# rt_compact's clusters built from triangles name no micromap either (the last word: rt_sway's mark, which that takes out).
+COMPACT = "cluster_args.Store4(arguments + 48u, uint4(0u, 0u, 0u, "
 PLANTS = {  # form: part, text, planted
     "room_with": ("size", "ClusterRequirements(WithoutMicromaps(made->clas_inputs), ", "ClusterRequirements(made->clas_inputs, "),
     "build_with": ("built", "auto built_inputs = WithoutMicromaps(clas_inputs_);", "auto built_inputs = clas_inputs_;"),
@@ -53,9 +62,11 @@ def main():
     if len(found) != 1:
       sys.exit(f"FAIL {name}: {len(found)} places in the source, one expected")
     parts[name] = found[0]
-  for pattern in TAKEN:
-    if len(re.findall(pattern, helper)) != 1:
-      sys.exit(f"FAIL the lists take other inputs: {pattern}")
+  for pattern, times in TAKEN.items():
+    if (found := len(re.findall(pattern, helper))) != times:
+      sys.exit(f"FAIL the lists take other inputs: {pattern} {found} times, {times} expected")
+  if (options.root / "src/games/twattila/dlaa_helper/rt_compact.cs_6_5.hlsl").read_text(encoding="utf-8").count(COMPACT) != 1:
+    sys.exit("FAIL rt_compact's clusters built from triangles may name a micromap: then their build and its room need the flag")
   for form, (name, text, _) in PLANTS.items():
     if parts[name].count(text) != 1:
       sys.exit(f"FAIL the planted fault's line is not in the source once: {form}")

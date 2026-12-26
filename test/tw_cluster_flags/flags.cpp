@@ -73,6 +73,12 @@ struct Helper {
   Inputs instantiate_inputs_ = {};
 
   static bool ChecksPlaces() { return false; }
+  // RENODX_TW_TEST_CLUSTER_FLAGS unset: NVIDIA's (a helper without that switch doesn't ask).
+  struct FastFlags {
+    NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAGS placed = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD;
+    NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAGS structures = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD;
+  };
+  static FastFlags TestClusterFlags() { return {}; }
   static constexpr uint64_t Align(uint64_t value, uint64_t alignment) { return (value + alignment - 1) / alignment * alignment; }
 
   // The driver's question, by its own name: the helper's lines call this one.
@@ -130,7 +136,7 @@ void Check(bool holds, const char* what) {
 
 int main() {
   constexpr uint32_t ROOM = 32768;
-  constexpr uint32_t SOLDIERS = 20000;
+  constexpr uint32_t SOLDIERS = ROOM;  // the whole room: built with the flag they pass its end
   for (const bool allowed : {true, false}) {
     std::printf(" micromaps %s\n", allowed ? "allowed" : "not allowed by the driver");
     Helper helper;
