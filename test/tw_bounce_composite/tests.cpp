@@ -102,6 +102,11 @@
 //     test/tw_painted_overlay.)
 // 24. (12-25, R-2965; written before any number) The history follows what moves on its own: moving.hpp, its rows W1 to W15 and T13.
 // 25. (12-25, R-745; written before any number) One march for GT-VBAO and this bounce: moving.hpp, its rows T4 to T11 and those with an o.
+// 26. (12-26, R-2868; written before any number) Light Bounce's colour with the game's MSAA: its own per-draw apply, eight sun draws' worth, into
+//     four samples, one bounce of 0.1 to 1 % of a light from 1/64 to 8, with Fast MSAA on and off. Into RGBA16F and resolved, against the same
+//     draws into RGBA32F: at least 95 % of the bounce arrives in every channel, the picture's mean error under 0.05 %, its largest under 0.5 %;
+//     in R11G11B10F under half arrives (the control). 1 to 10 % and 10 to 100 % of the light: printed.
+// 27. (12-26, R-2868) samples.cpp: the light's twin with the game's MSAA under the real ReShade: its samples, the resolved picture, their lives.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there); those of the
 // history's test in each of its callers: run.ps1 -Callers (this test as it is, one shader exchanged).
 // tests.exe <repository root> <the game's shader dump> [moving [<row> | debug | callers=<folder>]]: all, or bars 24 and 25 (one of their rows; the
@@ -1614,14 +1619,14 @@ void Twin() {
     Bar(8, module::seen_light.light == nullptr && !module::twin_coming.load(), "torches into the twin: nothing new asked");
     if (asked) {
       const module::LightTwin twin = std::exchange(runtime.twin, {.original = light.texture.Get(), .refused = true});
-      module::seen_light.refused = light.texture.Get();  // as Update leaves it
+      module::refused_light.store(light.texture.Get());  // as SwitchTwin leaves it
       context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
       bounce::TorchesJoinLight(context.Get());
       Bar(8, !module::twin_coming.load(), "a refused light buffer: no twin to wait for");
       runtime.twin = twin;
       module::seen_light.light = nullptr;
       module::seen_light.device.Reset();
-      module::seen_light.refused = nullptr;
+      module::refused_light.store(nullptr);
     }
     module::composite_form.store(before_form);
   }
@@ -1641,6 +1646,7 @@ void Twin() {
   for (const bool refused : {true, false}) {
     if (refused) {
       runtime.twin = {.original = light.texture.Get(), .refused = true};
+      module::refused_light.store(light.texture.Get());
     } else {
       present(light.texture.Get());
     }
@@ -1905,27 +1911,26 @@ void main(float4 position : SV_Position, out float4 o0 : SV_Target0, out float4 
   depth = t_from[3].Load(int3(position.xy, 0)).x;
 }
 )";
-void Plants() {
-  const Scene single = MakeScene({.width = 1024, .height = 768, .scale = 2, .stencils = MARKED_STENCILS});
-  const auto samples = [&](DXGI_FORMAT format, UINT bind) {
-    const D3D11_TEXTURE2D_DESC desc = {single.width, single.height, 1, 1, format, {4, 0}, D3D11_USAGE_DEFAULT, bind | D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    Texture made;
-    Need(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &made.texture)), "a texture with samples");
-    if (bind == D3D11_BIND_RENDER_TARGET) {
-      Need(SUCCEEDED(device->CreateShaderResourceView(made.texture.Get(), nullptr, &made.srv))
-               && SUCCEEDED(device->CreateRenderTargetView(made.texture.Get(), nullptr, &made.rtv)),
-           "its views");
-    }
-    return made;
-  };
-  // The same surfaces as the game's MSAA draws them; the stencil a column at a time.
+Texture SampledTexture(const Scene& scene, DXGI_FORMAT format, UINT bind) {
+  const D3D11_TEXTURE2D_DESC desc = {scene.width, scene.height, 1, 1, format, {4, 0}, D3D11_USAGE_DEFAULT, bind | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  Texture made;
+  Need(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &made.texture)), "a texture with samples");
+  if (bind == D3D11_BIND_RENDER_TARGET) {
+    Need(SUCCEEDED(device->CreateShaderResourceView(made.texture.Get(), nullptr, &made.srv))
+             && SUCCEEDED(device->CreateRenderTargetView(made.texture.Get(), nullptr, &made.rtv)),
+         "its views");
+  }
+  return made;
+}
+// The same surfaces (MARKED_STENCILS' columns) as the game's MSAA draws them; the stencil a column at a time.
+Scene FourSamples(const Scene& single) {
   Scene four = single;
   std::array<ID3D11RenderTargetView*, 3> targets = {};
   for (size_t channel = 0; channel < four.gbuffer.size(); ++channel) {
-    four.gbuffer[channel] = samples(DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+    four.gbuffer[channel] = SampledTexture(single, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
     targets[channel] = four.gbuffer[channel].rtv.Get();
   }
-  four.depth = samples(DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL);
+  four.depth = SampledTexture(single, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL);
   D3D11_DEPTH_STENCIL_VIEW_DESC dsv = {DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_DSV_DIMENSION_TEXTURE2DMS, 0, {{0}}};
   ComPtr<ID3D11DepthStencilView> written;
   Need(SUCCEEDED(device->CreateDepthStencilView(four.depth.texture.Get(), &dsv, &written)), "the depth view it is drawn by");
@@ -1953,12 +1958,17 @@ void Plants() {
     context->OMSetDepthStencilState(writes_state.Get(), MARKED_STENCILS[column]);
     context->Draw(3, 0);
   }
-
+  return four;
+}
+void Plants() {
+  const Scene single = MakeScene({.width = 1024, .height = 768, .scale = 2, .stencils = MARKED_STENCILS});
+  const Scene four = FourSamples(single);
+  const UINT column_width = single.width / static_cast<UINT>(MARKED_STENCILS.size());
   const auto camera = ReachingCamera(single);
   const auto& objects = module::runtime.objects;
-  for (const Scene* const scene : {&single, static_cast<const Scene*>(&four)}) {
+  for (const Scene* const scene : {&single, &four}) {
     const int count = scene == &four ? 4 : 1;
-    const Texture light = (scene == &four ? samples(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET)
+    const Texture light = (scene == &four ? SampledTexture(single, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET)
                                           : Make(scene->width, scene->height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS));
     for (const bool backface : {false, true}) {
       // 0.4 m: at most 17 texels here.
@@ -2028,6 +2038,104 @@ void Plants() {
   Bar(19, marked[0] > 10000 && marked[1] > 10000 && wrong[0] == 0 && wrong[1] == 0,
       Text("under a plant's mark: %zu of %zu surfaces without the sign, %zu of %zu sky texels without the sky's own value", wrong[0], marked[0], wrong[1], marked[1]));
   module::runtime.settings.backface = 0.f;
+}
+
+// ---- 26. The bounce's colour with the game's MSAA ----
+constexpr const char* AVERAGE = R"(
+Texture2DMS<float4, 4> t_samples : register(t0);
+float4 main(float4 position : SV_Position) : SV_Target0 {
+  float4 sum = 0.f;
+  for (uint index = 0; index < 4; ++index) sum += t_samples.Load(int2(position.xy), index);
+  return sum * 0.25f;
+}
+)";
+void SampledColour() {
+  constexpr size_t DRAWS = 8;
+  Scene scene = FourSamples(MakeScene({.stencils = MARKED_STENCILS}));
+  auto& runtime = module::runtime;
+  std::vector<Float4> light(size_t{scene.width} * scene.height);
+  for (Float4& texel : light) texel = {std::exp2(Uniform(-6.f, 3.f)), std::exp2(Uniform(-6.f, 3.f)), std::exp2(Uniform(-6.f, 3.f)), 1.f};
+  scene.pattern = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, light.data(), 16);
+  std::vector<Sun> suns(DRAWS, Sun{.reference = 0, .read_mask = 0, .function = D3D11_COMPARISON_ALWAYS, .blends = true, .black = true});
+  suns[0].blends = false;
+  suns[0].black = false;
+  const auto average = Pixel(AVERAGE, "main");
+  const float strength = runtime.settings.strength;
+  // A frame's resolved light: by the game's own resolve, fp32 (no resolve asked of the GPU) by the shader above.
+  const auto frame = [&](DXGI_FORMAT format, float bounce_strength) {
+    runtime.settings.strength = bounce_strength;
+    runtime.objects.light_desc.SampleDesc.Count = 4;
+    runtime.objects.light_desc.Format = format;
+    runtime.objects.light_view_format = format;
+    const Texture drawn = SampledTexture(scene, format, D3D11_BIND_RENDER_TARGET);
+    SetForm(nullptr, module::FORM_PER_DRAW);
+    SetFrame(scene, drawn);
+    for (const Sun& sun : suns) DrawSun(scene, drawn, sun);
+    const bool exact = format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+    const Texture resolved = Make(scene.width, scene.height, format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+    if (!exact) context->ResolveSubresource(resolved.texture.Get(), 0, drawn.texture.Get(), 0, format);
+    const Texture wide = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+    context->ClearState();
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(scene.width), static_cast<float>(scene.height), 0.f, 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(shaders.full_screen.Get(), nullptr, 0);
+    context->OMSetRenderTargets(1, wide.rtv.GetAddressOf(), nullptr);
+    context->PSSetShader((exact ? average : shaders.read1).Get(), nullptr, 0);
+    context->PSSetShaderResources(exact ? 0 : 1, 1, (exact ? drawn : resolved).srv.GetAddressOf());
+    context->Draw(3, 0);
+    return Read<Float4>(wide.texture.Get());
+  };
+  for (const bool per_pixel : {true, false}) {
+    runtime.apply_per_pixel = per_pixel;
+    constexpr float STRENGTH = 0.01f;
+    const auto game = frame(DXGI_FORMAT_R32G32B32A32_FLOAT, 0.f);
+    const auto truth = frame(DXGI_FORMAT_R32G32B32A32_FLOAT, STRENGTH);
+    for (const DXGI_FORMAT format : {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT}) {
+      const auto without = frame(format, 0.f);
+      const auto with = frame(format, STRENGTH);
+      // One bounce against the light under it: 0.1 to 1 % (judged), to 10 %, to 100 %.
+      std::array<size_t, 3> counts = {};
+      std::array<std::array<double, 3>, 3> sent = {};
+      std::array<std::array<double, 3>, 3> arrived = {};
+      std::array<double, 3> mean = {};
+      std::array<double, 3> most = {};
+      for (size_t index = 0; index < truth.size(); ++index) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const double added = double{truth[index][channel]} - game[index][channel];
+          const double share = added / static_cast<double>(DRAWS) / game[index][channel];
+          if (share < 0.001 || share >= 1.) continue;
+          const size_t band = share < 0.01 ? 0 : (share < 0.1 ? 1 : 2);
+          const double error = (with[index][channel] / double{truth[index][channel]}) - 1.;
+          ++counts[band];
+          sent[band][channel] += added;
+          arrived[band][channel] += double{with[index][channel]} - without[index][channel];
+          mean[band] += error;
+          most[band] = std::max(most[band], std::abs(error));
+        }
+      }
+      const bool full = format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+      for (size_t band = 0; band < counts.size(); ++band) {
+        if (counts[band] == 0) continue;
+        std::array<double, 3> kept = {};
+        for (size_t channel = 0; channel < 3; ++channel) kept[channel] = arrived[band][channel] / std::max(sent[band][channel], 1e-9);
+        mean[band] /= static_cast<double>(counts[band]);
+        const auto [least, largest] = std::ranges::minmax(kept);
+        const std::string told = Text("4 samples, Fast MSAA %s, %s, one bounce %s of the light: %.2f / %.2f / %.2f %% of eight arrive, mean error %.4f %%, largest %.3f %% (%zu)",
+                                      per_pixel ? "on" : "off", full ? "RGBA16F" : "CONTROL R11G11B10F", band == 0 ? "0.1 to 1 %" : (band == 1 ? "1 to 10 %" : "10 to 100 %"),
+                                      kept[0] * 100., kept[1] * 100., kept[2] * 100., mean[band] * 100., most[band] * 100., counts[band]);
+        if (band != 0) {
+          std::printf("  %s\n", told.c_str());
+        } else if (full) {
+          Bar(26, counts[band] > 10000 && least >= 0.95 && largest <= 1.05 && std::abs(mean[band]) < 0.0005 && most[band] < 0.005, told);
+        } else {
+          Bar(26, counts[band] > 10000 && largest < 0.5, told);
+        }
+      }
+    }
+  }
+  runtime.apply_per_pixel = false;
+  runtime.settings.strength = strength;
 }
 
 // ---- 15. NRD's finished bounce ----
@@ -3211,7 +3319,8 @@ int main(int argc, char** argv) {
 #endif
   Models(root, argv[2]);
   Guides();
-  Plants();  // last: the bars before it keep their random scenes
+  Plants();  // last but for the later bars: the ones before it keep their random scenes
+  SampledColour();
   // ---- 9. The bounce rays' reach ----
   const auto& preset = twattila::graphics_page::RAYS_PRESET;
   const auto reach = std::ranges::find(preset, "PathTracedUnifiedRange", &twattila::graphics_page::Values::value_type::first);

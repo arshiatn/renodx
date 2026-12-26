@@ -5,7 +5,8 @@
 // texture of the original format and read back without utils, each copy into an upgraded texture against what a view of
 // the application's own texture shows after the same copy: no check needs a second device. Also: in-place rules leave a
 // CPU-readable texture's format alone (W20), the application's resolve of an upgraded multisampled texture into one of
-// its own formats leaves what its own resolve would (W21), and utils::state's snapshot keeps what was bound alive (S1).
+// its own formats leaves what its own resolve would (W21), a multisampled texture gets its clone by a rule that adds unordered
+// access (W22), and utils::state's snapshot keeps what was bound alive (S1).
 // Exit code 0 when every check holds.
 
 #include <windows.h>
@@ -156,7 +157,9 @@ struct Device : mock::Device {
         .Format = static_cast<DXGI_FORMAT>(desc.texture.format),
         .SampleDesc = {.Count = desc.texture.samples},
         .Usage = gpu_only ? D3D11_USAGE_DEFAULT : D3D11_USAGE_STAGING,
-        .BindFlags = gpu_only ? static_cast<UINT>(D3D11_BIND_RENDER_TARGET) : 0u,
+        .BindFlags = gpu_only ? static_cast<UINT>(D3D11_BIND_RENDER_TARGET)
+                                    | ((desc.usage & reshade::api::resource_usage::unordered_access) != 0 ? static_cast<UINT>(D3D11_BIND_UNORDERED_ACCESS) : 0u)
+                              : 0u,
         .CPUAccessFlags = gpu_only ? 0u : static_cast<UINT>(D3D11_CPU_ACCESS_READ),
     };
     Require(native->CreateTexture2D(&native_desc, nullptr, &created.emplace_back()), "create_resource");
@@ -1757,6 +1760,37 @@ struct Witness : IUnknown {
   ULONG STDMETHODCALLTYPE Release() override { return --references; }
 };
 
+// A rule that adds unordered access (Total War's light buffer), on a texture with one sample and on one with four: both get their clone, the
+// second without it, for no D3D11 texture has both (D3D11.3 functional spec 5.3.9: a clone asked for with both is refused).
+void SampledClone(Test* test) {
+  static resource::ResourceUpgradeInfo rule = {
+      .old_format = reshade::api::format::r11g11b10_float,
+      .new_format = reshade::api::format::r16g16b16a16_float,
+      .use_resource_view_cloning = true,
+      .use_resource_view_hot_swap = true,
+      .usage_set = static_cast<uint32_t>(reshade::api::resource_usage::unordered_access),
+  };
+  if (test->unordered_slots == 0u) return;
+  for (const UINT samples : {1u, 4u}) {
+    const auto original = test->Texture(DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 1u, 1u, samples);
+    test->Track(original.Get());
+    resource::UpdateResourceInfo(Test::Handle(original.Get()), [](resource::ResourceInfo* info) { info->clone_target = &rule; });
+    D3D11_TEXTURE2D_DESC desc = {};
+    std::string refused;
+    try {
+      const auto clone = resource::upgrade::GetResourceClone(Test::Handle(original.Get()), {.require_enabled = false, .allow_create = true});
+      if (clone.handle != 0u) reinterpret_cast<ID3D11Texture2D*>(clone.handle)->GetDesc(&desc);
+    } catch (const std::exception& error) {
+      refused = std::string(", refused: ") + error.what();
+    }
+    test->Check(desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && desc.SampleDesc.Count == samples
+                    && ((desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) != 0u) == (samples == 1u),
+                "W22 a clone with " + std::to_string(samples) + " sample(s) by a rule that adds unordered access: format " + std::to_string(desc.Format)
+                    + ", " + std::to_string(desc.SampleDesc.Count) + " sample(s), bind flags " + std::to_string(desc.BindFlags) + refused);
+  }
+  test->DebugMessages("W22");
+}
+
 // utils::state's snapshot (the swap chain proxy takes one before its pass): what the application let go of while it was
 // bound lives until the snapshot is gone, although a pass bound its own objects in the same slots; CONTROL: not longer.
 void KeptBindings(Test* test) {
@@ -1885,6 +1919,7 @@ int main(int argc, char** argv) {
       resource::upgrade::OnInitDevice(&test.device);
       Run(&test);
       KeptBindings(&test);
+      SampledClone(&test);
       resource::upgrade::OnDestroyDevice(&test.device);
       test.DebugMessages("destroy_device");
       debug_messages += test.debug_messages;

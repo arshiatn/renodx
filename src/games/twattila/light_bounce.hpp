@@ -487,7 +487,16 @@ struct Run {
   RunConstants constants = {};
 };
 
-// The light buffer's RGBA16F clone, once it is on (SwitchTwin).
+// A texture of the game's and its RGBA16F clone, once that is on.
+struct TwinPicture {
+  const ID3D11Texture2D* original = nullptr;  // the game's own, compared alone
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> read;
+};
+
+// The light buffer's RGBA16F clone, once it is on (SwitchTwin). With the game's MSAA it has the light's samples, `write` and `read` are null
+// (D3D11 has no unordered access to samples: every bounce is drawn) and `resolved` holds the one-sample pictures the game resolves it into, as
+// NVIDIA has both [NV: KickstartRT_demo KickstartRT_Sample_Main.cpp:135-163, HdrColor with samples and ResolvedColor, RGBA16_FLOAT].
 struct LightTwin {
   // The native one: a texture's own GetDevice gives ReShade's proxy, whose context raises our commands' events again and whose
   // last release ends the device a second time.
@@ -497,6 +506,8 @@ struct LightTwin {
   ComPtr<ID3D11ShaderResourceView> read;
   const ID3D11Texture2D* original = nullptr;  // the game's own, compared alone
   bool refused = false;  // logged; `original`'s light stays per draw in it (a new light buffer is asked anew)
+  std::vector<TwinPicture> resolved;  // OnResolveLight
+  bool resolve_refused = false;       // logged: one stays R11G11B10
 };
 #endif
 
@@ -703,9 +714,14 @@ struct SeenLight {
   std::shared_mutex mutex;
   ID3D11Texture2D* light = nullptr;  // the game's, not held
   ComPtr<ID3D11Device> device;       // its device
-  const ID3D11Texture2D* refused = nullptr;  // LightTwin's, where that is refused (Update): no twin comes for it
 };
 static SeenLight seen_light;
+// Of the game's own, compared alone, null again once the game lets them go (OnDestroyLight, which may come with any lock held and so takes
+// none): the last light buffer with samples (SeeLight); LightTwin's, where that is refused: no twin comes for it.
+static std::atomic<const ID3D11Texture2D*> light_with_samples = nullptr;
+static std::atomic<const ID3D11Texture2D*> refused_light = nullptr;
+// The game copied `light_with_samples` since the last present (OnCopyLight): the copy of a clone with samples is not made.
+static std::atomic_bool light_copied = false;
 #endif
 
 // Our Denoiser smooths the bounce the frame shows: not one NRD cleaned (the rays'; below Full its resolve over frames stays, NRD's
@@ -1526,9 +1542,11 @@ inline void DropRun() {
   runtime.twin = {};
   std::unique_lock seen_lock(seen_light.mutex);
   seen_light.light = nullptr;
-  seen_light.refused = nullptr;
   const ComPtr<ID3D11Device> gone = std::exchange(seen_light.device, nullptr);  // let go without that lock
   seen_lock.unlock();
+  light_with_samples.store(nullptr);
+  refused_light.store(nullptr);
+  light_copied.store(false, std::memory_order_relaxed);
   run_pending.store(false, std::memory_order_relaxed);
   run_camera.store(nullptr, std::memory_order_relaxed);
 }
@@ -1536,12 +1554,15 @@ inline void DropRun() {
 // A main view's `light` drawn into: the next present's SwitchTwin takes it where it is the game's R11G11B10_FLOAT. Takes
 // SeenLight's lock alone: the torches call it under the rays'.
 inline void SeeLight(ID3D11Device* device, ID3D11Texture2D* light, const D3D11_TEXTURE2D_DESC& desc) {
-  if (composite_form.load(std::memory_order_relaxed) != FORM_PER_DRAW && desc.SampleDesc.Count == 1 && desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) {
+  if (composite_form.load(std::memory_order_relaxed) != FORM_PER_DRAW && desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) {
+    if (desc.SampleDesc.Count > 1 && light_with_samples.exchange(light) != light) {
+      light_copied.store(false, std::memory_order_relaxed);  // the last one's
+    }
     ComPtr<ID3D11Device> seen = device;  // the last one goes without the lock
     const std::unique_lock lock(seen_light.mutex);
     seen_light.light = light;
     seen_light.device.Swap(seen);
-    twin_coming.store(light != seen_light.refused, std::memory_order_relaxed);
+    twin_coming.store(light != refused_light.load(std::memory_order_relaxed), std::memory_order_relaxed);
   }
 }
 
@@ -1592,51 +1613,82 @@ inline void MoveBound(ID3D11DeviceContext* native, const ID3D11Resource* texture
   }
 }
 
+// Whether `clone` is on for the game's `original`: false where the game let that go, or has another texture at its address.
+inline bool CloneIsOn(const ID3D11Texture2D* original, const ID3D11Texture2D* clone) {
+  bool on = false;
+  renodx::utils::resource::GetResourceInfo({reinterpret_cast<uint64_t>(original)}, [&](const renodx::utils::resource::ResourceInfo& info) {
+    on = !info.destroyed && info.clone_enabled && info.clone.handle == reinterpret_cast<uint64_t>(clone);
+  });
+  return on;
+}
+
 // The twin given up and refused for its light buffer: its clone off again, so the game's binds go to the game's own buffer from
 // here on, every slot that holds a view of the twin holding the game's, with the twin's light in it (`keeps_light`; not where the
-// game's own has the newer one). Nothing to put back where the game let its buffer go. Under the lock.
+// game's own has the newer one, nor a light with samples, which the game writes before it reads it). The same for its resolved pictures.
+// Nothing to put back where the game let its buffer go. Under the lock.
 inline void TakeTwinBack(bool keeps_light) {
   namespace resource = renodx::utils::resource;
   const LightTwin twin = std::exchange(runtime.twin, {.original = runtime.twin.original, .refused = true});
+  refused_light.store(twin.original);
   if (!twin.texture) return;
-  ComPtr<ID3D11Texture2D> light;
-  reshade::api::device* owner = nullptr;
-  std::vector<uint64_t> game_views;
-  resource::GetResourceInfo({reinterpret_cast<uint64_t>(twin.original)}, [&](const resource::ResourceInfo& info) {
-    if (info.destroyed || !info.clone_enabled || info.clone.handle != reinterpret_cast<uint64_t>(twin.texture.Get())) return;
-    light = reinterpret_cast<ID3D11Texture2D*>(info.resource.handle);
-    owner = info.device;
-    game_views.assign(info.resource_view_handles.begin(), info.resource_view_handles.end());
-  });
-  if (!light) return;
   ID3D11Device* const device = twin.device.Get();
   ComPtr<ID3D11DeviceContext> native;
   device->GetImmediateContext(native.GetAddressOf());
-  if (keeps_light) {
-    // The game's own has no unordered access: through a texture of its format that has.
-    D3D11_TEXTURE2D_DESC desc = {};
-    light->GetDesc(&desc);
-    desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    desc.MiscFlags = 0;
-    ComPtr<ID3D11Texture2D> through;
-    ComPtr<ID3D11UnorderedAccessView> write;
-    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through.GetAddressOf()))
-        && SUCCEEDED(device->CreateUnorderedAccessView(through.Get(), nullptr, write.GetAddressOf()))
-        && ConvertLight(native.Get(), device, desc, twin.read.Get(), write.Get())) {
-      const PredicateOff predicate_off(native.Get());
-      native->CopyResource(light.Get(), through.Get());
-    }
-  }
-  if (ComPtr<ID3D11ShaderResourceView> own; SUCCEEDED(device->CreateShaderResourceView(light.Get(), nullptr, own.GetAddressOf()))) {
-    resource::upgrade::DeactivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(own.Get())});
-  }
-  MoveBound(native.Get(), twin.texture.Get(), [&game_views](uint64_t clone) {
-    const auto found = std::ranges::find_if(game_views, [clone](uint64_t view) {
-      uint64_t view_clone = 0;
-      resource::GetResourceViewInfo({view}, [&view_clone](const resource::ResourceViewInfo& info) { view_clone = info.clone.handle; });
-      return view_clone == clone;
+  std::vector<TwinPicture> pictures = twin.resolved;
+  pictures.push_back({.original = twin.original, .texture = twin.texture, .read = twin.read});
+  for (const TwinPicture& picture : pictures) {
+    if (!CloneIsOn(picture.original, picture.texture.Get())) continue;
+    ComPtr<ID3D11Texture2D> light;
+    reshade::api::device* owner = nullptr;
+    std::vector<uint64_t> game_views;
+    resource::GetResourceInfo({reinterpret_cast<uint64_t>(picture.original)}, [&](const resource::ResourceInfo& info) {
+      light = reinterpret_cast<ID3D11Texture2D*>(info.resource.handle);
+      owner = info.device;
+      game_views.assign(info.resource_view_handles.begin(), info.resource_view_handles.end());
     });
-    return (found != game_views.end()) ? *found : 0;
+    if (keeps_light && picture.read) {
+      // The game's own has no unordered access: through a texture of its format that has.
+      D3D11_TEXTURE2D_DESC desc = {};
+      light->GetDesc(&desc);
+      desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+      desc.MiscFlags = 0;
+      ComPtr<ID3D11Texture2D> through;
+      ComPtr<ID3D11UnorderedAccessView> write;
+      if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through.GetAddressOf()))
+          && SUCCEEDED(device->CreateUnorderedAccessView(through.Get(), nullptr, write.GetAddressOf()))
+          && ConvertLight(native.Get(), device, desc, picture.read.Get(), write.Get())) {
+        const PredicateOff predicate_off(native.Get());
+        native->CopyResource(light.Get(), through.Get());
+      }
+    }
+    if (ComPtr<ID3D11ShaderResourceView> own; SUCCEEDED(device->CreateShaderResourceView(light.Get(), nullptr, own.GetAddressOf()))) {
+      resource::upgrade::DeactivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(own.Get())});
+    }
+    MoveBound(native.Get(), picture.texture.Get(), [&game_views](uint64_t clone) {
+      const auto found = std::ranges::find_if(game_views, [clone](uint64_t view) {
+        uint64_t view_clone = 0;
+        resource::GetResourceViewInfo({view}, [&view_clone](const resource::ResourceViewInfo& info) { view_clone = info.clone.handle; });
+        return view_clone == clone;
+      });
+      return (found != game_views.end()) ? *found : 0;
+    });
+  }
+}
+
+// Whether the add-on's resource upgrade rule for the light (RGBA16F by hot swap, with unordered access) takes this texture.
+inline bool UpgradesLight(const renodx::utils::resource::ResourceInfo& info) {
+  return info.clone_target != nullptr && info.clone_target->new_format == reshade::api::format::r16g16b16a16_float
+         && info.clone_target->use_resource_view_hot_swap
+         && (info.clone_target->usage_set & static_cast<uint32_t>(reshade::api::resource_usage::unordered_access)) != 0u;
+}
+
+// The clone of the game's `original` on, `own` a view of that: the game's binds go to it from here on, and every slot and target that holds a
+// view of the game's own takes the clone's. The form of a clone that can go off again (TakeTwinBack).
+inline void TurnCloneOn(ID3D11DeviceContext* native, reshade::api::device* owner, const ID3D11Texture2D* original, ID3D11ShaderResourceView* own) {
+  namespace upgrade = renodx::utils::resource::upgrade;
+  upgrade::ActivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(own)});
+  MoveBound(native, original, [](uint64_t view) {
+    return upgrade::GetResourceViewClone({view}, {.require_enabled = false, .allow_create = true}).handle;
   });
 }
 
@@ -1644,7 +1696,8 @@ inline void TakeTwinBack(bool keeps_light) {
 // RGBA16F clone (the add-on's resource upgrade rule for it, with unordered access): the light's last content in it, alpha 1,
 // and every slot that still holds a view of the game's own one holding the clone's. Refused once for this buffer, logged: the
 // light stays per draw in the game's. A buffer the game let go by now: nothing, the next one's sun draws ask again. An earlier
-// light buffer the game keeps beside this one stays in its clone, per draw. Under the lock.
+// light buffer the game keeps beside this one stays in its clone, per draw. One with samples begins at 0, alpha 1: the game clears it or draws
+// the whole screen into it before it reads it. Under the lock.
 inline void SwitchTwin(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11Texture2D* light) {
   namespace resource = renodx::utils::resource;
   const reshade::api::resource original = {reinterpret_cast<uint64_t>(light)};
@@ -1652,33 +1705,60 @@ inline void SwitchTwin(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11
   bool gone = false;
   bool has_rule = false;
   bool left_behind = false;
+  // Before the look whether the game let it go: after that look OnDestroyLight finds it here.
+  refused_light.store(light);
   resource::GetResourceInfo(original, [&](const resource::ResourceInfo& info) {
     owner = info.device;
     gone = info.destroyed;
     left_behind = runtime.twin.texture && light == runtime.twin.original
                   && info.clone.handle == reinterpret_cast<uint64_t>(runtime.twin.texture.Get());
-    has_rule = info.clone_target != nullptr && info.clone_target->new_format == reshade::api::format::r16g16b16a16_float
-               && info.clone_target->use_resource_view_hot_swap
-               && (info.clone_target->usage_set & static_cast<uint32_t>(reshade::api::resource_usage::unordered_access)) != 0u;
+    has_rule = UpgradesLight(info);
   });
-  if (gone) return;
+  if (gone) {
+    refused_light.store(nullptr);
+    return;
+  }
   D3D11_FEATURE_DATA_D3D11_OPTIONS2 options = {};
   const char* reason = nullptr;
   LightTwin made = {.device = device, .original = light};
   ComPtr<ID3D11ShaderResourceView> content;
   D3D11_TEXTURE2D_DESC desc = {};
+  light->GetDesc(&desc);
+  const bool sampled = desc.SampleDesc.Count > 1;
+  UINT quality_levels = 0;
   if (left_behind) {
     reason = "the game's sun draws stayed in it";
     TakeTwinBack(false);
   } else if (alpha_reader.load(std::memory_order_relaxed) != nullptr) {
     reason = "the game has a blend that reads its alpha";
-  } else if (FAILED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &options, sizeof(options)))
-             || options.TypedUAVLoadAdditionalFormats == FALSE) {
+  } else if (!sampled
+             && (FAILED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS2, &options, sizeof(options)))
+                 || options.TypedUAVLoadAdditionalFormats == FALSE)) {
     reason = "the GPU has no typed unordered access loads";
   } else if (!has_rule) {
     reason = "no upgrade rule with unordered access takes it";
+  } else if (sampled && light_copied.load(std::memory_order_relaxed)) {
+    reason = "the game copies it";
+  } else if (sampled && desc.SampleDesc.Quality != 0) {
+    // The clone's is 0, and the depth and the G-buffer beside it have to have the same.
+    reason = "its samples have a quality level";
+  } else if (sampled
+             && (FAILED(device->CheckMultisampleQualityLevels(DXGI_FORMAT_R16G16B16A16_FLOAT, desc.SampleDesc.Count, &quality_levels))
+                 || quality_levels == 0)) {
+    reason = "the GPU has no RGBA16F with its samples";
+  } else if (sampled) {
+    made.texture = reinterpret_cast<ID3D11Texture2D*>(
+        resource::upgrade::GetResourceClone(original, {.require_enabled = false, .allow_create = true}).handle);
+    ComPtr<ID3D11RenderTargetView> target;
+    if (!made.texture || FAILED(device->CreateRenderTargetView(made.texture.Get(), nullptr, target.GetAddressOf()))
+        || FAILED(device->CreateShaderResourceView(light, nullptr, content.GetAddressOf()))) {
+      reason = "the GPU refused its twin";
+    } else {
+      constexpr std::array<FLOAT, 4> NO_LIGHT = {0.f, 0.f, 0.f, 1.f};
+      const PredicateOff predicate_off(native);
+      native->ClearRenderTargetView(target.Get(), NO_LIGHT.data());
+    }
   } else {
-    light->GetDesc(&desc);
     made.texture = reinterpret_cast<ID3D11Texture2D*>(
         resource::upgrade::GetResourceClone(original, {.require_enabled = false, .allow_create = true}).handle);
     const D3D11_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D};
@@ -1696,13 +1776,11 @@ inline void SwitchTwin(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11
     renodx::utils::log::i("[Total War] Light Bounce: the light buffer stays R11G11B10: ", reason, ".");
     return;
   }
-  // The form of a clone that can go off again (TakeTwinBack).
-  resource::upgrade::ActivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(content.Get())});
-  MoveBound(native, light, [](uint64_t view) {
-    return resource::upgrade::GetResourceViewClone({view}, {.require_enabled = false, .allow_create = true}).handle;
-  });
+  TurnCloneOn(native, owner, light, content.Get());
   runtime.twin = made;
-  renodx::utils::log::i("[Total War] Light Bounce: the light buffer continues in RGBA16F (", desc.Width, " x ", desc.Height, ").");
+  refused_light.store(nullptr);
+  renodx::utils::log::i("[Total War] Light Bounce: the light buffer continues in RGBA16F (", desc.Width, " x ", desc.Height,
+                        (sampled ? std::format(", {} samples", desc.SampleDesc.Count) : std::string()), ").");
 }
 #endif
 
@@ -1802,6 +1880,75 @@ using RunEnds = RunEndEvents<reshade::addon_event::copy_resource, reshade::addon
                              reshade::addon_event::clear_depth_stencil_view, reshade::addon_event::clear_unordered_access_view_uint,
                              reshade::addon_event::clear_unordered_access_view_float, reshade::addon_event::generate_mipmaps,
                              reshade::addon_event::execute_secondary_command_list>;
+
+// The game resolves its light buffer with samples: the picture it goes into continues in its RGBA16F clone from this resolve on, which the
+// resource upgrade, called after this, then makes from clone to clone (as its use_auto_cloning turns a resolve's target on). Until here every
+// reader has the game's own, which holds last frame's picture: some read that before the resolve. A picture that cannot (another size, no rule)
+// stays the game's: the resource upgrade resolves into it by way of its format.
+inline bool OnResolveLight(reshade::api::command_list* cmd_list, reshade::api::resource source, uint32_t source_subresource,
+                           const reshade::api::subresource_box* source_box, reshade::api::resource dest, uint32_t dest_subresource,
+                           uint32_t dest_x, uint32_t dest_y, uint32_t dest_z, reshade::api::format /*format*/) {
+  namespace resource = renodx::utils::resource;
+  if (source.handle == 0u || source.handle != reinterpret_cast<uint64_t>(light_with_samples.load(std::memory_order_relaxed))) return false;
+  ID3D11DeviceContext* const native = NativeContext(cmd_list);
+  if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
+  const std::unique_lock lock(runtime.mutex);
+  auto& twin = runtime.twin;
+  if (!twin.texture || twin.write || source.handle != reinterpret_cast<uint64_t>(twin.original)) return false;
+  auto* const picture = reinterpret_cast<ID3D11Texture2D*>(dest.handle);
+  if (const auto known = std::ranges::find(twin.resolved, picture, &TwinPicture::original); known != twin.resolved.end()) {
+    if (CloneIsOn(picture, known->texture.Get())) return false;
+    twin.resolved.erase(known);
+  }
+  D3D11_TEXTURE2D_DESC light_desc = {};
+  twin.texture->GetDesc(&light_desc);
+  reshade::api::device* owner = nullptr;
+  bool fits = false;
+  resource::GetResourceInfo(dest, [&](const resource::ResourceInfo& info) {
+    const auto& texture = info.desc.texture;
+    owner = info.device;
+    fits = !info.destroyed && UpgradesLight(info) && info.desc.type == reshade::api::resource_type::texture_2d
+           && texture.format == reshade::api::format::r11g11b10_float && texture.samples == 1 && texture.levels == 1
+           && texture.depth_or_layers == 1 && texture.width == light_desc.Width && texture.height == light_desc.Height
+           && source_subresource == 0 && source_box == nullptr && dest_subresource == 0 && dest_x == 0 && dest_y == 0 && dest_z == 0;
+  });
+  TwinPicture made = {.original = picture};
+  ComPtr<ID3D11ShaderResourceView> own;
+  if (fits) {
+    made.texture = reinterpret_cast<ID3D11Texture2D*>(
+        resource::upgrade::GetResourceClone(dest, {.require_enabled = false, .allow_create = true}).handle);
+  }
+  if (!made.texture || FAILED(twin.device->CreateShaderResourceView(made.texture.Get(), nullptr, made.read.GetAddressOf()))
+      || FAILED(twin.device->CreateShaderResourceView(picture, nullptr, own.GetAddressOf()))) {
+    if (!std::exchange(twin.resolve_refused, true)) {
+      renodx::utils::log::i("[Total War] Light Bounce: the picture the game resolves it into stays R11G11B10.");
+    }
+    return false;
+  }
+  TurnCloneOn(native, owner, picture, own.Get());
+  if (twin.resolved.empty()) {
+    renodx::utils::log::i("[Total War] Light Bounce: its resolved picture too.");
+  }
+  twin.resolved.push_back(std::move(made));
+  return false;
+}
+
+// The game copies its light buffer with samples, which the resource upgrade can't out of a clone: no twin for it (SwitchTwin, Update).
+template <typename... Arguments>
+inline bool OnCopyLight(reshade::api::command_list* /*cmd_list*/, reshade::api::resource source, Arguments... /*arguments*/) {
+  if (source.handle != 0u && source.handle == reinterpret_cast<uint64_t>(light_with_samples.load(std::memory_order_relaxed))) {
+    light_copied.store(true, std::memory_order_relaxed);
+  }
+  return false;
+}
+
+// The game lets a texture go: a new one can get its address. After the resource utility's own handler (SwitchTwin looks at that one's word).
+inline void OnDestroyLight(reshade::api::device* /*device*/, reshade::api::resource resource) {
+  for (auto* const known : {&light_with_samples, &refused_light}) {
+    const auto* texture = reinterpret_cast<const ID3D11Texture2D*>(resource.handle);
+    known->compare_exchange_strong(texture, nullptr);
+  }
+}
 
 // The game's buffer reads alpha 1, the twin what was stored: a blend that reads the target's alpha keeps the twin off, or
 // takes it back at the next present (Update)
@@ -2981,21 +3128,33 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   const ComPtr<ID3D11Device> light_device = std::exchange(internal::seen_light.device, nullptr);
   internal::twin_coming.store(false, std::memory_order_relaxed);
   seen_lock.unlock();
+  // The game makes its textures anew for another anti-aliasing setting without a resize: what was asked for the old ones goes here. With
+  // samples the twin goes too while the Light Bounce is off: the game's own blends cost less in its own format, and nothing else needs it.
+  if (auto& twin = internal::runtime.twin; twin.texture
+      && (!internal::CloneIsOn(twin.original, twin.texture.Get()) || (!twin.write && !(sliders.strength > 0.f)))) {
+    internal::TakeTwinBack(true);
+    twin = {};
+    internal::refused_light.store(nullptr);
+  } else if (twin.refused && internal::refused_light.load() == nullptr) {
+    twin = {};
+  } else {
+    std::erase_if(twin.resolved, [](const internal::TwinPicture& picture) { return !internal::CloneIsOn(picture.original, picture.texture.Get()); });
+  }
   if (internal::runtime.twin.texture && internal::alpha_reader.load(std::memory_order_relaxed) != nullptr) {
     internal::TakeTwinBack(true);
     renodx::utils::log::i("[Total War] Light Bounce: the light buffer is R11G11B10 again: the game made a blend that reads its alpha.");
+  } else if (internal::runtime.twin.texture && !internal::runtime.twin.write && internal::light_copied.load(std::memory_order_relaxed)) {
+    internal::TakeTwinBack(true);
+    renodx::utils::log::i("[Total War] Light Bounce: the light buffer is R11G11B10 again: the game copies it.");
   } else if (light != nullptr && !(internal::runtime.twin.refused && internal::runtime.twin.original == light)
              && light_device) {
     ComPtr<ID3D11DeviceContext> context;
     light_device->GetImmediateContext(context.GetAddressOf());
     internal::SwitchTwin(context.Get(), light_device.Get(), light);
   }
-  {
-    const std::unique_lock lock(internal::seen_light.mutex);
-    internal::seen_light.refused = internal::runtime.twin.refused ? internal::runtime.twin.original : nullptr;
-  }
+  internal::light_copied.store(false, std::memory_order_relaxed);
   internal::takes_runs.store(internal::composite_form.load(std::memory_order_relaxed) == internal::FORM_COMPOSITE
-                                 && sliders.strength > 0.f && internal::runtime.twin.texture,
+                                 && sliders.strength > 0.f && internal::runtime.twin.write,
                              std::memory_order_relaxed);
 #endif
   internal::runtime.settings = {
@@ -3132,6 +3291,9 @@ inline void InstallRunEnds() {
   }
   internal::composite_form.store(wanted);
   internal::RunEnds::Register();
+  reshade::register_event<reshade::addon_event::resolve_texture_region>(internal::OnResolveLight);
+  reshade::register_event<reshade::addon_event::copy_resource>(internal::OnCopyLight);
+  reshade::register_event<reshade::addon_event::copy_texture_region>(internal::OnCopyLight);
 }
 
 // A resize (or the swap chain's end): the game makes its screen's textures anew, so no run, twin, refusal or material plane of
@@ -3168,6 +3330,7 @@ inline void Install(std::span<const SunDraw> draws) {
                                                           || internal::sun_end_due.load(std::memory_order_relaxed);
                                                  }});
     reshade::register_event<reshade::addon_event::destroy_swapchain>(OnDestroySwapchain);
+    reshade::register_event<reshade::addon_event::destroy_resource>(internal::OnDestroyLight);
   }
 #endif
   // Here because every Total War addon installs this module (and registers its OnDestroyDevice).
@@ -3237,7 +3400,11 @@ inline void Uninstall() {
     reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
     renodx::utils::command_action::fast::ClearGate(internal::OnRunEnd);
     renodx::utils::command_action::Unregister(internal::OnRunEnd);
+    reshade::unregister_event<reshade::addon_event::destroy_resource>(internal::OnDestroyLight);
     reshade::unregister_event<reshade::addon_event::destroy_swapchain>(OnDestroySwapchain);
+    reshade::unregister_event<reshade::addon_event::copy_texture_region>(internal::OnCopyLight);
+    reshade::unregister_event<reshade::addon_event::copy_resource>(internal::OnCopyLight);
+    reshade::unregister_event<reshade::addon_event::resolve_texture_region>(internal::OnResolveLight);
     internal::RunEnds::Unregister();
   }
 #endif

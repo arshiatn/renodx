@@ -427,7 +427,11 @@ void Append(std::vector<renodx::utils::settings::Setting*>* settings, ShaderInje
           .label = "Strength",
           .section = GI_SECTION,
           .tooltip = "Sunlit ground, walls and soldiers bounce their light and colour into nearby shadows.\n"
-                     "1: physically correct; 0: off.",
+                     "1: physically correct; 0: off."
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                     "\nWith in-game MSAA it needs about 365 MB more video memory at 4K 4x."
+#endif
+          ,
           .min = 0.f,
           .max = 4.f,
           .format = "%.2f",

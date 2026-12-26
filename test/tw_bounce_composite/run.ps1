@@ -6,8 +6,9 @@
 # file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
 # -Callers: the faults of light_bounce_history.hlsli once in each of its four callers beside the resolve, the shaders alone (rows W15, W15o, by
 # the program of a run without -Callers in the same -OutDir): -Step build compiles them, run judges them.
-# -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for bar 12 (proxy.cpp), copied beside it as
-# d3d11.dll; without one bar 12 is left out, with a line.
+# -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for the bars 12 (proxy.cpp) and 27 (samples.cpp), copied
+# beside them as d3d11.dll; without one the two are left out, with a line. The cost of bar 27's pictures, on a quiet PC alone:
+# reshade_run27\twin_samples.exe time.
 # -Nrd: NVIDIA's NRD, built (build\downloads\nrd\NRD_d3d11), its passes' headers beside -Include (twattila.nrd): the module as Attila 64's
 # release build has it, for every bar; without them bar 18 is left out, with a line.
 param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
@@ -25,6 +26,7 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 # Name, the bar that must fail, file, the text (once in it), its replacement; of a shader file: the composite's build it changes; of
 # moving.hpp's: what is run alone, and its row where that has another name.
 $bounce = 'light_bounce.hpp'
+$upgrade = '..\..\utils\resource_upgrade.hpp'
 $faults = @(
   @('M1', 5, $bounce, "  for (const BoundView& bound : light_views) {`n    (native->*bound.set)(bound.slot, 1, bound.view.GetAddressOf());`n  }`n", ''),
   @('M2', 5, $bounce, "  const PredicateOff predicate_off(native);`n  const std::vector<BoundView> light_views", '  const std::vector<BoundView> light_views'),
@@ -53,7 +55,7 @@ $faults = @(
   @('M21', 6, $bounce, 'if (renodx::utils::resource::upgrade::shared.data != nullptr)', 'if (false)'),
   # The composite only where RENODX_TW_COMPOSITE asks for it (the default before 12-23).
   @('M38', 6, $bounce, "form[0] - '0' : internal::FORM_COMPOSITE;", "form[0] - '0' : internal::FORM_PER_DRAW;"),
-  @('M39', 8, $bounce, '&& sliders.strength > 0.f && internal::runtime.twin.texture,', '&& internal::runtime.twin.texture,'),
+  @('M39', 8, $bounce, '&& sliders.strength > 0.f && internal::runtime.twin.write,', '&& internal::runtime.twin.write,'),
   # The torches' light not told, and the twin's device from the Light Bounce's objects, which are not made with it off.
   @('M44', 8, $bounce, "  internal::SeeLight(device.Get(), light.Get(), desc);`n", ''),
   @('M45', 8, $bounce, 'light_device = std::exchange(internal::seen_light.device, nullptr);', 'light_device = internal::runtime.objects.device;'),
@@ -139,8 +141,8 @@ $faults = @(
   @('M64', 23, 'light_bounce_composite.cs_5_0.hlsl', '? LB.last_steps : 0.f;', '? 0.f : LB.last_steps;', 'light_bounce_composite'),
   @('M65', 23, 'light_bounce_overlay.hlsli', 'weight * (1.f - alpha)', 'weight * alpha', 'light_bounce_composite'),
   # The twin that comes (the upscaler's colour waits for it): never told, told for a refused light buffer, still told after the present.
-  @('M84', 8, $bounce, 'twin_coming.store(light != seen_light.refused, std::memory_order_relaxed);', ''),
-  @('M85', 8, $bounce, 'twin_coming.store(light != seen_light.refused, std::memory_order_relaxed);', 'twin_coming.store(true, std::memory_order_relaxed);'),
+  @('M84', 8, $bounce, 'twin_coming.store(light != refused_light.load(std::memory_order_relaxed), std::memory_order_relaxed);', ''),
+  @('M85', 8, $bounce, 'twin_coming.store(light != refused_light.load(std::memory_order_relaxed), std::memory_order_relaxed);', 'twin_coming.store(true, std::memory_order_relaxed);'),
   @('M86', 8, $bounce, 'internal::twin_coming.store(false, std::memory_order_relaxed);', ''),
   # The sky with a plant's mark: no sky any more for the trace.
   @('M77', 19, 'light_bounce_planes.hlsli', '(depth != BOUNCE_SKY_DEPTH && BOUNCE_LIT_ALIKE(texel))', '(BOUNCE_LIT_ALIKE(texel))', 'light_bounce_planes'),
@@ -217,7 +219,19 @@ $faults = @(
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
-    'if (ComPtr<ID3D11Device> twin_device; !internal::runtime.twin.texture || (internal::runtime.twin.texture->GetDevice(twin_device.GetAddressOf()), twin_device.Get() == native)) {'))
+    'if (ComPtr<ID3D11Device> twin_device; !internal::runtime.twin.texture || (internal::runtime.twin.texture->GetDevice(twin_device.GetAddressOf()), twin_device.Get() == native)) {'),
+  # The twin with the game's MSAA: its clones in the game's own format; the slots, then the targets left on the game's own at the switch and the
+  # resolve; WIRING, the game's resolve not heard; the twin of textures the game let go of, or with the Light Bounce off, kept; a refusal kept
+  # for a light that is gone; a light with samples asked for unordered access too; the game's copy of it not heard; its quality level not asked.
+  @('M170', 27, $upgrade, 'new_desc.texture.format = resource_info->clone_target->new_format;', 'new_desc.texture.format = resource_info->desc.texture.format;'),
+  @('M171', 27, $bounce, '(native->*bound.set)(bound.slot, 1, &view);', ''),
+  @('M172', 27, $bounce, 'if (!std::ranges::equal(moved, targets)) {', 'if (false) {'),
+  @('M173', 27, $bounce, '  reshade::register_event<reshade::addon_event::resolve_texture_region>(internal::OnResolveLight);', ''),
+  @('M174', 27, $bounce, 'if (auto& twin = internal::runtime.twin; twin.texture', 'if (auto& twin = internal::runtime.twin; false && twin.texture'),
+  @('M175', 27, $bounce, 'known->compare_exchange_strong(texture, nullptr);', ''),
+  @('M176', 27, $upgrade, 'if (desc.texture.samples > 1u && device->get_api()', 'if (false && device->get_api()'),
+  @('M177', 27, $bounce, '    light_copied.store(true, std::memory_order_relaxed);', ''),
+  @('M178', 27, $bounce, '} else if (sampled && desc.SampleDesc.Quality != 0) {', '} else if (false) {'))
 if ($Nrd -eq '') { $Nrd = Join-Path $repairRoot 'build\downloads\nrd\NRD_d3d11' }
 $nrdHeaders = Join-Path (Split-Path -Parent $Include) 'twattila.nrd'
 $nrdFlags = @()
@@ -232,12 +246,13 @@ if ((Test-Path -LiteralPath (Join-Path $Nrd '_Bin\NRD.lib')) -and (Test-Path -Li
 if ($Only) { $Only = Get-PartNames $Only ($faults | ForEach-Object { $_[0] }) }
 $games = Join-Path $repairRoot 'src\games\twattila'
 $callersFolder = Join-Path $OutDir 'callers'
-# Bar 12 is proxy.cpp's.
-$programOf = { param($name, $bar) if ($bar -eq 12) { "twin_proxy$name" } else { "bounce_composite$name" } }
-$programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { @('', 0, '', '', '', ''), @('', 12, '', '', '', '') })
+# The bars with a program of their own, under ReShade.
+$proxied = @{ 12 = @('twin_proxy', 'proxy.cpp'); 27 = @('twin_samples', 'samples.cpp') }
+$programOf = { param($name, $bar) if ($proxied.ContainsKey($bar)) { "$($proxied[$bar][0])$name" } else { "bounce_composite$name" } }
+$programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { @('', 0, '', '', '', ''), @('', 12, '', '', '', ''), @('', 27, '', '', '', '') })
 if ($ReShade -eq '') {
-  'OPEN bar 12: no -ReShade, the twin under the real ReShade is not run'
-  $programs = @($programs | Where-Object { $_[1] -ne 12 })
+  'OPEN bars 12 and 27: no -ReShade, the twin under the real ReShade is not run'
+  $programs = @($programs | Where-Object { -not $proxied.ContainsKey($_[1]) })
   if ($programs.Count -eq 0) { throw 'NOTHING RAN: every fault asked for needs -ReShade' }
 }
 if ($Callers) { $programs = @() }
@@ -271,7 +286,7 @@ if ($Step -ne 'run') {
     $name, $bar, $file, $from, $to, $shader = $program[0..5]
     $overlay = @()
     if ($name -ne '') {
-      $source = Join-Path $repairRoot "src\games\twattila\$file"
+      $source = [IO.Path]::GetFullPath((Join-Path $repairRoot "src\games\twattila\$file"))
       $text = [IO.File]::ReadAllText($source) -replace "`r`n", "`n"
       if (($text.Length - $text.Replace($from, '').Length) -ne $from.Length) { throw "$name`: its place in $file changed" }
       $changed = Join-Path $OutDir "$name.hpp"
@@ -307,7 +322,7 @@ if ($Step -ne 'run') {
       [IO.File]::WriteAllText($map, (ConvertTo-Json $entry -Depth 5))
       $overlay = @('-Xclang', '-ivfsoverlay', '-Xclang', $map)
     }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @overlay @nrdFlags /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\$(if ($bar -eq 12) { 'proxy.cpp' } else { 'tests.cpp' })" "/Fo$(& $programOf $name $bar).obj" "/Fe:$(& $programOf $name $bar).exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib @nrdLibraries
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @overlay @nrdFlags /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\$(if ($proxied.ContainsKey($bar)) { $proxied[$bar][1] } else { 'tests.cpp' })" "/Fo$(& $programOf $name $bar).obj" "/Fe:$(& $programOf $name $bar).exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib @nrdLibraries
     if ($LASTEXITCODE -ne 0) { throw "Bounce composite test compile failed $name" }
   }
   if ($Step -eq 'build') { exit 0 }
@@ -326,9 +341,9 @@ try {
   }
   foreach ($program in $programs) {
     $path = Join-Path $OutDir "$(& $programOf $program[0] $program[1]).exe"
-    if ($program[1] -eq 12) {
+    if ($proxied.ContainsKey($program[1])) {
       # In a folder of its own: every other program takes Windows' d3d11.dll.
-      $folder = Join-Path $OutDir "reshade_run$($program[0])"
+      $folder = Join-Path $OutDir "reshade_run$(if ($program[1] -ne 12) { $program[1] })$($program[0])"
       New-Item -ItemType Directory -Force -Path $folder | Out-Null
       Copy-Item -Force -LiteralPath $ReShade -Destination (Join-Path $folder 'd3d11.dll')
       Copy-Item -Force -LiteralPath $path -Destination $folder
