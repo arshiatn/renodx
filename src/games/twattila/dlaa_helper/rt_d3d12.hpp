@@ -11118,7 +11118,6 @@ class RtScene12 {
                          .size = {width, height},
                          .slot = slot_index,
                          .settings = settings,
-                         .bounce = bounce,
                          .constants = constants,
                          .scene = SceneTop()->GetGPUVirtualAddress(),
                          .smoke = smoke_address,
@@ -11618,7 +11617,6 @@ class RtScene12 {
                                  .size = {width, height},
                                  .slot = slot_index,
                                  .settings = settings,
-                                 .bounce = bounce,
                                  .constants = constants,
                                  .scene = SceneTop()->GetGPUVirtualAddress(),
                                  .smoke = smoke_address,
@@ -12566,7 +12564,6 @@ class RtScene12 {
         write_constants(path_constants, constants_place);
         BindHeaps(list);
         BindTraced(list, slots_[paths.slot], paths.scene, paths.smoke, paths.settings, recorded->constants->GetGPUVirtualAddress() + constants_place);
-        list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(paths.bounce.size()), paths.bounce.data(), 0);
         if (paths.sharc) {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
@@ -31177,7 +31174,6 @@ class RtScene12 {
     size_t slot = 0;
     uint64_t slot_value = 0;  // KeepTracedSlot
     std::array<uint32_t, 12> settings = {};  // b0
-    std::array<uint32_t, 20> bounce = {};    // b2
     PathConstants constants = {};            // b3
     D3D12_GPU_VIRTUAL_ADDRESS scene = 0;
     D3D12_GPU_VIRTUAL_ADDRESS smoke = 0;
