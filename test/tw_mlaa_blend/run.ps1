@@ -59,7 +59,7 @@ if ($SkipBuild) {
   $variants['t1 and t2 swapped'] = Swap (Swap $body 'register(t1)' 'register(t9)') 'register(t2)' 'register(t1)' | ForEach-Object { Swap $_ 'register(t9)' 'register(t2)' }
 
   $cases = @()
-  $shaders = [ordered]@{ 'twattila' = '0xE311B98C.ps_4_0'; 'twthronesofbritannia' = '0xE311B98C.ps_4_0' }
+  $shaders = [ordered]@{ 'twattila' = '0xE311B98C.ps_4_0'; 'twthronesofbritannia' = '0xE311B98C.ps_4_0'; 'twrome2' = '0x022EAC59.ps_4_0' }
   foreach ($game in $shaders.Keys) {
     $hash, $target = $shaders[$game] -split '\.'
     $source = Join-Path $games "$game\shaders\mlaa00_$hash.$target.hlsl"
