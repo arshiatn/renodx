@@ -9,7 +9,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,decoded_dxr11,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset,refused_room,refused_room_growth')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)

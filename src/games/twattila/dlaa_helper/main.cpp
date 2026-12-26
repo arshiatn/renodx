@@ -859,8 +859,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };
-  // A request failed in a scene that held memory for the hits' materials: the next scenes go without them, until an idle release (a later
-  // battle). The rays' own memory comes first, and that failure is none of the four.
+  // A request failed, or stalled, in a scene that held memory for the hits' materials: the next scenes go without them, until an idle release
+  // (a later battle). The rays' own memory comes first, and that failure is none of the four; a stall stays one.
   bool hit_materials_left_out = false;
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
@@ -1363,6 +1363,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // entry that still waits here, the add-on takes "answered, and no entry" for "it is there".
   std::deque<twattila::dlaa_bridge::RtRefused> refused_waiting;
   uint32_t refused_written = 0;
+  // How many entries stand, and what the scene has no room for. Also before each new rt_device: the add-on that sees the number captures its
+  // scene once, with or without materials as the new scene takes them. After a GPU reset the materials are paused.
+  const auto publish_room = [&](bool no_structures) {
+    if (version < twattila::dlaa_bridge::ROOM_VERSION) return;
+    std::atomic_ref(shared->rt_room)
+        .store((refused_written << twattila::dlaa_bridge::RT_ROOM_REFUSED_SHIFT) | (no_structures ? twattila::dlaa_bridge::RT_ROOM_NO_STRUCTURES : 0u)
+                   | ((!scene->TakesHitMaterials() || scene_losses != 0) ? twattila::dlaa_bridge::RT_ROOM_NO_MATERIALS : 0u),
+               std::memory_order_release);
+  };
   // Its status for the addon, (v15) the garbage triangles its scene left out so far, the last such capture's key, and
   // (v16) whether it takes compact draws.
   const auto publish = [&](const twattila::dlaa_bridge::Shared& from) {
@@ -1417,9 +1426,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         for (size_t kind = 0; kind < room.run.size(); ++kind) tell(&shared->rt_room_run[kind], room.run[kind]);
         for (size_t kind = 0; kind < room.coming.size(); ++kind) tell(&shared->rt_room_coming[kind], room.coming[kind]);
       }
-      std::atomic_ref(shared->rt_room)
-          .store((refused_written << twattila::dlaa_bridge::RT_ROOM_REFUSED_SHIFT) | (room.no_structures ? twattila::dlaa_bridge::RT_ROOM_NO_STRUCTURES : 0u),
-                 std::memory_order_release);
+      publish_room(room.no_structures);
       if (room.traced) {
         std::atomic_ref(shared->rt_room_frame)
             .store((refused_waiting.empty() ? room.frame : refused_waiting.front().frame - 1), std::memory_order_release);
@@ -1479,7 +1486,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     const bool stalled = !removed && scene->TimedOut();
     const auto stall = scene->LastStall();
-    const bool held_materials = !removed && !stalled && scene->HeldHitMaterials();
+    const bool held_materials = !removed && scene->HeldHitMaterials();
     hit_materials_left_out = hit_materials_left_out || held_materials;
 #if defined(RENODX_RRG)
     ID3D12Device* const lost_device = scene->TellRayRegenerationLost();
@@ -1660,6 +1667,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     rt_used = std::chrono::steady_clock::now();
     if (scene_open && capture_again_at_open) {
       capture_again_at_open = false;
+      publish_room(false);
       if (version >= 15) ++shared->rt_device;
     }
     if (scene_open && !replayable) {
@@ -2125,6 +2133,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         const std::unique_lock lock(rt_work.mutex);
         rt_work.ran = {};
       }
+      publish_room(false);
       ++shared->rt_device;
     }
     if (upscaler_live && as_of - upscale_used > IDLE_RELEASE) {
@@ -2785,6 +2794,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         open_scene();
       }
       // What the addon captured meanwhile reached no scene: again.
+      publish_room(false);
       if (version >= 15) ++shared->rt_device;
       if (!scene_off()) {
         ReShadeLogMessage(nullptr, 0, "[TW ray tracing] Started again: the GPU finished its last requests.");
@@ -2930,7 +2940,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 8) shared->rt_path_flags &= ~PAUSED_PATH_FLAGS;
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 32) {
-          shared->rt_di_flags &= ~twattila::dlaa_bridge::RT_DI_UNIFIED;
+          shared->rt_di_flags &= ~(twattila::dlaa_bridge::RT_DI_UNIFIED | twattila::dlaa_bridge::RT_DI_UNIFIED_EXPECTED);
           shared->rt_restir_flags &= ~(twattila::dlaa_bridge::RT_RESTIR_UNIFIED | twattila::dlaa_bridge::RT_RESTIR_PT_BOUNCE);
         }
         if (version >= twattila::dlaa_bridge::MATERIALS_VERSION) {

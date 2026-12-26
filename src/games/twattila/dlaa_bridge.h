@@ -194,8 +194,8 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // - RT_DI_UNIFIED_HYBRID_*: that feature alone back to the hybrid (the trace request's: the primary rays and the sun, the
 //   torch DI, the fog), the others stay in the mode; a change is that feature's mode event (on or off), not a route's.
 // - RT_DI_UNIFIED_EXPECTED (the trace request; no version, a helper that does not know it ignores it): this battle's Light Bounces ask
-//   ReSTIR PT (RT_RESTIR_PT_BOUNCE). Said from the very first trace on, before any bounce did, so that what else wants the card's last
-//   memory waits for ReSTIR PT's (R-2987). Nothing else goes by it.
+//   ReSTIR PT (RT_RESTIR_PT_BOUNCE), or the whole mode will be asked once Ray Reconstruction has answered. Said from the very first trace
+//   on, before any request did, so that what else wants the card's last memory waits for ReSTIR PT's (R-2987). Nothing else goes by it.
 // Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback.
 // - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
 //   trace's (every surface pixel gets a memory: RT_SUN_SHADOWS, RT_LOCAL_LIGHTS with the light mask, the light surface and the DI
@@ -606,7 +606,9 @@ struct RtRefused {
 };
 constexpr uint32_t RT_REFUSED = 256;  // a power of two; the helper holds more until these are read
 // Shared::rt_room, above them how many entries of rt_refused are written.
-constexpr uint32_t RT_ROOM_NO_MATERIALS = 1;   // not set yet (R-2988)
+// The helper takes no materials for the rays' hits: they are out for this scene, or wait until ReSTIR PT's memory is made (R-2987). While
+// it stands the add-on sends none and holds no textures for them; once it goes, the scene comes in again with them.
+constexpr uint32_t RT_ROOM_NO_MATERIALS = 1;
 constexpr uint32_t RT_ROOM_NO_STRUCTURES = 2;  // no video memory for a still mesh's structure
 constexpr uint32_t RT_ROOM_REFUSED_SHIFT = 2;
 constexpr uint32_t RT_ROOM_COUNT = UINT32_MAX >> RT_ROOM_REFUSED_SHIFT;

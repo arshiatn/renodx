@@ -31,6 +31,9 @@
 //   refused_reset   all of draws' in each frame, ray tracing's device removed at the REMOVED_AT-th trace (RENODX_TW_TEST_REMOVAL): one new scene
 //                   on a new device, without materials for good, and it goes on.
 //   refused_growth  grow's under the debug layer, no memory for the materials' pools in the request before the grown room goes in.
+//   refused_room         draws' scene on a card with 900 MB free: they are never made, for 896 stay free (R-2987).
+//   refused_room_growth  grow's, with as little from the 20th trace on: the rays' own room grows, the materials go.
+//   In every refused cell the add-on is told so (Shared::rt_room), in the others never.
 // placed_materials.exe <the game's shaders (cso)> <cell> [fault]. A fault must end in exit code 1. The faults planted in the product's code
 // (the add-on's headers, the helper) are run.ps1's.
 
@@ -2749,15 +2752,16 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 19> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 21> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth", "refused_room", "refused_room_growth"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
-  const bool grows = cell == "grow" || cell == "refused_growth";
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth | refused_room | refused_room_growth [half | ring | gone | late]");
+  const bool grows = cell == "grow" || cell == "refused_growth" || cell == "refused_room_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
   const bool restarts = cell == "refused_rays" || cell == "refused_reset";
   constexpr uint32_t REFUSED_AFTER = 40;  // frames of the loop
-  const uint32_t refused_from = REFUSED_FROM - (cell == "refused_first" ? REFUSED_AFTER : 0u);
+  const bool never_made = cell == "refused_room";
+  const uint32_t refused_from = REFUSED_FROM - ((cell == "refused_first" || never_made) ? REFUSED_AFTER : 0u);
   if (debugs) {
     SetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", L"1");
   }
@@ -2769,6 +2773,8 @@ int main(int argc, char** arguments) {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_REMOVAL", std::to_wstring(REMOVED_AT).c_str());
   } else if (cell == "refused_growth") {
     SetEnvironmentVariableW(L"RENODX_TW_TEST_MATERIAL_POOLS", L"0,2");
+  } else if (never_made || cell == "refused_room_growth") {
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", never_made ? L"900" : L"900,20");
   }
   std::array<wchar_t, MAX_PATH> own = {};
   GetModuleFileNameW(nullptr, own.data(), static_cast<DWORD>(own.size()));
@@ -2950,7 +2956,7 @@ int main(int argc, char** arguments) {
 
     ++bars.frames;
     if (refuses && !without) {
-      without = (cell == "refused_growth"  ? (index >= REFUSED_AFTER && answers[0].entry_surface == 0)
+      without = ((refuses && grows)        ? (index >= REFUSED_AFTER && answers[0].entry_surface == 0)
                  : cell == "refused_reset" ? (bridge_api::RayTracingDevice() != first_device)
                                            : (scene.frame >= refused_from));
       without_from = (without ? index : UINT32_MAX);
@@ -3069,8 +3075,8 @@ int main(int argc, char** arguments) {
     const bool rays = cell == "refused_rays";
     const bool removed = cell == "refused_reset";
     std::printf("  without materials from frame %u of the loop; made %u times, let go %u, new scenes %u (%u without materials)\n", without_from, made, refused, restarted, restarted_without);
-    bar("the materials were made once, and are gone from that frame on",
-        made == 1 && without_from >= (cell == "refused_first" ? 0u : removed ? 1u : REFUSED_AFTER) && without_from < frames - 20);
+    bar(never_made ? "the materials were never made" : "the materials were made once, and are gone from that frame on",
+        made == (never_made ? 0u : 1u) && without_from >= ((cell == "refused_first" || never_made) ? 0u : removed ? 1u : REFUSED_AFTER) && without_from < frames - 20);
     bar(removed ? "one new device, the materials paused" : rays ? "one new scene, without materials" : "the same scene, the materials let go of once",
         removed ? (reset == 1 && restarted == 0 && refused == 0)
         : rays  ? (reset == 0 && restarted == 1 && restarted_without == 1 && refused == 0)
@@ -3079,6 +3085,7 @@ int main(int argc, char** arguments) {
   } else {
     bar("the helper made its materials and kept them", made != 0 && refused == 0);
   }
+  bar(refuses ? "the add-on is told that they are out" : "the add-on is told nothing", bridge_api::RefusesHitMaterials() == refuses);
   if (grows) bar("the placed room grew", grown);
   if (debugs) {
     bar("D3D12's debug layer ran", layer);
