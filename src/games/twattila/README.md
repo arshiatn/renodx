@@ -516,7 +516,8 @@
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
   surface. The Dawnless Days' own rope shaders too (2026-12-25).
 - Test only: the battle fog lies over Ray Reconstruction's two colour guides too, as in NVIDIA's forest sample
-  (`aa_rr_guides_last`; `RENODX_TW_RR_FOG_GUIDES=1` until its test has passed).
+  (`aa_rr_guides_last`; `RENODX_TW_RR_FOG_GUIDES=1` until its test has passed). Where Path-Traced's shared paths bring the mirrors, the helper
+  lays it over them, behind what they show (2026-12-26).
 
 ## Dev, Ray Reconstruction behind smoke and fire (2026-12-22; 64-bit; built only, not installed, not run in game)
 

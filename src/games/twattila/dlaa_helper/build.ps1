@@ -112,6 +112,8 @@ $rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
 $regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp", "$rtxdi_source\ReSTIRGI.cpp", "$rtxdi_source\ReSTIRPT.cpp") } else { @() }
 # What the mirrors show, handed to Ray Reconstruction (rr_psr.hpp).
 Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\rr_psr.h" -Vn RR_PSR "$PSScriptRoot\rr_psr.hlsl"
+# The add-on's last pass over the two colour guides, behind that (rr_guides.hpp).
+Dxc -nologo -T cs_6_0 -E main -O3 -D RR_LAST_GUIDES_ROOT -Fh "$out\rr_last_guides.h" -Vn RR_LAST_GUIDES "$PSScriptRoot\..\aa_rr_guides_last.cs_5_0.hlsl"
 # The 32-bit motion's copy into R32G32_FLOAT (motion_xy.hpp): DXIL for the D3D12 consumers, DXBC (bin\fxc.exe) for DLSS's
 # D3D11 device.
 Dxc -nologo -T cs_6_0 -E main -O3 -D MOTION_XY_ROOT -Fh "$out\motion_xy.h" -Vn MOTION_XY "$PSScriptRoot\motion_xy.hlsl"

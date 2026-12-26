@@ -27,6 +27,33 @@ namespace twattila::dlaa_helper {
 
 using Microsoft::WRL::ComPtr;
 
+namespace internal {
+
+inline D3D12_RESOURCE_BARRIER FromCommon(ID3D12Resource* resource, D3D12_RESOURCE_STATES after) {
+  return {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+          .Transition = {.pResource = resource, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, .StateBefore = D3D12_RESOURCE_STATE_COMMON,
+                         .StateAfter = after}};
+}
+
+// FromCommon's barriers the other way round.
+inline void BackToCommon(std::span<D3D12_RESOURCE_BARRIER> barriers) {
+  for (D3D12_RESOURCE_BARRIER& barrier : barriers) {
+    barrier.Transition.StateBefore = barrier.Transition.StateAfter;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+  }
+}
+
+// Whether a pass can read the textures it writes: optional in D3D12 for the guides' formats.
+inline bool LoadsTyped(ID3D12Device* device, std::span<ID3D12Resource* const> textures) {
+  return std::ranges::all_of(textures, [&](ID3D12Resource* texture) {
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {.Format = texture->GetDesc().Format};
+    return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)))
+           && (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
+  });
+}
+
+}  // namespace internal
+
 // The hand-over of what the mirrors show (rr_psr.hlsl) on Ray Reconstruction's device. Its owner (rr_d3d12.hpp) has waited for its own GPU
 // work before Open and Close, and for the slot's before Record.
 class RrPsr {
@@ -74,13 +101,8 @@ class RrPsr {
       const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline = {.CS = {.pShaderBytecode = RR_PSR, .BytecodeLength = sizeof(RR_PSR)}};
       const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SLOT_VIEWS * HEAP_SLOTS,
                                                .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-      // The pass reads the guides it writes: optional in D3D12 for their formats.
-      const bool loads = std::ranges::all_of(std::array{inputs.normals, inputs.roughness, inputs.diffuse_albedo, inputs.specular_albedo}, [&](ID3D12Resource* guide) {
-        D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {.Format = guide->GetDesc().Format};
-        return SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)))
-               && (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
-      });
-      if (!loads || FAILED(device->CreateRootSignature(0, RR_PSR, sizeof(RR_PSR), IID_PPV_ARGS(root_.ReleaseAndGetAddressOf())))
+      if (!internal::LoadsTyped(device, std::array{inputs.normals, inputs.roughness, inputs.diffuse_albedo, inputs.specular_albedo})
+          || FAILED(device->CreateRootSignature(0, RR_PSR, sizeof(RR_PSR), IID_PPV_ARGS(root_.ReleaseAndGetAddressOf())))
           || FAILED(device->CreateDescriptorHeap(&heap, IID_PPV_ARGS(heap_.ReleaseAndGetAddressOf())))
           || FAILED(device->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(pipeline_.ReleaseAndGetAddressOf())))) {
         return Refuse(inputs.motion);
@@ -100,10 +122,10 @@ class RrPsr {
     }
     ID3D12Resource* const motion = (shared ? motion_.Get() : inputs.motion);
     if (shared) {
-      std::array barriers = {Transition(inputs.motion, D3D12_RESOURCE_STATE_COPY_SOURCE), Transition(motion, D3D12_RESOURCE_STATE_COPY_DEST)};
+      std::array barriers = {internal::FromCommon(inputs.motion, D3D12_RESOURCE_STATE_COPY_SOURCE), internal::FromCommon(motion, D3D12_RESOURCE_STATE_COPY_DEST)};
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
       list->CopyResource(motion, inputs.motion);
-      Turn(barriers);
+      internal::BackToCommon(barriers);
       list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     }
     const std::array<ID3D12Resource*, 5> written = {motion, inputs.normals, inputs.roughness, inputs.diffuse_albedo, inputs.specular_albedo};
@@ -114,11 +136,11 @@ class RrPsr {
     D3D12_CPU_DESCRIPTOR_HANDLE place = {.ptr = heap_->GetCPUDescriptorHandleForHeapStart().ptr + first};
     for (size_t plane = 0; plane < PsrShare::COUNT; ++plane, place.ptr += step) {
       device->CreateShaderResourceView(planes_[plane].Get(), nullptr, place);
-      barriers[plane] = Transition(planes_[plane].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      barriers[plane] = internal::FromCommon(planes_[plane].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     for (size_t index = 0; index < written.size(); ++index, place.ptr += step) {
       device->CreateUnorderedAccessView(written[index], nullptr, nullptr, place);
-      barriers[PsrShare::COUNT + index] = Transition(written[index], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      barriers[PsrShare::COUNT + index] = internal::FromCommon(written[index], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
@@ -133,7 +155,7 @@ class RrPsr {
     list->SetComputeRoot32BitConstants(0, static_cast<UINT>(constants.size()), constants.data(), 0);
     list->SetComputeRootDescriptorTable(1, {.ptr = heap_->GetGPUDescriptorHandleForHeapStart().ptr + first});
     list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
-    Turn(barriers);
+    internal::BackToCommon(barriers);
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
     return motion;
   }
@@ -142,19 +164,6 @@ class RrPsr {
 
  private:
   static constexpr UINT SLOT_VIEWS = 9;
-
-  // From COMMON; Turn: back to it.
-  static D3D12_RESOURCE_BARRIER Transition(ID3D12Resource* resource, D3D12_RESOURCE_STATES after) {
-    return {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-            .Transition = {.pResource = resource, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, .StateBefore = D3D12_RESOURCE_STATE_COMMON,
-                           .StateAfter = after}};
-  }
-  static void Turn(std::span<D3D12_RESOURCE_BARRIER> barriers) {
-    for (D3D12_RESOURCE_BARRIER& barrier : barriers) {
-      barrier.Transition.StateBefore = barrier.Transition.StateAfter;
-      barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
-    }
-  }
 
   // For this device's life.
   ID3D12Resource* Refuse(ID3D12Resource* motion) {

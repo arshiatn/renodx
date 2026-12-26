@@ -70,7 +70,10 @@ namespace twattila::dlaa_bridge {
 // v91 (R-2412): the Light Bounce's Strength for the helper, at the block's end (rt_bounce_strength).
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
-constexpr uint32_t VERSION = 94;
+// v95: no block has it (another branch's number).
+// v96 (R-2586): what the helper lays over Ray Reconstruction's two colour guides behind what the mirrors show in them, at the block's end
+// (rr_last_guides).
+constexpr uint32_t VERSION = 96;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
@@ -81,6 +84,7 @@ constexpr uint32_t ROOM_VERSION = 84;  // its own landing's number; a later one 
 constexpr uint32_t GROUND_VERSION = 86;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MOVING_VERSION = 94;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_FOG_MARCH_VERSION = 90;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t RR_LAST_GUIDES_VERSION = 96;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -958,6 +962,10 @@ constexpr std::array<const char*, 3> FG_BACKEND_NAMES = {"DLSS", "FSR", "XeSS"};
 // RGBA16F: the particle layer (rgb premultiplied, alpha the blend) and the colour before particles (as the colour input).
 // R16F: the depth of field guide.
 enum RrExtraInput : uint32_t { RR_EXTRA_PARTICLE_LAYER, RR_EXTRA_COLOR_BEFORE, RR_EXTRA_DOF_GUIDE, RR_EXTRA_INPUTS };
+// Shared::rr_last_guides.
+constexpr uint32_t RR_LAST_FOG = 1;    // the battle fog, by this frame's numbers in rt_sun
+constexpr uint32_t RR_LAST_GRAY = 2;   // the gray test arm
+constexpr size_t RR_LAST_CAMERA = 22;  // rr_last_camera's numbers: the inverse view-projection, the eye, the gray arm's pixel angle, 1 / the render size
 
 // Ray Reconstruction's specular hit distance where the reflection shows the sky, the cube or the sun (infinitely far;
 // rt_path.hlsli SKY_HIT_DISTANCE, the bridge's fill without RT reflections) [OFFICIAL: RRG 3.4.9 p17 :539 "For sky
@@ -1502,6 +1510,11 @@ struct Shared {
   uint32_t rt_moving_surface_count = 0;
   uint32_t rt_moving_padding = 0;
   uint64_t rt_moving_values = 0;
+  // RR_LAST_GUIDES_VERSION. The addon's, with Ray Reconstruction: b0 of its last pass over the two colour guides (aa_rr_guides_last.cs_5_0.hlsl
+  // guides_camera), and which of its parts the helper runs behind what the mirrors show (RR_LAST_*; 0: none, or the addon has run it itself).
+  float rr_last_camera[RR_LAST_CAMERA] = {};
+  uint32_t rr_last_guides = 0;
+  uint32_t rr_last_guides_fill = 0;
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1584,7 +1597,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 94) return sizeof(Shared);
+  if (version >= 96) return sizeof(Shared);
+  if (version >= MOVING_VERSION) return offsetof(Shared, rr_last_camera);  // v95: no bytes
   if (version >= RT_BOUNCE_STRENGTH_VERSION) return offsetof(Shared, rt_moving_surface_count);
   if (version >= RT_FOG_MARCH_VERSION) return offsetof(Shared, rt_bounce_strength);
   if (version >= 89) return offsetof(Shared, rt_fog_march);
@@ -1705,7 +1719,9 @@ static_assert(SharedBytes(RT_FOG_MARCH_VERSION) == offsetof(Shared, rt_air_fill)
               "v91 starts right after v90's block in both builds");
 static_assert(SharedBytes(RT_BOUNCE_STRENGTH_VERSION) == offsetof(Shared, rt_bounce_strength_fill) + sizeof(uint32_t),
               "v94 starts right after v91's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+static_assert(SharedBytes(MOVING_VERSION) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
+              "v96 starts right after v94's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rr_last_guides_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

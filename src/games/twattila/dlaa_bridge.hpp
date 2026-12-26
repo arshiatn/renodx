@@ -331,6 +331,8 @@ struct RayReconstruction {
   uint32_t preset = 0;  // NVSDK_NGX_RayReconstruction_Hint_Render_Preset
   std::array<float, 16> world_to_view = {};
   std::array<float, 16> view_to_clip = {};
+  uint32_t last_guides = 0;  // RR_LAST_*: what the helper lays over the two colour guides, by `last_camera`
+  std::array<float, RR_LAST_CAMERA> last_camera = {};
 };
 
 // The requests' kinds (each steady or not on its own).
@@ -3134,6 +3136,8 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
       shared->ray_reconstruction_preset = ray_reconstruction->preset;
       std::copy_n(ray_reconstruction->world_to_view.begin(), 16, shared->world_to_view);
       std::copy_n(ray_reconstruction->view_to_clip.begin(), 16, shared->view_to_clip);
+      shared->rr_last_guides = ray_reconstruction->last_guides;
+      std::ranges::copy(ray_reconstruction->last_camera, shared->rr_last_camera);
     }
     if (view_to_clip != nullptr) std::copy_n(view_to_clip->begin(), 16, shared->view_to_clip);
     shared->rr_hit_distance_written =

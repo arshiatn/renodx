@@ -360,6 +360,7 @@ constexpr uint32_t LATE_RIVER = 64;      // b1 is this frame's (WaterBed)
 constexpr uint32_t WATER_ALONE = 32;     // the guides are this frame's sun light draws' already: the water drawn since alone (WriteGuides)
 static_assert(sizeof(GuidesCamera) == 128 && offsetof(GuidesCamera, shine_marks) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
+static_assert(offsetof(GuidesCamera, water_roughness) == dlaa_bridge::RR_LAST_CAMERA * sizeof(float));  // aa_rr_guides_last's part
 
 // aa.hlsli's aa_taa: the cameras in the game's register layout, for places from this frame's eye (CamerasFromEye).
 struct TaaCameras {
@@ -2594,6 +2595,9 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     // dx12_forest_ray_tracing fog_apply.comp.hlsl:39, renderer.cpp:2466-2475]. Only by this frame's numbers: a frame without a
     // fog draw has none in its picture. The next frame's trace request comes before its sun light draws write the guides again and
     // looks cloth's colour up in them: rt_core.hpp TraceTakesGuides has them written before it.
+    // Where this frame's shared paths brought what the mirrors show, the helper paints that into the guides (rr_psr.hlsl), so it runs this
+    // pass itself behind it (rr_guides.hpp): never both.
+    dlaa_bridge::RayReconstruction reconstruction = {.preset = runtime.settings.ray_reconstruction_preset};
     const bool gray_guides = LastGuidesAsked().gray;
     const bool fogged = LastGuidesAsked().fogged && runtime.fog_numbers_frame == runtime.frame && dlaa_bridge::bridge.rt_sun.srv;
     if (reconstruct && objects.rr_last_guides && (fogged || gray_guides)) {
@@ -2604,20 +2608,24 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
           .pixel_angle = (gray_guides ? (2.f / (std::abs(runtime.camera.projection[5]) * static_cast<float>(input_height))) : 0.f),
           .inverse_render_size = {1.f / static_cast<float>(input_width), 1.f / static_cast<float>(input_height)},
       };
-      native->UpdateSubresource(objects.guides_camera.Get(), 0, nullptr, &guides_camera, 0, 0);
-      native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
-      bind(objects.rr_last_guides.Get(), {depth_view, (fogged ? bridge.rt_sun.srv.Get() : nullptr)},
-           {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get()});
-      native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
-      bind(nullptr, {}, {});
-      native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
+      if (bridge.unified_frame == UINT32_MAX) {
+        native->UpdateSubresource(objects.guides_camera.Get(), 0, nullptr, &guides_camera, 0, 0);
+        native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
+        bind(objects.rr_last_guides.Get(), {depth_view, (fogged ? bridge.rt_sun.srv.Get() : nullptr)},
+             {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get()});
+        native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
+        bind(nullptr, {}, {});
+        native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
+      } else {
+        reconstruction.last_guides = (fogged ? dlaa_bridge::RR_LAST_FOG : 0u) | (gray_guides ? dlaa_bridge::RR_LAST_GRAY : 0u);
+        std::memcpy(reconstruction.last_camera.data(), &guides_camera, sizeof(reconstruction.last_camera));
+      }
     }
     if (input.exposure) {
       write_exposure(dlaa_bridge::bridge.dlss_exposure_texture.uav.Get());
     }
     // Ray Reconstruction (its guides written this frame): its camera (CameraView), given NVIDIA as row-vector matrices
     // (their transposes). FSR and XeSS: the projection alone.
-    dlaa_bridge::RayReconstruction reconstruction = {.preset = runtime.settings.ray_reconstruction_preset};
     if (reconstruct || method != Method::DLAA) {
       const Camera& camera = runtime.camera;
       const std::array<float, 16> view = CameraView(camera);

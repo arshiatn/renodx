@@ -1738,7 +1738,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                    shared->specular_albedo, shared->normals, shared->roughness},
                                                   shared->fence, (version >= 17) ? shared->rr_hit_distance : 0u,
                                                   (version >= 25) ? std::array{shared->rr_extra[0], shared->rr_extra[1], shared->rr_extra[2]}
-                                                                  : std::array<uint64_t, twattila::dlaa_helper::EXTRA_INPUTS>{});
+                                                                  : std::array<uint64_t, twattila::dlaa_helper::EXTRA_INPUTS>{},
+                                                  (version >= twattila::dlaa_bridge::RR_LAST_GUIDES_VERSION) ? shared->rt_sun : 0u);
     rr_used = std::chrono::steady_clock::now();
     // A refused one is asked again each second: its refusal is said once.
     if (reconstruction_open) {
@@ -3102,6 +3103,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .mirrors = &scene->Mirrors(),
           .paths_frame = shared->rt_frame,
       };
+      if (version >= twattila::dlaa_bridge::RR_LAST_GUIDES_VERSION) {
+        reconstruct.last_guides = shared->rr_last_guides;
+        std::ranges::copy(shared->rr_last_camera, reconstruct.last_camera.begin());
+      }
       std::copy_n(shared->world_to_view, 16, reconstruct.world_to_view.begin());
       std::copy_n(shared->view_to_clip, 16, reconstruct.view_to_clip.begin());
       if (super_resolution_ran) {
