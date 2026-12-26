@@ -2874,6 +2874,8 @@ void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirDa
 #if defined(SMOKE_LIT)
 // Whether the smoke's light is read without RTX Remix's random move (rt_smoke_lit.hlsli SmokeShares): Validate's test would take it for a change.
 static bool smoke_still = false;
+// Whether that light may go into a reservoir: then without the haze (rt_smoke_lit.hlsli SmokeLit). PathTraceTexel says where it does not.
+static bool smoke_kept = true;
 // What the smoke on a ray's way lets through, its own light toward the ray's start added to `smoke_light`; no flames: the reservoirs' rough
 // reflections show none (ReflectPixel), the Light Bounce neither. The ray a thousandth longer than its hit [NV: RTX Remix a437ee8
 // integrator_indirect.slangh:260, resolve.slangh:916], the viewer the camera unfolded behind its start (Remix's virtualCamera).
@@ -3219,14 +3221,17 @@ void PathTraceTexel(uint2 id) {
     const bool open_way = first_distance >= 1e29f;
     float3 smoke_light = 0.f;
     float smoke = 1.f;
-    if (!open_way || (path_flags & PATH_AMBIENT) != 0u) {
 #if defined(GI_RTXDI) && !defined(PATH_REORDER)
-      const float3 start = THIS_SURFACE_ORIGIN[id].xyz;  // read back, not held across the path (D-2); past a reorder it is held (below)
+    const float3 start = THIS_SURFACE_ORIGIN[id].xyz;  // read back, not held across the path (D-2)
 #else
-      const float3 start = origin;
+    const float3 start = origin;  // held past a reorder: no read back of an own write there [hlsl-specs 0027, "Memory coherence and visibility"]
 #endif
+    if (!open_way || (path_flags & PATH_AMBIENT) != 0u) {
       // On an open way the smoke past the paths' reach too: Remix's ray has no end there (integrator_indirect.slangh:260).
+      // Shown by this texel alone: without ReSTIR GI, and an open way past its reservoirs (Own Sky Rays).
+      smoke_kept = reuse && !(open_way && sky_apart);
       smoke = SmokeOnWay(start, direction, open_way ? 1.0e4f : first_distance, smoke_light);
+      smoke_kept = true;
     }
     const float3 shown_light = sample_light * smoke + smoke_light;
 #if defined(GI_RTXDI)
@@ -3240,11 +3245,16 @@ void PathTraceTexel(uint2 id) {
 #else
 #define SHOWN_LIGHT sample_light  // no local for it: it moved the other builds' phi order
 #endif
-#if defined(TEXEL_READ_AGAIN)
-    arriving += SHOWN_LIGHT * first_weight;  // its haze below, from the surface read again
+    // `arriving` is what this texel shows without ReSTIR GI, never what a reservoir keeps.
+#if defined(SMOKE_LIT)
+    // The hit through the whole way's haze [NV: dx12_forest 86e32b7 raytrace_beauty_gi.rgen.hlsl:1191-1206, a path's later parts too; RTX Remix
+    // lays none on a bounce ray, whose haze has no light of its own: gbuffer.slang:51-56], then through the smoke; each card's light has the
+    // haze up to itself already (SmokeLit). A sky's light has the game's fog in it.
+    arriving += ((open_way ? sample_light : ThroughFog(sample_light, start, start + direction * first_distance)) * smoke + smoke_light) * first_weight;
+#elif defined(TEXEL_READ_AGAIN)
+    arriving += sample_light * first_weight;  // its haze below, from the surface read again
 #else
-    // The haze on the first part, over the hit and the smoke before it: what is shown, never what a reservoir keeps.
-    arriving += ((first_distance < 1e29f) ? ThroughFog(SHOWN_LIGHT, origin, origin + direction * first_distance) : SHOWN_LIGHT) * first_weight;
+    arriving += ((first_distance < 1e29f) ? ThroughFog(sample_light, origin, origin + direction * first_distance) : sample_light) * first_weight;
 #endif
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
@@ -3285,8 +3295,10 @@ void PathTraceTexel(uint2 id) {
 #else
   position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
 #endif
+#if !defined(SMOKE_LIT)
   // The one path's haze on its first part, as in the loop; nothing new is held across its rays.
   if (ray_distance < 1e29f) arriving = ThroughFog(arriving, position.xyz, position.xyz + ray_direction * ray_distance);
+#endif
   hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
 #if defined(NRD_HIT_CLAMP)
   direction_sum = ray_direction * first_weight;

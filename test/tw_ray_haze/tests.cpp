@@ -4,7 +4,7 @@
  */
 
 // The game's battle fog on the parts of a Light Bounce's path (rt_path.hlsli FogBetween, rt_battle_fog.hlsli BattleFogOnWay): the shipped
-// passes (rt_path.cs_6_5.hlsl in four builds, rt_bounce.cs_6_5.hlsl) on small scenes of known light against this file's own writing of the
+// passes (rt_path.cs_6_5.hlsl in six builds, rt_bounce.cs_6_5.hlsl) on small scenes of known light against this file's own writing of the
 // game's curve (tw_haze_curve.hpp). Two sets of numbers: HALF, whose every later part leaves exactly 1/2 and adds 1.5 and whose first part leaves
 // all; MISTY, whose curve bends with the way, the level way and the height of the way's end.
 // first. The first part: a plate 6 m over sunlit ground, seen aslant from 2 m: the ground's light x what the haze leaves, and the haze's own.
@@ -274,8 +274,9 @@ int main(int argc, char** argv) {
 
   Variants variants(helper, argv[6]);
 
-  // build.ps1's rt_path, rt_path_one, its _neeat twin, rt_path_sharc_one and rt_bounce; PROBE: rt_path_probe.
-  enum class Build { GENERAL, ONE, LISTS, READER, PROBE, RAYS };
+  // build.ps1's rt_path, rt_path_one, its _neeat twin, rt_path_sharc_one and rt_bounce; PROBE: rt_path_probe; UNIFIED: rt_path_one_unified, a one-ray build
+  // without smoke.
+  enum class Build { GENERAL, ONE, LISTS, READER, PROBE, UNIFIED, RAYS };
   const std::map<Build, const char*> names = {{Build::GENERAL, "general"}, {Build::ONE, "one ray"}, {Build::LISTS, "NEE-AT"}, {Build::READER, "SHaRC's reader"}};
   const auto pass_of = [&](Build build, Files changes = {}) {
     if (build == Build::RAYS) {
@@ -285,6 +286,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> flags = {"-I", helper, "-I", argv[3], "-D", "PATH_REGIR"};
     if (build != Build::GENERAL && build != Build::PROBE) flags.insert(flags.end(), {"-D", "PATH_ONE_SAMPLE"});
     if (build == Build::PROBE) flags.insert(flags.end(), {"-D", "PATH_PROBE"});
+    if (build == Build::UNIFIED) flags.insert(flags.end(), {"-D", "UNIFIED_PT"});
     if (build == Build::LISTS) flags.insert(flags.end(), {"-I", argv[5], "-D", "PATH_NEEAT", "-D", "TARGET_D3D12"});
     if (build == Build::READER) flags.insert(flags.end(), {"-T", "cs_6_6", "-I", argv[4], "-D", "SHARC", "-D", "SHARC_QUERY=1"});
     // The files on the way to a changed one are in its folder too: each include is looked for beside its file first.
@@ -438,6 +440,8 @@ int main(int argc, char** argv) {
     report("none", name, none(pass, &plate));
     report("none, row off", name, row_off(pass, &plate));
   }
+  gpu::Pass unified = pass_of(Build::UNIFIED);
+  report("first", "the unified mode's one ray", first(&unified, &plate));
   gpu::Pass probe = pass_of(Build::PROBE);
   report("furnace, 2 surfaces", "general", furnace(&probe, 2));
   report("furnace, 3 surfaces", "general", furnace(&probe, 3));
@@ -504,8 +508,10 @@ int main(int argc, char** argv) {
         {{"rt_path.hlsli",
           {{"const float3 from = GlobalPlace(start);", "const float3 from = start;"}, {"seen ? GlobalPlace(Camera()) : from, from,", "seen ? Camera() : from, from,"}, {"GlobalPlace(hit), fog_sky, alpha_sampler);", "hit, fog_sky, alpha_sampler);"}}}},
         [&](gpu::Pass* pass) { return first(pass, &plate_eye); });
-  fault("the one ray's haze left out where its surface is read again", "first", Build::ONE,
+  fault("the one ray's haze left out where its surface is read again", "first", Build::UNIFIED,
         {{"rt_path.hlsli", {{"if (ray_distance < 1e29f) arriving = ThroughFog(arriving, position.xyz, position.xyz + ray_direction * ray_distance);", ""}}}}, a_first);
+  fault("the haze of what the first ray met left out", "first", Build::ONE,
+        {{"rt_path.hlsli", {{"ThroughFog(sample_light, start, start + direction * first_distance)", "sample_light"}}}}, a_first);
   fault("the later parts' own light dimmed by their own haze", "later", Build::GENERAL,
         {{"rt_path.hlsli", {{"      radiance += throughput * fog.light;\n      throughput *= fog.left;\n", "      throughput *= fog.left;\n      radiance += throughput * fog.light;\n"}}}}, a_later);
   fault("SHaRC's reader without the later parts", "later", Build::READER,
