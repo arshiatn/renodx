@@ -137,8 +137,10 @@ class RayValidation {
 
 // RENODX_TW_TEST_RT_FAULT=<blas|clas>: one tiny structure with one wrong number, built once in a list of its own and never traced, so
 // that a run without messages means something. [OURS OP-526: NVIDIA ships no test of its validation.] `blas`: a triangle whose third index is
-// VertexCount. `clas`: the same in a cluster's argument. The buffer holds the vertex that index names, and the cluster's room is asked for
-// four vertices: nothing is read or written outside. Returns the line for the log.
+// VertexCount. `clas`: the same in a cluster, whose argument also names a geometry above the build's highest: a wrong index alone went
+// unreported (driver 595.79), and NVIDIA promises the arguments' violations [NV: RTXMG DEBUGGING.md:41]. The buffer holds the vertex that
+// index names, and the cluster's room is asked for four vertices and that geometry: nothing is read or written outside. Returns the line
+// for the log.
 inline std::string PlantRayFault(ID3D12Device5* device, ID3D12CommandQueue* queue, std::wstring_view fault, bool validated) {
   using Microsoft::WRL::ComPtr;
   const bool cluster = fault == L"clas";
@@ -183,7 +185,7 @@ inline std::string PlantRayFault(ID3D12Device5* device, ID3D12CommandQueue* queu
           .triangleCount = 1,
           .vertexCount = VERTEX_COUNT,
           .indexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT,
-          .baseGeometryIndexAndFlags = static_cast<NvU32>(NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
+          .baseGeometryIndexAndFlags = 1u | static_cast<NvU32>(NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_GEOMETRY_FLAG_OPAQUE),
           .indexBufferStride = sizeof(uint32_t),
           .vertexBufferStride = sizeof(float) * 3,
           .indexBuffer = address + offsetof(Input, indices),
@@ -225,7 +227,7 @@ inline std::string PlantRayFault(ID3D12Device5* device, ID3D12CommandQueue* queu
   };
   clusters.inputs.trianglesDesc = {
       .vertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
-      .maxGeometryIndexValue = 0,
+      .maxGeometryIndexValue = 1,
       .maxUniqueGeometryCountPerArg = 1,
       .maxTriangleCountPerArg = 1,
       .maxVertexCountPerArg = VERTEX_COUNT + 1,
@@ -246,6 +248,7 @@ inline std::string PlantRayFault(ID3D12Device5* device, ID3D12CommandQueue* queu
     }
     result_bytes = info.resultDataMaxSizeInBytes;
     scratch_bytes = info.scratchDataSizeInBytes;
+    clusters.inputs.trianglesDesc.maxGeometryIndexValue = 0;
   } else {
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
     device->GetRaytracingAccelerationStructurePrebuildInfo(&triangles.Inputs, &info);
