@@ -151,10 +151,9 @@ RWTexture2D<unorm float4> normal_roughness : register(u52);
 RWTexture2D<float> signal : register(u53);
 #endif
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
-// Both at once (R-876: rt_nrd_front_SUN_AMBIENT; RENODX_TW_TEST_NRD_OLD_FRONT: two): the AO's inputs beside the sun's,
-// the same view depth and normal (Faster AO: its own), one dispatch.
+// Both at once (R-876: rt_nrd_front_SUN_AMBIENT; RENODX_TW_TEST_NRD_OLD_FRONT: two): the AO's inputs beside the sun's, whose view depth and
+// normal are the AO's too, the same textures (Faster AO: a normal of its own; rt_d3d12.hpp NrdTexture::own), one dispatch.
 RWTexture2D<unorm float> ambient : register(u1);
-RWTexture2D<float> ambient_view_z : register(u51);
 RWTexture2D<unorm float4> ambient_normal_roughness : register(u52);
 RWTexture2D<float> ambient_signal : register(u53);
 #endif
@@ -289,8 +288,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     signal[id.xy] = 0.f;
 #endif
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
-    ambient_view_z[id.xy] = SKY_VIEW_Z;
-    ambient_normal_roughness[id.xy] = sky_normal_roughness;
+    if ((path_flags & PATH_AO_OPEN_SHARE) != 0u) ambient_normal_roughness[id.xy] = sky_normal_roughness;
     ambient_signal[id.xy] = 0.f;
 #endif
     return;
@@ -350,9 +348,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 packed_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, NrdMaterialId(guide_texel.a));
   normal_roughness[id.xy] = packed_normal_roughness;
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
-  ambient_view_z[id.xy] = depth;
-  ambient_normal_roughness[id.xy] = ((path_flags & PATH_AO_OPEN_SHARE) != 0u) ? NRD_FrontEnd_PackNormalAndRoughness(SurfaceNormal(pixel, position), roughness, 0.f)
-                                                                              : packed_normal_roughness;
+  if ((path_flags & PATH_AO_OPEN_SHARE) != 0u) {
+    ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(SurfaceNormal(pixel, position), roughness, 0.f);
+  }
   if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = 2.f * ambient[id.xy];
 #endif
 #if defined(NRD_FRONT_SUN)

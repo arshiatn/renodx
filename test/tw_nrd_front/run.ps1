@@ -61,10 +61,10 @@ $mutants = @(
   @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
-  @('SUN_AMBIENT.ambient_normal', ': packed_normal_roughness;', ': NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
+  @('SUN_AMBIENT.ambient_normal', "  if ((path_flags & PATH_AO_OPEN_SHARE) != 0u) {`n    ambient_normal", "  {`n    ambient_normal"),
   # Faster AO (R-3047): its rays' normal is the depth's, the sun's the G-buffer's all the same.
   @('open share AMBIENT.normal', '(path_flags & (PATH_GUIDES | PATH_AO_OPEN_SHARE)) == PATH_GUIDES', '(path_flags & PATH_GUIDES) != 0u'),
-  @('open share SUN_AMBIENT.ambient_normal', '((path_flags & PATH_AO_OPEN_SHARE) != 0u) ? NRD_FrontEnd', '(false) ? NRD_FrontEnd'),
+  @('open share SUN_AMBIENT.ambient_normal', "  if ((path_flags & PATH_AO_OPEN_SHARE) != 0u) {`n    ambient_normal", "  if (false) {`n    ambient_normal"),
   @('open share SUN.normal', "#if defined(NRD_FRONT_SUN)`nbool GuidesHeld()", "#if 0`nbool GuidesHeld()"),  # the sun's hangs on the AO's route
   @('no flags AMBIENT.normal', "#else`n  const float4 guide_texel = GuidesHeld() ? guide_normals[pixel] : 0.f;`n#endif", "#else`n  const float4 guide_texel = guide_normals[pixel];`n#endif"),
   @('BOUNCE.normal_id', '(normal, roughness, NrdMaterialId(guide_texel.a))', '(normal, roughness, 0.f)'),  # no pixel says what it is

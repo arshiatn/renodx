@@ -635,8 +635,6 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D12Resource> lane_face_texture = filled(DXGI_FORMAT_R32_UINT, lane_face_texel.data(), 4);
   const ComPtr<ID3D12Resource> penumbra_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
   const ComPtr<ID3D12Resource> translucency_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
-  const ComPtr<ID3D12Resource> ambient_view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
-  const ComPtr<ID3D12Resource> ambient_normal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM);
   CHECK(execute());
   staging.clear();
   // NRD's IN_NORMAL_ROUGHNESS [NV: NRD.hlsli _NRD_DecodeNormalRoughness101010]: the normal, its linear roughness in w.
@@ -765,9 +763,7 @@ int main(int argc, char** argv) {
                                                         {"hit_distance", lane_hit_texture.Get()},
                                                         {"ambient", lane_ambient_texture.Get()},
                                                         {"penumbra", penumbra_texture.Get()},
-                                                        {"translucency", translucency_texture.Get()},
-                                                        {"ambient_view_z", ambient_view_z_texture.Get()},
-                                                        {"ambient_normal_roughness", ambient_normal_texture.Get()}};
+                                                        {"translucency", translucency_texture.Get()}};
   const bool pair_alone = argc > 4 && std::strcmp(argv[4], "pair") == 0;
   if (!pair_alone) {
     // 9: the same view as a late surface. Its place comes back from the depth, so the rows here look at the light alone.
@@ -856,15 +852,22 @@ int main(int argc, char** argv) {
     CHECK(sun_tinted.ran);
     expect_normal(with + "SUN.tinted.normal", sun_tinted.normal_roughness, guides, true, true);
     CHECK(expect_sun(with + "SUN.tinted", true));
+    // The ambient's normal: written with an open share alone, else the sun's is its too.
+    constexpr uint32_t UNWRITTEN = 0x12345678;
+    std::vector<uint32_t> ambient_normals(WIDTH * HEIGHT, UNWRITTEN);
+    const ComPtr<ID3D12Resource> ambient_normal_texture = filled(DXGI_FORMAT_R10G10B10A2_UNORM, ambient_normals.data(), 4);
+    CHECK(execute());
+    inputs["ambient_normal_roughness"] = ambient_normal_texture.Get();
     const Result both = run({L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}, inputs, Signal::COLOUR, true, path_flags);
     CHECK(both.ran);
-    std::vector<uint32_t> ambient_normals(WIDTH * HEIGHT);
-    std::vector<float> ambient_view(WIDTH * HEIGHT);
-    CHECK(copy(ambient_normal_texture.Get(), ambient_normals.data(), 4, false) && copy(ambient_view_z_texture.Get(), ambient_view.data(), 4, false));
+    CHECK(copy(ambient_normal_texture.Get(), ambient_normals.data(), 4, false));
     expect_depth(with + "SUN_AMBIENT.view_z", both.view_z);
-    expect_depth(with + "SUN_AMBIENT.ambient_view_z", ambient_view);
     expect_normal(with + "SUN_AMBIENT.normal", both.normal_roughness, guides, true);
-    expect_normal(with + "SUN_AMBIENT.ambient_normal", ambient_normals, ambient_guides, true);
+    if (open_share) {
+      expect_normal(with + "SUN_AMBIENT.ambient_normal", ambient_normals, ambient_guides, true);
+    } else {
+      expect(with + "SUN_AMBIENT.ambient_normal", [&](size_t index) { return ambient_normals[index] != UNWRITTEN; });
+    }
     CHECK(expect_ambient(with + "SUN_AMBIENT.signal", beside.Get(), traced_signal));
     CHECK(expect_sun(with + "SUN_AMBIENT", false));
     if (open_share) continue;  // the trace's bit: the other fronts' requests never hold it

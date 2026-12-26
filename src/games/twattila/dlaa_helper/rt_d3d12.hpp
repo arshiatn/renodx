@@ -8789,8 +8789,9 @@ class RtScene12 {
           }};
           // R16_FLOAT: the hit distances go to 2 [NV: NRD 8f54396 NRDDescs.h IN_SPEC_HITDIST "R16f+"].
           static constexpr std::array<NrdTexture, 4> OCCLUSION_TEXTURES = {{
-              {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_OCCLUSION_VIEW_Z},
-              {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_OCCLUSION_NORMAL_ROUGHNESS},
+              // Its front writes them beside the reflections', before either runs, and another pixel can lie past the range in each.
+              {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_OCCLUSION_VIEW_Z, true},
+              {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_OCCLUSION_NORMAL_ROUGHNESS, true},
               {nrd::ResourceType::IN_SPEC_HITDIST, DXGI_FORMAT_R16_FLOAT, NRD_OCCLUSION_SIGNAL},
               {nrd::ResourceType::OUT_SPEC_HITDIST, DXGI_FORMAT_R16_FLOAT, 0},
           }};
@@ -13595,6 +13596,7 @@ class RtScene12 {
     nrd::ResourceType type;
     DXGI_FORMAT format;
     UINT descriptor;
+    bool own = false;  // a view depth or a normal that is not the other denoisers' of this size: another one, or needed past their next front
   };
   struct NrdSignal {
     std::unique_ptr<Nrd12> denoiser;
@@ -13610,6 +13612,11 @@ class RtScene12 {
   static constexpr size_t NRD_SIGNALS = 7;
   std::array<NrdSignal*, NRD_SIGNALS> NrdSignals() {
     return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_, &nrd_bounce_sh_, &nrd_pair_};
+  }
+  // RENODX_TW_TEST_NRD_PRIVATE (tests): every denoiser with textures of its own, as before NrdSharedTextures.
+  static bool TestNrdPrivate() {
+    static const bool test = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_PRIVATE", nullptr, 0) != 0;
+    return test;
   }
   // With late light's, which no recording holds.
   std::array<NrdSignal*, NRD_SIGNALS + dlaa_bridge::RT_LATE_LAYERS> EveryNrd() {
@@ -18171,11 +18178,29 @@ class RtScene12 {
 #if defined(RENODX_NRD)
   // A signal NRD denoises: made at `width` x `height` when first asked for (and again at a new size), kept while asked
   // for (its memory back NRD_RELEASE_FRAMES after: Record); false (once said in the log): the built-in ways instead. `runs`: its Runs a frame.
+  // One view depth and one normal a size for all of them [NV: NRD-Sample NRDSample.cpp:466-467] but the `own` ones, and NRD's working textures
+  // (NrdSharedTextures): each front writes both whole, and its denoiser's Run and finishing pass come before the next front.
   bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,
                  std::span<const NrdTexture> textures, uint32_t frame, UINT runs = 1) {
     signal->used_frame = frame;
     nrd_clock_.Tick(frame, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
-    if (signal->denoiser && signal->size == std::array<uint32_t, 2>{width, height}) return true;
+    const auto shares = [](const NrdTexture& texture) {
+      return (texture.type == nrd::ResourceType::IN_VIEWZ || texture.type == nrd::ResourceType::IN_NORMAL_ROUGHNESS) && (!texture.own || SigmaFault(L"nothing_own"));
+    };
+    if (signal->denoiser && signal->size == std::array<uint32_t, 2>{width, height}) {
+      const auto turned = [&](const NrdTexture& texture) { return signal->denoiser->Shares(texture.type) != shares(texture); };
+      if (std::ranges::none_of(textures, turned)) return true;
+      // An input became its own or the others' (the AO's normal, with Faster AO). The history stays: it holds neither.
+      if (!WaitFor(own_value_)) return false;
+      if (std::ranges::all_of(textures | std::views::filter(turned), [&](const NrdTexture& texture) {
+            ID3D12Resource* const resource = signal->denoiser->Add(texture.type, texture.format, 1, shares(texture));
+            if (resource == nullptr) return false;
+            Written(resource, texture.format, texture.descriptor);
+            return true;
+          })) {
+        return true;
+      }
+    }
     if (signal->failed) return false;
     late_views_ = {};  // they name one that goes, or a new one can come to lie at its address
     // The card is done with every list before the views below are written: they read the denoiser that goes, or, a late layer's, the
@@ -18201,11 +18226,14 @@ class RtScene12 {
     std::string error;
     Nrd12::Programs& programs = nrd_programs_[{denoiser, finish.pShaderBytecode}];
     const bool programs_kept = programs.finish != nullptr;
-    if (!made->Create(device_.Get(), denoiser, SLOTS * runs, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error, &programs)) return fail(error);
+    if (!made->Create(device_.Get(), denoiser, SLOTS * runs, width, height, finish.pShaderBytecode, finish.BytecodeLength, &error, &programs,
+                      TestNrdPrivate() ? nullptr : &nrd_textures_)) {
+      return fail(error);
+    }
     // Motion without NrdMotion's: none but the camera's (a texel: NRD scales what it reads by 0).
     if (made->Add(nrd::ResourceType::IN_MV, DXGI_FORMAT_R16G16_FLOAT, 1u << 16) == nullptr) return fail("no memory");
     for (const NrdTexture& texture : textures) {
-      ID3D12Resource* const resource = made->Add(texture.type, texture.format);
+      ID3D12Resource* const resource = made->Add(texture.type, texture.format, 1, shares(texture));
       if (resource == nullptr) return fail("no memory");
       if (texture.descriptor != 0) Written(resource, texture.format, texture.descriptor);
 #if defined(NRD_INPUT_HASH)
@@ -18259,8 +18287,8 @@ class RtScene12 {
       recorded.reset();
     }
 #endif
-    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}, made in {} ms{}.\n{}", slow_report_.empty() ? "" : "\n", name,
-                                made->Bytes() >> 20, width, height, made_ms, programs_kept ? " (its pipelines kept)" : "", MemoryLine(memory_adapter_.Get(), std::format("{} made", name)));
+    slow_report_ += std::format("{}[TW ray tracing] {}: {} MB at {} x {}, made in {} ms{}, {} MB more are other denoisers' too.\n{}", slow_report_.empty() ? "" : "\n", name,
+                                made->Bytes() >> 20, width, height, made_ms, programs_kept ? " (its pipelines kept)" : "", made->Bytes(true) >> 20, MemoryLine(memory_adapter_.Get(), std::format("{} made", name)));
     signal->denoiser = std::move(made);
     signal->size = {width, height};
     return true;
@@ -24314,9 +24342,10 @@ class RtScene12 {
     // R-876 (bit-identical, faster): one front dispatch for SIGMA and the AO REBLUR (rt_nrd_front_SUN_AMBIENT), and their
     // finishes' sky from the front's R32F view depth, not the RGBA32F positions. Test switches (A/B arms on one helper):
     // RENODX_TW_TEST_NRD_OLD_FRONT / _OLD_FINISH, the two fronts / the positions as before; RENODX_TW_TEST_NRD_AO_OFF, no
-    // AO denoiser (the ambient keeps the built-in history; SIGMA alone).
+    // AO denoiser (the ambient keeps the built-in history; SIGMA alone). The one front writes one view depth for both: not with
+    // RENODX_TW_TEST_NRD_PRIVATE.
     static const bool nrd_ao_off = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_AO_OFF", nullptr, 0) != 0;
-    static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0;
+    static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0 && !TestNrdPrivate();
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
     for (NrdSignal* signal : EveryNrd()) {
       // Late light's come and go with the view, not with a setting: kept longer, each making stalls the frame.
@@ -24368,9 +24397,10 @@ class RtScene12 {
           {nrd::ResourceType::IN_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM, NRD_SUN_TRANSLUCENCY},
           {nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM, 0},
       }};
-      static constexpr std::array<NrdTexture, 4> AMBIENT_TEXTURES = {{
+      const std::array<NrdTexture, 4> ambient_textures = {{
           {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_AMBIENT_VIEW_Z},
-          {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_AMBIENT_NORMAL_ROUGHNESS},
+          // Faster AO's (PATH_AO_OPEN_SHARE below) is the depth's normal, not the sun's.
+          {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_AMBIENT_NORMAL_ROUGHNESS, (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE) == 0},
           // R16_FLOAT: the hit distances go to 2 [NV: NRD 8f54396 NRDDescs.h IN_DIFF_HITDIST "R16f+"].
           {nrd::ResourceType::IN_DIFF_HITDIST, DXGI_FORMAT_R16_FLOAT, NRD_AMBIENT_SIGNAL},
           {nrd::ResourceType::OUT_DIFF_HITDIST, DXGI_FORMAT_R16_FLOAT, 0},
@@ -24386,7 +24416,7 @@ class RtScene12 {
                              frame, 1 + dlaa_bridge::RT_LATE_LAYERS);
       nrd_ambient = ambient_by_nrd && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0 && !ao_half && !nrd_ao_off
                     && EnsureNrd(&nrd_ambient_, nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION, "NRD REBLUR (AO)", {std::data(RT_NRD_FRONT_AMBIENT), std::size(RT_NRD_FRONT_AMBIENT)},
-                                 ambient_finish, nrd_width, nrd_height, AMBIENT_TEXTURES, frame);
+                                 ambient_finish, nrd_width, nrd_height, ambient_textures, frame);
       if (nrd_one_front && nrd_sun && nrd_ambient && !nrd_front_both_ && !nrd_front_both_failed_) {
         nrd_front_both_failed_ = !MakePso(std::data(RT_NRD_FRONT_SUN_AMBIENT), std::size(RT_NRD_FRONT_SUN_AMBIENT), &nrd_front_both_);
         if (nrd_front_both_failed_) {
@@ -25533,6 +25563,7 @@ class RtScene12 {
         if (one_front) continue;
         list->SetPipelineState(signal->front.Get());
         list->Dispatch((shared.rt_width + 7) / 8, (shared.rt_height + 7) / 8, 1);
+        list->ResourceBarrier(1, &uav_barrier);  // both write the one view depth
       }
       if (one_front) {
         list->SetPipelineState(nrd_front_both_.Get());
@@ -30125,6 +30156,7 @@ class RtScene12 {
   // Kept when a denoiser goes: its textures are the memory, and its pipelines the driver may have to build again. One for all signals
   // with that denoiser and finishing pass, made ahead by Initialize.
   std::map<std::pair<nrd::Denoiser, const void*>, Nrd12::Programs> nrd_programs_;
+  NrdSharedTextures nrd_textures_;
   NrdSignal nrd_sun_;
   std::array<NrdSignal, dlaa_bridge::RT_LATE_LAYERS> nrd_late_;
   std::array<const Nrd12*, dlaa_bridge::RT_LATE_LAYERS> late_views_ = {};  // whose inputs LATE_VIEW_Z's views name (null: none known)
