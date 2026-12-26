@@ -266,6 +266,8 @@ $mutants = @(
      Edit = '((one_ray && tw_unified_mutant != 120) ? 0u : ' },
   @{ N = 121; Gate = 27; AttilaOnly = $true; File = 'rt_scene.hpp'; What = 'no lamp at the one ray''s hit'; Anchor = '.path_torch_light = sliders.path_torch_light != 0.f || one_ray,'
      Edit = '.path_torch_light = sliders.path_torch_light != 0.f || (one_ray && tw_unified_mutant != 121),' },
+  @{ N = 165; Gate = 27; AttilaOnly = $true; File = 'rt_core.hpp'; What = 'Path Tracing at 0 Bounces taken for the one ray'; Anchor = '(runtime.settings.path_one_ray ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)'
+     Edit = '((tw_unified_mutant == 165 ? runtime.settings.path_bounces == 0 : runtime.settings.path_one_ray) ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)' },
   @{ N = 122; Gate = 6; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'an ambient occlusion method ends the saved ReSTIR PT'; Anchor = "  Values values;`n#else"
      Edit = "  Values values;`n  if (tw_unified_mutant == 122 && b.unified && method != AO_PATHS) values.emplace_back(`"PathTracedUnified`", 0.f);`n#else" },
   @{ N = 123; Gate = 25; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Own Sky Rays shown under Rays'; Anchor = 'AoMethodOf(b) == AO_PATHS && path_gi();'

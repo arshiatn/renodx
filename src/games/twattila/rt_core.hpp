@@ -7405,6 +7405,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                              // The sky as NVIDIA's map, the game's look kept (R-2383). Not for a game whose six colours follow the camera
                              // (Warhammer III: a bake every frame) or that hands over finished light (R.U.S.E.).
                              | (runtime.path_ambient_on ? (1u << dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) : 0u)
+                             | (runtime.settings.path_one_ray ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)
 #endif
                                  )
                           : 0u,

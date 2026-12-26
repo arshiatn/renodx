@@ -127,6 +127,8 @@ static const uint LIGHTS_LOBE_GUIDE = 16384u;
 static const uint LIGHTS_OCCLUSION_NORMAL = 1u << 25;
 // A reflections request's (every build): water_lobe holds this frame's rivers (dlaa_bridge.h RT_REFLECTION_WATER_LOBE).
 static const uint LIGHTS_WATER_LOBE = 1u << 26;
+// A paths request's (every build): the Rays step's one ray (dlaa_bridge.h RT_RESTIR_ONE_RAY; rt_path.hlsli `roulette_runs`).
+static const uint LIGHTS_ONE_RAY = 1u << 28;
 #if defined(TORCHES_IN_BOUNCE)
 // lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1
 // a local light's sample a bounce texel, its light in the bounce; 2 the bounce only theirs, a measurement; 3 Torch and

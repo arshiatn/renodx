@@ -68,6 +68,8 @@
 // 25. Light Bounce Rays, NVIDIA's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl, IntroHitLighting.hlsli]: an open ground beside an endless
 //    wall the camera does not see, once at the picture's left and once at its top, under an even sky of 1: half sky + half wall x albedo x half
 //    sky, from 0.04 m off the wall on; the paths' loop and SHaRC's with an empty cache. The host's own text says how many surfaces past the first it hands on.
+//    No roulette: a ray that met the wall brings the wall's albedo or nothing, never more. The same request without the one ray's sign
+//    (Path Tracing at 0 Bounces) has it.
 // 26. The campaign map, 0.04 units a metre, its ground and a ceiling 2 m up two triangles of 678 x 556 units each, the camera 500 units
 //    from the map's corner: the furnace's light is 1 there and in the same room at full size (each visibility ray ends 0.02 m, not
 //    units, before its sample), and none comes through a wall 0.3 m (0.012 units) under the ceiling.
@@ -135,6 +137,7 @@ constexpr uint32_t PATH_AMBIENT = 262144u;
 constexpr uint32_t PATH_NRD = 268435456u;
 constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
 constexpr uint32_t NRD_BOUNCE = 4194304u;  // rt_scene.hlsli's
+constexpr uint32_t LIGHTS_ONE_RAY = 1u << 28;  // rt_camera.hlsli's
 
 // samples.cs_6_5.hlsl's kinds.
 enum class Sample : uint32_t { None, Sky, Ceiling, Own, Given, Plant, Broken, Strips, Faces, Plate, Near };
@@ -2075,11 +2078,13 @@ int main(int argc, char** argv) {
         set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_AMBIENT | PATH_KEEP_CUBE);
         set(pass, "Paths", "path_samples", 1u);
         set(pass, "Paths", "path_bounces", bounces);
+        set(pass, "Paths", "lights_in_bounce", LIGHTS_ONE_RAY);
         set(pass, "Paths", "bounce_range", RANGE);
         set(pass, "Paths", "sky_range", RANGE);
         set(pass, "Paths", "sharc_scene_scale", 50.f);
         std::array<double, 2> sums = {};
         std::array<double, 2> counts = {};
+        size_t raised = 0;  // rays with the light of one the roulette kept: 1.02 x the wall's
         for (uint32_t index = 0; index < FRAMES; ++index) {
           ++frame;
           set(pass, "Settings", "frame", frame);
@@ -2092,7 +2097,9 @@ int main(int argc, char** argv) {
               const double from_wall = ((((left ? x : y) * SCALE) + (SCALE / 2)) + 0.5) * (TEXEL / SCALE);
               for (size_t column = 0; column < COLUMNS.size(); ++column) {
                 if (from_wall < COLUMNS[column].from || from_wall > COLUMNS[column].to) continue;
-                sums[column] += light[(size_t{y} * width) + x].y;
+                const float arrived = light[(size_t{y} * width) + x].y;
+                raised += (arrived > ALBEDO * 1.01f && arrived < 0.99f) ? 1 : 0;
+                sums[column] += arrived;
                 counts[column] += 1.0;
               }
             }
@@ -2105,6 +2112,18 @@ int main(int argc, char** argv) {
                       COLUMNS[column].wanted, held ? "" : "  OFF");
           holds &= held;
         }
+        if (raised != 0) std::printf("   %s: %zu rays brighter than the wall: the roulette runs  OFF\n", build, raised);
+        holds &= raised == 0;
+        // Path Tracing at 0 Bounces: the last frame's rays again without the sign, and some bring the kept paths' 1.02 x the wall's
+        // [NV: RTXPT 1.9.0 PathTracerHandleHit.hlsli:490, after every surface].
+        set(pass, "Paths", "lights_in_bounce", 0u);
+        dispatch(pass, width, height);
+        std::vector<Float4> unsigned_light;
+        read(bounce.Get(), &unsigned_light, 0, width, height);
+        size_t boosted = 0;
+        for (const Float4& texel : unsigned_light) boosted += (texel.y > ALBEDO * 1.01f && texel.y < 0.99f) ? 1 : 0;
+        std::printf("   %s: %zu rays of Path Tracing at 0 Bounces kept by its roulette%s\n", build, boosted, (boosted != 0) ? "" : "  OFF");
+        holds &= boosted != 0;
       }
     }
     bound.erase("position_pool");
@@ -2287,6 +2306,8 @@ int main(int argc, char** argv) {
        "if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, shade.rgb, sky_there)) {",
        "if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, shade.rgb, sky_there) && vertex != 0u) {", 25},
       {"one ray: no ray to the sky from the hit", "rt_path.hlsli", "#define PATH_VERTICES (PATH_BOUNCES + 1u)", "#define PATH_VERTICES PATH_BOUNCES", 25},
+      {"one ray: Path Tracing's roulette", "rt_path.hlsli", "!reuse && (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "!reuse;", 25},
+      {"Path Tracing at 0 Bounces without its roulette", "rt_path.hlsli", "!reuse && (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;", "!reuse && path_bounces != 0u;", 25},
       {"one ray, SHaRC's loop: Path Tracing's one surface more", "rt_sharc_path.hlsli", "#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_",
        "#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_\n#undef PATH_BOUNCES\n#define PATH_BOUNCES (path_bounces + 1u)", 25},
       {"one ray, SHaRC's loop: a first ray that meets nothing brings nothing", "rt_sharc_path.hlsli",

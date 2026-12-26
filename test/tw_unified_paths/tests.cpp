@@ -1684,7 +1684,7 @@ static bool RaysWords(Scene* scene) {
                | bridge_api::RT_PATH_REUSE_NEAR | bridge_api::RT_PATH_REUSE_BALANCED | bridge_api::RT_PATH_REUSE_BALANCED_RAYTRACED
                | (denoiser == RECONSTRUCTION ? bridge_api::RT_PATH_RECONSTRUCTED : 0u) | (sharc ? bridge_api::RT_PATH_SHARC : 0u)
                | (sky_known ? (SKY | bridge_api::RT_PATH_SUN_LIGHT) : 0u);
-      restir = bridge_api::RT_RESTIR_HISTORY_KAJIYA | (sharc ? bridge_api::RT_RESTIR_SHARC_DEPTH_3 : 0u) | SkyForm(paths);
+      restir = bridge_api::RT_RESTIR_HISTORY_KAJIYA | bridge_api::RT_RESTIR_ONE_RAY | (sharc ? bridge_api::RT_RESTIR_SHARC_DEPTH_3 : 0u) | SkyForm(paths);
     }
     const uint32_t bounces = ATTILA64 ? 0u : 2u;
     if (!bounce || bounce->paths != paths || bounce->restir != restir || bounce->bounces != bounces) {
@@ -1696,6 +1696,20 @@ static bool RaysWords(Scene* scene) {
       if (tw_unified_mutant != 0) break;
     }
   }
+  // Path Tracing at 0 Bounces asks for 0 surfaces too and is not the one ray: the helper keeps its firefly filter and its roulette.
+  core::Sliders no_bounces;
+  no_bounces.sun_shadows = 1.f;
+  no_bounces.light_bounce = 2.f;
+  no_bounces.path_bounces = 0.f;
+  no_bounces.unified = 0.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  Restart(scene);
+  scene->settings = core::SettingsOf(no_bounces, aa_sliders, 1.f);
+  Present(scene);
+  std::optional<Words> paths_at_zero;
+  for (int frame = 0; frame < FRAMES; ++frame) paths_at_zero = BounceFrame(scene, {}).bounce;
+  right = right && paths_at_zero && paths_at_zero->bounces == 0u && (paths_at_zero->paths & bridge_api::RT_PATH_TRACING) != 0u
+          && (paths_at_zero->restir & bridge_api::RT_RESTIR_ONE_RAY) == 0u;
   core::internal::sun_colour = 0;
   core::internal::ambient_cube = 1;
   return right;

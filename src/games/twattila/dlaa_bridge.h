@@ -292,6 +292,9 @@ constexpr uint32_t RT_RESTIR_PT_BOUNCE = 32768;
 // as before; 1: Game's Look, the map fitted to the game's six ambient colours; 2: NVIDIA's, the map as it is. The frame's reflections
 // follow the Light Bounce's. Older helpers ignore them.
 constexpr uint32_t RT_RESTIR_SKY_FORM_SHIFT = 17;
+// With RT_PATH_TRACING: the Rays step's one ray (Attila 64), not Path Tracing at 0 Bounces: neither the firefly filter nor the roulette
+// [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:111-161]. Older helpers ignore it.
+constexpr uint32_t RT_RESTIR_ONE_RAY = 2097152;
 // The helper this header is built with has ReSTIR PT (R-1865). Off, the add-on asks for none of the unified mode: its helper would
 // run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = true;

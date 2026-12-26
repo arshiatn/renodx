@@ -9281,6 +9281,9 @@ class RtScene12 {
           const DWORD length = GetEnvironmentVariableW(L"RENODX_TW_SHARC_SCENE_SCALE", value.data(), static_cast<DWORD>(value.size()));
           return (length != 0 && length < value.size()) ? std::wcstof(value.data(), nullptr) : 0.f;
         }();
+        // The Rays step's one ray. Path Tracing at 0 Bounces is none: NVIDIA's path tracer has its firefly filter and its roulette at every
+        // count of bounces [NV: RTXPT 1.9.0 Rtxpt\Sample.cpp:2271, PathTracerHandleHit.hlsli:490].
+        const bool rays_step = path_traced && (restir_flags & dlaa_bridge::RT_RESTIR_ONE_RAY) != 0;
         PathConstants constants = {
             .bounce_width = render_pixels ? width : shared.rt_bounce_width,
             .bounce_height = render_pixels ? height : shared.rt_bounce_height,
@@ -9320,6 +9323,7 @@ class RtScene12 {
 #endif
                                 | ((shine_in_paths && !water_kernel) ? LIGHTS_SHINE_IN_PATHS : 0u)
                                 | (torch_light ? LIGHTS_IN_PATHS : 0u) | (regir ? LIGHTS_REGIR : 0u) | (torch_traced ? LIGHTS_TORCH_IRRADIANCE : 0u)
+                                | (rays_step ? LIGHTS_ONE_RAY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_TAIL_SKY) != 0) ? LIGHTS_TAIL_SKY : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_SHORT_RANGE) != 0) ? LIGHTS_SHORT_RANGE : 0u)
                                 | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? LIGHTS_RECONSTRUCTED : 0u)
@@ -9723,7 +9727,7 @@ class RtScene12 {
         // Rtxpt\Sample.cpp:2271 in every frame].
         const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));
         // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-159 has none].
-        constants.neeat_firefly_threshold = (path_traced && shared.rt_path_bounces == 0) ? 0.f : firefly.paths;
+        constants.neeat_firefly_threshold = rays_step ? 0.f : firefly.paths;
         constants.neeat_firefly_training = firefly.training;
 #endif
         std::memcpy(slot.paths_data, &constants, sizeof(constants));
@@ -12699,6 +12703,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_LOBE_GUIDE
   static constexpr uint32_t LIGHTS_OCCLUSION_NORMAL = 1u << 25;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_OCCLUSION_NORMAL
   static constexpr uint32_t LIGHTS_WATER_LOBE = 1u << 26;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_WATER_LOBE
+  static constexpr uint32_t LIGHTS_ONE_RAY = 1u << 28;  // rt_camera.hlsli: a paths request's RT_RESTIR_ONE_RAY
   static constexpr uint32_t LIGHTS_ALL = 32768;  // rt_camera.hlsli: a trace's whose first surfaces pick from the torches' whole list
   // rt_camera.hlsli, a paths request's whose hits pick the torches by NEE-AT (neeat_twins_): the torches looked at and the rays there
   // (NEEAT_PICKS).

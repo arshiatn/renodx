@@ -2994,8 +2994,9 @@ void PathTraceTexel(uint2 id) {
   const float3 sky_calibration = SkyCalibration(normal);
   const float first_range = FirstRange();
 #if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
-  // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl has none].
-  roulette_runs = !reuse && path_bounces != 0u;
+  // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl has none]; Path Tracing at 0 Bounces has it after the
+  // screen's surface [NV: PathTracerHandleHit.hlsli:490].
+  roulette_runs = !reuse && (lights_in_bounce & LIGHTS_ONE_RAY) == 0u;
   roulette_colour = ((path_flags & PATH_GUIDES) != 0u)
                         ? guide_albedo[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb
                         : UNSEEN_ALBEDO;

@@ -1439,7 +1439,7 @@ int main(int argc, char** argv) {
          "        // Rtxpt\\Sample.cpp:2271 in every frame].\n"
          "        const FireflyThresholds firefly = FireflyThresholdsOf(NeeatMode(shared, version), MiddleGrey(shared, version));\n"
          "        // None for the Rays step's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-159 has none].\n"
-         "        constants.neeat_firefly_threshold = (path_traced && shared.rt_path_bounces == 0) ? 0.f : firefly.paths;\n"
+         "        constants.neeat_firefly_threshold = rays_step ? 0.f : firefly.paths;\n"
          "        constants.neeat_firefly_training = firefly.training;\n"
          "#endif\n",
          "        const FireflyThresholds firefly = FireflyThresholdsOf(dlaa_bridge::RENDER_SIZES_DLAA, MiddleGrey(shared, version));\n"
@@ -1447,6 +1447,10 @@ int main(int argc, char** argv) {
          "          constants.neeat_firefly_threshold = firefly.training;\n"
          "          constants.neeat_firefly_training = firefly.paths;\n"
          "        }\n"},
+        {"no filter for the Rays step alone, not for Path Tracing at 0 Bounces",
+         "        const bool rays_step = path_traced && (restir_flags & dlaa_bridge::RT_RESTIR_ONE_RAY) != 0;\n",
+         "        const bool rays_step = path_traced && shared.rt_path_bounces == 0;\n"},
+        {"and no roulette", "                                | (rays_step ? LIGHTS_ONE_RAY : 0u)\n", ""},
         {"NEE-AT's own at the same mode", "                      .dlss_mode = NeeatMode(shared, version),\n", "                      .dlss_mode = dlaa_bridge::RENDER_SIZES_DLAA,\n"},
         {"and the same grey", "                      .middle_grey = MiddleGrey(shared, version)};\n", "                      .middle_grey = shared.rt_middle_grey};\n"},
         {"the scene's grey is asked for wherever rays bring light", "  aa->middle_grey = settings.path_tracing || settings.reflections || aa->torch_di;\n", "  aa->middle_grey = aa->torch_di;\n"},
