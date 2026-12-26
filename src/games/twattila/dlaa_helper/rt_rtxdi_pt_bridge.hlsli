@@ -1331,65 +1331,12 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
     if (sky_only) break;
     SurfacePoint surface_point = (SurfacePoint)0;
-    float3 sharp_colour = 0.f;
-#if defined(RT_HIT_MATERIALS)
-    HitMaterial material = (HitMaterial)0;  // values before the branch: dxc carries the last ones round the loop (R-1952)
-    MaterialSlot hit_slot = (MaterialSlot)0;
-#endif
     RAB_RayPayload payload = (RAB_RayPayload)0;
     if (hit) {
       // RTXPT's one point at the vertex, its face normal and error scale for the starts, as PathRadiance's (R-1974).
       surface_point = HitSurfacePoint(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(),
                                       query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), ray.Direction);
       payload.hit_distance = query.CommittedRayT();
-      // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS OP-003: until R-2386 reads the hit's
-      // texture as NVIDIA does], else, as everywhere, a cell's.
-#if defined(RT_HIT_MATERIALS)
-      // Not at the initial path's last hit, which lights nothing (below), but for the mirror's record.
-      [branch] if (!(initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) || (user_data.psr.enabled && user_data.psr.active)) {
-        material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
-        BendHitNormal(material, -ray.Direction);
-        hit_slot = SlotOf(material, SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16, -ray.Direction);
-      }
-      sharp_colour = hit_slot.base;
-#else
-      if (sharp) sharp_colour = HitColour(surface_point.position, surface_point.face_normal);
-#endif
-      if (user_data.psr.enabled && user_data.psr.active) {
-        // As soon as the hit is known, whether the path goes on or not: the record is the pixel's picture, not the path's.
-        // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:208-246, called while the hit is loaded
-        // (RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:263).
-        user_data.psr.length += payload.hit_distance;
-        user_data.psr.mirror = mul(user_data.psr.mirror, float3x3(float3(1.f, 0.f, 0.f) - 2.f * from.normal.x * from.normal,
-                                                                  float3(0.f, 1.f, 0.f) - 2.f * from.normal.y * from.normal,
-                                                                  float3(0.f, 0.f, 1.f) - 2.f * from.normal.z * from.normal));
-        // What a mirror shows is matte without the hits' materials: with them the hit's own shading normal, colour, roughness and F0, and no
-        // Russian roulette while `active` (RAB_PathTracer.hlsli:64-67, :474).
-        user_data.psr.roughness = 1.f;
-        user_data.psr.specular_albedo = 0u;
-#if defined(RT_HIT_MATERIALS)
-#if defined(MUTANT_SLOT_RECORD_BARE)
-        user_data.psr.normal = mul(user_data.psr.mirror, surface_point.face_normal);  // tests only: the record as if no material were read, the path as it is
-        sharp_colour = HitColour(surface_point.position, surface_point.face_normal);
-#else
-        user_data.psr.normal = mul(user_data.psr.mirror, hit_slot.normal);
-        if (slot_unified && !hit_slot.plain) {
-          user_data.psr.roughness = hit_slot.roughness;
-          const uint3 specular = uint3(saturate(RrSpecularAlbedo(hit_slot.f0, hit_slot.roughness, dot(hit_slot.normal, -ray.Direction))) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
-          user_data.psr.specular_albedo = specular.r | (specular.g << 11) | (specular.b << 22);
-        }
-#endif
-#else
-        user_data.psr.normal = mul(user_data.psr.mirror, surface_point.face_normal);
-#endif
-#if defined(MUTANT_PSR_OWN_COLOUR)
-        const uint3 colour = uint3(saturate(from.albedo) * float3(2047.f, 2047.f, 1023.f) + 0.5f);  // tests only: the mirror's own
-#else
-        const uint3 colour = uint3(saturate(sharp_colour) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
-#endif
-        user_data.psr.albedo = colour.r | (colour.g << 11) | (colour.b << 22);
-        user_data.psr.recorded = true;
-      }
     }
     if (primary && !sharp) {
       // The primary's segment runs from where its ray left (RAB_GetSurfaceWorldPos, the place the shift's Jacobian and joint start at too:
@@ -1504,6 +1451,62 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         if (primary && !initial) ctx.RecordEmissiveLightSample(sky, from, random.initialRandomSamplerState);
       }
       break;
+    }
+    // The hit is read behind the primary's own draw and the miss, so that only what the path still asks for is held over the read: NVIDIA's
+    // order, the trace's result kept, the miss left, then the surface loaded and the record made. A mirror's first draw is sharp: nothing between ends it.
+    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:526-548, :382, :263.
+    float3 sharp_colour = 0.f;
+#if defined(RT_HIT_MATERIALS)
+    HitMaterial material = (HitMaterial)0;  // values before the branch: dxc carries the last ones round the loop (R-1952)
+    MaterialSlot hit_slot = (MaterialSlot)0;
+#endif
+    // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS OP-003: until R-2386 reads the hit's
+    // texture as NVIDIA does], else, as everywhere, a cell's.
+#if defined(RT_HIT_MATERIALS)
+    // Not at the initial path's last hit, which lights nothing (below), but for the mirror's record.
+    [branch] if (!(initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) || (user_data.psr.enabled && user_data.psr.active)) {
+      material = READ_HIT_MATERIAL(query, surface_point, ray.Direction, cone);
+      BendHitNormal(material, -ray.Direction);
+      hit_slot = SlotOf(material, SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16, -ray.Direction);
+    }
+    sharp_colour = hit_slot.base;
+#else
+    if (sharp) sharp_colour = HitColour(surface_point.position, surface_point.face_normal);
+#endif
+    if (user_data.psr.enabled && user_data.psr.active) {
+      // As soon as the hit is known, whether the path goes on or not: the record is the pixel's picture, not the path's.
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:208-246, called while the hit is loaded
+      // (RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:263).
+      user_data.psr.length += payload.hit_distance;
+      user_data.psr.mirror = mul(user_data.psr.mirror, float3x3(float3(1.f, 0.f, 0.f) - 2.f * from.normal.x * from.normal,
+                                                                float3(0.f, 1.f, 0.f) - 2.f * from.normal.y * from.normal,
+                                                                float3(0.f, 0.f, 1.f) - 2.f * from.normal.z * from.normal));
+      // What a mirror shows is matte without the hits' materials: with them the hit's own shading normal, colour, roughness and F0, and no
+      // Russian roulette while `active` (RAB_PathTracer.hlsli:64-67, :474).
+      user_data.psr.roughness = 1.f;
+      user_data.psr.specular_albedo = 0u;
+#if defined(RT_HIT_MATERIALS)
+#if defined(MUTANT_SLOT_RECORD_BARE)
+      user_data.psr.normal = mul(user_data.psr.mirror, surface_point.face_normal);  // tests only: the record as if no material were read, the path as it is
+      sharp_colour = HitColour(surface_point.position, surface_point.face_normal);
+#else
+      user_data.psr.normal = mul(user_data.psr.mirror, hit_slot.normal);
+      if (slot_unified && !hit_slot.plain) {
+        user_data.psr.roughness = hit_slot.roughness;
+        const uint3 specular = uint3(saturate(RrSpecularAlbedo(hit_slot.f0, hit_slot.roughness, dot(hit_slot.normal, -ray.Direction))) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
+        user_data.psr.specular_albedo = specular.r | (specular.g << 11) | (specular.b << 22);
+      }
+#endif
+#else
+      user_data.psr.normal = mul(user_data.psr.mirror, surface_point.face_normal);
+#endif
+#if defined(MUTANT_PSR_OWN_COLOUR)
+      const uint3 colour = uint3(saturate(from.albedo) * float3(2047.f, 2047.f, 1023.f) + 0.5f);  // tests only: the mirror's own
+#else
+      const uint3 colour = uint3(saturate(sharp_colour) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
+#endif
+      user_data.psr.albedo = colour.r | (colour.g << 11) | (colour.b << 22);
+      user_data.psr.recorded = true;
     }
     // The initial path's last ray brings only a sky: its context takes no light vertex past the last bounce
     // (InitialSamplingPathTracerContext.hlsli:203), and no next ray starts at its hit.
