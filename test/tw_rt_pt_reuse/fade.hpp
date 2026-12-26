@@ -8,7 +8,8 @@
 // light with it, made here of two truths in which nothing fades. The camera looks through a box onto the ground: under it a path
 // arrives only past the box (1 - s of the open ground's light), beside it (the ground within 1 m) the box takes a part. Each form of
 // reuse (NVIDIA's, neighbours in pairs, last frame's scene) is judged by itself, on a share that stands and on one that moves, and has to
-// turn red by itself under each planted fault. planes\fade.txt: the picture in tiles, for reuse_judge.py.
+// turn red by itself under each planted fault (Faulted: by its light or by its scatter). planes\fade.txt: the picture in tiles, for
+// reuse_judge.py.
 
 #pragma once
 
@@ -67,11 +68,13 @@ class FadePlays {
   static constexpr uint32_t MOVES_FROM = 24;
   static constexpr uint32_t MOVES_OVER = 12;
   static constexpr double FAULT = 0.05;       // how far off a planted fault has to be
+  static constexpr double SCATTER = 0.2;      // and how much more a pixel's mean square, over the right number's
 
-  // The light of the ground under the box and beside it, a pixel's mean.
+  // The light of the ground under the box and beside it, a pixel's mean, and the mean square of a pixel's under it.
   struct Light {
     double inside = 0.;
     double beside = 0.;
+    double square = 0.;
   };
 
   static double ShareOf(uint32_t share) { return static_cast<double>(share) / WHOLE; }
@@ -135,12 +138,15 @@ class FadePlays {
   }
   Light LightOf(const std::vector<Row4>& picture) const {
     std::array<double, 3> sums = {};
+    std::array<double, 3> squares = {};
     std::array<double, 3> pixels = {};
     for (size_t pixel = 0; pixel < picture.size(); ++pixel) {
-      sums[regions_[pixel]] += Luminance(picture[pixel]);
+      const double luminance = Luminance(picture[pixel]);
+      sums[regions_[pixel]] += luminance;
+      squares[regions_[pixel]] += luminance * luminance;
       ++pixels[regions_[pixel]];
     }
-    return {.inside = sums[1] / pixels[1], .beside = sums[2] / pixels[2]};
+    return {.inside = sums[1] / pixels[1], .beside = sums[2] / pixels[2], .square = squares[1] / pixels[1]};
   }
 
   // The light in each of `frames` frames of each start; empty: the run pauses here, or a pass failed.
@@ -154,27 +160,31 @@ class FadePlays {
         });
       });
     };
-    if (!crew_->Kept(std::format("{}_{}", view.name, form.name), &light, play)) return {};
+    if (!crew_->Kept(std::format("light_{}_{}", view.name, form.name), &light, play)) return {};
     return light;
   }
-  // A standing share as the light tells it: what is left of the open ground's under the box, and the box's part of what it takes beside it.
+  // A standing share as the light tells it: what is left of the open ground's under the box, and the box's part of what it takes beside it;
+  // `square`: a pixel's mean square under the box.
   struct Told {
     Mean passed;
     Mean taken;
+    Mean square;
   };
   std::optional<Told> Standing(uint32_t share, const Form& form) const {
     const std::vector<Light> light = Played(Standing(share), form, FRAMES);
     if (light.empty()) return std::nullopt;
     std::vector<double> passed(STARTS);
     std::vector<double> taken(STARTS);
+    std::vector<double> square(STARTS);
     for (uint32_t start = 0; start < STARTS; ++start) {
       for (uint32_t frame = SETTLED; frame < FRAMES; ++frame) {
         const Light& at = light[(size_t{start} * FRAMES) + frame];
         passed[start] += at.inside / without_.inside / (FRAMES - SETTLED);
         taken[start] += (without_.beside - at.beside) / (without_.beside - with_.beside) / (FRAMES - SETTLED);
+        square[start] += at.square / (FRAMES - SETTLED);
       }
     }
-    return Told{.passed = MeanOf(passed), .taken = MeanOf(taken)};
+    return Told{.passed = MeanOf(passed), .taken = MeanOf(taken), .square = MeanOf(square)};
   }
   // The light under the box while its share moves, over the exact light of the same frames; `caught_up`: the first frame after the move with
   // 90 % of it.
@@ -260,19 +270,32 @@ class FadePlays {
     return true;
   }
 
+  // The pixel's number, asked by the new path and by the moves alike, takes light from a standing share. Any other wrong number leaves its mean
+  // right: where a way back is refused the new path counts whole, and what the kept ones lose is what they had too much
+  // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:356-360, :429-438). It shows in the scatter: a pixel's mean square is
+  // 6 to 6.5 times the right one's in fade_place and fade_new and 1.4 to 1.5 times in fade_wrapper (calculated from those weights).
   bool Faulted(const std::vector<TextChange>& changes) {
+    const bool by_light = part_ == "fade_pixel";
     for (Form form : Reusing()) {
+      const std::optional<Told> right = Standing(STANDING, form);
+      if (!right) return false;
       form.name += part_.substr(4);
       form.changes = changes;
       const std::optional<Told> told = Standing(STANDING, form);
       if (!told) return false;
-      const double right = 1. - ShareOf(STANDING);
-      Check(std::abs(told->passed.value - right) > FAULT + (5. * told->passed.error), std::format("control {}: under the box {:.4f} of the open light (right {:.4f}, error {:.4f})", form.name, told->passed.value, right, told->passed.error));
+      const double passes = 1. - ShareOf(STANDING);
+      const double scatter = told->square.value / right->square.value;
+      const double error = scatter * std::hypot(told->square.error / told->square.value, right->square.error / right->square.value);
+      Check(by_light ? std::abs(told->passed.value - passes) > FAULT + (5. * told->passed.error) : scatter > 1. + SCATTER + (5. * error),
+            std::format("control {}: under the box {:.4f} of the open light (right {:.4f}, error {:.4f}), a pixel's mean square {:.3f} of the right number's (error {:.3f}); judged by the {}", form.name, told->passed.value, passes, told->passed.error, scatter, error, by_light ? "light" : "square"));
       for (const bool comes : {true, false}) {
         if (!comes && !form.last_scene) continue;
         const std::optional<Mean> shown = OnTheMove(comes, form);
         if (!shown) return false;
-        Check(std::abs(shown->value - 1.) > FAULT + (5. * shown->error), std::format("control {}, a thing that {}: {:.4f} of the exact light on the way (error {:.4f})", form.name, comes ? "comes" : "goes", shown->value, shown->error));
+        // With last frame's scene the light of these faults is nearly right on the way (calculated 1.00 to 1.01 for a thing that goes, .93 in
+        // fade_wrapper for one that comes): told, not judged.
+        const bool judged = by_light || (comes && !(form.last_scene && part_ == "fade_wrapper"));
+        Check(!judged || std::abs(shown->value - 1.) > FAULT + (5. * shown->error), std::format("control {}, a thing that {}: {:.4f} of the exact light on the way (error {:.4f}){}", form.name, comes ? "comes" : "goes", shown->value, shown->error, judged ? "" : " (told, not judged)"));
       }
     }
     return true;
