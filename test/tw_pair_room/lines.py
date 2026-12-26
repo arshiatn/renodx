@@ -34,6 +34,9 @@ FORGETS = "if (std::exchange(pair_room_, {}).Refused()) {"
 OWN_BYTES = "whole - (cleans_bounce ? std::min(BounceNrdBytes(), whole) : 0u);"
 BESIDE = "((!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0) ? PairBytesToCome() : 0u)"
 REFUSED = "        pair_room_.Refuse(frame);\n"
+KEPT = " | dlaa_bridge::RT_DI_OK_UNIFIED_MADE | dlaa_bridge::RT_DI_OK_UNIFIED_NEVER\n"
+NEVER = "if (!pt_formats_ || pt_set_.NeverMade()"
+MADE = "!pt_set_.pipelines.empty() && (pt_hybrid || !unified_set_.pipelines.empty())"
 # What, the file, whether it holds, the fault: a line (or how often it has to be there) and what stands there instead.
 CHECKS = (
     ("a look asks for no less than the making: what stays free is in both", SCENE,
@@ -63,6 +66,11 @@ CHECKS = (
     ("that look is one", SCENE, lambda text: 'words == " scale NRD"' in text, ('words == " scale NRD" || ', "")),
     ("its bytes are in the look and in the refusal", SCENE, lambda text: text.count("needed() + beside + VIDEO_ROOM_KEPT") + text.count("bytes_needed + beside + VIDEO_ROOM_KEPT") == 2,
      ("bytes_needed + beside + VIDEO_ROOM_KEPT", "bytes_needed + VIDEO_ROOM_KEPT")),
+    ("a trace keeps what is known of ReSTIR PT's pipelines", SCENE, lambda text: KEPT in text, (KEPT, "")),
+    ("a card without its formats never runs it", SCENE, lambda text: NEVER in text, (NEVER, "if (pt_set_.NeverMade()")),
+    ("the hybrid does not wait for the whole mode's pipelines", SCENE, lambda text: MADE in text, (MADE, "!pt_set_.pipelines.empty() && !unified_set_.pipelines.empty()")),
+    ("the new answer stands before the old one goes", SCENE, lambda text: in_order(text, "        di_ok_.fetch_or(pt_state);\n", "        di_ok_.fetch_and(pt_state | ~("),
+     ("        di_ok_.fetch_or(pt_state);\n", "")),
     ("the hits' materials leave the pair its memory", SCENE, lambda text: "          paths_room_ += PairBytesToCome();\n" in text, ("          paths_room_ += PairBytesToCome();\n", "")),
     ("the page says that it waits for room", CORE, lambda text: "return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);" in text,
      ("return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);", "return UnifiedState::FALLS_BACK;")),

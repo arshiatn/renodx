@@ -7482,6 +7482,7 @@ class RtScene12 {
     bool started = false;
     HRESULT failure = S_OK;  // the worker's last CreateComputePipelineState result (read after `making`: ordered)
     std::string_view without = "the hybrid runs";  // what a failure leaves, for the log
+    [[nodiscard]] bool NeverMade() const { return started && pipelines.empty() && !making.valid(); }
   };
   // The primary in the lights' permutations at (light_ratio ? 2 : 0) + (torch_written ? 1 : 0), as rt_lights_di's; the torches'
   // first pick is rt_di_initial's pass after it, in the DI request (d_s8h_1211 2.3).
@@ -7710,7 +7711,7 @@ class RtScene12 {
     if (!std::exchange(fog_march_ran_, false)) {
       fog_march_runs_ = 0;
     }
-    di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN
+    di_ok_.fetch_and(dlaa_bridge::RT_DI_OK_LIGHTS | dlaa_bridge::RT_DI_OK_SUN | dlaa_bridge::RT_DI_OK_UNIFIED_MADE | dlaa_bridge::RT_DI_OK_UNIFIED_NEVER
                      | ((version >= 32 && pt_answer_stands)
                             ? (dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM)
                             : 0u));
@@ -11902,6 +11903,24 @@ class RtScene12 {
         di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
+      }
+      if (pt_asked) {
+        uint32_t pt_state = 0;
+        if (!pt_formats_ || pt_set_.NeverMade() || (!pt_hybrid && unified_set_.NeverMade())) {
+          pt_state = dlaa_bridge::RT_DI_OK_UNIFIED_NEVER;
+        } else if (!pt_set_.pipelines.empty() && (pt_hybrid || !unified_set_.pipelines.empty())) {
+          pt_state = dlaa_bridge::RT_DI_OK_UNIFIED_MADE;
+        }
+        // What holds first: a steady request's answer reads the word between the two.
+        di_ok_.fetch_or(pt_state);
+        di_ok_.fetch_and(pt_state | ~(dlaa_bridge::RT_DI_OK_UNIFIED_MADE | dlaa_bridge::RT_DI_OK_UNIFIED_NEVER));
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+        if (pt_state != std::exchange(pt_state_told_, pt_state)) {
+          slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR PT's pipelines are answered '{}' at frame {}, its bounce {} x {}.", (slow_report_.empty() ? "" : "\n"),
+                                      (pt_state == 0) ? "on their way" : ((pt_state == dlaa_bridge::RT_DI_OK_UNIFIED_MADE) ? "made" : "never"), frame,
+                                      shared.rt_bounce_width, shared.rt_bounce_height);
+        }
+#endif
       }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
       if (const bool no_room = (di_ok_.load() & dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM) != 0; no_room != std::exchange(no_room_told_, no_room)) {
@@ -20135,9 +20154,8 @@ class RtScene12 {
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // While they wait the add-on sends none (TakesHitMaterials): the wait asks on by itself.
     if ((materials_on_ || place_with_materials || materials_wait_.Waits()) && !hit_materials_refused_) {
-      const auto never_made = [](const PipelineSet& set) { return set.started && set.pipelines.empty() && !set.making.valid(); };
       if (materials_wait_.PathsCome({.made = pt_reservoirs_ != nullptr,
-                                     .never = never_made(pt_set_) || (!pt_asked_hybrid_ && never_made(unified_set_)),
+                                     .never = pt_set_.NeverMade() || (!pt_asked_hybrid_ && unified_set_.NeverMade()),
                                      .refused = pt_refused_bytes_ != UINT64_MAX,
                                      .wants_room = pt_wants_room_})) {
         paths_room_ = PtBytesToCome(shared.rt_width, shared.rt_height, true);
@@ -30732,6 +30750,7 @@ class RtScene12 {
   std::string pt_said_ = "off: not asked";  // how it ran at the last log line
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
   bool no_room_told_ = false;  // its answer "no room" at the last log line
+  uint32_t pt_state_told_ = 0;  // and the one about its pipelines
 #endif
   bool pt_no_gi_said_ = false;              // "ReSTIR GI has no memory" was said
   // Between the worker and the request thread (StartPt): the last Light Bounce request that asked it found all it needs; the frame
