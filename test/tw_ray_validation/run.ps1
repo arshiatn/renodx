@@ -4,10 +4,10 @@
 # -Helper: the folder of a recorder build (RENODX_TW_RECORDER_BUILD=1, build.ps1) with D3D12\ beside it. -Recordings: recording folders, a ;
 # between two. -Base: the folder of such a build of the code before a change: the play without the switch must give its bytes.
 # -Out: the plays' folder. -Hard: the most seconds a play. A play that ended well with the same helper and recording is not repeated (its
-# played.txt); -JudgeOnly plays none.
+# played.txt); -JudgeOnly plays none; -Only: the rows to play, a comma between two, the others stay as they were played.
 # Never beside a timing, a GPU Trace, Aftermath or D3D12's GPU-based validation.
 param([string]$Helper, [string]$Recordings, [string]$Base = '', [string]$Out = '', [int]$Hard = 300, [double]$NeedVramGb = 17, [double]$NeedRamGb = 14,
-      [switch]$JudgeOnly)
+      [switch]$JudgeOnly, [string]$Only = '')
 $ErrorActionPreference = 'Stop'
 if ($Out -eq '') { $Out = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_ray_validation' }
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
@@ -30,10 +30,12 @@ if ($Base -ne '') {
 $folders = @($Recordings -split ';' | Where-Object { $_ })
 foreach ($row in $rows) { $row.Recording = $folders[0] }
 for ($i = 1; $i -lt $folders.Count; ++$i) { $rows += @{ Name = "on_$i"; Words = $on; Recording = $folders[$i] } }
+$asked = @($Only -split ',' | Where-Object { $_ })
+if ($unknown = @($asked | Where-Object { $_ -notin $rows.Name })) { throw "no such row: $unknown" }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $locked = Test-Path -LiteralPath $lockModule
 if ($locked) { Import-Module $lockModule -Force }
-foreach ($row in $(if ($JudgeOnly) { @() } else { $rows })) {
+foreach ($row in $(if ($JudgeOnly) { @() } elseif ($asked) { $rows | Where-Object { $_.Name -in $asked } } else { $rows })) {
   $dump = Join-Path $Out $row.Name
   $folder = $(if ($row.Helper) { $row.Helper } else { $Helper })
   $played = "$((Get-FileHash -LiteralPath "$folder\renodx-tw-dlaa64.exe" -Algorithm SHA256).Hash) $($row.Recording)"
