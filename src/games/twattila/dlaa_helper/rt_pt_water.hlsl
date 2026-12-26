@@ -79,6 +79,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   if ((smoke_store & SMOKE_STORE_BOXES) != 0u && user_data.first_distance > 0.f) {
     const float3 direction = reflect(-surface.view_direction, surface.normal);
     float3 smoke_light = 0.f;
+    // The store of the smoke's light read as the smoke in view reads it, without RTX Remix's random move (rt_smoke_lit.hlsli SmokeShares): this
+    // light goes into the mirrored sky's guide too, and a guide holds no noise (Ray Reconstruction's guide 3.4.1). At a shadow's edge in the
+    // smoke the move shifted the guide by up to 2.5 of 255 from frame to frame.
+    smoke_still = true;
     const float smoke = SmokeAlong(surface.origin, direction, min(user_data.first_distance, 1.0e4f) * 1.001f,
                                    surface.origin - direction * positions[pixel].w, smoke_light, 1.f);
     light = light * smoke + select(isfinite(smoke_light), smoke_light, 0.f);
