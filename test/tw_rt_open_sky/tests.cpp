@@ -3419,7 +3419,7 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 3>> plate;
       quad(&plate, {0.0, 99.5, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
       const Scene plate_scene = build_scene(plate);
-      const Change share_of_way = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif",
+      const Change share_of_way = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif",
                                                       "hit_distance * 0.99f)) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif"}}};
       Pass reuse_share_of_way;
       changes->change = &share_of_way;
@@ -3433,6 +3433,31 @@ int main(int argc, char** argv) {
       std::printf("%s 21 a plate 0.5 m before a sample 100 m up: largest %.5f (0), without it mean %.5f (lit); CONTROL 99 %% of the way: mean %.5f (lit)\n",
                   holds ? "PASS" : "FAIL", shaded[0], open[1], control[1]);
       if (!holds) ++failures;
+      // On a map of 0.04 units a metre (the eye's w): 0.2 m before a sample 100 m up, 0.008 units and 4.
+      for (Held& each : held) each.hit[1] = 4.f;
+      std::vector<std::array<float, 3>> map_plate;
+      quad(&map_plate, {0.0, 3.992, 0.0}, {500.0, 0.0, 0.0}, {0.0, 0.0, 500.0});
+      const Scene map_plate_scene = build_scene(map_plate);
+      const Change end_in_units = {"rt_path.hlsli", {{"VisibilityReach(hit_distance, SHADE_RAY_OFFSET * UnitsPerMetre()))) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif",
+                                                       "VisibilityReach(hit_distance, SHADE_RAY_OFFSET))) {\n    arriving += combined.light * (max(dot(normal, to_hit / hit_distance), 0.f) / 3.14159265f) * combined.weight;\n  }\n#endif"}}};
+      Pass reuse_in_units;
+      changes->change = &end_in_units;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_in_units));
+      changes->change = nullptr;
+      const auto on_map = [&](Pass* pass, const Scene& around) {
+        const std::array<float, 4> eye = {0.f, 0.f, 0.f, 0.04f};
+        set_constant(pass, "Paths", "eye", eye.data(), sizeof(eye));
+        const auto light = reuse_run(pass, around, held, 8.f, 0u, all);
+        set_constant(pass, "Paths", "eye", std::array<float, 4>{}.data(), sizeof(eye));
+        return light;
+      };
+      const auto map_shaded = on_map(&reuse, map_plate_scene);
+      const auto map_open = on_map(&reuse, far_scene);
+      const auto map_control = on_map(&reuse_in_units, map_plate_scene);
+      const bool map_holds = map_shaded[0] == 0.0 && map_open[1] > 1e-3 && map_control[1] > 1e-3;
+      std::printf("%s 21 the campaign map, a plate 0.2 m before it: largest %.5f (0), without it mean %.5f (lit); CONTROL the ray's end in units: mean %.5f (lit)\n",
+                  map_holds ? "PASS" : "FAIL", map_shaded[0], map_open[1], map_control[1]);
+      if (!map_holds) ++failures;
     }
     // X11.
     {

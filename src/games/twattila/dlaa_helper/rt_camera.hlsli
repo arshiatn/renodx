@@ -54,7 +54,7 @@ cbuffer Paths : register(b3) {
   uint paths_free_63;
   // At 256 (rt_d3d12.hpp PathConstants). Every place this frame's shaders read is `place - eye` [NV: NRD-Sample's
   // camera-relative scene, NRDSample.cpp:3925-3926].
-  float4 eye;           // the camera's place this frame (xyz, w 1); 0: the places are from the map's origin
+  float4 eye;           // the camera's place this frame, w UnitsPerMetre's (1 in a battle); 0: the places are from the map's origin
   float4 history_step;  // from last frame's kept places (previous_positions, surface_origins) to this frame's: xyz, w 1; 0: none
   float4 trace_step;    // the same for LastTracePosition's
   float4 jitter;        // how far this frame's picture is moved: xy render pixels (x right, y down), zw pixels x view depth
@@ -74,6 +74,12 @@ float3 GlobalPlace(float3 place) {
 }
 float3 EyePlace(float3 place) {
   return (eye.w != 0.f) ? place - eye.xyz : place;
+}
+// The world's units a metre: 1, on a campaign map its scale. A length written in metres is taken x it [NV: dxvk-remix
+// raytrace_args.h:426 metersToWorldUnitScale, geometry_resolver.slangh:3306]; a share of the distance, a step of a number format and
+// what the game itself gives in its units are not.
+static float UnitsPerMetre() {
+  return (eye.w != 0.f) ? eye.w : 1.f;
 }
 
 // The part of a real torch's light the game's fog leaves on its way from `lamp`, the picked point of it, to `place` (both from
@@ -306,7 +312,7 @@ float3 StartPast(float3 origin, float4 position) {
   ray.Origin = origin;
   ray.Direction = to_camera;
   ray.TMin = 0.f;
-  ray.TMax = min(START_PAST_REACH, 0.5f * StartDistance(position));
+  ray.TMax = min(START_PAST_REACH * UnitsPerMetre(), 0.5f * StartDistance(position));
   // Solid shapes alone: no alpha test, and a leaf or blade that swayed before the pixel is nothing to start past.
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);

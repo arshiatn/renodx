@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <string_view>
 
 namespace {
 
@@ -19,6 +20,7 @@ std::atomic<uint32_t> campaign_frames = 0;
 
 struct {
   float campaign_metre;
+  float campaign_figure_metre;
   bool campaign_sea_level;
 } host;
 
@@ -31,6 +33,12 @@ struct {
 float RangeScale() {
   return
 #include "scale.inc"
+      ;
+}
+
+float FigureScale() {
+  return
+#include "figures.inc"
       ;
 }
 
@@ -99,6 +107,16 @@ float UnitsPerMetre(const Shared& shared, uint32_t version) {
       ;
 }
 
+// The shaders' scale, from the eye's w.
+struct {
+  float w;
+} eye;
+float ShaderUnitsPerMetre() {
+  return
+#include "shader_units.inc"
+      ;
+}
+
 // What the helper makes of one range sent to all four: the bounce, the reflections, the paths' AO, the AO.
 std::array<float, 4> Lowest(float sent) {
   constexpr uint32_t version = 40;
@@ -132,8 +150,21 @@ int main() {
   for (const float world : {1.f, 0.1f, 0.05f, 0.04f}) {
     // A battle (1): the host's scale is set, the map is not drawn.
     host.campaign_metre = (world == 1.f) ? 0.04f : world;
+    host.campaign_figure_metre = 0.66f;  // the soldiers', beside every map's own
     frame_history::campaign_frames = (world == 1.f) ? 0u : 2u;
     dlaa_bridge::bridge.metres_per_unit = shared.metres_per_unit = 1.f / RangeScale();
+    // An eye that was sent carries the scale (a battle's 1 exactly, so no length of it moves); without one a unit is a metre.
+    {
+      constexpr uint32_t version = 43;
+      eye.w =
+#include "eye.inc"
+          ;
+      const float scale = ShaderUnitsPerMetre();
+      eye.w = 0.f;
+      const bool good = (world == 1.f ? scale == 1.f : Near(scale, world)) && ShaderUnitsPerMetre() == 1.f;
+      failures += good ? 0 : 1;
+      if (!good) std::printf("FAIL the shaders' scale is %g at %g units a metre, %g without an eye\n", scale, world, ShaderUnitsPerMetre());
+    }
     for (const bool sea_level : {false, true}) {
       host.campaign_sea_level = sea_level;
       const uint32_t sea =
@@ -164,7 +195,8 @@ int main() {
 #include "sent.inc"
       };
       for (const auto& [name, value, metres] : sent) {
-        const bool good = value == metres * world && Reach(value) == value * value;
+        const float scale = (std::string_view(name) != "units_range") ? world : (world == 1.f) ? 1.f : 0.66f;
+        const bool good = value == metres * scale && Reach(value) == value * value;
         failures += good ? 0 : 1;
         if (!good) std::printf("FAIL %s: %g m at %g units a metre sent as %g units\n", name, metres, world, value);
       }

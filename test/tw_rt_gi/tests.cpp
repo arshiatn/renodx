@@ -68,6 +68,9 @@
 // 25. Light Bounce Rays, NVIDIA's one ray [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl, IntroHitLighting.hlsli]: an open ground beside an endless
 //    wall the camera does not see, once at the picture's left and once at its top, under an even sky of 1: half sky + half wall x albedo x half
 //    sky, from 0.04 m off the wall on; the paths' loop and SHaRC's with an empty cache. The host's own text says how many surfaces past the first it hands on.
+// 26. The campaign map, 0.04 units a metre, its ground and a ceiling 2 m up two triangles of 678 x 556 units each, the camera 500 units
+//    from the map's corner: the furnace's light is 1 there and in the same room at full size (each visibility ray ends 0.02 m, not
+//    units, before its sample), and none comes through a wall 0.3 m (0.012 units) under the ceiling.
 // CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
 // information alone | a part's number: it and its mutants alone]
@@ -342,8 +345,13 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Resource> instances;
     ComPtr<ID3D12Resource> tlas;
   };
-  // One mesh of `corners`, three a triangle, of the instances' kind `mask`.
-  const auto triangles = [&](const std::vector<std::array<float, 3>>& corners, UINT mask) {
+  using Corners = std::vector<std::array<float, 3>>;
+  const auto level_corners = [](float x, float y, float z, float half_x, float half_z) {
+    return Corners{{x - half_x, y, z - half_z}, {x + half_x, y, z - half_z}, {x + half_x, y, z + half_z},
+                   {x - half_x, y, z - half_z}, {x + half_x, y, z + half_z}, {x - half_x, y, z + half_z}};
+  };
+  // Triangles at places from the world's origin, of the instances' kind `mask`; the scene stands from `eye` (rt_tlas_instances.hlsl).
+  const auto scene_of = [&](const Corners& corners, UINT mask = 0x01, const std::array<float, 4>& eye = {}) {
     Scene scene;
     scene.vertices = upload(corners.data(), corners.size() * sizeof(corners[0]));
     const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
@@ -369,6 +377,7 @@ int main(int argc, char** argv) {
     scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry});
     D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = mask, .AccelerationStructure = scene.blas->GetGPUVirtualAddress()};
     instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
+    for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][3] = -eye[axis];
     scene.instances = upload(&instance, sizeof(instance));
     scene.tlas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
                         .NumDescs = 1,
@@ -376,16 +385,8 @@ int main(int argc, char** argv) {
                         .InstanceDescs = scene.instances->GetGPUVirtualAddress()});
     return scene;
   };
-  // A level plane at `y`, `half` metres each way around (x, z), of the instances' kind `mask`.
-  const auto level_plane = [&](float x, float y, float z, float half, UINT mask = 0x01) {
-    return triangles({{x - half, y, z - half},
-                      {x + half, y, z - half},
-                      {x + half, y, z + half},
-                      {x - half, y, z - half},
-                      {x + half, y, z + half},
-                      {x - half, y, z + half}},
-                     mask);
-  };
+  // A level plane at `y`, `half` metres each way around (x, z).
+  const auto level_plane = [&](float x, float y, float z, float half, UINT mask = 0x01) { return scene_of(level_corners(x, y, z, half, half), mask); };
 
   // A shader with its bindings from its reflection: the named ones bound to the given resources (one an array element), the
   // others null.
@@ -859,7 +860,8 @@ int main(int argc, char** argv) {
     float body = 0.f;                       // the ground's height, the same picture of it
     float body_speed = 0.f;                 // its way up since last frame, in the shared motion (with moved)
     bool ray_traced = false;                // the ray-traced bias correction
-    bool from_eye = false;                  // places from the camera (at CAMERA_HEIGHT), the scene too
+    bool from_eye = false;                  // places from the camera (at `height`), the scene too
+    std::array<float, 4> eye = {};          // the camera's own place and the world's units a metre (PathConstants' eye); w 0: not sent
     bool history = true;
     float plant = 1.f;
     std::array<float, 3> direction = {0.f, 1.f, 0.f};
@@ -887,7 +889,7 @@ int main(int argc, char** argv) {
       fill(sun.Get(), texels.data(), sizeof(Float4));
       positions_view = {1e30f, 1e30f, 1e30f, 1e30f};
     }
-    const float ground = step.body - (step.from_eye ? CAMERA_HEIGHT : 0.f);
+    const float ground = step.body - (step.from_eye ? step.height : 0.f);
     // A texel's size on the ground.
     const auto texel_size = [](float height) { return TEXEL * height / CAMERA_HEIGHT; };
     // The ground's part of the picture under a body nearer to the camera, about the picture's middle.
@@ -932,7 +934,7 @@ int main(int argc, char** argv) {
       return std::array<Float4, 4>{{{height / half_x, 0.f, 0.f, -(left + half_x) * height / half_x},
                                     {0.f, 0.f, -height / half_z, (top + half_z) * height / half_z},
                                     {0.f, 0.f, 0.f, 1.f},
-                                    {0.f, -1.f, 0.f, height - (step.from_eye ? CAMERA_HEIGHT : 0.f)}}};
+                                    {0.f, -1.f, 0.f, height - (step.from_eye ? step.height : 0.f)}}};
     };
     const GiPass gi_pass = [&] {
       GiPass filled = {.temporal = temporal, .spatial = spatial, .block_row_pitch = layout.reservoirBlockRowPitch, .array_pitch = layout.reservoirArrayPitch,
@@ -956,6 +958,7 @@ int main(int argc, char** argv) {
       set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_REUSE | PATH_AMBIENT | PATH_KEEP_CUBE | (step.history ? PATH_REUSE_HISTORY : 0u) | ((parity != 0) ? PATH_REUSE_PARITY : 0u));
       set(pass, "Paths", "bounce_range", step.range);
       set(pass, "Paths", "sky_range", step.range);
+      set(pass, "Paths", "eye", step.eye);
       if (pass != &made) std::memcpy(pass->mapped["GiPass"], &gi_pass, sizeof(gi_pass));
     }
     set(&made, "Samples", "sample_kind", step.sample);
@@ -2057,7 +2060,7 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 3>> corners(ground.begin(), ground.end());
       const auto& wall = left ? wall_left : wall_top;
       corners.insert(corners.end(), wall.begin(), wall.end());
-      const Scene scene = triangles(corners, 0x01);
+      const Scene scene = scene_of(corners);
       bound["position_pool"] = {scene.vertices.Get()};
       const uint32_t width = left ? STRIP : BOUNCE_WIDTH;
       const uint32_t height = left ? BOUNCE_HEIGHT : STRIP;
@@ -2110,7 +2113,56 @@ int main(int argc, char** argv) {
     return holds;  // the text missing: one surface more in the runs above, and they miss the closed form
   };
 
-  const std::array<std::pair<const char*, std::function<bool()>>, 26> parts = {{{"0 the host's settings", part_settings},
+  const auto part_map = [&]() {
+    // The map lies from its corner, the world's origin, 678 x 556 units; `units` a metre, so the room is the same one at every scale.
+    struct Room {
+      const char* name;
+      float units;
+    };
+    bool holds = true;
+    std::vector<double> means;
+    for (const Room& room : {Room{"at full size", 1.f}, Room{"on the map", 0.04f}}) {
+      const float size = room.units / 0.04f;
+      constexpr float GROUND = 20.f;  // units over the map's sea
+      const float height = CAMERA_HEIGHT * room.units;
+      const std::array<float, 4> eye = {400.f * size, (GROUND * size) + height, 300.f * size, room.units};
+      const auto level = [&](float metres) { return level_corners(339.f * size, (GROUND * size) + (metres * room.units), 278.f * size, 339.f * size, 278.f * size); };
+      const auto scene_with = [&](float metres) {
+        Corners corners = level(0.f);
+        const Corners upper = level(metres);
+        corners.insert(corners.end(), upper.begin(), upper.end());
+        return scene_of(corners, 0x01, eye);
+      };
+      const Scene closed = scene_with(2.f);
+      const Scene walled = scene_with(1.7f);
+      const Step step = {.sample = Sample::Ceiling, .left = LEFT * room.units, .previous_left = LEFT * room.units, .height = height, .previous_height = height,
+                         .range = 2000.f * room.units, .from_eye = true, .eye = eye, .ceiling = 2.f * room.units};
+      bound_scene = nullptr;
+      const double basic = furnace(closed, step);
+      Step traced_step = step;
+      traced_step.ray_traced = true;
+      const double traced = furnace(closed, traced_step);
+      // Last frame's samples behind a wall that is new, as part 7's.
+      const auto arriving = [&](const Scene& scene) {
+        Step now = step;
+        now.history = false;
+        run_frame(closed, now);
+        now.history = true;
+        now.sample = Sample::None;
+        run_frame(scene, now);
+        return mean_bounce();
+      };
+      const double through = arriving(walled);
+      const double open = arriving(closed);
+      bound_scene = nullptr;
+      std::printf("   the room %s: %.5f, Ray Traced %.5f (1 +- %.3f); through a wall 0.3 m before the samples %.7f (0), without it %.4f\n", room.name, basic, traced, FURNACE_TOLERANCE, through, open);
+      holds = holds && std::abs(basic - 1.0) <= FURNACE_TOLERANCE && std::abs(traced - 1.0) <= FURNACE_TOLERANCE && through < 1e-5 && open > 0.4;
+      means.insert(means.end(), {basic, traced});
+    }
+    return holds && std::abs(means[2] - means[0]) <= FURNACE_TOLERANCE && std::abs(means[3] - means[1]) <= FURNACE_TOLERANCE;
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 27> parts = {{{"0 the host's settings", part_settings},
                                                                                {"1 the paths' sample", part_paths},
                                                                                {"2 the furnace", part_furnace},
                                                                                {"3 the history's place", part_motion},
@@ -2135,7 +2187,8 @@ int main(int argc, char** argv) {
                                                                                {"22 a body that comes nearer, places from the eye", part_body_eye},
                                                                                {"23 the boiling filter on narrow waves", part_boil_narrow},
                                                                                {"24 light from far away", part_far_light},
-                                                                               {"25 one ray beside a wall", part_one_ray}}};
+                                                                               {"25 one ray beside a wall", part_one_ray},
+                                                                               {"26 the campaign map", part_map}}};
   // One a part of the design (brief R-2377 2a-2f).
   const auto mutants = std::to_array<Mutant>({
       {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
@@ -2199,6 +2252,8 @@ int main(int argc, char** argv) {
       {"2f the sky through surfaces", "rt_gi_bridge.hlsli", "!SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && ", "", 7},
       {"2f the sky through grass", "rt_gi_bridge.hlsli", " && FirstSkyOpen(surface.position, direction, FirstRange())", "", 7},
       {"2f RTXPT's end of the visibility ray", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END = 0.02f;", "GI_VISIBILITY_END = 1e-4f;", 2},
+      {"2f the visibility ray's end in units", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END * UnitsPerMetre()", "GI_VISIBILITY_END", 26},
+      {"2f a hundredth of the end on the map", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END * UnitsPerMetre()", "GI_VISIBILITY_END * 0.01f * UnitsPerMetre()", 26},
       // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
       {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "initial_distance) * GiInitialShare(surface, initial_direction);",
        "initial_distance) * pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},

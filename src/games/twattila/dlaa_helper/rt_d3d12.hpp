@@ -9308,7 +9308,7 @@ class RtScene12 {
                                                                                                                              : dlaa_bridge::RT_SHARC_SCENE_SCALE),
                                             1.f, 100.f),
         };
-        SetEye(shared, previous_view_projection_, &constants);
+        SetEye(shared, version, previous_view_projection_, &constants);
         constants.history_step = EyeStep(last_places_ ? last_places_eye_ : kept_eyes_.slices[previous_positions_slice_]);
         // SHaRC's, from the map's origin: the eye itself where it was sent.
         const std::array<float, 3> camera = (eye_[3] != 0.f) ? std::array{eye_[0], eye_[1], eye_[2]} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
@@ -12732,10 +12732,11 @@ class RtScene12 {
     return step;
   }
   // The cameras and the eye of a request's b3: `previous` as sent.
-  void SetEye(const dlaa_bridge::Shared& shared, const std::array<float, 16>& previous, PathConstants* constants) const {
+  void SetEye(const dlaa_bridge::Shared& shared, uint32_t version, const std::array<float, 16>& previous, PathConstants* constants) const {
     constants->view_projection = EyeRows(shared.rt_view_projection);
     constants->previous_view_projection = EyeRows(previous);
     constants->eye = eye_;
+    if (eye_[3] != 0.f) constants->eye[3] = UnitsPerMetre(shared, version);
     constants->jitter = kept_eyes_.jitter.whole;
     constants->last_jitter = kept_eyes_.last_jitter.whole;
     constants->jitter_words = {kept_eyes_.jitter.words[0], kept_eyes_.jitter.words[1], kept_eyes_.last_jitter.words[0], kept_eyes_.last_jitter.words[1]};
@@ -23085,7 +23086,7 @@ class RtScene12 {
         constants.bounce_height = ratio_size_[1];
         constants.bounce_scale = ratio_size_[2];
       }
-      SetEye(shared, ambient_view_projection_, &constants);
+      SetEye(shared, version, ambient_view_projection_, &constants);
       const auto& trace_eye = (last_places_ ? last_places_eye_ : (history_kept ? kept_eyes_.slices[trace_positions_slice_] : kept_eyes_.ambient));
       constants.trace_step = EyeStep(trace_eye);
       // Every top level stands from its own trace's eye: from another one its rays would start beside the surface.

@@ -736,8 +736,8 @@ struct Host {
   // A metre in the campaign map's world units, for the rays' ranges, the camera-distance cut-offs and the lights' radius
   // (frame_history::campaign_frames; 1: as in a battle).
   float campaign_metre = 1.f;
-  // The same for the people and animals the campaign map draws, for the search of their last places alone (object_motion.hpp): they
-  // stand far larger there than its houses and trees, at life size where nothing else is said.
+  // The same for the people and animals the campaign map draws, for the search of their last places (object_motion.hpp) and Units Ray
+  // Tracing Range (FigureScale): they stand far larger there than its houses and trees, at life size where nothing else is said.
   float campaign_figure_metre = 1.f;
   // The game's input layout back where a feature's draw left its own bound (object_motion.hpp RestoreInputLayout): before a capture,
   // whose vertex shaders read the game's. Null: none does.
@@ -2096,6 +2096,12 @@ inline bool ListedWhole(const Settings& settings) {
 
 inline float RangeScale() {
   return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_metre : 1.f);
+}
+// The same for the soldiers and horses in the rays' scene (Host::campaign_figure_metre): they stand far larger on the map than its
+// houses, and how far one's shadow is seen goes by its own size. [OURS OP-494: RTX Remix's cut-off by the camera's distance takes its
+// one scene scale (rtx_context.cpp:1577); no NVIDIA program has a world whose things stand at several scales.]
+inline float FigureScale() {
+  return (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? host.campaign_figure_metre : 1.f);
 }
 
 // b9's last row in a real frame (rt_local_lights.hlsli rt_light_real). Under the lock.
@@ -6981,7 +6987,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .sway_range = runtime.settings.sway_range * RangeScale(),
       .grass_shadow_range = runtime.settings.grass_shadow_range * RangeScale(),
       .grass_range = runtime.settings.grass_range * RangeScale(),
-      .units_range = runtime.settings.units_range * RangeScale(),
+      .units_range = runtime.settings.units_range * FigureScale(),
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
