@@ -101,8 +101,8 @@
 //    them, NVIDIA's set with the cells (Ultra): the same bar. Torch Light Quality's Unbiased and Ultra (rt_di_presets.hpp TorchPreset) with 29 from
 //    the tiles' lists and 9,576 from the whole list, Unbiased's evenly (over 4,096 frames: 8 even tries are noisier) and Ultra's from the cells: the
 //    same bar. Mutant: the weight divided by the tries twice. Medium and Fast with the shading behind the measurement: what NVIDIA lets go is told
-//    among the walls; over the bare floor, where nothing is blocked, Medium keeps the bar and Fast's light lies within .5 and 1.2 [OURS: it asks
-//    no neighbour; a sanity bar]. Mutant: Fast's torches over 12 m without a power.
+//    among the walls; over the bare floor, where nothing is blocked, Medium keeps the bar and Fast's light lies within 2 % [OURS: it asks no
+//    neighbour, and NVIDIA promises nothing for it]. Mutants: Fast's torches over 12 m without a power; its first picks a tenth too dark.
 // 27. The sun in the memory (R-2545, DI_SUN): the shipped passes with NVIDIA's set for it over the floor beside 0, 3 and 29
 //    torches, under a solid plate's soft shadow and cut-out cards (rays that pass them: the solid ones); every 16th pixel's
 //    light over 512 frames against 1,024 points of the disk and a ray to every torch: within 0.5 % in the open sun, 1 % in the
@@ -3542,6 +3542,7 @@ int main(int argc, char** argv) {
         }
       }
       // Medium and Fast, over the bare floor and among the walls.
+      constexpr double FAST_BAR = 0.02;
       for (const bool among_walls : {false, true}) {
         scene_tlas = (among_walls ? walls : floor_scene).tlas.Get();
         for (const Cells& cells : {Cells{0.5f, 1.7f, 29}, most}) {
@@ -3552,14 +3553,26 @@ int main(int argc, char** argv) {
             const Arm arm = {.cells = cells, .whole_list = whole_list, .quality = quality};
             Chain now;
             CHECK(chain(powers_shader, arm, &now, shipped[0]));
-            bool passed = among_walls || (fast ? (now.mean > 0.5 && now.mean < 1.2) : (std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005));
+            bool passed = among_walls || (fast ? (std::abs(now.mean - 1.0) <= FAST_BAR) : (std::abs(now.mean - 1.0) <= 3.0 * now.error && 3.0 * now.error <= 0.005));
             std::string planted;
+            if (fast && !among_walls) {
+              // The first picks' weight a tenth lower, where each way to a list ends.
+              const std::string pick = "picked = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false), surface, "
+                                       "RTXDI_GetDIReservoirSampleUV(reservoir));";
+              const std::string finish = "RTXDI_FinalizeResampling(reservoir, 1.f, reservoir.M);";
+              const std::string& last_line = (whole_list ? pick : finish);
+              const std::string darker_line = last_line + " reservoir.weightSum *= 0.9f;";
+              Chain darker;
+              CHECK(chain(powers_shader, arm, &darker, with_mutant(shipped[0], L"rt_di_initial.hlsli", last_line.c_str(), darker_line.c_str())));
+              passed = passed && std::abs(darker.mean - 1.0) > FAST_BAR;
+              planted = std::format("; mutant, its first picks a tenth too dark: {:.5f} ({:.5f}; must be off by over 2 %)", darker.mean, darker.error);
+            }
             if (fast && whole_list && !among_walls) {
               Chain without;
               CHECK(chain(with_mutant(powers_shader, L"rt_light_pdf.hlsl", TORCH_POWER, " * torch.place.w * torch.place.w * (torch.place.w <= 12.f ? 1.f : 0.f)"), arm, &without,
                           shipped[0]));
               passed = passed && now.mean - without.mean > 3.0 * std::hypot(now.error, without.error);
-              planted = std::format("; mutant, torches over 12 m without a power: {:.5f} ({:.5f}; must be darker)", without.mean, without.error);
+              planted += std::format("; mutant, torches over 12 m without a power: {:.5f} ({:.5f}; must be darker)", without.mean, without.error);
             }
             part26 = part26 && passed;
             std::printf("%s 26 Torch Light Quality %s %s, %u torches from %s: %.5f of the exact sum (standard error %.5f), a frame's noise %.3f, the reservoirs' M %.3f%s\n",

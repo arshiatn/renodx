@@ -1569,12 +1569,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .default_value = 0.f,
             .label = "Torch Light Quality (Experimental)",
             .section = section,
-            .tooltip = "How many torches each spot tries, and how carefully neighbours share their light (NVIDIA RTXDI's presets).\n"
+            .tooltip = "How many torches each spot tries, and how carefully neighbours share their light (NVIDIA RTXDI).\n"
                        "Fast and Medium: fewer rays, but torch light is darker beside shadows and under trees.\n"
-                       "Unbiased and Ultra: without the flicker filter. Ultra tries more: slower.\n"
-                       "With Global Illumination at ReSTIR PT: the torches' direct light, bounces follow Path Tracing Quality.\n"
-                       "Else for Path-Traced Torch Light with Torch Light at Game's Look and Torch and Fire Shadow Lights below\n"
-                       "All: otherwise NVIDIA's path tracer picks the torches by your Upscaling Mode.",
+                       "Unbiased and Ultra: no flicker filter, so torch light can flicker a little more. Ultra is the slowest.\n"
+                       "Needs ReSTIR PT, or Path-Traced Torch Light with Game's Look and Shadow Lights below All.",
             .labels = {"Standard", "Fast", "Medium", "Unbiased", "Ultra"},
             .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction(), unified_on()); },
             .is_visible = more_torches,

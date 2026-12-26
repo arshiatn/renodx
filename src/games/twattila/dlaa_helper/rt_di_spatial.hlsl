@@ -4,8 +4,8 @@
  */
 
 // Path-Traced Torch Light's spatial pass (PT DI step 4c): each DI pixel's temporal reservoir merged with its DI
-// neighbours' within 32 pixels (RTXDI's DISpatialResampling by rt_rtxdi_bridge.hlsli DiSpatialParameters: eight on a short
-// history, similar materials; ray-traced bias correction from each neighbour), into DI_SHADE_ARRAY (the shading's, and the
+// neighbours' within 32 pixels (RTXDI's DISpatialResampling by rt_rtxdi_bridge.hlsli DiSpatialParameters: how many, and what
+// each is asked, by the block's set, rt_di_presets.hpp; similar materials), into DI_SHADE_ARRAY (the shading's, and the
 // next trace's history). NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License; rt_rtxdi_bridge.hlsli). This software
 // contains source code provided by NVIDIA Corporation.
 // Build (build.ps1, RTXDI builds): dxc -T cs_6_5 -D PATH_DI -D PATH_REGIR -I <RTXDI>\Include -Fh rt_di_spatial.h

@@ -37,7 +37,7 @@ enum class TorchPick : uint32_t {
 
 // What a reused light is weighed with (RTXDI RTXDI_BIAS_CORRECTION_*).
 enum class ReuseTest : uint32_t {
-  NONE = 0,     // nothing asked: darker still
+  NONE = 0,     // nothing asked: darker still, and for a moment too bright where a surface was just uncovered [NV: RTXDI Doc/NoiseAndBias.md:53]
   SURFACE = 1,  // the light the other pixel would get, no ray: dark around shadows
   RAY = 3,      // the same with a ray from the other pixel
 };
@@ -192,8 +192,9 @@ constexpr DiPreset WithoutSky(DiPreset preset) {
 }
 
 // FullSample's fastest preset: four tries, and no question to the other pixel, last frame's or a neighbour's, whether its light reaches it:
-// the darkest beside shadows. Left out of it: half of the pixels a frame (UI:197), which NVIDIA warns of with Ray Reconstruction [NV:
-// DLSS-RR Integration Guide 3.5] and leaves off in its other denoiser [NV: NRD NRDSettings.h:57 "OFF, // RECOMMENDED"].
+// the darkest beside shadows. Left out of it: half of the pixels a frame (UI:197). The sample runs them with Ray Reconstruction too, but
+// NVIDIA's guide says to avoid that [NV: DLSS-RR Integration Guide 3.5]; NRD would take them, as the cheaper step below its baseline of every
+// pixel [NV: NRD README.md:662, :672], and the torches share one denoiser with the paths there, which has one such switch for both [NV: the same file:664].
 inline constexpr DiPreset FULLSAMPLE_FAST = {
     .torch_tries = 4,                // UI:201, :203
     .torch_pick = TorchPick::POWER,  // UI:199
