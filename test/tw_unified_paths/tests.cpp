@@ -913,6 +913,8 @@ static bool SavedFiles(Scene* /*scene*/) {
   constexpr const char* BATTLE_LAST = "2";
   constexpr const char* REFLECTION_RAYS_REVISION = "ReflectionRaysRevision";  // Reflection Rays' own
   constexpr const char* REFLECTION_RAYS_LAST = "1";
+  constexpr const char* LEAF_LIGHT_REVISION = "LeafLightRevision";  // Light Through Leaves' own
+  constexpr const char* LEAF_LIGHT_LAST = "1";
   const auto start = [&](const char* revision, const Saved& saved) {
     config.clear();
     if (revision != nullptr) {
@@ -925,10 +927,10 @@ static bool SavedFiles(Scene* /*scene*/) {
     }
     RunRevisions();
   };
-  // Every preset holds exactly `wanted`, all three revisions are the last ones, and the next start changes nothing.
+  // Every preset holds exactly `wanted`, all four revisions are the last ones, and the next start changes nothing.
   const auto left = [&](const char* what, const Saved& wanted) {
     std::map<std::pair<std::string, std::string>, std::string> all = {{{global, REVISION}, LAST}, {{global, BATTLE_REVISION}, BATTLE_LAST},
-                                                                  {{global, REFLECTION_RAYS_REVISION}, REFLECTION_RAYS_LAST}};
+                                                                  {{global, REFLECTION_RAYS_REVISION}, REFLECTION_RAYS_LAST}, {{global, LEAF_LIGHT_REVISION}, LEAF_LIGHT_LAST}};
     for (const auto& preset : presets) {
       for (const auto& [key, value] : wanted) {
         all[{preset, key}] = value;
@@ -981,6 +983,8 @@ static bool SavedFiles(Scene* /*scene*/) {
            Case{"2 Light Bounce Rays", {{"RayTracedLightBounceRays", "2"}}, {{"RayTracedLightBounceRays", "2"}}},
            Case{"Reflection Rays at every pixel, the old default", {{"ssr_rays", "0"}}, {}},
            Case{"Reflection Rays at half", {{"ssr_rays", "1"}}, {{"ssr_rays", "1"}}},
+           Case{"Light Through Leaves, the hidden switch off", {{"RayTracedLeafLight", "0"}}, {}},
+           Case{"Light Through Leaves, the hidden switch on", {{"RayTracedLeafLight", "1"}}, {}},
        }) {
     start("10", cell.saved);
     ok = left(cell.what, cell.wanted) && ok;
@@ -990,9 +994,10 @@ static bool SavedFiles(Scene* /*scene*/) {
   config[{presets[0], "RayTracedPathTorchLight"}] = "0";
   config[{presets[0], "SoldiersAhead"}] = "0";
   config[{presets[0], "ssr_rays"}] = "0";
+  config[{presets[0], "RayTracedLeafLight"}] = "0";
   RunRevisions();
   ok = config.contains({presets[0], "RayTracedSharc"}) && config.contains({presets[0], "RayTracedPathTorchLight"}) && config.contains({presets[0], "SoldiersAhead"})
-       && config.contains({presets[0], "ssr_rays"}) && ok;
+       && config.contains({presets[0], "ssr_rays"}) && config.contains({presets[0], "RayTracedLeafLight"}) && ok;
   // Each number higher than the one before it: a lower one would never run.
   ok = std::ranges::is_sorted(ATTILA64_REVISIONS, std::less_equal<int>{}) && std::ranges::rbegin(ATTILA64_REVISIONS)[0] == std::stoi(LAST) && ok;
   config.clear();

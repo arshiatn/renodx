@@ -165,7 +165,9 @@ $mutants = @(
   @{ N = 68; Gate = 13; File = 'rt_core.hpp'; What = 'the torches'' row not sent with the bounce'; Anchor = '((runtime.settings.path_torch_light || internal::TorchReal()) ?'
      Edit = '(((runtime.settings.path_torch_light && tw_unified_mutant != 68) || internal::TorchReal()) ?' },
   @{ N = 69; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Off left'; Anchor = '"RayTracedPathTorchLight", saved) && saved != 0.f;'
-     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' }
+     Edit = '"RayTracedPathTorchLight", saved) && (saved != 0.f || tw_unified_mutant == 69);' },
+  @{ N = 70; Gate = 14; File = 'addon.cpp'; What = 'the leaves'' hidden switch left, 1 percent'; Anchor = '{"RayTracedLeafLight"}, "LeafLightRevision");'
+     Edit = '{(tw_unified_mutant == 70 ? "None" : "RayTracedLeafLight")}, "LeafLightRevision");' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 function Edit-Lines([string]$text, [string]$file) {

@@ -136,6 +136,17 @@ int main() {
   for (const Row& row : rows) {
     check(stands(0, row.key, row.now), std::string(row.key) + ", a new player: the default");
   }
+  // Light Through Leaves: NVIDIA's 38 % where the hits have materials; elsewhere the hidden switch as it was.
+#if defined(TWATTILA_HIT_MATERIALS)
+  constexpr float LEAVES = 38.f;
+  constexpr float LEAVES_PRESET = 38.f;
+#else
+  constexpr float LEAVES = 0.f;
+  constexpr float LEAVES_PRESET = 1.f;
+#endif
+  bool leaves_preset = false;
+  for (const auto& [key, value] : page::RAYS_PRESET) leaves_preset = leaves_preset || (std::string(key) == "RayTracedLeafLight" && value == LEAVES_PRESET);
+  check(stands(0, "RayTracedLeafLight", LEAVES) && leaves_preset, "RayTracedLeafLight: its default and the RT/PT preset's value");
   std::printf(failures == 0 ? "RELEASED ROWS: ALL PASSED\n" : "RELEASED ROWS: %d FAILED\n", failures);
   return failures;
 }

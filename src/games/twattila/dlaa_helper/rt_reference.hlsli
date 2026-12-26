@@ -749,8 +749,7 @@ float3 RefSunLight() {
 // the path's own rays, a leaf blocks. [NV: RTXPT's shadow ray at a hit, one mask, alpha tests only (PathTracerBridgeDonut.hlsli:119-142);
 // the helper's paths the same, rt_path.hlsli SunReaches.] Without a name: every blade and its still copy too, as before.
 // RefSunVisibility's point: the direction to it.
-float3 RefSunPoint(float2 u) {
-  const float3 toward_sun = sun[uint2(0, 0)].xyz;
+float3 RefSunPoint(float3 toward_sun, float2 u) {
   float3 tangent;
   float3 bitangent;
   RefBasis(toward_sun, tangent, bitangent);
@@ -760,7 +759,7 @@ float3 RefSunPoint(float2 u) {
 float RefSunVisibility(float3 surface, float3 normal, float2 u, bool path_hit, inout uint overflow) {
   const float4 toward_sun = sun[uint2(0, 0)];
   if (toward_sun.w == 0.f || dot(normal, toward_sun.xyz) <= 0.f) return 0.f;
-  const float3 direction = RefSunPoint(u);
+  const float3 direction = RefSunPoint(toward_sun.xyz, u);
   if (dot(normal, direction) <= 0.f) return 0.f;
   const bool as_path = path_hit && RefMask() != REF_MASK_UNSET;
 #if defined(MUTANT_REF_HIT_SUN)  // tests only (test/tw_rt_reference): the path hit's sun ray meets every blade and its still copy
@@ -788,8 +787,8 @@ float RefSunVisibility(float3 surface, float3 normal, float2 u, bool path_hit, i
 // the R2 sequence so two lights' points are not the same draw; ours: each light's marginal stays uniform). Off the disk
 // the ray is cf893e33a's centre ray, the same expressions (u0a1b_, ku0a_ SHOULD: no-disk runs bit-exact as before).
 // That point: `direction` and `light_distance`, the centre's, become its own.
-void RefDiskPoint(uint index, float2 u, inout float3 direction, inout float light_distance) {
-  if ((ref_word & REF_LIGHT_DISK) != 0u && light_size > 0.f) {
+void RefDiskPoint(bool on_disk, uint index, float2 u, inout float3 direction, inout float light_distance) {
+  if (on_disk && (ref_word & REF_LIGHT_DISK) != 0u && light_size > 0.f) {
     float3 tangent;
     float3 bitangent;
     RefBasis(direction, tangent, bitangent);
@@ -801,7 +800,7 @@ void RefDiskPoint(uint index, float2 u, inout float3 direction, inout float ligh
   }
 }
 bool RefLightReaches(uint index, float3 origin, float3 direction, float light_distance, bool on_disk, float2 u, inout uint overflow) {
-  if (on_disk) RefDiskPoint(index, u, direction, light_distance);
+  RefDiskPoint(on_disk, index, u, direction, light_distance);
   const float range = VisibilityReach(light_distance, REUSE_RAY_OFFSET);
   const uint instances = RefInstances(NO_GRASS_SMOKE);
   const bool blocked = RefBlocked(origin, direction, range, instances, overflow);
@@ -896,7 +895,7 @@ float3 RefLights(float3 front, float3 behind, MaterialSlot slot, float3 view, bo
     }
     arriving *= SlotValue(slot, view, toward);
     if (all(arriving <= 0.f)) continue;
-    if (!real) RefDiskPoint(index, u, direction, light_distance);
+    RefDiskPoint(!real, index, u, direction, light_distance);
     if (RefLightReaches(index, SlotStart(slot, direction, front, behind), direction, light_distance, false, u, overflow)) total += arriving;
   }
   return total;
@@ -1013,7 +1012,7 @@ float3 RefEmitted(SurfacePoint hit, MaterialSlot slot, float3 view, bool furnace
   if (furnace) return slot.base * ref_parameters[0].y;
   const float3 front = LeavingOrigin(hit.position, hit.face_normal, hit.error_scale);
   const float3 behind = LeavingOrigin(hit.position, -hit.face_normal, hit.error_scale);
-  const float3 toward_sun = RefSunPoint(u);
+  const float3 toward_sun = RefSunPoint(sun[uint2(0, 0)].xyz, u);
   float3 emitted = RefSunLight() * SlotValue(slot, view, toward_sun);
   if (any(emitted > 0.f)) emitted *= RefSunVisibility(SlotStart(slot, toward_sun, front, behind), toward_sun, u, true, overflow);
   if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) emitted += RefLights(front, behind, slot, view, true, u, overflow);

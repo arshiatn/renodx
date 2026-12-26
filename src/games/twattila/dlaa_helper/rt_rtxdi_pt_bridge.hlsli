@@ -1660,18 +1660,15 @@ float PtMovedDistance(RAB_Surface surface, RTXDI_PTReservoir reservoir, RAB_Path
   return PtEndsInSky(reservoir) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), PT_LEAVING_PLACE(surface));
 }
 
-// Where the picture at `picture`, seen through standing mirrors, was last frame, and its change of depth; 0 behind the last camera.
-float3 PtPictureMotion(float3 picture) {
-  const float4 clip = ClipOf(picture, previous_view_projection);
-  return (clip.w > 0.f) ? PtCameraMotion(picture, clip.w, ClipOf(picture, view_projection).w) : 0.f;
-}
-
 // Where the pixel's picture was last frame: a mirror's is what it shows (PtPictureStands, PtPictureOf), else the surface's own.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:35-42, ComputeSmoothedDuplicationMap.hlsl:48.
 float3 PtShownMotion(uint2 pixel, RAB_Surface surface) {
 #if defined(RT_HIT_MATERIALS)
   float3 normal, place;
-  if (PtPictureOf(pixel, surface, normal, place)) return PtPictureMotion(place);
+  if (PtPictureOf(pixel, surface, normal, place)) {  // seen through standing mirrors, as PtStorePsr's
+    const float last_depth = ClipOf(place, previous_view_projection).w;
+    return (last_depth > 0.f) ? PtCameraMotion(place, last_depth, ClipOf(place, view_projection).w) : 0.f;
+  }
 #elif defined(MUTANT_PSR_SEARCH_BY_DRAW)
   if (PtPsrStands(pixel)) return pt_psr_motion[pixel].xyz;  // tests only: FullSample's, every record
 #elif !defined(MUTANT_PSR_SEARCH_NEVER)
@@ -1696,10 +1693,12 @@ void PtStorePsr(uint2 pixel, RAB_Surface surface, PtPsr psr, bool stands) {
 #endif
   if (stands) return;
   const float3 picture = surface.position - psr.length * surface.view_direction;
+  const float view_depth = ClipOf(picture, view_projection).w;
+  const float4 clip = ClipOf(picture, previous_view_projection);
 #if !defined(RT_HIT_MATERIALS)
-  pt_psr_depth[pixel] = ClipOf(picture, view_projection).w;
+  pt_psr_depth[pixel] = view_depth;
 #endif
-  pt_psr_motion[pixel] = float4(PtPictureMotion(picture), PT_PSR_STAMP);
+  pt_psr_motion[pixel] = float4((clip.w > 0.f) ? PtCameraMotion(picture, clip.w, view_depth) : 0.f, PT_PSR_STAMP);
 }
 
 #else
