@@ -322,6 +322,7 @@ static ID3D11Texture2D* Hook(const Feed& feed, bool row, bool half) {
   bridge.guides = feed.reconstruct;
   // Before the tone mapper K takes the game's own exposure, here K and NVIDIA's choice at 100 %.
   bridge.options.exposure_texture = !half && !feed.reconstruct && (feed.preset == 11 || feed.preset == 0);
+  bridge.options.glow_guide = feed.reconstruct;
   const auto bit = [](twattila::dlaa_bridge::RrExtraInput input) { return 1u << input; };
   bridge.rr_extra = feed.reconstruct ? ((dlss::rr_particle_layer_row != 0.f ? bit(twattila::dlaa_bridge::RR_EXTRA_PARTICLE_LAYER) : 0u)
                                         | (dlss::rr_color_before_row != 0.f && dlss::rr_particle_layer_row == 0.f ? bit(twattila::dlaa_bridge::RR_EXTRA_COLOR_BEFORE) : 0u)

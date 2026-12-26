@@ -364,8 +364,9 @@ inline void DispatchGuides(ID3D11DeviceContext* native, ID3D11DeviceContext1* co
   talesofarise::dlss::ContextStateScope scope(context1, state.objects.private_state.Get());
   const std::array<float, 4> shader_settings = {state.guides_rule, state.settings.water_roughness, 0.f, 0.f};
   context1->UpdateSubresource(state.objects.shader_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
-  const std::array<ID3D11UnorderedAccessView*, 4> guides = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
-                                                            bridge.normals.uav.Get(), bridge.roughness.uav.Get()};
+  const std::array<ID3D11UnorderedAccessView*, 5> guides = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
+                                                            bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
+                                                            bridge.rr_diffuse_albedo.uav.Get()};
   context1->CSSetShader(state.objects.guides.Get(), nullptr, 0);
   context1->CSSetShaderResources(0, static_cast<UINT>(gbuffer.size()), gbuffer.data());
   context1->CSSetUnorderedAccessViews(0, static_cast<UINT>(guides.size()), guides.data(), nullptr);
@@ -755,7 +756,7 @@ inline bool Resolve(ID3D11DeviceContext* native) {
                                          twattila::anti_aliasing::UpscalerOf(method),
                                          state.settings.frame_backend, rr_extra,
                                          state.settings.ray_reconstruction && state.settings.reflection_distance_hint,
-                                         {.exposure_texture = scene_exposure})) {
+                                         {.exposure_texture = scene_exposure, .glow_guide = state.settings.ray_reconstruction})) {
     release();
     return false;
   }

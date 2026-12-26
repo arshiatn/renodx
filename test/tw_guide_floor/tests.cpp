@@ -9,8 +9,12 @@
 // - warhammer3: the sky 0.5 and no specular albedo whatever colour the G-buffer holds there; a black surface without a reflectance 0.0001.
 // - pharaoh: a unit banner (flags 2 + 8, which the sun draws 4 x its colour) keeps 0.0001 in the rays' guide and has RTXPT's mix of its light in
 //   Ray Reconstruction's own (u6; the numbers by hand from DenoisingGuidesBaker.hlsl:354-357, :475-479); a lit surface, water and the sky the same in both.
+// - warhammer3, what glows (12-26; bars before their data): the sun light's own term, channel 1's z x 255 x colour x (1 - metal), in RTXPT's mix
+//   in Ray Reconstruction's own guide (u4) alone, within the larger of 1 / 128 and the format's step; no light in z, water and the sky: the rays'
+//   guide to the bit. Its numbers by hand and from tw_guide_albedo.hpp.
 // Planted faults, each a text of the shader changed, which their own row must catch: the late pass without the rule, the sky without its 0.5; Pharaoh's
-// light not weighed (the formula), taken x 1 (the wiring) and mixed into the rays' guide (the wiring).
+// light not weighed (the formula), taken x 1 (the wiring) and mixed into the rays' guide (the wiring); Warhammer III's 255, its metal, its channel
+// and its water.
 // tests.exe <repository>
 #include <d3d11.h>
 #include <DirectXPackedVector.h>
@@ -28,6 +32,7 @@
 
 #include "../tw_device.hpp"
 #include "../tw_fxc_cache.hpp"
+#include "../tw_guide_albedo.hpp"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -81,8 +86,9 @@ struct Surface {
   Texel material = {};
 };
 
-// The albedo guides (diffuse, specular, Ray Reconstruction's own diffuse) of one surface, the same at every pixel. `settings`: b0's or b1's floats.
-std::array<Texel, 3> Guides(ID3D11ComputeShader* shader, const Surface& surface, const std::array<std::vector<float>, 2>& settings) {
+// The albedo guides (diffuse, specular, Ray Reconstruction's own diffuse, at `own_slot`) of one surface, the same at every pixel. `settings`: b0's
+// or b1's floats.
+std::array<Texel, 3> Guides(ID3D11ComputeShader* shader, const Surface& surface, const std::array<std::vector<float>, 2>& settings, size_t own_slot = 6) {
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> inputs;
   std::array<ID3D11ShaderResourceView*, 3> input_views = {};
   const std::array<Texel, 3> values = {surface.normal, surface.colour, surface.material};
@@ -93,14 +99,14 @@ std::array<Texel, 3> Guides(ID3D11ComputeShader* shader, const Surface& surface,
   }
   constexpr std::array<DXGI_FORMAT, 5> FORMATS = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT,
                                                   DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
-  constexpr std::array<size_t, 5> SLOTS = {0, 1, 6, 2, 3};
+  const std::array<size_t, 5> slots = {0, 1, own_slot, 2, 3};
   std::array<ComPtr<ID3D11Texture2D>, 5> outputs;
   std::array<ComPtr<ID3D11UnorderedAccessView>, 5> views;
   std::array<ID3D11UnorderedAccessView*, 7> output_views = {};
   for (size_t index = 0; index < outputs.size(); ++index) {
     outputs[index] = Texture(FORMATS[index], D3D11_BIND_UNORDERED_ACCESS);
     Need(SUCCEEDED(device->CreateUnorderedAccessView(outputs[index].Get(), nullptr, &views[index])), "an output");
-    output_views[SLOTS[index]] = views[index].Get();
+    output_views[slots[index]] = views[index].Get();
     constexpr std::array<float, 4> UNWRITTEN = {1.f, 1.f, 1.f, 1.f};
     context->ClearUnorderedAccessViewFloat(views[index].Get(), UNWRITTEN.data());
   }
@@ -194,6 +200,50 @@ int main(int argc, char** argv) {
     if (planted) continue;
     const auto black = Guides(shader.Get(), {.normal = {0.5f, 0.5f, 0.f, 0.f}}, warhammer3_settings);
     row("warhammer3, black without a reflectance", Holds(black[0], 0.0001f) && Holds(black[1], 0.f), false, black);
+  }
+
+  // What glows there. `light`: channel 1's z; the dielectric F0 is 0.08 x the colour's alpha, 0.04.
+  constexpr size_t WARHAMMER3_OWN = 4;
+  const auto glowing = [](float colour, float light, float metal, float flags = 0.f) {
+    return Surface{.normal = {0.5f, 0.5f, light, 0.f}, .colour = {colour, colour, colour, 0.5f}, .material = {metal, 0.5f, 0.f, flags / 255.f}};
+  };
+  struct Glow {
+    const char* name;
+    Surface surface;
+    float own;  // Ray Reconstruction's guide by hand; 0: the rays' guide to the bit
+    std::string text;  // the planted fault
+    std::string becomes;
+  };
+  const std::array<Glow, 9> glows = {{
+      {"a rune", glowing(0.2f, 0.02f, 0.f), 0.519f},
+      {"a rune from 10 bits", glowing(0.2f, 20.f / 1023.f, 0.f), 0.516f},
+      {"glowing metal", glowing(0.5f, 0.02f, 0.5f), 0.551f},
+      {"no light", glowing(0.2f, 0.f, 0.f), 0.f},
+      {"water", glowing(0.2f, 0.02f, 0.f, 64.f), 0.f},
+      {"a rune, 5.1 for 255", glowing(0.2f, 0.02f, 0.f), 0.519f, "channel.z * 255.f", "channel.z * 5.1f"},
+      {"glowing metal, its metal left out", glowing(0.5f, 0.02f, 0.5f), 0.551f, "255.f * colour.rgb * (1.f - metal)", "255.f * colour.rgb"},
+      {"no light, another channel read", glowing(0.2f, 0.f, 0.f), 0.f, "channel.z * 255.f", "channel.y * 255.f"},
+      {"water, taken for a surface", glowing(0.2f, 0.02f, 0.f, 64.f), 0.f, "sky || water || !has_material", "sky || !has_material"},
+  }};
+  for (const auto& [name, surface, own, text, becomes] : glows) {
+    const auto guides = Guides(Shader(warhammer3, "", text, becomes).Get(), surface, warhammer3_settings, WARHAMMER3_OWN);
+    bool holds = guides[0] == guides[2];
+    if (own != 0.f) {
+      const double colour = surface.colour[0];
+      const double metal = surface.material[0];
+      const double specular = 0.04 + ((colour - 0.04) * metal);
+      const double diffuse = colour * (1. - metal) * (1. - specular);
+      const double light = surface.normal[2] * 255. * colour * (1. - metal);
+      const double again = tw_test::GlowAlbedo({diffuse, diffuse, diffuse}, {light, light, light}, {specular, specular, specular})[0];
+      Need(std::abs(again - own) <= 1e-3, std::string("the two counts of ") + name);
+      holds = !holds;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        // The format's step between 1/2 and 1 is 1 / 128 (red, green) and 1 / 64 (blue).
+        holds = holds && std::abs(guides[2][channel] - own) <= (channel == 2 ? 1.f / 64.f : 1.f / 128.f) && std::abs(guides[0][channel] - static_cast<float>(diffuse)) <= 1.f / 256.f;
+      }
+    }
+    row(std::string("warhammer3, ") + name, holds, !text.empty(), guides);
+    std::printf("  Ray Reconstruction's own diffuse guide %.6f %.6f %.6f\n", guides[2][0], guides[2][1], guides[2][2]);
   }
 
   // Pharaoh: b0 as the late pass's.

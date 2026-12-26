@@ -671,6 +671,7 @@ static void Pick(Upscaler upscaler, float row = 0.f) {
   bridge.fg_backend = settings_now.frame_backend;
   const bool before = row == 0.f || bridge.upscaler != twattila::dlaa_bridge::UPSCALER_DLSS;
   bridge.options.exposure_texture = before && (upscaler == Upscaler::K || upscaler == Upscaler::XESS);
+  bridge.options.glow_guide = false;
 }
 
 static void Present() {
@@ -1256,6 +1257,7 @@ int main(int argc, char** argv) {
       settings_now.ray_reconstruction = true;
       settings_now.reflection_distance_hint = false;
       bridge.guides = true;
+      bridge.options.glow_guide = true;
       bridge.rr_extra = (1u << RR_EXTRA_PARTICLE_LAYER) | (1u << RR_EXTRA_DOF_GUIDE);
       const Made layer = Make(WIDTH, HEIGHT, HALF_FORMAT, SCENE_BIND);
       bridge.rr_extra_textures[RR_EXTRA_PARTICLE_LAYER] = {.texture = layer.texture, .srv = layer.srv, .uav = layer.uav};
@@ -1324,6 +1326,7 @@ int main(int argc, char** argv) {
       settings_now.ray_reconstruction = true;
       settings_now.reflection_distance_hint = false;
       bridge.guides = true;
+      bridge.options.glow_guide = true;
       bridge.rr_extra = 1u << RR_EXTRA_DOF_GUIDE;
       dlss::rr_particle_layer_row = 0.f;
       dlss::rr_dof_guide_row = 1.f;
