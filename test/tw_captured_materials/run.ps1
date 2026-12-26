@@ -48,6 +48,7 @@ $Faults = @(
   @{ Name = 'cart_alone'; Cell = 'moving'; File = 'rt_material_table.hpp'; From = 'if (values.layout == Layout::RIGID) {'; To = 'if (values.capture.empty()) {' },
   @{ Name = 'full_goes_on'; Cell = 'moving'; From = 'runtime.captures.size(), false)) {'; To = 'runtime.captures.size(), true)) {' },
   @{ Name = 'things_limit'; Cell = 'moving'; From = 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES - 192;'; To = 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES / 4 * 3;' },
+  @{ Name = 'sizes_as_others'; Cell = 'moving'; From = 'runtime.other_captures = runtime.captures.size() - runtime.size_captures;'; To = 'runtime.other_captures = runtime.captures.size();' },
   # Nobody holds the textures of a material whose draw is gone.
   @{ Name = 'walk'; Cell = 'stays'; From = 'for (const uint32_t material : seen.held.materials) materials_kept = rt_material::surfaces.KeepAll(material) && materials_kept;'; To = '' },
   # A mesh that lost a texture of its material taken for another one at its address; a waiting one's draw whose material nobody holds.

@@ -119,7 +119,9 @@ $Controls = @(
   @{ Name = 'draw_a_thing'; Cases = 'CE'; Texts = @('? (triangles / draw_instances)', '? triangles', 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES - 192;', 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES;') },
   # D: what has more triangles than a cluster in a row, as before; E: past the end a rope joins a capture that goes on telling its own size.
   @{ Name = 'over_85_size_stays'; Cases = 'DE'; Texts = @('&& triangles / draw_instances <= UINT16_MAX)', '&& triangles / draw_instances <= 85)',
-    'if (joined != nullptr && joined->instances != captured_things) {', 'if (joined != nullptr && joined->instances != captured_things && !mixed) {') }
+    'if (joined != nullptr && joined->instances != captured_things) {', 'if (joined != nullptr && joined->instances != captured_things && !mixed) {') },
+  # E: the last frame's other captures keep no room.
+  @{ Name = 'others_unasked'; Cases = 'E'; Texts = @('runtime.size_captures + runtime.other_captures + (runtime.other_captures / 8) >= dlaa_bridge::RT_CAPTURES;', 'false;') }
 )
 if ($Small) { $Controls = @($Controls | Where-Object { $_.Cases }) }
 if ($Exchange) { $Controls = @($Controls | Where-Object { $_.Part -eq 'exchange' }) }

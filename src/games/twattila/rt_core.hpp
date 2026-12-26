@@ -875,10 +875,12 @@ constexpr UINT MAX_VERTICES = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_T
 constexpr UINT MAX_DYNAMIC_VERTICES = 29u << 20;
 constexpr uint32_t MAX_UNIT_TRIANGLES = dlaa_bridge::RT_DYNAMIC_TRIANGLES / 4 * 3;
 constexpr uint32_t MAX_UNIT_CLUSTERS = dlaa_bridge::RT_DYNAMIC_CLUSTERS / 4 * 3;
-// A capture holds things of one size (RtCapture::instances) while the frame has fewer captures than this; what comes then joins one of any
-// sizes, in clusters that may hold two things, so that the ground, grass and a new mesh still find a place: 192 is the most that a recorded frame
-// has beside its ropes and soldiers. Above the 768 that draws with a surface of their own may take (rt_material_table.hpp MovingFits), with room for the
-// ropes behind them (58 runs in the largest recorded sea battle). [OURS OP-213: how many captures a frame may have]
+// A capture holds things of one size (RtCapture::instances) while the frame has fewer captures than this, and while those that sizes alone opened
+// leave the last frame's others their room (Runtime::other_captures); what comes then joins one of any sizes, in clusters that may hold two things,
+// so that the ground, grass and a new mesh still find a place. 192 is the most that a recorded frame of Attila has beside its ropes and soldiers; a
+// game that captures every mesh each frame has more (a recorded city of Divinity: Original Sin 2: 362). Above the 768 that draws with a surface of
+// their own may take (rt_material_table.hpp MovingFits), with room for the ropes behind them (58 runs in the largest recorded sea battle).
+// [OURS OP-213: how many captures a frame may have]
 constexpr size_t THING_CAPTURES = dlaa_bridge::RT_CAPTURES - 192;
 // A game streaming out clip-space positions with placed meshes (Warhammer III): their world-space triangles and rows take the
 // captured buffer's top, a frame's new meshes at most these, and go right after the clip-space vertices at the trace
@@ -1585,6 +1587,10 @@ struct Runtime {
   uint32_t ground_square = 0;
   UINT ground_map_width = 0;
   std::vector<Mask> masks;  // each capture's opacity mask
+  // The captures that this frame's things opened for their size alone (THING_CAPTURES), and how many others the last frame's trace had: these keep
+  // their room, an eighth over for a moving camera.
+  size_t size_captures = 0;
+  size_t other_captures = 0;
   uint32_t captured_vertices = 0;
   uint32_t world_vertices = WORLD_BASE;  // their end in the captured buffer
   uint32_t tessellated_draws = 0;  // this frame's so far (DeviceObjects::tessellated)
@@ -4936,10 +4942,14 @@ void Capture(Context& command, const SceneShader& shader) {
     moving_values = nullptr;
   }
 #endif
-  const bool mixed = thing_triangles != 0 && runtime.captures.size() >= THING_CAPTURES && (joined == nullptr || joined->instances != thing_triangles);
+  const bool sizes_full = runtime.captures.size() >= THING_CAPTURES
+                          || runtime.size_captures + runtime.other_captures + (runtime.other_captures / 8) >= dlaa_bridge::RT_CAPTURES;
+  const bool mixed = thing_triangles != 0 && sizes_full && (joined == nullptr || joined->instances != thing_triangles);
   const UINT captured_things = (mixed ? 0u : thing_triangles);
+  bool opened_by_size = false;
   if (joined != nullptr && joined->instances != captured_things) {
     joined = nullptr;
+    opened_by_size = true;
   }
   // No room for the swaying copy: its placed copies alone.
   if (sway && runtime.compact.size() >= dlaa_bridge::RT_COMPACT_DRAWS) {
@@ -5838,6 +5848,9 @@ void Capture(Context& command, const SceneShader& shader) {
   } else {
     runtime.captures.push_back({.key = key, .first_vertex = next_vertex, .vertex_count = vertex_count, .flags = flags,
                                 .instances = ((placed && build_texels == 0) ? instances : captured_things)});
+    if (opened_by_size) {
+      ++runtime.size_captures;
+    }
     runtime.masks.push_back(opacity);
 #ifdef TWATTILA_HIT_MATERIALS
     if (corners_first != dlaa_bridge::RT_NO_CORNERS || moving_values != nullptr) {
@@ -7648,6 +7661,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
 #ifdef TWATTILA_HIT_MATERIALS
   rt_material::surfaces.EndFrame();
 #endif
+  runtime.other_captures = runtime.captures.size() - runtime.size_captures;
+  runtime.size_captures = 0;
   runtime.captures.clear();
   runtime.captured_keys.clear();
   runtime.build_rows.clear();
@@ -9387,7 +9402,7 @@ inline void Update(const Settings& settings) {
                                         static_cast<double>(costs.left_out) / 1.0e6 / costs.frames,
                                         static_cast<double>(costs.no_room) / 1.0e6 / costs.frames));
       if (costs.mixed_draws != 0) {
-        renodx::utils::log::i(std::format("[Total War] Ray tracing: {:.1f} draws a frame past {} captures: clusters round things of several sizes.",
+        renodx::utils::log::i(std::format("[Total War] Ray tracing: {:.1f} draws a frame past {} captures or the room for sizes: clusters round things of several sizes.",
                                           static_cast<double>(costs.mixed_draws) / costs.frames, internal::THING_CAPTURES));
       }
       // What was left out, and which share was full (the largest first).
@@ -9531,6 +9546,7 @@ inline void Update(const Settings& settings) {
 #ifdef TWATTILA_HIT_MATERIALS
   rt_material::surfaces.EndFrame();
 #endif
+  runtime.size_captures = 0;
   runtime.captures.clear();
   runtime.captured_keys.clear();
   runtime.build_rows.clear();

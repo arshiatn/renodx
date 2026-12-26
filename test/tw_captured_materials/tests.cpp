@@ -859,6 +859,10 @@ int main(int argc, char** arguments) {
   Bar("a smaller flag behind them has a capture of its own size", smaller == 1 && shared.rt_capture_count == FLAGS_FIT + 2 && shared.rt_capture_surfaces[FLAGS_FIT + 1] == 0u
                                                                       && shared.rt_captures[FLAGS_FIT + 1].vertex_count == other_flag.corners && shared.rt_captures[FLAGS_FIT + 1].instances == other_flag.corners / 3);
   Bar("CONTROL: the log says it once", no_room_lines == 1);
+  {
+    const std::unique_lock lock(runtime.mutex);
+    Bar("the next frame keeps the room of those that no size opened", runtime.other_captures == FLAGS_FIT + 1);
+  }
   present();
   flag_captures = in_turn(FLAGS_FIT - 1);
   for (const Object& one : three) flag_captures += static_cast<uint32_t>(strip(one, ROPES_AT, wrapped));

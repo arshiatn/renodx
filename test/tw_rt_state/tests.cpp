@@ -1203,6 +1203,15 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     runtime.new_static_time = 0;  // the report due
     present();
     expect('E', std::ranges::any_of(log_lines, [](const std::string& line) { return line.find("draws a frame past 832 captures") != std::string::npos; }), "the report tells them");
+    // A game whose last frame had 400 captures that no size opened: those and an eighth more keep their room of the 1,024.
+    fresh();
+    constexpr size_t OTHERS = 400;
+    runtime.other_captures = OTHERS;
+    for (uint32_t rope = 0; rope < MANY; ++rope) draw(SOLDIERS_AT, ropes.at(std::array{10u, 14u, 18u}[rope % 3]), 1, STRIP);
+    // The first rope opens one of its own, not for its size; the last one that a size opens holds the rest.
+    expect('E', runtime.captures.size() == bridge_api::RT_CAPTURES - OTHERS - (OTHERS / 8) + 2 && runtime.captures.back().instances == 0,
+           std::format("1,000 ropes in turn behind a frame of 400 others: {} captures", runtime.captures.size()));
+    runtime.other_captures = 0;
   }
 
   // A. The recorded frames' loads (coord_1218/night_1221/branch_motion/loads.txt: a frame's texels, triangles and clusters by kind) put into the
