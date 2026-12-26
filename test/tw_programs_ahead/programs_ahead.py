@@ -15,13 +15,12 @@ from pathlib import Path
 
 LAB = ('UNIFIED_PT_CONTROL', 'RENODX_RECORDER', 'RENODX_PT_REUSE_TESTS', 'RENODX_REFERENCE', 'NRD_SAMPLER_ARMS', 'NRD_INPUT_HASH', 'RENODX_PATH_PROBE')
 ALLOWED = {
-    # RTX Remix makes NRD's at its first dispatch too (dxvk-remix a437ee8 rtx_nrd_context.cpp:252, :578).
-    r'RT_NRD_(FRONT|FINISH)_\w+': "NRD's front and finish, made with its denoiser",
-    r'RT_RRG_\w+': "AMD's Ray Regeneration: passes of their own root signature, made with AMD's context",
+    r'RT_NRD_FINISH_(SUN|AMBIENT)': 'a test switch (RENODX_TW_TEST_NRD_OLD_FINISH)',
+    r'RT_RRG_\w+': "AMD's Ray Regeneration: made on its library's thread (RrgLibrary::MakePrograms), NRD draws until they are ready",
     r'RT_\w+_ROWS': "a developer's row (Sky Light at Path End, Short Ray Light Fix)",
 }
 FAULTS = ('RT_REFLECT_RESERVOIR_SHARC', 'RT_REFLECT_ONE_SHARC', 'RT_REFLECT_WHOLE', 'RT_REFLECT_ONE_WHOLE', 'RT_REFLECT_ONE_WHOLE_SHARC', 'RT_REFLECT_FILTER_WHOLE',
-          'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD')
+          'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD', 'RT_NRD_FRONT_REFLECT')
 
 
 def changed():
@@ -102,6 +101,31 @@ def missing(found):
             if kind == 'REQUEST' and not any(re.fullmatch(pattern, name.removesuffix('_OMM')) for pattern in ALLOWED)}
 
 
+def denoisers_missing(text):
+    """NRD's denoisers that EnsureNrd is asked for, each with its finishing pass (nrd_programs_'s key), and make_ahead does not name so."""
+    lines, _ = code_lines(text)
+    ahead = block(lines, r'const auto make_ahead = \[&\] \{', '    };')
+    named = {pair for i in ahead for pair in re.findall(r'\{nrd::Denoiser::(\w+), (RT_NRD_FINISH_\w+)\}', lines[i])}
+    code = '\n'.join(lines)
+    asked = set()
+    for call in re.finditer(r'\bEnsureNrd\((?:(?!\bEnsureNrd\()[^;])*', code):
+        denoiser = re.search(r'nrd::Denoiser::(\w+)', call.group(0))
+        if denoiser is None:
+            continue  # its own head
+        finish = re.search(r'\bRT_NRD_FINISH_\w+', call.group(0))
+        if finish is None:  # by a local: what it holds without a test switch stands first
+            local = re.search(r'\b(?:\w+_)?finish\b', call.group(0))
+            held = re.findall(rf'D3D12_SHADER_BYTECODE {local.group(0)} = .*?(\bRT_NRD_FINISH_\w+)', code[:call.start()], re.S) if local else []
+            if not held:
+                changed()
+            asked.add((denoiser.group(1), held[-1]))
+        else:
+            asked.add((denoiser.group(1), finish.group(0)))
+    if len(asked) < 6:
+        changed()
+    return sorted(asked - named)
+
+
 def main():
     text = (Path(sys.argv[1]) / 'src/games/twattila/dlaa_helper/rt_d3d12.hpp').read_text(encoding='utf-8')
     found = programs(text)
@@ -113,14 +137,24 @@ def main():
     red = missing(found)
     for name, places in red.items():
         print(f'BAD {name}: a request asks for it first (line {places[0] + 1}), make_ahead does not name it')
+    denoisers = denoisers_missing(text)
+    for name, finish in denoisers:
+        print(f"BAD NRD's {name} with {finish}: EnsureNrd is asked for it, make_ahead does not make its programs")
     unseen = []
+    light, occlusion = '{nrd::Denoiser::REBLUR_SPECULAR, RT_NRD_FINISH_REFLECT}', '{nrd::Denoiser::REBLUR_SPECULAR_OCCLUSION, RT_NRD_FINISH_REFLECT_OCCLUSION}'
+    without = text.replace(light + ',\n', '\n')
+    swapped = text.replace(light, light.replace('REFLECT}', 'REFLECT_OCCLUSION}')).replace(occlusion, occlusion.replace('REFLECT_OCCLUSION}', 'REFLECT}'))
+    for fault, planted, count in (("NRD's REBLUR_SPECULAR taken out", without, 1), ("NRD's two reflection finishes swapped", swapped, 2)):
+        if not denoisers and len(denoisers_missing(planted)) != count:
+            unseen.append(fault)
+            print(f'BAD the fault "{fault}" is not found')
     for fault in FAULTS:
         without, count = re.subn(rf'^ +add_(query_)?ahead\({fault}\b.*\n', '', text, flags=re.M)
         if fault not in red and (count != 1 or fault not in missing(programs(without))):
             unseen.append(fault)
             print(f'BAD the fault "{fault} taken out" is not found')
-    print(f'FAIL: {len(red)} programs, {len(unseen)} faults not found' if red or unseen else f'PASS, {len(FAULTS)} faults found')
-    return 1 if red or unseen else 0
+    print(f'FAIL: {len(red)} programs, {len(denoisers)} denoisers, {len(unseen)} faults not found' if red or denoisers or unseen else f'PASS, {len(FAULTS) + 2} faults found')
+    return 1 if red or denoisers or unseen else 0
 
 
 sys.exit(main())

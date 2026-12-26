@@ -130,6 +130,13 @@ inline std::string RrgSignalWords(uint32_t signals, uint32_t checkerboard) {
   return (checkerboard != 0 ? std::format("signals {}, checkerboard {}", signals, checkerboard) : std::format("signals {}", signals));
 }
 
+// Our three passes of one place, made on the library's thread: `state` (READY or REFUSED) is stored last.
+struct RrgPrograms {
+  Microsoft::WRL::ComPtr<ID3D12RootSignature> root;
+  std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, 3> pipelines;  // at RrgContext's PACK, CHECK, FINISH
+  std::atomic<RrgHandle::State> state = RrgHandle::State::MAKING;
+};
+
 // AMD's DLLs, one a process: it outlives ray tracing's scenes and is never deleted (its thread is not joined: AMD's code may
 // hang in it). No caller waits for it but DropDevice's.
 class RrgLibrary {
@@ -236,6 +243,18 @@ class RrgLibrary {
     }
     Post(device.Get(), [this, handle] { Make(handle.get()); });
     return handle;
+  }
+
+  // `programs`' pipelines from `codes`, whose bytes stay (the helper's own): its state says when.
+  void MakePrograms(const ComPtr<ID3D12Device>& device, const std::shared_ptr<RrgPrograms>& programs, const std::array<D3D12_SHADER_BYTECODE, 3>& codes) {
+    Post(device.Get(), [device, programs, codes] {
+      bool made = true;
+      for (size_t index = 0; index < codes.size(); ++index) {
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = programs->root.Get(), .CS = codes[index]};
+        made = made && SUCCEEDED(device->CreateComputePipelineState(&desc, IID_PPV_ARGS(programs->pipelines[index].GetAddressOf())));
+      }
+      programs->state = (made ? RrgHandle::State::READY : RrgHandle::State::REFUSED);
+    });
   }
 
   // `handle` and `objects` go once `fence` has passed `value` (null: at once); the caller goes on (G 2.7: the graphics card
@@ -861,7 +880,8 @@ class RrgContext {
     if (library_ != nullptr) Release();
   }
 
-  // `library` and `sets` outlive it. False: `error`.
+  // `library` and `sets` outlive it. False: `error`. Its passes are made on the library's thread, as AMD's context is: Begin waits
+  // for neither, NRD draws until both are ready.
   bool Create(RrgLibrary* library, RrgSets* sets, const ComPtr<ID3D12Device>& device, RrgPlaceKind kind, const RrgShaders& shaders, std::string* error) {
     library_ = library;
     sets_ = sets;
@@ -881,17 +901,11 @@ class RrgContext {
     const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
     ComPtr<ID3DBlob> serialized;
     if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(root_.GetAddressOf())))) {
+        || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(programs_->root.GetAddressOf())))) {
       *error = "AMD FSR Ray Regeneration: our root signature failed";
       return false;
     }
-    for (const auto& [code, pipeline] : {std::pair{&shaders.pack, std::addressof(pack_)}, std::pair{&shaders.finish, std::addressof(finish_)}, std::pair{&shaders.check, std::addressof(check_)}}) {
-      const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_.Get(), .CS = *code};
-      if (FAILED(device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(pipeline->GetAddressOf())))) {
-        *error = "AMD FSR Ray Regeneration: one of our passes failed";
-        return false;
-      }
-    }
+    library_->MakePrograms(device_, programs_, {shaders.pack, shaders.check, shaders.finish});
     const auto make_buffer = [&](D3D12_HEAP_TYPE type, uint64_t bytes, ComPtr<ID3D12Resource>* buffer) {
       const D3D12_HEAP_PROPERTIES heap = {.Type = type};
       const D3D12_RESOURCE_DESC desc = {
@@ -955,7 +969,12 @@ class RrgContext {
     if (asked && !refused && !handle_) {
       handle_ = library_->Create(device_, size_, signals_, checkerboard_);
     }
-    bool ready = asked && !refused && handle_->state == RrgHandle::State::READY;
+    const RrgHandle::State programs = programs_->state;
+    if (asked && !refused && programs == RrgHandle::State::REFUSED) {
+      library_->Refuse(kind_, "one of our passes failed");
+      refused = true;
+    }
+    bool ready = asked && !refused && programs == RrgHandle::State::READY && handle_->state == RrgHandle::State::READY;
     bool on_nrd = ask.on_nrd || (asked && !RrgCameraOf(ask.view_projection, ask.metres_per_unit, &camera_));
     if (ready) {
       bool no_memory = false;
@@ -1051,14 +1070,14 @@ class RrgContext {
       for (size_t index = 0; index < U0; ++index) show_read(nullptr, DXGI_FORMAT_R32_FLOAT, table(pass) + index);
       for (size_t index = U0; index < TABLE; ++index) show_written(nullptr, DXGI_FORMAT_R32_FLOAT, cpu(table(pass) + index));
     };
-    const auto bind = [&](size_t pass, ID3D12PipelineState* pipeline) {
+    const auto bind = [&](size_t pass) {
       ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
       list->SetDescriptorHeaps(1, heaps);
-      list->SetComputeRootSignature(root_.Get());
+      list->SetComputeRootSignature(programs_->root.Get());
       list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + constants_at);
       list->SetComputeRootConstantBufferView(1, constants_->GetGPUVirtualAddress() + constants_at + (CONSTANTS / 2));
       list->SetComputeRootDescriptorTable(2, gpu(table(pass)));
-      list->SetPipelineState(pipeline);
+      list->SetPipelineState(programs_->pipelines[pass].Get());
     };
     const auto uav_barrier = [&] {
       const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
@@ -1122,7 +1141,7 @@ class RrgContext {
     }
     borrow(read, READ, true);
     turn(packed, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    bind(PACK, pack_.Get());
+    bind(PACK);
     list->Dispatch(groups[0], groups[1], 1);
     RrgTestPass("pack");
     turn(packed, SHOWN_TO_AMD);
@@ -1239,7 +1258,7 @@ class RrgContext {
     }
     RrgTestPass("dispatch");
     // AMD leaves its own heap, root signature and pipeline (S:1594): the caller finds ours.
-    bind(PACK, pack_.Get());
+    bind(PACK);
     if (code != FFX_API_RETURN_OK) {
       // Its textures are in unknown states now: none of them is used again, by any place of this size.
       library_->Refuse(kind_, std::format("a frame failed (code {})", code));
@@ -1270,7 +1289,7 @@ class RrgContext {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {
           .ViewDimension = D3D12_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = 2 * RRG_TILES, .StructureByteStride = sizeof(RrgTile)}};
       device_->CreateUnorderedAccessView(tiles_.Get(), nullptr, &view, cpu(table(CHECK) + U0));
-      bind(CHECK, check_.Get());
+      bind(CHECK);
       list->Dispatch(RRG_TILES_X, RRG_TILES_Y, 1);
       RrgTestPass("check");
       check_frames_ = (decision_.check_first ? 1u : check_frames_ + 1);
@@ -1296,7 +1315,7 @@ class RrgContext {
         }
       }
       borrow(written, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
-      bind(FINISH, finish_.Get());
+      bind(FINISH);
       list->Dispatch(groups[0], groups[1], 1);
       RrgTestPass("finish");
       uav_barrier();
@@ -1445,10 +1464,7 @@ class RrgContext {
   ComPtr<ID3D12Device> device_;
   RrgPlaceKind kind_ = RrgPlaceKind::TRACE;
 
-  ComPtr<ID3D12RootSignature> root_;
-  ComPtr<ID3D12PipelineState> pack_;
-  ComPtr<ID3D12PipelineState> finish_;
-  ComPtr<ID3D12PipelineState> check_;
+  std::shared_ptr<RrgPrograms> programs_ = std::make_shared<RrgPrograms>();
   ComPtr<ID3D12DescriptorHeap> heap_;
   ComPtr<ID3D12DescriptorHeap> clear_heap_;  // not shader-visible: a clear reads its view from here
   ComPtr<ID3D12Resource> constants_;
