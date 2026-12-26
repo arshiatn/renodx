@@ -280,7 +280,7 @@ void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) {
   surface.position = EyePlace(position);
   surface.origin = surface.position;
 }
-// [OURS, until last frame's drawn triangles are kept (N2b)]: a leaf's is the normal the game drew, in the first surface's footprint too
+// [OURS OP-256, until last frame's drawn triangles are kept (N2b)]: a leaf's is the normal the game drew, in the first surface's footprint too
 // (PathReconnectibility.hlsli:37), where NVIDIA's is the bent one, never edge-on to the eye (RasterizedGBuffer.hlsl:159). Edge-on the bar has
 // no end: the path joins later or not at all. No light is lost: a new path and its moves read the same normal, last frame's is stored. The
 // shine's own normal is not the same in both frames yet.
