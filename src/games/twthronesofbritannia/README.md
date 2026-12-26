@@ -2,6 +2,8 @@
 
 ## Next release: notes draft
 
+- Fixed: with the game's own **Anti-Aliasing** at **MLAA**, edges of bright things stopped at UI Brightness in HDR, and very
+  strong colours could change along edges. (Not run in game.)
 - Changed: **DLSS**, **Ray Reconstruction**, **FSR** and **XeSS** work on the picture before the game's bloom, automatic exposure
   and tone mapping, where NVIDIA wants them. **DLSS Input** (new, Graphics) gives DLSS its old place back: After, Square Root.
   (Not run in game.)
