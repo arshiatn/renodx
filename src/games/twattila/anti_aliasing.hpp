@@ -641,6 +641,7 @@ struct Runtime {
   uint64_t narrow_scene_frames = 0;  // frames in a row whose lit scene was R11G11B10F (PrepareBridge; UPLOAD_FRAMES: it stays it)
   bool logged_color_before = false;  // no copy for an evaluation (until there is one again)
   bool logged_masks = false;         // FSR's masks: made from now on
+  bool logged_cover = false;         // the first particle draw with its cover beside the scene (OnMaskedParticleDraw)
   // What a particle draw with the cover beside the scene replaced (OnMaskedParticleDraw).
   struct MaskedDraw {
     ComPtr<ID3D11RenderTargetView> target;
@@ -3410,6 +3411,9 @@ constexpr auto OnMaskedParticleDraw = []<typename Context>(Context& command) -> 
   const std::array targets = {game.target.Get(), cover};
   native->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), game.depth.Get());
   native->OMSetBlendState(blend, game.blend_factor.data(), game.sample_mask);
+  if (!std::exchange(runtime.logged_cover, true)) {
+    renodx::utils::log::i(std::format("[Total War] Anti-aliasing: FSR's masks: the first smoke or fire drew its cover (shader {:08X}).", command.matched_shader_hash));
+  }
   return {.finalize_callback = [](Context& drawn, const void*) {
     auto* context = ImmediateContext(drawn.cmd_list);
     const std::unique_lock finalize_lock(runtime.mutex);

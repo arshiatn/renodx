@@ -1,10 +1,12 @@
 // Water Caustics through the game's own waves (water_light.hpp, water_effects.hpp PatchWaveMap / PatchWaterLight, water_light*.hlsl) on the
-// graphics card at 3840 x 2160, the hooks' own function (DrawWaves) with the game's battle water shaders. Bars, written before the first run:
+// graphics card at 3840 x 2160, the hooks' own function (DrawWaves) with the game's battle water shaders as its device gets them, every patch of
+// the add-on in them and the drawn surface's targets bound (made_waters.hpp, its bar M0). Bars, written before the first run:
 // W1 the map of the waves, all 10 battle waters: >= 99.9 % of the texels within 0.0045 of the normal the uncut shader itself writes to the
 //    G-buffer from the same place (0.004 + its 16-bit colour); the water's height within 1 mm.
 // W2 the patched shader, 10 waters, the refraction whole and half as large: with a picture X on the bed it draws what the game's own shader
 //    draws over the refraction x (1 + X): >= 99.9 % of the pixels within 0.3 %. With nothing laid >= 99.9 % have the bits of one of two drawings of the
 //    game's own shader (up to 0.15 % of the pixels differ between those two on this card, now and then). Arm: X two texels to the side.
+//    "The game's own shader" here has the add-on's other patches in it; W2b: they leave the picture of the game's file, >= 99.9 % within 0.3 %.
 // W3 everything the draw had bound is bound after it; the objects freed (the row at 0) are held by nothing; no water in any map: nothing laid.
 // W4 the bed picture with the rays' sun shadow, the game's shadow map, the game's MSAA, one slice a draw: exactly 0 in full shadow, else the
 //    plain picture's light x the sun's share, >= 99.9 % of the pixels within 0.004. Four maps refused: a river strip's light from three.
@@ -21,7 +23,11 @@
 // The rest is written into <out> for judge.py (its bars stand there): slices over still, leaning and recorded waves, a sine, half the map
 // without water, planted faults, a bed over all levels, and a recorded river (the game's camera, depth and normals) against exact light.
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <the recorded river's folder, "-": none> <out> [time]
+#include "test/tw_particle_history/mock_reshade.hpp"  // first: scene.hpp has a `device` of its own, the mock means ReShade's
+
 #include "./scene.hpp"
+
+#include "./made_waters.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "Water light test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
@@ -155,17 +161,14 @@ void ShaderTests(const fs::path& game_shaders) {
     const auto target_view = ViewOf(target.Get());
     for (const auto& shader : WATERS) {
       if (shader.hash == OWN) continue;
-      const auto patched = water::PatchWaterLight(GameCode(game_shaders, shader.hash), shader);
-      ComPtr<ID3D11PixelShader> with_light;
-      if (patched.empty() || FAILED(device->CreatePixelShader(patched.data(), patched.size(), nullptr, with_light.GetAddressOf()))) {
-        Bar(false, std::format("W2 {:08X}: not patched", shader.hash));
-        continue;
-      }
+      const auto game = CreateWater(MadeWater(game_shaders, shader.hash, WATER_STEP).code);
+      const auto& with_light = scene.pixels[shader.hash];
       const auto draw = [&](ID3D11PixelShader* pixel, const ComPtr<ID3D11ShaderResourceView>& refraction, const ComPtr<ID3D11ShaderResourceView>& bed) {
         scene.refraction = refraction;
         Bind(shader.hash);
         const std::array<ID3D11RenderTargetView*, 4> bound = {targets[0].Get(), targets[1].Get(), targets[2].Get(), targets[3].Get()};
         context->OMSetRenderTargets(4, bound.data(), nullptr);
+        scene.bind_more(context.Get());
         constexpr std::array<FLOAT, 4> NONE = {-1.f, -1.f, -1.f, -1.f};
         context->ClearRenderTargetView(targets[3].Get(), NONE.data());
         context->PSSetShader(pixel, nullptr, 0);
@@ -173,13 +176,14 @@ void ShaderTests(const fs::path& game_shaders) {
         context->Draw(6, 0);
         return Read<std::array<float, 4>>(target_view.Get());
       };
-      const auto truth = draw(scene.pixels[shader.hash].Get(), lit_view, nullptr);
-      const auto dark = draw(scene.pixels[shader.hash].Get(), plain_view, nullptr);
+      const auto truth = draw(game.Get(), lit_view, nullptr);
+      const auto dark = draw(game.Get(), plain_view, nullptr);
       const auto ours = draw(with_light.Get(), plain_view, laid_view);
       const auto off = draw(with_light.Get(), plain_view, nullptr);
-      const auto again = draw(scene.pixels[shader.hash].Get(), plain_view, nullptr);
+      const auto again = draw(game.Get(), plain_view, nullptr);
       const auto arm = draw(with_light.Get(), plain_view, aside_view);
-      size_t drawn = 0, right = 0, same = 0, arm_right = 0, seen = 0, itself = 0;
+      const auto file = draw(CreateWater(GameCode(game_shaders, shader.hash)).Get(), lit_view, nullptr);
+      size_t drawn = 0, right = 0, same = 0, arm_right = 0, seen = 0, itself = 0, as_file = 0;
       for (size_t at = 0; at < truth.size(); ++at) {
         if (truth[at][0] == -1.f || !std::isfinite(truth[at][0])) continue;
         ++drawn;
@@ -191,10 +195,12 @@ void ShaderTests(const fs::path& game_shaders) {
         right += near_to(ours) ? 1 : 0;
         arm_right += near_to(arm) ? 1 : 0;
         seen += near_to(dark) ? 0 : 1;
+        as_file += near_to(file) ? 1 : 0;
         same += (off[at] == dark[at] || off[at] == again[at]) ? 1 : 0;
         itself += (again[at] == dark[at]) ? 1 : 0;
       }
       const double count = static_cast<double>(std::max<size_t>(drawn, 1));
+      Bar(drawn > 1000000 && as_file >= 0.999 * count, std::format("W2b {:08X}, refraction 1 / {}: the add-on's other patches leave {:.3f} % of the pixels as the game's file draws them", shader.hash, divided, 100. * as_file / count));
       Bar(drawn > 1000000 && right >= 0.999 * count && same >= 0.999 * count && seen >= 0.5 * count && arm_right <= 0.5 * count,
           std::format("W2 {:08X}, refraction 1 / {}: {:.3f} % of {} pixels as the game's shader over the lit bed; nothing laid: {:.3f} % the bits of one of two drawings of the game's (those two alike: {:.3f} %); the light shows in {:.0f} %; "
                       "arm two texels aside: {:.1f} % right (must be under 50)", shader.hash, divided, 100. * right / count, drawn, 100. * same / count, 100. * itself / count, 100. * seen / count, 100. * arm_right / count));
@@ -303,6 +309,7 @@ void StateTests() {
     std::array<ID3D11RenderTargetView*, 4> targets;
     std::ranges::transform(scene.targets, targets.begin(), [](const auto& target) { return target.Get(); });
     context->OMSetRenderTargets(4, targets.data(), depth_view.Get());
+    scene.bind_more(context.Get());
     context->OMSetDepthStencilState(depth_state.Get(), 7);
     context->RSSetState(rasterizer.Get());
     context->OMSetBlendState(blend.Get(), FACTOR.data(), 0xFFFF);
@@ -412,7 +419,9 @@ void BedTests() {
     Must(device->CreateRenderTargetView(texture.Get(), nullptr, scene.targets[index].ReleaseAndGetAddressOf()), "a target of four samples");
   }
   SetNormal(-scene.lighting[1], -scene.lighting[2], -scene.lighting[3]);
+  const auto bind_more = std::exchange(scene.bind_more, nullptr);  // the drawn surface's targets have one sample
   judge("the game's MSAA", Draw(PLANE), all);
+  scene.bind_more = bind_more;
   scene.targets = one_sample;
 
   // A graphics card whose vertex shaders cannot choose the slice: one draw a slice.
@@ -647,6 +656,7 @@ int main(int argc, char** argv) {
   water::light_from_waves = true;
   water::water_caustics = 1.f;
   MakeScene(game_shaders, argv[3]);
+  MakeWaters(game_shaders, source);
   const auto all_code = Compile("RWTexture2DArray<uint> marks : register(u0);"
                                 "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {"
                                 " if (any(id.xy >= 64)) return; for (uint slice = 0; slice < 32; ++slice) marks[uint3(id.xy, slice)] = 1; }", "cs_5_0");
@@ -793,9 +803,7 @@ int main(int argc, char** argv) {
     const auto colour = Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
     ComPtr<ID3D11RenderTargetView> colour_target;
     Must(device->CreateRenderTargetView(colour.Get(), nullptr, colour_target.GetAddressOf()), "a target");
-    const auto patched = water::PatchWaterLight(GameCode(game_shaders, PLANE), *std::ranges::find(WATERS, PLANE, &water::WaterShader::hash));
-    ComPtr<ID3D11PixelShader> with_light;
-    Must(device->CreatePixelShader(patched.data(), patched.size(), nullptr, with_light.GetAddressOf()), "the patched plane");
+    const auto game = CreateWater(MadeWater(game_shaders, PLANE, WATER_STEP).code);
     Draw(PLANE);
     auto* laid = Draw(PLANE);
     Save("picture_laid.bin", Read<Half4>(laid));
@@ -806,8 +814,9 @@ int main(int argc, char** argv) {
       constexpr std::array<FLOAT, 4> NONE = {-1.f, -1.f, -1.f, -1.f};
       context->ClearRenderTargetView(colour_target.Get(), NONE.data());
       if (on) {
-        context->PSSetShader(with_light.Get(), nullptr, 0);
         context->PSSetShaderResources(water::WATER_CAUSTICS_SLOT, 1, &laid);
+      } else {
+        context->PSSetShader(game.Get(), nullptr, 0);
       }
       context->Draw(6, 0);
       Save(on ? "picture_on.bin" : "picture_off.bin", Read<Half4>(ViewOf(colour.Get()).Get()));

@@ -156,7 +156,7 @@
 // F1  both masks = a C++ port of AMD's Unreal plugin (PostProcessFFX_FSR3CreateReactiveMask.usf :96-97, :168-170, :180-181, :206-210, its
 //     code's defaults 0.8, 1, 0.5) within 1/255 at every pixel, day and night light, 100 and 67 %; 0 where nothing see-through was
 //     drawn (clouds, sun, overlay, ground) and where both pictures are above white; nothing written outside the drawn corner.
-// F2  the particles' cover: three cards one over another leave (1 - a1)(1 - a2)(1 - a3), within 2/255.
+// F2  the particles' cover: three cards one over another leave (1 - a1)(1 - a2)(1 - a3), within 2/255; the log says that the first one drew.
 // F3  Particle Resolution Half and Quarter: the cover as Full's within 2/255 (but for the layer's two texels at a card's rim), from a
 //     camera that sees; and with W6's (its picture has no size: every pixel an edge) at every pixel.
 // F4  the game's picture is byte for byte the one without the masks; what is bound after every draw too (W8).
@@ -2213,7 +2213,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         case Hook::AGAIN:     run_kind(aa::internal::OnDrawnBeforeTransparency); break;
         case Hook::PARTICLES: {
           // The vertex shader's hook, then the pixel shader's; put back in reverse (command_action.hpp).
-          DrawContext command = {.cmd_list = &commands, .arguments = {.vertex_count = 4, .instance_count = 1}};
+          DrawContext command = {.cmd_list = &commands, .arguments = {.vertex_count = 4, .instance_count = 1}, .matched_shader_hash = 0xACE33D5D};
           const auto layered = layer::internal::OnParticleDraw(command);
           const auto masked = aa::internal::OnMaskedParticleDraw(command);
           context->Draw(4, 0);
@@ -2733,6 +2733,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         CHECK("F1", white_marked == 0 && (light < 1.f || white_pixels > 1000));
         CHECK("F2", cover_wrong == 0);
       }
+      CHECK("F2", std::ranges::any_of(log_lines, [](const std::string& line) { return line.find("drew its cover (shader ACE33D5D)") != std::string::npos; }));
 
       // F3, F4: the cover out of the particles' layer; the game's picture.
       {

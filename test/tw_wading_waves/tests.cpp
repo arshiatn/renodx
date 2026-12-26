@@ -1,5 +1,6 @@
 // Waves Around Wading Units (wading_waves.hpp, wading_waves*.hlsl, water_effects.hpp PatchWaterWaves) on the graphics card, with the game's own
-// water shaders. Bars, written before any number:
+// water shaders as its device gets them, every patch of the add-on in them and the drawn surface's targets bound (made_waters.hpp, its bar M0).
+// Bars, written before any number:
 // T0 the drawing is the recorded river: the unpatched drawing's normal against the recorded one inside the water, correlation of x and of z >= .98.
 // T1 RTX Remix's step: her lines as C++ (double and float) beside ours, 32 pushes, 300 steps, the window moved by 0, 1 and 700 cells, places below
 //    0: heights within 1e-6 m, the shown slopes within 2e-4 (16-bit floats).
@@ -7,7 +8,8 @@
 // T2b the waves fade out before the window ends (wiring row 22): every cell's weight within 1e-3 of 1 - smoothstep(.30, .44 of the side) of the larger
 //    of its two ways from the eye: 1 at .30, .5 at .37, 0 at .44. Both sizes.
 // T3 the game's bits: five shaders, patched, nothing bound / a picture of zeros / weight 0: >= 99.9 % of the pixels have in all four targets the
-//    bits of one of two drawings of the game's shader.
+//    bits of one of two drawings of the game's shader. The waves are patched in as water_builds.hpp's builds are: before the drawn surface's targets.
+//    T3b with waves too: its face and depths (targets 5 and 7) written, with those bits.
 // T4 the waves are where they are: a sine of known slopes, the normal within .0045 of normalize(n + w (W - up)), >= 99.9 % of the pixels, five shaders.
 // T5 far pixels: eye 4 m up, 60 and 92 m away, waves of .6 m: error against the mean over the drawn pixel at most a third of level 0's.
 // T6 time: the same walk at 30, 60 and 120 frames a second: mean steepness within 3 %; time stopped: the same bits.
@@ -17,13 +19,17 @@
 // T9 the eye 105 m on and 3 m up since the map was drawn: the same four, the same picture round the new window.
 // Planted faults, each must turn its test red: F4 one who stands pushes (T7) | F6 every mesh pushes (T7) | F7 the map taken for this frame's (T9) | F1 the dent's rim left out (T1) | F2 the push not scaled by the way walked (T6) | F3 last frame's window
 // handed over as this frame's (T1) | F5 the push picture laid like the wrapped state (T2) | F8 level 0 only (T5) | F11 slopes x and z changed over (T4;
-// F11b in the step: T1) | F12b the fade ends at half the side (T2b) | F13 the water's time .1 s off (T0).
+// F11b in the step: T1) | F14 the waves' build without the drawn surface's targets (T3b) | F12b the fade ends at half the side (T2b) | F13 the water's time .1 s off (T0).
 // Then the pictures: 160 made men and 12 horses wade through the recorded river for 6 s, drawn by the game's plane shader (pictures.py).
 // tests.exe <src\games\twattila> <the game's .cso folder> <river_normal.dds> <the recorded river's folder> <out>
+#include "test/tw_particle_history/mock_reshade.hpp"  // first: scene.hpp has a `device` of its own, the mock means ReShade's
+
 #include <limits>
 #include <span>
 
 #include "../tw_water_light/scene.hpp"
+
+#include "../tw_water_light/made_waters.hpp"
 
 #include "src/games/twattila/wading_waves.hpp"
 
@@ -320,6 +326,11 @@ ComPtr<ID3D11PixelShader> PixelShader(const std::vector<uint8_t>& code, const st
   return shader;
 }
 
+// The build `code` with the drawn surface's targets behind every other patch, as the game's own has them.
+std::vector<uint8_t> WithSurface(const std::vector<uint8_t>& code, uint32_t hash) {
+  return (code.empty() ? code : twattila::dxbc::AddSurfaceTargets(code, twattila::drawn_surface::Plant(hash), twattila::drawn_surface::FaceMark(hash)));
+}
+
 // One drawing of `hash`'s water by `pixel` with the waves' picture (null: none) bound.
 void DrawWater(uint32_t hash, ID3D11PixelShader* pixel, ID3D11ShaderResourceView* waves, const ComPtr<ID3D11SamplerState>& sampler) {
   Bind(hash);
@@ -367,19 +378,42 @@ void ShaderTests(const fs::path& game_shaders) {
   const auto turned = Laid(0.7f, [&](double x, double z) { return std::array{sine(x, z)[1], sine(x, z)[0]}; });
   for (const uint32_t hash : RIVERS) {
     const auto& shader = *std::ranges::find(WATERS, hash, &water::WaterShader::hash);
-    const auto game = GameCode(game_shaders, hash);
-    const auto waved_code = water::PatchWaterWaves(game, shader);
-    const auto waved = PixelShader(waved_code, std::format("T3 {:08X}", hash));
-    const auto waved_map = PixelShader(water::PatchWaveMap(waved_code, shader), std::format("T4 {:08X}", hash));
-    const auto game_map = PixelShader(water::PatchWaveMap(game, shader), std::format("T4 {:08X}, the game's", hash));
-    if (!waved || !waved_map || !game_map) continue;
+    const auto waved_code = water::PatchWaterWaves(MadeWater(game_shaders, hash, SURFACE_STEP).code, shader);
+    const auto waved = PixelShader(WithSurface(waved_code, hash), std::format("T3 {:08X}", hash));
+    const auto no_surface = PixelShader(waved_code, std::format("F14 {:08X}", hash));
+    // The maps are cut from the bytes the water's own patches get (OnCreateWater).
+    const auto before_water = MadeWater(game_shaders, hash, WATER_STEP | SURFACE_STEP).code;
+    const auto waved_map = PixelShader(water::PatchWaveMap(water::PatchWaterWaves(before_water, shader), shader), std::format("T4 {:08X}", hash));
+    const auto game_map = PixelShader(water::PatchWaveMap(before_water, shader), std::format("T4 {:08X}, the game's", hash));
+    if (!waved || !no_surface || !waved_map || !game_map) continue;
 
     LookFrom(EYE, {0.81, -0.36, -0.47}, SURFACE - 1.5);
+    struct Drawing {
+      std::array<std::vector<Half4>, 4> game;
+      std::vector<uint32_t> faces;
+      std::vector<std::array<uint32_t, 2>> depths;
+    };
     const auto all_targets = [&](ID3D11PixelShader* pixel, ID3D11ShaderResourceView* picture) {
+      context->ClearRenderTargetView(standing.targets[0].Get(), std::array<FLOAT, 4>{}.data());
+      context->ClearRenderTargetView(standing.targets[2].Get(), std::array<FLOAT, 4>{-1.f, -1.f, -1.f, -1.f}.data());
       DrawWater(hash, pixel, picture, sampler);
-      std::array<std::vector<Half4>, 4> texels;
-      std::ranges::transform(scene.targets, texels.begin(), [](const auto& target) { return Read<Half4>(target.Get()); });
-      return texels;
+      Drawing drawing;
+      std::ranges::transform(scene.targets, drawing.game.begin(), [](const auto& target) { return Read<Half4>(target.Get()); });
+      drawing.faces = Read<uint32_t>(standing.targets[0].Get());
+      drawing.depths = Read<std::array<uint32_t, 2>>(standing.targets[2].Get());
+      return drawing;
+    };
+    // The share of the drawn pixels whose face and depths are written, with the bits of one of the game's two drawings, in per cent.
+    const auto surface_share = [](const Drawing& ours, const Drawing& once, const Drawing& again) {
+      constexpr uint32_t CLEARED = std::bit_cast<uint32_t>(-1.f);
+      size_t drawn = 0, same = 0;
+      for (size_t at = 0; at < once.faces.size(); ++at) {
+        if (once.game[3][at] == Half4{0xBC00, 0xBC00, 0xBC00, 0xBC00}) continue;
+        ++drawn;
+        const auto equals = [&](const Drawing& game) { return ours.faces[at] == game.faces[at] && ours.depths[at] == game.depths[at]; };
+        same += (ours.faces[at] != 0 && ours.depths[at][0] != CLEARED && (equals(once) || equals(again))) ? 1 : 0;
+      }
+      return 100. * static_cast<double>(same) / static_cast<double>(std::max<size_t>(drawn, 1));
     };
     const auto once = all_targets(scene.pixels[hash].Get(), nullptr);
     const auto again = all_targets(scene.pixels[hash].Get(), nullptr);
@@ -387,16 +421,20 @@ void ShaderTests(const fs::path& game_shaders) {
                                         std::pair{"weight 0", unweighted.shown.Get()}, std::pair{"waves, must differ", waves.shown.Get()}}) {
       const auto ours = all_targets(waved.Get(), picture);
       size_t drawn = 0, same = 0;
-      for (size_t at = 0; at < once[3].size(); ++at) {
-        if (once[3][at] == Half4{0xBC00, 0xBC00, 0xBC00, 0xBC00}) continue;
+      for (size_t at = 0; at < once.game[3].size(); ++at) {
+        if (once.game[3][at] == Half4{0xBC00, 0xBC00, 0xBC00, 0xBC00}) continue;
         ++drawn;
-        const auto equals = [&](const auto& picture_of) { return std::ranges::all_of(std::array{0, 1, 2, 3}, [&](int target) { return ours[target][at] == picture_of[target][at]; }); };
+        const auto equals = [&](const auto& picture_of) { return std::ranges::all_of(std::array{0, 1, 2, 3}, [&](int target) { return ours.game[target][at] == picture_of.game[target][at]; }); };
         same += (equals(once) || equals(again)) ? 1 : 0;
       }
       const double share = 100. * static_cast<double>(same) / static_cast<double>(std::max<size_t>(drawn, 1));
       const bool differs = picture == waves.shown.Get();
       Bar(drawn > 1000000 && (differs ? share < 50. : share >= 99.9), std::format("T3 {:08X}, {}: {:.3f} % of {} pixels have the game's bits", hash, name, share, drawn));
+      const double surface = surface_share(ours, once, again);
+      Bar(surface >= 99.9, std::format("T3b {:08X}, {}: {:.3f} % have the drawn surface's face and depths", hash, name, surface));
     }
+    const double left_out = surface_share(all_targets(no_surface.Get(), nullptr), once, again);
+    Bar(left_out < 99.9, std::format("T3b {:08X} planted fault F14 the waves' build without the drawn surface's targets, must be red: {:.3f} %", hash, left_out));
 
     LookFrom({EYE[0], SURFACE + 20., EYE[2]}, {0.5, -0.8, 0.2}, SURFACE - 1.5);
     const WaterPlaces places;
@@ -432,7 +470,7 @@ void ShaderTests(const fs::path& game_shaders) {
   const auto short_slope = [](double x) { return 0.2 * std::cos(TURN * x / 0.6); };
   const auto short_waves = Laid(1.f, [&](double x, double) { return std::array{short_slope(x), 0.}; });
   const auto& plane = *std::ranges::find(WATERS, PLANE, &water::WaterShader::hash);
-  const auto far_map = PixelShader(water::PatchWaveMap(water::PatchWaterWaves(GameCode(game_shaders, PLANE), plane), plane), "T5");
+  const auto far_map = PixelShader(water::PatchWaveMap(water::PatchWaterWaves(MadeWater(game_shaders, PLANE, WATER_STEP | SURFACE_STEP).code, plane), plane), "T5");
   LookFrom({EYE[0], SURFACE + 4., EYE[2]}, {1., -0.055, 0.}, SURFACE - 1.5);
   const WaterPlaces places;
   std::array<double, 2> error = {};
@@ -675,7 +713,7 @@ void RiverTests(const fs::path& game_shaders, const fs::path& river) {
   const double wide = std::hypot(rows[12], rows[14]);
   const std::array<double, 2> ahead = {rows[12] / wide, rows[14] / wide};
   const std::array<double, 2> aside = {ahead[1], -ahead[0]};
-  const auto waved = PixelShader(water::PatchWaterWaves(GameCode(game_shaders, PLANE), *std::ranges::find(WATERS, PLANE, &water::WaterShader::hash)), "the picture's plane");
+  const auto waved = PixelShader(WithSurface(water::PatchWaterWaves(MadeWater(game_shaders, PLANE, SURFACE_STEP).code, *std::ranges::find(WATERS, PLANE, &water::WaterShader::hash)), PLANE), "the picture's plane");
   const Pushes pushes;
   const auto picture = [&](const char* name, ID3D11PixelShader* pixel, ID3D11ShaderResourceView* waves) {
     DrawWater(PLANE, pixel, waves, sampler);
@@ -722,6 +760,7 @@ int main(int argc, char** argv) {
   }
   water::water_shaders = WATERS;
   MakeScene(game_shaders, argv[3]);
+  MakeWaters(game_shaders, source_folder);
   scene.refraction = ViewOf(Texture(W / 2, H / 2, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE).Get());
   scene.SetWater(EYE[0], EYE[2], SURFACE);
   scene.SetSun(45., 40.);
