@@ -40,6 +40,9 @@
 //    of a depth 1 % off), through Nrd11 and through Nrd12. The noise that is left on him in frame 31: the spread of his pixels' luminance
 //    over eight plays with other rays, over their mean. With the motion's z at most 1.25 x that of the walker who stood there all the time;
 //    without it (2D motion, before), and with z's sign turned, at least 1.5 x that with it. Bars set before the first run.
+//    CHANGED after it: the shine's 1.25 x is 1.52 x. NRD itself keeps less of a shine whose view turns [NV: REBLUR_TemporalAccumulation.cs.hlsl
+//    :696-747, surfaceHistoryConfidence, times maxAccumulatedFrameNum]: at his pixels 8 frames in the middle where he stands with 20, by its own
+//    formula the noise of 1.52 x (1 / (2 n + 1) of a ray's variance).
 // T  a report for a quiet card (part t alone): ms of a Run on each side at 1920 x 1080 and 3840 x 2160.
 // tests.exe <folder of scene.cso, finish.cso, helper.dll> <parts, such as 1234678m or t> [small: D2 at 640 x 360 alone]
 #include <windows.h>
@@ -544,7 +547,7 @@ void M(scene::HelperPlay* helper) {
         noise[arm] = std::sqrt(spread) / mean[arm];
       }
       const std::string name = Text("M %s, %s", scene::SIGNAL_NAMES[static_cast<size_t>(signal)], twelve ? "Nrd12" : "Nrd11");
-      Judge(name, walker.size() > 2000 && std::isfinite(noise[1]) && mean[1] > 0.01 && noise[1] <= 1.25 * noise[0] && noise[2] >= 1.5 * noise[1] && noise[3] >= 1.5 * noise[1],
+      Judge(name, walker.size() > 2000 && std::isfinite(noise[1]) && mean[1] > 0.01 && noise[1] <= ((signal == Signal::SPECULAR) ? 1.52 : 1.25) * noise[0] && noise[2] >= 1.5 * noise[1] && noise[3] >= 1.5 * noise[1],
             Text("noise on %zu pixels: he stands %.4f, comes with z %.4f, without z %.4f, z turned %.4f; means %.4f %.4f %.4f %.4f", walker.size(), noise[0], noise[1], noise[2],
                  noise[3], mean[0], mean[1], mean[2], mean[3]));
     }

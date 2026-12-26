@@ -306,9 +306,9 @@ class Nrd12 {
         constants_address = constants_->GetGPUVirtualAddress() + offset;
       }
       // A restart clears every texture REBLUR binds for writing, its motion too, which it only reads [NV: InstanceImpl.cpp:173-204,
-      // :526-546; REBLUR_TemporalStabilization.cs.hlsl:65]. [OURS OP-535: the caller's stays as it came, for the frame's other denoisers read it.
-      // NRD-Sample restarts all of them at once (:3481), RTXPT writes the motion anew before each (Sample.cpp:3601-3629). NVIDIA's RESTART
-      // denoises by the uncleared one too (NRDSettings.h:66-70; Reblur.cpp:296).]
+      // :526-546; REBLUR_TemporalStabilization.cs.hlsl:65]. The frame's other denoisers read the caller's, so it stays, as with NRD 3.9.2,
+      // which binds it as an input [NV: KickstartRT RenderPass_Denoising.cpp:714, one motion, a restart for each denoiser]. [OURS OP-535:
+      // only the place: NRD 4 kept the binding of a feature it took out (UPDATE.md:127, :345), so the clear is left out here.]
       if (screen_space && dispatch.resourcesNum == 1 && dispatch.resources[0].type == nrd::ResourceType::IN_MV) continue;
       list->SetComputeRootConstantBufferView(0, constants_address);
       list->SetComputeRootDescriptorTable(1, Gpu(table));

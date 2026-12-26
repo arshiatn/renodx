@@ -10,7 +10,10 @@
 //   one's (8 frames put together alone leave 0.35: one frame's light can not pass).
 // - motion_kept, history_cleared: the caller's motion, no texel of it 0, through NRD's first use, a frame that goes on and a restart:
 //   every texel as it came. The restart still clears the rest: the matte output, filled with 7 before it, is 0 over the rect's sky,
-//   which REBLUR never writes; and it holds light on every texel of the wall 64 pixels in (light_written): its passes ran.
+//   which REBLUR never writes.
+// - restart_whole: a restart has no history for the motion to find, so with the caller's motion and with none it is one picture: over the wall
+//   64 pixels in, the root mean square between the two matte outputs at most 0.2 % of the mean. That output lent to a pass before the last
+//   (Reblur_DiffuseSpecular.hpp DIFF_TEMP1) holds light without the last pass too, only not that light.
 // - refused_first: Run refuses before it ever went through: nothing of a last Run (its rect) may be asked.
 // - refused_both, refused_torches, refused_paths: Run refuses (a view that is not rigid) and FinishPair is called as if nothing
 //   had happened (`ran` false, `denoised` on), with another heap and root signature on the list, as the helper's: the packed
@@ -418,12 +421,24 @@ int main(int argc, char** argv) {
       const bool sky = index % WIDTH >= SKY_FROM && index % WIDTH < RECT_WIDTH && index / WIDTH < RECT_HEIGHT;
       left += (sky && matte[index] != Half4{}) ? 1 : 0;
     }
-    size_t dark = 0;
+    std::vector<Half4> without(PIXELS);
+    CHECK(denoiser.Run(list.Get(), 0, camera, {}, {}, 102, true, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false));
+    CHECK(copy(denoiser.Added(MATTE_OUT), without.data(), 8, false, denoiser.StateOf(MATTE_OUT)));
+    double mean = 0.0;
+    double square = 0.0;
     for (uint32_t y = 64; y < RECT_HEIGHT - 64; ++y) {
-      for (uint32_t x = 64; x < SKY_FROM - 64; ++x) dark += (XMConvertHalfToFloat(matte[(size_t{y} * WIDTH) + x][0]) > 0.f) ? 0 : 1;
+      for (uint32_t x = 64; x < SKY_FROM - 64; ++x) {
+        const size_t index = (size_t{y} * WIDTH) + x;
+        const double light = XMConvertHalfToFloat(without[index][0]);
+        const double off = XMConvertHalfToFloat(matte[index][0]) - light;
+        const double count = double{RECT_HEIGHT - 128} * (SKY_FROM - 128);
+        mean += light / count;
+        square += off * off / count;
+      }
     }
-    std::printf("%s light_written: %zu texels of the wall without light after the restart\n", (dark == 0) ? "ok  " : "FAIL", dark);
-    failures += (dark == 0) ? 0 : 1;
+    const bool whole = mean > 0.0 && std::sqrt(square) <= 0.002 * mean;
+    std::printf("%s restart_whole: with the caller's motion %.6f off, the light's mean %.6f\n", whole ? "ok  " : "FAIL", std::sqrt(square), mean);
+    failures += whole ? 0 : 1;
     std::printf("%s history_cleared: %zu texels of the sky still hold what stood in the output before the restart\n", (left == 0) ? "ok  " : "FAIL", left);
     failures += (left == 0) ? 0 : 1;
   }
