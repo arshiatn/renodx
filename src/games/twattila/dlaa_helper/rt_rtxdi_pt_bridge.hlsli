@@ -1138,7 +1138,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       ctx.SetMaxRcVertexLengthIfUnset((uint16_t)(ctx.GetRcVertexLength() + 1u));
     }
     // A primary surface whose base colour is 0 has no lobe and no path, but its first ray's sky all the same (own_sky:
-    // PathTraceTexel's estimator at every surface). [OURS] 35. Traced in the frames without own_sky (PT_SKY_READ) too: its length is
+    // PathTraceTexel's estimator at every surface). [OURS OP-007] 35. Traced in the frames without own_sky (PT_SKY_READ) too: its length is
     // the shine's distance (rt_pt_initial.hlsl specular_hit_distance), a guide of Ray Reconstruction.
     bool sky_only = primary && initial && !shiny && !any(from.albedo > 0.f);
     if (!sky_only && !ctx.ValidContinuationRayBrdfOverPdf()) break;
