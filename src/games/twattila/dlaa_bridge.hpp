@@ -73,7 +73,7 @@ struct Texture {
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> srv;
   ComPtr<ID3D11UnorderedAccessView> uav;
-  uint64_t frame = UINT64_MAX;  // the frame the game's side last wrote it in, where the next one's request reads it (rt_core.hpp CopySkyCube)
+  uint64_t frame = UINT64_MAX;  // the frame the game's side last wrote it in (rt_core.hpp CopySkyCube)
 };
 
 // The ground's material at the frame's hits (rt_material_table.hpp TakeGround; Shared::rt_ground_sums on).

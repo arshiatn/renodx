@@ -2787,6 +2787,10 @@ constexpr auto OnSkyDomeDraw = []<typename Context>(Context& command) -> renodx:
     native->ClearRenderTargetView(cover.faces[slice].Get(), BARE.data());
     cover.begun |= 1u << slice;
   }
+  // Drawn behind this frame's copy, which the sun's draw takes: the reflection pass copies it again.
+  if (auto& copied = dlaa_bridge::bridge.rt_environment.frame; copied == internal::runtime.frame) {
+    copied = UINT64_MAX;
+  }
   return {};
 };
 

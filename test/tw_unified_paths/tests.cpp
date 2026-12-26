@@ -56,11 +56,12 @@
 //    today's lobe and no marks; a helper that refuses is not asked again, one log line; the late guides leave the normals
 //    (normals_bent) only where the water was traced too: not with its row off, a depth no view can read, or a trace refused.
 //    And their paths' Bounces: the row's 0 to 4, ReSTIR PT's own to 2, none without the paths.
-// T30 (Attila 64) Sky Light (R-3362), by the reflection pass's own call: at Game's Look every request as before; at NVIDIA's the Light Bounce
-//    asks for that sky with the cube's side and copy count from the frame after the first copy on, reflections off or on, at every traced
-//    place of the slider; without a copy in this or the last frame, with new textures nobody wrote yet, on the campaign map (its cube is as
-//    good a picture, of another place), with a cube of 8 bits a colour, or with one larger than the textures (said once in the log): Game's
-//    Look and the page's word for it. The row at 0, shown at the traced places alone, back at 0 by RT/PT and by Reset, as the page's other rows.
+// T30 (Attila 64) Sky Light (R-3362), by the Light Bounce's and the reflection pass's own calls: at Game's Look every request as before; at
+//    NVIDIA's the Light Bounce asks for that sky with the side and the copy count of the cube its own sun draw reads, copied in it and once
+//    a frame, from the row's first frame on, with new textures too, with and without a reflection pass, reflections off or on, at every
+//    traced place of the slider; at a sun draw without a cube (the pass has one all the same), on the campaign map (its cube is as good a
+//    picture, of another place), with a cube of 8 bits a colour, or with one larger than the textures (no cube and that one said once each
+//    in the log): Game's Look and the page's word for it in that frame alone. The row at 0, shown at the traced places alone, back at 0 by RT/PT and by Reset, as the page's other rows.
 // T25 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
 //    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words;
 //    the first trace of a battle says that ReSTIR PT comes.
@@ -277,6 +278,7 @@ struct FrameIn {
   bool reconstructing = true;
   bool nrd = false;  // the present before it asks NRD (NrdAsked: no Ray Reconstruction, the row on)
   uint32_t scale = 1;  // the bounce's pixels a texel
+  ID3D11ShaderResourceView* sky = nullptr;  // the cube its sun draw reads
 };
 static Bounced BounceFrame(Scene* scene, const FrameIn& in) {
   if (in.nrd) {
@@ -291,7 +293,7 @@ static Bounced BounceFrame(Scene* scene, const FrameIn& in) {
     core::internal::runtime.sun_frame = core::internal::runtime.frame;
   }
   Bounced out = {.held = in.stands, .ambient_out_before = core::internal::PathsReplaceAmbientNow()};
-  core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH / in.scale, HEIGHT / in.scale, in.scale, scene->traced.Get(), in.stands, &out.held);
+  core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH / in.scale, HEIGHT / in.scale, in.scale, scene->traced.Get(), in.stands, &out.held, {.sky = in.sky});
   out.ambient_out_after = core::internal::PathsReplaceAmbientNow();
   refused_kind.store(0);
   bridge_api::bridge.reconstructing = true;
@@ -1726,15 +1728,15 @@ static bool SkyLight(Scene* scene) {
     bridge.rt_environment = {.texture = faces(bridge_api::RT_ENVIRONMENT_SIZE, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
     return bridge.rt_environment.texture && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav));
   };
-  // The pass's cubes: a battle's; the campaign map's format at a side there is room for, so that the map's own draws alone keep it out; one
-  // of 8 bits a colour; the map's at its own side.
-  enum Pass : uint8_t { BATTLE, CAMPAIGN, EIGHT_BITS, LARGE, NO_PASS };
-  std::array<ComPtr<ID3D11ShaderResourceView>, NO_PASS> cubes;
+  // The sun draw's cubes: a battle's; the campaign map's format at a side there is room for, so that the map's own draws alone keep it out;
+  // one of 8 bits a colour; the map's at its own side; none.
+  enum Cube : uint8_t { BATTLE, CAMPAIGN, EIGHT_BITS, LARGE, NO_CUBE };
+  std::array<ComPtr<ID3D11ShaderResourceView>, NO_CUBE + 1> cubes;
   EXPECT(new_slices());
-  for (const auto [pass, side, format] : {std::tuple{BATTLE, SIDE, DXGI_FORMAT_R11G11B10_FLOAT}, std::tuple{CAMPAIGN, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT},
+  for (const auto [cube, side, format] : {std::tuple{BATTLE, SIDE, DXGI_FORMAT_R11G11B10_FLOAT}, std::tuple{CAMPAIGN, SIDE, DXGI_FORMAT_R16G16B16A16_FLOAT},
                                           std::tuple{EIGHT_BITS, SIDE, DXGI_FORMAT_BC1_UNORM_SRGB}, std::tuple{LARGE, 1024u, DXGI_FORMAT_R16G16B16A16_FLOAT}}) {
     const ComPtr<ID3D11Texture2D> texture = faces(side, format, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
-    EXPECT(texture && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &cubes[pass])));
+    EXPECT(texture && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &cubes[cube])));
   }
   bridge.rt_reflection = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
   bridge.specular_f0 = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM);
@@ -1755,20 +1757,20 @@ static bool SkyLight(Scene* scene) {
     std::optional<Words> reflections;
     bool textures = false;    // the set is asked for the cube's slices
     bool missing = false;     // the page's word
-    uint32_t copies = 0;      // before this frame's reflection pass
-    bool copied = false;      // in it
+    uint32_t copies = 0;      // before this frame
+    bool copied = false;      // once in it
   };
-  const auto frame = [&](Pass pass) {
+  const auto frame = [&](Cube cube, bool reflection_pass = true) {
     scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
     aa::Settings set;
     set.ray_reconstruction = true;
     core::Configure(scene->settings, &set);
     FrameOut out = {.textures = set.sky_picture || set.whole_reflections, .copies = core::internal::runtime.environment_count};
-    out.bounce = BounceFrame(scene, {}).bounce;
+    history::campaign_frames.store((cube == CAMPAIGN) ? 1u : 0u);  // as the map's draws of the frame before left it: they say 2, the present takes 1
+    out.bounce = BounceFrame(scene, {.sky = cubes[cube].Get()}).bounce;
     out.missing = core::internal::sky_picture_missing.load();
-    if (pass != NO_PASS) {
-      history::campaign_frames.store((pass == CAMPAIGN) ? 1u : 0u);  // what the next bounce finds: the map's draws say 2, the present takes 1
-      core::Reflections(scene->context.Get(), nullptr, nullptr, cubes[pass].Get());
+    if (reflection_pass) {
+      core::Reflections(scene->context.Get(), nullptr, nullptr, cubes[(cube == NO_CUBE) ? BATTLE : cube].Get());
     }
     out.reflections = Asked(3);
     out.copied = core::internal::runtime.environment_count == out.copies + 1;
@@ -1777,7 +1779,7 @@ static bool SkyLight(Scene* scene) {
   const auto form = [](const FrameOut& out) { return out.bounce ? ((out.bounce->restir >> bridge_api::RT_RESTIR_SKY_FORM_SHIFT) & 3u) : 9u; };
   const auto games_look = [&](const FrameOut& out, bool missing) { return form(out) == 1u && out.bounce->cube == 0u && out.bounce->cube_count == 0u && out.missing == missing; };
   const auto nvidias = [&](const FrameOut& out) {
-    return form(out) == 2u && out.bounce->cube == SIDE && out.bounce->cube_count == out.copies && out.copies != 0u && !out.missing && out.textures;
+    return form(out) == 2u && out.bounce->cube == SIDE && out.bounce->cube_count == out.copies + 1 && out.copied && !out.missing && out.textures;
   };
   const auto passes = [&]() -> bool {
     core::internal::whole_ready.store(false);
@@ -1793,33 +1795,26 @@ static bool SkyLight(Scene* scene) {
         const FrameOut out = frame(BATTLE);
         EXPECT(games_look(out, false) && out.textures == reflections && out.copied == reflections);
       }
-      // The row turned on in a running battle: this frame's copy is the next one's sky.
+      // The row turned on in a running battle: that very frame has the sky its sun draw reads.
       sliders.sky_light = 1.f;
       EXPECT(new_slices());
-      EXPECT(games_look(frame(BATTLE), true));
-      for (int again = 0; again < 3; ++again) {
+      for (int again = 0; again < 4; ++again) {
         const FrameOut out = frame(BATTLE);
-        EXPECT(nvidias(out) && out.copied && out.reflections.has_value() == reflections);
+        EXPECT(nvidias(out) && out.reflections.has_value() == reflections);
         EXPECT(!reflections || out.reflections->cube == SIDE || again == 0);
       }
-      // A frame without the pass: the last copy stands for one more bounce.
-      EXPECT(nvidias(frame(NO_PASS)));
-      EXPECT(games_look(frame(BATTLE), true));
-      EXPECT(nvidias(frame(BATTLE)));
-      // New textures: nobody wrote them.
+      // The game's Screen Space Reflections off: no reflection pass.
+      for (int again = 0; again < 3; ++again) {
+        EXPECT(nvidias(frame(BATTLE, false)));
+      }
       EXPECT(new_slices());
-      EXPECT(games_look(frame(BATTLE), true));
-      EXPECT(nvidias(frame(CAMPAIGN)));
-      EXPECT(games_look(frame(CAMPAIGN), true));
-      EXPECT(games_look(frame(BATTLE), true));
       EXPECT(nvidias(frame(BATTLE)));
-      for (const Pass no_light : {EIGHT_BITS, LARGE}) {
-        EXPECT(nvidias(frame(no_light)));
+      for (const Cube no_light : {NO_CUBE, CAMPAIGN, EIGHT_BITS, LARGE}) {
         EXPECT(games_look(frame(no_light), true));
-        EXPECT(games_look(frame(BATTLE), true));
+        EXPECT(games_look(frame(no_light), true));
         EXPECT(nvidias(frame(BATTLE)));
       }
-      EXPECT(cube_lines.load() == 1);
+      EXPECT(cube_lines.load() == (reflections ? 4 : 2));  // no cube and the large one, once each
       // Every traced place of the slider.
       for (const auto [bounce, unified] : {std::pair{1.f, 0.f}, std::pair{2.f, 1.f}}) {
         sliders.light_bounce = bounce;

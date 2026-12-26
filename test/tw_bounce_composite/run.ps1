@@ -89,6 +89,9 @@ $faults = @(
   @('M152', 15, $bounce, 'if ((last_rays != rays || shows_held) && dlaa_bridge::bridge.nrd_bounce) {', 'if (((last_rays && !rays) || shows_held) && dlaa_bridge::bridge.nrd_bounce) {'),
   @('M153', 15, $bounce, 'if ((last_rays != rays || shows_held) && dlaa_bridge::bridge.nrd_bounce) {', 'if (last_rays != rays && dlaa_bridge::bridge.nrd_bounce) {'),
   @('M154', 15, $bounce, "        runtime.settings.history = 0.f;`n        runtime.settings.checkerboard = 0.f;`n", "        runtime.settings.history = 0.f;`n"),
+  # WIRING, NVIDIA's Sky Light: the draw's cube not handed on; the one a slot further.
+  @('M155', 15, $bounce, '.sky = sky.Get(), .strength', '.strength'),
+  @('M156', 15, $bounce, 'PSGetShaderResources(sun_draw.sky_slot, 1, sky', 'PSGetShaderResources(sun_draw.sky_slot + 1, 1, sky'),
   @('M41', 16, 'light_bounce_prepare_models.ps_5_0.hlsl', '#define BOUNCE_SKY_DEPTH 1.f', '', 'light_bounce_prepare_motion'),
   @('M43', 16, 'light_bounce_prepare.hlsli', 'const bool sky = BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'const bool sky = BounceDepth(texel) != BOUNCE_SKY_DEPTH && BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'light_bounce_prepare_motion'),
   @('M42', 17, $bounce, '((PLANES_BUILT && scale == 1u) ? 1u : 0u)', '0u'),

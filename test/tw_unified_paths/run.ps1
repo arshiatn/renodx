@@ -365,10 +365,11 @@ $mutants = @(
   @{ N = 141; Gate = 7; File = 'graphics_page.hpp'; What = 'Path Tracing Quality gone after a refusal'; Anchor = 'return unified_on() || bounce_asks(); }'
      Edit = 'return unified_on() || (bounce_asks() && (tw_unified_mutant != 141 || rt_scene::internal::bounce_pt_full.load())); }' }
   # Gate 33: Attila 64's program alone (Sky Light). 201, 204: who brings the sky's picture (WIRING).
-  @{ N = 200; Gate = 33; File = 'rt_core.hpp'; What = 'NVIDIA''s sky asked without a picture'; Anchor = 'runtime.environment_hdr && bridge.rt_environment.frame + 1 >= runtime.frame;'
-     Edit = '(runtime.environment_hdr || tw_unified_mutant == 214) && (bridge.rt_environment.frame + 1 >= runtime.frame || tw_unified_mutant == 200);' }
-  @{ N = 201; Gate = 33; File = 'rt_core.hpp'; What = 'the sky''s picture copied with the reflections alone'; Anchor = 'if (runtime.settings.sky_picture) internal::CopySkyCube(native, environment);'
-     Edit = 'if (runtime.settings.sky_picture && tw_unified_mutant != 201) internal::CopySkyCube(native, environment);' }
+  @{ N = 200; Gate = 33; File = 'rt_core.hpp'; What = 'NVIDIA''s sky asked without a picture'; Anchor = 'CopySkyCube(native, draw.sky) != 0 && runtime.environment_hdr;'
+     Edit = '((tw_unified_mutant == 201 ? (bridge.rt_environment.frame + 1 >= runtime.frame ? runtime.environment_side : 0u) : CopySkyCube(native, draw.sky)) != 0 || tw_unified_mutant == 200) && (runtime.environment_hdr || tw_unified_mutant == 214);' }
+  # 201's edit is mutant 200's line.
+  @{ N = 201; Gate = 33; File = 'rt_core.hpp'; What = 'the sky''s picture from the reflection pass, not from the sun draw'; Anchor = '((tw_unified_mutant == 201 ? '
+     Edit = '((tw_unified_mutant == 201 ? ' }
   @{ N = 202; Gate = 33; File = 'rt_core.hpp'; What = 'the campaign map''s picture of another place taken for its sky'
      Anchor = 'runtime.path_ambient_on && frame_history::campaign_frames.load(std::memory_order_relaxed) == 0'
      Edit = 'runtime.path_ambient_on && (frame_history::campaign_frames.load(std::memory_order_relaxed) == 0 || tw_unified_mutant == 202)' }
