@@ -249,6 +249,9 @@ struct PrepareOptions {
   // `bridge.depth`'s: R32_FLOAT, or R16_FLOAT (anti_aliasing.hpp's test switch) [NV: ibid. 3.3, "any format with one
   // channel in it"].
   DXGI_FORMAT depth_format = DXGI_FORMAT_R32_FLOAT;
+  // `bridge.color`'s and, one format for both, the colour before the see-through things' (RR_EXTRA_COLOR_BEFORE) [NV: DLSS-RR
+  // Integration Guide 310.9.16 3.4.11].
+  DXGI_FORMAT color_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
@@ -1961,10 +1964,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     return *shared_handle != 0;
   };
   const auto make_extra = [&] {
-    static constexpr std::array<DXGI_FORMAT, RR_EXTRA_INPUTS> FORMATS = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
-                                                                         DXGI_FORMAT_R16_FLOAT};
+    const std::array<DXGI_FORMAT, RR_EXTRA_INPUTS> formats = {DXGI_FORMAT_R16G16B16A16_FLOAT, options.color_format, DXGI_FORMAT_R16_FLOAT};
     for (size_t index = 0; index < RR_EXTRA_INPUTS; ++index) {
-      if ((rr_extra & (1u << index)) != 0u && !make(FORMATS[index], &bridge.rr_extra_textures[index], &shared.rr_extra[index])) return false;
+      // The colour before the see-through things is a target too: anti_aliasing.hpp OnDrawnBeforeTransparency draws into it.
+      const UINT more_bind_flags = (index == RR_EXTRA_COLOR_BEFORE ? D3D11_BIND_RENDER_TARGET : 0u);
+      if ((rr_extra & (1u << index)) != 0u
+          && !make(formats[index], &bridge.rr_extra_textures[index], &shared.rr_extra[index], 0, 0, nullptr, 1, more_bind_flags)) {
+        return false;
+      }
     }
     return true;
   };
@@ -1999,7 +2006,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     motion_share = DXGI_FORMAT_R16G16_FLOAT;
     motion_made = make(motion_share, &bridge.motion, &shared.motion);
   }
-  const bool made = motion_made && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.color, &shared.color)
+  const bool made = motion_made && make(options.color_format, &bridge.color, &shared.color)
                     && make(options.depth_format, &bridge.depth, &shared.depth)
                     && make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.output, &shared.output, width, height)
                     && (!guides

@@ -18,6 +18,11 @@ param(
   [string]$ControlCardsHelper = '',
   # With -RealHelper: only `--real cards` (and its control).
   [switch]$CardsOnly,
+  # R-2783: a folder with a helper whose view of last frame's colour is R32_FLOAT whatever the texture is (R11G11B10F's own texel size:
+  # an RGBA16F one could make the card read past the texture; R11G11B10F can not be viewed as either): `--real narrow` there must
+  # FAIL (the debug layer's message), after this one's pass. -Narrow: `--real narrow` alone, with its control.
+  [string]$ControlViewHelper = '',
+  [switch]$Narrow,
   # The runs hold a shared ticket of tools/tw's GPU lock. -NoLock: the caller already holds it. -BuildOnly / -RunOnly: one
   # half (a build slot is not held while the run waits for its ticket).
   [switch]$NoLock,
@@ -78,11 +83,11 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
     Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
     $counts = @('--real', $Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })
-    if (-not $DelayedWarm -and -not $CardsOnly) {
+    if (-not $DelayedWarm -and -not $CardsOnly -and -not $Narrow) {
       Invoke-LifetimeTest $realRoot $counts (10 + 2 * ($Cold + $Warm))
       if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
     }
-    if (-not $CardsOnly) {
+    if (-not $CardsOnly -and -not $Narrow) {
       Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 15
       if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
       # R-2322 Y1: older addons' blocks (v20 up to the one before this), a Light Bounce and a reflections request each; Y19: this addon's
@@ -93,13 +98,21 @@ try {
       Invoke-LifetimeTest $realRoot @('--idle') 5
       if ($LASTEXITCODE -ne 0) { throw 'Real helper upscaler-off regression failed' }
     }
-    Invoke-LifetimeTest $realRoot @('--real', 'cards') 15
-    if ($LASTEXITCODE -ne 0) { throw 'Real helper other-cards regression failed' }
+    if (-not $Narrow) {
+      Invoke-LifetimeTest $realRoot @('--real', 'cards') 15
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper other-cards regression failed' }
+    }
+    if (-not $CardsOnly) {
+      # R-2783: an R11G11B10F colour, on D3D12's debug layer.
+      Invoke-LifetimeTest $realRoot @('--real', 'narrow') 10
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper R11G11B10F regression failed' }
+    }
     # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
     # earlier on something else proved nothing (NOT PROVEN, thrown).
     $controls = @(@{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Mode = 'old'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' },
                   @{ Folder = $ControlCardsHelper; Define = 'CONTROL_REMOVED_RAYS'; Mode = 'cards'
-                     Line = "FAIL: a device a GPU reset took is no refusal of the card's" })
+                     Line = "FAIL: a device a GPU reset took is no refusal of the card's" },
+                  @{ Folder = $ControlViewHelper; Define = 'wrong view'; Mode = 'narrow'; Line = 'FAIL: the debug layer silent on an R11G11B10F colour' })
     foreach ($control in $controls) {
       if ($control.Folder -eq '') { continue }
       $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path

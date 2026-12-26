@@ -3007,7 +3007,7 @@ class RtScene12 {
                                                .Texture2D = {.MipLevels = 1}};
       };
       if (shared.color != 0 && open(shared.color, &previous_color_)) {
-        const auto color_view = view(DXGI_FORMAT_R16G16B16A16_FLOAT);
+        const auto color_view = view(previous_color_->GetDesc().Format);  // RGBA16F or R11G11B10F (PrepareOptions::color_format)
         device_->CreateShaderResourceView(previous_color_.Get(), &color_view, Descriptor(PREVIOUS_COLOR));
       }
       if (shared.normals != 0 && shared.diffuse_albedo != 0 && shared.roughness != 0 && open(shared.normals, &guide_normals_)
@@ -16299,7 +16299,8 @@ class RtScene12 {
            .descriptor = WATER_LOBE, .format = DXGI_FORMAT_R32G32_UINT, .written = true});
       add({.name = "sun", .source = sun_.Get(), .state = SHADER_READ, .descriptor = SUN, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "light", .source = light_.Get(), .state = SHADER_READ, .descriptor = LIGHT, .format = DXGI_FORMAT_R11G11B10_FLOAT, .written = true});
-      add({.name = "previous_color", .source = previous_color_.Get(), .state = SHADER_READ, .descriptor = PREVIOUS_COLOR, .format = DXGI_FORMAT_R16G16B16A16_FLOAT});
+      add({.name = "previous_color", .source = previous_color_.Get(), .state = SHADER_READ, .descriptor = PREVIOUS_COLOR,
+           .format = (previous_color_ ? previous_color_->GetDesc().Format : DXGI_FORMAT_UNKNOWN)});
       add({.name = "previous_positions", .source = (last_places_ ? last_places_ : kept_positions_).Get(), .state = SHADER_READ,
            .subresource = (last_places_ ? 0u : previous_positions_slice_),
            .descriptor = PREVIOUS_POSITIONS, .view = ReferenceView::ARRAY, .format = DXGI_FORMAT_R32G32B32A32_FLOAT});

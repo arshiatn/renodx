@@ -126,6 +126,10 @@ $faults = @(
   @('M63', 23, $bounce, 'DisplaySized(overlay.view.Get()) ? 2.f : 1.f)', 'DisplaySized(overlay.view.Get()) ? 1.f : 1.f)'),
   @('M64', 23, 'light_bounce_composite.cs_5_0.hlsl', '? LB.last_steps : 0.f;', '? 0.f : LB.last_steps;', 'light_bounce_composite'),
   @('M65', 23, 'light_bounce_overlay.hlsli', 'weight * (1.f - alpha)', 'weight * alpha', 'light_bounce_composite'),
+  # The twin that comes (the upscaler's colour waits for it): never told, told for a refused light buffer, still told after the present.
+  @('M84', 8, $bounce, 'twin_coming.store(!(runtime.twin.refused && runtime.twin.original == light), std::memory_order_relaxed);', ''),
+  @('M85', 8, $bounce, 'twin_coming.store(!(runtime.twin.refused && runtime.twin.original == light), std::memory_order_relaxed);', 'twin_coming.store(true, std::memory_order_relaxed);'),
+  @('M86', 8, $bounce, 'internal::twin_coming.store(false, std::memory_order_relaxed);', ''),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',

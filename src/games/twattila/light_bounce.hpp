@@ -528,6 +528,9 @@ static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
 // denoiser; null: its `traced`.
 using ResolvedBounce = ComPtr<ID3D11ShaderResourceView> (*)();
 static std::atomic<ResolvedBounce> resolved_bounce = nullptr;
+// The light the frame's last sun draw (or torch light) went into is R11G11B10F and gets its RGBA16F twin at the next present
+// (SwitchTwin): what goes by the scene's format waits for it (anti_aliasing.hpp PrepareBridge). Read without the lock.
+static std::atomic_bool twin_coming = false;
 #if defined(RENODX_NRD_D3D11)
 // The main view's cameras for a history (anti_aliasing.hpp HistoryCamerasNow, set by its Install: that file includes this one); null: none.
 using HistoryCamerasOf = frame_history::HistoryNow (*)(ID3D11Buffer* bound);
@@ -979,6 +982,7 @@ inline void SeeLight(ID3D11Device* device, ID3D11Texture2D* light, const D3D11_T
   if (composite_form.load(std::memory_order_relaxed) != FORM_PER_DRAW && desc.SampleDesc.Count == 1 && desc.Format == DXGI_FORMAT_R11G11B10_FLOAT) {
     runtime.light_seen = light;
     runtime.light_device = device;
+    twin_coming.store(!(runtime.twin.refused && runtime.twin.original == light), std::memory_order_relaxed);
   }
 }
 
@@ -2144,6 +2148,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     internal::EndRun(context.Get());
   }
   ID3D11Texture2D* const light = std::exchange(internal::runtime.light_seen, nullptr);
+  internal::twin_coming.store(false, std::memory_order_relaxed);
   const ComPtr<ID3D11Device> light_device = std::exchange(internal::runtime.light_device, nullptr);
   if (internal::runtime.twin.texture && internal::alpha_reader.load(std::memory_order_relaxed) != nullptr) {
     internal::TakeTwinBack(true);

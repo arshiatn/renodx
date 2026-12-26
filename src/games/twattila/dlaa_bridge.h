@@ -57,7 +57,9 @@ namespace twattila::dlaa_bridge {
 // v82 (R-2535): an empty set that another one follows, at the block's end (set_exchange).
 // v83: the pixels' places in textures that take turns, at the block's end (rt_places).
 // v84 (R-3017): what the helper has no room for among the still meshes, at the block's end (rt_room).
-constexpr uint32_t VERSION = 84;
+// v85 (no bytes, R-2783): the colour, and the picture before what is see-through with it, may be R11G11B10F. An older helper would read
+// them as RGBA16F: refused.
+constexpr uint32_t VERSION = 85;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone

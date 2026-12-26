@@ -32,6 +32,7 @@ static_assert(SharedBytes(76) == 1170072 && offsetof(Shared, specular_f0) == 117
 static_assert(SharedBytes(77) == 1178312);
 static_assert(offsetof(Shared, rt_room) == 1178360);
 static_assert(SharedBytes(84) == 1182512 && offsetof(Shared, rt_refused) == 1178416 && sizeof(RtRefused) == 16);
+static_assert(SharedBytes(85) == 1182512);
 static_assert(offsetof(Shared, rt_vertex_values) == 1170072 && offsetof(Shared, rt_capture_surfaces) == 1170120);
 static_assert(SharedBytes(78) == 1178312);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);

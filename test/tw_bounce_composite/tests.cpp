@@ -1585,8 +1585,10 @@ void Twin() {
     const int before_form = module::composite_form.exchange(form);
     context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
     bounce::TorchesJoinLight(context.Get());
-    bounce::Update(nullptr, {});
     const bool asked = form == module::FORM_COMPOSITE;
+    const bool told = module::twin_coming.load();
+    bounce::Update(nullptr, {});
+    Bar(8, told == asked && !module::twin_coming.load(), "a twin that comes is told from the light's draw to the present");
     ComPtr<ID3D11RenderTargetView> bound;
     context->OMGetRenderTargets(1, &bound, nullptr);
     Bar(8, (runtime.twin.texture == clone.texture) == asked && !runtime.twin.refused && !runtime.objects.device && !runtime.light_device
@@ -1594,7 +1596,16 @@ void Twin() {
         asked ? "the Light Bounce off, the torches' light: the twin on, with the light" : "per draw: the torches ask for no twin");
     context->OMSetRenderTargets(1, clone.rtv.GetAddressOf(), nullptr);
     bounce::TorchesJoinLight(context.Get());
-    Bar(8, runtime.light_seen == nullptr, "torches into the twin: nothing new asked");
+    Bar(8, runtime.light_seen == nullptr && !module::twin_coming.load(), "torches into the twin: nothing new asked");
+    if (asked) {
+      const module::LightTwin twin = std::exchange(runtime.twin, {.original = light.texture.Get(), .refused = true});
+      context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
+      bounce::TorchesJoinLight(context.Get());
+      Bar(8, !module::twin_coming.load(), "a refused light buffer: no twin to wait for");
+      runtime.twin = twin;
+      runtime.light_seen = nullptr;
+      runtime.light_device.Reset();
+    }
     module::composite_form.store(before_form);
   }
   context->ClearState();

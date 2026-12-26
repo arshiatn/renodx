@@ -1,7 +1,7 @@
 # The ray tracing core's bindings, lists, locks and rows (tests.cpp: S07 of 12-19), on a D3D11 device. Needs a twattila
 # build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include.
 # The run holds a shared ticket of tools\tw's GPU lock; -NoLock:
-# the caller already holds it. Its CONTROLS (parts 10 to 12): this tree's headers with texts of rt_core.hpp changed ($Controls: From,
+# the caller already holds it. Its CONTROLS (parts 10 to 13): this tree's headers with texts of rt_core.hpp changed ($Controls: From,
 # To, ...), unoptimised, three compiled at once; Cases: the cases of part 11 that must fail. -NoControls: without them; -Small: part 11
 # and its controls alone; -Exchange: part 13 and its controls alone; -Only: those controls (by name) of them; -CompileOnly, then -NoCompile: the exes, then their run (the GPU never waited for in a build slot).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$NoLock, [switch]$NoControls, [switch]$Small, [switch]$CompileOnly, [switch]$NoCompile, [string[]]$Only = @(), [switch]$Exchange)
@@ -38,6 +38,9 @@ $Controls = @(
   @{ Name = 'running_wait_lost'; Part = 'exchange'; Texts = @('  if (runtime.uncounted_frame + 1 < runtime.traced_frame + 1) {', '  if (true) {') },
   @{ Name = 'blurs_left_out'; Part = 'exchange'; Texts = @("in that frame.`n  dlaa_bridge::bridge.nrd_ambient = false;", 'in that frame.') },
   @{ Name = 'combined_at_inputs'; Part = 'exchange'; File = 'rt_scene.hpp'; Texts = @(': std::array<UINT, 2>{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height});', ': std::array<UINT, 2>{dlaa_bridge::bridge.input_width, dlaa_bridge::bridge.input_height});') },
+  # Part 14.
+  @{ Name = 'light_never_told'; Part = 'light'; Texts = @('const bool light_missing = runtime.settings.reflections && light_buffer != nullptr && !light_copied;', 'const bool light_missing = false;') },
+  @{ Name = 'light_none_told'; Part = 'light'; Texts = @('const bool light_missing = runtime.settings.reflections && light_buffer != nullptr && !light_copied;', 'const bool light_missing = runtime.settings.reflections && !light_copied;') },
   # Part 11. A build may hold several faults where each reaches cases of its own.
   # d, a: today's order (R-2512), no set for a draw left out; k: a draw's numbers counted twice.
   @{ Name = 'set_after_share_twice'; Cases = 'adk'; Texts = @(
