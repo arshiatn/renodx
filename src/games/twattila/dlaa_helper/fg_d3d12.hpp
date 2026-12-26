@@ -543,6 +543,7 @@ class FrameGeneration12 {
     if (Generated()) {
       if (!ReadState()) {
         WaitIdle();
+        LogOrder(" idle");
       } else if (state_.inputsProcessingCompletionFence != nullptr) {
         copy_queue_->Wait(static_cast<ID3D12Fence*>(state_.inputsProcessingCompletionFence), state_.lastPresentInputsProcessingCompletionFenceValue);
         LogOrder(" wait={}", state_.lastPresentInputsProcessingCompletionFenceValue);
@@ -837,8 +838,8 @@ class FrameGeneration12 {
 
   // Test switch RENODX_TW_TEST_FG_ORDER=1 (tw_fg_order): a log line for each of Present's presents, with what was done since the
   // last line, in order: read=<the fence's value of the state> (none, failed), wait=<value> (the copy queue), cpu-wait=<value>,
-  // tags=<count>:motion:ui (-shared: the add-on's, copied by Streamline; -copied: ours, copied), no-tags, execute, signal, present=<1: it generates>; and, with
-  // RENODX_TW_D3D12_DEBUG, its device's errors and warnings.
+  // idle (both queues waited for), tags=<count>:motion:ui (-shared: the add-on's, copied by Streamline; -copied: ours, copied),
+  // no-tags, execute, signal, present=<1: it generates>; and, with RENODX_TW_D3D12_DEBUG, its device's errors and warnings.
   inline static const bool TEST_ORDER = internal::SwitchOn(L"RENODX_TW_TEST_FG_ORDER");
   template <typename... Values>
   void LogOrder(std::format_string<Values...> step, Values&&... values) {
@@ -913,6 +914,12 @@ class FrameGeneration12 {
     if (!state_read_) {
       state_ = {};
       state_read_ = get_state_(VIEWPORT, state_, nullptr);
+      // Test switch RENODX_TW_TEST_FG_READ_FAILS=<n>: the n-th read while it generates fails (tw_fg_order).
+      static const long test_fails_at = TestRemovalAt(L"RENODX_TW_TEST_FG_READ_FAILS");
+      static long test_reads = 0;
+      if (Generated() && ++test_reads == test_fails_at) {
+        state_read_ = sl::Result::eErrorInvalidState;
+      }
       if (*state_read_ != sl::Result::eOk) {
         LogOrder(" read=failed");
         presented_ = 0;
@@ -938,8 +945,8 @@ class FrameGeneration12 {
                             state_.lastPresentInputsProcessingCompletionFenceValue, FENCE_TIMEOUT, "frame generation's inputs (DLSS)");
   }
 
-  // The frame of `token` has no inputs: Streamline holds a reference to the last eValidUntilPresent ones until it is told [NV:
-  // ProgrammingGuideDLSS_G.md 5.2 :289, :351].
+  // The frame of `token` has no inputs [NV: ProgrammingGuideDLSS_G.md 5.2 :351]. Tags count for their own frame number; Streamline
+  // lets its references to an older frame's eValidUntilPresent ones go two presents later (resourceTaggingForFrame.cpp:362-378).
   void TagNothing(const sl::FrameToken& token) {
     const std::array<sl::ResourceTag, 5> tags = {
         sl::ResourceTag(nullptr, sl::kBufferTypeDepth, sl::ResourceLifecycle::eOnlyValidNow),
@@ -1060,10 +1067,6 @@ class FrameGeneration12 {
         || (generated == applied_generated_ && hudless == applied_hudless_ && dynamic == applied_dynamic_ && ui == applied_ui_)) {
       return;
     }
-    applied_generated_ = generated;
-    applied_hudless_ = hudless;
-    applied_dynamic_ = dynamic;
-    applied_ui_ = ui;
     sl::DLSSGOptions options = {};
     if (generated == 0) {
       options.mode = sl::DLSSGMode::eOff;
@@ -1076,8 +1079,13 @@ class FrameGeneration12 {
     options.enableUserInterfaceRecomposition = (ui ? sl::Boolean::eTrue : sl::Boolean::eFalse);
     const sl::Result set = set_options_(VIEWPORT, options);
     Report(set, "its options");
-    // An Off that failed leaves it running: not applied, sent again with the next present.
-    if (generated == 0 && set != sl::Result::eOk) applied_generated_ = UINT32_MAX;
+    // An Off that failed leaves it running as it was: not applied, so the next present still waits for its inputs
+    // (Generated) and sends it again.
+    if (generated == 0 && set != sl::Result::eOk) return;
+    applied_generated_ = generated;
+    applied_hudless_ = hudless;
+    applied_dynamic_ = dynamic;
+    applied_ui_ = ui;
   }
 
 #if __has_include(<nvapi.h>)

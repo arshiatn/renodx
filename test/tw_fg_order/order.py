@@ -2,11 +2,13 @@
 rewrites both on its copy queue, so before each rewrite that queue has to wait for the fence of DLSS-G's state [NV:
 ProgrammingGuideDLSS_G.md 15.1 :893-903]. This reads the order from the helper's log (RENODX_TW_TEST_FG_ORDER=1). A missing or
 wrong wait never runs on the card: the planted faults are logs written by hand (--self-test).
-order.py <helper log> [--waits N: at least N presents waited for the fence] | --self-test. Exit code 0: right, 1: a fault.
+order.py <helper log> [--waits N: the presents waited for at least N different values of the fence] | --self-test. Exit code 0:
+right, 1: a fault. On a hidden desktop the fence stands at 0 for ever: only a run on the screen, with --waits, proves the wait.
 Rules, between two presents:
  R1 the state is read once after a generating present, at most once after another one (it counts frames from read to read).
  R2 after a generating present the wait has the value read, comes after the read and before the execute (or, where generation is
     turned off, before the off present), and never falls while it generates; there is none after a present that did not generate.
+    A failed read: both queues are waited for (idle) before the execute.
  R3 read, wait, execute, signal, present, in this order.
  R4 the first present without inputs after one with inputs says so once (null tags), the next ones no more.
  R5 what the helper writes is not copied: the UI layer, and the motion unless it is the add-on's own texture (16-bit: "-shared")."""
@@ -16,10 +18,10 @@ import sys
 LINE = re.compile(r'Test: FG order, frame (\d+), inputs ([01]):(.*)')
 
 
-def judge(text):
+def judge(text, least=0):
     faults, counts = [], {'presents': 0, 'generating': 0, 'waits': 0, 'cpu waits': 0, 'reads': 0, 'no fence': 0, 'failed reads': 0, 'null tags': 0, 'shared motions': 0, 'values': set()}
     generated, tagged, last_wait = False, False, -1
-    reads, value, waited, done, nulls, tagged_before = 0, None, False, [], 0, False
+    reads, value, waited, done, nulls, tagged_before, failed = 0, None, False, [], 0, False, False
     for frame, inputs, rest in LINE.findall(text):
         steps = rest.split()
         if not steps or not steps[-1].startswith('present='):
@@ -35,6 +37,7 @@ def judge(text):
                         fault('R2 the state is read behind the execute')
                 counts['no fence'] += generated and word == 'none'
                 counts['failed reads'] += word == 'failed'
+                failed = word == 'failed'
                 value = int(word) if word.isdigit() else None
             elif name in ('wait', 'cpu-wait'):
                 counts['waits' if name == 'wait' else 'cpu waits'] += 1
@@ -58,7 +61,12 @@ def judge(text):
                 nulls += 1
                 counts['null tags'] += 1
                 tagged = False
+            elif name == 'idle':
+                if not failed:
+                    fault('R2 both queues waited for without a failed read')
             elif name in ('execute', 'signal'):
+                if name == 'execute' and generated and failed and 'idle' not in done:
+                    fault('R2 the execute after a failed read, nothing waited for')
                 if name == 'execute' and generated and (reads == 0 or (value is not None and not waited)):
                     fault('R2 the execute without the wait')
             elif name == 'present':
@@ -79,11 +87,13 @@ def judge(text):
                 if not generated:
                     last_wait = -1  # its fence can be a new one after that
                 counts['generating'] += generated
-                reads, value, waited, done, nulls, tagged_before = 0, None, False, [], 0, tagged
+                reads, value, waited, done, nulls, tagged_before, failed = 0, None, False, [], 0, tagged, False
                 continue
             else:
                 fault(f'an unknown step {step}')
             done.append(name)
+    if len(counts['values']) < least:
+        faults.append(f'the log: R2 {counts["waits"]} waits for {len(counts["values"])} different values of the fence, at least {least} wanted')
     return faults, counts
 
 
@@ -98,7 +108,8 @@ def self_test():
     paused = line(5, 0, 'read=9 wait=9 no-tags execute signal present=0') + line(6, 0, 'execute signal present=0')
     right = first + line(3, 1, second) + line(4, 1, third) + paused
     resized = line(8, 1, 'read=9 cpu-wait=9 no-tags present=0 tags=4:motion:ui execute signal present=0')
-    logs = [('right', right, None), ('right, generation turned off inside a present', first + line(3, 1, second) + line(4, 1, third) + resized, None),
+    failed = first + line(3, 1, second) + line(4, 1, 'read=failed idle tags=4:motion:ui execute signal present=0')
+    logs = [('right', right, None), ('right, a failed read', failed, None), ('a failed read, nothing waited for', failed.replace(' idle', ''), 'R2'), ('right, generation turned off inside a present', first + line(3, 1, second) + line(4, 1, third) + resized, None),
             ('the wait behind the execute', first + line(3, 1, second) + line(4, 1, 'read=8 tags=4:motion:ui execute wait=8 signal present=1') + paused, 'R2'),
             ('two reads', first + line(3, 1, second) + line(4, 1, 'read=8 wait=8 tags=4:motion:ui execute signal read=8 present=1') + paused, 'R1'),
             ('a value one too small', first + line(3, 1, second) + line(4, 1, 'read=8 wait=7 tags=4:motion:ui execute signal present=1') + paused, 'R2'),
@@ -112,9 +123,11 @@ def self_test():
             ('the signal behind the present', first + line(3, 1, 'read=7 wait=7 tags=4:motion:ui execute present=1'), 'R3'),
             ('right, the motion is the add-on\'s', right.replace('motion', 'motion-shared'), None),
             ('the motion copied', right.replace('motion', 'motion-copied'), 'R5'), ('the UI layer copied', right.replace(':ui', ':ui-copied'), 'R5')]
+    moves = first + ''.join(line(3 + index, 1, second.replace('7', str(7 + index))) for index in range(5))
+    logs += [('right, a fence that moves', moves, None, 5), ('a fence that never moves', re.sub(r'(read|wait)=\d+', r'\1=0', moves), 'R2', 5)]
     wrong = 0
-    for name, text, rule in logs:
-        faults, _ = judge(text)
+    for name, text, rule, *least in logs:
+        faults, _ = judge(text, *least)
         good = (not faults if rule is None else any(f': {rule} ' in fault for fault in faults))
         wrong += not good
         print(f'{"PASS" if good else "FAIL"} {name}: {"accepted" if not faults else "refused, " + faults[0]}')
@@ -128,12 +141,10 @@ def main():
         return int(wrong != 0)
     least = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[2] == '--waits' else 0
     with open(sys.argv[1], encoding='utf-8', errors='replace') as file:
-        faults, counts = judge(file.read())
+        faults, counts = judge(file.read(), least)
     counts['values'] = len(counts['values'])
     if counts['generating'] == 0:
         faults.append('no generating present in the log')
-    if counts['waits'] < least:
-        faults.append(f'{counts["waits"]} waits, at least {least} wanted')
     print('  ' + ', '.join(f'{name} {count}' for name, count in counts.items()))
     print('\n'.join('FAIL ' + fault for fault in faults[:12]) if faults else 'PASS the order is right')
     print(f'FG ORDER: {"FAILED, " + str(len(faults)) + " faults" if faults else "ALL PASSED"}')
