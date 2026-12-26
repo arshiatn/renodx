@@ -90,7 +90,8 @@ __declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, api_event ev, v
 
 namespace {
 
-#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit(3); } } while (false)
+// 3: nothing is judged. 1: the asked cell has failed already, and its planted fault breaks a later one's setup too.
+#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit((!asked_cell.empty() && failures != 0) ? 1 : 3); } } while (false)
 
 constexpr UINT WIDTH = 64;
 constexpr UINT HEIGHT = 32;
