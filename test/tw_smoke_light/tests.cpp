@@ -55,7 +55,8 @@
 //    dlaa_bridge.h VolumeNear's within .0001. Planted: the other set, the store's word one place too early.
 // 17. a card's light on such a ray (CardLight, a run of its own: "cards"): two cards of smoke, one of a flame, one 30 m past the store's side and
 //    one behind the camera, against the game's own pixel shader 0xACE33D5D (game_card.hpp), whose cards the processor lays over each other by
-//    distance: each card's mean within 3 %. One torch, the ambient cube, no sun, no fog; the pictures at least a fifth opaque, as below that the game's
+//    distance: each card's mean within 3 %. The game reads its ambient cube along the camera's one axis, a ray along itself: the processor turns
+//    the game's sky to each ray by the game's own rule, which the game's shader at another axis must bear out (within .0001). One torch, the ambient cube, no sun, no fog; the pictures at least a fifth opaque, as below that the game's
 //    shader goes over to its unlit colour. Planted: the smoke weighed by what it blocks (its picture's opacity twice), the torch's whole light
 //    outside the store.
 // 20. the fog before a puff (FogBefore, a run of its own: "fog"; rt_smoke_fog.hlsli): 4,096 puffs 5 to 1,200 m away in 16 frames and 16 weathers, in a
@@ -2057,6 +2058,17 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
   for (Four& face : brighter) {
     for (size_t channel = 0; channel < 3; ++channel) face[channel] += 1.f / AMBIENT_SCALE;
   }
+  // The cube as the game's shader reads it for a card seen along `way`: the height counts four times, then the squares.
+  const auto sky_along = [&cube](const Vector& way) {
+    const Vector toward_eye = {-way[0], -4. * way[1], -way[2]};
+    Vector sky = {};
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const Four& face = cube[(axis * 2) + (toward_eye[axis] < 0. ? 1 : 0)];
+      for (size_t channel = 0; channel < 3; ++channel) sky[channel] += double{face[channel]} * toward_eye[axis] * toward_eye[axis] / Dot(toward_eye, toward_eye);
+    }
+    return sky;
+  };
+  double sky_off = 0.;
   struct Layer {
     double distance = 0.;
     std::array<double, 4> colour = {};  // w: what it blocks
@@ -2096,6 +2108,11 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
       const std::vector<Four> under_sky = shader.Draw(drawn, cube);
       const std::vector<Four> with_one = shader.Draw(drawn, brighter);
       const std::vector<Four> with_sun = shader.Draw(drawn, cube, SUN_COLOUR);
+      const Vector card_sky = sky_along({drawn.away[0], drawn.away[1], drawn.away[2]});
+      const Vector turned_axis = {0.36, 0.48, 0.8};
+      const Vector turned_sky = sky_along(turned_axis);
+      drawn.away = {static_cast<float>(turned_axis[0]), static_cast<float>(turned_axis[1]), static_cast<float>(turned_axis[2])};
+      const std::vector<Four> turned = shader.Draw(drawn, cube);
       for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
         if (under_sky[pixel][3] <= 0.f) continue;
         const double distance = Dot(middle, normal) / Dot(way[pixel], normal);
@@ -2105,9 +2122,12 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
         const double share = stored ? seen[2] * RAMP / 1000. : 0.;
         if (stored == placed[index].sky_alone) gpu::Fail(std::string(placed[index].name) + " stands wrong");
         const Vector torch = town.Light(place, 0, SIZE_MAX, false);
+        const Vector ray_sky = sky_along(way[pixel]);
         Layer layer = {.distance = distance};
         for (size_t channel = 0; channel < 3; ++channel) {
-          layer.colour[channel] = under_sky[pixel][channel] + (double{with_one[pixel][channel]} - under_sky[pixel][channel]) * torch[channel] * share * LEVEL * DIFFUSE_SCALE
+          const double lit_by_one = double{with_one[pixel][channel]} - under_sky[pixel][channel];
+          sky_off = std::max(sky_off, std::abs(turned[pixel][channel] - under_sky[pixel][channel] - (lit_by_one * AMBIENT_SCALE * (turned_sky[channel] - card_sky[channel]))));
+          layer.colour[channel] = under_sky[pixel][channel] + lit_by_one * ((AMBIENT_SCALE * (ray_sky[channel] - card_sky[channel])) + (torch[channel] * share * LEVEL * DIFFUSE_SCALE))
                                   + (double{with_sun[pixel][channel]} - under_sky[pixel][channel]) * (stored ? SUN_SHARE : 0.);
         }
         layer.colour[3] = std::min(under_sky[pixel][3], 1.f);
@@ -2118,6 +2138,7 @@ void CardLight(gpu::Device* gpu, const Paths& paths, const std::string& shaders)
   }
   const size_t errors = shader.Errors();
   Report(errors == 0, std::format("17 the game's shader: {} errors of the debug layer", errors));
+  Report(sky_off <= 1e-4, std::format("17 the game's sky turned to another axis: at most {:.6f} off the game's shader there", sky_off));
   std::vector<std::array<double, 4>> wanted(layers.size(), {0., 0., 0., 1.});
   for (size_t pixel = 0; pixel < layers.size(); ++pixel) {
     std::ranges::sort(layers[pixel], {}, &Layer::distance);
