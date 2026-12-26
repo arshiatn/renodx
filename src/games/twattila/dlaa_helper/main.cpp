@@ -484,6 +484,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     player->Close();  // waits for its last requests: the debug layer's messages about them too
     if (const std::string reports = player->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
+    // The load's and a request's inputs' own words name no reason. (A removed device's fence is passed: no wait of its runs out.)
+    if (!played && player->TimedOut()) {
+      LogWithTime(std::format("[TW player] Not removed: a wait for the GPU ran out at fence {} of {}: other programs can hold the card that long "
+                              "(RENODX_TW_FENCE_WAIT_MS waits longer).",
+                              player->LastStall().completed, player->LastStall().wanted)
+                      .c_str());
+    }
     LogWithTime(std::format("[TW player] {}: {}", played ? "Played" : "FAILED", report).c_str());
     if (const std::string stamps = player->TakePlayStamps(); !stamps.empty()) {
       LogWithTime(std::format("[TW player] Stamps (RENODX_TW_PLAY_STAMPS, ms since the process started): {}", stamps).c_str());

@@ -41,6 +41,7 @@ $words = @{
   RENODX_TW_PLAY_HOLD_LAST = '1'
   RENODX_TW_PLAY_OUTPUTS = 'hash'
   RENODX_TW_PLAY_RAW = 'pictures'
+  RENODX_TW_FENCE_WAIT_MS = '60000'                  # the plays share the card: a neighbour can hold it past the helper's own 5 s
 }
 $plays = [ordered]@{ n = @($lit, $null); c = @($lit, (',' * 11 + 'c')); cc = @($lit, (',' * 10 + 'c,c')); d = @($dark, (',' * 11 + 'c')) }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
@@ -67,7 +68,7 @@ try {
           throw "$name`: the play ran past 300 s"
         }
         if ($process.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $dump 'complete.txt'))) {
-          $said = Get-Content -LiteralPath (Join-Path $dump 'renodx-tw-play.log') -Tail 1 -ErrorAction SilentlyContinue
+          $said = (Get-Content -LiteralPath (Join-Path $dump 'renodx-tw-play.log') -Tail 2 -ErrorAction SilentlyContinue) -join ' | '
           throw "$name`: the play failed (exit $($process.ExitCode)): $said"
         }
       } finally {
