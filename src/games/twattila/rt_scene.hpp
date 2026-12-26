@@ -3418,7 +3418,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
 #if defined(RT_LIGHT_LIST)
                      "With Torch Light at Real their highlights on smooth things grow with it.\n"
 #endif
-                     "Needs DLSS Ray Reconstruction (NVIDIA only), or ReSTIR PT with Ray Tracing Denoiser at NRD.",
+                     "Needs DLSS Ray Reconstruction (NVIDIA only), or Global Illumination at ReSTIR PT.",
           .min = 0.f,
           .max = 1.f,
           .format = "%.2f m",
@@ -4297,7 +4297,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
             .tooltip = "How rivers reflect when you look low over them.\n"
                        "From Waves: no specks far away, soft up close, the sun's path up to the horizon.\n"
                        "Flatter Waves: a calm mirror far away, sharper up close.\n"
-                       "Heavier.",
+                       "Heavier. Not with ReSTIR PT.",
             .labels = {"Off", "From Waves", "Flatter Waves"},
             .is_enabled = [sliders, aa] {
               return feature_settings::Upscaling(*aa) && sliders->reflections != 0.f && sliders->water_reflections != 0.f

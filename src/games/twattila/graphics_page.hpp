@@ -2030,7 +2030,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                                 "ReSTIR GI: path tracing, several bounces, also from off screen, its samples reused over frames\n"
                                                 "and between neighbours. Heavy. Both need an upscaler.")
                               + (b.unified ? "\nReSTIR PT (Experimental): NVIDIA's newest path tracer does bounced light, torches and sky in one (needs\n"
-                                             "up to 1.8 GB more video memory, and Ray Reconstruction or Ray Tracing Denoiser at NRD, which\n"
+                                             "up to 3 GB more video memory, and Ray Reconstruction or Ray Tracing Denoiser at NRD, which\n"
                                              "needs some more). Reflections and water stay as they are."
                                            : "")
                               + b.texts->gi_tooltip_end,
