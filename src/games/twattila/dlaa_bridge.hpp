@@ -73,6 +73,7 @@ struct Texture {
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> srv;
   ComPtr<ID3D11UnorderedAccessView> uav;
+  uint64_t frame = UINT64_MAX;  // the frame the game's side last wrote it in, where the next one's request reads it (rt_core.hpp CopySkyCube)
 };
 
 // The ground's material at the frame's hits (rt_material_table.hpp TakeGround; Shared::rt_ground_sums on).
@@ -177,7 +178,7 @@ struct BounceRequest {
   float sharc_scene_scale = 0.f;  // Shared::rt_sharc_scene_scale (0: the helper's)
   bool guides = false;
   uint32_t restir_flags = 0;  // Shared::rt_restir_flags: RT_RESTIR_*
-  // The shine and mirrors in the shared paths (RT_REFLECTION_UNIFIED) and their cube: ReflectRequest's fields.
+  // The shine and mirrors in the shared paths (RT_REFLECTION_UNIFIED) and their cube, NVIDIA's Sky Light's too: ReflectRequest's fields.
   uint32_t reflection_flags = 0;
   uint32_t environment_size = 0;
   uint32_t environment_count = 0;
@@ -279,7 +280,7 @@ struct PrepareOptions {
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
   bool glow_guide = false;        // `bridge.rr_diffuse_albedo` (Shared::rr_diffuse_albedo), with the guides
-  bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment) and an R16_FLOAT `rt_specular`, with the reflections
+  bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment), with ray tracing; the reflections' `rt_specular` then R16_FLOAT
   bool fog_sky = false;           // `bridge.rt_environment` with slices 6 to 11: the cube the game's fog reads
   bool specular_f0 = false;       // `bridge.specular_f0` (Shared::specular_f0), with the guides and ray tracing
   // Path-Traced Torch Light's (dlaa_bridge.h RT_DI_LIGHTS), with ray tracing: `bridge.rt_light_surface` and
@@ -1688,7 +1689,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.glow_guide = options.glow_guide && guides;
-  options.environment = options.environment && reflections;
+  options.environment = options.environment && ray_tracing;
   options.fog_sky = options.fog_sky && options.environment;
   options.specular_f0 = options.specular_f0 && guides && ray_tracing;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
@@ -2122,10 +2123,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                             && (!options.tint || make(DXGI_FORMAT_R8G8B8A8_UNORM, &bridge.rt_tint, &shared.rt_tint))))
                     && (!reflections
                         || (make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_reflection, &shared.rt_reflection)
-                            && make(options.environment ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)
-                            && (!options.environment
-                                || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_environment, &shared.rt_environment, RT_ENVIRONMENT_SIZE, RT_ENVIRONMENT_SIZE,
-                                        nullptr, options.fog_sky ? 12 : 6))))
+                            && make(options.environment ? DXGI_FORMAT_R16_FLOAT : DXGI_FORMAT_R8_UNORM, &bridge.rt_specular, &shared.rt_specular)))
+                    && (!options.environment
+                        || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.rt_environment, &shared.rt_environment, RT_ENVIRONMENT_SIZE, RT_ENVIRONMENT_SIZE,
+                                nullptr, options.fog_sky ? 12 : 6))
                     && (!(reflections || hit_distance_fill)
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.rr_hit_distance, &shared.rr_hit_distance))
                     && (!options.torch_di

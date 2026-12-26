@@ -56,6 +56,10 @@
 //    today's lobe and no marks; a helper that refuses is not asked again, one log line; the late guides leave the normals
 //    (normals_bent) only where the water was traced too: not with its row off, a depth no view can read, or a trace refused.
 //    And their paths' Bounces: the row's 0 to 4, ReSTIR PT's own to 2, none without the paths.
+// T30 (Attila 64) Sky Light (R-3362), by the reflection pass's own call: at Game's Look every request as before; at NVIDIA's the Light Bounce
+//    asks for that sky with the cube's side and copy count from the frame after the first copy on, reflections off or on, at every traced
+//    place of the slider; without a copy in this or the last frame, with new textures nobody wrote yet, or with the campaign map's cube of 8
+//    bits a colour: Game's Look and the page's word for it. The row at 0, shown at the traced places alone, given back by Reset.
 // T25 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
 //    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words;
 //    the first trace of a battle says that ReSTIR PT comes.
@@ -168,6 +172,7 @@ struct Words {
   uint32_t list = 0;         // the whole list's length
   uint32_t list_flags = 0;
   uint32_t cube = 0;         // the sky's cube, texels across
+  uint32_t cube_count = 0;   // the Light Bounce's: how many times it was copied
   float range = 0.f;
   float ambient_range = 0.f;
   bool operator==(const Words&) const = default;
@@ -1700,6 +1705,150 @@ static bool RangeAsked(Scene* scene) {
   return ok;
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+static bool SkyLight(Scene* scene) {
+  auto* device = scene->device.Get();
+  auto& bridge = bridge_api::bridge;
+  auto& host = core::internal::host;
+  constexpr UINT SIDE = 64;
+  const auto faces = [&](UINT side, DXGI_FORMAT format, UINT flags, UINT bind) {
+    const D3D11_TEXTURE2D_DESC desc = {side, side, 1, 6, format, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, flags};
+    ComPtr<ID3D11Texture2D> made;
+    device->CreateTexture2D(&desc, nullptr, &made);
+    return made;
+  };
+  const auto new_slices = [&] {
+    bridge.rt_environment = {.texture = faces(bridge_api::RT_ENVIRONMENT_SIZE, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS)};
+    return bridge.rt_environment.texture && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_environment.texture.Get(), nullptr, &bridge.rt_environment.uav));
+  };
+  const ComPtr<ID3D11Texture2D> battle_texture = faces(SIDE, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+  const ComPtr<ID3D11Texture2D> campaign_texture = faces(SIDE, DXGI_FORMAT_BC1_UNORM_SRGB, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_BIND_SHADER_RESOURCE);
+  ComPtr<ID3D11ShaderResourceView> battle;
+  ComPtr<ID3D11ShaderResourceView> campaign;
+  EXPECT(new_slices() && battle_texture && campaign_texture);
+  EXPECT(SUCCEEDED(device->CreateShaderResourceView(battle_texture.Get(), nullptr, &battle))
+         && SUCCEEDED(device->CreateShaderResourceView(campaign_texture.Get(), nullptr, &campaign)));
+  bridge.rt_reflection = MakeTexture(device, DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.specular_f0 = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const auto host_before = host;
+  host.environment_copy = __rt_environment_copy;
+  host.whole_blurs = [](ID3D11DeviceContext*) { return true; };
+  host.guides_written = [] { return true; };
+  host.rewrite_guides = [](ID3D11DeviceContext*) {};
+
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  core::Sliders sliders;
+  sliders.sun_shadows = 1.f;
+  sliders.light_bounce = 2.f;
+  struct FrameOut {
+    std::optional<Words> bounce;
+    std::optional<Words> reflections;
+    bool textures = false;    // the set is asked for the cube's slices
+    bool missing = false;     // the page's word
+    uint32_t copies = 0;      // before this frame's reflection pass
+    bool copied = false;      // in it
+  };
+  enum Pass : uint8_t { BATTLE, CAMPAIGN, NO_PASS };
+  const auto frame = [&](Pass pass) {
+    scene->settings = core::SettingsOf(sliders, aa_sliders, 1.f);
+    aa::Settings set;
+    set.ray_reconstruction = true;
+    core::Configure(scene->settings, &set);
+    FrameOut out = {.textures = set.sky_picture || set.whole_reflections, .copies = core::internal::runtime.environment_count};
+    out.bounce = BounceFrame(scene, {}).bounce;
+    out.missing = core::internal::sky_picture_missing.load();
+    if (pass != NO_PASS) core::Reflections(scene->context.Get(), nullptr, nullptr, (pass == BATTLE ? battle : campaign).Get());
+    out.reflections = Asked(3);
+    out.copied = core::internal::runtime.environment_count == out.copies + 1;
+    return out;
+  };
+  const auto form = [](const FrameOut& out) { return out.bounce ? ((out.bounce->restir >> bridge_api::RT_RESTIR_SKY_FORM_SHIFT) & 3u) : 9u; };
+  const auto games_look = [&](const FrameOut& out, bool missing) { return form(out) == 1u && out.bounce->cube == 0u && out.bounce->cube_count == 0u && out.missing == missing; };
+  const auto nvidias = [&](const FrameOut& out) {
+    return form(out) == 2u && out.bounce->cube == SIDE && out.bounce->cube_count == out.copies && out.copies != 0u && !out.missing && out.textures;
+  };
+  const auto passes = [&]() -> bool {
+    core::internal::whole_ready.store(false);
+    for (const bool reflections : {false, true}) {
+      sliders.reflections = reflections ? 1.f : 0.f;
+      sliders.sky_light = 0.f;
+      Restart(scene);
+      EXPECT(new_slices());
+      frame(BATTLE);  // the sky comes in the second
+      for (int again = 0; again < 3; ++again) {
+        const FrameOut out = frame(BATTLE);
+        EXPECT(games_look(out, false) && out.textures == reflections && out.copied == reflections);
+      }
+      // The row turned on in a running battle: this frame's copy is the next one's sky.
+      sliders.sky_light = 1.f;
+      EXPECT(new_slices());
+      EXPECT(games_look(frame(BATTLE), true));
+      for (int again = 0; again < 3; ++again) {
+        const FrameOut out = frame(BATTLE);
+        EXPECT(nvidias(out) && out.copied && out.reflections.has_value() == reflections);
+        EXPECT(!reflections || out.reflections->cube == SIDE || again == 0);
+      }
+      // A frame without the pass: the last copy stands for one more bounce.
+      EXPECT(nvidias(frame(NO_PASS)));
+      EXPECT(games_look(frame(BATTLE), true));
+      EXPECT(nvidias(frame(BATTLE)));
+      // New textures: nobody wrote them.
+      EXPECT(new_slices());
+      EXPECT(games_look(frame(BATTLE), true));
+      EXPECT(nvidias(frame(CAMPAIGN)));
+      EXPECT(games_look(frame(CAMPAIGN), true));
+      EXPECT(games_look(frame(BATTLE), true));
+      EXPECT(nvidias(frame(BATTLE)));
+      // Every traced place of the slider.
+      for (const auto [bounce, unified] : {std::pair{1.f, 0.f}, std::pair{2.f, 1.f}}) {
+        sliders.light_bounce = bounce;
+        sliders.unified = unified;
+        frame(BATTLE);
+        EXPECT(nvidias(frame(BATTLE)));
+      }
+      sliders.light_bounce = 0.f;
+      EXPECT(!core::SettingsOf(sliders, aa_sliders, 1.f).sky_picture);
+      sliders.light_bounce = 2.f;
+      sliders.unified = 0.f;
+    }
+    return true;
+  };
+  const bool passed = passes();
+  core::internal::whole_ready.store(false);
+  core::internal::sky_picture_missing.store(false);
+  bridge.rt_reflection = {};
+  bridge.specular_f0 = {};
+  bridge.rt_environment = {};
+  host = host_before;
+  EXPECT(passed);
+
+  PageRows& rows = Page(true, true);
+  const auto row = std::ranges::find(rows.settings, std::string("PathTracedSkyLight"), &renodx::utils::settings::Setting::key);
+  EXPECT(row != rows.settings.end() && (*row)->default_value == 0.f && (*row)->labels.size() == 2 && rows.rays.sky_light == 0.f);
+  for (const int method : {page::GI_OFF, page::GI_GTVBGI, page::GI_RAYS, page::GI_PATHS, page::GI_UNIFIED}) {
+    page::ChooseGi(rows.bindings, method);
+    EXPECT((*row)->is_visible() == (method >= page::GI_RAYS) && (*row)->is_enabled());
+  }
+  renodx::utils::settings::settings = &rows.settings;
+  rows.rays.sky_light = 1.f;
+  const auto press = [&](const char* label) {
+    (*std::ranges::find_if(rows.settings, [label](const renodx::utils::settings::Setting* setting) {
+      return setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == label;
+    }))->on_change();
+    return rows.rays.sky_light;
+  };
+  const bool kept = press("RT/PT") == 1.f;
+  const bool given_back = press("Reset") == 0.f;
+  renodx::utils::settings::settings = &Page().settings;
+  EXPECT(kept && given_back);
+  return true;
+}
+#else
+static bool SkyLight(Scene* /*scene*/) { return true; }
+#endif
+
 static bool RangeRow(Scene* /*scene*/) {
   PageRows& rows = Page();
   const auto find = [&](const char* key) { return std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key); };
@@ -2351,7 +2500,7 @@ static bool NrdTorches(Scene* scene) {
   return true;
 }
 
-static constexpr std::array<Gate, 33> GATES = {{
+static constexpr std::array<Gate, 34> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -2385,6 +2534,7 @@ static constexpr std::array<Gate, 33> GATES = {{
     {"T25 the Light Bounce alone by ReSTIR PT: its words", WithTorches<BouncePtWords>, ATTILA64},
     {"T26 refused: the player's rows come back", WithTorches<BouncePtRefused>, ATTILA64},
     {"T27 the denoiser changed in a running battle", WithTorches<BouncePtSwitched>, ATTILA64},
+    {"T30 the two forms of Sky Light", SkyLight, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -2467,7 +2617,7 @@ int main(int count, char** /*arguments*/) {
                          .scale = (kind == 2) ? shared->rt_bounce_scale : 0u, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness,
                          .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size,
-                         .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f});
+                         .cube_count = (kind == 2) ? shared->rt_environment_count : 0u, .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range, .strength = (kind == 2) ? shared->rt_bounce_strength : 0.f});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);

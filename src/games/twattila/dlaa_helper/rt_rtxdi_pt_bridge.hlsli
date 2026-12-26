@@ -24,8 +24,8 @@
 // Still ours, each with its end:
 //  - [OURS OP-007] 35 the base colour of a primary without shine is at least 0.04 a channel (rt_pt_common.hlsli PtBaseColour);
 //  - [OURS OP-005] a path's surfaces are matte, until R-2386's materials; a primary shines where the add-on sends its F0 (PT_LOBES);
-//  - until R-2383's environment map a shiny primary has two skies: the game's ambient for the matte part, its reflection cube for
-//    the shine (PtSkies, OpenUSD's light multipliers per lobe);
+//  - with Game's Look a shiny primary has two skies: the game's ambient for the matte part, its reflection cube for the shine
+//    (PtSkies, OpenUSD's light multipliers per lobe); with NVIDIA's Sky Light both come from that cube;
 //  - [OURS OP-003] what a sharp first ray meets has the screen's own colour where the screen shows that face (HitColour), until R-2386;
 //  - [OURS] 23 a path's surface has the base colour learned from the screen (HitAlbedo), until R-2386's textures;
 //  - [OURS OP-024] 41 a torch of the Game's Look gives its centre's light while its shadow ray goes to a point of its sphere: with every
@@ -464,11 +464,12 @@ void PtWeigh(RAB_Surface surface, inout RTXDI_BrdfRaySample ray_sample) {
   ray_sample.brdfTimesNoL = shares.matte + shares.shine;
 }
 
-// The sky a shiny primary's first ray brings along `direction`: `matte` the game's ambient, as every matte surface's (only where the
-// paths bring it, PT_FIRST_SKY), `shine` the cube the game's own reflections read, through the game's fog (SkyThroughFog).
-// Until R-2383's environment map. [REF: OpenUSD UsdLux LightAPI inputs:diffuse, inputs:specular (schema.usda): a light has its own strength
-// for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the same two]. The game's ambient is a dome with 1 and 0, its
-// cube one with 0 and 1. RTXDI FullSample has one sky for both (RAB_PathTracer.hlsli:542-547).
+// The sky a shiny primary's first ray brings along `direction`: `matte` the paths' sky (rt_env.hlsli), as every matte surface's (only where
+// the paths bring it, PT_FIRST_SKY), `shine` the cube the game's own reflections read, through the game's fog (SkyThroughFog).
+// With NVIDIA's Sky Light the matte sky is that cube's too, one sky for both as RTXDI FullSample's (RAB_PathTracer.hlsli:542-547), but
+// without the fog: the map has no place. With Game's Look it is the game's ambient. [REF: OpenUSD UsdLux LightAPI inputs:diffuse,
+// inputs:specular (schema.usda): a light has its own strength for each lobe; NVIDIA Omniverse RTX, Lighting, "Common Light Properties": the
+// same two]: the game's ambient is then a dome with 1 and 0, its cube one with 0 and 1.
 void PtSkies(RAB_Surface surface, float3 direction, out float3 matte, out float3 shine) {
   matte = PT_FIRST_SKY ? SkyLight(PT_SKY_DIRECTION(direction), KeptShade(), 0.f) * SkyCalibration(surface.normal) : 0.f;
   shine = PT_DIRECT_SKY ? 0.f : SkyThroughFog(PT_LEAVING_PLACE(surface), direction, RAB_IsSurfaceValid(surface));

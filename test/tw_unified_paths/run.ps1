@@ -364,6 +364,20 @@ $mutants = @(
      Edit = '(tw_unified_mutant == 140 ? ' },
   @{ N = 141; Gate = 7; File = 'graphics_page.hpp'; What = 'Path Tracing Quality gone after a refusal'; Anchor = 'return unified_on() || bounce_asks(); }'
      Edit = 'return unified_on() || (bounce_asks() && (tw_unified_mutant != 141 || rt_scene::internal::bounce_pt_full.load())); }' }
+  # Gate 33: Attila 64's program alone (Sky Light). 201, 204: who brings the sky's picture (WIRING).
+  @{ N = 200; Gate = 33; File = 'rt_core.hpp'; What = 'NVIDIA''s sky asked without a picture'; Anchor = 'runtime.environment_hdr && bridge.rt_environment.frame + 1 >= runtime.frame;'
+     Edit = '(runtime.environment_hdr || tw_unified_mutant == 202) && (bridge.rt_environment.frame + 1 >= runtime.frame || tw_unified_mutant == 200);' }
+  @{ N = 201; Gate = 33; File = 'rt_core.hpp'; What = 'the sky''s picture copied with the reflections alone'; Anchor = 'if (runtime.settings.sky_picture) internal::CopySkyCube(native, environment);'
+     Edit = 'if (runtime.settings.sky_picture && tw_unified_mutant != 201) internal::CopySkyCube(native, environment);' }
+  # 202's edit is mutant 200's line.
+  @{ N = 202; Gate = 33; File = 'rt_core.hpp'; What = 'the campaign map''s photograph taken for light'; Anchor = '(runtime.environment_hdr || tw_unified_mutant == 202)'
+     Edit = '(runtime.environment_hdr || tw_unified_mutant == 202)' }
+  @{ N = 203; Gate = 33; File = 'graphics_page.hpp'; What = 'the row shown where nothing reads it'; Anchor = "`"NVIDIA's`"},`n        .is_enabled = upscaling,`n        .is_visible = range_shown,"
+     Edit = "`"NVIDIA's`"},`n        .is_enabled = upscaling,`n        .is_visible = [range_shown] { return range_shown() || tw_unified_mutant == 203; }," }
+  @{ N = 204; Gate = 33; File = 'rt_scene.hpp'; What = 'no textures for the picture without the reflections'; Anchor = 'aa->sky_picture = settings.sky_picture;'
+     Edit = 'aa->sky_picture = settings.sky_picture && tw_unified_mutant != 204;' }
+  @{ N = 205; Gate = 33; File = 'rt_core.hpp'; What = 'the cube''s side not sent'; Anchor = '.environment_size = (sky_picture ? runtime.environment_side : 0u),'
+     Edit = '.environment_size = ((sky_picture && tw_unified_mutant != 205) ? runtime.environment_side : 0u),' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

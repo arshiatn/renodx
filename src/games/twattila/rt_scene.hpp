@@ -214,6 +214,9 @@ struct Sliders {
   float path_ambient = 0.f;  // Path-Traced Ambient (games InstallSunDraws gives the ambient cube's place)
 #endif
   float path_sky_apart = 0.f;  // Own Sky Rays (the helper's own reuse alone): off, the sky's samples go through ReSTIR GI
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  float sky_light = 0.f;  // Sky Light (graphics_page.hpp's row): 0 Game's Look, 1 NVIDIA's
+#endif
 #if !defined(RENODX_TW_TRACED_GI_FORM)
   float path_kept_cube = 0.f;  // Path-Traced AO: the bounces' stand-in light from the game's cube
 #endif
@@ -379,6 +382,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       // The sky is the game's own ambient light, known from the first sun draw on: nothing to learn from the view first
       // (rt_core.hpp TraceLightBounce), as NVIDIA's rays read their sky map from the first frame [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:153-157].
       .path_kept_cube = true,
+      .sky_picture = sliders.sky_light != 0.f && path_ambient,
 #else
       .path_kept_cube = sliders.path_kept_cube != 0.f,
 #endif
@@ -505,6 +509,7 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd, false);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->whole_reflections = settings.reflections && internal::WholeReflections();
+  aa->sky_picture = settings.sky_picture;
   // Whatever the row says, so that it makes no new textures.
   aa->fog_sky = aa->whole_reflections && !internal::host.fog_numbers.empty();
   aa->shine_marks = anti_aliasing::SHINE_MARKS_NONE;

@@ -176,6 +176,7 @@ struct Settings {
   bool path_ambient = false;
   bool path_sky_apart = false;  // its sky averaged from each texel's rays, past ReSTIR GI's reservoirs (Raytraced reuse's choice)
   bool path_kept_cube = false;  // dlaa_bridge.h RT_PATH_KEPT_CUBE
+  bool sky_picture = false;     // Sky Light at NVIDIA's: its sky is the game's own sky cube (dlaa_bridge.h RT_RESTIR_SKY_FORM_SHIFT 2)
   // Its sky from the game's environment maps as the game's light probes see them, where its Global Illumination is on
   // (Warhammer III's rt_sun; the sun draws' SunDraw::environment_slot).
   bool path_probe_sky = false;
@@ -2023,6 +2024,8 @@ struct Runtime {
   bool reflect_whole = false;             // whether they were asked for whole (Host::environment_copy)
   bool reflect_whole_logged = false;      // as last logged (with `reflected`)
   uint32_t environment_count = 0;         // the cube's copies (Shared::rt_environment_count)
+  uint32_t environment_side = 0;          // the last copy's side, and whether it holds light: the campaign map's cube is a photograph
+  bool environment_hdr = false;
   uint32_t environment_size = 0;          // its side in the last reflections request (0: none with it)
   uint64_t fog_sky_frame = UINT64_MAX;    // the frame the fog's cube was copied in (OnFogDraw), `fog_sky_size` a side
   uint32_t fog_sky_size = 0;
@@ -2136,6 +2139,8 @@ static std::atomic_bool active = false;
 // This frame's reflection pass had all the whole reflections need: the next frame's lobe and marks are theirs (rt_scene.hpp SettingsOf
 // reads it before Update clears it).
 static std::atomic_bool whole_ready = false;
+// NVIDIA's Sky Light is asked and the last Light Bounce had no sky cube for it: Game's Look in its place (the page's note).
+static std::atomic_bool sky_picture_missing = false;
 // Torch and Fire Lights "All" is on: the light readback turns at the trace too (rt_scene.hpp TurnLightRingBeforeTrace).
 static std::atomic_bool all_lights_wanted = false;
 // The settings ask for real torches (Update); TorchReal says whether they are.
@@ -7781,6 +7786,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // The Light Bounce alone asks ReSTIR PT; refused, its bit goes on beside today's words, so that the helper keeps its answer.
   const bool bounce_pt_ask = runtime.bounce_pt_ask_frame == runtime.frame;
   const bool bounce_pt = bounce_pt_ask && runtime.settings.bounce_pt_full;
+  // NVIDIA's Sky Light: the sky cube of the last reflection pass, which the game draws after this bounce.
+  const bool sky_picture = runtime.settings.sky_picture && runtime.path_ambient_on && runtime.environment_hdr && bridge.rt_environment.frame + 1 >= runtime.frame;
+  sky_picture_missing.store(runtime.settings.sky_picture && runtime.path_ambient_on && !sky_picture, std::memory_order_relaxed);
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -7840,13 +7848,15 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                        | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
                                     : 0u)
 #if defined(RENODX_TW_TRACED_GI_FORM)
-                             // The sky as NVIDIA's map, the game's look kept (R-2383). Not for a game whose six colours follow the camera
-                             // (Warhammer III: a bake every frame) or that hands over finished light (R.U.S.E.).
-                             | (runtime.path_ambient_on ? (1u << dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) : 0u)
+                             // The sky as NVIDIA's map, the game's look kept (R-2383) or not (`sky_picture`). Not for a game whose six colours follow
+                             // the camera (Warhammer III: a bake every frame) or that hands over finished light (R.U.S.E.).
+                             | (runtime.path_ambient_on ? ((sky_picture ? 2u : 1u) << dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) : 0u)
                              | (runtime.settings.path_one_ray ? dlaa_bridge::RT_RESTIR_ONE_RAY : 0u)
 #endif
                                  )
                           : 0u,
+      .environment_size = (sky_picture ? runtime.environment_side : 0u),
+      .environment_count = (sky_picture ? runtime.environment_count : 0u),
       .strength = draw.strength,
   };
   // The torches right before it, at a texel a render pixel: this request then adds the paths' light to theirs and cleans the sum
@@ -8236,6 +8246,75 @@ inline std::string GameMemory() {
                      shared_bytes >> 20);
 }
 
+// The sky cube the game's reflection pass is about to read (`environment`): its six faces into the helper's, once a frame in every frame,
+// as the game does not tell when it writes it. For the whole reflections and NVIDIA's Sky Light. Its side; 0: it could not be copied.
+inline uint32_t CopySkyCube(ID3D11DeviceContext* native, ID3D11ShaderResourceView* environment) {
+  auto& bridge = dlaa_bridge::bridge;
+  if (bridge.rt_environment.frame == runtime.frame) return runtime.environment_side;
+  auto& objects = runtime.objects;
+  ComPtr<ID3D11Resource> cube;
+  ComPtr<ID3D11Texture2D> texture;
+  D3D11_TEXTURE2D_DESC desc = {};
+  D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+  if (environment != nullptr) {
+    environment->GetResource(cube.GetAddressOf());
+    environment->GetDesc(&view);
+    if (view.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE && SUCCEEDED(cube.As(&texture))) texture->GetDesc(&desc);
+  }
+  const uint32_t side = (texture ? (desc.Width >> view.TextureCube.MostDetailedMip) : 0u);
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  if (objects.environment_resource != cube.Get()) {
+    objects.environment_faces.Reset();
+    const D3D11_SHADER_RESOURCE_VIEW_DESC faces = {
+        .Format = view.Format,
+        .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+        .Texture2DArray = {.MostDetailedMip = view.TextureCube.MostDetailedMip, .MipLevels = 1, .ArraySize = 6},
+    };
+    if (texture) device->CreateShaderResourceView(cube.Get(), &faces, objects.environment_faces.GetAddressOf());
+    // Kept only with its view, as `surface_depth_resource`.
+    objects.environment_resource = (objects.environment_faces ? cube.Get() : nullptr);
+  }
+  if (!objects.environment_copy_shader && !host.environment_copy.empty()) {
+    device->CreateComputeShader(host.environment_copy.data(), host.environment_copy.size(), nullptr, objects.environment_copy_shader.GetAddressOf());
+  }
+  if (side == 0 || side > dlaa_bridge::RT_ENVIRONMENT_SIZE || !objects.environment_faces || !objects.environment_copy_shader
+      || !bridge.rt_environment.texture) {
+    return 0;
+  }
+  const ComputeState kept(native);
+  // At the lowest Sky setting the fog reads this cube too, clouds and all: the game's fog lies on all of it.
+  const auto& cover = runtime.sky_cover;
+  const bool covered = cover.cube.Get() == cube.Get() && cover.side == side && cover.begun == 0x3Fu;
+  uint32_t seen_kind = (covered ? 2u : 0u);
+  if (objects.fog_sky_resource == cube.Get()) {
+    seen_kind = 1;
+  }
+  const std::array<uint32_t, 4> constants = {side, 0, 0, seen_kind};
+  dlaa_bridge::BeforeSharedWrites(native);
+  Dispatch(native, objects.environment_copy_shader.Get(), {objects.environment_faces.Get(), covered ? cover.seen.Get() : nullptr},
+           {bridge.rt_environment.uav.Get()}, constants.data(), sizeof(constants), (side + 7) / 8, (side + 7) / 8);
+  if (seen_kind == 0 && runtime.settings.reflection_fog && objects.fog_sky_side > 1 && runtime.fog_sky_frame + 1 >= runtime.frame) {
+    const auto now = std::chrono::steady_clock::now();
+    if (runtime.sky_cover_missing == std::chrono::steady_clock::time_point{}) {
+      runtime.sky_cover_missing = now;
+    }
+    if (now - runtime.sky_cover_missing >= std::chrono::seconds(60) && !std::exchange(runtime.sky_cover_logged, true)) {
+      renodx::utils::log::w("[Total War] Fog in Reflections: the mirrored sky stays without fog, its clouds' cover is not known.");
+    }
+  } else {
+    runtime.sky_cover_missing = {};
+    if (seen_kind == 2 && !std::exchange(runtime.sky_cover_logged, true)) {
+      renodx::utils::log::i(std::format("[Total War] Fog in Reflections: the sky's cube of {} with its clouds' cover: six faces, {} cloud draws.", side, cover.clouds));
+    }
+  }
+  bridge.rt_environment.frame = runtime.frame;
+  runtime.environment_side = side;
+  runtime.environment_hdr = view.Format == DXGI_FORMAT_R11G11B10_FLOAT || view.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+  ++runtime.environment_count;
+  return side;
+}
+
 }  // namespace internal
 
 // A particle draw (Smoke Shadows): its lit particles streamed out for the next trace or smoke_map.hpp.
@@ -8250,13 +8329,15 @@ constexpr auto OnParticleDraw = []<typename Context>(Context& command) -> renodx
 // `surface_depth` (with the water's reflections on): the pass's depth, the water's in it: the positions and the guides
 // again first (the water drawn since: its rays left from the riverbed with its normal, ATN's debug28). `light_buffer`:
 // the pass's, for the rays' hits to read this frame's light as the game's own march does, in every Light Bounce mode.
-// `environment`: the pass's sky cube, for the whole reflections of a host that has them (Host::environment_copy).
+// `environment`: the pass's sky cube, for the whole reflections of a host that has them (Host::environment_copy) and, without the
+// reflections too, for the next frame's paths (Settings::sky_picture).
 inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext* native, ID3D11ShaderResourceView* surface_depth = nullptr,
                                                             ID3D11ShaderResourceView* light_buffer = nullptr,
                                                             ID3D11ShaderResourceView* environment = nullptr) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   auto& bridge = dlaa_bridge::bridge;
+  if (runtime.settings.sky_picture) internal::CopySkyCube(native, environment);
   if (!(runtime.settings.reflections || runtime.settings.specular_occlusion) || runtime.traced_frame != runtime.frame
       || !bridge.rt_reflection.texture) {
     return {};
@@ -8345,7 +8426,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
     if (light_missing && !std::exchange(runtime.light_missing_logged, true)) {
       renodx::utils::log::w("[Total War] Ray-traced reflections: the pass's light could not be copied; the hits read the radiance cache, without path tracing last frame's picture.");
     }
-    // The whole reflections: the cube this very draw would read, copied with every request, as the game does not tell when it writes it.
+    // The whole reflections: the cube this very draw would read.
     uint32_t environment_side = 0;
     if (runtime.settings.reflections && !internal::host.environment_copy.empty()) {
       std::string_view missing;
@@ -8354,64 +8435,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
       } else if (!internal::host.whole_blurs(native)) {
         missing = "the game's reflection blurs could not be replaced";
       } else {
-        auto& objects = runtime.objects;
-        ComPtr<ID3D11Resource> cube;
-        ComPtr<ID3D11Texture2D> texture;
-        D3D11_TEXTURE2D_DESC desc = {};
-        D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
-        if (environment != nullptr) {
-          environment->GetResource(cube.GetAddressOf());
-          environment->GetDesc(&view);
-          if (view.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE && SUCCEEDED(cube.As(&texture))) texture->GetDesc(&desc);
-        }
-        const uint32_t side = (texture ? (desc.Width >> view.TextureCube.MostDetailedMip) : 0u);
-        ComPtr<ID3D11Device> device;
-        native->GetDevice(device.GetAddressOf());
-        if (objects.environment_resource != cube.Get()) {
-          objects.environment_faces.Reset();
-          const D3D11_SHADER_RESOURCE_VIEW_DESC faces = {
-              .Format = view.Format,
-              .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
-              .Texture2DArray = {.MostDetailedMip = view.TextureCube.MostDetailedMip, .MipLevels = 1, .ArraySize = 6},
-          };
-          if (texture) device->CreateShaderResourceView(cube.Get(), &faces, objects.environment_faces.GetAddressOf());
-          // Kept only with its view, as `surface_depth_resource`.
-          objects.environment_resource = (objects.environment_faces ? cube.Get() : nullptr);
-        }
-        if (!objects.environment_copy_shader) {
-          device->CreateComputeShader(internal::host.environment_copy.data(), internal::host.environment_copy.size(), nullptr,
-                                      objects.environment_copy_shader.GetAddressOf());
-        }
-        if (side != 0 && side <= dlaa_bridge::RT_ENVIRONMENT_SIZE && objects.environment_faces && objects.environment_copy_shader
-            && bridge.rt_environment.texture) {
-          const internal::ComputeState kept(native);
-          // At the lowest Sky setting the fog reads this cube too, clouds and all: the game's fog lies on all of it.
-          const auto& cover = runtime.sky_cover;
-          const bool covered = cover.cube.Get() == cube.Get() && cover.side == side && cover.begun == 0x3Fu;
-          uint32_t seen_kind = (covered ? 2u : 0u);
-          if (objects.fog_sky_resource == cube.Get()) {
-            seen_kind = 1;
-          }
-          const std::array<uint32_t, 4> constants = {side, 0, 0, seen_kind};
-          internal::Dispatch(native, objects.environment_copy_shader.Get(), {objects.environment_faces.Get(), covered ? cover.seen.Get() : nullptr},
-                             {bridge.rt_environment.uav.Get()}, constants.data(), sizeof(constants), (side + 7) / 8, (side + 7) / 8);
-          if (seen_kind == 0 && runtime.settings.reflection_fog && objects.fog_sky_side > 1 && runtime.fog_sky_frame + 1 >= runtime.frame) {
-            const auto now = std::chrono::steady_clock::now();
-            if (runtime.sky_cover_missing == std::chrono::steady_clock::time_point{}) {
-              runtime.sky_cover_missing = now;
-            }
-            if (now - runtime.sky_cover_missing >= std::chrono::seconds(60) && !std::exchange(runtime.sky_cover_logged, true)) {
-              renodx::utils::log::w("[Total War] Fog in Reflections: the mirrored sky stays without fog, its clouds' cover is not known.");
-            }
-          } else {
-            runtime.sky_cover_missing = {};
-            if (seen_kind == 2 && !std::exchange(runtime.sky_cover_logged, true)) {
-              renodx::utils::log::i(std::format("[Total War] Fog in Reflections: the sky's cube of {} with its clouds' cover: six faces, {} cloud draws.", side, cover.clouds));
-            }
-          }
-          environment_side = side;
-          ++runtime.environment_count;
-        } else {
+        environment_side = internal::CopySkyCube(native, environment);
+        if (environment_side == 0) {
           missing = "the sky's picture could not be copied";
         }
       }

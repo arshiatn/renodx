@@ -1599,8 +1599,10 @@ float3 OpenSky(float3 normal) {
 
 // The game's ambient on a surface facing `normal`, in its place where Path-Traced Ambient took it away: OpenSky, of no view, as
 // KeptShade, which stands in without the game's cube [NV: RTXGI-DDGI ProbeTraceRGS.hlsl:199, the indirect light at a ray's hit
-// by the hit's own normal].
+// by the hit's own normal]. With NVIDIA's Sky Light that map's own light there (EnvPlane): one sky for the rays and for the places
+// that send none.
 float3 AmbientAt(float3 normal) {
+  if (env_fit[0].form == ENV_FORM_NVIDIA) return max(EnvPlane(normal), 0.f);
   return (sun[uint2(3, 0)].w != 0.f) ? OpenSky(normal) : KeptShade();
 }
 
@@ -4688,7 +4690,7 @@ float LobeMeanWeight(float n_dot_v, float alpha) {
 // fog_raymarch.comp.hlsl:165-171, a miss is marched to the far plane]. The game's cube is sky x (1 - cover) + cloud already, its a the
 // 1 - cover, fog_sky the bare sky: so only what the fog changes on the bare sky is added.
 // a 0 (rt_environment_copy.cs_5_0.hlsl: the cover is not known; the campaign map, whose cube is a photograph) and no fog: the cube, bit
-// for bit. Warhammer III's form: the cube too. Never on the matte sky light, the game's own ambient.
+// for bit. Warhammer III's form: the cube too. Never on the matte sky light: the game's own ambient, or NVIDIA's map of the cube without it.
 static const float SKY_FOG_DISTANCE = 13000.f;  // metres: the battles' far plane, where the game's fog draw finds the sky
 float3 SkyThroughFog(float3 start, float3 direction, bool seen) {
   const float3 upward = float3(direction.x, max(direction.y, 0.f), direction.z);

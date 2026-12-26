@@ -63,6 +63,13 @@ void ReceiverMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   lights[index] = float4(EnvReceiver(normal, OpenSky(normal)), 0.f);
 }
 
+// NVIDIA's sky for the places that send no ray; w: what every read of the map is multiplied by.
+[numthreads(64, 1, 1)]
+void PlaneMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
+  const uint index = group.x * 64u + thread;
+  lights[index] = float4(EnvPlane(Direction(index)), env_fit[0].scale);
+}
+
 [numthreads(64, 1, 1)]
 void DrawMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   const uint index = (group.y * 1024u + group.x) * 64u + thread;

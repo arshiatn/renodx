@@ -230,6 +230,8 @@
 #include "rt_env_importance_mip.h"               // dxc -Fh (build.ps1)
 #include "rt_env_blocks.h"                       // dxc -Fh (build.ps1)
 #include "rt_env_picture_fit.h"                  // dxc -Fh (build.ps1)
+#include "rt_env_picture_hash.h"                 // dxc -Fh (build.ps1)
+#include "rt_env_picture.h"                      // dxc -Fh (build.ps1)
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
@@ -8553,7 +8555,14 @@ class RtScene12 {
 #endif
       if (!reflections) {
         const bool own_sky = path_traced && (requested & dlaa_bridge::RT_PATH_AMBIENT) != 0;
-        BakeSky(list, own_sky ? std::min((restir_flags >> dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) & 3u, 2u) : 0u);
+        uint32_t form = (own_sky ? std::min((restir_flags >> dlaa_bridge::RT_RESTIR_SKY_FORM_SHIFT) & 3u, 2u) : 0u);
+        // NVIDIA's is baked from the game's sky cube, taken before the bake (it may wait for the queue). A request without one: Game's Look.
+        const auto take_picture = [&] {
+          return environment_size_count[0] != 0 && environment_size_count[1] != 0 && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
+        };
+        if (form == 2u && SkyFault() != 6 && !take_picture()) form = 1u;
+        BakeSky(list, form);
+        if (form == 2u && SkyFault() == 6) take_picture();
         sky_form_frame_ = frame;
       } else if (sky_form_frame_ != frame) {
         BakeSky(list, (sky_form_frame_ != UINT32_MAX && frame - sky_form_frame_ <= 1u) ? sky_form_ : 0u);
@@ -16774,7 +16783,7 @@ class RtScene12 {
   // The planted faults tw_helper_lifetime -ControlSkyHelper must catch, only in a helper built with CONTROL_SKY_MAP
   // (RENODX_TW_CONTROL_DEFINES): RENODX_TW_CONTROL_SKY_MAP=1 the bake behind the paths, 2 its predicate turned round, 3 the map's view
   // not in its place (t21 null: a view of another kind there is undefined on the card), 4 the blocks not copied into the map, 5 the
-  // light cache kept at a new form.
+  // light cache kept at a new form, 6 the game's sky cube taken behind the bake.
 #if defined(CONTROL_SKY_MAP)
   static uint32_t SkyFault() {
     static const uint32_t fault = [] {
@@ -18420,8 +18429,8 @@ class RtScene12 {
   }
 #endif
 
-  // The game's environment a reflections request sent (bridge v37): the `size` x `size` corner of each of the add-on's six
-  // slices (twelve with the cube its fog reads: t34) into the cube t19 reads, again when `count` moved [NV: RTXPT EnvMapBaker.cpp:505-508 bakes when its version
+  // The game's environment a request sent (bridge v37), the reflections' or a Light Bounce's with NVIDIA's Sky Light: the `size` x `size`
+  // corner of each of the add-on's six slices (twelve with the cube its fog reads: t34) into the cube t19 reads, again when `count` moved [NV: RTXPT EnvMapBaker.cpp:505-508 bakes when its version
   // changed]. False (said once, until the next textures): the split.
   bool EnsureEnvironment(ID3D12GraphicsCommandList* list, uint32_t size, uint32_t count) {
     if (environment_refused_) return false;
@@ -18455,6 +18464,7 @@ class RtScene12 {
         device_->CreateShaderResourceView(environment_cube_.Get(), &ENVIRONMENT_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + ENVIRONMENT));
         device_->CreateShaderResourceView(FogSky(), &FOG_SKY_VIEW, Descriptor((table * DESCRIPTOR_COUNT) + FOG_SKY));
       }
+      WritePictureViews();
     }
     if (count != environment_count_) {
       std::array<D3D12_RESOURCE_BARRIER, 2> barriers = {
@@ -18494,10 +18504,11 @@ class RtScene12 {
   // menu's row asks for is made ahead] and no Light Bounce request waits for them.
   bool MakeSkyPrograms() {
     if (sky_bake_.heap) return true;
-    // The bake's table (rt_env_bake.hlsl): t2, t21, t24, u0 to u4; the encoder's, RTXPT's layout: t0, u0, a point sampler [NV: RTXPT
+    // The bake's table (rt_env_bake.hlsl): t2, t19, t20, t21, t24, u0 to u4; the encoder's, RTXPT's layout: t0, u0, a point sampler [NV: RTXPT
     // EnvMapBaker.cpp:173-179].
-    const std::array<D3D12_DESCRIPTOR_RANGE, 4> ranges = {{
+    const std::array<D3D12_DESCRIPTOR_RANGE, 5> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 2, .OffsetInDescriptorsFromTableStart = SkyBake::SUN_READ},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 19, .OffsetInDescriptorsFromTableStart = SkyBake::PICTURE_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 21, .OffsetInDescriptorsFromTableStart = SkyBake::CUBE_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 24, .OffsetInDescriptorsFromTableStart = SkyBake::FIT_READ},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = SkyBake::TABLE - SkyBake::FIT_WRITTEN, .BaseShaderRegister = 0,
@@ -18530,7 +18541,7 @@ class RtScene12 {
       return false;
     }
     const std::array<std::span<const uint8_t>, SkyBake::PASSES> programs = {
-        {RT_ENV_FIT, RT_ENV_BASE, RT_ENV_MIP, RT_ENV_IMPORTANCE, RT_ENV_IMPORTANCE_MIP, RT_ENV_BLOCKS, RT_ENV_PICTURE_FIT}};
+        {RT_ENV_FIT, RT_ENV_BASE, RT_ENV_MIP, RT_ENV_IMPORTANCE, RT_ENV_IMPORTANCE_MIP, RT_ENV_BLOCKS, RT_ENV_PICTURE_FIT, RT_ENV_PICTURE_HASH, RT_ENV_PICTURE}};
     OnCompilerThreads(programs.size(), [&](size_t pass) {
       ID3D12RootSignature* const root = (pass == SkyBake::BLOCKS ? sky_bake_.encoder_root : sky_bake_.root).Get();
       const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root, .CS = {.pShaderBytecode = programs[pass].data(), .BytecodeLength = programs[pass].size()}};
@@ -18540,6 +18551,20 @@ class RtScene12 {
                                              .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     return std::ranges::all_of(sky_bake_.pipelines, [](const ComPtr<ID3D12PipelineState>& made) { return made != nullptr; })
            && SUCCEEDED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(sky_bake_.heap.GetAddressOf())));
+  }
+
+  // The game's sky cube, or null ones without it, where the bake reads it (its first table: PictureHashMain, PictureMain). Both that make
+  // one of the two write it.
+  void WritePictureViews() const {
+    if (!sky_bake_.heap) return;
+    constexpr D3D12_SHADER_RESOURCE_VIEW_DESC FACES = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+                                                       .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                       .Texture2DArray = {.MipLevels = 1, .ArraySize = 6}};
+    D3D12_CPU_DESCRIPTOR_HANDLE place = sky_bake_.heap->GetCPUDescriptorHandleForHeapStart();
+    place.ptr += SIZE_T{SkyBake::PICTURE_READ} * descriptor_size_;
+    device_->CreateShaderResourceView(environment_cube_.Get(), &ENVIRONMENT_VIEW, place);
+    place.ptr += descriptor_size_;
+    device_->CreateShaderResourceView(environment_cube_.Get(), &FACES, place);
   }
 
   // The paths' sky map (rt_env.hlsli) and what bakes it (rt_env_bake.hlsl): the RGBA16F cube, its BC6U blocks, the map the rays read,
@@ -18594,6 +18619,7 @@ class RtScene12 {
                                                      .Texture2DArray = {.MipSlice = std::min(mip, ENV_CUBE_MIPS - 1), .ArraySize = 6}};
       device_->CreateUnorderedAccessView(resource, nullptr, &view, place(index));
     };
+    WritePictureViews();
     // A table a MIP: it and the one after it, of the cube and of the importance map.
     for (uint32_t mip = 0; mip + 1 < ENV_IMPORTANCE_MIPS; ++mip) {
       const UINT first = mip * SkyBake::TABLE;
@@ -18626,11 +18652,13 @@ class RtScene12 {
   }
 
   // The sky map's form for the paths of `list` (`asked`: rt_restir_flags' RT_RESTIR_SKY_FORM_SHIFT; 0 without the map) and, where the game's
-  // colours changed, the map [NV: RTXPT EnvMapBaker.cpp:478-508: the bake before the frame's paths, only when its source changed].
+  // colours, or for NVIDIA's Sky Light its sky cube (Game's Look until EnsureEnvironment took one), changed, the map [NV: RTXPT
+  // EnvMapBaker.cpp:478-508: the bake before the frame's paths, only when its source changed].
   // Before the list's heaps, root signature and tables are set: it sets its own. A new form starts the light cache (SharcFill) and the
   // reservoirs (the reflections' too) and the own sky's history empty: what they hold was lit by the other sky.
   void BakeSky(ID3D12GraphicsCommandList* list, uint32_t asked) {
-    const uint32_t form = ((asked != 0 && EnsureSkyMap()) ? asked : 0u);
+    const uint32_t offered = ((asked == 2u && !environment_cube_) ? 1u : asked);
+    const uint32_t form = ((offered != 0 && EnsureSkyMap()) ? offered : 0u);
     if (form != std::exchange(sky_form_, form)) {
       gi_frame_ = UINT32_MAX;
       reuse_frame_ = UINT32_MAX;
@@ -18664,6 +18692,11 @@ class RtScene12 {
     std::array<D3D12_RESOURCE_BARRIER, 2> barriers = {Transition(sun_.Get(), D3D12_RESOURCE_STATE_COMMON, SHADER_READ),
                                                       Transition(env_fit_.Get(), D3D12_RESOURCE_STATE_COMMON, WRITTEN)};
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    const auto groups = [](uint32_t side) { return static_cast<UINT>((side + 7) / 8); };
+    if (form == 2u) {
+      const UINT side = groups(static_cast<uint32_t>(environment_cube_->GetDesc().Width));
+      dispatch(SkyBake::PICTURE_HASH, 0, side, side, 6);
+    }
     dispatch(SkyBake::FIT, 0, 1, 1, 1);
     barriers = {Transition(sun_.Get(), SHADER_READ, D3D12_RESOURCE_STATE_COMMON), Transition(env_fit_.Get(), WRITTEN, SHADER_READ | D3D12_RESOURCE_STATE_PREDICATION)};
     list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -18671,8 +18704,7 @@ class RtScene12 {
 
     // Skipped by the GPU where the map stands. No barrier is: each state below is right either way.
     list->SetPredication(env_fit_.Get(), 0, (SkyFault() == 2) ? D3D12_PREDICATION_OP_NOT_EQUAL_ZERO : D3D12_PREDICATION_OP_EQUAL_ZERO);
-    const auto groups = [](uint32_t side) { return static_cast<UINT>((side + 7) / 8); };
-    dispatch(SkyBake::BASE, 0, groups(ENV_CUBE_SIZE / 2), groups(ENV_CUBE_SIZE / 2), 6);
+    dispatch((form == 2u) ? SkyBake::PICTURE : SkyBake::BASE, 0, groups(ENV_CUBE_SIZE / 2), groups(ENV_CUBE_SIZE / 2), 6);
     for (uint32_t mip = 1; mip + 1 < ENV_CUBE_MIPS; ++mip) {
       const UINT side = groups(ENV_CUBE_SIZE >> (mip + 1));
       dispatch(SkyBake::MIP, mip * SkyBake::TABLE, side, side, 6);
@@ -30918,9 +30950,12 @@ class RtScene12 {
                          IMPORTANCE_MIP,
                          BLOCKS,
                          PICTURE_FIT,
+                         PICTURE_HASH,
+                         PICTURE,
                          PASSES };
     enum Place : UINT { SUN_READ,
-                        CUBE_READ,
+                        PICTURE_READ,
+                        CUBE_READ = PICTURE_READ + 2,
                         FIT_READ,
                         FIT_WRITTEN,
                         CUBE_WRITTEN,

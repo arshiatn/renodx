@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Bakes the paths' environment map (rt_env.hlsli, R-2383) from the game's ambient cube: the sun texture's texels 3-8
-// (rt_sun.cs_5_0.hlsl: +x, -x, +y, -y, +z, -z). The method is RTXPT 1.9.0's, written new here (the licence of RTXPT's own
+// Bakes the paths' environment map (rt_env.hlsli, R-2383): for Game's Look from the game's ambient cube, the sun texture's
+// texels 3-8 (rt_sun.cs_5_0.hlsl: +x, -x, +y, -y, +z, -z), for NVIDIA's from the game's own HDR sky cube, as its reflection
+// pass reads it (R-3362). The method is RTXPT 1.9.0's, written new here (the licence of RTXPT's own
 // files does not allow a copy; bc6u_compress.hlsl is MIT). The passes, in order, a UAV barrier after each dispatch:
+//   PictureHashMain    the sky cube's side / 8, up, squared, x 6    NVIDIA's sky alone: the picture's sum
 //   FitMain            1 group                                      the map as a formula, and whether anything changed
-//   BaseMain           MIP 1's side / 8, squared, x 6               MIP 0 at each texel's centre, and MIP 1
+//   BaseMain           MIP 1's side / 8, squared, x 6               MIP 0 at each texel's centre, and MIP 1; NVIDIA's: PictureMain
 //   MipMain            each further MIP: its side / 8, up, squared, x 6
 //   bc6u_compress.hlsl each MIP: its side / 32, up, squared, x 6    BC6U blocks, then copied into the map the rays read
 //   ImportanceMain     ENV_IMPORTANCE_SIZE / 16, squared            RTXPT's importance map, from the RGBA16F cube
@@ -22,14 +24,18 @@
 // [OURS: the helper gets the game's six colours in rt_sun's texture alone, on the GPU, so FitMain compares them and writes a
 // D3D12 predicate, and the host puts the passes after it, the copies too, under SetPredication(env_fit, 0, EQUAL_ZERO): the
 // same picture, but an idle frame costs FitMain and the barriers. The CPU's way is open when that cost is measured: the add-on
-// follows a light draw's constants there for Rome II, rt_scene.hpp's OnMapLightConstants.] A dispatch past a small MIP's edge
+// follows a light draw's constants there for Rome II, rt_scene.hpp's OnMapLightConstants.] [OURS OP-176: the sky cube too is
+// asked by the card, by a sum over its texels: the game says nowhere when it draws it again, and the add-on's copy count moves
+// with every frame, so that count would bake in each of them.] A dispatch past a small MIP's edge
 // writes outside the texture, which D3D12 drops.
 // Build (build.ps1): dxc -T cs_6_5 -E <pass> -Fh rt_env_<pass>.h -Vn RT_ENV_<PASS>; the blocks: -E CSMain -D QUALITY=0.
 Texture2D<float4> sun : register(t2);  // rt_scene.hlsli's
+TextureCube<float4> environment : register(t19);          // rt_scene.hlsli's: the game's sky cube, linear light in world axes
+Texture2DArray<float4> environment_faces : register(t20);  // the same, texel by texel
 SamplerState alpha_sampler : register(s0);
 #include "./rt_env.hlsli"
 
-RWStructuredBuffer<EnvFit> fit_out : register(u0);  // env_fit, for FitMain
+RWStructuredBuffer<EnvFit> fit_out : register(u0);  // env_fit, for FitMain, PictureHashMain and PictureFitMain
 RWTexture2DArray<float4> cube_finer : register(u1);
 RWTexture2DArray<float4> cube_coarser : register(u2);
 RWTexture2D<float> importance_finer : register(u3);
@@ -39,6 +45,35 @@ cbuffer Bake : register(b0) {
   uint bake_form;   // the asked ENV_FORM_*
   uint bake_fresh;  // 1: the maps were just made and hold nothing
 };
+
+// The sky cube's sum for FitMain: pcg4d (Jarzynski and Olano 2020, "Hash Functions for GPU Rendering", as rt_scene.hlsli's) of
+// each texel's colour and place, two 32-bit words added over the whole cube. The place: else two texels that changed places would
+// give the same sum. The fourth channel is left out: no light, and nothing here reads it.
+[numthreads(8, 8, 1)]
+void PictureHashMain(uint3 id : SV_DispatchThreadID) {
+  uint side;
+  uint height;
+  uint faces;
+  environment_faces.GetDimensions(side, height, faces);
+  uint2 sum = 0u;
+  if (all(id.xy < side)) {
+    uint4 value = uint4(asuint(environment_faces[id].rgb), id.x + side * (id.y + side * id.z));
+    value = value * 1664525u + 1013904223u;
+    value.x += value.y * value.w;
+    value.y += value.z * value.x;
+    value.z += value.x * value.y;
+    value.w += value.y * value.z;
+    value ^= value >> 16u;
+    value.x += value.y * value.w;
+    value.y += value.z * value.x;
+    sum = value.xy;
+  }
+  sum = WaveActiveSum(sum);
+  if (WaveIsFirstLane()) {
+    InterlockedAdd(fit_out[0].picture.x, sum.x);
+    InterlockedAdd(fit_out[0].picture.y, sum.y);
+  }
+}
 
 // The lowest value on the unit sphere of base + linear . w + quadratic . (w x w), never above it. [OURS: a trust region's
 // dual: the largest u - sum(linear^2 / (4 (quadratic - u))) for u up to the least quadratic term, halved toward from below.
@@ -101,15 +136,13 @@ void FitMain() {
     return;
   }
   if (form == ENV_FORM_NVIDIA) {
-    // The picture's sum against the baked one's; the numbers come from the baked map (PictureFitMain).
+    // The picture's sum against the baked one's; the numbers come from the baked map (PictureFitMain). The host asks this form with a
+    // picture alone.
     const uint2 seen = fit_out[0].picture.xy;
     if (any(seen != fit_out[0].picture.zw)) changed = true;
     fit_out[0].picture = uint4(0u, 0u, seen);
-    if (any(seen != 0u)) {
-      fit_out[0].changed = uint2(changed ? 1u : 0u, 0u);
-      return;
-    }
-    // No picture (nothing brings one before R-3362's step 3B): the map fitted to the game's six colours, as it is.
+    fit_out[0].changed = uint2(changed ? 1u : 0u, 0u);
+    return;
   }
 
   float4 cube[6];
@@ -231,8 +264,11 @@ float4 TexelAngles(uint2 texel, uint side) {
 // Both MIPs' texels are stored as they are, within 0 and fp16's largest in MIP 0 [NV: RTXPT
 // Rtxpt\Lighting\Distant\EnvMapBaker.hlsl:162-166, :230-247, :293]: a typed store must round toward zero (D3D11.3 3.2.2), so the
 // eighth MIP lies up to 0.21 % below the first (12 cubes, RTX 5090), a fraction of BC6U's own step.
-[numthreads(8, 8, 1)]
-void BaseMain(uint3 id : SV_DispatchThreadID) {
+// `from_picture`: MIP 0 is the game's sky cube read by the texel's direction with the linear sampler, as it is [NV: RTXPT
+// EnvMapBaker.hlsl:72-81], in world axes. [OURS OP-461: a direction under the horizon takes the horizon's colour there, as the
+// game's own reflection pass reads the cube (rt_path.hlsli SkyThroughFog): its straight-down face is one flat colour, its
+// brightest, which the game never shows. RTXPT's files hold a whole sphere.]
+void FirstMips(uint3 id, bool from_picture) {
   uint side;
   uint height;
   uint faces;
@@ -254,15 +290,29 @@ void BaseMain(uint3 id : SV_DispatchThreadID) {
     }
     direction = normalize(direction);
     float3 light = env_fit[0].base.rgb;
-    [unroll]
-    for (uint axis = 0u; axis < 3u; ++axis) {
-      light += (env_fit[0].linear_part[axis].rgb + env_fit[0].quadratic[axis].rgb * direction[axis]) * direction[axis];
+    if (from_picture) {
+      light = environment.SampleLevel(alpha_sampler, float3(direction.x, max(direction.y, 0.f), direction.z), 0.f).rgb;
+    } else {
+      [unroll]
+      for (uint axis = 0u; axis < 3u; ++axis) {
+        light += (env_fit[0].linear_part[axis].rgb + env_fit[0].quadratic[axis].rgb * direction[axis]) * direction[axis];
+      }
     }
     light = clamp(light, 0.f, 65504.f);
     cube_finer[uint3(texel, id.z)] = float4(light, 1.f);
     sum += light * angles[child];
   }
   cube_coarser[id] = float4(sum / (angles.x + angles.y + angles.z + angles.w), 1.f);
+}
+
+[numthreads(8, 8, 1)]
+void BaseMain(uint3 id : SV_DispatchThreadID) {
+  FirstMips(id, false);
+}
+
+[numthreads(8, 8, 1)]
+void PictureMain(uint3 id : SV_DispatchThreadID) {
+  FirstMips(id, true);
 }
 
 [numthreads(8, 8, 1)]

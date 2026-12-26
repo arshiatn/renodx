@@ -23,7 +23,7 @@ param(
   # FAIL (the debug layer's message), after this one's pass. -Narrow: `--real narrow` alone, with its control.
   [string]$ControlViewHelper = '',
   [switch]$Narrow,
-  # R-2383: a folder with a helper built with CONTROL_SKY_MAP: `--real sky` there must FAIL with each of its five planted faults
+  # R-2383: a folder with a helper built with CONTROL_SKY_MAP: `--real sky` there must FAIL with each of its six planted faults
   # (RENODX_TW_CONTROL_SKY_MAP, rt_d3d12.hpp SkyFault), after this one's pass.
   [string]$ControlSkyHelper = '',
   # With -RealHelper: only the sky's map (`--real sky`) and its faults.
@@ -94,7 +94,7 @@ try {
     if ($ControlSkyHelper -ne '') {
       $controlRoot = (Resolve-Path -LiteralPath $ControlSkyHelper).Path
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-      foreach ($fault in 1..5) {
+      foreach ($fault in 1..6) {
         $env:RENODX_TW_CONTROL_SKY_MAP = $fault
         $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'sky') 8)
         $code = $LASTEXITCODE

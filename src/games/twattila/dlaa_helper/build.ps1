@@ -553,6 +553,8 @@ Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_refl
 Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REFLECT_WHOLE_FORM -Fh "$out\rt_reflect_normal.h" -Vn RT_REFLECT_NORMAL "$PSScriptRoot\rt_reflect_normal.cs_6_5.hlsl"
 # The sky's map (rt_env.hlsli, R-2383): its bake's passes and RTXPT's BC6U encoder at its default, "Fast".
 Dxc -nologo -T cs_6_5 -E FitMain -O3 -Fh "$out\rt_env_fit.h" -Vn RT_ENV_FIT "$PSScriptRoot\rt_env_bake.hlsl"
+Dxc -nologo -T cs_6_5 -E PictureHashMain -O3 -Fh "$out\rt_env_picture_hash.h" -Vn RT_ENV_PICTURE_HASH "$PSScriptRoot\rt_env_bake.hlsl"
+Dxc -nologo -T cs_6_5 -E PictureMain -O3 -Fh "$out\rt_env_picture.h" -Vn RT_ENV_PICTURE "$PSScriptRoot\rt_env_bake.hlsl"
 Dxc -nologo -T cs_6_5 -E PictureFitMain -O3 -Fh "$out\rt_env_picture_fit.h" -Vn RT_ENV_PICTURE_FIT "$PSScriptRoot\rt_env_bake.hlsl"
 Dxc -nologo -T cs_6_5 -E BaseMain -O3 -Fh "$out\rt_env_base.h" -Vn RT_ENV_BASE "$PSScriptRoot\rt_env_bake.hlsl"
 Dxc -nologo -T cs_6_5 -E MipMain -O3 -Fh "$out\rt_env_mip.h" -Vn RT_ENV_MIP "$PSScriptRoot\rt_env_bake.hlsl"

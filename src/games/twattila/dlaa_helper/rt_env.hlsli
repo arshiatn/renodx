@@ -4,7 +4,7 @@
  */
 
 // The paths' sky as one environment map (R-2383): the radiance a ray that meets nothing brings, by its direction alone,
-// and its importance map for drawing directions toward it. rt_env_bake.hlsl makes both from the game's ambient cube.
+// and its importance map for drawing directions toward it. rt_env_bake.hlsl makes both from what the game has of its sky.
 // The method is RTXPT 1.9.0's, written new here (its files' licence does not allow a copy) [NV: RTXPT
 // Rtxpt\Shaders\PathTracer\Lighting\EnvMap.hlsli:84-87 EvalLocal, :172-253 MIPDescentSample, :258-264 MIPDescentEvalPdf].
 // The including file has rt_scene.hlsli's `sun` and `alpha_sampler` (linear, wrapping, as RTXPT's environment sampler).
@@ -14,9 +14,9 @@
 //   Game's Look  the map fitted to the game's six ambient colours (rt_env_bake.hlsl); a surface multiplies what its cosine rays
 //                bring by EnvReceiver, its own (default).
 //   NVIDIA's     every escaped ray brings EnvEval, the map as it is [NV: EnvMap.hlsli:84-87], and RTXPT's map is the sky the
-//                scene shows, an HDR picture read by direction [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapBaker.hlsl:72-81]. That
-//                needs the game's own sky cube as the bake's source (its sky dome draws one, 1024 a side, HDR; R-2547). Until
-//                it is here nothing offers this form: the fitted map alone is neither NVIDIA's sky nor the game's look.
+//                scene shows, an HDR picture read by direction [NV: RTXPT Rtxpt\Lighting\Distant\EnvMapBaker.hlsl:72-81]: the
+//                game's own sky cube, the one its reflection pass reads (R-2547, R-3362). Without that cube (the campaign map's is
+//                a photograph of 8 bits a colour, no light) the host asks for Game's Look.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_ENV_HLSLI_
 

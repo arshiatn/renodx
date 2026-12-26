@@ -2157,6 +2157,24 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_visible = range_shown,
       });
     }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    page.Add(new Setting{
+        .key = "PathTracedSkyLight",
+        .binding = &b.rt->sky_light,
+        .value_type = SettingValueType::INTEGER,
+        .default_value = 0.f,
+        .label = "Sky Light",
+        .section = section,
+        .tooltip = "Game's Look: the sky lights the ground as in the original game.\n"
+                   "NVIDIA's: the sky you see is what lights it.",
+        .labels = {"Game's Look", "NVIDIA's"},
+        .is_enabled = upscaling,
+        .is_visible = range_shown,
+    });
+    page.Add(Note("The game has no sky picture here, as on the campaign map: Game's Look stays on.", section, MORE_TINT, [b, range_shown, upscaling] {
+      return b.rt->sky_light != 0.f && range_shown() && upscaling() && rt_scene::internal::sky_picture_missing.load(std::memory_order_relaxed);
+    }));
+#endif
     page.Take({.match = "PathTracingBounces", .section = section, .shown = unless_restir_pt(path_gi), .label = "Bounces"});
     page.Add(MoreOptions(section, &more_gi, on));
     const auto more_on = more(&more_gi, on);

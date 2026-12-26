@@ -372,7 +372,8 @@ constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
 // A helper that does not know it runs the request's other bits: today's form.
 constexpr uint32_t RT_RESTIR_PT_BOUNCE = 32768;
 // With RT_PATH_AMBIENT, two bits: the sky the paths' rays bring, baked into a map (rt_env.hlsli). 0: no map, the game's ambient by direction
-// as before; 1: Game's Look, the map fitted to the game's six ambient colours; 2: NVIDIA's, the map as it is. The frame's reflections
+// as before; 1: Game's Look, the map fitted to the game's six ambient colours; 2: NVIDIA's, the game's own sky cube as it is, from slices 0
+// to 5 of `rt_environment` (rt_environment_size and _count in the same request; without them the helper takes 1). The frame's reflections
 // follow the Light Bounce's. Older helpers ignore them.
 constexpr uint32_t RT_RESTIR_SKY_FORM_SHIFT = 17;
 // With RT_PATH_TRACING: the Rays step's one ray (Attila 64), not Path Tracing at 0 Bounces: neither the firefly filter nor the roulette
@@ -1301,7 +1302,8 @@ struct Shared {
   uint32_t render_sizes_output_width = 0;
   uint32_t render_sizes_output_height = 0;
   RenderSizes render_sizes[RENDER_SIZES_FEATURES][RENDER_SIZES_V36_MODES] = {};
-  // v37 (R-2322). The addon's, for a reflections request: the cube the game's reflection pass reads (t4), its six faces
+  // v37 (R-2322). The addon's, for a reflections request and, with NVIDIA's Sky Light (RT_RESTIR_SKY_FORM_SHIFT), a Light Bounce's: the
+  // cube the game's reflection pass reads (t4), its six faces
   // in the `rt_environment_size` square corner of each slice of a shared RT_ENVIRONMENT_SIZE square x 6 RGBA16F array, or x 12 with
   // the cube its fog reads in slices 6 to 11 (R-2417; a helper before it takes the first six) (0:
   // none), and how many times it wrote them (0: none, the rays' light stays split; the helper copies when it moved). Such a
