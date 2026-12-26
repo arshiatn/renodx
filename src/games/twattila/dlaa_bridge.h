@@ -7,9 +7,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 
 // NVIDIA's DLSS runs only in 64-bit processes; Attila, Rome II and Thrones are 32-bit. The DLAA bridge: the addon
 // (dlaa_bridge.hpp) shares its inputs, output and a fence with a 64-bit helper (dlaa_helper/main.cpp) on the same GPU,
@@ -235,6 +237,8 @@ constexpr float VolumeNear(const float* view_projection) {
 //   _PATHS is. It is looked at again at a new set, in a new scene and when the mode is chosen again.
 // - RT_DI_OK_UNIFIED_PAUSED: a GPU reset removed ray tracing's device in this game session: ReSTIR PT stays off until the game
 //   restarts. The helper adds it to every request's answer.
+// - RT_DI_OK_MEMORY_SHORT: the graphics card's memory is full, or was in the last ten seconds (ShortMemory); RT_DI_OK_LOW_MEMORY: the card has
+//   8 GB or less. The helper adds both to every request's answer; an older one never sets them.
 // - RT_DI_OK_SUN (v67): the last DI request wrote rt_sun_share; cleared, set and kept as RT_DI_OK_LIGHTS. Only then K may stand in
 //   the game's sun draw.
 // - RT_DI_OK_RAY_REGENERATION, _INSIDE and _STOPPED are AMD FSR Ray Regeneration's (R-2413), the helper's library's and no
@@ -248,6 +252,8 @@ constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
 constexpr uint32_t RT_DI_OK_SUN = 1024;
 constexpr uint32_t RT_DI_OK_UNIFIED_NO_ROOM = 16384;
 constexpr uint32_t RT_DI_OK_UNIFIED_PAUSED = 32768;
+constexpr uint32_t RT_DI_OK_MEMORY_SHORT = 131072;
+constexpr uint32_t RT_DI_OK_LOW_MEMORY = 262144;
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION = 16;           // it can run on this card and driver
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_INSIDE = 256;   // AMD's code is running now: a helper that ends with it stopped there
 constexpr uint32_t RT_DI_OK_RAY_REGENERATION_STOPPED = 512;  // it stopped an earlier helper or the graphics card: NRD, until the row moves
@@ -1483,6 +1489,32 @@ static_assert(offsetof(Shared, rt_eye) == 964936 && offsetof(Shared, rt_light_to
 
 // The helper's word (rt_status) where the graphics card or its driver has no DirectX Raytracing 1.1: no ray tracing on it, for good.
 constexpr const char* NO_RAY_TRACING = "Ray tracing needs a GPU and driver with DXR 1.1";
+// Its word after repeated failures, and what it adds, there and where its rays could not start, when the card's memory was full then
+// [NV: dxvk-remix a437ee8 rtx_ngx_wrapper.cpp:158-164 "Likely cause: Video memory is full"].
+constexpr const char* RAYS_OFF = "Ray tracing off after repeated failures (renodx-tw-dlaa64.log): restart the game";
+constexpr const char* RAYS_OFF_MEMORY = ". Likely cause: the graphics card's memory is full";
+
+// One reading of a full card: this process over Windows' budget, or less free on the card (nullopt: not known) than CARD_FULL_BYTES.
+constexpr uint64_t CARD_FULL_BYTES = uint64_t{64} << 20;
+constexpr bool VideoMemoryFull(uint64_t used, uint64_t budget, std::optional<uint64_t> card_free) {
+  return used > budget || (card_free && *card_free < CARD_FULL_BYTES);
+}
+// Whether the card's memory is short, for the player's page: video memory refused, or the card found full, in the last WINDOW_MS [NV: dxvk-remix
+// a437ee8 dxvk_memory_diagnostics.cpp:37, :174-179, for a refusal. OURS: for a full card too, or the note would come and go with each reading].
+class ShortMemory {
+ public:
+  static constexpr uint64_t WINDOW_MS = 10000;
+  // Any thread: the helper's workers are refused memory too.
+  void Found(uint64_t now_ms, uint64_t for_ms = WINDOW_MS) {
+    uint64_t until_ms = until_ms_.load(std::memory_order_relaxed);
+    while (until_ms < now_ms + for_ms && !until_ms_.compare_exchange_weak(until_ms, now_ms + for_ms, std::memory_order_relaxed)) {
+    }
+  }
+  [[nodiscard]] bool Now(uint64_t now_ms) const { return now_ms < until_ms_.load(std::memory_order_relaxed); }
+
+ private:
+  std::atomic<uint64_t> until_ms_ = 0;
+};
 
 // The helper's exit codes (not in the block: no version), each end of its own (dlaa_helper/main.cpp) and the addon's
 // TerminateProcess; the addon logs them with HelperExitMeaning. Any other code is Windows' for a crash.

@@ -382,6 +382,8 @@ class HitTextures {
   void SetOtherBytes(uint64_t bytes) { other_bytes_ = bytes; }
   // `ask`: the bytes free on the card at that moment, whoever has the rest; nullopt where nobody says. Before the first Record.
   void SetCardFree(std::function<std::optional<uint64_t>()> ask) { card_free_ = std::move(ask); }
+  // The longest side of the largest mip any of them keeps, 0: no limit. Masks keep all theirs (canDemote). Before the first Record.
+  void SetLargestSide(uint32_t texels) { largest_side_ = texels; }
   // The size of the game's textures this process has open: Windows counts them in both.
   void SetSharedBytes(uint64_t bytes) { shared_bytes_ = bytes; }
   // What the budget is held against: the textures' own bytes [RX rtx_texture_manager.cpp:1652-1661 usedByCategory: what is
@@ -1436,7 +1438,7 @@ class HitTextures {
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
     seconds = test_seconds_.value_or(seconds);
 #endif
-    policy_.update(budget_ - std::min(budget_, apart), 0, seconds);
+    policy_.update(budget_ - std::min(budget_, apart), largest_side_, seconds);
   }
 
   // The changes that start with this list, new samples or not [OURS: Remix runs its policy every frame; here a list without
@@ -1833,6 +1835,7 @@ class HitTextures {
   uint64_t retired_bytes_ = 0;      // of those
   uint64_t heaps_bytes_ = 0;        // their heaps, whole
   std::function<std::optional<uint64_t>()> card_free_;
+  uint32_t largest_side_ = 0;
   std::chrono::steady_clock::time_point card_next_;  // not asked before
   std::optional<int64_t> beside_both_;               // what its last answer had beside both processes' use; none: nobody says
   uint64_t shared_bytes_ = 0;

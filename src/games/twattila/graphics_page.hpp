@@ -580,6 +580,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
                   [b, chosen] { return chosen() && !feature_settings::Upscaling(*b.aa) && !dlaa_bridge::RaysRefused(); }));
     page.Add(Note(NO_RAYS_NOTE, section, WARNING_TINT, [chosen] { return chosen() && dlaa_bridge::RaysRefused(); }));
+    page.Add(Note("Ray tracing is off until the game restarts.", section, WARNING_TINT,
+                  [chosen] { return chosen() && dlaa_bridge::RaysOff() && !dlaa_bridge::RaysOffForMemory(); }));
+    page.Add(Note("Ray tracing is off until the game restarts. Likely cause: the graphics card's memory is full.", section, WARNING_TINT,
+                  [chosen] { return chosen() && dlaa_bridge::RaysOff() && dlaa_bridge::RaysOffForMemory(); }));
+    page.Add(Note("Ray tracing could not start. Likely cause: the graphics card's memory is full.", section, WARNING_TINT,
+                  [chosen] { return chosen() && !dlaa_bridge::RaysOff() && dlaa_bridge::RaysOffForMemory(); }));
   };
   for (const auto& key : {"ssao_mode", "RayTracedAmbientOcclusion", "RayTracedPathAmbient", "ScreenSpaceShadows", "RayTracedSunShadows",
                           "RayTracedLightBounce", "ssr_hierarchical", "RayTracedReflections"}) {
@@ -604,6 +610,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     page.Add(Note(FULL_DOWNLOAD_NOTE, section, WARNING_TINT, [] { return !dlaa_bridge::HelperInstalled(); }));
     page.Add(Note(b.texts->in_game_aa_note, section, WARNING_TINT, [] { return true; }));
+    // No upscaling mode makes the rays fit into 8 GB: there the rays are what has to go.
+    page.Add(Note("The graphics card's memory is full: the frame rate falls. Lower the Upscaling Mode, the ray tracing rows or the game's textures.", section,
+                  WARNING_TINT, [ray_traced] { return dlaa_bridge::MemoryShort() && !(ray_traced() && dlaa_bridge::LowMemory()); }));
+    page.Add(Note("The graphics card's memory is full: the frame rate falls. Ray tracing needs more than this card has: turn ray tracing rows off.", section,
+                  WARNING_TINT, [ray_traced] { return dlaa_bridge::MemoryShort() && ray_traced() && dlaa_bridge::LowMemory(); }));
     page.Take({.match = "AntiAliasing", .section = section, .shown = [] { return false; }});
     // The list without DLSS off NVIDIA's GPUs: the slider's places past it are one lower than the values.
     page.Add(new Setting{

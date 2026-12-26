@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/games/twattila/dlaa_bridge.h"
 #include "src/games/twattila/dlaa_helper/rt_cluster_places.hpp"
 
 namespace {
@@ -2454,6 +2455,84 @@ void TestLog() {
   }
 }
 
+// ---- The placed instances' room (PlacedCount, PlacedRoomFor), a refused one, the note of a full card ----
+
+void TestPlacedRoom() {
+  constexpr uint32_t START = 131072;
+  constexpr uint32_t LIMIT = 524288;
+  // The recordings' battles: what stands is drawn again, and two traces' counts are not read yet. MB: a room's five buffers (227 for LIMIT).
+  struct Battle {
+    const char* name;
+    uint32_t placed;
+    uint32_t room;
+  };
+  for (const auto& [name, placed, room] : {Battle{"campaign", 17089, 131072}, Battle{"sea", 36474, 262144}, Battle{"field", 58472, 262144}, Battle{"siege", 61828, 262144},
+                                           Battle{"night", 65321, 262144}, Battle{"Ctesiphon", 90742, 524288}, Battle{"stress", 184000, 524288}}) {
+    const PlacedCount count = {.own = 5, .drawn = placed, .standing = uint64_t{placed} * 3};
+    Check(PlacedRoomFor(count.Most(), START, LIMIT) == room, std::format("placed room: {}", name));
+  }
+  // Planted: without the limit the stress battle takes twice today's room.
+  Check(PlacedRoomFor(184000ull * 4, START, UINT32_MAX) == 1048576, "placed room, fault: no limit");
+  Check(PlacedRoomFor(START, START, LIMIT) == START && PlacedRoomFor(START + 1, START, LIMIT) == 2 * START && PlacedRoomFor(1u << 23, 2 * LIMIT, LIMIT) == 2 * LIMIT,
+        "placed room: full is enough, one more is not, and past the limit it stays");
+
+  // Four frames of 40,000 new boxes, the last count read two traces late: 40, 80, 120, 160 thousand written.
+  uint32_t room = START;
+  uint32_t without_count = START;  // planted: `standing` without the newest count read
+  for (uint32_t frame = 0; frame < 4; ++frame) {
+    const uint64_t written = 40000ull * (frame - std::min(frame, 2u));
+    const uint64_t since = 40000ull * std::min(frame, 2u);
+    room = PlacedRoomFor(PlacedCount{.own = 5, .drawn = 40000, .standing = written + since}.Most(), room, LIMIT);
+    without_count = PlacedRoomFor(PlacedCount{.own = 5, .drawn = 40000, .standing = since}.Most(), without_count, LIMIT);
+    Check(room == ((frame == 3) ? 2 * START : START), std::format("placed room: frame {} of the boxes", frame + 1));
+  }
+  Check(without_count == START, "placed room, fault: the newest count left out cuts frame 4");
+
+  // A battle's first request: nothing placed yet, 200 new meshes with 1,000 instances each, 900 without, 24 drawn moving.
+  PlacedCount first = {.own = 5};
+  for (uint32_t index = 0; index < 200; ++index) first.AddCapture(false, true, 1000);
+  for (uint32_t index = 0; index < 900; ++index) first.AddCapture(false, false, 0);
+  for (uint32_t index = 0; index < 24; ++index) first.AddCapture(true, true, 1000);
+  Check(first.own == 905 && first.drawn == 200000 && PlacedRoomFor(first.Most(), START, LIMIT) == 262144, "placed room: a battle's first request");
+  Check(PlacedRoomFor(first.own, START, LIMIT) == START, "placed room, fault: the new meshes' instances left out");
+
+  // A full card, 4,000 requests, the room wanted in each: asked at 0, 60, 180, 420, 900, 1,860 and 3,780.
+  AllocationRetry retry;
+  uint32_t asks = 0;
+  uint32_t first_asks = 0;
+  for (uint32_t frame = 0; frame < 4000; ++frame) {
+    if (retry.Waits(frame)) continue;
+    ++asks;
+    first_asks += (frame < 60 ? 1 : 0);
+    retry.Refused(frame, START, 2 * START);
+  }
+  Check(first_asks == 1 && asks == 7, std::format("placed room refused: {} asks in 4,000 requests, {} in the first 60", asks, first_asks));
+  retry.Given(retry.frame);
+  retry.Refused(8000, START, 2 * START);
+  Check(retry.frame == 8060, "placed room refused: a room that came starts the waits again");
+
+  // Half of the room as the line for "too many" would throw unseen things away at 65,536.
+  Check(75000 <= std::max(START, LIMIT) / 2 && 75000 > START / 2, "placed room: 75,000 counted, nothing unseen goes");
+}
+
+void TestShortMemory() {
+  using twattila::dlaa_bridge::ShortMemory;
+  using twattila::dlaa_bridge::VideoMemoryFull;
+  constexpr uint64_t MB = 1ull << 20;
+  Check(VideoMemoryFull(0, 0, 63 * MB) && !VideoMemoryFull(0, 0, 65 * MB) && !VideoMemoryFull(0, 0, std::nullopt), "full card: under one heap free; not known is not full");
+  Check(VideoMemoryFull(8001 * MB, 8000 * MB, 4000 * MB) && !VideoMemoryFull(8000 * MB, 8000 * MB, 4000 * MB), "full card: over Windows' budget");
+  Check(!VideoMemoryFull(4000 * MB, 8000 * MB, std::nullopt), "full card, fault: used and budget swapped");
+  constexpr uint64_t NOW = 5'000'000;
+  ShortMemory memory;
+  Check(!memory.Now(NOW), "note: not before anything was refused");
+  memory.Found(NOW);
+  Check(memory.Now(NOW) && memory.Now(NOW + 9999) && !memory.Now(NOW + 10000), "note: ten seconds");
+  memory.Found(NOW + 9000);
+  Check(memory.Now(NOW + 18999) && !memory.Now(NOW + 19000), "note, fault: the time not renewed");
+  memory.Found(NOW + 9500, 1000);
+  Check(memory.Now(NOW + 18999), "note, fault: the helper's short word cuts this process's own");
+}
+
 }  // namespace
 
 int main(int count, char** arguments) {
@@ -2471,6 +2550,8 @@ int main(int count, char** arguments) {
     return (found.empty() && failures == 0) ? 0 : 1;
   }
   TestNumbers();
+  TestPlacedRoom();
+  TestShortMemory();
   TestPlanted();
   TestFullCard();
   // A request with nothing, and one with captures alone: their run lies at the start, nothing else.

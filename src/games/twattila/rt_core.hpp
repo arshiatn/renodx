@@ -7389,13 +7389,8 @@ inline void ForgetScene() {
 // vertices, the textures shared with the helper). Whether Windows counts a shared texture in both processes is not known, so both
 // numbers stand by themselves. A call into Windows: a report's or a profile's start only.
 inline std::string GameMemory() {
-  ComPtr<IDXGIDevice> dxgi_device;
-  ComPtr<IDXGIAdapter> adapter;
-  ComPtr<IDXGIAdapter3> adapter3;
-  if (!runtime.objects.device || FAILED(runtime.objects.device.As(&dxgi_device)) || FAILED(dxgi_device->GetAdapter(adapter.GetAddressOf()))
-      || FAILED(adapter.As(&adapter3))) {
-    return "not known (no IDXGIAdapter3)";
-  }
+  const ComPtr<IDXGIAdapter3> adapter3 = dlaa_bridge::MemoryAdapter(runtime.objects.device.Get());
+  if (!adapter3) return "not known (no IDXGIAdapter3)";
   DXGI_QUERY_VIDEO_MEMORY_INFO local = {};
   DXGI_QUERY_VIDEO_MEMORY_INFO non_local = {};
   adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local);
@@ -7408,12 +7403,7 @@ inline std::string GameMemory() {
     captured_bytes += desc.ByteWidth;
   }
   uint64_t shared_bytes = 0;
-  for (const auto* shared : dlaa_bridge::SetTextures()) {
-    if (!shared->texture) continue;
-    D3D11_TEXTURE2D_DESC desc = {};
-    shared->texture->GetDesc(&desc);
-    shared_bytes += uint64_t{reshade::api::format_row_pitch(static_cast<reshade::api::format>(desc.Format), desc.Width)} * desc.Height * desc.ArraySize;
-  }
+  for (const auto* shared : dlaa_bridge::SetTextures()) shared_bytes += dlaa_bridge::TextureBytes(*shared);
   return std::format("{} MB in video memory of a budget of {} MB, {} MB in shared system memory of {} MB; the add-on's own by their sizes: {} MB "
                      "captured vertices, {} MB of textures shared with the helper",
                      local.CurrentUsage >> 20, local.Budget >> 20, non_local.CurrentUsage >> 20, non_local.Budget >> 20, captured_bytes >> 20,

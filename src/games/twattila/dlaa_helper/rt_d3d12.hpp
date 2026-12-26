@@ -1262,12 +1262,12 @@ class RtScene12 {
       slot.left_out_readback = Buffer(LEFT_OUT_BYTES + sizeof(uint32_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
       if (!slot.instances || !slot.table || !slot.sizes || !slot.readback || !slot.jobs || !slot.left_out
           || !slot.left_out_readback) {
-        return Fail("Ray tracing: no memory for its slots' buffers");
+        return FailMemory("Ray tracing: no memory for its slots' buffers");
       }
 #if defined(RENODX_NRD)
       slot.sun_readback = Buffer(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
       if (!slot.sun_readback || FAILED(slot.sun_readback->Map(0, nullptr, reinterpret_cast<void**>(&slot.sun_data)))) {
-        return Fail("Ray tracing: no memory for its slots' buffers");
+        return FailMemory("Ray tracing: no memory for its slots' buffers");
       }
 #endif
       HRESULT made = device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(slot.allocator.GetAddressOf()));
@@ -1301,19 +1301,6 @@ class RtScene12 {
       std::memcpy(start, none.data(), sizeof(none));
       left_out_start_->Unmap(0, nullptr);
     }
-    // The smoke's TLAS: at most two instances, the sun's cards and the smoke (none: both stay out of the trace).
-    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS smoke_inputs = {
-        .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
-        .NumDescs = 2,
-        .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-    };
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO smoke_info = {};
-    device_->GetRaytracingAccelerationStructurePrebuildInfo(&smoke_inputs, &smoke_info);
-    smoke_tlas_ = Buffer(smoke_info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-    smoke_tlas_scratch_ = Buffer(smoke_info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                                 D3D12_RESOURCE_STATE_COMMON);
     // A request's alpha-tested corners (grass, swaying leaves): all on GPUs over 20 GB, half over 12 GB, else a quarter
     // (the addon reads it back: rt_dynamic_uvs).
     DXGI_ADAPTER_DESC1 adapter_desc = {};
@@ -1388,9 +1375,42 @@ class RtScene12 {
       }
     }
 #endif
-    if (!rtx_spark && video_memory <= (size_t{8} << 30)) {
+    // Where the card's memory is the system's, what passes the part set aside for it goes into the shared part: CardFree counts both, as Windows'
+    // budget does there, or it would call the card full for ever [NV: RTX Spark Porting Guide, "Usage with CUDA APIs", Memory Reporting:
+    // DedicatedVideoMemory, SharedSystemMemory, both in the local segment; NVML tells the first alone. MS: Direct3D 12, Residency: "UMA adapters
+    // have one pool"].
+    if (D3D12_FEATURE_DATA_ARCHITECTURE1 memory = {}; SUCCEEDED(device_->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &memory, sizeof(memory))) && memory.UMA) {
+      one_pool_ = true;
+      card_bytes_ += adapter_desc.SharedSystemMemory;
+#if defined(RENODX_NVAPI_CLUSTERS)
+      nvml_memory_info_ = nullptr;
+#endif
+    }
+    // RTX Remix's rules for 8 GB and less [NV: rtx_gpu_profile.h:61, rtx_gpu_profile.cpp:225-232]. Not an RTX Spark by this number: its memory is
+    // the system's [NV: :182-195, which counts all of it there].
+    low_memory_ = !rtx_spark && video_memory <= (size_t{8} << 30);
+    if (low_memory_) {
       smoke_light_auto_ = std::min(std::max(smoke_light_auto_ - 1, dlaa_bridge::RT_VOLUME_LOW), dlaa_bridge::RT_VOLUME_MEDIUM);
     }
+#if defined(RENODX_RECORDER)
+    // RENODX_TW_TEST_LOW_MEMORY (plays): those rules alone, on a card of any size: a recording keeps its own rooms.
+    low_memory_ = low_memory_ || GetEnvironmentVariableW(L"RENODX_TW_TEST_LOW_MEMORY", nullptr, 0) != 0;
+#endif
+    // [NV: rtx_texture_manager.cpp:943-950 kLowMemoryMaxResolution]
+    hit_textures_.SetLargestSide(low_memory_ ? 2048u : 0u);
+    // The smoke's TLAS: at most two instances, the sun's cards and the smoke (none: both stay out of the trace).
+    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS smoke_inputs = {
+        .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+        .Flags = BuildFlags(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
+        .NumDescs = 2,
+        .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+    };
+    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO smoke_info = {};
+    device_->GetRaytracingAccelerationStructurePrebuildInfo(&smoke_inputs, &smoke_info);
+    smoke_tlas_ = Buffer(smoke_info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    smoke_tlas_scratch_ = Buffer(smoke_info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                                 D3D12_RESOURCE_STATE_COMMON);
     records_ = PoolBuffer(uint64_t{RECORD_COUNT} * 16, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     uvs_ = PoolBuffer(uint64_t{uv_pool_} * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     // R-1974: each still triangle's three BLAS input vertices (36 bytes) at its slot, for RTXPT's start at path hits, and behind
@@ -1400,12 +1420,17 @@ class RtScene12 {
     build_rows_ = Buffer(uint64_t{STATIC_RECORDS} * 48, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_COMMON);
     kept_boxes_ = Buffer(uint64_t{STATIC_RECORDS} * 32, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    if (PlacedRoom room; MakePlacedRoom(MAX_INSTANCES, 1, &room)) {
+    // RENODX_TW_TEST_START_NO_ROOM=<k> (tests): the process's first k starts find no memory for it.
+    static const long test_no_room = TestRemovalAt(L"RENODX_TW_TEST_START_NO_ROOM");
+    static std::atomic_long test_starts = 0;
+    if (test_starts.fetch_add(1, std::memory_order_relaxed) < test_no_room) {
+      NoteRefusal(E_OUTOFMEMORY);
+    } else if (PlacedRoom room; MakePlacedRoom(PLACED_START, 1, &room)) {
       UsePlacedRoom(&room);
     }
     if (!vertex_buffer_ || !left_out_start_ || !scene_sets_[0].tlas || !tlas_scratch_ || !records_ || !uvs_ || !position_pool_ || !build_rows_ || !kept_boxes_
         || !placed_instances_[0] || !placed_instances_[1] || !placed_state_ || !placed_scratch_) {
-      return Fail("Ray tracing: D3D12 buffers failed");
+      return FailMemory("Ray tracing: D3D12 buffers failed");
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
     // Mega Geometry: the CLASes (their addresses in clas_addresses_: the instantiated ones' are ours, the built run's the driver's), the units' cluster BLAS (at
@@ -1723,7 +1748,7 @@ class RtScene12 {
     for (size_t region = 0; region < POOL_STATIC_POSITIONS; ++region) {
       whole_pools[region] = {.region = region, .end = pool_regions_[region].room};
     }
-    if (!MapPools(whole_pools, "the pools")) return Fail("Ray tracing: no memory for its pools");
+    if (!MapPools(whole_pools, "the pools")) return FailMemory("Ray tracing: no memory for its pools");
 #else
     // The first heaps on a worker (none made inside a request while they last: G13, CreateHeap ~1.2 ms per 64 MiB); the
     // heap the room's mapping asked for ahead (MapPools) kept.
@@ -2740,7 +2765,7 @@ class RtScene12 {
                           (dxr12_ && bake_micromaps_) ? (gpu_micromaps_ ? "; leaf micromaps: NVIDIA OMM SDK (CPU, GPU)"
                                                                         : "; leaf micromaps: NVIDIA OMM SDK (CPU; GPU off: " + gpu_baker + ")")
                                                       : std::string(),
-                          sdk,
+                          sdk + (low_memory_ ? "; 8 GB rules" : ""),
                           clusters_ ? std::format("; Mega Geometry: room for {} clusters a frame, up to {} (templates of {} bytes), {} MB",
                                                   cluster_room_, cluster_limit_, template_bytes_,
                                                   ClusterBytes() >> 20)
@@ -2868,10 +2893,16 @@ class RtScene12 {
     cluster_needed_retry_ = {};
     cluster_ahead_retry_ = {};
     cluster_exact_next_ = false;
+    placed_retry_ = {};
     uint64_t opened_bytes = 0;
     HRESULT opened = S_OK;  // the first failure
+    // RENODX_TW_TEST_OPEN_REFUSED=<n> (tests): the process's n-th opening finds no memory; below 0: the -n-th fails for another reason.
+    static const long test_refused_at = TestRemovalAt(L"RENODX_TW_TEST_OPEN_REFUSED");
+    static long test_openings = 0;
     const auto open_as = [&](uint64_t handle, const IID& iid, void** object) {
-      const HRESULT result = device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), iid, object);
+      const bool test_refuses = ++test_openings == std::abs(test_refused_at);
+      const HRESULT result = (test_refuses ? (test_refused_at > 0 ? E_OUTOFMEMORY : E_ACCESSDENIED)
+                                           : device_->OpenSharedHandle(reinterpret_cast<HANDLE>(handle), iid, object));
       if (SUCCEEDED(opened)) {
         opened = result;
       }
@@ -2883,16 +2914,21 @@ class RtScene12 {
       opened_bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
       return true;
     };
-    if (!open(shared.rt_vertices, &vertices_) || !open(shared.rt_positions, &positions_) || !open(shared.rt_sun, &sun_)
-        || !open(shared.rt_visibility, &visibility_) || !open(shared.rt_ambient, &ambient_)
-        || (!replayable && !open_as(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf())))) {
+    const auto refuse = [&] {
+      NoteRefusal(opened);
       Close();
       if (status_before_open_.empty()) {
         status_before_open_ = status_;
       }
-      status_ = std::format("Ray tracing: the add-on's shared textures could not be opened (0x{:08X})", static_cast<uint32_t>(opened));
+      status_ = std::format("Ray tracing: the add-on's shared textures could not be opened (0x{:08X}){}", static_cast<uint32_t>(opened),
+                            (opened == E_OUTOFMEMORY ? dlaa_bridge::RAYS_OFF_MEMORY : ""));
       slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), status_);
       return false;
+    };
+    if (!open(shared.rt_vertices, &vertices_) || !open(shared.rt_positions, &positions_) || !open(shared.rt_sun, &sun_)
+        || !open(shared.rt_visibility, &visibility_) || !open(shared.rt_ambient, &ambient_)
+        || (!replayable && !open_as(shared.fence, IID_PPV_ARGS(fence_.GetAddressOf())))) {
+      return refuse();
     }
     if (!status_before_open_.empty()) {
       status_ = std::exchange(status_before_open_, {});
@@ -2900,10 +2936,7 @@ class RtScene12 {
     // The places' others (v83): any frame's may be in them.
     places_[0] = positions_;
     for (size_t index = 1; index < places_.size() && version >= dlaa_bridge::RT_PLACES_VERSION; ++index) {
-      if (const uint64_t handle = shared.rt_places[index - 1]; handle != 0 && !open(handle, &places_[index])) {
-        Close();
-        return false;
-      }
+      if (const uint64_t handle = shared.rt_places[index - 1]; handle != 0 && !open(handle, &places_[index])) return refuse();
     }
     if (places_[1]) {
       copied_frame_ = UINT32_MAX;
@@ -3272,6 +3305,9 @@ class RtScene12 {
   [[nodiscard]] uint32_t NrdOff() const { return nrd_off_.load(); }
   // rt_di_ok after this frame's last request (dlaa_bridge.h RT_DI_OK_*: what its trace request ran, the other requests' ORed in).
   [[nodiscard]] uint32_t DiOk() const { return di_ok_.load(); }
+  // The card's memory, for the add-on's page (dlaa_bridge.h RT_DI_OK_MEMORY_SHORT, RT_DI_OK_LOW_MEMORY).
+  [[nodiscard]] bool MemoryShort() const { return short_memory_.Now(GetTickCount64()); }
+  [[nodiscard]] bool LowMemory() const { return low_memory_; }
   // Shared::rt_volume_auto and rt_volume_frame.
   [[nodiscard]] uint32_t SmokeLightAuto() const { return smoke_light_auto_; }
   [[nodiscard]] uint32_t SmokeLightFrame() const { return smoke_light_frame_; }
@@ -4845,7 +4881,7 @@ class RtScene12 {
       }
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
           .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-          .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION,
+          .Flags = BuildFlags(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION),
           .NumDescs = 1,
           .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
           .pGeometryDescs = &geometry,
@@ -7235,6 +7271,24 @@ class RtScene12 {
                      | ((version >= 32 && pt_answer_stands)
                             ? (dlaa_bridge::RT_DI_OK_UNIFIED_PATHS | dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM)
                             : 0u));
+    // Whether the card is full, in front of every early end. Over Windows' budget [NV: dxvk-remix a437ee8 rtx_ngx_wrapper.cpp:112-130
+    // isVideoMemoryShort], or less free on it than the pools' next heap [OURS OP-133: hers is the only large program there; here the game's
+    // memory is another process's, which that budget does not see]. Once a second.
+    if (const uint64_t now = GetTickCount64(); now >= memory_read_ms_) {
+      memory_read_ms_ = now + 1000;
+      DXGI_QUERY_VIDEO_MEMORY_INFO video = {};
+      if (memory_adapter_) {
+        memory_adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &video);
+      }
+      if (dlaa_bridge::VideoMemoryFull(video.CurrentUsage, video.Budget, CardFree())) {
+        short_memory_.Found(now);
+      }
+      if (const bool is_short = short_memory_.Now(now); is_short != std::exchange(memory_short_said_, is_short)) {
+        slow_report_ += std::format("{}[TW ray tracing] {}\n{}", (slow_report_.empty() ? "" : "\n"),
+                                    (is_short ? "The graphics card's memory is full." : "The graphics card has free memory again."),
+                                    MemoryLine(memory_adapter_.Get(), (is_short ? "a full card" : "a card with room again")));
+      }
+    }
 #if defined(RENODX_RTXDI_DI)
     // A DI record never outlives the next trace (Record writes it again when this one decides DI).
     di_trace_ = {};
@@ -11510,10 +11564,14 @@ class RtScene12 {
   static constexpr uint32_t AO_FORM_GUIDES = 4;
   static constexpr uint32_t AO_FORM_MOTION = 8;
   static constexpr uint32_t AO_FORM_TRUTH = 16;
-  // The placed instances' room at first, and the units' places past it (32 MB of descs; grass past its share is placed, a
+  // The placed instances' room as far as a request makes it larger itself (past it only the worker does), and the units' places
+  // behind it (32 MB of descs; grass past its share is placed, a
   // patch an instance: ATN's second profile placed up to 126 K; 524,288 since 262,144 ran out in ATN's 2026-11-01 stress
   // battle: 70-184 K placed a frame, the kept ones past the limit left out, others each frame: shadows flickering).
   static constexpr UINT MAX_INSTANCES = 524288;
+  // Their room at first, a quarter of that (57 MB, not 227): enough for menus, the campaign and small battles [OURS: the number; NVIDIA's first
+  // room is the first frame's own count, and a set is made before it].
+  static constexpr UINT PLACED_START = 131072;
   static constexpr UINT TRANSFER_VERTICES = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_HEIGHT;
   // Meshes drawn within this many frames cast (but the terrain only in frames that draw it); unseen longer: released.
   static constexpr uint32_t RECENT_FRAMES = 300;
@@ -12625,11 +12683,15 @@ class RtScene12 {
   // NvAPI_GPU_GetMemoryInfoEx: each call keeps two handles until the process ends.
   [[nodiscard]] std::optional<uint64_t> CardFree() const {
     if (usage_adapter_) {
-      const DXCoreMemoryQueryInput dedicated = {.physicalAdapterIndex = 0, .memoryType = DXCoreMemoryType::Dedicated};
-      DXCoreMemoryUsage usage = {};
-      if (SUCCEEDED(usage_adapter_->QueryState(DXCoreAdapterState::AdapterMemoryUsageBytes, &dedicated, &usage))) {
-        return card_bytes_ - std::min(card_bytes_, usage.resident);
-      }
+      const auto resident = [this](DXCoreMemoryType pool) -> std::optional<uint64_t> {
+        const DXCoreMemoryQueryInput asked = {.physicalAdapterIndex = 0, .memoryType = pool};
+        DXCoreMemoryUsage usage = {};
+        if (FAILED(usage_adapter_->QueryState(DXCoreAdapterState::AdapterMemoryUsageBytes, &asked, &usage))) return std::nullopt;
+        return usage.resident;
+      };
+      const std::optional<uint64_t> dedicated = resident(DXCoreMemoryType::Dedicated);
+      const std::optional<uint64_t> shared = (one_pool_ ? resident(DXCoreMemoryType::Shared) : std::optional<uint64_t>{0});
+      if (dedicated && shared) return card_bytes_ - std::min(card_bytes_, *dedicated + *shared);
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (NvmlMemory memory = {}; nvml_memory_info_ != nullptr && nvml_memory_info_(nvml_device_, &memory) == 0) return memory.free;
@@ -13928,6 +13990,9 @@ class RtScene12 {
     status_ = std::move(status);
     return false;
   }
+  // A part of its memory was refused: the likely cause goes into the word here, as it happens [NV: dxvk-remix a437ee8 rtx_ngx_wrapper.cpp:158-164],
+  // for a start made ahead in a menu is taken minutes later.
+  bool FailMemory(std::string status) { return Fail(std::move(status) + (MemoryShort() ? dlaa_bridge::RAYS_OFF_MEMORY : "")); }
 
   static constexpr DWORD FENCE_TIMEOUT = 5000;
 
@@ -14028,6 +14093,20 @@ class RtScene12 {
     };
   }
 
+  // What making something in video memory gave back: only the lack of it counts, no other error [NV: dxvk-remix a437ee8 dxvk_memory.cpp
+  // tryAllocDeviceMemory, videoMemoryExhausted]. Any thread.
+  void NoteRefusal(HRESULT result) const {
+    if (result == E_OUTOFMEMORY) {
+      short_memory_.Found(GetTickCount64());
+    }
+  }
+
+  // The flags of a structure's size question and of its build, which must be the same: on a small card less memory before speed [NV: dxvk-remix
+  // a437ee8 rtx_accel_manager.cpp:386-388]. Not the micromap arrays' [NV: rtx_opacity_micromap_manager.cpp:1900, flags 0].
+  [[nodiscard]] D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS BuildFlags(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS flags) const {
+    return flags | (low_memory_ ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_MINIMIZE_MEMORY : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE);
+  }
+
   // Named by the line that makes it (DRED's page fault report). `state`: GENERIC_READ on an upload heap, COPY_DEST on a
   // read-back heap, RAYTRACING_ACCELERATION_STRUCTURE for an acceleration structure, else COMMON: D3D12 creates every
   // other default-heap buffer in COMMON whatever it is asked (debug layer WARNING #1328).
@@ -14044,11 +14123,14 @@ class RtScene12 {
     const D3D12_HEAP_PROPERTIES heap = {.Type = heap_type};
     const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
     ComPtr<ID3D12Resource> buffer;
-    if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
+    const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf()));
+    if (SUCCEEDED(made)) {
       buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
       if (TestBuffers()) {
         buffers_made_.fetch_add(1, std::memory_order_relaxed);
       }
+    } else if (heap_type == D3D12_HEAP_TYPE_DEFAULT) {
+      NoteRefusal(made);
     }
     return buffer;
   }
@@ -14119,6 +14201,10 @@ class RtScene12 {
   PoolHeapsMade PoolHeaps(uint32_t count) const {
     const D3D12_HEAP_DESC desc = {.SizeInBytes = uint64_t{POOL_HEAP_TILES} * POOL_TILE_BYTES, .Properties = {.Type = D3D12_HEAP_TYPE_DEFAULT},
                                   .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS};
+    // What the card writes stays longest [NV: dxvk-remix a437ee8 dxvk_memory.cpp:721-728]. Windows can't know it of a bare heap: this is what it
+    // gives one it knows of [MS: Direct3D 12, Residency, "Default priority algorithm": HIGH, and the size over 10 MB].
+    const auto priority = static_cast<D3D12_RESIDENCY_PRIORITY>(static_cast<UINT>(D3D12_RESIDENCY_PRIORITY_HIGH) + static_cast<UINT>(desc.SizeInBytes / 10'000'000));
+    static_assert(uint64_t{POOL_HEAP_TILES} * POOL_TILE_BYTES == dlaa_bridge::CARD_FULL_BYTES, "a full card: no room for the next heap");
     static std::atomic<uint32_t> test_heaps_asked = 0;
     PoolHeapsMade made;
     for (uint32_t index = 0; index < count; ++index) {
@@ -14132,7 +14218,12 @@ class RtScene12 {
       } else {
         made.refused = device_->CreateHeap(&desc, IID_PPV_ARGS(heap.GetAddressOf()));
       }
-      if (FAILED(made.refused)) break;
+      if (FAILED(made.refused)) {
+        NoteRefusal(made.refused);
+        break;
+      }
+      ID3D12Pageable* const pageable = heap.Get();
+      device_->SetResidencyPriority(1, &pageable, &priority);
       made.heaps.push_back(std::move(heap));
     }
     return made;
@@ -14332,7 +14423,7 @@ class RtScene12 {
   static inline std::atomic<uint32_t> buffers_made_ = 0;
 
   // RENODX_TW_TEST_ROOM=<count>[,<tries>] (GPU harness): no memory for a room over that many clusters (with <tries>: only for the first
-  // so many), or over that many placed instances once the first room (MAX_INSTANCES) stands: without that one nothing starts.
+  // so many), or over that many placed instances once the first room (PLACED_START) stands: without that one nothing starts.
   struct TestRoomValues {
     uint32_t most = UINT32_MAX;
     uint32_t tries = UINT32_MAX;
@@ -14649,7 +14740,7 @@ class RtScene12 {
 
   // Its buffers (any thread). False: no memory for them.
   bool MakePlacedRoom(uint32_t capacity, uint32_t sets, PlacedRoom* made, bool with_materials = false) const {
-    if (capacity > std::max(TestRoom().most, MAX_INSTANCES)) return false;
+    if (capacity > std::max(TestRoom().most, PLACED_START)) return false;
     // The TLAS and its scratch hold either flag's build (the larger prebuild): TLAS Build can change between requests
     // (Record: "TLAS").
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
@@ -14657,7 +14748,7 @@ class RtScene12 {
          {D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE}) {
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
           .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-          .Flags = flags,
+          .Flags = BuildFlags(flags),
           .NumDescs = capacity,
           .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
       };
@@ -16559,7 +16650,9 @@ class RtScene12 {
                                       .Height = ((positions.Height + divisor - 1) / divisor) + extra_rows,
                                       .DepthOrArraySize = 1, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1},
                                       .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
-    return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource->GetAddressOf())));
+    const HRESULT made = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(resource->GetAddressOf()));
+    NoteRefusal(made);
+    return SUCCEEDED(made);
   }
   void Written(ID3D12Resource* resource, DXGI_FORMAT format, UINT descriptor) const {
     const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
@@ -17839,12 +17932,68 @@ class RtScene12 {
     // The placed instances past 3/4 of their room: twice it or more, up to the GPU's limit, made on a worker and put in at
     // the first request after, with the old room's descs (all of them: the last trace may still run, R-948, so no count
     // read here says how many it wrote; this list's copy runs after it) and the counters (paths requests on their way hold
-    // the old TLAS until the release's fence value). No memory for it: a limit half as high (the room stays).
-    if (Lockstep() && placed_growing_.valid()) {
-      placed_growing_.wait();
+    // the old TLAS until the release's fence value). Where this request may already need more (up to MAX_INSTANCES), it is made
+    // here. No memory for it: the room stays, and it is asked for again later (AllocationRetry).
+    const bool two_sets = scenes_kept_ == 2 || last_scene_making_.valid();
+    placed_waits_ = placed_waits_ && (two_sets || LastSceneLeaving());
+    const auto make_placed_room = [this](uint32_t capacity, uint32_t sets, bool with_materials) {
+      auto made = std::make_unique<PlacedRoom>();
+      if (!MakePlacedRoom(capacity, sets, made.get(), with_materials)) {
+        made.reset();
+      }
+      return made;
+    };
+    const uint32_t capture_count = std::min(shared.rt_capture_count, dlaa_bridge::RT_CAPTURES);
+    // v14: this frame's draws of placed meshes in the scene (their instances' rows in the vertex texture).
+    const uint32_t placement_count = (version >= 14) ? std::min(shared.rt_placement_count, dlaa_bridge::RT_PLACEMENTS) : 0u;
+    // The descs the last dispatch left at most: the newest count read (TakePlacedCount) and what each trace since then drew, the most its
+    // dispatch can have added (R-948: their counts are not read yet).
+    uint64_t placed_standing = placed_written_;
+    for (const Slot& unread : slots_) {
+      if (unread.placed_value != 0) {
+        placed_standing += unread.placed_drawn;
+      }
     }
-    if (placed_growing_.valid() && placed_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-      if (const std::unique_ptr<PlacedRoom> made = placed_growing_.get(); made) {
+    uint32_t placed_needs = placed_capacity_;
+    if (placed_capacity_ < MAX_INSTANCES) {
+      // The cluster BLASes or the units', and the drawn grass's.
+      PlacedCount most = {.own = CLUSTER_BLASES + 2, .standing = placed_standing};
+      for (uint32_t index = 0; index < placement_count; ++index) most.drawn += shared.rt_placements[index].instances;
+      for (uint32_t index = 0; index < capture_count; ++index) {
+        const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
+        most.AddCapture((capture.flags & dlaa_bridge::RT_DYNAMIC) != 0, (capture.flags & dlaa_bridge::RT_INSTANCED) != 0, capture.instances);
+      }
+      // The kept meshes that the processor places, counted only where its whole share would not fit.
+      if (most.drawn + most.standing + CPU_INSTANCES > placed_capacity_) {
+        for (const auto& [key, mesh] : meshes_) {
+          if (!mesh.placed) {
+            most.own += std::max<size_t>(mesh.transforms.size(), 1);
+          }
+        }
+        most.own = std::min<uint64_t>(most.own, CPU_INSTANCES);
+        placed_needs = PlacedRoomFor(most.Most(), placed_capacity_, MAX_INSTANCES);
+      }
+    }
+    const bool grows_now = placed_needs > placed_capacity_ && !placed_waits_ && !placed_retry_.Waits(frame);
+    std::optional<std::unique_ptr<PlacedRoom>> room_arrived;  // null: no memory for it
+    std::string room_made_here;
+    if (placed_growing_.valid() && (grows_now || Lockstep() || placed_growing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+      room_arrived = placed_growing_.get();
+    }
+    if (grows_now && (!room_arrived || !*room_arrived || (*room_arrived)->capacity < placed_needs)) {
+      const auto begun = std::chrono::steady_clock::now();
+      placed_growing_sets_ = (two_sets ? 2 : 1);
+      placed_asked_ = placed_needs;
+      std::unique_ptr<PlacedRoom> larger = make_placed_room(placed_needs, placed_growing_sets_, hit_materials_.Made());
+      room_made_here = std::format(", made in {:.1f} ms in the frame", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count());
+      // Refused, the worker's smaller one is still of use.
+      if (larger || !room_arrived) {
+        room_arrived = std::move(larger);
+      }
+    }
+    if (room_arrived) {
+      if (const std::unique_ptr<PlacedRoom> made = std::move(*room_arrived); made) {
+        placed_retry_.Given(frame);
         if (hit_materials_.Made()) {
           // A room asked for before the first materials came has none for them. Without memory for it the materials go.
           if ((made->materials.entries || MakeMaterialRoom(made->capacity, &made->materials)) && WaitFor(own_value_)) {
@@ -17880,29 +18029,24 @@ class RtScene12 {
 #endif
         UsePlacedRoom(made.get());
         // PKG-F F0: always (before: with details only), the old room still held until the GPU is past this request.
-        slow_report_ += std::format("{}[TW ray tracing] Room for {} placed instances now ({} written; {}).\n{}", (slow_report_.empty() ? "" : "\n"),
-                                    placed_capacity_, placed_written_, PlacedRoomBuffers(), MemoryLine(memory_adapter_.Get(), "a placed room growth"));
+        slow_report_ += std::format("{}[TW ray tracing] Room for {} placed instances now{} ({} written; {}).\n{}", (slow_report_.empty() ? "" : "\n"),
+                                    placed_capacity_, room_made_here, placed_written_, PlacedRoomBuffers(), MemoryLine(memory_adapter_.Get(), "a placed room growth"));
         need_event_ = "a placed room growth";
       } else if (placed_growing_sets_ == 2) {
         // The other set's top level may be what found no room: the last frame's scene goes first, then the room is asked for with one.
         placed_waits_ = true;
       } else if (!RefusedByRemoval("the placed instances' room was being made")) {
-        placed_limit_ = std::max(placed_capacity_, placed_limit_ / 2);
-        room_note_ = std::format("No memory: {} placed instances at most | ", placed_limit_);
-        slow_report_ += std::format("{}[TW ray tracing] {}.", (slow_report_.empty() ? "" : "\n"), room_note_.substr(0, room_note_.size() - 3));
+        placed_retry_.Refused(frame, placed_capacity_, placed_asked_);
+        slow_report_ += std::format("{}[TW ray tracing] No memory for {} placed instances: {} stay, asked again in {} frames.", (slow_report_.empty() ? "" : "\n"),
+                                    placed_asked_, placed_capacity_, placed_retry_.frame - frame);
       }
     }
-    const bool two_sets = scenes_kept_ == 2 || last_scene_making_.valid();
-    placed_waits_ = placed_waits_ && (two_sets || LastSceneLeaving());
-    if (!placed_growing_.valid() && !placed_waits_ && uint64_t{placed_written_} * 4 > uint64_t{placed_capacity_} * 3 && placed_capacity_ < placed_limit_) {
-      const auto capacity = static_cast<uint32_t>(std::min<uint64_t>(
+    if (!placed_growing_.valid() && !placed_waits_ && !placed_retry_.Waits(frame) && uint64_t{placed_written_} * 4 > uint64_t{placed_capacity_} * 3
+        && placed_capacity_ < placed_limit_) {
+      placed_asked_ = static_cast<uint32_t>(std::min<uint64_t>(
           std::max<uint64_t>(uint64_t{placed_capacity_} * 2, std::bit_ceil(uint64_t{placed_written_} * 2)), placed_limit_));
       placed_growing_sets_ = (two_sets ? 2 : 1);
-      placed_growing_ = std::async(std::launch::async, [this, capacity, sets = placed_growing_sets_, with_materials = hit_materials_.Made()]() -> std::unique_ptr<PlacedRoom> {
-        auto made = std::make_unique<PlacedRoom>();
-        if (!MakePlacedRoom(capacity, sets, made.get(), with_materials)) return nullptr;
-        return made;
-      });
+      placed_growing_ = std::async(std::launch::async, make_placed_room, placed_asked_, placed_growing_sets_, hit_materials_.Made());
     }
 #if defined(RENODX_RECORDER)
     // Tests: rt_place in its form with materials for a recording, which has none: the picture must stay as it is.
@@ -18063,9 +18207,6 @@ class RtScene12 {
     uint32_t smoke_record = 0;     // its first capture's (or cluster's) record
     uint32_t clusters_built = 0;
     uint32_t templated_built = 0;  // of them instantiated from templates
-    const uint32_t capture_count = std::min(shared.rt_capture_count, dlaa_bridge::RT_CAPTURES);
-    // v14: this frame's draws of placed meshes in the scene (their instances' rows in the vertex texture).
-    const uint32_t placement_count = (version >= 14) ? std::min(shared.rt_placement_count, dlaa_bridge::RT_PLACEMENTS) : 0u;
     // The request's vertices copied from the shared texture: the captures' triangles and rows, the placements' rows.
     uint32_t vertex_end = 0;
     for (uint32_t index = 0; index < capture_count; ++index) {
@@ -19716,8 +19857,8 @@ class RtScene12 {
       const auto build_static = [&](const D3D12_RAYTRACING_GEOMETRY_DESC* geometry, uint64_t* bytes) {
         const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-            .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
-                     | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION,
+            .Flags = BuildFlags(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE
+                                | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION),
             .NumDescs = 1,
             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
             .pGeometryDescs = geometry,
@@ -20000,8 +20141,8 @@ class RtScene12 {
         const bool refit = dynamic->blas[source] && *layout == dynamic->layout && dynamic->refits < UNITS_REBUILD_FRAMES;
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-            .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
-                     | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE,
+            .Flags = BuildFlags(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+                                | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE),
             .NumDescs = static_cast<UINT>(count),
             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
             .pGeometryDescs = first_geometry,
@@ -20076,8 +20217,8 @@ class RtScene12 {
         const bool fast_build = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0 || fast_build_test;
         const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-            .Flags = (fast_build ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
-                                 : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
+            .Flags = BuildFlags(fast_build ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+                                           : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
             .NumDescs = static_cast<UINT>(count),
             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
             .pGeometryDescs = first,
@@ -20939,17 +21080,10 @@ class RtScene12 {
       CpuMark(L"place copy");
       std::memcpy(slot->jobs_data, record_blas_.data(), PLACE_TABLE_BYTES);
       // All this TLAS can hold: the CPU's, this request's drawn and the last dispatch's descs (the kept ones come from those,
-      // so none is cut); no clear and no build past them. The last dispatch's: the newest count read (TakePlacedCount) and
-      // what each trace since then drew, the most its dispatch can have added (R-948: their counts are not read yet).
-      uint64_t placed_since = 0;
-      for (const Slot& unread : slots_) {
-        if (unread.placed_value != 0) {
-          placed_since += unread.placed_drawn;
-        }
-      }
+      // so none is cut); no clear and no build past them.
       slot->placed_drawn = placed_drawn;
       const auto place_end =
-          static_cast<uint32_t>(std::min<uint64_t>(uint64_t{instance_count} + placed_drawn + placed_written_ + placed_since, placed_capacity_));
+          static_cast<uint32_t>(std::min<uint64_t>(uint64_t{instance_count} + placed_drawn + placed_standing, placed_capacity_));
       ID3D12Resource* written = placed_instances_[1 - placed_last_].Get();
       const auto to_copy = Transition(written, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
       list->ResourceBarrier(1, &to_copy);
@@ -21012,8 +21146,10 @@ class RtScene12 {
       // Too many instances with those kept for the battle: what is unseen goes after RECENT_FRAMES until fewer are left; their meshes
       // stay, so the add-on places them again when they are seen [NV: dxvk-remix rtx_draw_call_tracker.cpp:550-551 and :593 forceGC,
       // rtx_options.h:668 numObjectsToKeep 10,000: all unseen go. OURS: the number: a big battle draws 70-184 K a frame (MAX_INSTANCES),
-      // so 10,000 would keep nothing; at half the room the kept ones alone don't make it grow (from three quarters on)].
-      const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;
+      // so 10,000 would keep nothing; at half the room the kept ones alone don't make it grow (from three quarters on), and half of
+      // MAX_INSTANCES while the room is still smaller: that one grows].
+      const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0
+                            && placed_written_ > std::max<uint32_t>(placed_capacity_, MAX_INSTANCES) / 2;
       const uint32_t kept_frames = (version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES;
       const bool camera_cut = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_CAMERA_CUT) != 0;
       for (const auto& [mode, threads] :
@@ -21294,9 +21430,9 @@ class RtScene12 {
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top_build = {
           .DestAccelerationStructureData = write_set.tlas->GetGPUVirtualAddress(),
           .Inputs = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                     .Flags = (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD) != 0)
-                                   ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
-                                   : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
+                     .Flags = BuildFlags(((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD) != 0)
+                                             ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
+                                             : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
                      .NumDescs = tlas_instances,
                      .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
                      .InstanceDescs = instance_descs},
@@ -21313,7 +21449,7 @@ class RtScene12 {
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC smoke_build = {
           .DestAccelerationStructureData = smoke_tlas_->GetGPUVirtualAddress(),
           .Inputs = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                     .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
+                     .Flags = BuildFlags(D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
                      .NumDescs = smoke_instances,
                      .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
                      .InstanceDescs = slot->instances->GetGPUVirtualAddress() + (uint64_t{CPU_INSTANCES - smoke_instances} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC))},
@@ -26890,6 +27026,10 @@ class RtScene12 {
   uint32_t last_scene_failures_ = 0;
   uint32_t last_scene_again_frame_ = 0;
   uint64_t video_room_last_ = UINT64_MAX;  // the last request's reading (ReadVideoRoom)
+  bool low_memory_ = false;                // 8 GB or less: BuildFlags, the hits' textures
+  static inline dlaa_bridge::ShortMemory short_memory_;  // the process's: a scene that gives up or is lost would take it along
+  uint64_t memory_read_ms_ = 0;  // when Trace asks for it again
+  bool memory_short_said_ = false;
   ComPtr<ID3D12Resource> tlas_scratch_;
   ComPtr<ID3D12Resource> records_;
   ComPtr<ID3D12Resource> records_last_;               // RECORDS_LAST
@@ -26972,9 +27112,11 @@ class RtScene12 {
   ComPtr<ID3D12Resource> placed_state_;
   ComPtr<ID3D12Resource> placed_scratch_;
   ComPtr<ID3D12Resource> eye_instances_;  // the TLAS's descs from eye_ (rt_tlas_instances.hlsl; made with the first eye)
-  uint32_t placed_capacity_ = MAX_INSTANCES;  // their room now (PlacedRoom)
+  uint32_t placed_capacity_ = PLACED_START;   // their room now (PlacedRoom)
   uint32_t placed_limit_ = MAX_INSTANCES;     // the most (by the GPU's memory)
   uint32_t placed_growing_sets_ = 1;          // the top levels the growing room brings (MakePlacedRoom `sets`)
+  uint32_t placed_asked_ = 0;                 // the places it was asked for
+  AllocationRetry placed_retry_;              // a refused one (`most` is the clusters' alone)
   bool placed_waits_ = false;                 // no memory for a room with two: asked again with one, once last frame's scene is gone
   uint32_t placed_written_ = 0;               // the newest finished trace's, fitting or not (rt_place's counter)
 #if defined(TRACE_WAIT_OFF)
@@ -28038,6 +28180,7 @@ class RtScene12 {
   // CardFree's: that adapter where Windows counts every program's memory on it, else NVIDIA's management library (nvml.h nvmlMemory_t).
   ComPtr<IDXCoreAdapter> usage_adapter_;
   uint64_t card_bytes_ = 0;
+  bool one_pool_ = false;  // its memory is the system's: card_bytes_ has the shared part in it
 #if defined(RENODX_NVAPI_CLUSTERS)
   struct NvmlMemory {
     unsigned long long total = 0;
