@@ -542,14 +542,15 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // Without that store the sun's share for smoke gets one of its own.
   aa->volume_sun = internal::smoke_light_installed && internal::StoresSmokeSun(settings) && aa->ray_tracing && !internal::StoresSmokeLight(settings);
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above, and with ReSTIR
-  // PT cleaned by NRD: the helper runs it at a texel a render pixel alone. Its denoiser refused, ReSTIR GI goes on at the player's own
-  // resolution [OURS OP-294].
+  // PT cleaned by NRD: the helper runs it at a texel a render pixel alone. Its denoiser or its own memory refused, ReSTIR GI goes on at the
+  // player's own resolution [OURS OP-294].
   const bool pair_refused = [] {
     const std::shared_lock lock(internal::runtime.mutex);
     return internal::PairRefused();
   }();
+  const bool mode_at_every_pixel = unified_nrd && !pair_refused && internal::bounce_pt_full.load(std::memory_order_relaxed);
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
-                             RayTracedLightBouncePerPixel(aa->ray_reconstruction || (unified_nrd && !pair_refused)) || settings.bounce_pt_full);
+                             RayTracedLightBouncePerPixel(aa->ray_reconstruction || mode_at_every_pixel) || settings.bounce_pt_full);
   aa->water_roughness =
       settings.water_soft ? (settings.reflection_squared_lobe ? WATER_SOFT_ROUGHNESS_SQUARED : WATER_SOFT_ROUGHNESS) : 0.f;
   aa->water_lobe = settings.far_water;

@@ -2342,6 +2342,33 @@ static bool NrdTorches(Scene* scene) {
   TraceAt(scene, Place::AMBIENT_OCCLUSION);
   const auto again = Asked(1);
   EXPECT(again.has_value() && (again->di & TRACE) == TRACE);
+  // Refused for want of room: not asked either, but the page says that the helper looks for it; its bits go by themselves.
+  bridge.shared->rt_nrd_off = bridge_api::RT_NRD_OFF_PAIR | bridge_api::RT_NRD_OFF_PAIR_ROOM;
+  Present(scene);
+  TraceAt(scene, Place::AMBIENT_OCCLUSION);
+  const auto waits = Asked(1);
+  const core::UnifiedState waits_state = core::UnifiedStateNow();
+  bridge.shared->rt_nrd_off = 0;
+  EXPECT(waits.has_value() && (waits->di & TRACE) == 0u && waits_state == core::UnifiedState::NO_ROOM);
+  // ReSTIR PT's own memory refused: the player's resolution until the helper sees room, though the mode is asked on. Its pipelines late: never.
+  const auto pixels_after = [&](int frames) {
+    for (int frame = 0; frame < frames; ++frame) passes(NORMAL);
+    return pixels_a_texel();
+  };
+  no_room.store(true);
+  const float refused_pixels = pixels_after(12);
+  const auto refused_trace = Asked(1);
+  const core::UnifiedState refused_state = core::UnifiedStateNow();
+  no_room.store(false);
+  const float again_pixels = pixels_after(3);
+  {
+    const std::unique_lock lock(runtime.mutex);
+    runtime.bounce_pt_until = 1;
+  }
+  const float late_pixels = pixels_after(12);
+  if (tw_unified_mutant == 0) std::printf("  pixels a texel: no room %g, room again %g, late %g\n", refused_pixels, again_pixels, late_pixels);
+  EXPECT(refused_trace.has_value() && (refused_trace->di & TRACE) == TRACE && refused_state == core::UnifiedState::NO_ROOM);
+  EXPECT(refused_pixels == 2.f && again_pixels == 1.f && late_pixels == 1.f);
   // The last torch gone: one frame more asks for them, without one and before the Light Bounce, and none after it. The game's own torch
   // draws have no mask then.
   EXPECT(passes(NORMAL));

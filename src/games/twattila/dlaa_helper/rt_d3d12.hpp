@@ -71,6 +71,7 @@
 #include "./rt_materials_wait.hpp"
 #include "./rt_micromap_texels.hpp"
 #include "./rt_lobe_weight.h"  // reflect_lobe_weight (t20)
+#include "./rt_pair_room.hpp"
 #include "./rt_reuse_bits.h"  // PathConstants::reuse_tests' bits (tests; rt_path.hlsli)
 #include "./rt_sharc_bits.h"
 #include "./rt_sharc_host.hpp"
@@ -3352,6 +3353,9 @@ class RtScene12 {
     nrd_reflections_whole_ = std::nullopt;
     nrd_bounce_resampled_ = std::nullopt;
     pair_ = {};
+#if defined(RENODX_NRD_PAIR)
+    pair_room_ = {};
+#endif
     light_history_ = {};
     previous_color_.Reset();
     guide_normals_.Reset();
@@ -7734,10 +7738,8 @@ class RtScene12 {
       di_refusal_ = {};
       di_sun_refusal_ = {};
 #if defined(RENODX_NRD_PAIR)
-      if (std::exchange(pair_.no_room, false)) {
-        // So is the pair's: the add-on asks for it again once its bit is gone from rt_nrd_off.
-        nrd_pair_.failed = false;
-        NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR, true);
+      if (std::exchange(pair_room_, {}).Refused()) {
+        AskPairAgain();
       }
 #endif
       // A set sent again now replaces its last one also where its bytes are the same: its mask may be another texture.
@@ -7897,6 +7899,33 @@ class RtScene12 {
       unified_last_ = {.frame = shared.rt_frame, .width = shared.rt_width, .height = shared.rt_height, .asked = unified_asked,
                        .route = unified_route_, .stream = stream, .scene = scene};
     }
+#if defined(RENODX_NRD_PAIR)
+    // The pair was refused for want of room: does the card hold it now? Where the Light Bounce runs at every pixel it may come alone, as in a
+    // first frame: it cleans ReSTIR GI's paths until ReSTIR PT finds its own room (EnsurePt). Below that size it would have the torches alone,
+    // go with the last one in view, and be made again for the next (31 to 191 ms): there both find room together, or none comes [OURS OP-294].
+    // Last frame's scene goes for them where nobody reads it any more.
+    if (pair_room_.Due(shared.rt_frame)) {
+      uint64_t needed = PairBytesToCome() + VIDEO_ROOM_KEPT;
+#if defined(RENODX_UNIFIED_PT_MODULE)
+      if (!nrd_bounce_.denoiser || nrd_bounce_.size != std::array{shared.rt_width, shared.rt_height}) {
+        needed += PtBytesToCome(shared.rt_width, shared.rt_height, false);
+      }
+#endif
+      const uint64_t room = FreeVideoRoom().bytes;
+      const bool scene_unread = scenes_kept_ == 2 && last_scene_user_frame_ + PairRoom::LEAVING_FRAMES < shared.rt_frame;
+      SayPairLook(shared.rt_frame, room, needed);
+      switch (pair_room_.Decide(shared.rt_frame, room, needed, (scene_unread ? LastSceneBytes() : 0u))) {
+        case PairRoom::Look::YES:
+          AskPairAgain();
+          break;
+        case PairRoom::Look::UNREAD_GOES:
+          last_scene_asked_back_frame_ = shared.rt_frame;
+          break;
+        case PairRoom::Look::NO:
+          break;
+      }
+    }
+#endif
     const size_t slot_index = next_slot_;
     Slot& slot = slots_[slot_index];
     next_slot_ = (next_slot_ + 1) % SLOTS;
@@ -8736,7 +8765,7 @@ class RtScene12 {
           }
           return false;
         }
-        return nrd_bounce_hit_distance_ && EnsurePair(frame);
+        return nrd_bounce_hit_distance_ && EnsurePair(frame, true);
       };
 #endif
       // Made for this request, but not while AMD draws it, unless its dispatch fails (below).
@@ -8785,11 +8814,7 @@ class RtScene12 {
 #if defined(RENODX_NRD_PAIR)
           if (pair_takes()) {
             nrd_signal = &nrd_pair_;
-            if ((nrd_bounce_.denoiser || nrd_bounce_sh_.denoiser) && WaitFor(own_value_)) {
-              nrd_bounce_.denoiser.reset();
-              nrd_bounce_sh_.denoiser.reset();
-              Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
-            }
+            DropBounceNrd();
             nrd_light = true;
             return;
           }
@@ -9381,8 +9406,14 @@ class RtScene12 {
           }
           if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame, false)) {
             words = " memory";
-          } else if ((words == " scale" || words == " scale lights" || words == " lights") && pt_refused_bytes_ != UINT64_MAX) {
-            EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame, true);
+          } else if ((words == " scale" || words == " scale NRD" || words == " scale lights" || words == " lights") && pt_refused_bytes_ != UINT64_MAX) {
+#if defined(RENODX_NRD_PAIR)
+            // Below the render size the whole mode's paths are not the pair's (" NRD"): gone meanwhile, it comes back with them.
+            const uint64_t beside = ((!pt_hybrid && (requested & dlaa_bridge::RT_PATH_NRD) != 0) ? PairBytesToCome() : 0u);
+#else
+            constexpr uint64_t beside = 0;
+#endif
+            EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame, true, beside);
           }
           if (words.empty() && lobes_sent && pt_psr_[0]) {
             // The list's barriers for `textures` went out before the planes were there; the one at its end holds them.
@@ -12012,7 +12043,8 @@ class RtScene12 {
       BindHeaps(list);
       std::array<uint32_t, 12> torch_settings = decided.settings;
 #if defined(RENODX_NRD_PAIR)
-      by_nrd = passes && decided.nrd && nrd_asked && pair_.run_frame != decided.frame && EnsurePair(decided.frame);
+      by_nrd = passes && decided.nrd && nrd_asked && pair_.run_frame != decided.frame
+               && EnsurePair(decided.frame, (shared.rt_di_flags & dlaa_bridge::RT_DI_BEFORE_BOUNCE) != 0);
       if (by_nrd) {
         // A point of the lamp's surface, not its centre, as for Ray Reconstruction: the one reader of the bit in these passes
         // (rt_rtxdi_bridge.hlsli) [NV: FullSample samples it with every denoiser].
@@ -18276,12 +18308,45 @@ class RtScene12 {
     float units_per_metre = 1.f;
   };
 #if defined(RENODX_NRD_PAIR)
+  // The pair's bytes a render pixel: REBLUR_DIFFUSE_SPECULAR's 75 (148 MB at 1920 x 1080 [NV: NRD README.md:1022]), 40 of its textures
+  // (EnsurePair) and 12 of its history confidence (8 of the picks' brightness, 36 a block of 3 x 3).
+  static constexpr uint64_t PAIR_PIXEL_BYTES = 127;
+  // What the Light Bounce's own denoiser holds: where the pair takes that light, it goes for the pair, so it counts as free [NV: dxvk-remix
+  // rtx_opacity_micromap_manager.cpp:199-201: the free memory less 896 MiB, plus what it holds itself].
+  [[nodiscard]] uint64_t BounceNrdBytes() const {
+    return (nrd_bounce_.denoiser ? nrd_bounce_.denoiser->Bytes() : 0u) + (nrd_bounce_sh_.denoiser ? nrd_bounce_sh_.denoiser->Bytes() : 0u);
+  }
+  void DropBounceNrd() {
+    if ((nrd_bounce_.denoiser || nrd_bounce_sh_.denoiser) && WaitFor(own_value_)) {
+      nrd_bounce_.denoiser.reset();
+      nrd_bounce_sh_.denoiser.reset();
+      Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, NRD_BOUNCE_DIRECTION);
+    }
+  }
+  // What the pair still takes for the whole mode.
+  [[nodiscard]] uint64_t PairBytesToCome() const {
+    if (nrd_pair_.denoiser) return 0;
+    const D3D12_RESOURCE_DESC shown = visibility_->GetDesc();
+    const uint64_t bytes = shown.Width * shown.Height * PAIR_PIXEL_BYTES;
+    return bytes - std::min(BounceNrdBytes(), bytes);
+  }
+  // Its refusal taken back: the add-on asks for it, and for the whole mode, once these bits are gone from rt_nrd_off.
+  void AskPairAgain() {
+    nrd_pair_.failed = false;
+    NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR | dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, true);
+  }
+  void SayPairLook([[maybe_unused]] uint32_t frame, [[maybe_unused]] uint64_t room, [[maybe_unused]] uint64_t needed) {
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_ROOM_MB", nullptr, 0) != 0 || GetEnvironmentVariableW(L"RENODX_TW_TEST_VIDEO_CARD_MB", nullptr, 0) != 0) {
+      slow_report_ += std::format("{}[TW ray tracing] Test: the NRD pair looked for room at frame {}: {} MB, it needs {} MB (trace {}).", (slow_report_.empty() ? "" : "\n"),
+                                  frame, room >> 20, needed >> 20, scene_);
+    }
+#endif
+  }
   // The torches' light and the paths' in one REBLUR_DIFFUSE_SPECULAR [NV: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:1131-1135,
-  // ShadingHelpers.hlsli:125-205], over the render pixels at the shared textures' size. False: RT_NRD_OFF_PAIR.
-  bool EnsurePair(uint32_t frame) {
-    // Its bytes a render pixel: REBLUR_DIFFUSE_SPECULAR's 75 (148 MB at 1920 x 1080 [NV: NRD README.md:1022]), 40 of TEXTURES and 12 of its
-    // history confidence (8 of the picks' brightness, 36 a block of 3 x 3).
-    constexpr uint64_t PIXEL_BYTES = 127;
+  // ShadingHelpers.hlsli:125-205], over the render pixels at the shared textures' size. `cleans_bounce`: this frame's Light Bounce is its
+  // too, so that one's own denoiser goes for it. False: RT_NRD_OFF_PAIR.
+  bool EnsurePair(uint32_t frame, bool cleans_bounce) {
     static constexpr std::array<NrdTexture, 6> TEXTURES = {{
         {nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, NRD_PAIR_VIEW_Z},
         {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, NRD_PAIR_NORMAL_ROUGHNESS},
@@ -18291,16 +18356,31 @@ class RtScene12 {
         {nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST, DXGI_FORMAT_R16G16B16A16_FLOAT, PAIR_LAST_CLEAN + 1},
     }};
     const D3D12_RESOURCE_DESC shown = visibility_->GetDesc();
-    // Only where the card holds it, as ReSTIR PT's own memory (EnsurePt).
-    if (!nrd_pair_.denoiser && !nrd_pair_.failed && FreeVideoRoom().bytes < (shown.Width * shown.Height * PIXEL_BYTES) + VIDEO_ROOM_KEPT) {
-      nrd_pair_.failed = pair_.no_room = true;
-      slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (torches and Light Bounce): not enough free video memory.", slow_report_.empty() ? "" : "\n");
+    // Only where the card holds it, as ReSTIR PT's own memory (EnsurePt); refused, it is looked for again (Trace).
+    if (!nrd_pair_.denoiser && !nrd_pair_.failed) {
+      const uint64_t whole = (shown.Width * shown.Height * PAIR_PIXEL_BYTES) + VIDEO_ROOM_KEPT;
+      const uint64_t needed = whole - (cleans_bounce ? std::min(BounceNrdBytes(), whole) : 0u);
+      const uint64_t room = FreeVideoRoom().bytes;
+      SayPairLook(frame, room, needed);
+      if (room < needed) {
+        nrd_pair_.failed = true;
+        pair_room_.Refuse(frame);
+        NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR_ROOM, false);
+        slow_report_ += std::format("{}[TW ray tracing] NRD REBLUR (torches and Light Bounce): not enough free video memory (it needs {} MB with {} MB more left free, "
+                                    "{} MB are free): the light goes on without it until there is.",
+                                    slow_report_.empty() ? "" : "\n", (whole - VIDEO_ROOM_KEPT) >> 20, VIDEO_ROOM_KEPT >> 20, room >> 20);
+      } else if (room < whole) {
+        DropBounceNrd();  // the yes counted it: before the new one is made [NV: dxvk-remix rtx_resources.cpp:772-800]
+      }
     }
     const bool made = di_shade_pair_pipeline_
                       && EnsureNrd(&nrd_pair_, nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR, "NRD REBLUR (torches and Light Bounce)",
                                    {std::data(RT_NRD_FRONT_PAIR), std::size(RT_NRD_FRONT_PAIR)}, {std::data(RT_NRD_FINISH_PAIR), std::size(RT_NRD_FINISH_PAIR)},
                                    static_cast<uint32_t>(shown.Width), shown.Height, TEXTURES, frame);
     NoteNrd(dlaa_bridge::RT_NRD_OFF_PAIR, made);
+    if (made) {
+      pair_room_.Made();
+    }
     // The picks' brightness for its history confidence, at the shared textures' size: with a denoiser made anew (EnsureNrd has waited for the
     // lists that read the old one's).
     if (const std::array<uint32_t, 2> size = {static_cast<uint32_t>(shown.Width), shown.Height}; made && di_gradient_pipeline_ && pair_confidence_.size != size) {
@@ -19234,6 +19314,14 @@ class RtScene12 {
     }
     return bytes;
   }
+  // What ReSTIR PT's memory still takes for the preset that takes the most, without the mirrors' planes, which it does without where room is
+  // short (EnsurePt's `needed`). `maps`: with the maps that Ray Reconstruction alone asks.
+  [[nodiscard]] uint64_t PtBytesToCome(uint32_t width, uint32_t height, bool maps) const {
+    if (pt_reservoirs_) return 0;
+    const PtSizes sizes = PtSizesOf(width, height);
+    const uint64_t bytes = sizes.reservoir_bytes + sizes.selection_bytes + (uint64_t{width} * height * (maps ? 22 : 12));
+    return bytes - std::min(GiBytes(), bytes);
+  }
 
   // ReSTIR PT's memory for a frame of `width` x `height` render pixels that runs `passes`, with its views, all at the render size as
   // NVIDIA's (spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RtxdiResources.cpp:126, :167, :176); what only other passes use is let go
@@ -19242,8 +19330,11 @@ class RtScene12 {
   // twice as long each time, up to 64 times [NV: dxvk-remix rtx_geometry_initializer.cpp:190-194, :216-219]. At once for less, a new
   // set, a new scene or the mode chosen again. `mirrors`: the planes of what the mirrors show too, kept from then on; without room for
   // them it runs without (said, tried again with a new set, a new scene or the mode chosen again). `look_only`: the Light Bounce is not
-  // at every pixel, or its lamps need ReSTIR GI's samples: the look alone where it is due, and nothing is made.
-  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, uint32_t frame, bool look_only) {
+  // at every pixel, or its lamps need ReSTIR GI's samples: the look alone where it is due, and nothing is made. `beside`: the bytes that have
+  // to find room with it then.
+  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, uint32_t frame, bool look_only,
+                uint64_t beside = 0) {
+    assert(look_only || beside == 0);
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
     const PtSizes sizes = PtSizesOf(width, height);
@@ -19305,7 +19396,7 @@ class RtScene12 {
 #endif
       // Nothing new to make (a lower quality only lets memory go): no room asked for.
       const uint64_t bytes_needed = needed();
-      const uint64_t bytes_asked = bytes_needed + VIDEO_ROOM_KEPT;
+      const uint64_t bytes_asked = bytes_needed + beside + VIDEO_ROOM_KEPT;
       return bytes_needed == 0 || room >= bytes_asked - std::min(gi_bytes, bytes_asked);
     };
     // The mirrors' planes are extra: where they do not fit, the paths' own memory is looked at alone.
@@ -19321,7 +19412,7 @@ class RtScene12 {
       const bool scene_there = scene_standing || LastSceneLeaving();
       const uint64_t scene_bytes = (scene_standing ? LastSceneBytes() : 0u);
       const bool waited = again && pt_wants_room_;
-      const uint64_t bytes_asked = needed() + VIDEO_ROOM_KEPT;
+      const uint64_t bytes_asked = needed() + beside + VIDEO_ROOM_KEPT;
       // No final no: the first look; a look of this wait while last frame's scene is there or was at the look before (the card's number
       // can be a frame old); a later look that would fit with that scene's memory.
       pt_wants_room_ = !again || (waited && (scene_there || pt_scene_was_there_))
@@ -20128,10 +20219,13 @@ class RtScene12 {
                                      .never = never_made(pt_set_) || (!pt_asked_hybrid_ && never_made(unified_set_)),
                                      .refused = pt_refused_bytes_ != UINT64_MAX,
                                      .wants_room = pt_wants_room_})) {
-        // EnsurePt's `needed` for the preset that takes the most, without the mirrors' planes, which it does without where room is short.
-        const PtSizes sizes = PtSizesOf(shared.rt_width, shared.rt_height);
-        paths_bytes = sizes.reservoir_bytes + sizes.selection_bytes + (uint64_t{shared.rt_width} * shared.rt_height * 22);
-        paths_bytes -= std::min(GiBytes(), paths_bytes);
+        paths_bytes = PtBytesToCome(shared.rt_width, shared.rt_height, true);
+#if defined(RENODX_NRD_PAIR)
+        // The whole mode with NRD: its denoiser comes first, and without that ReSTIR PT does not run.
+        if (unified_last_.asked && (shared.rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_RR | dlaa_bridge::RT_DI_UNIFIED_FRR)) == 0) {
+          paths_bytes += PairBytesToCome();
+        }
+#endif
         materials_bytes = FirstMaterialBytes();
       }
     }
@@ -30300,7 +30394,6 @@ class RtScene12 {
     bool torches = false;
     bool paths = false;
     bool resampled = false;  // the paths were ReSTIR PT's
-    bool no_room = false;    // refused for the card's free memory (EnsurePair): tried again in a new scene
     // Its history confidence's: the last frame whose shading wrote the picks' brightness, whose light NRD cleaned, that has a confidence, and
     // whose confidence is held for the next (tests).
     uint32_t luminance_frame = UINT32_MAX;
@@ -30310,6 +30403,7 @@ class RtScene12 {
   };
   PairState pair_;
 #if defined(RENODX_NRD_PAIR)
+  PairRoom pair_room_;  // refused for the card's free memory (EnsurePair): looked for again (Trace), and at once in a new scene
   // The textures of the pair's history confidence (Di), gone with its denoiser; UNORDERED_ACCESS between requests.
   struct PairConfidence {
     std::array<uint32_t, 2> size = {};  // `luminance` was asked at; 0: not yet
@@ -30497,10 +30591,9 @@ class RtScene12 {
   bool pt_scene_was_there_ = false;         // at the look before: last frame's scene, or its memory on its way out
   uint32_t pt_again_frame_ = 0;             // while refused: the frame that asks again
   bool pt_short_ = false;                   // its memory was made where room was short: ReSTIR GI's not made again before it runs
-  // From the first no to the next look: the frames the GPU may lag [NV: dxvk-remix rtx_utils.h:50 kMaxFramesInFlight]. The next trace
-  // lets go and one of the two after it ends it; a call that frees may return before Windows has it back [Microsoft:
-  // D3DDDICB_DESTROYALLOCATION2FLAGS, SynchronousDestroy].
-  static constexpr uint32_t PT_ROOM_FRAMES = 4;
+  // From the first no to the next look: the frames the GPU may lag. The next trace lets go and one of the two after it ends it; a call that
+  // frees may return before Windows has it back [Microsoft: D3DDDICB_DESTROYALLOCATION2FLAGS, SynchronousDestroy].
+  static constexpr uint32_t PT_ROOM_FRAMES = PairRoom::LEAVING_FRAMES;
   bool pt_formats_ = false;                 // the GPU reads its maps' formats as UAVs
   uint32_t pt_used_ = 0;                    // the frame its memory was last asked for
   uint32_t pt_asked_frame_ = UINT32_MAX;    // the last frame a Light Bounce request asked it (UINT32_MAX: none)
@@ -31570,6 +31663,12 @@ class RtScene12 {
     nrd_direction_written_ = objects.nrd_direction_written;
     nrd_lights_frame_ = shifted(objects.nrd_lights_frame);
     pair_ = objects.pair;
+#if defined(RENODX_NRD_PAIR)
+    // Its next look is a frame's number: asked anew.
+    if (std::exchange(pair_room_, {}).Refused()) {
+      AskPairAgain();
+    }
+#endif
     for (uint32_t* const frame : {&pair_.waiting_frame, &pair_.run_frame, &pair_.asked_frame, &pair_.listed_frame}) *frame = shifted(*frame);
     // Its confidence's textures are not given back: the next frame has none.
     for (uint32_t* const frame : {&pair_.luminance_frame, &pair_.cleaned_frame, &pair_.confidence_frame, &pair_.held_frame}) *frame = UINT32_MAX;

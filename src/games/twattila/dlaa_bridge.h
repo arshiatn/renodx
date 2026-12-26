@@ -935,6 +935,8 @@ constexpr uint32_t RT_NRD_OFF_REFLECT_WHOLE = 16;
 // The denoiser that takes the torches and the paths together (RT_DI_NRD, or RT_DI_UNIFIED with NRD) could not be made: the add-on
 // asks neither until the textures are made again.
 constexpr uint32_t RT_NRD_OFF_PAIR = 32;
+// With RT_NRD_OFF_PAIR: for want of free video memory. The helper looks for room by itself and takes both bits back once there is.
+constexpr uint32_t RT_NRD_OFF_PAIR_ROOM = 64;
 // The upscaler (v22): NVIDIA's DLSS and Ray Reconstruction, AMD's FSR or Intel's XeSS (dlaa_helper/upscale_d3d12.hpp).
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;

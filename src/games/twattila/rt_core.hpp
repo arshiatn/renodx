@@ -1517,9 +1517,9 @@ struct Runtime {
   bool bounce_summed = false;  // the rays' last bounce holds the torches' matte light
   torch_pair::TorchLight torch_light = torch_pair::TorchLight::OWN;  // `torch_light_frame`'s torch draws', after its Light Bounce
   uint64_t torch_light_frame = UINT64_MAX;
-  // Settings::bounce_pt: the frame whose trace went with it (UINT64_MAX: none); the tick until which its start is waited for
-  // (0: not asked) and the last trace's; its requests at every pixel since what it was asked for changed; what that was (width,
-  // height, quality, Ray Reconstruction).
+  // Settings::bounce_pt: the frame whose trace went with it (UINT64_MAX: none). Its, or the whole mode's with NRD: the tick until which its
+  // start is waited for (0: not asked) and the last trace's; its requests at every pixel since what it was asked for changed; what that was
+  // (width, height, quality, Ray Reconstruction).
   uint64_t bounce_pt_ask_frame = UINT64_MAX;
   uint64_t bounce_pt_until = 0;
   uint64_t bounce_pt_tick = 0;
@@ -2242,7 +2242,8 @@ inline ID3D11Buffer* RealLightConstants(ID3D11DeviceContext* native) {
 // the first Update.
 static std::atomic_uint64_t light_frame = 0;
 // ReSTIR PT runs at every pixel only: once the helper can not run it, the Light Bounce goes back to its rows and their resolution:
-// ReSTIR GI at every pixel is four times the rays and the memory of Half. Set by Trace, read by SettingsOf.
+// ReSTIR GI at every pixel is four times the rays and the memory of Half. The whole mode with NRD too. Set by Trace, read by SettingsOf and
+// Configure.
 // [NV: dxvk-remix a437ee8 rtx_gpu_profile.cpp:224-233: a card with little memory starts one quality step lower. OURS OP-294: by the
 // helper's answer while the game runs, for the game's own memory is in no number at the start.]
 static std::atomic_bool bounce_pt_full = true;
@@ -7210,7 +7211,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                       UNIFIED_READY_MS / 1000));
     runtime.unified_late_logged = true;
   }
-  if (!runtime.settings.bounce_pt) {
+  // The Light Bounce alone, and the whole mode with NRD. Under Ray Reconstruction every pixel is its own rule (RayTracedLightBouncePerPixel).
+  const bool pt_at_every_pixel = runtime.settings.bounce_pt || (unified_ask && !dlaa_bridge::bridge.reconstructing);
+  if (!pt_at_every_pixel) {
     runtime.bounce_pt_until = 0;
     bounce_pt_full.store(true, std::memory_order_relaxed);
   } else {
@@ -7235,7 +7238,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       runtime.bounce_pt_full_asks = 0;
       runtime.bounce_pt_until = now + UNIFIED_READY_MS;
       bounce_pt_full.store(true, std::memory_order_relaxed);
-    } else if (runtime.bounce_pt_full_asks >= BOUNCE_PT_ANSWER_FRAMES && (runtime.unified_no_room || now >= runtime.bounce_pt_until)) {
+    } else if (runtime.bounce_pt_full_asks >= BOUNCE_PT_ANSWER_FRAMES
+               && (runtime.unified_no_room || (runtime.settings.bounce_pt && now >= runtime.bounce_pt_until))) {
+      // The whole mode not by time: its pipelines may still come, and below the render size nobody would ask for it again.
       if (bounce_pt_full.exchange(false, std::memory_order_relaxed)) {
         runtime.bounce_pt_short = runtime.unified_no_room;
         renodx::utils::log::w("[Total War] ", pt_name, ": ", (runtime.unified_no_room ? "too little free video memory" : "it does not run"),
@@ -7863,7 +7868,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                   && host.torch_di_before_bounce != nullptr;
   torches.sent = torches.tried && host.torch_di_before_bounce(native, runtime.frame, runtime.trace_depth.Get(), draw);
   const bool bounced = dlaa_bridge::TraceBounce(native, request);
-  if (bounced && bounce_pt && scale == 1) {
+  if (bounced && scale == 1 && (bounce_pt || (runtime.unified_ask_frame == runtime.frame && !dlaa_bridge::bridge.reconstructing))) {
     ++runtime.bounce_pt_full_asks;
   }
   const bool kept = !bounced && keep_last();
@@ -8770,8 +8775,11 @@ enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, PAUSED, NO_R
 inline UnifiedState UnifiedStateNow() {
   const auto& runtime = internal::runtime;
   const std::shared_lock lock(internal::runtime.mutex);
-  // Its denoiser could not be made: not asked any more (UnifiedAsked), and the page says so.
-  if (runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.nrd_ask_bounce && internal::PairRefused()) return UnifiedState::FALLS_BACK;
+  // Its denoiser could not be made: not asked any more (UnifiedAsked), and the page says so, or that the helper looks for room for it.
+  if (runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.nrd_ask_bounce && internal::PairRefused()) {
+    const bool for_room = (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_PAIR_ROOM) != 0u;
+    return (for_room ? UnifiedState::NO_ROOM : UnifiedState::FALLS_BACK);
+  }
   // The mode, or the Light Bounce alone.
   const auto asked = [&runtime](uint64_t frame) { return frame != UINT64_MAX && frame + 1 >= runtime.frame; };
   if (!asked(runtime.unified_ask_frame) && !asked(runtime.bounce_pt_ask_frame)) return UnifiedState::NOT_ASKED;

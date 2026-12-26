@@ -303,8 +303,8 @@ $mutants = @(
      Edit = 'if (!torches_once && replacing && tw_unified_mutant != 78) {' },
   @{ N = 79; Gate = 29; File = 'rt_scene.hpp'; What = 'the first sun draw of a missed trace without a sky'; Anchor = 'camera.Get()) && (runtime.bounce_summed ||'
      Edit = 'camera.Get()) && tw_unified_mutant != 79 && (runtime.bounce_summed ||' },
-  @{ N = 128; Gate = 29; File = 'rt_core.hpp'; What = 'a refused denoiser not said on the page'; Anchor = 'bridge.nrd_ask_bounce && internal::PairRefused()) return'
-     Edit = 'bridge.nrd_ask_bounce && internal::PairRefused() && tw_unified_mutant != 128) return' },
+  @{ N = 128; Gate = 29; File = 'rt_core.hpp'; What = 'a refused denoiser not said on the page'; Anchor = 'bridge.nrd_ask_bounce && internal::PairRefused()) {'
+     Edit = 'bridge.nrd_ask_bounce && internal::PairRefused() && tw_unified_mutant != 128) {' },
   @{ N = 129; Gate = 29; File = 'rt_core.hpp'; What = 'the frame after a missed trace has the sky twice'; Anchor = 'if (!torches_once) {'
      Edit = 'if (!torches_once && tw_unified_mutant != 129) {' },
   @{ N = 142; Gate = 29; File = 'rt_core.hpp'; What = 'a raw bounce taken for cleaned because ReSTIR PT runs'; Anchor = '(nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;'
@@ -312,11 +312,20 @@ $mutants = @(
   # 143's edit is mutant 142's line.
   @{ N = 143; Gate = 29; File = 'rt_core.hpp'; What = 'the answer of the wrong denoiser read'; Anchor = '(tw_unified_mutant == 143 ? dlaa_bridge::RT_NRD_OFF_PAIR : dlaa_bridge::RT_NRD_OFF_BOUNCE)'
      Edit = '(tw_unified_mutant == 143 ? dlaa_bridge::RT_NRD_OFF_PAIR : dlaa_bridge::RT_NRD_OFF_BOUNCE)' },
-  @{ N = 144; Gate = 29; File = 'rt_scene.hpp'; What = 'ReSTIR GI at every pixel in the refused mode''s place'; Anchor = '(unified_nrd && !pair_refused)'
-     Edit = '(unified_nrd && tw_unified_mutant != 145 && (!pair_refused || tw_unified_mutant == 144))' },
+  @{ N = 144; Gate = 29; File = 'rt_scene.hpp'; What = 'ReSTIR GI at every pixel in the refused mode''s place'; Anchor = 'unified_nrd && !pair_refused && internal::bounce_pt_full.load(std::memory_order_relaxed);'
+     Edit = '(unified_nrd && tw_unified_mutant != 145 && (!pair_refused || tw_unified_mutant == 144) && (internal::bounce_pt_full.load(std::memory_order_relaxed) || tw_unified_mutant == 209));' },
   # 145's edit is mutant 144's line.
   @{ N = 145; Gate = 29; File = 'rt_scene.hpp'; What = 'the mode with NRD at the row''s resolution'; Anchor = '(unified_nrd && tw_unified_mutant != 145'
      Edit = '(unified_nrd && tw_unified_mutant != 145' },
+  # Its room looked for again (R-2412). 209's edit is mutant 144's line.
+  @{ N = 206; Gate = 29; File = 'rt_core.hpp'; What = 'a denoiser that waits for room said to be out for good'; Anchor = 'return (for_room ? '; Edit = 'return ((for_room && tw_unified_mutant != 206) ? ' },
+  @{ N = 207; Gate = 29; File = 'rt_core.hpp'; What = 'ReSTIR GI at every pixel while ReSTIR PT has no room in the whole mode'; Anchor = '|| (unified_ask && !dlaa_bridge::bridge.reconstructing);'
+     Edit = '|| (unified_ask && !dlaa_bridge::bridge.reconstructing && tw_unified_mutant != 207);' },
+  @{ N = 208; Gate = 29; File = 'rt_core.hpp'; What = 'the whole mode''s requests at every pixel not counted'; Anchor = '(bounce_pt || (runtime.unified_ask_frame == runtime.frame && '
+     Edit = '(bounce_pt || (tw_unified_mutant != 208 && runtime.unified_ask_frame == runtime.frame && ' },
+  @{ N = 209; Gate = 29; File = 'rt_scene.hpp'; What = 'WIRING: the resolution does not hear of that refusal'; Anchor = '|| tw_unified_mutant == 209)'; Edit = '|| tw_unified_mutant == 209)' },
+  @{ N = 210; Gate = 29; File = 'rt_core.hpp'; What = 'the whole mode given up by time'; Anchor = '(runtime.settings.bounce_pt && now >= runtime.bounce_pt_until)'
+     Edit = '((runtime.settings.bounce_pt || tw_unified_mutant == 210) && now >= runtime.bounce_pt_until)' },
   # The last torch's leaving (R-2760).
   @{ N = 153; Gate = 29; File = 'rt_core.hpp'; What = 'the last torch''s leaving not told'; Anchor = 'const bool last_torch = !di_ask && !lights && '
      Edit = 'const bool last_torch = tw_unified_mutant != 153 && !di_ask && (!lights || tw_unified_mutant == 155) && ' },
