@@ -11,7 +11,8 @@
  * S4 (R-2722): the orders' picture on the sea keeps its brightness in the shadow.
  * C9: no sea inside a ship: the game's stencil volumes and the sea's own test, in the states of the recorded frames.
  * C10: full shadow is the game's own shader without a sun, and the fog in front of the water keeps its sun.
- *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | time
+ * T10a, T10b (`waves`, a run of its own; in the build with faults its three): a river under Flatter Waves in full shadow.
+ *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | waves | time
  * Then R1 to R4, the ropes, nets and sail edges (the solid group): the game's three builds and The Dawnless Days', their own bytes,
  * into an RGBA16F texture.
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
@@ -20,6 +21,7 @@
 #include <windows.h>
 
 #include <d3d11_1.h>
+#include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
@@ -53,7 +55,9 @@ inline bool Planted(uint32_t fault) { return ((planted >> fault) & 1u) != 0u; }
 #include "../../src/games/twattila/screen_space_shadows.hpp"
 #include "../../src/games/twattila/surface_export.hpp"
 #include "../../src/games/twattila/view_share.hpp"
+#include "../../src/games/twattila/water_builds.hpp"
 #include "../../src/games/twattila/water_effects.hpp"
+#include "../made_by_the_game.hpp"
 #include "../tw_device.hpp"
 #include "../tw_forward_shadows/captured_constants.h"
 #include "../tw_particle_history/mock_reshade.hpp"
@@ -69,6 +73,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 namespace late_light = twattila::late_light;
+namespace builds = twattila::water_builds;
 using renodx::utils::command_action::DrawIndexedArguments;
 
 constexpr UINT WIDTH = 3840, HEIGHT = 2160;
@@ -2165,6 +2170,238 @@ void RopeFaults() {
   late_light::Release();
 }
 
+// T10, a river under Flatter Waves in full shadow (water_builds.hpp DrawnWaves, WithWaves): the five shaders as the game's device gets them
+// (made_by_the_game.hpp), the add-on's own functions as addon.cpp hands them over, in its callbacks' order, the drawn surface's targets bound.
+// The bars were written before the first run (R-2824).
+constexpr std::array<double, 3> BED = {1.0, 128.0 / 255.0, 64.0 / 255.0};
+using Words = std::array<uint32_t, 4>;  // water_lobe.hlsli's two in xy, as the bridge shares them
+struct WaveScene {
+  builds::Frame frame;
+  Texture lobe, black, bed;
+  Texture light;                             // RGBA16F: R11G11B10's codes are too wide for T10a's bar
+  ComPtr<ID3D11Buffer> game_mirrors, shader_mirrors;  // clear water; g_ssr_enabled 1 (no sky in the shader's picture) and 0
+  ComPtr<ID3D11Buffer> no_fog;
+  ComPtr<ID3D11BlendState> blended;          // the light and the fifth target: TakeDraw refuses
+  made_by_the_game::Standing standing;
+  std::map<uint32_t, ComPtr<ID3D11PixelShader>> own;  // PatchFlatWaves over the whole-light build
+};
+WaveScene wave_scene;
+size_t WaterOf(uint32_t hash) { return static_cast<size_t>(std::ranges::find(waters, hash, &Water::pixel_hash) - waters.begin()); }
+
+bool MakeWaves(const std::filesystem::path& dumps) {
+  const std::string order = made_by_the_game::OrderFault(shader_folder);
+  Report("T10", "the test's order of the patches is the add-on's", {order.empty(), order}, false);
+  made_by_the_game::Start({.waters = WATER});  // the rivers have no row in RENDER_SCALE_READS (run.ps1 checks)
+  mock::Device game_device;
+  game_device.native = device;
+  for (const uint32_t hash : builds::SHADERS) {
+    auto& water = waters[WaterOf(hash)];
+    std::ifstream file(dumps / std::format("0x{:08X}.{}.cso", hash, water.target), std::ios::binary);
+    const std::vector<uint8_t> code(std::istreambuf_iterator<char>(file), {});
+    if (code.empty()) return false;
+    const auto made = made_by_the_game::Make(&game_device, code, reshade::api::pipeline_stage::pixel_shader, hash, {builds::OnInitWater});
+    const auto flat = twattila::water_effects::PatchFlatWaves(twattila::screen_space_shadows::WholeLight(hash), *std::ranges::find(WATER, hash, &twattila::water_effects::WaterShader::hash));
+    if (!made.patched[2] || !made.patched[4] || flat.empty() || FAILED(device->CreatePixelShader(made.code.data(), made.code.size(), nullptr, water.today.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreatePixelShader(flat.data(), flat.size(), nullptr, wave_scene.own[hash].GetAddressOf()))) {
+      std::printf("SETUP: %08X as the game gets it is not made (its flat whole-light build %zu bytes)\n", hash, flat.size());
+      return false;
+    }
+  }
+  MakeScene(FULL);
+  if (!wave_scene.standing.Make(device.Get(), WIDTH, HEIGHT)) return false;
+  constexpr UINT TARGET = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  wave_scene.lobe = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT, TARGET | D3D11_BIND_UNORDERED_ACCESS);
+  wave_scene.light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, TARGET);
+  wave_scene.black = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, TARGET);
+  constexpr std::array<float, 4> ONE = {1.f, 1.f, 1.f, 1.f};
+  context->ClearRenderTargetView(wave_scene.black.rtv.Get(), ONE.data());
+  wave_scene.bed = Make(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, TARGET);
+  constexpr std::array<float, 4> BED_LIGHT = {static_cast<float>(BED[0]), static_cast<float>(BED[1]), static_cast<float>(BED[2]), 1.f};
+  context->ClearRenderTargetView(wave_scene.bed.rtv.Get(), BED_LIGHT.data());
+  // lighting_VS_PS: g_sea_bed_light_scatter and g_refraction_light_scatter 1 (nothing absorbed, no light of the water's own), then g_ssr_enabled.
+  const auto words = MakeBuffer<float>(std::array<float, 8>{1.f, 1.f, 1.f, 1.f, 1.f}, D3D11_BIND_CONSTANT_BUFFER);
+  constexpr D3D11_BOX CLEAR = {.left = 0, .right = 16, .bottom = 1, .back = 1}, ON = {.left = 16, .right = 20, .bottom = 1, .back = 1}, OFF = {.left = 20, .right = 24, .bottom = 1, .back = 1};
+  for (const bool mirrored : {true, false}) {
+    auto& lighting = (mirrored ? wave_scene.game_mirrors : wave_scene.shader_mirrors);
+    lighting = MakeBuffer<float>(std::array<float, 12 * 4>{}, D3D11_BIND_CONSTANT_BUFFER);
+    context->CopyResource(lighting.Get(), scene.lighting.Get());
+    context->CopySubresourceRegion(lighting.Get(), 0, 160, 0, 0, words.Get(), 0, &CLEAR);
+    context->CopySubresourceRegion(lighting.Get(), 0, 180, 0, 0, words.Get(), 0, (mirrored ? &ON : &OFF));
+  }
+  wave_scene.no_fog = MakeBuffer<float>(std::array<float, 12>{0.4f, 0.5f, 0.6f, 0.4f, 0.5f, 0.f, 0.f, 100.f, 0.f, 0.5f, 0.01f, 0.f}, D3D11_BIND_CONSTANT_BUFFER);
+  BlendAt(3, true);
+  D3D11_BLEND_DESC blend = {};
+  scene.blend->GetDesc(&blend);
+  blend.RenderTarget[builds::GAME_TARGETS] = blend.RenderTarget[3];
+  device->CreateBlendState(&blend, &wave_scene.blended);
+  wave_scene.frame = {.lobe = wave_scene.lobe.srv.Get(), .lobe_writes = wave_scene.lobe.uav.Get(), .width = WIDTH, .height = HEIGHT, .flat = true};
+  builds::host = {.frame = [] { return wave_scene.frame; }, .before_shared_writes = HostBeforeSharedWrites};
+  auto& host = late_light::internal::host;
+  host.whole_light = twattila::screen_space_shadows::WholeLight;
+  host.waves = builds::DrawnWaves;
+  host.with_waves = builds::WithWaves;
+  Fill(scene.answer_visibility, scene.answer_tint, AllShadow, false);
+  return true;
+}
+
+// One frame of `water` alone, in full shadow: its picture and the words of its wave; `far`: Far Water took the draw, `late`: late light did,
+// `stood`: the drawn surface's targets were still bound after it.
+struct WaveFrame {
+  std::vector<Half4> light;
+  std::vector<Words> words;
+  bool far = false, late = false, stood = false;
+};
+struct WaveCell {
+  bool flat = true;      // Flatter Waves; false: Far Water off
+  bool blended = false;  // the game blends at the light and at the fifth target
+  bool mirrored = true;  // g_ssr_enabled
+};
+void WaveInputs(const WaveCell& cell) {
+  MakeScene(FULL);
+  scene.light = wave_scene.light;
+  scene.inputs[2] = wave_scene.bed.srv;
+  scene.lighting = (cell.mirrored ? wave_scene.game_mirrors : wave_scene.shader_mirrors);
+  scene.fog = wave_scene.no_fog;
+  scene.blend = (cell.blended ? wave_scene.blended : nullptr);
+}
+WaveFrame DrawWaves(size_t water, const WaveCell& cell) {
+  const Scene kept = scene;
+  WaveInputs(cell);
+  Clear();
+  builds::OnPresent();
+  wave_scene.frame.number = host_state.frame.number;
+  wave_scene.frame.lobe_target = (cell.flat ? wave_scene.lobe.rtv.Get() : nullptr);
+  constexpr std::array<float, 4> NONE = {};
+  context->ClearRenderTargetView(wave_scene.lobe.rtv.Get(), NONE.data());
+  BindGame(waters[water]);
+  BindMesh(sea);
+  context->PSSetShader(waters[water].today.Get(), nullptr, 0);
+  BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
+  wave_scene.standing.Bind(context.Get());
+  const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(sea.indices.size()), .instance_count = 1};
+  WaveFrame drawn;
+  drawn.far = builds::internal::TakeDraw(context.Get(), waters[water].pixel_hash);
+  drawn.late = late_light::internal::BeforeDraw(context.Get(), waters[water].pixel_hash, waters[water].vertex_hash, arguments);
+  context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
+  if (drawn.late) late_light::internal::AfterDraw(arguments);
+  if (drawn.far) builds::internal::PutBack(context.Get());
+  drawn.stood = wave_scene.standing.Stand(context.Get());
+  late_light::OnReader(context.Get());
+  drawn.light = Read<Half4>(scene.light.texture.Get());
+  drawn.words = Read<Words>(wave_scene.lobe.texture.Get());
+  scene = kept;
+  return drawn;
+}
+
+// How much of the bed's light the game's shader lets through under the wave of `words`, seen along `view` (to the eye), over 25 cm of water or more
+// (2E9F5935, C9FBACCB: 1 less the part that wave mirrors).
+double BedShare(const std::array<double, 3>& view, const Words& words) {
+  const double x = (static_cast<double>(words[0] & 0xFFFFu) - 32768.0) / 32767.0, z = (static_cast<double>(words[0] >> 16) - 32768.0) / 32767.0;
+  const double y = std::sqrt(std::max(1.0 - (x * x) - (z * z), 0.0));
+  const double twice = 2.0 * ((view[0] * x) + (view[1] * y) + (view[2] * z));
+  const std::array<double, 3> ray = {(twice * x) - view[0], (twice * y) - view[1], (twice * z) - view[2]};
+  const double facing = std::max(-((ray[0] * view[0]) + (std::abs(ray[1]) * view[1]) + (ray[2] * view[2])), 1e-4);
+  return 1.0 - (std::clamp(1.0 + ray[1], 0.0, 1.0) * (0.15 + (0.25 * std::pow(facing, 5.0))));
+}
+
+// T10a, the bed: seen at .05 to .39 (the cosine to the level water, where Flatter Waves turns every wave), a bed of one light under clear water has
+// within .01 the share that the wave in the first draw's word leaves it, on 99.9 % of the pixels: one wave for both draws
+// [NV: Godot fork 49a825d brdf_inc.glsl:1002-1004].
+Result BedInShadow(size_t water) {
+  const auto drawn = DrawWaves(water, {});
+  const Matrix to_world = Inverse(scene.camera.view_projection);
+  size_t pixels = 0, close = 0;
+  double most = 0.0;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    if (drawn.words[at][0] == 0) continue;
+    const std::array<double, 4> clip = {(((at % WIDTH) + 0.5) * 2.0 / WIDTH) - 1.0, 1.0 - (((at / WIDTH) + 0.5) * 2.0 / HEIGHT), 0.5, 1.0};
+    const auto row = [&](size_t axis) { return (to_world[axis][0] * clip[0]) + (to_world[axis][1] * clip[1]) + (to_world[axis][2] * clip[2]) + to_world[axis][3]; };
+    std::array<double, 3> view;
+    for (size_t axis = 0; axis < 3; ++axis) view[axis] = scene.camera.eye[axis] - (row(axis) / row(3));
+    const double length = std::hypot(view[0], view[1], view[2]);
+    for (double& component : view) component /= length;
+    if (view[1] < 0.05 || view[1] > 0.39) continue;
+    ++pixels;
+    const double share = BedShare(view, drawn.words[at]);
+    double off = 0.0;
+    for (size_t channel = 0; channel < 3; ++channel) off = std::max(off, std::abs((DirectX::PackedVector::XMConvertHalfToFloat(drawn.light[at][channel]) / BED[channel]) - share));
+    close += off <= 0.01 ? 1 : 0;
+    most = std::max(most, off);
+  }
+  return {drawn.far && drawn.late && drawn.stood && pixels > 1000000 && close * 1000 >= pixels * 999,
+          std::format("{} pixels seen at .05 to .39, {:.3f} % have the share of the first draw's wave, at most {:.4f} off; taken {}, late {}, targets 5 to 7 {}", pixels,
+                      100.0 * static_cast<double>(close) / static_cast<double>(std::max<size_t>(pixels, 1)), most, drawn.far, drawn.late, drawn.stood ? "stand" : "GONE")};
+}
+
+// How many of the water's pixels have the bits of one of `drawings` (the driver runs one of two builds of a shader: tw_device.hpp MatchVariant).
+size_t AsOneOf(const std::vector<Half4>& picture, const std::vector<Words>& words, std::initializer_list<const std::vector<Half4>*> drawings) {
+  size_t same = 0;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    same += words[at][0] != 0 && std::ranges::any_of(drawings, [&](const auto* drawing) { return (*drawing)[at] == picture[at]; }) ? 1 : 0;
+  }
+  return same;
+}
+size_t WaterPixels(const std::vector<Words>& words) {
+  return static_cast<size_t>(std::ranges::count_if(words, [](const Words& each) { return each[0] != 0; }));
+}
+
+// T10a, the sky the shader mirrors by itself (the game's reflections off): 99.9 % of the pixels the bits of an own drawing of PatchFlatWaves over the
+// whole-light build, t49 all shadow; and it is another picture than with Far Water off.
+Result SkyInShadow(size_t water) {
+  const auto drawn = DrawWaves(water, {.mirrored = false});
+  const auto game = DrawWaves(water, {.flat = false, .mirrored = false});
+  const auto own = [&] {
+    const Scene kept = scene;
+    WaveInputs({.mirrored = false});
+    Clear();
+    BindGame(waters[water]);
+    BindMesh(sea);
+    context->PSSetShader(wave_scene.own.at(waters[water].pixel_hash).Get(), nullptr, 0);
+    BindShadow(wave_scene.black.srv.Get(), nullptr);
+    context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
+    auto light = Read<Half4>(scene.light.texture.Get());
+    scene = kept;
+    return light;
+  };
+  const auto once = own(), again = own();
+  const size_t pixels = WaterPixels(drawn.words), same = AsOneOf(drawn.light, drawn.words, {&once, &again});
+  const size_t apart = pixels - AsOneOf(drawn.light, drawn.words, {&game.light});
+  return {drawn.far && drawn.late && !game.far && game.late && pixels > 1000000 && same * 1000 >= pixels * 999 && apart > 10000,
+          std::format("{} water pixels, {:.3f} % the bits of the own drawing, {} another picture than with Far Water off", pixels,
+                      100.0 * static_cast<double>(same) / static_cast<double>(std::max<size_t>(pixels, 1)), apart)};
+}
+
+// T10b, the draw decides, not the setting: Flatter Waves on; a frame whose draw Far Water refuses (the game blends) has in full shadow the picture it
+// has with Far Water off, the frames before and after it the flat one; 99.9 % of the pixels, bits.
+Result RefusedInShadow(size_t water) {
+  const auto first = DrawWaves(water, {});
+  const auto off = DrawWaves(water, {.flat = false, .blended = true});
+  const auto off_again = DrawWaves(water, {.flat = false, .blended = true});
+  const auto refused = DrawWaves(water, {.blended = true});
+  const auto second = DrawWaves(water, {});
+  const auto game = DrawWaves(water, {.flat = false});
+  const size_t pixels = WaterPixels(first.words);
+  const size_t as_off = AsOneOf(refused.light, first.words, {&off.light, &off_again.light}), as_first = AsOneOf(second.light, first.words, {&first.light});
+  const size_t apart = pixels - AsOneOf(first.light, first.words, {&game.light});
+  return {first.far && second.far && !refused.far && refused.late && off.late && pixels > 1000000 && as_off * 1000 >= pixels * 999 && as_first * 1000 >= pixels * 999 && apart > 10000,
+          std::format("{} water pixels; the refused draw (taken {}, late {}) {:.3f} % as with Far Water off, the next frame {:.3f} % as the first, {} another picture than the game's waves", pixels,
+                      refused.far, refused.late, 100.0 * static_cast<double>(as_off) / static_cast<double>(std::max<size_t>(pixels, 1)),
+                      100.0 * static_cast<double>(as_first) / static_cast<double>(std::max<size_t>(pixels, 1)), apart)};
+}
+
+void WaveBars(bool must_fail, const char* fault, bool shadow, bool refused) {
+  for (const uint32_t hash : builds::SHADERS) {
+    const size_t water = WaterOf(hash);
+    const std::string cell = std::format("{:08X}, {}", hash, fault != nullptr ? fault : waters[water].name);
+    if (shadow) {
+      Report("T10a", cell + ", the bed", BedInShadow(water), must_fail);
+      Report("T10a", cell + ", the sky", SkyInShadow(water), must_fail);
+    }
+    if (refused) Report("T10b", cell + ", a refused draw", RefusedInShadow(water), must_fail);
+  }
+  late_light::Release();
+}
+
 void Bars(std::span<const std::filesystem::path> dumps) {
   Report("SIG", "the game's vertex shaders", Signatures(dumps), false);
   for (const View& view : VIEWS) {
@@ -2400,6 +2637,18 @@ void Faults() {
     late_light::Release();
   }
 }
+
+void WaveFaults() {
+  auto& host = late_light::internal::host;
+  host.waves = nullptr;
+  WaveBars(true, "F29 the wave not handed over", true, false);
+  host.waves = [] { return (wave_scene.frame.flat && wave_scene.frame.lobe_target != nullptr ? builds::FLAT : 0u); };
+  WaveBars(true, "F30 the setting asked, not the draw", false, true);
+  host.waves = builds::DrawnWaves;
+  planted = uint64_t{1} << 60;
+  WaveBars(true, "one dark build for both waves", false, true);
+  planted = 0;
+}
 #endif
 
 }  // namespace
@@ -2419,7 +2668,8 @@ int main(int argc, char** argv) {
     return 2;
   }
   late_light::internal::host = {.frame = HostFrame, .whole_light = HostWholeLight, .before_shared_writes = HostBeforeSharedWrites, .trace = HostTrace, .restore_bindings = HostRestoreBindings, .smoke = HostSmoke};
-  if (!MakeWaters(dumps.front())) {
+  const bool waves = std::string_view(argv[3]) == "waves";  // its shaders and tables are the add-on's whole ones
+  if (!waves && !MakeWaters(dumps.front())) {
     std::printf("SETUP: a water shader is not read, patched or made\n");
     return 2;
   }
@@ -2427,7 +2677,7 @@ int main(int argc, char** argv) {
   sea_above = Grid({0, 0}, 0.4, 0.05, 1.0, 60.0, 0.9);
   raft = Grid({0, 0}, 1.0, 0.0, 6.0, 30.0, 0.25);
   box = Grid({0, 0}, 1.6, 0.0, 5.0, 12.0, 0.2);
-  if (!MakeRopes(dumps)) {
+  if (!waves && !MakeRopes(dumps)) {
     std::printf("SETUP: the ropes' shaders are not read, patched or made\n");
     return 2;
   }
@@ -2437,6 +2687,17 @@ int main(int argc, char** argv) {
     RopeFaults();
   }
   if (std::string_view(argv[3]) == "time") Time();
+  if (waves) {
+    if (!MakeWaves(dumps.front())) {
+      std::printf("SETUP: a river's shaders or what stands at its draw are not made\n");
+      return 2;
+    }
+#if defined(PLANTED)
+    WaveFaults();
+#else
+    WaveBars(false, nullptr, true, true);
+#endif
+  }
 #if defined(PLANTED)
   if (std::string_view(argv[3]) == "faults") Faults();
 #endif

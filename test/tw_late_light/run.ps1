@@ -4,13 +4,14 @@
 # -Fxc: the shader compiler, by default the build's. -OutDir: where the programs are built and run.
 # -Step build / run: one half (the build queue's part, the GPU lock's part). -Which bars / faults: one of the two programs.
 # -Which ropes: the ropes' bars and their three faults alone (by the bars' program).
+# -Which waves: a river under Flatter Waves in full shadow alone, bars and faults (both programs; bars, faults and both play their half too).
 # -Which time: the bars' program measures the card's time for the late draws and the mix; a number only with -Quiet (the card alone, no other work on the PC).
 # faults is built with a changed copy of late_light.hpp (clang's file overlay; no file of this tree is written) whose places play
 # a fault while tests.cpp asks for it.
 # The run holds a shared ticket of tools\tw's GPU lock (small-job lane); never on the processor.
 param([string]$Include = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$DumpsTdd = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso'), [string]$Fxc = '',
-      [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'bars', 'faults', 'time', 'ropes')][string]$Which = 'both',
+      [string]$OutDir = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [ValidateSet('both', 'bars', 'faults', 'time', 'ropes', 'waves')][string]$Which = 'both',
       [switch]$Quiet, [int]$LimitS = 480)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -19,7 +20,7 @@ $external = Join-Path $repairRoot 'external'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_late_light') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'embed') | Out-Null
-$programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults') { 'faults' })
+$programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults', 'waves') { 'faults' })
 
 if ($Step -ne 'run') {
   # tests.cpp's thirteen rows of WATER_SHADERS; the seas' two region reads, and none of the others'.
@@ -43,6 +44,13 @@ if ($Step -ne 'run') {
     if (-not $addon.Contains("{.shader_hash = 0x$sea, .slots = 0b11000000}")) { throw "RENDER_SCALE_READS changed: $sea" }
   }
   if ($addon -match 'shader_hash = 0x(2E9F5935|C9FBACCB|2E69BF8E|52228234|5CB9A865)') { throw 'RENDER_SCALE_READS has a water of tests.cpp now' }
+  # Late light asks what the draw that runs has taken (T10): Far Water's callback stands before its own, both functions are handed over.
+  $last = -1
+  foreach ($text in 'twattila::water_builds::OnWaterBuild, {', 'twattila::late_light::Install({', '.waves = twattila::water_builds::DrawnWaves,', '.with_waves = twattila::water_builds::WithWaves,') {
+    $at = $addon.IndexOf($text)
+    if ($at -le $last) { throw "addon.cpp: not in its place: $text" }
+    $last = $at
+  }
 
   if ($Fxc -eq '') { $Fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value }
   # The three committed geometry shaders are the source's.
@@ -113,6 +121,7 @@ if ($Step -ne 'run') {
     @(37, 'host.restore_bindings(native);', 'if (!Planted(37)) host.restore_bindings(native);'),
     @(38, 'depth_state_desc.StencilWriteMask = 0;', 'if (!Planted(38)) depth_state_desc.StencilWriteMask = 0;'),
     @(39, 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;', 'depth_state_desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; if (Planted(39)) depth_state_desc.DepthFunc = D3D11_COMPARISON_EQUAL;'),
+    @(60, 'objects.whole_light.try_emplace({pixel_shader, waves});', 'objects.whole_light.try_emplace({pixel_shader, Planted(60) ? 0u : waves});'),
     @(40, 'if (!internal::GROUPS.at(internal::pending.layer).solid &&', 'if (!Planted(40) && !internal::GROUPS.at(internal::pending.layer).solid &&'),
     @(23, 'const particle_history::DrawState kept(native);',
       'particle_history::DrawState kept(native); if (Planted(23) && kept.views[6] != nullptr) std::exchange(kept.views[6], nullptr)->Release();'))
@@ -146,9 +155,13 @@ if ($Step -ne 'run') {
 
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
 $failed = 0
-foreach ($program in $programs) {
-  $mode = if ($Which -in 'time', 'ropes') { $Which } else { $program }
-  $log = Join-Path $OutDir "$mode.log"
+$runs = @(foreach ($program in $programs) {
+  if ($Which -ne 'waves') { , @($program, $(if ($Which -in 'time', 'ropes') { $Which } else { $program }), '') }
+  if ($Which -notin 'time', 'ropes') { , @($program, 'waves', "_$program") }
+})
+foreach ($run in $runs) {
+  $program, $mode, $end = $run
+  $log = Join-Path $OutDir "$mode$end.log"
   $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_late_light $mode" -Kind $(if ($Quiet) { 'exclusive' } else { 'shared' }) -NeedVramGb 2 -NeedRamGb $(if ($program -eq 'faults') { 5 } else { 3 }) -SettleS 0
   try {
     $started = Get-Date
