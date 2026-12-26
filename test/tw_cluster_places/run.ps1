@@ -1,6 +1,6 @@
 # R-2514 P (tests.cpp): the places, sums, budget and growth of the ray tracing clusters (dlaa_helper/rt_cluster_places.hpp) in a
 # state machine of a request's writes, waits and reads: the good code without a fault, each planted fault caught by its own
-# rule, a full card, 1,000 random requests. No graphics card, no game build, seconds.
+# rule, a full card, 2,000 random requests. No graphics card, no game build, seconds.
 # -Log: the same rules on a helper's step log of one request (RENODX_TW_TEST_CLAS_PLACES=check or steps); -Spoil: also on it made wrong.
 # -Out: the build folder (test programs only in the maintainer's excluded folder).
 param([string]$Log = '', [switch]$Spoil, [string]$Out = '')

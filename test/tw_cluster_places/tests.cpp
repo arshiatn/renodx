@@ -2601,13 +2601,14 @@ void TestRandom() {
   uint32_t rebakes = 0;
   uint32_t drops = 0;
   const int failures_before = failures;
-  // Ten scenes with the arm (one step a request in the opening too), ten without. A scene is 50 requests; a request that can't
-  // be recorded ends one in the helper too (its list dropped with it).
-  for (uint32_t scene = 0; scene < 20; ++scene) {
+  // Ten scenes with the arm (one step a request in the opening too), ten without, twice: in the first twenty the card refuses memory only
+  // where the next request wants none. A scene is 50 requests; a request that can't be recorded ends one in the helper too (its list dropped
+  // with it).
+  for (uint32_t scene = 0; scene < 40; ++scene) {
     // (Half of the scenes with a budget repair clusters; the check switch leaves them all empty.)
     const bool repairs = scene % MODES.size() == 1 || scene % MODES.size() == 2;
     Model model(MODES[scene % MODES.size()], Fault::NONE, (2 + below(12)) * ClusterBudget::STEP_BYTES, {.room = 2 * CLUSTER_STEP, .repairs = repairs ? REPAIR_STEP : 0});
-    model.all_steps_in_opening = scene >= 10;
+    model.all_steps_in_opening = (scene / 10) % 2 != 0;
     if (scene % 5 == 0) model.cluster_limit = 65536;
     uint64_t next_key = 1;
     for (uint32_t request = 0; request < 50; ++request) {
@@ -2681,7 +2682,7 @@ void TestRandom() {
       all.requests, all.placed, all.placed_at_real_size, all.growths, all.refused_growths, all.growths_after_refusal, all.draws_left_out,
       all.captures_left_out, all.standing_still, all.swaying, all.unit_draws, all.answers_waited_for, all.answers_late, all.answers_dropped, all.refused_questions, all.refused_templates,
       all.refused_built, all.pool_cuts, rebakes, drops, all.repaired);
-  Check(all.requests == 1000 && all.placed_at_real_size != 0 && all.placed_at_real_size != all.placed && all.growths != 0 && all.refused_growths != 0
+  Check(all.requests == 2000 && all.placed_at_real_size != 0 && all.placed_at_real_size != all.placed && all.growths != 0 && all.refused_growths != 0
             && all.growths_after_refusal != 0 && all.draws_left_out != 0 && all.captures_left_out != 0 && all.standing_still != 0
             && all.swaying != 0 && all.unit_draws != 0 && all.answers_waited_for != 0
             && all.answers_late != 0 && all.answers_dropped != 0 && all.refused_questions != 0 && all.refused_templates != 0
