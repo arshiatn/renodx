@@ -505,6 +505,7 @@ void Paint(const std::function<std::array<float, 3>(UINT x, UINT y)>& light, flo
     for (size_t channel = 0; channel < 3; ++channel) texels[index][channel] = packed::XMConvertFloatToHalf(value[channel]);
   }
   context->UpdateSubresource(objects.history[objects.history_index].texture.Get(), 0, nullptr, texels.data(), across * 8, 0);
+  if (!objects.fast_kept.texture) return;  // no frame has kept a history yet
   auto fast = Read<Half4>(objects.fast_kept.texture.Get());
   for (size_t index = 0; index < fast.size(); ++index) {
     const std::array<size_t, 2> block = {(index % across) / 2, (index / across) / 2};
