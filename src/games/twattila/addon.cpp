@@ -2318,7 +2318,7 @@ constexpr auto SEA_BEND = (ATTILA64 ? twattila::water_effects::Bend::SEA : twatt
 const bool water_light_shown = ATTILA64 && (twattila::water_light::SHOWN || GetEnvironmentVariableW(L"RENODX_TW_WATER_LIGHT", nullptr, 0) != 0);
 
 // The campaign's rivers (1B25BD46) are no water in the view: painted into a map overlay, nothing under them to see.
-constexpr std::array<twattila::water_effects::WaterShader, 15> WATER_SHADERS = {{
+constexpr std::array<twattila::water_effects::WaterShader, 18> WATER_SHADERS = {{
     {.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // battle river
     {.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // battle plane, Water Quality Ultra
     {.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // placed water meshes; the plane below Ultra
@@ -2335,6 +2335,10 @@ constexpr std::array<twattila::water_effects::WaterShader, 15> WATER_SHADERS = {
     {.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
     {.hash = 0xE928D4B8, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3, .bend = SEA_BEND},
     {.hash = 0xA140EFBA, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3},
+    // Shader Model 4.1 (the game's setting gfx_shadermodel 2): the same instructions as 108F6C71, 301DB1B5 and 450F6992.
+    {.hash = 0xBEFDC3F9, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND},  // battle sea, medium
+    {.hash = 0x333ECE21, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},  // battle sea, low
+    {.hash = 0x370647E9, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3},  // campaign sea, low
 }};
 
 // The port's other renderers (its OpenGL fallback, a D3D12 route) are left alone: this add-on's handlers are D3D11-only

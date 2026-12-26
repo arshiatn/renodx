@@ -159,8 +159,9 @@ constexpr std::array<LateVertexShader, 10> VERTEX_SHADERS = {{{.hash = 0x07E1944
 // The battle's plane (Water Quality Ultra) and its river, then forward_shadows.hpp's LATE_WATER: the placed water meshes, also the plane
 // below Ultra and with the game's shadows off, the river with them off, and the sea at every Water Quality, with them and without.
 // One group: the game reads nothing between two waters of a frame (58 of 486 recorded frames have the sea or placed water).
-constexpr std::array<uint32_t, 10> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935, 0x2E69BF8E, 0x52228234, 0x5CB9A865,
-                                                          0x2BD86A89, 0x108F6C71, 0x301DB1B5, 0x6583F5D8, 0x33758F15};
+constexpr std::array<uint32_t, 12> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935, 0x2E69BF8E, 0x52228234, 0x5CB9A865,
+                                                          0x2BD86A89, 0x108F6C71, 0x301DB1B5, 0x6583F5D8, 0x33758F15,
+                                                          0xBEFDC3F9, 0x333ECE21};
 
 // What the game draws late and reads together: each group has its own request and denoiser [NV: RTXPT Sample.cpp:3598-3633, one a
 // layer], since the game reads the light between them (486 recorded frames: water, reflection pass, ropes, overlay).

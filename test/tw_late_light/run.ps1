@@ -22,7 +22,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $OutDir 'embed') | Out-Null
 $programs = @(if ($Which -ne 'faults') { 'bars' }) + @(if ($Which -in 'both', 'faults') { 'faults' })
 
 if ($Step -ne 'run') {
-  # tests.cpp's ten rows of WATER_SHADERS; the seas' two region reads, and none of the others'.
+  # tests.cpp's twelve rows of WATER_SHADERS; the seas' two region reads, and none of the others'.
   $addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')) -replace "`r`n", "`n"
   foreach ($row in '{.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
                    '{.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND}',
@@ -33,10 +33,12 @@ if ($Step -ne 'run') {
                    '{.hash = 0x108F6C71, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND}',
                    '{.hash = 0x301DB1B5, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2}',
                    '{.hash = 0x6583F5D8, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND}',
-                   '{.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2}') {
+                   '{.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2}',
+                   '{.hash = 0xBEFDC3F9, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND}',
+                   '{.hash = 0x333ECE21, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2}') {
     if (-not $addon.Contains($row)) { throw "WATER_SHADERS changed: $row" }
   }
-  foreach ($sea in '2BD86A89', '108F6C71', '301DB1B5', '6583F5D8', '33758F15') {
+  foreach ($sea in '2BD86A89', '108F6C71', '301DB1B5', '6583F5D8', '33758F15', 'BEFDC3F9', '333ECE21') {
     if (-not $addon.Contains("{.shader_hash = 0x$sea, .slots = 0b11000000}")) { throw "RENDER_SCALE_READS changed: $sea" }
   }
   if ($addon -match 'shader_hash = 0x(2E9F5935|C9FBACCB|2E69BF8E|52228234|5CB9A865)') { throw 'RENDER_SCALE_READS has a water of tests.cpp now' }

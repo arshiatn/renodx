@@ -423,6 +423,12 @@
 - Its 3D interface materials are in the add-on's tables too; no recording shows one drawn.
 - Test: `test/tw_far_tree_cards` (both games' card shaders against ours).
 
+## Dev, the sea at Shader Model 4.1 (2026-12-26; 64-bit; not installed, not run in game)
+
+- Fixed, with the game's setting `gfx_shadermodel` at 2 and Water Quality Medium or Low: the battle's sea takes our ray-traced
+  shadow, Water Clarity and Water Caustics as at Shader Model 5, the campaign's sea at Low Water Clarity. No
+  recording shows these shaders drawn.
+
 ## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own

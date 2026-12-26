@@ -83,8 +83,8 @@ constexpr std::array<View, 2> VIEWS = {FULL, QUALITY};
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 
-// addon.cpp's rows of WATER_SHADERS (run.ps1 checks the ten lines).
-constexpr std::array<twattila::water_effects::WaterShader, 10> WATER = {{
+// addon.cpp's rows of WATER_SHADERS (run.ps1 checks the twelve lines).
+constexpr std::array<twattila::water_effects::WaterShader, 12> WATER = {{
     {.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
     {.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
     {.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = twattila::water_effects::Bend::RIVER},
@@ -95,6 +95,8 @@ constexpr std::array<twattila::water_effects::WaterShader, 10> WATER = {{
     {.hash = 0x301DB1B5, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
     {.hash = 0x6583F5D8, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = twattila::water_effects::Bend::SEA},
     {.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
+    {.hash = 0xBEFDC3F9, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = twattila::water_effects::Bend::SEA},
+    {.hash = 0x333ECE21, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
 }};
 
 // One of the waters: its builds, and a vertex shader with the game's output signature.
@@ -120,7 +122,7 @@ enum : size_t { RIVER,
                 PLANE,
                 SEA = 5,
                 SEA_MEDIUM };
-std::array<Water, 10> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .vertex_hash = 0x07E1944B, .river = true},
+std::array<Water, 12> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .vertex_hash = 0x07E1944B, .river = true},
                                  {.name = "plane", .pixel_hash = 0xC9FBACCB, .vertex_hash = 0xAFFFF9EC},
                                  {.name = "placed water", .pixel_hash = 0x2E69BF8E, .vertex_hash = 0x50CBD3EA, .target = "ps_4_0", .shadow_map = false},
                                  {.name = "river, shadows off", .pixel_hash = 0x52228234, .vertex_hash = 0x07E1944B, .target = "ps_4_1", .river = true, .shadow_map = false},
@@ -129,7 +131,9 @@ std::array<Water, 10> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .ve
                                  {.name = "sea, medium", .pixel_hash = 0x108F6C71, .vertex_hash = 0xAB20418F, .shadow_map = false, .sea = true},
                                  {.name = "sea, low", .pixel_hash = 0x301DB1B5, .vertex_hash = 0xAB20418F, .shadow_map = false, .sea = true},
                                  {.name = "sea, shadows off", .pixel_hash = 0x6583F5D8, .vertex_hash = 0xAB20418F, .target = "ps_4_0", .shadow_map = false, .sea = true},
-                                 {.name = "sea, low, shadows off", .pixel_hash = 0x33758F15, .vertex_hash = 0xAB20418F, .target = "ps_4_0", .shadow_map = false, .sea = true}}};
+                                 {.name = "sea, low, shadows off", .pixel_hash = 0x33758F15, .vertex_hash = 0xAB20418F, .target = "ps_4_0", .shadow_map = false, .sea = true},
+                                 {.name = "sea, medium, 4.1", .pixel_hash = 0xBEFDC3F9, .vertex_hash = 0xAB20418F, .target = "ps_4_1", .shadow_map = false, .sea = true},
+                                 {.name = "sea, low, 4.1", .pixel_hash = 0x333ECE21, .vertex_hash = 0xAB20418F, .target = "ps_4_1", .shadow_map = false, .sea = true}}};
 
 // The ropes' three builds (Shader Model 5, 4.1, 4.0), then The Dawnless Days': the game draws with its own bytes.
 struct Rope {
