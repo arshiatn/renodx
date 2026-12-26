@@ -91,6 +91,8 @@ using Microsoft::WRL::ComPtr;
 using Matrix = std::array<double, 16>;  // rows acting on column vectors (the camera buffer's registers, row by row)
 
 static ComPtr<ID3D11Device> device;
+// D3D11 keeps a released texture until the context's Flush, so each kind of pass begins with one: without it every pass's 4K targets,
+// inputs and readbacks stay to the program's end (29 GB of video memory, 43 GB of commit).
 static ComPtr<ID3D11DeviceContext> context;
 static int failures = 0;
 
@@ -550,6 +552,7 @@ static ComPtr<ID3D11ShaderResourceView> PixelTexture(const std::vector<float>& r
 
 // The march's t_rw_hit (x 1 a hit, y its weight), two floats a texel. `steps` empty: b1 unbound.
 static std::vector<float> RunMarch(const std::vector<uint8_t>& code, const MarchScene& scene, std::optional<uint32_t> steps) {
+  context->Flush();
   ComPtr<ID3D11ComputeShader> shader;
   CHECK(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader)), "march shader");
   if (shader == nullptr) return {};
@@ -664,6 +667,7 @@ constexpr UINT LIGHT_HEIGHT = 2160;
 
 // The brightness the auto exposure writes, from `previous`, over `light` (rgba), with the add-on's settings at b10.
 static float RunExposure(const std::vector<uint8_t>& code, const std::vector<float>& light, float previous, float protection) {
+  context->Flush();
   ComPtr<ID3D11ComputeShader> shader;
   CHECK(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, &shader)), "auto exposure shader");
   if (shader == nullptr) return -1.f;
@@ -853,6 +857,7 @@ static ComPtr<ID3D11ShaderResourceView> ArrayTexture(UINT size, UINT slices, con
 static std::vector<float> RunPass(const std::vector<uint8_t>& code, const std::vector<ID3D11ShaderResourceView*>& views,
                                   const std::vector<ID3D11Buffer*>& constants, const std::vector<ID3D11SamplerState*>& samplers,
                                   const std::array<float, 8>& light) {
+  context->Flush();
   static ComPtr<ID3D11VertexShader> full_screen;
   if (!full_screen) {
     const char* source =
@@ -2227,6 +2232,7 @@ static ComPtr<ID3D11ShaderResourceView> BufferView(const void* data, UINT bytes,
 // `code`, a vertex shader of the game's (or patched), with everything it reads; false: refused by the runtime. `inputs`: the game's own bytes.
 static bool BindPlaces(const std::vector<uint8_t>& code, const std::vector<uint8_t>& inputs, const PlaceShader& shader, const PlaceScene& scene) {
   context->ClearState();
+  context->Flush();
   ComPtr<ID3D11ShaderReflection> reflection;
   ComPtr<ID3D11VertexShader> vs;
   if (code.empty() || FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, &vs))
