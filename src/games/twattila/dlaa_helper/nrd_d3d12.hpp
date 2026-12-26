@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -67,6 +68,83 @@ class Nrd12 {
     ComPtr<ID3D12PipelineState> finish;
   };
 
+  // `made`: the root signature and pipelines of `denoiser` with `finish_code`, no textures; needs no Nrd12, on any thread.
+  // `on_threads` (count, make) calls make with every index below count, on threads of its own or here, and waits for them.
+  // `error`: why not (`made` is then empty).
+  static bool MakePrograms(ID3D12Device* device, nrd::Denoiser denoiser, const void* finish_code, size_t finish_bytes, const auto& on_threads,
+                           Programs* made, std::string* error) {
+    *made = {};
+    const nrd::DenoiserDesc denoiser_desc = {.identifier = IDENTIFIER, .denoiser = denoiser};
+    const nrd::InstanceCreationDesc creation = {.denoisers = &denoiser_desc, .denoisersNum = 1};
+    nrd::Instance* instance = nullptr;
+    if (nrd::CreateInstance(creation, instance) != nrd::Result::SUCCESS) {
+      *error = "NRD: its instance failed";
+      return false;
+    }
+    const std::unique_ptr<nrd::Instance, decltype([](nrd::Instance* kept) { nrd::DestroyInstance(*kept); })> instance_kept(instance);
+    const nrd::InstanceDesc& desc = *nrd::GetInstanceDesc(*instance);
+    std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges = {{
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = desc.descriptorPoolDesc.perSetTexturesMaxNum, .BaseShaderRegister = desc.resourcesBaseRegisterIndex,
+         .RegisterSpace = desc.resourcesSpaceIndex, .OffsetInDescriptorsFromTableStart = 0},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = desc.descriptorPoolDesc.perSetStorageTexturesMaxNum, .BaseShaderRegister = desc.resourcesBaseRegisterIndex,
+         .RegisterSpace = desc.resourcesSpaceIndex, .OffsetInDescriptorsFromTableStart = desc.descriptorPoolDesc.perSetTexturesMaxNum},
+    }};
+    const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV,
+         .Descriptor = {.ShaderRegister = desc.constantBufferRegisterIndex, .RegisterSpace = desc.constantBufferAndSamplersSpaceIndex}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+         .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
+    }};
+    std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
+    for (uint32_t index = 0; index < desc.samplersNum; ++index) {
+      const bool linear = desc.samplers[index] == nrd::Sampler::LINEAR_CLAMP;
+      samplers.push_back({
+          .Filter = linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT,
+          .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+          .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+          .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+          .MaxLOD = D3D12_FLOAT32_MAX,
+          .ShaderRegister = desc.samplersBaseRegisterIndex + index,
+          .RegisterSpace = desc.constantBufferAndSamplersSpaceIndex,
+      });
+    }
+    const D3D12_ROOT_SIGNATURE_DESC root_desc = {
+        .NumParameters = static_cast<UINT>(parameters.size()),
+        .pParameters = parameters.data(),
+        .NumStaticSamplers = static_cast<UINT>(samplers.size()),
+        .pStaticSamplers = samplers.data(),
+    };
+    ComPtr<ID3DBlob> serialized;
+    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
+        || FAILED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(made->root.GetAddressOf())))) {
+      *error = "NRD: its root signature failed";
+      return false;
+    }
+    made->pipelines.resize(desc.pipelinesNum);
+    // NRD's own, then the finishing pass; each index writes its own state alone.
+    on_threads(size_t{desc.pipelinesNum} + 1, [&](size_t index) {
+      const bool finish = index == desc.pipelinesNum;
+      const D3D12_SHADER_BYTECODE code = (finish ? D3D12_SHADER_BYTECODE{finish_code, finish_bytes}
+                                                 : D3D12_SHADER_BYTECODE{desc.pipelines[index].computeShaderDXIL.bytecode, desc.pipelines[index].computeShaderDXIL.size});
+      const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = made->root.Get(), .CS = code};
+      ComPtr<ID3D12PipelineState>& state = (finish ? made->finish : made->pipelines[index]);
+      if (code.pShaderBytecode != nullptr) {
+        device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(state.GetAddressOf()));
+      }
+    });
+    if (const auto failed = std::ranges::find_if(made->pipelines, [](const auto& pipeline) { return pipeline == nullptr; }); failed != made->pipelines.end()) {
+      *error = "NRD: pipeline " + std::string(desc.pipelines[failed - made->pipelines.begin()].shaderIdentifier) + " failed";
+      *made = {};
+      return false;
+    }
+    if (!made->finish) {
+      *error = "NRD: the finishing pass's pipeline failed";
+      *made = {};
+      return false;
+    }
+    return true;
+  }
+
   // The denoiser, its pools and pipelines at `width` x `height`, for `slots` requests at once; `finish_code`: a compute
   // shader of the caller's on this root signature (t and u registers from 0; FinishSh's constants b0, space1). `error`: why not.
   // `kept`: this denoiser's programs where it was made before on this device (empty: made here, and put there).
@@ -86,68 +164,17 @@ class Nrd12 {
     srv_count_ = desc.descriptorPoolDesc.perSetTexturesMaxNum;
     uav_count_ = desc.descriptorPoolDesc.perSetStorageTexturesMaxNum;
     constants_size_ = (desc.constantBufferMaxDataSize + 255u) & ~255u;
-    if (kept != nullptr && kept->finish) {
-      root_ = kept->root;
-      pipelines_ = kept->pipelines;
-      finish_ = kept->finish;
-    } else {
-      std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges = {{
-          {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = srv_count_, .BaseShaderRegister = desc.resourcesBaseRegisterIndex,
-           .RegisterSpace = desc.resourcesSpaceIndex, .OffsetInDescriptorsFromTableStart = 0},
-          {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = uav_count_, .BaseShaderRegister = desc.resourcesBaseRegisterIndex,
-           .RegisterSpace = desc.resourcesSpaceIndex, .OffsetInDescriptorsFromTableStart = srv_count_},
-      }};
-      const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
-          {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV,
-           .Descriptor = {.ShaderRegister = desc.constantBufferRegisterIndex, .RegisterSpace = desc.constantBufferAndSamplersSpaceIndex}},
-          {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
-           .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}},
-      }};
-      std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
-      for (uint32_t index = 0; index < desc.samplersNum; ++index) {
-        const bool linear = desc.samplers[index] == nrd::Sampler::LINEAR_CLAMP;
-        samplers.push_back({
-            .Filter = linear ? D3D12_FILTER_MIN_MAG_MIP_LINEAR : D3D12_FILTER_MIN_MAG_MIP_POINT,
-            .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            .AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-            .MaxLOD = D3D12_FLOAT32_MAX,
-            .ShaderRegister = desc.samplersBaseRegisterIndex + index,
-            .RegisterSpace = desc.constantBufferAndSamplersSpaceIndex,
-        });
-      }
-      const D3D12_ROOT_SIGNATURE_DESC root_desc = {
-          .NumParameters = static_cast<UINT>(parameters.size()),
-          .pParameters = parameters.data(),
-          .NumStaticSamplers = static_cast<UINT>(samplers.size()),
-          .pStaticSamplers = samplers.data(),
-      };
-      ComPtr<ID3DBlob> serialized;
-      if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, serialized.GetAddressOf(), nullptr))
-          || FAILED(device_->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(root_.GetAddressOf())))) {
-        *error = "NRD: its root signature failed";
-        return false;
-      }
-      const auto pipeline = [&](const void* code, size_t bytes, ComPtr<ID3D12PipelineState>* state) {
-        const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = root_.Get(), .CS = {.pShaderBytecode = code, .BytecodeLength = bytes}};
-        return SUCCEEDED(device_->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(state->GetAddressOf())));
-      };
-      pipelines_.resize(desc.pipelinesNum);
-      for (uint32_t index = 0; index < desc.pipelinesNum; ++index) {
-        const nrd::ComputeShaderDesc& shader = desc.pipelines[index].computeShaderDXIL;
-        if (shader.bytecode == nullptr || !pipeline(shader.bytecode, shader.size, &pipelines_[index])) {
-          *error = "NRD: pipeline " + std::string(desc.pipelines[index].shaderIdentifier) + " failed";
-          return false;
-        }
-      }
-      if (!pipeline(finish_code, finish_bytes, &finish_)) {
-        *error = "NRD: the finishing pass's pipeline failed";
-        return false;
-      }
-      if (kept != nullptr) {
-        *kept = {.root = root_, .pipelines = pipelines_, .finish = finish_};
-      }
+    Programs own;
+    if (kept == nullptr) {
+      kept = &own;
     }
+    const auto here = [](size_t count, const auto& make) {
+      for (size_t index = 0; index < count; ++index) make(index);
+    };
+    if (!kept->finish && !MakePrograms(device_, denoiser, finish_code, finish_bytes, here, kept, error)) return false;
+    root_ = kept->root;
+    pipelines_ = kept->pipelines;
+    finish_ = kept->finish;
     const auto pool = [&](const nrd::TextureDesc* textures, uint32_t count, std::vector<Texture>* made) {
       made->resize(count);
       for (uint32_t index = 0; index < count; ++index) {

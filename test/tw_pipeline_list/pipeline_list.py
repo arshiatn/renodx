@@ -51,6 +51,7 @@ def faults(text):
         rows |= set(pair)
     for spans in re.finditer(r'whole_code =(.*?);\n', later, re.S):  # the whole reflections', taken by their spans
         rows |= set(re.findall(NAME, spans.group(1)))
+    rows |= set(re.findall(r'\bRT_NRD_(?:FRONT|FINISH)_[A-Z0-9_]+\b', later))  # what EnsureNrd's callers hand it
     bad += ['on the list, never made: ' + name for name in sorted(set(listed) - made - rows)]
     if ('BalancedTwins()' in rest) != ('BalancedTwins()' in listing):
         bad.append('BalancedTwins(): in one of the two only')
@@ -99,6 +100,7 @@ def main():
         "the light cells' kernel nobody takes": ('make(1, RT_FOG_CELLS_WALK, RT_FOG_CELLS_WALK_OMM)', 'make(1, RT_FOG_CELLS_PICK, RT_FOG_CELLS_PICK_OMM)'),
         "a table's kernel nobody takes": ('.code = RT_REFLECT_ONE_SHARC,', '.code = RT_REFLECT_SHARC,'),
         "the whole reflections' kernel nobody takes": ('std::span<const uint8_t>(RT_REFLECT_ONE_WHOLE))', 'std::span<const uint8_t>(RT_REFLECT_ONE))'),
+        "NRD's front nobody takes": ('add_ahead(RT_NRD_FRONT_REFLECT);', 'add_ahead(RT_NRD_FRONT_REFLECTION);'),
         'a pair turned round': ('add_query_ahead(RT_PATH, RT_PATH_OMM)', 'add_query_ahead(RT_PATH_OMM, RT_PATH)'),
         'the NEE-AT twins not ahead': ('made_ahead_.push_back({.code = twin});', ''),
         'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),

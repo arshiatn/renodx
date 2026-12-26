@@ -1568,6 +1568,27 @@ void ErrorCells(Card* card) {
   Line(ran.faults.empty() && ran.shown == 0 && mock.state->creates == 0 && Count(ran.lines, "is off at") == 1 && Has(ran.lines, ": it needs 16777216 MB"),
        std::format("more memory than the card has: NRD, one line, no create ({}; {} creates)", Told(ran.faults), mock.state->creates));
 
+  // One of our own passes can not be made (its code is 16 wrong bytes): the place is refused once, NRD draws. Each of the three.
+  {
+    constexpr size_t TRACE = static_cast<size_t>(RrgPlaceKind::TRACE);
+    for (const auto& [name, code] : {std::pair{"pack", &passes.pack[TRACE]}, std::pair{"check", &passes.check}, std::pair{"finish", &passes.finish[TRACE]}}) {
+      const std::vector<uint8_t> right = std::exchange(*code, std::vector<uint8_t>(16, 0xAB));
+      mock.Start({});
+      Helper helper(card, NewLibrary(card, folder), cell);
+      helper.WaitMade();
+      // The debug layer has told of the wrong code: that is no fault. What it says later is.
+      if (card->told) card->told->ClearStoredMessages();
+      for (uint32_t index = 0; index < cell.frames && helper.Step(); ++index) {
+      }
+      helper.Close();
+      *code = right;
+      Line(helper.ran.faults.empty() && helper.ran.shown == 0 && helper.ran.dispatched == 0 && helper.context->State() == RrgState::REFUSED && Count(helper.ran.lines, "is off for") == 1
+               && Count(helper.ran.lines, "one of our passes failed") == 1,
+           std::format("our {} pass can not be made: NRD, one line ({}; shown {}, {} dispatches, {} lines)", name, Told(helper.ran.faults), helper.ran.shown, helper.ran.dispatched,
+                       Count(helper.ran.lines, "one of our passes failed")));
+    }
+  }
+
   // One set of signals refused at a size: another one is still asked for there.
   {
     mock.Start({.versions = 1, .create_at = 1, .create_code = 3});
