@@ -74,6 +74,8 @@
 //    keeps its bytes. F5 ropes at their own distance, F6 water at its own, F10 the sky at the far plane (the gray arm leaves its 0.5).
 //    F7 a frame without a fog draw keeps its bytes. F8 the helper gets the fogged guides, the next frame's rays (its trace request,
 //    before its sun light draws, too) the others. F9 off.
+//    F12 a frame whose shared paths brought what the mirrors show: the helper gets the guides without the fog and lays it itself (dlaa_helper/
+//    rr_guides.hpp, tw_rr_psr): told so, with numbers by which this pass writes the very bytes it writes for the add-on; in no other frame.
 //    F11 DLSS 50 %. fog_time: the pass's GPU time, no bar. Each with its planted faults ("arm", named by the bar that must catch it).
 // B31 (12-25, R-2060) a frame whose shared paths brought the shine (a bounce request with RT_REFLECTION_UNIFIED): the lengths they left on
 //    the land stay through RewriteGuides, at every pixel; without that bit they get the guides' own as before; the upscaler is told that
@@ -2124,9 +2126,10 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     };
     // The faults of the order: the pass run now, and none at the evaluation.
     const auto without_pass = [&] { runtime.fog_numbers_frame = UINT64_MAX; };
-    const auto run_now = [&](UINT share = 1) {
+    const auto run_now = [&](UINT share = 1, const std::array<float, twattila::dlaa_bridge::RR_LAST_CAMERA>* told = nullptr) {
       const auto camera = camera_at(EYE);
-      const aa::internal::GuidesCamera values = {.inverse_view_projection = camera.inverse_view_projection, .position = camera.position, .inverse_render_size = {static_cast<float>(share) / W, static_cast<float>(share) / H}};
+      aa::internal::GuidesCamera values = {.inverse_view_projection = camera.inverse_view_projection, .position = camera.position, .inverse_render_size = {static_cast<float>(share) / W, static_cast<float>(share) / H}};
+      if (told != nullptr) std::memcpy(&values, told->data(), sizeof(*told));
       const auto buffer = Constants(&values, sizeof(values));
       const std::array<ID3D11ShaderResourceView*, 2> views = {depth_view.Get(), bridge.rt_sun.srv.Get()};
       const std::array<ID3D11UnorderedAccessView*, 2> storage = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get()};
@@ -2314,6 +2317,20 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
     const Weather near_fog = {.colour = {0.3f, 0.35f, 0.4f}, .start = 0.5f, .strength = 0.98f, .scale = 0.9f, .clear_distance = 10.f, .blend = 0.4f};
     const auto fog_row = [&](Place& place, const Weather& weather) { return shoot(place, [&] { draw_fog(weather, 1.f); }); };
 
+    // F12. A frame of the stripes whose shared paths brought what the mirrors show: the helper got the add-on's guides without its last pass
+    // (`bare`), the word for `parts` of it, and numbers by which the pass gives `own`, what it gives where the add-on runs it.
+    constexpr uint32_t PATHS_FRAME = 4711;
+    const auto handed_row = [&](const std::string& name, Place& place, const GuideWords& bare, const GuideWords& own, uint32_t parts, bool must_fail, uint32_t runs = 1) {
+      const GuideWords handed = shoot_stripes(place, &near_fog, [&] { bridge.unified_frame = PATHS_FRAME; });
+      const uint32_t word = shared.rr_last_guides;
+      const bool told = word == parts && evaluated_frame == PATHS_FRAME && handed == bare;
+      const auto numbers = std::to_array(shared.rr_last_camera);
+      for (uint32_t run = 0; run < runs; ++run) run_now(W / place.scene.width, &numbers);
+      const GuideWords laid = {.diffuse = read_rows(bridge.diffuse_albedo.texture.Get()), .specular = read_rows(bridge.specular_albedo.texture.Get())};
+      Bar(told && laid == own && own != bare, must_fail,
+          std::format("{}: the word {}, the paths' frame {}, the guides {}; the pass by its numbers gives {}", name, word, evaluated_frame.load(), handed == bare ? "bare" : "NOT bare", laid == own ? "the add-on's bytes" : "other bytes"));
+    };
+
     if (fog_mode == "fog_time") {
       for (const UINT share : {1u, 2u}) {
         shoot_stripes(stripes[share - 1], &near_fog);
@@ -2328,6 +2345,8 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       const GuideWords after = shoot_stripes(stripes[0], &near_fog);
       Bar(after == bare && runtime.fog_numbers_frame != runtime.frame, false,
           "F9 RENODX_TW_RR_FOG_GUIDES=0: nobody asks for the fog's numbers, the guides' bytes as without a fog draw");
+      Bar(shoot_stripes(stripes[0], &near_fog, [&] { bridge.unified_frame = PATHS_FRAME; }) == bare && evaluated_frame == PATHS_FRAME && shared.rr_last_guides == 0u, false,
+          "F12 RENODX_TW_RR_FOG_GUIDES=0: the helper lays no fog either");
       rays.settings.reflections = rays.settings.reflection_fog = true;
       const GuideWords beside = shoot_stripes(stripes[0], &near_fog);
       rays.settings.reflections = rays.settings.reflection_fog = false;
@@ -2342,6 +2361,16 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
         Bar(must_fail ? (sky.Unseen() || ground.Unseen()) : (sky.Right(10000) && !ground.Unseen()), must_fail, std::format("{}: the sky {}; the ground changed by the arm at {}", name, sky.Text(), ground.off));
       };
       gray_row("F10 the gray arm, the sky's 0.5 as without it", false);
+      {
+        const GuideWords own = shoot_stripes(stripes[0], &near_fog);
+        const uint32_t beside = shared.rr_last_guides;
+        runtime.objects.rr_last_guides = nullptr;
+        const GuideWords bare = shoot_stripes(stripes[0], &near_fog);
+        runtime.objects.rr_last_guides = last_shader;
+        handed_row("F12 the gray arm goes with the fog", stripes[0], bare, own, twattila::dlaa_bridge::RR_LAST_FOG | twattila::dlaa_bridge::RR_LAST_GRAY, false);
+        shoot_stripes(stripes[0], nullptr, [&] { bridge.unified_frame = PATHS_FRAME; });
+        Bar(beside == 0u && shared.rr_last_guides == twattila::dlaa_bridge::RR_LAST_GRAY, false, std::format("F12 the gray arm without a fog draw: the word {}; {} where the add-on runs the pass", shared.rr_last_guides, beside));
+      }
       last_mutant({{" && depth < 1.f", ""}});
       gray_row("the gray arm on the sky too (F10)", true);
     } else {
@@ -2528,6 +2557,21 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0, cons
       Bar(next == bare, false, "F7 a frame without a fog draw after one with it: the bytes as without the pass");
       shoot_stripes(stripes[0], &near_fog);
       Bar(shoot_stripes(stripes[0], nullptr, [&] { runtime.fog_numbers_frame = runtime.frame; }) == bare, true, "the mark alone asked, not whose frame wrote it (F7)");
+
+      // F12, and its planted faults: the fog in both places, in neither.
+      {
+        const GuideWords own = shoot_stripes(stripes[0], &near_fog);
+        const uint32_t beside = shared.rr_last_guides;
+        handed_row("F12 the helper lays the fog", stripes[0], bare, own, twattila::dlaa_bridge::RR_LAST_FOG, false);
+        handed_row("the fog in both places (F12)", stripes[0], bare, own, twattila::dlaa_bridge::RR_LAST_FOG, true, 2);
+        handed_row("the fog in neither (F12)", stripes[0], bare, own, twattila::dlaa_bridge::RR_LAST_FOG, true, 0);
+        const bool again = shoot_stripes(stripes[0], &near_fog) == own && shared.rr_last_guides == 0u;
+        const bool none = shoot_stripes(stripes[0], nullptr, [&] { bridge.unified_frame = PATHS_FRAME; }) == bare && evaluated_frame == PATHS_FRAME && shared.rr_last_guides == 0u;
+        Bar(beside == 0u && again && none, false, std::format("F12 the word is 0 where the add-on runs the pass ({}), also behind such a frame ({}), and without a fog draw ({})", beside == 0u, again, none));
+        look_level(stripes[1]);
+        const GuideWords bare_half = shoot_stripes(stripes[1], nullptr);
+        handed_row("F12 DLSS 50 %", stripes[1], bare_half, shoot_stripes(stripes[1], &near_fog), twattila::dlaa_bridge::RR_LAST_FOG, false);
+      }
 
       // F11: DLSS 50 %, over the render size alone.
       {
