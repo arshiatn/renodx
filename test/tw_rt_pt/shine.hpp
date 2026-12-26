@@ -149,7 +149,7 @@ class ShineTest {
     MatteKernels(tw_haze::MISTY);
   }
 
- private:
+ protected:
   using Vector = std::array<double, 3>;
   static constexpr double SKY = 2.;
   // The game's reflection cube, SKY from everywhere and no cloud before it (a 1), and the lobes' mean weight.
@@ -955,12 +955,16 @@ class ShineTest {
 
   // The identity kernel over the first scene, its bumps, lamps and sun on, every surface with F0 0.04 at its tile's roughness (0.06 to
   // 1): a path moved onto the surface it came from. A narrow lobe makes much of a rounding of its direction, so the limit is a wide one:
-  // 1 path in 1000 may be more than 1 % off. The planted fault moves them all by 0.1 %, over the median's own limit.
-  void OntoItself() const {
+  // 1 path in 1000 may be more than 1 % off. The planted fault moves them all by 0.1 %, over the median's own limit. `leaves`: the picture's
+  // defines where its surfaces are a leaf's (plants.hpp).
+  void OntoItself(const std::vector<std::string>& leaves = {}) const {
+    const std::string title = leaves.empty() ? "Shine, a path onto its own surface" : "Plants, " + leaves.back() + ", a path onto its own surface";
+    std::vector<std::string> drawn = leaves;
+    drawn.emplace_back("PICTURE_GBUFFER");
     const PictureCamera camera = PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12);
     for (const std::string mutant : {"", "MUTANT_IDENT_1E3"}) {
       Picture picture(gpu_, repository_, include_);
-      if (!picture.Create()) return Check(false, "Shine, a path onto its own surface: the scene");
+      if (!picture.Create()) return Check(false, title + ": the scene");
       std::vector<std::string> defines = {"PATH_PROBE", "PT_LAB_IDENTITY", "PT_LAB_IDENTITY_RAW", "PT_LAB_SHINE"};
       if (!mutant.empty()) {
         defines.push_back(mutant);
@@ -970,7 +974,7 @@ class ShineTest {
       std::array<size_t, 3> lost = {};
       for (uint32_t number = 1; number <= 16; ++number) {
         const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = number, .eye = camera.eye});
-        if (!picture.Run("", {"PICTURE_GBUFFER"}, constants, camera, camera) || !picture.Run("rt_pt_bridge_lab.hlsl", defines, constants, camera, camera)) return Check(false, "Shine, a path onto its own surface: the kernel");
+        if (!picture.Run("", drawn, constants, camera, camera) || !picture.Run("rt_pt_bridge_lab.hlsl", defines, constants, camera, camera)) return Check(false, title + ": the kernel");
         for (const Row4& path : picture.Bounce()) {
           const auto bits = static_cast<uint32_t>(path[0]);
           if ((bits & 3u) == 0) continue;
@@ -985,12 +989,12 @@ class ShineTest {
         std::vector<float>& all = errors[kind];
         constexpr std::array<const char*, 3> KINDS = {"joined at the second vertex", "joined further on", "ending at a light"};
         if (all.size() < 1000) {
-          Check(false, std::format("Shine, a path onto its own surface: {} paths {}", all.size(), KINDS[kind]));
+          Check(false, std::format("{}: {} paths {}", title, all.size(), KINDS[kind]));
           continue;
         }
         std::ranges::sort(all);
         const float median = all[all.size() / 2];
-        const std::string text = std::format("Shine, a path onto its own surface, {}: {} of {} more than 1 % off ({} of them without light or Jacobian), the median {:.1e}, 99 % within {:.1e}", KINDS[kind], over[kind], all.size(), lost[kind], median, all[all.size() * 99 / 100]);
+        const std::string text = std::format("{}, {}: {} of {} more than 1 % off ({} of them without light or Jacobian), the median {:.1e}, 99 % within {:.1e}", title, KINDS[kind], over[kind], all.size(), lost[kind], median, all[all.size() * 99 / 100]);
         Check(mutant.empty() ? (over[kind] * 1000 <= all.size() && median < 1e-4f) : median > 5e-4f, mutant + (mutant.empty() ? "" : ": ") + text);
       }
     }

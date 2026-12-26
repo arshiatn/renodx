@@ -240,6 +240,7 @@ class Picture {
   Row4 jitter_beside = {};
   bool lamps_lit = true;
   bool sun_up = true;
+  bool leaf_card = false;  // a card of 10 x 5.8 m at z 4 (picture.hlsl PICTURE_LEAVES): in CreateRoom's room, alone under CreateUnderSky's
   std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
@@ -346,6 +347,10 @@ class Picture {
   }
 
   bool CreateUnderSky(SkyScene scene, bool grass = false) {
+    if (leaf_card) {
+      HangLeafCard();
+      return Fill();
+    }
     constexpr float FAR_AWAY = 3000.f;
     if (scene == SkyScene::RIDGE) {
       constexpr Vector DOWN = {0.92387953f * 60.f, -0.38268343f * 60.f, 0.f};
@@ -376,6 +381,9 @@ class Picture {
 
   // A closed room of 16 x 6 x 14 m.
   bool CreateRoom() {
+    if (leaf_card) {
+      HangLeafCard();
+    }
     for (const float height : {0.f, 6.f}) Quad({-8.f, height, -4.f}, {0.f, 0.f, 14.f}, {16.f, 0.f, 0.f});
     for (const float side : {-8.f, 8.f}) Quad({side, 0.f, -4.f}, {0.f, 6.f, 0.f}, {0.f, 0.f, 14.f});
     for (const float end : {-4.f, 10.f}) Quad({-8.f, 0.f, end}, {0.f, 6.f, 0.f}, {16.f, 0.f, 0.f});
@@ -710,6 +718,8 @@ class Picture {
     const Vector far_corner = add(add(corner, along), across);
     for (const Vector& vertex : {corner, add(corner, along), far_corner, corner, far_corner, add(corner, across)}) corners_.insert(corners_.end(), vertex.begin(), vertex.end());
   }
+
+  void HangLeafCard() { Quad({-5.f, 0.1f, 4.f}, {0.f, 5.8f, 0.f}, {10.f, 0.f, 0.f}); }
 
   // The scene's buffers and the picture's.
   bool Fill() {

@@ -10,6 +10,14 @@ RWTexture2D<unorm float> picture_roughness : register(u203);
 RWStructuredBuffer<float4> picture_rows : register(u204);
 RWTexture2D<unorm float4> picture_f0 : register(u205);
 
+// The normals a leaf may hold (plants.hpp), `face` its card's: 0 the one of its side seen from behind; on a standing card 1 upright, as the
+// game's grass and most of its leaves, 2 the same 20 degrees further, past the card.
+float3 LeafNormal(uint kind, float3 normal, float3 face) {
+  if (kind == 0u) return -normal;
+  if (abs(face.y) > 0.01f) return normal;
+  return (kind == 1u) ? float3(0.f, 1.f, 0.f) : float3(0.f, 0.9396926f, 0.f) - 0.3420201f * face;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= uint2(width, height))) return;
@@ -62,6 +70,9 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_albedo[pixel] = float4(colour, 1.f);
 #if defined(PICTURE_STRAND)
   if ((number & 1u) <= PICTURE_STRAND) picture_normals[pixel] = float4(picture_normals[pixel].xyz, 2.f);  // plants and cloth: 0 every other tile, 1 all
+#if defined(PICTURE_LEAF)
+  if ((number & 1u) <= PICTURE_STRAND) picture_normals[pixel] = float4(LeafNormal(PICTURE_LEAF, picture_normals[pixel].xyz, surface_point.face_normal), 2.f);
+#endif
 #endif
 #if defined(PICTURE_ONE_COLOUR)
   picture_albedo[pixel] = 0.5f;  // with one roughness: NVIDIA's material test keeps no two pixels apart
@@ -95,6 +106,20 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     picture_albedo[pixel] = float4(((dark ? 5.f : ((second && !turned) ? 0.f : 128.f)) / 255.f).xxx, 1.f);
     picture_f0[pixel] = float4(((dark ? 23.f : ((second && !turned) ? 255.f : 59.f)) / 255.f).xxx, 0.f);
     if (turned) picture_normals[pixel] = float4(0.5f, 0.8660254f, 0.f, 0.f);
+  }
+#endif
+#if defined(PICTURE_LEAVES)
+  // The card's tiles (plants.hpp), all of them a leaf's: four materials along x, 1.8 m each, and LeafNormal's three upward, 1.6 m each. The
+  // rest is matte.
+  picture_albedo[pixel] = float4((128.f / 255.f).xxx, 1.f);
+  picture_roughness[pixel] = 0.5f;
+  const int2 leaf = int2(floor((position.xy - float2(-3.6f, 0.4f)) / float2(1.8f, 1.6f)));
+  if (abs(position.z - 4.f) < 0.001f && all(leaf >= 0) && all(leaf < int2(4, 3))) {
+    const uint leaf_codes[4][3] = {{0u, 186u, 128u}, {77u, 59u, 26u}, {102u, 35u, 26u}, {224u, 186u, 128u}};  // roughness, F0, base colour
+    picture_roughness[pixel] = float(leaf_codes[leaf.x][0]) / 255.f;
+    picture_f0[pixel] = float4((float(leaf_codes[leaf.x][1]) / 255.f).xxx, 0.f);
+    picture_albedo[pixel] = float4((float(leaf_codes[leaf.x][2]) / 255.f).xxx, 1.f);
+    picture_normals[pixel] = float4(LeafNormal(uint(leaf.y), surface_point.face_normal, surface_point.face_normal), 2.f);
   }
 #endif
 #if defined(PICTURE_WATER)
@@ -217,5 +242,10 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   picture_rows[first * 6u + 3u] = float4(surface.normal, any(surface.face_normal != 0.f) ? 1.f : 0.f);
   picture_rows[first * 6u + 4u] = float4(surface.view_direction, PtStrand(pixel) ? 1.f : 0.f);
   picture_rows[first * 6u + 5u] = float4(surface.albedo, 0.f);
+#elif defined(PICTURE_SHINE_FRAME)
+  // What a shiny surface's shine stands about and is ruled by.
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), (g_Const.flags & PT_HISTORY) != 0u);
+  picture_rows[first * 2u] = float4(surface.shine_normal, 0.f);
+  picture_rows[first * 2u + 1u] = float4(surface.shine_plane, 0.f);
 #endif
 }

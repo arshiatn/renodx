@@ -27,14 +27,12 @@ void main(uint2 id : SV_DispatchThreadID) {
   if (GuideHas(guide.a, NO_SHINE_MARK)) return;
 #endif
   // Behind ReSTIR PT's shine the normal its light was drawn about (rt_rtxdi_pt_bridge.hlsli RAB_GetGBufferSurface) [NV: RTXDI FullSample
-  // FinalShading.hlsl:206 primarySurface.normal]: what does not shine keeps the one it came with, grass, leaves and cloth know no plane [OURS OP-256].
-  const bool in_paths = (lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u;
-  if (in_paths && !any(specular_f0_guide[id].rgb > 0.f)) return;
+  // FinalShading.hlsl:206 primarySurface.normal]: what does not shine keeps the one it came with, what does gets its shine's.
+  if ((lights_in_bounce & LIGHTS_SHINE_IN_PATHS) != 0u && !any(specular_f0_guide[id].rgb > 0.f)) return;
   const Neighbours neighbours = LoadNeighbours(int2(id));
   const float3 surface_normal = SurfaceNormalOf(int2(id), position, neighbours);
   const float3 view = normalize(Camera() - position.xyz);
-  const bool strand = in_paths && NrdMaterialId(guide.a) == 2.f;
-  const float3 normal = LobeNormal(normalize(guide.xyz), (!strand && PlaneTrusted(position, surface_normal, neighbours, true)) ? surface_normal : 0.f, view);
+  const float3 normal = LobeNormal(normalize(guide.xyz), PlaneTrusted(position, surface_normal, neighbours, true) ? surface_normal : 0.f, view);
   guide_normals_written[id] = float4(normal, guide.a);
   // Ray Reconstruction's specular albedo by the same normal [NV: dxvk-remix gbuffer_guides_output.slangh:143-144, :170-173], where it
   // is another than the guide's; water's own stays.

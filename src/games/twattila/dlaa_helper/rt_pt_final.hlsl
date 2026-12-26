@@ -97,7 +97,11 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
 
   const uint2 material = PtPackMaterial(RAB_GetMaterial(surface));
+#if defined(MUTANT_STRAND_SHINE_KEPT)
+  pt_previous_normals[pixel] = OctahedralEncode(surface.shine_normal);  // tests only
+#else
   pt_previous_normals[pixel] = OctahedralEncode(surface.normal);
+#endif
   // By the normal as it was drawn, as RAB_GetGBufferSurface asks it, not the bent one of a surface that shines.
   const Neighbours neighbours = LoadNeighbours(int2(pixel));
   float3 drawn_normal = surface.normal;
