@@ -514,6 +514,7 @@ class Picture {
     UINT group_y = 1;
     UINT group_z = 1;
     kernel->second.reflection->GetThreadGroupSize(&group_x, &group_y, &group_z);
+    sent_dispatch = std::format("{} of frame {}", file.empty() ? "picture.hlsl" : file, constants.runtime.frameIndex);
     return gpu_->Run(kernel->second, bound, {{"Settings", BytesOf(settings)}, {"Paths", path_bytes}, {"Lights", BytesOf(lights)}, {"g_Const", BytesOf(constants)}, {"HitsRoom", hits_room}},
                      {(PICTURE_WIDTH + group_x - 1) / group_x, (PICTURE_HEIGHT + group_y - 1) / group_y, 1});
   }

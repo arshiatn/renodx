@@ -447,6 +447,7 @@ class HitsTest : private ShineTest {
         bytes.insert(bytes.end(), first, first + (values.size() * sizeof(values[0])));
       };
       const Case at = {.name = "the last hit", .room = wall == nullptr, .mutant = define, .psr = true};
+      std::printf("  %s, \"%s\"; %s\n", (wall != nullptr) ? wall->name.c_str() : "a closed room", define.c_str(), gpu_->Memory().c_str());
       Picture picture(gpu_, repository_, include_);
       if (!((wall != nullptr) ? Fill(&picture, *wall, define) : ShineTest::Fill(&picture, at))) return std::vector<uint8_t>{};
       picture.module_defines.emplace_back(STRICT_DEFINE);

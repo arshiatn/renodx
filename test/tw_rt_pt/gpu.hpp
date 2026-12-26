@@ -53,6 +53,8 @@ struct Kernel {
 
 // The kernels' _omm form (build.ps1): shader model 6.9, rays that read opacity micromaps.
 inline constexpr const char* MICROMAPS_DEFINE = "OPACITY_MICROMAPS";
+// The dispatch on its way, for what is said when the card is lost.
+inline std::string sent_dispatch;
 // A test's build whose sums and products are done one by one as written (dxc -Gis): the driver fuses none, so two sources that do
 // the same sums give the same bits.
 inline constexpr const char* STRICT_DEFINE = "TEST_STRICT_SUMS";
@@ -113,6 +115,7 @@ class Gpu {
     const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
     DXGI_ADAPTER_DESC1 description = {};
     if (adapter == nullptr || FAILED(adapter->GetDesc1(&description)) || (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) return false;
+    adapter.As(&adapter_);
     wchar_t folder[MAX_PATH] = {};
     GetCurrentDirectoryW(MAX_PATH, folder);
     const std::filesystem::path agility = std::filesystem::path(folder) / L"D3D12";
@@ -123,6 +126,10 @@ class Gpu {
         && SUCCEEDED(configuration->CreateDeviceFactory(AGILITY_SDK_VERSION, (agility.string() + "\\").c_str(), IID_PPV_ARGS(&factory)))) {
       if (ComPtr<ID3D12Debug> debug; GetEnvironmentVariableW(L"RENODX_TW_D3D12_DEBUG", nullptr, 0) != 0 && SUCCEEDED(factory->GetConfigurationInterface(CLSID_D3D12Debug, IID_PPV_ARGS(&debug)))) {
         debug->EnableDebugLayer();
+      }
+      // D3D12's own record of a wrong address (DRED).
+      if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings> record; SUCCEEDED(factory->GetConfigurationInterface(CLSID_D3D12DeviceRemovedExtendedData, IID_PPV_ARGS(&record)))) {
+        record->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
       }
       factory->CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_));
     }
@@ -167,9 +174,17 @@ class Gpu {
   ID3D12Device5* Device() const { return device_.Get(); }
   ID3D12GraphicsCommandList4* List() const { return list_.Get(); }
 
+  // What this program holds of the card's own memory, and what Windows lets it hold.
+  std::string Memory() const {
+    DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+    if (adapter_ == nullptr || FAILED(adapter_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return "video memory not known";
+    return std::format("video memory {} of {} MB", info.CurrentUsage >> 20, info.Budget >> 20);
+  }
+
   // Runs what is recorded and waits for it.
   bool Execute() {
     if (FAILED(list_->Close())) return false;
+    const uint64_t sent = GetTickCount64();
     ID3D12CommandList* lists[] = {list_.Get()};
     queue_->ExecuteCommandLists(1, lists);
     queue_->Signal(fence_.Get(), ++fence_value_);
@@ -180,7 +195,10 @@ class Gpu {
     const HRESULT lost = device_->GetDeviceRemovedReason();
     if (lost == S_OK) return true;
     // Nothing can be asked of the card any more, and the resources made from now on are null: the program would fall elsewhere, without a word.
-    std::printf("FAIL the card has taken the device away: 0x%08X\n", static_cast<unsigned>(lost));
+    std::printf("FAIL the card has taken the device away: 0x%08X at %s, %llu ms after it was sent (2000 and more: it hung); %s\n", static_cast<unsigned>(lost), sent_dispatch.c_str(), GetTickCount64() - sent, Memory().c_str());
+    ComPtr<ID3D12DeviceRemovedExtendedData> record;
+    D3D12_DRED_PAGE_FAULT_OUTPUT fault = {};
+    if (SUCCEEDED(device_.As(&record)) && SUCCEEDED(record->GetPageFaultAllocationOutput(&fault))) std::printf("wrong address 0x%llX\n", fault.PageFaultVA);
     std::fflush(stdout);
     std::_Exit(3);
   }
@@ -190,7 +208,7 @@ class Gpu {
     const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = std::max<uint64_t>(size, 256), .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR, .Flags = flags};
     ComPtr<ID3D12Resource> resource;
-    device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
+    Refused(device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource)));
     return resource;
   }
 
@@ -213,7 +231,7 @@ class Gpu {
     const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = width, .Height = height, .DepthOrArraySize = slices, .MipLevels = 1, .Format = format, .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
     ComPtr<ID3D12Resource> resource;
-    device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
+    Refused(device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)));
     return resource;
   }
 
@@ -397,6 +415,14 @@ class Gpu {
   }
 
  private:
+  // A resource the card refuses would be bound as nothing, without a word.
+  void Refused(HRESULT made) const {
+    if (SUCCEEDED(made)) return;
+    std::printf("FAIL a resource was refused: 0x%08X after %s; %s\n", static_cast<unsigned>(made), sent_dispatch.c_str(), Memory().c_str());
+    std::fflush(stdout);
+    std::_Exit(5);
+  }
+
   static bool Writes(D3D_SHADER_INPUT_TYPE type) {
     return type == D3D_SIT_UAV_RWTYPED || type == D3D_SIT_UAV_RWSTRUCTURED || type == D3D_SIT_UAV_RWBYTEADDRESS;
   }
@@ -454,6 +480,7 @@ class Gpu {
   ComPtr<IDxcUtils> utils_;
   ComPtr<IDxcCompiler3> compiler_;
   ComPtr<IDxcIncludeHandler> includes_;
+  ComPtr<IDXGIAdapter3> adapter_;
   ComPtr<ID3D12Device5> device_;
   ComPtr<ID3D12InfoQueue> messages_;
   bool has_micromaps_ = false;
