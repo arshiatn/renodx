@@ -1,4 +1,4 @@
-# The sun and the sky a path of the Light Bounce meets (tests.cpp, R-2764 and R-2780): the shipped pass on small scenes of known light;
+# The sun and the sky a path of the Light Bounce meets and what a rough reflection takes from the screen (tests.cpp, R-2764 and R-2780): the shipped passes on small scenes of known light;
 # every planted fault must be caught. amd64, on the graphics card under a shared ticket of tools/tw's GPU lock.
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Out: the test program's folder. NVIDIA's shaders: build\downloads' extracted.
 # -Step build (inside build_lock), then -Step run, so no build slot waits for the card; without it both.
@@ -19,5 +19,5 @@ if ($Step -eq 'build') { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $sdks = Join-Path $repairRoot 'build\downloads'
 Invoke-OnCard (Join-Path $Out 'path_lights.exe') @($repairRoot, $Bin, "$sdks\rtxdi\extracted\RTXDI-Library-b67f61cd\Include",
-                                                   "$sdks\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585\include", "$sdks\rtxpt\extracted\RTXPT-303b408a\Rtxpt\Shaders", $Out) -Minutes 6
+                                                   "$sdks\sharc\extracted\NVIDIA-RTX-SHARC-4e21b585\include", "$sdks\rtxpt\extracted\RTXPT-303b408a\Rtxpt\Shaders", $Out) -Minutes 10
 if ($LASTEXITCODE -ne 0) { throw 'path lights test failed' }

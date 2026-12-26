@@ -1790,6 +1790,21 @@ float3 ThroughFog(float3 light_there, float3 start, float3 hit) {
   return light_there * fog.left + fog.light;
 }
 
+// The screen's light a reflection's ray takes whole at a hit, `light_there`: what RTXPT's firefly filter leaves of it at this ray's part of
+// the threshold, not where only mirrors sent it on (the cone's roughness 0). Threshold and part [NV: RTXPT 303b408a PathTracer.hlsli:312-316,
+// PathTracerHelpers.hlsli:187-212]; one cut on all the light a hit sends back [NV: RTXDI fdbd9b3 FullSample ShadeSecondarySurfaces.hlsl:130-135;
+// RTXPT IntroSample\IntroPathTracer.hlsl:300-304] [OURS: the two together. RTXPT cuts each light sample of a hit by itself
+// (PathTracerNEE.hlsli:249-260), which the game's finished light no longer has apart].
+// Only with REFLECT_SEEN_FIREFLY, which no player's build has: it waits for the maintainer's word (R-2780). At Ultra Performance the threshold
+// lies under a sunlit white wall in nearly half of Attila's weathers, each at its darkest. Without the game's environment in the rays (Reflection Reuse and Own ReSTIR,
+// whose samples are read again whole) nothing is cut.
+float3 SeenLightKept(float3 light_there) {
+#if defined(REFLECT_SEEN_FIREFLY) && defined(REFLECT_WHOLE_FORM) && defined(PATH_FIREFLY)
+  if ((path_flags & PATH_REFLECT_ENVIRONMENT) != 0u && path_place.cone.roughness > 0.f) return light_there * FireflyShare(light_there, path_place.cone.firefly_k);
+#endif
+  return light_there;
+}
+
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
 // this frame's light) last frame's, else the radiance cache's at the face `hit_normal` turns to (SHaRC's instead in
 // PathRadiance with SHaRC Radiance Cache), unless `cached` is false.
@@ -1801,12 +1816,12 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
   if ((path_flags & PATH_LIGHT) != 0u && SeenNow(hit, hit_normal, pixel)
       && LightKnown(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)])) {
     if ((path_flags & PATH_LIGHT_FINAL) != 0u) {
-      light_there = clamp(light[pixel], 0.f, 65504.f);  // an infinite pixel too [NV: RTXPT RTReflections.hlsl:110, min(65504)]
+      light_there = SeenLightKept(clamp(light[pixel], 0.f, 65504.f));  // an infinite pixel too [NV: RTXPT RTReflections.hlsl:110, min(65504)]
       return true;
     }
     const float3 screen_light = clamp(light[min(pixel / max(bounce_scale, 1u), uint2(bounce_width, bounce_height) - 1u)], 0.f, 65504.f);
     if ((path_flags & PATH_KEEP_LIGHT) == 0u || LightHoldsSky()) {
-      light_there = screen_light;
+      light_there = SeenLightKept(screen_light);
       return true;
     }
     const float3 albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : HitAlbedo(hit, hit_normal);
@@ -1823,7 +1838,7 @@ bool HitLight(float3 hit, float3 hit_key, float3 hit_normal, out float3 light_th
     } else {
       // Path-Traced Ambient took the game's ambient away from the screen's light: the surface's base colour x that ambient
       // in its place (walls a path met brought back almost nothing: ATN's debug29, dark).
-      light_there = screen_light + albedo * AmbientAt(hit_normal);
+      light_there = SeenLightKept(screen_light + albedo * AmbientAt(hit_normal));
     }
     return true;
   }
