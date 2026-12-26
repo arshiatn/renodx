@@ -398,7 +398,7 @@ $mutants = @(
   @{ N = 183; Gate = 33; File = 'rt_scene.hpp'; What = 'the Samples left as set'; Anchor = '.reflection_samples = reflections_unified ? 1u :'
      Edit = '.reflection_samples = (reflections_unified && tw_unified_mutant != 183) ? 1u :' },
   @{ N = 184; Gate = 33; File = 'rt_core.hpp'; What = 'the haze with a cube of another side'
-     Anchor = 'const bool haze = shine && runtime.settings.reflection_fog && runtime.fog_sky_size == runtime.environment_size'
+     Anchor = 'const bool haze = runtime.settings.reflection_fog && runtime.fog_sky_size != 0 && (!shine || runtime.fog_sky_size == runtime.environment_size)'
      Edit = 'const bool haze = (shine || tw_unified_mutant != 191) && (runtime.settings.reflection_fog || tw_unified_mutant == 193) && (runtime.fog_sky_size != 0 || tw_unified_mutant == 224) && (!shine || runtime.fog_sky_size == runtime.environment_size || tw_unified_mutant == 184)' },
   @{ N = 185; Gate = 33; File = 'rt_core.hpp'; What = 'the fog''s cube of the frame before last'; Anchor = "if (haze) {`n    ++runtime.environment_count;"
      Edit = "if (haze && tw_unified_mutant != 185) {`n    ++runtime.environment_count;" },
