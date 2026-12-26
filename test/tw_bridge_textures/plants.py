@@ -30,7 +30,7 @@ PLANTS = {
             (BRIDGE, "  shared.rt_tint = set.rt_tint;\n", "  shared.planted_light = set.planted_light;\n  shared.rt_tint = set.rt_tint;\n"),
             (BRIDGE, "return std::to_array<const Texture*>({", "return std::to_array<const Texture*>({&bridge.planted_light, "),
             (BRIDGE, "  if (options.water_lobe) {\n", "  if (options.planted_light && !make(DXGI_FORMAT_R32G32_SINT, &bridge.planted_light, &shared.planted_light)) {\n    bridge.planted_light = {};\n  }\n  if (options.water_lobe) {\n"),
-            (BLOCK, "  uint64_t rt_moving_values = 0;\n};", "  uint64_t planted_light = 0;\n  uint64_t rt_moving_values = 0;\n};"),
+            (BLOCK, "  uint64_t rt_moving_values = 0;\n", "  uint64_t planted_light = 0;\n  uint64_t rt_moving_values = 0;\n"),
         ],
         [r"1 .*missing: planted_light$", r"2 planted_light, .*no texture of any set changes"],
     ),
@@ -46,7 +46,7 @@ PLANTS = {
     "views_left": ([(BRIDGE, "&bridge.rt_volume_torches[1], &bridge.rt_fog_march,", "&bridge.rt_volume_torches[1],")],
                    [r"1 .*rt_fog_march: not in SetTextures", r"1 .*\d+ of \d+ handles", r"3 \d+ of \d+ other shapes", r"3 the smallest set", r"3 let go"]),
     # More handles than a set has room for.
-    "table_full": ([(BRIDGE, "std::array<uint64_t, 64> transferred = {};", "std::array<uint64_t, 40> transferred = {};")], [r"1 .*not made: ", r"[123] "]),
+    "table_full": ([(BRIDGE, "    if (transferred_count == transferred.size()) {\n", "    if (transferred_count == 40) {\n")], [r"1 .*not made: ", r"[123] "]),
 }
 # Those that must stop the build: the changes, what lists.py or the compiler then says.
 STOPS = {
