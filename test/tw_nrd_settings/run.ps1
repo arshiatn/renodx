@@ -94,7 +94,7 @@ $mutants = @(
   @('common.isDisocclusionThresholdMixAvailable', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->isDisocclusionThresholdMixAvailable = true;'),
   @('common.splitScreen', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->splitScreen = 0.5f;'),
   @('common.frameIndex', '.index = frame,', '.index = runs_,'),  # a counter of its own
-  @('common.isHistoryConfidenceAvailable', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->isHistoryConfidenceAvailable = true;'),
+  @('common.isHistoryConfidenceAvailable', 'common.isHistoryConfidenceAvailable = confident;', 'common.isHistoryConfidenceAvailable = true;'),  # Nrd12::Run's own line, behind NrdCommon
   @('common.enableValidation', 'common->frameIndex = frame.index;', 'common->frameIndex = frame.index; common->enableValidation = true;'),
   @('settings_reach_NRD', 'nrd::SetDenoiserSettings(*instance_, IDENTIFIER, settings)', 'nrd::SetDenoiserSettings(*instance_, IDENTIFIER, std::array<nrd::ReblurSettings, 1>{}.data())'),
   @('common.accumulationMode', '.last_frame = last_frame_}, frame, restart)', '.last_frame = last_frame_}, frame, restart || last_width_ != 2560)'),
