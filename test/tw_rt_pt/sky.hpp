@@ -399,7 +399,7 @@ class SkyTest {
       if (!mutant.empty()) {
         defines.push_back(mutant);
       }
-      for (uint32_t number = 1; number <= 64; ++number) {
+      for (uint32_t number = 1; number <= 96; ++number) {
         const PtConstants constants = MakePtConstants({.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .index = number, .eye = camera.eye});
         if (!picture.Run("", {"PICTURE_GBUFFER"}, constants, camera, camera) || !picture.Run("rt_pt_bridge_lab.hlsl", defines, constants, camera, camera)) {
           return Check(false, "Sky, a path onto its own surface further on: the kernel");
