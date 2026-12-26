@@ -248,7 +248,7 @@
   horizon, where the game's breaks up into sparks and ends. Near by it is the game's, and so is the river's bed.
   All ray-traced reflections then follow NVIDIA's form (RTXPT): they see the sky along their own rays and spread wider on rough things.
   Reflection Reuse rests meanwhile (greyed), and the path-traced Light Bounce shares no samples for it.
-  About 87 MB of video memory at 4K while it is on.
+  About 155 MB of video memory at 4K while it is on.
 - The row is now **Far Water (Experimental)** with three choices: Off, From Waves (all of the above) and **Flatter Waves**: seen at less than
   about 24 degrees a river's waves are pressed flatter, the more the lower the view, down to a level mirror; ray, amount, sun and denoiser take
   the same waves, and nothing blurs the river's reflections behind the rays. The way NVIDIA's own path tracer for the Godot engine does it.

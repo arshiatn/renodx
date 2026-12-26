@@ -48,7 +48,7 @@ constexpr UINT GAME_TARGETS = water_effects::WATER_LOBE_TARGET;
 
 struct Frame {
   uint64_t number = 0;
-  ID3D11RenderTargetView* lobe_target = nullptr;  // R32G32_UINT, the G-buffer's size (null: the row is off)
+  ID3D11RenderTargetView* lobe_target = nullptr;  // Shared::rt_water_lobe, the G-buffer's size (null: the row is off)
   ID3D11ShaderResourceView* lobe = nullptr;
   ID3D11UnorderedAccessView* lobe_writes = nullptr;
   uint32_t width = 0;
