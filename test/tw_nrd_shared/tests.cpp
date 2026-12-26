@@ -2,11 +2,12 @@
 // under D3D12's debug layer, in three worlds that get the same inputs in the same lists: `private` (no NrdSharedTextures, each denoiser's textures
 // its own), `shared`, and `filled`, shared with random bits written into every working texture before each Run.
 // A wall of plates 10 m away with holes to the sky, others 6 m away, water and ropes in front; the camera goes sideways, so that whole tiles of
-// 16 x 16 pixels become sky and come back. The light is noise by pixel and frame. Every list is asked of the debug layer before it goes to the card:
+// 16 x 16 pixels become sky and come back; one scene has a cut. The light is noise by pixel and frame. Every list is asked of the debug layer before it goes to the card:
 // with an error said, the test ends there ("FAIL debug").
 // Rows (bars set before the first run):
 // - shared <scene>, filled <scene>: every output of every frame, each byte of the texture, is the private world's.
-// - finite <scene>: what REBLUR leaves in the working textures is finite, and not below 0 in one channel: a weight of 0 takes it out.
+// - finite <scene>: what each REBLUR leaves in the working textures of the shared world in the last frame is finite, and not below 0 in one
+//   channel: a weight of 0 takes it out.
 // - before still: the private world's outputs are those of the header before the cures (before.exe write=<file>), each byte: a still picture's.
 //   before pan: REBLUR's are, SIGMA's are told: its last pass read left-over penumbrae and tiles of an older history (no bar).
 //   before.exe: the same header with NVIDIA's copy of SIGMA's history and no clear (run.ps1).
@@ -107,9 +108,10 @@ struct Scene {
   std::vector<Event> events;                 // before the frame's inputs
   std::array<uint32_t, 2> faster_ao = {};    // the frames from .. to in which the ambient's normal is another one
   std::array<uint32_t, 2> no_history = {};   // .. SIGMA keeps no history, and the sun's serves the water and the ropes too
+  uint32_t cut = UINT32_MAX;                 // the frame in which every history starts again
 };
 const std::vector<Scene> SCENES = {
-    {.name = "hybrid", .kinds = {SUN, AMBIENT, BOUNCE, REFLECT, OCCLUSION, WATER, ROPES}},
+    {.name = "hybrid", .kinds = {SUN, AMBIENT, BOUNCE, REFLECT, OCCLUSION, WATER, ROPES}, .cut = 9},
     {.name = "half", .kinds = {BOUNCE_SH, SUN, AMBIENT, REFLECT, WATER}, .faster_ao = {5, 11}},
     {.name = "unified", .kinds = {SUN, PAIR, WATER, ROPES}},
     {.name = "rect", .kinds = {SUN, AMBIENT, PAIR, WATER}, .rect = {512, 288}},
@@ -397,6 +399,7 @@ int main(int argc, char** argv) {
       const std::array<float, 16> camera = {x_scale, 0.f, 0.f, -x_scale * camera_x, 0.f, y_scale, 0.f, 0.f, 0.f, 0.f, 1.0001f, -0.5f, 0.f, 0.f, 1.f, 0.f};
       std::vector<std::pair<std::array<Read, 3>, Kind>> reads;
       std::vector<std::vector<float>> depths;  // of `reads`
+      std::vector<std::pair<Read, DXGI_FORMAT>> working;
       for (const std::vector<Kind>& group : GROUPS) {
         std::array<std::vector<float>, KINDS> group_depths;
         const auto user = [&](Kind kind) { return (!history && (kind == WATER || kind == ROPES)) ? SUN : kind; };
@@ -481,27 +484,26 @@ int main(int argc, char** argv) {
             const float fps = twattila::NrdFps(Nrd12::STEADY_FRAME_MS);
             const bool sigma = sort.denoiser == nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY;
             const nrd::SigmaSettings sigma_settings = twattila::NrdShadowSettings(fps, {0.5f, 0.7f, -0.5f}, history);
-            const uint32_t since_reset = denoiser->FramesSinceReset(frame, false);
+            const bool restart = frame == scene.cut;
+            const uint32_t since_reset = denoiser->FramesSinceReset(frame, restart);
             const nrd::ReblurSettings reblur_settings =
                 (sort.out[0].format == DXGI_FORMAT_R16_FLOAT) ? twattila::NrdOcclusionSettings(fps, since_reset, 1.f, false)
                                                               : ((kind == PAIR) ? twattila::NrdResampledSettings(fps, 1.f) : twattila::NrdRadianceSettings(fps, since_reset, 1.f, false, 0.5f, 1.f));
             denoiser->keeps_history = !sigma || history;
             const UINT slot = (user(kind) == kind) ? 0u : ((kind == WATER) ? 1u : 2u);
-            CHECK(denoiser->Run(list.Get(), slot, camera, {}, {}, frame, false, scene.rect[0] / sort.divide, scene.rect[1] / sort.divide, 1.f,
+            CHECK(denoiser->Run(list.Get(), slot, camera, {}, {}, frame, restart, scene.rect[0] / sort.divide, scene.rect[1] / sort.divide, 1.f,
                                 sigma ? static_cast<const void*>(&sigma_settings) : static_cast<const void*>(&reblur_settings), nullptr));
             for (size_t part = 0; part < sort.out.size(); ++part) outs[part][place] = read(denoiser->Own(sort.out[part].type));
+            if (place == 1 && !sigma && frame + 1 == FRAMES) {
+              for (const std::shared_ptr<Nrd12Texture>& texture : denoiser->transient_) {
+                if (texture->use == Nrd12Texture::Use::WORKING && HalfFormat(texture->format)) working.emplace_back(read(texture.get()), texture->format);
+              }
+            }
           }
           for (std::array<Read, 3>& out : outs) {
             reads.emplace_back(std::move(out), kind);
             depths.push_back(group_depths[kind]);
           }
-        }
-      }
-      // The working textures as REBLUR left them, in the last frame of a scene without SIGMA behind it, or with: SIGMA writes finite ones too.
-      std::vector<std::pair<Read, DXGI_FORMAT>> working;
-      if (frame + 1 == FRAMES && world_count > 1) {
-        for (const std::weak_ptr<Nrd12Texture>& texture : live[1].pool.textures_) {
-          if (const std::shared_ptr<Nrd12Texture> there = texture.lock(); there && there->use == Nrd12Texture::Use::WORKING && HalfFormat(there->format)) working.emplace_back(read(there.get()), there->format);
         }
       }
       if (!execute()) return 1;
