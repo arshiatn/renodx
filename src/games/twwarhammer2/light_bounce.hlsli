@@ -35,7 +35,7 @@ cbuffer previous_camera : register(b10) {
 
 BounceGBuffer gbuffer_normal : register(t42);     // channel 1: world normal (spherical angles in xy)
 BounceGBuffer gbuffer_colour : register(t43);     // channel 2: albedo
-BounceGBuffer gbuffer_constants : register(t44);  // channel 3: specular colour
+BounceGBuffer gbuffer_constants : register(t44);  // channel 3: specular colour (skin: a second normal in xy, one specular number in z), flags (w x 255)
 BounceGBuffer gbuffer_depth : register(t45);      // channel 4
 
 float BounceDepth(int2 texel) {
@@ -70,9 +70,11 @@ float3 BounceViewNormal(int2 texel) {
   return normalize(mul(world, (float3x3)view));
 }
 
-// As the game's ambient: albedo x (1 - specular colour).
+// As the game's ambient: albedo x (1 - specular colour). Skin (flags 8): the specular colour is z alone, as the games' skin lights
+// read it (Warhammer's 3FEC7C41, Warhammer II's 6DA25AC3, C7D72E8C).
 float3 BounceDiffuseAlbedo(int2 texel) {
-  const float3 specular = BounceLoad(gbuffer_constants, texel).rgb;
+  const float4 constants = BounceLoad(gbuffer_constants, texel);
+  const float3 specular = (uint(constants.w * 255.f + 0.5f) == 8u) ? constants.zzz : constants.rgb;
   return BounceLoad(gbuffer_colour, texel).rgb * saturate(1.f - specular);
 }
 

@@ -22,6 +22,8 @@
   colours came out wrong. (Not run in game.)
 - Fixed: **Peak** goes down to 100 nits: a display under 400 nits was set back to 400 at each start.
 - Fixed: **Fog Strength** and **Fog & Sky Smoothing** also work in battles with the game's MSAA on. (Not run in game.)
+- Fixed: **skin**, where the game draws it with its own skin material, takes the Light Bounce in its own colour, and Ray
+  Reconstruction gets its real surface. (Not run in game; no recorded frame has such skin.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - New: **Torch and Fire Shadows** also takes the spot lights: walls and units block them. Every other torch the game can draw (on

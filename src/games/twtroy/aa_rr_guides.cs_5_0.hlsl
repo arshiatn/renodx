@@ -19,7 +19,7 @@
 
 Texture2D<float4> gbuffer_normal : register(t0);     // world normal (encoded in xy), gloss
 Texture2D<float4> gbuffer_colour : register(t1);     // albedo (an sRGB view: linear here)
-Texture2D<float4> gbuffer_constants : register(t2);  // specular colour, flags (w x 255)
+Texture2D<float4> gbuffer_constants : register(t2);  // specular colour (skin: a second normal in xy, one specular number in z), flags (w x 255)
 RWTexture2D<float4> diffuse_albedo : register(u0);
 RWTexture2D<float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
@@ -40,7 +40,8 @@ void main(uint3 id : SV_DispatchThreadID)
   const float4 normal = gbuffer_normal[id.xy];
   const float4 constants = gbuffer_constants[id.xy];
   const uint flags = (uint)round(255.f * constants.w);
-  const float3 specular = float3(constants.xy, ((flags & 128u) != 0u) ? constants.x : constants.z);
+  // Skin (flags 8): the specular colour is z alone, as the game's skin lights read it (66D6229E, 027D250D).
+  const float3 specular = (flags == 8u) ? constants.zzz : float3(constants.xy, ((flags & 128u) != 0u) ? constants.x : constants.z);
   const bool water = flags == 64u;
   const bool sky = all(normal.xy == 0.f);
   const float2 encoded = normal.xy * 2.f - 1.f;

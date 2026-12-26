@@ -86,6 +86,8 @@ camera; the same at the second highest Shadows setting.
   (the helper missing, or the in-game MSAA on), instead of leaving far shadows out at every start. (Not run in game.)
 - Fixed: **SMAA** and **CMAA2** no longer run twice a frame: edges are smoothed once, as meant, at half the cost. (Not run in
   game.)
+- Fixed: **skin**, where the game draws it with its own skin material, takes the Light Bounce in its own colour, and Ray
+  Reconstruction gets its real surface. (Not run in game; no recorded frame has such skin.)
 - Changed: with ray-traced reflections, **Ray Reconstruction** is told that the roughest surfaces, which get no reflection ray,
   have no reflection, as NVIDIA's own programs do; before, it was told one infinitely far away. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
