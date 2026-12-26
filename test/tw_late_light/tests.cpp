@@ -721,6 +721,12 @@ struct Result {
   std::string text;
 };
 
+// The dark light of the waters late_light took; where it took none, no texture: drawn nowhere.
+std::vector<uint32_t> WaterDark() {
+  auto* const dark = late_light::internal::objects.layers[0].dark.texture.Get();
+  return (dark != nullptr ? Read<uint32_t>(dark) : std::vector<uint32_t>(PIXELS, UINT32_MAX));
+}
+
 Mesh sea, sea_above, raft, box;  // y about 0; 0.4; 1 (12 m x 24 m ahead); a solid thing at 2
 
 // C1: v 0 and v 1 are the whole-light build at t49 = 1 without caustics and the game's draw lit with them, bit for bit; at least
@@ -730,7 +736,7 @@ Result Ends(const View& view, size_t water, const Hooks& hooks = {}) {
   scene.caustics_bound = true;
   const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
   const auto shadowed = Late(draws, AllShadow, hooks);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto dark = WaterDark();
   const auto lit = Late(draws, AllLit, hooks);
   const auto lit_reference = Reference(draws, false, nullptr, nullptr);
   const Texture black = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
@@ -756,7 +762,7 @@ Result Orders(size_t water) {
   const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
   scene.bound_orders = scene.orders_whole.Get();
   const auto shadowed = Late(draws, AllShadow);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto dark = WaterDark();
   const auto lit = Late(draws, AllLit);
   scene.bound_orders = nullptr;
   const auto bare_shadowed = Late(draws, AllShadow);
@@ -811,7 +817,7 @@ Result Middle(size_t water, const Hooks& hooks = {}) {
   MakeScene(FULL);
   const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
   const auto got = Late(draws, Between, hooks);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto dark = WaterDark();
   return Close(got, BetweenReference(draws, Between), dark);
 }
 // C8: where the smoke's shadow map stands in for the rays, its share comes off their answer: smoke that takes the whole sun in every
@@ -824,7 +830,7 @@ Result Smoke(const Hooks& hooks = {}) {
   host_state.smoke = shade.srv.Get();
   const auto got = Late(draws, Between, hooks);
   host_state.smoke = nullptr;
-  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto dark = WaterDark();
   const Pattern under_smoke = [](UINT x, UINT y) {
     auto answer = Between(x, y);
     if (Columns(x, y)[0] == 0) answer[0] = 0;
@@ -839,7 +845,7 @@ Result Caustics(size_t water) {
   scene.caustics_bound = true;
   const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
   const auto got = Late(draws, Between);
-  const auto dark_codes = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto dark_codes = WaterDark();
   const Texture wide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
   const Texture black = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
   constexpr std::array<float, 4> ONE = {1.f, 1.f, 1.f, 1.f};
@@ -1037,7 +1043,7 @@ Result Hull(const View& view, size_t water, bool behind = false, bool between = 
     const auto got = Late(draws, shadowed ? AllShadow : AllLit, hooks);
     frame_right = frame_right && host_state.requests == 1 && late_light::LastReport().draws == draws.size();
     const auto stencil = Read<uint32_t>(scene.depth.texture.Get());
-    const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+    const auto dark = WaterDark();
     const auto surface = Read<uint64_t>(scene.late_surface.texture.Get());
     const auto want = Reference(draws, shadowed, shadowed ? black.srv.Get() : nullptr, nullptr);
     const auto want_stencil = Read<uint32_t>(scene.depth.texture.Get());
@@ -1078,7 +1084,7 @@ std::string BlendingAgainstFloats() {
   const std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
   static const Texture occlusion = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE), tint = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
   const auto got = Late(BOTH, Between);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto dark = WaterDark();
   const auto lit = Read<uint32_t>(late_light::internal::objects.layers[0].light_copy.texture.Get());
   const auto want = BetweenReference(BOTH, Between);
   Fill(occlusion, tint, Between, true);
@@ -1136,7 +1142,7 @@ Result Surface(const View& view, size_t water, std::array<double, 2> origin, con
   const Mesh ahead = Grid(origin, 0.6, 0.02, 8.0, 40.0, 0.3);
   const std::array<WaterDraw, 2> draws = {{{water, &waves}, {water, &ahead}}};
   Late(draws, AllShadow, hooks);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto dark = WaterDark();
   const auto surface = Read<std::array<int16_t, 4>>(scene.late_surface.texture.Get());
   // Which triangle each pixel shows: the same draws again with the same vertex shader, depth EQUAL.
   const Texture triangles = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET);
@@ -1209,7 +1215,7 @@ Result Holes(const View& view, Hooks hooks = {}) {
     context->DrawIndexedInstanced(static_cast<UINT>(sea.indices.size()), 1, 0, 0, 0);
   };
   const auto got = Late(draws, Between, hooks);
-  const auto dark = Read<uint32_t>(late_light::internal::objects.layers[0].dark.texture.Get());
+  const auto dark = WaterDark();
   const auto surface = Read<uint64_t>(scene.late_surface.texture.Get());
   const auto want = Reference(draws, true, scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
   size_t pixels = 0, over = 0;
