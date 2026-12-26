@@ -36,11 +36,15 @@
 // must fail W3, W4 and W6: CONTROL_FG_SWITCH_FORGETS (it leaves Reflex on too); must fail W5: CONTROL_FG_REFLEX_STAYS_OFF.
 // P1 (only with a helper built with TEST_FG_LOG_SIMULATION, which writes them): each simulation end that Reflex gets has its
 //    frame's start before it, also on the first frame after a pause. Must fail P1: CONTROL_FG_END_WITHOUT_START.
-// Part `refused` (fg_proxy_d3d12.hpp MakeChain): Windows refuses one of the two queues AMD's library makes for itself, 3 times
-// (RENODX_TW_TEST_FG_FSR_QUEUES_REFUSED), as on a full PC; AMD's library ends the helper there. Bars (12-26, before any run):
-// Q1 the refusal is the status and one line of the log, frame generation is not given up, and the helper lives.
-// Q2 it is asked again by itself: FSR starts within 30 s and not before 2 s (two waits of 1 s), then no frame of 60 is missed.
-// Must fail Q1 and Q2: CONTROL_FG_REFUSED_QUEUES_END_IT; must fail Q1: CONTROL_FG_FSR_QUEUES_NOT_ASKED.
+// Part `refused` (fg_proxy_d3d12.hpp MakeChain): FSR's first 5 starts lack memory, as on a full PC
+// (RENODX_TW_TEST_FG_STARTS_REFUSED): the first for its thread, the second for its DXGI factory, three for one of the two queues
+// AMD's library makes for itself (it ends the helper there). Bars (12-26, before any run):
+// Q1 the wait is the status and one line of the log, frame generation is not given up, and the helper lives.
+// Q2 it is asked again by itself: FSR starts within 30 s and not before 5 s (five waits of 1 s), then no frame of 60 is missed.
+// Q3 off until its chain is gone, then on: a queue refused for another reason (E_INVALIDARG) gives FSR up within 30 s, the status
+//    says so, the helper lives and DLSS answers.
+// Must fail Q1 and Q2: CONTROL_FG_REFUSED_QUEUES_END_IT; must fail Q2 and Q3: CONTROL_FG_FSR_QUEUES_NOT_ASKED; must fail Q3 alone:
+// CONTROL_FG_EVERY_REFUSAL_WAITS.
 // tests.exe [child] [idle | switch | refused] (none: all parts): 0 passed, 1 failed, 2 not run (no frame generation here).
 #include <windows.h>
 #include <winternl.h>
@@ -196,7 +200,7 @@ int Child(std::string_view part) {
   const long base = bases.back();
   std::printf("  before frame generation: %ld MB\n", base);
   if (part == "refused") {
-    constexpr const char* REFUSED = "Windows refused its queues";
+    constexpr const char* WAITS = "Windows has no free memory";
     backend = bridge_api::FG_BACKEND_FSR;
     request.reset = true;
     const ULONGLONG started = GetTickCount64();
@@ -206,22 +210,37 @@ int Child(std::string_view part) {
     while (!answered && !failed && GetTickCount64() - started < 60000 && (refused_at == 0 || GetTickCount64() - refused_at < 30000)) {
       answered = frame(true);
       failed = bridge_api::FrameGenerationFailed();
-      if (refused_at == 0 && bridge_api::FrameGenerationStatus().find(REFUSED) != std::string::npos) {
+      if (refused_at == 0 && bridge_api::FrameGenerationStatus().find(WAITS) != std::string::npos) {
         refused_at = GetTickCount64();
         std::printf("  %s\n", bridge_api::FrameGenerationStatus().c_str());
       }
     }
     const ULONGLONG waited = (refused_at == 0 ? 0 : GetTickCount64() - refused_at);
-    const size_t lines = Numbers(ReadLog(), REFUSED, "(0x").size();
-    const bool alive = WaitForSingleObject(bridge_api::bridge.process, 0) == WAIT_TIMEOUT;
-    check(refused_at != 0 && lines == 1 && !failed && alive,
-          std::format("Q1 the refusal {} the status, {} lines of it, frame generation {}, the helper {}", (refused_at != 0 ? "is" : "is not"), lines,
-                      (failed ? "given up" : "goes on"), (alive ? "lives" : "is gone")));
+    const size_t lines = Numbers(ReadLog(), WAITS, "(0x").size();
+    const auto alive = [] { return WaitForSingleObject(bridge_api::bridge.process, 0) == WAIT_TIMEOUT; };
+    check(refused_at != 0 && lines == 1 && !failed && alive(),
+          std::format("Q1 the wait {} the status, {} lines of it, frame generation {}, the helper {}", (refused_at != 0 ? "is" : "is not"), lines,
+                      (failed ? "given up" : "goes on"), (alive() ? "lives" : "is gone")));
     uint32_t missed = 0;
     for (int count = 0; answered && count < 60; ++count) missed += (frame(true) ? 0u : 1u);
-    check(answered && waited >= 2000 && missed == 0,
+    check(answered && waited >= 5000 && missed == 0,
           std::format("Q2 FSR {} {} ms after the refusal, {} of 60 frames missed ({})", (answered ? "started" : "did not start"), waited, missed,
                       bridge_api::FrameGenerationStatus()));
+    // Off for longer than the idle time: the next frame with it on is a new start.
+    off();
+    for (const ULONGLONG stopped = GetTickCount64(); GetTickCount64() - stopped < 5000;) frame(false);
+    bool given_up = false;
+    bool started_again = false;
+    for (const ULONGLONG again = GetTickCount64(); answered && !given_up && !started_again && GetTickCount64() - again < 30000;) {
+      started_again = frame(true);
+      given_up = bridge_api::FrameGenerationFailed();
+    }
+    const std::string reason = bridge_api::FrameGenerationStatus();
+    bool dlss = false;
+    for (const ULONGLONG without = GetTickCount64(); !dlss && GetTickCount64() - without < 10000;) dlss = frame(false);
+    check(given_up && reason.find("Windows refused its queues (0x80070057)") != std::string::npos && dlss && alive(),
+          std::format("Q3 FSR {} at a refusal for another reason, DLSS {}, the helper {} ({})", (given_up ? "given up" : "not given up"),
+                      (dlss ? "answers" : "does not answer"), (alive() ? "lives" : "is gone"), reason));
   } else if (part == "idle") {
     // On for 2 s: the presents answered from the first one on, or 0.
     const auto on = [&](const std::string& when) {
@@ -499,7 +518,7 @@ int main(int argc, char** argv) {
   int result = 0;
   for (const char* const part : {"idle", "switch", "refused"}) {
     if (argc > 1 && std::strcmp(argv[1], part) != 0) continue;
-    SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_FSR_QUEUES_REFUSED", (std::strcmp(part, "refused") == 0 ? L"3" : nullptr));
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_FG_STARTS_REFUSED", (std::strcmp(part, "refused") == 0 ? L"5" : nullptr));
     DeleteFileA(LOG);
     std::wstring command = L"\"" + path + L"\" child " + std::wstring(part, part + std::strlen(part));
     STARTUPINFOW startup = {.cb = sizeof(startup), .lpDesktop = desktop_name, .dwFlags = STARTF_USESTDHANDLES,
