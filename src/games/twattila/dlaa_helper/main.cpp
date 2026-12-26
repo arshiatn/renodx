@@ -2076,6 +2076,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     // (rtx_ngx_wrapper.cpp:369-378)]. Not a removed device, asked for or made ahead: held, it would refuse the next one made
     // (MakeOwnDevice).
     const bool keep_reconstruction = settings_ask(twattila::dlaa_bridge::WARM_RECONSTRUCTION) && !reconstruction->Lost();
+    // [OURS] What NVIDIA refused is asked for again behind such a pause (the next battle): its memory can be free by then, and nothing else
+    // asks while the player changes nothing. NVIDIA's own asks at each evaluation (rr_d3d12.hpp), which holds the game's thread each time.
+    if (as_of - rr_used > IDLE_RELEASE) {
+      reconstruction->AskAgain();
+    }
     if (reconstruction_live && as_of - rr_used > IDLE_RELEASE
         && (reconstruction->Lost() || !held_for_first_use(twattila::dlaa_bridge::WARM_RECONSTRUCTION))
         && (!keep_reconstruction || test_free_reconstruction)) {
@@ -3136,7 +3141,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       // the addon told (its rays then denoise without RR), the reason in front of DLSS's status.
       answer_reconstruction_refused(shared->ray_reconstruction != 0);
       std::string refusal;
-      if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
+      if (shared->ray_reconstruction != 0) refusal = reconstruction->Status(reconstruction_key()) + "; ";
       if (!backend.Settled()) {
         wait_scene_device();
       }

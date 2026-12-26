@@ -931,12 +931,12 @@ int RunCase(std::string_view name) {
   }
   if (name == "reconstruction_alone") {
     // R-3340 (bars of 12-26 06:5x, before any run): nvngx_dlss.dll missing (the helper's test switch), Ray Reconstruction's own DLL there,
-    // and NVIDIA's runtime refuses Ray Reconstruction's first creation: FSR has every frame and NVIDIA is not asked again, until the player
+    // and NVIDIA's runtime refuses Ray Reconstruction at one size, twice: FSR has every frame and NVIDIA is not asked again, until the player
     // picks another size: Ray Reconstruction is back, no restart. DLSS alone can not start then; Ray Reconstruction chosen again has every frame.
     // Added 12-26 07:1x, before any run: the first frame of each of its three sets goes without its guides, so the helper tries DLSS there,
     // which can not start: that ends nothing.
     SetEnvironmentVariableW(L"RENODX_TW_TEST_NO_DLSS", L"1");
-    SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS", L"1");
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH", L"1920");
     menus.width = 3840;
     menus.height = 2160;
     menus.guides = true;
@@ -967,7 +967,7 @@ int RunCase(std::string_view name) {
           "refused for this choice alone");
     menus.upscaler = UPSCALER_FSR;
     runs("FSR in its place");
-    Check(Lines("Ray Reconstruction could not be created") == 1 && Lines("Ray Reconstruction created:") == 0, "NVIDIA is not asked again");
+    Check(Lines("Ray Reconstruction could not be created") == 2 && Lines("Ray Reconstruction created:") == 0, "NVIDIA is asked twice, not again");
     menus.input = {2560, 1440};
     choice.quality = 2.f / 3.f;
     Check(!DlssRefused(choice), "another size: asked for again");
@@ -984,10 +984,41 @@ int RunCase(std::string_view name) {
     Check(!DlssRefused(choice), "Ray Reconstruction chosen: asked for");
     menus.upscaler = UPSCALER_DLSS;
     runs("Ray Reconstruction beside a DLSS that can not start");
-    Check(bridge.shared->dlss_refused == 0 && Lines("Ray Reconstruction could not be created") == 1, "nothing refused since");
+    Check(bridge.shared->dlss_refused == 0 && Lines("Ray Reconstruction could not be created") == 2, "nothing refused since");
     std::printf("  %u first frames without guides, DLSS refused in each\n", menus.bare_refusals);
     Check(menus.bare_refusals == 3, "each set's first frame went without Ray Reconstruction, DLSS refused there");
     Check(!bridge.failed && bridge.restarts == 0 && GetProcessId(bridge.process) == helper_id, "the same helper");
+    return end();
+  }
+  if (name == "reconstruction_refused") {
+    // R-3340 (bars of 12-26 20:4x, before any run): NVIDIA's runtime refuses Ray Reconstruction for want of video memory, at half the size alone or
+    // at every size (RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH=960 or -1); the settings ask for it all the time, the set stays. The frames' size as the
+    // add-on takes it after the tone mapper (anti_aliasing.hpp Update: below 100 % only behind a frame that had an upscaler), so 100 % comes
+    // between the refused ones. Each refused size is asked for twice, then DLSS has every frame and the player is told why; behind a pause of
+    // over 10 s, the next battle, the same once more.
+    std::array<wchar_t, 8> width = {};
+    GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_CREATE_FAILS_WIDTH", width.data(), static_cast<DWORD>(width.size()));
+    const unsigned asked = (width[0] == L'-' ? 4 : 2);  // two sizes, or one
+    menus.Tell(WARM_DLSS | WARM_RECONSTRUCTION, "both runtimes made in the menus");
+    menus.guides = true;
+    for (unsigned battle = 1; battle <= 2; ++battle) {
+      bool ran = false;
+      const auto dlss_instead = [&] {
+        menus.input_percent = (ran ? 50 : 100);
+        ran = menus.Evaluate(true);
+        return ran && menus.input_percent == 50 && bridge.rr_refused && !bridge.reconstructing;
+      };
+      unsigned frames = 1;
+      for (const auto started = Clock::now(); !dlss_instead() && MsSince(started) < 20000.0;) ++frames;
+      bool all = true;
+      for (unsigned frame = 0; frame < 60; ++frame) all = dlss_instead() && all;
+      const unsigned refusals = Lines("Ray Reconstruction could not be created");
+      std::printf("  battle %u: DLSS in its place from frame %u on, %u creations refused so far; %s\n", battle, frames, refusals, bridge.status.c_str());
+      Check(refusals == asked * battle, (battle == 1 ? "each refused size asked for twice, not again" : "asked for again behind the pause, twice"));
+      Check(all && bridge.status.find("not enough video memory") != std::string::npos, "DLSS has every frame behind it, the player is told why");
+      menus.PresentFor(15000);
+    }
+    Check(Lines(RECONSTRUCTION_MADE) == 1 && !bridge.failed && bridge.restarts == 0, "its runtime stays, the same helper");
     return end();
   }
   if (name == "no_size") {
