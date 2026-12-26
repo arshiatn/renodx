@@ -94,16 +94,16 @@ try {
     if ($ControlSkyHelper -ne '') {
       $controlRoot = (Resolve-Path -LiteralPath $ControlSkyHelper).Path
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-      foreach ($fault in 1..6) {
-        $env:RENODX_TW_CONTROL_SKY_MAP = $fault
+      foreach ($planted in 1..6) {  # not $fault: the parameter's, whose ValidateSet refuses a number
+        $env:RENODX_TW_CONTROL_SKY_MAP = $planted
         $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'sky') 8)
         $code = $LASTEXITCODE
         $env:RENODX_TW_CONTROL_SKY_MAP = $null
         $output
-        $line = if ($fault -eq 5) { 'FAIL: the light cache starts empty at each new form' } else { "FAIL: the open floor has this frame's sky" }
-        if ($code -eq 0) { throw "CONTROL_SKY_MAP ${fault}: the helper passed the sky map regression" }
-        if (-not @($output | Where-Object { $_.StartsWith($line) }).Count) { throw "CONTROL_SKY_MAP ${fault}: NOT PROVEN, the regression failed before its own check ('$line' missing)" }
-        "CONTROL_SKY_MAP ${fault}: the sky map regression failed on its own check, as it must"
+        $line = if ($planted -eq 5) { 'FAIL: the light cache starts empty at each new form' } else { "FAIL: the open floor has this frame's sky" }
+        if ($code -eq 0) { throw "CONTROL_SKY_MAP ${planted}: the helper passed the sky map regression" }
+        if (-not @($output | Where-Object { $_.StartsWith($line) }).Count) { throw "CONTROL_SKY_MAP ${planted}: NOT PROVEN, the regression failed before its own check ('$line' missing)" }
+        "CONTROL_SKY_MAP ${planted}: the sky map regression failed on its own check, as it must"
       }
     }
     if ($SkyMap) { exit 0 }  # the last fault ended its program with an error, as it must

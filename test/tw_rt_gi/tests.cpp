@@ -69,8 +69,8 @@
 //    wall the camera does not see, once at the picture's left and once at its top, under an even sky of 1: half sky + half wall x albedo x half
 //    sky, from 0.04 m off the wall on; the paths' loop and SHaRC's with an empty cache. The host's own text says how many surfaces past the first it hands on.
 //    No roulette: a ray that met the wall brings the wall's albedo or nothing, never more. The same request without the one ray's sign
-//    (Path Tracing at 0 Bounces) has it. With NVIDIA's Sky Light the one ray brings the sky's map at MIP 5; the same request without the
-//    sign, and the Game's Look, bring it at MIP 0.
+//    (Path Tracing at 0 Bounces) has it. With NVIDIA's Sky Light the one ray, and the one from its hit, bring the sky's map at MIP 5; the
+//    same request without the sign, and the Game's Look, bring it at MIP 0.
 // 26. The campaign map, 0.04 units a metre, its ground and a ceiling 2 m up two triangles of 678 x 556 units each, the camera 500 units
 //    from the map's corner: the furnace's light is 1 there and in the same room at full size (each visibility ray ends 0.02 m, not
 //    units, before its sample), and none comes through a wall 0.3 m (0.012 units) under the ceiling.
@@ -2231,6 +2231,9 @@ int main(int argc, char** argv) {
     }
     execute();
     bound["env_map"] = {map.Get()};
+    std::vector<std::array<float, 3>> wall_corners(ground.begin(), ground.end());
+    wall_corners.insert(wall_corners.end(), wall_left.begin(), wall_left.end());
+    const Scene walled = scene_of(wall_corners);
     struct SkyAsked {
       const char* name;
       uint32_t form;  // rt_env.hlsli ENV_FORM_*
@@ -2255,6 +2258,21 @@ int main(int argc, char** argv) {
         const bool held = std::abs(least.y - asked.wanted) <= 0.001f && std::abs(most.y - asked.wanted) <= 0.001f;
         std::printf("   %s, %s: %.4f to %.4f (%.2f)%s\n", asked.name, build, least.y, most.y, asked.wanted, held ? "" : "  OFF");
         holds &= held;
+        if (asked.lights == 0u) continue;  // the roulette's boost
+        // Beside the wall: a ray that met it brings the wall's albedo x the sky at the same MIP [NV: RTXPT 1.9.0 IntroSample/RTGI.hlsl:149].
+        ask(pass, walled);
+        set(pass, "Settings", "frame", ++frame);
+        dispatch(pass, STRIP, STRIP);
+        read(bounce.Get(), &light, 0, STRIP, STRIP);
+        size_t from_wall = 0;
+        size_t brighter = 0;
+        for (const Float4& texel : light) {
+          from_wall += (std::abs(texel.y - (ALBEDO * asked.wanted)) <= 0.01f * ALBEDO * asked.wanted) ? 1 : 0;
+          brighter += ((texel.y > 1.01f * ALBEDO * asked.wanted && texel.y < 0.99f * asked.wanted) || texel.y > 1.01f * asked.wanted) ? 1 : 0;
+        }
+        std::printf("   %s, %s: %zu rays by the wall, %zu brighter than it or the sky%s\n", asked.name, build, from_wall, brighter,
+                    (from_wall != 0 && brighter == 0) ? "" : "  OFF");
+        holds &= from_wall != 0 && brighter == 0;
       }
     }
     bound.erase("env_map");
@@ -2640,6 +2658,8 @@ int main(int argc, char** argv) {
        "coming = surface.normal;", 17},
       {"SH: the surface's normal for the path's direction", "rt_path.hlsli", "nrd_direction[id] = float4(direction_sum / samples, 0.f);", "nrd_direction[id] = float4(0.f, 1.f, 0.f, 0.f);", 17},
       {"one ray: NVIDIA's sky at MIP 0", "rt_path.hlsli", "mip = 5.f;", "mip = 0.f;", 25},
+      {"one ray: NVIDIA's sky at MIP 0 for the ray from its hit", "rt_path.hlsli", "if ((lights_in_bounce & LIGHTS_ONE_RAY) != 0u && env_fit[0].form == ENV_FORM_NVIDIA) {",
+       "if (vertex == 0u && (lights_in_bounce & LIGHTS_ONE_RAY) != 0u && env_fit[0].form == ENV_FORM_NVIDIA) {", 25},
       {"Path Tracing at 0 Bounces: NVIDIA's sky at the one ray's MIP", "rt_path.hlsli", "if ((lights_in_bounce & LIGHTS_ONE_RAY) != 0u && env_fit[0].form == ENV_FORM_NVIDIA) {",
        "if (env_fit[0].form == ENV_FORM_NVIDIA) {", 25},
       // Each in the paths' loop, then in SHaRC's.

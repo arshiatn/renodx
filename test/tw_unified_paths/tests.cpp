@@ -60,7 +60,7 @@
 //    asks for that sky with the cube's side and copy count from the frame after the first copy on, reflections off or on, at every traced
 //    place of the slider; without a copy in this or the last frame, with new textures nobody wrote yet, on the campaign map (its cube is as
 //    good a picture, of another place), with a cube of 8 bits a colour, or with one larger than the textures (said once in the log): Game's
-//    Look and the page's word for it. The row at 0, shown at the traced places alone, given back by Reset.
+//    Look and the page's word for it. The row at 0, shown at the traced places alone, back at 0 by RT/PT and by Reset, as the page's other rows.
 // T25 (Attila 64) The Light Bounce alone by ReSTIR PT (the row ReSTIR PT with NRD, and its value 2, every denoiser): Ray Reconstruction / NRD /
 //    Built-in x a saved ReSTIR PT x Shadows, every row it takes over turned on: the settings, the trace's and the bounce's whole words;
 //    the first trace of a battle says that ReSTIR PT comes.
@@ -1767,7 +1767,7 @@ static bool SkyLight(Scene* scene) {
     out.bounce = BounceFrame(scene, {}).bounce;
     out.missing = core::internal::sky_picture_missing.load();
     if (pass != NO_PASS) {
-      history::campaign_frames.store((pass == CAMPAIGN) ? 2u : 0u);  // the map's draws come after the bounce
+      history::campaign_frames.store((pass == CAMPAIGN) ? 1u : 0u);  // what the next bounce finds: the map's draws say 2, the present takes 1
       core::Reflections(scene->context.Get(), nullptr, nullptr, cubes[pass].Get());
     }
     out.reflections = Asked(3);
@@ -1852,17 +1852,17 @@ static bool SkyLight(Scene* scene) {
     EXPECT((*row)->is_visible() == (method >= page::GI_RAYS) && (*row)->is_enabled());
   }
   renodx::utils::settings::settings = &rows.settings;
-  rows.rays.sky_light = 1.f;
   const auto press = [&](const char* label) {
+    rows.rays.sky_light = 1.f;
     (*std::ranges::find_if(rows.settings, [label](const renodx::utils::settings::Setting* setting) {
       return setting->value_type == renodx::utils::settings::SettingValueType::BUTTON && setting->label == label;
     }))->on_change();
     return rows.rays.sky_light;
   };
-  const bool kept = press("RT/PT") == 1.f;
-  const bool given_back = press("Reset") == 0.f;
+  const bool by_preset = press("RT/PT") == 0.f;
+  const bool by_reset = press("Reset") == 0.f;
   renodx::utils::settings::settings = &Page().settings;
-  EXPECT(kept && given_back);
+  EXPECT(by_preset && by_reset);
   return true;
 }
 #else

@@ -43,7 +43,10 @@
 // E-7: a black sky: every draw's density and light 0, its direction finite.
 // NVIDIA's Sky Light (R-3362), from two made sky cubes of 64 a side: one smooth with x y, y z and z x terms, and the same with its
 // straight-down face one colour brighter than any sky, as the game's cube has it.
-// E-8: EnvEval is the cube read by direction, y at least 0 (the test's own linear read), within 1.47 % of it + 1 % of the mean.
+// E-8: EnvEval is the cube read by direction, y at least 0 (the test's own linear read), within 1.47 % of it + 1 % of the mean. Under the
+//   horizon each direction has the horizon's light, so all of it meets in one point straight down, and the format draws each 4 x 4 block
+//   there on one line between two colours. So the same bar is judged on the map before the packing, by the test's own read of it; second,
+//   after it: the range of the blocks read there more, as E-5b allows a packed texel.
 //   E-8b: an open plane under the map gets that read's cosine mean within 1 %, 1,006 normals. E-8c: EnvPlane gets the nine numbers' light
 //   of the same read within 1 % of the channel's mean. E-8d: EnvReceiver and the scale are 1.
 // E-9: the same cube 60 times: no bake. E-9b: one texel's green a half's step up, two texels changed places, Game's Look and back: one
@@ -212,6 +215,10 @@ struct Result {
   uint32_t missed_changes = 0;  // of 19
   uint64_t wrong_black = 0;     // E-7
   double picture_off = 0.0;       // E-8, of its bar
+  double picture_unpacked = 0.0;  // before the packing
+  double picture_off_second = 0.0;
+  double picture_worst = 0.0;     // degrees from straight down of the direction furthest off, and of the farthest one over the bar
+  double picture_farthest = 0.0;
   double picture_plane = 0.0;     // E-8b
   double picture_numbers = 0.0;   // E-8c
   double picture_factor = 0.0;    // E-8d, off 1
@@ -1246,6 +1253,32 @@ int main(int argc, char** argv) {
       const std::vector<std::array<float, 4>> planes = read_lights(NORMALS + 6);
       dispatch(with.read.Get(), 0, 0, {.count = PLANE_DIRECTIONS}, {PLANE_DIRECTIONS / 64, 1, 1});
       const std::vector<std::array<float, 4>> sky = read_lights(PLANE_DIRECTIONS);
+      // MIP 0 before the packing, and the range of the block a texel lies in.
+      Picture unpacked = {.side = CUBE};
+      Picture ranges = {.side = CUBE};
+      for (uint32_t face = 0; face < 6; ++face) {
+        std::vector<Bits> before;
+        std::vector<Bits> after;
+        read_faces(0, face, &before, &after);
+        const size_t first = unpacked.texels.size();
+        for (const Bits& bits : before) {
+          unpacked.texels.push_back({DirectX::PackedVector::XMConvertHalfToFloat(bits[0]), DirectX::PackedVector::XMConvertHalfToFloat(bits[1]), DirectX::PackedVector::XMConvertHalfToFloat(bits[2])});
+        }
+        ranges.texels.resize(unpacked.texels.size());
+        for (size_t block = 0; block < before.size() / 16; ++block) {
+          const size_t corner = first + block / (CUBE / 4) * 4 * CUBE + block % (CUBE / 4) * 4;
+          for (int channel = 0; channel < 3; ++channel) {
+            float least = 1e9f;
+            float largest = 0.f;
+            for (size_t texel = 0; texel < 16; ++texel) {
+              const float light = unpacked.texels[corner + texel / 4 * CUBE + texel % 4][channel];
+              least = std::min(least, light);
+              largest = std::max(largest, light);
+            }
+            for (size_t texel = 0; texel < 16; ++texel) ranges.texels[corner + texel / 4 * CUBE + texel % 4][channel] = largest - least;
+          }
+        }
+      }
       std::vector<Colour> truth(PLANE_DIRECTIONS);
       // The nine numbers a channel: 1, x, y, z, x^2 - 1/3, y^2 - 1/3, z^2 - 1/3, x y, y z, z x (their light on a plane: 1, 2/3, 1/4).
       std::array<std::array<double, 10>, 3> numbers = {};
@@ -1263,9 +1296,19 @@ int main(int argc, char** argv) {
         }
       }
       for (uint32_t direction = 0; direction < PLANE_DIRECTIONS; ++direction) {
+        const Colour before = ReadPicture(unpacked, plane_directions[direction]);
+        const Colour range = ReadPicture(ranges, plane_directions[direction]);
+        const double from_below = std::acos(std::clamp(-plane_directions[direction][1], -1.0, 1.0)) * 180.0 / std::numbers::pi;
         for (int channel = 0; channel < 3; ++channel) {
-          result->picture_off = std::max(result->picture_off, std::abs(sky[direction][channel] - truth[direction][channel])
-                                                                  / (0.0147 * truth[direction][channel] + 0.01 * numbers[channel][0]));
+          const double allowed = 0.0147 * truth[direction][channel] + 0.01 * numbers[channel][0];
+          const double off = std::abs(sky[direction][channel] - truth[direction][channel]);
+          if (off / allowed > result->picture_off) {
+            result->picture_off = off / allowed;
+            result->picture_worst = from_below;
+          }
+          if (off > allowed) result->picture_farthest = std::max(result->picture_farthest, from_below);
+          result->picture_unpacked = std::max(result->picture_unpacked, std::abs(before[channel] - truth[direction][channel]) / allowed);
+          result->picture_off_second = std::max(result->picture_off_second, off / (allowed + range[channel]));
         }
       }
       for (size_t normal = 0; normal < normals.size(); ++normal) {
@@ -1384,14 +1427,16 @@ int main(int argc, char** argv) {
     bar(result.wrong_black == 0, "E-7");
   }
   const auto print_pictures = [](const Result& result) {
-    std::printf("E-8 the sky cube %.3f of its bar, E-8b an open plane %.4f %%, E-8c without a ray %.4f %%, E-8d factor and scale off 1 by %.4f; E-9 %u bakes of 60 under one cube, E-9b/c %u of 4 changes missed\n",
-                result.picture_off, 100.0 * result.picture_plane, 100.0 * result.picture_numbers, result.picture_factor, result.picture_idle, result.picture_missed);
+    std::printf("E-8 the sky cube %.3f of its bar (the worst %.2f degrees from straight down, the farthest over it %.2f; before the packing %.3f; second %.3f), E-8b an open plane %.4f %%, E-8c without a ray %.4f %%, E-8d factor and scale off 1 by %.4f; E-9 %u bakes of 60 under one cube, E-9b/c %u of 4 changes missed\n",
+                result.picture_off, result.picture_worst, result.picture_farthest, result.picture_unpacked, result.picture_off_second, 100.0 * result.picture_plane, 100.0 * result.picture_numbers, result.picture_factor, result.picture_idle, result.picture_missed);
   };
   {
     Result result;
     CHECK(judge_pictures(shipped, &result));
     print_pictures(result);
-    bar(result.picture_off <= 1.0, "E-8");
+    first_bar(result.picture_off <= 1.0, "E-8", "straight down the horizon's colours meet in one block, which the format draws on one line");
+    bar(result.picture_unpacked <= 1.0, "E-8 before the packing");
+    bar(result.picture_off_second <= 1.0, "E-8, second");
     bar(result.picture_plane <= 0.01, "E-8b");
     bar(result.picture_numbers <= 0.01, "E-8c");
     bar(result.picture_factor == 0.0, "E-8d");
@@ -1410,7 +1455,7 @@ int main(int argc, char** argv) {
     size_t cube;
     bool (*caught)(const Result& result);
   };
-  const std::array<Mutant, 37> mutants = {{
+  const std::array<Mutant, 38> mutants = {{
       {.name = "M1 degree 2 not divided by 1/4", .file = BAKE, .text = "4.f * up_bend * 0.5f", .instead = "up_bend * 0.5f", .cube = 7,
        .caught = [](const Result& result) { return result.closed > 0.01; }},
       {.name = "M2 the column drawn evenly", .file = ENVIRONMENT, .text = "(sum > 0.f) ? left_sum / sum : 0.5f", .instead = "0.5f", .cube = 3,
@@ -1473,9 +1518,9 @@ int main(int argc, char** argv) {
        .instead = "if (texels[0].x < 1.0f) { [unroll] for (uint dark = 0; dark < 8; ++dark) { const float3 held = texels[dark]; texels[dark] = texels[15 - dark]; texels[15 - dark] = held; } }\n\t\tEncodeP1(block, blockMSLE, texels);",
        .cube = MADE, .caught = [](const Result& result) { return result.ramp_off_drawn > 1.0; }},
       {.name = "M29 the sky under the horizon read", .file = BAKE, .text = "max(direction.y, 0.f)", .instead = "direction.y", .cube = PICTURES,
-       .caught = [](const Result& result) { return result.picture_off > 1.0 && result.picture_plane > 0.01; }},
+       .caught = [](const Result& result) { return result.picture_unpacked > 1.0 && result.picture_off_second > 1.0 && result.picture_plane > 0.01; }},
       {.name = "M30 the sky cube turned", .file = BAKE, .text = "max(direction.y, 0.f), direction.z)", .instead = "max(direction.y, 0.f), -direction.z)", .cube = PICTURES,
-       .caught = [](const Result& result) { return result.picture_off > 1.0 && result.picture_plane > 0.01; }},
+       .caught = [](const Result& result) { return result.picture_unpacked > 1.0 && result.picture_off_second > 1.0 && result.picture_plane > 0.01; }},
       {.name = "M31 the game's scale on NVIDIA's", .file = BAKE, .text = "(form == ENV_FORM_GAME_LOOK) ? sun[uint2(4u, 0u)].w : 1.f", .instead = "sun[uint2(4u, 0u)].w", .cube = PICTURES,
        .caught = [](const Result& result) { return result.picture_factor > 0.0 && result.picture_plane > 0.01; }},
       {.name = "M32 the game's look on NVIDIA's", .file = ENVIRONMENT, .text = "if (env_fit[0].form == ENV_FORM_NVIDIA) return 1.f;", .instead = "", .cube = PICTURES,
@@ -1490,6 +1535,8 @@ int main(int argc, char** argv) {
        .caught = [](const Result& result) { return result.picture_idle != 0; }},
       {.name = "M37 the sum not asked", .file = BAKE, .text = "if (any(seen != fit_out[0].picture.zw)) changed = true;", .instead = "", .cube = PICTURES,
        .caught = [](const Result& result) { return result.picture_missed != 0; }},
+      {.name = "M38 the sky's blocks on another face", .file = ENCODER, .text = "OutputTexture[uint3(blockCoord, faceIndex)] = block;", .instead = "OutputTexture[uint3(blockCoord, faceIndex ^ 1)] = block;", .cube = PICTURES,
+       .caught = [](const Result& result) { return result.picture_unpacked <= 1.0 && result.picture_off_second > 1.0; }},
   }};
   for (const Mutant& mutant : mutants) {
     std::array<std::string, SOURCES> mutated = texts;
