@@ -237,6 +237,7 @@ struct Moving {
   std::optional<Draw> draw;       // what it binds, `mesh`: whether a blend; not set: the caller has bound `writer`'s
   uint32_t writer = 0;
   material::Layout layout = {};
+  bool told = false;  // its capture tells the triangles of a thing (RtCapture::instances): clusters of its own for each
 };
 
 struct Program {
@@ -525,7 +526,8 @@ class Scene {
       if (goes_on) {
         captures.back().vertex_count += corners;
       } else {
-        captures.push_back({.key = thing.key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = corners, .flags = bridge_api::RT_DYNAMIC});
+        captures.push_back({.key = thing.key, .first_vertex = static_cast<uint32_t>(vertices.size()), .vertex_count = corners, .flags = bridge_api::RT_DYNAMIC,
+                            .instances = (thing.told ? thing.instance_corners / 3 : 0u)});
         slices.resize(captures.size());
         cutoffs.resize(captures.size());
         drawn.push_back(thing.key);
@@ -2199,6 +2201,7 @@ int MovingCell(Scene* scene, const std::filesystem::path& shaders) {
       if (index % 5 == 4 && turn == 1) continue;
       Moving& thing = scene->moving.emplace_back(things[which]);
       thing.draw = Draw{.mesh = (which == 2 ? &blended : &solid), .textures = 10 + (which * 7) + (index % 3), .constants = (which * 11) + index};
+      thing.told = index % 2 != 0;  // as the add-on sends it; the other frames as an older one did
       for (auto& place : thing.places) place[0] += static_cast<float>(index % 7);
     }
     // A thing's triangles in turn, then the house and the soldier.
