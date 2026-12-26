@@ -642,9 +642,13 @@ inline bool Ready(IDirect3DDevice9* host, std::span<const uint8_t> quad, std::sp
                   std::span<const uint8_t> writeback) {
   if (state.ready || state.failed) return state.ready;
   state.failed = true;
-  if (!MakeObjects(host, quad, prepare, writeback)
-      || !PrepareHelper(reinterpret_cast<ID3D11Device*>(renodx::utils::device_proxy::proxy_device_reshade->get_native()))) {
-    reshade::log::message(reshade::log::level::warning, "[R.U.S.E.] Anti-aliasing: the bridge didn't start (helper missing?): off");
+  if (!MakeObjects(host, quad, prepare, writeback)) {
+    reshade::log::message(reshade::log::level::warning, "[R.U.S.E.] Anti-aliasing: the textures shared with DirectX 11 could not be made: off");
+    return false;
+  }
+  if (!PrepareHelper(reinterpret_cast<ID3D11Device*>(renodx::utils::device_proxy::proxy_device_reshade->get_native()))) {
+    // A set without room is asked for again by the bridge, which has said why; a helper that is gone is not.
+    state.failed = twattila::dlaa_bridge::bridge.failed;
     return false;
   }
   ComPtr<IDirect3DDevice9Ex> host_ex;

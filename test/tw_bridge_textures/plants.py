@@ -57,6 +57,8 @@ PLANTS = {
     # A lack of memory taken for the driver's no: never asked for again.
     "memory_refused": ([(BRIDGE, "const bool refused = unmade_answer == E_INVALIDARG", "const bool refused = unmade_answer == E_OUTOFMEMORY || unmade_answer == E_INVALIDARG")],
                        [r"4 no video memory: the log", r"4 no video memory: the page", r"4 no video memory: asked for again", r"4 no video memory: the reason stays"]),
+    # The reason outlives the failure for the games that show Bridge::status itself.
+    "reason_outlives": ([(BRIDGE, "  if (std::exchange(bridge.refused_set, {}) != SetAsked{}) {\n", "  if (false) {\n")], [r"4 .*: then a set that can be made"]),
 }
 # Those that must stop the build: the changes, what lists.py or the compiler then says.
 STOPS = {

@@ -2269,6 +2269,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
       return false;
     }
     internal::PublishEmptySet();
+    // The helper did not answer it: said there, off for good.
+    if (bridge.failed) return false;
     if (!retryable) return internal::Fail(status + unmade);
     // 32-bit motion given up above while memory was short: asked for again with the set.
     if (options.motion_format != wanted.options.motion_format) {
@@ -2277,7 +2279,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.refused_set = wanted;
     const bool first = bridge.set_again.Failed(bridge.presents);
     // The same question gets the same answer [MS: D3D11_RESOURCE_MISC_SHARED_NTHANDLE: the runtime confirms that the shared resource works on
-    // the hardware (E_INVALIDARG); IDXGIResource1::CreateSharedHandle: DXGI_ERROR_INVALID_CALL].
+    // the hardware (it answers E_INVALIDARG, measured on an RTX 5090); IDXGIResource1::CreateSharedHandle: DXGI_ERROR_INVALID_CALL].
     const bool refused = unmade_answer == E_INVALIDARG || unmade_answer == DXGI_ERROR_INVALID_CALL;
     if (refused) {
       bridge.set_again.at = UINT64_MAX;
@@ -2388,6 +2390,11 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   internal::Publish(shared, std::span(transferred.data(), transferred_count));
   published = true;
   bridge.set_again = {};
+  // The reason goes with the failure: some games show Bridge::status itself, which else keeps it until the helper's first answer, a minute or
+  // more on a new driver.
+  if (std::exchange(bridge.refused_set, {}) != SetAsked{}) {
+    bridge.status = (bridge.shared->status[0] != '\0' ? bridge.shared->status : "DLAA: starting the helper");
+  }
   ++bridge.sets;
   if (keeps) {
     // The first present with new inputs [NV: RTXPT v1.9.0 Sample.cpp:2755 -> :3691]. Not the upscaler's: a new mode is a new feature, and

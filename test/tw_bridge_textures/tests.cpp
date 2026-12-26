@@ -450,7 +450,8 @@ void Refusals(const Card& card, UINT width, UINT height) {
     stand_in = S_OK;
     options = {.input_size = {width, height}};
     const Asked right = ask(card.game.Get(), options);
-    Bar(right.made && right.lines == 0 && bridge_api::StatusText() == bridge.shared->status, std::format("4 {}: then a set that can be made: the helper's status again", reason.name));
+    Bar(right.made && right.lines == 0 && bridge_api::StatusText() == bridge.shared->status && bridge.status == bridge.shared->status,
+        std::format("4 {}: then a set that can be made: the helper's status again", reason.name));
   }
   renodx::utils::vtable::Uninstall(&counted);
 }
