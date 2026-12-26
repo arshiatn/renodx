@@ -598,7 +598,9 @@ struct Game {
 // The helper up: its `done` at its ready, or its end.
 void HelperReady() {
   const std::array<HANDLE, 2> ready_or_end = {bridge_api::bridge.done, bridge_api::bridge.process};
-  Check(WaitForMultipleObjects(2, ready_or_end.data(), FALSE, END_LIMIT) == WAIT_OBJECT_0 && bridge_api::bridge.shared->ready == 1, "fake helper ready");
+  const bool ready = WaitForMultipleObjects(2, ready_or_end.data(), FALSE, END_LIMIT) == WAIT_OBJECT_0 && bridge_api::bridge.shared->ready == 1;
+  if (!ready) std::fprintf(stderr, "  the fake helper's last word: %s\n", bridge_api::bridge.shared->status);
+  Check(ready, "fake helper ready");
 }
 
 // WITH_DEVICE: the helper makes its D3D12 device before it is ready, for the cases that ask it something: seconds on a loaded

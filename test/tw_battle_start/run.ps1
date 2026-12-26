@@ -44,7 +44,9 @@ if ($Rows.Count -eq 0) {
     'case=exchange_smoke', 'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
 }
 $folder = (Resolve-Path -LiteralPath $RealHelper).Path
-Copy-Item -LiteralPath $exe -Destination $folder -Force
+# Not again where this very program stands already, and tried again for 30 s: the row before can still have it open.
+& robocopy (Split-Path $exe) $folder (Split-Path -Leaf $exe) /R:30 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "battle_start.exe could not be copied to $folder ($LASTEXITCODE)" }
 $failed = @()
 $record = Enter-CardTicket 'tw_battle_start' $NeedVramGb $NeedRamGb -NoLock:$NoLock
 try {
