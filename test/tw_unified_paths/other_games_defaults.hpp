@@ -119,6 +119,7 @@ inline const std::vector<OtherGamesDefault> OTHER_GAMES_DEFAULTS = {
     {"row", "RayTracedReflectionGraze", 0.f, 0.f},
     {"row", "RayTracedSpecularOcclusion", 0.f, 0.f},
     {"row", "RayTracedFogShadows", 0.f, 0.f},
+    {"row", "RayTracedFogLight", 0.f, 0.f},  // hidden there: no fog march
     {"row", "RayTracedRiverMirror", 0.f, 0.f},
     {"row", "RayTracedFasterAo", 0.f, 0.f},
     {"row", "RayTracedLeafMicromaps", 1.f, 1.f},
