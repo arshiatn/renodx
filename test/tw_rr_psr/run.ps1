@@ -49,7 +49,7 @@ if ($BuildOnly) { return }
 if ($Helper -ne '') {
   $there = Join-Path (Resolve-Path -LiteralPath $Helper).Path 'fog_guides_helper.exe'
   Copy-Item -LiteralPath (Join-Path $Out 'fog_guides_helper.exe') -Destination $there -Force
-  Invoke-OnCard $there -Minutes 6 -VramGb 4 -RamGb 4
+  Invoke-OnCard $there -Minutes 6 -VramGb 3 -RamGb 3
   if ($LASTEXITCODE -ne 0) { throw 'The fog through the helper: failed' }
   'MIRROR GUIDES: the fog through the helper PASS'
   return
