@@ -488,7 +488,8 @@ static bool WhatIsShown() {
   for (const Wanted& wanted : WANTED) {
     if (std::string(wanted.key) == "PathTracedUnifiedQuality") continue;
     const float kept = game.Value(wanted.key);
-    game.Set(wanted.key, kept == 0.f ? 1.f : kept == 1.f ? 2.f : 0.f);
+    // 0 or 1, never 2: Ray Reconstruction's 1 and 2 are both on, and Effects at Output Resolution reads 2 as 1.
+    game.Set(wanted.key, kept == 0.f ? 1.f : 0.f);
     EXPECT(game.Shown() == "Custom" && game.Value(page::LEVEL_KEY) == LEVEL_LOW);
     game.Set(wanted.key, kept);
     EXPECT(game.Shown() == "Low");
@@ -1134,8 +1135,10 @@ int main() {
   drawn.IsItemActive = [] { return mouse >= 0.; };
   imgui_function_table_instance() = &drawn;
   int failures = 0;
+  std::array<bool, GATES.size()> healthy = {};
   for (size_t index = 0; index < GATES.size(); ++index) {
     const bool passed = GATES[index].passes();
+    healthy[index] = passed;
     std::printf("%s: %s\n", passed ? "PASS" : "FAIL", GATES[index].name);
     failures += (passed ? 0 : 1);
   }
@@ -1165,10 +1168,12 @@ int main() {
     // 26: the rows from before the levels forgotten.
     if (mutant.number == 26) page::LEVEL_TABLES.pop_back();
     tw_level_mutant = mutant.number;
-    const bool caught = !GATES[mutant.gate].passes();
+    // A gate that is red without a fault catches nothing.
+    const bool caught = healthy[mutant.gate] && !GATES[mutant.gate].passes();
     tw_level_mutant = 0;
     page::LEVEL_TABLES = shipped;
-    std::printf("%s: %s in %s\n", caught ? "PASS caught" : "FAIL not caught", mutant.what, GATES[mutant.gate].name);
+    std::printf("%s: %s in %s\n", caught ? "PASS caught" : (healthy[mutant.gate] ? "FAIL not caught" : "FAIL not judged (red without it)"),
+                mutant.what, GATES[mutant.gate].name);
     failures += (caught ? 0 : 1);
   }
   std::printf(failures == 0 ? "QUALITY LEVELS: ALL PASSED\n" : "QUALITY LEVELS: %d FAILED\n", failures);

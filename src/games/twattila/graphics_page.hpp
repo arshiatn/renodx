@@ -1354,12 +1354,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       quality->is_visible = [quality, live] {
         // The pairing with DLSS's modes: [NV: dxvk-remix rtx_dlss.cpp:102-134].
         quality->tooltip = (live() ? "How much ray tracing costs and shows. High: the RT/PT button.\n"
-                                     "Low: for slower cards: fewer ray-traced reflections, one light bounce less, no Water Caustics;\n"
+                                     "Low: for slower cards: reflections from the screen, one light bounce less, no Water Caustics;\n"
                                      "without Ray Reconstruction coarser bounced light too.\n"
-                                     "NVIDIA pairs it with Performance at 1080p and Ultra Performance above.\n"
+                                     "RTX Remix pairs it with Performance at 1080p and Ultra Performance above.\n"
                                      "Medium: close to High, bounced light follows changes a little later.\n"
                                      "Ultra: one more light bounce, slower.\n"
-                                     "Your upscaler stays as it is."
+                                     "Your upscaler stays as it is. NVIDIA: turns Ray Reconstruction on."
                                    : "Turn ray tracing on first: RT/PT above.");
         return true;
       };

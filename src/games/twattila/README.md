@@ -3,7 +3,7 @@
 ## Next release: notes draft
 
 - New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
-  cards: fewer ray-traced reflections, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
+  cards: reflections from the screen, one light bounce less and no Water Caustics. Ray Reconstruction stays on; without it (AMD, Intel, FSR
   or XeSS) the bounced light is coarser too. Ultra adds a light bounce. **Auto RT/PT Quality** sets the level RTX Remix picks for a card like
   yours. A level shows only where it changes something on your card, "Custom" when you changed one of its rows. Your upscaler stays as it is.
   A saved level follows this mod's later versions; rows you changed yourself stay. (Not run in game.)

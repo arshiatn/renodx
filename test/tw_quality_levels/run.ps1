@@ -122,7 +122,7 @@ $mutants = @(
   @{ N = 45; Gate = 4; File = 'graphics_page.hpp'; What = 'a saved RT/PT held up by the caustics'; Anchor = '|| (row.key == CAUSTICS_ROW && level != LEVEL_LOW)'
      Edit = '|| (row.key == CAUSTICS_ROW && level != LEVEL_LOW && tw_level_mutant != 45)' },
   @{ N = 46; Gate = 2; File = 'graphics_page.hpp'; What = 'the caustics back at RT/PT''s 1'; Anchor = 'values.emplace_back(row.key, level_state.took_caustics);'
-     Edit = 'values.emplace_back(row.key, ((tw_level_mutant == 46 || tw_level_mutant == 40) ? 1.f : level_state.took_caustics));' },
+     Edit = 'values.emplace_back(row.key, ((tw_level_mutant == 46 || (tw_level_mutant == 40 && level_state.took_caustics == 0.f)) ? 1.f : level_state.took_caustics));' },
   @{ N = 48; Gate = 1; File = 'graphics_page.hpp'; What = 'Low offered for the caustics alone'; Anchor = 'return key == "PathTracedUnifiedQuality" && restir_pt;'
      Edit = 'return (tw_level_mutant == 48 && key == CAUSTICS_ROW) || (key == "PathTracedUnifiedQuality" && restir_pt);' },
   @{ N = 49; Gate = 7; File = 'addon.cpp'; What = 'the caustics'' old default left there'; Anchor = 'twattila::graphics_page::ClearSavedRows(2, {"WaterCaustics"}'
