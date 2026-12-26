@@ -53,14 +53,7 @@ class ShineTest {
   ShineTest(Gpu* gpu, std::string repository, std::string include, uint32_t set) : gpu_(gpu), repository_(std::move(repository)), include_(std::move(include)), first_index_(500'000 + (set * 8 * 65'536)) {}
 
   void Run() {
-    // The game's reflection cube, 2 from everywhere, and the lobes' mean weight.
-    environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
-    const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
-    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(environment_.Get(), side, twos.data(), 8);
-    namespace table = twattila::dlaa_helper::lobe_weight;
-    lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
-    gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
-    if (!gpu_->Execute()) return Check(false, "Shine: the cube");
+    if (!BuildCube()) return;
     if (!LARGE_PICTURE) {
       SumsAgree();
     }
@@ -97,7 +90,20 @@ class ShineTest {
     MatteKernels();
   }
 
- private:
+ protected:
+  // The game's reflection cube, 2 from everywhere, and the lobes' mean weight.
+  bool BuildCube() {
+    environment_ = gpu_->Texture(4, 4, DXGI_FORMAT_R16G16B16A16_FLOAT, 6);
+    const std::vector<std::array<uint16_t, 4>> twos(16, {0x4000, 0x4000, 0x4000, 0x3C00});
+    for (uint32_t side = 0; side < 6; ++side) gpu_->Fill(environment_.Get(), side, twos.data(), 8);
+    namespace table = twattila::dlaa_helper::lobe_weight;
+    lobe_weight_ = gpu_->Texture(table::SIZE, table::SIZE, DXGI_FORMAT_R16_UNORM);
+    gpu_->Fill(lobe_weight_.Get(), 0, table::TEXELS.data(), 2);
+    if (gpu_->Execute()) return true;
+    Check(false, "Shine: the cube");
+    return false;
+  }
+
   using Vector = std::array<double, 3>;
   static constexpr uint32_t FRAMES = 4;
   static constexpr double LIMIT = 0.01;

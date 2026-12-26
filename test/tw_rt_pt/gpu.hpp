@@ -237,7 +237,7 @@ class Gpu {
     const std::wstring wide_include(include.begin(), include.end());
     std::vector<std::wstring> wide_defines;
     for (const std::string& define : defines) wide_defines.emplace_back(define.begin(), define.end());
-    std::vector<LPCWSTR> arguments = {wide_path.c_str(), L"-T", micromaps ? L"cs_6_9" : L"cs_6_5", L"-E", L"main", L"-O3", L"-enable-16bit-types", L"-I", wide_include.c_str()};
+    std::vector<LPCWSTR> arguments = {wide_path.c_str(), L"-T", micromaps ? L"cs_6_9" : (std::ranges::find(defines, "RT_HIT_MATERIALS") != defines.end() ? L"cs_6_6" : L"cs_6_5"), L"-E", L"main", L"-O3", L"-enable-16bit-types", L"-I", wide_include.c_str()};
     const bool strict = std::ranges::find(defines, STRICT_DEFINE) != defines.end();
     if (strict) {
       arguments.push_back(L"-Gis");

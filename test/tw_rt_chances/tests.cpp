@@ -37,23 +37,19 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
+#include "../tw_hit_value.hpp"
 #include "../tw_rt_neeat/gpu.hpp"
 
 namespace {
 
-constexpr double PI = 3.14159265358979323846;
+using namespace tw_hit;
+
 constexpr uint32_t DRAWS = 500000u;  // test_phase_functions.py:95-97, as the sphere's cells and points
 constexpr uint32_t SEED = 20261223u;
 constexpr int CHI_SQUARES = 103;  // all rows'; Sidak's level for a family of them (chi2.py:634-692)
 constexpr double RETRY_ABOVE = 1e-6;  // a p between this and the level: three more seeds, each must pass
 
-using Vector = std::array<double, 3>;
 using Vector32 = std::array<float, 3>;
-double Dot(const Vector& a, const Vector& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-Vector Cross(const Vector& a, const Vector& b) { return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]}; }
-Vector Scaled(const Vector& a, double scale) { return {a[0] * scale, a[1] * scale, a[2] * scale}; }
-Vector Sum(const Vector& a, const Vector& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
-Vector Unit(const Vector& a) { return Scaled(a, 1. / std::sqrt(Dot(a, a))); }
 Vector Wide(const Vector32& a) { return {a[0], a[1], a[2]}; }
 Vector32 Narrow(const Vector& a) { return {static_cast<float>(a[0]), static_cast<float>(a[1]), static_cast<float>(a[2])}; }
 
@@ -184,22 +180,6 @@ class Square {
   int outside_ = 0;
 };
 
-// The turn (0 to 1) of `direction` round `axis`, and its sine squared to it.
-struct Around {
-  explicit Around(const Vector& axis) : axis(Unit(axis)), tangent(Unit(Cross({0., 1., 0.}, this->axis))), bitangent(Cross(this->axis, tangent)) {}
-  double Turn(const Vector& direction) const {
-    const double turn = std::atan2(Dot(direction, bitangent), Dot(direction, tangent)) / (2. * PI);
-    return turn - std::floor(turn);
-  }
-  double SineSquared(const Vector& direction) const {
-    const Vector across = Cross(axis, direction);
-    return Dot(across, across) / Dot(direction, direction);
-  }
-  Vector axis;
-  Vector tangent;
-  Vector bitangent;
-};
-
 // `points` a side a cell of a grid of WIDTH x HEIGHT cells that share their edges; the trapezoid rule over each cell.
 std::vector<double> CellSums(const std::vector<double>& values, int width, int height, int points) {
   const int step = points - 1;
@@ -219,85 +199,7 @@ std::vector<double> CellSums(const std::vector<double>& values, int width, int h
   return sums;
 }
 
-// D G2 / (4 n.v), the shine's BRDF x cosine at F = 1 [Heitz 2014, the height-correlated G2].
-double Shine(const Vector& view, const Vector& light, double alpha) {
-  if (light[2] <= 0.) return 0.;
-  const Vector half = Unit(Sum(view, light));
-  const double sine_squared = half[0] * half[0] + half[1] * half[1];
-  const double alpha_squared = alpha * alpha;
-  const double base = sine_squared + alpha_squared * (1. - sine_squared);
-  const auto lambda = [alpha_squared](double cosine) { return 0.5 * (std::sqrt(1. + alpha_squared * (1. - cosine * cosine) / (cosine * cosine)) - 1.); };
-  return alpha_squared / (PI * base * base) / (1. + lambda(view[2]) + lambda(light[2])) / (4. * view[2]);
-}
-
 constexpr double EDGE = 1e-6;  // so close to a plane the shader's 32 bits may stand on its other side
-
-// A hit's material, and the light it sends back, f x cosine in luminance, written a second time from the sources rt_material_slot.hlsli names.
-struct Hit {
-  enum Kind : uint32_t { SOLID = 1, LEAF = 2, SHEET = 3 };  // SLOT_*
-  std::string name;
-  Kind kind = SOLID;
-  Vector base = {0.5, 0.3, 0.2};
-  double opacity = 1.;
-  double leaf_light = 1.;
-  bool with_shine = false;
-  double roughness = 0.6;
-  Vector f0 = {0.04, 0.04, 0.04};
-  bool plain = false;
-  double bent = 35.;  // degrees between the shading normal and the triangle's
-  Vector normal = {};
-  Vector face = {};
-  Vector view = {};
-
-  static constexpr double THROUGH = 0.35;
-  double Through() const { return (kind == SHEET) ? THROUGH : 0.; }
-  bool Mirror() const { return with_shine && !plain && roughness < 0.04; }
-  static double Luminance(const Vector& colour) { return Dot(colour, {0.2126, 0.7152, 0.0722}); }
-
-  // Schlick, its far end 0 for a surface that does not shine.
-  Vector Fresnel(double cosine) const {
-    const double far = std::min(50. * f0[1], 1.);
-    const double rise = std::pow(1. - cosine, 5.);
-    return {f0[0] + (far - f0[0]) * rise, f0[1] + (far - f0[1]) * rise, f0[2] + (far - f0[2]) * rise};
-  }
-
-  double Matte(const Vector& light) const {
-    const double cosine = Dot(normal, light);
-    if (cosine <= 0.) {
-      if (kind == SHEET) return Luminance(base) * THROUGH * -cosine / PI;
-      if (kind != LEAF) return 0.;
-      // The forest's leaf: colour x mix(0.25, 1, x^1.5), no cosine, no 1 / pi; over the far side 2 pi (0.25 + 0.3). Never more than the front leaves.
-      Vector sent = {};
-      for (size_t i = 0; i < 3; ++i) {
-        const double whole = base[i] * Vector{0.85, 1.35, 0.45}[i] * leaf_light * (1.5 - 1.2 * opacity * opacity);
-        sent[i] = std::min(whole, (1. - base[i]) / (2. * PI * 0.55)) * (0.25 + 0.75 * std::pow(-cosine, 1.5));
-      }
-      return Luminance(sent);
-    }
-    if (kind == SOLID && Dot(face, light) <= 0.) return 0.;
-    double lobe = 1.;
-    if (with_shine && !plain) {  // Frostbite's, normalized
-      const double half = Dot(light, Unit(Sum(view, light)));
-      const double grazing = 0.5 * roughness + 2. * roughness * half * half - 1.;
-      lobe = (1. + grazing * std::pow(1. - cosine, 5.)) * (1. + grazing * std::pow(1. - Dot(normal, view), 5.)) * (1. - roughness * (1. - 1. / 1.51));
-    }
-    return Luminance(base) * (1. - Through()) * cosine / PI * lobe;
-  }
-
-  double Value(const Vector& light) const {
-    double value = Matte(light);
-    const double cosine = Dot(normal, light);
-    if (!with_shine || plain || Mirror() || cosine <= 0. || (kind == SOLID && Dot(face, light) <= 0.)) return value;
-    const Around frame(normal);
-    const auto local = [&frame](const Vector& a) { return Vector{Dot(a, frame.tangent), Dot(a, frame.bitangent), Dot(a, frame.axis)}; };
-    const double alpha = roughness * roughness;
-    const double shine = Shine(local(view), local(light), alpha);
-    const Vector facets = Fresnel(Dot(view, Unit(Sum(view, light))));
-    // Turquin's share for the bounces between the facets.
-    const double lost = 0.2 * alpha + (0.12 * alpha + 1.94 * alpha * alpha) * Dot(normal, view);
-    return value + shine * Luminance({facets[0] * (1. + f0[0] * lost), facets[1] * (1. + f0[1] * lost), facets[2] * (1. + f0[2] * lost)});
-  }
-};
 
 // A row's constants (probe.hlsl's Case) and its lobe.
 struct Row {
