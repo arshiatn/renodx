@@ -2532,7 +2532,8 @@ constexpr std::array<uint32_t, 18> UI_LIMIT_SHADERS = {
     0xD050EA51,  // fading picture
     0xF8033F65,  // fading picture
     0x27242CC7,  // burning dissolve
-    // 3D interface that maps its tones itself; its other shaders limit their colour or write plain light, which stays as it is.
+    // 3D interface that maps its tones itself; its other shaders write plain light, which stays as it is. The last two limit
+    // their colour, not their alpha (x the instance's).
     0x2614F232,  // see-through part
     0xECBD27AC,  // see-through part, with shadows
     0x85D33634,  // blended textures

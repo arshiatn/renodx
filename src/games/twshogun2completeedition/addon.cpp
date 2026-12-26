@@ -275,10 +275,9 @@ std::array<uint32_t, 2> evaluated_size = {};  // render thread
 
 // The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp). The sea's foam and wakes go into the
 // sea's colour overlay, 8-bit in the game too.
-constexpr std::array<uint32_t, 14> UI_LIMIT_SHADERS = {
+constexpr std::array<uint32_t, 13> UI_LIMIT_SHADERS = {
     0x890D6B85,  // ring around a round button
     0x74FF4396,  // sepia
-    0x13B5B852,  // brightness test picture
     0x08C14FA2,  // fading greyscale
     0x2E9EE500,  // routing flag
     0x2EDE9E26,  // routing flag in fog

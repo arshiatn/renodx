@@ -3,7 +3,7 @@
 ## Next release: notes draft
 
 - Changed: Settings preset **Off** shows the game's own picture. The graphics rows stay as you set them.
-- Fixed: the Winds of Magic globe could show broken pixels, and some text outlines were too strong. (Not run in game.)
+- Fixed: the Winds of Magic globe could show broken pixels. (Not run in game.)
 - Fixed: with the in-game MSAA on, ray-traced shadows no longer switch off **Screen-Space Shadows** for rays that never
   come. (Not run in game.)
 - Fixed: **Two Shadow Cascades Under Rays** goes back to all of the game's shadow cascades when the rays can't run any more

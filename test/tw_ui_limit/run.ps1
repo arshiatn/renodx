@@ -47,7 +47,7 @@ $table = Join-Path $PSScriptRoot 'shaders.tsv'
 $failed = @()
 # Name, program, folder of the addon.cpp files, the exit code and the fault its text must name.
 foreach ($run in @(@('this tree', 'ui_limit', $games, 0, '^PASS \(0\)'),
-                   @('planted: dot', 'ui_limit_dot', $games, 1, '^FAIL: .*\(sepia\): .*8-bit step off'),
+                   @('planted: dot', 'ui_limit_dot', $games, 1, '^FAIL: .*\(sepia\): \d+ values off the game'),
                    @('planted: list', 'ui_limit', $plantedGames, 1, '^FAIL: twwarhammer2: [0-9A-F]{8} is not in its list once'))) {
   "== $($run[0])"
   $text = @(Invoke-OnCard (Join-Path $OutDir "$($run[1]).exe") @($run[2], $table, $Dumps) -Minutes 6 -VramGb 1 -RamGb 1 -NoLock:$NoLock)

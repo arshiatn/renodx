@@ -5,14 +5,19 @@
 //    changed (Microsoft's disassembly, line by line), also behind another patch (its own hash no longer the game's: view_share.hpp
 //    OriginalHash); every 20th other pixel shader of the game comes back as it was. Patch refuses a write it doesn't know, a vertex
 //    shader and bytes cut short.
-// 3. Drawn 64 x 64 (64 tiles, each its own vertex values) with the same textures, constants and vertex values: the game's bytes into
-//    R8G8B8A8_UNORM as the game does, ours into R16G16B16A16_FLOAT as the add-on does, without a blend and with the interface's. The bar,
-//    written before the first run: every channel within one 8-bit step (1/255), no not-a-number in ours. Numbers: those that shipped
-//    layouts hold (PARAMETERS), then random ones from -2 to 4 (whatever a mod's layout may hold).
-//    Warhammer III's summed overlay: both sums limited to 0..1 first (our target keeps the sum; no shader can limit that).
-//    Warhammer: its target is R11G11B10_FLOAT: its black text outline drawn into that as well, both limited to 0..1 as its screen did;
-//    its globe, ring and sepia too, without a bar (the gap is printed).
-//    CONTROL: the game's bytes into the 16-bit target must miss the bar for every shader, else the draws don't reach the fault.
+// 3. Drawn 64 x 64 (64 tiles, each its own vertex values) with the same textures, constants and vertex values, without a blend and with
+//    the interface's: the game's bytes into R8G8B8A8_UNORM as the game does, ours into R16G16B16A16_FLOAT as the add-on does. Both
+//    against the exact numbers of the game's draw (Expected: its colours as R32G32B32A32_FLOAT, limited and blended by Direct3D 11's
+//    rules), each within its own format's rounding (OURS_*, GAME_*; written before the first run with them), no not-a-number in ours.
+//    Not the two pictures against each other: the card blends an 8-bit target at 8 bits, up to 1.4 steps off the exact number.
+//    Numbers: those that shipped layouts hold (PARAMETERS), then random ones from -2 to 4 (whatever a mod's layout may hold).
+//    A sum or a premultiplied draw can pass 1 behind the shader's limit (our target keeps it; no shader can limit that): ours limited to
+//    0..1 first.
+//    CONTROL: the game's bytes into the 16-bit target must be more than one 8-bit step off for every shader, else the draws don't reach
+//    the fault.
+// 4. Warhammer's own target is R11G11B10_FLOAT: no upper limit, only its screen stopped at 1. Each of its listed shaders, at full vertex
+//    alpha and with a shipped layout's numbers, must stand nearer to that screen with the limit than without. Its text outline must
+//    not ("out" in shaders.tsv: not in its list): at strength 2 its alpha passes 1 under a letter's soft edge, which the limit would change.
 #include <windows.h>
 
 #include <d3d11.h>
@@ -61,6 +66,16 @@ extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
 
 static constexpr UINT TARGET_SIZE = 64, TILES = 8, REGISTERS = 32;
 static constexpr float STEP = 1.f / 255.f;
+// The bars (Direct3D 11's functional spec). Ours: a half has steps of 1/2048 below 1, and a conversion to it goes toward zero (3.2.2): one
+// step, and a tenth for the last bits of two programs; with a blend at most 4.5: the colour and what lies below it (together one,
+// by their weights), the alpha (one, x their distance), the two products (1.5), their sum (one).
+static constexpr float OURS_PLAIN = 1.1f / 2048.f;
+static constexpr float OURS_BLENDED = 4.5f / 2048.f;
+// The game's: 0.6 of a step for a conversion (3.2.3.6); a blend needs no more than the target's own precision (17.5): the colour's,
+// the alpha's and the result's conversion and the two products' rounding (0.5 each).
+static constexpr float GAME_PLAIN = 0.6f * STEP;
+static constexpr float GAME_BLENDED = 2.8f * STEP;
+static constexpr float NOT_DRAWN = -12345.f;  // in the R32G32B32A32_FLOAT target
 using Float4 = std::array<float, 4>;
 using Bytes = std::vector<uint8_t>;
 using Picture = std::vector<float>;  // TARGET_SIZE x TARGET_SIZE x 4
@@ -84,11 +99,13 @@ struct Row {
   uint32_t hash = 0;
   std::string kind;
   int clip = -1;  // the input register with the clip rectangle (left, bottom, right, top); the next holds the pixel's place, the one before the layout's numbers
+  bool out = false;  // not in its game's list (4.)
 };
 
 // The layout's numbers that take a kind of shader out of 0..1 (shipped layouts of the games).
 static const std::map<std::string, std::vector<Float4>> PARAMETERS = {
     {"grey", {{1.f, 1.5f, 0.f, 0.f}, {1.f, 10.f, 0.f, 0.f}}},
+    {"sepia", {{1.f, 0.f, 0.f, 0.f}}},
     {"outline", {{1.f, 1.f, 1.f, 2.f}, {0.f, 0.f, 0.f, 2.f}}},
     {"shadow", {{1.f, 1.f, 3.f, 1.f}}},
     {"globe", {{1.f, 2.f, 0.8f, 0.f}}},
@@ -182,6 +199,8 @@ static Picture ReadBack(const Target& target) {
       float* pixel = &picture[(size_t{y} * TARGET_SIZE + x) * 4];
       if (target.format == DXGI_FORMAT_R8G8B8A8_UNORM) {
         for (int channel = 0; channel < 4; ++channel) pixel[channel] = static_cast<float>(line[x * 4 + channel]) / 255.f;
+      } else if (target.format == DXGI_FORMAT_R32G32B32A32_FLOAT) {
+        std::memcpy(pixel, line + x * 16, 16);
       } else if (target.format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
         for (int channel = 0; channel < 4; ++channel) {
           uint16_t half = 0;
@@ -202,21 +221,46 @@ static Picture ReadBack(const Target& target) {
   return picture;
 }
 
-// Channels apart by more than one 8-bit step, a not-a-number in `ours` counted as one; `limited`: both limited to 0..1 first (not
-// a number: 0); `channels`: 4, or 3 without the alpha.
-static size_t Apart(const Picture& game, const Picture& ours, bool limited, size_t channels, float* largest) {
-  size_t apart = 0;
-  for (size_t at = 0; at < game.size(); ++at) {
-    if (at % 4 >= channels) continue;
-    float a = game[at], b = ours[at];
-    if (limited) {
-      a = (a > 0.f ? std::min(a, 1.f) : 0.f);
-      b = (b > 0.f ? std::min(b, 1.f) : 0.f);
+// As an 8-bit target takes a value: not a number is 0.
+static float Limit(float value) {
+  return (value > 0.f ? std::min(value, 1.f) : 0.f);
+}
+
+// How a draw meets what lies below it. The alpha's factors: ONE and the colour's destination factor.
+struct Blending {
+  ComPtr<ID3D11BlendState> state;  // null: no blend
+  D3D11_BLEND source = D3D11_BLEND_ONE;
+  D3D11_BLEND destination = D3D11_BLEND_ZERO;
+};
+
+// What an 8-bit target makes of `colours` (the shader's, as R32G32B32A32_FLOAT) over `below`, before its rounding: each value limited to
+// 0..1 before the blend and the result again (Direct3D 11's functional spec, 17.5).
+static Picture Expected(const Picture& colours, const Picture& below, const Blending& blending) {
+  Picture expected = below;
+  for (size_t at = 0; at < colours.size(); at += 4) {
+    if (colours[at] == NOT_DRAWN) continue;
+    const float alpha = Limit(colours[at + 3]);
+    float kept = 0.f;
+    if (blending.destination == D3D11_BLEND_ONE) {
+      kept = 1.f;
+    } else if (blending.destination == D3D11_BLEND_INV_SRC_ALPHA) {
+      kept = 1.f - alpha;
     }
-    const float difference = std::fabs(a - b);
-    if (difference <= STEP) continue;
-    ++apart;
+    for (size_t channel = 0; channel < 4; ++channel) {
+      const float weight = (blending.source == D3D11_BLEND_SRC_ALPHA && channel < 3 ? alpha : 1.f);
+      expected[at + channel] = Limit((Limit(colours[at + channel]) * weight) + (below[at + channel] * kept));
+    }
+  }
+  return expected;
+}
+
+// Values of `picture` further than `bar` from the expected ones, a not-a-number counted as one; `limited`: limited to 0..1 first.
+static size_t Apart(const Picture& expected, const Picture& picture, bool limited, float bar, float* largest) {
+  size_t apart = 0;
+  for (size_t at = 0; at < expected.size(); ++at) {
+    const float difference = std::fabs(expected[at] - (limited ? Limit(picture[at]) : picture[at]));
     if (std::isfinite(difference)) *largest = std::max(*largest, difference);
+    if (!(difference <= bar)) ++apart;
   }
   return apart;
 }
@@ -319,15 +363,22 @@ static ComPtr<ID3D11Buffer> Constants(ID3D11ShaderReflectionConstantBuffer* refl
     std::ranges::transform(name, name.begin(), [](unsigned char letter) { return static_cast<char>(std::tolower(letter)); });
     const auto has = [&name](std::string_view word) { return name.find(word) != std::string::npos; };
     for (UINT at = place.StartOffset / 4; at < (place.StartOffset + place.Size) / 4; ++at) {
+      const UINT component = at - place.StartOffset / 4;
       if (type.Type != D3D_SVT_FLOAT) {
-        data[at] = (fill ? (*rng)() & 1u : 0u);
+        // The probes' light would be this test's textures, 0..1: the ambient cube's instead.
+        data[at] = (fill && !has("spherical_harmonics") ? (*rng)() & 1u : 0u);
         continue;
       }
       float value = (fill ? random() : 0.f);
-      if (has("inv_gamma")) value = 1.f / 2.2f;
+      if (has("clip_rect")) value = (component < 2 ? -9.f : 9.f);  // left, bottom, right, top: nothing is cut
+      else if (has("inv_gamma")) value = 1.f / 2.2f;
       else if (has("gamma")) value = 2.2f;
       else if (has("brightness")) value = 1.f;
       else if (has("sun_colour")) value = 1.f + random() * 3.f;  // light, not a colour of 0..1
+      else if (has("ambient_cube")) value = random() * 8.f;
+      else if (has("fog_lerp") || has("fudge")) value = 1.f;  // the fog's and the ambient light's strength
+      else if (has("force_fog")) value = static_cast<float>(component) * 0.5f;  // full fog from half a metre on
+      else if (has("global_alpha")) value = 0.f;  // a texture layer that is not used: else the eight together drop every pixel
       else if (has("time")) value = random() * 60.f;
       else if (has("dimension") || has("resolution") || has("viewport") || has("screen_size")) value = static_cast<float>(TARGET_SIZE);
       else if (has("enabled") || has("switch")) value = (fill && random() < 0.5f ? 1.f : 0.f);
@@ -348,8 +399,8 @@ struct Scene {
   std::map<UINT, ComPtr<ID3D11Buffer>> constants;
 };
 
-// What a shader draws with: `numbers` in the layout's register, or (null) random ones.
-static Scene MakeScene(const Row& row, const std::string& name, ID3D11ShaderReflection* pixel, const Float4* numbers, bool fill, uint32_t seed) {
+// What a shader draws with: `numbers` in the layout's register, or (null) random ones; `shown`: at full vertex alpha.
+static Scene MakeScene(const Row& row, const std::string& name, ID3D11ShaderReflection* pixel, const Float4* numbers, bool fill, bool shown, uint32_t seed) {
   std::mt19937 rng(seed);
   const auto random = [&rng](float low, float high) { return std::uniform_real_distribution<float>(low, high)(rng); };
   Scene scene = {.vertex_shader = VertexShader(pixel, name)};
@@ -369,10 +420,13 @@ static Scene MakeScene(const Row& row, const std::string& name, ID3D11ShaderRefl
         if (((input.Mask >> component) & 1) == 0) continue;
         // A colour: a third of the tiles 1 or 0 throughout. A layout's number: one a tile.
         const float pick = random(0.f, 1.f);
-        const float number = random(-2.f, 4.f);
+        float number = random(-2.f, 4.f);
+        // The drop shadow's fourth picks one of two colours; from 2 on it reads behind them, which Direct3D leaves undefined.
+        if (row.kind == "shadow" && component == 3) number = std::min(number, 1.5f);
         for (auto& corner : corners) {
           float value = random(0.f, 1.f);
           if (colour && pick < 0.3f) value = (pick < 0.2f ? 1.f : 0.f);
+          if (colour && shown && component == 3) value = 1.f;
           if (row.clip >= 0 && place == row.clip) value = (component == 0 || component == 3 ? -9.f : 9.f);
           if (row.clip >= 0 && place == row.clip - 1) value = (numbers != nullptr ? (*numbers)[component] : number);
           corner[input.Register][component] = value;
@@ -422,8 +476,8 @@ static ComPtr<ID3D11RasterizerState> rasterizer;
 static ComPtr<ID3D11VertexShader> background_vertex_shader;
 static ComPtr<ID3D11PixelShader> background_pixel_shader;
 
-// `shader` over the same random picture, blended by `blend` (null: not); `drawn`: the pixels it kept.
-static Picture Draw(const Scene& scene, ID3D11PixelShader* shader, const Target& target, ID3D11BlendState* blend, uint64_t* drawn) {
+// The random picture below every draw; NOT_DRAWN in the R32G32B32A32_FLOAT target.
+static void DrawBackground(const Target& target) {
   context->ClearState();
   context->OMSetRenderTargets(1, target.view.GetAddressOf(), nullptr);
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(TARGET_SIZE), .Height = static_cast<float>(TARGET_SIZE), .MaxDepth = 1.f};
@@ -432,7 +486,17 @@ static Picture Draw(const Scene& scene, ID3D11PixelShader* shader, const Target&
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(background_vertex_shader.Get(), nullptr, 0);
   context->PSSetShader(background_pixel_shader.Get(), nullptr, 0);
-  context->Draw(3, 0);
+  if (target.format == DXGI_FORMAT_R32G32B32A32_FLOAT) {
+    constexpr std::array<float, 4> NOTHING = {NOT_DRAWN, NOT_DRAWN, NOT_DRAWN, NOT_DRAWN};
+    context->ClearRenderTargetView(target.view.Get(), NOTHING.data());
+  } else {
+    context->Draw(3, 0);
+  }
+}
+
+// `shader` over that picture, blended by `blend` (null: not); `drawn`: the pixels it kept.
+static Picture Draw(const Scene& scene, ID3D11PixelShader* shader, const Target& target, ID3D11BlendState* blend, uint64_t* drawn) {
+  DrawBackground(target);
   context->OMSetBlendState(blend, nullptr, 0xFFFFFFFFu);
   context->VSSetShader(scene.vertex_shader.Get(), nullptr, 0);
   context->VSSetShaderResources(0, 1, scene.values.GetAddressOf());
@@ -451,13 +515,47 @@ static Picture Draw(const Scene& scene, ID3D11PixelShader* shader, const Target&
   return picture;
 }
 
-static ComPtr<ID3D11BlendState> Blend(D3D11_BLEND source, D3D11_BLEND destination) {
+static Blending Blend(D3D11_BLEND source, D3D11_BLEND destination) {
   D3D11_BLEND_DESC desc = {};
   desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = source, .DestBlend = destination, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
-                          .DestBlendAlpha = destination == D3D11_BLEND_ONE ? D3D11_BLEND_ONE : D3D11_BLEND_INV_SRC_ALPHA, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = 15};
-  ComPtr<ID3D11BlendState> state;
-  device->CreateBlendState(&desc, &state);
-  return state;
+                          .DestBlendAlpha = destination, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = 15};
+  Blending blending = {.source = source, .destination = destination};
+  device->CreateBlendState(&desc, &blending.state);
+  return blending;
+}
+
+// 4.: how far our picture stands from Warhammer's screen with the limit and without, on average over the values it draws. Only what is
+// past 1/32 counts: R11G11B10's own rounding stays below that. The game's not-a-numbers, black there, are left out.
+static void CheckWarhammer(const Row& row, const std::string& name, ID3D11ShaderReflection* pixel, ID3D11PixelShader* game_shader, ID3D11PixelShader* our_shader,
+                           const Target& game_target, const Target& our_target, ID3D11BlendState* blend) {
+  const auto numbers = PARAMETERS.find(row.kind);
+  double with = 0., without = 0.;
+  float with_largest = 0.f, without_largest = 0.f;
+  size_t values = 0;
+  uint64_t kept = 0;
+  for (uint32_t index = 0; index < 16; ++index) {
+    const Scene scene = MakeScene(row, name, pixel, numbers != PARAMETERS.end() ? &numbers->second.back() : nullptr, index % 2 != 0, true, row.hash + 100 + index);
+    uint64_t drawn = 0;
+    const Picture game_picture = Draw(scene, game_shader, game_target, blend, &drawn);
+    const Picture limited = Draw(scene, our_shader, our_target, blend, &drawn);
+    const Picture unlimited = Draw(scene, game_shader, our_target, blend, &drawn);
+    kept += drawn;
+    values += static_cast<size_t>(drawn) * 3;
+    for (size_t at = 0; at < game_picture.size(); ++at) {
+      if (at % 4 == 3 || !std::isfinite(game_picture[at])) continue;
+      const float screen = Limit(game_picture[at]);
+      // Our output cuts below 0, not above 1.
+      const float with_gap = std::fabs(screen - std::max(limited[at], 0.f)), without_gap = std::fabs(screen - std::max(unlimited[at], 0.f));
+      if (with_gap > 1.f / 32.f) with += with_gap;
+      if (without_gap > 1.f / 32.f) without += without_gap;
+      with_largest = std::max(with_largest, with_gap);
+      without_largest = std::max(without_largest, without_gap);
+    }
+  }
+  std::printf("  %s into R11G11B10, off its screen: with the limit %.5f (largest %.3f), without %.5f (largest %.3f)\n", name.c_str(), with / static_cast<double>(std::max<size_t>(values, 1)),
+              with_largest, without / static_cast<double>(std::max<size_t>(values, 1)), without_largest);
+  if (kept < 1000) Fail(std::format("{}: only {} pixels drawn into R11G11B10", name, kept));
+  if (row.out ? with <= without : with >= without) Fail(name + (row.out ? ": belongs into its list: the limit brings it nearer to Warhammer's screen" : ": the limit takes it further from Warhammer's screen"));
 }
 
 int main(int argc, char** argv) {
@@ -472,10 +570,12 @@ int main(int argc, char** argv) {
     std::istringstream words(line);
     std::string game, hash, kind, clip;
     if (!(words >> game >> hash >> kind >> clip)) continue;
-    rows[game].push_back({.game = game, .hash = static_cast<uint32_t>(std::stoul(hash, nullptr, 16)), .kind = kind, .clip = (clip == "-" ? -1 : std::stoi(clip))});
+    std::string out;
+    words >> out;
+    rows[game].push_back({.game = game, .hash = static_cast<uint32_t>(std::stoul(hash, nullptr, 16)), .kind = kind, .clip = (clip == "-" ? -1 : std::stoi(clip)), .out = out == "out"});
     ++count;
   }
-  if (rows.size() != 9 || count != 110) {
+  if (rows.size() != 9 || count != 109) {
     std::printf("NOTHING RAN: %zu games, %zu shaders in %s\n", rows.size(), count, argv[2]);
     return 2;
   }
@@ -495,9 +595,13 @@ int main(int argc, char** argv) {
   const Target game_target = MakeTarget(DXGI_FORMAT_R8G8B8A8_UNORM);
   const Target our_target = MakeTarget(DXGI_FORMAT_R16G16B16A16_FLOAT);
   const Target warhammer_target = MakeTarget(DXGI_FORMAT_R11G11B10_FLOAT);
-  const auto usual_blend = Blend(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA);
-  const auto premultiplied_blend = Blend(D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA);
-  const auto sum_blend = Blend(D3D11_BLEND_ONE, D3D11_BLEND_ONE);
+  const Target exact_target = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const Blending no_blend = {};
+  const Blending usual_blend = Blend(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA);
+  const Blending premultiplied_blend = Blend(D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA);
+  const Blending sum_blend = Blend(D3D11_BLEND_ONE, D3D11_BLEND_ONE);
+  DrawBackground(game_target);
+  const Picture below = ReadBack(game_target);
 
   // Patch alone: what it must refuse.
   const Bytes known = Compile("float4 a; float4 main() : SV_Target { return a * 2; }", "ps_5_0");
@@ -511,6 +615,7 @@ int main(int argc, char** argv) {
 
   mock::Device game_device;
   size_t drawn_shaders = 0, others = 0;
+  std::array<float, 2> game_largest = {}, our_largest = {};  // of all shaders: without a blend, with one
   for (const auto& [game, listed] : rows) {
     // 1.
     const Bytes text = Load(games / game / "addon.cpp");
@@ -527,7 +632,9 @@ int main(int argc, char** argv) {
     const std::regex number("\n\\s+0x([0-9A-F]{8}),");
     for (std::sregex_iterator match(body.begin(), body.end(), number); match != std::sregex_iterator(); ++match) list.push_back(static_cast<uint32_t>(std::stoul((*match)[1].str(), nullptr, 16)));
     std::set<uint32_t> wanted;
-    for (const auto& row : listed) wanted.insert(row.hash);
+    for (const auto& row : listed) {
+      if (!row.out) wanted.insert(row.hash);
+    }
     for (const uint32_t hash : wanted) {
       if (std::ranges::count(list, hash) != 1) Fail(std::format("{}: {:08X} is not in its list once", game, hash));
     }
@@ -565,7 +672,9 @@ int main(int argc, char** argv) {
       }
       // 2.
       const auto ours = Create(&game_device, code);
-      if (ours.empty()) {
+      if (row.out) {
+        if (!ours.empty()) Fail(name + ": not in the list and comes back changed");
+      } else if (ours.empty()) {
         Fail(name + ": not patched");
       } else {
         CheckText(name, code, ours);
@@ -583,7 +692,12 @@ int main(int argc, char** argv) {
         view_share::internal::runtime.repatched.erase(scaled.data());
         view_share::internal::runtime.wanted_code.erase(scaled.data());
       }
-      const Bytes limited = (ours.empty() ? code : Bytes(ui_limit::internal::runtime.patched[row.hash]));
+      Bytes limited = code;
+      if (row.out) {
+        limited = ui_limit::Patch(code);
+      } else if (!ours.empty()) {
+        limited = ui_limit::internal::runtime.patched[row.hash];
+      }
       ComPtr<ID3D11PixelShader> game_shader, our_shader;
       ComPtr<ID3D11ShaderReflection> reflection;
       if (FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &game_shader)) || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))) {
@@ -594,80 +708,67 @@ int main(int argc, char** argv) {
         Fail(name + ": ours is refused");
         continue;
       }
+      // 4.
+      if (game == "twwarhammer") {
+        CheckWarhammer(row, name, reflection.Get(), game_shader.Get(), our_shader.Get(), warhammer_target, our_target, usual_blend.state.Get());
+      }
       // 3.
       std::vector<const Float4*> numbers;
       if (const auto known_numbers = PARAMETERS.find(row.kind); known_numbers != PARAMETERS.end()) {
         for (const auto& set : known_numbers->second) numbers.push_back(&set);
       }
-      numbers.insert(numbers.end(), 2, nullptr);
-      const bool sum = row.kind == "overlay";
-      ID3D11BlendState* const blend = (sum ? sum_blend.Get() : row.kind == "dissolve" ? premultiplied_blend.Get() : usual_blend.Get());
+      numbers.insert(numbers.end(), 4, nullptr);
+      const Blending* blend = &usual_blend;
+      if (row.kind == "overlay") {
+        blend = &sum_blend;
+      } else if (row.kind == "dissolve") {
+        blend = &premultiplied_blend;
+      }
       uint64_t kept = 0;
-      size_t apart = 0, control = 0, not_numbers = 0;
-      float largest = 0.f, control_largest = 0.f;
-      size_t own_values = 0, own_off = 0, own_not_numbers = 0;
-      float own_largest = 0.f, own_brightest = 0.f;
+      size_t apart = 0, control = 0, not_numbers = 0, game_apart = 0;
+      float largest = 0.f, control_largest = 0.f, game_off = 0.f;
       uint32_t seed = row.hash;
       for (const Float4* set : numbers) {
         for (const bool fill : {false, true}) {
-          const Scene scene = MakeScene(row, name, reflection.Get(), set, fill, seed++);
-          for (ID3D11BlendState* const state : {static_cast<ID3D11BlendState*>(nullptr), blend}) {
+          const Scene scene = MakeScene(row, name, reflection.Get(), set, fill, false, seed++);
+          uint64_t covered = 0;
+          const Picture colours = Draw(scene, game_shader.Get(), exact_target, nullptr, &covered);
+          for (const Blending* blending : {&no_blend, blend}) {
+            const bool blended = blending->state != nullptr;
+            // The sum of such a draw can pass 1; the alpha's too.
+            const bool after_limit = blended && blending->source == D3D11_BLEND_ONE;
             uint64_t drawn = 0, ours_drawn = 0, unused = 0;
-            const bool after_limit = sum && state != nullptr;
-            const Picture game_picture = Draw(scene, game_shader.Get(), game_target, state, &drawn);
-            const Picture our_picture = Draw(scene, our_shader.Get(), our_target, state, &ours_drawn);
-            const Picture unlimited = Draw(scene, game_shader.Get(), our_target, state, &unused);
+            const Picture expected = Expected(colours, below, *blending);
+            const Picture game_picture = Draw(scene, game_shader.Get(), game_target, blending->state.Get(), &drawn);
+            const Picture our_picture = Draw(scene, our_shader.Get(), our_target, blending->state.Get(), &ours_drawn);
+            const Picture unlimited = Draw(scene, game_shader.Get(), our_target, blending->state.Get(), &unused);
             kept += drawn;
-            if (drawn != ours_drawn) Fail(std::format("{}: ours keeps {} pixels, the game's {}", name, ours_drawn, drawn));
-            apart += Apart(game_picture, our_picture, after_limit, 4, &largest);
-            control += Apart(game_picture, unlimited, after_limit, 4, &control_largest);
+            if (drawn != ours_drawn || drawn != covered) Fail(std::format("{}: ours keeps {} pixels, the game's {} and {}", name, ours_drawn, drawn, covered));
+            float draw_largest = 0.f, game_draw_largest = 0.f;
+            game_apart += Apart(expected, game_picture, false, blended ? GAME_BLENDED : GAME_PLAIN, &game_draw_largest);
+            apart += Apart(expected, our_picture, after_limit, blended ? OURS_BLENDED : OURS_PLAIN, &draw_largest);
+            control += Apart(expected, unlimited, after_limit, STEP, &control_largest);
             not_numbers += static_cast<size_t>(std::ranges::count_if(our_picture, [](float value) { return !std::isfinite(value); }));
-          }
-          if (game == "twwarhammer" && row.kind == "outline" && set != nullptr && (*set)[0] == 0.f) {
-            uint64_t drawn = 0;
-            float gap = 0.f;
-            const Picture game_picture = Draw(scene, game_shader.Get(), warhammer_target, usual_blend.Get(), &drawn);
-            const Picture our_picture = Draw(scene, our_shader.Get(), our_target, usual_blend.Get(), &drawn);
-            // R11G11B10 rounds more coarsely than 8 bits near 1 (1/64 to 1/32): its own step is the bar here.
-            Apart(game_picture, our_picture, true, 3, &gap);
-            std::printf("  %s, black, into R11G11B10: largest gap %.4f\n", name.c_str(), gap);
-            if (gap > 1.f / 32.f) Fail(name + ": not the game's in its own target");
-          }
-          // Its other listed shaders into the same target: where one is half see-through and above 1 the game's blend is brighter than
-          // ours. Numbers for the list's judge, no bar; the game's not-a-numbers (it keeps them) are counted apart.
-          if (game == "twwarhammer" && row.kind != "outline") {
-            uint64_t drawn = 0;
-            const Picture game_picture = Draw(scene, game_shader.Get(), warhammer_target, usual_blend.Get(), &drawn);
-            const Picture our_picture = Draw(scene, our_shader.Get(), our_target, usual_blend.Get(), &drawn);
-            for (size_t at = 0; at < game_picture.size(); ++at) {
-              if (at % 4 == 3) continue;
-              ++own_values;
-              if (!std::isfinite(game_picture[at])) {
-                ++own_not_numbers;
-                continue;
-              }
-              const float gap = std::fabs(std::clamp(game_picture[at], 0.f, 1.f) - std::clamp(our_picture[at], 0.f, 1.f));
-              own_largest = std::max(own_largest, gap);
-              own_brightest = std::max(own_brightest, game_picture[at]);
-              own_off += static_cast<size_t>(gap > 1.f / 32.f);
-            }
+            largest = std::max(largest, draw_largest);
+            game_off = std::max(game_off, game_draw_largest);
+            our_largest[blended] = std::max(our_largest[blended], draw_largest);
+            game_largest[blended] = std::max(game_largest[blended], game_draw_largest);
           }
         }
       }
-      if (own_values != 0) {
-        std::printf("  %s into R11G11B10: largest gap %.4f, %zu of %zu values past 1/32, %zu not numbers in the game's; the game's brightest %.4f\n", name.c_str(), own_largest,
-                    own_off, own_values, own_not_numbers, own_brightest);
-      }
       ++drawn_shaders;
       if (kept < 1000) Fail(std::format("{}: only {} pixels drawn", name, kept));
-      if (apart != 0 || not_numbers != 0) Fail(std::format("{}: {} values more than one 8-bit step off the game's (largest {}), {} not numbers", name, apart, largest, not_numbers));
+      if (game_apart != 0) Fail(std::format("{}: {} values of the game's own picture off Direct3D's rules (largest {}): Expected is wrong", name, game_apart, game_off));
+      if (apart != 0 || not_numbers != 0) Fail(std::format("{}: {} values off the game's (largest {}), {} not numbers", name, apart, largest, not_numbers));
       if (control == 0) Fail(name + ": CONTROL PASSED: the game's bytes into the 16-bit target are the game's picture too");
-      std::printf("  %s: %llu pixels, %zu off; without the limit %zu off, largest %.3g\n", name.c_str(), static_cast<unsigned long long>(kept), apart, control, control_largest);
+      std::printf("  %s: %llu pixels, %zu off, largest %.5f; without the limit %zu off, largest %.3g\n", name.c_str(), static_cast<unsigned long long>(kept), apart, largest, control, control_largest);
     }
   }
   ui_limit::Uninstall();
   if (drawn_shaders != count) Fail(std::format("{} of {} shaders drawn", drawn_shaders, count));
   if (others < 500) Fail(std::format("only {} other shaders looked at", others));
+  std::printf("Largest distance to the exact number, in 8-bit steps: the game's %.3f, blended %.3f; ours %.3f, blended %.3f\n", game_largest[0] / STEP, game_largest[1] / STEP,
+              our_largest[0] / STEP, our_largest[1] / STEP);
   std::printf("%zu shaders drawn, %zu others unchanged\n%s (%d)\n", drawn_shaders, others, failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;
 }

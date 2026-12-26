@@ -383,13 +383,13 @@ float rays_skip_cascades_row = 0.f;
 // start with SV_Position, as sss_thin reads, test/tw_warhammer_shaders part 10).
 float rays_banner_light_row = 0.f;
 // The interface's shaders that get their 0..1 limit back (twattila/ui_limit.hpp). Their target is R11G11B10 in this
-// game, which stops at 0 but not at 1; the screen behind it did. So only those that a shipped layout or their own formula
-// takes past 1.
-constexpr std::array<uint32_t, 4> UI_LIMIT_SHADERS = {
+// game, which stops at 0 but not at 1; the screen behind it did. So only those that the limit brings nearer to that screen
+// (test/tw_ui_limit part 4). Not the text outline 15E17324: at a layout's strength 2 its alpha passes 1 under a letter's soft
+// edge, and the limit would change the picture there.
+constexpr std::array<uint32_t, 3> UI_LIMIT_SHADERS = {
     0x316B3783,  // Winds of Magic globe
     0xB2AE03BE,  // ring around a round button
     0x63C624B4,  // sepia
-    0x15E17324,  // text outline
 };
 
 // Water Clarity and Caustics (Experimental; twattila/water_effects.hpp, as Rome II's): the battle water 44B4A2F0 (ATN's

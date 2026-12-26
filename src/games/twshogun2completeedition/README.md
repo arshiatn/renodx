@@ -2,8 +2,8 @@
 
 ## Next release: notes draft
 
-- Fixed: the foam at ships and shores was up to twice as strong as the game's. Greyed-out buttons, sepia pictures and the brightness
-  test picture stop at the interface's white again. (Not run in game.)
+- Fixed: the foam at ships and shores was up to twice as strong as the game's. Greyed-out buttons and sepia pictures stop at the
+  interface's white again. (Not run in game.)
 - Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of
   the frame they are traced for, as in NVIDIA's own sample. A surface turned away from the sun gets no sun ray, except where the
   game still lights it: leaves, and the sun's glint on things that face the sun. (Not run in game.)
