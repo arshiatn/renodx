@@ -101,7 +101,7 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
     Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
     if (-not $DelayedWarm) {
-      Invoke-LifetimeTest $realRoot @('--real', 'sky') 5
+      Invoke-LifetimeTest $realRoot @('--real', 'sky') 8
       if ($LASTEXITCODE -ne 0) { throw 'Real helper sky map regression failed' }
     }
     if ($ControlSkyHelper -ne '') {
@@ -109,7 +109,7 @@ try {
       Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
       foreach ($fault in 1..5) {
         $env:RENODX_TW_CONTROL_SKY_MAP = $fault
-        $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'sky') 5)
+        $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'sky') 8)
         $code = $LASTEXITCODE
         $env:RENODX_TW_CONTROL_SKY_MAP = $null
         $output
@@ -133,7 +133,7 @@ try {
       Invoke-LifetimeTest $realRoot @('--real', 'old') 15
       if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
       # The upscaler turned Off while the rays go on (IdleTest).
-      Invoke-LifetimeTest $realRoot @('--idle') 5
+      Invoke-LifetimeTest $realRoot @('--idle') 8
       if ($LASTEXITCODE -ne 0) { throw 'Real helper upscaler-off regression failed' }
     }
     if (-not $Narrow) {

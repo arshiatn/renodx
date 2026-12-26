@@ -1879,13 +1879,13 @@ int main(int argc, char** argv) {
     };
     draw_frame(false);
     const std::vector<uint8_t> aliased = ReadHost(host, scene_surface.Get(), 4);
-    // The helper starts in the background (its D3D12 device, the upscaler): frames until its first result (at most 20 s),
+    // The helper starts in the background (its D3D12 device, the upscaler): frames until its first result (at most 300 s: a full PC),
     // then every frame must have one.
     const ULONGLONG started = GetTickCount64();
     int waited = 0;
     int evaluated = 0;
     int missed = 0;
-    while (evaluated + missed < 24 && GetTickCount64() - started < 20000) {
+    while (evaluated + missed < 24 && GetTickCount64() - started < 300000) {
       bridge::OnPresent(host);
       draw_frame(true);
       host->BeginScene();

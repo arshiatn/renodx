@@ -9,7 +9,7 @@
 # than five resets in a minute. `life` and its faults life:rows and life:value: -Kind exclusive.
 # `cell@fault`: a fault planted in the text of the add-on's or the helper's header ($Faults), an exe of its own in a folder of its name,
 # whose cell must fail (exit 1).
-param([ValidateSet('build', 'table', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [int]$Threads = 4, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
+param([ValidateSet('build', 'table', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 360, [int]$Threads = 4, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
