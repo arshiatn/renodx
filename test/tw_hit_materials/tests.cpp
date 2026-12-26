@@ -4,6 +4,9 @@
 //   of each role and place of each constant against the shader census's (census_places.py: fxc's listing, read by other code):
 //   R1 0 different, and no writer the census has and the list lacks; R2 each texture and used constant of a writer has a role or a reason in the lists below; no two bound
 //   names of one role in a shader; R3 CONTROL: every slot one off fails.
+//   R4 the leaves and grass that the game blends (blended_foliage.hpp): each of the 40 has its G-buffer shader's family and form, still that form
+//   out of its own bytes (ReadMap keeps it), the same textures at the same slots, a sampler for each that one samples, and every constant that one
+//   reads: one material near the camera and far. CONTROL: the materials' two tables themselves have none of them.
 // V. The values versions (rt_capture_*_values) against the game's vertex shaders, streamed out on the same data: 64 instances
 //   of 192 random vertices (three different ones a triangle), UVs to 32 either way, instance rows skewed and mirrored:
 //   V0 the values version's slot 0 is its capture's stream output bit for bit (the rows versions' too);
@@ -282,6 +285,36 @@ static size_t Different(const material::Map& map, const CensusShader& shader) {
     different += (places[constant].slot != place.slot || places[constant].offset != place.offset ? 1 : 0);
   }
   return different;
+}
+
+static void CheckBlended() {
+  size_t different = 0;
+  size_t listed = 0;
+  for (const auto& [hash, solid] : twattila::blended_foliage::SHADERS) {
+    listed += (std::ranges::binary_search(material::WRITERS, hash, {}, &material::Writer::hash) || std::ranges::binary_search(material::WRITER_FORMS, hash, {}, &material::WriterForm::hash)) ? 1 : 0;
+    const auto reflection = dxbc::ReadReflection(GameShader(hash, "ps"));
+    const auto solid_reflection = dxbc::ReadReflection(GameShader(solid, "ps"));
+    const auto family = material::FamilyOf(solid);
+    const uint32_t form = material::FormOf(solid);
+    if (!reflection || !solid_reflection || !family || material::FamilyOf(hash) != family || material::FormOf(hash) != form || form == MATERIAL_KIND_FLOOR) {
+      std::printf("  0x%08X: no shader, no definitions, or not the family and form of 0x%08X\n", hash, solid);
+      ++different;
+      continue;
+    }
+    const material::Map map = material::ReadMap(*reflection, *family, form);
+    const material::Map solid_map = material::ReadMap(*solid_reflection, *family, form);
+    size_t lacks = (map.form == form && solid_map.form == form && map.textures == solid_map.textures) ? 0 : 1;
+    for (size_t role = 0; role < material::ROLE_COUNT; ++role) {
+      lacks += (solid_map.samplers[role] != material::NO_SLOT && map.samplers[role] == material::NO_SLOT) ? 1 : 0;
+    }
+    for (size_t constant = 0; constant < material::CONSTANT_COUNT; ++constant) {
+      lacks += (solid_map.constants[constant].slot != material::NO_SLOT && map.constants[constant].slot == material::NO_SLOT) ? 1 : 0;
+    }
+    if (lacks != 0) std::printf("  0x%08X: %zu differences from 0x%08X\n", hash, lacks, solid);
+    different += lacks != 0 ? 1 : 0;
+  }
+  Check(different == 0, std::format("R4 {} blended leaf and grass shaders: {} not their G-buffer shader's material", twattila::blended_foliage::SHADERS.size(), different));
+  Check(listed == 0, std::format("R4 control, the tables without blended_foliage.hpp: {} of them known", listed));
 }
 
 static void CheckRoles(const std::filesystem::path& places) {
@@ -2034,6 +2067,7 @@ int main(int argc, char** argv) {
   renodx_test::PartNames(parts, {"R", "V"});
   if (parts.find('R') != std::string::npos) {
     CheckRoles(argv[3]);
+    CheckBlended();
     CheckInputs();
     CheckSceneTable();
   }

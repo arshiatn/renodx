@@ -2,8 +2,10 @@
 # stand-in helper. -Step build: this tree's exe, then a planted fault's each: its own copy of the folder's headers with texts of one of them
 # changed ($Faults: File, by default rt_core.hpp; From, To, or several of them as Edits), unoptimised. -Step run: the tree's (every bar), then each fault with its cell, which must fail (exit 1).
 # Needs a twattila build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include.
-# The run holds a shared ticket of tools\tw's GPU lock; -NoLock: the caller already holds it.
-param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Include = '', [switch]$NoLock)
+# The run holds a shared ticket of tools\tw's GPU lock; -NoLock: the caller already holds it. -Only: these faults alone (names with commas; the tree's exe
+# always). -GameShaders: the decompiler's dump of the game's shaders (four of them, only read).
+param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Include = '', [switch]$NoLock, [string]$Only = '',
+      [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -47,8 +49,31 @@ $Faults = @(
   # The packed vectors: a wrong number of one of the game's inputs, a format of the game's missing, the draw's layout not asked.
   @{ Name = 'packed_name'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = '{Layout::LEAF, "POSITION", 7, HALF_FORMATS}'; To = '{Layout::LEAF, "POSITION", 8, HALF_FORMATS}' },
   @{ Name = 'packed_format'; Cell = 'layouts'; File = 'rt_material_inputs.hpp'; From = 'CODE_FORMATS = {28, 87, 88}'; To = 'CODE_FORMATS = {28, 28, 88}' },
-  @{ Name = 'not_asked'; Cell = 'layouts'; File = 'rt_material_table.hpp'; From = 'LayoutOf(writer->map.family) != layout || !ExactInputs(vertex_fetch::GameLayout(bound.Get()), layout)'; To = 'LayoutOf(writer->map.family) != layout' }
+  @{ Name = 'not_asked'; Cell = 'layouts'; File = 'rt_material_table.hpp'; From = 'LayoutOf(writer->map.family) != layout || !ExactInputs(vertex_fetch::GameLayout(bound.Get()), layout)'; To = 'LayoutOf(writer->map.family) != layout' },
+  # Leaves and grass that the game blends. Wiring: they are left out behind the trace, or for their missing target; the present empties the lists; every
+  # blended shader comes along; the frame's values stay those of the draws behind the last trace.
+  @{ Name = 'early_return'; Cell = 'blended'; From = '      && (shader.blended_pixel_shaders.empty()'; To = '      && (true || shader.blended_pixel_shaders.empty()' },
+  @{ Name = 'target_rule'; Cell = 'blended'; From = '  if (!cascade_draw && !late && (('; To = '  if (!cascade_draw && ((' },
+  @{ Name = 'emptied'; Cell = 'blended'; From = '  if (runtime.late_frame + 1 != runtime.frame) {'; To = '  {' },
+  @{ Name = 'any_blended'; Cell = 'blended'; From = "!std::ranges::binary_search(`n              shader.blended_pixel_shaders,`n"; To = "0u == std::max(1u,`n" },
+  @{ Name = 'old_frame_values'; Cell = 'blended'; File = 'rt_material_table.hpp'; From = 'void NewFrameValues() { frame_written_ = 0; }'; To = 'void NewFrameValues() {}' },
+  # Near and far: another mesh by the vertex shader, another material by the pixel shader; gone for the frame in which it crosses, alone or beside others.
+  @{ Name = 'two_meshes'; Cell = 'crosses'; From = 'mix(shader.key_family != 0u ? shader.key_family : shader.hash);'; To = 'mix(shader.hash);' },
+  @{ Name = 'two_materials'; Cell = 'crosses'; File = 'blended_foliage.hpp'; From = '(blended != SHADERS.end() && blended->hash == pixel_shader) ? blended->solid : pixel_shader'; To = 'pixel_shader' },
+  @{ Name = 'gone_once'; Cell = 'crosses'; From = 'known->second.frame + 1 == runtime.frame) {'; To = 'known->second.frame == UINT64_MAX) {' },
+  @{ Name = 'whole'; Cell = 'crosses'; From = 'seen.drawn_before_trace = !may_blend && '; To = 'seen.drawn_before_trace = ' },
+  # Wiring: a draw behind the trace carries its own frame's stamp.
+  @{ Name = 'stamps'; Cell = 'rests'; Edits = @(@('const uint64_t trace_frame = runtime.frame + (late ? 1u : 0u);', 'const uint64_t trace_frame = runtime.frame;'),
+      @('known->second.frame + 1 == runtime.frame) {', 'known->second.frame == UINT64_MAX) {')) },
+  # The next frame gives out the room of the draws behind the last trace once more.
+  @{ Name = 'counts'; Cell = 'room'; From = 'static_cast<internal::FrameCounts&>(runtime) = std::exchange(runtime.late_counts, {});'; To = 'static_cast<internal::FrameCounts&>(runtime) = {}; runtime.late_counts = {};' }
 )
+if ($Only) {
+  $names = $Only -split ','
+  $unknown = @($names | Where-Object { $_ -notin $Faults.Name })
+  if ($unknown.Count) { throw "no such fault: $unknown" }
+  $Faults = @($Faults | Where-Object { $_.Name -in $names })
+}
 if ($Step -eq 'build') {
   $twattila = Join-Path $root 'src\games\twattila'
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -89,11 +114,11 @@ if (-not $NoLock) {
 }
 $bad = @()
 try {
-  & "$out\captured_materials.exe"
+  & "$out\captured_materials.exe" 'all' $GameShaders
   if ($LASTEXITCODE -ne 0) { $bad += "the tree's (exit $LASTEXITCODE)" }
   foreach ($fault in $Faults) {
     "FAULT $($fault.Name) (cell $($fault.Cell) must fail):"
-    & "$out\captured_materials_$($fault.Name).exe" $fault.Cell
+    & "$out\captured_materials_$($fault.Name).exe" $fault.Cell $GameShaders
     if ($LASTEXITCODE -ne 1) { $bad += "$($fault.Name) (exit $LASTEXITCODE)" }
   }
 } finally {
