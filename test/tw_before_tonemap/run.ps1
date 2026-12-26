@@ -330,11 +330,11 @@ $mutantList = @(
   @{ Name = 'M57'; Arguments = 'L'; Kills = 'B22'; Old = '&& (settings.middle_grey || (settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused));'; New = '&& settings.middle_grey;' },
   @{ Name = 'M58'; Arguments = 'W'; Kills = 'W14'; Old = '      if (settings.reconstruction[0] != 0.f) {'; New = '      if (false) {' },
   # The picture before in the shared texture (R-2783). Wiring: its limit at the fog already, under the clouds and the sun; the settings
-  # not written there (last frame's: its limit); a set that the fog did not draw into; the narrow format without a wait. Formula: the
+  # not written there (last frame's: its limit); a frame evaluated with a set that the fog did not draw into; the narrow format without a wait. Formula: the
   # narrow format for the RGBA16F scene too; for the colour alone.
   @{ Name = 'M80'; Arguments = 'W'; Kills = 'W14'; Old = '      settings.reconstruction = {};  // its limit comes last, with the frame''s own grey (Apply)'; New = '      ;' },
   @{ Name = 'M81'; Arguments = 'W'; Kills = 'W14'; Old = "      UploadSettings(native, settings);`n      dlaa_bridge::BeforeSharedWrites(native);"; New = "      dlaa_bridge::BeforeSharedWrites(native);" },
-  @{ Name = 'M82'; Arguments = 'W'; Kills = 'W16 W15'; Old = "`n                              && before.texture == dlaa_bridge::bridge.rr_extra_textures[dlaa_bridge::RR_EXTRA_COLOR_BEFORE].texture;"; New = ';' },
+  @{ Name = 'M82'; Arguments = 'W'; Kills = 'W16 W15'; Old = "      if (scene_linear) return;`n    }`n    const bool joined"; New = "    }`n    const bool joined" },
   @{ Name = 'M83'; Arguments = 'W'; Kills = 'W15'; Old = '.color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? '; New = '.color_format = (runtime.narrow_scene_frames != 0 ? ' },
   @{ Name = 'M84'; Arguments = 'W'; Kills = 'W2'; Old = '.color_format = (runtime.narrow_scene_frames == UPLOAD_FRAMES ? '; New = '.color_format = (true ? ' },
   @{ Name = 'M85'; Arguments = 'W'; Kills = 'W2'; File = 'dlaa_bridge.hpp'; Old = '{DXGI_FORMAT_R16G16B16A16_FLOAT, options.color_format, DXGI_FORMAT_R16_FLOAT}'; New = '{DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16_FLOAT}' },

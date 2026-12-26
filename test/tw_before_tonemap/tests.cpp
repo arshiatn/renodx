@@ -104,10 +104,10 @@
 // W12 Ray Reconstruction refused by the helper: no copy, and the shared set is not made again.
 // W13 another display size and back, and another device: as W2.
 // W15 (R-2783, W15 to W17 set 12-25 before their data) the narrow format waits: one R11G11B10F frame and 100 RGBA16F ones: one set,
-//     RGBA16F. 119 R11G11B10F frames: that set still; the 120th: a new one, R11G11B10F, with no picture before in that frame and one
-//     in the next; an RGBA16F scene again: a third set at once, the same way.
-// W16 a new set between the fog and the scene's first reader, and the first set after a cold start: no picture before in that frame
-//     (its set is not the one that is asked), the next frame has one.
+//     RGBA16F. 119 R11G11B10F frames: that set still; the 120th: a new one, R11G11B10F, behind the frame's guides, so that frame is
+//     shown without an evaluation (S7), the next has one with its picture before; an RGBA16F scene again: a third set at once, the same way.
+// W16 a new set between the fog and the scene's first reader: that frame is shown without an evaluation (S7) and its picture before is let
+//     go at the present. The first set after a cold start: no picture before in that frame. The next frame has one.
 // W17 a texel that is not a number and a negative one (RGBA16F): with nothing over them the picture before = the colour; under a
 //     cloud both are finite and the picture before is the cloud over 0, blended by the card itself, within one step of the format;
 //     that it differs from the colour there is reported.
@@ -3115,14 +3115,14 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       CHECK("W15", sets.size() == 1 && asked() && !written());
       size_t evaluated = evaluations.size();
       drawn(scene);
-      CHECK("W15", sets.size() == 2 && narrow(sets.size() - 1) && evaluations.size() == evaluated + 1 && asked() && !written());
+      CHECK("W15", sets.size() == 2 && narrow(sets.size() - 1) && evaluations.size() == evaluated);
       drawn(scene);
-      CHECK("W15", sets.size() == 2 && written());
+      CHECK("W15", sets.size() == 2 && evaluations.size() == evaluated + 1 && written());
       evaluated = evaluations.size();
       drawn(wide_scene);
-      CHECK("W15", sets.size() == 3 && !narrow(sets.size() - 1) && evaluations.size() == evaluated + 1 && !written());
+      CHECK("W15", sets.size() == 3 && !narrow(sets.size() - 1) && evaluations.size() == evaluated);
       drawn(wide_scene);
-      CHECK("W15", sets.size() == 3 && written());
+      CHECK("W15", sets.size() == 3 && evaluations.size() == evaluated + 1 && written());
       std::printf("  W15: %zu sets in %u frames\n", sets.size(), frames);
       // Light Bounce's twin comes at the next present: waited for. Refused, or none asked for: the scene's own format at once, for good.
       waits.torch_di = false;
@@ -3167,9 +3167,9 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       const ComPtr<ID3D11Texture2D> set = bridge.color.texture;
       const size_t evaluated = evaluations.size();
       draw_battle(with_before, wide_scene, {.switched = &precise, .seed = 1});
-      CHECK("W16", bridge.color.texture != set && evaluations.size() == evaluated + 1 && asked() && !written());
+      CHECK("W16", bridge.color.texture != set && evaluations.size() == evaluated);
       draw_battle(precise, wide_scene, {.fog = Fog::NONE, .seed = 1});
-      CHECK("W16", asked() && !written() && !runtime.objects.color_before.texture);  // the old set's picture let go at the present
+      CHECK("W16", evaluations.size() == evaluated + 1 && asked() && !written() && !runtime.objects.color_before.texture);  // the old set's picture let go at the present
       draw_battle(precise, wide_scene, {.seed = 2});
       CHECK("W16", written() && differing(colour_plane(), before_plane(), SEE_THROUGH) == 0);
     }
