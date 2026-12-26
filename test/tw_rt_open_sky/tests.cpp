@@ -3505,7 +3505,8 @@ int main(int argc, char** argv) {
     const Scene far_scene = build_scene(far_away);
     // `held` (a texel's reservoir: W 1) through ReuseTexel over the frames: the bounce's red at the texels `measured`
     // picks, their largest and mean.
-    const auto reuse_run = [&](Pass* pass, const Scene& around, const std::vector<Held>& held, float bounce_range, uint32_t reuse_tests, const auto& measured) {
+    const auto reuse_run = [&](Pass* pass, const Scene& around, const std::vector<Held>& held, float bounce_range, uint32_t reuse_tests, const auto& measured,
+                               const std::array<float, 4>& eye = {}) {
       std::vector<std::array<float, 4>> samples(held.size());
       std::vector<std::array<uint32_t, 4>> data(held.size());
       for (size_t texel = 0; texel < held.size(); ++texel) {
@@ -3534,6 +3535,7 @@ int main(int argc, char** argv) {
       set_float(pass, "Paths", "bounce_range", bounce_range);
       set_float(pass, "Paths", "sky_range", bounce_range);
       set_uint(pass, "Paths", "reuse_tests", reuse_tests);
+      set_constant(pass, "Paths", "eye", eye.data(), sizeof(eye));
       Stats stats;
       double largest = 0.0;
       for (uint32_t frame = 1; frame <= REUSE_FRAMES; ++frame) {
@@ -3626,13 +3628,7 @@ int main(int argc, char** argv) {
       changes->change = &end_in_units;
       CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REUSE", L"REUSE_TESTS"}, &reuse_in_units));
       changes->change = nullptr;
-      const auto on_map = [&](Pass* pass, const Scene& around) {
-        const std::array<float, 4> eye = {0.f, 0.f, 0.f, 0.04f};
-        set_constant(pass, "Paths", "eye", eye.data(), sizeof(eye));
-        const auto light = reuse_run(pass, around, held, 8.f, 0u, all);
-        set_constant(pass, "Paths", "eye", std::array<float, 4>{}.data(), sizeof(eye));
-        return light;
-      };
+      const auto on_map = [&](Pass* pass, const Scene& around) { return reuse_run(pass, around, held, 8.f, 0u, all, {0.f, 0.f, 0.f, 0.04f}); };
       const auto map_shaded = on_map(&reuse, map_plate_scene);
       const auto map_open = on_map(&reuse, far_scene);
       const auto map_control = on_map(&reuse_in_units, map_plate_scene);
