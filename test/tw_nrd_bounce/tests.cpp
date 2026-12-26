@@ -39,7 +39,8 @@
 //     V  the test itself: the measured frames' input within .5 % of the truth.
 //     C  coded right: in KEPT's rectangles the light against the truth as processor ports of NVIDIA's shaders have it, within a window.
 //     O  the light goes out: at most 15 % of it left after 20 frames.
-//     H  the light falls to half: at most 37 % (1 / e) of the step left after 30 frames.
+//     H  the light falls to half, 30 frames later: at most 56.2 % of the step left, two plain averages of 20 frames behind each other, (20 / 21)^30 x
+//        (1 + 30 / 21), as NVIDIA's history and stabilization are; in KEPT's rectangles what a processor port of her shaders leaves, within 4 points.
 //     Told of each arm: the whole frame's light, its darkest and brightest quarter, the error of the mean picture and of one frame, the
 //     flicker, what is left after 8, 16 and 30 frames, NRD's time on the card (no speed test) and its memory.
 //     Arms: "A" the settings as they ship, "today" with the pre-pass (30, the library's), "F" A without anti-firefly; the program built with
@@ -1128,18 +1129,19 @@ std::vector<std::array<float, 4>> Truth(const Denoised& denoised, const Prepared
 }
 
 // What a recorded frame's light keeps, by processor ports of NVIDIA's shaders over the same frames (percent off the truth, and how far the card may
-// stand from that): 128 x 128 texels from `corner` of the 960 x 540.
+// stand from that): 128 x 128 texels from `corner` of the 960 x 540. `halved`: bar H's, of the arm that ships.
 struct KeptWindow {
   std::string_view scene;
   Size corner;
   std::array<double, 2> ships;
   std::array<double, 2> today;
+  double halved;
 };
 constexpr std::array<KeptWindow, 4> KEPT = {{
-    {"day1_battle", {420, 168}, {-15.0, 5.0}, {-16.0, 5.0}},
-    {"sea1_battle", {640, 270}, {-11.0, 5.0}, {-10.0, 5.0}},
-    {"night_c2", {640, 280}, {-2.0, 2.0}, {-2.0, 2.0}},
-    {"night_a1", {330, 200}, {-2.0, 2.0}, {-2.5, 2.0}},
+    {"day1_battle", {420, 168}, {-15.0, 5.0}, {-16.0, 5.0}, 46.0},
+    {"sea1_battle", {640, 270}, {-11.0, 5.0}, {-10.0, 5.0}, 47.0},
+    {"night_c2", {640, 280}, {-2.0, 2.0}, {-2.0, 2.0}, 43.0},
+    {"night_a1", {330, 200}, {-2.0, 2.0}, {-2.5, 2.0}, 38.0},
 }};
 
 // R11G11B10_FLOAT texels at half their light.
@@ -1320,7 +1322,9 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
     }
     if (name != "A") continue;
     Judge("O " + row, out[2] <= 15.0, Text("%.1f %% of the light left 20 frames after it went out (at most 15)", out[2]));
-    Judge("H " + row, halved[3] <= 37.0, Text("%.1f %% of the step left 30 frames after the light fell to half (at most 37)", halved[3]));
+    Judge("H " + row, halved[3] <= 56.2 && (window == KEPT.end() || std::abs(halved[7] - window->halved) <= 4.0),
+          Text("%.1f %% of the step left 30 frames after the light fell to half (at most 56.2); in the rectangle %.1f (%.0f within 4)", halved[3], halved[7],
+               (window == KEPT.end()) ? std::nan("") : window->halved));
   }
   arm = {.name = "A"};
   return kept_whole;
