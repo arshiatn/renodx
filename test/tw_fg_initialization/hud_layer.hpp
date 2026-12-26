@@ -2,13 +2,16 @@
 // them (behind D3D11's call), OnReshadePresent and a helper that only answers, 1920 x 1080 and 3840 x 2160. Bars, written before any run:
 // T1a the picture's colours are byte-equal with the layer on and off.
 // T1b the opacity is 1 - the product of (1 - a) of the covering draws, within 1 / 255: 0 under a lens flare, the vignette, a glow, a
-//     multiplying draw and one that writes no colour, 1 under a draw that does not blend. Control: a picture that starts with alpha 1.
-// T1c the same where the events name the game's own 8-bit picture and the draws go into its clone (utils/resource.hpp).
+//     multiplying draw and one that writes no colour, 1 under a draw that does not blend, whatever its alpha, and under a panel over it.
+//     Control: a picture that starts with alpha 1.
+// T1c the same where the events name the game's own 8-bit picture and the draws go into its clone (utils/resource.hpp), which is bound
+//     once more while the layer is open.
 // T1d another target in between: byte-equal in all four channels to the run without the layer, no opacity sent, one log line; no target
 //     bound closes nothing.
 // T1e a draw that blends by the picture's alpha: the layer off, one log line, the frames after it byte-equal to the row off.
 // T1f the game's own blend state, factor and sample mask are bound again at the picture's copy, the present and Uninstall, its reference
-//     count at last as before; at the device's end everything is let go without a call on its context.
+//     count at last as before; at the device's end everything is let go without a call on its context. The game clears its whole
+//     state while the layer is open: a draw behind it counts as one that does not blend, and D3D11's default is what comes back.
 // T1g the row off: no event registered, the game's state never exchanged.
 // T1h the picture's view gone between the HUD and the present: no opacity sent.
 // The faults of a changed tree (run.ps1 -Root) must each turn the bar they belong to: the chain's faults.py names them.
@@ -49,11 +52,13 @@ constexpr std::array DRAWS = {
     HudDraw{Cell(2.f, 1.f), {0.5f, 0.6f, 0.7f, 0.6f}, MULTIPLY},
     HudDraw{Cell(3.f, 1.f), {0.f, 0.f, 0.f, 0.5f}, ALPHA},                    // blending off over a panel
     HudDraw{{0.8f, 0.4f, 0.9f, 0.5f}, {0.2f, 0.3f, 0.4f, 0.3f}, NONE},
+    HudDraw{{0.82f, 0.42f, 0.88f, 0.48f}, {0.f, 0.f, 0.f, 0.5f}, ALPHA},      // a panel over that
     HudDraw{Cell(0.f, 2.f), {1.f, 1.f, 1.f, 0.9f}, NO_COLOUR},
     HudDraw{Cell(1.f, 2.f), {0.4f, 0.4f, 0.4f, 1.5f}, ALPHA},
     HudDraw{Cell(2.f, 2.f), {0.1f, 0.1f, 0.2f, 0.4f}, PREMULTIPLIED},
 };
 constexpr size_t DETOUR = 8;  // the draw before which another target is bound (T1d)
+constexpr HudDraw AFTER_CLEAR = {Cell(3.f, 2.f), {0.2f, 0.3f, 0.4f, 0.3f}, NONE};  // with the state ClearState leaves
 
 struct FrameOptions {
   bool layer = true;
@@ -62,6 +67,7 @@ struct FrameOptions {
   bool detour = false;          // draws into another target in between
   bool unbound = false;         // and no target bound for a moment
   bool by_picture_alpha = false;
+  bool cleared = false;         // ClearState behind the draws, then AFTER_CLEAR
   bool copied = true;           // the game's copy closes the layer (else its present)
   bool view_lost = false;
 };
@@ -155,28 +161,46 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
   constexpr std::array<float, 4> FACTOR = {0.f, 0.25f, 0.5f, 0.f};
   constexpr UINT SAMPLE_MASK = 0xFFFFFFF7u;
   ID3D11BlendState* last_blend = nullptr;
+  std::array<float, 4> last_factor = FACTOR;
+  UINT last_mask = SAMPLE_MASK;
+  const auto raise_pipeline = [&](reshade::api::pipeline_stage stages) {
+    for (void* callback : std::vector(event_lists[addon_event::bind_pipeline])) {
+      reinterpret_cast<reshade::addon_event_traits<addon_event::bind_pipeline>::decl>(callback)(&commands, stages, {reinterpret_cast<uint64_t>(last_blend)});
+    }
+  };
+  const auto raise_targets = [&](std::span<const reshade::api::resource_view> views) {
+    for (void* callback : std::vector(event_lists[addon_event::bind_render_targets_and_depth_stencil])) {
+      reinterpret_cast<reshade::addon_event_traits<addon_event::bind_render_targets_and_depth_stencil>::decl>(callback)(
+          &commands, static_cast<uint32_t>(views.size()), views.data(), {});
+    }
+  };
   const auto bind_blend = [&](Blend blend) {
     last_blend = blends[blend].Get();
+    last_factor = FACTOR;
+    last_mask = SAMPLE_MASK;
     context->OMSetBlendState(last_blend, FACTOR.data(), SAMPLE_MASK);
-    for (void* callback : std::vector(event_lists[addon_event::bind_pipeline])) {
-      reinterpret_cast<reshade::addon_event_traits<addon_event::bind_pipeline>::decl>(callback)(&commands, reshade::api::pipeline_stage::output_merger,
-                                                                                               {reinterpret_cast<uint64_t>(last_blend)});
-    }
+    raise_pipeline(reshade::api::pipeline_stage::output_merger);
+  };
+  // As ReShade's d3d11_device_context.cpp invoke_bind_default_state_events.
+  const auto clear_state = [&] {
+    last_blend = nullptr;
+    last_factor = {1.f, 1.f, 1.f, 1.f};
+    last_mask = D3D11_DEFAULT_SAMPLE_MASK;
+    context->ClearState();
+    raise_pipeline(reshade::api::pipeline_stage::all);
+    raise_targets(std::array<reshade::api::resource_view, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT>{});
   };
   // `named`: the view the event names (the clone's own one where null).
   const auto bind_target = [&](ID3D11RenderTargetView* view, ID3D11RenderTargetView* named) {
     context->OMSetRenderTargets(1, &view, nullptr);
-    const reshade::api::resource_view event_view = {reinterpret_cast<uint64_t>(named != nullptr ? named : view)};
-    for (void* callback : std::vector(event_lists[addon_event::bind_render_targets_and_depth_stencil])) {
-      reinterpret_cast<reshade::addon_event_traits<addon_event::bind_render_targets_and_depth_stencil>::decl>(callback)(&commands, 1, &event_view, {});
-    }
+    raise_targets(std::array{reshade::api::resource_view{reinterpret_cast<uint64_t>(named != nullptr ? named : view)}});
   };
   const auto own_state_bound = [&] {
     ComPtr<ID3D11BlendState> bound;
     std::array<float, 4> factor = {};
     UINT mask = 0;
     context->OMGetBlendState(&bound, factor.data(), &mask);
-    return bound.Get() == last_blend && factor == FACTOR && mask == SAMPLE_MASK;
+    return bound.Get() == last_blend && factor == last_factor && mask == last_mask;
   };
   const auto lines_with = [](const char* text) {
     return std::ranges::count_if(all_lines, [text](const std::string& line) { return line.find(text) != std::string::npos; });
@@ -337,6 +361,12 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
         bind_blend(BY_PICTURE_ALPHA);
         draw_quad(DRAWS[4]);
       }
+      if (options.cleared) {
+        clear_state();
+        shader_state();
+        bind_target(picture_view.Get(), named);
+        draw_quad(AFTER_CLEAR);
+      }
       if (!options.unbound) {
         result.open_before_end = fg::hud_picture.load() != nullptr;
       }
@@ -367,9 +397,13 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
       return unlike;
     };
     // T1b's rule, worked out here from the draws.
-    const auto opacity_unlike = [&](const FrameResult& result) {
+    const auto opacity_unlike = [&](const FrameResult& result, bool cleared = false) {
+      std::vector<HudDraw> draws(DRAWS.begin(), DRAWS.end());
+      if (cleared) {
+        draws.push_back(AFTER_CLEAR);
+      }
       std::vector<float> wanted(size_t{width} * height);
-      for (const HudDraw& draw : DRAWS) {
+      for (const HudDraw& draw : draws) {
         if (draw.effect || (draw.blend != ALPHA && draw.blend != PREMULTIPLIED && draw.blend != NONE)) continue;
         const auto box = box_of(draw);
         for (auto y = static_cast<size_t>(box[1]); y < static_cast<size_t>(box[3]); ++y) {
@@ -398,11 +432,18 @@ static int Test(ID3D11Device* device, ID3D11DeviceContext* context, IDXGISwapCha
     bar("T1f the game's own state behind the copy and the present" + size, on.own_state);
     const FrameResult full = frame({.first_alpha = 0x3C00});
     bar("CONTROL T1b, the output pass leaves alpha 1: " + std::to_string(opacity_unlike(full)) + " pixels wrong" + size, opacity_unlike(full) > size_t{width} * height / 2);
-    const FrameResult cloned = frame({.cloned = true});
+    const FrameResult cloned = frame({.cloned = true, .unbound = true});
     bar("T1c the events name the 8-bit picture: " + std::to_string(opacity_unlike(cloned)) + " pixels wrong" + size,
-        cloned.sent && opacity_unlike(cloned) == 0 && cloned.whole && colours_unlike(cloned.picture, off.picture) == 0);
+        cloned.open_before_end && cloned.sent && opacity_unlike(cloned) == 0 && cloned.whole && colours_unlike(cloned.picture, off.picture) == 0);
     const FrameResult present = frame({.copied = false});
     bar("T1f closed by the present" + size, present.own_state && present.sent && opacity_unlike(present) == 0);
+    const FrameResult cleared_off = frame({.layer = false, .cleared = true});
+    for (const bool copied : {true, false}) {
+      const FrameResult cleared = frame({.cleared = true, .copied = copied});
+      bar("T1f the game clears its whole state in between, closed by the " + std::string(copied ? "copy" : "present") + ": " + std::to_string(opacity_unlike(cleared, true))
+              + " pixels wrong, " + std::to_string(colours_unlike(cleared.picture, cleared_off.picture)) + " colours unlike" + size,
+          cleared.open_before_end && cleared.sent && cleared.own_state && opacity_unlike(cleared, true) == 0 && colours_unlike(cleared.picture, cleared_off.picture) == 0);
+    }
     const FrameResult unbound = frame({.unbound = true});
     bar("T1d no target bound for a moment closes nothing" + size, unbound.open_before_end && unbound.sent && opacity_unlike(unbound) == 0);
     const FrameResult lost = frame({.view_lost = true});

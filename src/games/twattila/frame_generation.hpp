@@ -29,6 +29,7 @@
 
 #include <include/reshade.hpp>
 
+#include "../../utils/bitwise.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
 #include "../../utils/resource.hpp"
@@ -144,7 +145,7 @@ struct DeviceObjects {
     ComPtr<ID3D11BlendState> game;  // null: D3D11's default
     ComPtr<ID3D11BlendState> counted;
     ComPtr<ID3D11BlendState> apart;
-    bool opaque = false;  // the game's does not blend: `counted` takes its 1 from the blend factor
+    bool opaque = false;  // the game's does not blend: `counted` lifts its shader's alpha to 1 and more by the blend factor
   };
   std::vector<BlendTwin> blend_twins;
   ComPtr<ID3D11ComputeShader> hud_alpha_shader;
@@ -323,7 +324,7 @@ inline void BindHudTwin(bool counted) {
                   && SUCCEEDED(state.objects.device->CreateBlendState(&desc, made.apart.GetAddressOf()));
     if (usable && covers && colours) {
       if (opaque) {
-        // Nothing shows through, whatever its shader's alpha: the same colours by a blend that keeps none of the old ones.
+        // Nothing shows through: the same colours by a blend that keeps none of the old ones.
         target.BlendEnable = TRUE;
         target.SrcBlend = D3D11_BLEND_ONE;
         target.DestBlend = D3D11_BLEND_ZERO;
@@ -350,17 +351,22 @@ inline void BindHudTwin(bool counted) {
     twin = twins.insert(twins.end(), std::move(made));
   }
   ++hud.exchanged;
-  // An opaque one's colours do not read the factor (ONE / ZERO), its alpha is it.
-  constexpr std::array<float, 4> ONES = {1.f, 1.f, 1.f, 1.f};
-  const auto& factor = ((counted && twin->opaque) ? ONES : hud.factor);
+  // An opaque one's colours do not read the factor (ONE / ZERO). Its opacity is its shader's alpha times it: 1 or more from an alpha
+  // of 1 / 1024 on, also behind later draws of up to 1, and fg_hud_alpha takes that as 1. The picture is RGBA16F: a float target
+  // keeps values above 1 [Direct3D 11.3 functional specification 17.5]. [OURS: D3D11 has no alpha factor that gives 1 whatever the
+  // shader's alpha is; NVIDIA's sample has no such draw.]
+  constexpr std::array<float, 4> COVERING = {1024.f, 1024.f, 1024.f, 1024.f};
+  const auto& factor = ((counted && twin->opaque) ? COVERING : hud.factor);
   const auto& bound = (counted ? twin->counted : twin->apart);
   hud.context->OMSetBlendState(bound.Get(), factor.data(), hud.sample_mask);
 }
 
-// While the layer is open: the game binds a blend state for its HUD. ReShade raises the event behind the game's call
-// (d3d11_device_context.cpp OMSetBlendState).
+// While the layer is open: the game binds a blend state for its HUD, or clears its whole state (ClearState, a command list without
+// restore: every stage at once). ReShade raises the event behind the game's call (d3d11_device_context.cpp OMSetBlendState,
+// invoke_bind_default_state_events).
 inline void OnBindHudBlend(reshade::api::command_list* cmd_list, reshade::api::pipeline_stage stages, reshade::api::pipeline) {
-  if (hud_picture.load(std::memory_order_relaxed) == nullptr || stages != reshade::api::pipeline_stage::output_merger) return;
+  if (hud_picture.load(std::memory_order_relaxed) == nullptr) return;
+  if (!renodx::utils::bitwise::HasAnyFlag(stages, reshade::api::pipeline_stage::output_merger)) return;
   auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   renodx::utils::directx::TryNativeFromReShadeProxy(&native);
   const std::unique_lock lock(state.mutex);

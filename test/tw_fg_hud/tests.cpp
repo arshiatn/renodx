@@ -10,6 +10,8 @@
 // T3e planted: the opacity turned round, and none, each fail T3d.
 // T3f nothing moves: every panel, and a white one of 10 %, over a scene around .05 and 1 nit: the generated frame is the frame within 2
 //     ten-bit steps inside the panel (`layer`).
+// Every frame a bar judges must be a generated one: where DLSS-G does not interpolate it copies the frame it got, which T3f could not tell
+// [NV: the same guide, NVSDK_NGX_DLSSG_Parameter_OutputDisableInterpolation: the first byte is 0]. The byte is set to 255 before each frame.
 // S1 the test's own wiring: the motion turned round gives at least 3 x E0.
 // Reported: black 80 % as the game, white 10 %, every arm once more (the answers are not the same bits twice).
 // T3a, T3b or T3f missed: no tuning; colour + alpha (NVIDIA's pUI) is then an open question again.
@@ -115,6 +117,7 @@ using Picture = std::vector<uint32_t>;  // R10G10B10A2
 struct Answer {
   double middle = 0.;    // the mean difference to the exact middle picture inside the panel, parts of the signal
   uint32_t largest = 0;  // the largest to the frame itself, ten-bit steps
+  bool generated = false;  // DLSS-G says so
 };
 
 ComPtr<ID3D12Resource> Committed(ID3D12Device* device, D3D12_HEAP_TYPE heap, const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state) {
@@ -283,6 +286,23 @@ int main(int argc, char** argv) {
     return picture;
   };
 
+  // DLSS-G's word for each frame, whether it did not interpolate; as a D3D12 buffer in COMMON between the lists.
+  constexpr UINT64 FLAG_BYTES = 256;
+  constexpr uint8_t NOT_WRITTEN = 255;
+  D3D12_RESOURCE_DESC flag_desc = BufferDesc(FLAG_BYTES);
+  const auto unset_flag = Committed(device.Get(), D3D12_HEAP_TYPE_UPLOAD, flag_desc, D3D12_RESOURCE_STATE_GENERIC_READ);
+  const auto read_flag = Committed(device.Get(), D3D12_HEAP_TYPE_READBACK, flag_desc, D3D12_RESOURCE_STATE_COPY_DEST);
+  flag_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+  const auto flag = Committed(device.Get(), D3D12_HEAP_TYPE_DEFAULT, flag_desc, D3D12_RESOURCE_STATE_COMMON);
+  uint8_t* unset_bytes = nullptr;
+  REQUIRE(SUCCEEDED(unset_flag->Map(0, nullptr, reinterpret_cast<void**>(&unset_bytes))));
+  std::memset(unset_bytes, NOT_WRITTEN, FLAG_BYTES);
+  unset_flag->Unmap(0, nullptr);
+  const auto move_flag = [&](D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+    const D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, .Transition = {.pResource = flag.Get(), .StateBefore = before, .StateAfter = after}};
+    list->ResourceBarrier(1, &barrier);
+  };
+
   // NGX.
   const wchar_t* const paths[] = {runtime.c_str()};
   const NVSDK_NGX_FeatureCommonInfo common_info = {.PathListInfo = {.Path = paths, .Length = 1}};
@@ -327,6 +347,7 @@ int main(int argc, char** argv) {
   view.cameraMotionIncluded = true;
   view.motionVectorsInvalidValue = FLT_MAX;
 
+  bool flags_said = false;
   const auto run = [&](const Cell& cell) {
     SceneConstants scene = {.motion_scale = (cell.still ? 0.f : cell.motion_scale)};
     if (cell.still) scene.wall_step[0] = 0.f;
@@ -340,6 +361,7 @@ int main(int argc, char** argv) {
     // The exact middle between the last two frames.
     draw(static_cast<float>(FRAMES) - 1.5f);
     const Picture middle = read_picture(FRAME);
+    std::array<uint8_t, FRAMES> not_interpolated = {};
     for (int frame = 0; frame < FRAMES; ++frame) {
       draw(static_cast<float>(frame));
       dispatch(1, guides_pass.Get(), &scene, sizeof(scene), panel, {}, {TEXTURES, DEPTH, MOTION});
@@ -352,19 +374,37 @@ int main(int argc, char** argv) {
       move({UI}, WRITE, NGX_READ);
       NVSDK_NGX_D3D12_DLSSG_Eval_Params inputs = {.pBackbuffer = textures[FRAME].Get(), .pDepth = textures[DEPTH].Get(), .pMVecs = textures[MOTION].Get(),
                                                   .pHudless = textures[HUDLESS].Get(), .pUIAlpha = textures[planted ? OPACITY : UI].Get(),
-                                                  .pOutputInterpFrame = textures[GENERATED].Get()};
+                                                  .pOutputInterpFrame = textures[GENERATED].Get(), .pOutputDisableInterpolation = flag.Get()};
       view.reset = frame == 0;
+      list->CopyBufferRegion(flag.Get(), 0, unset_flag.Get(), 0, FLAG_BYTES);
+      move_flag(D3D12_RESOURCE_STATE_COPY_DEST, WRITE);
       const NVSDK_NGX_Result evaluated = NGX_D3D12_EVALUATE_DLSSG(list.Get(), feature, ngx, &inputs, &view);
       if (NVSDK_NGX_FAILED(evaluated)) {
         std::printf("SETUP FAIL: DLSS-G did not evaluate: 0x%08X\n", static_cast<uint32_t>(evaluated));
         std::exit(2);
       }
       move({FRAME, HUDLESS, OPACITY, DEPTH, MOTION, UI}, NGX_READ, WRITE);
+      move_flag(WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      list->CopyBufferRegion(read_flag.Get(), 0, flag.Get(), 0, FLAG_BYTES);
       finish();
+      const uint8_t* flag_bytes = nullptr;
+      REQUIRE(SUCCEEDED(read_flag->Map(0, nullptr, reinterpret_cast<void**>(const_cast<uint8_t**>(&flag_bytes)))));
+      not_interpolated[frame] = flag_bytes[0];
+      read_flag->Unmap(0, nullptr);
     }
     const Picture generated = read_picture(GENERATED);
     const Picture shown = read_picture(FRAME);
-    Answer answer;
+    Answer answer = {.generated = not_interpolated.back() == 0};
+    if (!answer.generated) {
+      std::printf("     the next line's frame is not generated: DLSS-G's byte is %u (%u: never written)\n", not_interpolated.back(), NOT_WRITTEN);
+    }
+    if (!std::exchange(flags_said, true)) {
+      std::printf("DLSS-G's byte, frame by frame (the first is after a reset):");
+      for (const uint8_t byte : not_interpolated) {
+        std::printf(" %u", byte);
+      }
+      std::printf("\n");
+    }
     for (UINT y = PANEL[1]; y < PANEL[3]; ++y) {
       for (UINT x = PANEL[0]; x < PANEL[2]; ++x) {
         const size_t pixel = (size_t{y} * WIDTH) + x;
@@ -394,19 +434,22 @@ int main(int argc, char** argv) {
   constexpr std::array<float, 4> BLACK_DEEP = {0.f, 0.f, 0.f, 0.8f};
   constexpr std::array<float, 4> SOLID = {0.35f, 0.2f, 0.1f, 1.f};
   constexpr std::array<float, 4> WHITE_THIN = {1.f, 1.f, 1.f, 0.1f};
-  const double bare = run({}).middle;
+  const Answer no_panel = run({});
+  const double bare = no_panel.middle;
   const double turned_motion = run({.motion_scale = -1.f}).middle;
   std::printf("E0, no panel: %.6f; the motion turned round: %.6f\n", bare, turned_motion);
-  say("S1 the motion turned round: " + number(turned_motion / bare) + " x (3)", turned_motion >= 3. * bare);
+  say("S1 the motion turned round: " + number(turned_motion / bare) + " x (3)", no_panel.generated && turned_motion >= 3. * bare);
   // The layer's own error against the mask's, each over E0; the second time only reported.
   const auto compare = [&](const char* name, const std::array<float, 4>& colour, bool as_game, double bar) {
     const std::string text = std::string(name) + (as_game ? ", as the game" : ", in the signal");
     for (int time = 0; time < 2; ++time) {
-      const double mask = run({.colour = colour, .as_game = as_game}).middle;
-      const double layer = run({.colour = colour, .as_game = as_game, .arm = Arm::LAYER}).middle;
+      const Answer mask_answer = run({.colour = colour, .as_game = as_game});
+      const Answer layer_answer = run({.colour = colour, .as_game = as_game, .arm = Arm::LAYER});
+      const double mask = mask_answer.middle;
+      const double layer = layer_answer.middle;
       const std::string numbers = text + ": mask " + number(mask) + ", layer " + number(layer) + ", their part over E0 " + number((layer - bare) / (mask - bare));
       if (bar > 0. && time == 0) {
-        say(numbers + " (" + number(bar) + ")", mask > bare && layer - bare <= bar * (mask - bare));
+        say(numbers + " (" + number(bar) + ")", mask_answer.generated && layer_answer.generated && mask > bare && layer - bare <= bar * (mask - bare));
       } else {
         std::printf("     %s%s\n", numbers.c_str(), (time == 0 ? "" : ", once more"));
       }
@@ -422,28 +465,24 @@ int main(int argc, char** argv) {
   compare("white 10 %", WHITE_THIN, true, 0.);
   for (const bool as_game : {false, true}) {
     const std::string blend = (as_game ? ", as the game" : ", in the signal");
-    const double mask = run({.colour = SOLID, .as_game = as_game}).middle;
-    const auto at_most = [&](Arm arm, double* error) {
-      *error = run({.colour = SOLID, .as_game = as_game, .arm = arm}).middle;
-      return *error <= mask + (1. / 1023.);
-    };
-    double error = 0.;
-    const bool layer_holds = at_most(Arm::LAYER, &error);
-    say("T3d solid" + blend + ": mask " + number(mask) + ", layer " + number(error), layer_holds);
-    const bool turned_holds = at_most(Arm::TURNED, &error);
-    say("T3e CONTROL the opacity turned round" + blend + ": " + number(error), !turned_holds);
-    const bool none_holds = at_most(Arm::NONE, &error);
-    say("T3e CONTROL no opacity" + blend + ": " + number(error), !none_holds);
+    const Answer mask = run({.colour = SOLID, .as_game = as_game});
+    const auto at_most = [&](const Answer& answer) { return answer.middle <= mask.middle + (1. / 1023.); };
+    const Answer layer = run({.colour = SOLID, .as_game = as_game, .arm = Arm::LAYER});
+    say("T3d solid" + blend + ": mask " + number(mask.middle) + ", layer " + number(layer.middle), mask.generated && layer.generated && at_most(layer));
+    const Answer turned = run({.colour = SOLID, .as_game = as_game, .arm = Arm::TURNED});
+    say("T3e CONTROL the opacity turned round" + blend + ": " + number(turned.middle), !at_most(turned));
+    const Answer none = run({.colour = SOLID, .as_game = as_game, .arm = Arm::NONE});
+    say("T3e CONTROL no opacity" + blend + ": " + number(none.middle), !at_most(none));
   }
   // PQ of .05 and 1 nit.
   for (const auto& [level, nits] : {std::pair{0.0461f, ".05 nit"}, std::pair{0.1499f, "1 nit"}}) {
     for (const auto& [name, colour] : {std::pair{"brown 30 %", BROWN}, std::pair{"black 50 %", BLACK_HALF}, std::pair{"black 80 %", BLACK_DEEP}, std::pair{"solid", SOLID}, std::pair{"white 10 %", WHITE_THIN}}) {
       for (const bool as_game : {false, true}) {
-        const uint32_t largest = run({.colour = colour, .as_game = as_game, .arm = Arm::LAYER, .level = level, .still = true}).largest;
+        const Answer layer = run({.colour = colour, .as_game = as_game, .arm = Arm::LAYER, .level = level, .still = true});
         const uint32_t masked = run({.colour = colour, .as_game = as_game, .level = level, .still = true}).largest;
-        say(std::string("T3f nothing moves, ") + name + (as_game ? ", as the game" : ", in the signal") + ", over " + nits + ": at most " + std::to_string(largest)
+        say(std::string("T3f nothing moves, ") + name + (as_game ? ", as the game" : ", in the signal") + ", over " + nits + ": at most " + std::to_string(layer.largest)
                 + " steps from the frame (2); the mask's " + std::to_string(masked),
-            largest <= 2);
+            layer.generated && layer.largest <= 2);
       }
     }
   }
