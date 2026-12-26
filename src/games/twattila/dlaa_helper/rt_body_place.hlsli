@@ -118,9 +118,10 @@ bool BodyPlace(uint3 hit, bool back, out float3 position, out float3 normal, out
   precise const float3 world_cross = cross(mul((float3x3)to_world, v1 - v0), mul((float3x3)to_world, v2 - v0));
   precise const float world_area = 0.5f * length(world_cross);
   area = world_area;
+  const uint4 held = SCENE_RECORD(record);
   // Any other left-out triangle's corners are no numbers.
   return !((hit.x & BODY_CLUSTER) != 0u && GarbageTriangle(v0, v1, v2, MAX_PART)) && area > 0.f && area < 1.0e30f
-         && StandsAt(SCENE_RECORD(record), record, primitive, barycentrics);
+         && (!MayBeCut(held) || StandsAt(TriangleUvs(record, primitive), ((held.z >> 16) & RECORD_MASKED) != 0u, barycentrics));
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_BODY_PLACE_HLSLI_

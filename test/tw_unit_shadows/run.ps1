@@ -75,7 +75,7 @@ if ($Fault) {
   # Its own CHECK alone: the line that names what it breaks.
   if (@($lines | Where-Object { $_ -match "^FAIL.*($killedBy)" }).Count -eq 0) { throw "fault $Fault`: NOT KILLED" }
   "fault $Fault`: killed"
-  return
+  exit 0  # not the faulty program's own exit code
 }
 Invoke-OnCard (Join-Path $testBuild 'unit_shadows.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Unit shadows test failed' }

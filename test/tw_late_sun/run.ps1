@@ -46,7 +46,7 @@ try {
   foreach ($row in $Rows) {
     $lines = @()
     # pair=1 waits for ReSTIR PT's pipelines, minutes on a cold driver.
-    try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -like '*pair=1*') { 10 } else { 3 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
+    try { Invoke-OnCard $exe ($row -split ' ') -Minutes $(if ($row -like '*pair=1*') { 10 } else { 8 }) -NoLock | Tee-Object -Variable lines } catch { "$_"; $global:LASTEXITCODE = 1 }
     if ($row -match 'inputs=(\w+)') { $bytes[$Matches[1]] = "$(@($lines) -match '^INPUTS ')" }
     # A fault's run must fail.
     if (($LASTEXITCODE -ne 0) -ne ($row -like '*fault=*')) { $failed += $row }

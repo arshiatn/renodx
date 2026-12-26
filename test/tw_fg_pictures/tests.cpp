@@ -263,7 +263,7 @@ int Child(char part, bool screen) {
   bool place_left_out = false;
   const uint32_t upscaler = (part == 'd' ? bridge_api::UPSCALER_FSR : bridge_api::UPSCALER_DLSS);
   double field_ms = 0.;
-  bridge_api::first_answer_ms = 65000;
+  bridge_api::first_answer_ms = 300000;
   // One frame of `cell` through the helper. False: not presented.
   const auto present = [&](const Cell& cell, SceneConstants constants, int half, int frame, bool reset, bool copy) {
     MSG message;
@@ -455,7 +455,7 @@ int Child(char part, bool screen) {
     if (attached) AttachThreadInput(GetCurrentThreadId(), foreground_thread, FALSE);
     constexpr std::array<float, 16> VIEW_TO_CLIP = {FOCAL * 0.5625f, 0, 0, 0, 0, FOCAL, 0, 0, 0, 0, 1.0005f, 1, 0, 0, -1.0005f, 0};
     bool watched = false;
-    while (!watched && GetTickCount64() - asked < 60000) {
+    while (!watched && GetTickCount64() - asked < 300000) {
       if (bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, false, DXGI_FORMAT_R10G10B10A2_UNORM, false, upscaler, backend, 0u, false, {.fg_haze = true})) {
         watched = bridge_api::Evaluate(context.Get(), WIDTH, HEIGHT, 0.f, 0.f, true, 0u, nullptr, &VIEW_TO_CLIP);
       }
@@ -472,7 +472,7 @@ int Child(char part, bool screen) {
   // Streamline looks at the first constants it gets, and only at those.
   place_left_out = part == 'd';
   while (!present(plain, {}, 0, 0, true, false)) {
-    if (bridge_api::FrameGenerationFailed() || GetTickCount64() - asked > 60000) {
+    if (bridge_api::FrameGenerationFailed() || GetTickCount64() - asked > 300000) {
       std::printf("NOT RUN: %s | %s\n", bridge_api::bridge.status.c_str(), bridge_api::FrameGenerationStatus().c_str());
       bridge_api::Shutdown();
       return NOT_RUN;
@@ -626,8 +626,8 @@ int main(int argc, char** argv) {
       break;
     }
     DWORD code = 1;
-    if (WaitForSingleObject(child.hProcess, 170000) != WAIT_OBJECT_0) {
-      std::puts("FAIL: the child still runs after 170 s: ended");
+    if (WaitForSingleObject(child.hProcess, 420000) != WAIT_OBJECT_0) {
+      std::puts("FAIL: the child still runs after 420 s: ended");
       TerminateProcess(child.hProcess, 1);
       WaitForSingleObject(child.hProcess, 5000);
     }

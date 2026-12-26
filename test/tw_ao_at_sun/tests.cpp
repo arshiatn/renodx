@@ -655,7 +655,8 @@ void BindSun(const Scene& scene, std::array<UINT, 2> view, UINT slot, ID3D11Shad
 size_t bindings_changed = 0;
 size_t debug_messages = 0;
 
-// Its messages since the last call, counted and the first ones printed.
+// Its messages since the last call, counted and the first ones printed. Not the one of the apply's sampler for the campaign's painted overlay
+// (light_bounce.hpp OVERLAY_SAMPLER_SLOT), which a sun draw without one has not and does not sample: D3D11 calls it perfectly valid.
 void TakeMessages(const char* where) {
   if (!messages) return;
   const UINT64 count = messages->GetNumStoredMessages();
@@ -666,6 +667,7 @@ void TakeMessages(const char* where) {
     auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
     messages->GetMessage(index, message, &bytes);
     if (message->Severity == D3D11_MESSAGE_SEVERITY_INFO || message->Severity == D3D11_MESSAGE_SEVERITY_MESSAGE) continue;
+    if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_SAMPLER_NOT_SET && std::strstr(message->pDescription, "Sampler to be set at Slot 15,") != nullptr) continue;
     if (++debug_messages <= 5) std::printf("     debug layer at %s: %s\n", where, message->pDescription);
   }
   messages->ClearStoredMessages();
@@ -707,6 +709,13 @@ void Restart() {
     ao::internal::runtime.frame = 6000;
     ao::internal::runtime.drawn_frame = UINT64_MAX;
     ao::internal::runtime.sky_frame = 0;
+    // The numbers come again here, in the game never: nothing of the last battle's frames may pass for this one's.
+    ao::internal::runtime.ours_frame = UINT64_MAX;
+    ao::internal::runtime.left_out_frame = UINT64_MAX;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    ao::internal::runtime.white_frame = UINT64_MAX;
+    ao::internal::runtime.open_frame = UINT64_MAX;
+#endif
   }
 #if AO_AT_SUN_THERE
   twattila::ao_at_sun::OnDestroyDevice(&game_device);

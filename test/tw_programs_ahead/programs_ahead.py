@@ -3,11 +3,12 @@
 # hold it (a new driver, a new helper), and the game's picture stands still: 2.9 s for two of the reflections' (12-25).
 # Reads the source alone. A program is
 #   AHEAD    named in make_ahead;
-#   START    used in Initialize alone: made on ray tracing's own thread too, no request waits for it;
+#   START    used in Initialize alone, or in a function that Initialize always runs on a thread beside make_ahead (MakeSkyPrograms: a
+#            root signature of its own, so make_ahead can not name its programs): no request waits for it;
 #   WORKER   in a table of UnifiedKernel alone: a worker makes it (TakePipelines), the hybrid runs meanwhile;
 #   LAB      used under the lab builds' defines alone;
 #   REQUEST  anything else: red, but for ALLOWED.
-# Then the test's own faults: each of FAULTS taken out of make_ahead's text must be found.
+# Then the test's own faults: each of FAULTS taken out of make_ahead's text and each of START_FAULTS must be found.
 # usage: python -I programs_ahead.py <repository> [--list]
 import re
 import sys
@@ -20,8 +21,14 @@ ALLOWED = {
     r'RT_RRG_\w+': "AMD's Ray Regeneration: passes of their own root signature, made with AMD's context",
     r'RT_\w+_ROWS': "a developer's row (Sky Light at Path End, Short Ray Light Fix)",
 }
+START_CALL = r'    const std::future<bool> \w+ = std::async\(std::launch::async, \[this\] \{ return (\w+)\(\); \}\);'
+START_FAULTS = {  # the call's line put in this form
+    "the sky's programs not made at the start": '',
+    "the sky's programs made at the start in the recorder alone": '#if defined(RENODX_RECORDER)\n{}\n#endif',
+    "the sky's programs made at the start under a condition": '    if (clusters_) {{\n  {}\n    }}',
+}
 FAULTS = ('RT_REFLECT_RESERVOIR_SHARC', 'RT_REFLECT_ONE_SHARC', 'RT_REFLECT_WHOLE', 'RT_REFLECT_ONE_WHOLE', 'RT_REFLECT_ONE_WHOLE_SHARC', 'RT_REFLECT_FILTER_WHOLE',
-          'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD')
+          'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD', 'RT_FOG_MARCH', 'RT_FOG_CELLS_PICK', 'RT_FOG_CELLS_WALK', 'RT_FOG_CELLS_LAST', 'RT_FOG_CELLS_NEIGHBOURS')
 
 
 def changed():
@@ -72,6 +79,8 @@ def programs(text):
     balanced = block(lines, r'^  static .* BalancedTwins\(\) \{', '  }') if any('BalancedTwins()' in lines[i] for i in ahead) else ()
     workers = [range(i, next(end for end in range(i, len(lines)) if re.search(r'\}\)?;\s*$', lines[end])) + 1)
                for i, line in enumerate(lines) if 'UnifiedKernel' in line and re.search(r'\w_KERNELS = ', line)]
+    starts = [block(lines, rf'^  bool {call.group(1)}\(\) \{{', '  }') for i in initialize
+              if (call := re.match(START_CALL, lines[i])) and conditions[i] == conditions[initialize[0]]]
     uses = {}
     for i, line in enumerate(lines):
         if '#include' not in line:
@@ -86,7 +95,7 @@ def programs(text):
             found[name] = ('AHEAD', places)
         elif not rest:
             found[name] = ('LAB', places)
-        elif all(i in initialize for i in rest):
+        elif all(i in initialize or any(i in start for start in starts) for i in rest):
             found[name] = ('START', rest)
         elif all(i in initialize or any(i in worker for worker in workers) for i in rest):
             found[name] = ('WORKER', rest)
@@ -119,7 +128,12 @@ def main():
         if fault not in red and (count != 1 or fault not in missing(programs(without))):
             unseen.append(fault)
             print(f'BAD the fault "{fault} taken out" is not found')
-    print(f'FAIL: {len(red)} programs, {len(unseen)} faults not found' if red or unseen else f'PASS, {len(FAULTS)} faults found')
+    for fault, form in START_FAULTS.items():
+        planted, count = re.subn(f'^{START_CALL}$', lambda call: form.format(call.group(0)), text, flags=re.M)
+        if count != 1 or not {'RT_ENV_FIT', 'RT_ENV_PICTURE_FIT'} <= missing(programs(planted)).keys():
+            unseen.append(fault)
+            print(f'BAD the fault "{fault}" is not found')
+    print(f'FAIL: {len(red)} programs, {len(unseen)} faults not found' if red or unseen else f'PASS, {len(FAULTS) + len(START_FAULTS)} faults found')
     return 1 if red or unseen else 0
 
 

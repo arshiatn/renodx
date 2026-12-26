@@ -163,6 +163,14 @@ def Run(game, image_path):
                 if kept:
                     patched = f" (scaled by the add-on's NPC distance in this image: x{kept[0][1] / original[0]:.3f})"
         passed = Check(name, hits)
+        # dlss_graphics.hpp's Install (Expeditions): what the add-on asks of a place beyond its pattern.
+        if passed and name == "JITTER_POSITION_GETTER":  # the getter's own load and the jitter setup's, of one offset
+            low, high = data[hits[0] + 3:hits[0] + 5]
+            passed = len(Matches(data, sections, f"0F BE ?? {low:02X} {high:02X} 00 00")) == 2
+        elif passed and name == "JITTER_STORE":  # x from xmm7, y from xmm8 right behind it in the same object
+            x_operand, x_offset = struct.unpack_from("<Bi", data, hits[0] + 3)
+            y_operand, y_offset = struct.unpack_from("<Bi", data, hits[0] + 19)
+            passed = x_operand & 0xF8 == 0xB8 and y_operand == x_operand & 0x87 and y_offset == x_offset + 4
         failures += not passed
         if passed and len(hits) == 1 and not patched and unique_site is None:
             unique_site = (pattern, hits[0])

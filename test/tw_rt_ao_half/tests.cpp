@@ -659,7 +659,7 @@ bool ResetRules() {
     bool ao, half, nrd, reblur, reconstructed;
   };
   const auto chosen = [](const Request& request) {
-    bridge::Shared shared;
+    static bridge::Shared shared;  // over a megabyte: more than a thread's stack
     shared.rt_flags = (request.ao ? bridge::RT_AMBIENT_OCCLUSION : 0u) | (request.nrd ? bridge::RT_NRD : 0u) | (request.reblur ? bridge::RT_AO_REBLUR : 0u)
                       | (request.reconstructed ? bridge::RT_RECONSTRUCTED : 0u);
     shared.rt_scene_flags = request.half ? bridge::RT_SCENE_AO_HALF : 0u;

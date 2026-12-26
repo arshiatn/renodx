@@ -125,8 +125,11 @@
 // Nothing that is no number stays in the history (OLD51 S1; its bars written before any data, 12-25): the case T-A's formats with a still
 // camera, frame 1 with NaN, +Inf or -Inf in one of 997 pixels (one channel), eight frames, each result the next one's history:
 //   S9 every texel of every frame's result finite; from the frame after on, every pixel the unguarded shader's has finite too is bit-equal
-//      to it. CONTROL that shader (this tree's without its last test): after eight frames ten times as many pixels as frame 1's bad ones
-//      are not finite.
+//      to it. CONTROL that shader (this tree's without its three tests: a pixel read, the clipped history, the result): after eight frames
+//      ten times as many pixels as frame 1's bad ones are not finite.
+// Since 12-25 the result is also stored to the nearest half (stored_float.hlsli) and held in the box to the last bit, which the bases do not
+// do. So T-A to T-F, S5 to S7 and their mutants judge this tree's shader with these lines as the base has them (Bare), bit for bit, and
+//   S10 the shader that ships: in every case and pixel at most one step of a half (2^-10 of the value) from that one.
 //
 // tests.exe <twattila folder> <base twattila folder> <TAA base twattila folder> <folder with .cso> [...]: the byte gate over
 // those folders, then the value rows and smokes; exit 0 only when this tree passes every bar and every CONTROL fails as
@@ -151,6 +154,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1425,7 +1429,7 @@ static std::array<double, 2> PreviousUv(const Row& row, size_t pixel) {
 static bool OnScreen(const std::array<double, 2>& uv) { return uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0; }
 
 // R-1973's value rows: one aa_taa_resolve dispatch per shader, its own floats (R32G32B32A32_FLOAT).
-static void TaaRows(const TaaShader& tree, const TaaShader& base, const TaaShader& m1, const TaaShader& m2) {
+static void TaaRows(const TaaShader& tree, const TaaShader& ships, const TaaShader& base, const TaaShader& m1, const TaaShader& m2) {
   std::printf("TAA value rows: aa_taa_resolve's own floats, last frame's camera the case's (tree / base / M1 / M2 / no-history)\n");
   const size_t pixels = size_t{W} * H;
   std::vector<float> texels(pixels * 4);
@@ -1473,6 +1477,7 @@ static void TaaRows(const TaaShader& tree, const TaaShader& base, const TaaShade
   };
   for (const TaaCase& taa_case : TAA_CASES) {
     const Output fixed = run(tree, taa_case, 0.f, noise_current, noise_history);
+    const Output shipped = run(ships, taa_case, 0.f, noise_current, noise_history);
     const Output no_history = run(tree, taa_case, 1.f, noise_current, noise_history);
     const Output controlled = run(base, taa_case, 0.f, noise_current, noise_history);
     const Output first = run(m1, taa_case, 0.f, noise_current, noise_history);
@@ -1480,12 +1485,18 @@ static void TaaRows(const TaaShader& tree, const TaaShader& base, const TaaShade
     size_t written = 0, distance_equal = 0, equal = 0, empty = 0, fixed_finite = 0, used = 0, base_nonfinite = 0, m1_nonfinite = 0;
     size_t on_screen = 0, used_on_screen = 0, base_shown = 0, m1_shown = 0, m2_used = 0;
     size_t seen = 0, behind = 0, band = 0, behind_on_screen = 0, seen_equal = 0, behind_empty = 0;
+    size_t beside = 0;
     for (size_t pixel = 0; pixel < pixels; ++pixel) {
       const bool is_equal = same(fixed.result, controlled.result, pixel);
       const bool is_empty = same(fixed.result, no_history.result, pixel);
       const bool screen = OnScreen(PreviousUv(taa_case.previous, pixel));
       written += (bits(fixed.result[4 * pixel + 3]) == bits(1.f) && fixed.distance[pixel] != CLEAR) ? 1 : 0;
       distance_equal += (bits(fixed.distance[pixel]) == bits(controlled.distance[pixel])) ? 1 : 0;
+      beside += (std::ranges::all_of(std::views::iota(4 * pixel, (4 * pixel) + 4),
+                                     [&](size_t at) { return std::abs(shipped.result[at] - fixed.result[at]) <= std::max(std::abs(fixed.result[at]), 0x1p-14f) * 0x1p-10f; })
+                 && bits(shipped.distance[pixel]) == bits(fixed.distance[pixel]))
+                  ? 1
+                  : 0;
       equal += is_equal ? 1 : 0;
       empty += is_empty ? 1 : 0;
       fixed_finite += finite(fixed.result, pixel) ? 1 : 0;
@@ -1531,6 +1542,7 @@ static void TaaRows(const TaaShader& tree, const TaaShader& base, const TaaShade
                 Share(fixed_finite, pixels), Share(on_screen, pixels), Share(used_on_screen, on_screen), Share(base_shown, on_screen),
                 Share(m1_shown, on_screen), Share(m2_used, on_screen), Share(base_nonfinite, pixels), Share(m1_nonfinite, pixels));
     Check(written == pixels && distance_equal == pixels, label + ": every pixel written, the distance bit-equal to the base's");
+    Check(beside == pixels, "S10 " + label + ": the shader that ships at most one step of a half from the one judged here (" + std::to_string(pixels - beside) + " are not)");
     switch (label[2]) {
       case 'A':
         Check(equal == pixels, label + ": bit-equal to the base on every pixel");
@@ -1934,14 +1946,22 @@ int main(int argc, char** argv) {
   const Source base_source = {.folder = argv[2]};
   const Source taa_base_source = {.folder = argv[3]};
   const Source mutant_source = Mutant(base_source);
-  // R-1973's mutants of this tree's aa_taa_resolve: M1 last frame's w unguarded again, M2 the inverse's w unguarded, each without the last
-  // test, which would hide what they make (S9's CONTROL is that alone).
-  const std::string unguarded_text = ReplaceOnce(SourceText(tree_source, "aa_taa_resolve.cs_5_0.hlsl"), "all(isfinite(result)) ? result : own", "result");
-  const auto taa_mutant = [&](std::string_view from, std::string_view to) {
-    const std::string text = ReplaceOnce(unguarded_text, from, to);
+  // This tree's aa_taa_resolve without its tests for what is no number, which would hide what the mutants make: a pixel read, the result, and
+  // the box, whose max drops a NaN: it lets one through here (S9's CONTROL is that alone).
+  constexpr std::string_view BOX = "const float3 clipped = min(high, max(low, (largest > 1.f) ? centre + offset / largest : history));";
+  const std::string untested_tree = ReplaceOnce(ReplaceOnce(SourceText(tree_source, "aa_taa_resolve.cs_5_0.hlsl"), "if (!all(isfinite(rgb))) rgb = 0.f;", ""),
+                                                "all(isfinite(result)) ? result : own", "result");
+  const std::string unguarded_text = ReplaceOnce(untested_tree, BOX,
+                                                 "const float3 unclipped = (largest > 1.f) ? centre + offset / largest : history;\n"
+                                                 "  const float3 clipped = any(isnan(unclipped)) ? unclipped : min(high, max(low, unclipped));");
+  // Bare: the box and the store as the base has them too. R-1973's mutants are its: M1 last frame's w unguarded again, M2 the inverse's w unguarded.
+  const std::string bare_text = ReplaceOnce(ReplaceOnce(untested_tree, BOX, "const float3 clipped = (largest > 1.f) ? centre + offset / largest : history;"),
+                                            "NearestHalf(float4(result, current.a))", "float4(result, current.a)");
+  const auto taa_of = [&](const std::string& text) {
     return text.empty() ? TaaShader{} : MakeTaaShader({.folder = tree_source.folder, .replaced = {{"aa_taa_resolve.cs_5_0.hlsl", text}}},
                                                       "aa_taa_resolve.cs_5_0.hlsl");
   };
+  const auto taa_mutant = [&](std::string_view from, std::string_view to) { return taa_of(ReplaceOnce(bare_text, from, to)); };
   const TaaShader taa_tree = MakeTaaShader(tree_source, "aa_taa_resolve.cs_5_0.hlsl");
   const TaaShader taa_base = MakeTaaShader(taa_base_source, "aa_taa_resolve.cs_5_0.hlsl");
   const std::string untested_text = ReplaceOnce(SourceText(taa_base_source, "aa_taa_resolve.cs_5_0.hlsl"),
@@ -1952,11 +1972,12 @@ int main(int argc, char** argv) {
                                             "aa_taa_resolve.cs_5_0.hlsl");
   const TaaShader taa_m1 = taa_mutant("  if (before.w > 0.f) motion = ", "  motion = ");
   const TaaShader taa_m2 = taa_mutant("if (world.w != 0.f) world /= world.w;", "world /= world.w;");
-  const TaaShader taa_unguarded = taa_mutant("  const float3 own = all(isfinite(current.rgb)) ? current.rgb : 0.f;", "");
+  const TaaShader taa_unguarded = taa_of(unguarded_text);
+  const TaaShader taa_bare = taa_of(bare_text);
   const TaaShader taa_before = taa_mutant("nearest_depth, object_motion) == MOTION_KNOWN;", "nearest_depth, object_motion) != MOTION_NONE;");
   const TaaShader sharpen_tree = MakeTaaShader(tree_source, "aa_taa_sharpen.cs_5_0.hlsl");
   const TaaShader sharpen_base = MakeTaaShader(taa_base_source, "aa_taa_sharpen.cs_5_0.hlsl");
-  if (!taa_tree.shader || !taa_base.shader || !taa_base_untested.shader || !taa_m1.shader || !taa_m2.shader || !taa_unguarded.shader || !taa_before.shader || !sharpen_tree.shader || !sharpen_base.shader) {
+  if (!taa_tree.shader || !taa_bare.shader || !taa_base.shader || !taa_base_untested.shader || !taa_m1.shader || !taa_m2.shader || !taa_unguarded.shader || !taa_before.shader || !sharpen_tree.shader || !sharpen_base.shader) {
     std::printf("FAIL the TAA shaders not made (resolve tree %d, base %d, M1 %d, M2 %d; sharpen tree %d, base %d)\n", taa_tree.shader != nullptr,
                 taa_base.shader != nullptr, taa_m1.shader != nullptr, taa_m2.shader != nullptr, sharpen_tree.shader != nullptr,
                 sharpen_base.shader != nullptr);
@@ -2003,11 +2024,11 @@ int main(int argc, char** argv) {
   part('2', [&] { CameraRows(tree, base, mutant, scene_depth_view.Get()); });
   part('3', [&] { RedrawRows(tree_source, base_source, mutant_source, tree, scene_depth_view.Get()); });
   part('4', [&] {
-    TaaRows(taa_tree, taa_base, taa_m1, taa_m2);
+    TaaRows(taa_bare, taa_tree, taa_base, taa_m1, taa_m2);
     TaaNotNumbers(taa_tree, taa_unguarded);
   });
-  part('5', [&] { TaaSmoke(taa_tree, taa_base, taa_base_untested, sharpen_tree, sharpen_base); });
-  part('6', [&] { WordRows(taa_tree, taa_base, taa_base_untested, taa_before, tree, prepare_before, scene_depth_view.Get()); });
+  part('5', [&] { TaaSmoke(taa_bare, taa_base, taa_base_untested, sharpen_tree, sharpen_base); });
+  part('6', [&] { WordRows(taa_bare, taa_base, taa_base_untested, taa_before, tree, prepare_before, scene_depth_view.Get()); });
   std::printf("peak private %.2f GB\n", tw_test::PrivateGb(true));
   if (chosen) std::printf("parts %s alone: ", parts);
   std::printf("%s: %d failures\n",

@@ -735,7 +735,7 @@ class ShineTest {
                              Frames{.name = "the open sky", .open = true, .mutants = {"MUTANT_PSR_SKY_RECORD"}}}) {
       const std::string title = std::format("Shine, what the mirrors show, {}: ", at.name);
       Picture picture(gpu_, repository_, include_);
-      picture.hit_colour = {102.f / 255.f, 92.f / 255.f, 77.f / 255.f, 1.f};  // the mean as the picture's edge holds it, in eight bits
+      picture.hit_colour = EVEN_MEAN;
       const Case scene = {.room = !at.open};
       if (!Fill(&picture, scene)) return Check(false, title + "the scene");
       picture.module_defines.insert(picture.module_defines.end(), at.mutants.begin(), at.mutants.end());
@@ -829,11 +829,7 @@ class ShineTest {
         for (size_t part = 0; part < 4; ++part) turned = std::max(turned, std::abs(double{normals[pixel][part]} - facing[wall][part]));
         off[3] += (turned <= 1e-3 || sorted[1] < sorted[0] * 1.01) ? 0 : 1;  // within 1 % of an edge: either wall's
         // A hit off the picture has the colour at the picture's edge or the kept mean's (rt_path.hlsli HitAlbedo), here the same.
-        const std::array<double, 3> colour = {(albedos[pixel] & 2047u) / 2047., ((albedos[pixel] >> 11) & 2047u) / 2047., (albedos[pixel] >> 22) / 1023.};
-        const bool known = std::ranges::any_of(std::array<Vector, 2>{{{128. / 255., 128. / 255., 128. / 255.}, {102. / 255., 92. / 255., 77. / 255.}}}, [&](const Vector& one) {
-          return std::abs(one[0] - colour[0]) <= 1e-3 && std::abs(one[1] - colour[1]) <= 1e-3 && std::abs(one[2] - colour[2]) <= 1e-3;
-        });
-        off[4] += (known && speculars[pixel] == 0u) ? 0 : 1;
+        off[4] += (IsRoomColour(albedos[pixel]) && speculars[pixel] == 0u) ? 0 : 1;
       }
       const std::string text = std::format("{}{} records, {} of {} mirror pixels without one, {} elsewhere; more than the limit off: motion {}, depth {}, hit distance {}, normal {}, colours {}", title, records, missed, mirrors, stray, off[0], off[1], off[2], off[3], off[4]);
       if (at.mutants.empty()) {

@@ -266,7 +266,7 @@ static bool WhatIsWritten() {
 
 // ---------------------------------------------------------------------------------------------------------------- G2
 static bool WhatIsOffered() {
-  enum class Traced : uint8_t { BUTTON, NO_CACHE, RESTIR_PT, SUN_ALONE };
+  enum class Traced : uint8_t { BUTTON, NO_CACHE, RAYS, RESTIR_PT, SUN_ALONE };
   struct State {
     uint32_t vendor;
     float method;
@@ -279,6 +279,8 @@ static bool WhatIsOffered() {
       {NVIDIA, DLSS, PERFORMANCE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {NVIDIA, DLSS, NATIVE, Traced::NO_CACHE, {LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}},
       {AMD, FSR, NATIVE, Traced::NO_CACHE, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
+      // The Rays step's one ray fills and reads the light cache too: Radiance Cache Updates alone parts Medium from High.
+      {NVIDIA, DLSS, NATIVE, Traced::RAYS, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {NVIDIA, DLSS, NATIVE, Traced::RESTIR_PT, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {AMD, FSR, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
       {INTEL, XESS, NATIVE, Traced::BUTTON, {LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}},
@@ -299,6 +301,7 @@ static bool WhatIsOffered() {
     }
     const page::Bindings& b = *page::level_state.page;
     if (state.traced == Traced::RESTIR_PT) page::ChooseGi(b, page::GI_UNIFIED);
+    if (state.traced == Traced::RAYS) page::ChooseGi(b, page::GI_RAYS);
     if (state.traced == Traced::NO_CACHE) game.Set("RayTracedSharc", 0.f);
     EXPECT(page::OfferedLevels(b) == state.offered);
     // The answer is about the levels, not about today's rows: the same from Low.
@@ -319,12 +322,26 @@ static bool WhatIsOffered() {
   EXPECT(game.Shown() == "Medium" && drawn_last == 3);
   game.Move(LEVEL_HIGH);
   EXPECT(game.Shown() == "High" && drawn_last == 2);
-  // ReSTIR PT's paths read no light cache: with the reflections from the screen its row does nothing.
+  // ReSTIR PT with the reflections from the screen: the light cache's update runs there too, so its row still parts Medium from High.
   game.Press("RT/PT");
   game.Set("RayTracedSharc", 1.f);
   page::ChooseGi(*page::level_state.page, page::GI_UNIFIED);
   page::ChooseReflections(page::REFLECTION_HIERARCHICAL);
-  EXPECT(page::OfferedLevels(*page::level_state.page) == (Levels{LEVEL_LOW, LEVEL_HIGH, LEVEL_ULTRA}));
+  EXPECT(page::OfferedLevels(*page::level_state.page) == (Levels{LEVEL_LOW, LEVEL_MEDIUM, LEVEL_HIGH, LEVEL_ULTRA}));
+  // The page asks about other rows than the player's: no new choice, so a DLSS that was refused with his stays refused while it is drawn.
+  game.Press("RT/PT");
+  for (const float reconstruction : {1.f, 2.f}) {
+    game.Set(RR, reconstruction);
+    auto& refusal = bridge_api::bridge.dlss_refusal;
+    refusal.refused = 0;
+    feature::AaSettings(game.aa);  // the add-on's own call of each frame: the choice that is refused next
+    refusal.refused = bridge_api::DLSS_REFUSED_FEATURE;
+    page::OfferedLevels(*page::level_state.page);
+    const bool stayed = refusal.refused != 0;
+    refusal.refused = 0;
+    refusal.ask_again = false;
+    EXPECT(stayed);
+  }
   return true;
 }
 

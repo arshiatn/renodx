@@ -424,6 +424,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const std::filesystem::path dump = (named_arguments >= 5) ? std::filesystem::path(play_arguments[4]) : recording / L"play";
     std::error_code made;
     std::filesystem::create_directories(dump, made);
+    // Plays share the card with other programs, which can hold it for more than the game's helper's 5 s (FENCE_TIMEOUT);
+    // RENODX_TW_FENCE_WAIT_MS says another (read_fence_wait).
+    twattila::dlaa_helper::test_fence_wait_ms = 60'000;
     _wfopen_s(&log_file, (dump / L"renodx-tw-play.log").c_str(), L"w");
     LogWithTime(std::format("[TW player] DRED details {} (--no-dred: off).", (dred ? "on" : "off")).c_str());
     read_fence_wait();
@@ -485,6 +488,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     player->Close();  // waits for its last requests: the debug layer's messages about them too
     if (const std::string reports = player->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
+    // The load's and a request's inputs' own words name no reason. (A removed device's fence is passed: no wait of its runs out.)
+    if (!played && player->TimedOut()) {
+      LogWithTime(std::format("[TW player] Not removed: a wait for the GPU ran out at fence {} of {}: other programs can hold the card that long "
+                              "(RENODX_TW_FENCE_WAIT_MS waits longer).",
+                              player->LastStall().completed, player->LastStall().wanted)
+                      .c_str());
+    }
     LogWithTime(std::format("[TW player] {}: {}", played ? "Played" : "FAILED", report).c_str());
     if (const std::string stamps = player->TakePlayStamps(); !stamps.empty()) {
       LogWithTime(std::format("[TW player] Stamps (RENODX_TW_PLAY_STAMPS, ms since the process started): {}", stamps).c_str());

@@ -2156,7 +2156,7 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
 
 // H4, the helper's half: the far torches in the older fog pass's constants.
 void AirLights() {
-  bridge::Shared shared = {};
+  static bridge::Shared shared;  // over a megabyte: more than a thread's stack
   constexpr uint32_t COUNT = 32;
   shared.version = bridge::VERSION;
   shared.rt_light_count = shared.rt_air_light_count = COUNT;

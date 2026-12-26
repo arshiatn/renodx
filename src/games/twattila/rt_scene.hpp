@@ -307,7 +307,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   const bool dlaa = feature_settings::Upscaling(aa) && !dlaa_bridge::RaysRefused();
   const bool bounce = light_bounce_strength > 0.f && dlaa;
   const bool path_ambient = PathsBringSky(sliders) && bounce && internal::ambient_cube != 0 && !screen_space_shadows::AmbientNotAsExpected();
-  const bool ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction;
+  // Without a word of the choice: `aa` is not always the player's own (the page asks about its levels, the game's MSAA takes the upscaler
+  // out), and a refused DLSS is asked for again at each new choice.
+  const bool ray_reconstruction = feature_settings::Reconstructing(aa);
   const bool unified = sliders.light_bounce == 2.f && UnifiedOn(sliders, path_ambient, ray_reconstruction);
   const bool bounce_pt = internal::unified_installed && !unified && sliders.light_bounce == 2.f && bounce
                          && (sliders.bounce_pt == 2.f || (sliders.bounce_pt == 1.f && HelperDenoises(sliders, false) && !ray_reconstruction));  // DENOISER_NRD chosen

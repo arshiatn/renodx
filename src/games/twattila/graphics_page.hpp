@@ -469,8 +469,9 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
   if (key == "RayTracedReuseBalanced") return gi >= GI_PATHS && !reconstructs && !restir_pt;
   if (key == "PathTracingBounces") return gi >= GI_PATHS && !restir_pt;
   if (key == "RayTracedSharcUpdates") {
-    // ReSTIR PT's paths read no cache, only the reflections do.
-    return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f && (!restir_pt || (rays_reflect && level != LEVEL_LOW));
+    // Wherever the cache's update runs [NV: RTXPT 303b408 Rtxpt\AdvancedSample.cpp:262 and its rows AdvancedSampleUI.cpp:508, one question for
+    // both], under ReSTIR PT without traced reflections too: there it keeps the colours off the screen (rt_core.hpp, RT_PATH_SHARC).
+    return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f;
   }
   if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
   return key == "PathTracedUnifiedQuality" && restir_pt;

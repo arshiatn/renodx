@@ -604,6 +604,7 @@
 #include "rt_hit_decoded.h"   // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_decoded_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "rt_hit_read.h"      // dxc -Fh (build.ps1, recorder builds)
+#include "rt_hit_read_omm.h"  // dxc -Fh (build.ps1, recorder builds)
 #include "./rt_hit_read.hpp"
 #define RENODX_RECORDER 1
 #endif
@@ -2071,6 +2072,11 @@ class RtScene12 {
       add_query_ahead(RT_LIGHTS_TORCH, RT_LIGHTS_TORCH_OMM);
       add_query_ahead(RT_LIGHTS_BOUNCE_TORCH, RT_LIGHTS_BOUNCE_TORCH_OMM);
       add_query_ahead(RT_SMOKE_LIGHT, RT_SMOKE_LIGHT_OMM);
+      add_query_ahead(RT_FOG_MARCH, RT_FOG_MARCH_OMM);
+      add_query_ahead(RT_FOG_CELLS_PICK, RT_FOG_CELLS_PICK_OMM);
+      add_query_ahead(RT_FOG_CELLS_WALK, RT_FOG_CELLS_WALK_OMM);
+      add_query_ahead(RT_FOG_CELLS_LAST, RT_FOG_CELLS_LAST_OMM);
+      add_query_ahead(RT_FOG_CELLS_NEIGHBOURS, RT_FOG_CELLS_NEIGHBOURS_OMM);
 #endif
 #if defined(RENODX_RTXDI_DI)
       add_query_ahead(RT_LIGHTS_DI, RT_LIGHTS_DI_OMM);
@@ -3101,7 +3107,9 @@ class RtScene12 {
     }
     // Far Water From Waves (v79).
     if (version >= dlaa_bridge::RT_WATER_LOBE_VERSION && shared.rt_water_lobe != 0 && open(shared.rt_water_lobe, &water_lobe_)) {
-      device_->CreateShaderResourceView(water_lobe_.Get(), &WATER_LOBE_VIEW, Descriptor(WATER_LOBE));
+      auto view = WATER_LOBE_VIEW;
+      view.Format = water_lobe_->GetDesc().Format;
+      device_->CreateShaderResourceView(water_lobe_.Get(), &view, Descriptor(WATER_LOBE));
     }
     // The DLAA input's motion (v1), NRD's IN_MV when the addon wrote this frame's before the request (NrdMotion).
     if (shared.motion != 0) open(shared.motion, &motion_);
@@ -11588,7 +11596,7 @@ class RtScene12 {
             request.written[1] = {.resource = specular_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
           }
           if (water_waves) {
-            request.inputs[8] = {.resource = water_lobe_.Get(), .format = DXGI_FORMAT_R32G32_UINT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+            request.inputs[8] = {.resource = water_lobe_.Get(), .format = water_lobe_->GetDesc().Format, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
           }
         } else {
           request.scale = std::max(shared.rt_bounce_scale, 1u);
@@ -17107,10 +17115,11 @@ class RtScene12 {
   // meta.json's light_set: the id of RefIncoming's light set (rt_reference.hlsli REF_REFLECT_LIGHT), REF_PATHS' and
   // REF-RL's; every change of the light, a start or a mask of the exact picture is a new id, one a merge (d_u9n_psr_1217.md 9.1: T3 judges
   // equal-set pairs only). 1: to 12-23, three light models under one id (leaves and cloth in the sun's ray, real torches); 2: whole
-  // reflections about the lobe's own normal; 3: the sun's angle by its drawn point, the pixel's sun and torch rays from their light's side.
-  static constexpr const char* REF_LIGHT_SET = "ref_paths_3";
+  // reflections about the lobe's own normal; 3: the sun's angle by its drawn point, the pixel's sun and torch rays from their light's side; 4: the weather's fog
+  // on torches, haze on every part of a path, the game's own material and fading things at the hits, leaves and cloth lit from both sides.
+  static constexpr const char* REF_LIGHT_SET = "ref_paths_4";
   // REF-RL's where the request had the game's environment: a draw that meets nothing brings it (SkyThroughFog).
-  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_3_environment";
+  static constexpr const char* REF_LIGHT_SET_ENVIRONMENT = "ref_paths_4_environment";
   // Behind either, with the sky's map in the paths (RefSky): the form's number (rt_env.hlsli ENV_FORM_*).
   static constexpr const char* REF_LIGHT_SET_SKY_MAP = "_sky_map_";
   // The lab census built into rt_reference.cs_6_5.hlsl's ref_aux lanes (RENODX_TW_CONTROL_DEFINES; rt_reference.hlsli;
@@ -17650,7 +17659,7 @@ class RtScene12 {
       add({.name = "positions", .source = positions_.Get(), .state = SHADER_READ, .descriptor = POSITIONS, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "geo_normal", .source = geo_normals_.Get(), .state = SHADER_READ, .descriptor = GEO_NORMALS, .format = DXGI_FORMAT_R32_UINT, .written = true});
       add({.name = "water_lobe", .source = water_lobe_.Get(), .state = (call.kind == ReferenceKind::REFLECTIONS) ? SHADER_READ : D3D12_RESOURCE_STATE_COMMON,
-           .descriptor = WATER_LOBE, .format = DXGI_FORMAT_R32G32_UINT, .written = true});
+           .descriptor = WATER_LOBE, .format = (water_lobe_ ? water_lobe_->GetDesc().Format : DXGI_FORMAT_UNKNOWN), .written = true});
       add({.name = "sun", .source = sun_.Get(), .state = SHADER_READ, .descriptor = SUN, .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .written = true});
       add({.name = "light", .source = light_.Get(), .state = SHADER_READ, .descriptor = LIGHT, .format = DXGI_FORMAT_R11G11B10_FLOAT, .written = true});
       add({.name = "previous_color", .source = previous_color_.Get(), .state = SHADER_READ, .descriptor = PREVIOUS_COLOR,
@@ -19542,7 +19551,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_REGIR)
   static constexpr uint32_t FOG_CELL_SLICES = 128;  // rt_fog_cells.hlsli
-  // The light cells' four passes, made at the first request with real torches; false: one failed (not tried again).
+  // The light cells' four passes, made ahead and taken at the first request with real torches; false: one failed (not tried again).
   bool MakeFogCellPasses() {
     if (fog_march_failed_) return false;
     const auto make = [&](size_t pass, const auto& plain, const auto& micromapped) {
@@ -21226,6 +21235,7 @@ class RtScene12 {
     };
     std::vector<PlacedDraw> placed_draws;
     bool soldiers_left_out = false;  // a draw from templates without a still copy, or some of its instances: no plant takes the gap
+    bool built_left_out = false;     // the same of the draws from triangles, for the plants from triangles
     // The sway's copies of the arguments and the CLASes' addresses, at the room just grown.
     uint32_t sway_flags = 0;
     // Outside the reserved room, so a larger one is a new one: made once for all clusters asked for, else a room that grows by a step a frame
@@ -21318,7 +21328,8 @@ class RtScene12 {
           // The bytes that stay free beside a swaying mesh: the others' to come, and what the clusters from triangles got less than they need.
           const uint64_t bytes_kept = ((promised_blocks + owed_blocks) * CLUSTER_BLOCK_BYTES) + (built_need - built_bytes);
           const auto mesh_fits = [&](uint64_t to_spare) {
-            return !templated_run || (!soldiers_left_out && clas_budget_.Fits(bytes_used, mesh->blocks * CLUSTER_BLOCK_BYTES, bytes_kept + to_spare));
+            if (!templated_run) return !built_left_out;
+            return !soldiers_left_out && clas_budget_.Fits(bytes_used, mesh->blocks * CLUSTER_BLOCK_BYTES, bytes_kept + to_spare);
           };
           cluster_room = cluster_room && mesh_fits(0);
           if (const auto stood = stood_still.find(draw.set); stood != stood_still.end()) {
@@ -21344,6 +21355,8 @@ class RtScene12 {
           instances = static_cast<uint32_t>(std::min<uint64_t>(instances, (run_room - std::min(run_clusters + kept_clusters, run_room)) / set.clusters));
           cluster_room = instances != 0;
           soldiers_left_out = soldiers_left_out || instances != draw.instances;
+        } else {
+          built_left_out = built_left_out || !cluster_room;
         }
         const NeedSum let_in = need_of(1, instances);
         const uint64_t triangles = let_in.triangles;
@@ -23878,7 +23891,8 @@ class RtScene12 {
                                            && shared.rt_volume_quality <= dlaa_bridge::RT_VOLUME_ULTRA)
                                               ? shared.rt_volume_quality
                                               : smoke_light_auto_);
-    // NVIDIA's fog march (v90), its pipeline, the last frame's copy and the pair of its torches' light without shadows made at its first request.
+    // NVIDIA's fog march (v90), its pipeline (made ahead) taken, the last frame's copy and the pair of its torches' light without shadows
+    // made at its first request.
     bool march = version >= dlaa_bridge::RT_FOG_MARCH_VERSION && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHT_VOLUME) != 0
                  && (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_march_ && !fog_march_failed_ && !fog_march_refused_;
     // Its torches: real ones, from the light cells, of 16 render pixels a side at Ultra, 32, 64 and 128 below [NV: dxvk-remix a437ee8
@@ -24160,8 +24174,9 @@ class RtScene12 {
     }
 #if defined(RENODX_RECORDER)
     const auto hit_read_pipeline = [this](uint32_t which, ComPtr<ID3D12PipelineState>* made) {
-      if (which == 0) return MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made);
-      if (dxr12_ && QUERY_TWINS) return MakePso(std::data(RT_HIT_DECODED_OMM), std::size(RT_HIT_DECODED_OMM), made);
+      const bool traced_twins = dxr12_ && QUERY_TWINS;
+      if (which == 0) return traced_twins ? MakePso(std::data(RT_HIT_READ_OMM), std::size(RT_HIT_READ_OMM), made) : MakePso(std::data(RT_HIT_READ), std::size(RT_HIT_READ), made);
+      if (traced_twins) return MakePso(std::data(RT_HIT_DECODED_OMM), std::size(RT_HIT_DECODED_OMM), made);
       return MakePso(std::data(RT_HIT_DECODED), std::size(RT_HIT_DECODED), made);
     };
     if (hit_read_.Asked(frame, [this](auto... of) { return Buffer(of...); }, hit_read_pipeline)) {

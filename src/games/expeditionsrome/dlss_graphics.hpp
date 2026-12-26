@@ -201,24 +201,24 @@ static bool attached = false;
 // (8 * (output / input)^2: below 25% scale) it turns negative and Halton(position + 1 <= 0) is 0, so the jitter stops
 // for 127 of every 256 frames: DLSS pulses blurry/sharp. Loaded unsigned (movsx -> movzx), the pattern is right up to
 // UE's cap of 255 positions (below 18% it repeats early). Applied while the addon is loaded.
-constexpr std::array<std::string_view, 2> JITTER_POSITION_LOADS = {
-    "44 0F BE B6 ?? ?? 00 00 41 FF C6 45 3B F4",  // the jitter setup: load, +1, wrap at the pattern length
-    "CC 0F BE 81 ?? ?? 00 00 C3",                  // FSceneViewState::GetCurrentTemporalAASampleIndex
-};
-constexpr size_t SIGNED_LOAD_OPCODE = 2;  // 0F BE (movsx) -> 0F B6 (movzx)
-static std::array<talesofarise::code_patch::CodePatch, JITTER_POSITION_LOADS.size()> jitter_position_patches;
+// Two places load it: FSceneViewState::GetCurrentTemporalAASampleIndex (movsx eax, byte ptr [rcx + position]; ret), whose registers
+// the calling convention names, so no new build changes them, and the jitter setup. The first tells the offset, both are found by it.
+constexpr std::string_view JITTER_POSITION_GETTER = "0F BE 81 ?? ?? 00 00 C3";
+static std::array<talesofarise::code_patch::CodePatch, 2> jitter_position_patches;
 
 // DLAA / DLSS use NVIDIA's jitter (as Tales): Halton (2, 3) over the whole pixel, 8 * (output / input)^2 positions (8
 // for DLAA, at least 32 under Ray Reconstruction), any length. UE's own: Halton only while it upscales and at most 255 positions (below 18% it repeats
 // early); at 100% a Gaussian of r.TemporalAASamples positions, denser in the middle. Every path of the jitter setup
 // ends at
-//   movss [rdi + TemporalJitterPixels.x], xmm7; lea rbx, [rdi + ...]; movss [rdi + TemporalJitterPixels.y], xmm8
+//   movss [view + TemporalJitterPixels.x], xmm7; lea <a register>, [view + ...]; movss [view + TemporalJitterPixels.y], xmm8
 // and the projection jitter follows from xmm7 / xmm8. While an AA mode is on and the render size is known, the first
 // 5 bytes jump to a block next to the code (rip-relative reach) that loads the addon's sample (written every present)
-// into xmm7 / xmm8, stores x as the game did and jumps back; the jump is one atomic store (one aligned 8-byte block).
+// into xmm7 / xmm8, stores x as the game did and jumps back; the jump is one atomic store (one aligned block of 8 or 16 bytes).
+// The pattern leaves the view's register open (a new build of the game may choose another); Install checks the rest of both stores.
 constexpr std::string_view JITTER_STORE =
-    "F3 0F 11 BF ?? ?? 00 00 48 8D 9F ?? ?? 00 00 F3 44 0F 11 87 ?? ?? 00 00 F3 0F 58 FF";
-constexpr size_t JITTER_STORE_SIZE = 8;  // movss [rdi + disp32], xmm7
+    "F3 0F 11 ?? ?? ?? 00 00 48 8D ?? ?? ?? 00 00 F3 44 0F 11 ?? ?? ?? 00 00 F3 0F 58 FF";
+constexpr size_t JITTER_STORE_SIZE = 8;  // movss [view + disp32], xmm7
+constexpr size_t JITTER_STORE_Y = 15;    // movss [view + disp32], xmm8
 constexpr size_t JUMP_SIZE = 5;          // jmp rel32
 // src: NVIDIA's DLSS-RR integration guide 3.6 (at least 32 phases under Ray Reconstruction), as
 // twattila/anti_aliasing.hpp:183 RR_PHASES.
@@ -2225,13 +2225,21 @@ inline bool Install() {
                                                                                                         .shader_hash = expeditionsrome::dlss::sun_light::LIGHT_RECTANGLE_SHADER,
                                                                                                         .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW,
                                                                                                     });
-  for (size_t index = 0; index < JITTER_POSITION_LOADS.size(); ++index) {
+  std::string position_details;
+  std::vector<uint8_t*> position_loads;
+  if (const uint8_t* getter = talesofarise::code_patch::FindPattern(JITTER_POSITION_GETTER, &position_details); getter != nullptr) {
+    // movsx <any register>, byte ptr [<any register> + the getter's offset]
+    position_loads = talesofarise::code_patch::FindPatterns(std::format("0F BE ?? {:02X} {:02X} 00 00", getter[3], getter[4]));
+    position_details = std::format("{} loads", position_loads.size());
+  }
+  for (size_t index = 0; index < jitter_position_patches.size(); ++index) {
     auto& patch = jitter_position_patches[index];
-    patch = {};
-    if (uint8_t* site = talesofarise::code_patch::FindPattern(JITTER_POSITION_LOADS[index], &patch.details); site != nullptr) {
-      patch.address = site + SIGNED_LOAD_OPCODE;
+    patch = {.details = position_details};
+    if (position_loads.size() == jitter_position_patches.size()) {
+      patch.address = position_loads[index] + 1;  // 0F BE (movsx) -> 0F B6 (movzx)
       patch.original = {0xBE};
       patch.replacement = {0xB6};
+      patch.details = std::format("at exe+0x{:X}", position_loads[index] - reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr)));
     }
     if (talesofarise::code_patch::ApplyCodePatch(&patch, true)) {
       renodx::utils::log::i("[Rome DLAA jitter] Jitter position read unsigned ", patch.details, ".");
@@ -2240,7 +2248,22 @@ inline bool Install() {
     }
   }
   halton_jitter = {};
-  if (uint8_t* site = talesofarise::code_patch::FindPattern(JITTER_STORE, &halton_jitter.patch.details); site != nullptr) {
+  uint8_t* site = talesofarise::code_patch::FindPattern(JITTER_STORE, &halton_jitter.patch.details);
+  if (site != nullptr) {
+    // The block below fills xmm7 and xmm8: x from xmm7 and, right behind it in the same object, y from xmm8, or it is not the place.
+    int32_t x_offset = 0;
+    int32_t y_offset = 0;
+    std::memcpy(&x_offset, site + 4, sizeof(x_offset));
+    std::memcpy(&y_offset, site + JITTER_STORE_Y + 5, sizeof(y_offset));
+    if ((site[3] & 0xF8) != 0xB8 || site[JITTER_STORE_Y + 4] != (site[3] & 0x87) || y_offset != x_offset + 4) {
+      halton_jitter.patch.details += ", other registers";
+      site = nullptr;
+    }
+  }
+  if (site != nullptr && reinterpret_cast<uintptr_t>(site) % 16 + JUMP_SIZE > 16) {
+    // The game runs this code while the jump is written: across two blocks of 16 bytes no single store writes it (ApplyCodePatch).
+    renodx::utils::log::w("[Rome DLAA jitter] The jitter store ", halton_jitter.patch.details, " lies across two blocks of 16 bytes: the game's jitter.");
+  } else if (site != nullptr) {
     DWORD region_size = 0;
     auto* region = static_cast<uint8_t*>(DetourAllocateRegionWithinJumpBounds(site, &region_size));
     DWORD protection = 0;

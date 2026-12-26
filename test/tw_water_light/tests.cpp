@@ -6,7 +6,9 @@
 // W2 the patched shader, 10 waters, the refraction whole and half as large: with a picture X on the bed it draws what the game's own shader
 //    draws over the refraction x (1 + X): >= 99.9 % of the pixels within 0.3 %. With nothing laid >= 99.9 % have the bits of one of two drawings of the
 //    game's own shader (up to 0.15 % of the pixels differ between those two on this card, now and then). Arm: X two texels to the side.
-//    "The game's own shader" here has the add-on's other patches in it; W2b: they leave the picture of the game's file, >= 99.9 % within 0.3 %.
+//    "The game's own shader" here has the add-on's other patches in it; W2b: they leave the picture of the game's file, >= 99.9 % within 0.3 %,
+//    and so does the tile's patch (PatchWaterCaustics, what a player's game has while water_light::SHOWN is off) with no tile bound. Arm: the
+//    render scale's constants of 50 % at a whole picture.
 // W3 everything the draw had bound is bound after it; the objects freed (the row at 0) are held by nothing; no water in any map: nothing laid.
 // W4 the bed picture with the rays' sun shadow, the game's shadow map, the game's MSAA, one slice a draw: exactly 0 in full shadow, else the
 //    plain picture's light x the sun's share, >= 99.9 % of the pixels within 0.004. Four maps refused: a river strip's light from three.
@@ -152,6 +154,8 @@ void ShaderTests(const fs::path& game_shaders) {
     const auto lit_view = view(lit);
     const auto laid_view = view(laid);
     const auto aside_view = view(aside);
+    constexpr std::array<float, 4> HALF = {0.5f, 0.5f, 0.5f, 0.5f};
+    const auto half_scale = Constants(HALF.data(), sizeof(HALF));
     const auto target = Texture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
     std::array<ComPtr<ID3D11RenderTargetView>, 4> targets;
     for (size_t index = 0; index < 4; ++index) {
@@ -163,12 +167,14 @@ void ShaderTests(const fs::path& game_shaders) {
       if (shader.hash == OWN) continue;
       const auto game = CreateWater(MadeWater(game_shaders, shader.hash, WATER_STEP).code);
       const auto& with_light = scene.pixels[shader.hash];
-      const auto draw = [&](ID3D11PixelShader* pixel, const ComPtr<ID3D11ShaderResourceView>& refraction, const ComPtr<ID3D11ShaderResourceView>& bed) {
+      const auto draw = [&](ID3D11PixelShader* pixel, const ComPtr<ID3D11ShaderResourceView>& refraction, const ComPtr<ID3D11ShaderResourceView>& bed,
+                            ID3D11Buffer* render_scale = nullptr) {
         scene.refraction = refraction;
         Bind(shader.hash);
         const std::array<ID3D11RenderTargetView*, 4> bound = {targets[0].Get(), targets[1].Get(), targets[2].Get(), targets[3].Get()};
         context->OMSetRenderTargets(4, bound.data(), nullptr);
         scene.bind_more(context.Get());
+        if (render_scale != nullptr) context->PSSetConstantBuffers(twattila::view_share::internal::SLOT, 1, &render_scale);
         constexpr std::array<FLOAT, 4> NONE = {-1.f, -1.f, -1.f, -1.f};
         context->ClearRenderTargetView(targets[3].Get(), NONE.data());
         context->PSSetShader(pixel, nullptr, 0);
@@ -183,7 +189,9 @@ void ShaderTests(const fs::path& game_shaders) {
       const auto again = draw(game.Get(), plain_view, nullptr);
       const auto arm = draw(with_light.Get(), plain_view, aside_view);
       const auto file = draw(CreateWater(GameCode(game_shaders, shader.hash)).Get(), lit_view, nullptr);
-      size_t drawn = 0, right = 0, same = 0, arm_right = 0, seen = 0, itself = 0, as_file = 0;
+      const auto tile = draw(CreateWater(water::PatchWaterCaustics(MadeWater(game_shaders, shader.hash, WATER_STEP | SURFACE_STEP).code, shader)).Get(), lit_view, nullptr);
+      const auto scaled = draw(game.Get(), lit_view, nullptr, half_scale.Get());
+      size_t drawn = 0, right = 0, same = 0, arm_right = 0, seen = 0, itself = 0, as_file = 0, as_tile = 0, as_scaled = 0;
       for (size_t at = 0; at < truth.size(); ++at) {
         if (truth[at][0] == -1.f || !std::isfinite(truth[at][0])) continue;
         ++drawn;
@@ -196,11 +204,16 @@ void ShaderTests(const fs::path& game_shaders) {
         arm_right += near_to(arm) ? 1 : 0;
         seen += near_to(dark) ? 0 : 1;
         as_file += near_to(file) ? 1 : 0;
+        as_tile += near_to(tile) ? 1 : 0;
+        as_scaled += near_to(scaled) ? 1 : 0;
         same += (off[at] == dark[at] || off[at] == again[at]) ? 1 : 0;
         itself += (again[at] == dark[at]) ? 1 : 0;
       }
       const double count = static_cast<double>(std::max<size_t>(drawn, 1));
-      Bar(drawn > 1000000 && as_file >= 0.999 * count, std::format("W2b {:08X}, refraction 1 / {}: the add-on's other patches leave {:.3f} % of the pixels as the game's file draws them", shader.hash, divided, 100. * as_file / count));
+      Bar(drawn > 1000000 && as_file >= 0.999 * count && as_tile >= 0.999 * count,
+          std::format("W2b {:08X}, refraction 1 / {}: the add-on's other patches leave {:.3f} % of the pixels as the game's file draws them, the tile's with none bound {:.3f} %", shader.hash, divided,
+                      100. * as_file / count, 100. * as_tile / count));
+      Bar(as_scaled < 0.999 * count, std::format("W2b {:08X}, refraction 1 / {} planted fault, a render scale of 50 % told at a whole picture, must be red: {:.3f} %", shader.hash, divided, 100. * as_scaled / count));
       Bar(drawn > 1000000 && right >= 0.999 * count && same >= 0.999 * count && seen >= 0.5 * count && arm_right <= 0.5 * count,
           std::format("W2 {:08X}, refraction 1 / {}: {:.3f} % of {} pixels as the game's shader over the lit bed; nothing laid: {:.3f} % the bits of one of two drawings of the game's (those two alike: {:.3f} %); the light shows in {:.0f} %; "
                       "arm two texels aside: {:.1f} % right (must be under 50)", shader.hash, divided, 100. * right / count, drawn, 100. * same / count, 100. * itself / count, 100. * seen / count, 100. * arm_right / count));
