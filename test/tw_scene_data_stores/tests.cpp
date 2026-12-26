@@ -17,9 +17,9 @@
 //    grass's range at its own first vertex, garbage and triangles that came empty at the camera; the counts as without the mark.
 //    CONTROLS: the marks taken off the table (today's NaN), the marks on every capture (points everywhere), garbage at its own
 //    first vertex (past MAX_COORDINATE).
-//    Captures built from clusters (R-2939): a left-out triangle is a point on a corner of its cluster that stands, so no NaN beside one that
-//    stands and no box grows; a cluster with none that stands stays empty. CONTROLS: the clusters' triangles taken off the table (NaN
-//    beside those that stand), the mark for an update in their place (points at the camera: the boxes grow).
+//    Captures built from clusters, of things of 2 to 193 triangles (R-2939, R-3644): a left-out triangle is a point on a corner of its cluster that stands, so no NaN beside one that
+//    stands and no box grows; a cluster with none that stands stays empty. CONTROLS: the things' triangles taken off the table (NaN
+//    beside those that stand), the mark for an update in their place (points at the camera: the boxes grow); PLANTED_CLUSTERS.
 // 6. The host's camera (rt_camera.hpp) from 1000 view-projections with jitter within 1 cm, 5 km from the origin. CONTROL: row 2 for
 //    row 3.
 // 7. A structure of 64 triangles updated 30 times while some become points and points become triangles: every ray's hit as a fresh
@@ -359,7 +359,9 @@ bool Severs(uint32_t flags, bool masked) {
 // Captures of every kind over `triangles` triangles or more; `shared`: all of them over the same few vertices (no garbage,
 // none past the range), for a count past a row of groups; `updated`: those captured every frame marked but the sun-alone ones, some
 // triangles of every capture come empty (whole, or one coordinate) and some start far off, past the grass's range; `severed`: SEVERED_KINDS
-// instead of every kind; `clustered`: the solids captured every frame are built from clusters of 85 or 2 triangles, some captures empty behind a third.
+// instead of every kind; `clustered`: the solids captured every frame are built from clusters, 85 triangles at most and
+// none past the end of a thing (THINGS), some captures empty behind a third.
+constexpr std::array<uint32_t, 5> THINGS = {2, 85, 36, 100, 193};
 Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = false, bool severed = false, bool clustered = false) {
   random_bits.seed(seed);
   struct Capture {
@@ -456,14 +458,17 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
     scene.table.push_back({record, capture.slice | (capture.kind.record_flags << 16), capture.first, capture.kind.flags | (marked ? CAPTURE_UPDATED : 0u)});
     const bool masked = (capture.kind.record_flags & RECORD_MASKED) != 0;
     const bool rest = (capture.kind.flags & dlaa_bridge::RT_DYNAMIC) != 0 && !capture.kind.sun_alone && !(masked && (capture.kind.flags & dlaa_bridge::RT_GRASS) != 0);
-    const uint32_t cluster_triangles = (clustered && rest) ? ((index % 5 == 0) ? 2u : dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES) : 0u;
-    scene.table.push_back({(masked ? std::bit_cast<uint32_t>(capture.cutoff) : 0u), 0, cluster_triangles, 0});
+    const uint32_t thing = (clustered && rest) ? THINGS[index % THINGS.size()] : 0u;
+    scene.table.push_back({(masked ? std::bit_cast<uint32_t>(capture.cutoff) : 0u), thing << 16, 0, 0});
     if (!capture.placed) continue;
     const auto stands = [&](uint32_t triangle) {
       return Stands(std::span(scene.vertices).subspan(capture.first_vertex + (size_t{triangle} * 3), 3), (capture.kind.flags & dlaa_bridge::RT_TERRAIN) == 0);
     };
-    for (uint32_t start = 0; cluster_triangles != 0 && start < held; start += cluster_triangles) {
-      Scene::CaptureCluster cluster = {.first_vertex = capture.first_vertex + (start * 3), .vertices = std::min(cluster_triangles, held - start) * 3};
+    uint32_t end = 0;
+    for (uint32_t start = 0; thing != 0 && start < held; start = end) {
+      // A thing's own end is the first multiple of its triangles past the start.
+      end = std::min({start + dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES, ((start / thing) + 1) * thing, held});
+      Scene::CaptureCluster cluster = {.first_vertex = capture.first_vertex + (start * 3), .vertices = (end - start) * 3};
       for (uint32_t corner = 0; corner < cluster.vertices; ++corner) {
         if (!stands(start + (corner / 3))) continue;
         for (size_t axis = 0; axis < 3; ++axis) {
@@ -500,9 +505,9 @@ Scene Captures(uint32_t seed, uint32_t triangles, bool shared, bool updated = fa
           left_out = left_out || cut_corners >= (masked ? 1 : 3);
         }
       }
-      if (left_out && cluster_triangles != 0) {
-        const uint32_t start = triangle / cluster_triangles * cluster_triangles;
-        const uint32_t end = std::min(start + cluster_triangles, held);
+      if (left_out && thing != 0) {
+        const uint32_t start = triangle - (triangle % thing % dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES);
+        const uint32_t end = std::min({start + dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES, ((triangle / thing) + 1) * thing, held});
         uint32_t on = triangle;
         if (!stands(triangle)) {
           for (on = start; on < end && !stands(on);) ++on;
@@ -919,6 +924,13 @@ constexpr std::array PLANTED = {
 };
 constexpr std::array PLANTED_CAPTURES = {
     Planted{"UVs counted on from none, a moving leaf's", CAPTURES_FILE, "(masked && capture.w != NO_UVS)", "(masked)", true},
+};
+
+// A left-out triangle's cluster: as it was before the things, and past its thing's end.
+constexpr std::array PLANTED_CLUSTERS = {
+    Planted{"a thing taken for a cluster", CAPTURES_FILE, "const uint before = in_thing % CAPTURE_CLUSTER_TRIANGLES;", "const uint before = in_thing;"},
+    Planted{"full clusters in a row", CAPTURES_FILE, "const uint in_thing = local % thing_triangles;", "const uint in_thing = local;"},
+    Planted{"a cluster past its thing's end", CAPTURES_FILE, "min(thing_triangles - (in_thing - before), (capture.y / 3u) - first)", "(capture.y / 3u) - first"},
 };
 
 // The kernels' files and what they include, with the faults of `planted`.
@@ -1415,19 +1427,19 @@ int main(int argc, char** argv) {
       expect(worst(own_first).second > MAX_COORDINATE, "CONTROL garbage at its own first vertex", "the farthest " + std::to_string(worst(own_first).second) + " m");
     }
     if (!scene.capture_clusters.empty()) {
-      // The clusters with a NaN beside a triangle that stands, and the metres the box of one grows by at most.
+      // The clusters with a NaN beside a triangle that stands or a place where none stands, and the metres the box of one grows by at most.
       const auto harm = [&](const std::vector<uint32_t>& vertices) {
         size_t beside = 0;
         float grown = 0.f;
         for (const Scene::CaptureCluster& cluster : scene.capture_clusters) {
-          if (cluster.low[0] > cluster.high[0]) continue;
+          const bool none_stands = cluster.low[0] > cluster.high[0];
           bool empty = false;
           for (size_t word = size_t{cluster.first_vertex} * 4; word < (size_t{cluster.first_vertex} + cluster.vertices) * 4; ++word) {
             const size_t axis = word % 4;
             if (axis == 3) continue;
             const float place = std::bit_cast<float>(vertices[word]);
-            if (IsNaN(vertices[word])) {
-              empty = true;
+            if (none_stands || IsNaN(vertices[word])) {
+              empty = empty || IsNaN(vertices[word]) != none_stands;
             } else {
               grown = std::max({grown, cluster.low[axis] - place, place - cluster.high[axis]});
             }
@@ -1437,16 +1449,16 @@ int main(int argc, char** argv) {
         return std::pair{beside, grown};
       };
       const auto text = [&](const std::pair<size_t, float>& found) {
-        return std::to_string(found.first) + " of " + std::to_string(scene.capture_clusters.size()) + " clusters with a NaN beside one that stands, a box grown by " + std::to_string(found.second) + " m";
+        return std::to_string(found.first) + " of " + std::to_string(scene.capture_clusters.size()) + " clusters with a NaN beside one that stands or a place without one, a box grown by " + std::to_string(found.second) + " m";
       };
       expect(harm(output.vertices) == std::pair{size_t{0}, 0.f}, "left out of clusters", text(harm(output.vertices)));
       expect(std::ranges::any_of(scene.capture_clusters, [](const auto& cluster) { return cluster.low[0] > cluster.high[0]; }), "clusters with none that stands", "there");
       Scene unnamed = scene;
       Scene marked = scene;
       for (size_t entry = 0; entry < scene.table.size(); entry += 3) {
-        unnamed.table[entry + 2][2] = 0;
-        marked.table[entry + 2][2] = 0;
-        if (scene.table[entry + 2][2] != 0) marked.table[entry + 1][3] |= CAPTURE_UPDATED;
+        unnamed.table[entry + 2][1] = 0;
+        marked.table[entry + 2][1] = 0;
+        if (scene.table[entry + 2][1] != 0) marked.table[entry + 1][3] |= CAPTURE_UPDATED;
       }
       Output today;
       Output camera;
@@ -1454,6 +1466,12 @@ int main(int argc, char** argv) {
       expect(harm(today.vertices).first > 0, "CONTROL today's NaN in clusters", text(harm(today.vertices)));
       expect(harm(camera.vertices).second > 100.f, "CONTROL points at the camera", text(harm(camera.vertices)));
       expect(counts_equal(today.left_out, output.left_out), "the counts as without clusters", counted);
+      for (const Planted& planted : PLANTED_CLUSTERS) {
+        Kernels faulty;
+        Output wrong;
+        if (!compile(helper, {}, &faulty, {&planted, 1}) || !run(faulty, scene, &wrong)) return false;
+        expect(harm(wrong.vertices) != std::pair{size_t{0}, 0.f}, std::string("PLANTED ") + planted.name, text(harm(wrong.vertices)));
+      }
     }
     // Part 10.
     if (scene.severed) {

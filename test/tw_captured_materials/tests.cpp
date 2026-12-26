@@ -28,7 +28,7 @@
 //        Fault: waits_unheld.
 // moving  two flags, two units, a cart of three instances out of a dynamic vertex buffer and one more unit in one frame: the flags and the cart
 //        have a surface of their own, whose moving values are their own corners, the cart's instance after instance with its instances' words and
-//        rows; a unit, another flag and a cart behind a flag do not join it, a unit behind a unit does. A frame with one flag alone brings materials.
+//        rows; a unit, another flag and a cart behind a flag do not join it, a unit behind a unit as large does. A frame with one flag alone brings materials.
 //        A rope, five instances of a strip: a list's corners, instance after instance. Of 780 flags in a frame 768 have a surface, the others
 //        join as without the row. With a helper that takes compact draws a flag stays a capture; where the frame's vertices have no room for a
 //        whole one it is a compact draw without a surface. CONTROL: a unit is a compact draw by then. Faults: joins, flag_compact, flag_corners,
@@ -225,11 +225,11 @@ int main(int argc, char** arguments) {
   const Object hollow_house = object_of(8.f, 15);
   const Object exact_house = object_of(9.f, 21);
   const Object inexact_house = object_of(10.f, 27);
-  // A frame's captures of theirs: 33, 24 and 6 x 3 corners, the units' 12 + 15 and 21.
+  // A frame's captures of theirs: 33, 30 and 6 x 3 corners, the units' 12 + 12 and 21.
   const Object flag = object_of(11.f, 33);
-  const Object other_flag = object_of(12.f, 24);
+  const Object other_flag = object_of(12.f, 30);
   const Object cart = object_of(13.f, 6, true);
-  const Object joining_unit = object_of(14.f, 15);
+  const Object joining_unit = object_of(14.f, 12);
   const Object last_unit = object_of(15.f, 21);
   const Object rope = object_of(16.f, 7);
   const Look wrapped = look_of(D3D11_TEXTURE_ADDRESS_WRAP, 0xFF102030u);
@@ -620,7 +620,7 @@ int main(int argc, char** arguments) {
   present();
   REQUIRE(draw(flag, 3, &wrapped) == 1);
   Bar("a unit behind a flag does not join it", draw(unit, 2, nullptr) == 1);
-  Bar("CONTROL: a unit behind a unit does", draw(joining_unit, 2, nullptr) == 0);
+  Bar("CONTROL: a unit behind a unit as large does", draw(joining_unit, 2, nullptr) == 0);
   size_t own_captures = draw(other_flag, 3, &mirrored);
   own_captures += draw(cart, 0, &bordered, 1, nullptr, 3);
   Bar("nor does another flag, nor a cart", own_captures == 2);

@@ -391,7 +391,10 @@ struct RtCapture {
   uint32_t first_vertex = 0;
   uint32_t vertex_count = 0;
   uint32_t flags = 0;      // RT_TERRAIN, RT_DYNAMIC, RT_FOLIAGE, RT_INSTANCED
-  uint32_t instances = 0;  // v10, with RT_INSTANCED
+  // v10, with RT_INSTANCED. Of a dynamic one without it: the triangles of each drawn thing in it, at most 65,535 (a rope, a soldier: all
+  // alike in one capture), so that no cluster holds two of them (rt_cluster_places.hpp ThingTriangles). 0: not told, as an older add-on's; an
+  // older helper does not read it.
+  uint32_t instances = 0;
 };
 // An alpha-tested draw's mask (v74): the game's own texture by its id (hit_textures.h; 0: none), the channel its shader tests,
 // whether it keeps what is at or below the cut-off (else at or above) and its sampler's address modes (rt_material_forms.h
@@ -528,7 +531,7 @@ constexpr uint32_t RT_CLUSTER_VERTICES = 128;
 // or less takes 3/4 of the clusters, of 20 GB or less a quarter, of 12 GB or less an eighth).
 constexpr uint32_t RT_DYNAMIC_TRIANGLES = 32u << 20;
 constexpr uint32_t RT_DYNAMIC_CLUSTERS = 1u << 20;
-// An every-frame capture's clusters: this many triangles each (the last partial).
+// An every-frame capture's clusters: this many triangles each (the last partial, and the last of each thing: RtCapture::instances).
 constexpr uint32_t RT_CAPTURE_CLUSTER_TRIANGLES = 85;
 // The frame's alpha-tested dynamic triangles' corners at most (their UVs: grass's and swaying leaves'); a helper on a GPU
 // of 20 GB or less takes half, of 12 GB or less a quarter, and says how many (rt_dynamic_uvs). Doubled since grass was

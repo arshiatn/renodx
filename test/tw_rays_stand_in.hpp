@@ -198,7 +198,10 @@ inline bool PrepareForTest(ID3D11Device*, UINT, UINT, bool = false, bool = false
 
 inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& request) {
   uint32_t end = 0;
-  for (const RtCapture& capture : request.captures) end = std::max(end, capture.first_vertex + capture.vertex_count + (std::max(capture.instances, 1u) * 4u));
+  for (const RtCapture& capture : request.captures) {
+    // Of a dynamic one the word tells its things' triangles.
+    end = std::max(end, capture.first_vertex + capture.vertex_count + (((capture.flags & RT_INSTANCED) != 0 ? std::max(capture.instances, 1u) : 1u) * 4u));
+  }
   for (const RtPlacement& placement : request.placements) end = std::max(end, placement.first_vertex + (placement.instances * 4u));
   Microsoft::WRL::ComPtr<ID3D11Device> device;
   static Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;

@@ -415,7 +415,7 @@ int main(int argc, char** argv) {
     for (const auto& capture : runtime.captures) {
       auto& seen = runtime.known[capture.key];
       seen.frame = runtime.frame;
-      seen.placed_mesh = capture.instances != 0;
+      seen.placed_mesh = (capture.flags & twattila::dlaa_bridge::RT_INSTANCED) != 0;
     }
     runtime.captures.clear();
     runtime.captured_keys.clear();

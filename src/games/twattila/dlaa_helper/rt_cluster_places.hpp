@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "../dlaa_bridge.h"
 #include "./rt_compact_draws.h"
 
 // Where a frame's ray tracing clusters (CLASes) lie, each at its real size (R-2514): the numbers rt_d3d12.hpp records with,
@@ -144,6 +145,26 @@ void TakeSizes(std::vector<SizeRequest>* asked, std::span<const uint32_t> sizes,
   }
 }
 
+// The triangles of each thing in a capture that goes into clusters. No cluster goes past a thing's end: the next one stands anywhere, and a
+// box round both is as wide as the way between them (ropes of a whole fleet: 400 m, R-3644) [NV: vk_animated_clusters 497b6d0
+// src/scene.cpp:258, :276-312, each geometry is cut alone; :285-286, smaller clusters for better boxes]. Far trees' are their quads. Not told: a
+// row of full clusters. At most 16 bits (rt_scene_data.cs_6_5.hlsl capture_table).
+inline constexpr uint32_t ThingTriangles(uint32_t capture_flags, uint32_t instances) {
+  if ((capture_flags & dlaa_bridge::RT_SCATTERED) != 0) return 2;
+  const bool told = (capture_flags & (dlaa_bridge::RT_DYNAMIC | dlaa_bridge::RT_INSTANCED)) == dlaa_bridge::RT_DYNAMIC && instances != 0 && instances <= UINT16_MAX;
+  return told ? instances : dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
+}
+
+// The clusters of `triangles` in things of `thing_triangles` (the last one may be cut short), and the triangles of the one that starts at
+// triangle `first`.
+inline constexpr uint64_t CapturedClusters(uint32_t triangles, uint32_t thing_triangles) {
+  constexpr uint32_t MOST = dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
+  return (uint64_t{triangles / thing_triangles} * ((thing_triangles + MOST - 1) / MOST)) + (((triangles % thing_triangles) + MOST - 1) / MOST);
+}
+inline constexpr uint32_t CapturedClusterTriangles(uint32_t first, uint32_t triangles, uint32_t thing_triangles) {
+  return std::min({dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES, thing_triangles - (first % thing_triangles), triangles - first});
+}
+
 // What a request asks for, counted before anything grows or is placed [NV: vk_animated_clusters 497b6d0
 // renderer_raytrace_clusters.cpp:836-851, :900-903, the sum of all sizes, then the room, then the addresses]. An upper bound:
 // what the vertex buffer or the clusters' limit leaves out later is counted too (Record cuts the bytes to that limit).
@@ -175,7 +196,7 @@ struct RequestCount {
   }
 
   // Not smoke, the cards only the sun meets or alpha-tested grass: they are in no cluster (rt_d3d12.hpp CapturePart).
-  void AddCapture(uint32_t triangles, uint32_t cluster_triangles) { captured += (triangles + cluster_triangles - 1) / cluster_triangles; }
+  void AddCapture(uint32_t triangles, uint32_t thing_triangles) { captured += CapturedClusters(triangles, thing_triangles); }
 };
 
 inline constexpr uint32_t CLUSTER_STEP = 8192;

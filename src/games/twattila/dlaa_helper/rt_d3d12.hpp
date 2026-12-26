@@ -12548,7 +12548,7 @@ class RtScene12 {
   // used keeps the last frame's, and each version is one more BLAS of the drawn grass's size in memory].
   static constexpr size_t DRAWN_GRASS_VERSIONS = 2;
   // Mega Geometry: the units' captured triangles in clusters of this many (three vertices each, up to 256 a cluster), a
-  // frame's clusters at most (the compact draws' first; the last of each capture partial), each a geometry with a record
+  // frame's clusters at most (the compact draws' first; the last of each captured thing partial), each a geometry with a record
   // of its own (a slot's in turn).
   static constexpr uint32_t CLUSTER_TRIANGLES = dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
   static constexpr uint32_t MAX_CLUSTERS = dlaa_bridge::RT_DYNAMIC_CLUSTERS;
@@ -20607,9 +20607,6 @@ class RtScene12 {
     const auto from_templates = [&templates_off](const ClusterSet& set, bool asked) {
       return !templates_off && set.template_first != UINT32_MAX && set.template_masked == asked;
     };
-    const auto cluster_triangles_of = [](uint32_t capture_flags) {
-      return ((capture_flags & dlaa_bridge::RT_SCATTERED) != 0) ? 2u : CLUSTER_TRIANGLES;
-    };
     // The clusters' room short, a swaying draw stands still (its still copy shown, swaying_rows without it): nothing leaves the
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
     // NVIDIA's form: the coarsest level is always there, only the finer ones share the room (vk_lod_clusters docs/streaming.md:41-48);
@@ -20900,7 +20897,7 @@ class RtScene12 {
         // Smoke, the cards only the sun meets and grass captured as drawn have BLASes of their own (CapturePart).
         constexpr uint32_t DRAWN_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
         if ((capture.flags & (dlaa_bridge::RT_SMOKE | dlaa_bridge::RT_SUN_ONLY)) != 0 || (capture.flags & DRAWN_GRASS) == DRAWN_GRASS) continue;
-        count.AddCapture(capture.vertex_count / 3, cluster_triangles_of(capture.flags));
+        count.AddCapture(capture.vertex_count / 3, ThingTriangles(capture.flags, capture.instances));
       }
       return count;
     };
@@ -21727,7 +21724,7 @@ class RtScene12 {
                                     placement.record, RecordWord(shared.rt_capture_slices[index], RecordFlags(capture, placement.masked, version) | (moving.surface != 0 ? RECORD_ENTRY : 0u)),
                                     scene_triangles, capture.flags | (updated ? 0x80000000u : 0u),  // CAPTURE_UPDATED
                                     placement.masked ? std::bit_cast<uint32_t>(cutoff_of(shared.rt_capture_cutoffs[index])) : 0u,
-                                    moving.surface | ((clustered ? cluster_triangles_of(capture.flags) : 0u) << 16), moving.first_entry, values};
+                                    moving.surface | ((clustered ? ThingTriangles(capture.flags, capture.instances) : 0u) << 16), moving.first_entry, values};
         std::memcpy(slot->table_data + (index * entry.size()), entry.data(), sizeof(entry));
         sheets_met_ = sheets_met_ || (version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0);
         if (placement.record != UINT32_MAX) scene_triangles += capture.vertex_count / 3;
@@ -22027,6 +22024,7 @@ class RtScene12 {
       struct UnitSource {
         uint32_t first_vertex = 0;
         uint32_t triangles = 0;
+        uint32_t thing_triangles = 0;
         uint32_t normal_offset = 0;
         uint32_t record_flags = 0;
         uint32_t mask = 0;
@@ -22128,7 +22126,8 @@ class RtScene12 {
           const uint64_t layout_word = (capture.vertex_count / 3 * 3) | (asked ? 0x80000000u : 0u);
           unit_layout.push_back(layout_word);
           const HitMaterialData::Moving moving = brings_materials ? moving_draws[index].first : HitMaterialData::Moving{};
-          unit_sources.push_back({.first_vertex = capture.first_vertex, .triangles = capture.vertex_count / 3, .normal_offset = placement.normal_offset,
+          unit_sources.push_back({.first_vertex = capture.first_vertex, .triangles = capture.vertex_count / 3,
+                                  .thing_triangles = ThingTriangles(capture.flags, capture.instances), .normal_offset = placement.normal_offset,
                                   .record_flags = RecordFlags(capture, placement.masked, version) | (moving.surface != 0 ? RECORD_ENTRY : 0u), .mask = shared.rt_capture_slices[index],
                                   .capture_flags = capture.flags, .cutoff = cutoff_of(shared.rt_capture_cutoffs[index]),
                                   .word = {moving.surface, moving.first_entry}});
@@ -22524,9 +22523,7 @@ class RtScene12 {
         uint32_t cluster_count = compact_clusters;
         uint64_t captured_wanted = 0;
         for (size_t source = 0; source < unit_count; ++source) {
-          const uint32_t unit_triangles = unit_sources[source].triangles;
-          const uint32_t cluster_triangles = cluster_triangles_of(unit_sources[source].capture_flags);
-          captured_wanted += (unit_triangles + cluster_triangles - 1) / cluster_triangles;
+          captured_wanted += CapturedClusters(unit_sources[source].triangles, unit_sources[source].thing_triangles);
         }
 #if defined(RENODX_RECORDER)
         assert(request_count.built + captured_wanted <= built_wanted || TemplatesOff().load());
@@ -22566,14 +22563,14 @@ class RtScene12 {
         const uint64_t words_offset = ClusterWordsOffset(slot->cluster_captures);
         auto* cluster_words = reinterpret_cast<std::array<uint32_t, 2>*>(data + words_offset);
         for (size_t source = 0; source < unit_count; ++source) {
-          const auto& [first_vertex, unit_triangles, normal_offset, record_flags, mask, capture_flags, cutoff, word] = unit_sources[source];
+          const auto& [first_vertex, unit_triangles, thing_triangles, normal_offset, record_flags, mask, capture_flags, cutoff, word] = unit_sources[source];
           const bool masked = (record_flags & RECORD_MASKED) != 0;
           const bool severs = severed_solid(capture_flags, masked);
           const bool asked = (record_flags & RECORDS_ASKED) != 0 || severs;
-          const uint32_t cluster_triangles = cluster_triangles_of(capture_flags);
           const uint32_t source_clusters = cluster_count;
-          for (uint32_t first = 0; first < unit_triangles && cluster_count - templated_clusters < built_fit; first += cluster_triangles) {
-            const uint32_t count = std::min(cluster_triangles, unit_triangles - first);
+          uint32_t first = 0;
+          while (first < unit_triangles && cluster_count - templated_clusters < built_fit) {
+            const uint32_t count = CapturedClusterTriangles(first, unit_triangles, thing_triangles);
             assert(cluster_count - compact_clusters < slot->cluster_captures);
             // Built whole, then stored once: a bitfield store would read the write-combined upload memory, which Microsoft's Map
             // remarks say to avoid (reads work but are prohibitively slow).
@@ -22595,15 +22592,16 @@ class RtScene12 {
             corner_places[cluster_count - compact_clusters] = {first_vertex + (first * 3), CORNERS_IN_ORDER};
             cluster_words[cluster_count - compact_clusters] = word;
             ++cluster_count;
+            first += count;
           }
           // The built room full: the capture ends at the clusters written (as a draw it counts where it is in, if any of it is).
           const uint32_t written = cluster_count - source_clusters;
-          const uint32_t in = std::min(written * cluster_triangles, unit_triangles);
-          need_.asked[need_kind(capture_flags)].clusters += (unit_triangles + cluster_triangles - 1) / cluster_triangles;
-          need_.clustered[2][need_kind(capture_flags)] += {.draws = (written != 0) ? 1u : 0u, .triangles = in, .corners = uint64_t{in} * 3, .clusters = written};
-          if (const uint32_t left = unit_triangles - in; left != 0) {
+          const uint64_t source_wanted = CapturedClusters(unit_triangles, thing_triangles);
+          need_.asked[need_kind(capture_flags)].clusters += source_wanted;
+          need_.clustered[2][need_kind(capture_flags)] += {.draws = (written != 0) ? 1u : 0u, .triangles = first, .corners = uint64_t{first} * 3, .clusters = written};
+          if (const uint32_t left = unit_triangles - first; left != 0) {
             need_missing(capture_flags, NEED_BUILT_ROOM, {.draws = (written != 0) ? 0u : 1u, .triangles = left, .corners = uint64_t{left} * 3,
-                                                          .clusters = (left + cluster_triangles - 1) / cluster_triangles});
+                                                          .clusters = source_wanted - written});
           }
         }
         need_.templated_clusters = templated_clusters;

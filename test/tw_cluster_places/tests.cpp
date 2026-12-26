@@ -4,6 +4,7 @@
 // caught first by the rule named for it. M1 to M16: design section 6 (not here: M3 to M5, in the shaders; M9); R1 on: the
 // review's; G1 on: the clusters with a garbage triangle.
 //   tests.exe                   all of it
+//   tests.exe things            how a capture is cut into clusters alone (TestThings; run.ps1 $Faults)
 //   tests.exe <log> [--spoil]   the same rules on a helper's step log of one request; --spoil: on the log made wrong at each of
 //                               its reads, writes, maps and CLAS writes, all of which must be caught
 #include <algorithm>
@@ -24,10 +25,12 @@
 #include <vector>
 
 #include "src/games/twattila/dlaa_helper/rt_cluster_places.hpp"
+#include "test/tw_rope_fleet.hpp"
 
 namespace {
 
 using namespace twattila::dlaa_helper;
+namespace dlaa_bridge = twattila::dlaa_bridge;
 
 enum class Rule : uint8_t { WRITER,
                             WAIT,
@@ -1551,7 +1554,65 @@ void TestNumbers() {
   Check(refused_count.placed.known == 2 * MOST_BLOCKS && refused_count.placed.waiting_clusters == 0, "count: a set whose question was refused waits for nothing");
   count.AddCapture(129, 128);
   count.AddCapture(85, 85);
-  Check(count.built == 8 && count.captured == 3, "count: the captures' clusters, their last ones partial");
+  Check(count.built == 8 && count.captured == 4, "count: the captures' clusters, their last ones partial");
+}
+
+// A capture's clusters (R-3644): at most 85 triangles, every triangle in one, and never two things in one. As many as were counted for the room.
+void TestThings() {
+  constexpr uint32_t DYNAMIC = dlaa_bridge::RT_DYNAMIC;
+  constexpr uint32_t MOST = dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
+  // The capture's clusters; `size`: a thing's triangles, as the test knows them.
+  const auto cut = [](uint32_t flags, uint32_t told, uint32_t triangles, uint32_t size) {
+    const std::string name = std::format("things: {} triangles, {} told, flags {}", triangles, told, flags);
+    const uint32_t thing = ThingTriangles(flags, told);
+    Check(thing != 0 && thing <= UINT16_MAX, name + ": the word has no room for a thing's triangles");
+    uint32_t first = 0;
+    uint64_t clusters = 0;
+    while (first < triangles) {
+      const uint32_t count = CapturedClusterTriangles(first, triangles, thing);
+      if (count == 0 || count > MOST || count > triangles - first) {
+        Check(false, std::format("{}: a cluster of {} at {}", name, count, first));
+        return uint64_t{0};
+      }
+      if (first / size != (first + count - 1) / size) {
+        Check(false, std::format("{}: two things in the cluster at {}", name, first));
+        return uint64_t{0};
+      }
+      first += count;
+      ++clusters;
+    }
+    RequestCount counted;
+    counted.AddCapture(triangles, thing);
+    Check(counted.captured == clusters, std::format("{}: {} clusters counted, {} cut", name, counted.captured, clusters));
+    return clusters;
+  };
+  // A rope, a cluster's most and one more, a man of Shogun 2's, Warhammer III's lightest and heaviest, the word's most. The last thing cut short too.
+  for (const uint32_t size : {1u, 2u, 8u, 64u, 84u, 85u, 86u, 170u, 171u, 193u, 3667u, 65535u}) {
+    for (const uint32_t things : {1u, 2u, 7u}) {
+      for (const uint32_t missing : {0u, size / 2}) {
+        const uint64_t clusters = cut(DYNAMIC, size, (size * things) - missing, size);
+        const uint64_t whole = (size + MOST - 1) / MOST;
+        Check(clusters == (whole * (things - 1)) + ((size - missing + MOST - 1) / MOST), std::format("things: {} of {} triangles, {} missing: {} clusters", things, size, missing, clusters));
+      }
+    }
+  }
+  // Not told, a thing past the word, a placed mesh's count of instances: one row. Far trees: their quads, whatever is told.
+  for (const auto& [flags, told] : {std::pair{DYNAMIC, 0u}, std::pair{DYNAMIC, 65536u}, std::pair{DYNAMIC, 70000u}, std::pair{DYNAMIC | dlaa_bridge::RT_INSTANCED, 7u},
+                                    std::pair{dlaa_bridge::RT_INSTANCED, 7u}, std::pair{0u, 7u}}) {
+    Check(cut(flags, told, 5000, 5000) == 59, std::format("things: {} told with flags {} is not one row", told, flags));
+  }
+  Check(cut(DYNAMIC | dlaa_bridge::RT_SCATTERED, 0, 500, 2) == 250 && cut(DYNAMIC | dlaa_bridge::RT_SCATTERED, 400, 500, 2) == 250, "things: far trees' quads");
+  // The largest recorded sea battle: a cluster a rope; as one row its clusters hold up to eleven.
+  uint64_t clusters = 0;
+  uint32_t triangles = 0;
+  for (const auto& [corners, ropes] : tw_test::FLEET) {
+    const uint32_t size = corners - 2;
+    triangles += size * ropes;
+    clusters += cut(DYNAMIC, size, size * ropes, size);
+  }
+  Check(triangles == tw_test::FLEET_TRIANGLES && clusters == tw_test::FLEET_ROPES, std::format("things: {} ropes in {} clusters", tw_test::FLEET_ROPES, clusters));
+  std::printf("things %llu clusters for %u ropes, as one row %llu\n", static_cast<unsigned long long>(clusters), tw_test::FLEET_ROPES,
+              static_cast<unsigned long long>(cut(DYNAMIC, 0, triangles, triangles)));
 }
 
 // ---- The planted faults ----
@@ -2790,6 +2851,10 @@ void TestLog() {
 }  // namespace
 
 int main(int count, char** arguments) {
+  if (count > 1 && std::string_view(arguments[1]) == "things") {
+    TestThings();
+    return failures == 0 ? 0 : 1;
+  }
   if (count > 1) {
     std::ifstream file(arguments[1]);
     const auto steps = file ? ReadLog(&file) : std::nullopt;
@@ -2804,6 +2869,7 @@ int main(int count, char** arguments) {
     return (found.empty() && failures == 0) ? 0 : 1;
   }
   TestNumbers();
+  TestThings();
   TestPlanted();
   TestFullCard();
   // A request with nothing, and one with captures alone: their run lies at the start, nothing else.

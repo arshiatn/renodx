@@ -51,6 +51,10 @@
 //    does not sway (its row off, a helper without compact draws).
 //    A. swaying trunks (R-2602) beside what the two fullest recorded frames hold, more of them than their room: no other draw is left out
 //    that is in without them (bar written before any data).
+//    B to E. The things in a capture (R-3644): draws of one kind join while their things are as large, and the capture tells that size. B. ropes,
+//    each a strip, and lists; the largest recorded sea battle's 4,032 in 136 captures; nothing told for sprite soldiers and drawn grass; C. an
+//    instance is a thing; D. men of 193 and 3,667 triangles, and a thing past 16 bits, which is not told; E. 1,000 ropes of three lengths in turn:
+//    832 captures of one length, the rest in one more of any (nothing told), no corner lost, the draws counted; ground after them opens its own.
 //    CONTROLS (run.ps1): a wrong rt_core.hpp (or dlaa_bridge.hpp) for each.
 // 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
 //    CONTROLS (run.ps1): the register's index, the entry's stride, the second buffer left out, the entry added before its copies.
@@ -106,6 +110,7 @@
 
 #include "../tw_cpu_clock.hpp"
 #include "../tw_device.hpp"
+#include "../tw_rope_fleet.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/graphics_page.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
@@ -606,15 +611,15 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   expect('0', made && mask.srv && depth_view && colour_view && vertex_shader && layout, "the device's objects");
 
   // i. Nothing left out, 200 frames: every step as in the header before the small forms (its digest, from this case built with
-  // it: TW_RT_STATE_PARENT). Pointers (the keys) stay out of it.
+  // it: TW_RT_STATE_PARENT). Pointers (the keys) stay out of it, and the captures and clusters, which hang on the things (B to E).
   {
     fresh();
     const std::array others = {make_mesh(40, 4), make_mesh(90, 5), make_mesh(500, 6), make_mesh(30, 7)};
     uint64_t digest = 14695981039346656037ull;
     for (int frame = 0; frame < 200; ++frame) {
       const auto step = [&] {
-        for (const uint64_t value : {uint64_t{runtime.captures.size()}, uint64_t{runtime.captured_vertices}, uint64_t{runtime.captured_keys.size()},
-                                     uint64_t{runtime.dynamic_vertices}, uint64_t{runtime.dynamic_triangles}, uint64_t{runtime.dynamic_clusters},
+        for (const uint64_t value : {uint64_t{runtime.captured_vertices}, uint64_t{runtime.captured_keys.size()},
+                                     uint64_t{runtime.dynamic_vertices}, uint64_t{runtime.dynamic_triangles},
                                      uint64_t{runtime.unit_vertices}, uint64_t{runtime.grass_vertices}, uint64_t{runtime.compact.size()},
                                      uint64_t{runtime.new_sets.size()}, uint64_t{runtime.set_builds}, uint64_t{runtime.cluster_meshes.size()}}) {
           digest = (digest ^ value) * 1099511628211ull;
@@ -887,10 +892,12 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   {
     const Mesh dynamic = make_mesh(200, 51, D3D11_USAGE_DYNAMIC);
     const std::array fresh_meshes = {make_mesh(150, 52), make_mesh(20, 53), make_mesh(80, 54), make_mesh(600, 55), make_mesh(60, 56), make_mesh(70, 57), make_mesh(50, 58)};
-    const auto large = [](const Mesh& mesh, UINT instances, bool never) {
+    // `things`: each instance has its own clusters (not grass and sprite soldiers).
+    const auto large = [](const Mesh& mesh, UINT instances, bool never, bool things = true) {
       const uint64_t corners = mesh.indices.size() * instances;
       SceneSum sum = {.draws = 1, .triangles = corners / 3, .corners = corners, .small_corners = corners};
-      sum.clusters = (sum.triangles + bridge_api::RT_CAPTURE_CLUSTER_TRIANGLES - 1) / bridge_api::RT_CAPTURE_CLUSTER_TRIANGLES;
+      const uint64_t in_a_row = things ? (sum.triangles / instances) : sum.triangles;
+      sum.clusters = (in_a_row + bridge_api::RT_CAPTURE_CLUSTER_TRIANGLES - 1) / bridge_api::RT_CAPTURE_CLUSTER_TRIANGLES * (things ? instances : 1);
       if (!never) {
         sum.small_corners = static_cast<uint64_t>(static_cast<double>(sum.triangles) * 0.84);
         sum.guessed_corners = sum.small_corners;
@@ -968,8 +975,8 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
                                       .clusters = sets[0].clusters * 3ull}},
           {SCENE_SOLDIERS, SET_NOT_YET, large(fresh_meshes[0], 4, false)},
           {SCENE_SOLDIERS, SET_NEVER, large(dynamic, 2, true)},
-          {SCENE_CARDS, SET_NEVER, large(fresh_meshes[1], 9, true)},
-          {SCENE_GRASS, SET_NOT_YET, large(fresh_meshes[2], 5, false)},
+          {SCENE_CARDS, SET_NEVER, large(fresh_meshes[1], 9, true, false)},
+          {SCENE_GRASS, SET_NOT_YET, large(fresh_meshes[2], 5, false, false)},
           {SCENE_TERRAIN, SET_NOT_YET, large(fresh_meshes[3], 1, false)},
           {SCENE_REST, SET_NOT_YET, large(fresh_meshes[4], 1, false)},
           {SCENE_SOLDIERS, SET_NOT_YET, large(fresh_meshes[5], 2, false), MISSING_MASK},
@@ -1099,6 +1106,103 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
                     && runtime.known[runtime.last_key].frame == runtime.frame,
            std::format("a trunk {}: {} swaying copies, its still copy drawn {}", read ? "no wind moves" : "whose facts are not read", runtime.compact.size(),
                        runtime.known[runtime.last_key].frame == runtime.frame));
+  }
+
+  // B to E. The things in a capture.
+  {
+    constexpr auto STRIP = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+    // A draw of so many corners; its indices in a dynamic buffer, so that a list never gets a small form.
+    const auto row_of = [&](size_t corners) {
+      Mesh mesh;
+      for (size_t corner = 0; corner < corners; ++corner) mesh.indices.push_back(static_cast<uint32_t>(corner % points.size()));
+      mesh.buffer = buffer(mesh.indices.data(), mesh.indices.size() * 4, D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_DYNAMIC);
+      return mesh;
+    };
+    // The frame's captures: their triangles and those of a thing. {0, 0} for one that does not begin where the one before ended.
+    using Told = std::vector<std::array<uint32_t, 2>>;
+    const auto told = [] {
+      Told captures;
+      uint32_t end = 0;
+      for (const auto& capture : runtime.captures) {
+        captures.push_back(capture.first_vertex == end ? std::array{capture.vertex_count / 3, capture.instances} : std::array{0u, 0u});
+        end = capture.first_vertex + capture.vertex_count;
+      }
+      return captures;
+    };
+    const auto text = [](const Told& captures) {
+      std::string line = std::format("{} captures", captures.size());
+      for (const auto& [triangles, thing] : std::span(captures).first(std::min<size_t>(captures.size(), 8))) line += std::format(", {} of {}", triangles, thing);
+      return line;
+    };
+    const auto is = [&](char letter, const char* what, const Told& wanted) {
+      const Told found = told();
+      expect(letter, found == wanted, std::format("{}: {}{}", what, text(found), found == wanted ? "" : "; planted " + text(wanted)));
+    };
+    const std::map<uint32_t, Mesh> ropes = [&] {
+      std::map<uint32_t, Mesh> made_ropes;
+      for (const auto& [corners, count] : tw_test::FLEET) {
+        if (!made_ropes.contains(corners)) made_ropes.emplace(corners, row_of(corners));
+      }
+      return made_ropes;
+    }();
+
+    fresh();
+    for (const uint32_t corners : {24u, 24u, 34u, 24u}) draw(SOLDIERS_AT, ropes.at(corners), 1, STRIP);
+    draw(SOLDIERS_AT, row_of(300), 1);
+    is('B', "ropes of 22, 22, 32, 22 triangles, a list of 100", {{44, 22}, {32, 32}, {22, 22}, {100, 100}});
+    fresh();
+    draw(SPRITES_AT, row_of(12), 7);
+    draw(DRAWN_GRASS_AT, row_of(60), 2);
+    draw(DRAWN_GRASS_AT, row_of(90), 1);
+    is('B', "sprite soldiers, then two draws of grass", {{28, 0}, {70, 0}});
+    fresh();
+    Told fleet;
+    for (const auto& [corners, count] : tw_test::FLEET) {
+      for (uint32_t rope = 0; rope < count; ++rope) draw(SOLDIERS_AT, ropes.at(corners), 1, STRIP);
+      fleet.push_back({(corners - 2) * count, corners - 2});
+    }
+    is('B', "the largest recorded sea battle's ropes", fleet);
+    expect('B', runtime.dynamic_clusters == tw_test::FLEET_ROPES && runtime.captured_vertices == tw_test::FLEET_TRIANGLES * 3,
+           std::format("their {} clusters asked for, {} corners", runtime.dynamic_clusters, runtime.captured_vertices));
+
+    fresh();
+    draw(SOLDIERS_AT, ropes.at(24), 3, STRIP);
+    draw(SOLDIERS_AT, ropes.at(24), 1, STRIP);
+    is('C', "three instances of a rope and one more", {{88, 22}});
+
+    fresh();
+    const Mesh man = row_of(193 * 3);
+    const Mesh heavy_man = row_of(3667 * 3);
+    draw(SOLDIERS_AT, man, 4);
+    draw(SOLDIERS_AT, man, 1);
+    draw(SOLDIERS_AT, heavy_man, 2);
+    is('D', "men of 193 and 3,667 triangles", {{965, 193}, {7334, 3667}});
+    expect('D', runtime.dynamic_clusters == (5 * 3) + (2 * 44), std::format("their {} clusters asked for", runtime.dynamic_clusters));
+    fresh();
+    draw(SOLDIERS_AT, row_of(65535 * 3), 1);
+    draw(SOLDIERS_AT, row_of(65536 * 3), 1);
+    is('D', "things of 65,535 triangles and one more", {{65535, 65535}, {65536, 0}});
+
+    fresh();
+    constexpr size_t LENGTHS = 832;
+    constexpr uint32_t MANY = 1000;
+    const uint64_t mixed_before = runtime.costs.mixed_draws;
+    Told turns;
+    for (uint32_t rope = 0; rope < MANY; ++rope) {
+      const uint32_t corners = std::array{10u, 14u, 18u}[rope % 3];
+      draw(SOLDIERS_AT, ropes.at(corners), 1, STRIP);
+      if (rope <= LENGTHS) turns.push_back({0u, rope < LENGTHS ? corners - 2 : 0u});
+      turns.back()[0] += corners - 2;
+    }
+    const Mesh ground = make_mesh(600, 55, D3D11_USAGE_DYNAMIC);
+    draw(TERRAIN_AT, ground, 1);
+    turns.push_back({1200, 0});
+    is('E', "1,000 ropes of three lengths in turn, then ground", turns);
+    expect('E', runtime.costs.mixed_draws - mixed_before == MANY - LENGTHS + 1, std::format("{} draws counted that share clusters with other sizes", runtime.costs.mixed_draws - mixed_before));
+    log_lines.clear();
+    runtime.new_static_time = 0;  // the report due
+    present();
+    expect('E', std::ranges::any_of(log_lines, [](const std::string& line) { return line.find("draws a frame past 832 captures") != std::string::npos; }), "the report tells them");
   }
 
   // A. The recorded frames' loads (coord_1218/night_1221/branch_motion/loads.txt: a frame's texels, triangles and clusters by kind) put into the

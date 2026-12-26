@@ -875,6 +875,11 @@ constexpr UINT MAX_VERTICES = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_T
 constexpr UINT MAX_DYNAMIC_VERTICES = 29u << 20;
 constexpr uint32_t MAX_UNIT_TRIANGLES = dlaa_bridge::RT_DYNAMIC_TRIANGLES / 4 * 3;
 constexpr uint32_t MAX_UNIT_CLUSTERS = dlaa_bridge::RT_DYNAMIC_CLUSTERS / 4 * 3;
+// A capture holds things of one size (RtCapture::instances) while the frame has fewer captures than this; what comes then joins one of any
+// sizes, in clusters that may hold two things, so that the ground, grass and a new mesh still find a place: 192 is the most that a recorded frame
+// has beside its ropes and soldiers. Above the 768 that draws with a surface of their own may take (rt_material_table.hpp MovingFits), with room for the
+// ropes behind them (58 runs in the largest recorded sea battle). [OURS OP-213: how many captures a frame may have]
+constexpr size_t THING_CAPTURES = dlaa_bridge::RT_CAPTURES - 192;
 // A game streaming out clip-space positions with placed meshes (Warhammer III): their world-space triangles and rows take the
 // captured buffer's top, a frame's new meshes at most these, and go right after the clip-space vertices at the trace
 // (rt_vertices must not unproject them; a mesh not yet in stays out until a later frame).
@@ -1336,6 +1341,7 @@ struct Costs {
   uint64_t dynamic_vertices = 0;
   uint64_t left_out = 0;  // their share full; texels as they would have been captured (three a triangle without a set)
   uint64_t no_room = 0;   // the frame's captures or vertex texture full
+  uint64_t mixed_draws = 0;  // past THING_CAPTURES: captured with things of other sizes
   SceneCounts scene;    // Runtime::scene of its counted frames
   uint32_t scene_frames = 0;  // how many those are: Log Details may come on between two reports
   SceneCounts fullest;  // and of the one that asked for the most triangles
@@ -4160,7 +4166,14 @@ void Capture(Context& command, const SceneShader& shader) {
   UINT block_clusters = 0;
   UINT texels = vertex_count;
   UINT triangles = vertex_count / 3;
-  UINT clusters = (triangles + dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES - 1) / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
+  // The triangles of each thing a dynamic draw captures (RtCapture::instances): one instance's. 0: grass, sprite soldiers and far trees (structures
+  // or a cut of their own), a range that ends inside a triangle, a thing past 16 bits.
+  const UINT thing_triangles = (dynamic && !shader.grass && !shader.sun_facing && !shader.tessellated && vertex_count % (draw_instances * 3) == 0
+                                && triangles / draw_instances <= UINT16_MAX)
+                                   ? (triangles / draw_instances)
+                                   : 0;
+  const auto clusters_of = [](UINT count) { return (count + dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES - 1) / dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES; };
+  UINT clusters = (thing_triangles != 0) ? (clusters_of(thing_triangles) * draw_instances) : clusters_of(triangles);
   // One section from here to the end. The view's tests below call the host's main_view and camera / capture_camera under it:
   // those take only locks never held while runtime.mutex is taken (as host.camera and host.render_size under Trace's), and
   // the D3D11 calls between are Gets and Releases, no draw (a draw fires D3D11's deferred destroy_pipeline). A final Release
@@ -4864,8 +4877,8 @@ void Capture(Context& command, const SceneShader& shader) {
                                         shader.layout->plain ? "" : ", other constants too (its still copy knows none of them)"));
     }
   }
-  // A dynamic draw right after one of its kind (with its opacity mask) joins its capture, the helper takes them as one (the
-  // frame's RT_CAPTURES ran out with the terrain, units and grass all captured every frame).
+  // A dynamic draw right after one of its kind (with its opacity mask, its things as large) joins its capture, the helper takes them as one
+  // (the frame's RT_CAPTURES ran out with the terrain, units and grass all captured every frame).
   const bool sea_floor = shader.terrain && !host.sea_floor_pixel_shaders.empty()
                          && std::ranges::binary_search(host.sea_floor_pixel_shaders,
                                                        renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::pixel_shader,
@@ -4900,7 +4913,7 @@ void Capture(Context& command, const SceneShader& shader) {
   const UINT build_texels = ((shader.layout != nullptr && placed && !place) ? 4u : 0u);
   dlaa_bridge::RtCapture* joined = (runtime.captures.empty() ? nullptr : &runtime.captures.back());
   if (!dynamic || joined == nullptr || joined->flags != flags || joined->first_vertex + joined->vertex_count != next_vertex
-      || joined->vertex_count % 3 != 0) {
+      || joined->vertex_count % 3 != 0 || (foliage && !runtime.masks.back().SameCut(opacity))) {
     joined = nullptr;
   }
 #ifdef TWATTILA_HIT_MATERIALS
@@ -4910,6 +4923,11 @@ void Capture(Context& command, const SceneShader& shader) {
     joined = nullptr;
   }
 #endif
+  const bool mixed = thing_triangles != 0 && runtime.captures.size() >= THING_CAPTURES && (joined == nullptr || joined->instances != thing_triangles);
+  const UINT captured_things = (mixed ? 0u : thing_triangles);
+  if (joined != nullptr && joined->instances != captured_things) {
+    joined = nullptr;
+  }
   // No room for the swaying copy: its placed copies alone.
   if (sway && runtime.compact.size() >= dlaa_bridge::RT_COMPACT_DRAWS) {
     sway_answer = MISSING_COMPACT_LIST;
@@ -4922,7 +4940,7 @@ void Capture(Context& command, const SceneShader& shader) {
     room_answer = MISSING_PLACEMENT_LIST;
   } else if (!place && compact && runtime.compact.size() >= dlaa_bridge::RT_COMPACT_DRAWS) {
     room_answer = MISSING_COMPACT_LIST;
-  } else if (!place && !compact && (joined == nullptr || foliage) && runtime.captures.size() >= dlaa_bridge::RT_CAPTURES) {
+  } else if (!place && !compact && joined == nullptr && runtime.captures.size() >= dlaa_bridge::RT_CAPTURES) {
     room_answer = MISSING_CAPTURE_LIST;
   } else if (place ? next_vertex + row_texels > end_vertex
                    : next_vertex + texels + build_texels + row_texels + (world_part ? 0u : runtime.tessellated_reserved) > end_vertex) {
@@ -5023,9 +5041,6 @@ void Capture(Context& command, const SceneShader& shader) {
   if (sway && foliage && opacity.word == 0) {
     sway = false;
     sway_answer = MISSING_MASK;
-  }
-  if (joined != nullptr && foliage && !runtime.masks.back().SameCut(opacity)) {
-    joined = nullptr;
   }
   // Batched Unit Capture: a unit's compact draw streamed as its mesh once and its instances (their corners at FlushBatch), its bones
   // (VS t0) and their texture's width kept with it; the batch's objects made at its first draw. A draw finding the streamed room
@@ -5809,7 +5824,7 @@ void Capture(Context& command, const SceneShader& shader) {
     joined->vertex_count += vertex_count;
   } else {
     runtime.captures.push_back({.key = key, .first_vertex = next_vertex, .vertex_count = vertex_count, .flags = flags,
-                                .instances = ((placed && build_texels == 0) ? instances : 0u)});
+                                .instances = ((placed && build_texels == 0) ? instances : captured_things)});
     runtime.masks.push_back(opacity);
 #ifdef TWATTILA_HIT_MATERIALS
     if (corners_first != dlaa_bridge::RT_NO_CORNERS || moving_values != nullptr) {
@@ -5893,6 +5908,9 @@ void Capture(Context& command, const SceneShader& shader) {
   next_vertex += texels + build_texels + row_texels;
   if (dynamic) {
     count_scene(SCENE_IN);
+    if (mixed && !compact) {
+      ++runtime.costs.mixed_draws;
+    }
     runtime.dynamic_vertices += texels;
     if (unit) {
       runtime.unit_vertices += texels;
@@ -9355,6 +9373,10 @@ inline void Update(const Settings& settings) {
                                         std::ranges::count_if(runtime.cluster_meshes, [](const auto& entry) { return entry.second.remap && entry.second.unsorted; }),
                                         static_cast<double>(costs.left_out) / 1.0e6 / costs.frames,
                                         static_cast<double>(costs.no_room) / 1.0e6 / costs.frames));
+      if (costs.mixed_draws != 0) {
+        renodx::utils::log::i(std::format("[Total War] Ray tracing: {:.1f} draws a frame past {} captures: clusters round things of several sizes.",
+                                          static_cast<double>(costs.mixed_draws) / costs.frames, internal::THING_CAPTURES));
+      }
       // What was left out, and which share was full (the largest first).
       std::vector<std::tuple<uint64_t, uint32_t, size_t>> left_out;
       for (const auto& [hash, shares] : costs.left_out_shaders) {

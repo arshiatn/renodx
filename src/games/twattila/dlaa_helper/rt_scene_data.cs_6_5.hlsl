@@ -36,10 +36,12 @@ static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and 
 // a triangle out (NaN) nor bring one back (DXR, Raytracing.md "Inactive primitives and instances"), but a triangle that is a
 // point is active and may become any other: a left-out one's three vertices go to one place.
 static const uint CAPTURE_UPDATED = 0x80000000u;
+static const uint CAPTURE_CLUSTER_TRIANGLES = 85u;  // dlaa_bridge.h RT_CAPTURE_CLUSTER_TRIANGLES
 
 // Per capture, three each: first vertex, vertex count, its record's first triangle, UV offset (NO_UVS: it moves); record, its mask's id | flags << 16, its first
 // triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags; its alpha cut-off, then the
-// triangles of each of its clusters << 16 (0: it is not built from clusters) with RECORD_ENTRY's surface's number in hit_surfaces below them,
+// triangles of each of its things << 16 (rt_cluster_places.hpp ThingTriangles; 0: it is not built from clusters) with RECORD_ENTRY's surface's
+// number in hit_surfaces below them,
 // and with RECORD_ENTRY its first entry and its first instance's values (NO_INSTANCE_VALUES: none).
 StructuredBuffer<uint4> capture_table : register(t8);
 
@@ -150,10 +152,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
           }
         }
       }
-      const uint cluster_triangles = capture_table[low * 3u + 2u].y >> 16;
-      if (left_out_triangle && cluster_triangles != 0u) {
-        const uint before = local - (local % cluster_triangles);
-        left_out_at = LeftOutInCluster(vertex.x, capture.x + (before * 3u), min(cluster_triangles, (capture.y / 3u) - before),
+      const uint thing_triangles = capture_table[low * 3u + 2u].y >> 16;
+      if (left_out_triangle && thing_triangles != 0u) {
+        // Its cluster as rt_cluster_places.hpp CapturedClusterTriangles cuts it: counted from its thing's first triangle, not past its end.
+        const uint in_thing = local % thing_triangles;
+        const uint before = in_thing % CAPTURE_CLUSTER_TRIANGLES;
+        const uint first = local - before;
+        left_out_at = LeftOutInCluster(vertex.x, capture.x + (first * 3u),
+                                       min(CAPTURE_CLUSTER_TRIANGLES, min(thing_triangles - (in_thing - before), (capture.y / 3u) - first)),
                                        ((placement.w & CAPTURE_TERRAIN) == 0u) ? MAX_PART : MAX_EDGE);
       }
       if (local == 0u) {

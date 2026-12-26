@@ -111,7 +111,15 @@ $Controls = @(
   @{ Name = 'one_pass'; Cases = 'r'; Texts = @(
     'for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(colour_target.Get())}, uint64_t{reinterpret_cast<uintptr_t>(depth_target.Get())}}) {', 'for (const uint64_t value : {uint64_t{1}}) {') }
   # A: a room for swaying trunks past what the others leave.
-  @{ Name = 'trunks_take_all'; Cases = 'lA'; Texts = @('MAX_TRUNK_VERTICES = 2u << 20;', 'MAX_TRUNK_VERTICES = 30u << 20;') }
+  @{ Name = 'trunks_take_all'; Cases = 'lA'; Texts = @('MAX_TRUNK_VERTICES = 2u << 20;', 'MAX_TRUNK_VERTICES = 30u << 20;') },
+  # B: a draw joins without a look at its things; its corners taken for its triangles.
+  @{ Name = 'things_unasked'; Cases = 'B'; Texts = @('  if (joined != nullptr && joined->instances != captured_things) {', '  if (false) {') },
+  @{ Name = 'thing_by_corners'; Cases = 'B'; Texts = @('? (triangles / draw_instances)', '? (triangles / draw_instances + (strip ? 2 : 0))') },
+  # C: the whole draw a thing; E: no end to the captures of one size.
+  @{ Name = 'draw_a_thing'; Cases = 'CE'; Texts = @('? (triangles / draw_instances)', '? triangles', 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES - 192;', 'THING_CAPTURES = dlaa_bridge::RT_CAPTURES;') },
+  # D: what has more triangles than a cluster in a row, as before; E: past the end a rope joins a capture that goes on telling its own size.
+  @{ Name = 'over_85_size_stays'; Cases = 'DE'; Texts = @('&& triangles / draw_instances <= UINT16_MAX)', '&& triangles / draw_instances <= 85)',
+    'if (joined != nullptr && joined->instances != captured_things) {', 'if (joined != nullptr && joined->instances != captured_things && !mixed) {') }
 )
 if ($Small) { $Controls = @($Controls | Where-Object { $_.Cases }) }
 if ($Exchange) { $Controls = @($Controls | Where-Object { $_.Part -eq 'exchange' }) }
