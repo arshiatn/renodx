@@ -147,7 +147,10 @@ extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int level, const 
     ++still_ending_lines;
   }
   if (std::strstr(message, "still works on the last textures after 1 s") != nullptr) {
-    ++busy_card_lines;
+    // Only while the last set still stands: a wait behind its empty set is none.
+    if (twattila::dlaa_bridge::bridge.shared->set_exchange == 0) {
+      ++busy_card_lines;
+    }
     return;
   }
   if (level <= 2) last_lines[warnings++ % last_lines.size()] = message;
@@ -445,6 +448,22 @@ ComPtr<ID3D12Device> MakeHelperDevice() {
   Check(SUCCEEDED(D3D12CreateDevice(TestAdapter().Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))), "helper D3D12 device");
   return device;
 }
+
+// A wait of the game's queue that the test itself ends: a fence of another device and the game's view of it, as a GPU seconds behind.
+struct Gate {
+  ComPtr<ID3D12Device> device = MakeHelperDevice();
+  ComPtr<ID3D12Fence> fence;
+  ComPtr<ID3D11Fence> for_game;
+
+  explicit Gate(ID3D11Device5* game) {
+    HANDLE handle = nullptr;
+    Check(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence)))
+              && SUCCEEDED(device->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, nullptr, &handle))
+              && SUCCEEDED(game->OpenSharedFence(handle, IID_PPV_ARGS(&for_game))),
+          "the gate");
+    CloseHandle(handle);
+  }
+};
 
 ComPtr<ID3D11Device> MakeGameDevice(ID3D11DeviceContext** context) {
   ComPtr<ID3D11Device> device;
@@ -2035,7 +2054,7 @@ int main(int argc, char** argv) {
     return count;
   };
   const DWORD before = settled_handles();
-  for (int iteration = 0; iteration < 20; ++iteration) {
+  for (int iteration = 0; iteration < 40; ++iteration) {
     StartReady(game, "start a fresh session");
     Check(bridge.shared->generation == 0, "fresh session has no old generation");
     HANDLE watcher_witness = nullptr;
@@ -2054,12 +2073,12 @@ int main(int argc, char** argv) {
     CheckClosed();
   }
   const DWORD after = settled_handles();
-  // A leak comes back with every reload of its kind; the rarest kind, with a set, ran 5 times. A full PC's own few (the threads of D3D11 and
-  // of the driver come and go: the same program was red once and 387 -> 387 four minutes later) are fewer.
-  std::printf("  handles before %lu, after 20 reloads %lu\n", before, after);
+  // A leak comes back with every reload of its kind; the rarest kind, with a set, ran 10 times. A full PC's own few (the threads of D3D11 and
+  // of the driver come and go: the same program was red once and 387 -> 387 four minutes later) are fewer than half of that, more or less.
+  std::printf("  handles before %lu, after 40 reloads %lu\n", before, after);
   // Said here, counted at the end: the cases below say theirs all the same.
   const bool handles_kept = after < before + 5;
-  std::puts(handles_kept ? "PASS: 20 reloads, natural/forced exit, joined watcher, idempotence" : "FAIL: repeated reload does not leak handles");
+  std::puts(handles_kept ? "PASS: 40 reloads, natural/forced exit, joined watcher, idempotence" : "FAIL: repeated reload does not leak handles");
 
   // A helper that stops before it is ready: its own reason, said once, however often the game asks again.
   SetEnvironmentVariableW(L"RENODX_TW_TEST_STUB_DIES", L"1");
@@ -2473,15 +2492,7 @@ int main(int argc, char** argv) {
   // as a GPU seconds behind), the helper gone after its answer. The rescue, in the helper's job, waits with no time limit
   // until the GPU gets there (past the watcher's 15 s one line), the unload ends it or its own device goes.
   {
-    const ComPtr<ID3D12Device> gate_device = MakeHelperDevice();
-    ComPtr<ID3D12Fence> gate;
-    ComPtr<ID3D11Fence> gate11;
-    HANDLE gate_handle = nullptr;
-    Check(SUCCEEDED(gate_device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&gate)))
-              && SUCCEEDED(gate_device->CreateSharedHandle(gate.Get(), nullptr, GENERIC_ALL, nullptr, &gate_handle))
-              && SUCCEEDED(game.device5->OpenSharedFence(gate_handle, IID_PPV_ARGS(&gate11))),
-          "the gate");
-    CloseHandle(gate_handle);
+    const Gate gate(game.device5.Get());
     uint64_t gate_value = 0;
     const auto rescue_logged = [](const char* text) {
       return Reached([text] {
@@ -2503,7 +2514,7 @@ int main(int argc, char** argv) {
       StartReady(game, "start rescue wait test", WITH_DEVICE);
       Check(bridge_api::Prepare(device, 16, 16), "the set");
       HookContext(game.context4.Get());
-      Check(SUCCEEDED(game.context4->Wait(gate11.Get(), ++gate_value)), "the game's GPU held by the gate");
+      Check(SUCCEEDED(game.context4->Wait(gate.for_game.Get(), ++gate_value)), "the game's GPU held by the gate");
       {
         const std::unique_lock lock(exit_line_mutex);
         last_rescue_line.clear();
@@ -2528,7 +2539,7 @@ int main(int argc, char** argv) {
       if (test.gate_ms != 0) {
         Sleep(test.gate_ms);
         Check(WaitForSingleObject(rescue_witness.load(), 0) == WAIT_TIMEOUT, "the rescue still waits for the game's GPU");
-        Check(SUCCEEDED(gate->Signal(gate_value)) && game.TailReached(), "the game's GPU gets past the helper's wait");
+        Check(SUCCEEDED(gate.fence->Signal(gate_value)) && game.TailReached(), "the game's GPU gets past the helper's wait");
         Check(WaitForSingleObject(rescue_witness.load(), END_LIMIT) == WAIT_OBJECT_0 && rescue_logged("was freed."), "freed, and said so");
       } else if (test.remove_ms != nullptr) {
         Check(WaitForSingleObject(rescue_witness.load(), END_LIMIT) == WAIT_OBJECT_0 && GetTickCount64() - rescue_started >= 2500,
@@ -2552,8 +2563,8 @@ int main(int argc, char** argv) {
       HANDLE set_handle = nullptr;
       ComPtr<ID3D12Fence> set_fence12;
       HRESULT error = E_FAIL;
-      Check(SUCCEEDED(gate->Signal(gate_value)) && SUCCEEDED(set_fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &set_handle))
-                && SUCCEEDED(gate_device->OpenSharedHandle(set_handle, IID_PPV_ARGS(set_fence12.GetAddressOf())))
+      Check(SUCCEEDED(gate.fence->Signal(gate_value)) && SUCCEEDED(set_fence->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &set_handle))
+                && SUCCEEDED(gate.device->OpenSharedHandle(set_handle, IID_PPV_ARGS(set_fence12.GetAddressOf())))
                 && twattila::dlaa_helper::SignalAbandoned(set_fence12.Get(), rescue_event, GetCurrentProcess(), waited, END_LIMIT, &error),
             "free what the rescue left");
       CloseHandle(set_handle);
