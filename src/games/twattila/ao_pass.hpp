@@ -1013,6 +1013,28 @@ inline bool OursThisFrame() {
   return internal::runtime.ours_frame == internal::runtime.frame;
 }
 
+// Whether GT-VBAO is this frame's AO of the main view (drawn in the game's pass or at the sun draws, ao_at_sun.hpp). The lighting takes it
+// as it takes the rays' AO [NV: RTXPT IntroSample.cpp:182-192: GTAO or RTAO; AORenderer.cpp:423: either into the G-buffer's AO;
+// DeferredLightingCombine.hlsl:36, :65, :87, :135-137].
+inline bool GtvbaoThisFrame() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.bitmask && internal::runtime.ours_frame == internal::runtime.frame;
+}
+
+// That AO before the game's blurs, a texel a render pixel from the corner on; null: none this frame. The game writes nothing else into
+// its target before the frame's end (0 of 494 frame traces). The device from the context: the texture's GetDevice is ReShade's proxy,
+// whose add-on events would run under this lock.
+inline ComPtr<ID3D11ShaderResourceView> GtvbaoView(ID3D11DeviceContext* native) {
+  const std::shared_lock lock(internal::runtime.mutex);
+  const auto& runtime = internal::runtime;
+  ComPtr<ID3D11ShaderResourceView> view;
+  if (!runtime.bitmask || runtime.ours_frame != runtime.frame || !runtime.ao_target) return view;
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  if (FAILED(device->CreateShaderResourceView(runtime.ao_target.Get(), nullptr, view.GetAddressOf()))) return {};
+  return view;
+}
+
 #endif
 // Every present: the visibility bitmask ambient occlusion on or off, its Temporal Smoothing, its resolution (`scale`: the
 // game's size over its own, 1 full), Denoiser (the shaders read them from the settings too) and Sky Light Through

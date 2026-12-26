@@ -82,8 +82,13 @@ inline bool installed = false;
 // reference held until then).
 constexpr auto OnAoReaderDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* native = rt_scene::internal::NativeContext(command.cmd_list);
-  // In the main view alone: with its SSAO off the game binds the same white view in every view.
+  // In the main view alone: with its SSAO off the game binds the same white view in every view. Attila's reflection pass also at half
+  // its size (in-game Screen Space Reflections at the lower step), below 100 % too.
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  if (native == nullptr || !frame_history::MainOrHalfViewport(native)) return {};
+#else
   if (native == nullptr || !frame_history::MainViewport(native)) return {};
+#endif
   const UINT slot = command.template GetCallbackData<T>().ao_slot;
   auto game_ao = BindRaysAo(native, slot);
   if (!game_ao) {

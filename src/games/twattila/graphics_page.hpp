@@ -1586,7 +1586,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate",
                .more_tooltip = (finer_at_output.empty() ? "" : "\nBelow 100% render scale with Effects at Output Resolution on, Quarter can trace every pixel.")});
-    page.Take({.match = "RayTracedAOForm", .section = section, .shown = rays, .label = "Darkens", .only_some_games = true});
+    page.Take({.match = "RayTracedAOForm", .section = section, .shown = [gtvbao, rays] { return gtvbao() || rays(); }, .label = "Darkens", .only_some_games = true});
     page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_unified(ao_is(AO_PATHS)), .label = "Own Sky Rays"});
     Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",
                      .more_tooltip = part_of_unified};

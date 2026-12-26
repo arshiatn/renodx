@@ -769,12 +769,14 @@ enum class AoDenoiser : uint8_t {
 struct AoDenoising {
   AoDenoiser denoiser = AoDenoiser::OFF;
   bool reconstructed = false;
+  bool nrd = false;  // the Denoiser row, with no AO traced or Half's too: the sun's, the bounce's and the reflections' change [NV: NRDSample.cpp:1760-1761]
   bool operator==(const AoDenoising&) const = default;
 };
 // `ray_regeneration`: AMD FSR Ray Regeneration's picture is what the trace gives (its sun and AO together: one place), which
 // the request alone does not say.
 inline AoDenoising AoDenoisingOf(const dlaa_bridge::Shared& shared, bool ray_regeneration) {
   const bool reconstructed = (shared.rt_flags & dlaa_bridge::RT_RECONSTRUCTED) != 0;
+  const bool nrd = (shared.rt_flags & (reconstructed ? dlaa_bridge::RT_AO_REBLUR : dlaa_bridge::RT_NRD)) != 0;
   AoDenoiser denoiser = AoDenoiser::BUILT_IN;
   if (ray_regeneration) {
     denoiser = AoDenoiser::RAY_REGENERATION;
@@ -782,10 +784,10 @@ inline AoDenoising AoDenoisingOf(const dlaa_bridge::Shared& shared, bool ray_reg
     denoiser = AoDenoiser::OFF;
   } else if ((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HALF) != 0) {
     denoiser = AoDenoiser::HALF;
-  } else if ((shared.rt_flags & (reconstructed ? dlaa_bridge::RT_AO_REBLUR : dlaa_bridge::RT_NRD)) != 0) {
+  } else if (nrd) {
     denoiser = AoDenoiser::REBLUR;
   }
-  return {.denoiser = denoiser, .reconstructed = reconstructed};
+  return {.denoiser = denoiser, .reconstructed = reconstructed, .nrd = nrd};
 }
 
 // Nrd12::Run's `drawn_jitter` for a ray tracing request (0 from an add-on or recording that does not say it).

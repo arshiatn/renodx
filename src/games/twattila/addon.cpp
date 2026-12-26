@@ -361,7 +361,7 @@ void BuildRuntimeData() {
     custom_shaders.erase(hash);
   }
   // The reflections' draws (ssr00, ssr01; ssr02-05 their Shader Model 4 / 4.1 builds): the ray-traced reflections, else the
-  // depth pyramid (rt_scene.hpp, ssr_hiz.hpp). The game's MSAA builds (ssr06, ssr07) have neither.
+  // depth pyramid (rt_scene.hpp, ssr_hiz.hpp). The game's MSAA builds (ssr06, ssr07) have neither, only the AO's place (below).
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u, 0x485F33D7u, 0x0AC579F6u, 0x8E734BAAu, 0xC8BD2B2Fu}) {
     custom_shaders[hash].on_draw = ATTILA64 ? OnLateLightReader : twattila::rt_scene::OnReflectionDraw;
     custom_shaders[hash].on_drawn = twattila::rt_scene::OnReflectionDrawn;
@@ -370,6 +370,10 @@ void BuildRuntimeData() {
   // The Shader Model 5 builds alone have NVIDIA's screen-space reflections.
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u}) {
     custom_shaders[hash].on_draw = [](reshade::api::command_list* cmd_list) { return twattila::rt_scene::PrepareReflectionDraw(cmd_list, true); };
+  }
+  for (const uint32_t hash : {0x5724C43Au, 0x1469E169u, 0x42F48C08u, 0x97F6C9FCu}) {
+    custom_shaders[hash].on_draw = twattila::rt_scene::OnMultisampledReflectionDraw;
+    custom_shaders[hash].on_drawn = twattila::rt_scene::OnMultisampledReflectionDrawn;
   }
 #endif
 
