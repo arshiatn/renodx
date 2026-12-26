@@ -88,10 +88,10 @@ StructuredBuffer<EmitterConstants> emitters : register(RT_PARTICLE_EMITTERS);
 SamplerState diffuse_sampler : register(RT_PARTICLE_SAMPLER);
 
 // The two pictures the games draw rain and snow from, with sparks, embers and debris: glow_cells_A_diffuse and
-// *_campaign_misc_diffuse. They cast no smoke shadow, as Attila's diffuse slice 1 (smoke_slices.hlsli).
+// *_campaign_misc_diffuse. They cast no smoke shadow, as Attila's diffuse slice 1 in a battle (smoke_slices.hlsli).
 // [NV: RTX Remix a437ee8: effects are sorted by a list of the game's own pictures, each known by its content (rtx_options.h:206
 // particleTextures, rtx_types.cpp:396-412, the hash d3d9_common_texture.cpp:677-687); a blended effect on that list stops no
-// sun or lamp ray (rtx_instance_manager.cpp:1427-1438, RtxdiApplicationBridge.slangh:1462-1464).]
+// sun or lamp ray (rtx_instance_manager.cpp:1427-1438: a second scene; visibility.slangh:405 traces the first alone).]
 // [OURS OP-490: how much of the content is compared. Hers is a hash of all of mip 0, made as the game uploads it; here the
 // picture is a slice on the card (2 to 87 slices, another place each battle), its mip 0 goes with lower texture settings and the
 // games packed it differently. So five texels' alpha (of 255) of the 4 x 4 mip: in Warhammer I / II, Troy and Pharaoh the sheets

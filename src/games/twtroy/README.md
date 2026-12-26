@@ -5,6 +5,10 @@
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
   land's own light showed in them.
 
+### Smoke Shadows (2026-12-25; built only, not run in game)
+
+- Changed: **Smoke Shadows**: sparks, embers and flying debris cast none any more; smoke and dust do as before.
+
 ### Bright light behind menus (2026-12-26; built only, not run in game)
 
 - Fixed: while a menu greys the picture behind it, fires and other bright light stopped at UI Brightness in HDR.

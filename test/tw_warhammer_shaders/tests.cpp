@@ -269,11 +269,11 @@
 //    rt_scene reads, against the game's vertex shaders. WARHAMMER_SHADERS_LIGHT_ROOT: another tree for the tables and our light shaders
 //    (planted faults).
 // 42. Rain and snow cast no smoke shadow (both games' rt_particle_quads, the built headers): five quads, each with its own slice of a
-//    64 x 64 diffuse array whose 4 x 4 mip has the games' own alphas: Warhammer II's glow_cells_A, dust, *_campaign_misc,
+//    diffuse array (64 x 64, and 1024 x 1024 as the games') whose 4 x 4 mip has the games' own alphas: Warhammer II's glow_cells_A, dust, *_campaign_misc,
 //    Warhammer I's glow_cells_A, bubble_variants (the nearest other picture). The emitters name the slices from the last to the
 //    first. The sheets' records have opacity 0, dust's and the bubbles' the picture's own (0.2159); every record keeps its centre
 //    and size. CONTROLS (the source with one planted fault each): the bar at 0, the mip one too small, the emitter's number read
-//    as its slice.
+//    as its slice, the 64 x 64 array's mip number for every size.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -6472,11 +6472,10 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
 
 // 42.
 static void TestRainAndSnow(const std::string& games, const std::string& game, std::span<const uint8_t> built, UINT diffuse_slot, UINT emitter_slot,
-                            UINT sampler_slot) {
+                            UINT sampler_slot, UINT size) {
   constexpr UINT SLICES = 5;
-  constexpr UINT SIZE = 64;
-  constexpr UINT LEVELS = 7;
-  constexpr UINT SHEET_LEVEL = 4;  // 4 x 4
+  const auto levels = static_cast<UINT>(std::bit_width(size));
+  const UINT sheet_level = levels - 3;  // 4 x 4
   constexpr std::array<std::array<uint8_t, 16>, SLICES> ALPHAS = {{
       {0, 0, 3, 3, 0, 0, 0, 3, 0, 0, 23, 52, 0, 32, 3, 13},                      // glow_cells_A, Warhammer II
       {39, 40, 40, 41, 44, 45, 45, 46, 46, 45, 45, 44, 41, 40, 40, 39},          // dust_v1_anim
@@ -6485,15 +6484,15 @@ static void TestRainAndSnow(const std::string& games, const std::string& game, s
       {8, 8, 28, 28, 48, 42, 55, 48, 48, 42, 35, 35, 55, 48, 21, 21},            // bubble_variants
   }};
   constexpr std::array<bool, SLICES> CASTS = {false, true, false, false, true};
-  const D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = LEVELS, .ArraySize = SLICES, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+  const D3D11_TEXTURE2D_DESC desc = {.Width = size, .Height = size, .MipLevels = levels, .ArraySize = SLICES, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
                                      .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
   std::vector<std::vector<uint32_t>> texels;
   std::vector<D3D11_SUBRESOURCE_DATA> initial;
   for (UINT slice = 0; slice < SLICES; ++slice) {
-    for (UINT level = 0; level < LEVELS; ++level) {
-      const UINT width = SIZE >> level;
+    for (UINT level = 0; level < levels; ++level) {
+      const UINT width = size >> level;
       auto& mip = texels.emplace_back(static_cast<size_t>(width) * width, 0x80FFFFFFu);
-      if (level == SHEET_LEVEL) {
+      if (level == sheet_level) {
         for (size_t index = 0; index < mip.size(); ++index) mip[index] = 0xFFFFFFu | (static_cast<uint32_t>(ALPHAS[slice][index]) << 24);
       }
       initial.push_back({.pSysMem = mip.data(), .SysMemPitch = width * 4});
@@ -6529,7 +6528,7 @@ static void TestRainAndSnow(const std::string& games, const std::string& game, s
   camera[29] = {1920.f, 1080.f, 0.f, 0.f};
   camera[31] = {1920.f, 1080.f, 0.f, 0.f};
   const auto camera_buffer = Constants(camera.data(), sizeof(camera));
-  // Quads of 2 x 2 m, 50 m away, 10 m apart, about 38 x 22 pixels: their samples take mips 1 and 2.
+  // Quads of 2 x 2 m, 50 m away, 10 m apart, about 38 x 22 pixels: their samples take mips 1 and 2 of 64 texels, 5 and 6 of 1024.
   const auto vertex = CompileText(R"(
 struct Corner {
   float4 position : SV_POSITION; float4 colour : COLOR; uint4 emitter : TEXCOORD0; float4 uv : TEXCOORD1; float4 size : TEXCOORD2;
@@ -6578,7 +6577,7 @@ Corner main(float4 place : PLACE) {
     return off;
   };
   const int off = wrong(built);
-  CHECK(off == 0, "%s: rain and snow: %d of %u records wrong (was rt_particle_quads_gs.h built again?)", game.c_str(), off, SLICES);
+  CHECK(off == 0, "%s: rain and snow, %u wide: %d of %u records wrong (was rt_particle_quads_gs.h built again?)", game.c_str(), size, off, SLICES);
   // The source as one text (its own include from the shared folder), with one planted fault.
   const std::string path = std::format("{}/{}/rt_particle_quads.gs_5_0.hlsl", games, game);
   const std::string shared = Without(ReadText(games + "/twattila/rt_particle_quads_instancing.hlsli"), "\"./rt_particle_quads.hlsli\"",
@@ -6591,10 +6590,12 @@ Corner main(float4 place : PLACE) {
   const int no_bar = planted("return furthest < 8.f;", "return furthest < 0.f;");
   const int other_mip = planted("firstbithigh(max(width, 4u)) - 2u", "firstbithigh(max(width, 4u)) - 1u");
   const int other_slice = planted("OnSheet(GLOW_CELLS, emitter.diffuse, level)", "OnSheet(GLOW_CELLS, particle.emitter.x, level)");
-  CHECK(no_bar == 3 && other_mip == 3 && other_slice > 0, "%s: rain and snow CONTROLS: bar 0 %d, other mip %d, other slice %d records wrong", game.c_str(), no_bar,
-        other_mip, other_slice);
-  std::printf("%s: rain and snow: %d of %u records wrong; CONTROLS: bar 0 %d, other mip %d, other slice %d\n", game.c_str(), off, SLICES, no_bar, other_mip,
-              other_slice);
+  const int fixed_mip = planted("firstbithigh(max(width, 4u)) - 2u", "4u");
+  CHECK(no_bar == 3 && other_mip == 3 && other_slice == 4 && fixed_mip == (size == 64 ? 0 : 3),
+        "%s: rain and snow CONTROLS, %u wide: bar 0 %d, other mip %d, other slice %d, fixed mip %d records wrong", game.c_str(), size, no_bar, other_mip, other_slice,
+        fixed_mip);
+  std::printf("%s: rain and snow, %u wide: %d of %u records wrong; CONTROLS: bar 0 %d, other mip %d, other slice %d, fixed mip %d\n", game.c_str(), size, off, SLICES,
+              no_bar, other_mip, other_slice, fixed_mip);
 }
 
 int main(int argc, char** argv) {
@@ -6690,8 +6691,10 @@ int main(int argc, char** argv) {
          TestLightBuilds(argv[1], "twwarhammer2", argv[3], 24, 8, 8, 8);
        }},
       {42, [&] {
-         TestRainAndSnow(games, "twwarhammer", quads_wh1::__rt_particle_quads, 2, 5, 3);
-         TestRainAndSnow(games, "twwarhammer2", quads_wh2::__rt_particle_quads, 5, 8, 4);
+         for (const UINT size : {64u, 1024u}) {
+           TestRainAndSnow(games, "twwarhammer", quads_wh1::__rt_particle_quads, 2, 5, 3, size);
+           TestRainAndSnow(games, "twwarhammer2", quads_wh2::__rt_particle_quads, 5, 8, 4, size);
+         }
        }},
   };
   int ran = 0;
