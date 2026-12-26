@@ -42,13 +42,21 @@
 #define PT_TORCH_TRIES 4u
 #include BRIDGE_FILE
 #endif
+#if defined(CASE_SLOT)
+struct MaterialNormals {  // rt_material.hlsli's
+  float3 face;
+  float3 shading;
+};
+#define SLOT_FORM_ASKED
+#include "../../src/games/twattila/dlaa_helper/rt_material_slot.hlsli"
+#endif
 
 struct Drawn {
   float3 place;     // the direction; a lamp's point; x: the number of the lamp picked, or 1 for a path that goes on
   float chance;     // claimed by the draw itself; below 0: nothing drawn
   float weight;     // value / chance (scattering_tests.slang:45)
   float again;      // the chance asked again from the direction, where another function answers (BOUNCE)
-  float2 unused;
+  float2 side;      // SLOT: the chance of the lobe drawn; 1: a mirror's one direction
 };
 
 RWStructuredBuffer<Drawn> draws : register(u0, space9);
@@ -63,6 +71,18 @@ cbuffer Case : register(b0, space9) {
   uint count;
   bool real_light;
   bool whole_cap;  // the lobe without the bounded cap: Own ReSTIR's reservoirs, LobeDensity, hosts without the environment
+#if defined(CASE_SLOT)  // MakeSlot's
+  float3 slot_base;
+  uint slot_kind;
+  float3 slot_f0;
+  float slot_roughness;
+  float3 slot_face;
+  float slot_opacity;
+  float slot_through;
+  float slot_leaf_light;
+  bool slot_with_shine;  // the unified path tracer's form
+  bool slot_plain;       // a hit without a material
+#endif
 };
 
 // Numbers of the test's own, no two draws' alike; 24 bits, as Random's.
@@ -82,6 +102,14 @@ RAB_Surface Leaf() {
   surface.transmittance = a;
   return surface;
 }
+#elif defined(CASE_SLOT)
+MaterialSlot HitSlot() {
+  MaterialNormals normals;
+  normals.face = slot_face;
+  normals.shading = axis;
+  slot_unified = slot_with_shine;
+  return MakeSlot(slot_kind, slot_plain, slot_base, slot_f0, slot_roughness, slot_opacity, slot_through, slot_leaf_light, normals, view);
+}
 #elif defined(CASE_LOBE)
 #include "lobe_cap.hlsli"  // void LobeCap(view_local, n_dot_v, alpha, bounded, out cap_k, out cap_share)
 #endif
@@ -95,6 +123,8 @@ float Claim(float3 direction) {
   return GiLobe(GiSurface(positions[uint2(2, 2)], PackGiSurface(DrawnNormal(), 1.f, 1.f, 0.f), false), direction).x;
 #elif defined(CASE_LEAF)
   return RAB_SurfaceEvaluateBrdfPdf(Leaf(), direction);
+#elif defined(CASE_SLOT)
+  return SlotDensity(HitSlot(), view, direction);
 #elif defined(CASE_LOBE)
   if (direction.z <= 0.f) return 0.f;
   float cap_k, cap_share;
@@ -136,6 +166,14 @@ void DrawMain(uint3 group : SV_GroupID, uint thread : SV_GroupIndex) {
   drawn.place = GgxDirection(basis, view, view, a, random, cap_k);
   drawn.chance = (drawn.place.z > 0.f) ? Claim(drawn.place) : -1.f;  // below the horizon: counted with nothing (rt_path.hlsli)
   drawn.weight = (drawn.place.z > 0.f) ? GgxSampleWeight(view.z, drawn.place.z, a) * cap_share : 0.f;
+#elif defined(CASE_SLOT)
+  bool mirrored;
+  const float3 kept = SlotDraw(HitSlot(), view, float3(random, White(index, 1u).x), drawn.place, drawn.chance, drawn.side.x, mirrored);
+  drawn.weight = Luminance(kept);
+  drawn.side.y = mirrored ? 1.f : 0.f;
+  drawn.again = Claim(drawn.place);
+  // Counted with nothing: the shine's draws under the horizon or flat on it. A mirror's has no density: tests.cpp judges it by its share.
+  if (!mirrored && !any(kept) && (drawn.chance == 0.f || (drawn.chance == 1.f && drawn.again != 1.f))) drawn.chance = -1.f;
 #elif defined(CASE_SUN)
   drawn.place = SunLightPoint(sun[uint2(0, 0)].xyz, random);
   drawn.chance = 1.f;
