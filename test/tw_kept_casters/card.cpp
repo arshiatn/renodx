@@ -515,7 +515,7 @@ int main() {
   constexpr uint32_t CUT_OUT = 32;
   constexpr uint32_t NEVER_CUTS = CUT_OUT | 2;
   constexpr uint32_t CUT_OUT_JOB = 1 | 8;
-  constexpr uint32_t NEVER_CUTS_JOB = CUT_OUT_JOB | 128;
+  constexpr uint32_t NEVER_CUTS_JOB = CUT_OUT_JOB | 256;
   struct Holes {
     std::array<uint32_t, 4> flags = {};   // drawn tested, kept as one without a hole, drawn without a hole, kept as a tested one
     std::array<uint32_t, 4> groups = {};

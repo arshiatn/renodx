@@ -11879,7 +11879,7 @@ class RtScene12 {
   static constexpr uint32_t PLACE_CUT_OUT = 8;
   static constexpr uint32_t PLACE_THIN = 16;
   static constexpr uint32_t PLACE_LISTED = 64;
-  static constexpr uint32_t PLACE_NEVER_CUTS = 128;
+  static constexpr uint32_t PLACE_NEVER_CUTS = 256;
   // Opacity micromaps (NVIDIA's OMM SDK): a leaf mesh's data at most (the SDK makes micromaps coarser to fit), its
   // triangles at most, the bakes on their way at most.
   static constexpr uint32_t MICROMAP_MESH_BYTES = 8u << 20;
