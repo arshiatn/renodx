@@ -1,0 +1,166 @@
+// The bars of flags.py: the helper's lines that set the cluster operations' flags and ask their sizes (rt_d3d12.hpp), over a made driver
+// that notes every question. Exit 0: all hold, 1: not.
+#include <Windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <utility>
+#include <vector>
+
+#include <d3d12.h>
+
+#include <nvapi.h>
+
+#include "src/games/twattila/dlaa_bridge.h"
+#include "src/games/twattila/dlaa_helper/rt_cluster_places.hpp"
+
+using namespace twattila;
+using namespace twattila::dlaa_helper;
+
+namespace {
+
+using Inputs = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS;
+using Requirements = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO;
+
+constexpr uint32_t MASKS = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_ALLOW_OMM;
+constexpr uint32_t FAST_TRACE = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_TRACE;
+constexpr uint32_t FAST_BUILD = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_FAST_BUILD;
+constexpr auto TRIANGLES = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_BUILD_CLAS_FROM_TRIANGLES;
+constexpr auto TEMPLATES = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_BUILD_CLUSTER_TEMPLATES_FROM_TRIANGLES;
+constexpr auto INSTANCES = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_INSTANTIATE_CLUSTER_TEMPLATES;
+constexpr auto STRUCTURE = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_TYPE_BUILD_BLAS_FROM_CLAS;
+
+// What driver 595.79 answers for one object on an RTX 5090 (2026-12-26), with the micromaps' flag and without.
+uint64_t OneObject(const Inputs& inputs) {
+  const bool masks = (inputs.flags & MASKS) != 0;
+  switch (inputs.type) {
+    case TRIANGLES: return (inputs.trianglesDesc.maxTriangleCountPerArg > 85) ? (masks ? 9088 : 6272) : (masks ? 6272 : 4352);
+    case TEMPLATES: return masks ? 3968 : 3072;
+    case INSTANCES: return masks ? 8960 : 6272;
+    default:        return uint64_t{inputs.clasDesc.maxClasCountPerArg} * (masks ? 88 : 44);
+  }
+}
+
+struct Helper {
+  static constexpr UINT TRANSFER_VERTICES = dlaa_bridge::RT_TRANSFER_WIDTH * dlaa_bridge::RT_TRANSFER_HEIGHT;
+  static constexpr UINT DYNAMIC_TRIANGLES = dlaa_bridge::RT_DYNAMIC_TRIANGLES;
+  static constexpr uint32_t CLUSTER_TRIANGLES = dlaa_bridge::RT_CAPTURE_CLUSTER_TRIANGLES;
+  static constexpr uint32_t TEMPLATE_BUILDS = 16384;
+  static constexpr size_t CLUSTER_BLASES = 3;
+
+  struct ClusterRoom {
+    uint32_t room = 0;
+    Inputs clas_inputs = {};
+    Inputs instantiate_inputs = {};
+    Inputs blas_inputs = {};
+    uint64_t instantiated_bytes = 0;
+    std::array<uint64_t, 4 + CLUSTER_BLASES> bytes = {};
+  };
+
+  struct {
+    static ID3D12Device5* Get() { return nullptr; }
+  } device_;
+  mutable std::vector<Inputs> questions;
+  uint32_t cluster_limit_ = 1048576;
+  bool tiled_pools_ = true;
+  bool cluster_micromaps_ = false;
+  std::array<uint64_t, 4 + CLUSTER_BLASES> cluster_room_bytes_ = {};
+  Inputs clas_inputs_ = {};
+  Inputs cluster_blas_inputs_ = {};
+  Inputs template_inputs_ = {};
+  Inputs instantiate_inputs_ = {};
+
+  static bool ChecksPlaces() { return false; }
+  static constexpr uint64_t Align(uint64_t value, uint64_t alignment) { return (value + alignment - 1) / alignment * alignment; }
+
+  // The driver's question, by its own name: the helper's lines call this one.
+  NvAPI_Status NvAPI_D3D12_GetRaytracingMultiIndirectClusterOperationRequirementsInfo(
+      ID3D12Device5* /*device*/, const NVAPI_GET_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_REQUIREMENTS_INFO_PARAMS* params) const {
+    const Inputs& inputs = *params->pInput;
+    questions.push_back(inputs);
+    const bool whole = inputs.mode == NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_MODE_IMPLICIT_DESTINATIONS;
+    *params->pInfo = {};
+    params->pInfo->resultDataMaxSizeInBytes = OneObject(inputs) * (whole ? inputs.maxArgCount : 1);
+    params->pInfo->scratchDataSizeInBytes = 65536;
+    return NVAPI_OK;
+  }
+
+#include "question.inc"
+#include "without.inc"
+#include "size.inc"
+
+  void SetInputs(bool allowed) {
+#include "inputs.inc"
+#include "allow.inc"
+    allow_micromaps(allowed);
+  }
+
+  void UseRoom(const ClusterRoom* made) {
+#include "use.inc"
+    cluster_room_bytes_ = made->bytes;
+  }
+
+  // The inputs of a request's run from triangles, and the room it asks for `count` of them: Record's lines.
+  struct Run {
+    Inputs inputs;
+    Inputs asked;
+    uint64_t bytes = 0;
+  };
+  [[nodiscard]] Run BuiltRun(uint32_t built, uint32_t count) const {
+    const struct {
+      uint32_t built = 0;
+    } request_count = {built};
+#include "built.inc"
+#include "batch.inc"
+    const uint64_t bytes = built_batch(count);
+    return {.inputs = built_inputs, .asked = questions.back(), .bytes = bytes};
+  }
+};
+
+int failed = 0;
+
+void Check(bool holds, const char* what) {
+  std::printf("  %s %s\n", holds ? "ok  " : "FAIL", what);
+  if (!holds) ++failed;
+}
+
+}  // namespace
+
+int main() {
+  constexpr uint32_t ROOM = 32768;
+  constexpr uint32_t SOLDIERS = 20000;
+  for (const bool allowed : {true, false}) {
+    std::printf(" micromaps %s\n", allowed ? "allowed" : "not allowed by the driver");
+    Helper helper;
+    helper.SetInputs(allowed);
+    Helper::ClusterRoom made;
+    Check(helper.SizeClusterRoom(ROOM, &made), "the room has a size");
+    const auto all = [&](auto type, uint32_t flags) {
+      const auto of_type = [&](const Inputs& inputs) { return inputs.type == type; };
+      return std::ranges::any_of(helper.questions, of_type)
+             && std::ranges::all_of(helper.questions, [&](const Inputs& inputs) { return !of_type(inputs) || inputs.flags == flags; });
+    };
+    const uint32_t masks = allowed ? MASKS : 0;
+    Check(all(TRIANGLES, FAST_TRACE), "the room of the clusters from triangles is asked without the micromaps' flag, for fast traces");
+    Check(all(TEMPLATES, masks | FAST_TRACE), "the templates' with it where micromaps are allowed");
+    Check(all(INSTANCES, masks | FAST_BUILD), "their instances', and their real sizes, with it");
+    Check(all(STRUCTURE, masks | FAST_BUILD), "the structure over both with it");
+    Check(made.bytes[0] == uint64_t{ROOM} * ((allowed ? 8960 : 6272) + 6272), "the room: every cluster an instance's most and one from triangles'");
+    helper.UseRoom(&made);
+    Check(helper.clas_inputs_.flags == (masks | FAST_TRACE) && helper.clas_inputs_.maxArgCount == ROOM, "the inputs keep it for clusters that have micromaps");
+    Check(helper.template_inputs_.flags == (masks | FAST_TRACE) && helper.instantiate_inputs_.flags == (masks | FAST_BUILD)
+              && helper.cluster_blas_inputs_.flags == (masks | FAST_BUILD),
+          "and the builds of the templates, the instances and the structure take it");
+    for (const uint32_t built : {SOLDIERS, 0u}) {
+      const Helper::Run run = helper.BuiltRun(built, SOLDIERS);
+      Check(run.inputs.type == TRIANGLES && run.inputs.flags == FAST_TRACE, (built != 0) ? "soldiers without templates are built without it" : "the captures are built without it");
+      Check(run.asked.flags == run.inputs.flags && run.asked.trianglesDesc.maxTriangleCountPerArg == run.inputs.trianglesDesc.maxTriangleCountPerArg,
+            "their bytes are asked for the same build");
+      Check(run.bytes == uint64_t{SOLDIERS} * ((built != 0) ? 6272 : 4352) && run.bytes <= made.bytes[0] - made.instantiated_bytes, "and lie inside the room asked for them");
+    }
+  }
+  std::printf("%d failed\n", failed);
+  return (failed == 0) ? 0 : 1;
+}

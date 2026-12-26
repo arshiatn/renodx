@@ -1,0 +1,80 @@
+# Which cluster operations carry the opacity micromaps' flag (rt_d3d12.hpp; R-3326): the templates, their instances and the structure over
+# all clusters; not the clusters built from triangles, which have no micromap. The helper's own lines, cut out and compiled over flags.cpp's
+# made driver. No graphics card.
+# PLANTED, must fail: the room asked with the flag; the build with it while its room was asked without (it would write past its room: never on
+# a card); the structure without it; the inputs lose it for good (clusters from triangles that do have micromaps copy them); the flag for
+# fast traces lost with it.
+# Usage: python -I flags.py <build folder> [--clang <clang-cl.exe>] [--root <repo root whose src is read, default this one>] [--nvapi <folder>]
+# Compiles: run it inside tools/tw's build lock. Exit 0 PASS.
+import argparse
+import pathlib
+import re
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+NVAPI = "build/downloads/nvapi/r620_51e5aae4/extracted/nvapi-51e5aae4bc40c3ccd3fb7d4dfd94256e7bfc496e"
+PARTS = {
+    "inputs": r"\n(      clas_inputs_ = [{]\n.+?\n)      // The test's limit after the operations' own",
+    "allow": r"\n(      const auto allow_micromaps = .+?\n      [}];\n)",
+    "question": r"\n(  \[\[nodiscard\]\] NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INPUTS SizeQuestionInputs[(].+?\n  [}]\n)",
+    "without": r"\n(  bool ClusterRequirements[(].+?\n)  // Room for `room` clusters a frame",
+    "size": r"\n(  bool SizeClusterRoom[(].+?\n  [}]\n)",
+    "use": r"\n(    clas_inputs_ = made->clas_inputs;\n.+?\n    cluster_blas_inputs_ = [^\n]+\n)",
+    "built": r"\n(    auto built_inputs = .+?\n    [}]\n)    if [(]clusters_[)]",
+    "batch": r"\n(      const auto built_batch = .+?\n      [}];\n)",
+}
+TAKEN = [  # what the lists run with them: no part of the lines above
+    r"_DESC clas_desc = [{]\n +[.]inputs = built_inputs,\n",
+    r"_DESC blas_desc = [{]\n +[.]inputs = cluster_blas_inputs_,\n",
+    r"\n        auto instantiate_inputs = instantiate_inputs_;\n",
+]
+PLANTS = {  # form: part, text, planted
+    "room_with": ("size", "ClusterRequirements(WithoutMicromaps(made->clas_inputs), ", "ClusterRequirements(made->clas_inputs, "),
+    "build_with": ("built", "auto built_inputs = WithoutMicromaps(clas_inputs_);", "auto built_inputs = clas_inputs_;"),
+    "structure_without": ("size", "made->blas_inputs = cluster_blas_inputs_;", "made->blas_inputs = WithoutMicromaps(cluster_blas_inputs_);"),
+    "lost_for_good": ("size", "made->clas_inputs = clas_inputs_;", "made->clas_inputs = WithoutMicromaps(clas_inputs_);"),
+    "speed_lost": ("without", "inputs.flags & ~NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_ALLOW_OMM",
+                   "NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_FLAG_NONE"),
+}
+
+
+def main():
+  parser = argparse.ArgumentParser()
+  parser.add_argument("folder", type=pathlib.Path)
+  parser.add_argument("--clang", default=r"C:\Program Files\LLVM\bin\clang-cl.exe")
+  parser.add_argument("--root", type=pathlib.Path, default=HERE.parents[1])
+  parser.add_argument("--nvapi", type=pathlib.Path)
+  options = parser.parse_args()
+  helper = (options.root / "src/games/twattila/dlaa_helper/rt_d3d12.hpp").read_text(encoding="utf-8")
+  parts = {}
+  for name, pattern in PARTS.items():
+    found = re.findall(pattern, helper, re.S)
+    if len(found) != 1:
+      sys.exit(f"FAIL {name}: {len(found)} places in the source, one expected")
+    parts[name] = found[0]
+  for pattern in TAKEN:
+    if len(re.findall(pattern, helper)) != 1:
+      sys.exit(f"FAIL the lists take other inputs: {pattern}")
+  for form, (name, text, _) in PLANTS.items():
+    if parts[name].count(text) != 1:
+      sys.exit(f"FAIL the planted fault's line is not in the source once: {form}")
+  codes = []
+  for form in ("right", *PLANTS):
+    part, old, new = PLANTS.get(form, ("", "", ""))
+    folder = options.folder.resolve() / form
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, text in parts.items():
+      (folder / f"{name}.inc").write_text(text.replace(old, new) if name == part else text, encoding="utf-8", newline="\n")
+    program = folder / "flags.exe"
+    subprocess.run([options.clang, "--target=x86_64-pc-windows-msvc", "/nologo", "/std:c++20", "/EHsc", "/Od", "/MT", "/W3", "/DNOMINMAX", f"/I{folder}",
+                    f"/I{options.root.resolve()}", f"-imsvc{options.nvapi or options.root.resolve() / NVAPI}", str(HERE / "flags.cpp"), f"/Fo{folder}\\", f"/Fe{program}"], check=True)
+    print(form, flush=True)
+    codes.append(subprocess.run([str(program)], timeout=60).returncode)
+  passed = codes == [0] + [1] * len(PLANTS)
+  print("PASS" if passed else "FAIL", "cluster flags: right", codes[0], "(0), planted", codes[1:], "(1 each)")
+  sys.exit(0 if passed else 1)
+
+
+if __name__ == "__main__":
+  main()
