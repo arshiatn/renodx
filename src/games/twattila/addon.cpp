@@ -1594,8 +1594,8 @@ constexpr auto SCENE_LATE_DRAWS = WithTwins<3>(std::array<uint32_t, 12>{
     0x0124E91B, 0x02EAFEAD, 0x03B081BA, 0x18E61789, 0x274B8CD1, 0x5775146F, 0x6A1F6AEE, 0x9BA9C52B, 0x9BC45B7A, 0xAFA39BBE,
     0xB3283044, 0xD5428B97});
 // Drawn into the lit scene after the fog and no see-through layer over a solid surface, so in Ray Reconstruction's picture
-// before particles too (anti_aliasing.hpp InstallColorBefore): the sky's clouds and sun, and the overlay with the ropes, nets and sail
-// edges [OURS: their own draw DF98CBDF writes the scene's depth (298 of 298 recorded), so for Ray Reconstruction they are the
+// before particles too (anti_aliasing.hpp InstallColorBefore): the sky's clouds and sun, and the overlay with what fades
+// [OURS: their own draw DF98CBDF writes the scene's depth (298 of 298 recorded), so for Ray Reconstruction they are the
 // first surface, and the picture has to be of the surface its depth is of; dxvk-remix's see-through layers leave the depth
 // alone]. One build each in every pack. Left out: the battle's border 12040768, the fire arcs F4604756, the deployment
 // border 2EF41A96 and the particles.
@@ -5416,7 +5416,7 @@ bool AttachAddon() {
                                                     reshade::api::device_api::d3d12, reshade::api::device_api::opengl,
                                                     reshade::api::device_api::vulkan};
     renodx::mods::shader::ignored_device_apis = renodx::mods::swapchain::ignored_device_apis;
-    // Ropes and nets are Ray Reconstruction's surface where they are drawn.
+    // What fades is Ray Reconstruction's surface where it is drawn.
     twattila::anti_aliasing::surface_guides_shader = __aa_rr_surface_guides;
   }
 
@@ -5963,7 +5963,7 @@ bool AttachAddon() {
     reshade::register_event<reshade::addon_event::destroy_device>(twattila::late_light::OnDestroyDevice);
   }
   if constexpr (ATTILA64) {
-    // Ropes, nets, sail edges and parts of soldiers (208 builds, ps30_alpha_overlay*) write depth after the reflection pass, into a picture of their
+    // What fades (208 builds, ps30_alpha_overlay*: missiles, soldiers, siege engines) writes depth after the reflection pass, into a picture of their
     // own that this one draw then lays over the scene (the sky writes the clear's 1, the campaign's shroud its own copy of the depth).
     renodx::utils::command_action::Register(
         twattila::anti_aliasing::OnLateDepthDraw, {.shader_hash = 0x897B04AF, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});

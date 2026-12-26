@@ -53,11 +53,11 @@
 //   each of the game's shaders does it, by the wave's own normal, which they write for it (water_effects.hpp
 //   PatchWaveNormal): the G-buffer's is another where a flat view's mirrored ray would go down into the water, which they
 //   fold up first. Water without it (0, 0, 0, a shader not patched): rivers by the G-buffer's normal, seas the pixel itself.
-//   Drawn since the reflection pass (the final depth is nearer than that pass's: Attila's ropes, nets and sail edges, 0xDF98CBDF,
+//   Drawn since the reflection pass (the final depth is nearer than that pass's: Attila's fading things, 0xDF98CBDF,
 //   which write no G-buffer; not seen with Screen Space Reflections off, which has no such pass: they keep the guides of
 //   what is behind them): no hit distance of what is behind them (0, RrHitDistanceWithoutRay), and a surface of their own: the albedos
 //   3.4.1 / 3.4.2 give a pixel without one (0.5, 0) and [OURS until their shader gives its own values, R-2534: a normal that
-//   faces the camera and roughness 1: a matte surface, the same all over a rope, so no noise]. One whose draw wrote its own
+//   faces the camera and roughness 1: a matte surface, the same all over the thing, so no noise]. One whose draw wrote its own
 //   surface (forward_drawn; aa_rr_surface_guides lays it over these guides right after): the pixel as it was without it, by the
 //   reflection pass's depth; without that depth it stays as it is.
 #include "./rr_specular.hlsli"

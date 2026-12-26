@@ -23,7 +23,7 @@
 #include "./dxbc.hpp"
 #include "./forward_rows.h"
 
-// The surface of a solid thing the game lights in its own draw, after the G-buffer (Attila's ropes and nets; what fades), written by
+// The surface of a solid thing the game lights in its own draw, after the G-buffer (what fades), written by
 // that draw into targets of its own: Ray Reconstruction's guides are then of the surface its depth and motion are of, not
 // of the ground behind [NV: RTXDI FullSample's geometry draw writes its material as targets, RasterizedGBuffer.hlsl:119-125;
 // DLSS-RR Integration Guide 310.9.16 3.4.1: normal, depth and albedos of one surface]. The game's own output is as before.
@@ -41,11 +41,11 @@ static_assert(FIRST_TARGET + TARGETS <= dxbc::FACE_TARGET);
 constexpr std::array<DXGI_FORMAT, TARGETS> FORMATS = {DXGI_FORMAT_R32G32B32A32_UINT, DXGI_FORMAT_R32G32_UINT};
 constexpr float NOT_DRAWN = 0.f;  // DRAWN's depth where nothing was drawn: the camera's near plane, on which nothing stands
 
-// Ropes, nets and sail edges, with their Shader Model 4 twins, then The Dawnless Days' builds of the three. The other rows take part
-// once their light is ours.
-constexpr std::array<uint32_t, 6> ROPES = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C, 0x6C661E5D, 0x6C704B8B, 0x4EEF7085};
-// Far soldiers' flat pictures: cards turned to the camera, whose plane is no surface of what they show (surface_targets.hpp FaceMark
-// has their G-buffer siblings).
+// The ordinary rigid material while it fades (spent arrows, javelins and stones, siege engines), with its Shader Model 4 twins, then The
+// Dawnless Days' builds of the three. The other rows take part once their light is ours.
+constexpr std::array<uint32_t, 6> FADING_RIGID = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C, 0x6C661E5D, 0x6C704B8B, 0x4EEF7085};
+// Far soldiers' flat pictures: upright cards that turn to the camera's place, lit by the camera's own backward axis. The plane their depth
+// lies in is their triangle's, written as any other's [NV: RTXDI FullSample RasterizedGBuffer.hlsl:146-147, :208, no exception for a card].
 constexpr uint32_t FLAT_SOLDIER = 0x96FA7D8D;
 
 // Where the solid shaders have the game's lighting (lighting_VS_PS, its ambient cube in it).
@@ -68,7 +68,7 @@ inline const forward_rows::Row* FindRow(std::span<const uint8_t> code) {
 
 // Whether a row's solid draws write their surface.
 inline bool Exports(const forward_rows::Row& row) {
-  return row.row_class == forward_rows::RowClass::SOLID && (Asked() || std::ranges::find(ROPES, row.hash) != ROPES.end());
+  return row.row_class == forward_rows::RowClass::SOLID && (Asked() || std::ranges::find(FADING_RIGID, row.hash) != FADING_RIGID.end());
 }
 
 // The record of a game's pixel shader whose solid draws write their surface; null: another's, the interface's own figures too.
@@ -192,7 +192,7 @@ inline std::vector<uint8_t> AddTargets(std::span<const uint8_t> code, const forw
   }
   tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(shader.first_instruction), declarations.begin(), declarations.end());
   if (!dx::ReadPosition(&tokens, position->reg, 0xF)
-      || !dx::WriteFace(&tokens, position->reg, (row.hash == FLAT_SOLDIER ? dxbc::FACE_FLAT_SOLDIER : 0u), output(MATERIAL, 0x2))) {
+      || !dx::WriteFace(&tokens, position->reg, 0u, output(MATERIAL, 0x2))) {
     return {};
   }
   tokens[1] = static_cast<uint32_t>(tokens.size());

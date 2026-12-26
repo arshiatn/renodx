@@ -12,9 +12,9 @@
  * C9: no sea inside a ship: the game's stencil volumes and the sea's own test, in the states of the recorded frames.
  * C10: full shadow is the game's own shader without a sun, and the fog in front of the water keeps its sun.
  *   tests.exe <the game's shader files; The Dawnless Days' after a ";"> <src/games/twattila> bars | faults | time
- * Then R1 to R9, the ropes, nets and sail edges, for the solid group (tw_forward_light has its other 235 shaders): the game's three
+ * Then R1 to R9, the fading rigid things (here "ropes"), for the solid group (tw_forward_light has its other 235 shaders): the game's three
  * builds and The Dawnless Days', their own bytes, into an RGBA16F texture; their own surface by their dark draw (R5), a blended draw (R6),
- * the first frame (R7), water and ropes in one frame (R8), the campaign map (R9).
+ * the first frame, after a pause too (R7), water and ropes in one frame (R8), the campaign map (R9).
  * PLANTED: built with run.ps1's changed copy of late_light.hpp, whose places ask Planted().
  */
 
@@ -398,11 +398,13 @@ struct HostState {
   bool rows_from_map = false;     // a fault: the frame's places not from the eye
   ID3D11VertexShader* moving_vertex_shader = nullptr;  // a moving draw left its own bound: the game's to put back (object_motion.hpp)
   ID3D11ShaderResourceView* smoke = nullptr;
+  std::function<void()> asked_for_rope;  // R7's: a rope's build is asked for, its group's textures just made
 };
 HostState host_state;
 late_light::Frame HostFrame() { return host_state.frame; }
 std::span<const uint8_t> HostWholeLight(uint32_t pixel_shader) {
   if (const auto rope = std::ranges::find(ropes, pixel_shader, &Rope::pixel_hash); rope != ropes.end()) {
+    if (host_state.asked_for_rope) host_state.asked_for_rope();
     return host_state.today_in_dark ? rope->today_code : (host_state.fog_in_dark ? rope->fog_shadowed_code : rope->whole_light_code);
   }
   const auto& water = *std::ranges::find(waters, pixel_shader, &Water::pixel_hash);
@@ -1833,7 +1835,7 @@ bool MakeWaters(const std::filesystem::path& dumps) {
 
 bool MakeRopes(std::span<const std::filesystem::path> dumps) {
   using twattila::screen_space_shadows::internal::Patch;
-  twattila::screen_space_shadows::KeepWholeLight(twattila::surface_export::ROPES);
+  twattila::screen_space_shadows::KeepWholeLight(twattila::surface_export::FADING_RIGID);
   for (auto& rope : ropes) {
     const auto& folder = (rope.shader_model_5 == 0 ? dumps.front() : dumps.back());
     std::ifstream file(folder / std::format("0x{:08X}.{}.cso", rope.pixel_hash, rope.target), std::ios::binary);
@@ -1866,8 +1868,8 @@ struct RopeScene {
   ComPtr<ID3D11Buffer> zeros, no_sun;
   ComPtr<ID3D11VertexShader> vertex_shader;
   Mesh net;
-  // LateRope's: its frames, and whether b11 (dxbc.hpp FACE_ROWS_SLOT) was put back.
-  int frames = 0;
+  // LateRope's: whether the draw was taken, and whether b11 (dxbc.hpp FACE_ROWS_SLOT) was put back.
+  bool taken = false;
   bool rows_kept = false;
   UINT first_cube = 7;  // of the rope that is drawn
 };
@@ -1926,37 +1928,33 @@ RopePicture DrawnRope(ID3D11PixelShader* shader, int fog, bool sun, ID3D11Shader
   context->DrawIndexedInstanced(static_cast<UINT>(rope_scene.net.indices.size()), 1, 0, 0, 0);
   return Read<Half4>(rope_scene.light.texture.Get());
 }
-// `before`, `over`: what the game draws before it and after it. A draw that is not taken is drawn in a second frame too: the group's first frame makes its
-// textures alone, which the present clears.
+// One frame of it. `before`, `over`: what the game draws before it and after it.
 RopePicture LateRope(const Rope& rope, int fog, Pattern pattern, const std::function<void()>& taken = {}, const std::function<void()>& over = {}, const std::function<void()>& before = {}) {
   Fill(scene.answer_visibility, scene.answer_tint, pattern, false);
-  bool took = false;
-  for (rope_scene.frames = 0; rope_scene.frames < 2 && !took; ++rope_scene.frames) {
+  BindRope(fog, true);
+  ClearRope();
+  host_state.requests = 0;
+  host_state.requested_layer = UINT32_MAX;
+  if (before) {
+    before();
     BindRope(fog, true);
-    ClearRope();
-    host_state.requests = 0;
-    host_state.requested_layer = UINT32_MAX;
-    if (before) {
-      before();
-      BindRope(fog, true);
-    }
-    context->PSSetShader(rope.today.Get(), nullptr, 0);
-    BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
-    context->PSSetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, scene.wind.GetAddressOf());
-    const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(rope_scene.net.indices.size()), .instance_count = 1};
-    took = late_light::internal::BeforeDraw(context.Get(), rope.pixel_hash, ROPE_VERTEX_HASH, arguments);
-    if (took && taken) taken();
-    context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
-    if (took) late_light::internal::AfterDraw(arguments);
-    ComPtr<ID3D11Buffer> rows;
-    context->PSGetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, &rows);
-    rope_scene.rows_kept = rows == scene.wind;
-    if (over) over();
-    // The overlay's targets: the bind ends the group.
-    context->OMSetRenderTargets(1, scene.gbuffer[0].rtv.GetAddressOf(), nullptr);
-    late_light::OnBind(context.Get());
-    late_light::OnPresent();
   }
+  context->PSSetShader(rope.today.Get(), nullptr, 0);
+  BindShadow(scene.bed_occlusion.srv.Get(), scene.bed_tint.srv.Get());
+  context->PSSetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, scene.wind.GetAddressOf());
+  const DrawIndexedArguments arguments = {.index_count = static_cast<uint32_t>(rope_scene.net.indices.size()), .instance_count = 1};
+  rope_scene.taken = late_light::internal::BeforeDraw(context.Get(), rope.pixel_hash, ROPE_VERTEX_HASH, arguments);
+  if (rope_scene.taken && taken) taken();
+  context->DrawIndexedInstanced(arguments.index_count, 1, 0, 0, 0);
+  if (rope_scene.taken) late_light::internal::AfterDraw(arguments);
+  ComPtr<ID3D11Buffer> rows;
+  context->PSGetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, &rows);
+  rope_scene.rows_kept = rows == scene.wind;
+  if (over) over();
+  // The overlay's targets: the bind ends the group.
+  context->OMSetRenderTargets(1, scene.gbuffer[0].rtv.GetAddressOf(), nullptr);
+  late_light::OnBind(context.Get());
+  late_light::OnPresent();
   return Read<Half4>(rope_scene.light.texture.Get());
 }
 // The colours at most `limit` codes apart, the alpha the same.
@@ -2157,7 +2155,8 @@ Result RopeFaces(const View& view, std::array<double, 2> origin, const std::func
   }
   return {apart == 0 && pixels > 100000 && wrong * 1000 <= pixels, std::format("{} pixels, {} with a surface where no rope is last or none where one is; normal over 0.25 degrees off at {}, at most {:.3f}", pixels, apart, wrong, most)};
 }
-// R6: a solid shader's draw that blends stays the game's own: no request, the picture its own.
+// R6: a solid shader's draw that blends stays the game's own: no request, the picture its own. One with ONE and ZERO by ADD is a plain
+// write: taken, as without blending.
 Result RopeBlends() {
   MakeScene(FULL);
   constexpr D3D11_BLEND_DESC DESC = {.RenderTarget = {{.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_SRC_ALPHA, .DestBlend = D3D11_BLEND_INV_SRC_ALPHA, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
@@ -2169,17 +2168,32 @@ Result RopeBlends() {
   scene.blend.Reset();
   result.pass = result.pass && report.other_blend == 1 && report.draws == 0 && host_state.requests == 0;
   result.text += std::format("; {} draws taken, {} left for their blending", report.draws, report.other_blend);
+
+  const auto dark = LateRope(ropes[0], 1, AllShadow);
+  constexpr D3D11_BLEND_DESC PLAIN = {.RenderTarget = {{.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE,
+                                                        .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL}}};
+  device->CreateBlendState(&PLAIN, &scene.blend);
+  const auto same = SameRope(LateRope(ropes[0], 1, AllShadow), dark, 1);
+  scene.blend.Reset();
+  result.pass = result.pass && same.pass && report.draws == 1 && host_state.requests == 1;
+  result.text += std::format("; ONE and ZERO: {} draws taken, {}", report.draws, same.text);
   return result;
 }
 // R8 (L9, the add-on's half): water and ropes in one frame, each with its own request and its own mix: both pictures as when each is alone.
-Result RopesAndWater() {
+// What ends the water: the game's first pass that reads the light, or without one (`read` false) the bind of the ropes' picture.
+Result RopesAndWater(bool read) {
   MakeScene(FULL);
   const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
   const auto ropes_alone = LateRope(ropes[0], 1, Between);
   const auto water_alone = Late(draws, Between);
-  const auto together = LateRope(ropes[0], 1, Between, {}, {}, [&draws] {
+  const auto together = LateRope(ropes[0], 1, Between, {}, {}, [&draws, read] {
     DrawLate(draws);
-    late_light::OnReader(context.Get());
+    if (read) {
+      late_light::OnReader(context.Get());
+    } else {
+      BindRope(1, true);
+      late_light::OnBind(context.Get());
+    }
   });
   const auto water = Read<uint32_t>(scene.light.texture.Get());
   auto result = SameRope(together, ropes_alone, 2);
@@ -2191,14 +2205,52 @@ Result RopesAndWater() {
   result.text = std::format("ropes: {}; water: {}; {} requests, {}", result.text, same_water.text, host_state.requests, (both ? "both answered" : "NOT both answered"));
   return result;
 }
-// R7: the group's first frame only makes its textures, the next one is taken, and every one behind it.
-Result RopeFirst() {
+// R7: the frame that makes the group's textures is the rays' as every one behind it, not a flash of the game's full sun: after the
+// start, whatever the textures' memory held, and (`paused`) after each of four pauses that gave them back (OnPresent's 600 frames).
+Result RopeFirst(bool paused) {
+  constexpr std::array<uint32_t, 2> HELD = {0x3F123456u, 0xFFFFFFFFu};
+  const auto layer = []() -> const auto& { return late_light::internal::objects.layers[twattila::dlaa_bridge::RT_LATE_SOLID]; };
+  const auto drawn = [&layer] { return layer().surface[twattila::surface_export::DRAWN].texture; };
   late_light::Release();
   MakeScene(FULL);
-  LateRope(ropes[0], 1, AllShadow);
-  const int first = rope_scene.frames;
-  LateRope(ropes[0], 1, AllShadow);
-  return {first == 2 && rope_scene.frames == 1 && host_state.requests == 1, std::format("taken in frame {}, then in frame {}", first, rope_scene.frames)};
+  size_t held = 0;
+  size_t written = 0;
+  bool made = false;
+  host_state.asked_for_rope = [&] {
+    made = drawn() != nullptr;
+    if (made) context->UpdateSubresource(drawn().Get(), 0, nullptr, std::vector(PIXELS, HELD).data(), WIDTH * sizeof(HELD), 0);
+  };
+  const auto first = LateRope(ropes[0], 1, AllShadow, {}, [&] {
+    if (!drawn()) return;
+    for (const auto& texel : Read<std::array<uint32_t, 2>>(drawn().Get())) {
+      held += texel == HELD ? 1 : 0;
+      written += texel[0] != 0 && texel != HELD ? 1 : 0;
+    }
+  });
+  host_state.asked_for_rope = {};
+  const bool first_taken = rope_scene.taken;
+  const auto want = LateRope(ropes[0], 1, AllShadow);
+  if (!paused) {
+    auto result = SameRope(first, want, 2);
+    result.pass = result.pass && first_taken && rope_scene.taken && made && held == 0 && written > 100000;
+    result.text += std::format("; {} pixels written, {} as the memory was{}", written, held, (made ? "" : ", its memory NOT filled"));
+    return result;
+  }
+  Result result = {rope_scene.taken, "against the frame before them"};
+  int given_back = 0;
+  int taken = 0;
+  for (int pause = 0; pause < 4; ++pause) {
+    host_state.frame.number += late_light::internal::UNUSED_FRAMES + 1;
+    late_light::OnPresent();
+    given_back += drawn() ? 0 : 1;
+    const auto after = SameRope(LateRope(ropes[0], 1, AllShadow), want, 2);
+    taken += rope_scene.taken && host_state.requests == 1 ? 1 : 0;
+    result.pass = result.pass && after.pass;
+    result.text += std::format("; after pause {}: {}", pause + 1, after.text);
+  }
+  result.pass = result.pass && given_back == 4 && taken == 4;
+  result.text += std::format("; textures given back {} times, {} of 4 first frames taken", given_back, taken);
+  return result;
 }
 
 // C2 into the RGBA16F twin the game's light buffer has while the Light Bounce is on: at most 2 codes from the whole-light build drawn
@@ -2296,8 +2348,10 @@ void Ropes() {
     Report("R5", std::format("ropes, {}, 1500 m from it", view.name), RopeFaces(view, {1060.66, 1060.66}), false);
   }
   Report("R6", "ropes that blend", RopeBlends(), false);
-  Report("R7", "ropes, the first frame", RopeFirst(), false);
-  Report("R8", "ropes and water in one frame", RopesAndWater(), false);
+  Report("R7", "ropes, the first frame", RopeFirst(false), false);
+  Report("R7", "ropes, the first frame after a pause", RopeFirst(true), false);
+  Report("R8", "ropes and water in one frame", RopesAndWater(true), false);
+  Report("R8", "ropes and water in one frame, nothing read between them", RopesAndWater(false), false);
 }
 void RopeFaults() {
   late_light::Release();
@@ -2552,8 +2606,12 @@ void Faults() {
   plant("S3", "the textures kept without water", 35, Unused);
   plant("R1", "ropes: b11 not put back", 30, [] { return RopeMiddle(FULL, ropes[0]); });
   plant("R6", "ropes that blend taken", 20, RopeBlends);
-  plant("R7", "ropes: their targets taken before a clear", 19, RopeFirst);
-  plant("R8", "ropes and water as one group", 41, RopesAndWater);
+  plant("R6", "ONE and ZERO taken for a blend", 45, RopeBlends);
+  plant("R7", "ropes: the frame that makes the textures left to the game", 19, [] { return RopeFirst(false); });
+  plant("R7", "ropes: the frame after a pause left to the game", 19, [] { return RopeFirst(true); });
+  plant("R7", "ropes: new textures not overwritten", 46, [] { return RopeFirst(false); });
+  plant("R8", "ropes and water as one group", 41, [] { return RopesAndWater(true); });
+  plant("R8", "the ropes' picture taken for the ships' bodies", 44, [] { return RopesAndWater(false); });
   for (size_t water = SEA; water < waters.size(); ++water) {
     host_state.unruled_in_dark = true;
     Report("S4", std::format("{}: the rule left out", waters[water].name), Orders(water), true);

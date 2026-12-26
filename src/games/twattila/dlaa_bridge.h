@@ -1575,7 +1575,7 @@ struct PlacesTurn {
 };
 constexpr uint32_t RT_NO_BODY = 0xFFFFFFFFu;
 constexpr uint32_t RT_LATE_WATER = 0;
-constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
+constexpr uint32_t RT_LATE_SOLID = 1;  // what fades (R-2321)
 constexpr uint32_t RT_LATE_LAYERS = 2;
 constexpr uint32_t RT_NO_CORNERS = 0xFFFFFFFFu;
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's

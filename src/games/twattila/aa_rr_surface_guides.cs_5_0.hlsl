@@ -4,7 +4,7 @@
  */
 
 // Attila Ray Reconstruction's guides of what the game lights in its own draw after the G-buffer (surface_export.hpp:
-// ropes and nets, what fades), right before Ray Reconstruction runs: at the pixels where that draw's depth is the final one, its own
+// what fades), right before Ray Reconstruction runs: at the pixels where that draw's depth is the final one, its own
 // surface over the guides of what stands behind it (aa_rr_guides; TW_RR_LATE leaves them there); the others keep theirs. The
 // same terms as aa_rr_guides.cs_5_0.hlsl's opaque surfaces: that shader's lighting reads its reflectance, gloss and colours as
 // the G-buffer's lights do.

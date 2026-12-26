@@ -48,7 +48,7 @@
   // rays toward the sun from the camera's side, through itself. Without it the sheet traces as any surface (the control's
   // pixels turned away from the sun ask too while the scene holds a sheet, sun_side below: A-51, bug4.md (e)).
 #if defined(LATE_SURFACE)
-  const bool unselfed = late_layer == LATE_SOLID && (flags & SHEETS_UNSELFED) != 0u;  // water is no sheet; a sail's edge lies on one
+  const bool unselfed = late_layer == LATE_SOLID && (flags & SHEETS_UNSELFED) != 0u;  // water is no sheet; a thing lying on one takes its rule
 #else
   const bool unselfed = (flags & SHEETS_UNSELFED) != 0u;
 #endif

@@ -13,7 +13,7 @@ static const uint FORWARD_FACE_MARKS = 0xFFFF0000u;  // dxbc.hpp FACE_MARKS: fro
 struct ForwardSurface {
   float depth;            // the draw's own; 0: nothing drawn here
   float3 normal;          // world
-  float3 triangle_normal;  // toward the camera; 0: not known (no view rows at its draw), or a card turned to the camera
+  float3 triangle_normal;  // toward the camera; 0: not known (no view rows at its draw)
   float3 albedo;          // diffuse colour
   float3 specular;        // specular colour
   float roughness;        // the game's, 1 - gloss

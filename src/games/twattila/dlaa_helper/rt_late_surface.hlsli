@@ -12,7 +12,7 @@
 Texture2D<float> late_depth : register(t25);     // SV_Position.z
 Texture2D<float4> late_surface : register(t26);  // xyz the triangle's normal, world, toward the camera; w 0: none here
 
-// `late_layer` (dlaa_bridge.h RT_LATE_*): 0 water, 1 solid things (ropes, nets, sail edges). Neither stands in the ray tracing structure:
+// `late_layer` (dlaa_bridge.h RT_LATE_*): 0 water, 1 solid things (what fades). Neither stands in the ray tracing structure:
 // the game draws both after the frame's trace (rt_core.hpp Capture), so they take shadows and cast none, as in the game's own shadow map.
 static const uint LATE_SOLID = 1u;
 

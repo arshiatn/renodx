@@ -4,8 +4,8 @@
  */
 
 // The solid things' surface for the helper's late request (late_light.hpp), out of what their dark draws wrote (surface_export.hpp): the
-// depth, and the triangle's normal their rays start by, where that draw's depth is the final one. The game's own normal where the
-// triangle's is none: a far soldier's card is turned to the camera, not to the light.
+// depth, and the triangle's normal their rays start by, where that draw's depth is the final one. The draw's own normal where the
+// triangle's is not known (no camera for its rows).
 #include "./forward_surface.hlsli"
 
 Texture2D<uint4> drawn_material : register(t47);

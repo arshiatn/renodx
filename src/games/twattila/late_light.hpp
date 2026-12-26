@@ -5,7 +5,7 @@
 
 // Late light (R-2409): what the game draws over the finished sun light, its battle water first, takes the sun's shadow that falls
 // on its own surface, not the one of the ground behind it. Attila 64 under Ray-Traced Shadows Only. After it what the game draws solid in
-// a pass of its own (forward_rows.h SOLID: ropes, nets and sail edges, and what fades; R-2321, R-3372), which it never shadows: GROUPS.
+// a pass of its own (forward_rows.h SOLID: what fades, such as spent arrows, soldiers and siege engines; R-2321, R-3372), which it never shadows: GROUPS.
 //
 // NVIDIA's order: the opaque picture is lit first, then the see-through surface from its own surface of the same frame, its light
 // put on the finished colour (RTXDI FullSample SceneRenderer.cpp:1144-1145, :1632-1643, GlassPass.hlsl:296-312; NRD-Sample 6fac9cc
@@ -112,7 +112,7 @@ struct Host {
   // The late request of one group (dlaa_bridge.h RT_LATE_*) with what it needs first (under NRD the late surfaces' motion and
   // guides). False: no answer in this frame.
   bool (*trace)(ID3D11DeviceContext* native, uint32_t layer) = nullptr;
-  // Before the mix keeps what is bound: the game's bindings back where a moving draw (the sea, a rope) left ours. Under NRD the
+  // Before the mix keeps what is bound: the game's bindings back where a moving draw (the sea, a fading thing) left ours. Under NRD the
   // request takes them off in the middle of the mix, which would bind them again behind it.
   void (*restore_bindings)(ID3D11DeviceContext* native) = nullptr;
   // 1 - what the smoke lets through to the late surface of `depth`, where its shadow map stands in for the rays (null: they bring it).
@@ -168,7 +168,7 @@ constexpr std::array<uint32_t, 13> WATER_PIXEL_SHADERS = {0xC9FBACCB, 0x2E9F5935
                                                           0xBEFDC3F9, 0x333ECE21, CAMPAIGN_LAKE};
 
 // What the game draws late and reads together: each group has its own request and denoiser [NV: RTXPT Sample.cpp:3598-3633, one a
-// layer], since the game reads the light between them (486 recorded frames: water, reflection pass, ropes, overlay).
+// layer], since the game reads the light between them (486 recorded frames: water, reflection pass, fading missiles, overlay).
 struct Group {
   UINT light_target = 0;                     // the light's among the draws' targets
   std::array<DXGI_FORMAT, 2> light_formats;  // it may have
@@ -206,7 +206,7 @@ struct Layer {
   frame_history::Target dark;
   frame_history::Target light_copy;  // the light as the mix reads it
   // A solid group's: what its dark draws write beside the light (surface_export.hpp). Cleared at the present: a target cleared right
-  // before a draw loses parts of it (R-2397), so the frame they are made in keeps the game's light.
+  // before a draw loses parts of it (R-2397). In the frame they are made in a full-screen draw stands for the clear.
   std::array<frame_history::Target, surface_export::TARGETS> surface;
   bool surface_cleared = false;
 };
@@ -222,6 +222,7 @@ struct Objects {
   std::array<ComPtr<ID3D11GeometryShader>, 3> surfaces;  // by Head
   ComPtr<ID3D11PixelShader> surface;
   ComPtr<ID3D11VertexShader> full_screen;
+  ComPtr<ID3D11PixelShader> not_drawn;  // surface_export.hpp NOT_DRAWN over DRAWN
   ComPtr<ID3D11PixelShader> unpack;  // a solid group's surface into the bridge's
   ComPtr<ID3D11PixelShader> combine;
   ComPtr<ID3D11Buffer> constants;
@@ -375,6 +376,20 @@ inline void DrawDarkAndSurface(const Arguments& arguments) {
   }
 }
 
+// A full-screen pass over the view; DrawState puts the game's state back.
+inline void BindFullScreen(ID3D11DeviceContext* native, const std::array<UINT, 2>& size) {
+  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(size[0]), .Height = static_cast<float>(size[1]), .MaxDepth = 1.f};
+  native->RSSetViewports(1, &viewport);
+  native->RSSetState(objects.rasterizer.Get());
+  native->IASetInputLayout(nullptr);
+  native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  native->VSSetShader(objects.full_screen.Get(), nullptr, 0);
+  native->HSSetShader(nullptr, nullptr, 0);
+  native->DSSetShader(nullptr, nullptr, 0);
+  native->GSSetShader(nullptr, nullptr, 0);
+  native->OMSetDepthStencilState(objects.no_depth.Get(), 0);
+}
+
 // Before a late draw: whether it is taken. All is asked before anything is bound; not taken, the draw is exactly today's.
 template <typename Arguments>
 inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint32_t vertex_shader, const Arguments& arguments) {
@@ -419,9 +434,12 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   D3D11_BLEND_DESC blend_desc = {.RenderTarget = {{.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL}}};
   if (blend) blend->GetDesc(&blend_desc);
   const auto& blend_rules = blend_desc.RenderTarget[blend_desc.IndependentBlendEnable != FALSE ? group.light_target : 0];
-  const bool blended = blend_rules.BlendEnable != FALSE;
-  // [OURS] A solid shader's draw that blends is no surface of its own [NV: Remix resolve.slangh:563-565 asks the hit's opacity, which a
-  // D3D11 draw does not tell before it]: as every blended thing it keeps the game's light.
+  // ONE and ZERO by ADD is a solid thing's plain write, blending or not [NV: Remix rtx_instance_manager.cpp:893-897, "Opaque Alias"]. A
+  // water's `dark` begins at +INF, which a factor of 0 need not take away.
+  const bool blended = blend_rules.BlendEnable != FALSE
+                       && (!group.solid || blend_rules.SrcBlend != D3D11_BLEND_ONE || blend_rules.DestBlend != D3D11_BLEND_ZERO || blend_rules.BlendOp != D3D11_BLEND_OP_ADD);
+  // A solid shader's draw that blends is no surface of its own: as every blended thing it keeps the game's light [NV: Remix tells the two
+  // apart by the draw's blend state too, rtx_instance_manager.cpp:887-905 and :1033 isBlendingDisabled].
   if (group.solid && (blended || (blend_rules.RenderTargetWriteMask & COLOUR) != COLOUR)) {
     ++report.other_blend;
     return false;
@@ -471,6 +489,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
         && SUCCEEDED(device->CreateGeometryShader(__late_surface_sea_gs, std::size(__late_surface_sea_gs), nullptr, objects.surfaces[static_cast<size_t>(Head::SEA)].ReleaseAndGetAddressOf()))
         && SUCCEEDED(device->CreatePixelShader(__late_surface.data(), __late_surface.size(), nullptr, objects.surface.ReleaseAndGetAddressOf()))
         && SUCCEEDED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.ReleaseAndGetAddressOf()))
+        && SUCCEEDED(device->CreatePixelShader(__late_not_drawn.data(), __late_not_drawn.size(), nullptr, objects.not_drawn.ReleaseAndGetAddressOf()))
         && SUCCEEDED(device->CreatePixelShader(__late_unpack.data(), __late_unpack.size(), nullptr, objects.unpack.ReleaseAndGetAddressOf()))
         && SUCCEEDED(device->CreatePixelShader(__late_combine.data(), __late_combine.size(), nullptr, objects.combine.ReleaseAndGetAddressOf()))
         && SUCCEEDED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.ReleaseAndGetAddressOf()))
@@ -511,7 +530,6 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
       return false;
     }
   }
-  if (group.solid && !own.surface_cleared && pending.frame != frame.number) return false;
   const auto [whole_light, added] = objects.whole_light.try_emplace(pixel_shader);
   if (added) {
     const std::span<const uint8_t> code = host.whole_light(pixel_shader);
@@ -564,6 +582,14 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     pending = {.frame = frame.number, .layer = layer, .light = light, .light_target = light_target, .depth = depth, .flags = flags};
     report.blended = blended;
     if (group.solid) {
+      if (!own.surface_cleared) {
+        const particle_history::DrawState kept(native);
+        BindFullScreen(native, {light_desc.Width, light_desc.Height});
+        native->PSSetShader(objects.not_drawn.Get(), nullptr, 0);
+        native->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+        native->OMSetRenderTargets(1, own.surface[surface_export::DRAWN].rtv.GetAddressOf(), nullptr);
+        native->Draw(3, 0);
+      }
       own.surface_cleared = false;
       // dxbc.hpp FACE_ROWS_SLOT's: a pixel's place from the eye is dot(row.xyz, float3(SV_Position.xy, 1)) x its view depth [NV: RTXDI
       // FullSample GBufferHelpers.hlsli:101-113 viewDepthToWorldPos]. From the eye a clip space's z has no share in the way.
@@ -619,20 +645,6 @@ inline void AfterDraw(const Arguments& arguments) {
     drawn.native->PSSetConstantBuffers(surface_export::LightingSlot(drawn.pixel_shader), 1, drawn.lighting.GetAddressOf());
   }
   drawn = {};
-}
-
-// A full-screen pass over the view; DrawState puts the game's state back.
-inline void BindFullScreen(ID3D11DeviceContext* native, const std::array<UINT, 2>& size) {
-  const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(size[0]), .Height = static_cast<float>(size[1]), .MaxDepth = 1.f};
-  native->RSSetViewports(1, &viewport);
-  native->RSSetState(objects.rasterizer.Get());
-  native->IASetInputLayout(nullptr);
-  native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  native->VSSetShader(objects.full_screen.Get(), nullptr, 0);
-  native->HSSetShader(nullptr, nullptr, 0);
-  native->DSSetShader(nullptr, nullptr, 0);
-  native->GSSetShader(nullptr, nullptr, 0);
-  native->OMSetDepthStencilState(objects.no_depth.Get(), 0);
 }
 
 // The frame's late light: the request, then the mix into the light buffer, once, before its first reader.
@@ -739,8 +751,9 @@ inline void OnBind(ID3D11DeviceContext* native) {
   if (light != internal::pending.light || depth != internal::pending.depth) {
     // The sea's depth-only draw and the ships' stencil bodies can stand between two waters: the G-buffer's targets without the light,
     // on the waters' depth. They read neither, so the group goes on (no recorded frame has bodies and placed water: the order is not known).
+    // One target alone is the picture of what fades: its sun waits for this mix.
     ComPtr<ID3D11Resource> first;
-    if (targets[0]) {
+    if (targets[0] && targets[1]) {
       targets[0]->GetResource(first.GetAddressOf());
     }
     if (!internal::GROUPS.at(internal::pending.layer).solid && !light && first && first != internal::pending.light && depth == internal::pending.depth) return;
