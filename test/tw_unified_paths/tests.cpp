@@ -399,11 +399,13 @@ static bool Rows(Scene* /*scene*/) {
     EXPECT(!want.far_water && want.reflection_reuse == (!whole && reuse == 1.f) && want.reflection_own == (!whole && reuse == 2.f));
     want.far_water = whole;
     EXPECT(with(1.f) == want);
+    want.flat_water = true;  // Flatter Waves: the same request, another build of the water
+    EXPECT(with(2.f) == want);
     sliders.unified = 1.f;
-    EXPECT(with(1.f) == with(0.f) && with(1.f).reflection_own == (!whole && reuse != 0.f));
+    EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f) && with(1.f).reflection_own == (!whole && reuse != 0.f));
     sliders.unified = 0.f;
     sliders.water_reflections = 0.f;
-    EXPECT(with(1.f) == with(0.f));
+    EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f));
     return true;
   };
   bool rows_right = true;

@@ -189,6 +189,7 @@ struct Settings {
   bool water_soft = false;
   // Far Water From Waves (Experimental): a river's rays and guides by the mean and the spread of its waves in the pixel (water_builds.hpp).
   bool far_water = false;
+  bool flat_water = false;  // with it: Flatter Waves (water_effects.hpp PatchFlatWaves)
   // RT_REFLECTIONS_SQUARED_LOBE.
   bool reflection_squared_lobe = false;
   // The screen-space reflections of this frame read the G-buffer's roughness as it is (ssr_nvidia.hpp): with

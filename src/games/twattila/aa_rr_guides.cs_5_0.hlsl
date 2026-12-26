@@ -235,6 +235,7 @@ void main(uint3 id : SV_DispatchThreadID)
   float water_roughness = max(0.0300061f, g_water_roughness);
   float3 guide_normal = world_normal;
   float guide_n_dot_v = n_dot_v;
+  bool flat_waves = false;
 #if defined(TW_RR_MODELS)
   // A river's mean normal and its waves' whole spread in place of the pixel's one random wave: the half vector of the view and the mirrored ray
   // folded up at the level water, the rule its own shader takes o0 by.
@@ -247,17 +248,24 @@ void main(uint3 id : SV_DispatchThreadID)
     guide_normal = normalize(view + float3(mirrored.x, abs(mirrored.y), mirrored.z));
     guide_n_dot_v = dot(guide_normal, view);
     water_roughness = WaterGuideRoughness(lobe);
+    // Flatter Waves: the normal the ray left by, not turned up, and the mirror's roughness, 0 [NV: Godot fork 49a825d shaders/raytracing/
+    // raytracing_closest_hit_common_inc.glsl:833-834, :932-933]. The game reads its cube along one ray at mip 0 there: a mirror.
+    flat_waves = FlatWaves(lobe);
+    if (flat_waves) {
+      guide_normal = lobe.normal;
+      guide_n_dot_v = max(dot(lobe.normal, view), 0.0001f);
+    }
   }
 #endif
   float3 water_specular = (float3)WATER_CONSTANT;
-  if (water && g_water_guide != WATER_GUIDE_CONSTANT) {
+  if (water && (flat_waves || g_water_guide != WATER_GUIDE_CONSTANT)) {
 #ifdef TW_RR_LATE
     water_specular = RrSpecularAlbedo(colour.a * material.rgb, water_roughness, guide_n_dot_v);
 #else
     water_specular = RrSpecularAlbedo((float3)WATER_F0, water_roughness, guide_n_dot_v);
 #endif
   }
-  if (water && g_water_guide == WATER_GUIDE_FADED) {
+  if (water && !flat_waves && g_water_guide == WATER_GUIDE_FADED) {
     const float moved = length(water_motion[id.xy]);
     water_specular = lerp(water_specular, (float3)WATER_CONSTANT, isfinite(moved) ? saturate(moved / g_water_fade_motion) : 1.f);
     // A traced frame's census of that motion in display pixels a frame (bins: 0, then from 0 / 0.1 / 0.25 / 0.5 / 1 / 2 /
@@ -292,6 +300,9 @@ void main(uint3 id : SV_DispatchThreadID)
       // How far down the mirrored ray would go: the rivers' and planes' Fresnel fades with it.
       fold = saturate(1.f + 2.f * dot(to_camera, float3(wave.x, up, wave.y)) * up - to_camera.y);
     }
+    // Flatter Waves: its shader darkens the bed by the normal everything else takes [NV: Godot fork 49a825d shaders/raytracing/brdf_inc.glsl:1002-1004: one
+    // normal for all of it] and bends the bed's picture by the game's wave.
+    if (flat_waves) fold = saturate(1.f + 2.f * dot(to_camera, guide_normal) * guide_normal.y - to_camera.y);
     float bend;
     bed_weight = (saturate(dot(BedShare(uv, depth, under, colour.a, n_dot_v, fold, bend), 1.f / 3.f)) * 0.2f + 0.01f) / 0.27f;
     float2 shift = wave * bend;

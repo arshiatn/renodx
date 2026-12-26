@@ -191,7 +191,8 @@ struct Scene {
   ComPtr<ID3D11SamplerState> wrap, compare;
   ComPtr<ID3D11RasterizerState> both_sides;
   std::map<uint32_t, ComPtr<ID3D11VertexShader>> vertices;
-  std::map<uint32_t, ComPtr<ID3D11PixelShader>> pixels;  // as created by the add-on
+  std::map<uint32_t, ComPtr<ID3D11PixelShader>> pixels;  // the game's files; made_waters.hpp: as the game's device gets them
+  void (*bind_more)(ID3D11DeviceContext*) = nullptr;     // what else stands at the game's draws, behind the four targets (made_waters.hpp)
 
   // The camera's rows (`rows`: view_projection) and place, uploaded.
   void SetCamera(const std::array<float, 16>& rows, const std::array<float, 3>& eye, float time) {
@@ -389,6 +390,7 @@ const water::WaterShader& Bind(uint32_t hash) {
   context->PSSetConstantBuffers(0, 1, scene.camera_constants.GetAddressOf());
   context->PSSetConstantBuffers(shader.lighting_slot, 1, scene.lighting_constants.GetAddressOf());
   if (hash == OWN) context->PSSetConstantBuffers(6, 1, scene.own_constants.GetAddressOf());
+  if (scene.bind_more != nullptr) scene.bind_more(context.Get());
   return shader;
 }
 
