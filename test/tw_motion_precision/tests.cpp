@@ -1021,7 +1021,10 @@ DirectRun Direct(Gpu* gpu, const std::vector<DirectCell>& cells, const DirectFor
   std::optional<bool> prepared;
   for (const DirectCell& cell : cells) {
     if (prepared != cell.reconstruct) {
-      if (!PrepareSet(gpu, options, cell.reconstruct, form.share, options.depth_format) || !HelperReady()) break;
+      if (!PrepareSet(gpu, options, cell.reconstruct, form.share, options.depth_format) || !HelperReady()) {
+        std::printf("  %s: no set: %s\n", cell.name, bridge_api::bridge.status.c_str());
+        break;
+      }
       prepared = cell.reconstruct;
     }
     auto& hashes = run.hashes.emplace_back();

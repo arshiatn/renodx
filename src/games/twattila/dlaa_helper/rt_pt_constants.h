@@ -36,6 +36,10 @@ RT_PT_BIT PT_HISTORY = 1u;
 RT_PT_BIT PT_SMOOTHED_SET = 2u;
 // PT_GAME_MOTION: render_motion (t16) holds this frame's motion, its objects' too (dlaa_bridge.h RT_SCENE_TRACE_MOTION).
 RT_PT_BIT PT_GAME_MOTION = 4u;
+// PT_PSR: the planes of what the mirrors show are there (rt_pt_psr.hlsli); PT_PSR_RESAMPLED: the reuse's moved paths write them too.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.h:92-94 (its three switches, all on).
+RT_PT_BIT PT_PSR = 8u;
+RT_PT_BIT PT_PSR_RESAMPLED = 16u;
 // PT_BODIES: body_map (rt_body_map.h) holds last frame's bodies by this frame's numbers and back; PT_BODIES_SAME_SCENE: nothing was built
 // anew since the last trace, its numbers are this one's. Neither: every kept path on a body is gone (-D PT_BODY_POINTS builds).
 RT_PT_BIT PT_BODIES = 256u;

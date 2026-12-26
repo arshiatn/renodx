@@ -7,8 +7,8 @@
 // section 13). RTXDI-Library 3.2's initial sampling (NVIDIA RTX SDKs License; build\downloads) over our bridge, written from
 // RTXDI FullSample's pass. This software contains source code provided by NVIDIA Corporation.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/GenerateInitialSamples.hlsl:26-83.
-// Not there: the checkerboard (a reservoir a pixel), its primary surface replacement ([OURS] 28) and its neighbour choice's
-// own G-buffer (RAB_GetNeighborSelectionSurface reads ours). Ours: own_sky, Path-Traced Ambient's sky for the next frame's
+// Not there: the checkerboard (a reservoir a pixel); its neighbour choice's own G-buffer holds only what the mirrors show
+// (RAB_GetNeighborSelectionSurface reads ours for the rest). Ours: own_sky, Path-Traced Ambient's sky for the next frame's
 // surfaces the screen shows: the first rays' mean, 0 with no weight where there is no surface (rt_path.hlsli PathTraceTexel's).
 // PT_NRD (build.ps1): its twin for NRD, which also leaves the distance the light came from (nrd_hit_distance; rt_nrd_front.hlsl reads
 // no texel without a surface). Where no first ray met anything: NVIDIA's 0, "no distance", which REBLUR fills from the neighbours
@@ -57,7 +57,11 @@ void main(uint2 pixel : SV_DispatchThreadID) {
     const RTXDI_PTBufferIndices slots = g_Const.restirPT.bufferIndices;
     const bool reused = slots.temporalResamplingInputBufferIndex != slots.temporalResamplingOutputBufferIndex
                         || slots.spatialResamplingInputBufferIndex != slots.spatialResamplingOutputBufferIndex;
-    specular_hit_distance[pixel] = (!reused && user_data.first_matte) ? 0.f : user_data.first_distance;
+    if (PT_PSR_ON && user_data.psr.recorded) {
+      PtStorePsr(pixel, surface, user_data.psr, false);
+    } else {
+      specular_hit_distance[pixel] = (!reused && user_data.first_matte) ? 0.f : user_data.first_distance;
+    }
   }
 #if defined(MUTANT_NO_OWN_SKY)
   if (sky_kept) own_sky[sky_set][pixel] = 0.f;

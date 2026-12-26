@@ -95,6 +95,8 @@ function DxcHits {
 # The .cpp files relative to the tree, as main.cpp below (the exe's anonymous namespaces).
 $rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
 $regir_cpp = if ($rtxdi_found) { @("-imsvc$rtxdi\Include", "$rtxdi_source\ReGIR.cpp", "$rtxdi_source\RISBufferSegmentAllocator.cpp", "$rtxdi_source\RtxdiUtils.cpp", "$rtxdi_source\ReSTIRGI.cpp", "$rtxdi_source\ReSTIRPT.cpp") } else { @() }
+# What the mirrors show, handed to Ray Reconstruction (rr_psr.hpp).
+Dxc -nologo -T cs_6_0 -E main -O3 -Fh "$out\rr_psr.h" -Vn RR_PSR "$PSScriptRoot\rr_psr.hlsl"
 # The 32-bit motion's copy into R32G32_FLOAT (motion_xy.hpp): DXIL for the D3D12 consumers, DXBC (bin\fxc.exe) for DLSS's
 # D3D11 device.
 Dxc -nologo -T cs_6_0 -E main -O3 -D MOTION_XY_ROOT -Fh "$out\motion_xy.h" -Vn MOTION_XY "$PSScriptRoot\motion_xy.hlsl"
@@ -226,14 +228,15 @@ if ($rtxdi_found) {
 # The unified mode's ReSTIR PT module (R-1865): its passes as rt_pt_host.hpp PtPassesOf names them, those that trace rays with
 # their OMM twin. PT_NRD: the first pass for NRD, which takes the light's distance too (R-2801). PT_MATCHED: Matched ReSTIR Neighbours' choice and the spatial pass that reads it. The spatial pass's test arm
 # is PT_NEIGHBOURS_BY_HISTORY=0 (rt_pt_spatial.hlsl). uint16_t in the bridge's lobes: 16-bit types. PT_MATTE: the frames without the
-# shine (PT_LOBES), without its code; the path reuse tests' forms never have it.
+# shine (PT_LOBES), without its code; the path reuse tests' forms never have it. rt_pt_water: what the water mirrors, in the reflections' request.
 $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temporal', '', 'rt_pt_temporal', $true), @('rt_pt_spatial', '', 'rt_pt_spatial', $true),
                    @('rt_pt_spatial', 'PT_MATCHED', 'rt_pt_spatial_matched', $true), @('rt_pt_select', 'PT_MATCHED', 'rt_pt_select', $false),
                    @('rt_pt_dupmap', '', 'rt_pt_dupmap', $false), @('rt_pt_dupmap_smooth', '', 'rt_pt_dupmap_smooth', $false), @('rt_pt_final', '', 'rt_pt_final', $false),
                    @('rt_pt_initial', 'PT_NRD', 'rt_pt_initial_nrd', $true), @('rt_pt_initial', 'PT_NRD PT_MATTE', 'rt_pt_initial_nrd_matte', $true),
                    @('rt_pt_initial', 'PT_MATTE', 'rt_pt_initial_matte', $true), @('rt_pt_temporal', 'PT_MATTE', 'rt_pt_temporal_matte', $true),
                    @('rt_pt_spatial', 'PT_MATTE', 'rt_pt_spatial_matte', $true), @('rt_pt_spatial', 'PT_MATCHED PT_MATTE', 'rt_pt_spatial_matched_matte', $true),
-                   @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $false), @('rt_pt_select', 'PT_MATCHED PT_MATTE', 'rt_pt_select_matte', $false))
+                   @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $false), @('rt_pt_select', 'PT_MATCHED PT_MATTE', 'rt_pt_select_matte', $false),
+                   @('rt_pt_water', '', 'rt_pt_water', $true))
 # RENODX_TW_RECORDER_BUILD set: the path reuse forms that tests play against NVIDIA's shipped one too (rt_pt_host.hpp PtReuse; a
 # player's helper has none).
 $module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_spatial', $false),

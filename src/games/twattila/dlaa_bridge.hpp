@@ -159,6 +159,10 @@ struct BounceRequest {
   float sharc_scene_scale = 0.f;  // Shared::rt_sharc_scene_scale (0: the helper's)
   bool guides = false;
   uint32_t restir_flags = 0;  // Shared::rt_restir_flags: RT_RESTIR_*
+  // The shine and mirrors in the shared paths (RT_REFLECTION_UNIFIED) and their cube: ReflectRequest's fields.
+  uint32_t reflection_flags = 0;
+  uint32_t environment_size = 0;
+  uint32_t environment_count = 0;
 };
 
 // A DI request (v35, Path-Traced Torch Light; the addon's at the frame's first main-view light draw, after its light-surface
@@ -500,6 +504,9 @@ struct Bridge {
   Texture rr_hit_distance;
   bool hit_distance_written = false;
   bool normals_bent = false;  // this frame's whole reflections put their lobes' normals into `normals`, the water's among them
+  // The frame of this frame's traced bounce request with RT_REFLECTION_UNIFIED, for Evaluate (its caller counts other frames than
+  // the requests'); UINT32_MAX: none, or the picture does not show those paths' shine.
+  uint32_t unified_frame = UINT32_MAX;
   // D-17 F1 (R-684): Prepare's `hit_distance_fill`; the texture holds what a pixel without a traced reflection gets: all
   // RR_SKY_HIT_DISTANCE (cleared by Evaluate) or, 64-bit Attila, by its roughness (anti_aliasing WriteGuides), until a reflections
   // request may have written it.
@@ -1540,6 +1547,7 @@ inline void Release(bool tell_helper = false) {
   bridge.reflections = false;
   bridge.hit_distance_written = false;
   bridge.normals_bent = false;
+  bridge.unified_frame = UINT32_MAX;
   bridge.hit_distance_fill = false;
   bridge.hit_distance_filled = false;
   if (bridge.opening.active) {
@@ -1793,6 +1801,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.hit_distance_written = false;
     bridge.normals_bent = false;
     bridge.hit_distance_filled = false;
+    bridge.unified_frame = UINT32_MAX;
     bridge.fg_frame.Reset();
     bridge.fg_hudless.Reset();
     bridge.fg_frame_rtv.Reset();
@@ -2792,8 +2801,9 @@ inline ClusterSetData MakeClusterSet(std::span<const uint32_t> indices, std::spa
 // The ray-traced Light Bounce (its prepared light copied into `bridge.rt_light` on `context` before this) in the helper
 // into `bridge.rt_bounce`, which the game's GPU then waits for; false: not traced.
 inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& request) {
+  bridge.unified_frame = UINT32_MAX;
   if (!bridge.ray_tracing || !bridge.rt_bounce.texture) return false;
-  return internal::Request(context, TRACE_BOUNCE, [&](Shared* shared) {
+  const bool traced = internal::Request(context, TRACE_BOUNCE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 2;
     shared->rt_places_last = bridge.places_turn.ForPaths(request.frame);
@@ -2816,13 +2826,23 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_sharc_scene_scale = request.sharc_scene_scale;
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
     shared->rt_restir_flags = request.restir_flags;
+    // The guide's unit stays as the frame's trace or the last reflections said it: AMD's denoiser reads it at this request too (the
+    // helper's RrgRequestOf).
+    shared->rt_reflection_flags = request.reflection_flags | (shared->rt_reflection_flags & RT_REFLECTION_LOBE_GUIDE);
+    shared->rt_environment_size = request.environment_size;
+    shared->rt_environment_count = request.environment_count;
   });
+  if (traced && (request.reflection_flags & RT_REFLECTION_UNIFIED) != 0u) bridge.unified_frame = request.frame;
+  return traced;
 }
 
 // The reflections and specular occlusion (v8; the guides written on `context` before this) in the helper into
 // `bridge.rt_reflection` / `rt_specular`, which the game's GPU then waits for; false: not traced.
 inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest& request) {
-  if (!bridge.ray_tracing || !bridge.rt_reflection.texture) return false;
+  if (!bridge.ray_tracing || !bridge.rt_reflection.texture) {
+    bridge.unified_frame = UINT32_MAX;
+    return false;
+  }
   const bool traced = internal::Request(context, TRACE_REFLECTIONS, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 3;
@@ -2854,6 +2874,9 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
   if ((request.flags & RT_REFLECTIONS_RAW) != 0u) {
     bridge.hit_distance_filled = false;
   }
+  // Refused: the game's own reflections stand in the picture, so the paths' records of what a mirror shows are not for this frame. Not
+  // whole: this request traced the land itself, over the paths' shine.
+  if (!traced || (request.reflection_flags & RT_REFLECTION_WHOLE) == 0u) bridge.unified_frame = UINT32_MAX;
   return traced;
 }
 
@@ -2979,6 +3002,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   const bool evaluated = internal::Request(context, EVALUATE, [&](Shared* shared) {
     shared->fg_request = 0;
     shared->rt_request = 0;
+    shared->rt_frame = bridge.unified_frame;
     shared->width = input_width;
     shared->height = input_height;
     shared->output_width = bridge.width;
@@ -3005,6 +3029,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
   });
   bridge.hit_distance_written = false;
   bridge.normals_bent = false;
+  bridge.unified_frame = UINT32_MAX;
   // Asked for and refused (Pharaoh's folder had no nvngx_dlssd.dll; a size, preset or evaluation NVIDIA does not take): the
   // rays denoise and shadow as without it (raw into plain DLSS otherwise). A helper's answer comes with the request or,
   // steady, before the next; its status begins with the reason.

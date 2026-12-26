@@ -103,8 +103,10 @@ enum class LeafForm : uint8_t { ALPHA_TESTED,
                                 MICROMAPS_SOLID };
 
 // CreateUnderSky's scenes. WALL: a wall 4 m high along z at x 0 on the ground. HOUSE: the corner of two walls 12 m high at
-// x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground.
+// x 0 (z above 0) and z 0 (x under 0), on the ground. RIDGE: two roof planes that meet at 45 degrees along z, no ground. GRASS: a mat of it
+// 0.1 m above the ground (x -4 to 0, z 0 to 7), met only by the rays that ask for grass.
 enum class SkyScene : uint8_t { OPEN,
+                                GRASS,
                                 WALL,
                                 HOUSE,
                                 RIDGE };
@@ -217,11 +219,14 @@ class Picture {
   // Every place the shaders read stands from the camera (PathConstants' eye.w 1), the scene from here on from `scene_eye`; last frame's
   // from its own camera. Not told: from the map's origin.
   std::optional<Row4> scene_eye;
+  // How far this frame's (xy) and the last frame's picture (zw) is drawn beside its camera's rows, pixels, x right, y down.
+  Row4 jitter_beside = {};
   bool lamps_lit = true;
   bool sun_up = true;
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
   std::optional<std::array<float, 6>> sky_cube;
+  std::array<Row4, 5> leg_fog = {};                    // the sun texture's from texel 9 on (rt_leg_fog.hlsli); texel 0's w 0: none known
   std::vector<std::string> more_defines;               // every kernel's, on top of its own
   Row4 hit_colour = {0.40f, 0.36f, 0.30f, 1.f};        // the base colour of the paths' hits off the screen; before Create*
   // The module's passes are built with these too (not the picture's own).
@@ -295,7 +300,13 @@ class Picture {
       return Fill();
     }
     Quad({-FAR_AWAY, 0.f, -FAR_AWAY}, {0.f, 0.f, 2.f * FAR_AWAY}, {2.f * FAR_AWAY, 0.f, 0.f});
-    if (scene == SkyScene::WALL) {
+    if (scene == SkyScene::GRASS) {
+      constexpr uint32_t GRASS_STILL_COPIES = 0x20;  // rt_scene.hlsli GRASS_STILL's
+      box_triangle_ = ClusterTriangle();
+      Quad({-4.f, 0.1f, 0.f}, {0.f, 0.f, 7.f}, {4.f, 0.f, 0.f});
+      sheet_triangle_ = holed_triangle_ = ClusterTriangle();
+      body_mask_ = GRASS_STILL_COPIES;
+    } else if (scene == SkyScene::WALL) {
       Quad({0.f, 0.f, -FAR_AWAY}, {0.f, 4.f, 0.f}, {0.f, 0.f, 2.f * FAR_AWAY});
     } else if (scene == SkyScene::HOUSE) {
       Quad({0.f, 0.f, 0.f}, {0.f, 12.f, 0.f}, {0.f, 0.f, 60.f});
@@ -338,18 +349,20 @@ class Picture {
     if (sky_cube) {
       for (size_t side = 0; side < 6; ++side) sun[3 + side] = {(*sky_cube)[side], (*sky_cube)[side], (*sky_cube)[side], 1.f};  // w: known (3), the scale (4), Attila's normal (6)
     }
+    std::ranges::copy(leg_fog, sun.begin() + 9);
     gpu_->Fill(sun_.Get(), 0, sun.data(), 16);
     constexpr uint32_t PATH_TRACING = 1;
     constexpr uint32_t PATH_GUIDES = 64;
     constexpr uint32_t PATH_LIGHT = 256;
     constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;
+    constexpr uint32_t PATH_REFLECT_FOG = 16384;
     constexpr uint32_t PATH_AMBIENT = 262144;
     constexpr uint32_t PATH_KEEP_LIGHT = 524288;
     constexpr uint32_t PATH_SUN_LIGHT = 2097152;
     constexpr uint32_t LIGHTS_IN_PATHS = 128;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
-                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u),
+                                 .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | (leg_fog[0][3] != 0.f ? PATH_REFLECT_FOG : 0u),
                                  .path_bounces = path_bounces,
                                  .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u,
                                  .probe_mode = probe_mode};
@@ -369,6 +382,8 @@ class Picture {
       const std::array<Row4, 3> places = {{{stands[0], stands[1], stands[2], 1.f}, step, step}};  // rt_camera.hlsli eye, history_step, trace_step
       std::memcpy(path_bytes.data() + 256, places.data(), sizeof(places));
     }
+    const std::array<Row4, 3> jitters = {{{jitter_beside[0], jitter_beside[1], 0.f, 0.f}, {jitter_beside[2], jitter_beside[3], 0.f, 0.f}, jitter_beside}};
+    std::memcpy(path_bytes.data() + 304, jitters.data(), sizeof(jitters));  // rt_camera.hlsli jitter, last_jitter, jitter_words
     std::memcpy(path_bytes.data(), &paths, sizeof(paths));
     LightConstants lights;
     lights.light_count = lamps_lit ? 3 : 0;
@@ -732,6 +747,7 @@ class Picture {
       D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(mesh), .InstanceMask = holed ? 4u : 1u, .AccelerationStructure = built->GetGPUVirtualAddress()};
       for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][axis] = 1.f;
       if (mesh == BODY_INSTANCE) {
+        instance.InstanceMask = body_mask_;
         for (const BodyPose& body : bodies_) {
           std::memcpy(instance.Transform, body.rows.data(), sizeof(instance.Transform));
           instances_.push_back(instance);
@@ -775,6 +791,7 @@ class Picture {
   uint32_t sheet_ = 0;           // HangSheet's; 0: not there
   LeafForm form_ = LeafForm::ALPHA_TESTED;
   std::vector<BodyPose> bodies_ = {BodyPose{}};
+  uint32_t body_mask_ = 1;  // which rays meet them: the solids'
   std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances_;  // the TLAS's
   static constexpr size_t HOLED_MESH = 3;           // and its record; built once a LeafForm from here on
   std::array<ComPtr<ID3D12Resource>, 6> bottom_;

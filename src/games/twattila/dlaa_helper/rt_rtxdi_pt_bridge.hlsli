@@ -68,6 +68,7 @@
 #undef RAB_EmptyLightSample
 #undef RAB_LoadLightInfo
 #include "./rt_pt_common.hlsli"
+#include "./rt_pt_psr.hlsli"
 #include "./rt_lobe_normal.hlsli"
 #include "../material_shine.hlsli"
 #include "Rtxdi/Utils/BrdfRaySample.hlsli"
@@ -190,8 +191,7 @@ struct RAB_RayPayload {
 };
 
 // What RAB_PathTrace is called for (RTXDI_PTPathTraceInvocationType_*), and the sky the initial paths' first rays found
-// (own_sky's: FullSample's user data carries its own state across the initial samples the same way). No primary surface
-// replacement in step P-0 ([OURS] 28).
+// (own_sky's: FullSample's user data carries its own state across the initial samples the same way), and what a mirror shows.
 struct RAB_PathTracerUserData {
   uint path_type;
   float3 sky_sum;
@@ -200,6 +200,7 @@ struct RAB_PathTracerUserData {
 #endif
   float first_distance;  // the last path's first segment, metres (SKY_HIT_DISTANCE: it met nothing; 0: no ray left); not the ways back
   bool first_matte;      // and the matte lobe drew it
+  PtPsr psr;             // what the mirrors of the last path that made a record show (rt_pt_psr.hlsli)
 };
 #if defined(PT_NRD)
 static const float PT_NRD_FAR = 65504.f;  // no first ray met anything (rt_pt_initial.hlsl); R16_FLOAT's largest
@@ -632,7 +633,7 @@ float RAB_GetMISWeightForNEE(uint light, RAB_LightSample light_sample, float3 li
   return 1.f;
 }
 
-// No denoiser guides from the shift ([OURS OP-005] 28: no primary surface replacement).
+// No denoiser guides from the shift: only NRD takes the seen surface's light direction.
 void RAB_LastBounceDenoiserCallback(float3 light_position, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {}
 
 // This trace's light index as the last trace's or back (light_maps); -1: none. The sun is the sun.
@@ -742,16 +743,40 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   return surface;
 }
 
+// Whether what the pixel's mirror shows stands for the pixel in the reuse: which neighbours it takes, and where it looks for its path of
+// last frame. Only where the mirror is the surface's one lobe, as RTXPT lets a mirror stand for what it shows (spec:rtxpt@303b408:Rtxpt/
+// Shaders/PathTracer/PathTracerDenoisingLayersHandleHit.hlsli:131-133, :181-186; its reuse goes by the motion that surface leaves, :284-316,
+// Rtxpt/RTXDI/TemporalResampling.hlsl:63). Beside a matte lobe the pixel's own draw decides whether there is a record, and a choice may
+// hang only on what no draw changes [Junkins et al. 2026, Compatibility-Guided Neighbor Selection for ReSTIR, 4.3]. With every record,
+// RTXDI FullSample's, polished stone lost a tenth of its shine to its matte part by the neighbours, and under a moving eye a 25th by last
+// frame's place: only from the picture's place can a mirror's path be made again as it was, and only its own few draws looked there
+// (test\tw_rt_pt shine).
+bool PtPictureStands(uint2 pixel, RAB_Surface surface) { return PtPsrStands(pixel) && PtLobesOf(surface).matte <= 1e-5f; }
+
 // Compatibility-guided neighbour selection's G-buffer read (Matched ReSTIR Neighbours, Q10 (c)): false off the screen
 // or on the sky. The surface's own place, not its rays' start.
 // src: spec:rtxdi@fdbd9b3:Doc/ShaderAPI-RestirPT.md:89 RAB_GetNeighborSelectionSurface; Samples/FullSample/Shaders/LightingPasses/
-// RtxdiApplicationBridge/RAB_NeighborSelection.hlsli:21-31 (the G-buffer's place).
+// RtxdiApplicationBridge/RAB_NeighborSelection.hlsli:21-31 (the G-buffer's place). A mirror's is what it shows (PtPictureStands), at the
+// point of the pixel's view ray with that depth: PT/GenerateInitialSamples.hlsl:83-89.
 bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out float3 world_position, out float view_depth) {
   const RAB_Surface surface = RAB_GetGBufferSurface(pixel, false);
   world_normal = surface.normal;
   world_position = GlobalPlace(surface.position);
   view_depth = surface.view_depth;
-  return RAB_IsSurfaceValid(surface);
+  if (!RAB_IsSurfaceValid(surface)) return false;
+#if defined(MUTANT_PSR_CHOICE_BY_DRAW)
+  if (PtPsrStands(uint2(pixel))) {  // tests only: FullSample's, every record
+#elif defined(MUTANT_PSR_CHOICE_NEVER)
+  if (false) {  // tests only: the mirror's own surface, always
+#else
+  if (PtPictureStands(uint2(pixel), surface)) {
+#endif
+    const float3 eye = EyePlace(PT_EYE);
+    world_normal = pt_psr_normal[pixel].xyz;
+    view_depth = pt_psr_depth[pixel];
+    world_position = GlobalPlace(eye + (surface.position - eye) * (view_depth / surface.view_depth));
+  }
+  return true;
 }
 
 #include "Rtxdi/PT/ReSTIRPTParameters.h"
@@ -766,7 +791,7 @@ bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out fl
 #include "Rtxdi/PT/PathTracerRandomContext.hlsli"
 #include "Rtxdi/PT/PathReconnectibility.hlsli"
 
-// No denoiser guides from the shift ([OURS OP-005] 28). The library calls it between a shift's joint and that joint's light, so it is also where
+// No denoiser guides from the shift. The library calls it between a shift's joint and that joint's light, so it is also where
 // a joint to the sky asks its receiver: a surface may be joined to the sky only where its own draw would have been, or the neighbour's
 // path comes on top of the pixel's own unjoined one. The library asks that for a joint in mid-path only (HybridShift.hlsli:205-212).
 // src: Lin et al. 2026, ReSTIR PT Enhanced, 4.2 ("The roughness threshold also handles reconnection to environment lights"), supplemental 4;
@@ -839,6 +864,24 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
   // K-U9-0's control (b_u3d_1215 5.4): a replay one draw off its seed walks another path (must break the "> 2" class).
   if (!initial) RTXDI_GetNextRandom(random.replayRandomSamplerState);
 #endif
+  // Which walks record what a mirror shows: the pixel's first new path that meets one, and the moved ones, never a way back.
+  // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:104-134; called there from the top of RAB_PathTrace
+  // (RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:508).
+  user_data.psr.enabled = PT_PSR_ON
+                          && (initial ? !user_data.psr.recorded
+                                      : ((g_Const.flags & PT_PSR_RESAMPLED) != 0u
+                                         && (user_data.path_type == RTXDI_PTPathTraceInvocationType_Temporal
+                                             || user_data.path_type == RTXDI_PTPathTraceInvocationType_Spatial)));
+#if defined(MUTANT_PSR_NOT_EMPTIED)
+  if (user_data.psr.enabled && !any(user_data.psr.mirror[0] != 0.f)) {  // tests only: once a pixel, not before each walk
+#else
+  if (user_data.psr.enabled) {
+#endif
+    user_data.psr.length = 0.f;
+    user_data.psr.mirror = float3x3(1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f);
+    user_data.psr.active = false;
+    user_data.psr.recorded = false;
+  }
   [loop]
   while (ctx.GetBounceDepth() <= ctx.GetMaxPathBounce()) {
     ctx.BeginPathState();
@@ -859,6 +902,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
     ctx.SetBrdfRaySample(ray_sample);
     const bool mirrored = ray_sample.properties.IsDelta();
+    // From the first draw on, as long as every one is a mirror's: PSRUtils.hlsli:157-191.
+    if (user_data.psr.enabled) user_data.psr.active = mirrored && (primary || user_data.psr.active);
     // A mirror's path may go on for one bounce more.
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:86-98.
     if (mirrored && initial && PT_MIRROR_BOUNCES > 0u) {
@@ -903,7 +948,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     ray.Origin = (dot(ray_sample.outDirection, from.normal) < 0.f) ? from.behind : from.origin;
     ray.Direction = ray_sample.outDirection;
     ray.TMin = 0.f;
-    ray.TMax = PT_REACH;
+#if defined(MUTANT_MIRROR_PLAYER_RANGE)
+    ray.TMax = PT_REACH;  // tests only: the mirrored ray too
+#else
+    // The player's Range is how far light travels, not how far a mirror shows: its ray goes as far as the hybrid's (rt_path.hlsli).
+    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/GlassPass.hlsl:119-122 (the mirrored ray's own end).
+    ray.TMax = mirrored ? max(PT_REACH, 1.0e4f) : PT_REACH;
+#endif
 #if defined(PT_LAB_IDENTITY)
     if (initial) pt_drawn_rays[min((uint)ctx.GetBounceDepth(), 15u)] = ray.Direction;
 #endif
@@ -995,6 +1046,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
 #endif
     ctx.SetTraceResult(payload);
     if (!hit) {
+#if defined(MUTANT_PSR_SKY_RECORD)
+      user_data.psr.recorded = user_data.psr.enabled && user_data.psr.active;  // tests only
+#endif
       ctx.RecordPathRadianceMiss(random.initialRandomSamplerState);
 #if defined(PATH_PROBE)
       if (ProbeFurnace()) {
@@ -1049,6 +1103,34 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       }
       break;
     }
+    // The hit is read behind the primary's own draw and the miss, so that only what the path still asks for is held over the read: NVIDIA's
+    // order, the trace's result kept, the miss left, then the surface loaded and the record made. A mirror's first draw is sharp: nothing between ends it.
+    // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:526-548, :382, :263.
+    float3 sharp_colour = 0.f;
+    // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS OP-003: until R-2386 reads the hit's
+    // texture as NVIDIA does], else, as everywhere, a cell's.
+    if (sharp) sharp_colour = HitColour(surface_point.position, surface_point.face_normal);
+    if (user_data.psr.enabled && user_data.psr.active) {
+      // As soon as the hit is known, whether the path goes on or not: the record is the pixel's picture, not the path's.
+      // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:208-246, called while the hit is loaded
+      // (RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:263).
+      user_data.psr.length += payload.hit_distance;
+      user_data.psr.mirror = mul(user_data.psr.mirror, float3x3(float3(1.f, 0.f, 0.f) - 2.f * from.normal.x * from.normal,
+                                                                float3(0.f, 1.f, 0.f) - 2.f * from.normal.y * from.normal,
+                                                                float3(0.f, 0.f, 1.f) - 2.f * from.normal.z * from.normal));
+      user_data.psr.normal = mul(user_data.psr.mirror, surface_point.face_normal);
+      // A path's surfaces are matte until R-2386's materials: their own roughness and RrSpecularAlbedo(F0, roughness, dot(normal, view))
+      // come here with them, and no Russian roulette while `active` (RAB_PathTracer.hlsli:64-67, :474).
+      user_data.psr.roughness = 1.f;
+      user_data.psr.specular_albedo = 0u;
+#if defined(MUTANT_PSR_OWN_COLOUR)
+      const uint3 colour = uint3(saturate(from.albedo) * float3(2047.f, 2047.f, 1023.f) + 0.5f);  // tests only: the mirror's own
+#else
+      const uint3 colour = uint3(saturate(sharp_colour) * float3(2047.f, 2047.f, 1023.f) + 0.5f);
+#endif
+      user_data.psr.albedo = colour.r | (colour.g << 11) | (colour.b << 22);
+      user_data.psr.recorded = true;
+    }
     // The initial path's last ray brings only a sky: its context takes no light vertex past the last bounce
     // (InitialSamplingPathTracerContext.hlsli:203), and no next ray starts at its hit.
     if (initial && ctx.GetBounceDepth() == ctx.GetMaxPathBounce()) break;
@@ -1090,9 +1172,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
 #endif
     surface.transmittance = SurfaceTransmittance(SCENE_RECORD(query.CommittedInstanceID() + query.CommittedGeometryIndex()).z >> 16);
-    // What a sharp first ray meets is seen: the screen's colour where the screen shows that face [OURS OP-003: until R-2386 reads the hit's
-    // texture as NVIDIA does], else, as everywhere, a cell's.
-    surface.albedo = sharp ? HitColour(surface.position, surface.normal) : HitAlbedo(surface.position, surface.normal);
+    surface.albedo = sharp ? sharp_colour : HitAlbedo(surface.position, surface.normal);
 #if defined(PT_BODY_POINTS)
     if (initial) {
       const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
@@ -1180,6 +1260,39 @@ bool PtEndsInSky(RTXDI_PTReservoir reservoir) {
 float PtMovedDistance(RAB_Surface surface, RTXDI_PTReservoir reservoir, RAB_PathTracerUserData user_data) {
   if (reservoir.rcVertexLength != 2u) return user_data.first_distance;
   return PtEndsInSky(reservoir) ? SKY_HIT_DISTANCE : distance(EyePlace(reservoir.translatedWorldPosition), PT_LEAVING_PLACE(surface));
+}
+
+// Where the pixel's picture was last frame: a mirror's is what it shows (PtPictureStands), else the surface's own.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/TemporalResampling.hlsl:35-42, ComputeSmoothedDuplicationMap.hlsl:48.
+float3 PtShownMotion(uint2 pixel, RAB_Surface surface) {
+#if defined(MUTANT_PSR_SEARCH_BY_DRAW)
+  if (PtPsrStands(pixel)) return pt_psr_motion[pixel].xyz;  // tests only: FullSample's, every record
+#elif !defined(MUTANT_PSR_SEARCH_NEVER)
+  if (PtPictureStands(pixel, surface)) return pt_psr_motion[pixel].xyz;
+#endif
+  return PtMotion(pixel, surface.position, surface.view_depth);
+}
+
+// A path's record into the planes, for the pixel whose surface is `surface`, and Ray Reconstruction's hit distance with it: the whole way
+// from the surface the depth shows. `stands`: the pixel has this frame's record already, whose motion and depth stay. FullSample takes both
+// from the initial pass alone, and so does this one wherever that pass left them [OURS OP-440: a later pass gives them where none did,
+// for they share the texel of the stamp]. What moves by itself behind a mirror counts as standing still until the bodies' table says where it was.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:193-206, :229-240, :284-327; the hit distance: DLSS-RR
+// Integration Guide 3.4.9 (FullSample hands none over).
+void PtStorePsr(uint2 pixel, RAB_Surface surface, PtPsr psr, bool stands) {
+  pt_psr_normal[pixel] = float4(psr.normal, psr.roughness);
+  pt_psr_albedo[pixel] = psr.albedo;
+  pt_psr_specular[pixel] = psr.specular_albedo;
+  specular_hit_distance[pixel] = psr.length;
+#if defined(MUTANT_PSR_STANDS_NEVER)
+  stands = false;  // tests only
+#endif
+  if (stands) return;
+  const float3 picture = surface.position - psr.length * surface.view_direction;
+  const float view_depth = ClipOf(picture, view_projection).w;
+  const float4 clip = ClipOf(picture, previous_view_projection);
+  pt_psr_depth[pixel] = view_depth;
+  pt_psr_motion[pixel] = float4((clip.w > 0.f) ? PtCameraMotion(picture, clip.w, view_depth) : 0.f, PT_PSR_STAMP);
 }
 
 #else

@@ -4903,7 +4903,7 @@ void ReflectPixel(uint2 id) {
     }
     draws += 1.f;
     // An older host's draw below the horizon drawn again, twice at most: the draws kept above it have the lobe's
-    // distribution there, so the weighted shares stay exact (at the default lobe at most 4e-5 of the samples still below).
+    // distribution there, so the weighted shares stay exact (at the default lobe at most 6e-5 of the samples still below).
     [loop]
     for (uint redraw = 1u; redraw <= (bounded ? 0u : 2u) && n_dot_l <= 0.f; ++redraw) {
       direction = GgxDirection(basis, view, view_local, alpha,

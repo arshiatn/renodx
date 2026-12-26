@@ -1,0 +1,46 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// What a mirror shows, for Ray Reconstruction (NVIDIA's primary surface replacement, all three of its switches on as shipped): where a
+// path's first draws are a mirror's, the first surface seen in it that is none, with its normal, roughness and colours and the motion of
+// its picture. The depth stays the mirror's. rr_psr.hlsl hands it over; rt_rtxdi_pt_bridge.hlsli records it (RAB_PathTrace) and keeps it
+// (PtStorePsr). Written new from RTXDI FullSample's.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:104-350; Source/RenderPasses/LightingPasses/
+// LightingPasses.h:92-94; Source/App/SceneRenderer.cpp:1645-1668.
+// Not there: the direction and the length of the light that leaves the seen surface (NRD's; Ray Reconstruction takes the whole colour).
+// Other than there: the order of the mirrors' matrices is RTXPT's (spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/
+// PathTracerDenoisingLayersHandleHit.hlsli:63-82, :288, :296), for FullSample's is wrong from the second mirror on; the record is emptied
+// before each walk that makes one, for one user data serves up to four neighbours here
+// (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/SpatialResampling.hlsli:182-226).
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_PSR_HLSLI_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_PSR_HLSLI_
+
+// The record of each pixel, at the render size. No clearing: only the frame's own stamp in motion.w is one [OURS OP-440: storage;
+// FullSample clears its planes each frame, SceneRenderer.cpp:1450-1461].
+RWTexture2D<float4> pt_psr_motion : register(u148);    // xy pixels to last frame's place, z the change of view depth, w PT_PSR_STAMP
+RWTexture2D<float4> pt_psr_normal : register(u149);    // the normal as the mirrors show it, the roughness
+RWTexture2D<uint> pt_psr_albedo : register(u150);      // the base colour, linear, 11, 11 and 10 bits
+RWTexture2D<uint> pt_psr_specular : register(u151);    // the specular albedo, the same
+RWTexture2D<float> pt_psr_depth : register(u183);      // Matched ReSTIR Neighbours alone (else null): the picture's view depth
+// Minus the stamp: the water's (rt_pt_water.hlsl), whose planes hold the share of the mirrored light in motion.x, the water's own specular
+// albedo in the normal's place, and what it mirrors in the others.
+#define PT_PSR_STAMP float((g_Const.runtime.frameIndex & 0x7FFFFFu) + 1u)
+
+struct PtPsr {
+  float length;          // from the pixel's surface to the recorded one, the whole way (metres)
+  float3x3 mirror;       // v as the mirrors show it: mul(mirror, v)
+  float3 normal;
+  float roughness;
+  uint albedo;
+  uint specular_albedo;
+  bool enabled;          // this walk records
+  bool active;           // every draw so far was a mirror's
+  bool recorded;
+};
+
+// Whether the pixel has a record of this frame.
+bool PtPsrStands(uint2 pixel) { return PT_PSR_ON && pt_psr_motion[pixel].w == PT_PSR_STAMP; }
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_PSR_HLSLI_

@@ -19,7 +19,7 @@
 void main(uint2 pixel : SV_DispatchThreadID) {
   if (any(pixel >= uint2(width, height))) return;
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
-  const float2 motion = RAB_IsSurfaceValid(surface) ? PtMotion(pixel, surface.position, surface.view_depth).xy : 0.f;
+  const float2 motion = RAB_IsSurfaceValid(surface) ? PtShownMotion(pixel, surface).xy : 0.f;
   const int2 previous = int2(round(float2(pixel) + motion));
   const bool previous_valid = (g_Const.flags & PT_HISTORY) != 0u && all(previous >= 0) && all(previous < int2(width, height));
   RTXDI_PTComputeSmoothedDuplicationMap(pixel, uint2(width, height), g_Const.restirPT.decorrelation.decorrelationEmaFactor, previous, previous_valid);

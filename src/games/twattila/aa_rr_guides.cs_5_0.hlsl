@@ -225,7 +225,8 @@ void main(uint3 id : SV_DispatchThreadID)
   if (drawn_since) {
     diffuse_albedo[id.xy] = float4(0.5f, 0.5f, 0.5f, 1.f);
     specular_albedo[id.xy] = float4(0.f, 0.f, 0.f, 1.f);
-    normals[id.xy] = float4(normalize(g_camera_position - on_ray.xyz / on_ray.w), 0.f);
+    // -2: what stands here now is not the surface the paths left a record of (the helper's rr_psr.hlsl paints none over it).
+    normals[id.xy] = float4(normalize(g_camera_position - on_ray.xyz / on_ray.w), -2.f);
     roughness[id.xy] = 1.f;
     specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(1.f);
     specular_f0[id.xy] = 0.f;
@@ -324,8 +325,8 @@ void main(uint3 id : SV_DispatchThreadID)
   const float3 specular = lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight);
   diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, specular), 1.f);
   specular_albedo[id.xy] = float4(specular, 1.f);
-  // The -1 the main build left on water under whole reflections stays with it.
-  if ((g_late_layers & LATE_BENT) == 0u) normals[id.xy] = float4(guide_normal, 0.f);
+  // The water's mark, for its mirrored layer (rr_psr.hlsl). The -1 the main build left on water under whole reflections stays with it.
+  if ((g_late_layers & LATE_BENT) == 0u) normals[id.xy] = float4(guide_normal, -1.f);
   roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
   if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(max(0.0300061f, g_water_roughness));
   specular_f0[id.xy] = float4(pow(max(colour.a * material.rgb, 0.f), 1.f / 2.2f), 1.f);
