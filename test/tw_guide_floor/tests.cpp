@@ -192,7 +192,7 @@ int main(int argc, char** argv) {
   view[(39 * 4) + 2] = view[(39 * 4) + 3] = 1.f / GUIDE_SIZE;
   const std::array<std::vector<float>, 2> warhammer3_settings = {view, {1.f, 0.f, 0.f, 0.f}};
   for (const bool planted : {false, true}) {
-    const auto shader = Shader(warhammer3, "", planted ? "sky ? (float3)0.5f : " : "", "");
+    const auto shader = Shader(warhammer3, "", planted ? "sky ? (float3)0.5f : RrDiffuseAlbedo(diffuse, reflectance)" : "", "RrDiffuseAlbedo(diffuse, reflectance)");
     for (const Texel& colour : {Texel{0.25f, 0.5f, 0.75f, 1.f}, Texel{}}) {
       const auto guides = Guides(shader.Get(), {.colour = colour}, warhammer3_settings);
       row(colour[0] > 0.f ? "warhammer3, the sky over a colour" : "warhammer3, the sky over black", Holds(guides[0], 0.5f) && Holds(guides[1], 0.f), planted, guides);
