@@ -182,6 +182,9 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 //   event (the denoiser's history reset, the reservoirs kept).
 // - RT_DI_UNIFIED_HYBRID_*: that feature alone back to the hybrid (the trace request's: the primary rays and the sun, the
 //   torch DI, the fog), the others stay in the mode; a change is that feature's mode event (on or off), not a route's.
+// - RT_DI_UNIFIED_EXPECTED (the trace request; no version, a helper that does not know it ignores it): this battle's Light Bounces ask
+//   ReSTIR PT (RT_RESTIR_PT_BOUNCE). Said from the very first trace on, before any bounce did, so that what else wants the card's last
+//   memory waits for ReSTIR PT's (R-2987). Nothing else goes by it.
 // Values proposed by U1 (ours: the design names the meanings, not the numbers); 256 kept for U6p's smoke fallback.
 // - RT_DI_SUN (R-2545): the sun is one more light of the torches' memory. Sent with RT_DI_LIGHTS in both requests of a frame, the
 //   trace's (every surface pixel gets a memory: RT_SUN_SHADOWS, RT_LOCAL_LIGHTS with the light mask, the light surface and the DI
@@ -207,6 +210,7 @@ constexpr uint32_t RT_DI_SUN = 512;
 //   Not with RT_DI_SUN: the sun stays out, RT_DI_OK_SUN clear.
 constexpr uint32_t RT_DI_BEFORE_BOUNCE = 2048;
 constexpr uint32_t RT_DI_NRD = 4096;
+constexpr uint32_t RT_DI_UNIFIED_EXPECTED = 16384;
 // Torch light for smoke, the store of light in space (v75, a trace request's; R-2522): the helper writes one of the two sets of
 // Shared::rt_volume_light, the one `rt_frame` & 1 names, and answers that frame's number in rt_volume_frame when it records the
 // pass. A steady request is recorded after the add-on draws with it, and only once its slot is free: several frames later while the

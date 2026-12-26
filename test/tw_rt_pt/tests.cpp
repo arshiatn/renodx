@@ -1088,7 +1088,9 @@ int main(int argc, char** argv) {
         if (wanted(spatial)) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
       if (wanted("sky")) SkyTest(&gpu, argv[1], argv[3]).Run();
-      if (wanted("nrd")) CheckNrdDistance(&gpu, argv[1], argv[3]);
+      if (wanted("nrd")) {
+        for (const bool grass : {false, true}) CheckNrdDistance(&gpu, argv[1], argv[3], grass);
+      }
       if (wanted("shine")) ShineTest(&gpu, argv[1], argv[3], 0).Run();
       if (wanted("dark")) SkyTest(&gpu, argv[1], argv[3]).RunDark();
       if (wanted("lights")) LightsTest(&gpu, argv[1], argv[3]).Run();

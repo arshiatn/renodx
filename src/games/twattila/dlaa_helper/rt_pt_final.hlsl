@@ -66,7 +66,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   RTXDI_PTApplyDecorrelation(pixel, pixel, reservoir, g_Const.restirPT.decorrelation, g_Const.restirPT.bufferIndices,
                              g_Const.restirPT.reservoirBuffer, g_Const.runtime.frameIndex);
   // [OURS] 35: a pixel without a base colour shows no light, and its w 0 keeps it out of the Light Bounce apply's gather,
-  // which would spread its 0 over its neighbours (the add-on's light_bounce_apply.hlsli).
+  // which would spread its 0 over its neighbours (the add-on's light_bounce_apply.hlsli), and out of NRD (rt_nrd_front.hlsl).
   const float3 colour = PtLobeColour(surface);
   float3 matte = reservoir.weightSum * reservoir.targetFunction;
   if (PtShines(surface)) {

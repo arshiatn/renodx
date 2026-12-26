@@ -9247,8 +9247,10 @@ class RtScene12 {
               words += word;
             }
           }
-          if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame)) {
+          if (words.empty() && !EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame, false)) {
             words = " memory";
+          } else if ((words == " scale" || words == " scale lights" || words == " lights") && pt_refused_bytes_ != UINT64_MAX) {
+            EnsurePt(list, width, height, PtPassesOf(MakePtConstants(pt_frame).restirPT), lobes_sent, frame, true);
           }
           if (words.empty() && lobes_sent && pt_psr_[0]) {
             // The list's barriers for `textures` went out before the planes were there; the one at its end holds them.
@@ -11725,12 +11727,19 @@ class RtScene12 {
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_PATHS);
       }
-      // From its first final no on, also while a later look waits for the last frame's scene to go: the player reads one word.
-      if (!pt_ready_ && pt_refused_bytes_ != UINT64_MAX && (pt_refusals_ != 0 || !PtWantsRoom(frame))) {
+      // From its first final no on, also while a later look waits for the last frame's scene to go: the player reads one word. Not once the
+      // next look is due and nobody took it: it found room, or the request's resolution keeps ReSTIR PT out.
+      if (!pt_ready_ && pt_refused_bytes_ != UINT64_MAX && (pt_refusals_ != 0 || !PtWantsRoom(frame)) && static_cast<int32_t>(pt_again_frame_ - frame) > 0) {
         di_ok_.fetch_or(dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
       } else {
         di_ok_.fetch_and(~dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM);
       }
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      if (const bool no_room = (di_ok_.load() & dlaa_bridge::RT_DI_OK_UNIFIED_NO_ROOM) != 0; no_room != std::exchange(no_room_told_, no_room)) {
+        slow_report_ += std::format("{}[TW ray tracing] Test: ReSTIR PT's answer 'no room' {} at frame {} (trace {}).", (slow_report_.empty() ? "" : "\n"),
+                                    (no_room ? "on" : "off"), frame, scene_);
+      }
+#endif
     }
 #endif
     LARGE_INTEGER submit_start;
@@ -18911,8 +18920,9 @@ class RtScene12 {
   // more goes (PtWantsRoom) and it is asked again after PT_ROOM_FRAMES; then it is said, and asked again 60 frames later, then after
   // twice as long each time, up to 64 times [NV: dxvk-remix rtx_geometry_initializer.cpp:190-194, :216-219]. At once for less, a new
   // set, a new scene or the mode chosen again. `mirrors`: the planes of what the mirrors show too, kept from then on; without room for
-  // them it runs without (said, tried again with a new set, a new scene or the mode chosen again).
-  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, uint32_t frame) {
+  // them it runs without (said, tried again with a new set, a new scene or the mode chosen again). `look_only`: the Light Bounce is not
+  // at every pixel, or its lamps need ReSTIR GI's samples: the look alone where it is due, and nothing is made.
+  bool EnsurePt(ID3D12GraphicsCommandList4* list, uint32_t width, uint32_t height, const PtPasses& passes, bool mirrors, uint32_t frame, bool look_only) {
     static_assert(sizeof(RTXDI_PackedPTReservoir) == PT_RESERVOIR_BYTES);
     pt_used_ = frame;
     const PtSizes sizes = PtSizesOf(width, height);
@@ -18943,6 +18953,7 @@ class RtScene12 {
 #endif
     const bool again = bytes >= pt_refused_bytes_;
     if (again && static_cast<int32_t>(pt_again_frame_ - frame) > 0) return false;
+    if (look_only && !again) return false;
     const bool maps = passes.duplication_map || passes.smoothed_map;
     const bool sized = pt_size_ == std::array{width, height};
     const uint64_t pixels = uint64_t{width} * height;
@@ -19025,6 +19036,7 @@ class RtScene12 {
       refuse();
       return false;
     }
+    if (look_only) return false;  // the look stays due: the add-on asks at every pixel again
     // One table for every slot: its views change once the GPU is past every list that may read them, and what they named goes then.
     if (!WaitFor(own_value_)) return false;
     pt_short_ = again;
@@ -30127,6 +30139,9 @@ class RtScene12 {
   std::string pt_ran_;  // its first, temporal and spatial kernels at the last log line
   std::string pt_lights_;  // its lights' sizes and tries at the last log line
   std::string pt_said_ = "off: not asked";  // how it ran at the last log line
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+  bool no_room_told_ = false;  // its answer "no room" at the last log line
+#endif
   bool pt_no_gi_said_ = false;              // "ReSTIR GI has no memory" was said
   // Between the worker and the request thread (StartPt): the last Light Bounce request that asked it found all it needs; the frame
   // from which it runs. PT_WAITS: half the numbers' ring, a frame before that one.

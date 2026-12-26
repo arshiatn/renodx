@@ -54,6 +54,9 @@ $mutants = @(
   @('no flags BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, float3(1.f, 0.1f, 20.f), 1.f)'),
   @('BOUNCE.compressed.hit_distance', '((bounce_guides & 2u) != 0u) ? hit_distance[packed_id]', '(false) ? hit_distance[packed_id]'),  # compressed twice
   @('no flags BOUNCE.compressed.normal', '(bounce_guides & 1u) != 0u', 'bounce_guides != 0u'),
+  @('BOUNCE.colourless', 'const bool left_out = traced_texel && position.w > 0.f && bounce[packed_id].w <= 0.f;', 'const bool left_out = false;'),  # a texel without a base colour goes in as a black one
+  @('BOUNCE.view_z', 'traced_texel && position.w > 0.f && bounce[packed_id].w <= 0.f;', 'traced_texel && all(bounce[packed_id].rgb <= 0.f);'),  # a dark one left out
+  @('BOUNCE_FINISH.field2.refused', 'position.w > 0.f && bounce[packed_id].w <= 0.f;', 'position.w > 0.f && bounce[id.xy].w <= 0.f;'),  # asked beside the packed place
   @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[packed_id].rgb, bounce_hit, true)', 'float4(bounce[packed_id].rgb, bounce_hit)'),
   @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone

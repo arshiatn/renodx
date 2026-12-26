@@ -81,6 +81,26 @@ inline View Board(const std::string& name, double aside, bool open) {
           .bounces = 0, .shade = false};
 }
 
+// A body of 0.5 x 0.5 x 1.8 m (Picture's box, scaled) walks 2.3 cm a frame to the right over open ground, 39 m from the nearest wall. The
+// sky alone shines (Worker::Create gives its cube).
+inline std::array<double, 2> SkyWalkPlace(uint32_t number) { return {-0.6 + (0.023 * number), -30.}; }
+inline View SkyWalk() {
+  return {.name = "sky_walk", .at = [](uint32_t number) {
+            constexpr double SIDE = 0.5;
+            const std::array<double, 2> at = SkyWalkPlace(number);
+            BodyPose body;
+            for (size_t axis = 0; axis < 3; ++axis) {
+              const double scale = (axis == 1 ? 1.8 : SIDE) / BOX_SIZE[axis];
+              body.rows[axis][axis] = static_cast<float>(scale);
+              if (axis != 1) {
+                body.rows[axis][3] = static_cast<float>(at[axis / 2] - (SIDE / 2.) - (BOX_CORNER[axis] * scale));
+              }
+            }
+            return Moment{.camera = PictureCameraAt({0., 2.6, -33.4}, 0., -0.62), .lamps = {}, .sun = false, .bodies = {body}};
+          },
+          .bounces = 0, .shade = false, .sky_first = true};
+}
+
 inline const Form SHIPPED = {.name = "near1", .setting = Setting::SHIPPED};
 
 // A device, a picture and their stage for one thread.
@@ -101,6 +121,9 @@ struct Worker {
     }
     stage = std::make_unique<Stage>(gpu.get(), picture.get());
     pairs = std::make_unique<PairTest>(gpu.get(), picture.get(), stage.get(), repository, include, "patterns");
+    if (part == "sky_walk") {
+      picture->sky_cube = {1.f, 1.f, 1.f, 1.f, 1.f, 1.f};
+    }
     const bool edge = part == "edge" || part == "board" || part == "pair_edge";
     return edge ? picture->CreateSoftEdge(part == "board") : picture->Create();
   }
@@ -146,6 +169,9 @@ class ReuseTest {
     }
     if (part_ == "boost") {
       Boost();
+    }
+    if (part_ == "sky_walk") {
+      SkyShade();
     }
     if (part_ == "lag") {
       Lag();
@@ -470,6 +496,70 @@ class ReuseTest {
     }
   }
 
+  // R-2801's H-8: the sky's shade of a walking body, NVIDIA's unbiased form against the exact light of the same frame, in rings of half a
+  // metre on the ground around it, before it and behind it: at most 3 % off and five errors. Its fault: the neighbours' paths join
+  // without their shadow ray. The shipped form is told, not judged.
+  void SkyShade() {
+    constexpr uint32_t STARTS = 64;
+    constexpr uint32_t FRAME = 48;
+    constexpr size_t PARTS = 8;  // four rings, the half behind the body first
+    const View view = SkyWalk();
+    const std::vector<Row4> sum = crew_.Truth(view, FRAME);
+    // The view as it stands at that frame: one more frame of it here.
+    if (sum.empty() || stage_.Truth(view, FRAME, 1).empty()) return Ended(false, "sky_walk: the truth");
+    std::vector<size_t> part_of(PICTURE_PIXELS, PARTS);
+    std::array<double, PARTS> truth = {};
+    std::array<size_t, PARTS> pixels = {};
+    const std::vector<Row4> positions = picture_->Positions();
+    const std::array<double, 2> body = SkyWalkPlace(FRAME);
+    for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
+      const Row4& at = positions[pixel];
+      const double x = at[0] - body[0];
+      const size_t ring = static_cast<size_t>(std::hypot(x, at[2] - body[1]) / 0.5);
+      if (!(at[3] > 0.f) || at[1] > 0.01f || ring >= PARTS / 2) continue;
+      part_of[pixel] = (ring * 2) + (x > 0. ? 1 : 0);
+      truth[part_of[pixel]] += (Luminance(sum[pixel * 2]) + Luminance(sum[(pixel * 2) + 1])) / TRUTH_FRAMES;
+      ++pixels[part_of[pixel]];
+    }
+    Form unshadowed = Unshadowed();
+    for (const Form& form : {NearForm(Setting::UNBIASED, 1), unshadowed, SHIPPED}) {
+      std::vector<double> light(size_t{STARTS} * PARTS);  // by start
+      const auto play = [&] {
+        return crew_.Each(STARTS, [&](Stage* stage, uint32_t start) {
+          return stage->Play(view, form, start, FRAME + 1, [&](uint32_t number, Chain*) {
+            if (number != FRAME) return true;
+            const std::vector<Row4> picture = stage->Shown()->Bounce();
+            for (size_t pixel = 0; pixel < picture.size(); ++pixel) {
+              if (part_of[pixel] < PARTS) {
+                light[(size_t{start} * PARTS) + part_of[pixel]] += Luminance(picture[pixel]);
+              }
+            }
+            return true;
+          });
+        });
+      };
+      if (!crew_.Kept(std::format("sky_walk_{}_{}", form.name, static_cast<char>(form.setting)), &light, play)) return Ended(false, "sky_walk: the plays");
+      std::string text;
+      size_t off = 0;
+      for (size_t part = 0; part < PARTS; ++part) {
+        double mean = 0.;
+        double square = 0.;
+        for (uint32_t start = 0; start < STARTS; ++start) {
+          const double value = light[(size_t{start} * PARTS) + part] / truth[part];
+          mean += value / STARTS;
+          square += value * value / STARTS;
+        }
+        const double error = std::sqrt(std::max(square - (mean * mean), 0.) / (STARTS - 1));
+        off += (std::abs(mean - 1.) > 0.03 + (5. * error)) ? 1 : 0;
+        text += std::format("; {:.1f} m {}: {:+.2f} % (error {:.2f} %, {} pixels)", 0.5 * static_cast<double>((part / 2) + 1), (part % 2 == 0) ? "behind" : "before", 100. * (mean - 1.), 100. * error, pixels[part]);
+      }
+      const bool fault = form.name == unshadowed.name;
+      Check(form.setting == Setting::SHIPPED || (off != 0) == fault,
+            std::format("H-8{}: the sky's shade of a walking body, {} of {} parts over 3 %{}", form.setting == Setting::SHIPPED ? " as shipped (told)" : (fault ? " control, no shadow ray" : ""), off, PARTS, text));
+    }
+    Check(std::ranges::all_of(pixels, [](size_t count) { return count >= 100; }), "H-8: every part has its pixels");
+  }
+
   // R-2565 step 0: how far a walking board's shadow in the bounce light trails behind the truth of the same frame.
   void BoardTrails() {
     constexpr uint32_t STARTS = 64;
@@ -689,7 +779,7 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | sky_walk | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
     return 2;
   }
   CreateDirectoryA("planes", nullptr);
