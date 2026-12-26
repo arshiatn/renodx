@@ -5990,6 +5990,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   auto& objects = runtime.objects;
   // A refused request let the frame's captures go: a second one this frame would send an empty scene.
   if (!Enabled() || runtime.traced_frame == runtime.frame || runtime.refused_frame == runtime.frame) return false;
+  // The game's predicate would skip our copies, updates and dispatches too, and none of them is asked for again.
+  const PredicateOff predicate_off(native);
   runtime.trace_asked = true;
   runtime.light_history.NoteView(camera.view_projection, runtime.frame);
   const CpuTime timed(runtime.timed ? &runtime.costs.trace_ticks : nullptr);
@@ -6325,8 +6327,6 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       constexpr std::array<float, 4> NONE = {};
       constexpr D3D11_BOX MARK = {.left = 12, .top = 0, .front = 0, .right = 13, .bottom = 1, .back = 1};
       dlaa_bridge::BeforeSharedWrites(native);
-      // The game's predicate would skip an update too: this one is not asked for again.
-      const PredicateOff predicate_off(native);
       native->UpdateSubresource(dlaa_bridge::bridge.rt_sun.texture.Get(), 0, &MARK, NONE.data(), 16, 0);
       runtime.fog_numbers_frame = UINT64_MAX;
     }
