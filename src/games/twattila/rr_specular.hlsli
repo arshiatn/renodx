@@ -47,6 +47,21 @@ float ReflectAlphaOf(float roughness, bool squared_lobe) {
   return LEAST_REFLECT_ALPHA / max(gloss * gloss, 0.0625f);
 }
 
+// The linear roughness of the highlight Attila's own torches make (tw_point_light.hlsli), for whoever cleans that light: NRD's pair
+// (rt_nrd_front.hlsl) and Ray Reconstruction (aa_rr_guides). Never for another game's: Rome II's bell is twice as wide (0xEB8E5349).
+// The game's highlights lie round the mirrored direction. Skin's is Phong's. The other is a bell over the angle,
+// lobe_sigma = 0.00696 / (gloss^2 + 0.004) radians wide (its own numbers: half a degree x sqrt(2 / pi), its disk's share at gloss 0):
+// Phong's of exponent 1 / lobe_sigma^2 [REF: Wang et al., "All-Frequency Rendering of Dynamic, Spatially-Varying Reflectance", 2009,
+// supplement: Blinn-Phong's sharpness is n, that of exp(-(x / m)^2) is 2 / m^2; NRD's spherical Gaussians are of the same source].
+// Four times the exponent round the half vector [REF: Fisher and Woo, "R.E versus N.H Specular Highlights", Graphics Gems IV, 1994,
+// pages 388 to 400], as a linear roughness [NV: Donut brdf.hlsli:33-36 SpecPowerToRoughness gives alpha]. Not ReflectAlphaOf's width:
+// that one ends at gloss 0.25, for the reflections' rays, and nearly all of a battle lies below it, by day and by night.
+float GameShineRoughness(float gloss, bool skin) {
+  const float narrowness = (gloss * gloss + 0.004f) / 0.00696f;
+  const float exponent = skin ? (63.f * gloss + 1.6f) : (narrowness * narrowness);
+  return sqrt(sqrt(2.f / (4.f * exponent + 2.f)));
+}
+
 // The G-buffer roughness (ReflectAlphaOf's input) a roughness guide's value stands for. `lobe_guide`: the guide holds the
 // traced lobe's linear roughness, Ray Reconstruction's unit (Attila's aa_rr_guides since 3989d8a89: sqrt(ReflectAlphaOf),
 // 0 for a mirror), so ReflectAlphaOf's inverse; else (the other games' guides) the G-buffer roughness itself.

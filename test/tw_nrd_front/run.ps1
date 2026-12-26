@@ -127,12 +127,12 @@ $mutants = @(
   # its exponent not turned to the half vector's.
   @('PAIR.both.roughness', 'if ((pair_flags & PAIR_TORCHES) != 0u) {', 'if (false) {'),
   @('PAIR.squared_lobe.roughness', 'ReflectAlphaOf(GlossRoughness(gloss), true)', 'ReflectAlphaOf(1.f - gloss, true)'),
-  @('PAIR.both.roughness', '(gloss * gloss + 0.004f)', '((1.f - GlossRoughness(gloss)) * (1.f - GlossRoughness(gloss)) + 0.004f)'),
-  @('PAIR.both.roughness', '(surface.model == TW_POINT_LIGHT_SKIN) ? (63', '(false) ? (63'),
+  @('PAIR.both.roughness', 'GameShineRoughness(gloss,', 'GameShineRoughness(1.f - GlossRoughness(gloss),'),
+  @('PAIR.both.roughness', '(gloss, surface.model == TW_POINT_LIGHT_SKIN)', '(gloss, false)'),
   @('PAIR.squared_lobe.roughness', '    if (squared_lobe) {', '    if (squared_lobe && surface.model != TW_POINT_LIGHT_SKIN) {'),
-  @('PAIR.both.shine_distance', '4.f * exponent + 2.f', 'exponent + 2.f'),
-  @('PAIR.both.roughness', '(gloss * gloss + 0.004f)', '(max(gloss * gloss, 0.0625f) + 0.004f)'),  # no wider than the reflections' rays
-  @('PAIR.both.shine_distance', '(gloss * gloss + 0.004f)', '(max(gloss * gloss, 0.0625f) + 0.004f)'),
+  @('PAIR.both.shine_distance', 'GameShineRoughness(gloss, surface.model == TW_POINT_LIGHT_SKIN)', 'sqrt(sqrt(2.f / (0.5f / pow(GameShineRoughness(gloss, surface.model == TW_POINT_LIGHT_SKIN), 4.f) + 1.5f)))'),
+  @('PAIR.both.roughness', 'GameShineRoughness(gloss,', 'GameShineRoughness(max(gloss, 0.25f),'),  # no wider than the reflections' rays
+  @('PAIR.both.shine_distance', 'GameShineRoughness(gloss,', 'GameShineRoughness(max(gloss, 0.25f),'),
   @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths_metres : torch.w', 'paths_metres'),
   @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
   @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),

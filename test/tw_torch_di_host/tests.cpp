@@ -1147,7 +1147,7 @@ static bool RealTorches(Scene* scene) {
                   ? 0
                   : 1;
   // Rule 6: without the rays' reflections the guides hold the roughness a real torch shines by, only with Ray Reconstruction and
-  // only where the rays light the torches (Ray-Traced Shadows on).
+  // only where the rays light the torches (Ray-Traced Shadows on); there the width of the game's own highlight with the game's look.
   const auto guides_of = [](float torch_light, float reflections, bool reconstructing, float sun_shadows) {
     core::Sliders sliders;
     sliders.sun_shadows = sun_shadows;
@@ -1164,12 +1164,16 @@ static bool RealTorches(Scene* scene) {
     aa.ray_reconstruction = true;
     core::Configure(settings, &aa);
     bridge_api::bridge.reconstructing = before;
-    return std::pair{settings.reflection_squared_lobe, aa.reflection_squared_lobe};
+    return std::array{settings.reflection_squared_lobe, aa.reflection_squared_lobe, aa.game_shine};
   };
+  constexpr std::array REAL_SHINE = {true, true, false};
+  constexpr std::array GAME_SHINE = {false, false, true};
+  constexpr std::array NO_SHINE = {false, false, false};
   core::internal::whole_ready.store(false);
-  wrong[6] += (guides_of(0.f, 0.f, true, 1.f) == std::pair{true, true} && guides_of(1.f, 0.f, true, 1.f) == std::pair{false, false}
-               && guides_of(0.f, 1.f, true, 1.f) == std::pair{false, false} && guides_of(0.f, 0.f, false, 1.f) == std::pair{false, false}
-               && guides_of(0.f, 0.f, true, 0.f) == std::pair{false, false})
+  wrong[6] += (guides_of(0.f, 0.f, true, 1.f) == REAL_SHINE && guides_of(1.f, 0.f, true, 1.f) == GAME_SHINE
+               && guides_of(0.f, 1.f, true, 1.f) == NO_SHINE && guides_of(0.f, 0.f, false, 1.f) == NO_SHINE
+               && guides_of(0.f, 0.f, true, 0.f) == NO_SHINE && guides_of(1.f, 1.f, true, 1.f) == NO_SHINE
+               && guides_of(1.f, 0.f, false, 1.f) == NO_SHINE && guides_of(1.f, 0.f, true, 0.f) == NO_SHINE)
                   ? 0
                   : 1;
   // Rule 7: Real is what 64-bit Attila starts with, by the row and by the RT/PT button.

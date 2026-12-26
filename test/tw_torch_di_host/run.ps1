@@ -213,7 +213,11 @@ $mutants = @(
   @{ N = 95; Gate = 26; File = 'rt_core.hpp'; What = 'an occlusion of the display''s size'; Anchor = "      .Width = dlaa_bridge::bridge.input_width,`n      .Height = dlaa_bridge::bridge.input_height,`n      .MipLevels = 1,`n      .ArraySize = 1,`n      .Format = format,"
      Edit = "      .Width = (tw_host_mutant == 95 ? dlaa_bridge::bridge.width : dlaa_bridge::bridge.input_width),`n      .Height = dlaa_bridge::bridge.input_height,`n      .MipLevels = 1,`n      .ArraySize = 1,`n      .Format = format," },
   @{ N = 96; Gate = 27; File = 'light_bounce.hpp'; What = 'the light told under the Light Bounce''s lock'; Anchor = '  internal::SeeLight(device.Get(), light.Get(), desc);'
-     Edit = "  std::unique_lock bounce_lock(internal::runtime.mutex, std::defer_lock);`n  if (tw_host_mutant == 96) bounce_lock.lock();`n  internal::SeeLight(device.Get(), light.Get(), desc);" }
+     Edit = "  std::unique_lock bounce_lock(internal::runtime.mutex, std::defer_lock);`n  if (tw_host_mutant == 96) bounce_lock.lock();`n  internal::SeeLight(device.Get(), light.Get(), desc);" },
+  @{ N = 98; Gate = 19; File = 'rt_scene.hpp'; What = 'rule 6: the guides stop at 0.32 beside the game''s own torch look'; Anchor = 'aa->game_shine = settings.local_lights && !settings.reflections &&'
+     Edit = 'aa->game_shine = tw_host_mutant != 98 && (settings.local_lights || tw_host_mutant == 100) && (!settings.reflections || tw_host_mutant == 99) &&' },
+  @{ N = 99; Gate = 19; What = 'rule 6: the torches'' width in the guide of the rays'' reflections' },
+  @{ N = 100; Gate = 19; What = 'rule 6: the torches'' width where the rays do not light them' }
 )
 # Not mutants: what the tests hold still, off unless a gate says so.
 $switches = @(

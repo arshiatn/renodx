@@ -262,6 +262,8 @@ struct Settings {
   float water_roughness = 0.f;  // the guides' least roughness on water (rt_scene's Softer Water Reflections; 0: their own)
   // The guides' roughness by the traced reflections' Squared Lobe (rt_scene Configure; the helper's PATH_SQUARED_LOBE).
   bool reflection_squared_lobe = false;
+  // Attila 64: the guides' roughness by the highlight of the game's own torch look instead (rt_scene Configure).
+  bool game_shine = false;
   // Ray Reconstruction's specular guide on water: WATER_GUIDE_NVIDIA (the DLSS-RR guide's, Attila 64's default),
   // WATER_GUIDE_CONSTANT (the add-ons without its row) or WATER_GUIDE_FADED.
   uint32_t water_guide = WATER_GUIDE_CONSTANT;
@@ -347,7 +349,7 @@ struct GuidesCamera {
   uint32_t water_guide = WATER_GUIDE_CONSTANT;  // Settings::water_guide (Attila's guide)
   float water_fade_motion = 1.f;  // WATER_GUIDE_FADED's motion to the constant: one display pixel in render pixels
   uint32_t water_census = 0;      // 1: a traced frame's water motion census (u4)
-  uint32_t late_layers = 0;       // aa_rr_late_guides: LATE_*; aa_rr_guides_models: WATER_ALONE
+  uint32_t late_layers = 0;       // aa_rr_late_guides: LATE_*; aa_rr_guides_models: WATER_ALONE, GAME_SHINE
   uint32_t shine_marks = SHINE_MARKS_NONE;  // aa_rr_guides_models: Settings::shine_marks
   std::array<uint32_t, 3> padding_end = {};
 };
@@ -358,6 +360,7 @@ constexpr uint32_t LATE_FILLED = 8;      // no reflection wrote the hit distance
 constexpr uint32_t LATE_BENT = 16;       // the helper wrote its lobes' normals into the guides: they stay
 constexpr uint32_t LATE_RIVER = 64;      // b1 is this frame's (WaterBed)
 constexpr uint32_t WATER_ALONE = 32;     // the guides are this frame's sun light draws' already: the water drawn since alone (WriteGuides)
+constexpr uint32_t GAME_SHINE = 128;     // Settings::game_shine
 static_assert(sizeof(GuidesCamera) == 128 && offsetof(GuidesCamera, shine_marks) == 112 && offsetof(GuidesCamera, water_guide) == 96
               && offsetof(GuidesCamera, water_fade_motion) == 100 && offsetof(GuidesCamera, water_census) == 104);
 
@@ -1155,7 +1158,7 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
       // d_water_1210 4.11 item 2: Faded's end at one display pixel a frame (measured at 100%: 1 render pixel there).
       .water_fade_motion = static_cast<float>(runtime.render_width) / static_cast<float>(runtime.display_width),
       .water_census = census ? 1u : 0u,
-      .late_layers = late_layers,
+      .late_layers = late_layers | (runtime.settings.game_shine ? GAME_SHINE : 0u),
       .shine_marks = runtime.settings.shine_marks,
   };
   native->UpdateSubresource(runtime.objects.guides_camera.Get(), 0, nullptr, &guides_camera, 0, 0);

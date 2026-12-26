@@ -555,6 +555,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->water_lobe = settings.far_water;
   // As the helper's lobe (rt_d3d12.hpp: PATH_SQUARED_LOBE with reflections only).
   aa->reflection_squared_lobe = settings.reflection_squared_lobe && (settings.reflections || settings.screen_chain || settings.torch_real);
+  // Neither reflections nor real torches: the guides tell Ray Reconstruction the width of the highlight the game's own look gives the
+  // torches [NV: DLSS-RR guide 3.4.4: the surface's linear roughness; RTXDI FullSample PT/FinalShading.hlsl:206, the one it shades by].
+  aa->game_shine = settings.local_lights && !settings.reflections && !aa->reflection_squared_lobe && dlaa_bridge::bridge.reconstructing;
 }
 
 // The TW games' view: DLAA's (anti_aliasing.hpp); a rigid draw DLAA's motion saw moving stays out of the scene.

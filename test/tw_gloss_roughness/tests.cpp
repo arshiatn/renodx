@@ -16,7 +16,12 @@
 // G4 the lobes (R-2541), each byte taken for a roughness: with Squared Lobe a mirror where roughness^2 < 0.0016, alpha else roughness^2
 //    within 1e-6 [NV: RTXPT BxDF.hlsli:52-54, :741-742, :824]; without it a mirror under 0.05 and alpha 0.0064 / gloss^2 (gloss at
 //    least 0.25) within 1e-6, as before.
-// Planted faults, each of which must fail its bar: Squared Lobe's limit back at 0.0064, the other lobe's scale lowered to 0.0016,
+// G5 the game's own torch look (aa_rr_guides' GAME_SHINE, Attila's with the skin): the guide is the width of the game's highlight as its
+//    shader works it out (tw_point_light.hlsli lobe_sigma, in doubles, with the light's half degree in it), as Phong's exponent and four
+//    times it round the half vector: within 0.001 under byte 230 and 0.007 above; skin's by its exponent 63 gloss + 1.6 within the
+//    guide's step. Byte 0, 26, 128: 0.881, 0.569, 0.139.
+// Planted faults, each of which must fail its bar: the game's highlight stopped at gloss 0.25 as the reflections' rays are, skin as every
+// other surface, the bit not read (G5 each); Squared Lobe's limit back at 0.0064, the other lobe's scale lowered to 0.0016,
 // Squared Lobe's mirrors up to 0.05 (G4 each); the ropes' guide alone with mirrors up to 0.05 (G2); the wiring: ssr_nvidia.hlsli alone keeps 1 - the G-buffer's gloss (G2, byte 51:
 // 0.8 for 0.5155); GlossRoughness that everywhere (G1); encoded twice (G1, byte 51: 0.2749); no saturate (G1).
 // gloss_roughness.exe <repository> <the folder of dxcompiler.dll and dxil.dll>; exit 0 when all of it holds.
@@ -108,8 +113,10 @@ std::vector<Row> Probe(gpu::Device* device, const std::string& root, const std::
   return device->Read<Row>(output.Get(), glosses.size());
 }
 
-// The first row of a guides pass's roughness guide over a G-buffer whose gloss at (x, any) is glosses[x], a normal up.
-std::vector<double> Guide(gpu::Device* device, const std::string& path, const std::vector<std::string>& flags, const std::vector<float>& glosses, bool squared) {
+// The first row of a guides pass's roughness guide over a G-buffer whose gloss at (x, any) is glosses[x], a normal up. `layers`:
+// aa_rr_guides' g_late_layers; `stencil`: the game's everywhere (3: skin).
+std::vector<double> Guide(gpu::Device* device, const std::string& path, const std::vector<std::string>& flags, const std::vector<float>& glosses, bool squared,
+                          uint32_t layers = 0, uint32_t stencil = 1) {
   gpu::Pass pass = device->Compile(path, "main", flags);
   std::vector<std::array<float, 4>> gbuffer(size_t{WIDTH} * HEIGHT);    // the sun's: x 0.5 + 0.5
   std::vector<std::array<float, 4>> surface(gbuffer.size());            // surface_export.hpp's
@@ -128,17 +135,21 @@ std::vector<double> Guide(gpu::Device* device, const std::string& path, const st
   device->WriteTexture(gbuffer_texture.Get(), gbuffer.data(), 16);
   device->WriteTexture(surface_texture.Get(), surface.data(), 16);
   device->WriteTexture(depth_texture.Get(), depth.data(), 4);
+  const auto stencil_texture = device->Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_UINT);
+  device->WriteTexture(stencil_texture.Get(), std::vector<std::array<uint32_t, 2>>(gbuffer.size(), {0u, stencil}).data(), 8);
   device->Execute();
   gpu::Device::Set(&pass, "guides_camera", "g_inverse_view_projection",
                    std::array<float, 16>{1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f});
   gpu::Device::Set(&pass, "guides_camera", "g_camera_position", std::array<float, 3>{0.f, 10.f, 0.f});
   gpu::Device::Set(&pass, "guides_camera", "g_inverse_render_size", std::array<float, 2>{1.f / WIDTH, 1.f / HEIGHT});
   gpu::Device::Set(&pass, "guides_camera", "g_reflection_squared_lobe", squared ? 1u : 0u);
+  if (layers != 0) gpu::Device::Set(&pass, "guides_camera", "g_late_layers", layers);
   const gpu::View colour = {.resource = nullptr, .format = DXGI_FORMAT_R8G8B8A8_UNORM};
   device->Bind(&pass, {{"gbuffer_normal", {.resource = gbuffer_texture.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
                        {"t_normal", {.resource = surface_texture.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
                        {"t_drawn_depth", {.resource = depth_texture.Get(), .format = DXGI_FORMAT_R32_FLOAT}},
                        {"t_depth", {.resource = depth_texture.Get(), .format = DXGI_FORMAT_R32_FLOAT}},
+                       {"game_stencil", {.resource = stencil_texture.Get(), .format = DXGI_FORMAT_R32G32_UINT}},
                        {"gbuffer_colour", colour},
                        {"gbuffer_material", colour},
                        {"t_albedo", colour},
@@ -273,6 +284,37 @@ int main(int argc, char** argv) {
                                             stored ? "GlossRoughness" : "the lobe of 1 - the G-buffer's gloss", guide[51]));
     }
   }
+
+  // G5.
+  constexpr uint32_t GAME_SHINE = 128;  // anti_aliasing.hpp GAME_SHINE
+  const auto game_shine = [&glosses](size_t byte, bool skin) {
+    constexpr double HALF_DEGREE = 0.00872664619;
+    const double gloss = glosses[byte];
+    const double t = 0.004 + (0.995899975 * gloss * gloss);
+    const double log_q = std::log2(std::max(1. - (t * t), 0.001));
+    const double b = (log_q * 0.346573591) + 4.54688501;
+    const double sigma = HALF_DEGREE / (std::sqrt(2.) * std::sqrt(std::sqrt((b * b) - (log_q * 4.95061684)) - b));
+    const double exponent = skin ? ((63. * gloss) + 1.6) : (1. / ((sigma * sigma) + (HALF_DEGREE * HALF_DEGREE / 3.)));
+    return std::pow(2. / ((4. * exponent) + 2.), 0.25);
+  };
+  const auto shine = [&](const std::string& path, const std::vector<std::string>& flags, bool skin, bool must_fail, const std::string& name) {
+    const auto guide = Guide(&device, path, flags, glosses, false, GAME_SHINE, skin ? 3u : 1u);
+    const auto off = [&](size_t index) { return std::abs(guide[index] - game_shine(index, skin)); };
+    const double low = Worst(230, off, [](size_t) { return 0.; });
+    const double high = Worst(BYTES - 230, [&](size_t index) { return off(230 + index); }, [](size_t) { return 0.; });
+    Check(low <= (skin ? 0. : 0.001) + STEP && high <= (skin ? 0. : 0.007) + STEP, must_fail,
+          std::format("G5{} {}: {:.1e} off the game's own highlight under byte 230, {:.1e} above; byte 0, 26, 128: {:.4f}, {:.4f}, {:.4f}", name, skin ? "skin" : "the rest", low, high, guide[0],
+                      guide[26], guide[128]));
+  };
+  const std::string models = shared + "aa_rr_guides_models.cs_5_0.hlsl";
+  const std::vector<std::string> as_models = {"-D", "TW_RR_MODELS", "-D", "TW_RR_GAME_SHINE"};
+  const std::string told = "linear_roughness = GameShineRoughness(normal.a, skin);";
+  shine(models, {}, false, false, "");
+  shine(models, {}, true, false, "");
+  shine(File(shared, "aa_rr_guides.cs_5_0.hlsl", "shine_stop", told, "linear_roughness = GameShineRoughness(max(normal.a, 0.25f), skin);"), as_models, false, true,
+        ", stopped at gloss 0.25 as the reflections' rays,");
+  shine(File(shared, "aa_rr_guides.cs_5_0.hlsl", "shine_skin", told, "linear_roughness = GameShineRoughness(normal.a, false);"), as_models, true, true, ", skin as every other surface,");
+  shine(File(shared, "aa_rr_guides.cs_5_0.hlsl", "shine_unread", "(g_late_layers & GAME_SHINE) != 0u", "false"), as_models, false, true, ", the bit not read,");
   std::printf("%s: %d failed\n", failures == 0 ? "ALL PASS" : "FAILED", failures);
   return failures == 0 ? 0 : 1;
 }
