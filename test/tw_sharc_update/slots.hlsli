@@ -13,6 +13,7 @@ cbuffer Slots : register(b1, space7) {
   uint slots_kind;   // MATERIAL_KIND_*
   float slots_bent;  // radians between the shading normal and the triangle's
   bool slots_there;
+  float slots_base_2;  // every second square's of 2 cm (0: one colour)
 };
 
 bool RoomMaterial(float3 place, float3 face, out HitMaterial material) {
@@ -22,8 +23,10 @@ bool RoomMaterial(float3 place, float3 face, out HitMaterial material) {
   material.alpha = 1.f;
   material.opacity = slots_opacity;
   material.fade = 1.f;
-  material.surface.base_colour = slots_base;
-  material.surface.diffuse = slots_base;
+  const int3 square = int3(floor(place * 50.f));
+  const float base = (slots_base_2 > 0.f && ((square.x + square.y + square.z) & 1) != 0) ? slots_base_2 : slots_base;
+  material.surface.base_colour = base;
+  material.surface.diffuse = base;
   material.surface.roughness = 1.f;
   material.normals.face = face;
   material.normals.shading = cos(slots_bent) * face + sin(slots_bent) * normalize(cross(face, (abs(face.y) < 0.9f) ? float3(0.f, 1.f, 0.f) : float3(1.f, 0.f, 0.f)));

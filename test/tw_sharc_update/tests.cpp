@@ -33,7 +33,8 @@
 // S. A hit's own material (rt_material_slot.hlsli) in the update. The closed ball of stone, leaf or sheet, a sky of 8 outside it: what goes
 //    through comes from that sky, x = (A + 8 B) / (1 - A), A the share of a draw's light from the ball, B from outside; with the shading
 //    normal 50 degrees off its triangle too. And the hit's own light: a plate in the sun and under a torch, from its front and from behind,
-//    over a stone plate's.
+//    over a stone plate's. The sun half covered by a straight edge and a torch a hand from a wall give the light of their whole faces; a floor
+//    of small bright and dark squares keeps the light of each, not of their mean.
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
@@ -1699,6 +1700,7 @@ int main(int argc, char** argv) {
       float bent = 0.f;
       bool cloth = false;
       bool there = true;
+      float base_2 = 0.f;  // slots.hlsli's
       // What goes through, of the red light: a leaf's by the forest sample's lobe, 2 pi (0.25 + 0.3) round its far side, at most what the front leaves.
       double Back() const { return cloth ? base * 0.35 : ((kind == LEAF) ? std::min(base * 0.85 * LEAF_LIGHT * (1.5 - (1.2 * opacity * opacity)) * 2.0 * std::numbers::pi * 0.55, 1.0 - base) : 0.0); }
       double Front() const { return cloth ? base * 0.65 : base; }
@@ -1716,6 +1718,7 @@ int main(int argc, char** argv) {
       gpu.Set(update, "Slots", "slots_kind", material.kind);
       gpu.Set(update, "Slots", "slots_bent", material.bent);
       gpu.Set(update, "Slots", "slots_there", material.there ? 1u : 0u);
+      gpu.Set(update, "Slots", "slots_base_2", material.base_2);
     };
     gpu::Pass wide_resolve = resolve_of({}, true);
     Numbers numbers = REMIX;
@@ -1787,6 +1790,32 @@ int main(int argc, char** argv) {
       Report(!right_ball(light, flag), std::format("fault MUTANT_SLOT_SHEET_BY_KIND caught, a ball of {}: {:.4f} for {:.4f}", flag.name, light, known(flag)));
     }
 
+    {
+      // The ray that leaves a leaf meets the sky: a sky sample beside it counts that sky twice.
+      gpu::Pass update = update_of({{"    if (!any(kept > 0.f)) break;", "    if (!any(kept > 0.f)) break;\n    if (writes) SharcUpdateMiss(sharc, state, SharcInput(RoomSky() * slot.back));"}}, REMIX.depth, true, true, {}, materials);
+      const double light = light_of(&update, leaf);
+      Report(!right_ball(light, leaf), std::format("fault \"the sky sampled beside the next ray\" caught, a ball of {}: {:.4f} for {:.4f}", leaf.name, light, known(leaf)));
+    }
+    {
+      // Two colours inside one voxel: what it keeps is the light that arrives, 1 / (1 - 0.45), and a reader's own colour goes on top.
+      const Material squares = {.name = "squares of 0.8 and 0.1", .base = 0.8f, .base_2 = 0.1f};
+      Numbers demodulated = numbers;
+      demodulated.flags |= SHARC_DEMODULATED;
+      const auto off_by = [&](gpu::Pass* update) {
+        ball.Start(update, &wide_resolve, {}, demodulated);
+        set(update, squares);
+        settle(&ball, numbers.settle);
+        const double voxel = averaged(&ball);
+        const double arriving = 1.0 / (1.0 - 0.45);
+        return std::pair{(voxel * (0.8 + (0.02 / 21)) / (0.8 * arriving)) - 1.0, (voxel * (0.1 + (0.02 / 21)) / (0.1 * arriving)) - 1.0};
+      };
+      const auto [bright, dark] = off_by(&shaded);
+      Report(std::abs(bright) <= 0.05 && std::abs(dark) <= 0.05, std::format("a ball of {}: the bright ones' light {:+.2f} %, the dark ones' {:+.2f} %", squares.name, 100 * bright, 100 * dark));
+      gpu::Pass update = update_of({{"SharcDemodulation(colour)", "SharcDemodulation(1.f)"}}, REMIX.depth, true, true, {}, materials);
+      const auto [bright_off, dark_off] = off_by(&update);
+      Report(std::abs(bright_off) > 0.05 || std::abs(dark_off) > 0.05, std::format("fault \"the voxel keeps the mean colour\" caught: {:+.2f} %, {:+.2f} %", 100 * bright_off, 100 * dark_off));
+    }
+
     // The hit's own light: a plate of 0.1 m, 1.05 m ahead, its own light in its voxels. Light from its front comes from (0, 0, -1).
     constexpr float PLATE = 1.05f;
     const std::vector<Triangle> plate = {Triangle{Vector{-0.05f, -0.05f, PLATE}, Vector{0.05f, -0.05f, PLATE}, Vector{0.05f, 0.05f, PLATE}}, Triangle{Vector{-0.05f, -0.05f, PLATE}, Vector{0.05f, 0.05f, PLATE}, Vector{-0.05f, 0.05f, PLATE}}};
@@ -1837,6 +1866,70 @@ int main(int argc, char** argv) {
       gpu::Pass update = built(false, mutant);
       const double found = share(&update, light, material);
       Report(!right_share(found, light, material), std::format("fault {} caught, a plate of {}, {}: {:.4f} for {:.4f}", mutant, material.name, light.name, found, share_of(light, material)));
+    }
+
+    // The stone plate's mean light over 3,000 frames, with the sun or the torch of this size.
+    const auto sized = [&](gpu::Pass* update, const Light& light, const char* size_name, float size) {
+      Cache cache(&gpu, &plate_scene, light.lamps, true);
+      cache.Start(update, &wide_resolve, {}, whole);
+      set(update, stone);
+      gpu.Set(update, "Settings", size_name, size);
+      settle(&cache, 0);
+      double sum = 0.0;
+      for (int piece = 0; piece < 30; ++piece) {
+        for (int step = 0; step < 100; ++step) cache.Frame(frame++);
+        sum += Mean(cache.Read());
+      }
+      return sum / 30;
+    };
+    // A sun that the plate's own plane covers half: the mean of the cosine over its disk's upper half, 2 r / (3 pi). 200 of light: whole
+    // numbers round it down.
+    constexpr float STRONG = 200.f;
+    Light sun_half = sun("a sun the plate's plane covers half", {1.f, 0.f, 0.f});
+    sun_half.lamps.sun = STRONG;
+    const auto half_share = [&](gpu::Pass* update, float degrees, double* known_share) {
+      const float radius = std::tan(degrees * std::numbers::pi_v<float> / 180.f);
+      *known_share = 2.0 * radius / (3.0 * std::numbers::pi);
+      return sized(update, sun_half, "sun_cone", radius) / (by_sun * STRONG);
+    };
+    gpu::Pass centre_update = built(false, "MUTANT_SLOT_SUN_CENTRE");
+    for (const float degrees : {0.53f, 2.f}) {
+      double known_share = 0.0;
+      const double found = half_share(&lamps_update, degrees, &known_share);
+      Report(std::abs((found / known_share) - 1.0) <= 0.02, std::format("a plate of stone, {}, {} degrees: {:.5f} of the sun before it, known {:.5f}", sun_half.name, degrees, found, known_share));
+      const double centre = half_share(&centre_update, degrees, &known_share);
+      Report(std::abs((centre / known_share) - 1.0) > 0.02, std::format("fault MUTANT_SLOT_SUN_CENTRE caught, {} degrees: {:.5f} for {:.5f}", degrees, centre, known_share));
+    }
+
+    // A torch of the Game's Look 5 and 10 cm before the plate's plane, 0.5 m beside it, 0.25 m its softness: its middle's light for the share
+    // of its sphere's points seen from the plate that stand before the plane.
+    gpu::Pass solid_update = built(false, "MUTANT_SLOT_SOLID_BEHIND");
+    for (const float before : {0.05f, 0.1f}) {
+      const Light close = {std::format("a torch {} m before its plane", before), {.torches = {{{0.5f, 0.f, PLATE - before, 8.f}}}, .lights = {20.f}, .count = 1}, {}};
+      double open = 0.0;
+      double all = 0.0;
+      for (int y = 0; y < 10; ++y) {
+        for (int x = 0; x < 10; ++x) {
+          const std::array<double, 3> way = {0.5 - ((x - 4.5) * 0.01), -(y - 4.5) * 0.01, double{before}};  // z: out of the plate
+          const double length = std::sqrt((way[0] * way[0]) + (way[1] * way[1]) + (way[2] * way[2]));
+          const double height = way[2] / length;
+          const double edge = std::sqrt(1.0 - (TORCH_SIZE * TORCH_SIZE / (length * length)));
+          for (int ring = 0; ring < 32; ++ring) {
+            const double cosine = 1.0 - ((1.0 - edge) * (ring + 0.5) / 32);
+            for (int step = 0; step < 64; ++step) {
+              const double up = (cosine * height) + (std::sqrt((1.0 - (cosine * cosine)) * (1.0 - (height * height))) * std::cos(2.0 * std::numbers::pi * (step + 0.5) / 64));
+              all += height;
+              open += (up > 0.0) ? height : 0.0;
+            }
+          }
+        }
+      }
+      for (gpu::Pass* update : {&lamps_update, &solid_update}) {
+        const double found = sized(update, close, "light_size", TORCH_SIZE) / sized(&lamps_update, close, "light_size", 0.f);
+        const bool right = std::abs((found / (open / all)) - 1.0) <= 0.02;
+        const bool fault = update == &solid_update;
+        Report(right != fault, std::format("{}a plate of stone, {}: {:.4f} of its middle's light, known {:.4f}", fault ? "fault MUTANT_SLOT_SOLID_BEHIND caught, " : "", close.name, found, open / all));
+      }
     }
     std::printf("[%.1f s]\n", seconds());
   }
