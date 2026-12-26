@@ -545,10 +545,10 @@ class Crew {
     }
     return true;
   }
-  // The view's 4,096 frames, kept.
-  std::vector<Row4> Truth(const View& view, uint32_t number) const {
+  // The view's frames, kept.
+  std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames = TRUTH_FRAMES) const {
     std::vector<Row4> sums(size_t{PICTURE_PIXELS} * 2);
-    if (!Kept(std::format("truth_{}_{}", view.name, number), &sums, [&] { return Sum(view, number, &sums, TRUTH_FRAMES); })) return {};
+    if (!Kept(std::format("truth_{}_{}_{}", view.name, number, frames), &sums, [&] { return Sum(view, number, &sums, frames); })) return {};
     return sums;
   }
 

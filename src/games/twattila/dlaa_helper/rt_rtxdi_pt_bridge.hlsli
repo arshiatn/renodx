@@ -955,7 +955,10 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       RayDesc segment = ray;
       segment.Origin = RAB_GetSurfaceWorldPos(from);
       if (hit) {
-        payload.hit_distance = distance(surface_point.position, PT_LEAVING_PLACE(from));
+        // precise: the kernels with and without the shine's code (PT_MATTE) give the same bits. Not `origin` itself: that turns the
+        // moves' last bits in one of the two (test\tw_rt_pt part shine).
+        precise const float3 to_hit = surface_point.position - PT_LEAVING_PLACE(from);
+        payload.hit_distance = length(to_hit);
 #if defined(PT_NRD)
         // The denoiser's distance: the pixel's own first ray's, of the first path whose first ray met something (spec:rtxdi@fdbd9b3:Samples/
         // FullSample/Shaders/LightingPasses/PT/PSRUtils.hlsli:167-170, :220-223); the reuse rewrites it only behind a mirror (:88-91;
@@ -966,7 +969,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
         if (initial && user_data.nrd_distance == PT_NRD_FAR) user_data.nrd_distance = payload.hit_distance;
 #endif
 #endif
-        segment.Direction = (surface_point.position - PT_LEAVING_PLACE(from)) / max(payload.hit_distance, 1e-6f);
+        segment.Direction = to_hit / max(payload.hit_distance, 1e-6f);
         ray_sample.outDirection = segment.Direction;
         if (shiny) {
           PtWeigh(from, ray_sample);

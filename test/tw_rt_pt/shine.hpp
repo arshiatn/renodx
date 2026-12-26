@@ -613,18 +613,24 @@ class ShineTest {
         const auto& [whole, without] = left;
         size_t lit = 0;
         size_t other = 0;
-        double most = 0.;  // of the light, the largest change
+        std::array<size_t, 4> differ = {};  // the light, the shine, the distance, the kept path
+        double most = 0.;                   // of the light, the largest change
+        double whole_light = 0.;
+        double light_without = 0.;
         for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
           lit += (whole.bounce[pixel][1] > 0.f) ? 1 : 0;
-          const bool same = std::memcmp(&whole.bounce[pixel], &without.bounce[pixel], sizeof(Row4)) == 0
-                            && std::memcmp(&whole.reflection[pixel], &without.reflection[pixel], sizeof(Row4)) == 0
-                            && std::memcmp(&whole.distances[pixel], &without.distances[pixel], sizeof(float)) == 0
-                            && std::memcmp(&whole.stored[pixel], &without.stored[pixel], sizeof(Stored)) == 0;
-          if (same) continue;
+          whole_light += whole.bounce[pixel][1];
+          light_without += without.bounce[pixel][1];
+          const std::array<bool, 4> same = {std::memcmp(&whole.bounce[pixel], &without.bounce[pixel], sizeof(Row4)) == 0,
+                                            std::memcmp(&whole.reflection[pixel], &without.reflection[pixel], sizeof(Row4)) == 0,
+                                            std::memcmp(&whole.distances[pixel], &without.distances[pixel], sizeof(float)) == 0,
+                                            std::memcmp(&whole.stored[pixel], &without.stored[pixel], sizeof(Stored)) == 0};
+          for (size_t kind = 0; kind < same.size(); ++kind) differ[kind] += same[kind] ? 0 : 1;
+          if (same[0] && same[1] && same[2] && same[3]) continue;
           ++other;
           most = std::max(most, std::abs(double{whole.bounce[pixel][1]} - without.bounce[pixel][1]));
         }
-        const std::string text = std::format("Shine, the kernels without its code, {}: {} of {} pixels differ from the whole kernels' ({} lit, the light by at most {:.2e})", preset, other, size_t{PICTURE_PIXELS}, lit, most);
+        const std::string text = std::format("Shine, the kernels without its code, {}: {} of {} pixels differ from the whole kernels' (the light in {}, the shine in {}, the distance in {}, the kept path in {}; {} lit, the light by at most {:.2e}; the mean light is {:.5f} of theirs, more than 0.01 off = light lost or won, not last bits)", preset, other, size_t{PICTURE_PIXELS}, differ[0], differ[1], differ[2], differ[3], lit, most, light_without / whole_light);
         Check(shines ? (other >= 10000) : (lit >= 10000 && other == 0), (shines ? "planted fault, they run with the shine on: " : "") + text);
       }
     }

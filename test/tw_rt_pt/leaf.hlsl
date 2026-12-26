@@ -108,7 +108,7 @@ void main(uint2 pixel : SV_DispatchThreadID) {
 #endif
   uint2 seen_at;
   picture_rows[first] = float4(1.f, sun_behind ? 1.f : 0.f, float(through), SeenNow(hit.position, hit.face_normal, seen_at) ? 1.f : 0.f);
-  picture_rows[first + 1u] = float4(BridgeLight(sheet), BridgeLight(solid), BridgeLight(turned), 0.f);
+  picture_rows[first + 1u] = float4(BridgeLight(sheet), BridgeLight(solid), BridgeLight(turned), side);
   picture_rows[first + 2u] = float4(PathsLight(sheet, pixel), PathsLight(solid, pixel), PathsLight(turned, pixel), PathLight(ray, sheet, pixel));
   picture_rows[first + 3u] = float4(ExactLight(hit, sheet, sheet_record), ExactLight(hit, solid, 0u), ExactLight(hit, turned, 0u), RouteLight(ray, sheet, pixel));
 #else
