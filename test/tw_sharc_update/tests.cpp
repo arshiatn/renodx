@@ -1665,7 +1665,8 @@ int main(int argc, char** argv) {
     Cache open_box_cache(&gpu, &open_box_scene, white_sky, true);
     const auto under_sky = [&](Cache* cache, gpu::Pass* update, float training) {
       cache->Start(update, &wide_resolve, {}, numbers);
-      for (gpu::Pass* pass : {update, &wide_resolve}) gpu.Set(pass, "Paths", "sharc_radiance_scale", 10000.f);
+      // A sample is kept in whole numbers of 1 / this, rounded down: at 1e-4 the box's dim light at half the threshold loses .4 % more.
+      for (gpu::Pass* pass : {update, &wide_resolve}) gpu.Set(pass, "Paths", "sharc_radiance_scale", 100000.f);
       gpu.Set(update, "Paths", "neeat_firefly_threshold", 7.f);
       gpu.Set(update, "Paths", "neeat_firefly_training", training);
       frame = 128 * 6000;
