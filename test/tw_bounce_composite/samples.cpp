@@ -65,7 +65,7 @@ namespace upgrade = renodx::utils::resource::upgrade;
 namespace {
 
 using Float4 = std::array<float, 4>;
-constexpr UINT SIZE = 64;
+constexpr UINT SIDE = 64;
 constexpr UINT LAYERS = 8;
 constexpr UINT HELD_SLOT = 5;   // the resolved picture's, over the frame's end
 constexpr UINT LIGHT_SLOT = 6;  // the light's own, with samples
@@ -190,7 +190,7 @@ struct Picture {
   ComPtr<ID3D11RenderTargetView> target;
   ComPtr<ID3D11ShaderResourceView> read;
 };
-Picture Make(DXGI_FORMAT format, UINT samples, UINT quality = 0, UINT width = SIZE, UINT height = SIZE) {
+Picture Make(DXGI_FORMAT format, UINT samples, UINT quality = 0, UINT width = SIDE, UINT height = SIDE) {
   const D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, format, {samples, quality}, D3D11_USAGE_DEFAULT,
                                      D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
   Picture made;
@@ -200,7 +200,7 @@ Picture Make(DXGI_FORMAT format, UINT samples, UINT quality = 0, UINT width = SI
   return made;
 }
 ComPtr<ID3D11DepthStencilView> MakeDepth(UINT samples, UINT quality = 0) {
-  const D3D11_TEXTURE2D_DESC desc = {SIZE, SIZE, 1, 1, DXGI_FORMAT_D24_UNORM_S8_UINT, {samples, quality}, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0};
+  const D3D11_TEXTURE2D_DESC desc = {SIDE, SIDE, 1, 1, DXGI_FORMAT_D24_UNORM_S8_UINT, {samples, quality}, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0};
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11DepthStencilView> view;
   Need(SUCCEEDED(game->CreateTexture2D(&desc, nullptr, &texture)) && SUCCEEDED(game->CreateDepthStencilView(texture.Get(), nullptr, &view)), "a depth");
@@ -222,7 +222,7 @@ struct Game {
 void Draw(ID3D11PixelShader* shader, float scale, bool adds, UINT sample_mask = UINT_MAX) {
   const Float4 constants = {scale, 0.f, 0.f, 0.f};
   game_context->UpdateSubresource(pipeline.constants.Get(), 0, nullptr, constants.data(), 0, 0);
-  const D3D11_VIEWPORT viewport = {0.f, 0.f, SIZE, SIZE, 0.f, 1.f};
+  const D3D11_VIEWPORT viewport = {0.f, 0.f, SIDE, SIDE, 0.f, 1.f};
   game_context->RSSetViewports(1, &viewport);
   game_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   game_context->VSSetShader(pipeline.full_screen.Get(), nullptr, 0);
@@ -879,8 +879,8 @@ int main(int argc, char** argv) {
     messages->SetMessageCountLimit(static_cast<UINT64>(-1));
   }
   mock_device.native = native_device;
-  mock_device.back_buffer.texture.width = SIZE;
-  mock_device.back_buffer.texture.height = SIZE;
+  mock_device.back_buffer.texture.width = SIDE;
+  mock_device.back_buffer.texture.height = SIDE;
   swapchain.owner = &mock_device;
 
   const auto pixel = [](const char* entry, ComPtr<ID3D11PixelShader>* made) {
@@ -905,7 +905,7 @@ int main(int argc, char** argv) {
            && SUCCEEDED(game->CreateBuffer(&constants, nullptr, &pipeline.constants)),
        "the states");
   // Light over nine powers of two along a row, a layer's share of it 0.1 to 1 % down a column, each channel at places of its own.
-  for (UINT index = 0; index < SIZE * SIZE; ++index) {
+  for (UINT index = 0; index < SIDE * SIDE; ++index) {
     Float4 light = {0.f, 0.f, 0.f, 1.f};
     Float4 layer = light;
     for (UINT channel = 0; channel < 3; ++channel) {
@@ -918,8 +918,8 @@ int main(int argc, char** argv) {
     layer_values.push_back(layer);
   }
   for (size_t index = 0; index < pipeline.inputs.size(); ++index) {
-    const D3D11_TEXTURE2D_DESC desc = {SIZE, SIZE, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    const D3D11_SUBRESOURCE_DATA data = {(index == 0 ? light_values : layer_values).data(), SIZE * sizeof(Float4), 0};
+    const D3D11_TEXTURE2D_DESC desc = {SIDE, SIDE, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_SUBRESOURCE_DATA data = {(index == 0 ? light_values : layer_values).data(), SIDE * sizeof(Float4), 0};
     ComPtr<ID3D11Texture2D> texture;
     Need(SUCCEEDED(game->CreateTexture2D(&desc, &data, &texture)) && SUCCEEDED(game->CreateShaderResourceView(texture.Get(), nullptr, &pipeline.inputs[index])), "an input");
   }

@@ -1236,13 +1236,13 @@ void OrderAndCamera() {
   Bar(6, taken && copied && Read<Half4>(copy.texture.Get()) == expected, "a copy the resource upgrade makes in its own callback holds the composite's light");
   End();
   reshade::unregister_event<reshade::addon_event::copy_resource>(upgrade);
-  module::RunEnds::Unregister();
+  listeners.clear();  // InstallRunEnds' own, the run ends and the light's
   module::composite_form.store(module::FORM_PER_DRAW);
   SetEnvironmentVariableA("RENODX_TW_COMPOSITE", nullptr);
   bounce::InstallRunEnds();
   Bar(6, module::composite_form.load() == module::FORM_COMPOSITE && !listeners[reshade::addon_event::copy_resource].empty(),
       "without RENODX_TW_COMPOSITE: the composite, with its run ends");
-  module::RunEnds::Unregister();
+  listeners.clear();  // InstallRunEnds' own, the run ends and the light's
   module::composite_form.store(module::FORM_PER_DRAW);
   SetEnvironmentVariableA("RENODX_TW_COMPOSITE", "0");
   bounce::InstallRunEnds();
