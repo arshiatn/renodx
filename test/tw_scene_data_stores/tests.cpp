@@ -1444,9 +1444,9 @@ int main(int argc, char** argv) {
       Scene unnamed = scene;
       Scene marked = scene;
       for (size_t entry = 0; entry < scene.table.size(); entry += 3) {
-        unnamed.table[entry + 2][2] = 0;
-        marked.table[entry + 2][2] = 0;
-        if (scene.table[entry + 2][2] != 0) marked.table[entry + 1][3] |= CAPTURE_UPDATED;
+        unnamed.table[entry + 2][1] = 0;
+        marked.table[entry + 2][1] = 0;
+        if (scene.table[entry + 2][1] != 0) marked.table[entry + 1][3] |= CAPTURE_UPDATED;
       }
       Output today;
       Output camera;
