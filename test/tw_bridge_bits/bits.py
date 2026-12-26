@@ -18,6 +18,7 @@ PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
           ("RT_LATE_", "enum:late_layer"), ("RT_VOLUME_", "enum:volume_quality"),
           ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("DLSS_REFUSED_", "enum:dlss_refused"), ("FG_BACKEND_", "enum:fg_backend"),  ("FSR_INPUT_", "fsr_inputs"),
+          ("RR_LAST_FOG", "rr_last_guides"), ("RR_LAST_GRAY", "rr_last_guides"),
           ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features"),
           ("RT_MASK_", "mask_word"), ("RT_ROOM_", "rt_room")]
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
@@ -36,7 +37,7 @@ NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIG
              "RT_INSTANCE_VALUE_BYTES", "RT_INSTANCE_VALUES", "RT_SURFACE_CONSTANT_BYTES", "RT_MATERIAL_CONSTANT_BYTES", "RT_FRAME_TIME",
              "RT_FRAME_WIND", "RT_FRAME_SNOW", "RT_FRAME_WEATHER", "RT_FRAME_RAIN_GLOSS", "RT_FRAME_RAIN_SPECULAR", "RT_FRAME_GRASS_FADE", "RT_FRAME_VALUES",
              "GROUND_VERSION", "RT_GROUND_CONSTANTS_FIRST", "RT_GROUND_CONSTANT_BYTES", "RT_GROUND_SUMS", "RT_GROUND_LEVELS", "RT_GROUND_MAPS", "RT_GROUND_REFUSED",
-             "MOVING_VERSION", "RT_MOVING_SURFACES", "RT_ALL_SURFACES", "RT_MOVING_VALUES", "RT_FRAME_CONSTANTS_FIRST"}
+             "RR_LAST_GUIDES_VERSION", "MOVING_VERSION", "RT_MOVING_SURFACES", "RT_ALL_SURFACES", "RT_MOVING_VALUES", "RT_FRAME_CONSTANTS_FIRST"}
 FIELDS = {"RT_SMOKE_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_QUALITY_SHIFT": 2, "RT_RESTIR_UNIFIED_RANGE_SHIFT": 2, "RT_RESTIR_SKY_FORM_SHIFT": 2, "RT_DI_TORCH_QUALITY_SHIFT": 3,
           "LIGHTS_NEEAT_CANDIDATES_SHIFT": 3, "LIGHTS_NEEAT_RAYS_SHIFT": 2,
           "RT_ROOM_REFUSED_SHIFT": 30, "RT_MASK_CHANNEL_SHIFT": 2, "RT_MASK_ADDRESS_U_SHIFT": 2, "RT_MASK_ADDRESS_V_SHIFT": 2}  # a shift and its field's width in bits
