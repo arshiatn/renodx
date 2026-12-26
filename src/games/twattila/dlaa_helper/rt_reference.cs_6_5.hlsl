@@ -82,9 +82,14 @@ void main(uint3 id : SV_DispatchThreadID) {
       value = float4(reflected.rgb * reflected_share, reflected_share);
       break;
     }
-    case REF_SOURCE_SPECULAR_OCCLUSION:
-      value = float4(specular_occlusion[id.xy] + specular_open[id.xy], 0.f, 0.f, 0.f);  // one is a null view: 0 (rt_path.hlsli StoreOpen)
+    case REF_SOURCE_SHARE: {
+      const float share = reflection[id.xy].a;
+      const float open_share = specular_occlusion[id.xy] + specular_open[id.xy];  // one is a null view: 0 (rt_path.hlsli StoreOpen)
+      const float roughness = GuideRoughness(saturate(guide_roughness[id.xy]));
+      const bool traced = RefReflectionTraced(roughness, FollowsWaves(id.xy, normalize(Camera() - positions[id.xy].xyz)));
+      value = float4(traced ? share : open_share, share, open_share, traced ? 1.f : 0.f);
       break;
+    }
     case REF_SOURCE_VISIBILITY:
       value = float4(traced_visibility[id.xy], 0.f, 0.f, 0.f);
       break;
@@ -389,10 +394,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       origin = BounceOrigin(StartPlace(position), float3(0.f, 1.f, 0.f), true, view_projection[1], view_projection[3]);  // ReflectPixel's
     }
     const bool mirror = !waves && ReflectsMirror(roughness);
-    // Traced as the helper traces it (rt_path.hlsli ReflectPixel): with reflections up to ROUGH_LIMIT; occlusion alone, every roughness.
-    // Whole (PATH_REFLECT_ENVIRONMENT) at every roughness, about the lobe's own normal, nothing from under the surface's plane.
+    // Traced as the helper traces it (RefReflectionTraced). Whole (PATH_REFLECT_ENVIRONMENT) about the lobe's own normal, nothing from
+    // under the surface's plane.
     const bool whole = (path_flags & PATH_REFLECT_ENVIRONMENT) != 0u;
-    const bool traced = (path_flags & PATH_REFLECTIONS) != 0u && (whole || waves || roughness <= ROUGH_LIMIT);
+    const bool traced = RefReflectionTraced(roughness, waves);
     const bool light = (ref_word & REF_REFLECT_LIGHT) != 0u;
     float3 plane = 0.f;
     if (whole) {

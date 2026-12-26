@@ -17127,17 +17127,17 @@ class RtScene12 {
   static constexpr std::array<std::string_view, 3> REF_INSIDE_MODES = {"", "count", "dark"};
   static constexpr uint32_t REF_SOURCE_BOUNCE = 0;
   static constexpr uint32_t REF_SOURCE_REFLECTION = 1;
-  static constexpr uint32_t REF_SOURCE_SPECULAR_OCCLUSION = 2;
+  static constexpr uint32_t REF_SOURCE_SHARE = 2;
   static constexpr uint32_t REF_SOURCE_VISIBILITY = 3;
   static constexpr uint32_t REF_SOURCE_AMBIENT = 4;
   static constexpr uint32_t REF_SOURCE_FOG = 5;
   // RENODX_TW_REF_CANDIDATE (u0a1b_ 12-01, MUST 4's helper streams) = a Light Bounce's candidate read at the grid's own
   // coordinates (rt_reference.hlsli REF_SOURCE_*: the index here is the source): bounce (unset), visibility (the
   // sun's traced visibility: the render pixels with a bounce scale of 1; K2 sun), ambient (rt_trace's, the same pixels)
-  // or fog (rt_fog's: its texels with a bounce scale of 4; K3). Refused (no run): an unknown name, and reflection /
-  // specular_occlusion (the reflections' render-pixel outputs, not a Light Bounce's request's: ku0a3_ NIT 4).
+  // or fog (rt_fog's: its texels with a bounce scale of 4; K3). Refused (no run): an unknown name, and reflection / share
+  // (the reflections' render-pixel outputs, not a Light Bounce's request's: ku0a3_ NIT 4).
   static constexpr std::array<std::string_view, 6> REF_CANDIDATES = {
-      "bounce", "reflection", "specular_occlusion", "visibility", "ambient", "fog"};
+      "bounce", "reflection", "share", "visibility", "ambient", "fog"};
   static constexpr uint64_t REF_GROUP_PICTURES_MAX = uint64_t{1920} * 1080;  // grids up to this keep each group's mean (G3)
   static constexpr std::array<std::string_view, 13> REF_VARIANTS = {
       "full", "same_start", "furnace", "lout", "contact", "same_route", "contact_sky", "particle", "particle_shadowed", "first_sky", "bounce", "sun", "torches"};
@@ -17461,7 +17461,7 @@ class RtScene12 {
           "  \"frozen\": {{{}, \"constants\": \"{:016x}\"}},\n  \"files\": {{{}\n  }},\n  \"written\": [{}]\n}}\n",
           (run.effect == ReferenceEffect::PATHS) ? "paths" : (run.light ? "reflect_light" : "reflect"), REF_VARIANTS[run.variant], run.scale,
           run.frozen_sharc_scene_scale, run.direct, run.light_disk, light_set,
-          REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION)],
+          REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SHARE)],
           REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, (run.mask_mode != 0) ? REF_MASKS[run.mask_mode] : std::string_view("unset"),
           (run.mask_mode != 0 || REF_AUX_CENSUS == "grass_hits") ? "0.001 of the distance" : "not told apart",  // RefPrimary's 2 in ref_aux.x
           run.no_end, run.drawn_normal, grass_hits, dropped, REF_BREAKS[run.code_break],
@@ -17532,6 +17532,13 @@ class RtScene12 {
     if (call.kind != ((run.effect == ReferenceEffect::REFLECT) ? ReferenceKind::REFLECTIONS : ReferenceKind::BOUNCE)) return;
     // After the request's passes (their outputs written).
     list->ResourceBarrier(1, &uav_barrier);
+    // With the game's environment a traced reflection's share is always 1 (rt_path.hlsli `whole`): nothing to hold against the lobe's.
+    constexpr uint32_t WHOLE_TRACED = PATH_REFLECTIONS | PATH_REFLECT_ENVIRONMENT;
+    if (run.effect == ReferenceEffect::REFLECT && !run.light && (call.path_constants->flags & WHOLE_TRACED) == WHOLE_TRACED) {
+      run.phase = ReferencePhase::OFF;
+      slow_report_ += "\n[TW reference] the reflections' share with the game's environment is always 1 (RENODX_TW_REF_LIGHT=1 judges their light): off";
+      return;
+    }
     const uint32_t seen = run.effect_frames++;
     if (seen < run.settle) return;
     const uint32_t index = seen - run.settle;
@@ -17598,7 +17605,7 @@ class RtScene12 {
             Transition(trace_output, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->ResourceBarrier(1, &to_read);
       }
-      grid_pass(run.accumulate.Get(), {paths_effect ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION),
+      grid_pass(run.accumulate.Get(), {paths_effect ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SHARE),
                                        index % REF_BATCH, index / REF_BATCH, 0u, 0u, 0u, grid[0], grid[1]});
       if (trace_output != nullptr) {
         const D3D12_RESOURCE_BARRIER to_common =
