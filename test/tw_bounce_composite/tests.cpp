@@ -1726,7 +1726,10 @@ void Faces() {
   const auto lit = [](const std::vector<Half4>& texels) { return std::ranges::count_if(texels, [](const Half4& texel) { return Un(texel[0]) > 0.f; }); };
 
   const auto off = traced(false);
-  Need(objects.prepared_planes.texture != nullptr, "the planes");
+  if (objects.prepared_planes.texture == nullptr) {
+    Bar(14, false, "off: no planes made");
+    return;
+  }
   // The geometry's levels by light_bounce_levels' rule (one of the four texels above, in turns): the module makes the planes' alone.
   std::vector<std::vector<Words>> geometry_levels = {level_of(objects.prepared_geometry, 0)};
   D3D11_TEXTURE2D_DESC first;
@@ -2107,7 +2110,10 @@ void LevelsOfTheView() {
     DrawSun(scene, light, sun);
   };
   traced();  // makes the planes
-  Need(objects.prepared_planes.texture != nullptr, "the planes");
+  if (objects.prepared_planes.texture == nullptr) {
+    Bar(22, false, "no planes made");
+    return;
+  }
   // Brighter than any drawn light (the pattern's most is 4).
   constexpr Float4 POISON = {64.f, 64.f, 64.f, 64.f};
   const auto words_of = [&](UINT level) {
