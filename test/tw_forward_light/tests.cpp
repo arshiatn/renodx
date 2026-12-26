@@ -44,10 +44,10 @@ using Microsoft::WRL::ComPtr;
 namespace se = twattila::surface_export;
 namespace fr = twattila::forward_rows;
 
-constexpr UINT SIZE = 128;
+constexpr UINT SIDE = 128;
 constexpr UINT TILES = 8;
-constexpr UINT TILE = SIZE / TILES;
-constexpr size_t PIXELS = size_t{SIZE} * SIZE;
+constexpr UINT TILE = SIDE / TILES;
+constexpr size_t PIXELS = size_t{SIDE} * SIDE;
 constexpr std::array<float, 3> EYE = {1060.66f, 40.f, 1060.66f};
 constexpr float FOCAL = 1.7f;  // clip x and y = FOCAL x the view's
 constexpr float NEAR_PLANE = 0.5f;
@@ -79,7 +79,7 @@ struct Target {
 };
 Target MakeTarget(DXGI_FORMAT format) {
   Target target;
-  D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
+  D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
   Require(device->CreateTexture2D(&desc, nullptr, target.texture.GetAddressOf()), "a target");
   Require(device->CreateRenderTargetView(target.texture.Get(), nullptr, target.view.GetAddressOf()), "a target's view");
   desc.Usage = D3D11_USAGE_STAGING;
@@ -94,7 +94,7 @@ std::vector<T> Read(const Target& target) {
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   Require(context->Map(target.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a read back");
   std::vector<T> values(PIXELS);
-  for (UINT row = 0; row < SIZE; ++row) std::memcpy(values.data() + size_t{row} * SIZE, static_cast<const uint8_t*>(mapped.pData) + size_t{row} * mapped.RowPitch, SIZE * sizeof(T));
+  for (UINT row = 0; row < SIDE; ++row) std::memcpy(values.data() + size_t{row} * SIDE, static_cast<const uint8_t*>(mapped.pData) + size_t{row} * mapped.RowPitch, SIDE * sizeof(T));
   context->Unmap(target.staging.Get(), 0);
   return values;
 }
@@ -324,13 +324,13 @@ int main(int count, char** words) {
   const Target game_target = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
   const Target material = MakeTarget(se::FORMATS[se::MATERIAL]);
   const Target drawn = MakeTarget(se::FORMATS[se::DRAWN]);
-  const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
+  const D3D11_VIEWPORT viewport = {.Width = SIDE, .Height = SIDE, .MaxDepth = 1.f};
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   ComPtr<ID3D11RasterizerState> rasterizer;
   Require(device->CreateRasterizerState(&rasterizer_desc, rasterizer.GetAddressOf()), "the rasterizer");
   // dxbc.hpp FACE_ROWS_SLOT: place = (dot(row.xyz, (pixel.xy, 1))) x the view depth.
-  const float view_width = (plant == 6 ? SIZE / 2.f : static_cast<float>(SIZE));
-  const std::array<float, 12> face_rows = {2.f / (view_width * FOCAL), 0.f, -1.f / FOCAL, 0.f, 0.f, -2.f / (SIZE * FOCAL), 1.f / FOCAL, 0.f, 0.f, 0.f, 1.f, 0.f};
+  const float view_width = (plant == 6 ? SIDE / 2.f : static_cast<float>(SIDE));
+  const std::array<float, 12> face_rows = {2.f / (view_width * FOCAL), 0.f, -1.f / FOCAL, 0.f, 0.f, -2.f / (SIDE * FOCAL), 1.f / FOCAL, 0.f, 0.f, 0.f, 1.f, 0.f};
   const auto face_buffer = MakeBuffer(face_rows, D3D11_BIND_CONSTANT_BUFFER);
   context->RSSetViewports(1, &viewport);
   context->RSSetState(rasterizer.Get());
@@ -437,13 +437,13 @@ int main(int count, char** words) {
       if (std::ranges::all_of(normal_now, [](double part) { return std::isfinite(part); }) && std::ranges::any_of(normal_now, [](double part) { return part != 0.; })) {
         normal_apart = std::max(normal_apart, Angle(read.normal, normal_now));
       }
-      const UINT x = static_cast<UINT>(pixel % SIZE);
-      const UINT y = static_cast<UINT>(pixel / SIZE);
+      const UINT x = static_cast<UINT>(pixel % SIDE);
+      const UINT y = static_cast<UINT>(pixel / SIDE);
       const Plane plane = TilePlane(((y / TILE) * TILES) + (x / TILE));
       // ddx_coarse and ddy_coarse of a 2 x 2 block, which never lies over a tile's edge.
       triangle_apart = std::max(triangle_apart, Angle(read.triangle_normal, plane.normal));
-      const double way_x = (((x + 0.5) / SIZE * 2.) - 1.) / FOCAL;
-      const double way_y = (1. - ((y + 0.5) / SIZE * 2.)) / FOCAL;
+      const double way_x = (((x + 0.5) / SIDE * 2.) - 1.) / FOCAL;
+      const double way_y = (1. - ((y + 0.5) / SIDE * 2.)) / FOCAL;
       const double view_depth = plane.along / ((plane.normal[0] * way_x) + (plane.normal[1] * way_y) + plane.normal[2]);
       if (std::abs(read.depth - (1. - (NEAR_PLANE / view_depth))) > 1e-5) depth_right = false;
       for (size_t part = 0; part < 3; ++part) {
