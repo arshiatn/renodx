@@ -23,7 +23,7 @@ if ($start -lt 0 -or $end -lt 0) { throw 'screen_space_shadows.hpp changed: upda
 $slots = ($shadows -split "`r?`n" | Where-Object { $_ -match '^constexpr UINT \w+_SLOT' }) -join "`n"
 $harmonics = ([IO.File]::ReadAllLines((Join-Path $twattila 'light_bounce.hpp')) | Where-Object { $_ -match '^constexpr uint32_t AMBIENT_' }) -join "`n"
 $dxbc = (Join-Path $twattila 'dxbc.hpp') -replace '\\', '/'
-$header = "#pragma once`n#include <format>`n#include `"$dxbc`"`nnamespace twattila::light_bounce {`n$harmonics`n}`n" +
+$header = "#pragma once`n#include <format>`n#include <set>`n#include `"$dxbc`"`nnamespace twattila::light_bounce {`n$harmonics`n}`n" +
           "namespace ambient_patch {`nusing namespace twattila;`n$slots`n$($shadows.Substring($start, $end - $start))`n}  // namespace ambient_patch`n"
 $water = [IO.File]::ReadAllText((Join-Path $twattila 'water_effects.hpp'))
 $typesStart = $water.IndexOf('struct WaterOpacity {')
@@ -32,7 +32,8 @@ $patchStart = $water.IndexOf('inline void DeclareCaustics(')
 $lineStart = $water.IndexOf('inline std::vector<uint8_t> PatchWaterScaleLine(', $patchStart)
 $patchEnd = $water.IndexOf("`n}", $lineStart)
 if ($typesStart -lt 0 -or $typesEnd -lt 0 -or $patchStart -lt 0 -or $lineStart -lt 0 -or $patchEnd -lt 0) { throw 'water_effects.hpp changed: update run.ps1' }
-$waterConstants = ($water -split "`r?`n" | Where-Object { $_ -match '^constexpr (UINT|float) WATER_' }) -join "`n"
+# The constants from outside the copied patches: those inside come with them.
+$waterConstants = ($water.Remove($patchStart, $patchEnd - $patchStart) -split "`r?`n" | Where-Object { $_ -match '^constexpr (UINT|float) WATER_' }) -join "`n"
 $header += "namespace water_patch {`nusing namespace twattila;`n$waterConstants`n$($water.Substring($typesStart, $typesEnd - $typesStart))`n" +
            "$($water.Substring($patchStart, $patchEnd + 2 - $patchStart))`n}  // namespace water_patch`n"
 $share = [IO.File]::ReadAllText((Join-Path $twattila 'view_share.hpp'))
