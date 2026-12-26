@@ -15,7 +15,7 @@
 [numthreads(8, 8, 1)]
 void main(uint3 cell : SV_DispatchThreadID) {
   const uint2 pixel = SharcUpdatePixel(cell.xy);
-  fade_pixel = pixel;
+  fade_pixel = cell.xy;
   if (any(pixel >= uint2(width, height)) || light_kept[1].w <= 0.f) return;
   CacheUpdatePath(pixel, uint3(pixel, frame), view_projection, Camera(), true);
 }
