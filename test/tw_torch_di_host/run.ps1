@@ -142,7 +142,11 @@ $mutants = @(
   @{ N = 94; Gate = 17; What = 'the place table of the last frame''s list' },
   @{ N = 95; Gate = 17; File = 'rt_core.hpp'; What = 'the trace''s passes under the game''s predicate'
      Anchor = "  const PredicateOff predicate_off(native);`n  runtime.trace_asked = true;"
-     Edit = "  std::optional<PredicateOff> predicate_off;`n  if (tw_host_mutant != 95) predicate_off.emplace(native);`n  runtime.trace_asked = true;" }
+     Edit = "  std::optional<PredicateOff> predicate_off;`n  if (tw_host_mutant != 95) predicate_off.emplace(native);`n  runtime.trace_asked = true;" },
+  @{ N = 96; Gate = 17; File = 'rt_core.hpp'; What = 'the whole list sent without a place table'; Anchor = '    whole_list = false;'
+     Edit = '    if (tw_host_mutant != 96) whole_list = false;' },
+  @{ N = 97; Gate = 17; File = 'rt_core.hpp'; What = 'a place table for the smoke''s list'; Anchor = 'const bool listed = whole_list && !listed_lights.empty()'
+     Edit = 'const bool listed = (whole_list || tw_host_mutant == 97) && !listed_lights.empty()' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

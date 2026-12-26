@@ -6406,7 +6406,19 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                              .colour = {light.colour[0] * torch_brightness, light.colour[1] * torch_brightness, light.colour[2] * torch_brightness},
                              .kind = static_cast<uint32_t>(light.falloff) | (torch_real ? dlaa_bridge::RT_LIGHT_REAL : 0u)});
   }
-  const bool listed = ListedWhole(runtime.settings) && !listed_lights.empty() && dlaa_bridge::bridge.light_data != nullptr;
+  // Without a place table no draw could tell whether the picker lights its torch: the list then goes to nobody but the smoke's store, and
+  // both sides take the nearest 128, as without the list's mapping [NV: vk_gltf_renderer ec55fd4 shaders/shaderio.h:349-351: no photon
+  // map, the smaller form that needs none; RTXPT LightsBaker.cpp:1047-1061: a pass missing, no light list on either side].
+  bool whole_list = ListedWhole(runtime.settings);
+  if (whole_list && runtime.settings.local_lights && runtime.settings.torch_di && host.torch_di_ask != nullptr && !listed_lights.empty()
+      && dlaa_bridge::bridge.light_data != nullptr && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
+      && !objects.light_table.Make(objects.device.Get(), host.light_table_code)) {
+    if (static bool said = false; !std::exchange(said, true)) {
+      renodx::utils::log::i("[Total War] No room for the whole list of torches: the nearest 128 alone.");
+    }
+    whole_list = false;
+  }
+  const bool listed = whole_list && !listed_lights.empty() && dlaa_bridge::bridge.light_data != nullptr;
   // The local lights: last frame's best within Torch and Fire Shadow Range, by NVIDIA's score [NV: her Godot fork 49a825d,
   // render_raytracing.cpp gather_lights :5443-5530]: luminance x reach^2 / distance^2 (0.1 m at least), a light behind the camera
   // down to BEHIND_CAMERA_PENALTY of it over BEHIND_CAMERA_BUFFER metres [NV: :5258-5267]; it still lights what is in view.
@@ -6690,7 +6702,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
       .all_lights = listed_lights,
-      .lights_for_smoke = !ListedWhole(runtime.settings),
+      .lights_for_smoke = !whole_list,
       .middle_grey = middle_grey::latest.load(std::memory_order_relaxed),
       .volume_quality = runtime.settings.smoke_light,
 #ifdef TWATTILA_HIT_MATERIALS

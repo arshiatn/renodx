@@ -887,6 +887,28 @@ static bool WholeList(Scene* scene) {
   const FrameOut next = RunFrame(scene, {.lights = three_at(20.f), .all = true});
   const FrameOut skipped = RunFrame(scene, {.lights = three_at(30.f), .all = true, .trace_predicate = nothing_drawn.Get()});
   ok = ok && holds(next, 20.f) && nothing_drawn != nullptr && holds(skipped, 30.f) && skipped.trace_predicate_back;
+  // No table to be had: the helper gets no whole list either, both sides light the nearest 128; then the table again.
+  const std::span<const uint8_t> table_code = std::exchange(core::internal::host.light_table_code, {});
+  no_table();
+  RunFrame(scene, {.all = true});
+  const FrameOut tableless = RunFrame(scene, {.all = true});
+  const Request* const tableless_request = Asked(tableless, 1);
+  const bool nearest = Lit(tableless) && tableless_request->list_flags == bridge_api::RT_LIST_SMOKE && tableless.table.empty()
+                       && std::ranges::none_of(tableless.seen, &Seen::table);
+  core::internal::host.light_table_code = table_code;
+  no_table();
+  const FrameOut again = RunFrame(scene, {.all = true});
+  const Request* const again_request = Asked(again, 1);
+  ok = ok && nearest && again.words == 6u && TableIsTheList(again) && again_request != nullptr && again_request->list_flags == bridge_api::RT_LIST_WHOLE;
+  // The list there for Smoke Light alone: no draw asks a table, and none is made.
+  no_table();
+  scene->settings.smoke_light = bridge_api::RT_VOLUME_LOW;
+  scene->settings.light_glow = 1.f;
+  RunFrame(scene, {.store = true});
+  const FrameOut smoke = RunFrame(scene, {.store = true});
+  const Request* const smoke_request = Asked(smoke, 1);
+  ok = ok && smoke.words == 2u && smoke.table.empty() && !smoke.all.empty() && smoke_request != nullptr && smoke_request->list_flags == bridge_api::RT_LIST_SMOKE;
+  scene->settings.smoke_light = 0u;
   const FrameOut unmapped = RunFrame(scene, {.all = true, .all_mapped = false});
   const FrameOut refused = RunFrame(scene, {.refuse = 4, .all = true});
   const bool left_out = NoneBound(refused) && std::ranges::none_of(refused.seen, [](const Seen& seen) { return seen.table || seen.table_after; });
