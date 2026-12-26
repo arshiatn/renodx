@@ -25,6 +25,7 @@ Most merge clashes come from here. Search these names, a forgotten one leaks a h
 - `dlaa_helper/main.cpp`: `keep`. `rt_core.hpp`: `GameMemory`.
 - `dlaa_helper/rt_d3d12.hpp`: `enum Descriptor` and its asserts, `WriteNullPathDescriptors`, `Open`, `Close`, `UseNames`, `PLAYER_HANDLES`; for a kernel also the `*_KERNELS` lists and `build.ps1`.
 - `addon.cpp`: `AttachAddon` (revision of the saved settings). `test/tw_bridge_bits`: `layout.py`, `layout.cpp`, `bits.py`.
+- `test/tw_bridge_textures` makes a set with every option on and is red when a texture is missing. A new switch is on there by itself; an option that is no switch gets its values in `Values` (`tests.cpp`). D3D11 shares no format of two 32-bit channels: take four.
 
 ## Rules for parallel branches
 
