@@ -224,7 +224,14 @@ $mutants = @(
   @{ N = 110; Gate = 21; File = 'rt_core.hpp'; What = 'the helper''s refusal not read'; Anchor = '(bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0'
      Edit = '(bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECT_WHOLE) != 0 && tw_unified_mutant != 110' },
   @{ N = 111; Gate = 21; File = 'rt_core.hpp'; What = 'the refusal said in every frame'; Anchor = 'if (missing != std::exchange(runtime.whole_missing, missing) && !missing.empty()) {'
-     Edit = 'if ((missing != std::exchange(runtime.whole_missing, missing) || tw_unified_mutant == 111) && !missing.empty()) {' }
+     Edit = 'if ((missing != std::exchange(runtime.whole_missing, missing) || tw_unified_mutant == 111) && !missing.empty()) {' },
+  # Gates 22 and 23: Attila 64's program alone.
+  @{ N = 124; Gate = 22; File = 'rt_core.hpp'; What = 'the range without the map''s scale'; Anchor = '.range = runtime.settings.light_bounce_range * RangeScale(),'
+     Edit = '.range = runtime.settings.light_bounce_range * (tw_unified_mutant == 124 ? 1.f : RangeScale()),' },
+  @{ N = 125; Gate = 22; File = 'rt_scene.hpp'; What = 'the range a step off'; Anchor = 'LIGHT_RANGE_METRES[std::clamp(static_cast<int>(sliders.unified_range), 0, 3)]'
+     Edit = 'LIGHT_RANGE_METRES[std::clamp(static_cast<int>(sliders.unified_range) + (tw_unified_mutant == 125 ? 1 : 0), 0, 3)]' },
+  @{ N = 99; Gate = 23; File = 'graphics_page.hpp'; What = 'the Range row in ReSTIR PT alone'; Anchor = 'return unified_on() || gi_traced(); };'
+     Edit = 'return unified_on() || (gi_traced() && tw_unified_mutant != 99); };' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

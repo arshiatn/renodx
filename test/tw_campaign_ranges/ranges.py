@@ -47,6 +47,7 @@ def main():
       "screen": cut(screen, r"settings[.]light_range = ([^;]+);", "the screen-space lights' range").replace(
           "settings.units_per_metre", f"""({cut(screen, r"settings[.]units_per_metre = ([^;]+);", "the screen-space lights' scale")})"""),
       "units": cut(helper, r"static float UnitsPerMetre[(][^\n]+\n    return ([^;]+);", "UnitsPerMetre"),
+      "limit": cut(helper, r"static constexpr float (NO_RANGE_LIMIT = [^;]+);", "the longest range"),
       "bounce": cut(helper, r"const float bounce_range = (std::clamp[^;]+);", "the bounce's range"),
       "reflection": cut(helper, r"const float reflection_range = (std::clamp[^;]+);", "the reflections' range"),
       "path_ambient": cut(helper, r"reuse_reach_ : (std::clamp[(]shared[.]rt_ambient_range[^\n]+),\n", "the paths' AO range"),

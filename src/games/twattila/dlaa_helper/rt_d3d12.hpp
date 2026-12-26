@@ -5799,13 +5799,13 @@ class RtScene12 {
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
     if (!ReadWholeNumber("RENODX_TW_PLAY_PATH_BOUNCES", &path_bounces, report)) return false;
-    // RENODX_TW_PLAY_BOUNCE_RANGE=<1 to 1000 metres> (tests, R-2801): every Light Bounce request's reach and its first rays' for the
+    // RENODX_TW_PLAY_BOUNCE_RANGE=<1 to 1000000 metres> (tests, R-2801): every Light Bounce request's reach and its first rays' for the
     // sky (rt_path.hlsli FirstRange), one number, as the add-on sends them with Path-Traced Ambient and no RT AO of its own (its
     // rt_core.hpp .ambient_range). The exact picture's first ray ends there too. Unset: as recorded.
     std::optional<uint32_t> bounce_range;
     if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_RANGE", &bounce_range, report)) return false;
-    if (bounce_range.has_value() && (*bounce_range < 1 || *bounce_range > 1000)) {
-      *report = std::format("RENODX_TW_PLAY_BOUNCE_RANGE is not 1 to 1000 metres: {}", *bounce_range);
+    if (bounce_range.has_value() && (*bounce_range < 1 || static_cast<float>(*bounce_range) > NO_RANGE_LIMIT)) {
+      *report = std::format("RENODX_TW_PLAY_BOUNCE_RANGE is not 1 to {:.0f} metres: {}", NO_RANGE_LIMIT, *bounce_range);
       return false;
     }
     // RENODX_TW_PLAY_REFLECTION_RANGE=<1 to 200 metres> (tests): every reflections request's occlusion reach, its rays round the
@@ -8055,7 +8055,7 @@ class RtScene12 {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
       // The lowest ranges are metres too: a campaign map's are that many of its units (a unit under a metre: as they were).
-      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f);  // [NV: RTXPT RTGI.hlsl:108]
+      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), NO_RANGE_LIMIT);
       const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
       // The shine in ReSTIR PT's paths: asked, its textures there, the game's cube too, and in the Game's Look the lobes' mean weight. The
       // cube may wait for the queue, so before anything of this list hangs on it. The guide in the traced lobe's unit too: the paths take
@@ -9092,9 +9092,9 @@ class RtScene12 {
             .bounce_range = bounce_range,
             .reflection_range = reflection_range,
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
-            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach up to 1000 m, as
-            // the Light Bounce's (the traced AO's own rays end at AMBIENT_RANGE_MAX).
-            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f),
+            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach as far as the Light
+            // Bounce's (the traced AO's own rays end at AMBIENT_RANGE_MAX).
+            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f * std::min(UnitsPerMetre(shared, version), 1.f), NO_RANGE_LIMIT),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = (last_places_ ? 0u : previous_positions_slice_),
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
@@ -10798,7 +10798,7 @@ class RtScene12 {
           }
         } else {
           request.scale = std::max(shared.rt_bounce_scale, 1u);
-          request.first_range = rrg_first_range;
+          request.first_range = std::min(rrg_first_range, 65504.f);  // the distances are stored in R16F: a miss farther out reads as its end
           request.inputs[5] = {.resource = bounce_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
           request.inputs[6] = {.resource = nrd_bounce_hit_distance_.Get(), .format = DXGI_FORMAT_R16_FLOAT};
           request.written[0] = {.resource = bounce_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
@@ -12372,6 +12372,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_NEEAT_RAYS_SHIFT = 19;
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
+  static constexpr float NO_RANGE_LIMIT = 1.0e6f;  // the longest a path's rays may be asked for [NV: RTXPT 1.9.0 IndirectPathTracer.hlsl:93 TMax; Config.h:93 1e15]
   // rt_path.hlsli's b3.
   struct PathConstants {
     std::array<float, 16> view_projection = {};
@@ -12390,7 +12391,7 @@ class RtScene12 {
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests; RT_PATH_REUSE_BALANCED's kept light; no ContactShade where Ray Reconstruction takes the own paths)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
-    // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140, .cpp:163],
+    // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's but the fixed point [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140],
     // its read gate too (cone 0; RTXPT's is 3.5 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60], an arm). RENODX_TW_SHARC_NUMBERS over them.
     uint32_t sharc_frames = 100;
     uint32_t sharc_stale_frames = 64;
@@ -12398,7 +12399,11 @@ class RtScene12 {
     uint32_t sharc_flags = 0;      // rt_sharc_bits.h
     float sharc_too_bright = 100.f;
     float sharc_cone_voxels = 0.f;
-    float sharc_radiance_scale = 1000.f;
+    // The update's fixed point. NVIDIA's start value is 1,000, to be fitted to the caller's light [NV: SHaRC 1.8.3 SharcCommon.h:187; its
+    // CHANGELOG.md:50: it sets the use of a frame's 32 bits alone; NRD-Sample Shared.hlsli:134 fits its own]. A night's light here is .002
+    // to .04: 1,000 cut 3.7 % off a closed night room, 10,000 leaves 3,000 times the largest sum seen before 2^32.
+    // [OURS OP-445: the number, for this game's unit of light]
+    float sharc_radiance_scale = 10000.f;
     std::array<float, 3> sharc_last_camera = {};
     std::array<float, 2> sharc_jitter = {};
     // NEE-AT's firefly filter (rt_camera.hlsli; rt_neeat_host.hpp NeeatFrame; RecordNeeat): 0 = no filter.

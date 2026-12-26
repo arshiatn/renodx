@@ -35,8 +35,8 @@
 - Fixed: with soft ray-traced sun shadows under NRD or AMD Ray Regeneration, the light on faces and arms was cut off just where they
   turn away from the sun. It goes on there now, except where the body itself is in the way. (Not run in game.)
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
-  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
-  Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m),
+  Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
   Rays on (64-bit), and SHaRC, Own Sky Rays and Ray-Traced AO's Rays and Rate at NVIDIA's (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
@@ -50,8 +50,10 @@
   ships, bridges, trees, walls and smoke, at every Water Quality and with the game's Shadows off too. Before, a river showed the
   shadow of the ground under it, and the sea and placed water stayed fully lit. The picture of your orders on the sea keeps its
   brightness. (Not run in game.)
-- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
+- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range No limit (32-bit: 50 m), Resolution Full and
   Path Tracing Bounces 1.
+- Changed (64-bit): traced light has one **Range** row for One Bounce, ReSTIR GI and ReSTIR PT: No limit (the standard, NVIDIA's
+  way), 100 m, 50 m or 25 m. A saved Light Bounce Range in metres is no longer used. (Not run in game.)
 - Changed: **Ray Reconstruction** is told that a rough surface no reflection ray was sent from has no reflection, as NVIDIA's
   own programs do (with ray-traced reflections the roughest ground, cloth and grass; 64-bit without them: what the game
   gives none, as skin); before, it was told one infinitely far away. Where a ray was sent it gets the real length, as

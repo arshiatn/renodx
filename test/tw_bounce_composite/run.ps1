@@ -38,7 +38,7 @@ $faults = @(
   @('M11', 8, $bounce, 'alpha_reader.store(device, std::memory_order_relaxed);', 'alpha_reader.store(nullptr, std::memory_order_relaxed);'),
   @('M12', 5, $bounce, "        const PredicateOff predicate_off(native);`n        frame_history::KeepCamera", '        frame_history::KeepCamera'),
   @('M13', 7, $bounce, '} else if (share) {', '} else if (false) {'),
-  @('M14', 9, 'rays_preset.hpp', '1000.f}', '50.f}'),
+  @('M14', 9, 'rays_preset.hpp', '{"PathTracedUnifiedRange", 0.f}', '{"PathTracedUnifiedRange", 2.f}'),
   # Directional's gain taken at the trace's normal, not the pixel's.
   @('M15', 1, 'light_bounce_apply.hlsli', 'pinned.zonal, normal);', 'pinned.zonal, normalize(sh.trace_normal));', 'light_bounce_composite_sh_direct'),
   @('M16', 8, $bounce, 'if (internal::runtime.twin.texture && internal::alpha_reader', 'if (false && internal::alpha_reader'),
@@ -159,7 +159,10 @@ if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $OutDir
-  $fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
+  # The planted shader faults' alone: a worktree without a build folder builds the test itself.
+  if ($Mutants) {
+    $fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
+  }
   foreach ($program in $programs) {
     $name, $bar, $file, $from, $to, $shader = $program
     $overlay = @()

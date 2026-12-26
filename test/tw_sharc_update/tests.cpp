@@ -13,7 +13,8 @@
 //    step is lost, which costs 3 % where every sample is alike (A, with 100 frames kept: 0.968 for good) and nothing where they
 //    scatter (B: 0.9996). So the closed room's cells (A, L, C)
 //    are judged on that copy and the others on the shipped headers too; part 2 judges the closed room on the shipped headers against
-//    Remix's order on the same ones. Every reading is printed.
+//    Remix's order on the same ones. Every reading is printed. Last, a night's light: 100 samples of 0.0125 in one voxel and frame
+//    (dim.hlsl) are 0.0125 to 0.1 % after the shipped resolve; at the fixed point 1,000 they are 4 % less.
 // 2. The same as RTX Remix's order: remix_order.hlsl, a second loop with its own rays and numbers, voxel by voxel: the ball
 //    with a bright spot and a hole, a closed ball whose light comes from 1/256 of it, a box with a torch and a slab, a box with
 //    three torches, the sun and the sky through a hole and a roof of cloth (there the shipped shader's own light, no formula). The
@@ -69,6 +70,7 @@ constexpr uint32_t WIDTH = 3840;
 constexpr uint32_t HEIGHT = 2160;
 constexpr uint32_t ENTRIES = 1u << 22u;
 constexpr float SCALE = 10.f;  // voxels of 0.4 m on the ball: thousands of samples each
+constexpr float RADIANCE_SCALE = 10000.f;  // the helper's fixed point (part 4 reads it in rt_d3d12.hpp)
 constexpr float LENS_X = 1.f;  // the picture's half width at 1 m
 constexpr float LENS_Y = 0.5625f;
 constexpr float RADIUS = 5.f;
@@ -382,7 +384,7 @@ class Cache {
       gpu_->Set(pass, "Paths", "sharc_downscale", 4u);
       gpu_->Set(pass, "Paths", "sharc_flags", numbers.flags);
       gpu_->Set(pass, "Paths", "sharc_too_bright", numbers.too_bright);
-      gpu_->Set(pass, "Paths", "sharc_radiance_scale", 1000.f);
+      gpu_->Set(pass, "Paths", "sharc_radiance_scale", RADIANCE_SCALE);
       gpu_->Set(pass, "Lights", "lights", lamps_.torches);
       gpu_->Set(pass, "Lights", "light_count", lamps_.count);
       std::array<std::array<float, 4>, 3> colours = {};
@@ -456,7 +458,7 @@ class Cache {
       light += sum[0];
       samples += sum[3];
     }
-    return {.light = light / 1000.0 / std::max(samples, 1.0), .samples = samples};
+    return {.light = light / RADIANCE_SCALE / std::max(samples, 1.0), .samples = samples};
   }
 
  private:
@@ -745,12 +747,14 @@ int main(int argc, char** argv) {
         reading.known = FirstFrame(static_cast<int>(numbers.depth), 4, (numbers.flags & SHARC_LAST_RAY) != 0, 0.5, s, 2.0);
         break;
       case 'L':
-        closed_used->Start(update, resolve_used, room_a, numbers);
+        // A room of 0.1 whose light goes to 100 (the limit counts in means): the same counts a voxel as 1 and 1,000 had at the fixed
+        // point 1,000. At 10,000 those pass 2^32 where the picture's edge puts 9,000 paths into one voxel.
+        closed_used->Start(update, resolve_used, {.base = 0.1f}, numbers);
         settle(closed_used, numbers.settle);
-        closed_used->Light({.base = 1000.f});
+        closed_used->Light({.base = 100.f});
         closed_used->Frame(frame++, false);
         reading.value = closed_used->Handed().light;
-        reading.known = BrightFrame(static_cast<int>(numbers.depth), 0.5, 1000.0, 100.0);
+        reading.known = 0.1 * BrightFrame(static_cast<int>(numbers.depth), 0.5, 1000.0, 100.0);
         break;
       case 'K': {
         // Walls of 0.8 and 0.1: a voxel's light with its factor taken out is the light that arrives, 1 / (1 - 0.45), the same for both.
@@ -854,6 +858,11 @@ int main(int argc, char** argv) {
       if (fault.cell == 'F') reading.known = FirstFrame(as_rtxpt ? 3 : 2, 4, as_rtxpt, 0.5, s, 2.0);
       Report(!Within(fault.cell, reading), std::format("fault \"{}\" caught, {}; worked out before {:+.1f} %", fault.name, Text(fault.cell, reading), 100 * (fault.known - 1.0)));
     }
+    gpu::Pass old_resolve = resolve_of({}, true, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"parameters.radianceScale = sharc_radiance_scale;", "parameters.radianceScale = 1000.f;"}}}});
+    resolve_used = &old_resolve;
+    const Reading apart = read_cell('A', &wide_2, REMIX);
+    resolve_used = &wide_resolve;
+    Report(!Within('A', apart), "fault \"the resolve at the fixed point 1,000, the update at 10,000\" caught, " + Text('A', apart));
     const Reading demodulated = read_cell('K', &wide_2, REMIX);
     const double forgotten = (demodulated.value / (0.8 + (0.02 / 21)) / demodulated.known) - 1.0;
     Report(std::abs(forgotten) > 0.02, std::format("fault \"the reader leaves the factor out\" caught, cell K: {:+.1f} %; worked out before +24 %", 100 * forgotten));
@@ -879,6 +888,21 @@ int main(int argc, char** argv) {
       shipped_line(cell, read_cell(cell, &shipped, numbers), "RTX Remix's numbers, ");
     }
     for (const char cell : std::string("AFBL")) shipped_line(cell, read_cell(cell, &shipped_3, RTXPT), "RTXPT's numbers, ");
+    // A sample is cut to a whole number of counts [NV: SHARC include\SharcCommon.h:494]: 0.0125 is 125 of them at 10,000, 12 of 12.5 at 1,000.
+    gpu::Pass dim = gpu.Compile(own + "\\dim.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", sharc, "-D", "SHARC", "-D", "SHARC_UPDATE=1", "-D", "SHARC_PROPAGATION_DEPTH=2"});
+    closed_cache.Start(&dim, &resolve, room_a, REMIX);
+    for (const float scale : {RADIANCE_SCALE, 1000.f}) {
+      for (gpu::Pass* pass : {&dim, &resolve}) gpu.Set(pass, "Paths", "sharc_radiance_scale", scale);
+      closed_cache.Clear();
+      gpu.Dispatch(&dim, 25, 1, 1);
+      closed_cache.Frame(frame++, true, false);
+      const Voxels voxels = closed_cache.Read();
+      const double off = (Mean(voxels) / 0.0125) - 1.0;
+      const bool whole = voxels.size() == 1 && Samples(voxels) == 100.0;
+      const bool shipped_scale = scale == RADIANCE_SCALE;
+      Report(whole && (std::abs(off) <= 0.001) == shipped_scale,
+             std::format("{}{} voxel, {:.0f} samples of 0.0125 at the fixed point {:.0f}: {:+.3f} %", shipped_scale ? "" : "fault \"NVIDIA's start value in a night\" caught: ", voxels.size(), Samples(voxels), scale, 100 * off));
+    }
     std::printf("[%.1f s]\n", seconds());
   }
 
@@ -1284,7 +1308,7 @@ int main(int argc, char** argv) {
         {"RTX Remix's forms", "uint32_t sharc_flags = 0;", "uint32_t sharc_flags = 1;"},
         {"the limit at 100 means", "float sharc_too_bright = 100.f;", "float sharc_too_bright = 0.f;"},
         {"RTX Remix's read gate", "float sharc_cone_voxels = 0.f;", "float sharc_cone_voxels = 3.5f;"},
-        {"the fixed point 1,000", "float sharc_radiance_scale = 1000.f;", "float sharc_radiance_scale = 100.f;"},
+        {"the fixed point 10,000", "float sharc_radiance_scale = 10000.f;", "float sharc_radiance_scale = 1000.f;"},
         {"the resolve gets the last update's camera", "constants.sharc_last_camera = sharc_camera_.value_or(camera);", "constants.sharc_last_camera = camera;"},
         {"which is set after the update alone", "            sharc_frame_ = frame;\n            sharc_camera_ = camera;\n          }\n        }\n", "            sharc_frame_ = frame;\n          }\n        }\n        sharc_camera_ = camera;\n"},
         {"every number, depth, torch row and size empties the cache when it changes",

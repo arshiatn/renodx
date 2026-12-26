@@ -27,6 +27,8 @@
 //    in ReSTIR PT and for the rows that read the samples; T8 looks at the page's rows of it. Own Sky Rays asked by their row: in
 //    Attila 64 with the samples shared alone (NVIDIA's paths keep their sky), in the other games always.
 //    And the sun's softness goes with every trace but a set's first under Ray Reconstruction: hard there.
+// T22 (Attila 64) The Range row's four steps in metres x the map's scale in the Light Bounce's request, ReSTIR GI and ReSTIR PT, battle and campaign.
+// T23 (Attila 64) That one row shown and clickable at every traced place of the Global Illumination slider, at no other; no row in metres.
 // Built twice (run.ps1): without RENODX_TW_TRACED_GI_FORM as the other games, with it as Attila 64.
 // T12 (Attila 64) NVIDIA's forms as defaults: a first start, the RT/PT button and Reset; the button's word to the helper, printed.
 // T13 (Attila 64) A ReShade.ini of an older version through addon.cpp's own chain of revisions (run.ps1 cuts it out of the file): what still
@@ -149,6 +151,8 @@ struct Words {
   uint32_t list = 0;         // the whole list's length
   uint32_t list_flags = 0;
   uint32_t cube = 0;         // the sky's cube, texels across
+  float range = 0.f;
+  float ambient_range = 0.f;
   bool operator==(const Words&) const = default;
 };
 static std::mutex words_mutex;
@@ -674,9 +678,14 @@ static bool PageInTheMode(Scene* /*scene*/) {
   rows.rays.bounce_history = 2.f;
   constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
                                  "RayTracedTorchDi", "RayTracedPathKeptCube", "RayTracedLightImportance", "RayTracedLightSteady"};
+#if defined(RENODX_TW_TRACED_GI_FORM)  // its Range is every traced form's: T16
+  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedPathSkyApart", "PathTracingBounces"};
+  constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces"};
+#else
   constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart",
                                  "PathTracingBounces"};
   constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedBounces", "PathTracedUnifiedRange"};
+#endif
   const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& {
     const auto found = std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key);
     if (found == rows.settings.end()) {
@@ -1382,12 +1391,62 @@ static bool WholeReflections(Scene* scene) {
 static bool WholeReflections(Scene* /*scene*/) { return true; }
 #endif
 
+static bool RangeAsked(Scene* scene) {
+  constexpr std::array METRES = {1.0e6f, 100.f, 50.f, 25.f};
+  constexpr float CAMPAIGN_METRE = 0.04f;
+  twattila::feature_settings::AaSliders aa_sliders;
+  aa_sliders.method = 5.f;
+  aa_sliders.ray_reconstruction = 1.f;
+  const float host_metre = std::exchange(core::internal::host.campaign_metre, CAMPAIGN_METRE);
+  bool ok = true;
+  for (const bool campaign : {false, true}) {
+    history::campaign_frames.store(campaign ? 1u : 0u);
+    for (const bool unified : {false, true}) {
+      scene->settings.unified = unified;
+      for (size_t step = 0; step < METRES.size(); ++step) {
+        core::Sliders sliders;
+        sliders.light_bounce = 2.f;
+        sliders.path_ambient = 1.f;
+        sliders.unified = unified ? 1.f : 0.f;
+        sliders.unified_range = static_cast<float>(step);
+        scene->settings.light_bounce_range = core::SettingsOf(sliders, aa_sliders, 1.f).light_bounce_range;
+        const auto bounce = BounceFrame(scene, {}).bounce;
+        const float wanted = METRES[step] * (campaign ? CAMPAIGN_METRE : 1.f);
+        const bool sent = bounce.has_value() && bounce->range == wanted && bounce->ambient_range == wanted;
+        if (tw_unified_mutant == 0 && !sent) {
+          std::printf("  %s, %s, step %zu: %g and %g units asked, %g wanted\n", campaign ? "campaign" : "battle", unified ? "ReSTIR PT" : "ReSTIR GI", step,
+                      bounce.has_value() ? bounce->range : -1.f, bounce.has_value() ? bounce->ambient_range : -1.f, wanted);
+        }
+        ok = ok && sent;
+      }
+    }
+  }
+  history::campaign_frames.store(0);
+  core::internal::host.campaign_metre = host_metre;
+  return ok;
+}
+
+static bool RangeRow(Scene* /*scene*/) {
+  PageRows& rows = Page();
+  const auto find = [&](const char* key) { return std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key); };
+  const auto range = find("PathTracedUnifiedRange");
+  EXPECT(range != rows.settings.end() && find("RayTracedLightBounceRange") == rows.settings.end());
+  rows.aa.method = 5.f;
+  rows.aa.ray_reconstruction = 1.f;
+  for (const int method : {page::GI_OFF, page::GI_GTVBGI, page::GI_RAYS, page::GI_PATHS, page::GI_UNIFIED}) {
+    page::ChooseGi(rows.bindings, method);
+    EXPECT(page::GiMethodOf(rows.bindings) == method);
+    EXPECT((*range)->is_visible() == (method >= page::GI_RAYS) && (*range)->is_enabled());
+  }
+  return true;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
   bool built = true;  // in this one of the two programs
 };
-static constexpr std::array<Gate, 22> GATES = {{
+static constexpr std::array<Gate, 24> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -1410,6 +1469,8 @@ static constexpr std::array<Gate, 22> GATES = {{
     {"T17 the torches for the paths alone", PathTorches, ATTILA64},
     {"T17 the other games' words of them", PathTorches, !ATTILA64},
     {"T18 the whole reflections from frame to frame", WholeReflections, ATTILA64},
+    {"T22 the range asked", RangeAsked, ATTILA64},
+    {"T23 one Range row for both forms", RangeRow, ATTILA64},
 }};
 
 int main(int count, char** /*arguments*/) {
@@ -1490,7 +1551,8 @@ int main(int count, char** /*arguments*/) {
         const std::unique_lock lock(words_mutex);
         asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness,
-                         .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size});
+                         .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size,
+                         .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range});
       }
       if (kind == 2) shared->rt_di_ok = (paths_run.load() ? bridge_api::RT_DI_OK_UNIFIED_PATHS : 0u) | (no_room.load() ? bridge_api::RT_DI_OK_UNIFIED_NO_ROOM : 0u)
                                             | (paused.load() ? bridge_api::RT_DI_OK_UNIFIED_PAUSED : 0u);
