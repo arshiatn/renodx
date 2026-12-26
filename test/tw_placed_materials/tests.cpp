@@ -112,6 +112,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_ssr_shared.hpp"
 
 #include "src/games/twattila/dlaa_bridge.hpp"
 #include "src/games/twattila/dlaa_helper/rt_hit_read.hpp"
@@ -1386,11 +1387,12 @@ class Ground {
     context_ = scene->context;
     MakeSums(1);
     MakeMaps(false);
-    const std::string path = (std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl").string();
+    const std::filesystem::path path = std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl";
+    tw_ssr_test::RelativeInclude includes(path.parent_path());
     const D3D_SHADER_MACRO macros[] = {{"HITS", "1"}, {}};
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
-    if (const HRESULT result = D3DCompileFromFile(std::filesystem::path(path).c_str(), macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
+    if (const HRESULT result = D3DCompileFromFile(path.c_str(), macros, &includes, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
       End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "the join's probe does not compile", result);
     }
     Check(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &probe_), "the join's probe");
