@@ -754,7 +754,9 @@ class Game {
     const bool shadows_drawn = !unreal_ && DrawShadows(now);
     Counts counts;
     if (traced) {
+#ifndef STREAMS_PARENT
       core::internal::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
+#endif
       // The stand-in never takes the masks' pages: the scene goes to it, the trace doesn't count (rt_core.hpp Trace).
       const bool counts_as_traced = !test_scene.refuse && (!twattila::hit_textures::pages.MasksOnTheirWay() || core::internal::TracedLately());
       CHECK(core::Trace(context_, nullptr, camera_) == counts_as_traced);

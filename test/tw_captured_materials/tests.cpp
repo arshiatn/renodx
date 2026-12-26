@@ -105,7 +105,8 @@ __declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, api_event ev, v
 
 namespace {
 
-#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit(3); } } while (false)
+// 3: nothing is judged. 1: the asked cell has failed already, and its planted fault breaks a later one's setup too.
+#define REQUIRE(x) do { if (!(x)) { std::printf("FAIL setup line %d: %s\n", __LINE__, #x); std::fflush(stdout); std::_Exit((!asked_cell.empty() && failures != 0) ? 1 : 3); } } while (false)
 
 constexpr UINT WIDTH = 64;
 constexpr UINT HEIGHT = 32;
@@ -689,8 +690,10 @@ int main(int argc, char** arguments) {
     const uint32_t first = shared.rt_capture_values[capture];
     if (capture >= shared.rt_capture_count || shared.rt_captures[capture].vertex_count != object.corners * 3 || first == bridge_api::RT_NO_CORNERS) return false;
     const auto words = read_back(material::surfaces.InstanceValues(), first * 4, 12);
-    const auto rows = read_back(runtime.objects.captured.Get(), shared.rt_captures[capture].first_vertex + shared.rt_captures[capture].vertex_count, 12);
-    bool own = true;
+    const uint32_t first_row = shared.rt_captures[capture].first_vertex + shared.rt_captures[capture].vertex_count;
+    const auto rows = read_back(runtime.objects.captured.Get(), first_row, 12);
+    // The next capture starts behind them: over one another, it is the card's order whose write stays.
+    bool own = capture + 1 == shared.rt_capture_count || shared.rt_captures[capture + 1].first_vertex >= first_row + 12;
     for (uint32_t instance = 0; instance < 3; ++instance) {
       own = own && words[instance * 4] == std::array{std::bit_cast<uint32_t>(object.number), 0u, instance, 0u}
             && rows[(instance * 4) + 3] == std::array{std::bit_cast<uint32_t>(object.number), std::bit_cast<uint32_t>(static_cast<float>(instance)), 0u, 0u};

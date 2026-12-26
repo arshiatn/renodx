@@ -161,12 +161,20 @@ void MakeTargets() {
     Must(device->CreateRenderTargetView(texture.Get(), nullptr, scene.targets[index].ReleaseAndGetAddressOf()), "a target");
     gbuffer.views[index] = ViewOf(texture.Get());
   }
-  lobe_texture = Texture(W, H, DXGI_FORMAT_R32G32_UINT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+  lobe_texture = Texture(W, H, DXGI_FORMAT_R32G32B32A32_UINT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
   Must(device->CreateRenderTargetView(lobe_texture.Get(), nullptr, lobe_target.GetAddressOf()), "the lobe's target");
   Must(device->CreateUnorderedAccessView(lobe_texture.Get(), nullptr, lobe_writes.GetAddressOf()), "the lobe's view for writing");
   lobe_view = ViewOf(lobe_texture.Get());
   frame = {.number = 1, .lobe_target = lobe_target.Get(), .lobe = lobe_view.Get(), .lobe_writes = lobe_writes.Get(), .width = W, .height = H};
   builds::host = {.frame = [] { return frame; }, .before_shared_writes = [](ID3D11DeviceContext*) {}};
+}
+
+// The lobe's two words: the bridge's texture has four numbers (Shared::rt_water_lobe).
+std::vector<Words> ReadLobe() {
+  const auto texels = Read<std::array<uint32_t, 4>>(lobe_view.Get());
+  std::vector<Words> words(texels.size());
+  std::ranges::transform(texels, words.begin(), [](const auto& texel) { return Words{texel[0], texel[1]}; });
+  return words;
 }
 
 void NextFrame() {
@@ -390,7 +398,7 @@ void FarTests() {
       const bool taken = DrawRiver(PLANE);
       if (!taken) Bar(false, "B2: the plane's draw is not taken");
       if (map_itself) builds::internal::runtime.moments.clear();
-      return Read<Words>(lobe_view.Get());
+      return ReadLobe();
     };
     const auto words = drawn(false);
     const auto words_of_map = drawn(true);
@@ -528,7 +536,7 @@ void NearTests() {
     NextFrame();
     ClearTargets();
     const bool taken = DrawRiver(hash);
-    const NearWords sum = JudgeNear(Read<Words>(lobe_view.Get()), OwnWaves(hash));
+    const NearWords sum = JudgeNear(ReadLobe(), OwnWaves(hash));
     Bar(taken && sum.Right(),
         std::format("B4 {:08X}: of {} pixels {} have the least spread, {} the shader's normal (at most {:.5f} off)", hash, sum.judged, sum.floor, sum.close, sum.off));
   }
@@ -559,7 +567,7 @@ void GameBitsTests() {
     const auto again = texels(false, nullptr);
     bool put_back = false;
     const auto ours = texels(true, &put_back);
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     size_t drawn = 0, same = 0, written = 0, outside = 0;
     for (size_t at = 0; at < words.size(); ++at) {
       if (once[3][at] == Half4{0xBC00, 0xBC00, 0xBC00, 0xBC00}) {
@@ -587,7 +595,7 @@ void GameBitsTests() {
   const bool taken = builds::internal::TakeDraw(context.Get(), PLANE);
   const bool untouched = NowBound() == before;
   frame.lobe_target = kept;
-  const auto words = Read<Words>(lobe_view.Get());
+  const auto words = ReadLobe();
   Bar(!taken && untouched && std::ranges::all_of(words, [](const Words& each) { return each == Words{7, 7}; }) && !builds::Written(frame.number),
       "B5 off: not taken, nothing bound, nothing written");
 }
@@ -776,7 +784,7 @@ void GlitterTests() {
     SetHdrSun(elevation, azimuth, 1., true);
     here.game = RiverTargets(hash, false, 3)[3];
     here.ours = RiverTargets(hash, true, 3)[3];
-    here.words = Read<Words>(lobe_view.Get());
+    here.words = ReadLobe();
     return here;
   };
 
@@ -1238,7 +1246,7 @@ void FlatTests() {
     frame.flat = true;
     const auto ours = texels(true);
     frame.flat = false;
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     const auto waves = OwnWaves(hash);
     const WaterPlaces places;
     for (size_t at = 0; at < words.size(); at += 7) {
@@ -1333,7 +1341,7 @@ void FlatTests() {
     const bool taken = DrawRiver(PLANE);
     frame.flat = false;
     if (!taken) Bar(false, "F3: the plane's draw is not taken");
-    return Read<Words>(lobe_view.Get());
+    return ReadLobe();
   };
   const auto from_waves = chosen(false);
   const auto flatter = chosen(true);
@@ -1420,7 +1428,7 @@ void MadeByTheGameTests() {
     const auto [game_face, game_depths] = drawn(false);
     const auto [face, depths] = drawn(true);
     if (!sum.taken) return sum;
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     const auto waves = OwnWaves(hash);
     if (flat) {
       const WaterPlaces places;
@@ -1591,7 +1599,7 @@ void GuidesTests(const fs::path& parents_guides) {
   const auto judge = [&] {
     draw();
     const Guides now = guides(now_guides);
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     size_t river = 0, changed = 0, left = 0, other = 0, moved = 0, sea = 0, hulls = 0, wide_river = 0, no_sky = 0;
     double off = 0.;
     double width_off = 0.;
@@ -1688,7 +1696,7 @@ void GuidesTests(const fs::path& parents_guides) {
   const auto judge_flat = [&](const ComPtr<ID3D11ComputeShader>& shader) {
     draw();
     const Guides now = guides(shader);
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     const WaterPlaces places;
     size_t river = 0, turned_rays = 0, rough = 0;
     double off = 0.;
@@ -1736,7 +1744,7 @@ void GuidesTests(const fs::path& parents_guides) {
   const auto judge_late = [&](const ComPtr<ID3D11ComputeShader>& shader) {
     draw();
     guides(now_guides);
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     const WaterPlaces places;
     const auto& rows = scene.seen.view_projection;
     std::vector<float> depth(words.size(), 1.f);
@@ -1931,7 +1939,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   }
   const WaterPlaces places;
   const auto judge = [&](const Amounts& amounts) {
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     const auto normals = Read<Half4>(scene.targets[0].Get());
     const auto colours = Read<Half4>(scene.targets[1].Get());
     size_t others = 0, changed = 0, river = 0, judged = 0, whole_judged = 0;
@@ -2111,7 +2119,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     const auto amount = blur(last, true);
     const auto game_amount = blur(last, false);
     trace(noise, lobe);
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     const auto card = blur(last, true);
     const auto game = blur(last, false);
     aa::internal::water_lobe = nullptr;
@@ -2209,7 +2217,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     trace(ones, true);
     const auto amount = blur(last, true);
     const auto game_amount = blur(last, false);
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     const auto normals = Read<Half4>(scene.targets[0].Get());
     const WaterPlaces seen_places;
     std::vector<Half4> bank = ones;
@@ -2255,7 +2263,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
     };
     const auto open = draw_under(1.f);
     const auto occluded = draw_under(0.5f);
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     Blurred sum;
     for (size_t at = 0; at < words.size(); ++at) {
       const bool sea = in_sea(at);
@@ -2313,7 +2321,7 @@ void AmountTests(ID3D11ShaderResourceView* sky) {
   look(6., NEAR_WAY);
   const auto judge_flat = [&] {
     const Amounts amounts = draw();
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     const auto normals = Read<Half4>(scene.targets[0].Get());
     const auto colours = Read<Half4>(scene.targets[1].Get());
     const WaterPlaces seen_places;
@@ -2712,7 +2720,7 @@ void Pictures() {
     NextFrame();
     ClearTargets();
     DrawRiver(PLANE);
-    const auto words = Read<Words>(lobe_view.Get());
+    const auto words = ReadLobe();
     Bind(PLANE);
     context->PSSetShader(own.Get(), nullptr, 0);
     context->Draw(6, 0);

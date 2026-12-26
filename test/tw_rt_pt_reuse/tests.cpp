@@ -115,9 +115,9 @@ struct Worker {
     if (!gpu->Create(dxc)) return false;
     picture = std::make_unique<Picture>(gpu.get(), repository, include);
     if (part.starts_with("body_last_way")) {
-      // The picture's edge holds the mean colour with 8 bits a channel (PICTURE_EVEN_HITS). A mean those bits hold too: else a hit the
-      // eye's step takes off the screen changes its colour by 0.2 %.
-      picture->hit_colour = {102.f / 255.f, 92.f / 255.f, 77.f / 255.f, 1.f};
+      // The picture's edge holds the mean colour as the base colour guide does (PICTURE_EVEN_HITS). A mean the guide holds exactly: else a
+      // hit the eye's step takes off the screen changes its colour, by up to 1.7 %.
+      picture->hit_colour = EVEN_MEAN;
     }
     stage = std::make_unique<Stage>(gpu.get(), picture.get());
     pairs = std::make_unique<PairTest>(gpu.get(), picture.get(), stage.get(), repository, include, "patterns");

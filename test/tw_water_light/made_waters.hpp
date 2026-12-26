@@ -37,14 +37,14 @@ ComPtr<ID3D11PixelShader> CreateWater(const std::vector<uint8_t>& code) {
 
 // scene's shaders, and what else stands at the game's draws, behind MakeScene and with the caustics chosen (water::light_from_waves).
 // M0 the patches are the add-on's, in its order, and each water has the ones it has in the game: the sun's shadow the two that take the
-// rays' (forward_shadows::BATTLE_WATER), its own and the drawn surface's every one, the grass's none. Planted: the surface's left out.
+// rays' (forward_shadows::BATTLE_WATER), the render scale's, its own and the drawn surface's every one, the grass's none. Planted: the surface's left out.
 void MakeWaters(const fs::path& game_shaders, const fs::path& sources) {
   const std::string fault = made::OrderFault(sources);
   Bar(fault.empty(), "M0 the add-on's patches are made_by_the_game.hpp's" + (fault.empty() ? fault : ": " + fault));
   made::Start({.render_scale = RENDER_SCALE_READS, .waters = WATERS});
   const auto as_in_game = [](uint32_t hash, const made::Made& water) {
     const bool shadowed = std::ranges::find(twattila::forward_shadows::BATTLE_WATER, hash) != twattila::forward_shadows::BATTLE_WATER.end();
-    return water.patched[1] == shadowed && water.patched[2] && !water.patched[3] && water.patched[4];
+    return water.patched[0] && water.patched[1] == shadowed && water.patched[2] && !water.patched[3] && water.patched[4];
   };
   for (const auto& shader : WATERS) {
     if (shader.hash == OWN) continue;
