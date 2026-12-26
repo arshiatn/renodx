@@ -256,6 +256,9 @@ struct Settings {
   bool sharc_depth_3 = false;
   // Radiance Cache Detail (Experimental): SHaRC's scene scale, its voxels' 1 / size (bridge rt_sharc_scene_scale).
   float sharc_scene_scale = dlaa_bridge::RT_SHARC_SCENE_SCALE;
+  // Radiance Cache Updates (with SHaRC; bridge RT_RESTIR_SHARC_RECORDS_*): the surfaces its update adds a frame, 32,768 or 65,536; 0: a path a
+  // 4 x 4 block.
+  uint32_t sharc_records = 0;
   // Lean ReSTIR Reuse (Experimental, with Path Tracing; helper112, bridge RT_PATH_REUSE_LEAN): ReSTIR GI's reuse with fewer fetches.
   bool reuse_lean = false;
   // Near ReSTIR Reuse (Experimental, with Path Tracing; bridge RT_PATH_REUSE_NEAR): three neighbours within half the reach.
@@ -305,6 +308,7 @@ struct Settings {
   // Path-Traced Torch Light (bridge RT_DI_LIGHTS, with Ray Reconstruction and the lights traced; Host::torch_di_ask's
   // hosts): the torches' and fires' direct light from RTXDI's sampled rays where many overlap. Experimental, off.
   bool torch_di = false;
+  uint32_t torch_quality = 0;  // Torch Light Quality, the bridge's number (RT_DI_TORCH_QUALITY_SHIFT)
   // Torch Light "Real" (dlaa_bridge.h RT_LIGHT_REAL; torch_falloff.hlsli): every torch a sphere light as RTX Remix makes one, its
   // light without an end, so with all_lights. `torch_brightness`: on each torch's colour, 1 as Remix ships
   // [NV: dxvk-remix rtx_light_utils.cpp:181 lightConversionIntensityFactor]. In effect: TorchReal.
@@ -7004,7 +7008,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .lobe_guide = runtime.settings.ray_regeneration && host.lobe_roughness_guide,
       // At every camera cut the torch light's history, ReSTIR PT's, the denoisers' and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
-      .di_flags = ((di_ask || sun_ask) ? dlaa_bridge::RT_DI_LIGHTS : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
+      .di_flags = ((di_ask || sun_ask) ? (dlaa_bridge::RT_DI_LIGHTS | (runtime.settings.torch_quality << dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (sun_ask ? dlaa_bridge::RT_DI_SUN : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
                   | (smoke_light_ask ? dlaa_bridge::RT_DI_LIGHT_VOLUME_SMOKE : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
@@ -7391,6 +7395,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                           ? (((runtime.settings.bounce_history == 1) ? dlaa_bridge::RT_RESTIR_HISTORY_RTXDI : 0u)
                              | ((runtime.settings.bounce_history == 2) ? dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA : 0u)
                              | ((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
+                             | ((runtime.settings.sharc && runtime.settings.sharc_records == 65536) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_65536 : 0u)
+                             | ((runtime.settings.sharc && runtime.settings.sharc_records == 32768) ? dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768 : 0u)
                              | ((runtime.unified_ask_frame == runtime.frame)
                                     ? (dlaa_bridge::RT_RESTIR_UNIFIED | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
                                        | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
@@ -7974,8 +7980,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                                    ? dlaa_bridge::RT_REFLECTION_WATER_LOBE
                                    : 0u),
         .samples = runtime.settings.reflection_samples,
-        // 3 is ReSTIR PT's alone (rt_scene.hpp SettingsOf).
-        .bounces = runtime.settings.path_tracing ? std::min(runtime.settings.path_bounces, 2u) : 0u,
+        // ReSTIR PT's 3 is its own paths' alone (rt_scene.hpp SettingsOf).
+        .bounces = runtime.settings.path_tracing ? std::min(runtime.settings.path_bounces, runtime.settings.unified ? 2u : 4u) : 0u,
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),
         // NVIDIA's reach with NVIDIA's ray [NV: RTXPT v1.9.0 SampleUI.h:365].
         .reflection_range = (internal::host.occlusion_round_normal ? 50.f : 10.f) * internal::RangeScale(),

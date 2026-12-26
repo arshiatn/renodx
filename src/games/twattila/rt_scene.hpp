@@ -154,6 +154,7 @@ struct Sliders {
   float sharc = SHARC_DEFAULT;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
+  float sharc_updates = 2.f;  // Radiance Cache Updates: 32,768 or 65,536 surfaces a frame, or a path a 4 x 4 block
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 2.f;
@@ -167,6 +168,7 @@ struct Sliders {
   float path_torch_light = PATH_TORCH_LIGHT_DEFAULT;  // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
+  float torch_quality = 0.f;       // Torch Light Quality (the same hosts' row after it): 0 Standard, 1 Unbiased, 2 Ultra
   float torch_light = 1.f;         // Torch Light (the same hosts' row after it): 0 Real, 1 Game's Look; a host without the row: the game's
   float torch_brightness = graphics_page::TORCH_BRIGHTNESS_DEFAULT;  // Torch Brightness: its row after that one, percent
   // Path-Traced (ReSTIR PT), the Global Illumination slider's place (graphics_page.hpp ChooseGi), and its three rows.
@@ -349,10 +351,10 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
 #endif
       .light_bounce_resolution = sliders.light_bounce_resolution,
       .path_tracing = PathsTraced(sliders) && bounce,
-      // ReSTIR PT's own row: its paths take no light off the screen, so each surface more adds light everywhere. The other paths':
-      // 3 and 4 (the row's until v144) measured as 2: within half a percent in a room wholly out of sight.
+      // ReSTIR PT's own row: its paths take no light off the screen, so each surface more adds light everywhere. The other paths' 3 is
+      // RTX Remix's Ultra, 4 indirect bounces [NV: dxvk-remix rtx_options.cpp:491]; 4 is no program's step [NV: up to 15, rtx_options.h:806].
       .path_bounces = unified ? static_cast<uint32_t>(std::clamp(sliders.unified_bounces, 1.f, 3.f))
-                              : (one_ray ? 0u : std::min(static_cast<uint32_t>(sliders.path_bounces), 2u)),
+                              : (one_ray ? 0u : static_cast<uint32_t>(std::clamp(sliders.path_bounces, 0.f, 4.f))),
       .path_one_ray = one_ray,
       .path_ambient = path_ambient,
       .path_sky_apart = sliders.path_sky_apart != 0.f,
@@ -412,6 +414,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sharc = SHARC_READY && sliders.sharc != 0.f,
       .sharc_depth_3 = sliders.sharc_depth != 0.f,
       .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
+      .sharc_records = std::array{32768u, 65536u, 0u}[std::clamp(static_cast<int>(sliders.sharc_updates), 0, 2)],
       .reuse_lean = sliders.reuse_lean != 0.f,
       .reuse_near = sliders.reuse_near != 0.f,
       .reuse_balanced = static_cast<uint32_t>(sliders.reuse_balanced),
@@ -426,6 +429,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .path_torch_light = sliders.path_torch_light != 0.f || one_ray,
       .path_short_range = !one_ray && sliders.path_short_range != 0.f && !unified,
       .torch_di = sliders.torch_di != 0.f || unified,
+      .torch_quality = std::array<uint32_t, 3>{0u, 3u, 4u}[std::clamp(static_cast<int>(sliders.torch_quality), 0, 2)],
 #if defined(RT_LIGHT_LIST)
       .torch_real = torch_real,
       .torch_brightness = std::clamp(sliders.torch_brightness / 100.f, 0.25f, 4.f),
@@ -3803,6 +3807,19 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .labels = {"2", "3"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
       },
+      // RTX Remix's three, its default Ultra too [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:49, .cpp:104-131].
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedSharcUpdates",
+          .binding = &sliders->sharc_updates,
+          .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+          .default_value = 2.f,
+          .label = "Radiance Cache Updates",
+          .section = section,
+          .tooltip = "How many light paths teach the radiance cache each frame, as in RTX Remix.\n"
+                     "Fewer: a little faster, bounced light follows changes later.",
+          .labels = {"Medium", "High", "Ultra"},
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && PathsTraced(*sliders) && sliders->sharc != 0.f; },
+      },
       new renodx::utils::settings::Setting{
           .key = "RayTracedReuseLean",
           .binding = &sliders->reuse_lean,
@@ -3913,9 +3930,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How many more surfaces a light path follows where the camera sees nothing (behind you, behind walls).\n"
                      "What is on screen already carries every bounce, so there is little to see: at 2, a little more light\n"
-                     "under roofs and in closed-in places.",
-          .min = 1.f,
-          .max = 2.f,
+                     "under roofs and in closed-in places.\n"
+                     "0: the light ends at the first surface, fastest.\n"
+                     "3 and 4: slower, and seen at most with the Radiance Cache off, which holds these bounces already.",
+          .min = 0.f,
+          .max = 4.f,
           .format = "%d",
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },

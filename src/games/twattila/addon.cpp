@@ -2604,6 +2604,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // Before any setting is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS
   // on Intel's, else FSR.
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
+  twattila::graphics_page::RunLevelRule();
   if (aa_sliders.method == 5.f && !twattila::dlaa_bridge::OnNvidia()) {
     renodx::utils::settings::UpdateSettings({{"AntiAliasing", (twattila::dlaa_bridge::gpu_vendor == 0x8086 ? 7.f : 6.f)}});
   }
@@ -4175,6 +4176,7 @@ void ConfigureAddon() {
                                              .unified = ATTILA64 && twattila::dlaa_bridge::RT_UNIFIED_PATHS,
                                              .river_mirror = ATTILA64 && twattila::dlaa_bridge::RT_WATER_HITS,
                                              .keep_seen_casters = ATTILA64,
+                                             .quality_levels = ATTILA64,
                                              .texts = &PAGE_TEXTS,
                                              .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true,
                                              .water_caustics_preset = (water_light_shown ? 1.f : 0.5f)});
@@ -5527,7 +5529,10 @@ bool AttachAddon() {
   }
 
   twattila::display_peak::LoadOwner();
-  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr, &twattila::display_peak::OnPresetChanged);
+  renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr, [] {
+    twattila::display_peak::OnPresetChanged();
+    twattila::graphics_page::level_state.rule_due = true;
+  });
   twattila::reshade_addons::TurnOffOnce();
 
   if (!exit_job_drain_on) {

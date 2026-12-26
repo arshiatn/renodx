@@ -271,7 +271,14 @@ $mutants = @(
   @{ N = 123; Gate = 25; AttilaOnly = $true; File = 'graphics_page.hpp'; What = 'Own Sky Rays shown under Rays'; Anchor = 'AoMethodOf(b) == AO_PATHS && path_gi();'
      Edit = 'AoMethodOf(b) == AO_PATHS && (path_gi() || tw_unified_mutant == 123);' },
   @{ N = 126; Gate = 14; File = 'addon.cpp'; What = 'the torches'' old Game''s Look left'; Anchor = '"RayTracedTorchLight", saved) && saved != 1.f;'
-     Edit = '"RayTracedTorchLight", saved) && (saved != 1.f || tw_unified_mutant == 126);' }
+     Edit = '"RayTracedTorchLight", saved) && (saved != 1.f || tw_unified_mutant == 126);' },
+  @{ N = 162; Gate = 0; File = 'rt_core.hpp'; What = 'Torch Light Quality left out'; Anchor = '(runtime.settings.torch_quality <<'
+     Edit = '((tw_unified_mutant == 162 ? 0u : runtime.settings.torch_quality) <<' },
+  @{ N = 160; Gate = 21; File = 'rt_core.hpp'; What = 'the reflections'' bounces ended at 2 as before'; Anchor = 'runtime.settings.unified ? 2u : 4u) : 0u,'
+     Edit = '((runtime.settings.unified && tw_unified_mutant != 161) || tw_unified_mutant == 160) ? 2u : 4u) : 0u,' },
+  # 161's edit is mutant 160's line.
+  @{ N = 161; Gate = 21; File = 'rt_core.hpp'; What = 'ReSTIR PT''s third bounce in the reflections too'; Anchor = 'const dlaa_bridge::ReflectRequest request = {'
+     Edit = 'const dlaa_bridge::ReflectRequest request = {' }
 )
 # More Options opens as ImGui draws it: the copies' take the test's switch (closed, as they start, unless a gate opens them).
 $openedByTest = 'more_shadows', 'more_rt'

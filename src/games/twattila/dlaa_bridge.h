@@ -189,6 +189,9 @@ constexpr uint32_t RT_DI_SUN = 512;
 // frame's number: kMaxFramesInFlight x 2 [NV: dxvk-remix a437ee8 rtx_objectpicking.cpp:28-31, rtx_utils.h:50]; a broken promise reads
 // the light that set was written with last.
 constexpr uint32_t RT_DI_LIGHT_VOLUME_SMOKE = 1024;
+// Torch Light Quality, three bits beside RT_DI_LIGHTS (no version of their own: an older helper ignores them): which of RTXDI's presets the
+// torches' passes run, by rt_di_presets.hpp TorchQuality's numbers; 0: the torches' own set, as before the bits.
+constexpr uint32_t RT_DI_TORCH_QUALITY_SHIFT = 16;
 constexpr uint32_t RT_VOLUME_ANSWER_FRAMES = 7;  // the oldest answer taken
 constexpr uint32_t RT_VOLUME_VERSION = 75;  // its own landing's number; a later one moves VERSION alone
 // Shared::rt_volume_quality and rt_volume_auto: RTX Remix's four steps and its choice by the graphics card [NV: dxvk-remix a437ee8
@@ -272,6 +275,10 @@ constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // light back along 3 path vertices with cache resampling from depth 2, RTXPT 1.9.0's pair (SharcBindings.hlsli:23-26),
 // not SHaRC's default depth 2 (SharcCommon.h:94-99); the same buffers.
 constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
+// With RT_PATH_SHARC, Radiance Cache Updates (R-3266): how many surfaces SHaRC's update adds to the cache in a frame, RTX Remix's High and
+// Medium [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.cpp:104-131]. Neither bit, and every older helper: a path a 4 x 4 block, its Ultra.
+constexpr uint32_t RT_RESTIR_SHARC_RECORDS_65536 = 524288;
+constexpr uint32_t RT_RESTIR_SHARC_RECORDS_32768 = 1048576;
 // With RT_RESTIR_UNIFIED or RT_RESTIR_PT_BOUNCE, read by ReSTIR PT alone (R-2411), two bits each, 0 NVIDIA's default: its preset (0 Medium, 1 Fast,
 // 2 Ultra [NV: RTXDI FullSample UserInterface.cpp:364-426, the default UserInterface.h:215]) and how far its rays reach (0 no
 // limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). An end for the rays is NVIDIA's too [NV: KickstartRT 1.0.0 KickstartRT_inl.h:546

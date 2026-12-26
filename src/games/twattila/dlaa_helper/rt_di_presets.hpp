@@ -134,8 +134,8 @@ inline constexpr DiPreset FULLSAMPLE_UNBIASED = {
     .drop_blocked_light = false,                   // UI:253: FullSample's one switch for both ("Discard Invisible Samples", UI:928)
 };
 
-// A request without the sun and the sky in its list: FULLSAMPLE_UNBIASED without their tries, with the neighbours' boost of
-// RTXPT and Medium's filter.
+// A request without the sun and the sky in its list (TorchPreset): FULLSAMPLE_UNBIASED without their tries, with the neighbours' boost
+// of RTXPT and Medium's filter. From the cells its tries stay 8, Medium's (UI:221, :224-225).
 inline constexpr DiPreset TORCHES_ONLY = {
     .torch_tries = 8,                              // UI:247, :250
     .torch_pick = TorchPick::EVEN,                 // UI:246; its number for the cells would be 16 (UI:249)
@@ -178,13 +178,6 @@ inline constexpr DiPreset TORCHES_ONLY = {
 constexpr DiPreset WithoutSky(DiPreset preset) {
   preset.sky_tries = 0;
   preset.surface_ray_tries = 0;
-  return preset;
-}
-
-// `preset` with its torches from the cells: a request whose torches no tile's list bounds. Its tries stay: Medium's are 8 from the
-// cells too (UI:221, :224-225).
-constexpr DiPreset FromCells(DiPreset preset) {
-  preset.torch_pick = TorchPick::CELLS;
   return preset;
 }
 
@@ -262,6 +255,28 @@ inline constexpr DiPreset FULLSAMPLE_ULTRA = {
     .final_ray_max_distance = 16.f,                // LIB:97, as above
     .drop_blocked_light = false,                   // UI:279
 };
+
+// Torch Light Quality (dlaa_bridge.h RT_DI_TORCH_QUALITY_SHIFT). Two of FullSample's presets are not in it yet: Fast (1: half of the
+// pixels a frame) and Medium (2: it throws blocked light out, drop_blocked_light).
+enum class TorchQuality : uint32_t {
+  OWN = 0,  // TORCHES_ONLY
+  UNBIASED = 3,
+  ULTRA = 4,
+};
+
+// The set of a request without the sun and the sky in its list; any other number is OWN. `from_cells`: no tile's list bounds the
+// torches, and the cells hold them all. Unbiased still tries 8 evenly from the whole list, as FullSample does (UI:246-247).
+constexpr DiPreset TorchPreset(TorchQuality quality, bool from_cells) {
+  DiPreset preset = TORCHES_ONLY;
+  if (quality == TorchQuality::UNBIASED) {
+    preset = WithoutSky(FULLSAMPLE_UNBIASED);
+  } else if (quality == TorchQuality::ULTRA) {
+    preset = WithoutSky(FULLSAMPLE_ULTRA);  // 16 tries either way (UI:274-275)
+  }
+  preset.sun_tries = 0;
+  preset.torch_pick = ((from_cells && quality != TorchQuality::UNBIASED) ? TorchPick::CELLS : TorchPick::EVEN);
+  return preset;
+}
 
 // The direct memory beside RTXPT's own bounce light (IntroSample's start step 8, IntroSampleUI.h:22). It needs ONE ray
 // function for all its rays: only then may it throw a blocked light out.

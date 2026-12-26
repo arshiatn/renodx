@@ -2,6 +2,19 @@
 
 ## Next release: notes draft
 
+- New (64-bit): **RT/PT Quality**, the row under the RT/PT button: Low, Medium, High and Ultra. High is what RT/PT sets. **Low** is for slower
+  cards such as an RTX 3060: reflections from the screen, coarser bounced light and no Ray Reconstruction (it stays on with Path-Traced
+  (ReSTIR PT)). Ultra adds a light bounce. A level shows only where it changes something on your card, "Custom" when you changed one of its
+  rows. Your upscaler and DLSS Preset stay as they are. A saved level follows this mod's later versions; rows you changed yourself stay.
+  (Not run in game.)
+- New: **Path Tracing Bounces** goes down to **0**: the light ends at the first surface, the fastest. It goes up to **4** again: 3 and 4 are
+  slower, and seen at most with the Radiance Cache off. A 3 or 4 saved long ago, run as 2 until now, acts again. (Not run in game.)
+- New: **Radiance Cache Updates** (Global Illumination, More Options, with SHaRC): how many light paths teach the radiance cache each frame,
+  RTX Remix's Medium, High and Ultra. Fewer are a little faster, bounced light follows changes later. Ultra is what it was and stays the
+  default. 64-bit: **RT/PT now takes High**, and a picture saved from the RT/PT button goes there by itself. (Not run in game.)
+- New (64-bit): **Torch Light Quality (Experimental)** (Ray Tracing, More Options): Standard (as before), or NVIDIA's own presets Unbiased and
+  Ultra for how many torches each spot tries. For Path-Traced (ReSTIR PT), or Path-Traced Torch Light with Torch Light at Game's Look and
+  Torch and Fire Shadow Lights below All. RT/PT Quality's Ultra takes Ultra. (Not run in game.)
 - New (64-bit, Experimental): **AMD FSR Ray Regeneration**, AMD's own denoiser for ray tracing, is the default **Ray Tracing Denoiser**
   on Radeon RX 9000 and newer (Windows 11, a current driver, FSR or XeSS). The row shows it once ray tracing runs and the card can do it.
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
@@ -181,6 +194,13 @@
 - Fixed: smoke at outlines ignored the torches' shadows with **Particle Resolution** below Full. (Not run in game.)
 - Fixed: one broken pixel could stay as a growing black or bright spot (TAA, Global Illumination, reflections, Smoke Light).
   (Not run in game.)
+
+## Dev, RT/PT Quality (2026-12-25; 64-bit; written only, not built, not run in game)
+
+- Under the presets **Reset**, **No RT/PT** and **RT/PT**: the row's levels are the tables in `rays_preset.hpp` (`LEVEL_TABLES`), its rule for
+  saved levels is `graphics_page.hpp` `RunLevelRule`. Radiance Cache Updates: `dlaa_helper/rt_sharc_host.hpp` `SharcTarget`, RTX Remix's grid
+  that follows the number of records (`test/tw_sharc_update` part 4). A default of a row in a table changes through a new table, not through `ClearSavedRows`.
+  Test: `test/tw_quality_levels`.
 
 ## Dev, trees in the wind (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -2425,7 +2445,7 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
 ## v77 (2026-10-27, untested in game; the helper GPU-tested)
 
 - **Path Tracing** (Experimental, Anti-Aliasing section, with DLAA / DLSS): the ray-traced Light Bounce's rays become
-  paths (Path Tracing Bounces 1-4): a ray that meets a surface the camera does not see takes its light from a world
+  paths (Path Tracing Bounces 0-4): a ray that meets a surface the camera does not see takes its light from a world
   radiance cache (filled from the screen every frame), else from the sun and the game's own lighting learned from the
   screen times the surface's colour, and goes on from there. The Light Bounce's resolve, denoiser and apply follow.
 - **Ray-Traced Reflections** and **Ray-Traced Specular Occlusion** (Experimental, with DLAA / DLSS and in-game Screen

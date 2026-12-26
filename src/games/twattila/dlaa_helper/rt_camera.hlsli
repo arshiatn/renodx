@@ -34,7 +34,7 @@ cbuffer Paths : register(b3) {
 // dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184 (rt_d3d12.hpp PathConstants).
   uint sharc_frames;           // frames a voxel's mean holds
   uint sharc_stale_frames;     // a voxel without samples for so many frames goes
-  uint sharc_downscale;        // one update path a block of downscale x downscale render pixels
+  uint sharc_grid;             // the update's grid, one path a block: rt_sharc_host.hpp SharcGridWord
   uint sharc_flags;            // SHARC_* (rt_sharc_bits.h)
   float sharc_too_bright;      // a sample's limit in means of the voxel it is handed to (0: none)
   float sharc_cone_voxels;     // RTXPT's read gate's ray cone in voxels (0: RTX Remix's gate)

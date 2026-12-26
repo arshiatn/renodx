@@ -105,7 +105,7 @@ int main() {
       {.key = "RayTracedSmokeQuality", .released = {1.f, 2.f}, .now = 0.f, .own = 4.f},
       {.key = "RayTracedLightBounceRays", .released = {4.f}, .now = 1.f, .own = 2.f},
       {.key = "RayTracedLightBounceResolution", .released = {1.f}, .now = 0.f, .own = 2.f},
-      {.key = "PathTracingBounces", .released = {2.f}, .now = 1.f, .own = 1.f},  // the row ends at 2
+      {.key = "PathTracingBounces", .released = {2.f}, .now = 1.f, .own = 1.f},  // the row ends at 4
       {.key = "RayTracedSheetsUnselfed", .released = {0.f}, .now = 1.f, .own = 1.f},
   };
   const std::string global = settings::global_name;

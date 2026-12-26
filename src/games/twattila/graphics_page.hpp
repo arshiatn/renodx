@@ -12,6 +12,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -206,6 +207,8 @@ struct Bindings {
   bool river_mirror = false;
   // The host keeps placed meshes (rt_core.hpp Host::keep_placed) and says which move: Keep Buildings and Trees Out of View's row.
   bool keep_seen_casters = false;
+  // RT/PT Quality's row (rays_preset.hpp LEVEL_TABLES); the add-on calls RunLevelRule at each present and says when a slot changed.
+  bool quality_levels = false;
   const Texts* texts = &ATTILA_TEXTS;
   std::span<const int> aa_methods = ALL_AA_METHODS;  // ascending
   // The status line under the anti-aliasing with any upscaler; null: the helper's (DLSS, FSR, XeSS).
@@ -362,6 +365,186 @@ inline void ChooseReflections(int method) {
   Values values = {{"RayTracedReflections", (method == REFLECTION_RAYS) ? 1.f : 0.f}};
   if (method != REFLECTION_RAYS) values.emplace_back("ssr_hierarchical", static_cast<float>(method));
   renodx::utils::settings::UpdateSettings(values);
+}
+
+constexpr const char* LEVEL_KEY = "RayTracingQuality";             // the level last chosen (QualityLevel); Custom is never saved
+constexpr const char* LEVEL_TABLE_KEY = "RayTracingQualityTable";  // the table its rows were written with; 0: no key yet
+constexpr const char* LEVEL_REFLECTIONS_KEY = "RayTracingQualityReflections";  // 1 at Low: it took the ray-traced reflections
+
+// RT/PT Quality's three saved rows, and what RunLevelRule needs. All of it on the present's thread, as the page.
+struct LevelState {
+  float chosen = LEVEL_NONE;
+  float table = 0.f;
+  float took_reflections = 0.f;
+  bool rule_due = true;  // at the start and after each change of slot
+  std::optional<Bindings> page;
+
+  [[nodiscard]] int Chosen() const { return static_cast<int>(chosen); }
+};
+static LevelState level_state;
+
+// Whether a row stands as `level` writes it. One the game or the card lacks is not asked. Ray Reconstruction: both of its steps are
+// on, and at Low it is ReSTIR PT's to have (WriteLevel). Reflections at Low alone: above it their method is the player's.
+inline bool FitsRow(const Bindings& b, const LevelRow& row, int level) {
+  const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
+  if (setting == nullptr) return true;
+  const float wanted = row.values[level - 1];
+  if (row.key == RECONSTRUCTION_ROW) {
+    return !dlaa_bridge::OnNvidia() || (wanted == 0.f && GiMethodOf(b) == GI_UNIFIED) || (wanted != 0.f) == (setting->GetValue() != 0.f);
+  }
+  return (row.key == REFLECTIONS_ROW && level != LEVEL_LOW) || setting->GetValue() == wanted;
+}
+
+// Whether the settings stand as `level` of `table` writes them.
+inline bool FitsLevel(const Bindings& b, const LevelTable& table, int level) {
+  return std::ranges::all_of(table.rows, [&](const LevelRow& row) { return FitsRow(b, row, level); });
+}
+
+// The newest table's rows for `level`, the level and the table's number.
+inline void WriteLevel(const Bindings& b, int level) {
+  const bool leaves_low = level_state.Chosen() == LEVEL_LOW && level != LEVEL_LOW;
+  Values values;
+  for (const LevelRow& row : LEVEL_TABLES.front().rows) {
+    const float value = row.values[level - 1];
+    if (row.key == RECONSTRUCTION_ROW) {
+      if (!dlaa_bridge::OnNvidia()) continue;
+      // ReSTIR PT takes neither the half-size bounce nor the cheaper sun rays, all that Low saves without Ray Reconstruction, and
+      // NRD at full size costs more than it.
+      if (value == 0.f && GiMethodOf(b) != GI_UNIFIED) {
+        values.emplace_back(row.key, 0.f);
+      } else if (b.aa->ray_reconstruction == 0.f) {
+        values.emplace_back(row.key, 2.f);
+      }
+    } else if (row.key == REFLECTIONS_ROW) {
+      if (level == LEVEL_LOW && ReflectionMethodOf(b) == REFLECTION_RAYS) {
+        ChooseReflections(REFLECTION_HIERARCHICAL);
+        values.emplace_back(LEVEL_REFLECTIONS_KEY, 1.f);
+      } else if (leaves_low) {
+        if (level_state.took_reflections != 0.f) {
+          ChooseReflections(REFLECTION_RAYS);
+        }
+        values.emplace_back(LEVEL_REFLECTIONS_KEY, 0.f);
+      }
+    } else {
+      values.emplace_back(row.key, value);
+    }
+  }
+  values.emplace_back(LEVEL_KEY, static_cast<float>(level));
+  values.emplace_back(LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number));
+  renodx::utils::settings::UpdateSettings(values);
+}
+
+// Whether RTXDI's passes light the torches, what Torch Light Quality is for: under ReSTIR PT, or for Path-Traced Torch Light with the game's
+// torch light and a counted list (real torches and "All" go whole to NEE-AT: rt_scene.hpp SettingsOf torch_real, all_lights).
+inline bool TorchQualityActs(const Bindings& b, bool reconstructs, bool restir_pt) {
+  if (restir_pt) return true;
+  const bool real = b.rt->torch_light == 0.f && !(b.light_ratio != nullptr && *b.light_ratio != 0.f && GiMethodOf(b) >= GI_PATHS);
+  return ShadowMethodOf(b) == SHADOW_RAYS && b.rt->local_lights != 0.f && rt_scene::TorchDiOn(*b.rt, reconstructs) && !real && b.rt->light_count != 3.f;
+}
+
+// Whether a row does something, asked of what `level` would make of the page: at Low, without Ray Reconstruction, today's page would
+// offer a Medium that is High again once chosen.
+inline bool RowActs(const Bindings& b, std::string_view key, int level) {
+  const int gi = GiMethodOf(b);
+  const bool rays_reflect = ReflectionMethodOf(b) == REFLECTION_RAYS || level_state.took_reflections != 0.f;
+  const bool can_reconstruct = dlaa_bridge::OnNvidia() && b.aa->method == 5.f && !dlaa_bridge::DlssRefused() && !dlaa_bridge::bridge.rr_refused;
+  const float reconstruction = std::ranges::find(LEVEL_TABLES.front().rows, RECONSTRUCTION_ROW, &LevelRow::key)->values[level - 1];
+  const bool reconstructs = can_reconstruct && (reconstruction != 0.f || gi == GI_UNIFIED);
+  const bool restir_pt = gi == GI_UNIFIED
+                         && rt_scene::UnifiedOn(*b.rt, AoMethodOf(b) == AO_PATHS && !screen_space_shadows::AmbientNotAsExpected(), reconstructs);
+  if (key == RECONSTRUCTION_ROW) {
+    return can_reconstruct
+           && (ShadowMethodOf(b) == SHADOW_RAYS || AoMethodOf(b) >= AO_RAYS || gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
+  }
+  if (key == "RayTracedLightBounceResolution") return gi >= GI_RAYS && !reconstructs && !restir_pt;
+  if (key == "AntiAliasingEffectsAtOutput") return feature_settings::Upscaling(*b.aa) && feature_settings::RenderScale(*b.aa) < 1.f;
+  if (key == REFLECTIONS_ROW) return rays_reflect;
+  if (key == "RayTracedReuseBalanced") return gi >= GI_PATHS && !reconstructs && !restir_pt;
+  if (key == "PathTracingBounces") return gi >= GI_PATHS && !restir_pt;
+  if (key == "RayTracedSharcUpdates") {
+    // ReSTIR PT's paths read no cache, only the reflections do.
+    return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f && (!restir_pt || (rays_reflect && level != LEVEL_LOW));
+  }
+  if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, restir_pt);
+  return key == "PathTracedUnifiedQuality" && restir_pt;
+}
+
+// Whether two levels differ in a row that does something at one of them.
+inline bool LevelsDiffer(const Bindings& b, int left, int right) {
+  return std::ranges::any_of(LEVEL_TABLES.front().rows, [&](const LevelRow& row) {
+    return row.values[left - 1] != row.values[right - 1] && (RowActs(b, row.key, left) || RowActs(b, row.key, right));
+  });
+}
+
+// The levels the page offers now, each one different from the next on High's side; High always.
+inline std::vector<int> OfferedLevels(const Bindings& b) {
+  std::vector<int> levels = {LEVEL_HIGH};
+  if (LevelsDiffer(b, LEVEL_MEDIUM, LEVEL_HIGH)) levels.insert(levels.begin(), LEVEL_MEDIUM);
+  if (LevelsDiffer(b, LEVEL_LOW, levels.front())) levels.insert(levels.begin(), LEVEL_LOW);
+  if (LevelsDiffer(b, LEVEL_ULTRA, LEVEL_HIGH)) levels.push_back(LEVEL_ULTRA);
+  return levels;
+}
+
+// The level the page stands at: the saved one while its rows fit it; without one the offered level whose rows fit, those that do
+// something: ray-traced sun shadows alone are High's whatever the light cache's row says. LEVEL_NONE: Custom.
+inline int CurrentLevel(const Bindings& b, const std::vector<int>& offered) {
+  if (const int saved = level_state.Chosen(); saved != LEVEL_NONE) return FitsLevel(b, LEVEL_TABLES.front(), saved) ? saved : LEVEL_NONE;
+  const auto fits = [&b](int level) {
+    return std::ranges::all_of(LEVEL_TABLES.front().rows, [&](const LevelRow& row) { return FitsRow(b, row, level) || !RowActs(b, row.key, level); });
+  };
+  // High first: a page with nothing of the levels on it but defaults is High's.
+  if (fits(LEVEL_HIGH)) return LEVEL_HIGH;
+  const auto found = std::ranges::find_if(offered, fits);
+  return (found != offered.end()) ? *found : LEVEL_NONE;
+}
+
+// Brings a saved level to the newest table, once after the start and after each change of slot, as soon as the card's maker is known.
+// Rows changed by hand stay. It changes the settings in memory; the file follows with the next change on the page.
+inline void RunLevelRule() {
+  if (!level_state.rule_due || !level_state.page.has_value() || dlaa_bridge::gpu_vendor.load(std::memory_order_relaxed) == 0
+      || renodx::utils::settings::IsPresetOff()) {
+    return;
+  }
+  level_state.rule_due = false;
+  const Bindings& b = *level_state.page;
+  const LevelTable& newest = LEVEL_TABLES.front();
+  int level = level_state.Chosen();
+  const LevelTable* own = nullptr;
+  if (level_state.table == 0.f) {
+    // No key yet: of the levels only the RT/PT button's can have been pressed. Its methods are asked too: most of High's rows stand
+    // at their defaults, so ray-traced sun shadows alone would count.
+    const auto fitting = std::ranges::find_if(LEVEL_TABLES, [&b](const LevelTable& table) { return FitsLevel(b, table, LEVEL_HIGH); });
+    if (fitting != LEVEL_TABLES.end() && ShadowMethodOf(b) == SHADOW_RAYS && AoMethodOf(b) == AO_PATHS && GiMethodOf(b) == GI_PATHS
+        && ReflectionMethodOf(b) == REFLECTION_RAYS) {
+      own = &*fitting;
+    }
+    level = (own != nullptr) ? LEVEL_HIGH : LEVEL_NONE;
+  } else if (level != LEVEL_NONE && level_state.table < static_cast<float>(newest.number)) {
+    const auto written_with = std::ranges::find(LEVEL_TABLES, static_cast<int>(level_state.table), &LevelTable::number);
+    if (FitsLevel(b, newest, level)) {
+      own = &newest;
+    } else if (written_with != LEVEL_TABLES.end() && FitsLevel(b, *written_with, level)) {
+      own = &*written_with;
+    }
+    if (own == nullptr) return;  // changed by hand
+  } else {
+    return;  // no level, the newest table's, or a later build's
+  }
+  // A row that joined since: the slot's section holds it only if somebody wrote it there (every save writes every row). One that stood
+  // before it joined is in every section: untouched while it is at its default.
+  const bool new_rows_untouched = own == nullptr || std::ranges::all_of(newest.rows, [own](const LevelRow& row) {
+    float saved = 0.f;
+    const Setting* setting = renodx::utils::settings::FindSetting(std::string(row.key));
+    return setting == nullptr || std::ranges::find(own->rows, row.key, &LevelRow::key) != own->rows.end()
+           || (row.stood && setting->IsUsingDefault())
+           || !reshade::get_config_value(nullptr, renodx::utils::settings::GetCurrentPresetName().c_str(), std::string(row.key).c_str(), saved);
+  });
+  if (own != nullptr && own != &newest && new_rows_untouched) {
+    WriteLevel(b, level);
+  } else if (own == &newest || level_state.table == 0.f) {
+    renodx::utils::settings::UpdateSettings({{LEVEL_KEY, static_cast<float>(own == &newest ? level : LEVEL_NONE)},
+                                             {LEVEL_TABLE_KEY, static_cast<float>(newest.number)}});
+  }
 }
 
 // A section's method slider ("Method" on every section: its section in its ImGui id, or they are one slider to ImGui).
@@ -1013,14 +1196,34 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           },
       };
     };
-    page.Add(preset_button("Reset", b.texts->reset_tooltip,
-                           {{"ssao_mode", 0.f}, {"ssr_hierarchical", 0.f}, {"WaterClarity", 1.f}, {"WaterCaustics", 0.f}}));
+    // The level a button leaves (RT/PT Quality), and what Low changed in Anti-Aliasing, which the page's defaults leave out: without
+    // it a player who tried Low once would have rays without Ray Reconstruction the next time.
+    const auto with_level = [b](Setting* button, int level) {
+      if (b.quality_levels) {
+        button->on_change = [apply = button->on_change, b, level] {
+          const bool undoes_low = LOW_WITHOUT_RAY_RECONSTRUCTION && level_state.Chosen() == LEVEL_LOW;
+          apply();
+          Values values = {{LEVEL_KEY, static_cast<float>(level)}, {LEVEL_TABLE_KEY, static_cast<float>(LEVEL_TABLES.front().number)}};
+          if (undoes_low && dlaa_bridge::OnNvidia() && b.aa->ray_reconstruction == 0.f) {
+            values.emplace_back("AntiAliasingRayReconstruction", 2.f);
+          }
+          if (undoes_low || level == LEVEL_HIGH) {
+            values.emplace_back("AntiAliasingEffectsAtOutput", 1.f);
+          }
+          renodx::utils::settings::UpdateSettings(values);
+        };
+      }
+      return button;
+    };
+    page.Add(with_level(preset_button("Reset", b.texts->reset_tooltip,
+                                      {{"ssao_mode", 0.f}, {"ssr_hierarchical", 0.f}, {"WaterClarity", 1.f}, {"WaterCaustics", 0.f}}),
+                        LEVEL_NONE));
     Values no_rays_values = {{"ScreenSpaceShadows", 1.f}, {"ScreenSpaceShadowsLength", 3.f}, {"light_bounce_strength", 1.f}};
     // Untested there, GT-VBAO's row defaults to the game's AO: this button turns it on all the same.
     if (!b.screen_space_tested && b.has_gtvbao) {
       no_rays_values.emplace_back("ssao_mode", 1.f);
     }
-    page.Add(preset_button("No RT/PT (Recommended)", b.texts->no_rays_tooltip, no_rays_values));
+    page.Add(with_level(preset_button("No RT/PT (Recommended)", b.texts->no_rays_tooltip, no_rays_values), LEVEL_NONE));
     Values rays_values = RAYS_PRESET;
     // No paths for the sky's light here: ray-traced AO, over the game's.
     if (!b.has_path_ambient || !b.path_ambient_tested) rays_values.insert(rays_values.end(), {{"RayTracedPathAmbient", 0.f}, {"RayTracedAmbientOcclusion", 1.f}, {"ssao_mode", 0.f}});
@@ -1053,7 +1256,95 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       apply();
       if (nvidia() && b.aa->ray_reconstruction == 0.f) renodx::utils::settings::UpdateSettings({{"AntiAliasingRayReconstruction", 2.f}});
     };
-    page.Add(rays_preset);
+    page.Add(with_level(rays_preset, LEVEL_HIGH));
+    if (b.quality_levels) {
+      level_state.page = b;
+      auto* chosen = new Setting{
+          .key = LEVEL_KEY,
+          .binding = &level_state.chosen,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = LEVEL_NONE,
+          .label = "RT/PT Quality",
+          .section = section,
+          .max = LEVEL_ULTRA,
+      };
+      // Never drawn: a test script's word (test_hooks.hpp RENODX_TW_SET) presses a level as the row below does.
+      chosen->on_change = [chosen, b] {
+        if (const int level = static_cast<int>(chosen->GetValue()); level >= LEVEL_LOW && level <= LEVEL_ULTRA) WriteLevel(b, level);
+      };
+      settings->push_back(chosen);
+      settings->push_back(new Setting{
+          .key = LEVEL_TABLE_KEY,
+          .binding = &level_state.table,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "RT/PT Quality's Table",
+          .section = section,
+          .max = 9999.f,
+      });
+      settings->push_back(new Setting{
+          .key = LEVEL_REFLECTIONS_KEY,
+          .binding = &level_state.took_reflections,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "RT/PT Quality's Reflections",
+          .section = section,
+          .max = 1.f,
+      });
+      page.Keep(LEVEL_KEY);
+      page.Keep(LEVEL_TABLE_KEY);
+      page.Keep(LEVEL_REFLECTIONS_KEY);
+      // Its places are made at each draw: the offered levels, the one in use, and Custom only while it is so. At a Low that took the
+      // reflections it stays live with nothing left that is ray-traced: the way back to them.
+      const auto live = [ray_traced] { return ray_traced() || level_state.took_reflections != 0.f; };
+      auto* quality = new Setting{
+          .value_type = SettingValueType::CUSTOM,
+          .label = "RT/PT Quality",
+          .section = section,
+          .is_enabled = live,
+          .on_draw = [b, live, places = std::vector<int>(), held = false]() mutable {
+            constexpr std::array<const char*, 5> NAMES = {"Custom", "Low", "Medium", "High", "Ultra"};
+            std::vector<int> offered = OfferedLevels(b);
+            const int current = CurrentLevel(b, offered);
+            // The places stay while the slider is held: ImGui sets it from the mouse at every draw, and in a list made anew (Custom, its
+            // last place, ended by the click; the rows changed by something else) the same spot would be another level.
+            if (!held) {
+              places = std::move(offered);
+              if (current == LEVEL_NONE) {
+                places.push_back(LEVEL_NONE);
+              } else if (std::ranges::find(places, current) == places.end()) {
+                places.insert(std::ranges::upper_bound(places, current), current);
+              }
+            }
+            // Not among the held places: one past the last, drawn at the end.
+            int place = static_cast<int>(std::ranges::find(places, current) - places.begin());
+            const bool changed = ImGui::SliderInt("RT/PT Quality", &place, 0, static_cast<int>(places.size()) - 1, live() ? NAMES[current] : "Off",
+                                                  ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+            held = ImGui::IsItemActive();
+            if (!changed || places[place] == LEVEL_NONE) return false;
+            WriteLevel(b, places[place]);
+            return true;
+          },
+      };
+      quality->is_visible = [quality, live] {
+        quality->tooltip = !live() ? "Turn ray tracing on first: RT/PT above."
+                           : LOW_WITHOUT_RAY_RECONSTRUCTION
+                               ? "How much ray tracing costs and shows. High: the RT/PT button.\n"
+                                 "Low: for slower cards such as an RTX 3060: reflections from the screen, coarser bounced light, no Ray Reconstruction.\n"
+                                 "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
+                                 "Medium: close to High, bounced light follows changes a little later.\n"
+                                 "Ultra: one more light bounce, slower.\n"
+                                 "Your upscaler and DLSS Preset stay as they are."
+                               : "How much ray tracing costs and shows. High: the RT/PT button.\n"
+                                 "Low: for slower cards such as an RTX 3060: reflections from the screen.\n"
+                                 "Best with Balanced or lower; DLSS Preset at NVIDIA's is faster on these cards.\n"
+                                 "Medium: close to High, bounced light follows changes a little later.\n"
+                                 "Ultra: one more light bounce, slower.\n"
+                                 "Your upscaler and DLSS Preset stay as they are.";
+        return true;
+      };
+      page.Add(quality);
+    }
     // The slider's places: the methods this game has, in ShadowMethod's order.
     std::vector<int> shadow_methods = {SHADOW_GAME};
     if (b.has_screen_space_shadows) shadow_methods.push_back(SHADOW_SCREEN);
@@ -1256,6 +1547,21 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .labels = {"Off", "On"},
             .is_enabled = [ray_reconstruction, unified_on] { return ray_reconstruction() && !unified_on(); },
             .is_visible = more_lights,
+        });
+        page.Add(new Setting{
+            .key = "RayTracedTorchQuality",
+            .binding = &b.rt->torch_quality,
+            .value_type = SettingValueType::INTEGER,
+            .default_value = 0.f,
+            .label = "Torch Light Quality (Experimental)",
+            .section = section,
+            .tooltip = "How many torches each spot tries, and how many neighbours it shares their light with (NVIDIA RTXDI).\n"
+                       "Unbiased and Ultra: NVIDIA's presets of these names, without the flicker filter. Ultra tries more: slower.\n"
+                       "For Global Illumination at ReSTIR PT, or Path-Traced Torch Light with Torch Light at Game's Look and\n"
+                       "Torch and Fire Shadow Lights below All: else NVIDIA's path tracer picks the torches by your Upscaling Mode.",
+            .labels = {"Standard", "Unbiased", "Ultra"},
+            .is_enabled = [b, ray_reconstruction, unified_on] { return TorchQualityActs(b, ray_reconstruction(), unified_on()); },
+            .is_visible = more_torches,
         });
         // The helper lights the torches then (rt_scene.hpp SettingsOf: torch_real).
         const auto real_possible = [b, path_gi, torch_di_on, unified_on] {
@@ -1663,8 +1969,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Global Illumination; without it the rays' rows for it kept hidden (their saved values stay).
   if (!b.has_gi) {
     for (const auto* key : {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "PathTracingBounces",
-                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedReuseLean", "RayTracedReuseNear",
-                            "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
+                            "RayTracedPathSer", "RayTracedSharc", "RayTracedSharcDepth", "RayTracedSharcDetail", "RayTracedSharcUpdates", "RayTracedReuseLean",
+                            "RayTracedReuseNear", "RayTracedReuseBalanced", "RayTracedBounceHistory"}) {
       page.Keep(key);
     }
   } else {
@@ -1830,6 +2136,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .more_tooltip = (b.unified ? "\nWith ReSTIR PT: reflections only." : ""), .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
+    page.Take({.match = "RayTracedSharcUpdates", .section = section, .shown = more_paths, .label = "Radiance Cache Updates", .dxr12 = true});
     page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_reuse});
     page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_reuse});

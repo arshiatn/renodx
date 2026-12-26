@@ -54,6 +54,7 @@
 //    once more, the next frame's lobe, marks and request are whole; a frame without a cube sends the split, the one after it has
 //    today's lobe and no marks; a helper that refuses is not asked again, one log line; the late guides leave the normals
 //    (normals_bent) only where the water was traced too: not with its row off, a depth no view can read, or a trace refused.
+//    And their paths' Bounces: the row's 0 to 4, ReSTIR PT's own to 2, none without the paths.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -149,7 +150,7 @@ struct Words {
   uint32_t di = 0;
   uint32_t paths = 0;
   uint32_t restir = 0;
-  uint32_t bounces = 0;  // the Light Bounce's
+  uint32_t bounces = 0;  // the Light Bounce's and the reflections': the surfaces their paths go past the first
   uint32_t scene = 0;
   uint32_t reflections = 0;
   float sun_softness = 0.f;
@@ -315,6 +316,7 @@ static bool TraceWords(Scene* scene) {
   for (uint32_t input = 0; input < 8; ++input) {
     torches = (input & 1) != 0;
     scene->settings.unified = (input & 2) != 0;
+    scene->settings.torch_quality = 4;  // Ultra, told with the torches alone
     const bool cut = (input & 4) != 0;
     // The frames before: a camera at rest (a jump right after a jump is a fast camera, not a cut), the light draws' list.
     for (int frame = 0; frame < 10; ++frame) {
@@ -323,7 +325,7 @@ static bool TraceWords(Scene* scene) {
     }
     Present(scene, cut ? 5000.f : 0.f);
     TraceAt(scene, Place::AMBIENT_OCCLUSION);
-    const uint32_t mode = (torches ? bridge_api::RT_DI_LIGHTS : 0u) | (scene->settings.unified ? MODE : 0u);
+    const uint32_t mode = (torches ? (bridge_api::RT_DI_LIGHTS | (4u << bridge_api::RT_DI_TORCH_QUALITY_SHIFT)) : 0u) | (scene->settings.unified ? MODE : 0u);
     const auto trace = Asked(1);
     EXPECT(trace.has_value());
     if (tw_unified_mutant == 0) std::printf("  torches %u, mode %u, cut %u: rt_di_flags 0x%X\n", input & 1, (input >> 1) & 1, input >> 2, trace->di);
@@ -361,9 +363,10 @@ static bool Rows(Scene* /*scene*/) {
     sliders.unified_bounces = 1.f + static_cast<float>((set >> 2) % 3);
     sliders.unified_quality = static_cast<float>(set % 3);
     sliders.unified_range = static_cast<float>(set % 4);
+    sliders.torch_quality = static_cast<float>(set % 3);
     const auto map = [&] { return core::SettingsOf(sliders, aa_sliders, 1.f); };
     core::Settings want = map();
-    EXPECT(!want.unified);
+    EXPECT(!want.unified && want.torch_quality == (std::array{0u, 3u, 4u}[set % 3]));
     // Off: as without the place, whatever keeps it from running.
     sliders.unified = 1.f;
     core::Settings plain = want;
@@ -1190,7 +1193,7 @@ static bool NvidiaDefaults(Scene* scene) {
   const bool reset = as_wanted("Reset", own);
   press("RT/PT");
   const bool preset = as_wanted("RT/PT", own)
-                      && as_wanted("RT/PT", {{"RayTracedLightCount", 2.f}, {"RayTracedReflectionReuse", 0.f}, {"RayTracedTorchDi", 0.f}});
+                      && as_wanted("RT/PT", {{"RayTracedSharcUpdates", 1.f}, {"RayTracedLightCount", 2.f}, {"RayTracedReflectionReuse", 0.f}, {"RayTracedTorchDi", 0.f}});
   // What the helper gets of the button, once the paths bring the sky: the torches on what a path meets with it.
   scene->settings = core::SettingsOf(rows.rays, rows.aa, 1.f);
   std::optional<Words> bounce;
@@ -1543,6 +1546,25 @@ static bool WholeReflections(Scene* scene) {
     bridge.shared->rt_nrd_off &= ~bridge_api::RT_NRD_OFF_REFLECT_WHOLE;
     EXPECT(is_split(frame(true, depth.Get()), false));
     EXPECT(is_whole(frame(true, depth.Get()), true));
+    // The surfaces a reflected path goes past its first: Path Tracing Bounces', all five of its steps.
+    const auto asks = [&](uint32_t bounces) {
+      const FrameOut out = frame(true, depth.Get());
+      return out.asked && out.asked->bounces == bounces;
+    };
+    for (uint32_t bounces = 0; bounces <= 4; ++bounces) {
+      sliders.path_bounces = static_cast<float>(bounces);
+      EXPECT(asks(bounces));
+    }
+    // ReSTIR PT: its own row's, its third is its paths' alone; the other row's 4 is not read.
+    sliders.unified = 1.f;
+    for (uint32_t bounces = 1; bounces <= 3; ++bounces) {
+      sliders.unified_bounces = static_cast<float>(bounces);
+      EXPECT(asks(std::min(bounces, 2u)) && scene->settings.unified && scene->settings.path_bounces == bounces);
+    }
+    sliders.unified = 0.f;
+    // The Light Bounce by single rays: none.
+    sliders.light_bounce = 1.f;
+    EXPECT(asks(0u));
     return true;
   };
   const bool passed = passes();
@@ -1792,7 +1814,7 @@ int main(int count, char** /*arguments*/) {
       const uint32_t kind = shared->rt_request;
       {
         const std::unique_lock lock(words_mutex);
-        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .bounces = (kind == 2) ? shared->rt_path_bounces : 0u, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
+        asked.push_back({.kind = kind, .di = shared->rt_di_flags, .paths = shared->rt_path_flags, .restir = shared->rt_restir_flags, .bounces = (kind == 2 || kind == 3) ? shared->rt_path_bounces : 0u, .scene = shared->rt_scene_flags, .reflections = shared->rt_reflection_flags,
                          .sun_softness = shared->rt_sun_softness,
                          .flags = shared->rt_flags, .light_count = shared->rt_light_count, .list = shared->rt_light_total, .list_flags = shared->rt_light_flags, .cube = shared->rt_environment_size,
                          .range = shared->rt_bounce_range, .ambient_range = shared->rt_ambient_range});

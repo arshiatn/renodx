@@ -1821,6 +1821,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 174, .OffsetInDescriptorsFromTableStart = GUIDE_NORMALS_WRITTEN},
         // Ray Reconstruction's specular albedo guide as written (u180).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 180, .OffsetInDescriptorsFromTableStart = SPECULAR_ALBEDO_WRITTEN},
+        // The count of the light cache's records (u186).
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .BaseShaderRegister = 186, .OffsetInDescriptorsFromTableStart = SHARC_RECORDS},
         // The placed draws' materials (rt_hit_materials.hlsli): space 5's t0 to t23 and u0 to u5.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = HitMaterialData::VIEWS_READ, .BaseShaderRegister = 0, .RegisterSpace = 5,
          .OffsetInDescriptorsFromTableStart = HIT_MATERIALS},
@@ -2629,6 +2631,13 @@ class RtScene12 {
       const D3D12_DESCRIPTOR_HEAP_DESC clear_views = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = SHARC_BUFFERS};
       if (sharc_failed_.empty() && FAILED(device_->CreateDescriptorHeap(&clear_views, IID_PPV_ARGS(sharc_clear_views_.GetAddressOf())))) {
         sharc_failed_ = "no clear views";
+      }
+      sharc_records_ = Buffer(sizeof(uint32_t), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      sharc_records_readback_ = Buffer(sharc_records_frames_.size() * sizeof(uint32_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+      if (sharc_failed_.empty()
+          && (!sharc_records_ || !sharc_records_readback_
+              || FAILED(sharc_records_readback_->Map(0, nullptr, reinterpret_cast<void**>(&sharc_records_data_))))) {
+        sharc_failed_ = "no count of its records";
       }
       if (!sharc_failed_.empty()) {
         for (const auto& sharc_pipeline : sharc_pipelines) std::get<2>(sharc_pipeline)->Reset();
@@ -3929,6 +3938,7 @@ class RtScene12 {
         UseName{"pt_pair_steps", PT_PAIR_STEPS, [](RtScene12* scene) { return std::addressof(scene->pt_pair_steps_); }},
         UseName{"pt_truth", PT_TRUTH, [](RtScene12* scene) { return std::addressof(scene->pt_truth_); }},
 #endif
+        UseName{"sharc_records", SHARC_RECORDS, [](RtScene12* scene) { return std::addressof(scene->sharc_records_); }},
         UseName{"motion", RENDER_MOTION, [](RtScene12* scene) { return std::addressof(scene->motion_); }},
         UseName{"sun_blue_noise", SUN_BLUE_NOISE, [](RtScene12* scene) { return std::addressof(scene->sun_blue_noise_); }},
         UseName{"environment_cube", ENVIRONMENT, [](RtScene12* scene) { return std::addressof(scene->environment_cube_); }},
@@ -4408,6 +4418,8 @@ class RtScene12 {
     if (sharc_dropped) {
       sharc_frame_ = UINT32_MAX;
     }
+    sharc_target_.Restart();
+    sharc_records_frames_ = {};
     // Its cache's content is compared at its first frame (Paths). Without its last update's camera (an older recording): last
     // frame's, whose update ran.
     sharc_recorded_.emplace();
@@ -9343,13 +9355,37 @@ class RtScene12 {
         };
         sharc_number("frames", &constants.sharc_frames);
         sharc_number("stale", &constants.sharc_stale_frames);
-        sharc_number("downscale", &constants.sharc_downscale);
+        uint32_t sharc_downscale = 4;
+        sharc_number("downscale", &sharc_downscale);
         sharc_number("flags", &constants.sharc_flags);
         sharc_number("bright", &constants.sharc_too_bright);
         sharc_number("cone", &constants.sharc_cone_voxels);
         sharc_number("radiance", &constants.sharc_radiance_scale);
-        constants.sharc_downscale = std::clamp(constants.sharc_downscale, 1u, 10u);  // [NV: SHARC AGENTS.md:309]
-        const SharcGrid sharc_grid = SharcGridOf(frame, {width, height}, constants.sharc_downscale);
+        sharc_downscale = std::clamp(sharc_downscale, 1u, 10u);  // [NV: SHARC AGENTS.md:309]
+        // Radiance Cache Updates: as many paths as make the number of records asked for (SharcTarget), else a path a block of
+        // sharc_downscale x sharc_downscale render pixels.
+        uint32_t sharc_target = 0;
+        uint32_t sharc_records = 0;  // the count that sized this frame's grid
+        if (!reflections && sharc_records_data_ != nullptr && !sharc_numbers.contains("downscale")) {
+          if ((restir_flags & dlaa_bridge::RT_RESTIR_SHARC_RECORDS_32768) != 0) {
+            sharc_target = 32768;
+          } else if ((restir_flags & dlaa_bridge::RT_RESTIR_SHARC_RECORDS_65536) != 0) {
+            sharc_target = 65536;
+          }
+        }
+        std::array<uint32_t, 2> sharc_blocks = {(width + sharc_downscale - 1) / sharc_downscale, (height + sharc_downscale - 1) / sharc_downscale};
+        if (sharc_target != 0) {
+          // Always the count of SLOTS frames ago, there since this request waited for its slot's last one: never a newer one that happens
+          // to be there, or two plays of a recording would differ.
+          const uint32_t counted = frame - static_cast<uint32_t>(SLOTS);
+          const size_t place = counted % sharc_records_frames_.size();
+          sharc_records = (sharc_records_frames_[place] == counted && !timed_out_) ? sharc_records_data_[place] : 0u;
+          sharc_blocks = sharc_target_.Blocks(frame, {width, height}, sharc_target, sharc_records, static_cast<uint32_t>(SLOTS));
+        }
+        const SharcGrid sharc_grid = SharcGridOf(frame, {width, height}, sharc_blocks);
+        // Radiance Cache Depth 3 keeps its 4 surfaces past the first [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:50-53, the same pair of depths]: no
+        // voxel answers there before the second and half of them only at the third, so a path of 2 would hand back too little light.
+        constants.sharc_grid = SharcGridWord(sharc_blocks, (sharc_target != 0 && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) == 0) ? 2u : 4u, sharc_target != 0);
         constants.sharc_jitter = sharc_grid.jitter;
 #if defined(RENODX_PATH_PROBE)
         // RENODX_TW_PATH_PROBE=<mode>[,<rays a texel>] (tests): the paths' probe build at the bounce texels
@@ -9375,7 +9411,7 @@ class RtScene12 {
         constexpr bool probe_twin = false;
 #endif
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a render pixel of each
-        // sharc_downscale x sharc_downscale) and resolve, once a frame, by the paths' request (sharc_frame_), then the paths and the
+        // of sharc_grid's blocks) and resolve, once a frame, by the paths' request (sharc_frame_), then the paths and the
         // reflections read it (their SHaRC variants).
         bool sharc = asks_sharc && !(reflections && test_rows);
 #if defined(RENODX_RECORDER)
@@ -10043,7 +10079,6 @@ class RtScene12 {
         if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale,
                                     .frames = constants.sharc_frames,
                                     .stale_frames = constants.sharc_stale_frames,
-                                    .downscale = constants.sharc_downscale,
                                     .flags = constants.sharc_flags,
                                     .too_bright = constants.sharc_too_bright,
                                     .radiance_scale = constants.sharc_radiance_scale,
@@ -10070,11 +10105,17 @@ class RtScene12 {
             ClearSharc();
           }
           sharc_fill_ = fill;
-          // What it runs with, said once a change (a job's proof of its arm).
-          slow_report_ += std::format("{}[TW ray tracing] sharc: scale {}, frames {} / {}, a path a {} x {} block, depth {}, too bright {}, forms {}, a voxel holds {}, read by {}",
-                                      slow_report_.empty() ? "" : "\n", fill.scene_scale, fill.frames, fill.stale_frames, fill.downscale, fill.downscale,
-                                      fill.depth_3 ? 3 : 2, fill.too_bright, fill.flags,
-                                      ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? "all light" : "later light",
+          sharc_updates_said_ = {};
+        }
+        // What it runs with, said once a change (a job's proof of its arm). How many paths teach it is no part of what it holds: another
+        // number empties nothing [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.cpp:401-420, :454-463].
+        if (const std::array updates = {sharc_target, sharc_downscale}; sharc && !reflections && std::exchange(sharc_updates_said_, updates) != updates) {
+          slow_report_ += std::format("{}[TW ray tracing] sharc: scale {}, frames {} / {}, {}, depth {}, too bright {}, forms {}, a voxel holds {}, read by {}",
+                                      slow_report_.empty() ? "" : "\n", sharc_fill_.scene_scale, sharc_fill_.frames, sharc_fill_.stale_frames,
+                                      (sharc_target != 0) ? std::format("{} records a frame from {} x {} paths on", sharc_target, sharc_blocks[0], sharc_blocks[1])
+                                                          : std::format("a path a {} x {} block", sharc_downscale, sharc_downscale),
+                                      sharc_fill_.depth_3 ? 3 : 2, sharc_fill_.too_bright, sharc_fill_.flags,
+                                      ((sharc_fill_.flags & SHARC_WHOLE_LIGHT) != 0) ? "all light" : "later light",
                                       (constants.sharc_cone_voxels > 0.f) ? std::format("RTXPT's cone of {} voxels", constants.sharc_cone_voxels) : "RTX Remix's footprint");
         }
 #if defined(RENODX_RECORDER)
@@ -10189,6 +10230,15 @@ class RtScene12 {
               sharc_depth_twin_said_ = true;
               slow_report_ += std::format("{}[TW ray tracing] sharc: propagation depth 3, its ReGIR twin from frame {}", (slow_report_.empty() ? "" : "\n"), frame);
             }
+            if (sharc_target != 0) {
+              // The count starts at 0 every frame [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.cpp:445].
+              const auto to_empty = Transition(sharc_records_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+              list->ResourceBarrier(1, &to_empty);
+              const D3D12_WRITEBUFFERIMMEDIATE_PARAMETER none = {.Dest = sharc_records_->GetGPUVirtualAddress(), .Value = 0};
+              list->WriteBufferImmediate(1, &none, nullptr);
+              const auto to_count = Transition(sharc_records_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+              list->ResourceBarrier(1, &to_count);
+            }
             list->SetPipelineState(hits_build(update_state.Get()));
             set_light_size(shared.rt_light_size);
             list->Dispatch((sharc_grid.blocks[0] + 7) / 8, (sharc_grid.blocks[1] + 7) / 8, 1);
@@ -10197,6 +10247,17 @@ class RtScene12 {
             list->SetPipelineState(sharc_resolve_pipeline_.Get());
             list->Dispatch(SHARC_ENTRIES / SHARC_RESOLVE_THREADS, 1, 1);
             list->ResourceBarrier(1, &uav_barrier);
+            if (sharc_target != 0) {
+              const size_t place = frame % sharc_records_frames_.size();
+              auto to_copy = Transition(sharc_records_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+              list->ResourceBarrier(1, &to_copy);
+              list->CopyBufferRegion(sharc_records_readback_.Get(), place * sizeof(uint32_t), sharc_records_.Get(), 0, sizeof(uint32_t));
+              to_copy = Transition(sharc_records_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+              list->ResourceBarrier(1, &to_copy);
+              // 0 until the copy lands: a list that never runs leaves no older frame's count.
+              sharc_records_data_[place] = 0;
+              sharc_records_frames_[place] = frame;
+            }
 #if defined(RENODX_RECORDER)
             // The census frames reached (or passed: a frame SHaRC did not run, or every read-back in flight) share one copy
             // [OURS: tests only: at or after the frame, so a skipped or busy frame still gets its census, its real frame
@@ -10230,9 +10291,10 @@ class RtScene12 {
         }
 #if defined(RENODX_RECORDER)
         if (sharc_test_.tell) {
-          slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: the {} {}{}, its memory {}", (slow_report_.empty() ? "" : "\n"), frame, (reflections ? "reflections" : "paths"),
+          slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: the {} {}{}, its memory {}{}", (slow_report_.empty() ? "" : "\n"), frame, (reflections ? "reflections" : "paths"),
                                       (sharc ? (reflections ? "read it" : "fill and read it") : "go without it"),
-                                      ((!reflections && sharc_test_.reset_frame == frame) ? ", emptied" : ""), (sharc_buffers_[0] ? "held" : "given back"));
+                                      ((!reflections && sharc_test_.reset_frame == frame) ? ", emptied" : ""), (sharc_buffers_[0] ? "held" : "given back"),
+                                      (sharc_target != 0) ? std::format(", {} x {} paths after {} records", sharc_blocks[0], sharc_blocks[1], sharc_records) : "");
         }
 #endif
         ProfileStamp(list, slot_index, 0);
@@ -12456,6 +12518,8 @@ class RtScene12 {
     // u148-u151, u183: what the mirrors show (rt_pt_psr.hlsli; EnsurePt, null until then).
     PT_PSR_PLANES,
     PT_PSR_DEPTH = PT_PSR_PLANES + PsrShare::COUNT,
+    // u186: how many records SHaRC's update made this frame (sharc_records_; null without SHaRC).
+    SHARC_RECORDS,
     // Space 5 (HitMaterialData::MakeViews; empty until a request with materials).
     HIT_MATERIALS,
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -12507,9 +12571,9 @@ class RtScene12 {
                                                                         .Buffer = {.NumElements = (SET_POOL_BYTES + 16) / 4, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 40;
+  static constexpr size_t TABLE_RANGES = 41;
 #else
-  static constexpr size_t TABLE_RANGES = 38;
+  static constexpr size_t TABLE_RANGES = 39;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -12631,7 +12695,7 @@ class RtScene12 {
     // its read gate too (cone 0; RTXPT's is 3.5 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60], an arm). RENODX_TW_SHARC_NUMBERS over them.
     uint32_t sharc_frames = 100;
     uint32_t sharc_stale_frames = 64;
-    uint32_t sharc_downscale = 4;  // the update's dispatch takes it too
+    uint32_t sharc_grid = 0;  // SharcGridWord
     uint32_t sharc_flags = 0;      // rt_sharc_bits.h
     float sharc_too_bright = 100.f;
     float sharc_cone_voxels = 0.f;
@@ -15875,6 +15939,9 @@ class RtScene12 {
     }
     Written(nullptr, DXGI_FORMAT_R16G16B16A16_FLOAT, GUIDE_NORMALS_WRITTEN);
     Written(nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, SPECULAR_ALBEDO_WRITTEN);
+    constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC RECORDS_COUNT_VIEW = {.Format = DXGI_FORMAT_UNKNOWN, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                                     .Buffer = {.NumElements = 1, .StructureByteStride = sizeof(uint32_t)}};
+    device_->CreateUnorderedAccessView(sharc_records_.Get(), nullptr, &RECORDS_COUNT_VIEW, Descriptor(SHARC_RECORDS));
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
     const D3D12_UNORDERED_ACCESS_VIEW_DESC texture_written = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
     for (UINT set = 0; set < 2; ++set) {
@@ -23196,12 +23263,15 @@ class RtScene12 {
                                   | ((di_light_[1]->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT) ? DI_LIGHT_R11G11B10 << 1 : 0u);
       const uint32_t di_last_array = (((frame % DI_RESERVOIR_ARRAYS) * 2) + di_array_turn) % DI_RESERVOIR_ARRAYS;
       // With the sun one of NVIDIA's sets whole: the best one, whose torches come from the cells, or, while the tiles' lists hold
-      // this frame's torches, the one with even tries. Without it the torches' own.
+      // this frame's torches, the one with even tries. Without it Torch Light Quality's.
+      const auto torch_quality = static_cast<TorchQuality>((shared.rt_di_flags >> dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT) & 7u);
 #if defined(RENODX_REGIR)
       const DiPreset di_preset = di_sun ? WithoutSky((lights_all || listed_lights_ == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED)
-                                        : (lights_all ? FromCells(TORCHES_ONLY) : TORCHES_ONLY);
+                                        : TorchPreset(torch_quality, lights_all);
+      const char* const torch_list = (lights_all ? "the whole list" : "the tiles' lists");
 #else
-      const DiPreset di_preset = di_sun ? WithoutSky(FULLSAMPLE_UNBIASED) : TORCHES_ONLY;
+      const DiPreset di_preset = di_sun ? WithoutSky(FULLSAMPLE_UNBIASED) : TorchPreset(torch_quality, false);
+      constexpr const char* torch_list = "the tiles' lists";
 #endif
       D3D12_GPU_VIRTUAL_ADDRESS last_scene = (last_scene_valid_ ? scene_sets_[1 - scene_turn_].tlas->GetGPUVirtualAddress() : 0);
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
@@ -23257,6 +23327,11 @@ class RtScene12 {
 #endif
       if (di_trace_.neeat == nullptr) {
         last_scene_user_frame_ = frame;
+        if (!di_sun && std::exchange(torch_quality_said_, torch_quality) != torch_quality) {
+          slow_report_ += std::format("{}[TW ray tracing] Torch Light Quality {}: {} tries a pixel from {}, {} neighbours, flicker filter {}.",
+                                      slow_report_.empty() ? "" : "\n", static_cast<uint32_t>(torch_quality), di_preset.torch_tries,
+                                      (di_preset.torch_pick == TorchPick::CELLS) ? "the cells" : torch_list, di_preset.neighbours, di_preset.flicker_filter);
+        }
       }
     }
 #endif
@@ -28486,7 +28561,6 @@ class RtScene12 {
     float scene_scale = 0.f;
     uint32_t frames = 0;
     uint32_t stale_frames = 0;
-    uint32_t downscale = 0;
     uint32_t flags = 0;  // rt_sharc_bits.h
     float too_bright = 0.f;
     float radiance_scale = 0.f;
@@ -28497,6 +28571,15 @@ class RtScene12 {
     bool operator==(const SharcFill&) const = default;
   };
   SharcFill sharc_fill_;
+  // Radiance Cache Updates: the grid's size at a number of records a frame, the count of them on the card, its copies for the processor (a
+  // frame each, SLOTS of them on their way and the one that is read) and the frame each copy is of. Not recorded: a play starts at the
+  // largest grid.
+  SharcTarget sharc_target_;
+  ComPtr<ID3D12Resource> sharc_records_;
+  ComPtr<ID3D12Resource> sharc_records_readback_;
+  uint32_t* sharc_records_data_ = nullptr;
+  std::array<std::optional<uint32_t>, SLOTS + 1> sharc_records_frames_;
+  std::array<uint32_t, 2> sharc_updates_said_ = {};  // the target and the block the log named last
   // The camera of the last update [NV: SHARC AGENTS.md:297-303: it must not move while no update runs]. After a clear the
   // old one stays until the next update: an empty table has no light of another level to blend.
   std::optional<std::array<float, 3>> sharc_camera_;
@@ -28513,6 +28596,7 @@ class RtScene12 {
   void ClearSharc() {
     sharc_uncleared_ = (1u << SHARC_BUFFERS) - 1u;
     sharc_frame_ = UINT32_MAX;
+    sharc_target_.Restart();
   }
   // Radiance Cache Depth 3's update and its ReGIR twin (taken by the first request that asks; null: not asked yet, or
   // their builds failed), whether they were tried, and whether the log said the
@@ -28769,6 +28853,7 @@ class RtScene12 {
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
   };
   DiTrace di_trace_;
+  TorchQuality torch_quality_said_ = TorchQuality::OWN;  // the log's last
 #endif
   // What a trace leaves its frame's late requests (Late), as DiTrace: the slot's and the scene's own members hold what it names until
   // the next trace or Close, which clear it. Not cleared by a request: a frame may have one for each layer.
@@ -29336,6 +29421,8 @@ class RtScene12 {
     di_decided_frame_ = shifted(objects.di_decided_frame);
 #endif
     sharc_fill_ = objects.sharc_fill;
+    sharc_target_.Restart();
+    sharc_records_frames_ = {};
     sharc_camera_ = objects.sharc_camera;
     kept_eyes_ = objects.kept_eyes;
     kept_eyes_.jitter_frame = shifted(kept_eyes_.jitter_frame);

@@ -198,7 +198,6 @@ class Stage {
     set("Paths", "sharc_scene_scale", 50.f);
     set("Paths", "sharc_frames", 100u);
     set("Paths", "sharc_stale_frames", 64u);
-    set("Paths", "sharc_downscale", 4u);
     set("Paths", "sharc_radiance_scale", 1000.f);
     set("Paths", "neeat_firefly_threshold", settings.threshold);
     set("Paths", "neeat_firefly_training", 0.01f);  // the cache's paths' alone
@@ -459,7 +458,7 @@ int main(int argc, char** argv) {
   fault("the cone does not reach it past SHaRC's reader", "a", {{"rt_sharc_path.hlsli", {{miss, "#endif\n      float3 sky"}}}}, a, Build::READER);
   fault("only the first ray's cone reaches it", "c2", {{"rt_path.hlsli", {{miss, "      if (vertex == 0u) path_place.cone = cone;\n#endif\n      float3 sky"}}}}, both_rays);
   fault("a surface the screen shows sends the sun back uncut", "f",
-        {{"rt_path.hlsli", {{"HitSunLight(surface, world, normal, albedo, 0.f, visibility, light_seed) + albedo * ScreenSky(world, normal)", "SunLit(surface, world, normal, albedo, 0.f, visibility, HitSunDisk(light_seed)) + albedo * ScreenSky(world, normal)"}}}},
+        {{"rt_path.hlsli", {{"HitSunLight(surface, world, normal, albedo, 0.f, visibility, light_seed) + albedo * ScreenSky(pixel, world, normal)", "SunLit(surface, world, normal, albedo, 0.f, visibility, HitSunDisk(light_seed)) + albedo * ScreenSky(pixel, world, normal)"}}}},
         [&](gpu::Pass* pass) { return by_the_screen(pass, 1.f); });
   fault("the mean of the sun's rays is cut, not each", "f, half the sun", {{"rt_path.hlsli", {{"FireflyShare((visibility > 0.f) ? light / visibility : light,", "FireflyShare(light,"}}}},
         [&](gpu::Pass* pass) { return by_the_screen(pass, 0.5f); });
