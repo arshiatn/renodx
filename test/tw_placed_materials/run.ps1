@@ -1,17 +1,19 @@
 # A placed draw's material at a ray's hit, end to end (tests.cpp has the cells, the bars and the planted faults), over the real bridge with
 # the real helper. amd64, on the card. -Step build: the add-on's shaders and the exe (the build queue's part). -Helper: the folder of a
-# built recorder helper (dlaa_helper\build.ps1 with RENODX_TW_RECORDER_BUILD), copied beside the test. -Step run -Cells: names,
+# built recorder helper (dlaa_helper\build.ps1 with RENODX_TW_RECORDER_BUILD), copied beside the test with the Agility SDK (-Agility: the folder of its
+# D3D12Core.dll): without it the helper has DXR 1.1 and bakes no micromap (cell fade). -Step run -Cells: names,
 # comma-separated ("draws half": with the planted fault, which must fail), under the ticket the caller holds.
 # Faults in the product's code: $Faults in the add-on's headers, each an exe of its own, placed_materials_<name>.exe (-Step build), from a copy of the
 # headers and of this test with it there;
 # $HelperFaults in the helper: -Step plant -Fault <name> -OutDir <folder> writes a source tree with it there, to be built with that tree's
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
-param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
+param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '', [string]$Agility = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$Cells = 'decoded,counted,ground,rock,curved,fade,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
+if ($Agility -eq '') { $Agility = Join-Path $root 'build\downloads\agility\1.621.0\extracted\build\native\bin\x64' }
 $twattila = Join-Path $root 'src\games\twattila'
 $Faults = @(
   # A mip's page gets the texels of the next finer one, on both of the pages' routes.
@@ -148,7 +150,9 @@ if ($Step -eq 'build') {
   }
   exit 0
 }
-if ($Helper) { Copy-Item -Force "$Helper\renodx-tw-dlaa64.exe", "$Helper\*.dll" $out; if (Test-Path "$Helper\D3D12") { Copy-Item -Recurse -Force "$Helper\D3D12" $out } }
+if ($Helper) { Copy-Item -Force "$Helper\renodx-tw-dlaa64.exe", "$Helper\*.dll" $out }
+New-Item -ItemType Directory -Force -Path "$out\D3D12" | Out-Null
+foreach ($dll in 'D3D12Core.dll', 'd3d12SDKLayers.dll') { if (-not (Test-Path -LiteralPath "$out\D3D12\$dll")) { Copy-Item -LiteralPath "$Agility\$dll" "$out\D3D12\$dll" } }
 foreach ($cell in $Cells -split ',') {
   & "$out\placed_materials.exe" $GameShaders ($cell -split ' ')
   $planted = $cell -match ' '
