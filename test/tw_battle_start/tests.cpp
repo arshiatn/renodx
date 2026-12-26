@@ -173,7 +173,11 @@ struct Menus {
       const bool ran = bridge_api::Evaluate(game.context.Get(), size[0], size[1], 0.f, 0.f, evaluated++ == 0, preset,
                                             (reconstruct && !bare ? &reconstruction : nullptr), (upscaler != bridge_api::UPSCALER_DLSS ? &PROJECTION : nullptr),
                                             {.exposure = exposure});
-      if (bare && bridge_api::bridge.shared != nullptr && bridge_api::bridge.shared->dlss_refused != 0) ++bare_refusals;
+      if (bare) {
+        // An opening of more than 5 s (a full PC) answers late: the next frame then finds the word that is not its own.
+        while (bridge_api::Opening() && !bridge_api::PollOpening()) Sleep(16);
+        if (bridge_api::bridge.shared != nullptr && bridge_api::bridge.shared->dlss_refused != 0) ++bare_refusals;
+      }
       return ran;
     });
   }
