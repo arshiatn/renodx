@@ -1176,8 +1176,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     }
     if (shiny) {
       PtWeigh(from, ray_sample);
-      // A shine's draw under its own horizon brings nothing (as RTXPT's: spec:rtxpt@303b408:Rtxpt/Shaders/PathTracer/BSDFs/BxDF.hlsli:351):
-      // its odds are not in the density, and a matte lobe about another normal may still reach there.
+      // A draw under its own lobe's horizon brings nothing. src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/
+      // RtxdiApplicationBridge/PathTracer/RAB_PathTracer.hlsli:74-82 (validOutDir). By PtWeigh alone it would: a shine's is not in the
+      // density there, but a matte lobe about another normal may reach it.
       if (!sends) ray_sample.brdfTimesNoL = 0.f;
     } else {
       ray_sample.outPdf = RAB_SurfaceEvaluateBrdfPdf(from, ray_sample.outDirection);
