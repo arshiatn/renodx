@@ -4335,7 +4335,18 @@ inline void RewriteSunGuides(ID3D11DeviceContext* native) {
   const std::unique_lock lock(internal::runtime.mutex);
   auto& runtime = internal::runtime;
   if (runtime.objects.sun_guides_frame != runtime.frame) return;
+  // A request without a result leaves the helper reading them.
+  dlaa_bridge::BeforeSharedWrites(native);
   internal::WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()});
+}
+
+// The same behind the frame's last draw into that G-buffer, for Ray Reconstruction alone: the rays have read theirs by then.
+inline void RewriteReconstructionGuides(ID3D11DeviceContext* native) {
+  {
+    const std::shared_lock lock(internal::runtime.mutex);
+    if (!internal::runtime.settings.ray_reconstruction) return;
+  }
+  RewriteSunGuides(native);
 }
 
 // DLAA's render size this frame (DLSS: below the display's).

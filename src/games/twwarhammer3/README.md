@@ -92,6 +92,8 @@
 
 ## Next release: notes draft
 
+- Fixed: with **Ray Reconstruction** on and the game's own reflections, it took the ground under water for the water. (Not run in
+  game.)
 - Changed: **Ray Reconstruction** knows how bright glowing things are (weapons, runes, windows), as in NVIDIA's path tracer. (Not run
   in game.)
 - Fixed: with **NVIDIA's NRD** as the denoiser, the ray-traced sun shadows and ambient occlusion follow the fine surface detail of

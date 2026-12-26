@@ -656,6 +656,12 @@ void BuildRuntimeData() {
     return tw::modded_auto_exposure::LumaStatsPipeline(cmd_list, luma_stats_code(), __autoexposure00_meter_fix);
   };
   custom_shaders[0x96BCFCBB].on_draw = [](auto* cmd_list) {
+    // Ray Reconstruction's guides again from the first sun light draw's channels: the water is drawn into them after it. This meter
+    // runs once a frame, behind the last such draw (33 of 33 traces with a sun light draw), whichever of its two rows is on.
+    // [NV: DLSS-RR Integration Guide 310.9.16 3.4.1: depth, motion and the surface's guides from one surface]
+    if (auto* native = twattila::rt_scene::internal::NativeContext(cmd_list); native != nullptr) {
+      twattila::anti_aliasing::RewriteReconstructionGuides(native);
+    }
     if (IsModdedAutoExposureEnabled()) {
       tw::modded_auto_exposure::BindLastSum(cmd_list, true);
     }

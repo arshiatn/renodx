@@ -51,6 +51,11 @@
 //    (flags 2 + 8) and of an ordinary surface: the sun light draw writes the bridge's rr_diffuse_albedo at every pixel, RTXPT's mix on
 //    the banner (within 2e-3; the rays' guide 0.0001 there) and the rays' guide bit for bit elsewhere; the reflection pass's write
 //    (RewriteGuides) again, with water drawn over the left half since; G-1's scratch textures leave it alone.
+// E3 the water of Warhammer I and II (12-26; bars before their data), their guides' shader, channels 1-3 the bed, water drawn over the left half
+//    behind the sun light draw: after the exposure meter's RewriteReconstructionGuides all four guides are, bit for bit, those of the G-buffer
+//    with the water in it, with the reflections' rewrite (Ray-Traced Water Reflections) before it and without; without Ray Reconstruction the
+//    meter writes nothing.
+// E3b before that write the game's GPU waits for the helper's reads of a request that had no result (dlaa_bridge deferred).
 // S1 the materials NRD reads (12-23, R-2809; bars before their data): real draws through material_id.hpp's own callback, a column
 //    each, over the ground's reference 129: every pixel's id in the guide's fourth channel is its last draw's (a leaf, grass and a
 //    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf; GUIDE_LIT_BEHIND more on the skin, which the sun lights, 12-24), the game's bits 0 to 3, 6 and 7 of the stencil are what its own
@@ -878,6 +883,58 @@ int main(int argc, char** argv) {
     CHECK("E1", Digest(bridge.rr_diffuse_albedo.texture.Get(), 8) == cleared);
     context->ClearState();
     bridge.rr_diffuse_albedo = {};
+    runtime.objects.rr_guides = own_shader;
+  }
+
+  // E3: water behind the sun light draw.
+  for (const char* const game : {"twwarhammer", "twwarhammer2"}) {
+    const auto shader_file = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / "src/games" / game / "aa_rr_guides.cs_5_0.hlsl";
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3D11ComputeShader> warhammer;
+    CHECK("setup", SUCCEEDED(D3DCompileFromFile(shader_file.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), nullptr))
+                       && SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, warhammer.GetAddressOf())));
+    const auto own_shader = std::exchange(runtime.objects.rr_guides, warhammer);
+    const auto upload = [&](bool water) {
+      const std::array<uint32_t, 3> bed = {0x80804060u, 0xFF305070u, 0x000A0A0Au};
+      std::vector<uint32_t> texels(size_t{W} * H);
+      for (size_t channel = 0; channel < 3; ++channel) {
+        for (size_t index = 0; index < texels.size(); ++index) {
+          texels[index] = (water && index % W < W / 2) ? std::array<uint32_t, 3>{0x80708010u, 0xFF000000u, 0x40000000u}[channel] : bed[channel];
+        }
+        context->UpdateSubresource(gbuffer.colour[channel].Get(), 0, nullptr, texels.data(), W * 4, 0);
+      }
+    };
+    ComPtr<ID3D11Device5> device5;
+    ComPtr<ID3D11DeviceContext4> context4;
+    CHECK("setup", SUCCEEDED(device.As(&device5)) && SUCCEEDED(context.As(&context4)));
+    struct Case {
+      const char* name;
+      bool reconstruct;
+      bool water_rays;
+    };
+    for (const auto& [name, reconstruct, water_rays] : {Case{"no water reflections", true, false}, Case{"water reflections", true, true}, Case{"no Ray Reconstruction", false, false}}) {
+      present({.method = aa::Method::DLAA, .ray_reconstruction = reconstruct, .ray_traced_guides = true});
+      upload(false);
+      ClearBridge();
+      sun_draw(gbuffer.depth.dsv.Get(), gbuffer.Bound());
+      const Digests bed = BridgeDigests();
+      upload(true);
+      if (water_rays) aa::RewriteSunGuides(context.Get());
+      // The last request had no result: its value is waited for before the next write (here the fence has it already).
+      CHECK("setup", SUCCEEDED(device5->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.ReleaseAndGetAddressOf())))
+                         && SUCCEEDED(context4->Signal(bridge.fence.Get(), 1)));
+      bridge.deferred = 1;
+      aa::RewriteReconstructionGuides(context.Get());
+      const bool waited = bridge.deferred == 0;
+      bridge.deferred = 0;
+      bridge.fence.Reset();
+      const Digests after = BridgeDigests();
+      const Digests with_water = reference();
+      std::printf("  E3 %s, %s: the guides hold %s, waited %d\n", game, name, after == with_water ? "the water" : (after == bed ? "the bed" : "neither"), waited ? 1 : 0);
+      CHECK("E3", bed != with_water && after == (reconstruct ? with_water : bed));
+      CHECK("E3b", waited == reconstruct);
+    }
+    context->ClearState();
     runtime.objects.rr_guides = own_shader;
   }
 

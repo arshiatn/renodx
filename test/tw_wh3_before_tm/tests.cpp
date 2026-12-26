@@ -6,7 +6,7 @@
 // Warhammer III's frame below 100 % with the upscaler before the tone mapper (README.md), on the graphics card at a display of 3840x2160:
 // the whole add-on (addon.cpp) with its own table of hooks around the shaders the player runs (its own where it replaces one, else the
 // game's), a stand-in for the helper that answers a known picture. Arguments: the folder with the game's shaders, a folder for the
-// pictures, then the parts to run (numbers of cells, window, stop, inputs, rows, guide, old; none: all but old). Bars, set before any run:
+// pictures, then the parts to run (numbers of cells, window, stop, inputs, rows, guide, water, old; none: all but old). Bars, set before any run:
 // H1 The frame at 99, 67 and 50 % is the add-on's frame at 100 % on that picture with the same nearest G-buffer: every value within
 //    1 / 1023; within 2 / 1023 where the distortion is not 0 (on a picture of slow waves: the card's filter rounds every place to 1 / 256
 //    of a texel, 1 / 256 of the step between two texels in the picture), there in the tone mapper's own picture: the game's edge smoothing
@@ -32,9 +32,15 @@
 //    frame, with heat haze of 3 pixels in its right half: 0 within 1 / 1024 everywhere where nothing is blurred; with blur on both
 //    sides the brightness of (the blurred picture - the picture as the first pass left it) within 1 / 1024. Shown: the haze moved
 //    at least 10,000 pixels by more than 0.05, and with blur the guide passes 0.05 at 10,000 pixels.
+// H9 (12-26) Ray Reconstruction's guides on water, at 50 and 100 %, without the game's depth of field: water and nothing else is drawn into
+//    the G-buffer behind the sun light draw, whose camera buffer holds another view by the TAA. All five guides are, bit for bit, those of
+//    the G-buffer with the water in it and the TAA's own camera, before the upscaler runs. Shown: at the sun light draw they were the bed's.
+//    With the reflections' rewrite before the TAA, and without Ray Reconstruction, the TAA writes none. A rune's own light (channel 1's z,
+//    20 of 1023, on the colour 0.2) is 0.516 within 1 / 128 in Ray Reconstruction's diffuse guide, 0.192 in the rays'.
 
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -51,6 +57,7 @@
 #include <map>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "src/games/twwarhammer3/addon.cpp"
@@ -1416,6 +1423,140 @@ int main(int argc, char** argv) {
     }
     bridge.guides = false;
     bridge.rr_extra = 0;
+  }
+
+  if (wanted("water")) {
+    SetPicture(4.f);
+    constexpr UINT GUIDE_BIND = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    const std::array<twattila::dlaa_bridge::Texture*, 5> guides = {&bridge.diffuse_albedo, &bridge.specular_albedo, &bridge.normals, &bridge.roughness, &bridge.rr_diffuse_albedo};
+    constexpr std::array<DXGI_FORMAT, 5> GUIDE_FORMATS = {SCENE_FORMAT, SCENE_FORMAT, HALF_FORMAT, DXGI_FORMAT_R8_UNORM, SCENE_FORMAT};
+    constexpr std::array<UINT, 5> GUIDE_BYTES = {4, 4, 8, 1, 4};
+    for (size_t index = 0; index < guides.size(); ++index) {
+      const Made made = Make(WIDTH, HEIGHT, GUIDE_FORMATS[index], GUIDE_BIND);
+      *guides[index] = {.texture = made.texture, .srv = made.srv, .uav = made.uav};
+    }
+    const auto clear = [&] {
+      constexpr std::array<float, 4> NONE = {};
+      for (const auto* guide : guides) context->ClearUnorderedAccessViewFloat(guide->uav.Get(), NONE.data());
+    };
+    const auto hashes = [&] {
+      std::array<uint64_t, 5> values = {};
+      for (size_t index = 0; index < values.size(); ++index) values[index] = Hash(guides[index]->texture.Get(), GUIDE_BYTES[index]);
+      return values;
+    };
+    clear();
+    const auto cleared = hashes();
+    const float last_dof_row = std::exchange(dlss::rr_dof_guide_row, 0.f);
+    dlss::rr_particle_layer_row = 0.f;
+    for (const Size size : {SIZES[0], Size{WIDTH, HEIGHT}}) {
+      Chain chain = MakeChain(size.width, size.height, size.width, size.height);
+      // Channels 1-3: a still bed, runes in its first 64 columns, the water over the right half of the drawn part.
+      std::array<std::array<Made, 3>, 2> channels;
+      for (const bool water : {false, true}) {
+        std::array<std::vector<uint32_t>, 3> texels;
+        texels.fill(std::vector<uint32_t>(size_t{WIDTH} * HEIGHT));
+        for (UINT y = 0; y < size.height; ++y) {
+          for (UINT x = 0; x < size.width; ++x) {
+            const size_t index = (size_t{y} * WIDTH) + x;
+            const bool wet = water && x >= size.width / 2;
+            texels[0][index] = wet ? (540u | (500u << 10)) : (512u | (512u << 10) | ((x < 64 ? 20u : 0u) << 20));
+            texels[1][index] = wet ? 0x80FFFFFFu : (x < 64 ? 0x80333333u : 0x80336699u);
+            texels[2][index] = wet ? 0x40000000u : 0x0000C000u;
+          }
+        }
+        channels[water ? 1 : 0] = {Make(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_SHADER_RESOURCE, texels[0].data(), WIDTH * 4),
+                                   Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, texels[1].data(), WIDTH * 4),
+                                   Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, texels[2].data(), WIDTH * 4)};
+      }
+      const std::array<Made, 3> gbuffer = {Make(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_SHADER_RESOURCE), Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE),
+                                           Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE)};
+      const std::array<ID3D11ShaderResourceView*, 3> views = {gbuffer[0].srv.Get(), gbuffer[1].srv.Get(), gbuffer[2].srv.Get()};
+      const auto draw = [&](bool water) {
+        for (size_t channel = 0; channel < gbuffer.size(); ++channel) context->CopyResource(gbuffer[channel].texture.Get(), channels[water ? 1 : 0][channel].texture.Get());
+      };
+      // Another view with a tenth of the opening.
+      std::vector<float> other_view(CAMERA_FLOATS);
+      for (size_t axis = 0; axis < 4; ++axis) {
+        other_view[((18 + axis) * 4) + axis] = 1.f;
+        other_view[((26 + axis) * 4) + axis] = axis < 2 ? .1f : 1.f;
+      }
+      std::ranges::copy(std::array{static_cast<float>(size.width), static_cast<float>(size.height), 1.f / static_cast<float>(size.width), 1.f / static_cast<float>(size.height)}, other_view.begin() + (39 * 4));
+      const ComPtr<ID3D11Buffer> sun_camera = Constants(other_view);
+
+      struct Mode {
+        const char* name;
+        bool reconstruct;
+        bool march;  // the reflections' rays took the water's guides
+      };
+      for (const Mode& mode : {Mode{"the game's reflections", true, false}, Mode{"ray-traced water reflections", true, true}, Mode{"no Ray Reconstruction", false, false}}) {
+        Pick(Upscaler::L);
+        settings_now.ray_reconstruction = mode.reconstruct;
+        settings_now.ray_traced_guides = true;
+        settings_now.reflection_distance_hint = false;
+        bridge.guides = true;
+        bridge.options.glow_guide = mode.reconstruct;
+        bridge.rr_extra = 0;
+        std::array<uint64_t, 5> at_sun = {};
+        std::array<uint64_t, 5> at_march = {};
+        const Frame frame = {.camera_again = false, .before_taa = [&] {
+                               clear();
+                               draw(false);
+                               context->CopyResource(sun_camera.Get(), chain.camera.Get());
+                               context->PSSetShaderResources(7, static_cast<UINT>(views.size()), views.data());
+                               context->PSSetConstantBuffers(1, 1, sun_camera.GetAddressOf());
+                               dlss::WriteGuides(context.Get(), 7, 1, 1.f);
+                               context->ClearState();
+                               at_sun = hashes();
+                               draw(true);
+                               if (mode.march) {
+                                 dlss::RewriteGuides(context.Get(), views, chain.camera.Get());
+                                 at_march = hashes();
+                               }
+                               if (mode.march || !mode.reconstruct) clear();
+                               context->UpdateSubresource(sun_camera.Get(), 0, nullptr, other_view.data(), 0, 0);
+                             }};
+        Forget();
+        ClearHistory(chain);
+        answer.store(1);
+        play(chain, frame);
+        play(chain, frame);
+        Play(chain, frame);
+        CHECK("setup", place::state.evaluated_frame == place::state.frame && (shared.ray_reconstruction != 0) == mode.reconstruct);
+        const auto at_taa = hashes();
+        const auto texel = [&](size_t guide, UINT x, UINT y) {
+          UINT width = 0;
+          UINT height = 0;
+          const auto bytes = ReadBack(guides[guide]->texture.Get(), GUIDE_BYTES[guide], &width, &height);
+          DirectX::PackedVector::XMFLOAT3PK packed;
+          std::memcpy(&packed.v, &bytes[((size_t{y} * WIDTH) + x) * GUIDE_BYTES[guide]], 4);
+          DirectX::XMFLOAT3 value = {};
+          DirectX::XMStoreFloat3(&value, DirectX::PackedVector::XMLoadFloat3PK(&packed));
+          return value;
+        };
+        const DirectX::XMFLOAT3 rune = texel(4, 30, 100);
+        const DirectX::XMFLOAT3 rune_rays = texel(0, 30, 100);
+        const DirectX::XMFLOAT3 water = texel(0, (size.width / 2) + 100, 100);
+        // The same shader over the G-buffer with the water in it, the main view's camera.
+        clear();
+        place::DispatchGuides(context.Get(), context.Get(), views, chain.camera.Get());
+        const auto want = hashes();
+        Present();
+        std::printf("H9 %ux%u, %s: the TAA's guides are %s; rune %.4f (rays' %.4f), water's diffuse %.4f\n", size.width, size.height, mode.name,
+                    at_taa == want ? "the water's" : (at_taa == at_sun ? "the bed's" : (at_taa == cleared ? "not written" : "others")), rune.x, rune_rays.x, water.x);
+        CHECK("H9", at_sun != want && at_sun != cleared);
+        if (mode.march || !mode.reconstruct) {
+          CHECK("H9", at_taa == cleared);
+          CHECK("H9", !mode.march || at_march == want);
+        } else {
+          CHECK("H9", at_taa == want);
+          CHECK("H9", std::abs(rune.x - .516f) <= 1.f / 128.f && std::abs(rune.y - .516f) <= 1.f / 128.f && std::abs(rune_rays.x - .192f) <= 1.f / 256.f);
+          CHECK("H9", water.x == 0.f && water.y == 0.f && water.z == 0.f);
+        }
+      }
+    }
+    dlss::rr_dof_guide_row = last_dof_row;
+    for (auto* guide : guides) *guide = {};
+    bridge.guides = false;
   }
 
   if (asked("old")) {

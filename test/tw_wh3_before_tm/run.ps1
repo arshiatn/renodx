@@ -21,7 +21,7 @@ if ($env:RENODX_TW_TEST_STEP -ne 'run') {
 if ($env:RENODX_TW_TEST_STEP -eq 'build') { return }
 $record = Enter-CardTicket 'tw_wh3_before_tm' 6 5 -NoLock:$NoLock
 $bad = @()
-$runs = if ($Planted.Count -ne 0) { $Planted } else { @('0:0 1 2 3', '0:4 5 6 7', '0:window stop inputs rows', '0:guide') + $(if ($Old) { @("0:old") }) }
+$runs = if ($Planted.Count -ne 0) { $Planted } else { @('0:0 1 2 3', '0:4 5 6 7', '0:window stop inputs rows', '0:guide', '0:water') + $(if ($Old) { @("0:old") }) }
 try {
   foreach ($one in $runs) {
     $number, $parts = $one -split ':'
