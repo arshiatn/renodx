@@ -2242,7 +2242,11 @@ inline bool Install() {
     }
   }
   halton_jitter = {};
-  if (uint8_t* site = talesofarise::code_patch::FindPattern(JITTER_STORE, &halton_jitter.patch.details); site != nullptr) {
+  if (uint8_t* site = talesofarise::code_patch::FindPattern(JITTER_STORE, &halton_jitter.patch.details);
+      site != nullptr && reinterpret_cast<uintptr_t>(site) % 16 + JUMP_SIZE > 16) {
+    // The game runs this code while the jump is written: across two blocks of 16 bytes no single store writes it (ApplyCodePatch).
+    renodx::utils::log::w("[Rome DLAA jitter] The jitter store ", halton_jitter.patch.details, " lies across two blocks of 16 bytes: the game's jitter.");
+  } else if (site != nullptr) {
     DWORD region_size = 0;
     auto* region = static_cast<uint8_t*>(DetourAllocateRegionWithinJumpBounds(site, &region_size));
     DWORD protection = 0;
