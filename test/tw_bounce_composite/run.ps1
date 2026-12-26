@@ -82,11 +82,13 @@ $faults = @(
   # NRD's finished bounce averaged over frames again; the sky in a block's light; Full without its seventh level.
   @('M40', 15, $bounce, 'if (rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {', 'if (false) {'),
   @('M87', 15, $bounce, '.forgets_rays = dlaa_bridge::bridge.nrd_bounce}', '.forgets_rays = false}'),
-  @('M89', 15, $bounce, 'if (last_rays != rays && dlaa_bridge::bridge.nrd_bounce) {', 'if (false) {'),
-  # The same at Full alone, and not where the rays come back.
+  @('M89', 15, $bounce, 'if ((last_rays != rays || shows_held) && dlaa_bridge::bridge.nrd_bounce) {', 'if (false) {'),
+  # The same at Full alone, not where the rays come back, not where the paths' sky begins; Checkerboard left on.
   @('M150', 15, $bounce, '.forgets_rays = dlaa_bridge::bridge.nrd_bounce}', '.forgets_rays = scale == 1 && dlaa_bridge::bridge.nrd_bounce}'),
-  @('M151', 15, $bounce, 'if (last_rays != rays && dlaa_bridge::bridge.nrd_bounce) {', 'if (last_rays != rays && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {'),
-  @('M152', 15, $bounce, 'if (last_rays != rays && dlaa_bridge::bridge.nrd_bounce) {', 'if (last_rays && !rays && dlaa_bridge::bridge.nrd_bounce) {'),
+  @('M151', 15, $bounce, 'if ((last_rays != rays || shows_held) && dlaa_bridge::bridge.nrd_bounce) {', 'if ((last_rays != rays || shows_held) && scale == 1 && dlaa_bridge::bridge.nrd_bounce) {'),
+  @('M152', 15, $bounce, 'if ((last_rays != rays || shows_held) && dlaa_bridge::bridge.nrd_bounce) {', 'if (((last_rays && !rays) || shows_held) && dlaa_bridge::bridge.nrd_bounce) {'),
+  @('M153', 15, $bounce, 'if ((last_rays != rays || shows_held) && dlaa_bridge::bridge.nrd_bounce) {', 'if (last_rays != rays && dlaa_bridge::bridge.nrd_bounce) {'),
+  @('M154', 15, $bounce, "        runtime.settings.history = 0.f;`n        runtime.settings.checkerboard = 0.f;`n", "        runtime.settings.history = 0.f;`n"),
   @('M41', 16, 'light_bounce_prepare_models.ps_5_0.hlsl', '#define BOUNCE_SKY_DEPTH 1.f', '', 'light_bounce_prepare_motion'),
   @('M43', 16, 'light_bounce_prepare.hlsli', 'const bool sky = BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'const bool sky = BounceDepth(texel) != BOUNCE_SKY_DEPTH && BounceDepth(pixel) == BOUNCE_SKY_DEPTH;', 'light_bounce_prepare_motion'),
   @('M42', 17, $bounce, '((PLANES_BUILT && scale == 1u) ? 1u : 0u)', '0u'),

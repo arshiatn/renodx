@@ -29,6 +29,7 @@
 //    And the sun's softness goes with every trace but a set's first under Ray Reconstruction: hard there.
 // T22 (Attila 64) The Range row's four steps in metres x the map's scale in the Light Bounce's request, ReSTIR GI and ReSTIR PT, battle and campaign.
 // T23 (Attila 64) That one row shown and clickable at every traced place of the Global Illumination slider, at no other; no row in metres.
+// T24 The torches NRD cleans with ReSTIR PT's light: every kind of frame, and the last torch's leaving, asked once without one.
 // Built twice (run.ps1): without RENODX_TW_TRACED_GI_FORM as the other games, with it as Attila 64.
 // T12 (Attila 64) NVIDIA's forms as defaults: a first start, the RT/PT button and Reset; the button's word to the helper, printed.
 // T13 (Attila 64) A ReShade.ini of an older version through addon.cpp's own chain of revisions (run.ps1 cuts it out of the file): what still
@@ -179,6 +180,7 @@ static std::atomic_bool paths_run = false;     // its Light Bounce answers that 
 static std::atomic_bool no_room = false;       // its Light Bounce answers that the card has too little free memory for it
 static std::atomic_bool paused = false;        // every answer of its: off until the game restarts
 static bool torches = false;                   // the light draws' verdict (Host::torch_di_ask)
+static bool torches_refused = false;           // it refuses them all the same (a low-detail draw)
 
 struct Scene {
   ComPtr<ID3D11Device> device;
@@ -2296,6 +2298,51 @@ static bool NrdTorches(Scene* scene) {
   TraceAt(scene, Place::AMBIENT_OCCLUSION);
   const auto again = Asked(1);
   EXPECT(again.has_value() && (again->di & TRACE) == TRACE);
+  // The last torch gone: one frame more asks for them, without one and before the Light Bounce, and none after it. The game's own torch
+  // draws have no mask then.
+  EXPECT(passes(NORMAL));
+  struct End2 {
+    ~End2() { torches_refused = false; }
+  } end_refused;
+  const auto empty_frame = [&](const char* name, bool wanted, UINT scale = 1) {
+    Present(scene);
+    TraceAt(scene, Place::AMBIENT_OCCLUSION);
+    {
+      const std::unique_lock lock(runtime.mutex);
+      runtime.sun_frame = runtime.frame;
+    }
+    bool held = true;
+    core::internal::TraceLightBounce(scene->context.Get(), scene->prepared.Get(), WIDTH, HEIGHT, scale, scene->traced.Get(), true, &held,
+                                     {.depth_stencil = reinterpret_cast<ID3D11DepthStencilView*>(scene), .strength = 2.f});
+    const auto trace = Asked(1);
+    const auto torch = Asked(4);
+    const std::shared_lock lock(runtime.mutex);
+    const bool ok = trace.has_value() && ((trace->di & OWN) == (wanted ? OWN : 0u))
+                    && ((trace->flags & bridge_api::RT_LOCAL_LIGHTS) != 0) == (wanted || !runtime.lights.empty())
+                    && (torch.has_value() ? torch->di : 0u) == (wanted ? BEFORE : 0u) && runtime.lights_traced == !runtime.lights.empty();
+    if (tw_unified_mutant == 0) {
+      std::printf("  %s: trace 0x%X, torches 0x%X, %zu torches, their draws' mask %u%s\n", name, trace.has_value() ? trace->di : 0u, torch.has_value() ? torch->di : 0u,
+                  runtime.lights.size(), runtime.lights_traced ? 1u : 0u, ok ? "" : "  WRONG");
+    }
+    return ok;
+  };
+  torches = false;
+  EXPECT(empty_frame("the last torch gone", true));
+  EXPECT(empty_frame("the frame after it", false));
+  EXPECT(empty_frame("and the next", false));
+  torches = true;
+  EXPECT(passes({.name = "a torch again", .light = TorchLight::SHINE, .game = false, .kinds = {4, 2}, .di = BEFORE}));
+  EXPECT(passes(NORMAL));
+  torches_refused = true;
+  EXPECT(empty_frame("a torch refused for its low detail", false));
+  torches = false;
+  EXPECT(empty_frame("that one gone", false));
+  // Behind a bounce at half size its torches were cleaned at their own draw, which does not come any more.
+  torches = true;
+  torches_refused = false;
+  EXPECT(passes({.name = "H", .light = TorchLight::OWN, .game = false, .kinds = {2, 4}, .di = OWN, .scale = 2}));
+  torches = false;
+  EXPECT(empty_frame("the last torch gone at half size", false, 2));
   return true;
 }
 
@@ -2392,7 +2439,7 @@ int main(int count, char** /*arguments*/) {
   core::internal::unified_installed = true;  // as an add-on whose helper has ReSTIR PT
   core::internal::host = core::TW_HOST;
   core::internal::host.guides_written = [] { return false; };
-  core::internal::host.torch_di_ask = [](uint64_t, bool) { return torches; };
+  core::internal::host.torch_di_ask = [](uint64_t, bool) { return torches && !torches_refused; };
   core::internal::host.camera = [](ID3D11Buffer* buffer, core::Camera* main) {
     for (size_t axis = 0; axis < 4; ++axis) {
       main->view_projection[axis * 5] = 1.f;

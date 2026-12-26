@@ -74,6 +74,9 @@
 - New (64-bit, Experimental, off by default): **ReSTIR PT with NRD** under Global Illumination: with NRD (Ray Reconstruction off), NVIDIA's
   newest path tracer makes the bounced light of **Path-Traced (ReSTIR GI)**, torches included, at every pixel. It needs about 1 GB more
   video memory at 4K DLAA; without that room ReSTIR GI goes on. (Not run in game.)
+- Changed (64-bit): Global Illumination's **GT-VBGI** searches every spot in every frame: **Checkerboard** is off by default, and its light
+  follows soldiers and things that move on their own. A little slower, less smearing. The new button **Faster** turns Checkerboard on again.
+  (Not run in game.)
 - Changed (64-bit): Global Illumination's **Ray-Traced (One Bounce)** now lights what is off screen too, as NVIDIA's sample does. It
   costs more than before, less than Path-Traced. (Not run in game.)
 - New (64-bit): with ray-traced sun shadows, rivers, lakes and the sea in battles take the shadows that fall on the water itself: of
