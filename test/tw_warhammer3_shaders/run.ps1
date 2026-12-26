@@ -63,8 +63,10 @@ if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
+  # The queue goes by what a note's runs took so far: the one part has its own note, not the whole program's.
+  $note = if ($Part -eq 'below100') { 'tw_warhammer3_shaders below 100 % (GPU)' } else { 'tw_warhammer3_shaders (GPU)' }
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_warhammer3_shaders (GPU)' -Kind shared -SettleS 0 -NeedVramGb 4 -NeedRamGb 3 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note $note -Kind shared -SettleS 0 -NeedVramGb 4 -NeedRamGb 3 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
