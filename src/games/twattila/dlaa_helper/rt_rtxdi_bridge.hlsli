@@ -463,8 +463,8 @@ RTXDI_RuntimeParameters DiRuntimeParameters() {
 // spatial radius 30, two neighbours after a disocclusion too (rtx_options.cpp:289); no boiling filter (:307): the first pick and the
 // neighbours are FullSample's set, whole.
 // Not taken from FullSample: its final ray's answer kept in the reservoir (ShadingHelpers.hlsli:95), which only sets with
-// reuse_final_ray or skip_fresh_history_ray read (none runs); the picked place and brightness for its denoisers' confidence
-// (TemporalResampling.hlsl:82, ShadeSamples.hlsl:78), an input of NRD that no pass here takes (nrd_d3d12.hpp).
+// reuse_final_ray or skip_fresh_history_ray read (none runs); the history pick's place for its denoisers' confidence
+// (TemporalResampling.hlsl:82): rt_di_gradient.hlsl's blocks lie on the last picture's pixels and look nothing up.
 // `rng`: the pass's own, one number of it drawn where the rule for a turned surface runs.
 RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surface surface, inout RTXDI_RandomSamplerState rng) {
   RTXDI_DITemporalResamplingParameters parameters = di_settings.temporalResamplingParams;
