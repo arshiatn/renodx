@@ -1377,7 +1377,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     run(leaf_pass("LeafPick", path_file, fault), 0.25f, 128, 1, "at a cloth, " + fault, fault);
   }
   // The wiring's: UnseenLight does not tell NEE-AT of the cloth.
-  const std::string not_told = Faulty(paths, "rt_path.hlsli", "leaf_not_told", {{"NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);", "NeeatTorchLight(surface, normal, albedo, light_seed);"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}});
+  const std::string not_told = Faulty(paths, "rt_path.hlsli", "leaf_not_told", {{"NeeatTorchLight(surface, normal, albedo, light_seed, transmittance, behind);", "NeeatTorchLight(surface, normal, albedo, light_seed);"}, {"\"../rt_leg_fog.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\rt_leg_fog.hlsli")) + "\""}, {"\"../material_id.hlsli\"", "\"" + ForwardSlashes(paths.Helper("..\\material_id.hlsli")) + "\""}});
   run(leaf_pass("LeafPick", not_told), 0.25f, 128, 1, "at a cloth, not told of it", "leaf_not_told");
 
   // A torch of 25 cm 3 m away: each point on its sphere, on this side, the mean direction (1 + cos of its edge) / 2 along the axis.

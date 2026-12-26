@@ -284,7 +284,7 @@ class Game {
       core::internal::Capture(command, shader);
     }
     shader_[0].foliage = false;
-#ifndef STREAMS_BASE
+#if !defined(STREAMS_BASE) && !defined(STREAMS_PARENT)
     core::internal::runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
 #endif
     // With a mask on its way the scene goes to the helper, too, but the trace doesn't count.

@@ -527,10 +527,10 @@ bool PrepareSet(Gpu* gpu, const bridge_api::PrepareOptions& options, bool guides
   return as_asked;
 }
 
-// The helper answering, within 10 s.
+// The helper answering, within 300 s (against a hang only: a full PC starts it late).
 bool HelperReady() {
   auto& bridge = bridge_api::bridge;
-  for (const ULONGLONG until = GetTickCount64() + 10000; bridge.shared != nullptr && bridge.shared->ready == 0 && GetTickCount64() < until;) Sleep(1);
+  for (const ULONGLONG until = GetTickCount64() + 300000; bridge.shared != nullptr && bridge.shared->ready == 0 && GetTickCount64() < until;) Sleep(1);
   const bool ready = bridge.shared != nullptr && bridge.shared->ready != 0;
   if (!ready) std::printf("  the helper is not ready: it %s, status \"%s\"\n", WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT ? "runs" : "is gone", bridge.status.c_str());
   return ready;
@@ -1252,10 +1252,10 @@ bool EvaluateFsr(Gpu* gpu, bool reset, bool masks_written) {
   return gpu->Finish() && evaluated;
 }
 
-// FSR running and what it says it takes known, within 60 s.
+// FSR running and what it says it takes known, within 300 s.
 bool FsrStarted(Gpu* gpu) {
   uint32_t in_a_row = 0;
-  for (const ULONGLONG until = GetTickCount64() + 60000; in_a_row < 4 && GetTickCount64() < until;) {
+  for (const ULONGLONG until = GetTickCount64() + 300000; in_a_row < 4 && GetTickCount64() < until;) {
     in_a_row = EvaluateFsr(gpu, true, false) ? in_a_row + 1 : 0;
   }
   return in_a_row == 4;
@@ -1428,7 +1428,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   auto& bridge = bridge_api::bridge;
-  bridge_api::first_answer_ms = 65000;  // a harness's: the first answer waits for the helper's warm-ahead
+  bridge_api::first_answer_ms = 300000;  // a harness's: the first answer waits for the helper's warm-ahead
 
   // The row's 32-bit share as Prepare picks it: R32G32_FLOAT where this GPU's D3D11 shares it by NT handle, else
   // R32G32B32A32_FLOAT (the helper copies its xy), else R16G16_FLOAT (the upscaler gets that).
@@ -1541,7 +1541,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   Check(true, "the set made in the arm's formats (motion's share, depth)");
-  Check(HelperReady(), "the real helper ready within 10 s");
+  Check(HelperReady(), "the real helper ready within 300 s");
   auto lines = FormatLines();
   const std::string shared_as = std::format("(shared as {})", FormatName(share_format));
   Check(lines.size() == 1 && lines[0][0] == FormatName(motion_format) && lines[0][1] == FormatName(formats.depth)
@@ -1655,7 +1655,7 @@ int main(int argc, char** argv) {
     gpu.context->ClearUnorderedAccessViewFloat(bridge.output.uav.Get(), SENTINEL.data());
     uint32_t in_a_row = 0;
     uint32_t requests = 0;
-    for (const ULONGLONG until = GetTickCount64() + 60000; in_a_row < 4 && GetTickCount64() < until; ++requests) {
+    for (const ULONGLONG until = GetTickCount64() + 300000; in_a_row < 4 && GetTickCount64() < until; ++requests) {
       in_a_row = Request(&gpu, SIZE_ULTRA, ++seed, requests == 0, false, requests, &view_to_clip) ? in_a_row + 1 : 0;
     }
     const Output output = ReadOutput(&gpu);

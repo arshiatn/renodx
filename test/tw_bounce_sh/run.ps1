@@ -30,10 +30,11 @@ if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
-  # Item 8 alone: one 4K scene at a time.
-  $need = if ($Items -eq '8') { @{ NeedVramGb = 8; NeedRamGb = 6 } } else { @{} }
+  # One 4K scene at a time (tests.cpp FreeReleased). The note is a new one: the lock knows a job's need by its script and note, and
+  # under the old note it took 57 GB.
+  $need = if ($Items -eq 't') { @{} } else { @{ NeedVramGb = 4; NeedRamGb = 3 } }
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_sh (GPU)' -Kind $kind -SettleS 0 -Lock $Lock @need
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_sh, one scene at a time (GPU)' -Kind $kind -SettleS 0 -Lock $Lock @need
 } else {
   "No $lockModule`: the GPU run without the lock."
 }

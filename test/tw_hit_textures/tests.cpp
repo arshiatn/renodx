@@ -795,16 +795,17 @@ struct Game {
   }
 
   void Start() {
-    bridge_api::first_answer_ms = 20000;
+    constexpr DWORD READY_MS = 300000;  // against a hang only: a full PC starts the helper late
+    bridge_api::first_answer_ms = READY_MS;
     if (!bridge_api::Prepare(device.Get(), 64, 64)) End("the bridge");
-    const ULONGLONG until = GetTickCount64() + 20000;
+    const ULONGLONG until = GetTickCount64() + READY_MS;
     while (std::atomic_ref(bridge_api::bridge.shared->ready).load() == 0) {
-      if (GetTickCount64() > until) End("the helper was not ready in 20 s");
+      if (GetTickCount64() > until) End("the helper was not ready in 300 s");
       Sleep(5);
     }
     // Its buffers and first heaps are made beside the frames; a cell's frames count from there.
     while (test->open == 0) {
-      if (GetTickCount64() > until) End("the helper's texture manager was not open in 20 s");
+      if (GetTickCount64() > until) End("the helper's texture manager was not open in 300 s");
       Frame();
       Answered();
       Sleep(1);

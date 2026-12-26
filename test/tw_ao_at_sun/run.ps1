@@ -12,7 +12,7 @@
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([ValidateSet('twattila', 'twrome2', 'twthronesofbritannia')][string]$Game = 'twattila', [string]$Revision = '', [string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
   [string]$Recordings = 'D:\Dev\d11_dumps', [ValidateSet('', 'one_mask')][string]$Part = '',
-  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched')][string]$Fault = '',
+  [ValidateSet('', 'viewport', 'open', 'slot', 'torch', 'cut_out', 'half_reader', 'late', 'pass', 'bypass', 'blurs', 'missed', 'stencil', 'marks', 'noted', 'look', 'small', 'view', 'white', 'freed', 'radius', 'objects', 'noise', 'msaa', 'cut', 'switched', 'own_look', 'bound_twice')][string]$Fault = '',
   [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso'),
     (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs\twattila_tdd\cso')))
 $ErrorActionPreference = 'Stop'
@@ -55,6 +55,8 @@ $faults = @{
   # The open share not told as this frame's GT-VBAO; a torch's Game's Look without it; its view not kept.
   noted = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'ao_at_sun.hpp'; Old = 'ao_pass::NoteOurs\(objects\.texture\.Get\(\), objects\.view\.Get\(\), view_size\);'; New = ''; Fails = 'O(3|10) ' }
   look = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'rt_scene.hpp'; Old = 'open_share = \(left_white \? ao_pass::GtvbaoView\(native\) : nullptr\);'; New = 'open_share = nullptr;'; Fails = 'O3 \w+, SSAO on: a torch' }
+  # That picture also where the game's own is not white.
+  own_look = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'rt_scene.hpp'; Old = 'open_share = \(left_white \? ao_pass::GtvbaoView\(native\) : nullptr\);'; New = 'open_share = ao_pass::GtvbaoView(native);'; Fails = 'O3 \w+, SSAO (off|switched off in a battle): a torch' }
   view = @{ Part = 'one_mask'; Rows = 'pictures'; File = 'ao_pass.hpp'; Old = 'runtime\.ao_picture = picture_view;'; New = ''; Fails = 'O3 ' }
   # At 100 % a small view's pass white too; the torches ask for the last pass, not the main view's.
   small = @{ Part = 'one_mask'; Rows = 'small'; File = 'ao_pass.hpp'; Old = 'if \(viewport\.Width == static_cast<float>\(view_size\[0\]\) && viewport\.Height == static_cast<float>\(view_size\[1\]\)\) \{'; New = '{'; Fails = "O5 \w+: a small view's" }
@@ -68,6 +70,8 @@ $faults = @{
   # The game's MSAA forgotten when a row changes; the history kept through a camera cut.
   msaa = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '\r?\n\s+\|\| runtime\.mask_light\[3\] > 1u;'; New = ';'; Fails = 'O11 alone: another row while' }
   cut = @{ Part = 'one_mask'; Rows = 'alone'; File = 'light_bounce.hpp'; Old = '(// In both of the frame''s marches\.\r?\n)\s+settings\.history = 0\.f;'; New = '$1'; Fails = 'O14 ' }
+  # A texture read and written in one draw: the debug layer's word alone.
+  bound_twice = @{ Part = 'one_mask'; Rows = 'small'; File = 'light_bounce.hpp'; Old = 'inputs\[OPEN_SLOT - VIEWS_SLOT\] = objects->traced_open\.srv\.Get\(\);'; New = 'inputs[OPEN_SLOT - VIEWS_SLOT] = objects->history_open[index].srv.Get();'; Fails = 'O13 the D3D11 debug layer' }
   # Switched off in a battle, the march's textures stay.
   switched = @{ Part = 'one_mask'; Rows = 'switch'; File = 'light_bounce.hpp'; Old = '&& objects\.form == form\r?\n'; New = "&& (objects.form == form || objects.form == Form::SHARED)`n"; Fails = 'O15 shared: switched off' }
 }

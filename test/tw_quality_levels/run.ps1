@@ -79,8 +79,10 @@ $mutants = @(
   @{ N = 26; Gate = 4; File = 'rays_preset.hpp'; What = 'an RT/PT saved before the levels not known'; Anchor = 'struct LevelTable {'; Edit = 'struct LevelTable {' },
   @{ N = 27; Gate = 1; File = 'graphics_page.hpp'; What = 'the light cache''s row taken to act without the cache'; Anchor = 'rt_scene::SHARC_READY && b.rt->sharc != 0.f'
      Edit = 'rt_scene::SHARC_READY && (b.rt->sharc != 0.f || tw_level_mutant == 27)' },
-  @{ N = 28; Gate = 1; File = 'graphics_page.hpp'; What = 'or under ReSTIR PT without traced reflections'; Anchor = '(!restir_pt || (rays_reflect && level != LEVEL_LOW));'
-     Edit = '(!restir_pt || (rays_reflect && level != LEVEL_LOW) || tw_level_mutant == 28);' },
+  @{ N = 28; Gate = 1; File = 'graphics_page.hpp'; What = 'or to do nothing under ReSTIR PT without traced reflections'; Anchor = 'if (key == "RayTracedSharcUpdates") {'
+     Edit = 'if (key == "RayTracedSharcUpdates" && (tw_level_mutant != 28 || !restir_pt || (rays_reflect && level != LEVEL_LOW))) {' },
+  @{ N = 39; Gate = 1; File = 'graphics_page.hpp'; What = 'or to do nothing under Rays'; Anchor = 'return gi >= GI_FIRST_PATHS && '
+     Edit = 'return gi >= (tw_level_mutant == 39 ? GI_PATHS : GI_FIRST_PATHS) && ' },
   @{ N = 29; Gate = 3; File = 'graphics_page.hpp'; What = 'a row that does nothing asked without a level'; Anchor = 'FitsRow(b, row, level) || !RowActs(b, row.key, level);'
      Edit = 'FitsRow(b, row, level) || (tw_level_mutant != 29 && !RowActs(b, row.key, level));' },
   @{ N = 30; Gate = 0; File = 'rt_scene.hpp'; What = 'the two numbers of records turned round'; Anchor = 'std::array{32768u, 65536u, 0u}'
@@ -97,6 +99,9 @@ $mutants = @(
   @{ N = 32; Gate = 3; File = 'graphics_page.hpp'; What = 'or once something else changed the rows'; Anchor = 'inline std::vector<int> OfferedLevels('; Edit = 'inline std::vector<int> OfferedLevels(' },
   @{ N = 33; Gate = 4; File = 'graphics_page.hpp'; What = 'a row that stood before it joined taken for the player''s'; Anchor = '|| (row.stood && setting->IsUsingDefault())'
      Edit = '|| (row.stood && tw_level_mutant != 33 && (setting->IsUsingDefault() || tw_level_mutant == 34))' },
+  @{ N = 38; Gate = 1; File = 'rt_scene.hpp'; What = 'the page''s question told as the player''s choice'
+     Anchor = 'const bool ray_reconstruction = feature_settings::Reconstructing(aa);'
+     Edit = 'const bool ray_reconstruction = (tw_level_mutant == 38 ? feature_settings::AaSettings(aa).ray_reconstruction : feature_settings::Reconstructing(aa));' },
   # 34's edit is mutant 33's line.
   @{ N = 34; Gate = 4; File = 'graphics_page.hpp'; What = 'such a row moved by hand and written over'; Anchor = 'inline void RunLevelRule() {'; Edit = 'inline void RunLevelRule() {' }
 )

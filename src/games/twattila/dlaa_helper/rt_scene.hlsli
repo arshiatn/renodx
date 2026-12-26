@@ -464,7 +464,8 @@ uint3 FourthNumbers(uint3 corner) {
 }
 
 // The UVs (UnpackUv) of a triangle's three corners, by the same vertices as TriangleCorners [NV: RTXPT DonutGeometryHelpers.hlsli:157,
-// :181-184, for the alpha test DonutBridgeCommon.hlsli:79-125]. A still mesh's vertices are gone after its build: its UVs are kept in uv_pool.
+// :181-184, for the alpha test DonutBridgeCommon.hlsli:79-125]; of a soldier's solid part its cut (StandsAt). A still mesh's vertices are gone
+// after its build: its UVs are kept in uv_pool.
 // Of the scene a path asks (SCENE_RECORD); for what moves in last frame's see AlphaPasses.
 uint3 TriangleUvs(uint record_index, uint primitive) {
   const uint4 record = SCENE_RECORD(record_index);
@@ -479,17 +480,21 @@ uint3 TriangleUvs(uint record_index, uint primitive) {
   return FourthNumbers(corner);
 }
 
-// Whether a soldier's cut leaves this point of its triangle (RECORD_SEVERED): the corners' value mixed by the barycentrics against the game's
-// limit, at the hit [NV: RTX Remix a437ee8 opaque_surface_material_blending.slangh:73-74, visibility.slangh:392-433]. [OURS OP-312: the value
-// less its limit in the corner's fourth number; Remix has it in a colour buffer.]
-bool StandsAt(uint4 record, uint record_index, uint primitive, float2 barycentrics) {
-  if ((record.w & RECORD_SEVERED) == 0u) return true;
+// Whether a soldier's cut may take something off this record (RECORD_SEVERED).
+bool MayBeCut(uint4 record) {
 #if defined(PT_LAST_SCENE_BUILD)
-  if (pt_asks_last) return true;  // corners_last holds no fourth number yet: the step that writes it has to bring last frame's cuts
+  if (pt_asks_last) return false;  // corners_last holds no fourth number yet: the step that writes it has to bring last frame's cuts
 #endif
-  const float3 fourth = asfloat(FourthNumbers(MovingVertices(record_index, primitive)));
-  if (((record.z >> 16) & RECORD_MASKED) != 0u) return !any(asuint(fourth) == RT_SEVERED_UV);  // [OURS OP-313 TEMP: the whole triangle; its w holds the UV]
-  return !(dot(fourth, float3(1.f - barycentrics.x - barycentrics.y, barycentrics)) < 0.f);
+  return (record.w & RECORD_SEVERED) != 0u;
+}
+
+// Whether that cut leaves this point of a triangle, by its corners' fourth numbers (`fourth`: TriangleUvs): the corners' value mixed by the
+// barycentrics against the game's limit, at the hit [NV: RTX Remix a437ee8 opaque_surface_material_blending.slangh:73-74,
+// visibility.slangh:392-433]. [OURS OP-312: the value less its limit in the corner's fourth number; Remix has it in a colour of its own, beside
+// the UV in one interleaved buffer: interleave_geometry.h:154-163.]
+bool StandsAt(uint3 fourth, bool leaf, float2 barycentrics) {
+  // [OURS OP-313 TEMP: a leaf's whole triangle; its fourth number holds the UV]
+  return select(leaf, all(fourth != RT_SEVERED_UV), !(dot(asfloat(fourth), float3(1.f - barycentrics.x - barycentrics.y, barycentrics)) < 0.f));
 }
 
 // `texel` of a texture at `uv` (changed) as the game's own sampler addresses it (`address`: MASK_WRAP to MASK_BORDER, U and V), for masks and
@@ -546,13 +551,17 @@ float FadeNumber() {
 // Whether a candidate (a leaf) is solid where the ray meets it: its material's own texture, channel and cut-off at level 0
 // [NV: falcor2 intersector.slang:65-78; RTXPT OmmBuildQueue.cpp:79-84], the mip the micromaps are baked from [NV: OMM SDK
 // integration_guide.md:343-352] (rt_d3d12.hpp BakeCutoff: the bake's same rule); level 0 is the finest mip that is there. Smoke never is solid (its UVs are no mask's: SmokeTransmittance reads them).
-// A soldier's cut too: a solid part's by StandsAt, an alpha-tested one's by the UVs read here anyway (the corners' fourth numbers:
-// TriangleUvs), without a second read of the corners in every loop.
+// A soldier's cut too: what has no test goes first [NV: RTXPT 303b408 DonutBridgeCommon.hlsli:86-88], then one read of the corners for a solid
+// part and an alpha-tested one, and one answer for the mask and the cut in the last line [NV: RTX Remix a437ee8 surface_interaction.slangh:296-318,
+// :857-885, the texture's opacity times the corners' value; opaque_surface_material_blending.slangh:27-50, one compare]. With a
+// read and branches of its own the cut cost every ray, also where no man was cut (R-3475).
 // `instance_word`: its instance's (rt_fade_word.hlsli). A thing that the game fades out is an alpha test against one number a pixel
 // [NV: dxvk-remix a437ee8 rtx_instance_manager.cpp:1001-1007], for every ray alike: what does not meet it goes on by itself.
 bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint instance_word) {
   const uint4 record = SCENE_RECORD(record_index);
   if (((record.z >> 16) & RECORD_SMOKE) != 0u) return false;
+  const bool leaf = ((record.z >> 16) & RECORD_MASKED) != 0u;
+  bool asks_mask = leaf;
   float share = 1.f;
   [branch] if ((instance_word & FADE_MARK) != 0u) {
     share = FadeShare(instance_word);
@@ -560,9 +569,9 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint in
       if (FadeNumber() >= share) return false;
       share = 1.f;
     }
-    if ((instance_word & FADE_ASKS_MASK) == 0u) return StandsAt(record, record_index, primitive, barycentrics);
+    if ((instance_word & FADE_ASKS_MASK) == 0u) asks_mask = false;
   }
-  if (((record.z >> 16) & RECORD_MASKED) == 0u) return StandsAt(record, record_index, primitive, barycentrics);
+  if (!or(asks_mask, MayBeCut(record))) return true;  // cloth
   // No mip: its texture is not on the card yet, a surface without a test [NV: RTXPT 303b408 MaterialsBaker.cpp:1012-1013; falcor2
   // intersector.slang:72]. Asked in the last line: a branch here kept the UVs waiting for this read, one wait more for every
   // candidate; RTXPT has the texture's number in the record and no such wait (DonutBridgeCommon.hlsli:117-122). Such a row names the
@@ -573,8 +582,7 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint in
   // Without its test too, until the host keeps their places (step C6h).
   if (pt_asks_last && record.y + primitive >= PLACED_TRIANGLES) return true;
 #endif
-  const uint3 packed_uvs = TriangleUvs(record_index, primitive);
-  if (any(packed_uvs == RT_SEVERED_UV)) return false;  // [OURS OP-313 TEMP: the whole triangle]
+  const uint3 packed_uvs = TriangleUvs(record_index, primitive);  // a solid part's: its cut
   float2 uv = UnpackUv(packed_uvs.x) * (1.f - barycentrics.x - barycentrics.y)
               + UnpackUv(packed_uvs.y) * barycentrics.x + UnpackUv(packed_uvs.z) * barycentrics.y;
   const Texture2D<float4> view = hit_texture_views[NonUniformResourceIndex(mask.descriptor)];
@@ -594,7 +602,8 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics, uint in
   const float2 pair = ((channel & 2u) != 0u) ? texel.zw : texel.xy;
   const float value = ((channel & 1u) != 0u) ? pair.y : pair.x;
   const float cutoff = asfloat(record.w & ~RECORD_SEVERED);
-  return or(mask.mips == 0u, select((record_flags & RECORD_KEPT_BELOW) != 0u, value <= cutoff, value * share >= cutoff));
+  const bool passes = or(mask.mips == 0u, select((record_flags & RECORD_KEPT_BELOW) != 0u, value <= cutoff, value * share >= cutoff));
+  return and(StandsAt(packed_uvs, leaf, barycentrics), or(!asks_mask, passes));
 }
 
 #define CANDIDATE_PASSES(query) \

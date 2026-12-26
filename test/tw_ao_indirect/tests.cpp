@@ -407,7 +407,7 @@ int main(int argc, char** argv) {
       {
         const std::unique_lock lock(chain.mutex);
         choose(chain, nvidia);
-        chain.failed = false;
+        chain.again = {};
         chain.built = true;
         chain.half_size = cell.half_size;
         chain.built_depth = game_ao.srv;
@@ -457,7 +457,7 @@ int main(int argc, char** argv) {
             {
               const std::unique_lock lock(runtime.mutex);
               runtime.traced_frame = runtime.frame;
-#if !defined(TEST_OLD_CODE)
+#if !defined(TEST_OLD_CODE) && !defined(TEST_BEFORE_DRAWN_AO)
               runtime.sets_wait = false;  // Not in the wait for a new scene's meshes (tw_first_ray_pictures).
 #endif
             }

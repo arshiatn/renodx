@@ -166,8 +166,11 @@ foreach ($line in @(
 Compile-Shader (Join-Path $tableTree "src\games\$($gammaShaders['g_wh1'])") (Join-Path $afterShaders 'g_wh1_table.cso') $false
 
 if ($AllShaders) {
-  # Every other shader of both add-ons: the same bytes on both sides (the tone mappers' list above aside).
+  # Every other shader of both add-ons: the same bytes on both sides (the tone mappers' list above aside). dxc 1.9.2609.5 does not
+  # always give the same bytes for the same text: its sides that differ are compiled a second and a third time (BC_OFF: by the compiler
+  # itself, not from a caching dxc.exe's store). One answer that both give is the same shader; a real change never has one.
   $others = @()
+  $flips = @()
   foreach ($game in @('twattila', 'twwarhammer3')) {
     $sources = Get-ChildItem -LiteralPath (Join-Path $repairRoot "src\games\$game") -Recurse -Filter '*.hlsl' |
                Where-Object { $_.Name -match '\.(ps|vs|cs|gs|hs|ds|lib)_\d_(\d|x)\.hlsl$' }
@@ -180,9 +183,24 @@ if ($AllShaders) {
       $outB = Join-Path $testBuild 'all_b.cso'
       Compile-Shader $beforeSource $outA $true
       Compile-Shader $file.FullName $outB $true
-      if ((Get-FileHash -LiteralPath $outA).Hash -ne (Get-FileHash -LiteralPath $outB).Hash) { $others += $relative }
+      $answersA = @((Get-FileHash -LiteralPath $outA).Hash)
+      $answersB = @((Get-FileHash -LiteralPath $outB).Hash)
+      if ($answersA[0] -eq $answersB[0]) { continue }
+      if ($file.Name -match '_[6-9]_(\d|x)\.hlsl$') {
+        $cacheOff = $env:BC_OFF
+        $env:BC_OFF = '1'
+        for ($round = 0; $round -lt 2 -and -not @($answersA | Where-Object { $answersB -contains $_ }).Count; ++$round) {
+          Compile-Shader $beforeSource $outA $true
+          Compile-Shader $file.FullName $outB $true
+          $answersA += (Get-FileHash -LiteralPath $outA).Hash
+          $answersB += (Get-FileHash -LiteralPath $outB).Hash
+        }
+        $env:BC_OFF = $cacheOff
+      }
+      if (@($answersA | Where-Object { $answersB -contains $_ }).Count) { $flips += $relative } else { $others += $relative }
     }
   }
+  if ($flips.Count) { Write-Host "Flips of the compiler, other bytes at first, the same when compiled again: $($flips -join ', ')" }
   Write-Host "Other shaders whose bytes changed: $(if ($others.Count) { $others -join ', ' } else { 'none' })"
   if ($others.Count -ne 0) { throw 'Shaders outside the tone mappers changed' }
 }

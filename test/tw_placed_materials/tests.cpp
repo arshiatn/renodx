@@ -38,7 +38,9 @@
 //   decoded  each writer of the dump, 225 hits in two states of weather and instance: colour, normal, gloss, specular colour, F0 and cut as the
 //            game's pixel shader draws them from the same textures, address modes and constants, tw_rt_material's bars; all 13 layouts; the
 //            geometric normal and the shading one toward the ray; a hit of last frame's scene has no surface.
-//            Faults (run.ps1's, in the helper): roles, address, corners, last_scene.
+//            All sixteen pairs of address modes. With DXR 1.2, where a hit reads once with the game's own sampler out of the heap.
+//            Faults (run.ps1's, in the helper): roles, address, address_axes, corners, last_scene.
+//   decoded_dxr11   the same with DXR 1.1 (RENODX_TW_NO_DXR12), whose builds pick one of the static samplers. Faults: address, address_axes.
 //   counted  40 s of a still view: every texture the hits read keeps its finest mip. Faults: not_counted, slice.
 // The ground (rt_terrain_join.hlsli at a hit):
 //   ground   tiles of ground, one of the sea's bed and two squares that are neither (a wall whose word holds a mask's bits, a masked leaf), met
@@ -110,6 +112,7 @@
 #include <vector>
 
 #include "../tw_device.hpp"
+#include "../tw_ssr_shared.hpp"
 
 #include "src/games/twattila/dlaa_bridge.hpp"
 #include "src/games/twattila/dlaa_helper/rt_hit_read.hpp"
@@ -251,6 +254,7 @@ class Scene {
   std::optional<std::vector<UINT>> rock_materials;  // the instances of the rocks' material draws; not set: one for each depth draw, as many
   uint32_t sea_tile = TILES;             // the tile that is the sea's bed; before the first trace
   uint32_t steep_tile = TILES;           // the tile that rises by STEEP a metre along x; before the first trace
+  bool keeps_undrawn = true;             // false: what the trace before drew and this one does not is gone at once (kept_frames 1 keeps it for one trace more)
   bool micromaps = false;                // Opacity Micromaps are on
   bool shows_leaf = false;               // a masked leaf's square at x 904, and mask words with every bit of how a mask is read
   static constexpr float STEEP = 1.7320508f;
@@ -316,12 +320,12 @@ class Scene {
     }
 
     bridge_api::fill_trace.store([] { hit::pages.Fill(); });
-    constexpr DWORD READY_MS = 180000;  // as tw_mask_rays: its pipelines take over a minute on a busy PC
+    constexpr DWORD READY_MS = 300000;  // as tw_mask_rays: against a hang only, its pipelines take minutes on a full PC
     bridge_api::first_answer_ms = READY_MS;
     if (!bridge_api::Prepare(device.Get(), WIDTH, HEIGHT, false, true)) End("the bridge");
     auto& bridge = bridge_api::bridge;
     for (const ULONGLONG until = GetTickCount64() + READY_MS; std::atomic_ref(bridge.shared->ready).load() != bridge_api::READY_WARMED; Sleep(20)) {
-      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 180 s");
+      if (GetTickCount64() > until || WaitForSingleObject(bridge.process, 0) != WAIT_TIMEOUT) End("the helper was not ready in 300 s");
     }
     if (!UseSet()) End("the bridge's set");
   }
@@ -553,7 +557,8 @@ class Scene {
     std::ranges::sort(drawn);
     const auto repeated = std::ranges::unique(drawn);
     drawn.erase(repeated.begin(), repeated.end());
-    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED | (micromaps ? bridge_api::RT_MICROMAPS : 0u),
+    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | bridge_api::RT_DRAWN_PLACED | (micromaps ? bridge_api::RT_MICROMAPS : 0u)
+                                                                        | (keeps_undrawn ? 0u : bridge_api::RT_NO_KEPT),
                                                                .kept_frames = kept_frames,
                                                                .frame = frame,
                                                                .width = WIDTH,
@@ -992,7 +997,8 @@ class SmoothMaps {
     const float wave = std::sin(6.2831853f * ((static_cast<float>(1u + (noise & 1u)) * u) + (static_cast<float>(1u + ((noise >> 1u) & 1u)) * v) + (static_cast<float>((noise >> 8u) & 255u) / 256.f)));
     return static_cast<uint8_t>(std::lround((alpha ? 180.f : 128.f) + ((alpha ? 70.f : 90.f) * wave)));
   }
-  void Make(ID3D11Device* device, UINT side, UINT mips) {
+  // `modes`: of wrap, mirror, clamp and border, for each axis by itself.
+  void Make(ID3D11Device* device, UINT side, UINT mips, uint32_t modes = 3) {
     for (uint32_t map = 0; map < MATERIAL_MAPS; ++map) {
       const bool array = map == MATERIAL_MAP_DECAL_DIFFUSES || map == MATERIAL_MAP_DECAL_NORMALS;
       const UINT slices = (array ? static_cast<UINT>(decode_bench::SLICES) : 1u);
@@ -1016,9 +1022,10 @@ class SmoothMaps {
       Check(device->CreateTexture2D(&desc, data.data(), &texture), "a smooth map");
       Check(device->CreateShaderResourceView(texture.Get(), nullptr, views_[map].ReleaseAndGetAddressOf()), "a smooth map's view");
     }
+    samplers_.resize(size_t{modes} * modes);
     for (uint32_t index = 0; index < samplers_.size(); ++index) {
-      constexpr std::array<D3D11_TEXTURE_ADDRESS_MODE, 3> MODES = {D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_CLAMP};
-      const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = MODES[index % 3], .AddressV = MODES[index / 3], .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
+      constexpr std::array<D3D11_TEXTURE_ADDRESS_MODE, 4> MODES = {D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_BORDER};
+      const D3D11_SAMPLER_DESC desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = MODES[index % modes], .AddressV = MODES[index / modes], .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
       Check(device->CreateSamplerState(&desc, &samplers_[index]), "a smooth map's sampler");
     }
   }
@@ -1043,7 +1050,7 @@ class SmoothMaps {
 
  private:
   std::array<ComPtr<ID3D11ShaderResourceView>, MATERIAL_MAPS> views_;
-  std::array<ComPtr<ID3D11SamplerState>, 9> samplers_;
+  std::vector<ComPtr<ID3D11SamplerState>> samplers_;
 };
 
 // A triangle of one writer: the words of its corners and its instance, placed so that the scene's eye is where the case has it.
@@ -1063,6 +1070,7 @@ struct WriterCase {
   ID3D11SamplerState* shroud_sampler = nullptr;
   ID3D11ShaderResourceView* colour = nullptr;
 
+  bool all_packs = false;  // before Make: a writer that `shaders` lacks from the shader census: blood.pack's, and the TDD mod's
   bool no_alpha = false;  // before Make: the corners' colour (rt_material_inputs.hpp's layout RIGID, word 4) has alpha 0
   std::vector<std::pair<size_t, float>> own_words;  // before Make: words of its instance in place of the case's
   // False: a writer that this cell leaves out (`error`: why, where it should not be).
@@ -1070,9 +1078,17 @@ struct WriterCase {
     const auto family = material::FamilyOf(writer.hash);
     if (!family || (writer.form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR || material::LayoutOf(*family) == material::Layout::NONE
         || std::ranges::find(decode_bench::NO_MATERIAL, writer.hash) != decode_bench::NO_MATERIAL.end()) return false;
-    for (const char* model : {"4_0", "4_1", "5_0"}) {
-      std::ifstream file(shaders / std::format("0x{:08X}.ps_{}.cso", writer.hash, model), std::ios::binary);
-      if (code.empty() && file) code.assign(std::istreambuf_iterator<char>(file), {});
+    std::vector<std::filesystem::path> folders = {shaders};
+    if (std::array<wchar_t, MAX_PATH> home = {}; all_packs && GetEnvironmentVariableW(L"USERPROFILE", home.data(), static_cast<DWORD>(home.size())) != 0) {
+      const auto census = std::filesystem::path(home.data()) / ".claude/projects/D--Dev-renodx/tools/tw/testbin/scratch/coord_1218/shader_census/packs";  // tw_rt_material's run.ps1
+      for (const char* pack : {"twattila", "twattila_tdd"}) folders.push_back(census / pack / "cso");
+    }
+    for (const auto& folder : folders) {
+      for (const char* model : {"4_0", "4_1", "5_0"}) {
+        if (!code.empty()) break;
+        std::ifstream file(folder / std::format("0x{:08X}.ps_{}.cso", writer.hash, model), std::ios::binary);
+        if (file) code.assign(std::istreambuf_iterator<char>(file), {});
+      }
     }
     if (code.empty()) return false;  // one that the dump of the game's shaders lacks
     if (!bench->Bind(writer.hash, writer.form, code, &shader, error)) return false;
@@ -1081,7 +1097,7 @@ struct WriterCase {
     const material::Map map = material::ReadMap(*reflection, *family, writer.form);
     form = map.form;
     material::internal::maps.insert_or_assign(writer.hash, map);
-    turn = writer.hash % 9u;
+    turn = writer.hash % 144u;  // over all of 9 pairs and of 16
 
     std::mt19937 rng((static_cast<uint32_t>(&run - decode_bench::RUNS.data() + 1) * 7919u) ^ writer.hash);
     made = decode_bench::MakeCase(shader.layout, run, &rng);
@@ -1128,9 +1144,9 @@ struct WriterCase {
       constants[alpha->second.slot][alpha->second.offset / 4] = 0;
       constants[alpha->second.slot][(alpha->second.offset / 4) + 1] = std::bit_cast<uint32_t>(1.f);
     }
-    // The far trees' cut by the camera is step S4b's: whole here.
+    // The far trees' cut by the camera is step S4b's: whole here, for the camera is farther off than its end.
     for (const std::string_view name : {"g_billboard_cull_distance_begin", "g_billboard_cull_distance_end"}) {
-      if (const auto found = shader.variables.find(name); found != shader.variables.end()) constants[found->second.slot][found->second.offset / 4] = std::bit_cast<uint32_t>(name.ends_with("begin") ? 1000.f : 1001.f);
+      if (const auto found = shader.variables.find(name); found != shader.variables.end()) constants[found->second.slot][found->second.offset / 4] = std::bit_cast<uint32_t>(name.ends_with("begin") ? 0.f : 1.f);
     }
     given = {.hash = writer.hash, .layout = shader.layout, .corners = made.vertex, .places = given.places, .is_rock = (form & MATERIAL_KIND) == MATERIAL_KIND_ROCK};
     const auto parameters = decode_bench::Bench::MakeParameters(shader, made, constants);
@@ -1221,12 +1237,18 @@ std::vector<helper::HitReadDecoded> TraceCase(Scene* scene, WriterCase* writer, 
 // Whether each of the writers' surfaces reads at a path's hit as the game's own pixel shader draws it: tw_rt_material's bars (D1, D2), with
 // the words, textures, address modes and constants that came through the add-on, the bridge and the helper.
 int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
+  const std::string_view wanted = (GetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", nullptr, 0) == 0 ? "DXR 1.2" : "DXR 1.1");
+  if (const std::string status = bridge_api::bridge.shared->rt_status; status.find(wanted) == std::string::npos) {
+    std::printf("  BAD: this cell is for %s, the helper: %s\n", wanted.data(), status.c_str());
+    return 1;
+  }
   decode_bench::Bench bench(scene->device.Get(), scene->context.Get(), {});
   SmoothMaps maps;
-  maps.Make(scene->device.Get(), 64, 1);
+  maps.Make(scene->device.Get(), 64, 1, 4);
   scene->grass_whole = true;
   scene->surfaces.grass_fade = -1.f;
   scene->kept_frames = 1;
+  scene->keeps_undrawn = false;  // the case before stands on in some of the next one's rays, whose textures are there at once
   std::array<uint32_t, material::LAYOUT_COUNT> layouts = {};
   uint32_t failed = 0;
   uint32_t asked = 0;
@@ -1240,6 +1262,7 @@ int DecodedCell(Scene* scene, const std::filesystem::path& shaders) {
     // Dry; rain and half faded, snow, or snow with rain where the instance takes none.
     for (const size_t run : {size_t{0}, std::array<size_t, 3>{1, 2, 9}[asked % 3]}) {
       WriterCase one;
+      one.all_packs = true;
       std::string error;
       made = one.Make(&bench, shaders, writer, decode_bench::RUNS[run], {}, &error);
       if (!made) {
@@ -1364,11 +1387,12 @@ class Ground {
     context_ = scene->context;
     MakeSums(1);
     MakeMaps(false);
-    const std::string path = (std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl").string();
+    const std::filesystem::path path = std::filesystem::path(__FILE__).parent_path().parent_path() / "tw_terrain_bake" / "join_probe.cs_5_0.hlsl";
+    tw_ssr_test::RelativeInclude includes(path.parent_path());
     const D3D_SHADER_MACRO macros[] = {{"HITS", "1"}, {}};
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
-    if (const HRESULT result = D3DCompileFromFile(std::filesystem::path(path).c_str(), macros, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
+    if (const HRESULT result = D3DCompileFromFile(path.c_str(), macros, &includes, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors); FAILED(result)) {
       End(errors ? static_cast<const char*>(errors->GetBufferPointer()) : "the join's probe does not compile", result);
     }
     Check(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &probe_), "the join's probe");
@@ -2373,6 +2397,15 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     say(is_right(share.first, want) && is_right(share.second, want), std::format("{}: {:.4f} to {:.4f} of the pixels meet it, the game keeps {:.4f}", what, share.first, share.second, want));
   };
 
+  // The share by the pattern's own texels.
+  const auto pattern_keeps = [](const auto& keeps) {
+    uint32_t kept = 0;
+    for (uint32_t at = 0; at < 64 * 64; ++at) {
+      kept += keeps(static_cast<float>(SmoothMaps::Texel(MATERIAL_MAP_DISSOLVE, 0, 0, (static_cast<float>(at % 64) + 0.5f) / 64.f, (static_cast<float>(at / 64) + 0.5f) / 64.f)) / 255.f) ? 1 : 0;
+    }
+    return kept / 4096.0;
+  };
+
   uint32_t cases = 0;
   std::unique_ptr<WriterCase> half;  // the first one's at HALF_GONE
   const material::WriterForm* half_writer = nullptr;
@@ -2385,7 +2418,9 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
     uint32_t other = 0;
     for (const float fade : FADES) {
       const auto one = rigid(writer, dissolving, fade);
-      const double want = kept_by_game(one.get());
+      // A writer of the game's MSAA covers samples by its alpha, the first of four from .15 on: a hit takes it as the same material without MSAA
+      // (rt_material.hlsli), which keeps a pixel from a half on.
+      const double want = one->shader.covers > 0 ? pattern_keeps([fade](float texel) { return fade - (texel * (1.f - fade)) >= 0.5f; }) : kept_by_game(one.get());
       other += std::abs(want - fade) > 2 * BAR ? 1 : 0;
       Mesh mesh = {.key = ++key, .given = &one->given};
       compare(met(one.get(), rays_of(*one, {}), {{.mesh = &mesh, .copies = {one->copy}}}), want, std::format("0x{:08X} dissolves at {:.2f}", writer.hash, fade));
@@ -2406,13 +2441,6 @@ int FadeCell(Scene* scene, const std::filesystem::path& shaders) {
   if (!half) return 1;
 
   // By the pattern's own texels: these two are cut by their textures' alpha beside it, which no mesh here has.
-  const auto pattern_keeps = [](const auto& keeps) {
-    uint32_t kept = 0;
-    for (uint32_t at = 0; at < 64 * 64; ++at) {
-      kept += keeps(static_cast<float>(SmoothMaps::Texel(MATERIAL_MAP_DISSOLVE, 0, 0, (static_cast<float>(at % 64) + 0.5f) / 64.f, (static_cast<float>(at / 64) + 0.5f) / 64.f)) / 255.f) ? 1 : 0;
-    }
-    return kept / 4096.0;
-  };
   for (const auto& [kind, words, want, name] : {std::tuple{MATERIAL_KIND_LEAF, std::vector<std::pair<size_t, float>>{{LEAF_FADE, 0.6f}, {LEAF_BURN, 0.f}},
                                                            pattern_keeps([](float pattern) { return pattern >= 0.05f && 0.6f * std::min(pattern + 0.6f, 1.f) <= 0.5f; }), "a leaf card at .6"},
                                                 std::tuple{MATERIAL_KIND_LEAF, std::vector<std::pair<size_t, float>>{{LEAF_FADE, 0.f}, {LEAF_BURN, 0.6f}},
@@ -2726,9 +2754,9 @@ int RockCell(Scene* scene, const std::filesystem::path& shaders) {
 int main(int argc, char** arguments) {
   const std::string_view cell = (argc > 2 ? arguments[2] : "");
   const std::string_view fault = (argc > 3 ? arguments[3] : "");
-  constexpr std::array<std::string_view, 18> CELLS = {"decoded", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
+  constexpr std::array<std::string_view, 19> CELLS = {"decoded", "decoded_dxr11", "counted", "ground", "shroud", "rock", "curved", "fade", "moving", "moving_whole", "draws", "kept", "grow", "debug", "refused", "refused_first", "refused_rays", "refused_reset", "refused_growth"};
   constexpr std::array<std::string_view, 5> FAULTS = {"", "half", "ring", "gone", "late"};
-  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
+  if (std::ranges::find(CELLS, cell) == CELLS.end() || std::ranges::find(FAULTS, fault) == FAULTS.end()) End("placed_materials.exe <cso folder> decoded | decoded_dxr11 | counted | ground | shroud | rock | curved | fade | moving | moving_whole | draws | kept | grow | debug | refused | refused_first | refused_rays | refused_reset | refused_growth [half | ring | gone | late]");
   const bool grows = cell == "grow" || cell == "refused_growth";
   const bool debugs = cell == "debug" || cell == "refused_first" || cell == "refused_growth";
   const bool refuses = cell.starts_with("refused");
@@ -2760,6 +2788,9 @@ int main(int argc, char** arguments) {
   if (cell == "moving_whole") {
     SetEnvironmentVariableW(L"RENODX_TW_NO_CLUSTERS", L"1");
   }
+  if (cell == "decoded_dxr11") {
+    SetEnvironmentVariableW(L"RENODX_TW_NO_DXR12", L"1");
+  }
   static Scene scene;
   if (cell == "ground") {
     scene.sea_tile = Ground::SEA_TILE;
@@ -2774,8 +2805,8 @@ int main(int argc, char** arguments) {
     Sleep(20);
   }
   ++scene.frame;
-  if (cell == "decoded" || cell == "counted" || cell == "ground" || cell == "shroud" || cell == "rock" || cell == "curved" || cell == "fade" || cell.starts_with("moving")) {
-    const auto run = (cell == "decoded" ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "shroud" ? &ShroudCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : cell == "fade" ? &FadeCell : &MovingCell);
+  if (cell.starts_with("decoded") || cell == "counted" || cell == "ground" || cell == "shroud" || cell == "rock" || cell == "curved" || cell == "fade" || cell.starts_with("moving")) {
+    const auto run = (cell.starts_with("decoded") ? &DecodedCell : cell == "counted" ? &CountedCell : cell == "ground" ? &GroundCell : cell == "shroud" ? &ShroudCell : cell == "rock" ? &RockCell : cell == "curved" ? &CurvedCell : cell == "fade" ? &FadeCell : &MovingCell);
     const int code = run(&scene, arguments[1]);
     bridge_api::Shutdown();
     std::fflush(stdout);

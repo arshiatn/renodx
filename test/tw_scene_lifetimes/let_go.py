@@ -31,16 +31,19 @@ TAKES = [(re.compile(takes), hold and re.compile(hold), before, after) for takes
 )]
 # Micromap arrays no list built: in no scene.
 NEVER_BUILT = re.compile(r'^set->micromap(?:s|_inputs)\.Reset\(\);$')
-# build_sun_alone's `*blas`, inside it alone: the smoke's and the sun cards' structures, only in the smoke's top level, which no kept scene has.
+# build_sun_alone's `*blas`, inside it alone: the smoke's (its cards and their boxes) and the sun cards' structures. They go by request
+# number, for they stand only in the smoke's top level (smoke_desc), which no kept scene has: put into the scene itself, one is wrong.
 SUN_ALONE_BODY = 'const auto build_sun_alone = '
 SUN_ALONE = re.compile(r'\*blas\b')
-SUN_ALONE_CALL = re.compile(r'\bbuild_sun_alone\((?!std::addressof\((?:sun_cards|smoke)_blas_\))')
+SUN_ALONE_THINGS = r'(?:sun_cards|smoke|smoke_boxes)_blas_'
+SUN_ALONE_WRONG = re.compile(rf'\bbuild_sun_alone\((?!std::addressof\({SUN_ALONE_THINGS}\))|\bAddInstance\((?!slot, &smoke_desc, ).*\b{SUN_ALONE_THINGS}->')
 # The functions that let things go for others, or a room as a whole: what each has to call.
 HOLDERS = {
     'void UsePlacedRoom(': ('HoldByScene("top"',),
     'bool UseClusterRoom(': ('HoldByScene("clusters"',),
     'void ReleaseMesh(': ('ReleaseBlas(&', 'HoldByScene("micromaps"'),
     'void ReleaseBlas(': ('HoldByScene("blas"',),
+    'void GiveLastSceneBack(': ('HoldByScene("top"', 'HoldByScene("units"'),
 }
 
 
@@ -59,7 +62,7 @@ def main() -> int:
             if hold is None or not any(hold.search(near) for near in code[max(at - before, 0):at + after + 1]):
                 wrong.append(f'{at + 1}: {lines[at].strip()}')
             break
-    wrong += [f'{at + 1}: {lines[at].strip()}' for at, line in enumerate(code) if SUN_ALONE_CALL.search(line)]
+    wrong += [f'{at + 1}: {lines[at].strip()}' for at, line in enumerate(code) if SUN_ALONE_WRONG.search(line)]
     for holder, calls in HOLDERS.items():
         start = next((at for at, line in enumerate(code) if holder in line), None)
         if start is None:

@@ -456,7 +456,7 @@ static bool Rows(Scene* /*scene*/) {
     EXPECT(!want.far_water && want.reflection_reuse == (!whole && reuse == 1.f) && want.reflection_own == (!whole && reuse == 2.f));
     want.far_water = whole;
     EXPECT(with(1.f) == want);
-    want.flat_water = true;  // Flatter Waves: the same request, another build of the water
+    want.flat_water = whole;  // Flatter Waves: the same request, another build of the water
     EXPECT(with(2.f) == want);
     sliders.unified = 1.f;
     EXPECT(with(1.f) == with(0.f) && with(2.f) == with(0.f) && with(1.f).reflection_own == (!whole && reuse != 0.f));
@@ -1445,6 +1445,7 @@ static bool RayRegeneration(Scene* scene) {
   bridge_api::gpu_vendor.store(twattila::ray_regeneration::AMD_VENDOR);
   Present(scene);
   bridge_api::gpu_vendor.store(0);
+  renodx::utils::settings::settings = &Page().settings;
   EXPECT(twattila::ray_regeneration::row->key == twattila::ray_regeneration::KEY && rows.rays.denoiser_fsr == 2.f);
   return true;
 }
@@ -1852,6 +1853,11 @@ static void PrintWords(const char* what, const std::optional<Words>& words, cons
 
 static bool BouncePtWords(Scene* scene) {
   enum Denoiser : uint32_t { RECONSTRUCTION, NRD, BUILT_IN, DENOISERS };
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  constexpr float RANGE = core::LIGHT_RANGE_METRES[1];  // BouncePlayer's Range row
+#else
+  constexpr float RANGE = core::LIGHT_BOUNCE_RANGE_DEFAULT;
+#endif
   bool right = true;
   for (uint32_t set = 0; set < DENOISERS * 4u; ++set) {
     const uint32_t denoiser = set / 4u;
@@ -1864,7 +1870,7 @@ static bool BouncePtWords(Scene* scene) {
     const Bounced rows = player.Steady(scene, 0.f);
     const core::Settings row_settings = scene->settings;
     EXPECT(rows.trace.has_value() && rows.bounce.has_value() && rows.bounce->scale == ((denoiser == RECONSTRUCTION || row_settings.unified) ? 1u : 2u)
-           && rows.bounce->range == core::LIGHT_RANGE_METRES[1]);
+           && rows.bounce->range == RANGE);
     for (const uint32_t key : {1u, 2u}) {
       const Bounced shown = player.Steady(scene, static_cast<float>(key));
       core::Settings settings = row_settings;
@@ -1898,7 +1904,8 @@ static bool BouncePtWords(Scene* scene) {
         trace->list = bounce->list;
         trace->list_flags = bounce->list_flags;
       }
-      const bool torches_read = (core::internal::light_frame.load() & 3u) == (shadows ? 3u : 1u);
+      // ReSTIR PT takes the torches whatever Shadows says (T2); the row's own bounce collects them alone.
+      const bool torches_read = (core::internal::light_frame.load() & 3u) == ((shadows || row_settings.unified) ? 3u : 1u);
       if (shown.trace == trace && shown.bounce == bounce && scene->settings == settings && torches_read) continue;
       right = false;
       if (tw_unified_mutant != 0) return false;
@@ -1937,7 +1944,7 @@ static bool BouncePtWords(Scene* scene) {
   Restart(scene);
   const Bounced first = player.Frame(scene);
   EXPECT(first.trace.has_value() && (first.trace->di & bridge_api::RT_DI_UNIFIED_EXPECTED) != 0u);
-  // While it runs, SHaRC's cache is filled for the reflections alone.
+  // While it runs, SHaRC's update runs too, without reflections for the colours off the screen.
   for (const bool reflections : {true, false}) {
     player.sliders.reflections = reflections ? 1.f : 0.f;
     player.Steady(scene, 1.f);
@@ -1945,7 +1952,7 @@ static bool BouncePtWords(Scene* scene) {
     Bounced runs;
     for (int frame = 0; frame < 3; ++frame) runs = player.Frame(scene);
     paths_run.store(false);
-    EXPECT(runs.bounce.has_value() && ((runs.bounce->paths & bridge_api::RT_PATH_SHARC) != 0u) == reflections);
+    EXPECT(runs.bounce.has_value() && (runs.bounce->paths & bridge_api::RT_PATH_SHARC) != 0u);
   }
   return right;
 }

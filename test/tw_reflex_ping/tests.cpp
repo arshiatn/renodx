@@ -508,8 +508,8 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc == 3 && std::string_view(argv[1]) == "unload") return Unload(argv[2]);
   if (argc == 3 && std::string_view(argv[1]) == "markers") return Markers(argv[2]);
-#if defined(REFLEX_COPY)
-  // A copy with a fault (or an older one): its marker cases alone.
+#if defined(REFLEX_COPY) && !defined(REFLEX_COPY_WINDOWS)
+  // A copy with a fault (or an older one): its marker cases alone; a fault in the sender (REFLEX_COPY_WINDOWS) plays everything.
   const HDESK own_desktop = CreateDesktopW(L"renodx_tw_reflex_ping", nullptr, nullptr, 0, GENERIC_ALL, nullptr);
   if (own_desktop == nullptr || SetThreadDesktop(own_desktop) == FALSE) return 2;
   DWORD refused = 0;
