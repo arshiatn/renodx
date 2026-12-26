@@ -83,14 +83,29 @@ foreach ($file in $neeat_files.Keys) {
 # RTXPT's firefly filter stands in both of the two builds (rt_neeat.hlsli FireflyShare).
 $firefly = if ($neeat_found) { @('-D', 'PATH_FIREFLY', '-D', 'TARGET_D3D12', '-I', "$rtxpt\Rtxpt\Shaders") } else { @() }
 $neeat_paths = if ($neeat_found) { $firefly + @('-D', 'PATH_NEEAT') } else { @() }
+function Twin($arguments, $ending) {
+  $header = [Array]::IndexOf($arguments, '-Fh') + 1
+  $arguments[$header] = $arguments[$header] -replace '\.h$', "$ending.h"
+  $arguments[[Array]::IndexOf($arguments, '-Vn') + 1] += $ending.ToUpper()
+  $arguments
+}
+# A build whose paths' hits have a surface, and _materials: the hits read the game's own textures and constants (RT_HIT_MATERIALS: rt_material_hits.hlsli;
+# rt_d3d12.hpp WithMaterials runs it while the scene has them).
+$material_twins = [Collections.Generic.List[string]]::new()
+function DxcMaterials {
+  Dxc @args
+  # Shader model 6.6 at least: dxc's 6.5 form loses the non-uniform mark of a texture read in a loop (the blends' layers).
+  $twin = (Twin @($args) '_materials') -replace '^cs_6_5$', 'cs_6_6'
+  Dxc -D RT_HIT_MATERIALS @twin
+  $material_twins.Add([IO.Path]::GetFileName($twin[[Array]::IndexOf($twin, '-Fh') + 1]))
+}
 function DxcHits {
-  Dxc @firefly @args
+  # The test rows and Path Tracing SER have no materials; the cache fill's cells keep a surface's mean colour.
+  $compile = if ($args -contains 'PATH_TEST_ROWS' -or $args -contains 'PATH_REORDER' -or $args[-1] -like '*\rt_cache_fill.cs_6_5.hlsl') { 'Dxc' } else { 'DxcMaterials' }
+  & $compile @firefly @args
   if (-not $neeat_paths) { return }
-  $twin = @($args)
-  $header = [Array]::IndexOf($twin, '-Fh') + 1
-  $twin[$header] = $twin[$header] -replace '\.h$', '_neeat.h'
-  $twin[[Array]::IndexOf($twin, '-Vn') + 1] += '_NEEAT'
-  Dxc @neeat_paths @twin
+  $twin = Twin @($args) '_neeat'
+  & $compile @neeat_paths @twin
 }
 # The .cpp files relative to the tree, as main.cpp below (the exe's anonymous namespaces).
 $rtxdi_source = "$($rtxdi.Substring("$root".Length + 1))\Source"
@@ -237,6 +252,7 @@ $module_passes = @(@('rt_pt_initial', '', 'rt_pt_initial', $true), @('rt_pt_temp
                    @('rt_pt_spatial', 'PT_MATTE', 'rt_pt_spatial_matte', $true), @('rt_pt_spatial', 'PT_MATCHED PT_MATTE', 'rt_pt_spatial_matched_matte', $true),
                    @('rt_pt_final', 'PT_MATTE', 'rt_pt_final_matte', $false), @('rt_pt_select', 'PT_MATCHED PT_MATTE', 'rt_pt_select_matte', $false),
                    @('rt_pt_water', '', 'rt_pt_water', $true))
+$module_materials = @($module_passes | Where-Object { $_[3] } | ForEach-Object { $_[2] })  # with a twin whose paths' hits read the game's materials
 # RENODX_TW_RECORDER_BUILD set: the path reuse forms that tests play against NVIDIA's shipped one too (rt_pt_host.hpp PtReuse; a
 # player's helper has none).
 $module_tests = @(@('rt_pt_pair_shift', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_shift', $true), @('rt_pt_pair_spatial', 'PT_PARTNERS=3 PT_MATTE', 'rt_pt_pair_spatial', $false),
@@ -252,9 +268,10 @@ foreach ($module in $module_passes) { Remove-Item "$out\$($module[2]).h", "$out\
 if ($rtxdi_found) {
   foreach ($module in $module_passes) {
     $defines = $module[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
-    Dxc -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -Fh "$out\$($module[2]).h" -Vn $module[2].ToUpper() "$PSScriptRoot\$($module[0]).hlsl"
+    $compile = if ($module_materials -contains $module[2]) { 'DxcMaterials' } else { 'Dxc' }
+    & $compile -nologo -T cs_6_5 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -Fh "$out\$($module[2]).h" -Vn $module[2].ToUpper() "$PSScriptRoot\$($module[0]).hlsl"
     if ($module[3]) {
-      Dxc -nologo -T cs_6_9 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -D OPACITY_MICROMAPS -Fh "$out\$($module[2])_omm.h" -Vn "$($module[2].ToUpper())_OMM" "$PSScriptRoot\$($module[0]).hlsl"
+      & $compile -nologo -T cs_6_9 -E main -O3 -enable-16bit-types @regir -D UNIFIED_PT @defines -D OPACITY_MICROMAPS -Fh "$out\$($module[2])_omm.h" -Vn "$($module[2].ToUpper())_OMM" "$PSScriptRoot\$($module[0]).hlsl"
     }
   }
 }
@@ -266,14 +283,15 @@ $reference_traced = @('paths', 'reflect')
 foreach ($pass in $reference_traced) { Remove-Item "$out\rt_reference_$($pass)_omm.h" -ErrorAction SilentlyContinue }
 if ($env:RENODX_TW_REFERENCE_BUILD) {
   foreach ($pass in $reference_passes) {
-    Dxc -nologo -T cs_6_5 -E main -O3 @regir -D "REF_$($pass.ToUpper())" -Fh "$out\rt_reference_$pass.h" -Vn "RT_REFERENCE_$($pass.ToUpper())" "$PSScriptRoot\rt_reference.cs_6_5.hlsl"
+    $compile = if ($reference_traced -contains $pass) { 'DxcMaterials' } else { 'Dxc' }
+    & $compile -nologo -T cs_6_5 -E main -O3 @regir -D "REF_$($pass.ToUpper())" -Fh "$out\rt_reference_$pass.h" -Vn "RT_REFERENCE_$($pass.ToUpper())" "$PSScriptRoot\rt_reference.cs_6_5.hlsl"
   }
   foreach ($pass in $reference_traced) {
-    Dxc -nologo -T cs_6_9 -E main -O3 @regir -D "REF_$($pass.ToUpper())" -D OPACITY_MICROMAPS -Fh "$out\rt_reference_$($pass)_omm.h" -Vn "RT_REFERENCE_$($pass.ToUpper())_OMM" "$PSScriptRoot\rt_reference.cs_6_5.hlsl"
+    DxcMaterials -nologo -T cs_6_9 -E main -O3 @regir -D "REF_$($pass.ToUpper())" -D OPACITY_MICROMAPS -Fh "$out\rt_reference_$($pass)_omm.h" -Vn "RT_REFERENCE_$($pass.ToUpper())_OMM" "$PSScriptRoot\rt_reference.cs_6_5.hlsl"
   }
 }
 # RENODX_TW_RECORDER_BUILD set: the bridge recorder and its player too (rt_d3d12.hpp RENODX_RECORDER, tests only; a released helper has none).
-Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_recorder_build.h", "$out\rt_burn.h", "$out\rt_moments.h", "$out\rt_drop.h", "$out\rt_compact_drop.h", "$out\rt_compact_bodies.h", "$out\rt_place_bodies.h", "$out\rt_body_links.h", "$out\rt_material_draws_check.h", "$out\rt_hit_read.h", "$out\rt_hit_decoded.h", "$out\rt_hit_decoded_omm.h" -ErrorAction SilentlyContinue
 $recorder_include = @()
 if ($env:RENODX_TW_RECORDER_BUILD) {
   Set-Content -Path "$out\rt_recorder_build.h" -Value '#pragma once' -Encoding ascii
@@ -283,6 +301,8 @@ if ($env:RENODX_TW_RECORDER_BUILD) {
   # The drop tool (RENODX_TW_REF_DROP): its pass, and the compact draws' with its distance.
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_drop.h" -Vn RT_DROP "$PSScriptRoot\rt_drop.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_hit_read.h" -Vn RT_HIT_READ "$PSScriptRoot\rt_hit_read.hlsl"
+  Dxc -nologo -T cs_6_6 -E main -O3 @regir -D RT_HIT_MATERIALS -Fh "$out\rt_hit_decoded.h" -Vn RT_HIT_DECODED "$PSScriptRoot\rt_hit_decoded.hlsl"
+  Dxc -nologo -T cs_6_9 -E main -O3 @regir -D RT_HIT_MATERIALS -D OPACITY_MICROMAPS -Fh "$out\rt_hit_decoded_omm.h" -Vn RT_HIT_DECODED_OMM "$PSScriptRoot\rt_hit_decoded.hlsl"
   Dxc -nologo -T cs_6_5 -E main -O3 -D SCENE_DROP -D COUNT_CUTS -Fh "$out\rt_compact_drop.h" -Vn RT_COMPACT_DROP "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
   # The scene passes that also say which body of last frame is which of this one's (rt_body_map.h), and that table's own.
   Dxc -nologo -T cs_6_5 -E main -O3 -D BODIES -D COUNT_CUTS -Fh "$out\rt_compact_bodies.h" -Vn RT_COMPACT_BODIES "$PSScriptRoot\rt_compact.cs_6_5.hlsl"
@@ -323,9 +343,10 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
   # Shader model 6.6 at least (SHaRC's 64-bit atomics); each shader twice, with micromaps (_omm, 6.9) and without.
   $sharc_flags = @('-nologo', '-E', 'main', '-O3', '-D', 'SHARC', '-enable-16bit-types', '-I', "$sharc\include")
   function DxcSharc($file, $name, $variable) {
-    $compile = if ($args -contains 'PATH_REGIR' -and $file -ne 'rt_sharc_resolve') { 'DxcHits' } else { 'Dxc' }  # the resolve lights no hit
-    # An update without torches has no twin; the sky and the sun its paths meet are filtered all the same [NV: SharcIntegration.cpp:355].
-    $own = if ($file -eq 'rt_sharc_update' -and $compile -eq 'Dxc') { $firefly } else { @() }
+    # The resolve lights no hit; an update without the torches at its hits has their materials alone.
+    $compile = if ($file -eq 'rt_sharc_resolve') { 'Dxc' } elseif ($args -contains 'PATH_REGIR') { 'DxcHits' } else { 'DxcMaterials' }
+    # Its sky and sun are filtered all the same [NV: SharcIntegration.cpp:355].
+    $own = if ($file -eq 'rt_sharc_update' -and $compile -ne 'DxcHits') { $firefly } else { @() }
     & $compile @own -T cs_6_6 @sharc_flags @args -Fh "$out\$name.h" -Vn $variable "$PSScriptRoot\$file.hlsl"
     & $compile @own -T cs_6_9 -D OPACITY_MICROMAPS @sharc_flags @args -Fh "$out\${name}_omm.h" -Vn "${variable}_OMM" "$PSScriptRoot\$file.hlsl"
   }
@@ -801,11 +822,20 @@ public static class ShaderHeaders {
     }
   }
   [IO.File]::WriteAllText("$out\kernels.cpp", -join $source)
-  # DxcHits' pairs for rt_d3d12.hpp neeat_twins_, by the light grid's build (beside the headers it includes: the ones that only declare).
-  $twins = @($kernels.Keys | Where-Object { $_ -match '_neeat\.h$' })
-  [IO.File]::WriteAllText("$out\kernels\rt_neeat_twins.h", "// Made by build.ps1: each build that lights a hit, and its twin whose hits pick the torches by NEE-AT.`n#include <span>`n#include <utility>`n" +
-    -join ($twins | ForEach-Object { "#include `"$($_ -replace '_neeat\.h$', '.h')`"`n#include `"$_`"`n" }) + "namespace twattila::dlaa_helper {`ninline const std::pair<std::span<const unsigned char>, std::span<const unsigned char>> NEEAT_TWINS[] = {`n" +
-    -join ($twins | ForEach-Object { $name = $kernels[$_]; "    {$($name -replace '_NEEAT$', ''), $name},`n" }) + "};`n}  // namespace twattila::dlaa_helper`n")
+  # The twins' pairs for rt_d3d12.hpp (neeat_twins_, material_twins_, pt_material_set_), by the build without (beside the headers it includes:
+  # the ones that only declare).
+  function WriteTwins($file, $what, $ending, $lists) {
+    $all = @($lists.Values | ForEach-Object { $_ })
+    [IO.File]::WriteAllText("$out\kernels\$file", "// Made by build.ps1: each build that lights a hit, and its twin whose hits $what.`n#include <span>`n#include <utility>`n" +
+      -join ($all | ForEach-Object { "#include `"$($_ -replace "$ending\.h$", '.h')`"`n#include `"$_`"`n" }) + "namespace twattila::dlaa_helper {`n" +
+      -join ($lists.Keys | ForEach-Object {
+        "inline const std::pair<std::span<const unsigned char>, std::span<const unsigned char>> $_[] = {`n" +
+        -join ($lists[$_] | ForEach-Object { $name = $kernels[$_]; "    {$($name -replace "$ending$", ''), $name},`n" }) + "};`n"
+      }) + "}  // namespace twattila::dlaa_helper`n")
+  }
+  WriteTwins 'rt_neeat_twins.h' 'pick the torches by NEE-AT' '_neeat' ([ordered]@{ NEEAT_TWINS = @($kernels.Keys | Where-Object { $_ -match '_neeat\.h$' }) })
+  WriteTwins 'rt_material_twins.h' "read the game's own materials" '_materials' ([ordered]@{ MATERIAL_TWINS = @($material_twins -notlike 'rt_pt_*')
+                                                                                              PT_MATERIAL_TWINS = @($material_twins -like 'rt_pt_*') })
   & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /c /O2 /MT /EHsc /Gw /Brepro -D_ITERATOR_DEBUG_LEVEL=0 -Wno-c23-extensions "/clang:-ffile-prefix-map=$out=out" "$out\kernels.cpp" "/Fo$out/"
   if ($LASTEXITCODE -ne 0) { throw "kernels.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
   & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @($regir_cpp -notlike '*.cpp') "/I$out\kernels" "/I$out" "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" "/Fo$out/"

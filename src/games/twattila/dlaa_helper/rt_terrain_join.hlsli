@@ -56,6 +56,7 @@
 #define TERRAIN_BLEND_ALPHA_ADD 2u
 #define TERRAIN_BLEND_ALPHA     3u
 #define TERRAIN_BLEND_UNKNOWN   4u
+#define TERRAIN_BLENDS_UNKNOWN  0x24924u  // all six parts: no material draw came for the rock
 #define TERRAIN_NO_LAYER        0xFFFFFFFFu  // rt_terrain_bake.hpp's NO_LAYER: 78D5A2EC was not drawn
 
 static const uint TERRAIN_LEVELS = 8u;
@@ -277,7 +278,8 @@ void ReadTerrainGlobalBlend(TERRAIN_INPUTS inputs, TerrainHit hit, out float3 co
 
 // 78D5A2EC under the ground's sums, where the game drew it (`blends`: its blend state, or TERRAIN_NO_LAYER). It takes its place from
 // the camera's ray, so the bake can't draw it from above. Its own state puts it over nothing, the game's first draw into the sums;
-// the boxes and tiles add to that, whatever that state is. Rocks go over all of it (AddTerrainTargets), after this.
+// the boxes and tiles add to that, whatever that state is. The game draws the rocks before the boxes; all of them add, so a hit's rock
+// may come after this (AddTerrainTargets).
 TerrainSums AddTerrainGlobalLayer(TERRAIN_INPUTS inputs, TerrainHit hit, uint blends, TerrainSums sums) {
   if (blends == TERRAIN_NO_LAYER) return sums;
   float3 colour;
@@ -291,6 +293,24 @@ TerrainSums AddTerrainGlobalLayer(TERRAIN_INPUTS inputs, TerrainHit hit, uint bl
   sums.normal += layer.normal;
   sums.gloss += layer.gloss;
   return sums;
+}
+
+// The sea floor's own material (rigidterrain's ps_sea_geom, 11866356 and 331434C5), its texture read at the hit as every surface's outside
+// the baker is [REF: dxvk-remix a437ee8 rtx_context.cpp:3012-3066]: its shader writes a finished pixel, no sums. In place of ReadTerrainSums
+// and JoinTerrain. False: its constants are not there.
+bool ReadTerrainSeaFloor(TERRAIN_INPUTS inputs, TerrainHit hit, out TerrainMaterial material) {
+  material = (TerrainMaterial)0;
+  float2 index = inputs.Constant(TERRAIN_CONSTANTS_ARRAY, 404u).xy;  // g_sea_texture_index
+  float slice = (index.x * 4.f) + index.y;
+  if (slice < 0.f) return false;  // the bed's own draw, whose number it is, has not been seen (rt_material_table.hpp TakeGround)
+  float metres = inputs.Constant(TERRAIN_CONSTANTS_ARRAY, (uint)(slice * 0.25f) + 1u).x;
+  if (!(metres > 0.f)) return false;
+  float mip = TerrainMip(inputs, TERRAIN_MAP_DIFFUSE_ARRAY, metres, hit.footprint) + TERRAIN_ARRAY_BIAS;
+  material.colour = saturate(inputs.Sample(TERRAIN_MAP_DIFFUSE_ARRAY, float3(hit.world.xz / metres, slice), mip).rgb);
+  material.base_colour = sqrt(material.colour);
+  material.normal = float3(0.f, 1.f, 0.f);
+  material.specular = 1.f;
+  return true;
 }
 
 // The game's join. The shroud (the player's sight) is left out: a hit is lit, not seen. `join`: a frame's (rt_terrain_bake.hpp's

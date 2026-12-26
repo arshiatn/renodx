@@ -106,6 +106,9 @@ struct View {
   bool one_material = false;           // Chain::one_material
   uint32_t sheet = 0;                  // Picture::HangSheet
   bool from_eye = false;               // Picture::scene_eye: the places stand from the camera
+  bool spheres = false;                // Picture::LightWithRealTorches
+  bool cells = false;                  // Picture::torch_cells
+  float sun_degrees = 0.f;             // Picture::LightWithSoftSun
   // With last frame's scene: the frame that builds none, where nothing may move, and the one that is not given last frame's.
   std::optional<uint32_t> builds_none = std::nullopt;
   std::optional<uint32_t> misses_last = std::nullopt;
@@ -326,6 +329,9 @@ class Stage {
     picture_->lamp_power = moment.lamps;
     picture_->lamp_shift = moment.lamps_moved;
     picture_->lamps_turned = moment.lamps_turned;
+    picture_->LightWithRealTorches(view.spheres);
+    picture_->LightWithSoftSun(view.sun_degrees);
+    picture_->torch_cells = view.cells;
     const std::vector<BodyPose> bodies = moment.Bodies();
     const std::optional<Row4> eye = (view.from_eye ? std::optional<Row4>(moment.camera.eye) : std::nullopt);
     const bool other_scene = eye != picture_->scene_eye || moment.cluster.has_value() || clustered_ || view.sheet != sheet_;

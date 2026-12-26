@@ -20,7 +20,7 @@ namespace twattila::kept_casters {
 // Placed still meshes are placed every 4th frame (rt_core.hpp PLACE_TURNS): two turns, the helper's KEPT_IN_VIEW_FRAMES. One
 // not drawn for longer is unseen.
 constexpr uint64_t UNSEEN_FRAMES = 8;
-constexpr uint32_t KEPT_FOREVER = 0xFFFFFF;  // rt_place's frames wrap there
+constexpr uint32_t KEPT_FOREVER = 0xFFFFFF;  // more than rt_place's frames count (rt_fade_word.hlsli: 23 bits)
 // The helper's own time for placed instances without this (rt_d3d12.hpp RECENT_FRAMES).
 constexpr uint64_t RECENT_FRAMES = 300;
 

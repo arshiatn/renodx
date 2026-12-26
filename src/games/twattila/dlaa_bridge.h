@@ -59,13 +59,15 @@ namespace twattila::dlaa_bridge {
 // v84 (R-3017): what the helper has no room for among the still meshes, at the block's end (rt_room).
 // v85 (no bytes, R-2783): the colour, and the picture before what is see-through with it, may be R11G11B10F. An older helper would read
 // them as RGBA16F: refused.
-constexpr uint32_t VERSION = 85;
+// v86 (R-2386): the ground's material at a ray's hit, at the block's end (rt_ground_sums).
+constexpr uint32_t VERSION = 86;
 constexpr uint32_t RT_PLACES_VERSION = 83;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t SET_EXCHANGE_VERSION = 82;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t RT_WATER_LOBE_VERSION = 79;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MASKS_VERSION = 74;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t MATERIALS_VERSION = 77;  // its own landing's number; a later one moves VERSION alone
 constexpr uint32_t ROOM_VERSION = 84;  // its own landing's number; a later one moves VERSION alone
+constexpr uint32_t GROUND_VERSION = 86;  // its own landing's number; a later one moves VERSION alone
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -362,8 +364,9 @@ struct RtSurface {
   uint32_t constants_first = 0;  // register
   uint32_t registers = 0;
   uint32_t places_row = 0;
-  uint32_t layout = 0;  // rt_material_inputs.hpp Layout
-  uint32_t padding[3] = {};
+  uint32_t layout = 0;  // rt_material_inputs.hpp Layout; 0: none, its hits have no material
+  uint32_t padding[2] = {};  // the helper's own
+  uint32_t rock_blends = 0;  // MATERIAL_KIND_ROCK: rt_terrain_bake.hpp FrameOutput::rock_blends
 };
 constexpr uint32_t RT_MATERIALS = 16384;
 constexpr uint32_t RT_SURFACES = 3072;  // a frame; the battles counted had 2,306 at most
@@ -379,14 +382,22 @@ constexpr uint32_t RT_INSTANCE_VALUE_BYTES = 64;
 constexpr uint32_t RT_INSTANCE_VALUES = 32u * 1024u * 1024u / RT_INSTANCE_VALUE_BYTES;
 static_assert(RT_INSTANCE_VALUES < RT_NO_VALUES);
 constexpr uint32_t RT_SURFACE_CONSTANT_BYTES = RT_SURFACE_REGISTERS * 16;
-constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = (RT_SURFACES + 1) * RT_SURFACE_CONSTANT_BYTES;
+// Behind the frame's values the ground's (rt_material_forms.h GROUND_CONSTANTS on), from v86.
+constexpr uint32_t RT_GROUND_CONSTANTS_FIRST = (RT_SURFACES + 1) * RT_SURFACE_CONSTANT_BYTES;
+constexpr uint32_t RT_GROUND_CONSTANT_BYTES = 2533 * 16;
+constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = RT_GROUND_CONSTANTS_FIRST + RT_GROUND_CONSTANT_BYTES;
+constexpr uint32_t RT_GROUND_SUMS = 3;
+constexpr uint32_t RT_GROUND_LEVELS = 8;
+constexpr uint32_t RT_GROUND_MAPS = 13;
+constexpr uint32_t RT_GROUND_REFUSED = 0xFFFFFFFFu;  // Shared::rt_ground_held: this scene's hits read no materials, levels are of no use
 constexpr uint32_t RT_FRAME_TIME = 0;
 constexpr uint32_t RT_FRAME_WIND = 1;  // two
 constexpr uint32_t RT_FRAME_SNOW = 3;
 constexpr uint32_t RT_FRAME_WEATHER = 4;  // an int, 1: rain
 constexpr uint32_t RT_FRAME_RAIN_GLOSS = 5;
 constexpr uint32_t RT_FRAME_RAIN_SPECULAR = 6;
-constexpr uint32_t RT_FRAME_VALUES = 7;
+constexpr uint32_t RT_FRAME_GRASS_FADE = 7;  // the add-on's own: 1 / Grass Height Distance - 1 (0: the game's 100 m)
+constexpr uint32_t RT_FRAME_VALUES = 8;
 // The mapping <name>_materials.
 struct RtMaterialData {
   RtMaterial materials[RT_MATERIALS] = {};
@@ -506,6 +517,8 @@ constexpr uint32_t RT_ROOM_NO_MATERIALS = 1;   // not set yet (R-2988)
 constexpr uint32_t RT_ROOM_NO_STRUCTURES = 2;  // no video memory for a still mesh's structure
 constexpr uint32_t RT_ROOM_REFUSED_SHIFT = 2;
 constexpr uint32_t RT_ROOM_COUNT = UINT32_MAX >> RT_ROOM_REFUSED_SHIFT;
+// With RT_TERRAIN: the bed of the sea (R-2931), whose shader writes its own colour and no weighted layers: no terrain bake holds it.
+constexpr uint32_t RT_SEA_FLOOR = 262144;
 // Request flags.
 constexpr uint32_t RT_SUN_SHADOWS = 1;
 constexpr uint32_t RT_AMBIENT_OCCLUSION = 2;
@@ -1344,6 +1357,19 @@ struct Shared {
   uint32_t rt_room_coming[3] = {};  // the three of rt_room_left on their way back
   uint32_t rt_room_cut = 0;         // the addon's: a placed mesh not drawn for more frames than this goes with this trace (0: none); the others' kept instances stay
   RtRefused rt_refused[RT_REFUSED] = {};
+  // v86, the ground's material at a hit (rt_terrain_bake.hpp FrameOutput). The addon's: the sums' handles in a request that brings new ones
+  // (the helper takes them, writes 0 here and closes them), the number of those textures and their side in texels (0: this frame has no
+  // levels, the helper lets go of its own); the join's form + 1 (0: no join, no material), the whole-map layer's blends; the levels
+  // (centre x, z, half width, sign); the join's textures (PackMaterialTexture, TERRAIN_MAP_*).
+  uint64_t rt_ground_sums[RT_GROUND_SUMS] = {};
+  uint32_t rt_ground_generation = 0;
+  uint32_t rt_ground_size = 0;
+  uint32_t rt_ground_join = 0;
+  uint32_t rt_ground_blends = 0;
+  float rt_ground_levels[RT_GROUND_LEVELS][4] = {};
+  uint32_t rt_ground_maps[RT_GROUND_MAPS] = {};
+  // The helper's: the number of the textures it holds (0: none; RT_GROUND_REFUSED).
+  uint32_t rt_ground_held = 0;
 };
 constexpr uint32_t RT_PLACES_NONE = 0xFFFFFFFFu;
 // The places' textures in turn, so that last frame's need no copy [NV: RTX Remix rtx_resources.h:346, :525, :531-532: the world positions in
@@ -1426,7 +1452,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 84) return sizeof(Shared);
+  if (version >= 86) return sizeof(Shared);
+  if (version >= 84) return offsetof(Shared, rt_ground_sums);  // v85: no bytes
   if (version >= 83) return offsetof(Shared, rt_room);
   if (version >= 82) return offsetof(Shared, rt_places);
   if (version >= 81) return offsetof(Shared, set_exchange);
@@ -1529,7 +1556,9 @@ static_assert(SharedBytes(83) == offsetof(Shared, rt_places_last) + sizeof(uint3
               "v84 starts right after v83's block in both builds");
 static_assert(offsetof(Shared, rt_refused) == offsetof(Shared, rt_room_cut) + sizeof(uint32_t),
               "no padding before v84's entries in the 32- and 64-bit builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_refused) + sizeof(Shared::rt_refused),
+static_assert(SharedBytes(85) == offsetof(Shared, rt_refused) + sizeof(Shared::rt_refused),
+              "v86 starts right after v84's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_ground_held) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

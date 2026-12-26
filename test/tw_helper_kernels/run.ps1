@@ -2,7 +2,7 @@
 # main.cpp gets under the same name. Usage: run.ps1 <the helper's build folder>. Exit 1 on any difference.
 param([Parameter(Mandatory)][string]$Helper)
 $Helper = (Resolve-Path $Helper).Path
-$names = @(Get-ChildItem "$Helper\kernels\*.h" | Where-Object Name -ne 'rt_neeat_twins.h' | ForEach-Object Name)  # that one names pairs, no shader
+$names = @(Get-ChildItem "$Helper\kernels\*.h" | Where-Object Name -notmatch '^rt_\w+_twins\.h$' | ForEach-Object Name)  # those name pairs, no shader
 $tests = foreach ($name in $names) {
   $array = [regex]::Match([IO.File]::ReadAllText("$Helper\kernels\$name"), '(\w+)(\[\d+\])?;').Groups[1].Value
   "  same &= Same(`"$array`", std::span<const unsigned char>(dxc::$array), std::span<const unsigned char>($array));"

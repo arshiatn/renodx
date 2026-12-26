@@ -664,6 +664,7 @@ class HitTextures {
     DXGI_FORMAT typeless = DXGI_FORMAT_UNKNOWN;
     DXGI_FORMAT view = DXGI_FORMAT_UNKNOWN;
     bool keep_top = false;
+    bool every_mip = false;  // DEFINE_EVERY_MIP
     bool released = false;
     Stored now;
     uint32_t version = 0;
@@ -1165,6 +1166,7 @@ class HitTextures {
       texture.released = false;
       // Opaque at first and a cut-out later: from then on it keeps its mip 0 [RX rtx_texture_manager.cpp:932-934].
       texture.keep_top = texture.keep_top || (define.flags & hit_textures::DEFINE_KEEP_TOP) != 0;
+      texture.every_mip = texture.every_mip || (define.flags & hit_textures::DEFINE_EVERY_MIP) != 0;
       if (texture.mips != 0) continue;  // drawn again after its release, or in another role: its copy is still here
       const auto view = static_cast<DXGI_FORMAT>(define.view_format);
       texture.width = define.size & 0xFFFFu;
@@ -1465,6 +1467,10 @@ class HitTextures {
         least += record.bytesForMips[record.loaderMinMips];
       }
       DescribeSamples(id, &record);
+      // "Without sampler feedback, a texture in the scene needs all its mips: only the budget decides" [RX rtx_texture_manager.cpp:924-929].
+      if (texture.every_mip && record.inScene) {
+        record.sampledNeedMips = record.mipLevels;
+      }
     }
     if (!gone.empty()) {
       for (auto& list : related_) {

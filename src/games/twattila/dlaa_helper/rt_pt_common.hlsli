@@ -72,6 +72,7 @@ RWByteAddressBuffer pt_selection : register(u112);
 #endif
 #define PT_GUIDE_F0(pixel) specular_f0[pixel].rgb
 #define PT_MIRROR_BOUNCES g_Const.extra_mirror_bounces
+#define PT_TORCH_TRIES g_Const.torch_tries
 #endif
 // No mirror without the shine's code, and no planes in the lab's kernels.
 #if !defined(PT_PSR_ON)

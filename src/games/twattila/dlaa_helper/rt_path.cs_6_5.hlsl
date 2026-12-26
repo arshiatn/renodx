@@ -28,6 +28,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 #else
 void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
+  fade_pixel = id.xy;
 #if defined(UNSEEN_IN_GROUP) && !defined(MUTANT_D2_SLOT_UNSET)
   group_slot = index;
 #endif

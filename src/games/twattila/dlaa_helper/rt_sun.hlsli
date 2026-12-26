@@ -29,14 +29,11 @@ RWTexture2D<float> ambient_history[2] : register(u28);  // the ambient visibilit
 RWTexture2D<unorm float4> tint : register(u35);         // Coloured Shadows (PATH_TINT): 1 - the sun light's filter
 #endif
 Texture2D<float4> guide_albedo : register(t13);          // Ray Reconstruction's diffuse albedo guide (PATH_TINT_GUIDES)
-// The blue noise of the rays NRD denoises (blue_noise\LICENSE.md: Heitz et al. 2019's tables, as NRD-Sample reads them), uploaded
+// The blue noise of the rays NRD denoises (rt_scene.hlsli sun_blue_noise; blue_noise\LICENSE.md: Heitz et al. 2019's tables, as NRD-Sample reads them), uploaded
 // once by rt_d3d12.hpp: two numbers a texel, slices 0 to 3 the table made for 4 samples (SIGMA's sun-disk samples, rt_sun_pixel.hlsli,
 // NRD_SUN; R-1819), 4 to 11 the one made for 8 (the occlusions: rt_nrd_blue_noise.hlsli, rt_path.hlsli OcclusionNoise), the frame
 // the slice. Null (ReShade.ini [Total War] SigmaSunNoise=1, or a failed upload): the
-// gradient noise. R-1931's lab builds (NRD_SAMPLER_ARMS) declare it in rt_nrd_sampler.hlsli, for every site's M arm.
-#if !defined(NRD_SAMPLER_ARMS)
-Texture2DArray<float2> sun_blue_noise : register(t17);
-#endif
+// gradient noise. R-1931's lab builds (NRD_SAMPLER_ARMS) read it at every site's M arm (rt_nrd_sampler.hlsli).
 // The frames a cycle: NRD-Sample's 4 [NV: NRD README.md:596; NRD-Sample TraceOpaque.cs.hlsl:579, RaytracingShared.hlsli:983].
 static const uint SUN_NOISE_FRAMES = 4u;
 

@@ -89,12 +89,14 @@ struct PtConstants {
   // How many bounces a perfect mirror's paths may have more. Only the first draw can be a mirror's (the paths' own surfaces are matte),
   // so one is used. src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:372, :390, :408.
   uint32_t extra_mirror_bounces;
+  uint32_t torch_tries;  // of the one light a path's surface takes: how many torches it chooses among
 };
 
 #if defined(__cplusplus)
 static_assert(offsetof(PtConstants, extra_mirror_bounces) == offsetof(PtConstants, flags) + sizeof(uint32_t)
-                  && sizeof(PtConstants) == offsetof(PtConstants, extra_mirror_bounces) + sizeof(uint32_t),
-              "the shaders' block (rt_pt_common.hlsli g_Const) ends with the same word");
+                  && offsetof(PtConstants, torch_tries) == offsetof(PtConstants, extra_mirror_bounces) + sizeof(uint32_t)
+                  && sizeof(PtConstants) == offsetof(PtConstants, torch_tries) + sizeof(uint32_t),
+              "the shaders' block (rt_pt_common.hlsli g_Const) ends with the same words");
 }  // namespace twattila::dlaa_helper
 #endif
 

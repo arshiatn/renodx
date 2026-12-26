@@ -81,6 +81,7 @@ float GroupMean(uint group_index, float value, bool counted) {
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint group_index : SV_GroupIndex) {
+  fade_pixel = id.xy;
   // Every thread reaches the group's barriers: off the bounce and in the sky with an empty reservoir.
   const uint2 texel = GiPixel(id.xy);
   const RAB_Surface surface = RAB_GetGBufferSurface(int2(texel), false);

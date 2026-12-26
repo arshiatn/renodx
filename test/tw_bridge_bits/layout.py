@@ -8,7 +8,8 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v84's block read as v83's", "  if (version >= 84) return sizeof(Shared);\n", ""),
+  ("v86's block read as v84's", "  if (version >= 86) return sizeof(Shared);\n", ""),
+  ("v84's block read as v83's", "  if (version >= 84) return offsetof(Shared, rt_ground_sums);  // v85: no bytes\n", ""),
   ("v83's block read as v82's", "  if (version >= 83) return offsetof(Shared, rt_room);\n", ""),
   ("v82's block read as v81's", "  if (version >= 82) return offsetof(Shared, rt_places);\n", ""),
   ("v81's block read as v79's", "  if (version >= 81) return offsetof(Shared, set_exchange);\n", ""),
@@ -38,7 +39,7 @@ FAULTS = [
   ("a field after v74's without a version", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v75's without a version", "  uint32_t rt_volume_fill = 0;\n", "  uint32_t rt_volume_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v76's without a version", "  uint64_t specular_f0 = 0;\n", "  uint64_t specular_f0 = 0;\n  uint64_t rt_new = 0;\n"),
-  ("a field after v77's without a version", "  uint32_t rt_capture_values[RT_CAPTURES] = {};\n", "  uint32_t rt_capture_values[RT_CAPTURES] = {};\n  uint64_t rt_new = 0;\n"),
+  ("a field after v78's without a version", "  uint32_t rt_ground_held = 0;\n", "  uint32_t rt_ground_held = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v79's without a version", "  uint64_t rt_water_lobe = 0;\n", "  uint64_t rt_water_lobe = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v81's without a version", "  uint64_t rr_diffuse_albedo = 0;\n", "  uint64_t rr_diffuse_albedo = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v82's without a version", "  uint32_t set_exchange_end = 0;  // padding, the same end in both builds\n", "  uint32_t set_exchange_end = 0;\n  uint64_t rt_new = 0;\n"),

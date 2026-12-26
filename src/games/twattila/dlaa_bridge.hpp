@@ -75,6 +75,18 @@ struct Texture {
   ComPtr<ID3D11UnorderedAccessView> uav;
 };
 
+// The ground's material at the frame's hits (rt_material_table.hpp TakeGround; Shared::rt_ground_sums on).
+struct GroundRequest {
+  std::array<ID3D11Texture2D*, RT_GROUND_SUMS> sums = {};  // of `generation`; null: there are none
+  bool send_sums = false;                                  // the helper holds none of them
+  uint32_t generation = 0;
+  uint32_t size = 0;
+  uint32_t join = 0;  // the form + 1; 0: no material
+  uint32_t blends = 0;
+  std::array<std::array<float, 4>, RT_GROUND_LEVELS> levels = {};
+  std::array<uint32_t, RT_GROUND_MAPS> maps = {};
+};
+
 // The materials of a frame's placed draws (rt_material_table.hpp; Shared::rt_vertex_values on).
 struct MaterialRequest {
   uint64_t vertex_values = 0;
@@ -87,6 +99,7 @@ struct MaterialRequest {
   std::span<const RtSurface> surfaces;
   std::span<const uint32_t> capture_surfaces;  // as TraceRequest::captures
   std::span<const uint32_t> capture_values;
+  GroundRequest ground;
 };
 
 // A ray tracing request (rt_scene.hpp): its flags and settings, the frame's new captures (a leaf's opacity mask slice
@@ -440,6 +453,8 @@ struct Bridge {
   RtMaterialData* material_data = nullptr;
   uint32_t material_generation = 0;  // whose materials the mapping holds, and how many
   uint32_t material_count = 0;
+  uint32_t ground_generation = 0;  // the ground's sums that went to the helper last, and the request's frame
+  uint32_t ground_frame = 0;
   bool started = false;
   bool failed = false;
   // Fresh helpers started after GPU resets this game session (HELPER_EXIT_RESTART; Shutdown keeps both) and the next
@@ -2533,6 +2548,8 @@ inline void TakePlaces(uint32_t frame, bool water = false, bool kept = false) {
   bridge.rt_positions = bridge.rt_places[water ? turn.TakeWater(bridge.places_count, frame, kept) : turn.TakeGround(bridge.places_count, frame)];
 }
 
+constexpr uint32_t GROUND_RESEND_FRAMES = 8;
+
 // This frame's ray tracing (its inputs written on `context` before this: the vertex texture's captures, the positions,
 // the sun) in the helper into `bridge.rt_visibility` / `rt_ambient`, which the game's GPU then waits for; false: nothing
 // traced this frame.
@@ -2628,6 +2645,40 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       std::copy_n(materials.capture_surfaces.begin(), std::min<size_t>(materials.capture_surfaces.size(), shared->rt_capture_count), shared->rt_capture_surfaces);
       std::copy_n(materials.capture_values.begin(), std::min<size_t>(materials.capture_values.size(), shared->rt_capture_count), shared->rt_capture_values);
     }
+    // The ground's sums as handles made for the helper. A request it never took left its handles: they are closed first. The same ones again
+    // only after GROUND_RESEND_FRAMES: the helper opens them on its own thread, and says so with a later answer.
+    const GroundRequest& ground = materials.ground;
+    if (shared->rt_ground_sums[0] != 0) {
+      internal::CloseInHelper(shared->rt_ground_sums);
+    }
+    std::ranges::fill(shared->rt_ground_sums, 0ull);
+    if (ground.send_sums && ground.size != 0
+        && (ground.generation != bridge.ground_generation || request.frame - bridge.ground_frame >= GROUND_RESEND_FRAMES)) {
+      std::array<uint64_t, RT_GROUND_SUMS> sent = {};
+      for (size_t sum = 0; sum < sent.size(); ++sum) {
+        ComPtr<IDXGIResource1> resource;
+        HANDLE handle = nullptr;
+        if (SUCCEEDED(ground.sums[sum]->QueryInterface(IID_PPV_ARGS(resource.GetAddressOf())))
+            && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &handle))) {
+          sent[sum] = internal::ShareWithHelper(handle);
+        }
+      }
+      if (std::ranges::find(sent, 0ull) == sent.end()) {
+        std::ranges::copy(sent, shared->rt_ground_sums);
+      } else {
+        for (const uint64_t& handle : sent) {
+          if (handle != 0) internal::CloseInHelper(std::span(&handle, 1));
+        }
+      }
+      bridge.ground_generation = ground.generation;
+      bridge.ground_frame = request.frame;
+    }
+    shared->rt_ground_generation = ground.generation;
+    shared->rt_ground_size = ground.size;
+    shared->rt_ground_join = ground.join;
+    shared->rt_ground_blends = ground.blends;
+    for (size_t level = 0; level < ground.levels.size(); ++level) std::ranges::copy(ground.levels[level], shared->rt_ground_levels[level]);
+    std::ranges::copy(ground.maps, shared->rt_ground_maps);
     shared->rt_new_set_count = 0;
     uint32_t offset = 0;
     for (size_t index = 0; index < std::min({request.new_sets.size(), request.new_set_data.size(), size_t{RT_NEW_SETS}}); ++index) {

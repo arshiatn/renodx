@@ -41,6 +41,7 @@ cbuffer Paths : register(b3) {  // rt_camera.hlsli's, its eye and what this fram
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   if (id.x >= bounce_width || id.y >= bounce_height) return;
   const int2 pixel = min(int2(id.xy * bounce_scale + bounce_scale / 2u), int2(width, height) - 1);
   const float4 position = positions[pixel];

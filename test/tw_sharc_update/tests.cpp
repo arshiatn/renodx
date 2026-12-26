@@ -1091,7 +1091,7 @@ int main(int argc, char** argv) {
       }
       return light;
     };
-    const std::string own_call = "UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), normal, colour,\n                              transmittance, uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))";
+    const std::string own_call = "UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), SHADING_NORMAL(normal), colour,\n                              transmittance, uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))";
     const std::string cache_call = "CacheRead(position, normal, ray_length, cone, SharcDemodulation(colour), light_there)";
     const std::string lookup = "  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, 0.f, demodulation), light_there, false);\n";
     const std::string take = "    if (known) radiance += throughput * light_there;\n";
@@ -1461,8 +1461,8 @@ int main(int argc, char** argv) {
          "        environment_light *= FireflyShare(environment_light, path_start.firefly_k);\n"},
         {"no fade of a near hit in the samples the reflections read", "    shown.light = GiLightAt(surface, filtered.radiance, sample_distance);\n",
          "    shown.light = GiLightAt(surface, filtered.radiance, sample_distance) * saturate(sample_distance / 0.3f);\n"},
-        {"the update without torches is built with the filter", "$own = if ($file -eq 'rt_sharc_update' -and $compile -eq 'Dxc') { $firefly } else { @() }\n", "$own = @()\n"},
-        {"every build that lights a hit too", "function DxcHits {\n  Dxc @firefly @args\n", "function DxcHits {\n  Dxc @args\n"},
+        {"the update without torches is built with the filter", "$own = if ($file -eq 'rt_sharc_update' -and $compile -ne 'DxcHits') { $firefly } else { @() }\n", "$own = @()\n"},
+        {"every build that lights a hit too", "  & $compile @firefly @args\n", "  & $compile @args\n"},
         {"a new scene gives the buffers back", "set.bytes_hash = 0;\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n",
          "set.bytes_hash = 0;\n"},
     };

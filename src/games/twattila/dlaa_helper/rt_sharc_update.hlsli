@@ -77,10 +77,12 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
   float3 leaving_normal = 0.f;
   float3 throughput = 1.f;
   float3 arriving = 0.f;
-#if defined(PATH_FIREFLY)
   // The path tracer's cone, from the camera on, its pixel and a throughput of 1 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:347-359 the
   // training runs the same path tracer; PathTracerSHaRC.hlsli:159-168]. These paths never vote (rt_neeat.hlsli, Build).
+#if defined(PATH_FIREFLY) || defined(RT_HIT_MATERIALS)
   PathCone cone = CameraCone();
+#endif
+#if defined(PATH_FIREFLY)
   path_place.pixel = pixel;
 #endif
   [loop]
@@ -116,13 +118,18 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
     const float3 normal = surface_point.face_normal;
-#if defined(PATH_FIREFLY)
+#if defined(PATH_FIREFLY) || defined(RT_HIT_MATERIALS)
     ConeReaches(query.CommittedRayT(), cone);
+#endif
+#if defined(PATH_FIREFLY)
     path_place.cone = cone;
 #endif
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
 #if defined(SHARC_ROOM)
     const float3 colour = RoomColour(position);
+#elif defined(RT_HIT_MATERIALS)
+    const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
+    const float3 colour = material.surface.base_colour;
 #else
     const float3 colour = HitColour(position, normal);
     // A cell the rays still ask for stays (rt_path.hlsli CACHE_ROOM) [NV: Binder, Fricke, Keller 2019 3.4.3: evicted is what was
@@ -166,7 +173,7 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
 #if defined(SHARC_ROOM)
       own = SharcInput(RoomLight(position));
 #else
-      own = SharcInput(UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), normal,
+      own = SharcInput(UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), SHADING_NORMAL(normal),
                                    colour, transmittance, uint4(seed, DIM_SHARC_LIGHTS + vertex * 2u)));
 #endif
     }
@@ -187,11 +194,11 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     // [OURS until R-2386: a leaf or cloth passes a fixed share of the paths to its far side (SurfaceTransmittance), as the paths
     // that read the cache do. Remix asks the hit's material, which the ray scene's records do not hold.]
     const bool through = transmittance > 0.f && Random(uint4(seed, DIM_SHARC_THROUGH + vertex * 2u)) < transmittance;
-    leaving_normal = through ? -normal : normal;
-    origin = LeavingOrigin(position, leaving_normal, surface_point.error_scale);
+    leaving_normal = through ? -SHADING_NORMAL(normal) : SHADING_NORMAL(normal);
+    origin = LeavingOrigin(position, through ? -normal : normal, surface_point.error_scale);
     direction = CosineDirection(leaving_normal, Random(uint4(seed, DIM_SHARC_DIRECTION + vertex * 2u)),
                                 Random(uint4(seed, DIM_SHARC_DIRECTION + vertex * 2u + 1u)));
-#if defined(PATH_FIREFLY)
+#if defined(PATH_FIREFLY) || defined(RT_HIT_MATERIALS)
     const float scatter_share = through ? transmittance : (1.f - transmittance);
     cone = ScatteredCone(cone, max(dot(leaving_normal, direction), 0.f) / 3.14159265f * scatter_share, 1.f, scatter_share);
 #endif

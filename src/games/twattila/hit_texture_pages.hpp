@@ -499,7 +499,7 @@ class PageWriter {
     for (uint32_t layer = 0; layer < textures_[id].layers; ++layer) std::atomic_ref(textures_[id + layer].last_used).store(frame_, std::memory_order_relaxed);
   }
 
-  static constexpr uint32_t WithRole(uint32_t known, uint32_t flags) { return ((known | flags) & DEFINE_KEEP_TOP) | (known & flags & DEFINE_ONE_CHANNEL); }
+  static constexpr uint32_t WithRole(uint32_t known, uint32_t flags) { return ((known | flags) & (DEFINE_KEEP_TOP | DEFINE_EVERY_MIP)) | (known & flags & DEFINE_ONE_CHANNEL); }
 
   // A texture opaque at first and a cut-out later keeps its mip 0 from then on, as Remix's "can be made non-demotable after it
   // was first seen" [RX rtx_texture_manager.cpp:932-934]; one channel is enough only while every role reads one.

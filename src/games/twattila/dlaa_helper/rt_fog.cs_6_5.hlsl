@@ -63,6 +63,7 @@ static const float FOG_SUN_RANGE = 1000.f;  // metres toward the sun
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   if (id.x >= (width + 3u) / 4u || id.y >= (height + 3u) / 4u) return;
   const uint2 pixel = min(id.xy * 4u + 2u, uint2(width, height) - 1u);
   const float4 position = positions[pixel];

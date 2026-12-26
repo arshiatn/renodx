@@ -37,6 +37,7 @@ float3 WaterShare(float3 f0, float n_dot_v) {
 
 [numthreads(8, 8, 1)]
 void main(uint2 pixel : SV_DispatchThreadID) {
+  fade_pixel = pixel;
   if (any(pixel >= uint2(bounce_width, bounce_height))) return;
 #if !defined(MUTANT_WATER_EVERYWHERE)  // tests only: over the land's shine too
   if (specular_f0[pixel].a < 0.5f) return;

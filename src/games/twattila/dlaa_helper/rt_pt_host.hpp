@@ -121,6 +121,7 @@ struct PtFrame {
   float minimum_throughput = 0.05f;
   float roulette_continue = 0.8f;
   uint32_t disocclusion_samples = 4;
+  uint32_t torch_tries = 4;  // PtConstants::torch_tries [NV: the same file, :394]
 #if defined(RENODX_PT_REUSE_TESTS)
   PtReuse reuse = PT_REUSES[0];
 #endif
@@ -129,6 +130,11 @@ struct PtFrame {
 // The path lengths' room in a reservoir (rt_pt_reservoir.hlsli Data2.w, -D PT_BODY_POINTS=3): 4 bits. SetPtQuality's most bounces, 8, and
 // MakePtConstants' maxRcVertexLength, and a mirror's one bounce more (RAB_PathTrace).
 static_assert(8 + 3 + 1 + 1 < 16);
+
+// A light point's number in a reservoir (rt_pt_reservoir.hlsli Data0.y, -D PT_BODY_POINTS=3): 4 bits. The tries', then 13 newcomers, 14 the
+// sun, 15 the sky.
+inline constexpr uint32_t PT_MOST_TORCH_TRIES = 6;
+static_assert(PT_MOST_TORCH_TRIES <= 13);
 
 // The preset's values for the player's Bounces (1 to 3: NVIDIA's own depth, and one or two more).
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/UserInterface.cpp:366-383 (Fast), :384-401 (Medium), :402-426 (Ultra); its
@@ -139,16 +145,19 @@ inline void SetPtQuality(PtQuality quality, uint32_t bounces, PtFrame* frame) {
   frame->matched = false;
   frame->roulette_continue = 0.8f;
   frame->disocclusion_samples = 4;
+  frame->torch_tries = 4;
   frame->mirror_bounces = 4;
   if (quality == PtQuality::FAST) {
     frame->lean = true;
     frame->disocclusion_samples = 2;
+    frame->torch_tries = 2;
     frame->mirror_bounces = 1;
   } else if (quality == PtQuality::ULTRA) {
     ++frame->bounces;
     frame->matched = true;
     frame->roulette_continue = 1.f;
     frame->disocclusion_samples = 8;
+    frame->torch_tries = PT_MOST_TORCH_TRIES;
     frame->mirror_bounces = 16;
   }
   // The presets' numbers are for paths whose surfaces take the sky as a light sample: there the cut only ends what comes after it.
@@ -304,6 +313,7 @@ inline PtConstants MakePtConstants(const PtFrame& frame) {
                | (frame.sky_first ? PT_SKY_FIRST : 0u) | (frame.lobes ? PT_LOBES : 0u) | (frame.shine_whole ? PT_SHINE_WHOLE : 0u)
                | (frame.sky_unread ? PT_SKY_UNREAD : 0u) | (frame.psr ? PT_PSR | PT_PSR_RESAMPLED : 0u),
       .extra_mirror_bounces = frame.mirror_bounces,
+      .torch_tries = frame.torch_tries,
   };
 }
 

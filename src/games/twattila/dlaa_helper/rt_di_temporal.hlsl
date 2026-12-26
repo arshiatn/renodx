@@ -28,6 +28,7 @@
 // the initial reservoir resampled with the last trace's.
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
+  fade_pixel = id.xy;
   SceneRayFlags();
   // FullSample's order (TemporalResampling.hlsl:56-84): every thread reaches the boiling filter's barriers, a pixel off
   // the screen or without a DI surface (RAB_GetGBufferSurface's empty one) with an empty reservoir.

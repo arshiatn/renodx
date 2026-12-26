@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include <Rtxdi/ReGIR/ReGIRParameters.h>
 #include <Rtxdi/RtxdiUtils.h>
 
 #include "../../src/games/twattila/dlaa_bridge.h"
@@ -126,6 +127,9 @@ struct LightConstants {
   std::array<Row4, 128> light_colours = {};
   std::array<uint8_t, 128> light_previous = {};
   std::array<uint8_t, 128> light_kinds = {};
+  // The torch cells' first words, zeros behind them: an onion without layers, which every surface lies outside of. RTXDI's pick for a
+  // surface there is one of the whole list, each as likely.
+  ReGIR_CommonParameters regir = {.cellSize = 1.f};
 };
 
 // A torch of the whole list (rt_scene.hlsli ListedLight) and the room of a trace's half of it.
@@ -208,6 +212,8 @@ class Picture {
   // the lamps out of the paths unless Torch Light in Path-Traced GI (the row, off by default) is on.
   bool game_sun_given = false;
   bool torch_light_in_paths = false;
+  bool torch_cells = false;  // the paths pick their lamps as with Torch Light's cells (rt_path.hlsli PickTorchLight), not by their own picks
+  uint32_t proof_gain = 0;   // what PT_POINT_PROOF multiplies the light of a wrong point by
   // This frame's lamps in the order opposite to the last frame's, and b4's map from one list to the other.
   bool lamps_turned = false;
   bool lamps_mapped = true;
@@ -229,6 +235,7 @@ class Picture {
   Row4 jitter_beside = {};
   bool lamps_lit = true;
   bool sun_up = true;
+  std::array<float, 3> sun_direction = {0.36f, 0.8f, 0.48f};
   // The game's ambient cube (+x, -x, +y, -y, +z, -z), grey, at scale 1, its normals taken as Attila's shaders take them; without
   // it the sky is the learned shade.
   std::optional<std::array<float, 6>> sky_cube;
@@ -245,6 +252,9 @@ class Picture {
     lamp_kind_ = real ? twattila::dlaa_bridge::RT_LIGHT_REAL : 0;
     lamp_radius_ = real ? 1.5f : 0.f;
   }
+  // The lamps' radius alone, metres; and the sun as a disk of this angular radius (0: a direction).
+  void SizeLamps(float radius) { lamp_radius_ = radius; }
+  void LightWithSoftSun(float degrees) { sun_cone_ = std::tan(degrees * 3.14159265f / 180.f); }
 
   Picture(Gpu* gpu, std::string repository, std::string include)
       : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
@@ -316,6 +326,17 @@ class Picture {
     return Fill();
   }
 
+  // A plate of 0.1 m at the map's origin, facing up, and beside it a wall that sees it (z 0.15, 0.3 m wide and high), clear of light from
+  // within 9 degrees of straight up. `edge`: a half plane 5 m up, from x -20 to there.
+  bool CreatePlate(std::optional<float> edge) {
+    Quad({-0.05f, 0.f, -0.05f}, {0.f, 0.f, 0.1f}, {0.1f, 0.f, 0.f});
+    Quad({-0.15f, 0.f, 0.15f}, {0.f, 0.3f, 0.f}, {0.3f, 0.f, 0.f});
+    if (edge) {
+      Quad({-20.f, 5.f, -20.f}, {0.f, 0.f, 40.f}, {20.f + *edge, 0.f, 0.f});
+    }
+    return Fill();
+  }
+
   bool CreateUnderSky(SkyScene scene) {
     constexpr float FAR_AWAY = 3000.f;
     if (scene == SkyScene::RIDGE) {
@@ -367,7 +388,7 @@ class Picture {
       kernel = kernels_.emplace(name, std::move(compiled)).first;
     }
     std::array<Row4, 16> sun = {};
-    sun[0] = {0.36f, 0.8f, 0.48f, sun_up ? 1.f : 0.f};
+    sun[0] = {sun_direction[0], sun_direction[1], sun_direction[2], sun_up ? 1.f : 0.f};
     sun[1] = scene_eye ? Row4{} : now.eye;
     if (game_sun_given) sun[2] = {3.f, 2.8f, 2.4f, 1.f};
     if (sky_cube) {
@@ -384,11 +405,12 @@ class Picture {
     constexpr uint32_t PATH_KEEP_LIGHT = 524288;
     constexpr uint32_t PATH_SUN_LIGHT = 2097152;
     constexpr uint32_t LIGHTS_IN_PATHS = 128;
+    constexpr uint32_t LIGHTS_REGIR = 512;
     PathConstants paths = {.view_projection = now.registers,
                                  .previous_view_projection = before.registers,
                                  .path_flags = PATH_TRACING | PATH_GUIDES | PATH_LOCAL_LIGHTS | PATH_AMBIENT | PATH_KEEP_LIGHT | PATH_SUN_LIGHT | (game_sun_given ? PATH_LIGHT : 0u) | (leg_fog[0][3] != 0.f ? PATH_REFLECT_FOG : 0u),
                                  .path_bounces = path_bounces,
-                                 .lights_in_bounce = torch_light_in_paths ? LIGHTS_IN_PATHS : 0u,
+                                 .lights_in_bounce = ((torch_light_in_paths || torch_cells) ? LIGHTS_IN_PATHS : 0u) | (torch_cells ? LIGHTS_REGIR : 0u),
                                  .probe_mode = probe_mode};
     std::vector<uint8_t> path_bytes(1024);
     std::array<float, 3> stands = {};
@@ -434,7 +456,7 @@ class Picture {
     if (lamps_before) {
       for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
         ListedTorch& torch = listed_written_[LISTED_ROOM + (lamps_before->turned ? 2 - lamp : lamp)];
-        torch = {.place = lights.lights[lamp], .colour = {lights.light_colours[lamp][0], lights.light_colours[lamp][1], lights.light_colours[lamp][2]}};
+        torch = {.place = lights.lights[lamp], .colour = {lights.light_colours[lamp][0], lights.light_colours[lamp][1], lights.light_colours[lamp][2]}, .kind = lamp_kind_};
         for (size_t axis = 0; axis < 3; ++axis) {
           torch.place[axis] += lamps_before->shift[axis] - lamp_shift[axis] - stood[axis];
           torch.colour[axis] *= (lamp_power[lamp] > 0.f) ? lamps_before->power[lamp] / lamp_power[lamp] : 1.f;
@@ -456,7 +478,7 @@ class Picture {
       maps_written_[LISTED_ROOM + lights.light_previous[lamp]] = lamp;
     }
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
-    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, 0, 0, std::bit_cast<uint32_t>(lamp_radius_)};
+    const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT, std::bit_cast<uint32_t>(sun_cone_), 0, std::bit_cast<uint32_t>(lamp_radius_), 0, 0, proof_gain};
     const auto texture = [](const ComPtr<ID3D12Resource>& resource) { return Bound{.resource = resource.Get(), .format = resource->GetDesc().Format}; };
     std::map<std::string, Bound> bound = {
         {"scene", {.resource = top_.Get()}},
@@ -873,6 +895,7 @@ class Picture {
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
   uint8_t lamp_kind_ = 0;
   float lamp_radius_ = 0.f;
+  float sun_cone_ = 0.f;
   ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_, mask_table_, torch_list_, torch_maps_;
   ListedTorch* listed_written_ = nullptr;
   uint32_t* maps_written_ = nullptr;
