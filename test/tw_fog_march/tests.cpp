@@ -16,7 +16,8 @@
 //     their steps of it; the sun's bound moves a mean by at most 1 point. A torch put out: of the game's own nothing in the next frame, of
 //     real ones 0.92 of the light a frame.
 // F8  the scene in units of 25 m = the same in metres within 1 / 1024 (the sun, the game's own torches; real ones have their cells' reach in units).
-// F9  far fog beside a near post: glow and sun share of far pixels 40 pixels away, within 2 %, a still camera, 64 frames, rows' means.
+// F9  far fog beside a near post and between posts a pixel wide: glow and sun share of the same far pixels without the posts, within 2 %, a still
+//     camera, 64 frames, rows' means.
 // F10 a post over whole texels, the torch out since it stands: after 64 frames the hill beside it has at most 2 % of the old glow.
 // L1  a town's torches, no rays, no clamp: each ray's mean over 4,096 frames = every torch on every step (truth.hlsl) within 3 standard errors
 //     (blocks of 64 frames) + 1 %, in a middle and a thick weather, with the history too. An error over 2 %: more frames, never a pass.
@@ -28,8 +29,9 @@
 //     3 standard errors + 1 % of the torch's whole light; with the history too, half of it lit. Its light without shadows is kept beside it
 //     within 1 %; when it falls to a fifth, the next frame has 0.32 to 0.45 of the old glow (0.92 x 0.4 + 0.08 x 0.2 = 0.38).
 // L8  one lamp 3 m beside a ray, all but the nearest 12 m of it dark: = the sum in pieces of 0.5 m within 5 %.
-// L9  8 x 8 x 16 cells, walls, 6 frames with a cut: every pick = cells_reference.hpp's; at most a twentieth left out as in F1.
-// L10 the one-frame noise while the camera turns 1 degree a frame at most 1.5 x a still camera's.
+// L9  8 x 8 x 16 cells, walls, 6 frames with a cut: every pick = cells_reference.hpp's; at most a twentieth left out as in F1. After a frame with
+//     such a pick the processor goes on from the card's.
+// L10 the one-frame noise while the camera turns 1 degree a frame at most 1.25 x a still camera's.
 // H4  the older fog pass's far torches (rt_d3d12.hpp CopyAirLights, cut out by run.ps1) = the bytes CopyLights writes for the same torches.
 // Not here: L5, M6, F4, F6, F7, H1 (harness, bytes).
 #include <algorithm>
@@ -726,7 +728,8 @@ SunRay MarchSun(const SunScene& scene, const Vector& direction, double way, cons
   const Fog& fog = scene.fog;
   const double level = std::hypot(direction[0], direction[2]);
   const double climb = direction[1];
-  const auto covers = [&](double at) { return fog.Opacity(at, at * level, scene.eye_height + (climb * at)); };
+  // Fog with its top at height 0 ends there at once, and so does a ray to the ground: a millimetre either way.
+  const auto covers = [&](double at) { return fog.Opacity(at, at * level, scene.eye_height + (climb * at) + (nudge * 1e-3)); };
   double from = 0.;
   double to = way;
   double most = 1.;
@@ -1312,43 +1315,45 @@ void BesideAnEdge(gpu::Device* device, const Paths& paths) {
   constexpr Pixel SIZE = {192, 64};
   constexpr uint32_t POST_FROM = 85;  // odd ends: a texel of 2 x 2 has both the post and the hill
   constexpr uint32_t POST_TO = 98;
+  constexpr uint32_t THIN_FROM = 75;  // every other pixel from here to THIN_TO is a post too: there no texel sees the hill in every frame
+  constexpr uint32_t THIN_TO = 108;
   Card card(device, paths, SIZE, {8, 8}, 128);
-  const Camera camera = Camera::At({0., 5., 0.}, 0., 0., 0.01, 3.);  // so narrow that all rays to the hill are one ray but for their noise
-  const auto judge = [&](const Build& build) {
+  const Camera camera = Camera::At({0., 5., 0.}, 0., 0., 0.01, 3.);
+  const auto near_at = [](uint32_t x) { return (x >= POST_FROM && x < POST_TO) || (x >= THIN_FROM && x < THIN_TO && (x & 1u) != 0); };
+  const auto light = [&](const Build& build, bool posts) {
     Card::Kernels kernels = card.Make(build);
-    card.SetPositions(camera, [&](uint32_t x, uint32_t, const Vector&) { return (x >= POST_FROM && x < POST_TO) ? 20. : 800.; });
+    card.SetPositions(camera, [&](uint32_t x, uint32_t, const Vector&) { return (posts && near_at(x)) ? 20. : 800.; });
     card.SetSun({0.6, 0.64, 0.48}, true, DistanceFog(50.f, 200.f));
     card.SetTorches({{.place = {20., 5., 400.}, .reach = 40.f, .colour = {574.f, 400.f, 200.f}}}, camera.eye);
-    std::array<double, 2> beside = {};  // glow, sun share
-    std::array<double, 2> away = {};
+    std::array<double, 2> hill = {};  // glow, sun share
     for (uint32_t frame = 0; frame < 64; ++frame) {
       Shot shot = {.frame = FIRST_FRAME + frame, .camera = camera, .last = camera, .traced = camera, .history = frame != 0, .picks_hold = frame != 0, .torches = true, .lights = 1, .lights_last = 1,
                    .wall = WALL_STRIPES, .plane = {0.f, 0.f, 1.f, 500.f}};  // dark up to 250 m and from 500 to 750 m, for the sun and the torch
       card.Run(&kernels, shot);
       if (frame >= 60) {  // each of the four marched pixels once
         const std::vector<Float4> shown = card.Shown(card.ShippedTent(), shot.frame, SIZE);
-        const auto add = [&](uint32_t x, std::array<double, 2>* to) {
+        for (uint32_t x = THIN_FROM; x < THIN_TO; ++x) {
+          if (near_at(x)) continue;
           for (uint32_t y = 0; y < SIZE[1]; ++y) {
             const Float4& pixel = shown[(size_t{y} * SIZE[0]) + x];
-            (*to)[0] += Luminance(pixel);
-            (*to)[1] += pixel[3];
+            hill[0] += Luminance(pixel);
+            hill[1] += pixel[3];
           }
-        };
-        for (uint32_t side = 1; side <= 2; ++side) {
-          add(POST_FROM - side, &beside);
-          add(POST_TO - 1 + side, &beside);
-          add(POST_FROM - side - 40, &away);
-          add(POST_TO - 1 + side + 40, &away);
         }
       }
       card.Keep();
     }
-    const double glow = (beside[0] / away[0]) - 1.;
-    const double share = (beside[1] / away[1]) - 1.;
-    std::printf("INFO F9 %s: beside the post %+.2f %% of glow, %+.2f %% of the sun's share (away %.4g, %.4f)\n", build.name.c_str(), glow * 100., share * 100., away[0] / (SIZE[1] * 16.), away[1] / (SIZE[1] * 16.));
-    return std::abs(glow) <= 0.02 && std::abs(share) <= 0.02 && away[0] > 0.;
+    return hill;
   };
-  Report(judge({}), "F9 far fog beside a near post is as far fog elsewhere, within 2 %");
+  const std::array<double, 2> open = light({}, false);  // the same pixels: the torch's glow is another in each column
+  const auto judge = [&](const Build& build) {
+    const std::array<double, 2> beside = light(build, true);
+    const double glow = (beside[0] / open[0]) - 1.;
+    const double share = (beside[1] / open[1]) - 1.;
+    std::printf("INFO F9 %s: beside the posts %+.2f %% of glow, %+.2f %% of the sun's share\n", build.name.c_str(), glow * 100., share * 100.);
+    return std::abs(glow) <= 0.02 && std::abs(share) <= 0.02 && open[0] > 0.;
+  };
+  Report(judge({}), "F9 far fog beside near posts is as without them, within 2 %");
   Caught(!judge({.name = "ray_without_fog_writes_lit", .march = {{"            now = last;\n", "            now = float4(0.f, 0.f, 0.f, 1.f);\n"}}}), "F9 the history thrown away on a ray without fog");
 }
 
@@ -1607,12 +1612,26 @@ void Torches(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
     card.SetTorches(last_alone, view.camera.eye);
     card.SetSun(sun, false, middle_fog);
     const std::vector<double> truth = rays.Truth(still);
-    const Judged judged = Judge(rays.Average(&shipped, still, {.frames = 8192, .right = truth}), truth);
+    // The lamp is one of thousands: a ray far from it is still 4 % unsure after all the frames that Average has room for, so up to 8 times as many.
+    constexpr uint32_t ROUNDS = 8;
+    Means sums = {.mean = std::vector<double>(truth.size()), .error = std::vector<double>(truth.size())};  // error: its squares
+    Judged judged;
+    for (uint32_t round = 0; round < ROUNDS && (round == 0 || judged.noisy != 0); ++round) {
+      const Means got = rays.Average(&shipped, still, {.frames = MOST_FRAMES, .each = [&](uint32_t, Shot* shot) { shot->frame += round * MOST_FRAMES; }});
+      Means means;
+      for (size_t ray = 0; ray < truth.size(); ++ray) {
+        sums.mean[ray] += got.mean[ray];
+        sums.error[ray] += got.error[ray] * got.error[ray];
+        means.mean.push_back(sums.mean[ray] / (round + 1));
+        means.error.push_back(std::sqrt(sums.error[ray]) / (round + 1));
+      }
+      judged = Judge(means, truth);
+    }
     Report(passes(judged), "L2 only the last torch of the list is lit: " + judged.Words());
     fault({}, "L2 the list cut at 128", short_list, {.frames = 1024}, truth);
     // L3's second half: it goes, and is in no cell of the next frame.
     Shot next = still;
-    next.frame = FIRST_FRAME + 40000;
+    next.frame = FIRST_FRAME + (ROUNDS * MOST_FRAMES) + 40000;
     next.picks_hold = true;
     card.Run(&shipped, next);
     size_t held = 0;
@@ -1741,14 +1760,15 @@ void Torches(gpu::Device* device, const Paths& paths, const std::vector<Fog>& we
       }
       return std::sqrt(sum);
     };
+    constexpr double MOST_NOISE = 1.25;
     const double stood = noise({}, false);
     const double turned = noise({}, true);
-    Report(turned <= 1.5 * stood, std::format("L10 one frame's noise {:.1f} % after a turn of 1 degree a frame, {:.1f} % of a still camera", turned * 100., stood * 100.));
+    Report(turned <= MOST_NOISE * stood, std::format("L10 one frame's noise {:.1f} % after a turn of 1 degree a frame, {:.1f} % of a still camera", turned * 100., stood * 100.));
     const double other_size = noise({.name = "last_cell_by_the_stores_size", .cells = {{"int3 last_cell = int3(last * float3(size));", "int3 last_cell = int3(last * float3(size * int3(4, 4, 1)));"}}}, true);
-    Caught(other_size > 1.5 * stood, std::format("L10 the last frame's cell by the smoke store's size: {:.1f} %", other_size * 100.));
+    Caught(other_size > MOST_NOISE * stood, std::format("L10 the last frame's cell by the smoke store's size: {:.1f} %", other_size * 100.));
     const double no_fog = noise({.name = "no_fog_in_the_target", .cells = {{"Luminance(FogLightOn(ListedLightOf(torch, false), at, uv));", "Luminance(FogTorchPower(ListedLightOf(torch, false))) / max(dot(ListedLightOf(torch, false).place.xyz - at, ListedLightOf(torch, false).place.xyz - at), 1e-6f);"},
                                                                             {"Luminance(FogLightOn(ListedLightOf(other.torch, false), at, other.uv));", "Luminance(FogTorchPower(ListedLightOf(other.torch, false))) / max(dot(ListedLightOf(other.torch, false).place.xyz - at, ListedLightOf(other.torch, false).place.xyz - at), 1e-6f);"}}}, false);
-    Caught(no_fog > 1.5 * stood, std::format("L10, L13 no fog in the picks' target: {:.1f} %", no_fog * 100.));
+    Caught(no_fog > MOST_NOISE * stood, std::format("L10, L13 no fog in the picks' target: {:.1f} %", no_fog * 100.));
   }
 }
 
@@ -2111,16 +2131,19 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
       const cells_reference::Passes passes(frame);
       const std::vector<cells_reference::Pick> right = passes.Run(last_picks);
       const std::vector<std::array<uint32_t, 4>> picks = card.Picks();
+      last_picks = right;
       for (size_t cell = 0; cell < right.size(); ++cell) {
         const cells_reference::Pick& expected = right[cell];
-        if (expected.doubtful) {
-          ++got.unsure;
-          continue;
-        }
         const uint32_t torch = ((picks[cell][0] & 0xFFFFu) == 0xFFFFu) ? cells_reference::NONE : (picks[cell][0] & 0xFFFFu);
         const uint32_t count = (picks[cell][0] >> 16u) & 0x7FFFu;
         const bool seen = (picks[cell][0] >> 31u) != 0;
         const double weight = std::bit_cast<float>(picks[cell][2]);
+        if (expected.doubtful || expected.seen_doubtful) {
+          ++got.unsure;
+          // The next frame starts from what the card took: a doubt ends with its frame.
+          last_picks[cell] = {.torch = torch, .count = count, .seen = seen, .point = {Card::FromHalf(static_cast<uint16_t>(picks[cell][1])), Card::FromHalf(static_cast<uint16_t>(picks[cell][1] >> 16u))}, .weight = weight, .target = std::bit_cast<float>(picks[cell][3])};
+          continue;
+        }
         const bool same = torch == expected.torch && count == expected.count && seen == expected.seen && std::abs(weight - expected.weight) <= 2e-3 * std::max(expected.weight, 1e-6);
         if (expected.torch != cells_reference::NONE && !expected.seen) ++got.hidden;
         if (same) continue;
@@ -2129,7 +2152,6 @@ void Passes(gpu::Device* device, const Paths& paths, const std::vector<Fog>& wea
                                   static_cast<int32_t>(expected.torch), expected.count, expected.seen, expected.weight);
         }
       }
-      last_picks = right;
     }
     return got;
   };

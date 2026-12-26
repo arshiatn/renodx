@@ -77,7 +77,8 @@ struct Pick {
   std::array<double, 2> point = {};  // its two random numbers on the lamp
   double weight = 0.;
   double target = 0.;
-  bool doubtful = false;  // a decision on its way lay within the rounding of 32 bits
+  bool doubtful = false;       // a decision on its way lay within the rounding of 32 bits
+  bool seen_doubtful = false;  // only whether it is seen did: its torch and its weight are sure
 };
 
 // A camera's rows 0, 1 and 3 without the jitter, for places from this frame's eye.
@@ -262,13 +263,16 @@ class Passes {
     }
     if (pick.torch == NONE) return pick;
     pick.weight = sum / (pick.target * looks);
-    pick.seen = !in_.blocked(place, Lamp(place, in_.torches[pick.torch], pick.point), &pick.doubtful);
+    pick.seen = !in_.blocked(place, Lamp(place, in_.torches[pick.torch], pick.point), &pick.seen_doubtful);
     return pick;
   }
 
-  // One line of cells from `cell` to `end`: whether a cell on it holds the same torch, seen.
-  bool SeenAlong(const Cell& cell, const Cell& end, uint32_t torch, const std::vector<Pick>& picks, bool* doubtful) const {
-    if (end == cell) return false;
+  enum class Answer { NO, DOUBTFUL, YES };
+
+  // One line of cells from `cell` to `end`: whether a cell on it holds the same torch, seen. A doubtful one before a sure one changes nothing.
+  Answer SeenAlong(const Cell& cell, const Cell& end, uint32_t torch, const std::vector<Pick>& picks) const {
+    Answer answer = Answer::NO;
+    if (end == cell) return answer;
     Cell delta = {};
     for (size_t i = 0; i < 3; ++i) delta[i] = std::abs(end[i] - cell[i]);
     const int longest = std::max({delta[0], delta[1], delta[2]});
@@ -276,11 +280,14 @@ class Passes {
     Cell at = cell;
     for (int look = 0; look <= longest; ++look) {
       for (size_t i = 0; i < 3; ++i) {
-        if (at[i] < 0 || at[i] >= in_.size[i]) return false;
+        if (at[i] < 0 || at[i] >= in_.size[i]) return answer;
       }
       const Pick& pick = picks[Index(at)];
-      *doubtful = *doubtful || pick.doubtful;
-      if (pick.torch == torch && pick.seen) return true;
+      if (pick.doubtful || (pick.torch == torch && pick.seen_doubtful)) {
+        answer = Answer::DOUBTFUL;
+      } else if (pick.torch == torch && pick.seen) {
+        return Answer::YES;
+      }
       for (size_t i = 0; i < 3; ++i) {
         error[i] -= delta[i];
         if (error[i] < 0) {
@@ -289,11 +296,11 @@ class Passes {
         }
       }
     }
-    return false;
+    return answer;
   }
 
   void Walk(const Cell& cell, const std::vector<Pick>& picks, Pick* pick) const {
-    if (pick->torch == NONE || pick->seen) return;
+    if (pick->torch == NONE || (pick->seen && !pick->seen_doubtful)) return;
     const Vector center = Within(cell, {0.5, 0.5, 0.5});
     const Vector way = center - Lamp(Point(cell), in_.torches[pick->torch], pick->point);
     // Where the line center + way x t leaves -w <= x <= w, -w <= y <= w, w <= the far end.
@@ -328,16 +335,17 @@ class Passes {
         }
       }
     }
-    size_t seen = 0;
-    bool doubtful = false;
-    for (const Cell& end : ends) seen += SeenAlong(cell, end, pick->torch, picks, &doubtful) ? 1 : 0;
-    pick->seen = seen != 0;
-    pick->doubtful = pick->doubtful || doubtful || (seen != 0 && seen != ends.size());
+    std::array<size_t, 3> answers = {};
+    for (const Cell& end : ends) ++answers[static_cast<size_t>(SeenAlong(cell, end, pick->torch, picks))];
+    if (answers[static_cast<size_t>(Answer::NO)] == ends.size()) return;  // its own ray's answer stays
+    pick->seen = true;
+    pick->seen_doubtful = answers[static_cast<size_t>(Answer::YES)] != ends.size();
   }
 
   Pick Last(const Cell& cell, const std::vector<Pick>& walked, const std::vector<Pick>& last) const {
     Pick own = walked[Index(cell)];
     Walk(cell, walked, &own);
+    own.doubtful = own.doubtful || own.seen_doubtful;
     if (!own.seen) own = Pick{.torch = NONE, .count = own.count, .doubtful = own.doubtful};
     Merge merge;
     const Vector place = Point(cell);
@@ -359,7 +367,7 @@ class Passes {
       from[i] = std::clamp(from[i], 0, in_.size[i] - 1);
     }
     Pick before = last[Index(from)];
-    if (before.doubtful) merge.kept.doubtful = true;
+    if (before.doubtful || before.seen_doubtful) merge.kept.doubtful = true;
     if (before.torch == NONE || !before.seen) return merge.Done();
     before.torch = in_.last_to_now[before.torch];
     if (before.torch == NONE) return merge.Done();
