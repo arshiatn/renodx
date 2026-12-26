@@ -1169,7 +1169,8 @@ struct Shared {
   // The addon's (v14): a trace request's placed draws of known BLASes (RT_INSTANCED's every frame they are drawn).
   uint32_t rt_placement_count = 0;
   // The addon's (v18, in v14's padding): how far from the camera along the view swaying placed draws' instances keep
-  // their swaying copies (metres; 0: everywhere); past it their placed (still) copies are traced.
+  // their swaying copies (metres; 0: everywhere); past it their placed (still) copies are traced. With the sign set (-0 too) it is
+  // the grass's alone: trees keep theirs at every distance (older helpers: everywhere, trees and grass).
   float rt_sway_range = 0.f;
   RtPlacement rt_placements[RT_PLACEMENTS] = {};
   // The helper's (v15): its ray tracing devices so far, one more each time a GPU fault or hang removed the last (the new

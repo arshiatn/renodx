@@ -137,7 +137,7 @@ struct TraceRequest {
   std::span<const std::span<const uint8_t>> new_set_data;
   float light_size = 0.f;     // v18: the local lights' radius (metres) for soft shadows under Ray Reconstruction
   uint32_t shadow_rays = 1;   // v18: rays a pixel toward the sun and each light
-  float sway_range = 0.f;     // v18: swaying copies within these metres of the camera (0: everywhere)
+  float sway_range = 0.f;     // v18: swaying copies within these metres of the camera (0: everywhere; with the sign set: the grass's alone)
   float grass_shadow_range = 0.f;  // v18: pixels farther (metres) trace without grass (0: every pixel with it)
   float grass_range = 0.f;  // Shared::rt_grass_range: grass (placed or drawn) farther (metres) out of the scene (0: all of it in)
   float units_range = 0.f;  // Shared::rt_units_range: RT_UNIT draws' instances farther (metres) out of the scene (0: all in)

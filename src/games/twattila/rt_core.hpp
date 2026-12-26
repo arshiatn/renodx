@@ -225,6 +225,8 @@ struct Settings {
   // camera (0: everywhere), placed still past them; Off-Screen Sway (Experimental) off: also only near the view.
   float sway_range = 0.f;
   bool sway_off_screen = true;
+  // Swaying Trees at Any Distance (Experimental): both rows above count for the grass alone.
+  bool trees_sway = false;
   // Fast Leaf Shadows (Experimental, with Leaf Micromaps): micromapped leaves without alpha tests (2-state); Grass Shadow
   // Range (Experimental): pixels farther than these metres trace without grass (0: every pixel with it); Grass Ray Tracing
   // Range (Experimental): grass farther than these metres is out of the scene (0: all of it in).
@@ -7367,7 +7369,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .new_set_data = new_set_data,
       .light_size = runtime.settings.light_size * RangeScale(),
       .shadow_rays = runtime.settings.shadow_rays,
-      .sway_range = runtime.settings.sway_range * RangeScale(),
+      .sway_range = runtime.settings.sway_range * RangeScale() * (runtime.settings.trees_sway ? -1.f : 1.f),
       .grass_shadow_range = runtime.settings.grass_shadow_range * RangeScale(),
       .grass_range = runtime.settings.grass_range * RangeScale(),
       .units_range = runtime.settings.units_range * FigureScale(),

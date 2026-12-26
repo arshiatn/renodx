@@ -39,6 +39,15 @@ constexpr float TORCH_LIGHT_DEFAULT = 1.f;
 #endif
 constexpr float TORCH_BRIGHTNESS_DEFAULT = 100.f;
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Swaying Trees at Any Distance (64-bit Attila), the row's default and every preset's: the maintainer's choice, this one line, after its
+// timing. 1: NVIDIA's form, the rays have the shape of the picture [NV: vk_lod_clusters 5da505b docs/raster_hybrid.md:39-46]. 0: trees
+// past Swaying Shadows Range stand still in the rays.
+constexpr float TREES_SWAY_DEFAULT = 0.f;
+#else
+constexpr float TREES_SWAY_DEFAULT = 0.f;  // no such row there
+#endif
+
 // What Ray-Traced Smoke Shadow Quality starts at, its row and this preset alike (ATN 2026-12-23): true, the smoke's shadow map
 // [NV: Particle Shadow Mapping, GDC 2013: about the same cost in any smoke]; false, rays through every particle [NV: RTXDI,
 // Falcor], the preset at Rays: Ultra, the row at Rays: Medium where no preset sets it.
@@ -71,6 +80,9 @@ inline const Values RAYS_PRESET = {
     {"RayTracedLightGlow", 1.f},
     {"RayTracedGrassSway", 1.f},
     {"RayTracedSwayRange", 50.f},
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    {"RayTracedTreeSway", TREES_SWAY_DEFAULT},
+#endif
     {"RayTracedOffScreenSway", 1.f},
     {"RayTracedGrassShadowRange", 0.f},
 #if !defined(RENODX_TW_TRACED_GI_FORM)  // NVIDIA's path tracer has no sky rays of their own: the paths always bring the sky

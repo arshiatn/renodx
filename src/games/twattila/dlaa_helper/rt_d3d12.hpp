@@ -3523,14 +3523,14 @@ class RtScene12 {
     return std::format(
         "[TW ray tracing] Need at {} (request {}): asked {}. Missing {}{}. Standing still {}. {} of {} sets without a first "
         "pose ({} of the clusters asked). Ranges: units {}, grass {}, "
-        "sway {}. {} of {} compact draws, {} of {} captures. Clusters {} from templates, {} built; room {}, at most {}. The templates' clusters at their asked sizes: {:.1f} MB, {} clusters "
+        "sway {}{}. {} of {} compact draws, {} of {} captures. Clusters {} from templates, {} built; room {}, at most {}. The templates' clusters at their asked sizes: {:.1f} MB, {} clusters "
         "still wait for theirs. Need / held MB: {}. "
         "Heaps {} MB, {} MB of it not mapped. Sets {:.1f} %, templates {:.1f} % of their pools. Placed things {} written, {:.1f} % of the limit {}, room {}. "
         "The hits' textures {} MB, {} of {} used. Helper {} of {} MB video memory.",
         event, own_value_ + 1, asked, missing.Text(), why, need_.standing.Text(),
         std::ranges::count_if(sets_, [](const auto& entry) { return entry.second.positions == UINT64_MAX; }), sets_.size(), need_.unposed_clusters,
         range(need_.units_range), range(need_.grass_range),
-        range(need_.sway_range), need_.compact_draws, dlaa_bridge::RT_COMPACT_DRAWS, need_.captures, dlaa_bridge::RT_CAPTURES, need_.templated_clusters,
+        range(need_.sway_range), (need_.trees_sway ? " (trees at any distance)" : ""), need_.compact_draws, dlaa_bridge::RT_COMPACT_DRAWS, need_.captures, dlaa_bridge::RT_CAPTURES, need_.templated_clusters,
         need_.built_clusters, cluster_room_, cluster_limit_, static_cast<double>(need_.asked_blocks * CLUSTER_BLOCK_BYTES) / MB,
         need_.unsized_clusters, memory, (pool_heaps_.size() * POOL_HEAP_TILES * POOL_TILE_BYTES) >> 20,
         (FreePoolTiles() * POOL_TILE_BYTES) >> 20, used(free_set_units_, SET_POOL_BYTES / 16),
@@ -12680,6 +12680,7 @@ class RtScene12 {
     float units_range = 0.f;  // metres, 0: none (cut on the GPU, not counted here)
     float grass_range = 0.f;
     float sway_range = 0.f;
+    bool trees_sway = false;  // whatever the range
     std::array<PoolWant, 12> pools;
   };
   struct NeedPart {
@@ -12886,6 +12887,7 @@ class RtScene12 {
   static constexpr uint32_t PLACE_THIN = 16;
   static constexpr uint32_t PLACE_LISTED = 64;
   static constexpr uint32_t PLACE_OMMS_OFF = 128;
+  static constexpr uint32_t PLACE_SWAYS_WHOLE = 256;
   // Opacity micromaps (NVIDIA's OMM SDK): a leaf mesh's data at most (the SDK makes micromaps coarser to fit), its
   // triangles at most, the bakes on their way at most.
   static constexpr uint32_t MICROMAP_MESH_BYTES = 8u << 20;
@@ -20584,6 +20586,13 @@ class RtScene12 {
 #else
     constexpr bool drops_far = false;
 #endif
+    // Swaying Trees at Any Distance (the sign set, the range for the grass): what the game draws of them is in the picture (it leaves out each
+    // tree by itself), and what is in the picture has the same shape in the rays, else it shadows itself [NV: vk_lod_clusters 5da505b
+    // docs/raster_hybrid.md:39-46]. No range and no view is asked of them, neither in the compact pass nor in the place pass. With the
+    // drop tool's distance they keep the range: the compact pass drops by the same rows.
+    const float sway_range = ((version >= 18) ? std::abs(shared.rt_sway_range) : 0.f);
+    const bool trees_sway = version >= 18 && std::signbit(shared.rt_sway_range) && !drops_far;
+    const auto sways_whole = [trees_sway](uint32_t draw_flags) { return trees_sway && (draw_flags & dlaa_bridge::RT_GRASS) == 0; };
     // The swaying draws with a still copy here (a placed mesh, hidden while its swaying copy is in the scene), by their rows.
     std::unordered_set<uint32_t> sway_rows;
     for (uint32_t index = 0; index < placement_count; ++index) {
@@ -20613,7 +20622,7 @@ class RtScene12 {
     // before a change: vk_lod_clusters resources.hpp:101, 16] The coarser form is the still copy, as the game picks the level of detail;
     // and the band: a mesh that stood still sways again once it had room with a sixteenth to spare STILL_REQUESTS times in a row (the
     // sixteenth alone let a mesh change form every request while the room swung by 4 to 15 %; their 60 % would keep plants still beside free room).
-    std::unordered_set<uint32_t> swaying_rows;
+    std::unordered_map<uint32_t, uint32_t> swaying_rows;  // the rows' place in the vertices, their draw's PLACE_* bits
     const std::unordered_map<uint64_t, uint32_t> stood_still = std::exchange(still_sets_, {});
     uint32_t standing_still = 0;
     // A mesh of several swaying draws goes in as a whole or stands still as a whole: its first draw asks for all of them (one draw in
@@ -21210,14 +21219,15 @@ class RtScene12 {
                                  [&](uint32_t room) { return GrowBuffer(buffer, std::max(cluster_room_, room) * cluster_bytes); });
     };
     if (sway_pipeline_ && version >= 18
-        && (shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)
+        && (sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)
         && grow_sway(std::addressof(sway_arguments_), ArgumentsLayout{.room = 1}.Bytes())
         && grow_sway(std::addressof(sway_lists_), 8)
         && GrowBuffer(std::addressof(sway_counts_), SWAY_COUNTS_BYTES)) {
       sway_flags = SWAY_CUT | (((shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0) ? SWAY_IN_VIEW : 0u);
       need_.units_range = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<DirectX::PackedVector::HALF>(units_range));
       need_.grass_range = grass_range;
-      need_.sway_range = shared.rt_sway_range;
+      need_.sway_range = sway_range;
+      need_.trees_sway = trees_sway;
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (cluster_room_ != room_before && (details_ || !cluster_needed_retry_.Waits(frame))) {
@@ -21339,7 +21349,7 @@ class RtScene12 {
           need_missing(draw.flags, no_room, need_of(0, draw.instances - instances));
         }
         if (still_copy) {
-          swaying_rows.insert(static_cast<uint32_t>(block_end));
+          swaying_rows.emplace(static_cast<uint32_t>(block_end), PLACE_HIDDEN | (sways_whole(draw.flags) ? PLACE_SWAYS_WHOLE : 0u));
         }
         cluster_vertices += let_in.corners;
         const float cutoff = cutoff_of(shared.rt_compact_cutoffs[index]);
@@ -21361,7 +21371,7 @@ class RtScene12 {
             RecordWord(draw.slice, RecordFlags({.flags = draw.flags | dlaa_bridge::RT_DYNAMIC}, masked, version)), capture_count + compact_drawn,
             draw.flags | (severed ? dlaa_bridge::RT_SEVERED : 0u),
             templated_run ? set.template_first : 0u,
-            (sway_flags != 0 && still_copy) ? static_cast<uint32_t>(block_end) : UINT32_MAX,
+            (sway_flags != 0 && still_copy && !sways_whole(draw.flags)) ? static_cast<uint32_t>(block_end) : UINT32_MAX,
             masked ? std::bit_cast<uint32_t>(cutoff) : 0u,
 #if defined(RENODX_PT_REUSE_TESTS)
             bodies ? body_records.compact[index] : 0u, bodies ? static_cast<uint32_t>(set.generation) : 0u,
@@ -21818,7 +21828,7 @@ class RtScene12 {
         const uint64_t templates_address = templates_->GetGPUVirtualAddress();
         const std::array<uint32_t, 8> templates_dispatch = {
             static_cast<uint32_t>(templates_address), static_cast<uint32_t>(templates_address >> 32), template_bytes_, templated_clusters,
-            static_cast<uint32_t>(arguments_layout.Built()), sway_flags | (units_range << 16), std::bit_cast<uint32_t>(shared.rt_sway_range), std::bit_cast<uint32_t>(grass_range),
+            static_cast<uint32_t>(arguments_layout.Built()), sway_flags | (units_range << 16), std::bit_cast<uint32_t>(sway_range), std::bit_cast<uint32_t>(grass_range),
         };
         list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(templates_dispatch.size()), templates_dispatch.data(), 0);
         // The sway's view: the view-projection's rows 0, 1 and 3.
@@ -23362,9 +23372,10 @@ class RtScene12 {
           record_blas_[mesh.record] |= 8u;
         }
         const uint32_t surface = (brings_materials && mesh.has_corner_values) ? hit_materials_.SurfaceNumber(draw.surface, mesh.record, &no_blend) : 0u;
+        const auto swaying = (sway_clustered ? swaying_rows.find(draw.first_vertex) : swaying_rows.end());
         const std::array<uint32_t, 8> job = {placed_drawn, draw.instances, draw.first_vertex,
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
-                                                 | ((sway_clustered && swaying_rows.contains(draw.first_vertex)) ? PLACE_HIDDEN : 0u)
+                                                 | (swaying != swaying_rows.end() ? swaying->second : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u)
                                                  | (mesh.thin ? PLACE_THIN : 0u) | (listed ? PLACE_LISTED : 0u) | (mesh.omms_off ? PLACE_OMMS_OFF : 0u),
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -23456,7 +23467,7 @@ class RtScene12 {
       // rt_place's PLACE_ONE_AT_A_PLACE and PLACE_OWN_MOTION beside the sway's, then Grass Ray Tracing Range (grass past it stays out too).
       const std::array<uint32_t, 4> place_sway = {sway_flags | (((shared.rt_flags & dlaa_bridge::RT_ONE_AT_A_PLACE) != 0) ? 4u : 0u)
                                                       | (((shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0) ? 8u : 0u),
-                                                  std::bit_cast<uint32_t>(shared.rt_sway_range), placed_capacity_ * 2,
+                                                  std::bit_cast<uint32_t>(sway_range), placed_capacity_ * 2,
                                                   std::bit_cast<uint32_t>(grass_range)};
       list->SetComputeRoot32BitConstants(ROOT_BOUNCE, 16, shared.rt_view_projection, 0);
       list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(place_sway.size()), place_sway.data(), 16);

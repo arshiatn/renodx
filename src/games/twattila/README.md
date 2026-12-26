@@ -20,6 +20,9 @@
   We have no such card, so it has never run on one: please report how it looks, with ReShade.log and renodx-tw-dlaa64.log (the lines
   with "AMD FSR Ray Regeneration"). If anything looks wrong, set Ray Tracing Denoiser to NRD. If AMD's code stops the helper, the mod goes
   back to NRD by itself. Nothing changes on other cards.
+- New (64-bit, Experimental): **Swaying Trees at Any Distance** (Ray Tracing, More Options, beside Swaying Shadows Range): every tree in the
+  picture sways in the ray tracing too, so far trees' shadows fit them. Swaying Shadows Range and Off-Screen Sway then count for grass only.
+  Off by default. (Not run in game.)
 - Fixed: on the campaign map the **Light Bounce** and **Path-Traced Ambient** no longer shine through the painted rivers and borders: the
   land's own light showed in them. (Not run in game.)
 - Fixed: in Rendering Mode **SDR**, **SMAA T2x** finds edges in the dark, and **DLSS** at **DLSS Input** After, Square Root keeps the

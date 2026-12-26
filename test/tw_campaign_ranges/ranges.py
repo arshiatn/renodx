@@ -43,7 +43,7 @@ def main():
       "figures": cut(core, r"inline float FigureScale[(][)] [{]\n  return (.+?);\n[}]", "FigureScale"),
       "reach": cut(core, r"return distance_squared[(]light[)] > ([^;]+); [}][)]?;", "the lights' cut-off"),
       "packed": cut(helper, r"const uint32_t units_range =\s*(.+?);\n", "the helper's units range"),
-      "flags": cut(helper, r"static_cast<uint32_t>[(]arguments_layout[.]Built[(][)][)], (sway_flags [^,]+), std::bit_cast<uint32_t>[(]shared[.]rt_sway_range[)]", "the dispatch's flags"),
+      "flags": cut(helper, r"static_cast<uint32_t>[(]arguments_layout[.]Built[(][)][)], (sway_flags [^,]+), std::bit_cast<uint32_t>[(]sway_range[)]", "the dispatch's flags"),
       "asked": cut(compact, r"else if [(]([^\n]+DRAW_UNIT[^\n]+)[)] [{]\n", "the shader's test"),
       "read": cut(compact, r"!InViewRange[(]asfloat[(]place[)], sway_view\[2\], (f16tof32[(][^)]+[)])[)];\n", "the shader's units range"),
       "sea": cut(core, r"[.]size = [{]render_size\[0\], render_size\[1\], (.+?),\n", "rt_positions' sea"),

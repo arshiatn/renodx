@@ -142,6 +142,7 @@ struct Sliders {
   float grass_sway = 1.f;          // placed grass's swaying copies (Attila)
   float sway_range = 0.f;          // metres (0: everywhere)
   float sway_off_screen = 1.f;
+  float trees_sway = graphics_page::TREES_SWAY_DEFAULT;  // whatever the two above (Attila 64)
   float fast_leaves = 0.f;
   float grass_shadow_range = 0.f;  // metres (0: everywhere)
   float grass_range = 0.f;         // metres (0: everywhere; placed, compact and drawn grass)
@@ -414,6 +415,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .grass_sway = sliders.grass_sway != 0.f,
       .sway_range = sliders.sway_range,
       .sway_off_screen = sliders.sway_off_screen != 0.f,
+      .trees_sway = sliders.trees_sway != 0.f,
       .fast_leaves = sliders.fast_leaves != 0.f,
       // Pixels past Grass Ray Tracing Range trace without grass too: past it there is none, and their grass rays met nothing
       // at full cost (harness at 4K, high camera, 60 m: trace 2.42-2.50 ms without, 2.02-2.14 with the cut alone, 1.89-1.95
@@ -3687,6 +3689,21 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
           .is_visible = sway_in_scene,
       },
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      new renodx::utils::settings::Setting{
+          .key = "RayTracedTreeSway",
+          .binding = &sliders->trees_sway,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = graphics_page::TREES_SWAY_DEFAULT,
+          .label = "Swaying Trees at Any Distance (Experimental)",
+          .section = section,
+          .tooltip = "Every tree you see sways in the ray tracing too, however far: its shadows fit it.\n"
+                     "Swaying Shadows Range and Off-Screen Sway then count for grass only.",
+          .labels = {"Off", "On"},
+          .is_enabled = dlaa_on,
+          .is_visible = sway_in_scene,
+      },
+#endif
       new renodx::utils::settings::Setting{
           .key = "RayTracedGrassShadowRange",
           .binding = &sliders->grass_shadow_range,

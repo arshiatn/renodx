@@ -45,6 +45,7 @@ float FigureScale() {
 struct {
   struct {
     float sway_range, grass_shadow_range, grass_range, units_range, light_range, ambient_range, light_size;
+    bool trees_sway;
   } settings;
 } runtime;
 
@@ -199,6 +200,17 @@ int main() {
         const bool good = value == metres * scale && Reach(value) == value * value;
         failures += good ? 0 : 1;
         if (!good) std::printf("FAIL %s: %g m at %g units a metre sent as %g units\n", name, metres, world, value);
+      }
+      // Swaying Trees at Any Distance: the sway's range with the sign set, 0 too; the others as they were.
+      runtime.settings.trees_sway = true;
+      const std::array with_trees = {
+#include "sent.inc"
+      };
+      for (size_t index = 0; index < sent.size(); ++index) {
+        const bool sways = std::string_view(sent[index].name) == "sway_range";
+        const bool good = std::fabs(with_trees[index].value) == sent[index].value && std::signbit(with_trees[index].value) == sways;
+        failures += good ? 0 : 1;
+        if (!good) std::printf("FAIL %s with Swaying Trees at Any Distance: %g, not %g with%s the sign\n", sent[index].name, with_trees[index].value, sent[index].value, sways ? "" : "out");
       }
       const float screen =
 #include "screen.inc"
