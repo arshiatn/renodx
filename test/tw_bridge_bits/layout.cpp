@@ -35,8 +35,9 @@ static_assert(SharedBytes(84) == 1182512 && offsetof(Shared, rt_refused) == 1178
 static_assert(SharedBytes(85) == 1182512);
 static_assert(offsetof(Shared, rt_vertex_values) == 1170072 && offsetof(Shared, rt_capture_surfaces) == 1170120);
 static_assert(SharedBytes(78) == 1178312);
-static_assert(SharedBytes(86) == 1182736);
-static_assert(SharedBytes(94) == 1182752 && offsetof(Shared, rt_moving_values) == 1182744);
+static_assert(SharedBytes(86) == 1182744);
+static_assert(offsetof(Shared, rt_ground_sums) == 1182512 && offsetof(Shared, rt_ground_maps) == 1182680 && offsetof(Shared, rt_ground_held) == 1182736);
+static_assert(SharedBytes(94) == 1182760 && offsetof(Shared, rt_moving_values) == 1182752);
 static_assert(offsetof(Shared, rt_volume_light) == 1170016 && offsetof(Shared, rt_volume_quality) == 1170048 && offsetof(Shared, rt_volume_frame) == 1170056);
 static_assert(SharedBytes(79) == 1178320 && offsetof(Shared, rt_water_lobe) == 1178312);
 static_assert(SharedBytes(81) == 1178328 && offsetof(Shared, rr_diffuse_albedo) == 1178320);

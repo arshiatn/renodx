@@ -40,7 +40,7 @@ FAULTS = [
   ("a field after v74's without a version", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n", "  float rt_compact_cutoffs[RT_COMPACT_DRAWS] = {};\n  uint64_t rt_new = 0;\n"),
   ("a field after v75's without a version", "  uint32_t rt_volume_fill = 0;\n", "  uint32_t rt_volume_fill = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v76's without a version", "  uint64_t specular_f0 = 0;\n", "  uint64_t specular_f0 = 0;\n  uint64_t rt_new = 0;\n"),
-  ("a field after v78's without a version", "  uint32_t rt_ground_held = 0;\n", "  uint32_t rt_ground_held = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v80's without a version", "  uint32_t rt_ground_padding = 0;  // the block ends on 8 bytes\n", "  uint32_t rt_ground_padding = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v79's without a version", "  uint64_t rt_water_lobe = 0;\n", "  uint64_t rt_water_lobe = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v81's without a version", "  uint64_t rr_diffuse_albedo = 0;\n", "  uint64_t rr_diffuse_albedo = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v82's without a version", "  uint32_t set_exchange_end = 0;  // padding, the same end in both builds\n", "  uint32_t set_exchange_end = 0;\n  uint64_t rt_new = 0;\n"),

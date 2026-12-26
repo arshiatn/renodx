@@ -157,8 +157,8 @@ cbuffer guides_camera : register(b0) {
 // it, less their Fresnel x `fold`) or the sea and lake shaders' (0.02: absorption there and back); 0 for another's. `bend`: how
 // far from the pixel the bed they show stands, in texture coordinates, a unit of the wave's normal (rivers: and of the
 // refraction's alpha).
-// [OURS: not in it: the campaign's shroud, in no other surface's guides either (the fog: aa_rr_guides_last, over all of them); and foam, a white surface on the
-// water that 3.4.1 would blend toward: its amount never leaves the game's shaders.]
+// [OURS: not in it: the campaign's shroud, which every opaque surface's colour guide has from its G-buffer (the fog: aa_rr_guides_last, over
+// all of them); and foam, a white surface on the water that 3.4.1 would blend toward: its amount never leaves the game's shaders.]
 float3 BedShare(float2 pixel_uv, float depth, float under, float reflectance, float n_dot_v, float fold, out float bend) {
   bend = 0.f;
   const float2 screen = pixel_uv * float2(2.f, -2.f) + float2(-1.f, 1.f);

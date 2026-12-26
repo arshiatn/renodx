@@ -38,6 +38,7 @@ if ($Step -ne 'run') {
   # The join as it first was: the TDD mod's far maps by the distance, vanilla's smooth snow edge, no form of its own for the pages'
   # empty places and no guard for a normal without a length.
   $planted = Join-Path $OutDir 'planted'
+  $late = Join-Path $OutDir 'planted_late'
   $probe = 'test\tw_terrain_bake\join_probe.cs_5_0.hlsl'
   Copy-Planted (Join-Path $repairRoot $probe) (Join-Path $planted $probe) @()
   Copy-Planted (Join-Path $game 'dlaa_helper\rt_terrain_join.hlsli') (Join-Path $planted 'src\games\twattila\dlaa_helper\rt_terrain_join.hlsli') @(
@@ -45,8 +46,17 @@ if ($Step -ne 'run') {
     @('AddTerrainSnow(inputs, hit, is_tdd, material)', 'AddTerrainSnow(inputs, hit, false, material)'),
     @('(normal_square > 1e-12f ? material.normal / sqrt(normal_square) : float3(0.f, 1.f, 0.f))', '(material.normal / sqrt(normal_square))'),
     @("if (is_empty) {`n        // [OURS] This form binds no map", "if (false) {`n        // [OURS] This form binds no map"))
+  # Another copy: the campaign's fog of war over the snow.
+  Copy-Planted (Join-Path $repairRoot $probe) (Join-Path $late $probe) @()
+  Copy-Planted (Join-Path $game 'dlaa_helper\rt_terrain_join.hlsli') (Join-Path $late 'src\games\twattila\dlaa_helper\rt_terrain_join.hlsli') @(
+    @("  material.colour = AddTerrainShroud(inputs, hit, material.colour);`n", ''),
+    @("  material.colour = saturate(material.colour);`n", "  material.colour = saturate(AddTerrainShroud(inputs, hit, material.colour));`n"))
+  foreach ($copy in $planted, $late) {
+    foreach ($file in 'rt_material_forms.h', 'dlaa_helper\rt_shroud.hlsli') { Copy-Planted (Join-Path $game $file) (Join-Path $copy "src\games\twattila\$file") @() }
+  }
   foreach ($shader in @('rt_terrain_heights.cso', "$game\rt_terrain_heights.cs_5_0.hlsl", @()), @('join_probe.cso', "$repairRoot\$probe", @()),
                       @('join_probe_points.cso', "$repairRoot\$probe", @('/DPOINTS=1')), @('join_probe_planted.cso', "$planted\$probe", @()),
+                      @('join_probe_late.cso', "$late\$probe", @()),
                       @('join_probe_points_planted.cso', "$planted\$probe", @('/DPOINTS=1')),
                       @('join_probe_square.cso', "$repairRoot\$probe", @('/DTERRAIN_TEST_LEVEL_BY_SQUARE=1')),
                       @('join_probe_points_square.cso', "$repairRoot\$probe", @('/DPOINTS=1', '/DTERRAIN_TEST_LEVEL_BY_SQUARE=1'))) {

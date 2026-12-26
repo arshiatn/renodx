@@ -271,9 +271,9 @@ static bool IsBaked(const std::optional<terrain::FrameOutput>& output) {
   return output && output->size != 0 && output->sums[0] && output->levels.front().half_width == terrain::FIRST_HALF_WIDTH;
 }
 
-// The frame's hits against its picture without shroud, drawn after the hand-over.
+// The frame's hits against its picture, drawn after the hand-over: both in the campaign's fog of war.
 static Result CompareHits(const View& view, const terrain::FrameOutput& output, const Options& options, uint32_t join) {
-  SetWeather(0.f, false, false);
+  SetWeather(0.f, false, true);
   DrawGame(view, options);
   const terrain::Bake& bake = terrain::internal::runtime.bake;
   ProbeConstants constants = HitConstants(bake, join);
@@ -532,7 +532,8 @@ int main(int count, char** arguments) {
   bar("the next frame is baked", IsBaked(output) && output->size == size && output->generation == 1 && runtime.bake.draws > 0);
   Require(IsBaked(output), "a baked frame");
   const uint32_t draws = runtime.bake.draws;
-  bar("(i) through the hooks", say("through the hooks", CompareHits(view_a, *output, {}, 0x4EF8E3EA)));
+  const Result through_hooks = CompareHits(view_a, *output, {}, 0x4EF8E3EA);
+  bar("(i) through the hooks", say("through the hooks", through_hooks));
   {
     // What the hits above read: this frame's own copies, not the buffers that the game goes on writing.
     const auto& constants = output->inputs.constants;
@@ -551,7 +552,10 @@ int main(int count, char** arguments) {
     bar("the join's constants are handed over as they were at its draw", handed != 0 && maps != 0 && same && stays);
     terrain::FrameOutput without = *output;
     without.inputs.maps[0].Reset();
-    if (!planted) Control("a map of the join's left out: colour", !CompareHits(view_a, without, {}, 0x4EF8E3EA).all_ground.ColourPasses());
+    if (!planted) Control("a map of the join's left out: colour", !CompareHits(view_a, without, {}, 0x4EF8E3EA).all_ground.IsTwinOf(through_hooks.all_ground));
+    without = *output;
+    without.inputs.maps.back().Reset();
+    if (!planted) Control("the fog of war's map left out: colour", !CompareHits(view_a, without, {}, 0x4EF8E3EA).all_ground.IsTwinOf(through_hooks.all_ground));
   }
   bar("nothing is baked after the hand-over", runtime.bake.draws == draws);
   bar("the rocks' blends come by their depth draws", output->rock_blends == std::vector<uint32_t>(rocks.size(), ALL_ADD));

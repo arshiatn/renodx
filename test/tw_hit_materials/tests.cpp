@@ -145,7 +145,7 @@ struct CensusShader {
 // Textures of writers that are no material of a hit, each with its reason.
 constexpr auto OTHER_TEXTURES = std::to_array<std::pair<std::string_view, std::string_view>>({
     {"s_ambient_map", "baked light, not a material"},
-    {"s_shroud", "the campaign's fog of war: the frame's overlay"},
+    {"s_shroud", "the campaign's fog of war: from the ground's join (MATERIAL_SHROUD)"},
     {"s_depth_map", "the frame's depth"},
     {"s_gbuffer_normal", "a projected decal reads the surface under it"},
     {"t_gbuffer_normal_ms", "a projected decal reads the surface under it"},
@@ -199,7 +199,7 @@ constexpr auto OTHER_CONSTANTS = std::to_array<OtherConstant>({
     {"camera_VS_PS.inv_view_projection", "a layer's place, by the frame's depth: the hit's own", material::Family::RIGIDTERRAIN},
     {"camera_VS_PS.g_vpos_texel_offset", "the pixel's place on the screen", material::Family::RIGIDTERRAIN},
     {"camera_VS_PS.g_viewport_dimensions", "the pixel's place on the screen", material::Family::RIGIDTERRAIN},
-    {"shroud_PS.", "the campaign's fog of war: the frame's overlay"},
+    {"shroud_PS.", "the campaign's fog of war: from the ground's join (MATERIAL_SHROUD)"},
     {"texel_density_PS.", "the editor's"},
     {"rigid_config_PS.g_texel_density_uv_scale", "the editor's"},
     {"ps_editor_vis_cb.", "the editor's"},

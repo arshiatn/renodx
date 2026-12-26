@@ -31,6 +31,9 @@ $Faults = @(
   @{ Name = 'swap_early'; Cell = 'kinds'; File = 'hit_texture_pages.hpp'; From = '      next_pages_ = std::move(next);'; To = '      pages_ = std::move(next);' }
   # Wiring: a chunk ahead of its need for masks too.
   @{ Name = 'ahead'; Cell = 'masks_memory'; File = 'dlaa_helper\rt_hit_textures.hpp'; From = 'if (!materials_ || !pool.ahead'; To = 'if (!pool.ahead' }
+  # An A8 texture copied into an R8 page, which D3D11 leaves out; its colour channels, which are 0, in place of its alpha.
+  @{ Name = 'alpha_copied'; Cell = 'alpha'; File = 'hit_texture_pages.hpp'; From = 'if (route_ == ROUTE_BYTES && format != DXGI_FORMAT_A8_UNORM) {'; To = 'if (route_ == ROUTE_BYTES) {' }
+  @{ Name = 'alpha_colour'; Cell = 'alpha_b'; File = 'hit_texture_pages.hpp'; From = '(format == DXGI_FORMAT_A8_UNORM ? 2u : 0u)'; To = '0u' }
 )
 if ($Step -eq 'build') {
   $ErrorActionPreference = 'Continue'

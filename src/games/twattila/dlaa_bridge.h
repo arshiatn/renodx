@@ -59,7 +59,7 @@ namespace twattila::dlaa_bridge {
 // v84 (R-3017): what the helper has no room for among the still meshes, at the block's end (rt_room).
 // v85 (no bytes, R-2783): the colour, and the picture before what is see-through with it, may be R11G11B10F. An older helper would read
 // them as RGBA16F: refused.
-// v86 (R-2386): the ground's material at a ray's hit, at the block's end (rt_ground_sums).
+// v86 (R-2386): the ground's material at a ray's hit, at the block's end (rt_ground_sums), with the campaign's fog of war (R-2670).
 // v94 (R-2386): the surfaces of what moves, behind the placed draws' in <name>_materials, whose layout changes with it, and
 // the values of its corners, at the block's end (rt_moving_values).
 constexpr uint32_t VERSION = 94;
@@ -399,11 +399,11 @@ constexpr uint32_t RT_SURFACE_CONSTANT_BYTES = RT_SURFACE_REGISTERS * 16;
 constexpr uint32_t RT_FRAME_CONSTANTS_FIRST = RT_ALL_SURFACES * RT_SURFACE_CONSTANT_BYTES;
 // Behind the frame's values the ground's (rt_material_forms.h GROUND_CONSTANTS on), from v86.
 constexpr uint32_t RT_GROUND_CONSTANTS_FIRST = RT_FRAME_CONSTANTS_FIRST + RT_SURFACE_CONSTANT_BYTES;
-constexpr uint32_t RT_GROUND_CONSTANT_BYTES = 2533 * 16;
+constexpr uint32_t RT_GROUND_CONSTANT_BYTES = 2538 * 16;
 constexpr uint32_t RT_MATERIAL_CONSTANT_BYTES = RT_GROUND_CONSTANTS_FIRST + RT_GROUND_CONSTANT_BYTES;
 constexpr uint32_t RT_GROUND_SUMS = 3;
 constexpr uint32_t RT_GROUND_LEVELS = 8;
-constexpr uint32_t RT_GROUND_MAPS = 13;
+constexpr uint32_t RT_GROUND_MAPS = 14;
 constexpr uint32_t RT_GROUND_REFUSED = 0xFFFFFFFFu;  // Shared::rt_ground_held: this scene's hits read no materials, levels are of no use
 constexpr uint32_t RT_FRAME_TIME = 0;
 constexpr uint32_t RT_FRAME_WIND = 1;  // two
@@ -1387,6 +1387,7 @@ struct Shared {
   uint32_t rt_ground_maps[RT_GROUND_MAPS] = {};
   // The helper's: the number of the textures it holds (0: none; RT_GROUND_REFUSED).
   uint32_t rt_ground_held = 0;
+  uint32_t rt_ground_padding = 0;  // the block ends on 8 bytes
   // v94, the materials of what moves: how many surfaces it has this frame, and the stream-output buffer of its corners' values (as
   // rt_vertex_values, under the same rt_values_generation).
   uint32_t rt_moving_surface_count = 0;
@@ -1581,7 +1582,7 @@ static_assert(offsetof(Shared, rt_refused) == offsetof(Shared, rt_room_cut) + si
               "no padding before v84's entries in the 32- and 64-bit builds");
 static_assert(SharedBytes(85) == offsetof(Shared, rt_refused) + sizeof(Shared::rt_refused),
               "v86 starts right after v84's block in both builds");
-static_assert(SharedBytes(86) == offsetof(Shared, rt_ground_held) + sizeof(uint32_t),
+static_assert(SharedBytes(86) == offsetof(Shared, rt_ground_padding) + sizeof(uint32_t),
               "v94 starts right after v86's block in both builds");
 static_assert(sizeof(Shared) == offsetof(Shared, rt_moving_values) + sizeof(uint64_t),
               "the block ends at its last field in both builds");

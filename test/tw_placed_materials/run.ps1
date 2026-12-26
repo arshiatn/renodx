@@ -8,7 +8,7 @@
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
-      [string]$Cells = 'decoded,counted,ground,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
+      [string]$Cells = 'decoded,counted,ground,shroud,rock,curved,fade,moving,moving_whole,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -27,6 +27,10 @@ $Faults = @(
   @{ Name = 'fade_kept'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);', 'if (fade != 0.f) native->UpdateSubresource(constants_.Get(), 0, &BYTES, &fade, 0, 0);')) },
   # The join's own number of the sea bed's texture stands, not the bed's own draw's.
   @{ Name = 'sea_join'; Cells = 'ground'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('native->CopySubresourceRegion(constants_.Get(), 0, SEA_PLACE, 0, 0, sea, 0, &BOX);', '')) },
+  # The fog of war's map crosses as its colour channels, which are 0, not as its alpha; its constants stay with the add-on.
+  @{ Name = 'shroud_alpha'; Cells = 'ground'; Exit = 1; File = 'hit_texture_pages.hpp'; Edits = @(@('if (route_ == ROUTE_BYTES && format != DXGI_FORMAT_A8_UNORM) {', 'if (route_ == ROUTE_BYTES) {'),
+      @('(format == DXGI_FORMAT_A8_UNORM ? 2u : 0u)', '0u')) },
+  @{ Name = 'shroud_constants'; Cells = 'ground'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('      if (box.right != 0) {', '      if (box.right != 0 && index != 7) {')) },
   # A rock's material draw fills a depth draw with as many instances alone.
   @{ Name = 'rock_split'; Cells = 'rock'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @("      rock = rocks_.begin();`n", '')) },
   @{ Name = 'empty_slot'; Cells = 'draws'; Exit = 1; File = 'rt_material_table.hpp'; Edits = @(, @('if (floor && slot == NO_SLOT) {', 'if (slot != NO_SLOT) {')) }
@@ -39,7 +43,8 @@ $HelperFaults = @(
   @{ Name = 'level'; Cells = 'draws'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('std::max(shared.output_width, shared.rt_width)', 'shared.rt_width')) },
   # An sRGB texture is read as a linear one.
   @{ Name = 'linear'; Cells = 'draws'; Exit = 1; File = 'dlaa_helper\rt_hit_textures.hpp'; Edits = @(
-      @('        texture.view = view;', '        texture.view = (view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM : view);'),
+      @('texture.view = (view == DXGI_FORMAT_A8_UNORM ? DXGI_FORMAT_R8_UNORM : view);',
+        'texture.view = (view == DXGI_FORMAT_A8_UNORM ? DXGI_FORMAT_R8_UNORM : view == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM : view);'),
       @('(hit_textures::IsSrgb(view) ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM)', 'DXGI_FORMAT_R8G8B8A8_UNORM')) },
   # A trace whose materials were refused still finds the entries of before.
   @{ Name = 'entries_left'; Cells = 'refused,refused_first'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @("      hit_materials_.NoEntries(slot_index);`n", '')) },
@@ -74,6 +79,12 @@ $HelperFaults = @(
   @{ Name = 'ground_bias'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('abs(cone_width) * exp2(bias) * sqrt(', 'abs(cone_width) * sqrt(')) },
   @{ Name = 'ground_mips'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_hit_textures.hpp'; Edits = @(, @('if (texture.every_mip && record.inScene) {', 'if (false) {')) },
   @{ Name = 'record_word'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(, @('const uint32_t read = (record_flags & RECORD_MASKED) != 0 ? (mask >> 16) & RECORD_MASK_BITS : 0u;', 'const uint32_t read = (mask >> 16) & RECORD_MASK_BITS;')) },
+  # The fog of war: its map without the inset; read with wrap; on things in a frame without the game's join, by the numbers of an older one; a second time
+  # on a colour out of the picture, which has it.
+  @{ Name = 'shroud_inset'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_shroud.hlsli'; Edits = @(, @('return uv * (1.f - 2.f * shroud.inset) + shroud.inset;', 'return uv;')) },
+  @{ Name = 'shroud_wrap'; Cells = 'ground'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('.SampleLevel(mask_clamp, uv, 0.f).x', '.SampleLevel(alpha_sampler, uv, 0.f).x')) },
+  @{ Name = 'shroud_no_join'; Cells = 'shroud'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('(form & MATERIAL_SHROUD) != 0u && ground.x != 0u && has_own_colour', '(form & MATERIAL_SHROUD) != 0u && has_own_colour')) },
+  @{ Name = 'shroud_twice'; Cells = 'shroud'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('ground.x != 0u && has_own_colour', 'ground.x != 0u')) },
   # A rock's blend word does not come along: it hides the ground's sums; its normal takes the weight, which the game's writer leaves out.
   @{ Name = 'rock_blends'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_draws.hlsl'; Edits = @(, @('surface.rock_blends = job.rock_blends;', 'surface.rock_blends = 0u;')) },
   @{ Name = 'rock_normal'; Cells = 'rock'; Exit = 1; File = 'dlaa_helper\rt_material_hits.hlsli'; Edits = @(, @('rock.normal = float4(decoded.normal, weight);', 'rock.normal = float4(weight * decoded.normal, weight);')) },

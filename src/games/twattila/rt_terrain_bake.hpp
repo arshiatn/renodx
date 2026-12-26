@@ -153,6 +153,7 @@ constexpr auto JOIN_CONSTANTS = std::to_array<std::string_view>({
     "ps_texture_array_cb",
     "ps_mapping_array",
     "ps_global_blend_mapping_array",
+    "shroud_PS",
 });
 constexpr size_t JOIN_TEXTURE_ARRAY = 4;
 static_assert(JOIN_CONSTANTS[JOIN_TEXTURE_ARRAY] == "ps_texture_array_cb");
@@ -170,6 +171,7 @@ constexpr auto JOIN_MAPS = std::to_array<std::string_view>({
     "normal_array",
     "lf_normal_map",
     "global_blend",
+    "shroud",
 });
 // Null: the game's shaders of this frame do not bind it, and that form of the join does not read it.
 struct JoinInputs {
@@ -183,7 +185,6 @@ constexpr uint32_t NO_SLOT = UINT32_MAX;
 struct Places {
   uint32_t camera = NO_SLOT;      // camera_VS_PS
   uint32_t height_map = NO_SLOT;  // vs_height_map_cb
-  uint32_t shroud = NO_SLOT;      // shroud_PS
   uint32_t depth = NO_SLOT;       // the texture s_depth_map
   bool by_camera = false;         // it reads view_projection: a vertex shader that places its vertices on the screen
   std::array<uint32_t, JOIN_CONSTANTS.size()> join_constants = {};
@@ -200,7 +201,6 @@ inline std::optional<Places> ReadPlaces(std::span<const uint8_t> code) {
   Places places = {
       .camera = slot("camera_VS_PS", dxbc::Reflection::KIND_CONSTANT_BUFFER),
       .height_map = slot("vs_height_map_cb", dxbc::Reflection::KIND_CONSTANT_BUFFER),
-      .shroud = slot("shroud_PS", dxbc::Reflection::KIND_CONSTANT_BUFFER),
       .depth = slot("s_depth_map", dxbc::Reflection::KIND_TEXTURE),
       .by_camera = std::ranges::any_of(reflection->variables, [](const dxbc::Reflection::Variable& variable) {
         return variable.used && variable.name == "view_projection";
@@ -281,7 +281,6 @@ struct Bake {
   std::array<ComPtr<ID3D11Buffer>, LEVELS> cameras;
   ComPtr<ID3D11Buffer> camera_runs;
   ComPtr<ID3D11Buffer> camera;
-  ComPtr<ID3D11Buffer> shroud_off;
   // The game's rasterizer states (none bound: null) and their twins without the depth clip.
   std::vector<std::pair<ComPtr<ID3D11RasterizerState>, ComPtr<ID3D11RasterizerState>>> unclipped;
 
@@ -605,22 +604,6 @@ template <typename DrawAgain>
     bake->camera = game_vertex_camera;
   }
 
-  ComPtr<ID3D11Buffer> game_shroud;
-  if (pixel.shroud != NO_SLOT) context->PSGetConstantBuffers(pixel.shroud, 1, game_shroud.GetAddressOf());
-  if (game_shroud) {
-    // The shroud is the player's sight, not the ground's colour: off for a hit (g_shroud_enabled, byte 0, alone in its register).
-    D3D11_BUFFER_DESC shroud_desc = {};
-    game_shroud->GetDesc(&shroud_desc);
-    D3D11_BUFFER_DESC kept_desc = {};
-    if (bake->shroud_off) bake->shroud_off->GetDesc(&kept_desc);
-    if (kept_desc.ByteWidth != shroud_desc.ByteWidth) {
-      const std::vector<uint8_t> zeros(shroud_desc.ByteWidth);
-      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = zeros.data()};
-      const D3D11_BUFFER_DESC off_desc = {.ByteWidth = shroud_desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-      if (FAILED(device->CreateBuffer(&off_desc, &initial, bake->shroud_off.ReleaseAndGetAddressOf()))) return fail();
-    }
-  }
-
   // [OURS] Nothing is cut off at the depth range's ends, which are the ground's: a layer's box reaches over it and shows its top only, and
   // new ground outside the heights known so far stays whole for the frames until they are read. Remix's range has no such ends near.
   ComPtr<ID3D11RasterizerState> game_rasterizer;
@@ -678,7 +661,6 @@ template <typename DrawAgain>
   context->RSSetViewports(1, &viewport);
   context->RSSetScissorRects(1, &scissor);
   context->RSSetState(unclipped->second.Get());
-  if (game_shroud) context->PSSetConstantBuffers(pixel.shroud, 1, bake->shroud_off.GetAddressOf());
   for (uint32_t level = 0; level < bake->level_count; ++level) {
     context->VSSetConstantBuffers(vertex.camera, 1, bake->cameras[level].GetAddressOf());
     if (pixel.camera != NO_SLOT) context->PSSetConstantBuffers(pixel.camera, 1, bake->cameras[level].GetAddressOf());
@@ -702,7 +684,6 @@ template <typename DrawAgain>
   context->RSSetState(game_rasterizer.Get());
   context->VSSetConstantBuffers(vertex.camera, 1, game_vertex_camera.GetAddressOf());
   if (pixel.camera != NO_SLOT) context->PSSetConstantBuffers(pixel.camera, 1, game_pixel_camera.GetAddressOf());
-  if (game_shroud) context->PSSetConstantBuffers(pixel.shroud, 1, game_shroud.GetAddressOf());
   return true;
 }
 

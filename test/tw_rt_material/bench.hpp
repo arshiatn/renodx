@@ -5,6 +5,7 @@
 
 #include "../tw_device.hpp"
 #include "../tw_hit_materials/truth.hpp"
+#include <cfloat>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -47,6 +48,7 @@ struct Run {
   float grey = 0;
   float burn = -1;   // of the instance, 0 with no blood on it either; under 0: a random one
   uint32_t tinted = 0;  // 1 to 3: the layer that the instance's own colour takes; 0: none, the faction's stay
+  uint32_t shroud = 0;  // 1, 2: the campaign's fog of war, with the map that grows to its far corner or to its first
 };
 constexpr float EARLY = 12.34f;
 constexpr float LATE = 41.7f;
@@ -114,8 +116,12 @@ struct Parameters {
   std::array<float, 2> grass_alpha = {0.f, 1.f};
   float grass_fade = -1.f;
   float padding = 0;
+  Floats shroud_bounds = {};
+  std::array<float, 2> shroud_inset = {};
+  float shroud = 0;
+  uint32_t shroud_wraps = 0;  // a control's
 };
-static_assert(sizeof(Parameters) == 66 * 16);
+static_assert(sizeof(Parameters) == 68 * 16);
 
 struct Result {
   std::array<float, 3> colour;
@@ -347,6 +353,26 @@ inline Case MakeCase(material::Layout layout, const Run& run, std::mt19937* rng)
   return made;
 }
 
+// A world of the campaign's fog of war (x0, z0, x1, z1) a little smaller than what is drawn, a half of the parallelogram's sides each way: all
+// four of its edges are in the picture.
+inline Floats ShroudBounds(const Case& made) {
+  Floats bounds = {FLT_MAX, FLT_MAX, -FLT_MAX, -FLT_MAX};
+  for (size_t axis = 0; axis < 2; ++axis) {
+    const size_t of = axis * 2;
+    for (size_t corner = 0; corner < 4; ++corner) {
+      double place = made.places[0][of];
+      if ((corner & 1) != 0) place += (made.places[1][of] - made.places[0][of]) / 2;
+      if ((corner & 2) != 0) place += (made.places[2][of] - made.places[0][of]) / 2;
+      bounds[axis] = std::min(bounds[axis], static_cast<float>(place));
+      bounds[axis + 2] = std::max(bounds[axis + 2], static_cast<float>(place));
+    }
+    const float edge = (bounds[axis + 2] - bounds[axis]) * 0.07f;
+    bounds[axis] += edge;
+    bounds[axis + 2] -= edge;
+  }
+  return bounds;
+}
+
 inline Vector TurnedVector(const material::Input& input, const Case& made, size_t corner) {
   const auto& words = made.vertex[corner];
   const uint32_t* word = &words[input.word];
@@ -435,6 +461,9 @@ struct Shader {
   float covers = 0;       // over 0: a writer of covered samples; the first of four has one from this alpha on
   float covers_to = 1e9;  // and to this one
   bool cut_before = false;  // CUT_BEFORE
+  // s_shroud's slots.
+  UINT shroud_texture = D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+  UINT shroud_sampler = D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
 };
 
 // The texels of a draw as the lights read them (truth.hpp's Texel, without what this test does not use).
@@ -481,6 +510,12 @@ class Bench {
     const CD3D11_SAMPLER_DESC point(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP, 0, 1,
                                     D3D11_COMPARISON_NEVER, nullptr, 0, D3D11_FLOAT32_MAX);
     device_->CreateSamplerState(&point, sampler_.GetAddressOf());
+    // The fog of war's map is smooth, and its own sampler clamps.
+    for (const bool clamps : {true, false}) {
+      const auto address = (clamps ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP);
+      const CD3D11_SAMPLER_DESC linear(D3D11_FILTER_MIN_MAG_MIP_LINEAR, address, address, address, 0, 1, D3D11_COMPARISON_NEVER, nullptr, 0, D3D11_FLOAT32_MAX);
+      device_->CreateSamplerState(&linear, (clamps ? clamp_ : wrap_).GetAddressOf());
+    }
     MakeMaps();
     const D3D11_BUFFER_DESC parameters = {sizeof(Parameters), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
     device_->CreateBuffer(&parameters, nullptr, parameters_.GetAddressOf());
@@ -493,7 +528,7 @@ class Bench {
     for (auto& texture : target_staging_) device_->CreateTexture2D(&target, nullptr, texture.GetAddressOf());
   }
 
-  [[nodiscard]] bool Made() const { return kernel_ && maps_view_ && results_view_ && target_staging_.back(); }
+  [[nodiscard]] bool Made() const { return kernel_ && maps_view_ && shrouds_.back() && results_view_ && target_staging_.back(); }
 
   // Its pipeline, bound by the painter, with this test's textures at the slots the role map names.
   bool Bind(uint32_t hash, uint32_t form, const std::vector<uint8_t>& code, Shader* shader, std::string* error) {
@@ -556,20 +591,33 @@ class Bench {
       const auto role = (map < MATERIAL_MAP_MIDDLE_COLOUR ? static_cast<material::Role>(map) : LAST[map - MATERIAL_MAP_MIDDLE_COLOUR]);
       if (shader->map.Slot(role) != material::NO_SLOT) context_->PSSetShaderResources(shader->map.Slot(role), 1, map_views_[map].GetAddressOf());
     }
+    for (UINT i = 0; i < desc.BoundResources; ++i) {
+      D3D11_SHADER_INPUT_BIND_DESC binding = {};
+      if (FAILED(reflection->GetResourceBindingDesc(i, &binding)) || std::string_view(binding.Name) != "s_shroud") continue;
+      (binding.Type == D3D_SIT_SAMPLER ? shader->shroud_sampler : shader->shroud_texture) = binding.BindPoint;
+    }
     for (UINT slot = 0; slot < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++slot) {
       ComPtr<ID3D11SamplerState> bound;
       context_->PSGetSamplers(slot, 1, bound.GetAddressOf());
       if (!bound) continue;
       D3D11_SAMPLER_DESC bound_desc = {};
       bound->GetDesc(&bound_desc);
-      if (!D3D11_DECODE_IS_COMPARISON_FILTER(bound_desc.Filter)) context_->PSSetSamplers(slot, 1, sampler_.GetAddressOf());
+      if (!D3D11_DECODE_IS_COMPARISON_FILTER(bound_desc.Filter)) context_->PSSetSamplers(slot, 1, (slot == shader->shroud_sampler ? clamp_ : sampler_).GetAddressOf());
     }
+    BindShroud(*shader, 1);
     context_->CSSetShader(kernel_.Get(), nullptr, 0);
     context_->CSSetShaderResources(0, 1, maps_view_.GetAddressOf());
-    context_->CSSetSamplers(0, 1, sampler_.GetAddressOf());
+    const std::array<ID3D11SamplerState*, 3> samplers = {sampler_.Get(), clamp_.Get(), wrap_.Get()};
+    context_->CSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
     context_->CSSetConstantBuffers(0, 1, parameters_.GetAddressOf());
     context_->CSSetUnorderedAccessViews(0, 1, results_view_.GetAddressOf(), nullptr);
     return true;
+  }
+
+  // The run's map of the fog of war, for the game's shader and for ours.
+  void BindShroud(const Shader& shader, uint32_t which) {
+    if (shader.shroud_texture < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) context_->PSSetShaderResources(shader.shroud_texture, 1, shrouds_[which - 1].GetAddressOf());
+    context_->CSSetShaderResources(1, 1, shrouds_[which - 1].GetAddressOf());
   }
 
   // The run's constants, over random ones.
@@ -619,6 +667,12 @@ class Bench {
       // Cloth of one colour on both sides shows its own map. (Whole numbers: moved, they were no longer the same.)
       set("g_fore_colour", {1, 1, 1, 1});
       set("g_back_colour", {1, 1, 1, 1});
+    }
+    if (run.shroud != 0) {
+      const Floats bounds = ShroudBounds(made);
+      set("g_shroud_enabled", {1});
+      set("g_campaign_world_bounds", {bounds[0], bounds[1], bounds[2], bounds[3]});
+      set("g_uv_offset", {0.02, 0.03});
     }
     return constants;
   }
@@ -680,6 +734,9 @@ class Bench {
     missing("g_billboard_cull_camera_position", parameters.tree_camera.data(), 12);
     missing("g_billboard_cull_distance_begin", &parameters.tree_begin, 4);
     missing("g_billboard_cull_distance_end", &parameters.tree_end, 4);
+    missing("g_shroud_enabled", &parameters.shroud, 4);
+    missing("g_campaign_world_bounds", parameters.shroud_bounds.data(), 16);
+    missing("g_uv_offset", parameters.shroud_inset.data(), 8);
     return parameters;
   }
 
@@ -874,6 +931,18 @@ class Bench {
       }
     }
     make(0, MAPS + (2 * SLICES), true, &maps_view_);
+    for (size_t which = 0; which < shrouds_.size(); ++which) {
+      std::vector<uint8_t> sight(TEXTURE);
+      for (size_t i = 0; i < TEXTURE; ++i) {
+        const auto grown = static_cast<uint8_t>(((i % truth::SIDE) + (i / truth::SIDE)) * 255 / (2 * (truth::SIDE - 1)));
+        sight[i] = (which == 0 ? grown : static_cast<uint8_t>(255 - grown));
+      }
+      const D3D11_TEXTURE2D_DESC desc = {truth::SIDE, truth::SIDE, 1, 1, DXGI_FORMAT_A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+      const D3D11_SUBRESOURCE_DATA init = {sight.data(), truth::SIDE, 0};
+      ComPtr<ID3D11Texture2D> texture;
+      device_->CreateTexture2D(&desc, &init, texture.GetAddressOf());
+      device_->CreateShaderResourceView(texture.Get(), nullptr, shrouds_[which].GetAddressOf());
+    }
   }
 
   ID3D11Device* device_;
@@ -881,7 +950,10 @@ class Bench {
   truth::Painter painter_;
   ComPtr<ID3D11ComputeShader> kernel_;
   ComPtr<ID3D11SamplerState> sampler_;
+  ComPtr<ID3D11SamplerState> clamp_;
+  ComPtr<ID3D11SamplerState> wrap_;
   ComPtr<ID3D11ShaderResourceView> maps_view_;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> shrouds_;
   std::array<ComPtr<ID3D11ShaderResourceView>, MAPS> map_views_;
   ComPtr<ID3D11Buffer> parameters_;
   ComPtr<ID3D11Buffer> results_;
