@@ -868,18 +868,24 @@ bool OneMarch(const Frame& frame, const Passes& passes, double today, double by_
              {{40, history[now].srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}, {47, geometry.srv.Get()}, {66, history_open[now].srv.Get()}}, width, height);
         context->Flush();
       }
-      // The last frame's count: the history was found again on every surface, else its sums say nothing about it.
+      // The last frame's count: the history was found again on every surface, else its sums say nothing about it. Checkerboard traces half of
+      // the texels four times in the eight frames, just the bar, and each store cuts the count to a half float's step (1/512 under 4): that is
+      // no frame less.
+      constexpr double LEAST = (FRAMES / 2) - (FRAMES / 512.0);
       const size_t now = FRAMES % 2;
       const auto counted = ReadBack<uint16_t>(frames[now]);
       const Marched resolved(history[now], history_open[now]);
       size_t young = 0;
       size_t texels = 0;
+      double least = FRAMES;
       for (size_t i = 0; i < counted.size(); ++i) {
         if (!resolved.Surface(i)) continue;
-        young += (Marched::Value(counted[i]) >= FRAMES / 2) ? 0 : 1;
+        const double count = Marched::Value(counted[i]);
+        young += (count >= LEAST) ? 0 : 1;
+        least = std::min(least, count);
         ++texels;
       }
-      Control(young * 100 < texels, how + ", the history lives (" + std::to_string(young) + " of " + std::to_string(texels) + " texels have less than half the frames)");
+      Control(young * 100 < texels, how + ", the history lives (" + std::to_string(young) + " of " + std::to_string(texels) + " texels have less than half the frames, the least " + std::to_string(least) + ")");
       all = MarchedSum(how + ", after the resolve", resolved, clamped) && all;
       const Marched smoothed(denoised, denoised_open);
       all = MarchedSum(how + ", after the denoiser", smoothed, clamped) && all;
