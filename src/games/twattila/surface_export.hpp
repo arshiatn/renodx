@@ -72,7 +72,7 @@ inline bool Exports(const forward_rows::Row& row) {
 inline std::vector<uint8_t> AddTargets(std::span<const uint8_t> code, const forward_rows::Row& row) {
   namespace dx = dxbc::internal;
   dx::OpenShader shader;
-  if (FindRow(code) != &row || row.row_class == forward_rows::RowClass::LEAF || !dx::Open(code, dx::PIXEL_PROGRAM, &shader)) return {};
+  if (code.size() < 20 || std::memcmp(row.checksum.data(), code.data() + 4, sizeof(row.checksum)) != 0 || row.row_class == forward_rows::RowClass::LEAF || !dx::Open(code, dx::PIXEL_PROGRAM, &shader)) return {};
   const auto position = std::ranges::find(shader.inputs, dx::VALUE_POSITION, &dx::Element::system_value);
   if (position == shader.inputs.end() || shader.outputs.size() != 1 || shader.temps_at == 0) return {};
   position->rw_mask |= 0xF;

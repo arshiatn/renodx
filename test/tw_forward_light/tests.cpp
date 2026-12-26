@@ -1,0 +1,515 @@
+// Attila's forward shaders whose light is ours to give (forward_rows.h), on the card, each its own program with made-up inputs (R-3372,
+// bar L0). forward_light.exe <folder of the programs, HASH.cso> [plant]. Every SOLID and BLENDED row, 128 x 128 pixels in 64 flat tiles:
+// (a) what surface_export.hpp's build writes, read back by forward_surface.hlsli's sums = the same registers cut out of the game's own
+//     program (the program up to the record's token, then `mov o0, value; ret`: no line of the build under test), within 1 step;
+//     the alpha = the game's own SV_Target0.w, the depth = SV_Position.z bit for bit;
+// (b) the game's target byte for byte the same;
+// (c) the triangle's normal within 0.1 degrees of the tile's, 1500 m from the origin;
+// (d) refused records 0, (e) rows not run 0, each named; a row with under 200 drawn pixels counts as not run.
+// The leaves have no target: only their record is held against the program (its checksum).
+// Plants, each must turn the run red: 1 the normal's register one too high, 2 the normal's token one instruction early, 3 the two
+// normals exchanged by the reader, 4 a record with another row's checksum, 5 the fog's share left out (wiring), 6 the rows of the
+// triangle's normal of a view half as wide (wiring).
+
+#include <windows.h>
+
+#include <d3d11.h>
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <numbers>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "../../src/games/twattila/surface_export.hpp"
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+namespace se = twattila::surface_export;
+namespace fr = twattila::forward_rows;
+
+
+constexpr UINT SIZE = 128;
+constexpr UINT TILES = 8;
+constexpr UINT TILE = SIZE / TILES;
+constexpr size_t PIXELS = size_t{SIZE} * SIZE;
+constexpr std::array<float, 3> EYE = {1060.66f, 40.f, 1060.66f};
+constexpr float FOCAL = 1.7f;  // clip x and y = FOCAL x the view's
+constexpr float NEAR_PLANE = 0.5f;
+using Float4 = std::array<float, 4>;
+
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+int plant = 0;
+
+uint32_t Hash(uint32_t value) {
+  value = (value ^ (value >> 16)) * 0x45D9F3Bu;
+  value = (value ^ (value >> 16)) * 0x45D9F3Bu;
+  return value ^ (value >> 16);
+}
+float Random(uint32_t seed) { return static_cast<float>(Hash(seed) & 0xFFFFFFu) / 16777216.f; }
+
+[[noreturn]] void Stop(const std::string& what) {
+  std::printf("FAIL %s\n", what.c_str());
+  std::exit(1);
+}
+void Require(HRESULT result, const char* what) {
+  if (FAILED(result)) Stop(std::format("{}: 0x{:08X}", what, static_cast<uint32_t>(result)));
+}
+
+struct Target {
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11Texture2D> staging;
+  ComPtr<ID3D11RenderTargetView> view;
+};
+Target MakeTarget(DXGI_FORMAT format) {
+  Target target;
+  D3D11_TEXTURE2D_DESC desc = {.Width = SIZE, .Height = SIZE, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
+  Require(device->CreateTexture2D(&desc, nullptr, target.texture.GetAddressOf()), "a target");
+  Require(device->CreateRenderTargetView(target.texture.Get(), nullptr, target.view.GetAddressOf()), "a target's view");
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  Require(device->CreateTexture2D(&desc, nullptr, target.staging.GetAddressOf()), "a staging texture");
+  return target;
+}
+template <typename T>
+std::vector<T> Read(const Target& target) {
+  context->CopyResource(target.staging.Get(), target.texture.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  Require(context->Map(target.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped), "a read back");
+  std::vector<T> values(PIXELS);
+  for (UINT row = 0; row < SIZE; ++row) std::memcpy(values.data() + size_t{row} * SIZE, static_cast<const uint8_t*>(mapped.pData) + size_t{row} * mapped.RowPitch, SIZE * sizeof(T));
+  context->Unmap(target.staging.Get(), 0);
+  return values;
+}
+
+ComPtr<ID3D11Buffer> MakeBuffer(std::span<const float> values, UINT bind, UINT stride = 0) {
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values.size_bytes()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
+                                  .MiscFlags = (stride != 0 ? UINT{D3D11_RESOURCE_MISC_BUFFER_STRUCTURED} : 0u), .StructureByteStride = stride};
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = values.data()};
+  ComPtr<ID3D11Buffer> buffer;
+  Require(device->CreateBuffer(&desc, &data, buffer.GetAddressOf()), "a buffer");
+  return buffer;
+}
+
+// A picture of noise, one for each kind the shaders read: smooth enough that a value moves over a tile, never flat.
+ComPtr<ID3D11ShaderResourceView> Noise(D3D_SRV_DIMENSION dimension) {
+  static std::map<D3D_SRV_DIMENSION, ComPtr<ID3D11ShaderResourceView>> made;
+  auto& view = made[dimension];
+  if (view) return view;
+  constexpr UINT EDGE = 32;
+  constexpr UINT MIPS = 6;
+  const UINT slices = (dimension == D3D_SRV_DIMENSION_TEXTURECUBE ? 6 : (dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY || dimension == D3D_SRV_DIMENSION_TEXTURECUBEARRAY ? 6 : 1));
+  std::vector<std::vector<float>> texels;
+  std::vector<D3D11_SUBRESOURCE_DATA> data;
+  for (UINT slice = 0; slice < slices; ++slice) {
+    for (UINT mip = 0; mip < MIPS; ++mip) {
+      const UINT edge = EDGE >> mip;
+      auto& level = texels.emplace_back(size_t{edge} * edge * 4);
+      for (size_t at = 0; at < level.size(); ++at) level[at] = 0.15f + (0.8f * Random(static_cast<uint32_t>(at) + (mip * 7919u) + (slice * 104729u) + 1u));
+    }
+  }
+  for (size_t at = 0; at < texels.size(); ++at) data.push_back({.pSysMem = texels[at].data(), .SysMemPitch = static_cast<UINT>((EDGE >> (at % MIPS)) * sizeof(Float4))});
+  if (dimension == D3D_SRV_DIMENSION_TEXTURE3D) Stop("a volume texture is read, the test has none");
+  const D3D11_TEXTURE2D_DESC desc = {.Width = EDGE, .Height = EDGE, .MipLevels = MIPS, .ArraySize = slices, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
+                                     .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                     .MiscFlags = (dimension == D3D_SRV_DIMENSION_TEXTURECUBE ? UINT{D3D11_RESOURCE_MISC_TEXTURECUBE} : 0u)};
+  ComPtr<ID3D11Texture2D> texture;
+  Require(device->CreateTexture2D(&desc, data.data(), texture.GetAddressOf()), "a noise texture");
+  Require(device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf()), "its view");
+  return view;
+}
+ComPtr<ID3D11ShaderResourceView> ShadowMap() {
+  static ComPtr<ID3D11ShaderResourceView> view;
+  if (view) return view;
+  std::vector<float> texels(32 * 32);
+  for (size_t at = 0; at < texels.size(); ++at) texels[at] = Random(static_cast<uint32_t>(at) + 55u);
+  const D3D11_SUBRESOURCE_DATA data = {.pSysMem = texels.data(), .SysMemPitch = 32 * sizeof(float)};
+  const D3D11_TEXTURE2D_DESC desc = {.Width = 32, .Height = 32, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_TYPELESS, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  ComPtr<ID3D11Texture2D> texture;
+  Require(device->CreateTexture2D(&desc, &data, texture.GetAddressOf()), "the shadow map");
+  Require(device->CreateShaderResourceView(texture.Get(), &view_desc, view.GetAddressOf()), "its view");
+  return view;
+}
+
+// A tile's plane: through a point on its middle ray, its normal at most 60 degrees off the way to the eye.
+struct Plane {
+  std::array<double, 3> normal = {};
+  double along = 0.;  // normal . (point - eye)
+};
+Plane TilePlane(UINT tile) {
+  const double angle = 2. * std::numbers::pi * Random(tile + 900u);
+  const double tilt = 1.0 * Random(tile + 1900u);
+  Plane plane = {.normal = {std::sin(tilt) * std::cos(angle), std::sin(tilt) * std::sin(angle), -std::cos(tilt)}};
+  const double far_away = 2.5 + (12. * Random(tile + 2900u));
+  const std::array<double, 2> middle = {((tile % TILES) + 0.5) / TILES, ((tile / TILES) + 0.5) / TILES};
+  const std::array<double, 3> way = {((middle[0] * 2.) - 1.) / FOCAL, (1. - (middle[1] * 2.)) / FOCAL, 1.};
+  plane.along = far_away * ((plane.normal[0] * way[0]) + (plane.normal[1] * way[1]) + (plane.normal[2] * way[2]));
+  return plane;
+}
+
+// The tiles' corners: the place from the eye in xyz, a number in w.
+ComPtr<ID3D11ShaderResourceView> corners;
+void MakeCorners() {
+  std::vector<float> values;
+  for (UINT tile = 0; tile < TILES * TILES; ++tile) {
+    const Plane plane = TilePlane(tile);
+    constexpr std::array<std::array<UINT, 2>, 6> CORNERS = {{{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}}};
+    for (const auto& corner : CORNERS) {
+      const double x = static_cast<double>((tile % TILES) + corner[0]) / TILES;
+      const double y = static_cast<double>((tile / TILES) + corner[1]) / TILES;
+      const std::array<double, 3> way = {((x * 2.) - 1.) / FOCAL, (1. - (y * 2.)) / FOCAL, 1.};
+      const double depth = plane.along / ((plane.normal[0] * way[0]) + (plane.normal[1] * way[1]) + (plane.normal[2] * way[2]));
+      for (const double part : way) values.push_back(static_cast<float>(part * depth));
+      values.push_back(static_cast<float>((tile * 4) + corner[0] + (2 * corner[1])));
+    }
+  }
+  const auto buffer = MakeBuffer(values, D3D11_BIND_SHADER_RESOURCE, sizeof(Float4));
+  Require(device->CreateShaderResourceView(buffer.Get(), nullptr, corners.GetAddressOf()), "the corners' view");
+}
+
+// The vertex shader whose output is this pixel shader's input: its place input the world position, the rest noise by corner.
+ComPtr<ID3D11VertexShader> VertexShader(ID3D11ShaderReflection* reflection, const fr::Row& row) {
+  D3D11_SHADER_DESC desc = {};
+  reflection->GetDesc(&desc);
+  std::string outputs;
+  std::string code;
+  for (UINT at = 0; at < desc.InputParameters; ++at) {
+    D3D11_SIGNATURE_PARAMETER_DESC input = {};
+    reflection->GetInputParameterDesc(at, &input);
+    if (input.SystemValueType == D3D_NAME_POSITION) continue;
+    if (input.SystemValueType != D3D_NAME_UNDEFINED) return nullptr;
+    const auto width = static_cast<uint32_t>(std::bit_width(static_cast<uint32_t>(input.Mask)));
+    const std::string type = std::format("{}{}", (input.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? "uint" : (input.ComponentType == D3D_REGISTER_COMPONENT_SINT32 ? "int" : "float")), width);
+    outputs += std::format("  {} v{} : {}{};\n", type, input.Register, input.SemanticName, input.SemanticIndex);
+    code += (input.Register == row.place) ? std::format("  drawn.v{} = ({})float4(corner.xyz + float3({}, {}, {}), 1.f);\n", input.Register, type, EYE[0], EYE[1], EYE[2])
+                                          : std::format("  drawn.v{} = ({})Noise(uint(corner.w), {}u);\n", input.Register, type, input.Register);
+  }
+  static std::map<std::string, ComPtr<ID3D11VertexShader>> made;
+  auto& shader = made[outputs + code];
+  if (shader) return shader;
+  const std::string source = std::format(R"(StructuredBuffer<float4> corners : register(t0);
+struct Drawn {{
+  float4 position : SV_Position;
+{}}};
+float Part(uint value) {{ value = (value ^ (value >> 16)) * 0x45D9F3Bu; value = (value ^ (value >> 16)) * 0x45D9F3Bu; return float((value ^ (value >> 16)) & 0xFFFFFFu) / 16777216.f; }}
+// Near one value a tile, so that no texture coordinate jumps and a normal stays a direction.
+float4 Noise(uint corner, uint input) {{
+  const uint tile = (corner >> 2) * 4u;
+  float4 value;
+  [unroll] for (uint part = 0; part < 4; ++part) value[part] = 0.2f + 0.7f * Part(tile * 64u + input * 4u + part + 1u) + 0.1f * Part(corner * 977u + input * 4u + part + 77u);
+  return value;
+}}
+Drawn main(uint id : SV_VertexID) {{
+  const float4 corner = corners[id];
+  Drawn drawn;
+  drawn.position = float4(corner.xy * {}, corner.z - {}, corner.z);
+{}  return drawn;
+}}
+)", outputs, FOCAL, NEAR_PLANE, code);
+  ComPtr<ID3DBlob> compiled;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, compiled.GetAddressOf(), errors.GetAddressOf()))) {
+    Stop(std::format("a vertex shader: {}\n{}", (errors ? static_cast<const char*>(errors->GetBufferPointer()) : ""), source));
+  }
+  Require(device->CreateVertexShader(compiled->GetBufferPointer(), compiled->GetBufferSize(), nullptr, shader.GetAddressOf()), "a vertex shader");
+  return shader;
+}
+
+ComPtr<ID3D11PixelShader> PixelShader(std::span<const uint8_t> code) {
+  ComPtr<ID3D11PixelShader> shader;
+  if (code.empty() || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))) return nullptr;
+  return shader;
+}
+
+// The game's program cut at `value`'s token, its register handed out. No part of the build under test.
+std::vector<uint8_t> CutAt(std::span<const uint8_t> code, const fr::Value& value) {
+  twattila::dxbc::Program program = twattila::dxbc::Read(code);
+  program.tokens.resize(value.token);
+  program.tokens.insert(program.tokens.end(), {54u | (5u << 24), 2u | (0xFu << 4) | (2u << 12) | (1u << 20), 0u, 2u | (1u << 2) | (uint32_t{value.swizzle} << 4) | (1u << 20), value.reg, 62u | (1u << 24)});
+  program.tokens[1] = static_cast<uint32_t>(program.tokens.size());
+  return twattila::dxbc::Write(code, program);
+}
+
+void Bind(ID3D11ShaderReflection* reflection) {
+  D3D11_SHADER_DESC desc = {};
+  reflection->GetDesc(&desc);
+  static std::map<std::pair<UINT, UINT>, ComPtr<ID3D11Buffer>> buffers;
+  static ComPtr<ID3D11SamplerState> smooth;
+  static ComPtr<ID3D11SamplerState> compared;
+  if (!smooth) {
+    D3D11_SAMPLER_DESC sampler = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
+    Require(device->CreateSamplerState(&sampler, smooth.GetAddressOf()), "a sampler");
+    sampler.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    sampler.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+    Require(device->CreateSamplerState(&sampler, compared.GetAddressOf()), "a comparing sampler");
+  }
+  for (UINT at = 0; at < desc.BoundResources; ++at) {
+    D3D11_SHADER_INPUT_BIND_DESC bound = {};
+    reflection->GetResourceBindingDesc(at, &bound);
+    if (bound.Type == D3D_SIT_CBUFFER) {
+      D3D11_SHADER_BUFFER_DESC size = {};
+      reflection->GetConstantBufferByName(bound.Name)->GetDesc(&size);
+      const UINT rows = (size.Size + 15) / 16;
+      auto& buffer = buffers[{bound.BindPoint, rows}];
+      if (!buffer) {
+        std::vector<float> values(size_t{rows} * 4);
+        for (size_t value = 0; value < values.size(); ++value) values[value] = 0.05f + (0.9f * Random(static_cast<uint32_t>(value) + (bound.BindPoint * 4096u) + 31u));
+        if (bound.BindPoint == 0) {
+          // The eye, and the camera's rectangle wide open (cb0[34]).
+          std::ranges::copy(EYE, values.begin());
+          if (rows > 34) std::ranges::copy(std::array{-1e9f, -1e9f, 1e9f, 1e9f}, values.begin() + 136);
+        }
+        buffer = MakeBuffer(values, D3D11_BIND_CONSTANT_BUFFER);
+      }
+      context->PSSetConstantBuffers(bound.BindPoint, 1, buffer.GetAddressOf());
+    } else if (bound.Type == D3D_SIT_SAMPLER) {
+      const auto& sampler = ((bound.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0 ? compared : smooth);
+      for (UINT slot = 0; slot < bound.BindCount; ++slot) context->PSSetSamplers(bound.BindPoint + slot, 1, sampler.GetAddressOf());
+    } else if (bound.Type == D3D_SIT_TEXTURE) {
+      const bool depth = std::string_view(bound.Name).find("shadow") != std::string_view::npos && bound.Dimension == D3D_SRV_DIMENSION_TEXTURE2D;
+      const auto view = (depth ? ShadowMap() : Noise(bound.Dimension));
+      for (UINT slot = 0; slot < bound.BindCount; ++slot) context->PSSetShaderResources(bound.BindPoint + slot, 1, view.GetAddressOf());
+    } else {
+      Stop(std::format("{} has a kind of input the test does not make ({})", bound.Name, static_cast<int>(bound.Type)));
+    }
+  }
+}
+
+// forward_surface.hlsli's sums.
+struct Surface {
+  float depth = 0.f;
+  std::array<double, 3> normal = {};
+  std::array<double, 3> triangle_normal = {};
+  std::array<double, 3> albedo = {};
+  std::array<double, 4> specular = {};  // and roughness, in their steps: before the power
+  double fog_share = 0.;
+  double reflectance = 0.;
+  double alpha = 0.;
+};
+std::array<double, 3> Octahedron(uint32_t packed) {
+  double x = ((packed & 0xFFFFu) * (2. / 65534.)) - 1.;
+  double y = ((packed >> 16) * (2. / 65534.)) - 1.;
+  const double z = 1. - std::abs(x) - std::abs(y);
+  const double below = std::clamp(-z, 0., 1.);
+  x += (x >= 0. ? -below : below);
+  y += (y >= 0. ? -below : below);
+  const double length = std::sqrt((x * x) + (y * y) + (z * z));
+  return {x / length, y / length, z / length};
+}
+Surface Unpack(const std::array<uint32_t, 4>& material, const std::array<uint32_t, 2>& drawn) {
+  Surface surface = {.depth = std::bit_cast<float>(drawn[0]), .normal = Octahedron(material[plant == 3 ? 1 : 0]), .triangle_normal = Octahedron(material[plant == 3 ? 0 : 1])};
+  surface.albedo = {(material[2] & 2047u) / 2047., ((material[2] >> 11) & 2047u) / 2047., (material[2] >> 22) / 1023.};
+  for (size_t part = 0; part < 4; ++part) surface.specular[part] = ((material[3] >> (8 * part)) & 255u) / 255.;
+  surface.fog_share = (drawn[1] & 0xFFFFu) / 65535.;
+  surface.reflectance = ((drawn[1] >> 16) & 255u) / 255.;
+  surface.alpha = (drawn[1] >> 24) / 255.;
+  return surface;
+}
+
+double Angle(const std::array<double, 3>& a, const std::array<double, 3>& b) {
+  const std::array<double, 3> across = {(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
+  const double sine = std::sqrt((across[0] * across[0]) + (across[1] * across[1]) + (across[2] * across[2]));
+  return std::atan2(sine, (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2])) * 180. / std::numbers::pi;
+}
+
+// How far apart in steps of the packed form, over the drawn pixels; and how much the value moves (a flat one proves nothing).
+struct Bar {
+  double apart = 0.;
+  double low = 1e30;
+  double high = -1e30;
+  void Add(double got, double want, double steps) {
+    if (!std::isfinite(want)) return;
+    const double clamped = std::clamp(want, 0., 1.);
+    apart = std::max(apart, std::abs(got - clamped) * steps);
+    low = std::min(low, clamped);
+    high = std::max(high, clamped);
+  }
+};
+
+}  // namespace
+
+int main(int count, char** words) {
+  if (count < 2) Stop("the folder of the programs is missing");
+  plant = (count > 2 ? std::atoi(words[2]) : 0);
+  constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
+  Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()), "the card");
+  MakeCorners();
+  const Target game_target = MakeTarget(DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const Target material = MakeTarget(se::FORMATS[se::MATERIAL]);
+  const Target drawn = MakeTarget(se::FORMATS[se::DRAWN]);
+  const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
+  const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  ComPtr<ID3D11RasterizerState> rasterizer;
+  Require(device->CreateRasterizerState(&rasterizer_desc, rasterizer.GetAddressOf()), "the rasterizer");
+  // dxbc.hpp FACE_ROWS_SLOT: place = (dot(row.xyz, (pixel.xy, 1))) x the view depth.
+  const float view_width = (plant == 6 ? SIZE / 2.f : static_cast<float>(SIZE));
+  const std::array<float, 12> face_rows = {2.f / (view_width * FOCAL), 0.f, -1.f / FOCAL, 0.f, 0.f, -2.f / (SIZE * FOCAL), 1.f / FOCAL, 0.f, 0.f, 0.f, 1.f, 0.f};
+  const auto face_buffer = MakeBuffer(face_rows, D3D11_BIND_CONSTANT_BUFFER);
+  context->RSSetViewports(1, &viewport);
+  context->RSSetState(rasterizer.Get());
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShaderResources(0, 1, corners.GetAddressOf());
+
+  std::array<UINT, 3> run = {};
+  UINT refused = 0;
+  UINT not_run = 0;
+  UINT failed = 0;
+  std::map<std::string, double> worst;
+  std::vector<std::string> flat;
+  for (size_t at = 0; at < fr::ROWS.size(); ++at) {
+    const fr::Row& row = fr::ROWS[at];
+    std::ifstream file(std::format("{}/{:08X}.cso", words[1], row.hash), std::ios::binary);
+    const std::vector<uint8_t> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (se::FindRow(code) != &row) {
+      ++refused;
+      std::printf("  %08X refused: another program\n", row.hash);
+      continue;
+    }
+    if (row.row_class == fr::RowClass::LEAF) {
+      ++run[2];
+      continue;
+    }
+    fr::Row used = row;
+    if (plant == 1) ++used.normal.reg;
+    if (plant == 2) {
+      size_t before = 2;
+      const auto tokens = twattila::dxbc::Read(code).tokens;
+      for (size_t token = 2; token < row.normal.token; token += twattila::dxbc::Length(tokens, token)) before = token;
+      used.normal.token = static_cast<uint16_t>(before);
+    }
+    if (plant == 4) used.checksum = fr::ROWS[(at + 1) % fr::ROWS.size()].checksum;
+    if (plant == 5) used.fog.token = 0;
+    const std::vector<uint8_t> patched = se::AddTargets(code, used);
+    if (patched.empty()) {
+      ++refused;
+      std::printf("  %08X refused: not patched\n", row.hash);
+      continue;
+    }
+    ComPtr<ID3D11ShaderReflection> reflection;
+    Require(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf())), "a reflection");
+    const auto vertex_shader = VertexShader(reflection.Get(), row);
+    const auto game = PixelShader(code);
+    const auto surface = PixelShader(patched);
+    if (!vertex_shader || !game || !surface) {
+      ++not_run;
+      std::printf("  %08X not run: %s\n", row.hash, (!vertex_shader ? "an input" : (!game ? "the game's shader" : "the patched shader")));
+      continue;
+    }
+    Bind(reflection.Get());
+    context->PSSetConstantBuffers(twattila::dxbc::FACE_ROWS_SLOT, 1, face_buffer.GetAddressOf());
+    context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+    const auto draw = [&](ID3D11PixelShader* shader, bool with_surface) {
+      constexpr Float4 NONE = {};
+      constexpr Float4 MARK = {-7.f, -7.f, -7.f, -7.f};
+      context->ClearRenderTargetView(game_target.view.Get(), MARK.data());
+      std::array<ID3D11RenderTargetView*, 3> targets = {game_target.view.Get()};
+      if (with_surface) {
+        targets[1] = material.view.Get();
+        targets[2] = drawn.view.Get();
+        context->ClearRenderTargetView(targets[1], NONE.data());
+        context->ClearRenderTargetView(targets[2], NONE.data());
+      }
+      context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), nullptr);
+      context->PSSetShader(shader, nullptr, 0);
+      context->Draw(TILES * TILES * 6, 0);
+      return Read<Float4>(game_target);
+    };
+    const auto wanted = draw(game.Get(), false);
+    const auto got = draw(surface.Get(), true);
+    const auto packed = Read<std::array<uint32_t, 4>>(material);
+    const auto depth = Read<std::array<uint32_t, 2>>(drawn);
+    // The registers at their tokens, by the game's own code; a value the program does not hold: surface_export.hpp's number.
+    const auto cut = [&](const fr::Value& value, float missing) {
+      if (value.token == 0) return std::vector<Float4>(PIXELS, Float4{missing, missing, missing, missing});
+      const auto shader = PixelShader(CutAt(code, value));
+      if (!shader) Stop(std::format("{:08X}: the program cut at {} was refused", row.hash, value.token));
+      return draw(shader.Get(), false);
+    };
+    const auto normal = cut(row.normal, 0.f);
+    const auto roughness = cut(row.roughness, 1.f);
+    const auto albedo = cut(row.albedo, 0.f);
+    const auto reflectance = cut(row.reflectance, 0.f);
+    const auto specular = cut(row.specular, 1.f);
+    const auto fog = cut(row.fog, 0.f);
+
+    const bool same = std::memcmp(wanted.data(), got.data(), wanted.size() * sizeof(Float4)) == 0;
+    std::map<std::string, Bar> bars;
+    double normal_apart = 0.;
+    double triangle_apart = 0.;
+    bool depth_right = true;
+    UINT pixels = 0;
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      const bool there = wanted[pixel][3] != -7.f;
+      if (there != (depth[pixel][0] != 0)) depth_right = false;
+      if (!there) continue;
+      ++pixels;
+      const Surface read = Unpack(packed[pixel], depth[pixel]);
+      const std::array<double, 3> normal_now = {normal[pixel][0], normal[pixel][1], normal[pixel][2]};
+      if (std::ranges::all_of(normal_now, [](double part) { return std::isfinite(part); }) && std::ranges::any_of(normal_now, [](double part) { return part != 0.; })) {
+        normal_apart = std::max(normal_apart, Angle(read.normal, normal_now));
+      }
+      const UINT x = static_cast<UINT>(pixel % SIZE);
+      const UINT y = static_cast<UINT>(pixel / SIZE);
+      const Plane plane = TilePlane(((y / TILE) * TILES) + (x / TILE));
+      // ddx_coarse and ddy_coarse of a 2 x 2 block, which never lies over a tile's edge.
+      triangle_apart = std::max(triangle_apart, Angle(read.triangle_normal, plane.normal));
+      const double way_x = (((x + 0.5) / SIZE * 2.) - 1.) / FOCAL;
+      const double way_y = (1. - ((y + 0.5) / SIZE * 2.)) / FOCAL;
+      const double view_depth = plane.along / ((plane.normal[0] * way_x) + (plane.normal[1] * way_y) + plane.normal[2]);
+      if (std::abs(read.depth - (1. - (NEAR_PLANE / view_depth))) > 1e-5) depth_right = false;
+      for (size_t part = 0; part < 3; ++part) {
+        bars["albedo"].Add(read.albedo[part], albedo[pixel][part], (part == 2 ? 1023. : 2047.));
+        bars["specular"].Add(read.specular[part], std::pow(std::clamp(double{specular[pixel][part]}, 0., 1.), 1. / 2.2), 255.);
+      }
+      bars["roughness"].Add(read.specular[3], std::pow(std::clamp(double{roughness[pixel][0]}, 0., 1.), 1. / 2.2), 255.);
+      bars["reflectance"].Add(read.reflectance, reflectance[pixel][0], 255.);
+      bars["fog share"].Add(read.fog_share, 1. - std::clamp(double{fog[pixel][0]}, 0., 1.), 65535.);
+      bars["alpha"].Add(read.alpha, wanted[pixel][3], 255.);
+    }
+    bool right = same && depth_right && normal_apart <= 0.01 && triangle_apart <= 0.1;
+    std::string line;
+    for (const auto& [name, bar] : bars) {
+      right = right && bar.apart <= 1.;
+      worst[name] = std::max(worst[name], bar.apart);
+      if (bar.apart > 1.) line += std::format(" {} {:.2f} steps", name, bar.apart);
+      if (pixels >= 200 && bar.high - bar.low < 0.01) flat.push_back(std::format("{:08X} {}", row.hash, name));
+    }
+    worst["normal, degrees"] = std::max(worst["normal, degrees"], normal_apart);
+    worst["triangle's normal, degrees"] = std::max(worst["triangle's normal, degrees"], triangle_apart);
+    if (pixels < 200) {
+      ++not_run;
+      std::printf("  %08X not run: %u pixels drawn\n", row.hash, pixels);
+      continue;
+    }
+    ++run[static_cast<size_t>(row.row_class)];
+    if (!right) {
+      ++failed;
+      std::printf("  %08X wrong: target %s, depth %s, normal %.4f, triangle %.4f degrees%s\n", row.hash, (same ? "same" : "DIFFERS"), (depth_right ? "right" : "WRONG"), normal_apart, triangle_apart, line.c_str());
+    }
+  }
+  for (const auto& [name, apart] : worst) std::printf("worst %s: %.4f\n", name.c_str(), apart);
+  std::printf("flat over the picture (proves only its place): %zu\n", flat.size());
+  for (const auto& name : flat) std::printf("  flat %s\n", name.c_str());
+  std::printf("rows: solid %u of 241, blended %u of 123, leaves %u of 40 (the record alone); refused %u, not run %u, wrong %u\n", run[0], run[1], run[2], refused, not_run, failed);
+  const bool passed = run[0] == 241 && run[1] == 123 && run[2] == 40 && refused == 0 && not_run == 0 && failed == 0;
+  std::printf("%s L0\n", (passed ? "PASS" : "FAIL"));
+  return (passed ? 0 : 1);
+}
