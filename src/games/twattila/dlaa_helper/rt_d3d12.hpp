@@ -6638,6 +6638,7 @@ class RtScene12 {
 #endif
   // The made ResourceRows of `names`, every NRD denoiser's history and Path-Traced Torch Light's (between requests, resting
   // in their states) copied into `saved`: a copy each in video memory with `vram`, else read back; `*bytes` their size.
+  // Twice that must be free for the first: Windows makes a copy without room too and moves other memory off the card.
   // False: `why` says why.
   bool SaveResources(const std::vector<std::string_view>& names, bool vram, std::vector<SavedResource>* saved, uint64_t* bytes, std::string* why) {
     saved->clear();
@@ -6665,6 +6666,16 @@ class RtScene12 {
     for (size_t index = 0; index < playback_.places_count && places_[1]; ++index) {
       saved->push_back({.name = std::format("places_{}", index), .resource = places_[index].Get()});
     }
+    for (const SavedResource& resource : *saved) {
+      const D3D12_RESOURCE_DESC desc = resource.resource->GetDesc();
+      *bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+    }
+    if (vram) {
+      if (const uint64_t room = FreeVideoRoom().bytes; room < *bytes * 2) {
+        *why = std::format("{} MB of video memory free, less than twice the snapshot's {} MB", room >> 20, *bytes >> 20);
+        return false;
+      }
+    }
     ID3D12GraphicsCommandList4* list = RecorderList();
     if (list == nullptr || !WaitFor(own_value_)) {
       *why = "no command list for the snapshot";
@@ -6672,12 +6683,11 @@ class RtScene12 {
     }
     std::vector<Readback> readbacks;
     for (SavedResource& resource : *saved) {
-      D3D12_RESOURCE_DESC desc = resource.resource->GetDesc();
-      *bytes += device_->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
       if (!vram) {
         CopyToReadback(list, resource.name.c_str(), resource.resource, resource.state, &readbacks);
         continue;
       }
+      const D3D12_RESOURCE_DESC desc = resource.resource->GetDesc();
       const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
       // A buffer is made in COMMON whatever it is asked (Buffer's note); its copy's write promotes it to COPY_DEST.
       const D3D12_RESOURCE_STATES state =
@@ -7672,10 +7682,12 @@ class RtScene12 {
         const bool no_stop = GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_NO_STOP", nullptr, 0) != 0;
         // A play waits for the whole set (Lockstep) with its video memory held: made beside each other, taken by MakePso below. One after
         // another they took it 3 s with the driver's cache warm, 34 to 126 s without. SET_THREADS: a cold one takes ~.3 GB of memory.
+        // At normal priority, for no game draws beside a play; set at each pipeline, as OnCompilerThreads lowers a thread that runs already.
         if (player_ && each_delay == 0) {
           constexpr size_t SET_THREADS = 8;
           OnCompilerThreads(SET_THREADS, [&](size_t first) {
             for (size_t index = first; index < kernels.size() && !unified_stop_; index += SET_THREADS) {
+              SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
               const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
               const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(),
                                                               .CS = {.pShaderBytecode = code.data(), .BytecodeLength = code.size()}};

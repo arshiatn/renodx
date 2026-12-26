@@ -873,14 +873,11 @@ class Resident {
       }
     }
     if (!TakeSnapshot(scene_.get(), false, &snapshot_, why)) return false;
-    const DXGI_QUERY_VIDEO_MEMORY_INFO memory = Memory();
-    if (memory.Budget > memory.CurrentUsage && memory.Budget - memory.CurrentUsage >= snapshot_.bytes * 2) {
-      std::string vram_why;
-      if (Snapshot<RtScene12> in_vram; TakeSnapshot(scene_.get(), true, &in_vram, &vram_why)) {
-        snapshot_ = std::move(in_vram);
-      } else {
-        options_.log("[TW resident] The snapshot stays read back: " + vram_why);
-      }
+    std::string vram_why;
+    if (Snapshot<RtScene12> in_vram; TakeSnapshot(scene_.get(), true, &in_vram, &vram_why)) {
+      snapshot_ = std::move(in_vram);
+    } else {
+      options_.log("[TW resident] The snapshot stays read back: " + vram_why);
     }
     {
       std::scoped_lock lock(mutex_);

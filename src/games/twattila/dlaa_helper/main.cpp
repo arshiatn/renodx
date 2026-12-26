@@ -459,7 +459,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                  [&](uint32_t shift, std::string* why) {
                                                    namespace serve = twattila::dlaa_helper::serve;
                                                    serve::Snapshot<twattila::dlaa_helper::RtScene12> snapshot;
-                                                   if (!serve::TakeSnapshot(player.get(), true, &snapshot, why)
+                                                   std::string vram_why;
+                                                   if (!serve::TakeSnapshot(player.get(), true, &snapshot, &vram_why)
                                                        && !serve::TakeSnapshot(player.get(), false, &snapshot, why)) {
                                                      *why = std::format("frame offset {}: no snapshot: {}", shift, *why);
                                                      return false;
@@ -478,8 +479,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                        fields += std::format("{}{}", (at == 0) ? "" : ",", frame);
                                                      }
                                                    }
-                                                   LogWithTime(std::format("[TW player] frame offset {}: frame fields {}; {}", shift, fields,
-                                                                           player->RestoredStamps())
+                                                   LogWithTime(std::format("[TW player] frame offset {}: frame fields {}; {}; snapshot of {} MB {}", shift, fields,
+                                                                           player->RestoredStamps(), snapshot.bytes >> 20,
+                                                                           snapshot.vram ? "in video memory" : "read back (" + vram_why + ")")
                                                                    .c_str());
                                                    return true;
                                                  },
