@@ -2134,6 +2134,9 @@ class RtScene12 {
       add_ahead(RT_NRD_FRONT_BOUNCE_SH);
       add_ahead(RT_NRD_FRONT_REFLECT);
       add_ahead(RT_NRD_FRONT_REFLECT_OCCLUSION);
+#if defined(RENODX_NRD_PAIR)
+      add_ahead(RT_NRD_FRONT_PAIR);
+#endif
       add_query_ahead(RT_PATH_NRD, RT_PATH_NRD_OMM);
       add_query_ahead(RT_PATH_ONE_NRD, RT_PATH_ONE_NRD_OMM);
       add_query_ahead(RT_PATH_GI_NRD, RT_PATH_GI_NRD_OMM);
@@ -2184,7 +2187,8 @@ class RtScene12 {
 #if defined(RENODX_NRD)
       // Every denoiser EnsureNrd is asked for, with its finishing pass: the Denoiser row is in the graphics menu, and a card without
       // Ray Reconstruction starts with NRD [NV: NRD-Sample makes all its denoisers' at its start, NRDSample.cpp:875-891;
-      // NRDIntegration.hpp Recreate]. One that fails here is made, and said, by EnsureNrd.
+      // NRDIntegration.hpp Recreate; the pair: RTXDI FullSample fdbd9b3 SceneRenderer.cpp:902-910]. One that fails here is made, and said, by
+      // EnsureNrd.
       const auto nrd_ahead = std::to_array<std::pair<nrd::Denoiser, std::span<const unsigned char>>>({
           {nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, RT_NRD_FINISH_SUN_VIEW_Z},
           {nrd::Denoiser::REBLUR_DIFFUSE_OCCLUSION, RT_NRD_FINISH_AMBIENT_VIEW_Z},
@@ -2192,6 +2196,9 @@ class RtScene12 {
           {nrd::Denoiser::REBLUR_DIFFUSE_SH, RT_NRD_FINISH_BOUNCE_SH},
           {nrd::Denoiser::REBLUR_SPECULAR, RT_NRD_FINISH_REFLECT},
           {nrd::Denoiser::REBLUR_SPECULAR_OCCLUSION, RT_NRD_FINISH_REFLECT_OCCLUSION},
+#if defined(RENODX_NRD_PAIR)
+          {nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR, RT_NRD_FINISH_PAIR},
+#endif
       });
       for (const auto& [denoiser, finish] : nrd_ahead) {
         std::string error;

@@ -30,7 +30,7 @@ START_FAULTS = {  # the call's line put in this form
 }
 FAULTS = ('RT_REFLECT_RESERVOIR_SHARC', 'RT_REFLECT_ONE_SHARC', 'RT_REFLECT_WHOLE', 'RT_REFLECT_ONE_WHOLE', 'RT_REFLECT_ONE_WHOLE_SHARC', 'RT_REFLECT_FILTER_WHOLE',
           'RT_SMOKE_LIGHT', 'RT_GI_FINAL_NRD', 'RT_FOG_MARCH', 'RT_FOG_CELLS_PICK', 'RT_FOG_CELLS_WALK', 'RT_FOG_CELLS_LAST', 'RT_FOG_CELLS_NEIGHBOURS',
-          'RT_NRD_FRONT_REFLECT')
+          'RT_NRD_FRONT_REFLECT', 'RT_NRD_FRONT_PAIR')
 
 
 def changed():
@@ -115,9 +115,9 @@ def missing(found):
 
 def denoisers_missing(text):
     """NRD's denoisers that EnsureNrd is asked for, each with its finishing pass (nrd_programs_'s key), and make_ahead does not name so."""
-    lines, _ = code_lines(text)
+    lines, conditions = code_lines(text)
     ahead = block(lines, r'const auto make_ahead = \[&\] \{', '    };')
-    named = {pair for i in ahead for pair in re.findall(r'\{nrd::Denoiser::(\w+), (RT_NRD_FINISH_\w+)\}', lines[i])}
+    named = {pair for i in ahead if not in_lab(conditions[i]) for pair in re.findall(r'\{nrd::Denoiser::(\w+), (RT_NRD_FINISH_\w+)\}', lines[i])}
     code = '\n'.join(lines)
     asked = set()
     for call in re.finditer(r'\bEnsureNrd\((?:(?!\bEnsureNrd\()[^;])*', code):
@@ -179,8 +179,11 @@ def main():
         print("BAD the fault \"NRD's fronts made by EnsureNrd itself\" is not found")
     light, occlusion = '{nrd::Denoiser::REBLUR_SPECULAR, RT_NRD_FINISH_REFLECT}', '{nrd::Denoiser::REBLUR_SPECULAR_OCCLUSION, RT_NRD_FINISH_REFLECT_OCCLUSION}'
     without = text.replace(light + ',\n', '\n')
+    pair = '#if defined(RENODX_NRD_PAIR)\n          {nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR, RT_NRD_FINISH_PAIR},\n#endif\n'
     swapped = text.replace(light, light.replace('REFLECT}', 'REFLECT_OCCLUSION}')).replace(occlusion, occlusion.replace('REFLECT_OCCLUSION}', 'REFLECT}'))
-    for fault, planted, count in (("NRD's REBLUR_SPECULAR taken out", without, 1), ("NRD's two reflection finishes swapped", swapped, 2)):
+    for fault, planted, count in (("NRD's REBLUR_SPECULAR taken out", without, 1), ("NRD's two reflection finishes swapped", swapped, 2),
+                                  ("NRD's pair taken out", text.replace(pair, ''), 1), ("NRD's pair with the reflections' finish", text.replace('RT_NRD_FINISH_PAIR},', 'RT_NRD_FINISH_REFLECT},'), 1),
+                                  ("NRD's pair in the recorder's build alone", text.replace(pair, pair.replace('RENODX_NRD_PAIR', 'RENODX_RECORDER')), 1)):
         if not denoisers and len(denoisers_missing(planted)) != count:
             unseen.append(fault)
             print(f'BAD the fault "{fault}" is not found')
@@ -194,7 +197,7 @@ def main():
         if count != 1 or not {'RT_ENV_FIT', 'RT_ENV_PICTURE_FIT'} <= missing(programs(planted)).keys():
             unseen.append(fault)
             print(f'BAD the fault "{fault}" is not found')
-    print(f'FAIL: {len(red)} programs, {len(denoisers)} denoisers, {len(past)} past MakePso, {len(unseen)} faults not found' if red or denoisers or past or unseen else f'PASS, {len(FAULTS) + len(START_FAULTS) + 3} faults found')
+    print(f'FAIL: {len(red)} programs, {len(denoisers)} denoisers, {len(past)} past MakePso, {len(unseen)} faults not found' if red or denoisers or past or unseen else f'PASS, {len(FAULTS) + len(START_FAULTS) + 6} faults found')
     return 1 if red or denoisers or past or unseen else 0
 
 

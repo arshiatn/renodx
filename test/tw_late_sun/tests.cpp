@@ -47,7 +47,8 @@
 //              fault=own_ground, fault=own_water: the trace, the reflections name this frame's as last frame's. They must fail, by the
 //              textures and by the picture (a picture that does not tell: exit 0).
 //   case=ahead (route=nrd): the player's first battle picture without Ray Reconstruction (R-3403): sun, ambient occlusion, Light Bounce in both
-//              of its forms, reflections and specular occlusion with the game's cube. The bars, by the helper's log: each of NRD's six denoisers
+//              of its forms, reflections and specular occlusion with the game's cube; then a torch that NRD cleans (RT_DI_NRD), in three frames
+//              behind the pictures. The bars, by the helper's log: each of NRD's seven denoisers
 //              made once, with pipelines made ahead ("its pipelines kept"), and no "A program was made inside a request". PICTURES: a hash of
 //              each picture after the last frame, for a run beside another helper. A helper whose list lacks one of them must fail.
 // fault=blocks: the late surface stands in the ray tracing structure as a solid. It must fail (the bed's sun is gone).
@@ -164,7 +165,7 @@ int main(int argc, char** argv) {
   // With the guides under NRD and Ray Reconstruction, as the game's sets.
   const auto prepare = [&] {
     return Prepare(game.device.Get(), TEXTURE_WIDTH, TEXTURE_HEIGHT, by_nrd || reconstructed || turns || !guides.empty(), true, DXGI_FORMAT_UNKNOWN, turns || ahead,
-                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .environment = ahead, .late_light = true, .places = places});
+                   UPSCALER_DLSS, FG_BACKEND_DLSS, 0u, false, {.input_size = inputs, .environment = ahead, .torch_di = ahead, .late_light = true, .places = places});
   };
   Check(Reached([&] {
           return prepare() && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) != 0
@@ -448,11 +449,29 @@ int main(int argc, char** argv) {
       std::printf(" %s %016zx", name, std::hash<std::string_view>{}({reinterpret_cast<const char*>(bytes.data()), bytes.size()}));
     }
     std::printf("\n");
+    // A torch over the ground: its light in NRD's denoiser for the torches and the paths, alone, for no Light Bounce waits for it.
+    constexpr uint32_t TORCHES = RT_DI_LIGHTS | RT_DI_NRD;
+    const std::array<std::array<float, 4>, 1> torches = {{{static_cast<float>(view.eye[0]) + 2.f, 2.f, static_cast<float>(view.eye[2]) + 8.f, 12.f}}};
+    const std::array<std::array<float, 4>, 1> colours = {{{8.f, 4.f, 2.f, 0.f}}};
+    const auto torch_all = [&] {
+      return TraceScene(game.context.Get(), {.flags = RT_SUN_SHADOWS | RT_AMBIENT_OCCLUSION | RT_LOCAL_LIGHTS | RT_DETAILS | RT_NRD, .sun_softness = 1.f, .frame = frame, .width = width,
+                                             .height = height, .captures = captures, .lights = torches, .light_colours = colours, .view_projection = view.view_projection, .eye = eye_now(),
+                                             .scene_flags = RT_SCENE_AO_GUIDES, .di_flags = TORCHES})
+             && TraceDi(game.context.Get(), {.frame = frame, .width = width, .height = height, .di_flags = TORCHES});
+    };
+    for (uint32_t step = 0; step < 3; ++step) {
+      Check(prepare(), "the set");
+      ++frame;
+      Check(torch_all(), "the torch's requests answered");
+      game.QueueTail();
+      Check(game.TailReached(), "the game's GPU gets past the torch");
+    }
     Shutdown();
     CheckClosed();
     std::ifstream file("renodx-tw-dlaa64.log", std::ios::binary);
-    std::array<std::pair<std::string_view, std::array<size_t, 2>>, 6> denoisers = {{{"NRD SIGMA: ", {}}, {"NRD REBLUR (AO): ", {}}, {"NRD REBLUR (Light Bounce): ", {}},
-                                                                                    {"NRD REBLUR SH (Light Bounce): ", {}}, {"NRD REBLUR (specular occlusion): ", {}}, {"NRD REBLUR (reflections): ", {}}}};
+    std::array<std::pair<std::string_view, std::array<size_t, 2>>, 7> denoisers = {{{"NRD SIGMA: ", {}}, {"NRD REBLUR (AO): ", {}}, {"NRD REBLUR (Light Bounce): ", {}},
+                                                                                    {"NRD REBLUR SH (Light Bounce): ", {}}, {"NRD REBLUR (specular occlusion): ", {}}, {"NRD REBLUR (reflections): ", {}},
+                                                                                    {"NRD REBLUR (torches and Light Bounce): ", {}}}};
     size_t late_programs = 0;
     for (std::string line; std::getline(file, line);) {
       late_programs += static_cast<size_t>(line.find("A program was made inside a request") != std::string::npos);

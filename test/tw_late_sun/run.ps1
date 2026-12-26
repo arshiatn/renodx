@@ -3,7 +3,7 @@ param(
   [Parameter(Mandatory)][string]$RealHelper,
   # One line a run: the program's words (tests.cpp). None: every case.
   [string[]]$Rows = @(),
-  [double]$NeedVramGb = 5,
+  [double]$NeedVramGb = 8,  # case=ahead: all of NRD's denoisers and a torch's memory at once
   [double]$NeedRamGb = 4,
   [switch]$BuildOnly,
   [switch]$RunOnly,
