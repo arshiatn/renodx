@@ -2,7 +2,7 @@
 # game's shader dump (bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso, not in the repository). The exes in tools\tw\testbin\tw_fast_geometry_shader\<worktree>
 # (the maintainer's excluded folder; the mark's file lies beside them): this tree's header, and a copy of it with every fault of $Faults planted, one of them on at a
 # run (Fault("name")): its part has to fail.
-# The run holds a shared ticket of tools/tw's GPU lock (expected: about 60 s; stopped at 60 s an exe); -NoLock: the caller holds it. No software drawing: there is no -Warp.
+# The run holds a shared ticket of tools/tw's GPU lock (expected: about 60 s; stopped at 240 s an exe: beside other jobs of the card it overran 60 s with every line PASS); -NoLock: the caller holds it. No software drawing: there is no -Warp.
 # -Step build: the exes alone (through the build queue), run: what is built. -Parts: only these ("first": one shader with the debug layer, always first).
 # The build needs a renodx-twattila.addon64 build's include folder (part host: the embedded shaders): build\twattila.include, or -Include.
 param([switch]$NoLock, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Include = '')
@@ -103,9 +103,9 @@ try {
     $out = Join-Path $testBuild "$($run[1..($run.Count - 1)] -join '_').log"
     $process = Start-Process -FilePath (Join-Path $testBuild $run[0]) -ArgumentList $arguments -WorkingDirectory $testBuild -NoNewWindow -PassThru -RedirectStandardOutput $out
     $handle = $process.Handle  # keeps the exit code
-    if (-not $process.WaitForExit(60000)) {
+    if (-not $process.WaitForExit(240000)) {
       $process.Kill()
-      throw "stopped after 60 s: $($run -join ' ')"
+      throw "stopped after 240 s: $($run -join ' ')"
     }
     $lines = Get-Content -LiteralPath $out
     $lines | Where-Object { $_ -match '^(PASS|FAIL|DEVICE|form:|time:|run |debug|----)' } | ForEach-Object { if ($run.Count -lt 3 -or $_ -match 'CONTROL|DEVICE') { $_ } }
