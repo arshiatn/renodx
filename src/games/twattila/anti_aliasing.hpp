@@ -1063,11 +1063,17 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   const std::array<ID3D11ShaderResourceView*, MODEL_VIEWS> model_views = {
       material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get()), dlaa_bridge::bridge.rt_sun.srv.Get()};
   native->CSSetShaderResources(MODEL_SLOT, MODEL_VIEWS, model_views.data());
-  constexpr UINT LOBE_SLOT = 13;  // aa_rr_guides.cs water_lobe
-  ComPtr<ID3D11ShaderResourceView> game_lobe_slot;
-  native->CSGetShaderResources(LOBE_SLOT, 1, game_lobe_slot.GetAddressOf());
-  auto* const lobe = (water_lobe != nullptr ? water_lobe() : nullptr);
-  native->CSSetShaderResources(LOBE_SLOT, 1, &lobe);
+  constexpr UINT LOBE_SLOT = 13;  // aa_rr_guides.cs water_lobe, forward_drawn
+  constexpr UINT LOBE_VIEWS = 2;
+  std::array<ID3D11ShaderResourceView*, LOBE_VIEWS> game_lobe_views = {};
+  native->CSGetShaderResources(LOBE_SLOT, LOBE_VIEWS, game_lobe_views.data());
+  // The solid things' own surfaces, where Apply lays them over these guides next.
+  ComPtr<ID3D11ShaderResourceView> forward_drawn;
+  if (drawn_depth != nullptr && runtime.objects.rr_surface_guides) {
+    forward_drawn = object_motion::Surface(runtime.frame)[surface_export::DRAWN];
+  }
+  const std::array<ID3D11ShaderResourceView*, LOBE_VIEWS> lobe_views = {(water_lobe != nullptr ? water_lobe() : nullptr), forward_drawn.Get()};
+  native->CSSetShaderResources(LOBE_SLOT, LOBE_VIEWS, lobe_views.data());
 #endif
   auto& bridge = dlaa_bridge::bridge;
   ComPtr<ID3D11ComputeShader> game_shader;
@@ -1180,7 +1186,10 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
   for (auto* view : game_model_views) {
     if (view != nullptr) view->Release();
   }
-  native->CSSetShaderResources(LOBE_SLOT, 1, game_lobe_slot.GetAddressOf());
+  native->CSSetShaderResources(LOBE_SLOT, LOBE_VIEWS, game_lobe_views.data());
+  for (auto* view : game_lobe_views) {
+    if (view != nullptr) view->Release();
+  }
 #endif
   return true;
 }
@@ -1596,7 +1605,6 @@ inline bool PrepareDevice(ID3D11Device* device) {
 #endif
                     && (late_guides_shader.empty() || compute(late_guides_shader, &objects.rr_late_guides))
                     && (fsr_masks_shader.empty() || compute(fsr_masks_shader, &objects.fsr_masks))
-                    && (surface_guides_shader.empty() || compute(surface_guides_shader, &objects.rr_surface_guides))
                     && sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, &objects.linear_clamp)
                     && sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, &objects.point_clamp)
                     && lookup(AREATEX_WIDTH, AREATEX_HEIGHT, DXGI_FORMAT_R8G8_UNORM, areaTexBytes, AREATEX_PITCH,
@@ -1612,6 +1620,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
     renodx::utils::log::w("[Total War] Anti-aliasing: could not create its shaders or textures.");
     objects = {};
     objects.device = device;
+  } else if (!surface_guides_shader.empty() && !compute(surface_guides_shader, &objects.rr_surface_guides)) {
+    // It reads the guides it writes, which a D3D11 card may not offer [Microsoft: D3D11.3 functional specification, typed UAV load].
+    renodx::utils::log::i("[Total War] Anti-aliasing: Ray Reconstruction gets no surface of what fades here (its shader was refused).");
   }
   return made;
 }
@@ -2454,15 +2465,15 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     if (scaled) UploadSettings(native, settings);
     // The guides are the sun light draws' G-buffer's (on water RewriteGuides', the water's alone, as its rays need them); the
     // depth and motion above have what was drawn since, or Ray Reconstruction gets two surfaces in one pixel.
-    // Before the solid things' own surfaces: this one knows only that something was drawn there. A frame without such a
-    // draw has nothing for it to write.
+    // Before the solid things' own surfaces, which are laid over what stands behind them. A frame without such a draw has
+    // nothing for it to write.
     if (reconstruct && runtime.settings.late_guides && objects.rr_late_guides && runtime.gbuffer_frame == runtime.frame
         && runtime.late_draw_frame == runtime.frame) {
       WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()},
                   (runtime.settings.water_guide == WATER_GUIDE_FADED ? dlaa_bridge::bridge.motion.srv.Get() : nullptr), nullptr, depth_view);
     }
     // Ray Reconstruction's guides where a solid thing lit itself in its own draw since they were written: its own surface
-    // (surface_export.hpp), at the camera they were written with.
+    // (surface_export.hpp) over them by its alpha, at the camera they were written with.
     if (const auto surface = object_motion::Surface(runtime.frame);
         reconstruct && objects.rr_surface_guides && surface[surface_export::DRAWN]) {
       const auto& bridge = dlaa_bridge::bridge;

@@ -3838,11 +3838,10 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
              });
     });
     if (follows) {
-      const auto* row = surface_export::FindRow(code);
       replaced = std::exchange(pixel_shaders.shaders[info->pipeline.handle],
                                GamePixelShader{.hash = (details != info->shader_details.end() ? details->shader_hash : 0u),
                                                .code = {code.begin(), code.end()},
-                                               .surface_row = (row != nullptr && surface_export::Exports(*row) ? row : nullptr)});
+                                               .surface_row = surface_export::ExportRow(code)});
       pixel_shaders.generation.fetch_add(1, std::memory_order_release);
     }
   }

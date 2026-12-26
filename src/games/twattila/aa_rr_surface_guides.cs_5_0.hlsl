@@ -5,8 +5,13 @@
 
 // Attila Ray Reconstruction's guides of what the game lights in its own draw after the G-buffer (surface_export.hpp:
 // ropes and nets, what fades), right before Ray Reconstruction runs: at the pixels where that draw's depth is the final one, its own
-// surface in place of the ground's behind it; the others keep theirs. The same terms as aa_rr_guides.cs_5_0.hlsl's opaque
-// surfaces: that shader's lighting reads its reflectance, gloss and colours as the G-buffer's lights do.
+// surface over the guides of what stands behind it (aa_rr_guides; TW_RR_LATE leaves them there); the others keep theirs. The
+// same terms as aa_rr_guides.cs_5_0.hlsl's opaque surfaces: that shader's lighting reads its reflectance, gloss and colours as
+// the G-buffer's lights do.
+// - How much over: the alpha the game lays its colour over the scene with, for both albedos and the roughness [NV: NVIDIA's Godot
+//   fork 49a825d raytracing_closest_hit_common_inc.glsl:788-804, `p_cover`; the rule that never both albedos are 0 on the mix,
+//   raytracing_common_inc.glsl:105-116]. Normal and hit distance are its own, whole, as the depth and the motion are [NV: DLSS-RR
+//   Integration Guide 310.9.16 3.4.1, 3.4.3: of one surface; aa_rr_guides' water the same].
 #include "./forward_surface.hlsli"
 #include "./motion.hlsli"
 #include "./rr_specular.hlsli"
@@ -42,10 +47,12 @@ void main(uint3 id : SV_DispatchThreadID)
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
   const float n_dot_v = dot(surface.normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
-  const float3 specular = RrSpecularAlbedo(surface.reflectance * surface.specular, linear_roughness, n_dot_v);
-  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(surface.albedo * (1.f - surface.reflectance), specular), 1.f);
+  const float cover = surface.alpha;
+  const float3 specular = lerp(specular_albedo[id.xy].rgb, RrSpecularAlbedo(surface.reflectance * surface.specular, linear_roughness, n_dot_v), cover);
+  const float3 diffuse = lerp(diffuse_albedo[id.xy].rgb, surface.albedo * (1.f - surface.reflectance), cover);
+  diffuse_albedo[id.xy] = float4(RrDiffuseAlbedo(diffuse, specular), 1.f);
   specular_albedo[id.xy] = float4(specular, 1.f);
   normals[id.xy] = float4(surface.normal, 0.f);
-  roughness[id.xy] = linear_roughness;
+  roughness[id.xy] = lerp(roughness[id.xy], linear_roughness, cover);
   specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(linear_roughness);
 }

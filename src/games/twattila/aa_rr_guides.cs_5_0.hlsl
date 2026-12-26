@@ -57,8 +57,13 @@
 //   which write no G-buffer; not seen with Screen Space Reflections off, which has no such pass: they keep the guides of
 //   what is behind them): no hit distance of what is behind them (0, RrHitDistanceWithoutRay), and a surface of their own: the albedos
 //   3.4.1 / 3.4.2 give a pixel without one (0.5, 0) and [OURS until their shader gives its own values, R-2534: a normal that
-//   faces the camera and roughness 1: a matte surface, the same all over a rope, so no noise].
+//   faces the camera and roughness 1: a matte surface, the same all over a rope, so no noise]. One whose draw wrote its own
+//   surface (forward_drawn; aa_rr_surface_guides lays it over these guides right after): the pixel as it was without it, by the
+//   reflection pass's depth; without that depth it stays as it is.
 #include "./rr_specular.hlsli"
+#ifdef TW_RR_LATE
+#include "./motion.hlsli"
+#endif
 
 // The material flag that marks water (gbuffer_material's alpha x 255); 0u: none (an includer whose water never enters the
 // G-buffer and whose alpha means something else).
@@ -97,6 +102,7 @@ Texture2D<float4> bed_diffuse_albedo : register(t7);  // the sun light draws' gu
 Texture2D<float4> bed_specular_albedo : register(t8);
 Texture2D<float> bed_roughness : register(t9);
 Texture2D<float4> water_refraction : register(t10);  // the water draws' picture of the bed; alpha: how far they bend it
+Texture2D<uint2> forward_drawn : register(t14);      // surface_export.hpp DRAWN; unbound: 0, nothing drawn
 SamplerState linear_clamp : register(s0);
 // The water draws' own, as bound there (Water Clarity's in it: other numbers for the rivers than for the seas).
 cbuffer lighting_VS_PS : register(b1) {
@@ -201,7 +207,11 @@ void main(uint3 id : SV_DispatchThreadID)
   const bool skin = model == 3u;
   const bool water = !sky && model <= 1u && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;
 #ifdef TW_RR_LATE
-  const float depth = drawn_depth[id.xy];
+  const float depth_now = drawn_depth[id.xy];
+  const uint own_depth = forward_drawn[id.xy].x;
+  const bool own_surface = own_depth != 0u && MotionDepthMatches(asfloat(own_depth), depth_now);
+  if (own_surface && (g_late_layers & LATE_PASS_DEPTH) == 0u) return;
+  const float depth = own_surface ? pass_depth[id.xy] : depth_now;
   const bool drawn_since = (g_late_layers & LATE_PASS_DEPTH) != 0u && depth != pass_depth[id.xy];
   if (!water && !drawn_since) return;
 #else

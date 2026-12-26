@@ -46,11 +46,8 @@ constexpr std::array<uint32_t, 3> ROPES = {0xDF98CBDF, 0x330D72E3, 0xB9B8931C};
 
 // RENODX_TW_FORWARD_LIGHT=1: every solid row's surface and light, off until its bars have passed under each denoiser.
 inline bool Asked() {
-  static const bool asked = [] {
-    std::array<char, 2> value = {};
-    return GetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
-  }();
-  return asked;
+  std::array<char, 2> value = {};
+  return GetEnvironmentVariableA("RENODX_TW_FORWARD_LIGHT", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
 }
 
 // The record of a game's pixel shader, by its own checksum; null: none.
@@ -62,9 +59,11 @@ inline const forward_rows::Row* FindRow(std::span<const uint8_t> code) {
   return (row != forward_rows::ROWS.end() ? &*row : nullptr);
 }
 
-// Whether the solid draws of `row`'s shader write their surface.
-inline bool Exports(const forward_rows::Row& row) {
-  return row.row_class == forward_rows::RowClass::SOLID && (Asked() || std::ranges::find(ROPES, row.hash) != ROPES.end());
+// The record of a game's pixel shader whose solid draws write their surface; null: another's, the interface's own figures too.
+inline const forward_rows::Row* ExportRow(std::span<const uint8_t> code) {
+  const auto* row = FindRow(code);
+  const bool exports = row != nullptr && row->row_class == forward_rows::RowClass::SOLID && (Asked() || std::ranges::find(ROPES, row->hash) != ROPES.end());
+  return (exports ? row : nullptr);
 }
 
 // `code` with its surface in SV_Target1 and 2 too, each value kept where the program has finished it; empty: not `row`'s program, or one
