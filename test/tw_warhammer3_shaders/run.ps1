@@ -2,7 +2,8 @@
 # 1C3500F0, 70F4C9F9), Reflection Quality's water march (EF6B7767 against ssr_game_march), Modded Auto Exposure, the sun mask's
 # contact march off (E6BCBA8A, F09472EC), the point lights' shadows under the rays (the map per untraced light, the rays' per traced
 # one), the resolve under the rays without the hits' mips (Skip the Game's Reflection Passes), the sun light builds without a
-# shadow (76A707E5, F9F8CE80), the rays' cut-outs, the upscaler's optional inputs and the far trees' cards.
+# shadow (76A707E5, F9F8CE80), the rays' cut-outs, the upscaler's optional inputs, the far trees' cards and, below 100% render scale,
+# the waters' bed and the reads of the depth (below_100.hpp).
 # -GameShaders: the folder of the game's dumped csos, only read. -Built: the add-on's compiled shaders
 # (build\twwarhammer3.include\embed after a twwarhammer3 build). -OutDir: where the test exe is built and run (ATN's
 # antivirus-excluded test folder, tools\tw\testbin); else build\.
@@ -13,12 +14,13 @@
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # screen_space_shadows.hpp's Patch and PatchAmbient are copied out of this tree, and out of -Before (the commit before the sun builds
-# without a shadow took the rays': a control), into the build folder's sun_patch.h (the add-on's header needs ReShade's).
-# -Part shadows: parts 4 and 8 to 12 alone; -Part reflections: 6, 7 and 13 alone (-Built needs 0x89AF6FF5.cso only). -Part motion: 14 and 15 alone (-Built is not read). -Step build: the exe alone (the build queue's part); -Step run: the exe it made.
+# without a shadow took the rays': a control), into the build folder's sun_patch.h (the add-on's header needs ReShade's); so is
+# water_effects.hpp's PatchWaterScaleLine, which runs behind the battle waters' bend.
+# -Part shadows: parts 4 and 8 to 12 alone; -Part reflections: 6, 7 and 13 alone (-Built needs 0x89AF6FF5.cso only). -Part motion: 14 and 15 alone, -Part below100: 16 alone (-Built is not read). -Step build: the exe alone (the build queue's part); -Step run: the exe it made.
 # amd64 only (Warhammer III is 64-bit).
 param([string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twwarhammer3_pack\cso', [string]$Built = '',
       [string]$Lock = '', [string]$OutDir = '', [string]$Older = '', [string]$Before = '1bddaccb6',
-      [ValidateSet('', 'shadows', 'reflections', 'motion')][string]$Part = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$NoLock)
+      [ValidateSet('', 'shadows', 'reflections', 'motion', 'below100')][string]$Part = '', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Built -eq '') { $Built = Join-Path $repairRoot 'build\twwarhammer3.include\embed' }
@@ -39,6 +41,11 @@ if ($Step -ne 'run') {
     $slots = ($text -split "`r?`n" | Where-Object { $_ -match '^constexpr UINT \w+_SLOT' }) -join "`n"
     $header += "namespace $($one[0]) {`nusing namespace twattila;`n$slots`n$($text.Substring($start, $end - $start))`n}  // namespace $($one[0])`n"
   }
+  $text = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\water_effects.hpp'))
+  $start = $text.IndexOf('inline std::vector<uint8_t> PatchWaterScaleLine(')
+  $end = $text.IndexOf("// The game's bytes as created", $start)
+  if ($start -lt 0 -or $end -lt 0) { throw 'water_effects.hpp changed: update run.ps1' }
+  $header += "namespace water_text {`nusing namespace twattila;`n$($text.Substring($start, $end - $start))`n}  // namespace water_text`n"
   [IO.File]::WriteAllText((Join-Path $testBuild 'sun_patch.h'), $header)
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation

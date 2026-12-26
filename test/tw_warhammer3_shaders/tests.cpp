@@ -1,7 +1,7 @@
 // Warhammer III's shaders against the game's on the GPU at 3840 x 2160 (src/games/twwarhammer3; R-618, R-631).
 // tests.exe <the game's dumped csos (dump_shader_twwarhammer3_pack\cso)> <the add-on's built csos (build\twwarhammer3.include\embed)> <repo>
 //   [<an older build's csos>]; WH3_SHADERS_PART=shadows: parts 4 and 8 to 12 alone; =reflections: parts 6, 7 and 13 alone;
-//   =motion: parts 14 and 15 alone.
+//   =motion: parts 14 and 15 alone; =below100: part 16 alone.
 // 1. Casters the rays take as dynamic (rt_scene streams the game's vertex shader out and makes world positions of its
 //    SV_Position with the frame's camera, RT_HOST.camera: the camera buffer's c10-c13 and its inverse): 03298FD5 (campaign
 //    rigid texture blend), 1C3500F0 (siege vertex-push tentacles, against its own world output TEXCOORD1) and 70F4C9F9
@@ -41,6 +41,7 @@
 //     (dxbc.hpp), against the game's own draw of last frame. And the game's own motion with the test on last frame's w.
 // 15. The end of a device takes its own shaders with the test on last frame's w (object_motion.hpp), not another device's: they are made
 //     while the game loads, never again at a draw.
+// 16. Below 100% render scale: the waters' bed and five reads of the depth where they are at 100% (below_100.hpp).
 // Parts 8 to 11 compare on the GPU (their bars leave the driver's rounding its room).
 #include <windows.h>
 #include <d3d11.h>
@@ -76,10 +77,12 @@
 
 #include "../tw_device.hpp"
 #include "../tw_particle_history/mock_reshade.hpp"
+#include "../../src/games/twwarhammer3/depth_address.hpp"
 #include "../../src/games/twwarhammer3/object_motion.hpp"
 #include "../../src/games/twwarhammer3/shared.h"
 #include "../../src/games/twwarhammer3/sun_shadows.hpp"
 #include "../../src/games/twwarhammer3/velocity_pixel_shaders.hpp"
+#include "../../src/games/twwarhammer3/water_bend.hpp"
 
 // The add-on's log needs a module with ReShade's names: this program.
 extern "C" __declspec(dllexport) const char* const NAME = "Warhammer III shader test";
@@ -3188,6 +3191,8 @@ static void TestDeviceEnd(const std::string& pack) {
   CHECK(!other_ended[1] && !both_ended, "a device's end leaves its shaders");
 }
 
+#include "./below_100.hpp"
+
 int main(int argc, char** argv) {
   if (argc < 4) {
     std::printf("usage: tests <the game's csos> <the add-on's built csos> <repo> [<the older build's csos>]\n");
@@ -3212,7 +3217,13 @@ int main(int argc, char** argv) {
     std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
   }
+  if (std::string_view(part.data()) == "below100") {
+    below_100::Test(argv[1]);
+    std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+    return failures == 0 ? 0 : 1;
+  }
   if (std::string_view(part.data()) != "shadows") {
+    below_100::Test(argv[1]);
     TestLastPlaces(argv[1], argv[3]);
     TestGameMotion(argv[1]);
     TestDeviceEnd(argv[1]);

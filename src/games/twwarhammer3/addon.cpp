@@ -64,6 +64,7 @@
 #include "./building_masks.hpp"
 #include "./cut_out_masks.hpp"
 #include "./dead_units.hpp"
+#include "./depth_address.hpp"
 #include "./depth_of_field.hpp"
 #include "./faded_pixel_shaders.hpp"
 #include "./game_gi.hpp"
@@ -73,6 +74,7 @@
 #include "./resolution_scale.hpp"
 #include "./sun_shadows.hpp"
 #include "./taa_dlss.hpp"
+#include "./water_bend.hpp"
 #include "./more_tests.hpp"
 #include "../twrome2/engine_tweaks.hpp"
 #include "../twwarhammer2/ao_trace.hpp"
@@ -4009,6 +4011,7 @@ bool AttachAddon() {
   // After the fog's light draw's own hooks: only its target and constant buffers are read, after the draw.
   renodx::utils::command_action::Register(
       reflections::OnFogLight, {.shader_hash = 0xA8F5202D, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  renodx::utils::pipeline::RegisterOnCreateCallback(twwarhammer3::depth_address::OnCreate);
   twattila::water_effects::water_shaders = WATER_SHADERS;
   renodx::utils::pipeline::RegisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   renodx::utils::pipeline::RegisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
@@ -4017,6 +4020,20 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  // After OnWaterDraw: a battle water's copy below 100% holds what that one's does.
+  twwarhammer3::water_bend::battle_water_rows = [](std::span<const uint8_t> code, uint32_t hash) {
+    const auto& water = *std::ranges::find(WATER_SHADERS, hash, &twattila::water_effects::WaterShader::hash);
+    std::vector<uint8_t> patched = twattila::water_effects::PatchWaterCaustics(code, water);
+    if (!patched.empty()) {
+      patched = twattila::water_effects::PatchWaterAbsorption(patched, water.opacity);
+    }
+    int line_sites = 0;
+    if (auto lined = twattila::water_effects::PatchWaterScaleLine(patched, &line_sites); !lined.empty()) {
+      patched = std::move(lined);
+    }
+    return patched;
+  };
+  twwarhammer3::water_bend::Install();
   // Registration order is run order at a sun draw. The guides first: the trace asks whether they were written this frame.
   for (const auto& draw : LIGHT_BOUNCE_DRAWS) {
     renodx::utils::command_action::Register(
@@ -4134,6 +4151,8 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnShadowSizeDraw);
   twwarhammer3::object_motion::Uninstall();
   twwarhammer3::vfx_particles::Uninstall();
+  twwarhammer3::water_bend::Uninstall();
+  renodx::utils::pipeline::UnregisterOnCreateCallback(twwarhammer3::depth_address::OnCreate);
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   renodx::utils::pipeline::UnregisterOnInitCallback(twattila::water_effects::OnInitMaterialWater);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
