@@ -1788,6 +1788,7 @@ void SampledClone(Test* test) {
                 "W22 a clone with " + std::to_string(samples) + " sample(s) by a rule that adds unordered access: format " + std::to_string(desc.Format)
                     + ", " + std::to_string(desc.SampleDesc.Count) + " sample(s), bind flags " + std::to_string(desc.BindFlags) + refused);
   }
+  test->device.created.clear();  // W10 counts what utils holds, not the test
   test->DebugMessages("W22");
 }
 

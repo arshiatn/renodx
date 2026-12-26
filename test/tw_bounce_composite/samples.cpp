@@ -23,7 +23,8 @@
 //      the next frame on the game's own. No resolve for two frames: no line, the third frame's resolve is RGBA16F.
 //  D3D11's debug layer silent in all of it (warnings and worse). The video memory at 3840 x 2160 is printed (365 MB with 4 samples, 630 MB with
 //  8 of the design's, 33 MB of them the Light Bounce's own copy, which is not made here).
-// samples.exe: beside a ReShade64.dll named d3d11.dll, whose ReShade.log it reads. samples.exe time: the cost instead (for a quiet PC alone).
+// samples.exe: beside a ReShade64.dll named dxgi.dll, whose ReShade.log it reads (named d3d11.dll it takes the place of the one whose
+// D3D11Core* exports the debug layer imports: no device). samples.exe time: the cost instead (for a quiet PC alone).
 #define RENODX_TW_TRACED_GI_FORM
 #define ImTextureID ImU64
 
@@ -894,8 +895,9 @@ void Silent(const std::string& part) {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const bool times = argc > 1 && std::strcmp(argv[1], "time") == 0;
+  LoadLibraryW(L"dxgi.dll");
   const HMODULE d3d11 = LoadLibraryW(L"d3d11.dll");
-  Need(reshade::register_addon(GetModuleHandleW(nullptr)), "d3d11.dll beside this program is not ReShade");
+  Need(reshade::register_addon(GetModuleHandleW(nullptr)), "dxgi.dll beside this program is not ReShade");
   // The add-on's own order: the run's ends and the resolve before the resource upgrade's events (InstallRunEnds).
   upgrade::use_resource_cloning = true;
   resource::use_resource_erase = true;

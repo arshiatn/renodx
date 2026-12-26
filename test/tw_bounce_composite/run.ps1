@@ -3,11 +3,11 @@
 # The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it).
 # -Moving: bars 24 and 25 alone, then its row W9 with D3D11's debug layer. -Step build / run: one half (the build queue's part, the GPU lock's part).
 # -Mutants: the planted faults instead, each a build of its own with one place of the module changed (clang's file overlay; no
-# file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
+# file of this tree is written); each must fail its bar. -Only M3,M5: those alone; without -Mutants -Only 27: that program alone (0, 12, 27). -OutDir: where the programs are built and run.
 # -Callers: the faults of light_bounce_history.hlsli once in each of its four callers beside the resolve, the shaders alone (rows W15, W15o, by
 # the program of a run without -Callers in the same -OutDir): -Step build compiles them, run judges them.
 # -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for the bars 12 (proxy.cpp) and 27 (samples.cpp), copied
-# beside them as d3d11.dll; without one the two are left out, with a line. The cost of bar 27's pictures, on a quiet PC alone:
+# beside them as d3d11.dll and as dxgi.dll; without one the two are left out, with a line. The cost of bar 27's pictures, on a quiet PC alone:
 # reshade_run27\twin_samples.exe time.
 # -Nrd: NVIDIA's NRD, built (build\downloads\nrd\NRD_d3d11), its passes' headers beside -Include (twattila.nrd): the module as Attila 64's
 # release build has it, for every bar; without them bar 18 is left out, with a line.
@@ -224,8 +224,8 @@ $faults = @(
   # resolve; WIRING, the game's resolve not heard; the twin of textures the game let go of, or with the Light Bounce off, kept; a refusal kept
   # for a light that is gone; a light with samples asked for unordered access too; the game's copy of it not heard; its quality level not
   # asked; a light with samples given its twin with the Light Bounce off.
-  @('M170', 27, $upgrade, 'new_desc.texture.format = resource_info->clone_target->new_format;', 'new_desc.texture.format = resource_info->desc.texture.format;'),
-  @('M171', 27, $bounce, '(native->*bound.set)(bound.slot, 1, &view);', ''),
+  @('M183', 27, $upgrade, 'new_desc.texture.format = resource_info->clone_target->new_format;', 'new_desc.texture.format = resource_info->desc.texture.format;'),
+  @('M184', 27, $bounce, '(native->*bound.set)(bound.slot, 1, &view);', ''),
   @('M172', 27, $bounce, 'if (!std::ranges::equal(moved, targets)) {', 'if (false) {'),
   @('M173', 27, $bounce, '  reshade::register_event<reshade::addon_event::resolve_texture_region>(internal::OnResolveLight);', ''),
   @('M174', 27, $bounce, 'if (auto& twin = internal::runtime.twin; twin.texture', 'if (auto& twin = internal::runtime.twin; false && twin.texture'),
@@ -250,7 +250,7 @@ if ((Test-Path -LiteralPath (Join-Path $Nrd '_Bin\NRD.lib')) -and (Test-Path -Li
   "OPEN bar 18: no NRD in $Nrd or no headers in $nrdHeaders"
   $faults = @($faults | Where-Object { $_[1] -ne 18 })
 }
-if ($Only) { $Only = Get-PartNames $Only ($faults | ForEach-Object { $_[0] }) }
+if ($Only) { $Only = Get-PartNames $Only $(if ($Mutants) { $faults | ForEach-Object { $_[0] } } else { '0', '12', '27' }) }
 $games = Join-Path $repairRoot 'src\games\twattila'
 $callersFolder = Join-Path $OutDir 'callers'
 # Bar 27's rule for the light is the add-on's: its two usage lines word for word.
@@ -260,9 +260,9 @@ foreach ($usage in '.usage_set = static_cast<uint32_t>(reshade::api::resource_us
   }
 }
 # The bars with a program of their own, under ReShade.
-$proxied = @{ 12 = @('twin_proxy', 'proxy.cpp'); 27 = @('twin_samples', 'samples.cpp') }
+$proxied = @{ 12 = @('twin_proxy', 'proxy.cpp', 'd3d11.dll'); 27 = @('twin_samples', 'samples.cpp', 'dxgi.dll') }
 $programOf = { param($name, $bar) if ($proxied.ContainsKey($bar)) { "$($proxied[$bar][0])$name" } else { "bounce_composite$name" } }
-$programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { @('', 0, '', '', '', ''), @('', 12, '', '', '', ''), @('', 27, '', '', '', '') })
+$programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { @('', 0, '', '', '', ''), @('', 12, '', '', '', ''), @('', 27, '', '', '', '') | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[1] } })
 if ($ReShade -eq '') {
   'OPEN bars 12 and 27: no -ReShade, the twin under the real ReShade is not run'
   $programs = @($programs | Where-Object { -not $proxied.ContainsKey($_[1]) })
@@ -358,7 +358,7 @@ try {
       # In a folder of its own: every other program takes Windows' d3d11.dll.
       $folder = Join-Path $OutDir "reshade_run$(if ($program[1] -ne 12) { $program[1] })$($program[0])"
       New-Item -ItemType Directory -Force -Path $folder | Out-Null
-      Copy-Item -Force -LiteralPath $ReShade -Destination (Join-Path $folder 'd3d11.dll')
+      Copy-Item -Force -LiteralPath $ReShade -Destination (Join-Path $folder $proxied[$program[1]][2])
       Copy-Item -Force -LiteralPath $path -Destination $folder
       $path = Join-Path $folder (Split-Path -Leaf $path)
       Push-Location $folder
