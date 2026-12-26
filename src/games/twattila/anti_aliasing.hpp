@@ -145,6 +145,26 @@ struct SceneReaders {
 // aa_rr_surface_guides.cs_5_0.hlsl, a host's whose solid things lit in their own draw give Ray Reconstruction their own
 // surface (surface_export.hpp), set before the device's objects are made; empty: none do.
 static std::span<const uint8_t> surface_guides_shader = {};
+// aa_rr_guides_last.cs_5_0.hlsl, a host's whose fog lies in the picture Ray Reconstruction gets (64-bit Attila): that fog over
+// its two colour guides too. Empty: they stay.
+static std::span<const uint8_t> last_guides_shader = {};
+// Its test switches, read once. RENODX_TW_RR_FOG_GUIDES=1: the fog, until test F has passed, then on for all (0: the guides without it [NV: RTX
+// Remix's and the glTF renderer's]). RENODX_TW_RR_GRAY_GUIDES=1: the forest's bright and gray guide.
+struct LastGuides {
+  bool fogged = false;
+  bool gray = false;
+};
+inline const LastGuides& LastGuidesAsked() {
+  static const LastGuides asked = [] {
+    const auto on = [](const wchar_t* name) {
+      std::array<wchar_t, 4> value = {};
+      GetEnvironmentVariableW(name, value.data(), static_cast<DWORD>(value.size()));
+      return value[0] == L'1';
+    };
+    return LastGuides{.fogged = on(L"RENODX_TW_RR_FOG_GUIDES"), .gray = on(L"RENODX_TW_RR_GRAY_GUIDES")};
+  }();
+  return asked;
+}
 
 // Settings::shine_marks, aa_rr_guides' g_shine_marks: which surfaces get NO_SHINE_MARK (material_id.hlsli).
 constexpr uint32_t SHINE_MARKS_NONE = 0;
@@ -313,7 +333,7 @@ constexpr float RECONSTRUCTION_BRIGHTEST_GREYS = 4096.f;
 struct GuidesCamera {
   std::array<float, 16> inverse_view_projection = {};
   std::array<float, 3> position = {};
-  float padding = 0.f;
+  float pixel_angle = 0.f;  // aa_rr_guides_last's gray arm (RENODX_TW_RR_GRAY_GUIDES): a pixel's size one metre away; 0: off
   std::array<float, 2> inverse_render_size = {};
   float water_roughness = 0.f;  // Settings::water_roughness
   uint32_t reflection_squared_lobe = 0;  // Settings::reflection_squared_lobe (Attila's guide; Pharaoh's and Troy's stop before it)
@@ -426,6 +446,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> rr_guides;  // Ray Reconstruction's guides, written in `guides_frame`
   ComPtr<ID3D11ComputeShader> rr_late_guides;  // late_guides_shader
   ComPtr<ID3D11ComputeShader> rr_surface_guides;  // surface_guides_shader
+  ComPtr<ID3D11ComputeShader> rr_last_guides;  // last_guides_shader; null: the card has no typed unordered access loads
   ComPtr<ID3D11Buffer> guides_camera;
   uint64_t guides_frame = UINT64_MAX;
   // The last frame they were written from that frame's sun light draws' G-buffer (OnSunDraw, or TraceGuides at a trace
@@ -571,6 +592,7 @@ struct Runtime {
   uint64_t sharpened_frame = UINT64_MAX;   // the last frame the host's sharpener ran
   uint64_t debug_view_frame = UINT64_MAX;  // before the tone mapper: the last frame its Debug View had its turn
   uint64_t upscaled_frame = UINT64_MAX;    // the last frame DLSS answered
+  uint64_t fog_numbers_frame = UINT64_MAX;  // the last frame the battle fog's numbers were written (NoteFogNumbers)
   uint64_t depth_upscaled_frame = UINT64_MAX;  // DLSS below 100%: the last frame UpscaleDepth ran
   uint64_t copy_upscaled_frame = UINT64_MAX;   // the same for the scene's depth's copy (Install's full_depth_copy)
   // The upscaler before the tone mapper: this frame's scene (its readers are told by it), whether the result stands in
@@ -1615,6 +1637,15 @@ inline bool PrepareDevice(ID3D11Device* device) {
     renodx::utils::log::w("[Total War] Anti-aliasing: could not create its shaders or textures.");
     objects = {};
     objects.device = device;
+  } else if (!last_guides_shader.empty()) {
+    // Not one of the above: it reads what it writes. A card without such loads refuses it, and the guides' format is asked for by itself:
+    // it is not in the set that comes with them [Microsoft: "Typed unordered access view (UAV) loads", D3D11: "optionally and individually"].
+    D3D11_FEATURE_DATA_FORMAT_SUPPORT2 guide = {.InFormat = DXGI_FORMAT_R11G11B10_FLOAT};
+    if (FAILED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &guide, sizeof(guide)))
+        || (guide.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) == 0
+        || FAILED(device->CreateComputeShader(last_guides_shader.data(), last_guides_shader.size(), nullptr, objects.rr_last_guides.ReleaseAndGetAddressOf()))) {
+      renodx::utils::log::i("[Total War] Anti-aliasing: this GPU can not read a texture while it writes it: no fog in Ray Reconstruction's guides.");
+    }
   }
   return made;
 }
@@ -2475,6 +2506,28 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
             surface[surface_export::DEPTH].Get(), depth_view},
            {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get(),
             ((bridge.hit_distance_written || bridge.hit_distance_filled) ? bridge.rr_hit_distance.uav.Get() : nullptr)});
+      native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
+      bind(nullptr, {}, {});
+      native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
+    }
+    // The last writer of the two colour guides: the fog in the picture lies over them too, "inseparable" [NV:
+    // dx12_forest_ray_tracing fog_apply.comp.hlsl:39, renderer.cpp:2466-2475]. Only by this frame's numbers: a frame without a
+    // fog draw has none in its picture. The next frame's trace request comes before its sun light draws write the guides again and
+    // looks cloth's colour up in them: rt_core.hpp TraceTakesGuides has them written before it.
+    const bool gray_guides = LastGuidesAsked().gray;
+    const bool fogged = LastGuidesAsked().fogged && runtime.fog_numbers_frame == runtime.frame && dlaa_bridge::bridge.rt_sun.srv;
+    if (reconstruct && objects.rr_last_guides && (fogged || gray_guides)) {
+      const auto& bridge = dlaa_bridge::bridge;
+      const GuidesCamera guides_camera = {
+          .inverse_view_projection = runtime.camera.inverse_view_projection,
+          .position = runtime.camera.position,
+          .pixel_angle = (gray_guides ? (2.f / (std::abs(runtime.camera.projection[5]) * static_cast<float>(input_height))) : 0.f),
+          .inverse_render_size = {1.f / static_cast<float>(input_width), 1.f / static_cast<float>(input_height)},
+      };
+      native->UpdateSubresource(objects.guides_camera.Get(), 0, nullptr, &guides_camera, 0, 0);
+      native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
+      bind(objects.rr_last_guides.Get(), {depth_view, (fogged ? bridge.rt_sun.srv.Get() : nullptr)},
+           {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get()});
       native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
       bind(nullptr, {}, {});
       native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
@@ -4044,6 +4097,12 @@ inline float MainFocalPixels() {
 inline bool GameMsaa() {
   const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.msaa_frame != UINT64_MAX && internal::runtime.msaa_frame + 1 >= internal::runtime.frame;
+}
+
+// The battle fog's numbers stand in the bridge's sun texture, written at this frame's fog draw (rt_scene.hpp OnFogDraw).
+inline void NoteFogNumbers() {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::runtime.fog_numbers_frame = internal::runtime.frame;
 }
 
 // Whether the G-buffer guides (Ray Reconstruction's, also ray tracing's paths') were written this frame.

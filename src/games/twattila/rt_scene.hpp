@@ -406,6 +406,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
                           && static_cast<int>(sliders.denoiser_fsr) == ray_regeneration::DENOISER_RAY_REGENERATION,
       .faster_ao = sliders.faster_ao != 0.f,
       .ray_reconstruction = ray_reconstruction,
+      .guides_rewritten = ray_reconstruction && !anti_aliasing::last_guides_shader.empty()
+                          && (anti_aliasing::LastGuidesAsked().fogged || anti_aliasing::LastGuidesAsked().gray),
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .shadows_only = sliders.sun_shadows != 0.f && dlaa,
@@ -2404,7 +2406,8 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
     const std::unique_lock lock(runtime.mutex);
     const auto& bridge = dlaa_bridge::bridge;
     // Who reads the numbers (rt_battle_fog.hlsli). Each new reader adds its own term.
-    const bool wanted = (runtime.settings.reflections && runtime.settings.reflection_fog) || internal::TorchReal();
+    const bool wanted = (runtime.settings.reflections && runtime.settings.reflection_fog) || internal::TorchReal()
+                        || (runtime.settings.ray_reconstruction && anti_aliasing::LastGuidesAsked().fogged);
     ComPtr<ID3D11Buffer> lighting;
     ComPtr<ID3D11Buffer> fog;
     if (wanted) {
@@ -2434,6 +2437,7 @@ constexpr auto OnFogDraw = []<typename Context>(Context& command) -> renodx::uti
         native->CSSetConstantBuffers(1, 1, game_second.GetAddressOf());
         native->CSSetConstantBuffers(2, 1, game_third.GetAddressOf());
         runtime.fog_numbers_frame = runtime.frame;
+        anti_aliasing::NoteFogNumbers();
       }
     }
   }
