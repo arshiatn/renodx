@@ -26,7 +26,7 @@
 //    shader as one of two compiled variants at whole draws, R-641); every distinct draw of the patch must match one.
 //    CONTROL (where 4 holds): the patch at zw 1/3 on the whole overlay has more values past 1e-5 off every variant seen
 //    than any variant gap seen.
-// A row whose pictures (3 to 6) are not right is drawn once more: the driver's first compile of new bytes (see there).
+// A row whose pictures (3 to 6) are not right is drawn again, at most TRIES times (see there).
 // Listed: the patch at 33% against the game at 100% (other sites show there too: the ocean's refraction distortion).
 // OVERLAY_GAME=<folder>: that game alone; OVERLAY_DUMP=<hash>: its patched bytes written, nothing drawn.
 // tests.exe <repo> <dumps folder>
@@ -705,12 +705,13 @@ int main(int argc, char** argv) {
           notes += std::format(" CHAIN AT 100% {} values not bit-equal", bits);
         }
       }
-      // The pictures: a row that is not right is drawn a second time, both lines printed. The driver may draw bytes it has never
-      // seen by a first compile of its own for a while (12-26: two rows red in the first run of new bytes, green in every one
-      // after); a wrong patch is wrong both times.
+      // The pictures: a row that is not right is drawn again, each line printed. The driver draws one shader as one of two pictures,
+      // changing from draw to draw (Pharaoh's 7513D88C, 12-26: 31 of 240 draws in one program; bytes it had never seen were right
+      // in 25 of 25 starts, so not its first compile), and 5 compares two draws. A wrong patch is wrong every time.
+      constexpr int TRIES = 8;
       const bool codes_ok = ok;
       const std::string code_notes = notes;
-      for (int start = 1; start <= 2; ++start) {
+      for (int start = 1; start <= TRIES; ++start) {
         ok = codes_ok;
         notes = code_notes;
         // 3-6: the seed whose one-texel textures reach the overlay.
@@ -801,7 +802,7 @@ int main(int argc, char** argv) {
             notes += " THE ZW 1 CONTROL PASSED";
           }
         }
-        const bool again = codes_ok && !ok && start == 1;
+        const bool again = codes_ok && !ok && start < TRIES;
         std::printf(
             "%s; chain %s; overlay %s (seed %u); 33%%: mapping %llu of %llu apart (largest %.3g), CONTROL %llu, zw 1 "
             "bits %llu (variants %zu, patch draws %zu, largest gap %zu, CONTROL %llu past 1e-5); against 100%% %llu "
