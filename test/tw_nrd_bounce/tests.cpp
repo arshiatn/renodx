@@ -1060,8 +1060,8 @@ class Denoised {
     DrawInto(watch.Get(), {sums.targets[0].Get()}, {{3, light[0]}, {4, light[1]}, {5, last_.read.Get()}}, grid_, sum.Get());
   }
 
-  // The next frame. `seen`: its G-buffer, motion, cameras and whether the history begins anew.
-  void Frame(const Prepared& prepared, BounceNrd::Frame seen) {
+  // The next frame. `seen`: its G-buffer, motion, cameras and whether the history begins anew. `times`: the card's milliseconds for NRD's part.
+  void Frame(const Prepared& prepared, BounceNrd::Frame seen, std::vector<double>* times = nullptr) {
     static uint32_t next_index = 1000;  // one count for every denoiser: the add-on's clock goes by it
     const uint32_t index = next_index++;
     Trace(prepared, index % 64);
@@ -1076,23 +1076,22 @@ class Denoised {
     seen.index = index;
     twattila::nrd11_clock.Tick(index, double{FRAME_MS} * index);
     std::string error;
-    context->Begin(disjoint_.Get());
-    context->End(stamps_[0].Get());
+    if (times != nullptr) {
+      context->Begin(disjoint_.Get());
+      context->End(stamps_[0].Get());
+    }
     nrd_.Draw(context.Get(), seen, &error);
+    if (!error.empty()) Stop(error);
+    if (times == nullptr) return;
     context->End(stamps_[1].Get());
     context->End(disjoint_.Get());
-    if (!error.empty()) Stop(error);
-  }
-
-  // The card's time for the last frame's Draw.
-  double Milliseconds() const {
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
     std::array<UINT64, 2> at = {};
     while (context->GetData(disjoint_.Get(), &clock, sizeof(clock), 0) == S_FALSE) Sleep(0);
     for (size_t stamp = 0; stamp < at.size(); ++stamp) {
       while (context->GetData(stamps_[stamp].Get(), &at[stamp], sizeof(at[stamp]), 0) == S_FALSE) Sleep(0);
     }
-    return 1000.0 * static_cast<double>(at[1] - at[0]) / static_cast<double>(clock.Frequency);
+    times->push_back(1000.0 * static_cast<double>(at[1] - at[0]) / static_cast<double>(clock.Frequency));
   }
 
  private:
@@ -1180,7 +1179,15 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
   cameras.previous_view_projection = cameras.view_projection;
   const BounceNrd::Frame seen = {.gbuffer = {normal.read.Get(), nullptr, nullptr, depth.read.Get()}, .cameras = &cameras};
 
+  // Once the card is idle and what was let go of is given back.
   const auto memory = [] {
+    const D3D11_QUERY_DESC query = {.Query = D3D11_QUERY_EVENT};
+    ComPtr<ID3D11Query> idle;
+    if (FAILED(device->CreateQuery(&query, idle.GetAddressOf()))) Stop("a query");
+    context->ClearState();
+    context->End(idle.Get());
+    BOOL done = FALSE;
+    while (context->GetData(idle.Get(), &done, sizeof(done), 0) == S_FALSE) Sleep(0);
     context->Flush();
     DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
     if (FAILED(card->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) Stop("the card's memory");
@@ -1238,9 +1245,8 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
     const Texture sums = Zeros(grid);
     std::vector<double> times;
     for (uint32_t frame = 0; frame < MEASURED; ++frame) {
-      denoised.Frame(prepared, seen);
+      denoised.Frame(prepared, seen, (frame + 16 >= MEASURED) ? &times : nullptr);
       denoised.Watch(sums);
-      if (frame + 16 >= MEASURED) times.push_back(denoised.Milliseconds());
     }
     std::ranges::sort(times);
     const auto summed = ReadBack(sums.read.Get());
@@ -1267,37 +1273,41 @@ std::vector<double> Q(const Recorded& file, uint32_t scale, std::span<const Arm>
     }
     block_error = 100.0 * std::sqrt(block_error) / true_mean;
 
-    // What is left of the way from the settled light to `share` of it, percent, after 8, 16, 20 and 30 frames.
-    const double settled = mean_of(given, everywhere);
+    // What is left of the way from the settled light to `share` of it, percent, after 8, 16, 20 and 30 frames; then the same in the rectangle.
+    const std::array<double, 2> settled = {mean_of(given, everywhere), mean_of(given, in_window)};
     const auto left_of = [&](const Texture& source, double share) {
-      std::array<double, 4> left = {};
+      std::array<double, 8> left = {};
       size_t reached = 0;
       lit_by(source);
       for (uint32_t frame = 1; frame <= 30; ++frame) {
         denoised.Frame(prepared, seen);
         if (frame != std::array{8u, 16u, 20u, 30u}[reached]) continue;
         const auto shown = denoised.Given();
-        left[reached++] = 100.0 * ((mean_of([&](size_t index) { return double{shown[index][0]}; }, everywhere) / settled) - share) / (1.0 - share);
+        const auto light_now = [&](size_t index) { return double{shown[index][0]}; };
+        left[reached] = 100.0 * ((mean_of(light_now, everywhere) / settled[0]) - share) / (1.0 - share);
+        left[reached + 4] = 100.0 * ((mean_of(light_now, in_window) / settled[1]) - share) / (1.0 - share);
+        ++reached;
       }
       return left;
     };
-    const std::array<double, 4> out = left_of(no_light, 0.0);
+    const std::array<double, 8> out = left_of(no_light, 0.0);
     lit_by(light);
     for (uint32_t frame = 0; frame < SETTLE; ++frame) denoised.Frame(prepared, seen);
-    const std::array<double, 4> halved = left_of(half_light, 0.5);
+    const std::array<double, 8> halved = left_of(half_light, 0.5);
 
     const std::string row = at + " " + arm.name;
     const double in_rectangle = ((window == KEPT.end()) ? std::nan("") : percent(given, in_window));
     std::printf("  %s: light %+.2f %% (the rectangle %+.2f), darkest quarter %+.1f, brightest %+.1f | 8 x 8 picture %.1f %% off, a frame %.1f | flicker %.2f %% | "
-                "out: left after 8, 16, 20, 30 frames %.1f %.1f %.1f %.1f %% | half: %.1f %.1f %.1f %.1f %% | %.2f ms (not a speed number)\n",
+                "out: left after 8, 16, 20, 30 frames %.1f %.1f %.1f %.1f %% | half: %.1f %.1f %.1f %.1f %% (the rectangle %.1f %.1f %.1f %.1f) | %.2f ms (not a speed number)\n",
                 row.c_str(), whole, in_rectangle, by_quarter[0], by_quarter[1], block_error, frame_error, flicker, out[0], out[1], out[2], out[3], halved[0], halved[1], halved[2],
-                halved[3], times[times.size() / 2]);
-    std::printf("@kept\t%s\t%u\t%s\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f", file.name.c_str(), scale, arm.name, whole, in_rectangle, by_quarter[0], by_quarter[1], block_error,
-                frame_error, flicker);
+                halved[3], halved[4], halved[5], halved[6], halved[7], times[times.size() / 2]);
+    // Its ms, then out and half, 8 numbers each.
+    std::printf("@kept\t%s\t%u\t%s\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.4f\t%.3f", file.name.c_str(), scale, arm.name, whole, in_rectangle, by_quarter[0], by_quarter[1],
+                block_error, frame_error, flicker, times[times.size() / 2]);
     for (const auto& left : {out, halved}) {
       for (const double value : left) std::printf("\t%.3f", value);
     }
-    std::printf("\t%.3f\n", times[times.size() / 2]);
+    std::printf("\n");
     const double input = percent(taken, everywhere);
     Judge("V " + row, std::abs(input) <= 0.5 && passes_right,
           Text("the measured frames' input %+.3f %% off the truth (at most .5; in the rectangle %+.3f, told), %d pre-passes", input,
