@@ -456,9 +456,9 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
     aa.ray_reconstruction = (reconstructs ? 1.f : 0.f);
     return rt_scene::SettingsOf(*b.rt, aa, 1.f).bounce_pt_full;
   };
-  const bool restir_pt = (gi == GI_UNIFIED
-                          && rt_scene::UnifiedOn(*b.rt, AoMethodOf(b) == AO_PATHS && !screen_space_shadows::AmbientNotAsExpected(), reconstructs))
-                         || bounce_pt();
+  const bool unified = gi == GI_UNIFIED
+                       && rt_scene::UnifiedOn(*b.rt, AoMethodOf(b) == AO_PATHS && !screen_space_shadows::AmbientNotAsExpected(), reconstructs);
+  const bool restir_pt = unified || bounce_pt();
   if (key == RECONSTRUCTION_ROW) {
     return can_reconstruct
            && (ShadowMethodOf(b) == SHADOW_RAYS || AoMethodOf(b) >= AO_RAYS || gi >= GI_RAYS || (rays_reflect && level != LEVEL_LOW));
@@ -472,7 +472,7 @@ inline bool RowActs(const Bindings& b, std::string_view key, int level) {
     // ReSTIR PT's paths read no cache, only the reflections do.
     return gi >= GI_FIRST_PATHS && rt_scene::SHARC_READY && b.rt->sharc != 0.f && (!restir_pt || (rays_reflect && level != LEVEL_LOW));
   }
-  if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, restir_pt);
+  if (key == "RayTracedTorchQuality") return TorchQualityActs(b, reconstructs, unified);
   return key == "PathTracedUnifiedQuality" && restir_pt;
 }
 

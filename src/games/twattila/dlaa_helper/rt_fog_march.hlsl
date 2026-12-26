@@ -283,6 +283,7 @@ float3 GroupLight(TorchStep kept, float group, float3 light, float3 camera, floa
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
+  fade_pixel = id.xy;
   if (any(id.xy >= march_size)) return;
   const uint2 render = uint2(width, height);
   const uint turn = frame & 3u;  // [NV: renderer.cpp:2430-2440]

@@ -1399,7 +1399,8 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
       "Reflections on water, armour and metal. Need in-game Screen Space Reflections on.\n"
       "Game's SSR: the original. NVIDIA SSR: rough things reflect softly, smooth ones sharply.\n"
       "AMD FidelityFX: steadied over frames.\n"
-      "DXR: from rays, also what is off screen or hidden. Needs an upscaler.";
+      "DXR: from rays, also what is off screen or hidden. With Smoke Shadows on, smoke shows in them too, fire in smooth ones.\n"
+      "Needs an upscaler.";
   texts.reflections_middle_label = "NVIDIA SSR";
   texts.ao_paths_label = "From Global Illumination";
   texts.no_rays_tooltip = "Bend Screen-Space Shadows (Length 480), NVIDIA SSR, GT-VBAO and GT-VBGI at their Recommended\n"

@@ -11509,10 +11509,12 @@ class RtScene12 {
             std::memcpy(slot.pt_data, &water_constants, sizeof(water_constants));
             list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress() + PATHS_BYTES);
             list->SetComputeRootConstantBufferView(ROOT_PT, slot.pt->GetGPUVirtualAddress());
+            set_light_size(shared.rt_light_size);  // as the module's passes
             Mark(list, L"ReSTIR PT water");
             const PipelineSet& water_kernels = ((HitsReadMaterials() && !water_material_set_.pipelines.empty()) ? water_material_set_ : water_set_);
             list->SetPipelineState(water_kernels.pipelines[0].Get());
             list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+            set_light_size(carried_light_size);
             list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
           }
 #endif
@@ -24674,7 +24676,14 @@ class RtScene12 {
 #else
     constexpr bool neeat = false;
 #endif
-    bool lights_all = whole_list && (neeat || EnsureTorchCells());
+#if defined(RENODX_RTXDI_DI)
+    // While the torches' memory waits for its next look (EnsureDi, the same question) nobody picks from the cells here: not made, else
+    // every trace makes them and the next one gives them back.
+    const bool cells_idle = whole_list && !neeat && di_refusal_.Waits(DiMissingBytes(true, false, di_layout), frame);
+#else
+    constexpr bool cells_idle = false;
+#endif
+    bool lights_all = whole_list && (neeat || cells_idle || EnsureTorchCells());
     KeepListedLights(list, shared, version, frame, !di_asked || lights_all, slot);
     lights_all = lights_all && listed_whole_;
 #if defined(RENODX_NEEAT)
