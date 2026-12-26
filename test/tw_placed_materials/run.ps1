@@ -6,6 +6,7 @@
 # headers and of this test with it there;
 # $HelperFaults in the helper: -Step plant -Fault <name> -OutDir <folder> writes a source tree with it there, to be built with that tree's
 # dlaa_helper\build.ps1 as a recorder helper. Each with its cells and the exit code it must end with.
+# -Step build -Fault none: the exe without a fault alone, all that a recording's cells need (takes.hpp has their lines: record, play, resident).
 param([ValidateSet('build', 'plant', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Helper = '', [string]$Fault = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$Cells = 'decoded,counted,ground,rock,curved,fade,draws,draws half,kept,kept ring,kept half,kept gone,grow,debug,refused,refused late,refused_first,refused_rays,refused_growth,refused_reset')
@@ -96,6 +97,25 @@ $HelperFaults = @(
   @{ Name = 'fade_lost'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('  uint drawn = before.y;', '  uint drawn = before.y & ~FADE_MARK;')) },
   @{ Name = 'fade_mask'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_scene.hlsli'; Edits = @(, @('(value * share >= asfloat(record.w))', '(value >= asfloat(record.w))')) },
   @{ Name = 'fade_omms'; Cells = 'fade'; Exit = 1; File = 'dlaa_helper\rt_place.cs_6_5.hlsl'; Edits = @(, @('flags |= INSTANCE_DISABLE_OMMS;', '')) },
+  # A recording's play (takes.hpp), one helper for all: RENODX_TW_TEST_TAKE_FAULT names the one that is there, 0 none. Read into the state: 1 not
+  # the corners, 2 not the last trace's entries, 3 not where the blends of textures stand, 6 not which mesh has corners' values, 7 nor which was
+  # built to leave its micromaps out. 4 one slice of the ground's levels empty, 5 the add-on's own handles kept, 8 the materials left out of a
+  # resident's snapshot. That resident takes the rays' test switch and this one, which the product's refuses.
+  @{ Name = 'take'; Cells = 'take_play,take_resident'; Exit = 1; File = 'dlaa_helper\rt_d3d12.hpp'; Edits = @(
+      @('  static constexpr uint32_t MESH_CORNER_VALUES = 512;  // Mesh::has_corner_values',
+        "  static constexpr uint32_t MESH_CORNER_VALUES = 512;`n  static int TakeFault() {`n    std::array<wchar_t, 8> text = {};`n    GetEnvironmentVariableW(L`"RENODX_TW_TEST_TAKE_FAULT`", text.data(), static_cast<DWORD>(text.size()));`n    return _wtoi(text.data());`n  }"),
+      @('        if (found == resources.end()) continue;  // it held nothing',
+        '        if (found == resources.end() || (TakeFault() == 1 && found->first == "material_corners") || (TakeFault() == 2 && found->first == "material_entries")) continue;'),
+      @('      materials_report = std::format("; hit materials: {} records',
+        "      if (TakeFault() == 3) hit_materials_.Load({.material_count = kept.material_count, .material_generation = kept.material_generation});`n      materials_report = std::format(`"; hit materials: {} records"),
+      @('playback_.materials && (record.flags & MESH_CORNER_VALUES) != 0', 'playback_.materials && (record.flags & MESH_CORNER_VALUES) != 0 && TakeFault() != 6'),
+      @('.omms_off = (record.flags & MESH_OMMS_OFF) != 0};', '.omms_off = (record.flags & MESH_OMMS_OFF) != 0 && TakeFault() != 7};'),
+      @('D3D12_RESOURCE_STATE_COMMON, bytes, &uploads, report)) return false;',
+        "D3D12_RESOURCE_STATE_COMMON, [&] {`n              static std::vector<uint8_t> planted;`n              planted.assign(bytes.begin(), bytes.end());`n              if (TakeFault() == 4 && sum == 0) std::fill(planted.end() - static_cast<std::ptrdiff_t>((planted.size() - sizeof(texture)) / texture.slices), planted.end(), uint8_t{0});`n              return std::span<const uint8_t>(planted);`n            }(), &uploads, report)) return false;"),
+      @('    block->rt_vertex_values = materials ? playback_.value_handles[0] : 0;', '    block->rt_vertex_values = !materials ? 0 : TakeFault() == 5 ? block->rt_vertex_values : playback_.value_handles[0];'),
+      @('    for (SavedResource& history : MaterialHistories()) {', '    for (SavedResource& history : (TakeFault() == 8 ? std::array<SavedResource, 3>{} : MaterialHistories())) {'))
+     And = @{ File = 'dlaa_helper\rt_serve.h'; Edits = @(, @('variable.starts_with("RENODX_TW_TEST_")) {',
+      '(variable.starts_with("RENODX_TW_TEST_") && variable != "RENODX_TW_TEST_HIT_READ" && variable != "RENODX_TW_TEST_TAKE_FAULT")) {')) } },
   # After a reset the surfaces' count of before it goes on.
   @{ Name = 'count_kept'; Cells = 'refused_reset'; Exit = 1; File = 'dlaa_helper\main.cpp'; Edits = @(, @("          shared->rt_surface_count = 0;`n", '')) }
 )
@@ -112,7 +132,7 @@ if ($Step -eq 'plant') {
   if (-not $planted) { throw "no fault '$Fault' in the helper: $($HelperFaults.Name -join ', ')" }
   New-Item -ItemType Directory -Force -Path $out | Out-Null
   Copy-Item -Recurse -Force (Join-Path $root 'src') $out
-  [IO.File]::WriteAllText((Join-Path $out "src\games\twattila\$($planted.File)"), (Get-Planted $planted))
+  foreach ($file in @($planted; if ($planted.And) { $planted.And })) { [IO.File]::WriteAllText((Join-Path $out "src\games\twattila\$($file.File)"), (Get-Planted $file)) }
   exit 0
 }
 New-Item -ItemType Directory -Force -Path "$out\embed" | Out-Null
@@ -128,7 +148,7 @@ if ($Step -eq 'build') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
-  foreach ($planted in @(@{ Name = '' }) + $Faults) {
+  foreach ($planted in @(@{ Name = '' }) + @($Faults | Where-Object { -not $Fault -or $_.Name -eq $Fault })) {
     $tree = $root
     $exe = 'placed_materials.exe'
     if ($planted.Name) {

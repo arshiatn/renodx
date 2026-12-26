@@ -365,6 +365,46 @@ class HitMaterialData {
     std::memcpy(uploads_[slot].data + offsetof(Frame, entries_first), &NONE, sizeof(NONE));
   }
 
+#if __has_include("rt_recorder_build.h")
+  // The recorder's and the player's (rt_d3d12.hpp SaveRecordingState, LoadRecordingState; tests only).
+
+  // The buffers that a trace reads what earlier ones wrote from, by a recording's names; between two lists each rests in READ_STATE.
+  enum StoredBuffer : uint8_t { STORED_ENTRIES, STORED_SURFACES, STORED_CORNERS, STORED_BLENDS, STORED_RECORDS, STORED_COUNT };
+  [[nodiscard]] std::array<std::pair<const char*, ID3D12Resource*>, STORED_COUNT> StoredBuffers() const {
+    return {{{"material_entries", room_.entries.Get()},
+             {"material_surfaces", room_.surfaces.Get()},
+             {"material_corners", corners_.Get()},
+             {"material_blend_pool", blends_.Get()},
+             {"material_records", materials_.Get()}}};
+  }
+  // What stands beside them on the processor's side.
+  struct Kept {
+    uint32_t material_count = 0;
+    uint32_t material_generation = 0;
+    uint32_t blends_end = 0;
+    std::vector<std::array<uint32_t, 3>> blends;  // a mesh's record, a material's number, their place
+    std::vector<uint32_t> free_blends;
+  };
+  [[nodiscard]] Kept Keep() const {
+    Kept kept = {.material_count = material_count_, .material_generation = material_generation_.value_or(0), .blends_end = blends_end_, .free_blends = free_blends_};
+    for (const auto& [pair, blend] : blend_places_) kept.blends.push_back({static_cast<uint32_t>(pair >> 32), static_cast<uint32_t>(pair), blend.place});
+    return kept;
+  }
+  // Kept of another process, before the first Begin here: that one counts to 1, so no pair looks new.
+  void Load(const Kept& kept) {
+    material_count_ = kept.material_count;
+    material_generation_ = kept.material_generation;
+    blends_end_ = kept.blends_end;
+    free_blends_ = kept.free_blends;
+    blend_places_.clear();
+    for (const auto& [record, material, place] : kept.blends) blend_places_.emplace((uint64_t{record} << 32) | material, BlendPlace{.place = place});
+  }
+  // The add-on's: OpenShared's three and their number, OpenGround's.
+  [[nodiscard]] const std::array<ComPtr<ID3D12Resource>, 3>& ValueBuffers() const { return shared_; }
+  [[nodiscard]] std::optional<uint32_t> ValuesGeneration() const { return shared_generation_; }
+  [[nodiscard]] const std::array<ComPtr<ID3D12Resource>, dlaa_bridge::RT_GROUND_SUMS>& GroundSums() const { return ground_sums_; }
+#endif
+
  private:
   // rt_hit_materials.hlsli HitFrame.
   struct Frame {

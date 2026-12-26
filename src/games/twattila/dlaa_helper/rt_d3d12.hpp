@@ -3823,6 +3823,7 @@ class RtScene12 {
           .flags = (mesh.terrain ? MESH_TERRAIN : 0u) | (mesh.foliage ? MESH_FOLIAGE : 0u) | (mesh.grass ? MESH_GRASS : 0u)
                    | (mesh.solid_cut_out ? MESH_CUT_OUT : 0u) | (mesh.placed ? MESH_PLACED : 0u) | (mesh.moved ? MESH_MOVED : 0u) | (mesh.drawn_again ? 0u : MESH_DRAWN_ONCE)
                    | (mesh.listed ? MESH_LISTED : 0u)
+                   | (mesh.has_corner_values ? MESH_CORNER_VALUES : 0u) | (mesh.omms_off ? MESH_OMMS_OFF : 0u)
                    | (micromaps != nullptr ? MESH_MICROMAPS : 0u),
           .transforms = static_cast<uint32_t>(mesh.transforms.size()),
       };
@@ -3858,6 +3859,35 @@ class RtScene12 {
       AddChunk(&chunks, recording::CHUNK_FIELD, recording::SHARC_CONTENT, std::as_bytes(std::span(&content, 1)));
       AddChunk(&chunks, recording::CHUNK_FIELD, SHARC_CAMERA, std::as_bytes(std::span(&*sharc_camera_, 1)));
     }
+    // The placed draws' materials, while the rays read them: what the next trace takes over from the last ones, by names of its own as
+    // SHaRC's content. Of the entries and their surfaces the last trace's half (a kept thing hands its own on from there); not what each
+    // trace writes anew.
+    recording::FileHeader header = RecordingHeader(frame, 0);
+    recording_.values_generation = 0;
+    if (HitsReadMaterials()) {
+      header.format = recording::MATERIALS_FORMAT;
+      const HitMaterialData::Kept kept = hit_materials_.Keep();
+      recording_.values_generation = hit_materials_.ValuesGeneration().value_or(0);
+      recording_.material_count = kept.material_count;
+      recording_.material_generation = kept.material_generation;
+      const std::array<uint32_t, 3> counts = {kept.material_count, kept.material_generation, kept.blends_end};
+      AddChunk(&chunks, recording::CHUNK_FIELD, KEPT_MATERIALS, std::as_bytes(std::span(counts)));
+      AddChunk(&chunks, recording::CHUNK_FIELD, KEPT_BLENDS, std::as_bytes(std::span(kept.blends)));
+      AddChunk(&chunks, recording::CHUNK_FIELD, FREE_BLENDS, std::as_bytes(std::span(kept.free_blends)));
+      const uint64_t half = uint64_t{placed_last_} * placed_capacity_;
+      std::array<std::array<uint64_t, 2>, HitMaterialData::STORED_COUNT> parts = {};  // the offset, the bytes
+      parts[HitMaterialData::STORED_ENTRIES] = {half * HitMaterialData::ENTRY_BYTES, uint64_t{placed_capacity_} * HitMaterialData::ENTRY_BYTES};
+      parts[HitMaterialData::STORED_SURFACES] = {half * HitMaterialData::SURFACE_BYTES, uint64_t{placed_capacity_} * HitMaterialData::SURFACE_BYTES};
+      parts[HitMaterialData::STORED_CORNERS] = {0, uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES};
+      parts[HitMaterialData::STORED_BLENDS] = {0, hit_materials_.BlendBytes()};
+      parts[HitMaterialData::STORED_RECORDS] = {0, uint64_t{kept.material_count} * sizeof(dlaa_bridge::RtMaterial)};
+      const auto buffers = hit_materials_.StoredBuffers();
+      for (size_t index = 0; index < buffers.size(); ++index) {
+        const auto [offset, bytes] = parts[index];
+        if (bytes == 0) continue;  // CopyToReadback's 0 is the whole buffer
+        CopyToReadback(list, buffers[index].first, buffers[index].second, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, readbacks.get(), offset, bytes);
+      }
+    }
     size_t denoisers = 0;
 #if defined(RENODX_NRD)
     // NRD's denoisers: each one's textures' size and last frame's fields ("nrd<signal>"), its history ("nrd<signal>_<n>").
@@ -3879,7 +3909,7 @@ class RtScene12 {
     std::error_code ignored;
     std::filesystem::create_directories(folder, ignored);
     std::filesystem::remove(folder / L"complete.txt", ignored);  // an earlier recording's marker, before any new file
-    QueueRecordingJob(list, "state", [this, path = folder / L"state.bin", header = RecordingHeader(frame, 0), chunks = std::move(chunks),
+    QueueRecordingJob(list, "state", [this, path = folder / L"state.bin", header, chunks = std::move(chunks),
                                       readbacks]() mutable { WriteRecordingFile(path, header, chunks, readbacks.get(), false, {}); });
     return true;
   }
@@ -3897,8 +3927,9 @@ class RtScene12 {
   // scene the harness's player opened at the recording's textures' size), `*first_frame` the recording's first frame.
   // False: refused (`why`: another layout or bridge version, a truncated file, a device or texture size the recording does
   // not fit); the scene stays as it was. `rebake`: the micromaps baked again (MicromapRebake; `why` says how many and
-  // whether their bytes are the recorded ones).
-  bool LoadRecordingState(std::span<const uint8_t> data, const MicromapRebake& rebake, uint32_t* first_frame, std::string* why) {
+  // whether their bytes are the recorded ones). `first_block`: the first request's, with the player's own handles (PlaybackBlock).
+  bool LoadRecordingState(std::span<const uint8_t> data, const MicromapRebake& rebake, const dlaa_bridge::Shared& first_block, uint32_t* first_frame,
+                          std::string* why) {
     if (!device_ || !visibility_ || meshes_.size() != 0) {
       *why = "no new ray tracing scene to load it into";
       return false;
@@ -4197,6 +4228,37 @@ class RtScene12 {
       *why = "no command list for the player";
       return false;
     }
+    // The placed draws' materials, once the room is the recording's: made as the live scene makes them, what it kept beside them, then
+    // (below) their buffers' bytes. A play that cannot have them never runs without.
+    std::string materials_report;
+    if (playback_.materials) {
+      if (!OpenHitMaterials(list, first_block)) {
+        *why = "the hits' materials could not be made: " + std::exchange(slow_report_, {});
+        return false;
+      }
+      std::array<uint32_t, 3> counts = {};
+      if (fields[KEPT_MATERIALS].size() != sizeof(counts) || fields[KEPT_BLENDS].size() % sizeof(std::array<uint32_t, 3>) != 0
+          || fields[FREE_BLENDS].size() % sizeof(uint32_t) != 0) {
+        *why = "state.bin's hit materials are truncated";
+        return false;
+      }
+      std::memcpy(counts.data(), fields[KEPT_MATERIALS].data(), sizeof(counts));
+      HitMaterialData::Kept kept = {.material_count = counts[0], .material_generation = counts[1], .blends_end = counts[2]};
+      kept.blends.resize(fields[KEPT_BLENDS].size() / sizeof(kept.blends[0]));
+      std::memcpy(kept.blends.data(), fields[KEPT_BLENDS].data(), fields[KEPT_BLENDS].size());
+      kept.free_blends.resize(fields[FREE_BLENDS].size() / sizeof(kept.free_blends[0]));
+      std::memcpy(kept.free_blends.data(), fields[FREE_BLENDS].data(), fields[FREE_BLENDS].size());
+      hit_materials_.Load(kept);
+      if (!MapPools(std::array<PoolWant, 2>{{{.region = POOL_STATIC_CORNERS, .end = uint64_t{TakenEnd(free_triangles_, STATIC_TRIANGLES)} * HitMaterialData::CORNER_BYTES},
+                                             {.region = POOL_BLENDS, .end = hit_materials_.BlendBytes()}}},
+                    "the hits' materials")) {
+        *why = "no memory for the hits' materials' pools";
+        return false;
+      }
+      materials_report = std::format("; hit materials: {} records, {} blends of textures", kept.material_count, kept.blends.size());
+    } else if (fields.contains(KEPT_MATERIALS)) {
+      materials_report = "; hit materials: recorded, left out (RENODX_TW_PLAY_MATERIALS=0)";
+    }
     // The GPU resources' contents, then the meshes' BLASes (with their micromaps) and the sets' micromaps, in lists of up to
     // ~512 MB of uploads and scratch each (`more`: a new list after; the last one left closed).
     std::vector<ComPtr<ID3D12Resource>> uploads;
@@ -4233,6 +4295,14 @@ class RtScene12 {
       }
       resource_jobs.push_back({.name = resource.name, .target = resource.member->Get(), .bytes = found->second});
       resource_states.push_back(resource.state);
+    }
+    if (playback_.materials) {
+      for (const auto& [name, buffer] : hit_materials_.StoredBuffers()) {
+        const auto found = resources.find(name);
+        if (found == resources.end()) continue;  // it held nothing
+        resource_jobs.push_back({.name = name, .target = buffer, .bytes = found->second});
+        resource_states.push_back(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      }
     }
     // Each list's ~512 MB (as before) staged at once (StageAll), then copied in their order: the uploads held never past one
     // list's (all of them at once held ~2 GB more at 4K).
@@ -4490,6 +4560,16 @@ class RtScene12 {
     std::array<wchar_t, 16> bake_unbaked_value = {};
     const bool bake_unbaked = GetEnvironmentVariableW(L"RENODX_TW_PLAY_BAKE_UNBAKED", bake_unbaked_value.data(), static_cast<DWORD>(bake_unbaked_value.size())) != 0
                               && _wtoi(bake_unbaked_value.data()) != 0;
+    // The records of the last trace's instances that leave their micromaps out (rt_place FadeDrawn): kept, they do it here too, which only
+    // a mesh built for it allows (MESH_OMMS_OFF) [DXR spec, DirectX-Specs ba0b51c d3d\Raytracing.md:1419, :4431].
+    std::unordered_set<uint32_t> fading_records;
+    const uint64_t kept_descs = std::min(placed_written_, placed_capacity_);
+    const uint8_t* const descs = buffer_part((placed_last_ != 0) ? "placed_instances_1" : "placed_instances_0", 0, kept_descs * sizeof(D3D12_RAYTRACING_INSTANCE_DESC));
+    for (uint64_t index = 0; descs != nullptr && index < kept_descs; ++index) {
+      std::array<uint32_t, 2> tail = {};  // the record under its group, the frame's word under its flags
+      std::memcpy(tail.data(), descs + (index * sizeof(D3D12_RAYTRACING_INSTANCE_DESC)) + 48, sizeof(tail));
+      if (((tail[1] >> 24) & D3D12_RAYTRACING_INSTANCE_FLAG_DISABLE_OMMS) != 0) fading_records.insert(tail[0] & 0xFFFFFFu);
+    }
     for (const std::span<const uint8_t> chunk : mesh_chunks) {
       if (list == nullptr || !why->empty()) break;
       MeshRecord record = {};
@@ -4506,7 +4586,12 @@ class RtScene12 {
               .normal_offset = record.normal_offset, .uv_offset = record.uv_offset, .terrain = (record.flags & MESH_TERRAIN) != 0,
               .foliage = (record.flags & MESH_FOLIAGE) != 0, .grass = (record.flags & MESH_GRASS) != 0, .solid_cut_out = (record.flags & MESH_CUT_OUT) != 0,
               .first_instance = record.first_instance, .placed = (record.flags & MESH_PLACED) != 0, .moved = (record.flags & MESH_MOVED) != 0,
-              .drawn_again = (record.flags & MESH_DRAWN_ONCE) == 0, .listed = (record.flags & MESH_LISTED) != 0};
+              .drawn_again = (record.flags & MESH_DRAWN_ONCE) == 0, .listed = (record.flags & MESH_LISTED) != 0,
+              .has_corner_values = playback_.materials && (record.flags & MESH_CORNER_VALUES) != 0, .omms_off = (record.flags & MESH_OMMS_OFF) != 0};
+      if (!mesh.omms_off && fading_records.contains(mesh.record)) {
+        *why = std::format("mesh {:016X} was built without ALLOW_DISABLE_OMMS, but a kept instance of it leaves its micromaps out", record.key);
+        break;
+      }
       mesh.transforms.resize(record.transforms);
       std::memcpy(mesh.transforms.data(), chunk.data() + sizeof(record), transforms_bytes);
       // Its mask and TRACE_SHEETS' RECORD_THIN from its record's RecordWord (the third word): a played static sheet is
@@ -4586,7 +4671,8 @@ class RtScene12 {
       }
       const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
           .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-          .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION,
+          .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION
+                   | (mesh.omms_off ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_DISABLE_OMMS : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE),
           .NumDescs = 1,
           .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
           .pGeometryDescs = &geometry,
@@ -4832,8 +4918,8 @@ class RtScene12 {
       first_hop = (reuse_parity_ != 0) ? "; ReSTIR GI's first history hop reads the recorded ray starts (set 0)"
                                        : "; ReSTIR GI's first history hop has no kept ray starts (set 1, not recorded: this frame's start, F-T1K's fallback)";
     }
-    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources{}{}{}{}", header.frame, meshes_.size(), sets_.size(), resources.size(),
-                       first_hop, rebake_report, sharc_report, layout_report);
+    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources{}{}{}{}{}", header.frame, meshes_.size(), sets_.size(), resources.size(),
+                       first_hop, rebake_report, sharc_report, materials_report, layout_report);
     return true;
   }
 
@@ -4941,19 +5027,31 @@ class RtScene12 {
       return false;
     }
     std::memcpy(&playback_.version, first.block.data(), sizeof(playback_.version));
+    // RENODX_TW_PLAY_MATERIALS (tests): the hits' materials as recorded (unset), 0: a take that holds them played without, 1: refused
+    // when it holds none. Only the meshes' micromaps that an instance may leave out stay (MESH_OMMS_OFF).
+    std::optional<uint32_t> materials_asked;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_MATERIALS", &materials_asked, report)) return false;
+    const bool materials_recorded = !BytesOf(state.fields, KEPT_MATERIALS).empty();
+    if (materials_asked.value_or(0) != 0 && !materials_recorded) {
+      *report = "RENODX_TW_PLAY_MATERIALS asks the hits' materials, the recording has none (a recorder before format 4, or Hit Materials off): refused, not played without them";
+      return false;
+    }
+    playback_.materials = materials_recorded && materials_asked.value_or(1) != 0;
+    if (uint32_t number = 0; playback_.materials) {
+      if (first.block.size() >= offsetof(dlaa_bridge::Shared, rt_values_generation) + sizeof(number)) {
+        std::memcpy(&number, first.block.data() + offsetof(dlaa_bridge::Shared, rt_values_generation), sizeof(number));
+      }
+      if (number == 0) {
+        *report = "state.bin holds the hits' materials, but the first trace has none: refused (RENODX_TW_PLAY_MATERIALS=0 plays without them)";
+        return false;
+      }
+    }
     std::vector<HANDLE> opened;
-    // The player's shared texture `name` as `texture` describes it, its handle into `handle`; false: every made handle closed.
-    const auto make = [&](const std::string& name, const recording::TextureHeader& texture, uint64_t* handle) {
-      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
-      const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = texture.width, .Height = texture.height,
-                                        .DepthOrArraySize = static_cast<UINT16>(texture.slices / std::max(texture.mips, 1u)),
-                                        .MipLevels = static_cast<UINT16>(std::max(texture.mips, 1u)), .Format = static_cast<DXGI_FORMAT>(texture.format),
-                                        .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+    // The player's shared resource `name`, its handle into `handle`; false: every made handle closed.
+    const auto share = [&](const std::string& name, const D3D12_RESOURCE_DESC& desc, uint64_t* handle) {
       HANDLE shared_handle = nullptr;
-      if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                                                  IID_PPV_ARGS(playback_.textures[name].GetAddressOf())))
-          || FAILED(device_->CreateSharedHandle(playback_.textures[name].Get(), nullptr, GENERIC_ALL, nullptr, &shared_handle))) {
-        *report = std::format("the player's {} ({} x {}, format {}) could not be made", name, texture.width, texture.height, texture.format);
+      if (!SharedResource(desc, &playback_.textures[name]) || FAILED(device_->CreateSharedHandle(playback_.textures[name].Get(), nullptr, GENERIC_ALL, nullptr, &shared_handle))) {
+        *report = std::format("the player's {} ({} x {}, format {}) could not be made", name, desc.Width, desc.Height, static_cast<uint32_t>(desc.Format));
         for (const HANDLE made : opened) CloseHandle(made);
         return false;
       }
@@ -4961,6 +5059,7 @@ class RtScene12 {
       *handle = reinterpret_cast<uint64_t>(shared_handle);
       return true;
     };
+    const auto make = [&](const std::string& name, const recording::TextureHeader& texture, uint64_t* handle) { return share(name, SharedTextureDesc(texture), handle); };
     for (const auto* resources : {&first.resources, &state.resources}) {
       for (const auto& [name, bytes, columns, buffer] : *resources) {
         uint64_t* handle = nullptr;
@@ -4977,6 +5076,40 @@ class RtScene12 {
         if (!make(name, texture, handle)) return false;
       }
     }
+    // The add-on's buffers of the hits' materials, of the widths it had: copied into before each request as the textures are.
+    for (size_t index = 0; playback_.materials && index < VALUE_NAMES.size(); ++index) {
+      recording::BufferHeader buffer = {};
+      const std::span<const uint8_t> bytes = BytesOf(first.resources, VALUE_NAMES[index]);
+      std::memcpy(&buffer, bytes.data(), std::min(bytes.size(), sizeof(buffer)));
+      if (!share(VALUE_NAMES[index],
+                 {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = std::max<uint64_t>(buffer.bytes, 1), .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1,
+                  .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR},
+                 &playback_.value_handles[index])) {
+        return false;
+      }
+    }
+    // The materials' records under their numbers, first the state's: one table until the add-on's starts again, which every trace's tables
+    // share (as main.cpp's materials_of keeps it for the live scene).
+    std::shared_ptr<dlaa_bridge::RtMaterial[]> material_records;
+    uint32_t material_generation = 0;
+    const auto take_records = [&](uint32_t generation, uint32_t from, std::span<const uint8_t> bytes) {
+      if (material_records == nullptr || material_generation != generation) {
+        material_records = std::make_shared<dlaa_bridge::RtMaterial[]>(dlaa_bridge::RT_MATERIALS);
+        material_generation = generation;
+      }
+      const uint32_t first = std::min(from, dlaa_bridge::RT_MATERIALS);
+      const size_t count = std::min<size_t>(bytes.size() / sizeof(dlaa_bridge::RtMaterial), dlaa_bridge::RT_MATERIALS - first);
+      std::memcpy(material_records.get() + first, bytes.data(), count * sizeof(dlaa_bridge::RtMaterial));
+    };
+    if (playback_.materials) {
+      std::array<uint32_t, 2> kept = {};  // their count, their generation
+      const std::span<const uint8_t> counts = BytesOf(state.fields, KEPT_MATERIALS);
+      std::memcpy(kept.data(), counts.data(), std::min(counts.size(), sizeof(kept)));
+      const std::span<const uint8_t> records = BytesOf(state.resources, "material_records");
+      take_records(kept[1], 0, records.subspan(std::min(records.size(), sizeof(recording::BufferHeader))));
+    }
+    std::array<ComPtr<ID3D12Resource>, dlaa_bridge::RT_GROUND_SUMS> ground;
+    uint32_t ground_number = 0;
     // Ours (NS-U0r): a trace that read no vertex rows (a harness scene of static meshes only: Record's recorded_vertex_end_ 0)
     // records no vertex texture, but Open needs one (its handle 0 fails): an empty one of the addon's size (dlaa_bridge.h),
     // read by nothing (the played blocks' vertex_end stays 0).
@@ -5045,7 +5178,7 @@ class RtScene12 {
       }
     }
     // state.bin read once (LoadRecordingState read its 2.35 GB again at 4K before).
-    const bool loaded = opened_scene && PlayAtScale(*first_block, report) && LoadRecordingState(state.data, rebake, &playback_.first_frame, report);
+    const bool loaded = opened_scene && PlayAtScale(*first_block, report) && LoadRecordingState(state.data, rebake, *first_block, &playback_.first_frame, report);
     state = {};
     for (const HANDLE handle : opened) CloseHandle(handle);
     if (!loaded) {
@@ -5114,6 +5247,45 @@ class RtScene12 {
         request.inputs.emplace_back(job.target, std::move(job.staged));
       }
       if (list != nullptr && !LoadMasks(list, file, &uploads, &request.masks, report)) return false;
+      // The hits' materials of a trace, for PlayRequest to hand on as main.cpp does (UseMaterials).
+      if (playback_.materials && file.header.request == 1) {
+        const auto block = std::make_unique<dlaa_bridge::Shared>();
+        std::memcpy(block.get(), file.block.data(), std::min(file.block.size(), sizeof(*block)));
+        // One without surfaces names no records either: its block's number of them is 0.
+        if (std::span<const uint8_t> records = BytesOf(file.fields, SENT_RECORDS); records.size() >= sizeof(uint32_t)) {
+          uint32_t from = 0;
+          std::memcpy(&from, records.data(), sizeof(from));
+          take_records(block->rt_material_generation, from, records.subspan(sizeof(from)));
+        }
+        request.materials.materials = material_records;
+        request.materials.surfaces.resize(BytesOf(file.fields, SENT_SURFACES).size() / sizeof(dlaa_bridge::RtSurface));
+        std::memcpy(request.materials.surfaces.data(), BytesOf(file.fields, SENT_SURFACES).data(), std::span(request.materials.surfaces).size_bytes());
+        request.materials.places.resize(BytesOf(file.fields, SENT_PLACES).size() / dlaa_bridge::RT_CONSTANT_ROW_BYTES);
+        std::memcpy(request.materials.places.data(), BytesOf(file.fields, SENT_PLACES).data(), std::span(request.materials.places).size_bytes());
+        // The ground's levels as the masks: textures of this request's own, filled here once (3 GB a frame at 4096: never copied at a
+        // played frame).
+        bool came = false;
+        for (size_t sum = 0; block->rt_ground_size != 0 && sum < ground.size(); ++sum) {
+          const std::span<const uint8_t> bytes = BytesOf(file.resources, GROUND_NAMES[sum]);
+          recording::TextureHeader texture = {};
+          if (bytes.size() >= sizeof(texture)) {
+            std::memcpy(&texture, bytes.data(), sizeof(texture));
+            if (!SharedResource(SharedTextureDesc(texture), &ground[sum])) {
+              *report = std::format("{}: no video memory for its {}", path.filename().string(), GROUND_NAMES[sum]);
+              return false;
+            }
+            if (list != nullptr && !UploadRecorded(list, GROUND_NAMES[sum], ground[sum].Get(), D3D12_RESOURCE_STATE_COMMON, bytes, &uploads, report)) return false;
+            came = true;
+          }
+          if (!ground[sum]) {
+            *report = std::format("{}: its {} is not in the recording", path.filename().string(), GROUND_NAMES[sum]);
+            return false;
+          }
+        }
+        ground_number += came ? 1u : 0u;
+        request.ground = ground;
+        request.ground_number = ground_number;
+      }
       if (list == nullptr || !RunRecorderList(list)) {
         *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
         return false;
@@ -5256,10 +5428,26 @@ class RtScene12 {
       }
     }
     switch (request.header.request) {
-      case 1:
+      case 1: {
+        MaterialTables tables = {.materials = request.materials.materials, .surfaces = request.materials.surfaces, .places = request.materials.places};
+        // Handles made anew: OpenGround closes those it took. Only where the scene holds other levels, as the add-on sends them.
+        for (size_t sum = 0; block->rt_ground_size != 0 && hit_materials_.GroundGeneration() != block->rt_ground_generation && sum < request.ground.size(); ++sum) {
+          HANDLE handle = nullptr;
+          if (!request.ground[sum] || FAILED(device_->CreateSharedHandle(request.ground[sum].Get(), nullptr, GENERIC_ALL, nullptr, &handle))) {
+            *report = std::format("{}: its {} could not be shared", request.path.filename().string(), GROUND_NAMES[sum]);
+            return false;
+          }
+          tables.ground_sums[sum].reset(handle);
+        }
+        UseMaterials(std::move(tables));
         before_trace();
         Trace(*block, version, std::span<const uint8_t>(request.data).subspan(request.block_bytes));
+        if (block->rt_values_generation != 0 && !HitsReadMaterials()) {
+          *report = std::format("{}: its rays ran without the recorded hits' materials: {}", request.path.filename().string(), std::exchange(slow_report_, {}));
+          return false;
+        }
         break;
+      }
       case 4:
         Di(*block);
         break;
@@ -5811,6 +5999,16 @@ class RtScene12 {
     ComPtr<ID3D12Resource> copy;
     std::vector<uint8_t> bytes;
   };
+  // What a kept thing's hits read of the materials (null without them): `placed_last_` and its descs go back with a reset, so these must.
+  // A mesh's corners and the records under their numbers never change.
+  std::array<SavedResource, 3> MaterialHistories() const {
+    const auto buffers = hit_materials_.StoredBuffers();
+    std::array<SavedResource, 3> histories;
+    for (size_t index = 0; const size_t stored : {HitMaterialData::STORED_ENTRIES, HitMaterialData::STORED_SURFACES, HitMaterialData::STORED_BLENDS}) {
+      histories[index++] = {.name = buffers[stored].first, .resource = buffers[stored].second, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
+    }
+    return histories;
+  }
 #if defined(RENODX_RTXDI_DI)
   // Path-Traced Torch Light's histories (between requests, resting in their states; null until its first request and after
   // ExpireHistory), which no ResourceRows row holds (a row would change RecordingLayout and refuse every older state.bin).
@@ -5845,6 +6043,9 @@ class RtScene12 {
       }
     }
 #endif
+    for (SavedResource& history : MaterialHistories()) {
+      if (history.resource != nullptr) saved->push_back(std::move(history));
+    }
 #if defined(RENODX_RTXDI_DI)
     for (SavedResource& history : DiHistories()) {
       if (history.resource != nullptr) saved->push_back(std::move(history));
@@ -6096,6 +6297,7 @@ class RtScene12 {
       }
     }
 #endif
+    for (const SavedResource& history : MaterialHistories()) add(reinterpret_cast<uintptr_t>(history.resource));
 #if defined(RENODX_RTXDI_DI)
     for (const SavedResource& history : DiHistories()) add(reinterpret_cast<uintptr_t>(history.resource));
 #endif
@@ -7075,6 +7277,7 @@ class RtScene12 {
     TakeJournalReads(&slot);
     recorded_vertex_end_ = 0;
     recorded_scene_ = {};
+    recorded_tables_ = {};
 #endif
     LARGE_INTEGER cpu_waited;
     QueryPerformanceCounter(&cpu_waited);
@@ -16844,6 +17047,9 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] Blends of textures: {} draws so far changed the constants kept for their mesh and material.",
                                     slow_report_.empty() ? "" : "\n", changes);
       }
+      if (brings_materials && recording_.on && recording_.inputs) {
+        recorded_tables_ = {.materials = material_tables_.materials, .surfaces = material_tables_.surfaces, .places = material_tables_.places};
+      }
 #endif
       hit_materials_.Begin(list, slot_index, shared, brings_materials ? std::exchange(material_tables_, {}) : MaterialTables{});
     }
@@ -22874,6 +23080,8 @@ class RtScene12 {
   static constexpr uint32_t MESH_DRAWN_ONCE = 128;  // unset in older recordings
   static constexpr uint32_t MESH_LISTED = 256;
   static constexpr uint32_t MESH_MICROMAPS = 64;  // its BLAS built with its micromaps' indices (an array or special ones only)
+  static constexpr uint32_t MESH_CORNER_VALUES = 512;  // Mesh::has_corner_values
+  static constexpr uint32_t MESH_OMMS_OFF = 1024;      // Mesh::omms_off
   struct SetRecord {
     uint64_t key = 0;
     uint64_t generation = 0;
@@ -23171,6 +23379,11 @@ class RtScene12 {
     bool crop = false;
     uint32_t cropped = 0;
     std::vector<std::array<uint32_t, 2>> masks;  // by the masks' ids: the version and first mip written last
+    // The hits' materials: the add-on's number (Shared::rt_values_generation) of those that the snapshot holds, 0: none; how many of
+    // their records are written, and those records' own number.
+    uint32_t values_generation = 0;
+    uint32_t material_count = 0;
+    uint32_t material_generation = 0;
   };
   // A finished recording's line of its read-backs' room (FinishRecording's, after its summary): CopyToReadback's waits
   // for the writer, the most shared memory, the least RAM free, the crops. A function at its one call, not inlined there
@@ -23453,7 +23666,12 @@ class RtScene12 {
     std::span<const uint8_t> lights;
     std::span<const uint8_t> masks;
     std::vector<PlaybackResource> resources;
+    std::vector<PlaybackResource> fields;  // its CHUNK_FIELDs
   };
+  [[nodiscard]] static std::span<const uint8_t> BytesOf(const std::vector<PlaybackResource>& chunks, std::string_view name) {
+    const auto found = std::ranges::find(chunks, name, &PlaybackResource::name);
+    return (found != chunks.end()) ? found->bytes : std::span<const uint8_t>{};
+  }
   // `path` read into `file`, its header checked (this format and a bridge version this helper plays). False: `report` says why.
   static bool ReadPlaybackFile(const std::filesystem::path& path, PlaybackFile* file, std::string* report) {
     std::error_code error;
@@ -23541,6 +23759,7 @@ class RtScene12 {
       if (chunk.kind == recording::CHUNK_SETS) file->sets = bytes;
       if (chunk.kind == recording::CHUNK_LIGHTS) file->lights = bytes;
       if (chunk.kind == recording::CHUNK_MASKS) file->masks = bytes;
+      if (chunk.kind == recording::CHUNK_FIELD) file->fields.push_back({.name = name, .bytes = bytes});
       if (chunk.kind == recording::CHUNK_TEXTURE || chunk.kind == recording::CHUNK_BUFFER) {
         file->resources.push_back({.name = std::move(name), .bytes = bytes, .buffer = chunk.kind == recording::CHUNK_BUFFER});
       }
@@ -23549,7 +23768,7 @@ class RtScene12 {
         if (bytes.size() >= sizeof(columns)) {
           std::memcpy(&columns, bytes.data(), sizeof(columns));
         }
-        if (columns == 0 || file->header.format < recording::FORMAT) {
+        if (columns == 0 || file->header.format < recording::CROP_FORMAT) {
           *report = std::format("{}: its {} is a crop of {} columns in a format-{} file", path.string(), name, columns, file->header.format);
           return false;
         }
@@ -23607,6 +23826,9 @@ class RtScene12 {
     std::shared_ptr<const std::vector<dlaa_bridge::RtLight>> lights;  // its frame's whole list of torches (null: none recorded)
     std::vector<std::pair<ID3D12Resource*, Staged>> inputs;
     std::vector<HitTextures::Played> masks;  // new or changed with it (v74; before: the atlas among `inputs`)
+    MaterialTables materials;  // a trace's, but for its ground's levels: their textures (the last request's where it recorded none) and number
+    std::array<ComPtr<ID3D12Resource>, dlaa_bridge::RT_GROUND_SUMS> ground;
+    uint32_t ground_number = 0;
     std::array<float, 4> eye = {};  // LiftRequestInput's (w 0: played as recorded)
   };
   // The block's handles by the shared textures' names (the recorded inputs' and outputs'; the light surface: format 2).
@@ -23643,6 +23865,13 @@ class RtScene12 {
   }};
   // The two DI textures' names (format 2; Shared::rt_di_light's elements, which have no member pointer of their own).
   static constexpr std::array<const char*, 2> DI_LIGHT_NAMES = {"di_light_0", "di_light_1"};
+  // A trace's of the hits' materials: the add-on's three buffers in the order of HitMaterialData::ValueBuffers, the ground's sums, its
+  // tables (MaterialTables; the records' first number before them).
+  static constexpr std::array<const char*, 3> VALUE_NAMES = {"vertex_values", "instance_values", "material_constants"};
+  static constexpr std::array<const char*, dlaa_bridge::RT_GROUND_SUMS> GROUND_NAMES = {"ground_0", "ground_1", "ground_2"};
+  static constexpr const char* SENT_SURFACES = "sent_surfaces";
+  static constexpr const char* SENT_PLACES = "sent_places";
+  static constexpr const char* SENT_RECORDS = "sent_records";
   // The loaded playback: the player's shared textures by name and their handles (PLAYER_HANDLES' order), the requests in
   // frame order, the bridge version, the first and last recorded frames.
   struct Playback {
@@ -23651,6 +23880,8 @@ class RtScene12 {
     std::array<uint64_t, PLAYER_HANDLES.size()> handles = {};
     std::array<uint64_t, DI_LIGHT_NAMES.size()> di_light_handles = {};
     std::array<uint64_t, 4> volume_handles = {};  // RENODX_TW_PLAY_SMOKE_LIGHT's: the two sets' light, then their age
+    bool materials = false;  // the hits read the recorded materials (RENODX_TW_PLAY_MATERIALS)
+    std::array<uint64_t, VALUE_NAMES.size()> value_handles = {};
     std::vector<PlaybackRequest> requests;
     uint32_t version = 0;
     uint32_t first_frame = 0;
@@ -23695,6 +23926,19 @@ class RtScene12 {
       block->rt_volume_light[set] = playback_.volume_handles[set];
       block->rt_volume_age[set] = playback_.volume_handles[2 + set];
     }
+    // The hits' materials: the player's own buffers, opened with the state under one number for the whole take; none without them.
+    const bool materials = playback_.materials && block->rt_values_generation != 0;
+    block->rt_vertex_values = materials ? playback_.value_handles[0] : 0;
+    block->rt_instance_values = materials ? playback_.value_handles[1] : 0;
+    block->rt_material_constants = materials ? playback_.value_handles[2] : 0;
+    block->rt_values_generation = materials ? 1u : 0u;
+    std::ranges::fill(block->rt_ground_sums, 0ull);  // PlayRequest hands them on
+    if (materials) {
+      block->rt_ground_generation = request.ground_number;
+    } else {
+      block->rt_surface_count = 0;
+      block->rt_ground_size = 0;
+    }
     block->rt_frame += frame_offset;
     if (block->version < dlaa_bridge::MASKS_VERSION) {
       // PlaySlices' masks, cut as the helpers before v74 cut them.
@@ -23733,6 +23977,17 @@ class RtScene12 {
       }
     }
     return block;
+  }
+
+  // A resource of the player's that it shares, resting in COMMON as the add-on's. False: no memory.
+  [[nodiscard]] bool SharedResource(const D3D12_RESOURCE_DESC& desc, ComPtr<ID3D12Resource>* made) const {
+    const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(made->ReleaseAndGetAddressOf())));
+  }
+  [[nodiscard]] static D3D12_RESOURCE_DESC SharedTextureDesc(const recording::TextureHeader& texture) {
+    return {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = texture.width, .Height = texture.height,
+            .DepthOrArraySize = static_cast<UINT16>(texture.slices / std::max(texture.mips, 1u)), .MipLevels = static_cast<UINT16>(std::max(texture.mips, 1u)),
+            .Format = static_cast<DXGI_FORMAT>(texture.format), .SampleDesc = {.Count = 1}, .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
   }
 
   // A recorded request's masks (v74, CHUNK_MASKS): each its own texture, for Put.
@@ -24558,7 +24813,7 @@ class RtScene12 {
   // A recording's file: its header, the CPU's chunks, each read-back's chunk (with `skip_unchanged` one the same as the
   // last written under its name left out: the inputs a request did not change), the end. Its read-backs let go. Not
   // written past the disk stop (DiskRoom, with an upper bound of its size: each read-back's payload header and buffer).
-  // A file of crop read-backs (CHUNK_TEXTURE_CROP) is format 3 (recording::FORMAT), any other `header`'s (WHOLE_FORMAT).
+  // A file of crop read-backs (CHUNK_TEXTURE_CROP) is format 3 at least (recording::CROP_FORMAT), any other `header`'s.
   // `form` hashed (an output file's, OutputForm): each read-back's chunk raw where `form.raw` keeps it, then its CHUNK_HASH
   // (SHaRC's three raw alone), with `form.compare` its CHUNK_COUNT against the base play's raw chunk of that name in its
   // file of this name (none where base has it as a hash alone or not at all: rs_compare.py checks the list), the own
@@ -24580,7 +24835,7 @@ class RtScene12 {
     }
     recording::FileHeader file_header = header;
     if (std::ranges::any_of(*readbacks, [](const Readback& readback) { return readback.columns != 0; })) {
-      file_header.format = recording::FORMAT;
+      file_header.format = std::max(file_header.format, recording::CROP_FORMAT);
     }
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     file.write(reinterpret_cast<const char*>(&file_header), sizeof(file_header));
@@ -24840,6 +25095,7 @@ class RtScene12 {
       return {rows, columns};
     };
     std::vector<uint8_t> chunks;
+    uint32_t input_format = recording::WHOLE_FORMAT;
     if (recording_.inputs) {
       AddChunk(&chunks, recording::CHUNK_BLOCK, "block", std::as_bytes(std::span(&shared, 1)).first(dlaa_bridge::SharedBytes(version)));
       if (!cluster_data.empty()) AddChunk(&chunks, recording::CHUNK_SETS, "sets", std::as_bytes(cluster_data));
@@ -24890,6 +25146,82 @@ class RtScene12 {
           masks.push_back({.id = id, .view = static_cast<uint32_t>(mask.view), .width = mask.width, .height = mask.height, .mips = mask.mips, .first_mip = mask.first_mip});
         }
         if (!masks.empty()) AddChunk(&chunks, recording::CHUNK_MASKS, "masks", std::as_bytes(std::span(masks)));
+      }
+      // The placed draws' materials: what the add-on sent with this trace, for a player to hand on in its place (LoadPlayback) [OURS, a test
+      // tool; as RTX Remix's capturer saves the buffers its scene is built from: dxvk-remix rtx_game_capturer.cpp:594-731].
+      const uint32_t values_generation = (request == 1 && version >= dlaa_bridge::MATERIALS_VERSION) ? shared.rt_values_generation : 0u;
+      const bool brought = !recorded_tables_.surfaces.empty();
+      if (player_ && recording_.requests == 1) {
+        // A resident's dump, beside the state it plays: every record anew.
+        recording_.values_generation = values_generation;
+        recording_.material_count = 0;
+      }
+      if (request == 1 && recording_.requests == 1 && values_generation == 0 && recording_.values_generation != 0) {
+        Note("{} (the snapshot holds the hits' materials, its first trace has none); ", stem);
+      }
+      if (values_generation != 0
+          && (values_generation != recording_.values_generation || !hit_materials_.Made() || hit_materials_.ValuesGeneration() != values_generation
+              || (shared.rt_surface_count != 0 && !brought))) {
+        Note("{} (its hits' materials are number {}, the snapshot's {}, the scene's {}{}); ", stem, values_generation, recording_.values_generation,
+             hit_materials_.Made() ? hit_materials_.ValuesGeneration().value_or(0) : 0u, (shared.rt_surface_count != 0 && !brought) ? ", its surfaces not used" : "");
+      } else if (values_generation != 0) {
+        input_format = recording::MATERIALS_FORMAT;
+        // What this trace read of the add-on's three buffers; at the take's first one something of each, for its width.
+        const uint32_t captures = std::min(shared.rt_capture_count, dlaa_bridge::RT_CAPTURES);
+        uint64_t corners_first = UINT64_MAX;
+        uint64_t corners_end = 0;
+        uint32_t instances_end = 1;
+        const auto read_to = [&](uint32_t surface, uint32_t instances) {
+          const uint32_t first = surface >> dlaa_bridge::RT_VALUES_FIRST_SHIFT;
+          if ((surface & dlaa_bridge::RT_SURFACE_NUMBER) != 0 && first != dlaa_bridge::RT_NO_VALUES) instances_end = std::max(instances_end, first + instances);
+        };
+        for (uint32_t index = 0; brought && index < captures; ++index) {
+          const uint64_t first = shared.rt_capture_values[index];
+          const uint64_t end = first + shared.rt_captures[index].vertex_count;
+          read_to(shared.rt_capture_surfaces[index], shared.rt_captures[index].instances);
+          if (first == dlaa_bridge::RT_NO_CORNERS || end > dlaa_bridge::RT_VERTEX_VALUES) continue;  // Record copies none of it
+          corners_first = std::min(corners_first, first);
+          corners_end = std::max(corners_end, end);
+        }
+        for (uint32_t index = 0; brought && index < std::min(shared.rt_placement_count, dlaa_bridge::RT_PLACEMENTS); ++index) {
+          read_to(shared.rt_placements[index].surface, shared.rt_placements[index].instances);
+        }
+        if (corners_end == 0 && recording_.requests == 1) {
+          corners_first = 0;
+          corners_end = 1;
+        }
+        const auto& values = hit_materials_.ValueBuffers();
+        if (corners_end > corners_first) {
+          CopyToReadback(list, VALUE_NAMES[0], values[0].Get(), COMMON, inputs.get(), corners_first * dlaa_bridge::RT_VERTEX_VALUE_BYTES,
+                         (corners_end - corners_first) * dlaa_bridge::RT_VERTEX_VALUE_BYTES);
+        }
+        CopyToReadback(list, VALUE_NAMES[1], values[1].Get(), COMMON, inputs.get(), 0,
+                       uint64_t{std::min(instances_end, dlaa_bridge::RT_INSTANCE_VALUES)} * dlaa_bridge::RT_INSTANCE_VALUE_BYTES);
+        CopyToReadback(list, VALUE_NAMES[2], values[2].Get(), COMMON, inputs.get());
+        if (brought) {
+          std::vector<dlaa_bridge::RtSurface> surfaces = recorded_tables_.surfaces;
+          for (dlaa_bridge::RtSurface& surface : surfaces) std::ranges::fill(surface.padding, 0u);  // the helper's own words
+          AddChunk(&chunks, recording::CHUNK_FIELD, SENT_SURFACES, std::as_bytes(std::span(surfaces)));
+          AddChunk(&chunks, recording::CHUNK_FIELD, SENT_PLACES, std::as_bytes(std::span(recorded_tables_.places)));
+          // The records past those written; all of them once their number is another one.
+          if (std::exchange(recording_.material_generation, shared.rt_material_generation) != shared.rt_material_generation) {
+            recording_.material_count = 0;
+          }
+          if (const uint32_t count = std::min(shared.rt_material_count, dlaa_bridge::RT_MATERIALS); count > recording_.material_count) {
+            const uint32_t first = std::exchange(recording_.material_count, count);
+            AddChunk(&chunks, recording::CHUNK_FIELD, SENT_RECORDS,
+                     JoinBytes({std::as_bytes(std::span(&first, 1)), std::as_bytes(std::span(recorded_tables_.materials.get() + first, count - first))}, nullptr));
+          }
+        }
+        // The ground's levels, drawn anew around the eye for each trace; the same bytes are left out (`skip_unchanged`).
+        if (version >= dlaa_bridge::GROUND_VERSION && shared.rt_ground_size != 0) {
+          const auto& sums = hit_materials_.GroundSums();
+          if (hit_materials_.GroundGeneration() != shared.rt_ground_generation || !sums[0]) {
+            Note("{} (its ground's levels are number {}, the scene holds {}); ", stem, shared.rt_ground_generation, hit_materials_.GroundGeneration());
+          } else {
+            for (size_t sum = 0; sum < sums.size(); ++sum) CopyToReadback(list, GROUND_NAMES[sum], sums[sum].Get(), COMMON, inputs.get());
+          }
+        }
       }
       // In every request's file: a player makes its shared textures from the first one's.
       if (environment_ && request != 4) {
@@ -25032,7 +25364,7 @@ class RtScene12 {
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
       if (sun_cards_blas_) blas_names[sun_cards_blas_->GetGPUVirtualAddress()] = 0x5303E00000000001ull;
     }
-    QueueRecordingJob(list, stem, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request),
+    QueueRecordingJob(list, stem, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request), input_format,
                                    chunks = std::move(chunks), inputs, outputs_kept, outputs, form = recording_.outputs, digest_reads,
                                    descs = std::move(descs), blas_names = std::move(blas_names), scene = std::move(scene)
 #if defined(RENODX_PT_REUSE_TESTS)
@@ -25040,7 +25372,9 @@ class RtScene12 {
 #endif
                                    ]() mutable {
       if (!chunks.empty() || !inputs->empty()) {
-        WriteRecordingFile(folder / ("request_" + stem + ".bin"), header, chunks, inputs.get(), true, {});
+        recording::FileHeader input_header = header;
+        input_header.format = input_format;
+        WriteRecordingFile(folder / ("request_" + stem + ".bin"), input_header, chunks, inputs.get(), true, {});
       }
       if (outputs_kept) {
         // RENODX_TW_PLAY_RAW=all_but_trace: every file's chunks raw but the trace request's (its hashes alone).
@@ -25768,6 +26102,10 @@ class RtScene12 {
   static constexpr std::array<const char*, SHARC_BUFFERS> SHARC_NAMES = {"sharc_0", "sharc_1", "sharc_2"};  // their recorded rows
   static constexpr const char* SHARC_CAMERA = "sharc_camera";  // sharc_camera_'s recorded field
   static constexpr const char* KEPT_EYES = "kept_eyes";        // kept_eyes_'
+  // The hits' materials': HitMaterialData::Kept's numbers, blends and free places.
+  static constexpr const char* KEPT_MATERIALS = "hit_materials";
+  static constexpr const char* KEPT_BLENDS = "hit_material_blends";
+  static constexpr const char* FREE_BLENDS = "hit_material_free_blends";
   static constexpr UINT SHARC_CLEAR_VIEWS = DESCRIPTOR_COUNT * TABLES;
   // The table of NVIDIA's NEE-AT passes (Neeat12), behind the cache's.
   static constexpr UINT NEEAT_PASS_VIEWS = SHARC_CLEAR_VIEWS + static_cast<UINT>(SLOTS * SHARC_BUFFERS);
@@ -26624,6 +26962,7 @@ class RtScene12 {
   std::deque<std::shared_future<void>> recording_jobs_;  // its writer's jobs not yet waited for, oldest first (each waits for the one before)
   uint32_t recorded_vertex_end_ = 0;    // the last trace's vertices (Record)
   RecordedScene recorded_scene_;
+  MaterialTables recorded_tables_;  // the last trace's, while a recording takes its inputs: what the scene used of the add-on's (no surfaces: none)
   SceneDrop drop_;
   HitReadTest hit_read_;
   Playback playback_;  // the player's loaded recording (LoadPlayback)
