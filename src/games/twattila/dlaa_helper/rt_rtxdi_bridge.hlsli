@@ -18,8 +18,8 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RTXDI_BRIDGE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RTXDI_BRIDGE_HLSLI_
 
-// The picks, (light, its RIS weight) a slot: the power tiles' (RegirLightTiles), then the cells', lights-per-cell slots a
-// cell (rt_d3d12.hpp REGIR_CELLS).
+// The picks, (light, its RIS weight) a slot: the power tiles' (RegirLightTiles), the sky's (SkyTiles), then the cells', lights-per-cell
+// slots a cell (rt_d3d12.hpp REGIR_CELLS).
 RWBuffer<uint2> regir_cells : register(u76);
 #define RTXDI_RIS_BUFFER regir_cells
 
@@ -49,7 +49,7 @@ struct RAB_LightSample {
 #if defined(PATH_DI)
   uint light;  // its light (RTXDI_InvalidLightIndex: none)
   bool last;   // as RAB_LightInfo's
-  float solid_angle_pdf;  // the cone's (tw_rt_di 13 reads it; RTXDI skips an analytic light's, and every light here is one)
+  float solid_angle_pdf;  // the cone's (tw_rt_di 13 reads it; RTXDI skips an analytic light's: every one but the sky), the sky's SKY_TEXEL_DENSITY
   float3 direction;       // SUN_LIGHT: the way toward its point (it has no position); SKY_LIGHT: toward its part of the sky
 #endif
 #if defined(LAST_SCENE_PASS)
@@ -140,6 +140,11 @@ RAB_Surface DiMovedSurface(RAB_Surface history) {
   return surface;
 }
 #endif
+// A sky sample's density over solid angle: one over the angle of a texel of the map's importance, the same for each (rt_env.hlsli's square is
+// equal-area) [NV: RTXPT PolymorphicLight.hlsli:596; RTXDI FullSample PolymorphicLight.hlsli:764-765].
+// [OURS OP-559: without a map too, where FullSample's is a whole sphere's: last frame's weights hold it, and the map comes and goes.]
+static const float SKY_TEXEL_DENSITY = ENV_IMPORTANCE_SIZE * ENV_IMPORTANCE_SIZE / 12.5663706f;
+
 // A point of the light seen from the surface's ray origin, `uv` in 0-1 each: under Ray Reconstruction of a sphere of
 // radius light_size, even over the solid angle it covers there (its near side), else its centre.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:160 RAB_SamplePolymorphicLight. [NV: RTXPT
@@ -151,9 +156,8 @@ RAB_Surface DiMovedSurface(RAB_Surface history) {
 // place sees [NV: RTXPT the same file, :107]; the shadow ray goes to it from the ray origin.
 // The sun: a point of its disk, evenly over it, as the hybrid's own sun ray takes them [NV: RTXDI FullSample
 // PolymorphicLight.hlsli DirectionalLight::calcSample].
-// The sky: a direction evenly over the sphere, its position far along it from the surface's ray origin [NV: RTXDI FullSample
-// PolymorphicLight.hlsli:767-793 EnvironmentLight::CalcSample without a map's chances]: as far as the paths go (sky_range), so that they and
-// the memory ask the same ray.
+// The sky: the direction of a point of its map's square, its position far along it from the surface's ray origin [NV: RTXDI FullSample
+// PolymorphicLight.hlsli:750-793 EnvironmentLight::CalcSample]: as far as the paths go (sky_range), so that they and the memory ask the same ray.
 RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surface, float2 uv) {
   RAB_LightSample light_sample = RAB_EmptyLightSample();
 #if defined(LAST_SCENE_PASS)
@@ -171,7 +175,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
   } else if (light.index == SKY_LIGHT) {
     if ((di_flags & DI_SKY) != 0u) {
       light_sample.direction = EnvDirection(uv);
-      light_sample.solid_angle_pdf = 0.0795774715f;  // 1 / (4 pi)
+      light_sample.solid_angle_pdf = SKY_TEXEL_DENSITY;
       light_sample.position = surface.origin + light_sample.direction * sky_range;
       light_sample.light = light.index;
       light_sample.last = light.last;
@@ -254,7 +258,7 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
     // What the pixel shows of it: the matte colour is the one its bounce is multiplied with, and di_sky goes into that.
     const float shown = Luminance(TwPointLightMatteColour(DiLightSurface(surface.texel, surface.position)) * SkyArriving(surface, light_sample.direction))
                         / light_sample.solid_angle_pdf;
-    return (shown > 0.f) ? shown : 0.f;
+    return (shown > 0.f && isfinite(shown)) ? shown : 0.f;
   }
   // dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:148: target 0 for a light the tile does not list; such a
   // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.
@@ -282,9 +286,11 @@ bool RAB_TraceRayForLocalLight(float3 origin, float3 direction, float t_min, flo
   return !DiVisible(origin, origin + direction * min(t_max, sky_range));
 }
 float2 RAB_GetEnvironmentMapRandXYFromDir(float3 direction) { return EnvSquare(direction); }
-// The chance of the map's own try. Its weight is 0 with 0 of those tries, but RTXDI drops a sample whose number here is 0
-// (DI\InitialSampling.hlsli:571-575).
-float RAB_EvaluateEnvironmentMapSamplingPdf(float3 direction) { return 1.f; }
+// The chance with which the map's own try takes the texel of `direction`: its share of the whole map's importance; 1 without such a try, whose
+// weight is 0 then [NV: RTXDI FullSample RAB_LightSampling.hlsli:28-49].
+float RAB_EvaluateEnvironmentMapSamplingPdf(float3 direction) {
+  return (di_settings.initialSamplingParams.environmentMapImportanceSampling != 0u) ? EnvPdf(direction) / SKY_TEXEL_DENSITY : 1.f;
+}
 #else
 bool RAB_TraceRayForLocalLight(float3 origin, float3 direction, float t_min, float t_max, out uint light_index, out float2 uv) {
   light_index = RTXDI_InvalidLightIndex;
@@ -332,6 +338,14 @@ RTXDI_RISBufferSegmentParameters RegirLightTiles() {
   RTXDI_RISBufferSegmentParameters tiles = (RTXDI_RISBufferSegmentParameters)0;
   tiles.tileSize = 1024u;
   tiles.tileCount = 128u;
+  return tiles;
+}
+// The sky's tiles, picks of its map's texels by their importance (rt_sky_tiles.hlsl): as many, between the power tiles and the cells.
+// src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ImportanceSamplingContext.h:35 environmentLightRISBufferParams {1024, 128},
+// Source/ImportanceSamplingContext.cpp:51-56, :65 the order.
+RTXDI_RISBufferSegmentParameters SkyTiles() {
+  RTXDI_RISBufferSegmentParameters tiles = RegirLightTiles();
+  tiles.bufferOffset = tiles.tileSize * tiles.tileCount;
   return tiles;
 }
 

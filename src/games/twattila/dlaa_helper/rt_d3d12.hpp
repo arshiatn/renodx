@@ -353,6 +353,7 @@
 #include "rt_lights_torch.h"
 #include "rt_lights_torch_omm.h"
 #include "rt_regir_presample.h"
+#include "rt_sky_tiles.h"
 #include "rt_smoke_light.h"
 #include "rt_smoke_light_omm.h"
 #if defined(RENODX_SHARC)
@@ -2068,6 +2069,7 @@ class RtScene12 {
       add_ahead(RT_LIGHT_POWER_MIPS_5);
       add_ahead(RT_LIGHT_POWER_TILES);
       add_ahead(RT_REGIR_PRESAMPLE);
+      add_ahead(RT_SKY_TILES);
       add_query_ahead(RT_LIGHTS_TORCH, RT_LIGHTS_TORCH_OMM);
       add_query_ahead(RT_LIGHTS_BOUNCE_TORCH, RT_LIGHTS_BOUNCE_TORCH_OMM);
       add_query_ahead(RT_SMOKE_LIGHT, RT_SMOKE_LIGHT_OMM);
@@ -2411,6 +2413,10 @@ class RtScene12 {
           && MakePso(std::data(RT_LIGHT_POWER_TILES), std::size(RT_LIGHT_POWER_TILES), &light_power_tiles_pipeline_)
           && MakePso(std::data(RT_REGIR_PRESAMPLE), std::size(RT_REGIR_PRESAMPLE), &regir_pipeline_))) {
       regir_pipeline_.Reset();
+    }
+    // The sky's tiles for the direct light's memory (none: the surface's own ray brings the sky there alone).
+    if (!MakePso(std::data(RT_SKY_TILES), std::size(RT_SKY_TILES), &sky_tiles_pipeline_)) {
+      sky_tiles_pipeline_.Reset();
     }
     if (!(dxr12_ ? MakePso(std::data(RT_LIGHTS_TORCH_OMM), std::size(RT_LIGHTS_TORCH_OMM), &lights_torch_pipelines_[0])
                        && MakePso(std::data(RT_LIGHTS_BOUNCE_TORCH_OMM), std::size(RT_LIGHTS_BOUNCE_TORCH_OMM), &lights_torch_pipelines_[1])
@@ -12054,6 +12060,18 @@ class RtScene12 {
         }
 #endif
         const std::array<ID3D12PipelineState*, 4> di_passes = {di_initial_pipeline_.Get(), di_temporal_pipeline_.Get(), di_spatial_pipeline_.Get(), shade};
+#if defined(RENODX_REGIR)
+        if (with_sky && decided.sky_by_map) {
+          // New picks of the sky's map every frame, before the pass that takes them [NV: RTXDI FullSample LightingPasses.cpp:658-665]. The map
+          // is the paths' last one, baked above: it goes with the scene alone.
+          assert(sky_form_ != 0);
+          WriteCellsView();
+          Mark(list, L"sky tiles");
+          list->SetPipelineState(sky_tiles_pipeline_.Get());
+          list->Dispatch(LIGHT_POWER_TILE_SIZE / 256, LIGHT_POWER_TILES, 1);
+          list->ResourceBarrier(1, &uav_barrier);
+        }
+#endif
         if (decided.neeat != nullptr) {
           list->SetPipelineState(decided.neeat);
           list->Dispatch((decided.size[0] + 7) / 8, (decided.size[1] + 7) / 8, 1);
@@ -12842,14 +12860,15 @@ class RtScene12 {
   // RENODX_TW_TEST_LAST_SCENE (tests): off, form R though the scene is kept; today, this frame's top level bound as the last one's (the
   // planted fault).
   enum class LastSceneTest { NONE, OFF, TODAY };
-  // RENODX_TW_TEST_DI_SKY (tests): off, the sky stays the paths'; twice, both bring it (a planted fault).
-  enum class DiSkyTest { NONE, OFF, TWICE };
+  // RENODX_TW_TEST_DI_SKY (tests): off, the sky stays the paths'; twice, both bring it (a planted fault); ray, without the try of its map.
+  enum class DiSkyTest { NONE, OFF, TWICE, RAY };
   static DiSkyTest TestDiSky() {
     static const DiSkyTest test = [] {
       std::array<wchar_t, 8> value = {};
       GetEnvironmentVariableW(L"RENODX_TW_TEST_DI_SKY", value.data(), static_cast<DWORD>(value.size()));
       const std::wstring_view word = value.data();
       if (word == L"off") return DiSkyTest::OFF;
+      if (word == L"ray") return DiSkyTest::RAY;
       return (word == L"twice") ? DiSkyTest::TWICE : DiSkyTest::NONE;
     }();
     return test;
@@ -13840,8 +13859,8 @@ class RtScene12 {
   static constexpr uint32_t REGIR_BUILD_SAMPLES = 8;
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ReGIR/ReGIR.h:138 regirSamplingJitter 1 (the shader gets twice it).
   static constexpr float REGIR_SAMPLING_JITTER = 1.f;
-  // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ImportanceSamplingContext.h:34 localLightRISBufferParams {1024, 128}
-  // (rt_rtxdi_bridge.hlsli RegirLightTiles).
+  // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/ImportanceSamplingContext.h:31-32 localLightRISBufferParams and
+  // environmentLightRISBufferParams, {1024, 128} both (rt_rtxdi_bridge.hlsli RegirLightTiles, SkyTiles).
   static constexpr uint32_t LIGHT_POWER_TILE_SIZE = 1024;
   static constexpr uint32_t LIGHT_POWER_TILES = 128;
 #else
@@ -14151,9 +14170,11 @@ class RtScene12 {
       constexpr uint32_t lights_per_cell = REGIR_LIGHTS_PER_CELL;
       constexpr float sampling_jitter = REGIR_SAMPLING_JITTER * 2.f;
 #endif
-      // The power tiles, then the cells: RTXDI_PresampleLocalLights writes its tiles from the buffer's start
+      // The power tiles, the sky's (rt_rtxdi_bridge.hlsli SkyTiles), then the cells [NV: RTXDI-Library
+      // Source\ImportanceSamplingContext.cpp:51-56, :65]: RTXDI_PresampleLocalLights writes its tiles from the buffer's start
       // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/LightSampling/PresamplingFunctions.hlsli RTXDI_PresampleLocalLights).
       rtxdi::RISBufferSegmentAllocator segments;
+      segments.AllocateSegment(LIGHT_POWER_TILE_SIZE * LIGHT_POWER_TILES);
       segments.AllocateSegment(LIGHT_POWER_TILE_SIZE * LIGHT_POWER_TILES);
       const rtxdi::ReGIRContext context({.mode = rtxdi::ReGIRMode::Onion, .lightsPerCell = lights_per_cell}, segments);
       const rtxdi::ReGIROnionCalculatedParameters calculated = context.GetReGIROnionCalculatedParameters();
@@ -14183,7 +14204,7 @@ class RtScene12 {
     return onion;
   }
 
-  // The torches' powers' texture and their cells' buffer, made at the first request that picks from them; false: none.
+  // The torches' powers' texture and their cells' buffer, the sky's tiles in it, made at the first request that picks from them; false: none.
   bool EnsureTorchCells() {
     if (!regir_pipeline_) return false;
     if (!light_pdf_) {
@@ -14203,6 +14224,12 @@ class RtScene12 {
       }
     }
     return GrowBuffer(std::addressof(regir_cells_), uint64_t{Onion().first.commonParams.risBufferOffset + Onion().second} * 8);
+  }
+
+  void WriteCellsView() {
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = DXGI_FORMAT_R32G32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                   .Buffer = {.NumElements = Onion().first.commonParams.risBufferOffset + Onion().second}};
+    device_->CreateUnorderedAccessView(regir_cells_.Get(), nullptr, &view, Descriptor(REGIR_CELLS));
   }
 
   // The camera of a view projection (rows): where the clip's x, y and w are 0 (rows 0, 1, 3; Cramer's rule); none for a view without one.
@@ -14232,9 +14259,7 @@ class RtScene12 {
       parameters.commonParams.centerZ = (*camera)[2];
     }
     std::memcpy(slot.light_data + REGIR_OFFSET, &parameters, sizeof(parameters));
-    const D3D12_UNORDERED_ACCESS_VIEW_DESC cells_view = {.Format = DXGI_FORMAT_R32G32_UINT, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
-                                                         .Buffer = {.NumElements = parameters.commonParams.risBufferOffset + Onion().second}};
-    device_->CreateUnorderedAccessView(regir_cells_.Get(), nullptr, &cells_view, Descriptor(REGIR_CELLS));
+    WriteCellsView();
     device_->CreateShaderResourceView(light_pdf_.Get(), &LIGHT_PDF_VIEW, Descriptor(LIGHT_PDF));
     for (UINT mip = 0; mip < LIGHT_PDF_MIPS; ++mip) {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC mip_view = {
@@ -19756,8 +19781,14 @@ class RtScene12 {
       release("torch light's", {std::addressof(torch_irradiance_)}, {TORCH_IRRADIANCE});
       torch_light_frame_ = UINT32_MAX;  // else this very trace makes it again: it asks HISTORY_FRAMES long
     }
-    // The torches' powers and ReGIR cells: the last frame that picked from them, for the paths or for the first surfaces (LIGHTS_ALL).
-    if ((regir_cells_ || light_pdf_) && (regir_frame_ == UINT32_MAX || regir_frame_ + unused_frames < frame)) {
+    // The torches' powers and ReGIR cells: the last frame that picked from them, for the paths or for the first surfaces (LIGHTS_ALL), or that
+    // had the sky in the torches' memory, whose tiles are in the same buffer.
+#if defined(RENODX_RTXDI_DI)
+    const bool sky_tiles_used = di_sky_asked_frame_ != UINT32_MAX && di_sky_asked_frame_ + unused_frames >= frame;
+#else
+    constexpr bool sky_tiles_used = false;
+#endif
+    if ((regir_cells_ || light_pdf_) && !sky_tiles_used && (regir_frame_ == UINT32_MAX || regir_frame_ + unused_frames < frame)) {
       release("torches' cells'", {std::addressof(regir_cells_), std::addressof(light_pdf_)}, {});
       device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
       device_->CreateShaderResourceView(nullptr, &LIGHT_PDF_VIEW, Descriptor(LIGHT_PDF));
@@ -25005,9 +25036,16 @@ class RtScene12 {
       const auto torch_quality = static_cast<TorchQuality>((shared.rt_di_flags >> dlaa_bridge::RT_DI_TORCH_QUALITY_SHIFT) & 7u);
 #if defined(RENODX_REGIR)
       const DiPreset& sun_preset = ((lights_all || listed_lights_ == 0) ? FULLSAMPLE_ULTRA : FULLSAMPLE_UNBIASED);
-      const DiPreset di_preset = di_sun ? (di_sky ? SurfaceRayAlone(sun_preset) : WithoutSky(sun_preset)) : TorchPreset(torch_quality, lights_all);
+      // The sky by a try of its map and by the surface's own ray; by that ray alone in a frame without the map, its tiles or their buffer.
+      bool sky_by_map = di_sky && sky_form_ != 0 && sky_tiles_pipeline_ && EnsureTorchCells();
+#if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
+      sky_by_map = sky_by_map && TestDiSky() != DiSkyTest::RAY;
+#endif
+      const DiPreset sky_preset = (sky_by_map ? sun_preset : SurfaceRayAlone(sun_preset));
+      const DiPreset di_preset = di_sun ? (di_sky ? sky_preset : WithoutSky(sun_preset)) : TorchPreset(torch_quality, lights_all);
       const char* const torch_list = (lights_all ? "the whole list" : "the tiles' lists");
 #else
+      constexpr bool sky_by_map = false;
       const DiPreset di_preset = di_sun ? (di_sky ? SurfaceRayAlone(FULLSAMPLE_UNBIASED) : WithoutSky(FULLSAMPLE_UNBIASED)) : TorchPreset(torch_quality, false);
       constexpr const char* torch_list = "the tiles' lists";
 #endif
@@ -25029,9 +25067,9 @@ class RtScene12 {
                                     (di_form.scene == HistoryScene::LAST_FRAME) ? "the last frame's" : "this frame's",
                                     (di_size.Width * di_size.Height * 16) >> 20);
       }
-      if (static bool said = false; di_sky && !std::exchange(said, true)) {
-        slow_report_ += std::format("{}[TW ray tracing] The sky is in the torches' memory: one ray by each surface's own lobe, no try of the sky's map, {} MB.",
-                                    slow_report_.empty() ? "" : "\n", (di_size.Width * di_size.Height * 8) >> 20);
+      if (static std::array<bool, 2> said = {}; di_sky && !std::exchange(said[sky_by_map ? 1 : 0], true)) {
+        slow_report_ += std::format("{}[TW ray tracing] The sky is in the torches' memory: one ray by each surface's own lobe, {} of the sky's map, {} MB.",
+                                    slow_report_.empty() ? "" : "\n", (sky_by_map ? "one try" : "no try"), (di_size.Width * di_size.Height * 8) >> 20);
       }
       const RTXDI_Parameters di_settings = MakeDiParameters(di_preset, di_form, di_test,
                                                             {.reservoirs = di_layout,
@@ -25060,6 +25098,7 @@ class RtScene12 {
                    .last_places = last_places_,
                    .copy_positions = positions_to_di,
                    .sun = di_sun,
+                   .sky_by_map = sky_by_map,
                    .last_scene = last_scene,
                    .nrd = di_nrd_asked,
                    .view = {.view_projection = EyeRows(shared.rt_view_projection),
@@ -30788,6 +30827,7 @@ class RtScene12 {
   std::array<ComPtr<ID3D12PipelineState>, 2> light_power_mips_pipelines_;  // MIPs 1 to 5, 6 to 8
   ComPtr<ID3D12PipelineState> light_power_tiles_pipeline_;
   ComPtr<ID3D12PipelineState> regir_pipeline_;
+  ComPtr<ID3D12PipelineState> sky_tiles_pipeline_;  // the sky's tiles, in the cells' buffer
   std::array<ComPtr<ID3D12PipelineState>, 2> lights_torch_pipelines_;  // rt_lights' and rt_lights_bounce's twins with T1
   ComPtr<ID3D12PipelineState> sharc_update_regir_pipeline_;            // rt_sharc_update's twin with T2 (SHaRC builds)
   ComPtr<ID3D12Resource> regir_cells_;
@@ -30950,6 +30990,7 @@ class RtScene12 {
     ComPtr<ID3D12Resource> last_places;
     bool copy_positions = false;  // H2: its positions' copy over the last ones, and ambient_frame_, are Di's
     bool sun = false;             // every surface pixel has a memory for the sun (RT_DI_SUN)
+    bool sky_by_map = false;      // its settings have a try of the sky's map: Di makes the sky's tiles
     D3D12_GPU_VIRTUAL_ADDRESS last_scene = 0;  // the last trace's top level for the temporal pass (0: this frame's scene)
     ID3D12PipelineState* neeat = nullptr;  // the trace made NEE-AT's lists: the build that picks from them, in place of RTXDI's passes
     bool nrd = false;  // RT_DI_NRD: every surface pixel has a memory, and the pair takes the light
