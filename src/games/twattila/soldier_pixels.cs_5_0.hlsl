@@ -6,20 +6,18 @@
 // A soldier's pixel (its depth + SOLDIER_MARK in the depth's target) gets its motion to where that point of the body was last
 // frame, and its depth back, negative where the motion is not known (motion.hlsli MotionWord): then it is the camera's. Every
 // other pixel is handed on. What is written goes into the other pair of targets, so the draws after this can go on writing.
-// SOLDIER_WITH_DEPTH: the rays' channels too. The motion's third is last frame's view depth less this one's (RTXDI's motion
-// vectors), the depth's second the view depth, and the triangle's own normal goes into the surface's normals, which this pass
-// writes in place (RTXDI's o_geoNormal: SceneGeometry.hlsli's cross product as ndirToOctUnorm32).
+// The motion's third channel is last frame's view depth less this one's (RTXDI's motion vectors); a target with two drops it.
+// SOLDIER_WITH_DEPTH: the rays' channels too. The depth's second is the view depth, and the triangle's own normal goes into the
+// surface's normals, which this pass writes in place (RTXDI's o_geoNormal: SceneGeometry.hlsli's cross product as ndirToOctUnorm32).
 #include "./soldier_pixels.hlsli"
 
 #ifdef SOLDIER_WITH_DEPTH
-#define SOLDIER_MOTION float4
 #define SOLDIER_DEPTH float2
 #else
-#define SOLDIER_MOTION float2
 #define SOLDIER_DEPTH float
 #endif
 
-Texture2D<SOLDIER_MOTION> soldier_ids : register(t0);  // a soldier's pixel: (record, triangle or its first vertex); else the motion
+Texture2D<float4> soldier_ids : register(t0);  // a soldier's pixel: (record, triangle or its first vertex); else the motion
 Texture2D<SOLDIER_DEPTH> soldier_marks : register(t1);
 Buffer<uint4> soldier_now : register(t2);   // this frame's records
 Buffer<uint4> soldier_then : register(t3);  // last frame's
@@ -32,7 +30,7 @@ Buffer<float4> soldier_moves : register(t9);
 Buffer<uint> soldier_corner_cells : register(t10);
 Buffer<uint2> soldier_corner_entries : register(t11);
 
-RWTexture2D<SOLDIER_MOTION> soldier_motion : register(u0);
+RWTexture2D<float4> soldier_motion : register(u0);
 RWTexture2D<SOLDIER_DEPTH> soldier_depth : register(u1);
 RWBuffer<uint> soldier_checked : register(u2);  // the pixels whose triangle was read, those the live check refused
 #ifdef SOLDIER_WITH_DEPTH
@@ -270,12 +268,12 @@ float3 MotionOf(float3 place, float3 before)
 {
   precise const float4 previous = MotionClip(motion_previous, float4(before, 1.f));
   precise const float4 current = MotionClip(motion_current, float4(place, 1.f));
-  if (previous.w <= 0.f) return 0.f;
+  precise const float further = previous.w - current.w;
+  if (previous.w <= 0.f) return float3(0.f, 0.f, further);
   // precise: the driver would merge one of the two divides with the difference, and its rounding would be left where nothing moves.
   precise const float2 was = previous.xy / previous.w;
   precise const float2 is = current.xy / current.w;
   precise const float2 motion = (was - is) * float2(0.5f, -0.5f) * motion_times.zw;
-  precise const float further = previous.w - current.w;
   return all(isfinite(motion)) ? float3(motion, further) : 0.f;
 }
 
@@ -385,12 +383,10 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
 #endif
     }
   }
-  const float3 motion = MotionOf(place, before);
+  soldier_motion[pixel] = float4(MotionOf(place, before), 0.f);
 #ifdef SOLDIER_WITH_DEPTH
-  soldier_motion[pixel] = float4(motion, 0.f);
   soldier_depth[pixel] = float2(known ? depth : -depth, MotionClip(motion_current, float4(place, 1.f)).w);
 #else
-  soldier_motion[pixel] = motion.xy;
   soldier_depth[pixel] = known ? depth : -depth;
 #endif
   return uint2(checked, checked && !known);
@@ -403,7 +399,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint in_group : SV_GroupIndex)
   GroupMemoryBarrierWithGroupSync();
   uint2 checked = 0u;
   const SOLDIER_DEPTH mark = soldier_marks[pixel];
-  const SOLDIER_MOTION written = soldier_ids[pixel];
+  const float4 written = soldier_ids[pixel];
   [branch]
   if (mark.x >= SOLDIER_MARK) {
     const uint2 id = (uint2)written.xy;

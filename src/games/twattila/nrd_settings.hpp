@@ -279,6 +279,7 @@ struct NrdFrame {
   std::array<uint32_t, 2> last_rect = {};  // the last frame's (the first frame: its own)
   float units_per_metre = 1.f;
   bool screen_motion = false;  // IN_MV holds this frame's motion, pixels of the rect; false: zeros, the camera's alone
+  bool motion_depth = false;   // with screen_motion: IN_MV's z holds viewZprev - viewZ, in the view depth's units; false: it holds nothing
   uint32_t index = 0;          // the frame's number, 1 more each frame
   uint32_t since_reset = 0;    // NrdFramesSinceReset
   float denoising_range = NRD_DENOISING_RANGE;
@@ -290,9 +291,9 @@ inline void NrdCommon(const NrdFrame& frame, nrd::CommonSettings* common) {
   // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
   // pixelUv + mv.xy"; main :3459-3460]: the caller's pixels over the rect. Without it, zero world-space motion
   // [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
-  // [OURS OP-257: z 0, 2D motion, where the sample's is 2.5D (main :3461): the add-ons' motion holds no view depth's
-  // change yet; it comes with the motion lane (R-2381). NRD README.md:890: 2D motion "can lead to massive history reset on
-  // moving objects".]
+  // z: 2.5D motion [OFFICIAL: README.md:442 "viewZprev = viewZ + mv.z"; main :3461, scale 1]. Where a host's motion holds no depth
+  // the scale is 0: 2D motion, NRD takes the camera's change of depth itself [NV: REBLUR_TemporalAccumulation.cs.hlsl:143-149], which
+  // README.md:890 warns of: "massive history reset on moving objects" (OP-257).
 #if defined(CONTROL_NRD_MOTION_UNSCALED)
   // CONTROL (tests only, R-1022's A/B): the pixels taken as uv.
   common->motionVectorScale[0] = frame.screen_motion ? 1.f : 0.f;
@@ -301,7 +302,7 @@ inline void NrdCommon(const NrdFrame& frame, nrd::CommonSettings* common) {
   common->motionVectorScale[0] = frame.screen_motion ? 1.f / static_cast<float>(std::max(frame.rect[0], 1u)) : 0.f;
   common->motionVectorScale[1] = frame.screen_motion ? 1.f / static_cast<float>(std::max(frame.rect[1], 1u)) : 0.f;
 #endif
-  common->motionVectorScale[2] = 0.f;
+  common->motionVectorScale[2] = (frame.screen_motion && frame.motion_depth) ? 1.f : 0.f;
   common->isMotionVectorInWorldSpace = !frame.screen_motion;
   for (size_t axis = 0; axis < 2; ++axis) {
     common->resourceSize[axis] = static_cast<uint16_t>(frame.textures[axis]);

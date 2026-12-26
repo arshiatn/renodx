@@ -10,12 +10,13 @@
 #include "../light_bounce.hlsli"
 #include "../light_bounce_geometry.hlsli"
 #include "../material_id.hlsli"
+#define MOTION_WITH_DEPTH
 #include "../motion.hlsli"
 #include "./light_bounce_nrd.hlsli"
 #include "NRD.hlsli"
 
 Texture2D<uint2> t_object_motion : register(t0);  // object_motion.hpp Targets
-Texture2D<float2> t_drawn_motion : register(t1);
+Texture2D<float3> t_drawn_motion : register(t1);
 Texture2D<float> t_drawn_depth : register(t2);
 Texture2D<uint2> t_stencil : register(t3);  // material_id.hpp Stencil (the game's MSAA: none, id 0)
 RWTexture2D<float> view_z : register(u0);             // IN_VIEWZ, R32_FLOAT
@@ -27,7 +28,8 @@ cbuffer guides : register(b13) {
   float4x4 g_view_projection : packoffset(c0);
   float4x4 g_previous_view_projection : packoffset(c4);
   float4x4 g_inverse_view_projection : packoffset(c8);
-  uint g_screen_motion : packoffset(c12);  // 0: nothing moved on its own (or no cameras): NRD follows the camera by its matrices
+  uint g_screen_motion : packoffset(c12.x);  // 0: nothing moved on its own (or no cameras): NRD follows the camera by its matrices
+  uint g_motion_depth : packoffset(c12.y);   // 1: t_drawn_motion has the view depth's change in z
 }
 
 [numthreads(8, 8, 1)]
@@ -56,9 +58,15 @@ void main(uint3 id : SV_DispatchThreadID) {
     precise float4 before = mul(place, g_previous_view_projection);
     precise float2 moved = 0.f;
     if (before.w > 0.f) moved = (before.xy / before.w - now.xy / now.w) * float2(0.5f, -0.5f) * g_viewport_dimensions.xy;
-    float2 own;
-    if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, pixel, depth, own) == MOTION_KNOWN) moved = own;
+    // z: the view depth last frame less this one's [NV: NRD README.md:442; NRD-Sample RaytracingShared.hlsli GetMotion].
+    precise float further = before.w - now.w;
+    float3 own;
+    if (ObjectMotionAt(t_object_motion, t_drawn_motion, t_drawn_depth, pixel, depth, own) == MOTION_KNOWN) {
+      moved = own.xy;
+      further = own.z;
+    }
+    if (g_motion_depth == 0u || !isfinite(further)) further = 0.f;
     // In texels: Nrd11::Run's `screen_motion`.
-    motion[id.xy] = float4(all(isfinite(moved)) ? (moved / LB.scale) : 0.f, 0.f, 0.f);
+    motion[id.xy] = float4(all(isfinite(moved)) ? (moved / LB.scale) : 0.f, clamp(further, -MOTION_LARGEST, MOTION_LARGEST), 0.f);
   }
 }

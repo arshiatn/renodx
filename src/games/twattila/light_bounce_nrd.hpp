@@ -47,6 +47,7 @@ class BounceNrd {
     ID3D11ShaderResourceView* geometry = nullptr;           // the prepared geometry, every level
     ID3D11ShaderResourceView* stencil = nullptr;            // material_id::Stencil's
     std::array<ID3D11ShaderResourceView*, 3> motion = {};   // object_motion::Targets; none: nothing moved on its own
+    bool motion_depth = false;                              // Targets::depth_change
     ID3D11Buffer* camera = nullptr;                         // the sun draw's
     ID3D11Buffer* constants = nullptr;                      // LightBounceConstants
     const frame_history::HistoryCameras* cameras = nullptr;  // null: none this frame, the trace's own light is resolved
@@ -108,7 +109,7 @@ class BounceNrd {
     context->CSGetConstantBuffers(CAMERA_SLOT, static_cast<UINT>(game_constants.size()), game_constants.data());
 
     const bool screen_motion = frame.cameras != nullptr && std::ranges::any_of(frame.motion, [](const auto* view) { return view != nullptr; });
-    GuidesConstants guides = {.screen_motion = screen_motion ? 1u : 0u};
+    GuidesConstants guides = {.screen_motion = (screen_motion ? 1u : 0u), .motion_depth = (frame.motion_depth ? 1u : 0u)};
     if (frame.cameras != nullptr) {
       guides.view_projection = frame.cameras->view_projection;
       guides.previous_view_projection = frame.cameras->previous_view_projection;
@@ -141,7 +142,7 @@ class BounceNrd {
       const nrd::ReblurSettings settings =
           NrdRadianceSettings(NrdFps(nrd11_clock.SmoothedMs()), denoiser_.FramesSinceReset(frame.index, frame.restart), frame.units_per_metre, quarter_,
                               NRD_LIGHT_SECONDS, NRD_RESOLVED_LOBE_FACTOR);
-      denoised = denoiser_.Run(context, *frame.cameras, frame.index, frame.restart, grid_, frame.units_per_metre, screen_motion, settings, error);
+      denoised = denoiser_.Run(context, *frame.cameras, frame.index, frame.restart, grid_, frame.units_per_metre, screen_motion, frame.motion_depth, settings, error);
     }
     const auto& light = (denoised ? denoised_ : traced_);
     dispatch(frame.msaa ? "light_bounce_nrd_resolve_ms" : "light_bounce_nrd_resolve", (frame.msaa ? resolve_msaa_ : resolve_).Get(),
@@ -174,7 +175,8 @@ class BounceNrd {
     std::array<float, 16> previous_view_projection = {};
     std::array<float, 16> inverse_view_projection = {};
     uint32_t screen_motion = 0;
-    std::array<uint32_t, 3> padding = {};
+    uint32_t motion_depth = 0;
+    std::array<uint32_t, 2> padding = {};
   };
   static constexpr UINT VIEWS = 4;
   static constexpr UINT WRITES = 3;

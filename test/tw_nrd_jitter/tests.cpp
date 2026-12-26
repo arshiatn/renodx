@@ -464,9 +464,9 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
     const nrd::SigmaSettings sigma =
         twattila::NrdShadowSettings(FPS, {constants.toward_sun[0], constants.toward_sun[1], constants.toward_sun[2]});
     const nrd::ReblurSettings reblur = twattila::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, arm == Arm::FRESH), 1.f, false);
-    if (!denoisers->sun.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, 1.f, &sigma, card->motion.Get())) return false;
+    if (!denoisers->sun.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, 1.f, &sigma, card->motion.Get(), false)) return false;
     denoisers->sun.Finish(card->list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, card->outputs[0].Get(), OUTPUT_FORMAT);
-    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, 1.f, &reblur, card->motion.Get())) return false;
+    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, 1.f, &reblur, card->motion.Get(), false)) return false;
     denoisers->ambient.Finish(card->list.Get(), nrd::ResourceType::OUT_DIFF_HITDIST, nullptr, {}, card->outputs[1].Get(), OUTPUT_FORMAT);
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     constexpr uint64_t SECOND = uint64_t{OUTPUT_PITCH} * HEIGHT;
@@ -619,7 +619,7 @@ bool RunTrail(Card* card, TrailArm arm, uint32_t seed, const std::vector<Truth>&
     } else if (arm == TrailArm::SHARED) {
       reblur.minMaterialForDiffuse = twattila::NRD_STRAND_MATERIAL;
     }
-    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, DrawnJitter(frame), frame, false, WIDTH, HEIGHT, 1.f, &reblur, card->motion.Get())) return false;
+    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, DrawnJitter(frame), frame, false, WIDTH, HEIGHT, 1.f, &reblur, card->motion.Get(), false)) return false;
     denoisers->ambient.Finish(card->list.Get(), nrd::ResourceType::OUT_DIFF_HITDIST, nullptr, {}, card->outputs[1].Get(), OUTPUT_FORMAT);
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     ReadBack(*card, card->outputs[1].Get(), OUTPUT_FORMAT, OUTPUT_PITCH, 0);

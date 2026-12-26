@@ -1107,7 +1107,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   ComPtr<ID3D11Texture2D> color;
   ComPtr<ID3D11Texture2D> depth;
   ComPtr<ID3D11Texture2D> motion;
-  twattila::dlaa_helper::MotionXy11 motion_xy;  // `motion` as DLSS takes it: an R32G32_FLOAT copy of a shared R32G32B32A32_FLOAT
+  twattila::dlaa_helper::MotionXy11 motion_xy;  // `motion` as DLSS takes it: a copy of a share's xy where it has four channels
   ComPtr<ID3D11Texture2D> output;
   ComPtr<ID3D11Texture2D> exposure;  // Shared::dlss_exposure_texture (null: none)
   ComPtr<ID3D11Fence> fence;

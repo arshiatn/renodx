@@ -8,7 +8,8 @@
 # Byte gate H first (R-1969's, its base moved to each change's parent: R-1969's run against 86de0f28d passed with its four
 # shaders, S\coord_1217\r1969\run_2.log; R-1973's against d40a14e07 with aa_taa_resolve; the join of atn-mods and the helper
 # branch, R-2348, against its atn-mods parent with rt_debug; lane S04-upscale's against 52651d034; the motion lane's first
-# step, R-2322a M8, against 535bd2a47; now the draws' own view depth, R-2381, and the far soldiers' cards, R-2654, against the join before both, a6d1fa785): every add-on shader the build
+# step, R-2322a M8, against 535bd2a47; the draws' own view depth, R-2381, and the far soldiers' cards, R-2654, against the join before both, a6d1fa785; now the
+# view depth's change in the motion's third channel, R-2381, against train M3's 38170c2e4): every add-on shader the build
 # compiles (src\games\<add-on>\**\<name>.<p|c|v>s_<major>_<minor>.hlsl, CMakeLists.txt build_shader_target) whose
 # includes reach an HLSL file changed since $GateBase, compiled by bin\fxc.exe with the build's Release flags from this
 # tree and from $GateBase's files: the ones whose bytes differ are exactly those named in $IntendedShaders, every one of
@@ -37,14 +38,26 @@ $ErrorActionPreference = 'Stop'
 $DrawBase = 'fac8913cf'
 $PathBase = '86de0f28d'
 $TaaBase = 'd40a14e07'
-$GateBase = 'a6d1fa785'
-# The readers of the depth target that ask for more than MotionDepthMatches: the debug view (Rome Remastered's aa_scene_finish
-# is that file with a define of its own, which $GateBase has too: the debug view alone differs) and the battle sea's pass.
-$IntendedShaders = @('aa_dlaa_finish.cs_5_0.hlsl', 'aa_scene_finish.cs_5_0.hlsl', 'motion_sea_pixels.cs_5_0.hlsl')
+$GateBase = '38170c2e4'
+# Every draw's motion with last frame's record (MotionBefore's third number), the battle sea's and the soldiers' passes.
+$IntendedShaders = @(
+  'motion_draw_branch_sm3_past.vs_4_0.hlsl', 'motion_draw_branch_sm41_past.vs_4_1.hlsl', 'motion_draw_branch_sm5_past.vs_5_0.hlsl',
+  'motion_draw_cloth_sm3_past.vs_4_0.hlsl', 'motion_draw_cloth_sm41_past.vs_4_1.hlsl', 'motion_draw_grass00_past.vs_5_0.hlsl', 'motion_draw_grass01_past.vs_4_0.hlsl',
+  'motion_draw_imposter_sm3_past.vs_4_0.hlsl', 'motion_draw_imposter_sm41_past.vs_4_1.hlsl', 'motion_draw_leaf_sm3_past.vs_4_0.hlsl',
+  'motion_draw_leaf_sm41_past.vs_4_1.hlsl', 'motion_draw_leaf_sm5_past.vs_5_0.hlsl', 'motion_draw_ocean_coast_past.vs_4_0.hlsl',
+  'motion_draw_ocean_deep_past.vs_4_0.hlsl', 'motion_draw_ocean_past.vs_4_0.hlsl', 'motion_draw_ocean_sea.vs_4_0.hlsl', 'motion_draw_ocean_shallow_sm3_past.vs_4_0.hlsl',
+  'motion_draw_ocean_shallow_sm4_past.vs_4_0.hlsl', 'motion_draw_ocean_tdd_past.vs_4_0.hlsl', 'motion_draw_ocean_tdd_sea.vs_4_0.hlsl',
+  'motion_draw_rigid_blend_sm3_past.vs_4_0.hlsl', 'motion_draw_rigid_blend_wind_sm3_past.vs_4_0.hlsl', 'motion_draw_rigid_sm3_past.vs_4_0.hlsl',
+  'motion_draw_rigid_sm41_past.vs_4_1.hlsl', 'motion_draw_rope_sm3_past.vs_4_0.hlsl', 'motion_draw_sail_sm3_past.vs_4_0.hlsl', 'motion_draw_sail_sm41_past.vs_4_1.hlsl',
+  'motion_draw_sail_symbol_sm3_past.vs_4_0.hlsl', 'motion_draw_sail_symbol_sm41_past.vs_4_1.hlsl', 'motion_draw_unit_4_bones_dismember_sm3_past.vs_4_0.hlsl',
+  'motion_draw_unit_4_bones_dismember_sm41_past.vs_4_1.hlsl', 'motion_draw_unit_4_bones_sm3_past.vs_4_0.hlsl', 'motion_draw_unit_4_bones_sm41_past.vs_4_1.hlsl',
+  'motion_draw_unit_dismember_sm3_past.vs_4_0.hlsl', 'motion_draw_unit_dismember_sm41_past.vs_4_1.hlsl', 'motion_draw_unit_sm3_past.vs_4_0.hlsl',
+  'motion_draw_unit_sm41_past.vs_4_1.hlsl', 'motion_sea_pixels.cs_5_0.hlsl', 'soldier_pixels.cs_5_0.hlsl', 'soldier_pixels_depth.cs_5_0.hlsl'
+)
 # No comparable base: none.
 $NoBaseShaders = @()
-# What the change touches: the debug view, the sea's pass and the soldiers' pass with the view depth.
-$GateFiles = '^src/games/twattila/(motion[^/]*|aa_dlaa_finish\.cs_5_0|soldier_pixels[^/]*)\.hlsli?$'
+# What the change touches: the draws' motion, the sea's and the soldiers' passes, and DLSS's prepare pass (the same bytes: its twin alone reads the third channel).
+$GateFiles = '^src/games/twattila/(motion[^/]*|aa_dlaa_prepare[^/]*|soldier_pixels[^/]*)\.hlsli?$'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_guard') (Split-Path -Leaf $repairRoot) }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
@@ -86,7 +99,7 @@ if ($Step -eq 'run') {
   return
 }
 if (Test-Path -LiteralPath $builtStamp) { Remove-Item -LiteralPath $builtStamp -Force -Confirm:$false }
-$NewShaders = @('motion_draw_imposter_sm3_past.vs_4_0.hlsl', 'motion_draw_imposter_sm41_past.vs_4_1.hlsl', 'soldier_pixels_depth.cs_5_0.hlsl')
+$NewShaders = @('aa_dlaa_prepare_depth.cs_5_0.hlsl')
 $text = (& git -C $repairRoot show "${DrawBase}:src/games/twattila/dxbc.hpp") -join "`n"
 if ($LASTEXITCODE -ne 0) { throw "git show ${DrawBase}:dxbc.hpp failed" }
 $opening = 'namespace twattila::dxbc {'

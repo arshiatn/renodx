@@ -375,7 +375,7 @@ int main(int argc, char** argv) {
     Finish first;
     CHECK(prepared("refused_first", PAIR_TORCHES | PAIR_PATHS, 4.f, &first) && new_light() && execute());
     other_on_list();
-    const bool ran = denoiser.Run(list.Get(), 1, not_rigid, {}, {}, 0, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr);
+    const bool ran = denoiser.Run(list.Get(), 1, not_rigid, {}, {}, 0, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false);
     CHECK(!ran);
     finished(first, 1, ran, true);
     if (!execute()) return 1;
@@ -389,7 +389,7 @@ int main(int argc, char** argv) {
   CHECK(prepared("run_packed", PAIR_TORCHES | PAIR_PATHS, 2.f, &run_packed) && prepared("run_denoised", PAIR_TORCHES | PAIR_PATHS, 2.f, &run_denoised) && execute());
   for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
     CHECK(new_light());
-    CHECK(denoiser.Run(list.Get(), 0, camera, {}, {}, frame, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr));
+    CHECK(denoiser.Run(list.Get(), 0, camera, {}, {}, frame, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false));
     if (frame == FRAMES) {
       finished(run_packed, 0, true, false);
       finished(run_denoised, 0, true, true);
@@ -437,7 +437,7 @@ int main(int argc, char** argv) {
   for (const UINT slot : {1u, 2u, 0u}) {
     for (uint32_t time = 0; time < ((slot == 0) ? 100u : 1u); ++time) {
       other_on_list();
-      const bool ran = denoiser.Run(list.Get(), slot, not_rigid, {}, {}, FRAMES + 1, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr);
+      const bool ran = denoiser.Run(list.Get(), slot, not_rigid, {}, {}, FRAMES + 1, false, RECT_WIDTH, RECT_HEIGHT, 1.f, &settings, nullptr, false);
       CHECK(!ran);
       finished(refused[slot], slot, ran, true);
     }

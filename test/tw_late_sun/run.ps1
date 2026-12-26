@@ -25,14 +25,16 @@ if (-not $RunOnly) {
 if ($BuildOnly) { return }
 . (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 if ($Rows.Count -eq 0) {
-  # The last eight are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, one with the
-  # bed's motion, two whose frames have other numbers than the truth's, a pause too short for its memory to go, and one that loses its history.
+  # The last nine are planted faults: the wiring's, a water that blocks the bed's sun, a late surface with the bed's depths, one with the
+  # bed's motion, one whose change of the view depth is wrong, two whose frames have other numbers than the truth's, a pause too short for its memory to go, and one that loses its history.
   $Rows = @('case=hard route=rr', 'case=hard route=rr view=2560', 'case=hard route=rr view=2560 inputs=start', 'case=hard route=rr view=2560 inputs=exchange', 'case=hard route=rr far=1', 'case=hard route=builtin', 'case=hard route=nrd',
     'case=soft route=rr', 'case=soft route=builtin', 'case=soft route=nrd', 'case=soft route=builtin bed=1', 'case=soft route=nrd bed=1',
-    'case=soft route=nrd bed=1 move=1', 'case=soft route=nrd bed=1 colour=1', 'case=soft route=nrd start=apart', 'case=soft route=nrd idle=1',
+    'case=soft route=nrd bed=1 move=1', 'case=soft route=nrd bed=1 move=1 depth=1', 'case=soft route=nrd bed=1 move=1 depth=untold', 'case=soft route=nrd bed=1 colour=1', 'case=soft route=nrd start=apart', 'case=soft route=nrd idle=1',
     # The places' textures in turn: the copies' pictures written, once more, in turn, and the two planted faults of the turn.
     'case=turns places=1 write=1', 'case=turns places=1', 'case=turns places=3', 'case=turns places=3 fault=own_ground', 'case=turns places=3 fault=own_water',
-    'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion',
+    # The same under NVIDIA's denoiser, the motion with and without the change of the view depth.
+    'case=turns places=1 nrd=1 write=1', 'case=turns places=1 nrd=1', 'case=turns places=1 nrd=1 depth=untold', 'case=turns places=1 nrd=1 depth=1', 'case=turns places=1 nrd=1 depth=1 fault=depth',
+    'case=hard route=rr far=1 fault=rows', 'case=hard route=rr fault=blocks', 'case=soft route=nrd bed=1 fault=bed', 'case=soft route=nrd bed=1 move=1 fault=motion', 'case=soft route=nrd bed=1 move=1 depth=1 fault=depth',
     'case=soft route=nrd bed=1 fault=turn', 'case=soft route=builtin bed=1 fault=turn', 'case=soft route=nrd idle=1 fault=idle', 'case=soft route=nrd start=apart fault=lost')
 }
 $failed = @()

@@ -15,6 +15,11 @@
 //    D3D11.3 functional spec 3.2.2: a conversion to a lower range float rounds to zero, a value past its range gives
 //    the largest finite one, not infinity (typed stores and f32tof16 alike; w1_gq item 18 measured it on the GPU and
 //    WARP). Motion past FP16 is never a non-finite cause; census "beyond FP16" (new) = every pixel, an information count.
+// 5. The view depth's change (aa_dlaa_prepare_depth, RT_SCENE_MOTION_DEPTH, R-2381) [NV: NRD README.md:442 "viewZprev = viewZ +
+//    mv.z", a view depth here being clip w]: the camera moved 0.7 on along the view and turned 3 degrees, into R16G16B16A16_FLOAT
+//    and R32G32B32A32_FLOAT: x and y bit-equal to the plain shader's in two channels of the same width, z within 1e-3 of last
+//    frame's w less this one's in double (1e-3 x its size more in 16 bits), w 0. A still camera: z exactly 0. A reset: all 0.
+//    CONTROL: the plain shader into four channels (its z is a copy of x or y) must miss z's bar on 90 % of the pixels.
 // Case 2 again untraced (g_taa_census 0; R-2322c N7, 12-19): the census at u3 stays 0, the motion bit-equal.
 // Every case: census "non-finite at the guard" 0. The CONTROL is judged on the motion alone (the base has no census).
 // tests.exe <shader folder> new|base|dry: new = this tree's shader (every bar); base = the base's (the CONTROL: cases 2
@@ -23,6 +28,7 @@
 #include <d3d11.h>
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -144,11 +150,11 @@ struct Shader {
   UINT census = UINT_MAX;  // the base's shader has none
 };
 
-static bool Compile(const std::filesystem::path& folder, Shader* shader) {
+static bool Compile(const std::filesystem::path& folder, Shader* shader, const wchar_t* name = L"aa_dlaa_prepare.cs_5_0.hlsl") {
   ComPtr<ID3DBlob> errors;
-  if (FAILED(D3DCompileFromFile((folder / "aa_dlaa_prepare.cs_5_0.hlsl").c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main",
+  if (FAILED(D3DCompileFromFile((folder / name).c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main",
                                 "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &shader->code, &errors))) {
-    std::printf("aa_dlaa_prepare not compiled: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
+    std::printf("%ls not compiled: %s\n", name, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
     return false;
   }
   ComPtr<ID3D11ShaderReflection> reflection;
@@ -195,7 +201,7 @@ struct Targets {
   ComPtr<ID3D11UnorderedAccessView> colour_uav, depth_uav, motion_uav;
 };
 
-static Targets MakeTargets() {
+static Targets MakeTargets(DXGI_FORMAT motion_format = DXGI_FORMAT_R16G16_FLOAT) {
   Targets targets;
   const auto make = [](DXGI_FORMAT format, ComPtr<ID3D11Texture2D>* texture, ComPtr<ID3D11UnorderedAccessView>* uav) {
     const D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {1, 0},
@@ -205,7 +211,7 @@ static Targets MakeTargets() {
   };
   make(DXGI_FORMAT_R16G16B16A16_FLOAT, &targets.colour, &targets.colour_uav);
   make(DXGI_FORMAT_R32_FLOAT, &targets.depth, &targets.depth_uav);
-  make(DXGI_FORMAT_R16G16_FLOAT, &targets.motion, &targets.motion_uav);
+  make(motion_format, &targets.motion, &targets.motion_uav);
   return targets;
 }
 
@@ -265,6 +271,33 @@ static void Dispatch(const Shader& shader, const Frame& frame, const Targets& ta
   context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
   std::memcpy(census->data(), mapped.pData, 20);
   context->Unmap(staging.Get(), 0);
+}
+
+// The motion target's texels as floats, 16 or 32 bits, two or four channels (those it has not: 0).
+static std::vector<std::array<float, 4>> ReadChannels(const Targets& targets) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  targets.motion->GetDesc(&desc);
+  const bool half = desc.Format == DXGI_FORMAT_R16G16_FLOAT || desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+  const size_t channels = (desc.Format == DXGI_FORMAT_R16G16_FLOAT || desc.Format == DXGI_FORMAT_R32G32_FLOAT ? 2 : 4);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  device->CreateTexture2D(&desc, nullptr, &staging);
+  context->CopyResource(staging.Get(), targets.motion.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  std::vector<std::array<float, 4>> texels(size_t{W} * H);
+  for (size_t index = 0; index < texels.size(); ++index) {
+    const auto* row = static_cast<const uint8_t*>(mapped.pData) + ((index / W) * mapped.RowPitch);
+    for (size_t channel = 0; channel < channels; ++channel) {
+      const size_t at = ((index % W) * channels) + channel;
+      texels[index][channel] = (half ? DirectX::PackedVector::XMConvertHalfToFloat(reinterpret_cast<const DirectX::PackedVector::HALF*>(row)[at])
+                                     : reinterpret_cast<const float*>(row)[at]);
+    }
+  }
+  context->Unmap(staging.Get(), 0);
+  return texels;
 }
 
 // The motion target's values (FP16 read back as float).
@@ -329,6 +362,12 @@ int main(int argc, char** argv) {
   Shader shader;
   if (!Compile(folder, &shader)) {
     std::printf("TRACE MOTION: the shader not compiled or reflected: FAIL\n");
+    return 1;
+  }
+  // The base has none.
+  Shader depth_shader;
+  if ((mode == "new" || std::filesystem::exists(folder / L"aa_dlaa_prepare_depth.cs_5_0.hlsl")) && !Compile(folder, &depth_shader, L"aa_dlaa_prepare_depth.cs_5_0.hlsl")) {
+    std::printf("TRACE MOTION: the shader with the view depth's change not compiled or reflected: FAIL\n");
     return 1;
   }
   if (mode == "dry") {
@@ -443,6 +482,68 @@ int main(int argc, char** argv) {
          std::format("finite {} of {}, exactly 0 {}, off the screen {}, expected beyond FP16 {}, stored +-65504 {}, census behind {} "
                      "beyond FP16 {} non-finite at the guard {}",
                      finite, pixels, zero, off_screen, beyond, saturated, census[1], census[2], census[4]));
+  }
+  // 5. The view depth's change.
+  if (!control) {
+    device->CreateComputeShader(depth_shader.code->GetBufferPointer(), depth_shader.code->GetBufferSize(), nullptr, &depth_shader.shader);
+    const Matrix projection = Perspective(false);
+    std::vector<float> depth(pixels);
+    for (UINT y = 0; y < H; ++y) {
+      for (UINT x = 0; x < W; ++x) depth[size_t{y} * W + x] = Depth(3.0 + 0.05 * x + 0.03 * y, false)[0];
+    }
+    const Frame moving = {.now = projection, .inverse = Inverse(projection), .before = Multiply(projection, Multiply(Yaw(3.0), Translation(0.0, 0.0, 0.7))), .depth = depth};
+    Frame still = moving;
+    still.before = still.now;
+    Frame reset = moving;
+    reset.reset = true;
+    // The pixels whose z is over its bar away from last frame's w less this one's.
+    const auto z_misses = [&](const std::vector<std::array<float, 4>>& texels, double share) {
+      size_t misses = 0;
+      for (size_t index = 0; index < pixels; ++index) {
+        auto world = Apply(moving.inverse, {((static_cast<double>(index % W) + 0.5) / W * 2.0) - 1.0, 1.0 - ((static_cast<double>(index / W) + 0.5) / H * 2.0), depth[index], 1.0});
+        for (double& value : world) value /= world[3];
+        const double further = Apply(moving.before, world)[3] - Apply(moving.now, world)[3];
+        misses += (std::fabs(double{texels[index][2]} - further) <= 1e-3 + (share * std::fabs(further)) ? 0 : 1);
+      }
+      return misses;
+    };
+    struct Width {
+      const char* name;
+      DXGI_FORMAT two;
+      DXGI_FORMAT four;
+      double share;
+    };
+    for (const Width& width : {Width{"16 bits", DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT, 1e-3},
+                               Width{"32 bits", DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, 0.0}}) {
+      std::array<uint32_t, 5> census = {};
+      const auto made = [&](const Shader& by, const Frame& frame, DXGI_FORMAT format) {
+        const Targets targets = MakeTargets(format);
+        Dispatch(by, frame, targets, true, &census);
+        return ReadChannels(targets);
+      };
+      const auto plain = made(shader, moving, width.two);
+      const auto deep = made(depth_shader, moving, width.four);
+      const auto stood = made(depth_shader, still, width.four);
+      const auto started = made(depth_shader, reset, width.four);
+      size_t same = 0;
+      size_t zero_w = 0;
+      size_t zero_still = 0;
+      size_t zero_reset = 0;
+      for (size_t index = 0; index < pixels; ++index) {
+        same += (std::memcmp(plain[index].data(), deep[index].data(), 2 * sizeof(float)) == 0 ? 1 : 0);
+        zero_w += (deep[index][3] == 0.f ? 1 : 0);
+        zero_still += (stood[index][2] == 0.f ? 1 : 0);
+        zero_reset += (started[index] == std::array<float, 4>{} ? 1 : 0);
+      }
+      const size_t misses = z_misses(deep, width.share);
+      const size_t control_misses = z_misses(made(shader, moving, width.four), width.share);
+      line(std::format("5 the view depth's change, {}", width.name).c_str(),
+           same == pixels && misses == 0 && zero_w == pixels && zero_still == pixels && zero_reset == pixels && census == std::array<uint32_t, 5>{},
+           std::format("x and y the plain shader's {} of {}, z over its bar {}, w 0 {}, a still camera's z 0 {}, a reset all 0 {}, census {} {} {} {} {}", same, pixels, misses, zero_w,
+                       zero_still, zero_reset, census[0], census[1], census[2], census[3], census[4]));
+      line(std::format("5 CONTROL the plain shader into four channels, {} (must miss)", width.name).c_str(), control_misses * 10 >= pixels * 9,
+           std::format("z over its bar {} of {}", control_misses, pixels));
+    }
   }
   std::printf(failures == 0 ? "TRACE MOTION (%s) ALL PASSED\n" : "TRACE MOTION (%s): %d FAILED\n", mode.c_str(), failures);
   return failures == 0 ? 0 : 1;

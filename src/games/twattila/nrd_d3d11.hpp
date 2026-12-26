@@ -194,11 +194,11 @@ class Nrd11 {
   // This frame's dispatches, once a frame. `Add`ed inputs hold it in `rect`'s top left part; none of them is bound anywhere for writing.
   // `cameras`: both frames' rows from this frame's eye, without the jitter. `restart`: the history is dropped, as after a frame without a
   // Run and after a failed one. A new rect size continues it. `screen_motion`: IN_MV holds pixels of the rect to where each pixel was
-  // last frame, without the jitter; else zeros. `settings`: made with FramesSinceReset(frame, restart). Pixels past the denoising range (the
+  // last frame, without the jitter; else zeros. `motion_depth`: and its z the view depth there less this frame's. `settings`: made with FramesSinceReset(frame, restart). Pixels past the denoising range (the
   // sky) are not written: the outputs keep there what they held.
   // False: nothing was dispatched. With `error` written the denoiser won't run on this device; without, only this camera is none NRD takes.
   bool Run(ID3D11DeviceContext* context, const frame_history::HistoryCameras& cameras, uint32_t frame, bool restart, const std::array<uint32_t, 2>& rect,
-           float units_per_metre, bool screen_motion, nrd::ReblurSettings settings, std::string* error) {
+           float units_per_metre, bool screen_motion, bool motion_depth, nrd::ReblurSettings settings, std::string* error) {
     const std::array<uint32_t, 2> last_rect = ((run_.frames == 0) ? rect : last_rect_);
     // Clip units, y up, to shares of the rect, y down.
     const auto shift = [](const std::array<float, 2>& jitter) { return std::array<float, 2>{0.5f * jitter[0], -0.5f * jitter[1]}; };
@@ -216,6 +216,7 @@ class Nrd11 {
                .last_rect = last_rect,
                .units_per_metre = units_per_metre,
                .screen_motion = screen_motion,
+               .motion_depth = motion_depth,
                .index = frame,  // one number for every denoiser of a frame [NV: main :3480; RTXPT Sample.cpp:3625] (R-2917)
                .since_reset = frames_since_reset,
                .fixed_ms = fixed_frame_ms},

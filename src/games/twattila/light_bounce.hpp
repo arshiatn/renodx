@@ -2666,6 +2666,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                               .geometry = objects.prepared_geometry.srv.Get(),
                               .stencil = material_id::Stencil(device.Get(), gbuffer.back()),
                               .motion = {motion.redrawn.Get(), motion.drawn_motion.Get(), motion.drawn_depth.Get()},
+                              .motion_depth = motion.depth_change,
                               .camera = camera.Get(),
                               .constants = objects.constants.Get(),
                               .cameras = (history.cameras ? &*history.cameras : nullptr),
@@ -3047,6 +3048,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
 #endif
 #if defined(RENODX_NRD_D3D11)
   material_id::SetMarks(material_id::MARKS_LIGHT_BOUNCE, sliders.strength > 0.f && internal::runtime.objects.nrd_view[0] != 0);
+  object_motion::SetDepthChange(object_motion::DEPTH_CHANGE_SCREEN_BOUNCE, sliders.strength > 0.f && internal::runtime.objects.nrd_view[0] != 0);
 #endif
   if (sliders.strength <= 0.f) {
     internal::runtime.objects.resolved_bounce.Reset();  // no draw lets go of it

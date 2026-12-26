@@ -553,7 +553,7 @@ int main(int argc, char** argv) {
   };
   const auto denoise_frame = [&](Chain* chain, uint32_t frame) {
     const nrd::SigmaSettings settings = twattila::NrdShadowSettings(60.f, TOWARD_SUN, chain->sigma.keeps_history);
-    if (!chain->sigma.Run(list.Get(), 0, VIEW, {}, {}, frame, false, WIDTH, HEIGHT, 1.f, &settings, nullptr)) return false;
+    if (!chain->sigma.Run(list.Get(), 0, VIEW, {}, {}, frame, false, WIDTH, HEIGHT, 1.f, &settings, nullptr, false)) return false;
     chain->sigma.Finish(list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, visibility.Get(), DXGI_FORMAT_R8_UNORM, tint.Get(), DXGI_FORMAT_R8G8B8A8_UNORM);
     return execute();
   };

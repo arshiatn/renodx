@@ -22,6 +22,9 @@ cbuffer Scene : register(b0) {
   float walker_step;
   uint screen_motion;
   float fill;  // the signal beside the rect
+  float walker_z;
+  float walker_z_step;
+  float depth_sign;
 };
 
 RWTexture2D<float> view_z : register(u0);
@@ -47,7 +50,7 @@ void BoxOf(uint index, out float3 middle, out float3 half_size) {
     middle = float3(-5.f + 1.3f * (index - 2u), 1.6f, 5.f + 1.4f * (index % 4u));
     half_size = float3(0.05f, 1.6f, 0.05f);
   } else {
-    middle = float3(walker, 0.9f, 9.f);
+    middle = float3(walker, 0.9f, walker_z);
     half_size = float3(0.3f, 0.9f, 0.2f);
   }
 }
@@ -161,9 +164,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   view_z[id.xy] = depth;
   normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, 0.f);
-  const float4 before = float4(position - float3((met == 2u + BOXES) ? walker_step : 0.f, 0.f, 0.f), 1.f);
+  const float4 before = float4(position - ((met == 2u + BOXES) ? float3(walker_step, 0.f, walker_z_step) : 0.f), 1.f);
   const float3 last = float3(dot(before, last_rows[0]), dot(before, last_rows[1]), dot(before, last_rows[2]));
-  motion[id.xy] = (screen_motion != 0u) ? float4((last.xy / last.z - clip) * float2(0.5f, -0.5f) * float2(rect), 0.f, 0.f) : 0.f;
+  // z: viewZprev - viewZ [NV: NRD README.md:442], read where Run is told of it.
+  motion[id.xy] = (screen_motion != 0u) ? float4((last.xy / last.z - clip) * float2(0.5f, -0.5f) * float2(rect), (last.z - depth) * depth_sign, 0.f) : 0.f;
   float4 second = 0.f;
   signal_0[id.xy] = (signal == 1u) ? REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(radiance, hit, true)
                                    : REBLUR_FrontEnd_PackSh(radiance, hit, direction, second, true);
