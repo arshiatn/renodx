@@ -132,7 +132,7 @@ struct Box {
 }
 
 // The game's functions. The light's camera of one map: `corners` are the eight of its split, `rotation` the light's axes
-// (three rows, an axis a column), `start` the split's, `forward` the camera's.
+// (three rows, an axis a column, the last one the way the sun's light goes), `start` the split's, `forward` the camera's.
 using LightCameraFn = void(ATTILA64_GAME_CALL*)(uint8_t* view, uint8_t* light, const float* corners, const float* rotation,
                                                 float start, const float* forward) noexcept;
 using SplitsFn = void(ATTILA64_GAME_CALL*)(uint8_t* view) noexcept;
@@ -155,6 +155,8 @@ inline constexpr size_t VIEW_LIGHTS = 0x2d8;
 inline constexpr size_t LIGHT_BYTES = 0x1d8;
 inline constexpr size_t VIEW_SPLITS = 0xc58;  // what the splits function writes: VIEW_ENDS of the frames to come
 inline constexpr size_t VIEW_EYE = 0xcec;
+// The way the sun's light went when the game last looked for a change. While its older way of the maps runs (new_shadows
+// off) nobody writes it: in a battle that began that way it says straight down. The sun is in the axes the game hands over.
 inline constexpr size_t VIEW_SUN = 0xe98;
 
 // A light's camera: matrices by rows, a place as a column.
@@ -278,7 +280,7 @@ static void RunLightCamera(LightCameraFn original, uint8_t* view, uint8_t* light
       .slopes = {1. / projection[0], 1. / projection[5]},
       .start = start,
       .end = (&battle_step::At<float>(view, VIEW_ENDS))[map + 1],
-      .sun = vector(&battle_step::At<float>(view, VIEW_SUN)),
+      .sun = {rotation[2], rotation[5], rotation[8]},
       .tile = {tile[0], tile[1]},
   });
   std::array<float, 9> box_rotation = {};

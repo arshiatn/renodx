@@ -262,6 +262,9 @@ constexpr uintptr_t WARP_SWITCH = 0x5255982;
 constexpr uintptr_t STRETCH_SWITCH = 0x525591a;
 constexpr uintptr_t BLEND_VALUE = 0x5255dfc;
 constexpr uintptr_t REACH_VALUE = 0x5255cc8 + 0x64;
+constexpr uintptr_t WIDTH_SCALE = 0x5252cb8 + 0x64;  // of the maps' widths, in the game's older way alone
+constexpr uintptr_t SUN_FUNCTION = 0x30b4870;        // the way the sun's light goes, out of the scene's lighting
+constexpr size_t SCENE_LIGHTING = 0x22b0;
 constexpr float REACH = 150.f;
 constexpr float SUN_HEIGHT = 23.4f;
 constexpr size_t VIEW_BYTES = 0x1b00;
@@ -269,11 +272,13 @@ constexpr size_t SCENE_BYTES = 0x2400;
 constexpr size_t CAMERA_BYTES = 0x160;
 constexpr size_t VIEW_RANGE = 0xcc0;
 constexpr size_t VIEW_PLANES = 0x154;
+constexpr size_t VIEW_STARTS = 0xfc;        // where each map starts to blend in
 constexpr size_t VIEW_TILE_PLACES = 0x114;  // four whole numbers a map: left, top, right, bottom in the texture
 constexpr size_t VIEW_TEXTURE = 0x1ab8;     // the texture's width and height
 constexpr uintptr_t READER_FUNCTION = 0x30eb450;
 
 using FrameFn = void(ATTILA64_GAME_CALL*)(uint8_t* view) noexcept;
+using SunFn = float*(ATTILA64_GAME_CALL*)(float* out, const void* lighting) noexcept;
 using CameraMakerFn = void(ATTILA64_GAME_CALL*)(void* camera, const float* place, const float* target, const float* up, float angle,
                                                 float aspect, float near_end, float far_end, float zero) noexcept;
 
@@ -320,6 +325,7 @@ View MakeView(size_t level, float size_scale, uint32_t kind = 0) {
   At<uint32_t>(at, steady_shadows::VIEW_MAP_KIND) = kind;
   At<uint32_t>(at, steady_shadows::VIEW_LEVEL) = static_cast<uint32_t>(level);
   At<uint32_t>(at, steady_shadows::VIEW_COUNT) = LEVEL_MAPS[level];
+  At<std::array<float, 3>>(at, steady_shadows::VIEW_SUN) = {0.f, -1.f, 0.f};  // as the game makes a view
   for (size_t axis = 0; axis < 2; ++axis) {
     At<float>(at, steady_shadows::VIEW_TILE + (4 * axis)) = LEVEL_TILES[level][axis] * size_scale;
     At<float>(at, VIEW_TEXTURE + (4 * axis)) = ((level == 0) ? 1024.f : 2048.f) * size_scale;
@@ -489,18 +495,24 @@ bool Same(const std::vector<View>& left, const std::vector<View>& right) {
   return true;
 }
 
-// One view of the steady form against the boxes this program's own numbers give; false at the first difference.
-bool IsSteady(View* view, const RecordedCamera& recorded, const Step& step, size_t level, float size_scale) {
+// One view of the steady form against the boxes this program's own numbers give; false at the first difference. The sun is
+// the scene's, never the view's. `older_way`: the maps' parts are the ones the game's older way wrote.
+bool IsSteady(View* view, const RecordedCamera& recorded, const Step& step, size_t level, float size_scale, bool older_way = false) {
   uint8_t* const at = view->bytes.data();
-  const Vector sun = ToVector(std::array<float, 3>{At<float>(at, steady_shadows::VIEW_SUN), At<float>(at, steady_shadows::VIEW_SUN + 4),
-                                                   At<float>(at, steady_shadows::VIEW_SUN + 8)});
+  std::array<float, 3> light_way = {};
+  reinterpret_cast<SunFn>(SUN_FUNCTION)(light_way.data(), scene.data() + SCENE_LIGHTING);
+  const Vector sun = ToVector(light_way);
   bool same = true;
   for (uint32_t map = 0; map < LEVEL_MAPS[level]; ++map) {
     // The view's own eye and direction: the game keeps them while the camera moves by less than its limits.
     const Vector eye = {At<float>(at, steady_shadows::VIEW_EYE), At<float>(at, steady_shadows::VIEW_EYE + 4), At<float>(at, steady_shadows::VIEW_EYE + 8)};
     same = same && std::abs(eye[0] - step.eye[0]) < .02 && std::abs(eye[2] - step.eye[2]) < .02;
     const Vector forward = {At<float>(at, 0xcf8), At<float>(at, 0xcfc), At<float>(at, 0xd00)};
-    const Split split = MakeSplit(eye, forward, {1. / recorded.projection[0], 1. / recorded.projection[1]}, sun, level, map, size_scale);
+    Split split = MakeSplit(eye, forward, {1. / recorded.projection[0], 1. / recorded.projection[1]}, sun, level, map, size_scale);
+    if (older_way) {
+      split.start = At<float>(at, VIEW_STARTS + (4 * map));
+      split.end = At<float>(at, steady_shadows::VIEW_ENDS + (4 * (map + 1)));
+    }
     const Box box = MakeBox(split);
     uint8_t* const light = at + steady_shadows::VIEW_LIGHTS + (steady_shadows::LIGHT_BYTES * map);
     const auto view_at = [&](size_t row, size_t column) { return At<float>(light, steady_shadows::LIGHT_VIEW + (16 * row) + (4 * column)); };
@@ -898,6 +910,16 @@ void TestCode() {
   Expect(seen, "a changed byte in any range is seen");
 }
 
+// The light camera's hook. Planted: the sun out of the view's own copy, which the game's older way does not write.
+bool sun_from_view = false;
+ATTILA64_GAME_CALL void LightCameraEntry(uint8_t* view, uint8_t* light, const float* corners, const float* rotation, float start,
+                                         const float* forward) {
+  std::array<float, 9> axes = {};
+  std::copy_n(rotation, axes.size(), axes.data());
+  for (size_t axis = 0; axis < 3; ++axis) axes[(3 * axis) + 2] = At<float>(view, steady_shadows::VIEW_SUN + (4 * axis));
+  SteadyLightCameraEntry(view, light, corners, (sun_from_view ? axes.data() : rotation), start, forward);
+}
+
 // The game's per-frame function without the hooks, then with them: off, on, and what may not take the steady form.
 void TestGame(const std::array<uint8_t*, 2>& sites) {
   const RecordedCamera& recorded = RECORDED_CAMERAS[0];
@@ -924,7 +946,7 @@ void TestGame(const std::array<uint8_t*, 2>& sites) {
 
   const LoaderApi api = MakeApi("", GAME_HI_MIN);
   for (const auto& [label, hook, site] : {std::tuple{LABEL_STEADY_SPLITS, reinterpret_cast<void*>(&SteadySplitsEntry), sites[0]},
-                                          std::tuple{LABEL_STEADY_LIGHT_CAMERA, reinterpret_cast<void*>(&SteadyLightCameraEntry), sites[1]}}) {
+                                          std::tuple{LABEL_STEADY_LIGHT_CAMERA, reinterpret_cast<void*>(&LightCameraEntry), sites[1]}}) {
     originals[label] = api.hook(reinterpret_cast<uintptr_t>(site), site, 5, hook);
     Expect(originals[label] != nullptr && *site == 0xe9, "the hook goes in");
   }
@@ -1029,6 +1051,42 @@ void TestGame(const std::array<uint8_t*, 2>& sites) {
     Expect(IsSteady(&view, recorded, walk.steps[0], 2, 1.f), "the game's warp switch on: the maps are steady all the same");
   }
   At<uint8_t>(reinterpret_cast<void*>(WARP_SWITCH), 0) = 0;
+
+  // The game's older way (its new_shadows off, the add-on's New Shadows): fixed widths from the near plane on. The maps lie
+  // along the scene's sun there too, and by whole texels.
+  At<uint8_t>(reinterpret_cast<void*>(STRETCH_SWITCH), 0) = 0;
+  At<float>(reinterpret_cast<void*>(WIDTH_SCALE), 0) = 1.f;
+  {
+    const Walk walk = MakeWalk(recorded);
+    const auto along_the_sun = [&] {
+      bool along = true;
+      for (size_t level = 0; level < LEVELS; ++level) {
+        View view = MakeView(level, 1.f);
+        for (size_t frame = 0; frame < walk.steps.size(); ++frame) {
+          RunFrame(walk, frame, recorded, &view);
+          along = along && IsSteady(&view, recorded, walk.steps[frame], level, 1.f, true);
+        }
+      }
+      return along;
+    };
+    Expect(along_the_sun(), "the game's older way: the maps are steady and lie along the scene's sun");
+    sun_from_view = true;
+    const bool missed = along_the_sun();
+    sun_from_view = false;
+    std::printf("  %s (planted fault: the sun out of the view's own copy)\n", (missed ? "MISSED" : "CAUGHT"));
+    Expect(!missed, "the game's older way: a sun straight above in place of the scene's is seen");
+    Expect(MapsMove(recorded, 2, 1.f).shader <= WHOLE_TEXELS_FLOAT, "the game's older way: whole texels in the shader's floats");
+    View view = MakeView(2, 1.f);
+    RunFrame(walk, 0, recorded, &view);
+    const float* const ends = &At<float>(view.bytes.data(), steady_shadows::VIEW_ENDS);
+    Expect(ends[0] == 1.f && ends[1] == 31.f && ends[4] == 781.f
+               && At<std::array<float, 3>>(view.bytes.data(), steady_shadows::VIEW_SUN) == std::array{0.f, -1.f, 0.f},
+           "control: it was the older way: the widths behind the near plane, and a view that knows no sun");
+    At<uint8_t>(reinterpret_cast<void*>(STRETCH_SWITCH), 0) = 1;
+    RunFrame(walk, 0, recorded, &view);
+    Expect(IsSteady(&view, recorded, walk.steps[0], 2, 1.f),
+           "back in the newer way in the same battle: the form's splits on the first frame");
+  }
 
   // The switch turned while the camera stands still, where the game keeps its splits: the second frame is the other form's.
   {
