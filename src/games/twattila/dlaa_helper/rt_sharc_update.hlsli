@@ -127,19 +127,23 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
 #if defined(SHARC_ROOM)
     const float3 colour = RoomColour(position);
-#elif defined(RT_HIT_MATERIALS)
+#else
+#if defined(RT_HIT_MATERIALS)
     const HitMaterial material = READ_HIT_MATERIAL(query, surface_point, direction, cone);
     const float3 colour = material.surface.base_colour;
+    const bool renews = writes && material.from_cell;
 #else
     const float3 colour = HitColour(position, normal);
+    const bool renews = writes;
+#endif
     // A cell the rays still ask for stays (rt_path.hlsli CACHE_ROOM) [NV: Binder, Fricke, Keller 2019 3.4.3: evicted is what was
     // not queried for a time; SHaRC renews a voxel in the same place, by an update path's hit, SharcCommon.h SharcUpdateHit].
-    // Every lane writes the same words.
+    // Every lane writes the same words. With the hits' own materials: by the hits alone that asked their cell.
     uint asked;
-    if (writes && CacheFind(position, normal, asked) && cache_albedo[asked].x != 0u) {
+    if (renews && CacheFind(position, normal, asked) && cache_albedo[asked].x != 0u) {
       cache_albedo[asked] = uint2(cache_albedo[asked].x, frame + 1u);
 #if !defined(CONTROL_CACHE_FIRST_EMPTY)
-    } else if (writes) {
+    } else if (renews) {
       // The camera's distance gave this place another cell size: the new cell takes the mean of the smaller cells' colours, else
       // the larger one's [NV: Binder, Fricke, Keller 2019 3.4.2, copied to the other resolution; the place and the one step up or
       // down: SHaRC SHARC_BLEND_ADJACENT_LEVELS, SharcCommon.h:947-972, a voxel that an update path's hit made]. Not only in

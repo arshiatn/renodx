@@ -27,7 +27,8 @@
 // 5. The reader (rt_sharc_path.hlsli): known light in the ball with a voxel's answer drawn by a coin, the update's own voxels read
 //    by the shipped gates, both gates ray by ray.
 // 6. The frames a voxel keeps and lasts, the light it takes over when the camera has moved, a turned, moved, off-axis camera at
-//    another picture size, the voxels' places and levels by the scene scale.
+//    another picture size, the voxels' places and levels by the scene scale. The cells of the base colours that the picture left, which the
+//    update renews for the hits that ask them, with and without the hits' own materials (cells.hlsl).
 // 7. A hit's normal under turned, stretched and mirrored instances (turned.hlsl).
 // 8. SHaRC's own rule against old light (SHARC_ENABLE_FADE_ACCELERATION, off as NVIDIA ships it, R-2843): how fast a light that goes
 //    out leaves the voxels, and that the helper leaves it off while steady light does not keep its mean under it.
@@ -1639,6 +1640,96 @@ int main(int argc, char** argv) {
       }
     }
     closed_cache.Show({});
+    // The base colours' cells (rt_path.hlsli HitAlbedo) after one update from the ball's middle. Those a picture from there left are
+    // renewed. Where the last picture was taken 30 m away and left cells of twice the size, the paths make the ones asked for now, with
+    // their colour. In the build with the hits' materials (RT_HIT_MATERIALS) both hold for the hits that still ask a cell, without a
+    // material or with a colour texture that is not on the card, and for no other.
+    constexpr uint32_t CELL_ENTRIES = 1u << 20u;                              // rt_path.hlsli CACHE_ENTRIES
+    constexpr uint32_t CELL_COLOUR = 200u | (100u << 8u) | (50u << 16u);
+    constexpr uint32_t CELL_KNOWN = 255u << 24u;                              // its alpha; a colour carried over has none in its first frame
+    constexpr uint32_t CELL_FRAME = 1000;
+    using Cells = std::map<uint32_t, std::array<uint32_t, 2>>;  // by key: the colour, the frame it was last asked for + 1
+    enum class Hits { BARE, TEXTURE_MISSING, MATERIAL };
+    gpu::Pass picture_cells = gpu.Compile(own + "\\cells.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi});
+    const auto cells_of = [&](gpu::Pass* update, Hits hits, const Vector& last_camera, bool updated = true) {
+      const ComPtr<ID3D12Resource> keys = gpu.Buffer(uint64_t{CELL_ENTRIES} * 4);
+      const ComPtr<ID3D12Resource> colours = gpu.Buffer(uint64_t{CELL_ENTRIES} * 8);
+      gpu::Views views = {{"cache_keys", {.resource = keys.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = CELL_ENTRIES}},
+                          {"cache_albedo", {.resource = colours.Get(), .format = DXGI_FORMAT_R32G32_UINT, .elements = CELL_ENTRIES}}};
+      closed_cache.Show({.camera = last_camera});
+      closed_cache.Start(update, &resolve, room_a, REMIX);
+      closed_cache.BindMore(&picture_cells, views);
+      gpu.Set(&picture_cells, "Cells", "cells_triangles", static_cast<uint32_t>(closed.triangles.size()));
+      gpu.Set(&picture_cells, "Cells", "cells_colour", CELL_COLOUR | CELL_KNOWN);
+      gpu.Dispatch(&picture_cells, static_cast<uint32_t>((closed.triangles.size() + 63) / 64), 1, 1);
+      gpu.Finish();
+
+      // rt_hit_materials.hlsli's records: the instance's entry names surface 1, a rigid mesh of material 0, whose form is the floor's.
+      std::array<uint32_t, 32> entry = {};
+      std::array<uint32_t, 64> surfaces = {};
+      std::array<uint32_t, 40> material = {};
+      entry[16] = 1;                                                // HitEntry::surface
+      surfaces[32 + 3] = 1;                                         // HitSurface::layout
+      material[1] = (hits == Hits::TEXTURE_MISSING) ? 1u : 0u;      // HitMaterialRecord::textures[MATERIAL_MAP_DIFFUSE]; the table is empty
+      const ComPtr<ID3D12Resource> entry_buffer = gpu.Upload(entry.data(), sizeof(entry));
+      const ComPtr<ID3D12Resource> surface_buffer = gpu.Upload(surfaces.data(), sizeof(surfaces));
+      const ComPtr<ID3D12Resource> material_buffer = gpu.Upload(material.data(), sizeof(material));
+      if (hits != Hits::BARE) {
+        views["hit_entries"] = {.resource = entry_buffer.Get(), .elements = 1, .stride = sizeof(entry)};
+        views["hit_surfaces"] = {.resource = surface_buffer.Get(), .elements = 2, .stride = sizeof(surfaces) / 2};
+        views["hit_materials"] = {.resource = material_buffer.Get(), .elements = 1, .stride = sizeof(material)};
+      }
+      closed_cache.Show({});
+      closed_cache.Start(update, &resolve, room_a, REMIX);
+      closed_cache.BindMore(update, views);
+      closed_cache.Clear();
+      if (updated) closed_cache.Frame(CELL_FRAME, false);
+      const std::vector<uint32_t> found_keys = gpu.Read<uint32_t>(keys.Get(), CELL_ENTRIES);
+      const std::vector<std::array<uint32_t, 2>> found_colours = gpu.Read<std::array<uint32_t, 2>>(colours.Get(), CELL_ENTRIES);
+      Cells cells;
+      for (size_t index = 0; index < found_keys.size(); ++index) {
+        if (found_keys[index] != 0) cells[found_keys[index]] = found_colours[index];
+      }
+      return cells;
+    };
+    const std::vector<std::string> with_materials = {"-D", "RT_HIT_MATERIALS"};
+    const std::string renews = "const bool renews = writes && material.from_cell;";
+    gpu::Pass plain = update_of({}, REMIX.depth, false);
+    gpu::Pass material_update = update_of({}, REMIX.depth, false, false, {}, with_materials);
+    gpu::Pass none_renew = update_of({{renews, "const bool renews = false;"}}, REMIX.depth, false, false, {}, with_materials);
+    gpu::Pass all_renew = update_of({{renews, "const bool renews = writes;"}}, REMIX.depth, false, false, {}, with_materials);
+    gpu::Pass no_stand_in = update_of({}, REMIX.depth, false, false, {{"rt_path.hlsli", {}}, {"rt_material_hits.hlsli", {{"      result.from_cell = true;\n", ""}}}}, with_materials);
+    const Vector far_camera = {0.f, 0.f, 30.f};
+    const Cells asked = cells_of(&plain, Hits::BARE, {}, false);
+    struct CellRow {
+      const char* name;
+      gpu::Pass* update;
+      Hits hits;
+      bool kept;
+      const char* fault = nullptr;
+    };
+    for (const CellRow& row : {CellRow{"the build without materials", &plain, Hits::BARE, true},
+                               CellRow{"hits without a material", &material_update, Hits::BARE, true},
+                               CellRow{"materials whose colour texture is not on the card", &material_update, Hits::TEXTURE_MISSING, true},
+                               CellRow{"hits with a material", &material_update, Hits::MATERIAL, false},
+                               CellRow{"hits without a material", &none_renew, Hits::BARE, true, "a build with materials renews no cell"},
+                               CellRow{"materials whose colour texture is not on the card", &no_stand_in, Hits::TEXTURE_MISSING, true, "a stand-in's cell is not renewed"},
+                               CellRow{"hits with a material", &all_renew, Hits::MATERIAL, false, "every hit renews its cell"}}) {
+      const auto share_of = [&](const Cells& cells, uint32_t colour) {
+        size_t right = 0;
+        for (const auto& [key, words] : asked) {
+          const auto cell = cells.find(key);
+          right += (cell != cells.end() && cell->second == std::array{colour, CELL_FRAME + 1}) ? 1 : 0;
+        }
+        return static_cast<double>(right) / static_cast<double>(std::max<size_t>(asked.size(), 1));
+      };
+      const double renewed = share_of(cells_of(row.update, row.hits, {}), CELL_COLOUR | CELL_KNOWN);
+      const double carried = share_of(cells_of(row.update, row.hits, far_camera), CELL_COLOUR);
+      const bool right = asked.size() > 1000 && (row.kept ? (renewed >= 0.99 && carried >= 0.99) : (renewed == 0.0 && carried == 0.0));
+      Report(right == (row.fault == nullptr),
+             std::format("{}{}: {:.2f} % of {} base colour cells renewed, {:.2f} % made from cells of twice the size, known {}", (row.fault != nullptr) ? std::format("fault \"{}\" caught, ", row.fault) : "",
+                         row.name, 100 * renewed, asked.size(), 100 * carried, row.kept ? "at least 99 each" : "0 each"));
+    }
     std::printf("[%.1f s]\n", seconds());
   }
   if (parts.find('7') != std::string::npos) {

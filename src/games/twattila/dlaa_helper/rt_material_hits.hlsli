@@ -157,6 +157,7 @@ static MaterialDecoded hit_decoded;  // rt_hit_decoded.hlsl reads it
 
 struct HitMaterial {
   bool there;  // false: a surface that has none (water, soldiers and animals, swaying plants, what the add-on could not send, ground without its join): HitColour's colour, the triangle's normal
+  bool from_cell;  // HitAlbedo's cell was asked, for its colour or a texture's stand-in: SHaRC's update keeps that cell (rt_sharc_update.hlsli)
   uint kind;   // MATERIAL_KIND_*
   float alpha;
   float fade;
@@ -240,6 +241,7 @@ void TakeHitColour(SurfacePoint surface_point, inout HitMaterial result) {
   result.surface.base_colour = HitColour(surface_point.position, surface_point.face_normal);
   result.surface.diffuse = result.surface.base_colour;
   result.surface.roughness = 1.f;
+  result.from_cell = true;
 }
 
 // Of a triangle hit: a trace's `query` (SurfaceHit or RayQuery) committed it, `surface_point` is HitSurfacePoint's there, `ray` the direction it
@@ -337,7 +339,10 @@ HitMaterial ReadHitMaterial(uint instance_index, uint record_index, uint primiti
       missing = missing || (id != 0u && (id == MATERIAL_TEXTURE_NUMBER || hit_texture_table[id].mips == 0u));
       if (i == 0u) has_own_colour = !missing;
     }
-    [branch] if (missing) inputs.stand_in = HitAlbedo(surface_point.position, surface_point.face_normal);
+    [branch] if (missing) {
+      inputs.stand_in = HitAlbedo(surface_point.position, surface_point.face_normal);
+      result.from_cell = true;
+    }
 
     MaterialFrame now;
     now.camera = frame.camera;
