@@ -12,7 +12,7 @@
 // groups of 64, and their places: the groups' and blocks' prefix sums by the last group of each block and the last block)
 // and write (each owner's desc at its place). Two runs of one request place the same descs in the same order, whatever
 // order the GPU ran the threads in (the first-come dedupe and appends kept a different duplicate and order each time).
-// A mesh's instance at one place (1 cm) once,
+// A mesh's instance at one place and turn (1 cm) once,
 // the drawn first: instances stay while their mesh is drawn elsewhere (off-screen casters). Each desc keeps the frame
 // it was drawn in (InstanceContributionToHitGroupIndex: no hit groups here). Degenerate rows: left out. A hidden draw's
 // instances (swaying leaves, their compact copy traced instead) go in with mask 0 (no ray meets them; grass's: only the
@@ -188,7 +188,7 @@ bool MovedByNeighbours() {
   return recent_frames > KEPT_LONG_FRAMES && (sway_flags & PLACE_OWN_MOTION) == 0u;
 }
 
-// A desc's key: its record and its place in centimetres; grass's across only, in 10 cm cells (its blades' shrink with the
+// A desc's key: its record, its place and its turn (PlaceKey); grass's place across only, in 10 cm cells (its blades' shrink with the
 // camera's distance lifts it: a moving camera made a new key at each placement, its kept copy stayed beside the new one,
 // twice the grass in the shadows and in every ray's TLAS until it stopped, ATN's debug33).
 // 64 bits, as the keys NVIDIA's hash grid stores and compares [NV: SHaRC HashGridCommon.h:179-197, :268-285]; there the cell
@@ -207,8 +207,17 @@ uint2 CellKey(uint record, int3 cell) {
   return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;
 }
 
-uint2 PlaceKey(uint record, float3 position, bool grass) {
-  return CellKey(record, grass ? int3(floor(float3(position.x, 0.f, position.z) * 10.f)) : int3(floor(position * 100.f)));
+// Two things of one mesh are told apart by their whole matrix [NV: dxvk-remix rtx_draw_call_tracker.cpp]: here by their place and by where a
+// point 184 m off goes, both in centimetres [OURS OP-527: the bits alone would need Remix's second search for the nearest place]. Boards of
+// one mesh stand at one place and look opposite ways.
+uint2 PlaceKey(uint record, float4 row0, float4 row1, float4 row2, bool grass) {
+  if (grass) return CellKey(record, int3(floor(float3(row0.w, 0.f, row2.w) * 10.f)));
+  precise const float3 end = float3(row0.x * 70.f + row0.y * 110.f + row0.z * 130.f + row0.w,
+                                    row1.x * 70.f + row1.y * 110.f + row1.z * 130.f + row1.w,
+                                    row2.x * 70.f + row2.y * 110.f + row2.z * 130.f + row2.w);  // three callers, the same bits
+  const uint2 place = CellKey(record, int3(floor(float3(row0.w, row1.w, row2.w) * 100.f)));
+  const uint2 turn = CellKey(record, int3(floor(end * 100.f)));
+  return uint2(place.x * 0x9E3779B1u + turn.x, place.y * 0x85EBCA77u + turn.y) | 1u;
 }
 
 // Past the records' 24 bits: never a PlaceKey's record.
@@ -312,8 +321,9 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
   const float3 cofactor2 = cross(build0.xyz, build1.xyz);
   const float determinant = dot(build0.xyz, cofactor0);
   const float3x3 inverse = transpose(float3x3(cofactor0, cofactor1, cofactor2)) / determinant;
-  const float3x3 rotation = mul(float3x3(now0.xyz, now1.xyz, now2.xyz), inverse);
-  const float3 translation = float3(now0.w, now1.w, now2.w) - mul(rotation, float3(build0.w, build1.w, build2.w));
+  // Precise: the claim pass makes the key from these rows, the write pass the desc the next request's key comes from.
+  precise const float3x3 rotation = mul(float3x3(now0.xyz, now1.xyz, now2.xyz), inverse);
+  precise const float3 translation = float3(now0.w, now1.w, now2.w) - mul(rotation, float3(build0.w, build1.w, build2.w));
   job_flags = job.w;
   position = float3(now0.w, now1.w, now2.w);
   // Garbage rows (an instance moved far off or scaled past any mesh's size) leave it out: one spread the scene's bounds
@@ -324,7 +334,7 @@ bool DrawnInstance(uint drawn_index, out uint4 row0, out uint4 row1, out uint4 r
       || ((job.w & PLACE_GRASS) != 0u && !GrassInScene(position))) {
     return false;
   }
-  key = PlaceKey(record, translation, (job.w & PLACE_GRASS) != 0u);
+  key = PlaceKey(record, float4(rotation[0], translation.x), float4(rotation[1], translation.y), float4(rotation[2], translation.z), (job.w & PLACE_GRASS) != 0u);
   // InstanceID (the record) and mask (its group; 0 hidden); the frame drawn and the flags; the BLAS (its moving bit
   // cleared).
   const uint flags = INSTANCE_CULL_DISABLE
@@ -393,7 +403,7 @@ bool KeptInstance(uint index, out uint4 row0, out uint4 row1, out uint4 row2, ou
     }
     if (in_view) return false;
   }
-  key = PlaceKey(record, asfloat(uint3(row0.w, row1.w, row2.w)), grass);
+  key = PlaceKey(record, asfloat(row0), asfloat(row1), asfloat(row2), grass);
   const uint kept_mask = grass                                                  ? GRASS_INSTANCE
                          : ((blas.x & 32u) != 0u)                                ? CUT_OUT_INSTANCE
                          : ((((before.y >> 24) & INSTANCE_SOLIDS) != 0u) ? SOLID_INSTANCE : LEAF_INSTANCE);
@@ -629,8 +639,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     const uint mesh = instances_before.Load(last * 64u + 48u) & FRAME_MASK;
     const uint2 blas = (mesh < record_count) ? table.Load2(mesh * 8u) : uint2(0u, 0u);
     if ((blas.x | blas.y) != 0u) {
-      const float3 stood = asfloat(uint3(instances_before.Load(last * 64u + 12u), instances_before.Load(last * 64u + 28u), instances_before.Load(last * 64u + 44u)));
-      slot_word = SlotWord(PlaceKey(mesh, stood, (blas.x & 2u) != 0u));
+      slot_word = SlotWord(PlaceKey(mesh, asfloat(instances_before.Load4(last * 64u)), asfloat(instances_before.Load4(last * 64u + 16u)),
+                                    asfloat(instances_before.Load4(last * 64u + 32u)), (blas.x & 2u) != 0u));
     }
   }
   if (slot_word != 0u) {

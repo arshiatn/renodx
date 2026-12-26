@@ -29,22 +29,30 @@ BUILDS = [
     ("PLACE_NO_BOX", "rt_place", "rt_place.cs_6_5.hlsl", "in_view = NearView(", "in_view = !own_motion && NearView("),
     # key, off: the key's first half alone.
     ("PLACE_HALF_KEY", "rt_place", "rt_place.cs_6_5.hlsl", "return uint2(key ^ (key >> 15), check ^ (check >> 15)) | 1u;", "return uint2(key ^ (key >> 15), 0u) | 1u;"),
+    # turned: the key without the turn, as it was.
+    ("PLACE_NO_TURN", "rt_place", "rt_place.cs_6_5.hlsl", "return uint2(place.x * 0x9E3779B1u + turn.x, place.y * 0x85EBCA77u + turn.y) | 1u;", "return place;"),
     # off: the "moved" rule deaf to six of its nine cells.
     ("PLACE_MOVED_MISSED", "rt_place", "rt_place.cs_6_5.hlsl", "if (InTable(MovedKey(", "if (x == 1 && InTable(MovedKey("),
     # off: rt_place as it was before the row (BASE).
     ("PLACE_BEFORE", "rt_place", "rt_place.cs_6_5.hlsl", None, None),
 ]
 # The last commit without the row. A later change of rt_place that is meant to show with the row off needs a newer one here,
-# with the row's own lines taken out.
+# with the row's own lines taken out. PRECISE: such a change, the placed rows' sums in the order they are written.
 BASE = "82af06cbc"
+PRECISE = ["float3x3 rotation = mul(", "float3 translation = float3(now0.w"]
 for name, kernel, changed, old, new in BUILDS:
     folder = out / "shaders" / name
     folder.mkdir(parents=True, exist_ok=True)
     for file in FILES:
         shutil.copyfile(source / file, folder / file)
     if name == "PLACE_BEFORE":
-        (folder / changed).write_bytes(subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:src/games/twattila/dlaa_helper/{changed}"],
-                                                      check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout)
+        text = subprocess.run(["git", "-C", str(repo), "show", f"{BASE}:src/games/twattila/dlaa_helper/{changed}"], check=True, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE).stdout.decode("utf-8")
+        for sums in PRECISE:
+            if text.count(f"  const {sums}") != 1:
+                sys.exit(f"{name}: '{sums}' is {text.count(sums)} times in {BASE}")
+            text = text.replace(f"  const {sums}", f"  precise const {sums}")
+        (folder / changed).write_bytes(text.encode("utf-8"))
     elif changed:
         text = (folder / changed).read_text(encoding="utf-8")
         if text.count(old) != 1:

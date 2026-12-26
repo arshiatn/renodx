@@ -31,9 +31,10 @@
 //   C17  a mesh drawn in one frame alone: gone after 300 frames. Fault: not told.
 //   C18  a new battle (kept frames 1): nothing of the old one. Fault: the old number.
 //   nobox a mesh without a box (every mesh of a recording): gone in view by its origin, kept behind the camera. Fault: never in view.
-//   key  two meshes at two places whose keys have the same first 32 bits (record 333 at 971.24, 83.54, 90.41 m, 2988 at 363.85,
-//        91.32, -368.84 m): both are placed, in the frame that draws them and kept after it. Faults: the first half alone asked;
-//        rt_place as it was with one half.
+//   key  two meshes at two places whose keys have the same first 32 bits (record 1635 at 255.755, 12.205, 743.015 m, 3685 at 798.925,
+//        64.095, 72.065 m): both are placed, in the frame that draws them and kept after it. Fault: the first half alone asked.
+//   turned  two boards of one mesh at one place, one turned by 180 degrees: both are placed, both are kept, and drawn again they stay
+//        two. Faults: the turn left out of the key; rt_place as it was.
 //   off  2,400 random frames without the row: the same list, byte for byte, as rt_place made before the row (shaders.py BASE),
 //        with the key's first half alone; with the whole key too, but for the objects BASE lost to that half: none of their mesh
 //        drawn within a cell of them, and one drawn elsewhere whose cell has the same first half, in the frame that lost them. (The whole key came after this
@@ -508,20 +509,37 @@ int main() {
 
   // key: the middle of the two cells of 1 cm (rt_place.cs_6_5.hlsl PlaceKey), the camera turned away in the second frame.
   const auto same_half = [&](ID3D12PipelineState* kernel) {
-    const Mesh first = {.record = 333, .box = engine.box};
-    const Mesh second = {.record = 2988, .box = engine.box};
+    const Mesh first = {.record = 1635, .box = engine.box};
+    const Mesh second = {.record = 3685, .box = engine.box};
     start({first, second});
-    const std::vector<Draw> draws = {{.mesh = &first, .places = {Place(971.245, 83.545, 90.415)}}, {.mesh = &second, .places = {Place(363.855, 91.325, -368.835)}}};
+    const std::vector<Draw> draws = {{.mesh = &first, .places = {Place(255.755, 12.205, 743.015)}}, {.mesh = &second, .places = {Place(798.925, 64.095, 72.065)}}};
     card.Frame(kernel, 1000, draws, nullptr, FOREVER, OWN_MOTION);
-    const size_t drawn = count_of(333) + count_of(2988);
+    const size_t drawn = count_of(1635) + count_of(3685);
     card.Frame(kernel, 1001, {}, nullptr, FOREVER, OWN_MOTION);
-    return std::array<size_t, 2>{drawn, count_of(333) + count_of(2988)};
+    return std::array<size_t, 2>{drawn, count_of(1635) + count_of(3685)};
   };
   const std::array<size_t, 2> whole_key = same_half(place.Get());
   const std::array<size_t, 2> half_key = same_half(card.Pipeline(PLACE_HALF_KEY).Get());
-  const std::array<size_t, 2> one_half = same_half(card.Pipeline(PLACE_BEFORE).Get());
-  Bar("key", whole_key == std::array<size_t, 2>{2, 2}, half_key[0] == 1 && one_half[0] == 1,
-      std::format("{} of 2 drawn, {} of 2 kept; the first half alone {} and {}, as it was {} and {}", whole_key[0], whole_key[1], half_key[0], half_key[1], one_half[0], one_half[1]));
+  Bar("key", whole_key == std::array<size_t, 2>{2, 2}, half_key[0] == 1,
+      std::format("{} of 2 drawn, {} of 2 kept; the first half alone {} and {}", whole_key[0], whole_key[1], half_key[0], half_key[1]));
+
+  const auto two_boards = [&](ID3D12PipelineState* kernel) {
+    start({engine});
+    const std::vector<Draw> draws = {{.mesh = &engine, .places = {Place(12.345, 1.005, 30.255, 0.4), Place(12.345, 1.005, 30.255, 0.4 + 3.14159265358979)}}};
+    std::array<size_t, 3> counts = {};
+    card.Frame(kernel, 1000, draws, nullptr, FOREVER, OWN_MOTION);
+    counts[0] = count_of(5);
+    card.Frame(kernel, 1001, {}, nullptr, FOREVER, OWN_MOTION);
+    counts[1] = count_of(5);
+    card.Frame(kernel, 1002, draws, nullptr, FOREVER, OWN_MOTION);
+    counts[2] = count_of(5);
+    return counts;
+  };
+  const std::array<size_t, 3> boards = two_boards(place.Get());
+  const std::array<size_t, 3> boards_no_turn = two_boards(card.Pipeline(PLACE_NO_TURN).Get());
+  const std::array<size_t, 3> boards_before = two_boards(card.Pipeline(PLACE_BEFORE).Get());
+  Bar("turned", boards == std::array<size_t, 3>{2, 2, 2}, boards_no_turn[0] == 1 && boards_before[0] == 1,
+      std::format("{} of 2 drawn, {} kept, {} drawn again; without the turn {}, as it was {}", boards[0], boards[1], boards[2], boards_no_turn[0], boards_before[0]));
 
   // nobox: a dynamic capture's flags leave the box out.
   Mesh boxless = {.record = 5, .box = engine.box, .build = Place(300.0, 5.0, -200.0, 0.7)};
